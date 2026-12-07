@@ -1,0 +1,508 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: measure clocks with the SoC's frequency
+ counter
+
+On the device a frame took 77 ms to reach the panel where the
+DSI link carries it in 13 ms, and the Adreno 225 needed 44 ms for a frame.
+Every divider this board programs reads back as intended, so the question
+is what the clocks really are, above all the multimedia fabric, which the
+RPM owns and this board never asks for.
+
+With q20_clkmeas=on, /proc/q20_clk measures gfx3d, mdp, their bus clocks,
+the fabrics, the DSI byte and escape clocks and a few clocks of known rate
+the way measure_clk in clock-8960.c does: a debug multiplexer and a counter
+gated by CXO / 4.  It writes CLK_TEST, PDM_CLK_NS, RINGOSC_NS,
+RINGOSC_TCXO_CTL and the two multimedia debug selectors, and puts all six
+back.  It also prints the registers the rates follow from and the RPM's
+status page, read only.  No request goes to the RPM.
+
+Without q20_clkmeas=on nothing is mapped.
+q20_defconfig and q20_android_defconfig do not compile this file.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/Kconfig             |  14 ++
+ arch/arm/mach-msm/Makefile            |   1 +
+ arch/arm/mach-msm/board-q20-clkmeas.c | 434 ++++++++++++++++++++++++++++++++++
+ 3 files changed, 449 insertions(+)
+ create mode 100644 arch/arm/mach-msm/board-q20-clkmeas.c
+
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index fb1b3b5..829122b 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1299,6 +1299,20 @@ config Q20_GPU
+ 	  See arch/arm/mach-msm/board-q20-gpu.c.
+ 	  Visible only with the test initramfs built in.
+ 
++config Q20_CLK_MEASURE
++	bool "Q20: measure clocks with the SoC's frequency counter"
++	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on MACH_BB_CLASSIC && ARCH_MSM8960
++	help
++	  Builds board-q20-clkmeas.c.  With q20_clkmeas=on on the command
++	  line, /proc/q20_clk measures the multimedia clocks and the buses
++	  under them the way clock-8960.c's measure_clk does, and prints
++	  the registers their rates follow from and the RPM's status page.
++	  It writes the debug multiplexers and the counter's registers and
++	  puts them back; nothing else.  Without q20_clkmeas=on nothing is
++	  mapped.  See arch/arm/mach-msm/board-q20-clkmeas.c.
++	  Visible only with the test initramfs built in.
++
+ endif
+ 
+ config MSM_STACKED_MEMORY
+diff --git a/arch/arm/mach-msm/Makefile b/arch/arm/mach-msm/Makefile
+index 631d932..ea6170c 100644
+--- a/arch/arm/mach-msm/Makefile
++++ b/arch/arm/mach-msm/Makefile
+@@ -348,6 +348,7 @@ AFLAGS_q20-tz-smc.o :=$(call as-instr,.arch_extension sec,-DREQUIRES_SEC=1)
+ obj-$(CONFIG_Q20_SD) += board-q20-sd.o
+ obj-$(CONFIG_Q20_FB) += board-q20-display.o
+ obj-$(CONFIG_Q20_GPU) += board-q20-gpu.o
++obj-$(CONFIG_Q20_CLK_MEASURE) += board-q20-clkmeas.o
+ obj-$(CONFIG_Q20_INPUT) += board-q20-input.o
+ 
+ CFLAGS_msm_vibrator.o += -Idrivers/staging/android
+diff --git a/arch/arm/mach-msm/board-q20-clkmeas.c b/arch/arm/mach-msm/board-q20-clkmeas.c
+new file mode 100644
+index 0000000..aa579f1
+--- /dev/null
++++ b/arch/arm/mach-msm/board-q20-clkmeas.c
+@@ -0,0 +1,434 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): measure clocks with the SoC's own frequency
++ * counter (CONFIG_Q20_CLK_MEASURE).  For the test configuration.
++ *
++ * Why: on the device a 720x720 frame took 77 ms to reach
++ * the panel where the DSI link should carry it in 13 ms, and the Adreno 225
++ * needed 44 ms for a frame that should cost under 10 ms.  Every divider this
++ * board programs reads back as intended (GFX3D_MD0 0x1c, NS 0x340010, CC
++ * 0x80ff0505 is PLL8 x 1/3 = 128 MHz by clock-8960.c; MDP is PLL8 / 5), so
++ * the next question is what the clocks really are, above all the ones this
++ * board does not program: the multimedia fabric (mmfab and its branches
++ * mdp_axi, gmem_axi), which belongs to the RPM, and the DSI PLL.
++ *
++ * How: measure_clk_set_parent() and measure_clk_get_rate() of clock-8960.c,
++ * which this board cannot use because it registers no clock table.  A debug
++ * multiplexer routes one clock to a counter that is gated by a second
++ * counter running on CXO / 4 (4.8 MHz) for a set number of ticks.
++ *
++ * Registers written, all saved first and put back after the last clock:
++ *   GCC  0x00902FA0 CLK_TEST          debug multiplexer
++ *   GCC  0x00902CC0 PDM_CLK_NS        0x2898: CXO / 4 root and branch on
++ *   GCC  0x00902DC0 RINGOSC_NS        0xA00: counter clock on
++ *   GCC  0x00902DC4 RINGOSC_TCXO_CTL  tick count, start (0 when done)
++ *   MMCC 0x040001B4 DBG_CFG_REG_HS    multimedia debug multiplexer, fast
++ *   MMCC 0x040001B8 DBG_CFG_REG_LS    the same, slow
++ * Read: GCC 0x00902DCC RINGOSC_STATUS, the configuration registers in the
++ * table at the end of /proc/q20_clk, and the RPM's status page (0x00108000,
++ * the first 0x80 bytes: what the RPM says it gives each bus, in kHz).  No
++ * request is made to the RPM; its request and control pages are not mapped.
++ * Not written: PLLTEST_PAD_CFG
++ * (clock-8960.c routes the debug clock to a pad; nothing here needs it),
++ * any clock's own control register, any PLL, the RPM, TrustZone, the PMIC.
++ *
++ * The reference is CXO.  If it does not run the counters never report
++ * ready; every wait here gives up after 100 ms and says so.
++ *
++ * Command line: q20_clkmeas=on.  Without it nothing is mapped and
++ * /proc/q20_clk does not exist.
++ *   echo all > /proc/q20_clk      measure every clock of the list (0.4 s)
++ *   echo <name> > /proc/q20_clk   measure one
++ *   cat /proc/q20_clk             the last results, then the registers the
++ *                                 rates follow from, read now
++ */
++#define pr_fmt(fmt) "q20: clk: " fmt
++
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/module.h>
++#include <linux/io.h>
++#include <linux/delay.h>
++#include <linux/ktime.h>
++#include <linux/hrtimer.h>
++#include <linux/sched.h>
++#include <linux/math64.h>
++#include <linux/mutex.h>
++#include <linux/string.h>
++#include <linux/uaccess.h>
++#include <linux/proc_fs.h>
++#include <linux/seq_file.h>
++
++#include <asm/mach-types.h>
++
++#define Q20_GCC_PHYS		0x00900000
++#define Q20_GCC_SIZE		0x4000
++#define Q20_MMCC_PHYS		0x04000000
++#define Q20_MMCC_SIZE		0x1000
++#define Q20_RPM_STATUS_PHYS	0x00108000	/* MSM_RPM_PAGE_STATUS, word n = status id n */
++#define Q20_RPM_STATUS_SIZE	0x80
++
++#define GCC_PDM_CLK_NS		0x2CC0
++#define GCC_RINGOSC_NS		0x2DC0
++#define GCC_RINGOSC_TCXO_CTL	0x2DC4
++#define GCC_RINGOSC_STATUS	0x2DCC
++#define GCC_CLK_TEST		0x2FA0
++#define MM_DBG_CFG_HS		0x01B4
++#define MM_DBG_CFG_LS		0x01B8
++
++enum { T_PER_LS, T_PER_HS, T_MM_LS, T_MM_HS };
++
++static struct q20_clk_sel {
++	const char *name;
++	u8 type, sel;
++	const char *expect;
++	/* results */
++	int state;		/* 0 not measured, 1 ok, 2 off, 3 no reference */
++	u32 hz, raw_short, raw_full;
++} q20_clk_list[] = {
++	/* what the two slow paths run on */
++	{ "gfx3d",	T_MM_HS, 0x09, "128.0 MHz (PLL8 x 1/3, this board)" },
++	{ "gmem_axi",	T_MM_HS, 0x11, "the GPU's bus clock = mmfab" },
++	{ "mdp",	T_MM_HS, 0x1A, "76.8 MHz (PLL8 / 5, as BB10 left it)" },
++	{ "mdp_axi",	T_MM_HS, 0x15, "MDP's bus clock = mmfab" },
++	{ "mmfab",	T_MM_HS, 0x0F, "RPM; stock votes for it with msm_bus" },
++	{ "imem_axi",	T_MM_HS, 0x13, "= mmfab" },
++	{ "lut_mdp",	T_MM_HS, 0x28, "= mdp" },
++	{ "dsi1_byte",	T_MM_LS, 0x00, "59.25 MHz (bit clock 474 / 8)" },
++	{ "dsi1_esc",	T_MM_LS, 0x17, "byte clock / (DSI1_ESC_NS b15:12 + 1)" },
++	{ "mmfpb",	T_MM_LS, 0x25, "RPM; multimedia register bus" },
++	{ "mdp_p",	T_MM_LS, 0x14, "= mmfpb" },
++	{ "gfx3d_p",	T_MM_LS, 0x0E, "= mmfpb" },
++	{ "mdp_vsync",	T_MM_LS, 0x20, "" },
++	/* the buses under them */
++	{ "afab",	T_PER_HS, 0x07, "RPM; applications fabric" },
++	{ "sfab",	T_PER_HS, 0x18, "RPM; system fabric" },
++	{ "ebi1",	T_PER_HS, 0x34, "RPM; memory bus" },
++	{ "dfab",	T_PER_LS, 0x25, "RPM" },
++	{ "cfpb",	T_PER_LS, 0x33, "RPM" },
++	{ "sfpb",	T_PER_LS, 0x78, "RPM" },
++	/* known rates: is the counter itself right? */
++	{ "usb_hs1_xcvr", T_PER_LS, 0x85, "60.0 MHz when USB is up (check of the method)" },
++	{ "sdc3",	T_PER_LS, 0x17, "the card clock, 25 or 48 MHz (check of the method)" },
++	{ "pmic_ssbi2",	T_PER_LS, 0x7A, "" },
++};
++
++static struct {
++	void __iomem *gcc, *mmcc, *rpm;
++	struct mutex lock;
++	bool ran;
++	int rc;
++} q20clk;
++
++/* Wait for bit 25 of RINGOSC_STATUS to be @set.  false: 100 ms passed. */
++static bool q20_clk_wait(bool set)
++{
++	ktime_t end = ktime_add_us(ktime_get(), 100000);
++
++	for (;;) {
++		bool now = !!(readl_relaxed(q20clk.gcc + GCC_RINGOSC_STATUS) & BIT(25));
++
++		if (now == set)
++			return true;
++		if (ktime_to_ns(ktime_get()) > ktime_to_ns(end))
++			return false;
++		cpu_relax();
++	}
++}
++
++/* run_measurement() of clock-8960.c with a way out.  -ETIMEDOUT: no CXO. */
++static int q20_clk_run(u32 ticks, u32 *count)
++{
++	void __iomem *ctl = q20clk.gcc + GCC_RINGOSC_TCXO_CTL;
++	int rc = 0;
++
++	writel_relaxed(ticks, ctl);
++	mb();
++	if (!q20_clk_wait(false))
++		rc = -ETIMEDOUT;
++	if (!rc) {
++		writel_relaxed(BIT(20) | ticks, ctl);
++		mb();
++		if (!q20_clk_wait(true))
++			rc = -ETIMEDOUT;
++	}
++	writel_relaxed(0, ctl);
++	mb();
++	*count = readl_relaxed(q20clk.gcc + GCC_RINGOSC_STATUS) & 0x1ffffff;
++	return rc;
++}
++
++/* Called with the debug registers saved and the counter clocks on. */
++static void q20_clk_one(struct q20_clk_sel *s)
++{
++	const u32 ticks = 0x10000;
++	u64 v;
++
++	switch (s->type) {
++	case T_PER_LS:
++		writel_relaxed(0x4030D00 | s->sel, q20clk.gcc + GCC_CLK_TEST);
++		break;
++	case T_PER_HS:
++		writel_relaxed(0x4020000 | ((u32)s->sel << 10), q20clk.gcc + GCC_CLK_TEST);
++		break;
++	case T_MM_LS:
++		writel_relaxed(0x4030D97, q20clk.gcc + GCC_CLK_TEST);
++		writel_relaxed(((u32)s->sel << 1) | 1, q20clk.mmcc + MM_DBG_CFG_LS);
++		break;
++	case T_MM_HS:
++		writel_relaxed(0x402B800, q20clk.gcc + GCC_CLK_TEST);
++		writel_relaxed(((u32)s->sel << 1) | 1, q20clk.mmcc + MM_DBG_CFG_HS);
++		break;
++	}
++	mb();
++	udelay(50);
++
++	s->hz = 0;
++	/*
++	 * The counter does not reset when the measured clock stands still:
++	 * a short and a full run that end on the same count mean "off".
++	 */
++	if (q20_clk_run(0x1000, &s->raw_short) || q20_clk_run(ticks, &s->raw_full)) {
++		s->state = 3;
++		return;
++	}
++	if (s->raw_full == s->raw_short) {
++		s->state = 2;
++		return;
++	}
++	v = ((u64)s->raw_full * 10 + 15) * 4800000ULL;
++	s->hz = (u32)div_u64(v, ticks * 10 + 35);
++	s->state = 1;
++}
++
++static int q20_clk_measure(const char *which)
++{
++	void __iomem *g = q20clk.gcc, *m = q20clk.mmcc;
++	u32 test, pdm, ring, tcxo, hs, ls;
++	int i, n = 0, bad = 0;
++
++	mutex_lock(&q20clk.lock);
++	test = readl_relaxed(g + GCC_CLK_TEST);
++	pdm = readl_relaxed(g + GCC_PDM_CLK_NS);
++	ring = readl_relaxed(g + GCC_RINGOSC_NS);
++	tcxo = readl_relaxed(g + GCC_RINGOSC_TCXO_CTL);
++	hs = readl_relaxed(m + MM_DBG_CFG_HS);
++	ls = readl_relaxed(m + MM_DBG_CFG_LS);
++	pr_info("measure %s: saved CLK_TEST 0x%08x PDM_CLK_NS 0x%08x RINGOSC_NS 0x%08x RINGOSC_TCXO_CTL 0x%08x DBG_CFG_HS 0x%08x DBG_CFG_LS 0x%08x\n",
++		which, test, pdm, ring, tcxo, hs, ls);
++
++	writel_relaxed(0x2898, g + GCC_PDM_CLK_NS);
++	writel_relaxed(0xA00, g + GCC_RINGOSC_NS);
++	mb();
++	for (i = 0; i < ARRAY_SIZE(q20_clk_list); i++) {
++		struct q20_clk_sel *s = &q20_clk_list[i];
++
++		if (strcmp(which, "all") && strcmp(which, s->name))
++			continue;
++		n++;
++		q20_clk_one(s);
++		if (s->state == 3) {
++			/* no reference: the rest would only time out too */
++			bad++;
++			pr_err("measure %s: the counter did not start or finish within 100 ms: CXO / 4 is not running (RINGOSC_STATUS 0x%08x)\n",
++			       s->name, readl_relaxed(g + GCC_RINGOSC_STATUS));
++			break;
++		}
++		pr_info("measure %-12s %s %u Hz (raw %u, short run %u)\n", s->name,
++			s->state == 2 ? "OFF" : "ok ", s->hz, s->raw_full, s->raw_short);
++		cond_resched();
++	}
++
++	writel_relaxed(tcxo, g + GCC_RINGOSC_TCXO_CTL);
++	writel_relaxed(ring, g + GCC_RINGOSC_NS);
++	writel_relaxed(pdm, g + GCC_PDM_CLK_NS);
++	writel_relaxed(ls, m + MM_DBG_CFG_LS);
++	writel_relaxed(hs, m + MM_DBG_CFG_HS);
++	writel_relaxed(test, g + GCC_CLK_TEST);
++	mb();
++	pr_info("measure %s: restored: CLK_TEST 0x%08x PDM_CLK_NS 0x%08x RINGOSC_NS 0x%08x RINGOSC_TCXO_CTL 0x%08x DBG_CFG_HS 0x%08x DBG_CFG_LS 0x%08x\n",
++		which, readl_relaxed(g + GCC_CLK_TEST), readl_relaxed(g + GCC_PDM_CLK_NS),
++		readl_relaxed(g + GCC_RINGOSC_NS), readl_relaxed(g + GCC_RINGOSC_TCXO_CTL),
++		readl_relaxed(m + MM_DBG_CFG_HS), readl_relaxed(m + MM_DBG_CFG_LS));
++	q20clk.ran = true;
++	q20clk.rc = !n ? -ENOENT : bad ? -ETIMEDOUT : 0;
++	mutex_unlock(&q20clk.lock);
++	return q20clk.rc;
++}
++
++/* ---- /proc/q20_clk ----------------------------------------------------------- */
++
++static const struct q20_clk_reg {
++	u8 mm;			/* 1: MMCC, 0: GCC */
++	u16 off;
++	const char *name, *note;
++} q20_clk_regs[] = {
++	{ 1, 0x008, "AHB_EN",		"b3 gfx3d_p b6 imem_p b9 dsi1_m_p b10 mdp_p b15 smmu_p b18 dsi1_s_p" },
++	{ 1, 0x018, "MAXI_EN",		"b23 mdp_axi b24 gmem_axi" },
++	{ 1, 0x020, "MAXI_EN2",		"" },
++	{ 1, 0x02C, "MAXI_EN3",		"" },
++	{ 1, 0x114, "MAXI_EN4",		"" },
++	{ 1, 0x080, "GFX3D_CC",		"b0 branch b2 root b11 bank; bank0 b8 mnd_en b10:9 mode; bank1 b5 b7:6" },
++	{ 1, 0x084, "GFX3D_MD0",	"b7:4 M, b3:0 ~N" },
++	{ 1, 0x088, "GFX3D_MD1",	"" },
++	{ 1, 0x08C, "GFX3D_NS",		"bank0 b21:18 ~(N-M) b5:3 source; bank1 b17:14 b2:0; source 0 PXO 1 PLL2 2 PLL8" },
++	{ 1, 0x0C0, "MDP_CC",		"as GFX3D_CC" },
++	{ 1, 0x0C4, "MDP_MD0",		"b15:8 M, b7:0 ~N" },
++	{ 1, 0x0C8, "MDP_MD1",		"" },
++	{ 1, 0x0D0, "MDP_NS",		"bank0 b29:22 ~(N-M) b5:3 source; bank1 b21:14 b2:0" },
++	{ 1, 0x04C, "DSI1_CC",		"" },
++	{ 1, 0x050, "DSI1_MD",		"" },
++	{ 1, 0x054, "DSI1_NS",		"" },
++	{ 1, 0x090, "DSI1_BYTE_CC",	"" },
++	{ 1, 0x0B0, "DSI1_BYTE_NS",	"b15:12 divider - 1" },
++	{ 1, 0x0CC, "DSI1_ESC_CC",	"" },
++	{ 1, 0x11C, "DSI1_ESC_NS",	"b15:12 divider - 1" },
++	{ 1, 0x130, "DSI_PIXEL_CC",	"" },
++	{ 1, 0x134, "DSI_PIXEL_MD",	"" },
++	{ 1, 0x138, "DSI_PIXEL_NS",	"" },
++	{ 1, 0x058, "MISC_CC",		"" },
++	{ 1, 0x05C, "MISC_CC2",		"" },
++	{ 1, 0x16C, "MDP_LUT_CC",	"" },
++	{ 1, 0x188, "GFX3D_GFS_CTL",	"b8 enable b5 clamp" },
++	{ 1, 0x190, "MDP_GFS_CTL",	"" },
++	{ 1, 0x1C8, "DBG_BUS_VEC_A",	"halt bits: 1 = not running" },
++	{ 1, 0x1CC, "DBG_BUS_VEC_B",	"" },
++	{ 1, 0x1D0, "DBG_BUS_VEC_C",	"" },
++	{ 1, 0x1D8, "DBG_BUS_VEC_E",	"" },
++	{ 1, 0x1DC, "DBG_BUS_VEC_F",	"" },
++	{ 1, 0x1E8, "DBG_BUS_VEC_I",	"" },
++	{ 1, 0x240, "DBG_BUS_VEC_J",	"" },
++	{ 1, 0x31C, "MM_PLL1_MODE",	"PLL2, 800 MHz: never written here" },
++	{ 1, 0x334, "MM_PLL1_STATUS",	"" },
++	{ 0, 0x3140, "BB_PLL8_MODE",	"" },
++	{ 0, 0x3144, "BB_PLL8_L_VAL",	"384 MHz from 27 MHz: L 14, M 2, N 9" },
++	{ 0, 0x3148, "BB_PLL8_M_VAL",	"" },
++	{ 0, 0x314C, "BB_PLL8_N_VAL",	"" },
++	{ 0, 0x3158, "BB_PLL8_STATUS",	"b16 active" },
++	{ 0, 0x34C0, "BB_PLL_ENA_SC0",	"b8 the apps vote for PLL8" },
++	{ 0, 0x2FC0, "CLK_HALT_AFAB_SFAB_STATEA", "" },
++	{ 0, 0x2FC4, "CLK_HALT_AFAB_SFAB_STATEB", "" },
++	{ 0, 0x2FC8, "CLK_HALT_DFAB_STATE", "" },
++	{ 0, 0x2FA0, "CLK_TEST",	"written while measuring, restored" },
++	{ 0, 0x2CC0, "PDM_CLK_NS",	"written while measuring, restored" },
++	{ 0, 0x2DC0, "RINGOSC_NS",	"written while measuring, restored" },
++	{ 0, 0x2DC4, "RINGOSC_TCXO_CTL", "written while measuring, restored" },
++	{ 0, 0x2DCC, "RINGOSC_STATUS",	"read only" },
++	{ 1, 0x1B4, "DBG_CFG_REG_HS",	"written while measuring, restored" },
++	{ 1, 0x1B8, "DBG_CFG_REG_LS",	"written while measuring, restored" },
++};
++
++/* rpm-8960.h: MSM_RPM_8960_STATUS_ID_* */
++static const struct { u8 id; const char *name; } q20_clk_rpm[] = {
++	{ 0, "VERSION_MAJOR" }, { 1, "VERSION_MINOR" }, { 2, "VERSION_BUILD" },
++	{ 7, "SEQUENCE" }, { 8, "RPM_CTL" },
++	{ 9, "CXO_CLK" }, { 10, "PXO_CLK" },
++	{ 11, "APPS_FABRIC_CLK" }, { 12, "SYSTEM_FABRIC_CLK" },
++	{ 13, "MM_FABRIC_CLK" }, { 14, "DAYTONA_FABRIC_CLK" },
++	{ 15, "SFPB_CLK" }, { 16, "CFPB_CLK" }, { 17, "MMFPB_CLK" },
++	{ 18, "EBI1_CLK" },
++	{ 27, "MMSS_FABRIC_CFG_HALT" }, { 28, "MMSS_FABRIC_CFG_CLKMOD" },
++	{ 29, "MMSS_FABRIC_CFG_IOCTL" },
++};
++
++static int q20_clk_show(struct seq_file *m, void *v)
++{
++	static const char * const st[] = { "-", "ok", "OFF", "NO-REFERENCE" };
++	int i;
++
++	mutex_lock(&q20clk.lock);
++	if (!q20clk.ran)
++		seq_puts(m, "measured: nothing yet (echo all > /proc/q20_clk)\n");
++	else
++		seq_printf(m, "measured: rc=%d\n", q20clk.rc);
++	for (i = 0; i < ARRAY_SIZE(q20_clk_list); i++) {
++		const struct q20_clk_sel *s = &q20_clk_list[i];
++
++		seq_printf(m, "clk %-12s %-12s %10u Hz %4u.%03u MHz  raw %u/%u  expect: %s\n",
++			   s->name, st[s->state], s->hz, s->hz / 1000000,
++			   (s->hz / 1000) % 1000, s->raw_full, s->raw_short, s->expect);
++	}
++	for (i = 0; i < ARRAY_SIZE(q20_clk_regs); i++) {
++		const struct q20_clk_reg *r = &q20_clk_regs[i];
++		u32 phys = (r->mm ? Q20_MMCC_PHYS : Q20_GCC_PHYS) + r->off;
++
++		seq_printf(m, "reg 0x%08x %-26s 0x%08x  %s\n", phys, r->name,
++			   readl_relaxed((r->mm ? q20clk.mmcc : q20clk.gcc) + r->off),
++			   r->note);
++	}
++	for (i = 0; q20clk.rpm && i < ARRAY_SIZE(q20_clk_rpm); i++) {
++		u32 v = readl_relaxed(q20clk.rpm + q20_clk_rpm[i].id * 4);
++
++		seq_printf(m, "rpm 0x%08x %-26s 0x%08x  %u%s\n",
++			   Q20_RPM_STATUS_PHYS + q20_clk_rpm[i].id * 4,
++			   q20_clk_rpm[i].name, v, v,
++			   q20_clk_rpm[i].id >= 11 && q20_clk_rpm[i].id <= 18 ?
++			   " kHz (RPM status, read only)" : "");
++	}
++	mutex_unlock(&q20clk.lock);
++	return 0;
++}
++
++static int q20_clk_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, q20_clk_show, NULL);
++}
++
++static ssize_t q20_clk_write(struct file *file, const char __user *buf,
++			     size_t count, loff_t *ppos)
++{
++	char name[24];
++	int rc;
++
++	if (!count || count >= sizeof(name))
++		return -EINVAL;
++	if (copy_from_user(name, buf, count))
++		return -EFAULT;
++	name[count] = 0;
++	strim(name);
++	rc = q20_clk_measure(name);
++	return rc == -ENOENT ? rc : count;
++}
++
++static const struct file_operations q20_clk_fops = {
++	.owner = THIS_MODULE,
++	.open = q20_clk_open,
++	.read = seq_read,
++	.write = q20_clk_write,
++	.llseek = seq_lseek,
++	.release = single_release,
++};
++
++static bool q20_clk_on __initdata;
++
++static int __init q20_clk_setup(char *p)
++{
++	q20_clk_on = p && !strcmp(p, "on");
++	return 0;
++}
++early_param("q20_clkmeas", q20_clk_setup);
++
++static int __init q20_clk_init(void)
++{
++	if (!machine_is_bb_classic())
++		return 0;
++	if (!q20_clk_on) {
++		pr_info("off (q20_clkmeas=on for /proc/q20_clk)\n");
++		return 0;
++	}
++	mutex_init(&q20clk.lock);
++	q20clk.gcc = ioremap(Q20_GCC_PHYS, Q20_GCC_SIZE);
++	q20clk.mmcc = ioremap(Q20_MMCC_PHYS, Q20_MMCC_SIZE);
++	q20clk.rpm = ioremap(Q20_RPM_STATUS_PHYS, Q20_RPM_STATUS_SIZE);
++	if (!q20clk.gcc || !q20clk.mmcc) {
++		pr_err("cannot map the clock controllers\n");
++		return 0;
++	}
++	if (!proc_create("q20_clk", 0600, NULL, &q20_clk_fops))
++		pr_err("no /proc/q20_clk\n");
++	else
++		pr_info("/proc/q20_clk: echo all > it, then read it.  Nothing is written until then\n");
++	return 0;
++}
++late_initcall(q20_clk_init);

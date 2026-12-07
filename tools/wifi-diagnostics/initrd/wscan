@@ -1,0 +1,199 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+# wscan [-t seconds] [-q]: one scan on wlan0, judged step by step.  Comes in the
+# Wi-Fi initrd (tools/wifi-diagnostics/mk-wifi-initrd.py); /bin/wifiscan of the test
+# initramfs stays as it is.
+#
+#   wlan0 up -> listen for nl80211 events -> scan trigger -> wait for the
+#   "scan finished" event (default 20 s, -t) -> scan dump -> count.
+#
+# Prints how many networks answered, per band, the strongest signal, how long
+# the scan took, whether the completion event came, what the Wi-Fi interrupt
+# counters did meanwhile, /proc/q20_wifi, the interface counters and what the
+# kernel logged.  It never prints an SSID or an address: the scan dump stays
+# in a file under /tmp that is removed at the end.  -q: verdict lines only.
+# Every line also goes to the kernel log as "Q20-INIT: wifi-diag: ...".
+#
+# It always ends, also behind a pipe ("wscan 2>&1 | grep ..."): every helper
+# runs in the background with stdin, stdout and stderr on files of its own,
+# is watched by process id, and is killed when its time is up.  (The first
+# wifiscan ran "( cmd > file; echo $? > rc ) &": that subshell kept the
+# caller's pipe open, so when iw hung the reader of the pipe never saw the
+# end.)
+# Exit 0 PASS, 1 FAIL, 2 could not run.
+I=wlan0 TMO=20 Q=0
+while [ $# -gt 0 ]; do
+	case "$1" in
+	-t) TMO=$2; shift ;;
+	-q) Q=1 ;;
+	esac
+	shift
+done
+case "$TMO" in ''|*[!0-9]*) TMO=20 ;; esac
+[ $TMO -gt 120 ] && TMO=120
+T=/tmp/wscan.$$
+EV=
+say() { echo "wscan: $*"; echo "Q20-INIT: wifi-diag: $*" > /dev/kmsg 2>/dev/null; }
+info() { [ $Q = 1 ] || say "$*"; }
+mask() { sed 's/\(\([0-9A-Fa-f]\{2\}:\)\{3\}\)[0-9A-Fa-f]\{2\}:[0-9A-Fa-f]\{2\}:[0-9A-Fa-f]\{2\}/\1xx:xx:xx/g'; }
+now() { awk '{ printf "%d", $1 * 1000 }' /proc/uptime; }
+# alive <pid>: running (a zombie does not count)
+alive() { _st=$(sed 's/^.*) //' /proc/$1/stat 2>/dev/null | cut -c1); [ -n "$_st" ] && [ "$_st" != Z ]; }
+# run <seconds> <out> <command...>: RC is the exit status, 124 when it had to
+# be killed (STUCK then says where it was), 125 when it would not die.
+run() {
+	_s=$1; _o=$2; shift 2
+	STUCK=
+	"$@" < /dev/null > "$_o" 2>&1 &
+	_p=$!
+	_n=$((_s * 10))
+	while [ $_n -gt 0 ] && alive $_p; do usleep 100000; _n=$((_n - 1)); done
+	if alive $_p; then
+		STUCK="state=$(sed 's/^.*) //' /proc/$_p/stat 2>/dev/null | cut -c1) wchan=$(cat /proc/$_p/wchan 2>/dev/null)"
+		kill $_p 2>/dev/null; usleep 200000
+		kill -9 $_p 2>/dev/null; usleep 200000
+		if alive $_p; then RC=125; return 125; fi
+		wait $_p 2>/dev/null
+		RC=124; return 124
+	fi
+	wait $_p 2>/dev/null
+	RC=$?
+	return $RC
+}
+# irqs: "<number> <total over CPUs> <the rest>" of the lines that can be Wi-Fi
+irqs() {
+	grep -iE 'sdcc|bcm|dhd|wlan' /proc/interrupts 2>/dev/null | awk '{
+		n = $1; sub(/:$/, "", n); c = 0
+		for (i = 2; i <= NF && $i ~ /^[0-9]+$/; i++) c += $i
+		s = ""; for (; i <= NF; i++) s = s (s == "" ? "" : " ") $i
+		print n, c, s }'
+}
+irqdiff() {	# irqdiff <before> <after>
+	awk 'NR == FNR { b[$1] = $2; next }
+	     { n = $1; c = $2; $1 = ""; $2 = ""; sub(/^ +/, "")
+	       printf "irq %s (%s): %s -> %d (+%d)\n", n, $0, (n in b) ? b[n] : "none", c, c - ((n in b) ? b[n] : 0) }' "$1" "$2"
+}
+kl() {	# the kernel lines since <seconds>, without this script's own and the SDIO trace
+	dmesg | awk -v t="$1" '{ s = $0; sub(/^\[ */, "", s); if (s + 0 >= t + 0) print }' |
+		grep -v 'Q20-INIT\|q20-wifi: [<>] CMD\|q20-wifi: ios '
+}
+cleanup() {
+	[ -n "$EV" ] && { kill $EV 2>/dev/null; usleep 100000; kill -9 $EV 2>/dev/null; wait $EV 2>/dev/null; }
+	EV=
+	rm -rf $T
+}
+trap 'cleanup; echo "wscan: interrupted"; exit 130' INT TERM HUP
+rm -rf $T
+mkdir -p $T || { echo "wscan: cannot make $T"; exit 2; }
+
+[ -r /proc/q20_wifi ] && info "state: $(sed -n 's/^state: //p' /proc/q20_wifi)"
+[ -d /sys/class/net/$I ] || { say "FAIL: no $I (wifiinfo says why)"; cleanup; exit 2; }
+[ -x /bin/iw ] || { say "FAIL: no /bin/iw: the Wi-Fi initrd was not loaded"; cleanup; exit 2; }
+S0=$(cut -d. -f1 /proc/uptime)
+ST=/sys/class/net/$I/statistics
+rx0=$(cat $ST/rx_packets 2>/dev/null) tx0=$(cat $ST/tx_packets 2>/dev/null)
+
+# 1. up (bcmdhd downloads the firmware here when the interface was down)
+FL=$(cat /sys/class/net/$I/flags 2>/dev/null)
+if [ $((FL & 1)) = 0 ]; then
+	t0=$(now)
+	run 45 $T/up ifconfig $I up
+	say "up: rc=$RC in $(($(now) - t0)) ms, flags=$(cat /sys/class/net/$I/flags) $(tr '\n' ' ' < $T/up | mask | cut -c1-120)"
+	if [ $RC != 0 ]; then
+		[ -n "$STUCK" ] && say "up: had to be stopped ($STUCK)"
+		kl $S0 | grep -E 'dhd|wl_|bcmsdh|q20-wifi|mmc[0-9]' | mask | tail -n 10 | sed 's/^/wscan: kernel: /'
+		say "FAIL: ifconfig $I up failed: the firmware did not come up"
+		cleanup; exit 1
+	fi
+else
+	info "up: $I was up already (flags=$FL)"
+fi
+irqs > $T/irq0
+
+# 2. iw itself: a command that only asks the kernel must end at once
+t0=$(now)
+run 5 $T/reg iw reg get
+REG=$(sed -n 's/^country \([^:]*\):.*/\1/p' $T/reg | head -n 1)
+info "iw: reg get rc=$RC in $(($(now) - t0)) ms, cfg80211 country=${REG:-?}${STUCK:+ STOPPED ($STUCK)}"
+if [ $RC -ge 124 ]; then
+	say "FAIL: iw does not end ($STUCK): this iw was linked against a libnl with pthread locks; rebuild it with build-iw.sh and rebuild the Wi-Fi initrd"
+	cleanup; exit 2
+fi
+
+# 3. events first, then the trigger
+iw event -t < /dev/null > $T/ev 2>&1 &
+EV=$!
+usleep 300000
+alive $EV || info "events: iw event ended at once: $(head -n 1 $T/ev | cut -c1-80)"
+t0=$(now)
+run 10 $T/trig iw dev $I scan trigger
+TRC=$RC
+BUSY=0
+grep -qi 'busy' $T/trig && BUSY=1
+info "trigger: rc=$TRC in $(($(now) - t0)) ms$([ $BUSY = 1 ] && echo ', a scan is already running: waiting for that one') $(grep -v '^$' $T/trig | head -n 1 | cut -c1-80)"
+if [ $TRC != 0 ] && [ $BUSY = 0 ]; then
+	[ -n "$STUCK" ] && say "trigger: had to be stopped ($STUCK)"
+	kl $S0 | grep -E 'dhd|wl_|CFG80211|bcmsdh' | grep -vi ssid | mask | tail -n 8 | sed 's/^/wscan: kernel: /'
+	say "FAIL: the kernel refused the scan"
+	cleanup; exit 1
+fi
+
+# 4. the completion event
+n=$((TMO * 10)) DONE=
+while [ $n -gt 0 ]; do
+	if grep -q "$I.*scan finished" $T/ev 2>/dev/null; then DONE=finished; break; fi
+	if grep -q "$I.*scan aborted" $T/ev 2>/dev/null; then DONE=aborted; break; fi
+	usleep 100000
+	n=$((n - 1))
+done
+MS=$(($(now) - t0))
+kill $EV 2>/dev/null; usleep 100000; kill -9 $EV 2>/dev/null; wait $EV 2>/dev/null; EV=
+if [ -n "$DONE" ]; then
+	info "event: scan $DONE after $MS ms"
+else
+	info "event: NO scan finished event in $TMO s ($(grep -c . $T/ev) event lines, $(grep -c 'scan started' $T/ev) scan started)"
+fi
+
+# 5. the results (counted, never printed)
+run 10 $T/dump iw dev $I scan dump
+DRC=$RC
+[ -n "$STUCK" ] && say "dump: had to be stopped ($STUCK)"
+N=$(grep -c '^BSS ' $T/dump)
+N24=$(grep -c 'freq: 2[0-9][0-9][0-9]$' $T/dump)
+N5=$(grep -c 'freq: 5[0-9][0-9][0-9]$' $T/dump)
+BEST=$(sed -n 's/^.*signal: \(-[0-9]*\).*/\1/p' $T/dump | sort -n | tail -n 1)
+FRESH=$(sed -n 's/^.*last seen: \([0-9]*\) ms ago.*/\1/p' $T/dump | awk -v m=$((MS + 1500)) '$1 <= m { n++ } END { print n + 0 }')
+say "scan: dump rc=$DRC, networks=$N (2.4 GHz $N24, 5 GHz $N5), seen during this scan=$FRESH, strongest ${BEST:-?} dBm, event=${DONE:-none}, $MS ms"
+
+# 6. what the hardware side did meanwhile
+irqs > $T/irq1
+irqdiff $T/irq0 $T/irq1 > $T/irqd
+HW=$(grep -i 'bcmsdh\|wlan\|dhd' $T/irqd | sed -n 's/.*(+\([0-9]*\))$/\1/p' | awk '{ s += $1 } END { print s + 0 }')
+HWL=$(grep -ci 'bcmsdh\|wlan\|dhd' $T/irqd)
+while read -r l; do info "$l"; done < $T/irqd
+[ $HWL = 0 ] && info "irq: no host wake line in /proc/interrupts (bcmdhd did not register its interrupt)"
+if [ -r /proc/q20_wifi ]; then
+	grep -E '^(power|irq|debug|now: host_wake):? ' /proc/q20_wifi | while read -r l; do info "q20_wifi: $l"; done
+fi
+info "counters: rx_packets +$(($(cat $ST/rx_packets 2>/dev/null) - rx0)) tx_packets +$(($(cat $ST/tx_packets 2>/dev/null) - tx0)) rx_errors $(cat $ST/rx_errors 2>/dev/null) tx_errors $(cat $ST/tx_errors 2>/dev/null) rx_dropped $(cat $ST/rx_dropped 2>/dev/null)"
+kl $S0 > $T/kl
+c() { grep -c "$1" $T/kl; }
+info "kernel: ioctl-timeout=$(c 'resumed on timeout') bus-down=$(c 'bus is down\|Bus down\|HANG') sdio-err=$(c 'err -110\|err -84\|CRC\|CmdTimeout') scan-err=$(c 'scan.*\(fail\|abort\|timeout\|error\)\|escan.*\(fail\|abort\)') lines=$(grep -c . $T/kl)"
+grep -E 'dhd|wl_|CFG80211|bcmsdh|q20-wifi' $T/kl | grep -vi 'ssid' | mask | tail -n 6 | while read -r l; do info "kernel: $l"; done
+
+# 7. verdict
+RET=1
+if [ "$N" -gt 0 ] 2>/dev/null && [ -n "$DONE" ]; then
+	say "PASS: $N networks, scan $DONE in $MS ms, host wake interrupts +$HW"
+	RET=0
+elif [ "$N" -gt 0 ] 2>/dev/null; then
+	say "FAIL: $N networks in the table but no completion event in $TMO s (host wake interrupts +$HW; +0 means the interrupt path: q20_wlan_irq=rising, or bcmdhd.dhd_poll=1 bcmdhd.dhd_intr=0)"
+elif [ -n "$DONE" ]; then
+	say "FAIL: the scan $DONE after $MS ms but saw no network (antenna path, country, or nothing in range)"
+else
+	say "FAIL: no completion event in $TMO s and no network (host wake interrupts +$HW; +0 means the interrupt path: q20_wlan_irq=rising, or bcmdhd.dhd_poll=1 bcmdhd.dhd_intr=0)"
+fi
+cleanup
+trap - INT TERM HUP
+exit $RET

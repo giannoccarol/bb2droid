@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# Changes put on top of the LineageOS 19.1 source tree after the sync.
+#
+# Format: <grade> | <path> | <action> | <repository> | <commit or patch file> | <subject>
+#   action  patch   = apply the patch file from this folder with git am (no network)
+#           unpatch = apply the patch file from this folder in reverse and commit (undoes a
+#                     change the tree already contains)
+#           merge   = fetch <commit> from <repository> on GitHub and merge it
+#           pick    = fetch the commit from the repository and cherry-pick it (slow in a
+#                     shallow clone; prefer patch)
+#           revert  = revert a commit the tree already contains (same remark)
+#   grade   required / recommended = applied by default
+#           held = not applied until a decision is made (only with BB2DROID_APPLY_HELD=1)
+# apply-patches.sh applies the lines that do not start with '#', top to bottom. --dry-run
+# only runs git apply --check.
+# A patch file whose name carries a commit id is GitHub's <repository>/commit/<commit>.patch,
+# unmodified. Each patch is under the licence of the project it applies to.
+#
+# With the LineageOS-UL base manifest the forks already contain what a Linux 3.4 kernel
+# needs (system/bpf, system/netd, art, perfetto, adb) and, in frameworks/native, the code
+# that reads TARGET_DISABLE_POSTRENDER_CLEANUP (commits 83ce920d7e and 841295fce3) and the
+# debug.sf.disable_backpressure property (f207b85cc3, 21406131a7). None of those is listed
+# here.
+
+# Graphics. Turns off two RuntimeShader effects that Android 12 introduced and that an
+# Adreno 225 cannot afford: the overscroll stretch and the patterned touch ripple. The
+# commits are from the lineage-20.0 branch of LineageOS-UL frameworks/base and apply to
+# 19.1 unchanged.
+recommended | frameworks/base | patch | LineageOS-UL/android_frameworks_base | frameworks_base-c64137a25d5f-no-stretch-effect.patch | Don't use stretch effect by default
+recommended | frameworks/base | patch | LineageOS-UL/android_frameworks_base | frameworks_base-78a960148b74-no-patterned-ripple.patch | Don't use PATTERNED style ripple effect by default
+
+# Security. LineageOS-UL frameworks/base carries app signature spoofing (for microG). The
+# permission android.permission.FAKE_PACKAGE_SIGNATURE has protectionLevel "dangerous", so
+# once the user grants it any app can pass itself off under another app's signature. This
+# project does not use microG, so the change is taken out again. The reverse patch applies
+# to 19.1 without conflict.
+recommended | frameworks/base | unpatch | LineageOS-UL/android_frameworks_base | frameworks_base-31b4f34647-app-signature-spoofing.patch | Add support for app signature spoofing
+
+# Kernel. generated_kernel_includes in vendor/lineage is a Soong RuleBuilder rule that runs
+# `rm -rf .../gen` on its output folder and then
+# `make -C <kernel> O=<absolute path>/gen headers_install`. The Makefile of Linux 3.4 stops
+# when the O= folder does not exist:
+#   Makefile:121: *** output directory ".../gen" does not exist.  Stop.
+# Other 3.4 kernels that shipped LineageOS 19.1 carry mainline v3.15 commit 5fa94ceb793e
+# "kbuild: create a build directory automatically for out-of-tree build"; the Sony msm8x60
+# lineage-18.1 kernel (e52cfeaf) does not. The same patch is taken from the Nexus 7 (flo)
+# kernel.
+# Note: if the kernel entry of the manifest is ever replaced by another kernel tree, that
+# tree's Makefile needs this change too.
+required | kernel/sony/msm8x60 | patch | followmsi/android_kernel_google_msm | kernel_sony_msm8x60-413b7c456f89-kbuild-create-build-dir.patch | kbuild: create a build directory automatically for out-of-tree build
+
+# Build host. The build container is amd64 under Rosetta on Apple Silicon, and Rosetta
+# ignores MAP_32BIT in mmap (measured in the container: MAP_32BIT returns 0x7fffff0f9000,
+# while a hint of 0x10000000 is honoured). When the 64-bit host dex2oat builds the boot
+# image for a 32-bit target (arm) a pointer no longer fits in 32 bits and it dies with
+#   dchecked_integral_cast failed for 140737395695680
+# in the art-bootclasspath-fragment dexpreopt step. The patch enables ART's own low-address
+# allocator, which aarch64 and macOS hosts already use, on x86_64 Linux hosts as well.
+# Device code (arm32) is unchanged. The path also works on a real x86_64 Linux host, where
+# it is simply not needed. There is no corresponding upstream commit.
+required | art | patch | (own) | art-q20-low4g-allocator-on-x86_64-host.patch | Use the ART low-4GB allocator on x86_64 Linux hosts
+
+# Version skew. LineageOS-UL frameworks/base stopped at its merge of 2025-04-04 (f4467403),
+# while the apps and providers that the manifest takes straight from LineageOS/* follow the
+# head of lineage-19.1. What the head needs from the framework is brought in from the
+# official LineageOS/android_frameworks_base lineage-19.1 (this only adds security patches).
+# - SelectionBuilder in ContactsProvider c2a9285 uses SQLiteTokenizer.OPTION_CHECK_BRACKETS:
+#     SelectionBuilder.java:48: error: cannot find symbol ... OPTION_CHECK_BRACKETS
+required | frameworks/base | patch | LineageOS/android_frameworks_base | frameworks_base-0f3ec8472a09-sqlitetokenizer-bracket-check.patch | Add bracket checking support to SQLiteTokenizer
+
+# Merge frameworks/base up to a pinned commit of the official LineageOS lineage-19.1 branch.
+# With only the SQLiteTokenizer patch above, four more modules fail for the same reason:
+#   MmsService (signature of IMms.addMultimediaMessageDraft), Launcher3QuickStepLib
+#   (ImageDecoder.setDefaultProcessListener), TeleService (TelephonyPermissions.isShell),
+#   Settings-core (config_biometric_protected_package_names, DeviceAdminInfo.loadDescriptionSafe,
+#   BiometricPrompt.Builder.setClassNameIfItIsConfirmDeviceCredentialActivity).
+# The last official commit that the fork's final merge (f4467403) brought in is 833e77acfa6c
+# (2025-03-06); since then the official branch gained 154 security backports
+# (2026-01-26 to 2026-11-18). They are merged as a whole rather than picked one by one; the
+# merge is free of conflicts.
+# Order: this line must stay after the frameworks/base patches above.
+required | frameworks/base | merge | LineageOS/android_frameworks_base | 3676eb651a39b95dda31807c3af644fedc9fe7ce | Merge official lineage-19.1 (security backports through 2026-11-18)
+
+# Soong. The merge above adds source files, which moves the javac shard boundaries of
+# framework-minus-apex (javac_shard_size 150). Once HwAudioSource.java lands in a different
+# shard than AudioPatch.java, the shard picks up the AIDL-generated android.media.AudioPatch
+# from a dependency jar (audiopolicy-types-aidl-java, spatializer-aidl-java) that precedes
+# the module's own header jar, and fails with
+#   HwAudioSource.java:160: error: cannot find symbol ... sources()
+# Soong in 12L appends the module's own header jar to the end of the classpath; Soong in
+# Android 13 (lineage-20.0 java/base.go:1195) puts it first. The patch does the same. No
+# corresponding upstream commit could be identified.
+# Note: only the module's own turbine jar (out/.../turbine/<module>.jar) is moved to the
+# front. Putting the turbine-combined jar (which includes the static dependencies) first
+# makes services.core.unboosted pick up contexthub V1_0 before jarjar and fail with
+#   ContextHubService.java:139: ... does not override abstract method getDebugInfo() in IContexthubCallback
+required | build/soong | patch | (own) | build_soong-q20-shard-own-header-jar-first.patch | java: put the module's own header jar first when sharding javac
+
+# Launcher. Typing on the home screen opens the app drawer search, and the hardware Enter
+# key launches the first result. Without a global search app (the default Google apps set
+# has none, and a build without Google apps has none either) the launcher's original path
+# opens nothing. To undo: git -C packages/apps/Trebuchet reset --hard q20-base
+recommended | packages/apps/Trebuchet | patch | (own) | packages_apps_Trebuchet-q20-type-to-search.patch | Launcher: search apps when typing on the home screen

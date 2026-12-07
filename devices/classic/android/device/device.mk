@@ -1,0 +1,509 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20, SQC100-1): product configuration
+#
+# The reference-tree tags ([flo][klte][jf][htc][blue]) are explained at the top of BoardConfig.mk.
+#
+
+LOCAL_PATH := device/blackberry/classic
+
+# There is no generated vendor makefile (vendor/blackberry/classic). Blobs reach the build through
+# install-device-tree.sh instead (see Q20_WIFI_BLOBS below and Q20_GFX_BLOBS in gfx-sw.mk).
+
+# ---------------------------------------------------------------------------
+# Basics
+# ---------------------------------------------------------------------------
+# A BB10 phone has no Android launch API level. Below 26 the build is non-Treble (BoardConfig.mk,
+# "Treble"). 19 matches the generation of the blobs (KitKat). [flo][klte] use 18, [blue] 14.
+PRODUCT_SHIPPING_API_LEVEL := 19
+
+# The 3.4 kernel is in no FCM kernel requirement. Install the manifest without enforcing the VINTF
+# compatibility check [flo][klte][jf][htc][blue].
+PRODUCT_ENFORCE_VINTF_MANIFEST_OVERRIDE := true
+
+PRODUCT_AAPT_CONFIG := normal
+PRODUCT_AAPT_PREF_CONFIG := xhdpi
+PRODUCT_AAPT_PREBUILT_DPI := xhdpi hdpi
+
+# The microSD card is the internal storage. There is no separate removable card.
+PRODUCT_CHARACTERISTICS := nosdcard
+
+# Boot animation (vendor/lineage builds it for this size)
+TARGET_SCREEN_HEIGHT := 720
+TARGET_SCREEN_WIDTH := 720
+
+# 2 GiB of RAM. Android Go (ro.config.low_ram=true) is not enabled; its effect on large apps is
+# unknown. Only the Go build settings that help memory and storage are taken
+# (build/make/target/product/go_defaults_common.mk, [flo] device-common.mk).
+$(call inherit-product, frameworks/native/build/phone-xhdpi-2048-dalvik-heap.mk)
+PRODUCT_SYSTEM_SERVER_COMPILER_FILTER := speed-profile
+PRODUCT_ALWAYS_PREOPT_EXTRACTED_APK := true
+PRODUCT_DEXPREOPT_SPEED_APPS += SystemUI
+PRODUCT_MINIMIZE_JAVA_DEBUG_INFO := true
+PRODUCT_ART_TARGET_INCLUDE_DEBUG_BUILD := false
+
+# Overlays
+DEVICE_PACKAGE_OVERLAYS += \
+    $(LOCAL_PATH)/overlay \
+    $(LOCAL_PATH)/overlay-lineage
+
+# The device overlay of framework-res is built as a runtime resource overlay in vendor
+# (/vendor/overlay/framework-res__auto_generated_rro_vendor.apk), so its values change with the
+# vendor image alone, without rebuilding system.
+# The lineage-sdk resources (org.lineageos.platform-res: config_deviceHardwareKeys and the others in
+# overlay-lineage) are compiled as a static overlay into /system/framework/org.lineageos.platform-res.apk.
+# As a vendor RRO that overlay never appeared in OverlayManager on the device and the LineageOS
+# button settings stayed hidden (cause not established). A static overlay takes effect whether or
+# not RROs are applied; the price is that changing these values means rewriting system.
+PRODUCT_ENFORCE_RRO_TARGETS := framework-res
+
+PRODUCT_SOONG_NAMESPACES += $(LOCAL_PATH)
+
+# ---------------------------------------------------------------------------
+# Ramdisk and init
+# ---------------------------------------------------------------------------
+# The fstab is installed in several places [flo]:
+#   - /fstab.classic in the ramdisk root: read by first-stage init (androidboot.hardware=classic,
+#     the "/fstab." candidates of GetFstabPath in system/core/fs_mgr/fs_mgr_fstab.cpp).
+#   - /vendor/etc/fstab.classic: read by the second-stage mount_all and by vold.
+#   - /vendor/etc/fstab.classic.ram: for mount_all in the configuration that keeps userdata in
+#     tmpfs (androidboot.q20.data=ram).
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/rootdir/etc/fstab.classic:$(TARGET_COPY_OUT_RAMDISK)/fstab.classic \
+    $(LOCAL_PATH)/rootdir/etc/fstab.classic:$(TARGET_COPY_OUT_VENDOR)/etc/fstab.classic \
+    $(LOCAL_PATH)/rootdir/etc/fstab.classic.ram:$(TARGET_COPY_OUT_VENDOR)/etc/fstab.classic.ram \
+    $(LOCAL_PATH)/rootdir/etc/init.classic.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/hw/init.classic.rc \
+    $(LOCAL_PATH)/rootdir/etc/init.classic.usb.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/hw/init.classic.usb.rc \
+    $(LOCAL_PATH)/rootdir/etc/ueventd.classic.rc:$(TARGET_COPY_OUT_VENDOR)/etc/ueventd.rc
+
+# Boot helper script (the q20-stayon, q20-suw-skip, q20-wdt-guard services and the data-prep,
+# data-check and wifi-mac steps of init.classic.rc).
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/rootdir/bin/q20-boot.sh:$(TARGET_COPY_OUT_VENDOR)/bin/q20-boot.sh
+
+# ---------------------------------------------------------------------------
+# cgroup profiles
+# ---------------------------------------------------------------------------
+# none  : override nothing. Same as [flo][jf][htc]. Default.
+# api28 : like [klte], put system/core's cgroups_28.json and task_profiles_28.json in /vendor/etc.
+#         Those files define only the schedtune controller (/dev/stune). 3.4 has no schedtune, so
+#         the profiles would point at a controller that does not exist instead of the cpu cgroup.
+#         The klte commit (Khalvat-M/device_samsung_msm8974-common@3b74798ddd) comes from the
+#         OnePlus 5 with a 4.4 kernel. Use it only as a workaround if the cpu cgroup blocks
+#         SCHED_FIFO because of RT_GROUP_SCHED (a guess, not tested).
+Q20_CGROUPS_OVERRIDE ?= none
+ifeq ($(Q20_CGROUPS_OVERRIDE),api28)
+PRODUCT_COPY_FILES += \
+    system/core/libprocessgroup/profiles/cgroups_28.json:$(TARGET_COPY_OUT_VENDOR)/etc/cgroups.json \
+    system/core/libprocessgroup/profiles/task_profiles_28.json:$(TARGET_COPY_OUT_VENDOR)/etc/task_profiles.json
+endif
+
+# ---------------------------------------------------------------------------
+# Input: keyboard (PM8922 6x8 matrix), side keys, power key, trackpad, touch
+# ---------------------------------------------------------------------------
+# The file names must equal the input device names the kernel reports (characters other than
+# alphanumerics, '_' and '-' become '_'); the kernel board files use exactly these names.
+# pmic8xxx_pwrkey.sleep.kl is bind-mounted over the default file by init.classic.rc when the command
+# line has androidboot.q20.pwrkey=sleep.
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/keylayout/PM8922_keypad.kl:$(TARGET_COPY_OUT_VENDOR)/usr/keylayout/PM8922_keypad.kl \
+    $(LOCAL_PATH)/keylayout/PM8922_keypad.kcm:$(TARGET_COPY_OUT_VENDOR)/usr/keychars/PM8922_keypad.kcm \
+    $(LOCAL_PATH)/keylayout/q20-side-keys.kl:$(TARGET_COPY_OUT_VENDOR)/usr/keylayout/q20-side-keys.kl \
+    $(LOCAL_PATH)/keylayout/pmic8xxx_pwrkey.kl:$(TARGET_COPY_OUT_VENDOR)/usr/keylayout/pmic8xxx_pwrkey.kl \
+    $(LOCAL_PATH)/keylayout/pmic8xxx_pwrkey.sleep.kl:$(TARGET_COPY_OUT_VENDOR)/etc/q20/pmic8xxx_pwrkey.sleep.kl \
+    $(LOCAL_PATH)/idc/PM8922_keypad.idc:$(TARGET_COPY_OUT_VENDOR)/usr/idc/PM8922_keypad.idc \
+    $(LOCAL_PATH)/idc/BlackBerry_Classic_Trackpad.idc:$(TARGET_COPY_OUT_VENDOR)/usr/idc/BlackBerry_Classic_Trackpad.idc \
+    $(LOCAL_PATH)/idc/q20-touchscreen.idc:$(TARGET_COPY_OUT_VENDOR)/usr/idc/q20-touchscreen.idc
+
+# Action assignment for the six special keys. Keys whose action is "hot" are reported by the kernel
+# on a separate device, q20-hotkeys. Android is told not to open it (excluded-input-devices.xml);
+# "/vendor/bin/q20-keys.sh daemon" reads it through q20-evread.
+# Services and property triggers: init.classic.rc, "Special keys".
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/configs/excluded-input-devices.xml:$(TARGET_COPY_OUT_VENDOR)/etc/excluded-input-devices.xml \
+    $(LOCAL_PATH)/rootdir/bin/q20-keys.sh:$(TARGET_COPY_OUT_VENDOR)/bin/q20-keys.sh
+PRODUCT_PACKAGES += \
+    q20-evread \
+    Q20Keys
+# Q20Keys (keysapp/): the key-settings entry in the launcher. Signed with the platform key and
+# running as android.uid.system so that it can write persist.q20.key.*.
+
+# Q20 Hardware Test (org.bb2droid.hwtest): test app for sensors, keyboard, trackpad, touch and
+# display, installed as /vendor/app/Q20HwTest. Its source is tools/hwtest-app in the repository.
+# The APK is signed with its own key and shipped as is (presigned, an ordinary app that asks for its
+# runtime permissions itself). It is a build output and not in the repository, and nothing places
+# it in the source tree automatically, so the switch is off by default. To ship the app, put your
+# own build with an Android.bp in vendor/blackberry/q20/hwtest/ of the source tree and build with
+# Q20_WITH_HWTEST=true (tools/hwtest-app/README.md has the steps). Without the switch the app can
+# still be installed on a running phone with "pm install -r".
+Q20_WITH_HWTEST ?= false
+ifeq ($(Q20_WITH_HWTEST),true)
+ifneq ($(wildcard vendor/blackberry/q20/hwtest/hwtest.apk),)
+PRODUCT_PACKAGES += \
+    Q20HwTest
+else
+$(warning Q20: vendor/blackberry/q20/hwtest/hwtest.apk is missing. See tools/hwtest-app/README.md (building without Q20 Hardware Test))
+endif
+endif
+
+# ---------------------------------------------------------------------------
+# Feature declarations
+# ---------------------------------------------------------------------------
+PRODUCT_COPY_FILES += \
+    frameworks/native/data/etc/handheld_core_hardware.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/handheld_core_hardware.xml \
+    frameworks/native/data/etc/android.hardware.touchscreen.multitouch.jazzhand.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.touchscreen.multitouch.jazzhand.xml \
+    frameworks/native/data/etc/android.hardware.wifi.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.wifi.xml \
+    frameworks/native/data/etc/android.hardware.usb.accessory.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.usb.accessory.xml
+# Add these only once the hardware works (declared early, apps try to use a feature that is absent):
+#   android.hardware.bluetooth.xml, android.hardware.bluetooth_le.xml   (with Q20_WITH_BLUETOOTH, below)
+#   android.hardware.wifi.direct.xml
+#   android.hardware.usb.host.xml                                       (after OTG is confirmed)
+#   android.hardware.sensor.gyroscope.xml (after the gyroscope chip is confirmed; the other sensor
+#                                          features come with Q20_WITH_SENSORS, "Sensors" below)
+#   android.hardware.telephony.gsm.xml, android.hardware.location.gps.xml, camera.*, nfc.* (not supported yet)
+
+# ---------------------------------------------------------------------------
+# Graphics
+# ---------------------------------------------------------------------------
+# Q20_GFX (BoardConfig.mk has the same default; change it through the environment):
+#   sw     : software rendering. gfx-sw.mk: SwiftShader + gralloc.classic (ashmem, copied to q20fb) +
+#            the HWC2OnFbAdapter of composer 2.1. Needs only /dev/graphics/fb0 from the kernel. Default.
+#   adreno : refused; graphics/BoardConfigGraphics.mk stops the build (install-device-tree.sh
+#            copies the repository's devices/classic/android/graphics/ to
+#            device/blackberry/classic/graphics/).
+# The sw build also ships the Adreno blobs, gralloc.q20ion and q20-gltest; the path is chosen at
+# boot with the kernel command line androidboot.q20.gfx=sw|sw-ion|adreno (end of gfx-sw.mk;
+# init.classic.rc, "Graphics path switch").
+# VINTF fragment: BoardConfig.mk adds manifest_graphics_sw.xml.
+Q20_GFX ?= sw
+$(call inherit-product, $(LOCAL_PATH)/gfx-sw.mk)
+
+# ---------------------------------------------------------------------------
+# Health: the AOSP default 2.1 implementation
+# ---------------------------------------------------------------------------
+PRODUCT_PACKAGES += \
+    android.hardware.health@2.1-impl \
+    android.hardware.health@2.1-service
+
+# ---------------------------------------------------------------------------
+# KeyMint and Gatekeeper: software implementations (no TEE)
+# ---------------------------------------------------------------------------
+# The QSEE keymaster blobs are not used: the TrustZone applications of BB10 are not the Android
+# keymaster TA. This is AOSP's software KeyMint (hardware/interfaces/security/keymint/aidl/default);
+# the module installs its own VINTF fragment.
+# Security weakening: keys live outside the TEE.
+PRODUCT_PACKAGES += \
+    android.hardware.security.keymint-service \
+    android.hardware.gatekeeper@1.0-service.software
+# Alternatives: [flo] android.hardware.keymaster@4.0-impl + @4.0-service, [htc] @3.0-impl + @3.0-service.
+
+# ---------------------------------------------------------------------------
+# USB [flo][htc]
+# ---------------------------------------------------------------------------
+PRODUCT_PACKAGES += \
+    android.hardware.usb@1.0-service.basic
+
+# ---------------------------------------------------------------------------
+# Wi-Fi: BCM4334 bcmdhd. The legacy HIDL service of [klte][jf][flo] (hardware/lineage/interfaces)
+# ---------------------------------------------------------------------------
+PRODUCT_PACKAGES += \
+    android.hardware.wifi@1.0-service.legacy \
+    hostapd \
+    libwpa_client \
+    wificond \
+    wpa_supplicant \
+    wpa_supplicant.conf
+
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/wifi/wpa_supplicant_overlay.conf:$(TARGET_COPY_OUT_VENDOR)/etc/wifi/wpa_supplicant_overlay.conf \
+    $(LOCAL_PATH)/wifi/p2p_supplicant_overlay.conf:$(TARGET_COPY_OUT_VENDOR)/etc/wifi/p2p_supplicant_overlay.conf
+
+# Wi-Fi firmware and calibration (NVRAM) file. They are taken from the user's own phone, cannot be
+# redistributed and are never in the repository. install-device-tree.sh checks them against the
+# list wifi/proprietary-files-wifi.txt and puts them under $(Q20_WIFI_BLOBS) in the source tree.
+# When the files are absent no copy rule is made: the image still builds and only Wi-Fi stays off
+# (the kernel logs "dongle image file download failed").
+#   $(Q20_WIFI_BLOBS)/vendor/etc/wifi/bcmdhd_sta.bin     firmware, station mode
+#   $(Q20_WIFI_BLOBS)/vendor/etc/wifi/bcmdhd_apsta.bin   firmware, access-point mode
+#   $(Q20_WIFI_BLOBS)/vendor/etc/wifi/nvram_net.txt      calibration (NVRAM) text
+Q20_WIFI_BLOBS ?= vendor/blackberry/q20/proprietary-wifi
+ifneq ($(wildcard $(Q20_WIFI_BLOBS)/vendor/etc/wifi/bcmdhd_sta.bin),)
+PRODUCT_COPY_FILES += \
+    $(Q20_WIFI_BLOBS)/vendor/etc/wifi/bcmdhd_sta.bin:$(TARGET_COPY_OUT_VENDOR)/etc/wifi/bcmdhd_sta.bin \
+    $(Q20_WIFI_BLOBS)/vendor/etc/wifi/bcmdhd_apsta.bin:$(TARGET_COPY_OUT_VENDOR)/etc/wifi/bcmdhd_apsta.bin \
+    $(Q20_WIFI_BLOBS)/vendor/etc/wifi/nvram_net.txt:$(TARGET_COPY_OUT_VENDOR)/etc/wifi/nvram_net.txt
+else
+$(warning Q20: no Wi-Fi firmware in $(Q20_WIFI_BLOBS). Run install-device-tree.sh first)
+endif
+
+# ---------------------------------------------------------------------------
+# Bluetooth: BCM4334 HCI UART, hardware/broadcom/libbt. Optional.
+# ---------------------------------------------------------------------------
+# What the switch brings in:
+#   HAL      android.hardware.bluetooth@1.0-service(-impl) dlopens libbt-vendor. libbt is configured
+#            by bluetooth/vnd_classic.txt (build time) and bluetooth/bt_vendor.conf (run time).
+#            UART /dev/ttyHSL1, 3 Mbaud, low-power mode off
+#   Access   bluetooth/init.q20.bluetooth.rc (chown of the UART and rfkill, address file),
+#            bluetooth/sepolicy/ (added by BoardConfig.mk)
+#   Address  bluetooth/q20-bt-addr.sh: the value of androidboot.btmacaddr when present (the HAL
+#            reads ro.boot.btmacaddr), otherwise a locally administered address made once on this
+#            phone. Properties: bluetooth/bluetooth.prop (added by BoardConfig.mk)
+#   A2DP     Bluetooth audio HAL 2.1 + audio.bluetooth.default (software SBC). Policy file: see the
+#            audio section below
+#   VINTF    manifest_bluetooth.xml (IBluetoothHci 1.0, IBluetoothAudioProvidersFactory 2.1), added
+#            by BoardConfig.mk
+Q20_WITH_BLUETOOTH ?= false
+ifeq ($(Q20_WITH_BLUETOOTH),true)
+PRODUCT_PACKAGES += \
+    android.hardware.bluetooth@1.0-impl \
+    android.hardware.bluetooth@1.0-service \
+    libbt-vendor
+PRODUCT_COPY_FILES += \
+    frameworks/native/data/etc/android.hardware.bluetooth.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.bluetooth.xml \
+    frameworks/native/data/etc/android.hardware.bluetooth_le.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.bluetooth_le.xml \
+    $(LOCAL_PATH)/bluetooth/bt_vendor.conf:$(TARGET_COPY_OUT_VENDOR)/etc/bluetooth/bt_vendor.conf \
+    $(LOCAL_PATH)/bluetooth/init.q20.bluetooth.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.q20.bluetooth.rc \
+    $(LOCAL_PATH)/bluetooth/q20-bt-addr.sh:$(TARGET_COPY_OUT_VENDOR)/bin/q20-bt-addr.sh
+# Bluetooth firmware patch file (.hcd) of the BCM4334, from the user's own phone like the Wi-Fi
+# files: same location, same check against wifi/proprietary-files-wifi.txt. Without it libbt brings
+# the chip up on its ROM firmware, unpatched ("vendor lib preload failed to open", hardware.c).
+#   $(Q20_WIFI_BLOBS)/vendor/firmware/BCM4334B0.hcd
+ifneq ($(wildcard $(Q20_WIFI_BLOBS)/vendor/firmware/BCM4334B0.hcd),)
+PRODUCT_COPY_FILES += \
+    $(Q20_WIFI_BLOBS)/vendor/firmware/BCM4334B0.hcd:$(TARGET_COPY_OUT_VENDOR)/firmware/BCM4334B0.hcd
+else
+$(warning Q20: no Bluetooth patch file at $(Q20_WIFI_BLOBS)/vendor/firmware/BCM4334B0.hcd. Run install-device-tree.sh first)
+endif
+# Time limit for HCI start-up (power, patch download, address write). Past the default 2900 ms the
+# Bluetooth process aborts (system/bt hci/src/hci_layer.cc). 8 seconds also covers trials at a low
+# baud rate (at 115200 the download alone takes about 5 seconds).
+# The bluetooth_prop context cannot be written by vendor_init, so the value goes to /system/build.prop.
+PRODUCT_SYSTEM_PROPERTIES += \
+    bluetooth.enable_timeout_ms=8000
+# A2DP: the AOSP default path. The audio HAL service also registers Bluetooth audio HAL 2.1
+# (hardware/interfaces/audio/common/all-versions/default/service/service.cpp) and the stack looks
+# that HAL up in the VINTF manifest (system/bt audio_hal_interface/hal_version_manager.h). No new
+# SELinux allow rule is needed (the hwservice is labelled hal_audio_hwservice and bluetooth is a
+# hal_audio client: system/sepolicy private/hwservice_contexts, private/bluetooth.te).
+PRODUCT_PACKAGES += \
+    android.hardware.bluetooth.audio@2.1-impl \
+    audio.bluetooth.default
+else
+# Without the HAL, remove the feature declaration so that BluetoothService does not start (see the
+# head of configs/q20-no-bluetooth.xml). handheld_core_hardware.xml declares
+# android.hardware.bluetooth, so leaving the feature file out is not enough.
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/configs/q20-no-bluetooth.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/q20-no-bluetooth.xml
+endif
+
+# ---------------------------------------------------------------------------
+# Audio
+# ---------------------------------------------------------------------------
+# stub : AOSP's audio.primary.default (no sound). Enough for audioserver and the system UI to come
+#        up. Default.
+# caf  : audio.primary.msm8960 from hardware/qcom-caf/msm8960/audio + ACDB blobs [flo][htc].
+#        Needs kernel ASoC first (msm8960 machine driver + WCD9310 + LPASS loading) and a
+#        mixer_paths.xml. Not working yet.
+Q20_AUDIO_HAL ?= stub
+
+PRODUCT_PACKAGES += \
+    android.hardware.audio@6.0-impl \
+    android.hardware.audio.effect@6.0-impl \
+    android.hardware.audio.service \
+    audio.r_submix.default \
+    audio.usb.default \
+    libaudio-resampler
+
+ifeq ($(Q20_AUDIO_HAL),caf)
+PRODUCT_PACKAGES += \
+    audio.primary.msm8960
+# TODO: audio/mixer_paths.xml, audio/audio_platform_info.xml, audio/audio_policy_configuration.xml.
+#   To combine with Q20_WITH_BLUETOOTH=true, that policy file must also xi:include
+#   bluetooth_audio_policy_configuration.xml.
+else
+PRODUCT_PACKAGES += \
+    audio.primary.default
+ifeq ($(Q20_WITH_BLUETOOTH),true)
+# Top-level policy with the Bluetooth audio module "bluetooth" (audio.bluetooth.default: A2DP)
+# added. It differs from the generic file by one xi:include line.
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/bluetooth/audio_policy_configuration_bt.xml:$(TARGET_COPY_OUT_VENDOR)/etc/audio_policy_configuration.xml \
+    frameworks/av/services/audiopolicy/config/bluetooth_audio_policy_configuration.xml:$(TARGET_COPY_OUT_VENDOR)/etc/bluetooth_audio_policy_configuration.xml
+else
+PRODUCT_COPY_FILES += \
+    frameworks/av/services/audiopolicy/config/audio_policy_configuration_generic.xml:$(TARGET_COPY_OUT_VENDOR)/etc/audio_policy_configuration.xml
+endif
+PRODUCT_COPY_FILES += \
+    frameworks/av/services/audiopolicy/config/primary_audio_policy_configuration.xml:$(TARGET_COPY_OUT_VENDOR)/etc/primary_audio_policy_configuration.xml
+endif
+
+# surround_sound_configuration_5_0.xml is xi:included by audio_policy_configuration_generic.xml.
+# Without the file libxml's XInclude processing fails, the policy engine reads no volume curve at
+# all (EngineConfig.cpp parseLegacyVolumeFile) and every stream gets the volume range 0…0
+# (seen on the device as "Min 0 Max 0" in dumpsys audio).
+PRODUCT_COPY_FILES += \
+    frameworks/av/services/audiopolicy/config/surround_sound_configuration_5_0.xml:$(TARGET_COPY_OUT_VENDOR)/etc/surround_sound_configuration_5_0.xml \
+    frameworks/av/services/audiopolicy/config/audio_policy_volumes.xml:$(TARGET_COPY_OUT_VENDOR)/etc/audio_policy_volumes.xml \
+    frameworks/av/services/audiopolicy/config/default_volume_tables.xml:$(TARGET_COPY_OUT_VENDOR)/etc/default_volume_tables.xml \
+    frameworks/av/services/audiopolicy/config/r_submix_audio_policy_configuration.xml:$(TARGET_COPY_OUT_VENDOR)/etc/r_submix_audio_policy_configuration.xml \
+    frameworks/av/services/audiopolicy/config/usb_audio_policy_configuration.xml:$(TARGET_COPY_OUT_VENDOR)/etc/usb_audio_policy_configuration.xml \
+    frameworks/av/media/libeffects/data/audio_effects.xml:$(TARGET_COPY_OUT_VENDOR)/etc/audio_effects.xml
+
+# ---------------------------------------------------------------------------
+# Media: software codecs only (Codec2 swcodec APEX + the Google OMX lists). VIDC hardware codecs
+# are left for later.
+# ---------------------------------------------------------------------------
+PRODUCT_COPY_FILES += \
+    frameworks/av/media/libstagefright/data/media_codecs_google_audio.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_codecs_google_audio.xml \
+    frameworks/av/media/libstagefright/data/media_codecs_google_video_le.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_codecs_google_video_le.xml \
+    $(LOCAL_PATH)/configs/media_codecs.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_codecs.xml
+# To enable hardware codecs ([flo][htc]): libOmxVdec libOmxVenc libOmxCore libstagefrighthw
+#   libc2dcolorconvert, the android.hardware.media.omx manifest entry, debug.stagefright.ccodec=0
+#   and the VIDC firmware in /vendor/firmware.
+# Reference trees needed extra seccomp policy on 3.4: [flo] seccomp_policy/mediaextractor.policy,
+#   [klte] seccomp/mediacodec.policy. Take them if a media process dies with SIGSYS.
+
+# ---------------------------------------------------------------------------
+# DRM: clearkey only (software). No Widevine.
+# ---------------------------------------------------------------------------
+PRODUCT_PACKAGES += \
+    android.hardware.drm@1.4-service.clearkey
+
+# ---------------------------------------------------------------------------
+# Google Play services: MindTheGapps 12.1.0 arm
+# ---------------------------------------------------------------------------
+# Off by default: Google apps are not in the repository and not in a default image. To add them,
+# run install-device-tree.sh with BB2DROID_GAPPS_ZIP naming a package you supply (it checks the zip
+# against its sha256, unpacks it to vendor/q20-gapps/ in the source tree and puts gapps/q20-gapps.mk
+# and Android.mk next to it), then build with Q20_WITH_GMS=true. With the switch on and the
+# fragment missing the build goes on without GMS (a warning only).
+# The set is chosen with Q20_GMS_SET=core (default) | full.
+Q20_WITH_GMS ?= false
+ifeq ($(Q20_WITH_GMS),true)
+ifneq ($(wildcard vendor/q20-gapps/q20-gapps.mk),)
+$(call inherit-product, vendor/q20-gapps/q20-gapps.mk)
+else
+$(warning Q20: vendor/q20-gapps/q20-gapps.mk is missing. Run install-device-tree.sh first (building without GMS))
+endif
+endif
+
+# ---------------------------------------------------------------------------
+# Dialer. The phone is Wi-Fi only for now: no telephony (no RIL, config_voice_capable=false).
+# One app, the LineageOS Dialer, is added so that the default action of the call key, dial
+# (q20-keys.sh), has a screen to open. TeleService and Telecom are already in aosp_base. The product
+# as a whole is not switched to a telephony product (Q20_WITH_TELEPHONY=true, lineage_classic.mk).
+# ---------------------------------------------------------------------------
+Q20_WITH_DIALER ?= true
+ifeq ($(Q20_WITH_DIALER),true)
+ifneq ($(Q20_WITH_TELEPHONY),true)
+PRODUCT_PACKAGES += \
+    Dialer
+endif
+endif
+
+# ---------------------------------------------------------------------------
+# HALs that depend on kernel drivers
+# ---------------------------------------------------------------------------
+# Lights (LM3585 backlight + PM8922 RGB). Shipped by default: with q20_bl=on on its command line
+#   the kernel provides /sys/class/leds/lcd-backlight/brightness (0–255). Without that node the HAL
+#   does not die; only its writes fail.
+#   [flo]: android.hardware.light@2.0-impl android.hardware.light@2.0-service lights.msm8960
+#   lights.msm8960 (hardware/qcom-caf/msm8960/display/liblight) writes
+#   /sys/class/leds/lcd-backlight, red, green and blue. With the kernel LEDs named that way no new
+#   HAL is needed.
+#   Composer 2.1 has no brightness control, so 12L sets the backlight through the lights HAL.
+#   Without the HAL the brightness is fixed.
+Q20_WITH_LIGHTS ?= true
+ifeq ($(Q20_WITH_LIGHTS),true)
+PRODUCT_PACKAGES += \
+    android.hardware.light@2.0-impl \
+    android.hardware.light@2.0-service \
+    lights.msm8960
+# BoardConfig.mk adds the VINTF fragment manifest_lights.xml under the same switch.
+endif
+
+# Vibrator (PM8922 VIB_DRV; timed_output "vibrator" from the kernel's board-q20-vib.c).
+#   The node exists only with q20_vib=on on the kernel command line. Without it the HAL service
+#   starts but on() fails (no vibration, nothing else).
+#   Q20_VIBRATOR_HAL := lineage (default) hardware/lineage/interfaces/vibrator/1.0-lineage:
+#       /sys/devices/virtual/timed_output/vibrator/{enable,vtg_level,vtg_min,vtg_max}. Has strength
+#       control (setAmplitude) and the CLICK effect. The kernel reports vtg_min 25 and vtg_max 30
+#       (units of 100 mV: 2.5–3.0 V). The executable label (hal_vibrator_default_exec) and the
+#       sysfs label (sysfs_vibrator) are in device/lineage/sepolicy/common.
+#   Q20_VIBRATOR_HAL := aosp  [htc]: android.hardware.vibrator@1.0-impl + -service +
+#       vibrator.default (libhardware): uses only /sys/class/timed_output/vibrator/enable (or
+#       /sys/class/leds/vibrator when that is missing). No strength control. Without the node the
+#       HAL cannot open and the service is not registered (Android sees no vibrator).
+#   The AIDL default implementation of 12L AOSP (android.hardware.vibrator-service.example) is an
+#   example that drives no hardware, so it is not used.
+Q20_WITH_VIBRATOR ?= true
+Q20_VIBRATOR_HAL ?= lineage
+ifeq ($(Q20_WITH_VIBRATOR),true)
+ifeq ($(Q20_VIBRATOR_HAL),aosp)
+PRODUCT_PACKAGES += \
+    android.hardware.vibrator@1.0-impl \
+    android.hardware.vibrator@1.0-service \
+    vibrator.default
+else
+PRODUCT_PACKAGES += \
+    android.hardware.vibrator@1.0-service.lineage
+endif
+# BoardConfig.mk adds the VINTF fragment manifest_vibrator.xml (HIDL 1.0 IVibrator/default, the
+# same for both implementations) under the same switch.
+endif
+
+# Sensors (GSBI12 I2C: LIS3DSH accelerometer, AMI306 magnetometer, RPR-0400 light and proximity;
+# the gyroscope chip is not identified).
+#   The input devices (q20-accel, q20-gyro, q20-mag, q20-light, q20-prox) exist only with
+#   q20_sensors=on on the kernel command line. Without it the HAL opens with an empty list and the
+#   service runs (there are just no sensors). The holster switch q20-hall is not a sensor: it is the
+#   SW_LID of InputReader.
+#   sensors.q20 (sensors/): our own libhardware HAL (device API 1_3) reading evdev. Why DASH was not
+#     imported is explained at the top of sensors.c.
+#   android.hardware.sensors@1.0-impl/-service: AOSP's HIDL 1.0 passthrough wrapper. The 12L
+#     SensorService accepts 1.0.
+#   init.q20-sensors.rc: overrides the service to add the input group (/dev/input/event* is
+#     root:input 0660) and creates /data/vendor/sensors (magnetometer calibration). It pairs with
+#     the sensor lines of ueventd.classic.rc (enable, poll_delay → system).
+#     Security weakening: the sensor service (uid system) can also read the keyboard and touch
+#     evdev nodes (see the head of that file).
+#   overlay-sensors/: rotation, automatic brightness, sleep in the holster. It must come before
+#     overlay/ to win (earlier entries of the list take priority; see the head of its config.xml).
+#   Feature declarations: add android.hardware.sensor.gyroscope.xml once the gyroscope chip is
+#     confirmed (the chip at 0x69 is believed to be an MPU-3050 that BB10 left asleep, so WHO_AM_I
+#     read 0; the dmesg of a q20_sensors=on boot settles it).
+#   BoardConfig.mk adds the VINTF fragment manifest_sensors.xml and the property file sensors.prop
+#   (ro.hardware.sensors=q20) under the same switch.
+Q20_WITH_SENSORS ?= true
+ifeq ($(Q20_WITH_SENSORS),true)
+PRODUCT_PACKAGES += \
+    android.hardware.sensors@1.0-impl \
+    android.hardware.sensors@1.0-service \
+    sensors.q20
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/rootdir/etc/init.q20-sensors.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.q20-sensors.rc \
+    frameworks/native/data/etc/android.hardware.sensor.accelerometer.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.sensor.accelerometer.xml \
+    frameworks/native/data/etc/android.hardware.sensor.compass.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.sensor.compass.xml \
+    frameworks/native/data/etc/android.hardware.sensor.light.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.sensor.light.xml \
+    frameworks/native/data/etc/android.hardware.sensor.proximity.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.sensor.proximity.xml
+DEVICE_PACKAGE_OVERLAYS := $(LOCAL_PATH)/overlay-sensors $(DEVICE_PACKAGE_OVERLAYS)
+endif
+
+# Lineage Health (charging control): there is no vendor.lineage.health HAL, so the feature
+#   declaration org.lineageos.health is removed. With the declaration but no service, LineageParts
+#   crashes with "Unable to get HealthInterfaceService". Details at the head of that file.
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/configs/q20-no-lineage-health.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/q20-no-lineage-health.xml
+
+# Power HAL: [flo][htc][klte] use android.hardware.power-service-qti +
+#   android.hardware.power.stats@1.0-service.mock. Not included. The cpufreq governor and the input
+#   boost are left at fixed values in init.classic.rc.
+# Thermal: the kernel's msm_thermal and tsens do the protecting. No Thermal HAL.
+# Memtrack: memtrack.msm8960, with the Adreno graphics fragment (graphics/).
+
+# ---------------------------------------------------------------------------
+# ZRAM (together with zramsize in the fstab)
+# ---------------------------------------------------------------------------
+# The size is provisional until measured. [flo] has no zram in its fstab, [blue] uses 768 MiB (with
+# 1 GiB of RAM), [klte] uses swapon_all.

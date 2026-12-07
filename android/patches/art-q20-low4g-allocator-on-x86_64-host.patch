@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Use the ART low-4GB allocator on x86_64 Linux hosts
+
+On an x86_64 Linux host MemMap asks the kernel for low memory with
+MAP_32BIT. Under Rosetta (amd64 containers on Apple Silicon) that flag
+is ignored and mmap returns addresses near 0x7fff'f000'0000. A 64-bit
+host dex2oat compiling for a 32-bit target then stores such a pointer
+in a 32-bit field and aborts while creating the runtime:
+
+  dex2oatd F casts.h:110] Check failed: ... dchecked_integral_cast
+  failed for 140737395695680 (would be 4202307648)
+    art::ArtMethod::SetDataPtrSize
+    art::ArtMethod::SetImtConflictTable
+    art::Runtime::CreateImtConflictMethod
+
+Hinted mmap and msync probing behave normally under Rosetta, so use
+the linear-scan allocator that aarch64 and macOS hosts already use.
+Android targets (__ANDROID__) are unchanged; a 32-bit target does not
+reach this code at all. The line count of the header is kept so that
+compiler caches still hit for unaffected translation units.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ libartbase/base/mem_map.h | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+0
+0
+diff --git a/libartbase/base/mem_map.h b/libartbase/base/mem_map.h
+index 4c41388..030780f 100644
+--- a/libartbase/base/mem_map.h
++++ b/libartbase/base/mem_map.h
+@@ -29,7 +29,7 @@
+ 
+ namespace art {
+ 
+-#if defined(__LP64__) && !defined(__Fuchsia__) && (defined(__aarch64__) || defined(__APPLE__))
++#if defined(__LP64__) && !defined(__Fuchsia__) && (defined(__aarch64__) || defined(__APPLE__) || (defined(__x86_64__) && !defined(__ANDROID__)))
+ #define USE_ART_LOW_4G_ALLOCATOR 1
+ #else
+ #if defined(__LP64__) && !defined(__Fuchsia__) && !defined(__x86_64__)
+-- 
+2.34.1
+

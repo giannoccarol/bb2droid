@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): Bluetooth properties (/vendor/build.prop). BoardConfig.mk adds this file
+# to TARGET_VENDOR_PROP only with Q20_WITH_BLUETOOTH=true. Why not PRODUCT_VENDOR_PROPERTIES: as in
+# "Properties" of gfx-sw.mk (this tree has no BOARD_PROPERTY_OVERRIDES_SPLIT_ENABLED, so that
+# variable goes to /system/build.prop).
+# Properties placed here must have a context vendor_init may write (system/sepolicy public/vendor_init.te).
+
+# Bluetooth address file. The HAL looks at it first (bluetooth_address.cc). Its content is set by
+# q20-bt-addr.sh, called from init.q20.bluetooth.rc: with androidboot.btmacaddr on the kernel
+# command line the file is removed so that the HAL reads ro.boot.btmacaddr; otherwise a locally
+# administered address made on this phone is written. Context exported_bluetooth_prop.
+ro.bt.bdaddr_path=/data/vendor/bluetooth/bdaddr
+
+# A2DP goes through Bluetooth audio HAL 2.1 (android.hardware.bluetooth.audio@2.1-impl, inside the
+# audio HAL service) and audio.bluetooth.default.
+# With true the stack does not use this HAL and takes the old UIPC path (audio.a2dp.default)
+# (system/bt audio_hal_interface/a2dp_encoding.cc, btif/src/btif_a2dp_source.cc).
+# Context bluetooth_audio_hal_prop.
+persist.bluetooth.bluetooth_audio_hal.disabled=false

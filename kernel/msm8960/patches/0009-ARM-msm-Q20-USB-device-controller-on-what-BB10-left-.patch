@@ -1,0 +1,570 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: USB device controller on what BB10 left
+ running
+
+CONFIG_Q20_USB registers msm_otg, the ChipIdea device controller
+(msm_hsusb) and the Android gadget for the BlackBerry Classic while the
+board still has no RPM, clock or PMIC driver:
+
+ - the four clocks msm_otg asks for are dummy clocks, so the USB clocks
+   keep running as BB10 programmed them and are never reset or gated;
+ - HSUSB_3p3, HSUSB_1p8 and HSUSB_VDDCX are regulators that only remember
+   what they were asked for: no RPM request is sent;
+ - the CXO buffer vote (msm_xo_*) would be an RPM request too.  msm_otg.c
+   is not modified; drivers/usb/otg/Makefile force-includes
+   mach/q20_usb_shim.h into msm_otg.o, which renames those calls to
+   no-ops in board-q20-usb.c;
+ - msm_otg runs in OTG_PMIC_CONTROL mode, peripheral only.  The same shim
+   hands its VBUS notifier to the board file, which reports VBUS present
+   (board_q20_usb.vbus, also writable at run time) in place of the PM8921
+   charger driver that is not there.
+
+The platform data follows msm_otg_pdata and android_usb_device in
+arch/arm/mach-msm/board-8960.c of this tree (LineageOS
+android_kernel_sony_msm8x60, lineage-18.1, e52cfeafb72d); nothing is
+taken from another tree.  PHY tuning is ULPI 0x80-0x83 = 0x44 0x3B 0x34
+0x13, the values BB10 uses on this board.  No charger register is
+written: PM8921_CHARGER is off and the option depends on that.
+q20_usb=off on the command line registers nothing.
+
+The option depends on INITRAMFS_SOURCE="", so it does not exist for
+q20_defconfig, which builds a minimal /init in: not even a line in
+.config (which CONFIG_IKCONFIG embeds in the image).  Nothing here is
+compiled there and msm_otg.o is built exactly as before; the q20_defconfig
+zImage is bit for bit the same with and without this patch.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/Kconfig                     |  35 ++-
+ arch/arm/mach-msm/Makefile                    |   2 +
+ arch/arm/mach-msm/board-q20-usb.c             | 392 ++++++++++++++++++++++++++
+ arch/arm/mach-msm/include/mach/q20_usb_shim.h |  45 +++
+ drivers/usb/otg/Makefile                      |   3 +
+ 5 files changed, 472 insertions(+), 5 deletions(-)
+ create mode 100644 arch/arm/mach-msm/board-q20-usb.c
+ create mode 100644 arch/arm/mach-msm/include/mach/q20_usb_shim.h
+
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index 8cfc4f0..0b92c68 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1071,11 +1071,36 @@ config Q20_BREADCRUMB_PHYS
+ 	  See mach/q20_breadcrumb.h.
+ 
+ config Q20_USB
+-	bool "Q20: USB device controller (not implemented)"
+-	depends on BROKEN
+-	help
+-	  Placeholder.  USB needs the RPM, XO, clock and HSUSB regulator
+-	  bring-up that this board deliberately leaves out.
++	bool "Q20: USB device controller on the clocks and rails BB10 left on"
++	depends on INITRAMFS_SOURCE=""
++	depends on USB_MSM_OTG && USB_CI13XXX_MSM && USB_G_ANDROID
++	depends on REGULATOR && !REGULATOR_DUMMY && MSM_XO
++	depends on !PM8921_CHARGER
++	help
++	  Registers msm_otg, the ChipIdea device controller and the Android
++	  gadget (adb through FunctionFS, ACM, RNDIS, MTP) without an RPM,
++	  clock or PMIC driver: the USB clocks are dummies, the PHY rails are
++	  regulators that program nothing, the CXO vote is a no-op and VBUS
++	  is reported by the board file.  It relies on BB10 having had USB
++	  up at the handoff.  See arch/arm/mach-msm/board-q20-usb.c.
++
++	  With it off no USB device is registered and the drivers never
++	  touch the hardware.  The option is hidden while the minimal
++	  initramfs of q20_defconfig is built in, so that configuration is
++	  not changed by it in any way, .config included.
++
++config Q20_STAY_AWAKE
++	bool "Q20: never suspend (hold a wakelock for ever)"
++	depends on INITRAMFS_SOURCE=""
++	depends on SUSPEND && HAS_WAKELOCK
++	help
++	  Android suspends the system whenever it holds no wakelock.  On this
++	  board that would run the MSM8960 suspend path with the SPM, RPM and
++	  TrustZone state BB10 left behind.  With this option the board holds
++	  a wakelock from boot and refuses PM_SUSPEND_PREPARE, so that path
++	  is never taken.  q20_suspend=allow on the command line turns it
++	  off.  See arch/arm/mach-msm/board-q20-awake.c.  Hidden while the
++	  q20_defconfig initramfs is built in, like Q20_USB.
+ 
+ endif
+ 
+diff --git a/arch/arm/mach-msm/Makefile b/arch/arm/mach-msm/Makefile
+index fbc2ab1..99dc890 100644
+--- a/arch/arm/mach-msm/Makefile
++++ b/arch/arm/mach-msm/Makefile
+@@ -334,6 +334,8 @@ obj-$(CONFIG_MACH_VISKAN_HUASHAN) += board-viskan_huashan-camera.o
+ 
+ #BlackBerry Classic (Q20)
+ obj-$(CONFIG_MACH_BB_CLASSIC) += board-q20.o
++obj-$(CONFIG_Q20_USB) += board-q20-usb.o
++obj-$(CONFIG_Q20_STAY_AWAKE) += board-q20-awake.o
+ 
+ CFLAGS_msm_vibrator.o += -Idrivers/staging/android
+ CFLAGS_board-9615.o += -Idrivers/usb/gadget
+diff --git a/arch/arm/mach-msm/board-q20-usb.c b/arch/arm/mach-msm/board-q20-usb.c
+new file mode 100644
+index 0000000..6dfcc03
+--- /dev/null
++++ b/arch/arm/mach-msm/board-q20-usb.c
+@@ -0,0 +1,392 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): USB device controller (CONFIG_Q20_USB).
++ *
++ * The board has no RPM, clock or PMIC driver, and this file does not add
++ * one.  It registers the HS-USB OTG transceiver (msm_otg), the ChipIdea
++ * device controller (msm_hsusb, ci13xxx_msm) and the Android gadget on top
++ * of what BB10 left running:
++ *
++ *   clocks	usb_hs1_xcvr_clk, usb_hs1_p_clk, the DFAB vote and the PHY
++ *		reset are dummy clocks.  Nothing is switched on, off, reset or
++ *		re-rated; the USB clocks keep running as BB10 programmed them
++ *		(60 MHz transceiver clock).
++ *   rails	HSUSB_3p3 (PM8921 L3, 3.075 V), HSUSB_1p8 (L4) and HSUSB_VDDCX
++ *		(S3) are regulators that only remember what they were asked
++ *		for.  No RPM request is sent, so BB10's votes stay as they are.
++ *   CXO	the XO buffer vote is a no-op (mach/q20_usb_shim.h).
++ *   VBUS	there is no PMIC driver, hence no USBIN_VALID interrupt.  The
++ *		transceiver runs in OTG_PMIC_CONTROL mode like every MSM8960
++ *		board, and this file plays the charger driver's part: it tells
++ *		msm_otg that VBUS is present (see "vbus" below).
++ *
++ * So the only hardware this touches is the HS-USB core at 0x12500000 and,
++ * through its ULPI viewport, the integrated PHY.  It works only if BB10 had
++ * USB up (cable in, device enumerated) at the moment of the handoff;
++ * otherwise the interface clock may be gated and the first register access
++ * faults.  It does not, and cannot, change any charger setting: the PM8921
++ * charger keeps whatever input current limit BB10 programmed, and the
++ * charger notifications msm_otg sends after charger detection end in the
++ * !CONFIG_PM8921_CHARGER stubs.
++ *
++ * PHY tuning (ULPI 0x80-0x83) is the set BB10 uses on this board.
++ *
++ * Kernel command line:
++ *   q20_usb=off		register nothing
++ *   board_q20_usb.vbus=0	start with "no VBUS"; later
++ *				/sys/module/board_q20_usb/parameters/vbus
++ *				(0 or 1) plays cable out / cable in
++ */
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/module.h>
++#include <linux/moduleparam.h>
++#include <linux/platform_device.h>
++#include <linux/clkdev.h>
++#include <linux/mutex.h>
++#include <linux/string.h>
++#include <linux/sizes.h>
++#include <linux/regulator/driver.h>
++#include <linux/regulator/machine.h>
++#include <linux/usb/msm_hsusb.h>
++#include <linux/usb/android.h>
++
++#include <asm/mach-types.h>
++
++#include <mach/clk-provider.h>
++#include <mach/irqs.h>
++
++#define Q20_USB_SHIM_DECLARE_ONLY
++#include <mach/q20_usb_shim.h>
++
++/* HS-USB core 1 (ChipIdea), same block as MSM8960_HSUSB_PHYS in devices-8960.c */
++#define Q20_HSUSB_PHYS		0x12500000
++#define Q20_HSUSB_SIZE		SZ_4K
++
++static bool q20_usb_enabled = true;
++
++static int __init q20_usb_setup(char *p)
++{
++	if (!p)
++		return -EINVAL;
++	if (!strcmp(p, "off"))
++		q20_usb_enabled = false;
++	else if (!strcmp(p, "on"))
++		q20_usb_enabled = true;
++	else
++		return -EINVAL;
++	return 0;
++}
++early_param("q20_usb", q20_usb_setup);
++
++/* ------------------------------------------------------------------ */
++/* CXO buffer vote: nothing to do, BB10's vote stands                  */
++/* ------------------------------------------------------------------ */
++static int q20_usb_xo_token;
++
++struct msm_xo_voter *q20_usb_xo_get(enum msm_xo_ids xo_id, const char *voter)
++{
++	return (struct msm_xo_voter *)&q20_usb_xo_token;
++}
++
++void q20_usb_xo_put(struct msm_xo_voter *xo_voter)
++{
++}
++
++int q20_usb_xo_mode_vote(struct msm_xo_voter *xo_voter,
++			 enum msm_xo_modes xo_mode)
++{
++	return 0;
++}
++
++/* ------------------------------------------------------------------ */
++/* VBUS: stands in for the PM8921 charger's USBIN_VALID notification   */
++/* ------------------------------------------------------------------ */
++static DEFINE_MUTEX(q20_usb_vbus_lock);
++static void (*q20_usb_vbus_notify)(int online);
++static int q20_usb_vbus = 1;
++
++/*
++ * msm_otg calls this from its probe.  Its first notification only records
++ * the state and releases the state machine; later ones run it.
++ */
++int q20_usb_register_vbus_sn(void (*callback)(int))
++{
++	mutex_lock(&q20_usb_vbus_lock);
++	q20_usb_vbus_notify = callback;
++	if (callback)
++		callback(q20_usb_vbus);
++	mutex_unlock(&q20_usb_vbus_lock);
++	return 0;
++}
++
++void q20_usb_unregister_vbus_sn(void (*callback)(int))
++{
++	mutex_lock(&q20_usb_vbus_lock);
++	q20_usb_vbus_notify = NULL;
++	mutex_unlock(&q20_usb_vbus_lock);
++}
++
++static int q20_usb_vbus_set(const char *val, const struct kernel_param *kp)
++{
++	int v, ret;
++
++	ret = kstrtoint(val, 0, &v);
++	if (ret)
++		return ret;
++	mutex_lock(&q20_usb_vbus_lock);
++	q20_usb_vbus = !!v;
++	if (q20_usb_vbus_notify)
++		q20_usb_vbus_notify(q20_usb_vbus);
++	mutex_unlock(&q20_usb_vbus_lock);
++	return 0;
++}
++
++static struct kernel_param_ops q20_usb_vbus_ops = {
++	.set = q20_usb_vbus_set,
++	.get = param_get_int,
++};
++module_param_cb(vbus, &q20_usb_vbus_ops, &q20_usb_vbus, 0644);
++
++/* ------------------------------------------------------------------ */
++/* Rails: remembered, never programmed                                 */
++/* ------------------------------------------------------------------ */
++struct q20_usb_rail {
++	int uV;
++	bool on;
++	struct regulator_desc desc;
++	struct regulator_consumer_supply supply;
++	struct regulator_init_data init;
++};
++
++static int q20_usb_rail_set_voltage(struct regulator_dev *rdev, int min_uV,
++				    int max_uV, unsigned *selector)
++{
++	struct q20_usb_rail *rail = rdev_get_drvdata(rdev);
++
++	rail->uV = min_uV;
++	*selector = 0;
++	return 0;
++}
++
++static int q20_usb_rail_get_voltage(struct regulator_dev *rdev)
++{
++	struct q20_usb_rail *rail = rdev_get_drvdata(rdev);
++
++	return rail->uV;
++}
++
++static int q20_usb_rail_enable(struct regulator_dev *rdev)
++{
++	struct q20_usb_rail *rail = rdev_get_drvdata(rdev);
++
++	rail->on = true;
++	return 0;
++}
++
++static int q20_usb_rail_disable(struct regulator_dev *rdev)
++{
++	struct q20_usb_rail *rail = rdev_get_drvdata(rdev);
++
++	rail->on = false;
++	return 0;
++}
++
++static int q20_usb_rail_is_enabled(struct regulator_dev *rdev)
++{
++	struct q20_usb_rail *rail = rdev_get_drvdata(rdev);
++
++	return rail->on;
++}
++
++static struct regulator_ops q20_usb_rail_ops = {
++	.set_voltage = q20_usb_rail_set_voltage,
++	.get_voltage = q20_usb_rail_get_voltage,
++	.enable = q20_usb_rail_enable,
++	.disable = q20_usb_rail_disable,
++	.is_enabled = q20_usb_rail_is_enabled,
++};
++
++/*
++ * No REGULATOR_CHANGE_DRMS: regulator_set_optimum_mode() then reports
++ * success without doing anything, which is what msm_otg needs.
++ */
++#define Q20_USB_RAIL(_name, _supply, _uV)				\
++	{								\
++		.uV = _uV,						\
++		.desc = {						\
++			.name = _name,					\
++			.ops = &q20_usb_rail_ops,			\
++			.type = REGULATOR_VOLTAGE,			\
++			.owner = THIS_MODULE,				\
++		},							\
++		.supply = REGULATOR_SUPPLY(_supply, "msm_otg"),		\
++		.init = {						\
++			.constraints = {				\
++				.name = _name,				\
++				.min_uV = 0,				\
++				.max_uV = 3300000,			\
++				.valid_ops_mask = REGULATOR_CHANGE_VOLTAGE | \
++						  REGULATOR_CHANGE_STATUS, \
++			},						\
++			.num_consumer_supplies = 1,			\
++		},							\
++	}
++
++static struct q20_usb_rail q20_usb_rails[] = {
++	Q20_USB_RAIL("q20_usb_l3_3p075", "HSUSB_3p3", 3075000),
++	Q20_USB_RAIL("q20_usb_l4_1p8", "HSUSB_1p8", 1800000),
++	Q20_USB_RAIL("q20_usb_s3_vddcx", "HSUSB_VDDCX", 1050000),
++};
++
++static struct platform_device q20_usb_rails_device = {
++	.name = "q20-usb-rails",
++	.id = -1,
++};
++
++/* ------------------------------------------------------------------ */
++/* Clocks: all dummies                                                 */
++/* ------------------------------------------------------------------ */
++static struct clk_lookup q20_usb_clocks[] = {
++	CLK_DUMMY("core_clk", NULL, "msm_otg", 0),
++	CLK_DUMMY("iface_clk", NULL, "msm_otg", 0),
++	CLK_DUMMY("alt_core_clk", NULL, "msm_otg", 0),
++	CLK_DUMMY("phy_clk", NULL, "msm_otg", 0),
++};
++
++/* ------------------------------------------------------------------ */
++/* Devices                                                             */
++/* ------------------------------------------------------------------ */
++/* <value>, <ULPI register> pairs; the values BB10 writes on this board. */
++static int q20_usb_phy_init_seq[] = {
++	0x44, 0x80,
++	0x3B, 0x81,
++	0x34, 0x82,
++	0x13, 0x83,
++	-1
++};
++
++/*
++ * Peripheral only.  No pmic_id_irq (no PMIC driver), no vbus_power (the
++ * OTG 5 V switch on GPIO 98 is left alone), no bus scaling client (no bus
++ * fabric is registered), no MPM pin.
++ */
++static struct msm_otg_platform_data q20_usb_otg_pdata = {
++	.mode = USB_PERIPHERAL,
++	.otg_control = OTG_PMIC_CONTROL,
++	.phy_type = SNPS_28NM_INTEGRATED_PHY,
++	.phy_init_seq = q20_usb_phy_init_seq,
++};
++
++static struct resource q20_usb_otg_resources[] = {
++	{
++		.start = Q20_HSUSB_PHYS,
++		.end = Q20_HSUSB_PHYS + Q20_HSUSB_SIZE - 1,
++		.flags = IORESOURCE_MEM,
++	},
++	{
++		.start = USB1_HS_IRQ,
++		.end = USB1_HS_IRQ,
++		.flags = IORESOURCE_IRQ,
++	},
++};
++
++static struct platform_device q20_usb_otg_device = {
++	.name = "msm_otg",
++	.id = -1,
++	.num_resources = ARRAY_SIZE(q20_usb_otg_resources),
++	.resource = q20_usb_otg_resources,
++	.dev = {
++		.coherent_dma_mask = 0xffffffff,
++		.platform_data = &q20_usb_otg_pdata,
++	},
++};
++
++static struct resource q20_usb_udc_resources[] = {
++	{
++		.start = Q20_HSUSB_PHYS,
++		.end = Q20_HSUSB_PHYS + Q20_HSUSB_SIZE - 1,
++		.flags = IORESOURCE_MEM,
++	},
++	{
++		.start = USB1_HS_IRQ,
++		.end = USB1_HS_IRQ,
++		.flags = IORESOURCE_IRQ,
++	},
++};
++
++static struct platform_device q20_usb_udc_device = {
++	.name = "msm_hsusb",
++	.id = -1,
++	.num_resources = ARRAY_SIZE(q20_usb_udc_resources),
++	.resource = q20_usb_udc_resources,
++	.dev = {
++		.coherent_dma_mask = 0xffffffff,
++		.parent = &q20_usb_otg_device.dev,
++	},
++};
++
++static struct android_usb_platform_data q20_usb_android_pdata;
++
++static struct platform_device q20_usb_android_device = {
++	.name = "android_usb",
++	.id = -1,
++	.dev = {
++		.platform_data = &q20_usb_android_pdata,
++	},
++};
++
++static struct platform_device *q20_usb_devices[] __initdata = {
++	&q20_usb_otg_device,
++	&q20_usb_udc_device,
++	&q20_usb_android_device,
++};
++
++/*
++ * arch_initcall: after the regulator core (core_initcall) and before the
++ * msm_otg, ci13xxx_msm and android gadget drivers (device initcalls).
++ */
++static int __init q20_usb_init(void)
++{
++	struct regulator_dev *rdev;
++	int i, ret;
++
++	if (!machine_is_bb_classic())
++		return 0;
++	if (!q20_usb_enabled) {
++		pr_info("q20: usb: disabled on the command line\n");
++		return 0;
++	}
++
++	ret = platform_device_register(&q20_usb_rails_device);
++	if (ret) {
++		pr_err("q20: usb: rails device: %d\n", ret);
++		return 0;
++	}
++	for (i = 0; i < ARRAY_SIZE(q20_usb_rails); i++) {
++		struct q20_usb_rail *rail = &q20_usb_rails[i];
++
++		rail->init.consumer_supplies = &rail->supply;
++		rdev = regulator_register(&rail->desc,
++					  &q20_usb_rails_device.dev,
++					  &rail->init, rail, NULL);
++		if (IS_ERR(rdev)) {
++			pr_err("q20: usb: regulator %s: %ld\n",
++			       rail->desc.name, PTR_ERR(rdev));
++			return 0;
++		}
++	}
++
++	clkdev_add_table(q20_usb_clocks, ARRAY_SIZE(q20_usb_clocks));
++
++	ret = platform_add_devices(q20_usb_devices,
++				   ARRAY_SIZE(q20_usb_devices));
++	if (ret)
++		pr_err("q20: usb: devices: %d\n", ret);
++	else
++		pr_info("q20: usb: msm_otg + msm_hsusb + android_usb registered (clocks, rails and CXO as BB10 left them; vbus=%d)\n",
++			q20_usb_vbus);
++	return 0;
++}
++arch_initcall(q20_usb_init);
+diff --git a/arch/arm/mach-msm/include/mach/q20_usb_shim.h b/arch/arm/mach-msm/include/mach/q20_usb_shim.h
+new file mode 100644
+index 0000000..8b23ced
+--- /dev/null
++++ b/arch/arm/mach-msm/include/mach/q20_usb_shim.h
+@@ -0,0 +1,45 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): what drivers/usb/otg/msm_otg.c may not do on
++ * this board while there is no RPM, clock or PMIC driver (CONFIG_Q20_USB).
++ *
++ * drivers/usb/otg/Makefile force-includes this file into msm_otg.o, and
++ * only when CONFIG_Q20_USB=y, so msm_otg.c itself is not modified and a
++ * kernel built without the option is bit for bit what it was.
++ *
++ *  - msm_xo_get()/msm_xo_mode_vote()/msm_xo_put(): the real ones send a
++ *    CXO buffer request to the RPM.  This board never talks to the RPM (the
++ *    RPM driver is not even initialised), and the vote BB10 placed is still
++ *    in force.  They are renamed to no-ops in board-q20-usb.c.
++ *
++ *  - pm8921_charger_register_vbus_sn(): with OTG_PMIC_CONTROL msm_otg learns
++ *    about VBUS from the PM8921 charger driver.  There is no PMIC driver, so
++ *    board-q20-usb.c takes the callback and reports VBUS itself.
++ *
++ * The headers that declare the real functions are included first, so that
++ * their declarations (and the !CONFIG_PM8921_CHARGER stubs) keep their own
++ * names; only the calls in msm_otg.c are redirected.
++ */
++#ifndef __MACH_Q20_USB_SHIM_H
++#define __MACH_Q20_USB_SHIM_H
++
++#include <linux/mfd/pm8xxx/pm8921-charger.h>
++#include <mach/msm_xo.h>
++
++struct msm_xo_voter *q20_usb_xo_get(enum msm_xo_ids xo_id, const char *voter);
++void q20_usb_xo_put(struct msm_xo_voter *xo_voter);
++int q20_usb_xo_mode_vote(struct msm_xo_voter *xo_voter,
++			 enum msm_xo_modes xo_mode);
++int q20_usb_register_vbus_sn(void (*callback)(int));
++void q20_usb_unregister_vbus_sn(void (*callback)(int));
++
++#ifndef Q20_USB_SHIM_DECLARE_ONLY
++#define msm_xo_get			q20_usb_xo_get
++#define msm_xo_put			q20_usb_xo_put
++#define msm_xo_mode_vote		q20_usb_xo_mode_vote
++#define pm8921_charger_register_vbus_sn	q20_usb_register_vbus_sn
++#define pm8921_charger_unregister_vbus_sn q20_usb_unregister_vbus_sn
++#endif
++
++#endif
+diff --git a/drivers/usb/otg/Makefile b/drivers/usb/otg/Makefile
+index 5afb02e..a4a4207 100644
+--- a/drivers/usb/otg/Makefile
++++ b/drivers/usb/otg/Makefile
+@@ -19,6 +19,9 @@ obj-$(CONFIG_USB_ULPI)		+= ulpi.o
+ obj-$(CONFIG_USB_ULPI_VIEWPORT)	+= ulpi_viewport.o
+ obj-$(CONFIG_USB_MSM_OTG_72K)	+= msm72k_otg.o
+ obj-$(CONFIG_USB_MSM_OTG)	+= msm_otg.o
++ifeq ($(CONFIG_Q20_USB),y)
++CFLAGS_msm_otg.o		+= -include $(srctree)/arch/arm/mach-msm/include/mach/q20_usb_shim.h
++endif
+ obj-$(CONFIG_AB8500_USB)	+= ab8500-usb.o
+ fsl_usb2_otg-objs		:= fsl_otg.o otg_fsm.o
+ obj-$(CONFIG_FSL_USB2_OTG)	+= fsl_usb2_otg.o

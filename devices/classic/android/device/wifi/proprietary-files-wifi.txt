@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): Wi-Fi and Bluetooth firmware files that go into the vendor image. They come from the
+# user's own phone, cannot be redistributed and are never in the repository.
+# install-device-tree.sh checks each file against the sha256 listed here and copies it to
+# vendor/blackberry/q20/proprietary-wifi/ in the source tree.
+# Format: <relative path, the same in the source folder and in the image>|<sha256>
+#
+# vendor/etc/wifi/bcmdhd_sta.bin    Wi-Fi firmware of the BCM4334 for bcmdhd, station mode
+# vendor/etc/wifi/bcmdhd_apsta.bin  the same file under the name bcmdhd uses for access-point mode (the phone has no
+#                                   separate access-point image). For tethering, which is out of scope
+# vendor/etc/wifi/nvram_net.txt     Wi-Fi calibration (NVRAM) text. Its macaddr= line is a placeholder shared by all
+#                                   phones, not a per-phone value. On the phone "q20-boot.sh wifi-mac" uses a copy with
+#                                   only that line changed
+# vendor/firmware/BCM4334B0.hcd     Bluetooth firmware patch of the same chip. device.mk puts it in the image only with
+#                                   Q20_WITH_BLUETOOTH=true. libbt opens it by the name in bluetooth/bt_vendor.conf
+vendor/etc/wifi/bcmdhd_sta.bin|88b544951be2bbea9c50177ef8cb86480235301d1015e1e63ac14ddd4360b48a
+vendor/etc/wifi/bcmdhd_apsta.bin|88b544951be2bbea9c50177ef8cb86480235301d1015e1e63ac14ddd4360b48a
+vendor/etc/wifi/nvram_net.txt|87f76029ea4899fdf42819d473dad524ba968a509c17cff8f040a30c1c942225
+vendor/firmware/BCM4334B0.hcd|99856a92be72df50df6bf67a675073ed1a7eb950de1f2b5ef33fd6635db5d460

@@ -1,0 +1,460 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: ask the RPM for the multimedia fabric clock
+ (off by default)
+
+Measured on the device: mmfab, mdp_axi and gmem_axi run
+at 3.375 MHz, 27 MHz / 8, and the RPM's status page says MM_FABRIC_CLK 0.
+That is why a frame needs 77 ms to reach the panel and the GPU 44 ms to
+fill one: MDP and the GPU read and write memory through that bus.  A Linux
+for this SoC asks the RPM for the fabric's rate; this board asked nothing.
+
+With q20_mmfab=manual, echo mmfab <kHz> > /proc/q20_clk sends one request:
+MM_FABRIC_CLK, active set, as msm_rpm_set_exclusive_noirq() does, and
+polls the control page for the answer for 500 ms.  q20_mmfab=<kHz> sends
+it once at boot as well.  The line it logs has the RPM's status and the
+measured rate before and after.  No answer, or another answer than the one
+asked for, and nothing more is sent until the next boot.  Above 177780 kHz
+is refused.  rpm.c stays uninitialised: no interrupt handlers, no other
+resources, no voltage requests.
+
+Without q20_mmfab= the request and control pages and the IPC register are
+not mapped.  q20_defconfig and
+q20_android_defconfig do not compile this file.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/Kconfig             |   6 +-
+ arch/arm/mach-msm/board-q20-clkmeas.c | 311 ++++++++++++++++++++++++++++++++--
+ 2 files changed, 304 insertions(+), 13 deletions(-)
+
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index 829122b..9607515 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1309,8 +1309,10 @@ config Q20_CLK_MEASURE
+ 	  under them the way clock-8960.c's measure_clk does, and prints
+ 	  the registers their rates follow from and the RPM's status page.
+ 	  It writes the debug multiplexers and the counter's registers and
+-	  puts them back; nothing else.  Without q20_clkmeas=on nothing is
+-	  mapped.  See arch/arm/mach-msm/board-q20-clkmeas.c.
++	  puts them back.  With q20_mmfab=manual or q20_mmfab=<kHz> it can
++	  also send one kind of request to the RPM: the rate of the
++	  multimedia fabric clock, active set.  Without either switch
++	  nothing is mapped.  See arch/arm/mach-msm/board-q20-clkmeas.c.
+ 	  Visible only with the test initramfs built in.
+ 
+ endif
+diff --git a/arch/arm/mach-msm/board-q20-clkmeas.c b/arch/arm/mach-msm/board-q20-clkmeas.c
+index aa579f1..e25aec8 100644
+--- a/arch/arm/mach-msm/board-q20-clkmeas.c
++++ b/arch/arm/mach-msm/board-q20-clkmeas.c
+@@ -27,21 +27,66 @@
+  *   MMCC 0x040001B8 DBG_CFG_REG_LS    the same, slow
+  * Read: GCC 0x00902DCC RINGOSC_STATUS, the configuration registers in the
+  * table at the end of /proc/q20_clk, and the RPM's status page (0x00108000,
+- * the first 0x80 bytes: what the RPM says it gives each bus, in kHz).  No
+- * request is made to the RPM; its request and control pages are not mapped.
+- * Not written: PLLTEST_PAD_CFG
++ * the first 0x80 bytes: what the RPM says it gives each bus, in kHz).
++ * Measuring makes no request to the RPM (see "One request to the RPM" below for
++ * the one request this file can make, behind its own switch).
++ * Not written by a measurement: PLLTEST_PAD_CFG
+  * (clock-8960.c routes the debug clock to a pad; nothing here needs it),
+  * any clock's own control register, any PLL, the RPM, TrustZone, the PMIC.
++ * Never written at all: any PLL, TrustZone, the PMIC.
+  *
+  * The reference is CXO.  If it does not run the counters never report
+  * ready; every wait here gives up after 100 ms and says so.
+  *
+- * Command line: q20_clkmeas=on.  Without it nothing is mapped and
+- * /proc/q20_clk does not exist.
++ * Command line: q20_clkmeas=on.  Without it (and without q20_mmfab=, below)
++ * nothing is mapped and /proc/q20_clk does not exist.
+  *   echo all > /proc/q20_clk      measure every clock of the list (0.4 s)
+  *   echo <name> > /proc/q20_clk   measure one
+  *   cat /proc/q20_clk             the last results, then the registers the
+  *                                 rates follow from, read now
++ *
++ * One request to the RPM.
++ *
++ * Measured on the device: mmfab = mdp_axi = gmem_axi = 3.375 MHz
++ * (27 MHz / 8) and the RPM's status says MM_FABRIC_CLK 0 kHz.  Nobody asks
++ * for the multimedia fabric after the handoff, and BB10 with its screen
++ * off does not either.  A Linux for this SoC asks through clock-rpm.c:
++ * msm_rpmrs_set(MSM_RPM_CTX_SET_0, { MSM_RPM_ID_MM_FABRIC_CLK, kHz }).
++ *
++ * Command line: q20_mmfab=manual allows "echo mmfab <kHz> > /proc/q20_clk";
++ * q20_mmfab=<kHz> also makes that request once when this file initialises.
++ * Without q20_mmfab= the RPM's request and control pages and the IPC
++ * register are not mapped and the command answers -EPERM.
++ *
++ * The request is msm_rpm_set_exclusive_noirq() of rpm.c for one resource,
++ * with the constants of devices-8960.c (msm8960_rpm_data) and rpm-8960.h:
++ *   1. request page  0x00108600 + 4 * 29 (MSM_RPM_8960_ID_MM_FABRIC_CLK) = kHz
++ *   2. control page  0x00108400 + 4 * (11..13) REQ_SEL_0..2 = { BIT(10), 0, 0 }
++ *      (MSM_RPM_8960_SEL_MM_FABRIC_CLK = 10; three words because
++ *      SEL_LAST = 84)
++ *   3. control page  0x00108400 + 4 * 3 REQ_CTX_0 = BIT(0) (MSM_RPM_CTX_SET_0)
++ *   4. 0x02011008 (MSM_APCS_GCC_BASE + 0x008, ipc_rpm_reg) = 4 (ipc_rpm_val).
++ *      Bit 2 is the RPM's.  The others in this register go elsewhere (smd.c:
++ *      bits 3 and 4 the modem, 14 and 15 the audio DSP, 5 and 8 others;
++ *      mpm bit 1; proc_comm bit 6) and are never written here.
++ *   5. the RPM answers in the control page: ACK_CTX_0 (+ 4 * 15) becomes
++ *      non-zero, ACK_SEL_0..2 (+ 4 * 23..25) repeat the selectors, the
++ *      acknowledge page 0x00108A00 + 4 * 29 holds the value.  rpm.c waits
++ *      for interrupt 51 (RPM_APCC_CPU0_GP_HIGH); this file has no handler
++ *      and polls ACK_CTX_0 for 500 ms.  The interrupt stays pending in the
++ *      GIC, disabled.
++ *   6. as rpm.c: ACK_SEL_0..2 = 0, then ACK_CTX_0 = 0.
++ *   BIT(31) in ACK_CTX_0 is "rejected", BIT(30) a notification.
++ * rpm.c itself is compiled in but never initialised on this board
++ * (msm_rpm_init() is called by board-8960.c only), and using it would bring
++ * its interrupt handlers, the version check that writes nothing but
++ * BUG()s, and through rpm_resources.c and the regulator driver requests
++ * for rails and for the other fabrics.  Here there is exactly one.
++ *
++ * If no answer comes, or an answer that is not the one asked for, no
++ * further request is made until the next boot.  A value above 177780 kHz
++ * is refused: nothing in this file asks for voltage.  0 withdraws the
++ * request (the fabric goes back to 27 MHz / 8).
+  */
+ #define pr_fmt(fmt) "q20: clk: " fmt
+ 
+@@ -68,6 +113,27 @@
+ #define Q20_MMCC_SIZE		0x1000
+ #define Q20_RPM_STATUS_PHYS	0x00108000	/* MSM_RPM_PAGE_STATUS, word n = status id n */
+ #define Q20_RPM_STATUS_SIZE	0x80
++#define Q20_RPM_SIZE		0x1000		/* with q20_mmfab=: status, control, request, acknowledge */
++#define Q20_APCS_GCC_PHYS	0x02011000
++#define Q20_APCS_IPC		0x008
++#define Q20_APCS_IPC_RPM	4		/* msm8960_rpm_data.ipc_rpm_val */
++
++#define RPM_CTRL		0x400
++#define RPM_REQ			0x600
++#define RPM_ACK			0xA00
++#define RPM_CTRL_REQ_CTX_0	3		/* rpm-8960.h MSM_RPM_8960_CTRL_* */
++#define RPM_CTRL_REQ_SEL_0	11
++#define RPM_CTRL_ACK_CTX_0	15
++#define RPM_CTRL_ACK_SEL_0	23
++#define RPM_SEL_WORDS		3		/* SEL_LAST 84 / 32 + 1 */
++#define RPM_ID_MM_FABRIC_CLK	29
++#define RPM_SEL_MM_FABRIC_CLK	10
++#define RPM_STATUS_SEQUENCE	7
++#define RPM_STATUS_MM_FABRIC	13
++#define RPM_CTX_SET_0		BIT(0)
++#define RPM_CTX_NOTIFICATION	BIT(30)
++#define RPM_CTX_REJECTED	BIT(31)
++#define Q20_MMFAB_MAX_KHZ	177780
+ 
+ #define GCC_PDM_CLK_NS		0x2CC0
+ #define GCC_RINGOSC_NS		0x2DC0
+@@ -115,10 +181,15 @@ static struct q20_clk_sel {
+ };
+ 
+ static struct {
+-	void __iomem *gcc, *mmcc, *rpm;
++	void __iomem *gcc, *mmcc, *rpm, *ipc;
+ 	struct mutex lock;
+ 	bool ran;
+ 	int rc;
++	bool rpm_rw;		/* q20_mmfab= given: the whole RPM page is mapped */
++	bool rpm_dead;		/* a request went wrong: no more until reboot */
++	int rpm_requests;
++	int rpm_last_rc;
++	u32 rpm_last_khz;
+ } q20clk;
+ 
+ /* Wait for bit 25 of RINGOSC_STATUS to be @set.  false: 100 ms passed. */
+@@ -202,13 +273,13 @@ static void q20_clk_one(struct q20_clk_sel *s)
+ 	s->state = 1;
+ }
+ 
+-static int q20_clk_measure(const char *which)
++/* Called with q20clk.lock held. */
++static int q20_clk_measure_locked(const char *which)
+ {
+ 	void __iomem *g = q20clk.gcc, *m = q20clk.mmcc;
+ 	u32 test, pdm, ring, tcxo, hs, ls;
+ 	int i, n = 0, bad = 0;
+ 
+-	mutex_lock(&q20clk.lock);
+ 	test = readl_relaxed(g + GCC_CLK_TEST);
+ 	pdm = readl_relaxed(g + GCC_PDM_CLK_NS);
+ 	ring = readl_relaxed(g + GCC_RINGOSC_NS);
+@@ -253,10 +324,182 @@ static int q20_clk_measure(const char *which)
+ 		readl_relaxed(m + MM_DBG_CFG_HS), readl_relaxed(m + MM_DBG_CFG_LS));
+ 	q20clk.ran = true;
+ 	q20clk.rc = !n ? -ENOENT : bad ? -ETIMEDOUT : 0;
+-	mutex_unlock(&q20clk.lock);
+ 	return q20clk.rc;
+ }
+ 
++static int q20_clk_measure(const char *which)
++{
++	int rc;
++
++	mutex_lock(&q20clk.lock);
++	rc = q20_clk_measure_locked(which);
++	mutex_unlock(&q20clk.lock);
++	return rc;
++}
++
++static u32 q20_clk_hz(const char *name)
++{
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(q20_clk_list); i++)
++		if (!strcmp(name, q20_clk_list[i].name))
++			return q20_clk_list[i].state == 1 ? q20_clk_list[i].hz : 0;
++	return 0;
++}
++
++/* ---- the one request to the RPM ------------------------------------------- */
++
++static inline u32 rpm_r(u32 page, u32 reg)
++{
++	return __raw_readl(q20clk.rpm + page + reg * 4);
++}
++
++static inline void rpm_w(u32 page, u32 reg, u32 v)
++{
++	__raw_writel(v, q20clk.rpm + page + reg * 4);
++}
++
++/* What rpm.c does with an answer it has read: selectors first, then context. */
++static void q20_rpm_ack_clear(void)
++{
++	int i;
++
++	for (i = 0; i < RPM_SEL_WORDS; i++)
++		rpm_w(RPM_CTRL, RPM_CTRL_ACK_SEL_0 + i, 0);
++	rpm_w(RPM_CTRL, RPM_CTRL_ACK_CTX_0, 0);
++	mb();
++}
++
++static void q20_rpm_log_ctrl(const char *when)
++{
++	pr_info("rpm %s: REQ_CTX_0 0x%08x REQ_SEL 0x%08x 0x%08x 0x%08x ACK_CTX_0 0x%08x ACK_SEL 0x%08x 0x%08x 0x%08x req[29] %u ack[29] %u status MM_FABRIC_CLK %u kHz SEQUENCE 0x%x\n",
++		when, rpm_r(RPM_CTRL, RPM_CTRL_REQ_CTX_0),
++		rpm_r(RPM_CTRL, RPM_CTRL_REQ_SEL_0), rpm_r(RPM_CTRL, RPM_CTRL_REQ_SEL_0 + 1),
++		rpm_r(RPM_CTRL, RPM_CTRL_REQ_SEL_0 + 2),
++		rpm_r(RPM_CTRL, RPM_CTRL_ACK_CTX_0),
++		rpm_r(RPM_CTRL, RPM_CTRL_ACK_SEL_0), rpm_r(RPM_CTRL, RPM_CTRL_ACK_SEL_0 + 1),
++		rpm_r(RPM_CTRL, RPM_CTRL_ACK_SEL_0 + 2),
++		rpm_r(RPM_REQ, RPM_ID_MM_FABRIC_CLK), rpm_r(RPM_ACK, RPM_ID_MM_FABRIC_CLK),
++		rpm_r(0, RPM_STATUS_MM_FABRIC), rpm_r(0, RPM_STATUS_SEQUENCE));
++}
++
++/*
++ * "rpmack": an answer or a notification was already waiting (left by BB10)
++ * and "mmfab" refused because of it.  Take it the way rpm.c's handler would.
++ */
++static int q20_rpm_take_stale_ack(void)
++{
++	if (!q20clk.rpm_rw)
++		return -EPERM;
++	mutex_lock(&q20clk.lock);
++	q20_rpm_log_ctrl("rpmack before");
++	if (q20clk.rpm_dead) {
++		mutex_unlock(&q20clk.lock);
++		return -EIO;
++	}
++	q20_rpm_ack_clear();
++	q20_rpm_log_ctrl("rpmack after");
++	mutex_unlock(&q20clk.lock);
++	return 0;
++}
++
++static int q20_rpm_mmfab(u32 khz)
++{
++	u32 st0, seq0, hz0, ack_ctx = 0, ack_sel[RPM_SEL_WORDS], ack_val = 0;
++	u32 ver[3];
++	ktime_t t0, end;
++	s64 us = 0;
++	int i, rc = 0;
++	bool sel_ok;
++
++	if (!q20clk.rpm_rw)
++		return -EPERM;
++	if (khz > Q20_MMFAB_MAX_KHZ) {
++		pr_err("rpm: mmfab %u kHz refused: above %u\n", khz, Q20_MMFAB_MAX_KHZ);
++		return -ERANGE;
++	}
++	mutex_lock(&q20clk.lock);
++	if (q20clk.rpm_dead) {
++		pr_err("rpm: an earlier request went wrong; none until the next boot\n");
++		rc = -EIO;
++		goto out;
++	}
++	for (i = 0; i < 3; i++)
++		ver[i] = rpm_r(0, i);
++	q20_rpm_log_ctrl("before");
++	if (ver[0] != 3) {
++		pr_err("rpm: version %u.%u.%u, not 3.x: nothing sent\n", ver[0], ver[1], ver[2]);
++		rc = -ENODEV;
++		goto out;
++	}
++	if (rpm_r(RPM_CTRL, RPM_CTRL_ACK_CTX_0)) {
++		pr_err("rpm: ACK_CTX_0 is not 0 before the request: nothing sent (echo rpmack takes the waiting answer)\n");
++		rc = -EBUSY;
++		goto out;
++	}
++	st0 = rpm_r(0, RPM_STATUS_MM_FABRIC);
++	seq0 = rpm_r(0, RPM_STATUS_SEQUENCE);
++	q20_clk_measure_locked("mmfab");
++	hz0 = q20_clk_hz("mmfab");
++
++	q20clk.rpm_requests++;
++	q20clk.rpm_last_khz = khz;
++	rpm_w(RPM_REQ, RPM_ID_MM_FABRIC_CLK, khz);
++	rpm_w(RPM_CTRL, RPM_CTRL_REQ_SEL_0, BIT(RPM_SEL_MM_FABRIC_CLK));
++	rpm_w(RPM_CTRL, RPM_CTRL_REQ_SEL_0 + 1, 0);
++	rpm_w(RPM_CTRL, RPM_CTRL_REQ_SEL_0 + 2, 0);
++	rpm_w(RPM_CTRL, RPM_CTRL_REQ_CTX_0, RPM_CTX_SET_0);
++	mb();
++	t0 = ktime_get();
++	__raw_writel(Q20_APCS_IPC_RPM, q20clk.ipc + Q20_APCS_IPC);
++	mb();
++
++	end = ktime_add_us(t0, 500000);
++	for (;;) {
++		ack_ctx = rpm_r(RPM_CTRL, RPM_CTRL_ACK_CTX_0);
++		if (ack_ctx)
++			break;
++		if (ktime_to_ns(ktime_get()) > ktime_to_ns(end))
++			break;
++		usleep_range(50, 100);
++	}
++	us = ktime_to_us(ktime_sub(ktime_get(), t0));
++	if (!ack_ctx) {
++		q20clk.rpm_dead = true;
++		rc = -ETIMEDOUT;
++		q20_rpm_log_ctrl("NO ANSWER in 500 ms");
++		goto measure;
++	}
++	for (i = 0; i < RPM_SEL_WORDS; i++)
++		ack_sel[i] = rpm_r(RPM_CTRL, RPM_CTRL_ACK_SEL_0 + i);
++	ack_val = rpm_r(RPM_ACK, RPM_ID_MM_FABRIC_CLK);
++	sel_ok = ack_sel[0] == BIT(RPM_SEL_MM_FABRIC_CLK) && !ack_sel[1] && !ack_sel[2];
++	if ((ack_ctx & ~RPM_CTX_REJECTED) != RPM_CTX_SET_0 || !sel_ok) {
++		/* not the answer to this request: leave it where it is */
++		q20clk.rpm_dead = true;
++		rc = -EPROTO;
++		q20_rpm_log_ctrl("UNEXPECTED ANSWER (left in place)");
++		goto measure;
++	}
++	q20_rpm_ack_clear();
++	if (ack_ctx & RPM_CTX_REJECTED)
++		rc = -ENOSPC;
++
++measure:
++	msleep(20);
++	q20_clk_measure_locked("mmfab");
++	pr_info("rpm: mmfab request %u kHz: %s after %lld us (ACK_CTX_0 0x%08x ack value %u); status MM_FABRIC_CLK %u -> %u kHz, SEQUENCE 0x%x -> 0x%x, mmfab measured %u -> %u Hz%s\n",
++		khz, rc == 0 ? "ACK" : rc == -ENOSPC ? "REJECTED" :
++		rc == -ETIMEDOUT ? "NO ANSWER" : "UNEXPECTED ANSWER",
++		(long long)us, ack_ctx, ack_val, st0, rpm_r(0, RPM_STATUS_MM_FABRIC),
++		seq0, rpm_r(0, RPM_STATUS_SEQUENCE), hz0, q20_clk_hz("mmfab"),
++		q20clk.rpm_dead ? "; no further requests until the next boot" : "");
++out:
++	q20clk.rpm_last_rc = rc;
++	mutex_unlock(&q20clk.lock);
++	return rc;
++}
++
+ /* ---- /proc/q20_clk ----------------------------------------------------------- */
+ 
+ static const struct q20_clk_reg {
+@@ -338,6 +581,10 @@ static int q20_clk_show(struct seq_file *m, void *v)
+ 	int i;
+ 
+ 	mutex_lock(&q20clk.lock);
++	seq_printf(m, "mmfab: %s requests=%d last=%u kHz rc=%d%s\n",
++		   q20clk.rpm_rw ? "allowed (echo mmfab <kHz>)" : "off (q20_mmfab=manual|<kHz>)",
++		   q20clk.rpm_requests, q20clk.rpm_last_khz, q20clk.rpm_last_rc,
++		   q20clk.rpm_dead ? " DEAD: no further requests until the next boot" : "");
+ 	if (!q20clk.ran)
+ 		seq_puts(m, "measured: nothing yet (echo all > /proc/q20_clk)\n");
+ 	else
+@@ -387,6 +634,20 @@ static ssize_t q20_clk_write(struct file *file, const char __user *buf,
+ 		return -EFAULT;
+ 	name[count] = 0;
+ 	strim(name);
++	if (!strncmp(name, "mmfab ", 6)) {
++		unsigned long khz;
++
++		if (kstrtoul(strim(name + 6), 10, &khz))
++			return -EINVAL;
++		rc = q20_rpm_mmfab(khz);
++		return rc ? rc : count;
++	}
++	if (!strcmp(name, "rpmack")) {
++		rc = q20_rpm_take_stale_ack();
++		return rc ? rc : count;
++	}
++	if (!q20clk.gcc)
++		return -ENODEV;
+ 	rc = q20_clk_measure(name);
+ 	return rc == -ENOENT ? rc : count;
+ }
+@@ -401,6 +662,23 @@ static const struct file_operations q20_clk_fops = {
+ };
+ 
+ static bool q20_clk_on __initdata;
++static bool q20_mmfab_on __initdata;
++static unsigned long q20_mmfab_boot_khz __initdata;
++
++static int __init q20_mmfab_setup(char *p)
++{
++	if (!p)
++		return 0;
++	if (!strcmp(p, "manual"))
++		q20_mmfab_on = true;
++	else if (!kstrtoul(p, 10, &q20_mmfab_boot_khz) && q20_mmfab_boot_khz &&
++		 q20_mmfab_boot_khz <= Q20_MMFAB_MAX_KHZ)
++		q20_mmfab_on = true;
++	else
++		q20_mmfab_boot_khz = 0;
++	return 0;
++}
++early_param("q20_mmfab", q20_mmfab_setup);
+ 
+ static int __init q20_clk_setup(char *p)
+ {
+@@ -413,14 +691,20 @@ static int __init q20_clk_init(void)
+ {
+ 	if (!machine_is_bb_classic())
+ 		return 0;
+-	if (!q20_clk_on) {
++	if (!q20_clk_on && !q20_mmfab_on) {
+ 		pr_info("off (q20_clkmeas=on for /proc/q20_clk)\n");
+ 		return 0;
+ 	}
+ 	mutex_init(&q20clk.lock);
+ 	q20clk.gcc = ioremap(Q20_GCC_PHYS, Q20_GCC_SIZE);
+ 	q20clk.mmcc = ioremap(Q20_MMCC_PHYS, Q20_MMCC_SIZE);
+-	q20clk.rpm = ioremap(Q20_RPM_STATUS_PHYS, Q20_RPM_STATUS_SIZE);
++	if (q20_mmfab_on) {
++		q20clk.rpm = ioremap(Q20_RPM_STATUS_PHYS, Q20_RPM_SIZE);
++		q20clk.ipc = ioremap(Q20_APCS_GCC_PHYS, 0x10);
++		q20clk.rpm_rw = q20clk.rpm && q20clk.ipc;
++	} else {
++		q20clk.rpm = ioremap(Q20_RPM_STATUS_PHYS, Q20_RPM_STATUS_SIZE);
++	}
+ 	if (!q20clk.gcc || !q20clk.mmcc) {
+ 		pr_err("cannot map the clock controllers\n");
+ 		return 0;
+@@ -429,6 +713,11 @@ static int __init q20_clk_init(void)
+ 		pr_err("no /proc/q20_clk\n");
+ 	else
+ 		pr_info("/proc/q20_clk: echo all > it, then read it.  Nothing is written until then\n");
++	pr_info("rpm: mmfab requests %s\n", q20clk.rpm_rw ?
++		(q20_mmfab_boot_khz ? "allowed, one now" : "allowed (echo mmfab <kHz> > /proc/q20_clk)") :
++		"off: request, control pages and the IPC register are not mapped");
++	if (q20clk.rpm_rw && q20_mmfab_boot_khz)
++		q20_rpm_mmfab(q20_mmfab_boot_khz);
+ 	return 0;
+ }
+ late_initcall(q20_clk_init);

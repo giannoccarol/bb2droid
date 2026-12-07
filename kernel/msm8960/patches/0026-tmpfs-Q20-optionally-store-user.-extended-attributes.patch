@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] tmpfs: Q20: optionally store user.* extended attributes
+
+Android 12L keeps the serial number of a user in the attribute user.serial
+of /data/user/N, /data/user_de/N, /data/system_ce/N and so on, and installd
+keeps the inode numbers of the cache directories in user.inode_cache and
+user.inode_code_cache.  tmpfs of 3.4 answers EOPNOTSUPP for every name
+outside security.* and trusted.*.  UserDataPreparer reads ENODATA as 'not
+set yet' and anything else as a damaged directory: with /data on a tmpfs it
+destroys the data of user 0 on every start (which removes /data/data, so
+that zygote cannot mount its tmpfs there), and when the user is unlocked it
+fails to prepare the storage twice, asks for a reboot into recovery
+(setup-bcb) and system_server dies with the exception that follows (seen on
+the device).
+
+Q20_TMPFS_USER_XATTR adds user.* to the names shmem_xattr_validate()
+accepts (in one line and with IS_ENABLED(), so that no __LINE__ of a
+BUG_ON() below moves and the other configurations build the same bytes).  The simple xattr list of this tree stores any name; the
+permission checks of fs/xattr.c for user.* apply as on every file system.
+Nothing limits the kernel memory the attributes use, which is why mainline
+did not allow them on tmpfs until 6.6: for test boots only.
+
+Visible only with the test initramfs built in: q20_defconfig and
+q20_android_defconfig do not change.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/Kconfig | 17 +++++++++++++++++
+ mm/shmem.c                |  2 +-
+ 2 files changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index 1c90365..74883a8 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1224,6 +1224,23 @@ config Q20_FB
+ 	  I2C: the panel rails, the bias and the backlight stay as BB10 left
+ 	  them.  Visible only with the test initramfs built in.
+ 
++config Q20_TMPFS_USER_XATTR
++	bool "Q20: user.* extended attributes on tmpfs"
++	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on TMPFS_XATTR
++	help
++	  tmpfs of this kernel stores security.* and trusted.* extended
++	  attributes only.  Android 12L keeps the user serial number and
++	  the inode numbers of the applications' cache directories in user.*
++	  attributes under /data and destroys the user's data when it can
++	  neither read nor write them.  With this option tmpfs stores user.*
++	  attributes as well, so that /data can be a tmpfs
++	  (androidboot.q20.data=ram: nothing is written to the card).
++
++	  The attributes live in kernel memory that no limit or quota
++	  covers: whoever may write a file on a tmpfs can use it up.  For
++	  test boots only.  Visible only with the test initramfs built in.
++
+ endif
+ 
+ config MSM_STACKED_MEMORY
+diff --git a/mm/shmem.c b/mm/shmem.c
+index 7fe0ec2..9d17410 100644
+--- a/mm/shmem.c
++++ b/mm/shmem.c
+@@ -2597,7 +2597,7 @@ static int shmem_xattr_validate(const char *name)
+ 		{ XATTR_TRUSTED_PREFIX, XATTR_TRUSTED_PREFIX_LEN }
+ 	};
+ 	int i;
+-
++	if (IS_ENABLED(CONFIG_Q20_TMPFS_USER_XATTR) && !strncmp(name, XATTR_USER_PREFIX, XATTR_USER_PREFIX_LEN)) return name[XATTR_USER_PREFIX_LEN] ? 0 : -EINVAL; /* Q20: one line, keeps __LINE__ below */
+ 	for (i = 0; i < ARRAY_SIZE(arr); i++) {
+ 		size_t preflen = arr[i].len;
+ 		if (strncmp(name, arr[i].prefix, preflen) == 0) {

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright The bb2droid Authors
+
+  BlackBerry Classic (Q20): power profile.
+  Only the battery capacity is given (2515 mAh: the nominal capacity of the Classic's built-in battery, from the
+  literature; to be confirmed against the fuel gauge configuration BB10 uses).
+  The other current draws are absent because they have not been measured. While they are missing, the per-app figures
+  of the battery usage screen are inaccurate.
+-->
+<device name="Android">
+    <item name="battery.capacity">2515</item>
+    <array name="cpu.clusters.cores">
+        <value>2</value>
+    </array>
+</device>

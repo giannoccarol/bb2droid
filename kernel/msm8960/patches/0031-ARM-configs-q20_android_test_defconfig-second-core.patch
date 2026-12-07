@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: configs: q20_android_test_defconfig: second core
+
+  - Q20_FORCE_UP
+  + Q20_SMP
+
+Without q20_smp=manual or q20_smp=boot on the command line CPU1 stays
+parked.  q20_defconfig and q20_android_defconfig are unchanged.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/configs/q20_android_test_defconfig | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/arch/arm/configs/q20_android_test_defconfig b/arch/arm/configs/q20_android_test_defconfig
+index 770abb1..9991827 100644
+--- a/arch/arm/configs/q20_android_test_defconfig
++++ b/arch/arm/configs/q20_android_test_defconfig
+@@ -417,3 +417,5 @@ CONFIG_Q20_FB=y
+ CONFIG_Q20_TMPFS_USER_XATTR=y
+ CONFIG_I2C_QUP=y
+ CONFIG_Q20_INPUT=y
++# CONFIG_Q20_FORCE_UP is not set
++CONFIG_Q20_SMP=y

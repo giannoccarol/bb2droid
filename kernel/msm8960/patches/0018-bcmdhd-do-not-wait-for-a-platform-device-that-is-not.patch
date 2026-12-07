@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] bcmdhd: do not wait for a platform device that is not there
+
+wl_android_wifictrl_func_add() registers the platform drivers and then
+waits up to a second for wifi_probe().  The probe runs inside
+platform_driver_register() when the device exists, so the wait can only
+ever time out: on a board that did not register bcmdhd_wlan (the
+BlackBerry Classic with q20_wifi=off) dhd_module_init() spent 0.97 s there
+on the device ('platform_driver_register timeout').
+
+Look for the device first and return -ENODEV at once when there is none.
+dhd_module_init() takes the same exit as after the timeout.  Nothing
+changes when the device is registered.
+
+q20_defconfig does not compile this file.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ drivers/net/wireless/bcmdhd/wl_android.c | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/drivers/net/wireless/bcmdhd/wl_android.c b/drivers/net/wireless/bcmdhd/wl_android.c
+index 742d873..399fb91 100644
+--- a/drivers/net/wireless/bcmdhd/wl_android.c
++++ b/drivers/net/wireless/bcmdhd/wl_android.c
+@@ -1098,11 +1098,29 @@ static struct regulator *wifi_regulator = NULL;
+ static int wifi_add_dev(void);
+ static void wifi_del_dev(void);
+ 
++/* A platform device one of the two drivers below would bind to. */
++static int wifi_match_dev(struct device *dev, void *data)
++{
++	const char *name = to_platform_device(dev)->name;
++
++	return !strcmp(name, "bcmdhd_wlan") || !strcmp(name, "bcm4329_wlan");
++}
++
+ int wl_android_wifictrl_func_add(void)
+ {
+ 	int ret = 0;
+ 	sema_init(&wifi_control_sem, 0);
+ 
++	/*
++	 * The probe runs inside platform_driver_register() when the board has
++	 * registered the device.  With no device there is nothing the wait
++	 * below could see, only a second lost at boot.
++	 */
++	if (!bus_for_each_dev(&platform_bus_type, NULL, NULL, wifi_match_dev)) {
++		DHD_ERROR(("%s: no wlan platform device, Wi-Fi stays off\n", __FUNCTION__));
++		return -ENODEV;
++	}
++
+ 	ret = wifi_add_dev();
+ 	if (ret) {
+ 		DHD_ERROR(("%s: platform_driver_register failed\n", __FUNCTION__));

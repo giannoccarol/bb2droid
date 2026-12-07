@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: msm_bus: return NULL when no fabric device is found
+
+msm_bus_get_fabric_device() passes the result of bus_find_device() straight
+to container_of().  With no fabric registered that turns NULL into a small
+negative pointer, every caller's NULL check passes, and the first caller
+(scm_pas_init() -> msm_bus_scale_register_client()) oopses.  A board that
+registers no bus fabric, such as the BlackBerry Classic, dies in
+that initcall.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/msm_bus/msm_bus_core.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/arch/arm/mach-msm/msm_bus/msm_bus_core.c b/arch/arm/mach-msm/msm_bus/msm_bus_core.c
+index 6f65bcc..295f244 100644
+--- a/arch/arm/mach-msm/msm_bus/msm_bus_core.c
++++ b/arch/arm/mach-msm/msm_bus/msm_bus_core.c
+@@ -58,6 +58,8 @@ struct msm_bus_fabric_device *msm_bus_get_fabric_device(int fabid)
+ 	struct msm_bus_fabric_device *fabric;
+ 	dev = bus_find_device(&msm_bus_type, NULL, (void *)fabid,
+ 		msm_bus_device_match);
++	if (!dev)
++		return NULL;
+ 	fabric = to_msm_bus_fabric_device(dev);
+ 	return fabric;
+ }

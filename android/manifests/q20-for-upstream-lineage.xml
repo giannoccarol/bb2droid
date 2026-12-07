@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright The bb2droid Authors -->
+<!--
+  Local manifest for the BlackBerry Classic, for the official LineageOS base manifest.
+  UNTESTED: no build has been made from this combination. Use q20.xml with the LineageOS-UL
+  base manifest unless you intend to do that work.
+
+    repo init -u https://github.com/LineageOS/android.git -b lineage-19.1
+    cp q20-for-upstream-lineage.xml <source root>/.repo/local_manifests/q20.xml   (never next to q20.xml)
+
+  It removes projects of the official manifest and replaces them by the LineageOS-UL forks;
+  only the smallest set needed to boot on a Linux 3.4 kernel is replaced.
+  Caution: the forks were last merged with official 19.1 in 2025-04. Where the official side
+  has moved on since (packages/modules/adb, for example), API differences between a fork and
+  the rest of the tree can break the build. Several forks below have no pinned revision and
+  follow the head of their lineage-19.1 branch.
+
+  The names in remove-project are those of the entries that LineageOS-UL/android comments out
+  in its default.xml.
+-->
+<manifest>
+
+  <remote name="losul" fetch="https://github.com/" revision="refs/heads/lineage-19.1" />
+
+  <!-- Kernel without eBPF: bpfloader skips loading the programs (8a936bb877) -->
+  <remove-project name="platform/system/bpf" />
+  <project path="system/bpf" name="LineageOS-UL/android_system_bpf" remote="losul"
+           revision="8a936bb877b9b2295ca71164db40fe493251197f" upstream="lineage-19.1" />
+
+  <!-- Kernel without eBPF: netd ignores the TrafficController failure (e3c9266d2c); rules for directly connected routes (ae1f1bfcfa) -->
+  <remove-project name="platform/system/netd" />
+  <project path="system/netd" name="LineageOS-UL/android_system_netd" remote="losul" />
+
+  <!-- Kernel with backported memfd: the kernel version checks are removed (art e2c0e7664c, perfetto 768816440b) -->
+  <remove-project name="platform/art" />
+  <project path="art" name="LineageOS-UL/android_art" remote="losul" />
+  <remove-project name="platform/external/perfetto" />
+  <project path="external/perfetto" name="LineageOS-UL/android_external_perfetto" remote="losul" />
+
+  <!-- f_fs of Linux 3.4: adbd support for the old FunctionFS interface (614f92c) -->
+  <remove-project name="LineageOS/android_packages_modules_adb" />
+  <project path="packages/modules/adb" name="LineageOS-UL/android_packages_modules_adb" remote="losul" />
+
+  <!-- Graphics: the code that reads TARGET_DISABLE_POSTRENDER_CLEANUP (83ce920d7e, 841295fce3) -->
+  <remove-project name="LineageOS/android_frameworks_native" />
+  <project path="frameworks/native" name="LineageOS-UL/android_frameworks_native" remote="losul" />
+
+  <!-- Legacy Qualcomm SELinux policy. The official 19.1 manifest has no sepolicy-legacy path -->
+  <project path="device/qcom/sepolicy-legacy" name="LineageOS-UL/android_device_qcom_sepolicy" remote="losul"
+           groups="qcom,pdk-qcom" revision="lineage-19.1-legacy" />
+
+  <!-- From here on the same as q20.xml -->
+  <project path="kernel/sony/msm8x60" name="LineageOS/android_kernel_sony_msm8x60" remote="losul"
+           revision="e52cfeafb72d86941552af50afeb21407fb96778" upstream="lineage-18.1" />
+  <project path="hardware/qcom-caf/msm8960/audio" name="followmsi/android_hardware_qcom_audio" remote="losul"
+           groups="qcom,qcom_audio,pdk-qcom"
+           revision="7d62e7d4ccbd600b09210c51bd2ab44853b484de" upstream="lineage-19.1-caf-msm8960" />
+  <project path="hardware/qcom-caf/msm8960/display" name="followmsi/android_hardware_qcom_display" remote="losul"
+           groups="pdk-qcom,qcom,qcom_display"
+           revision="d585e60cc48d07aadddac0c8a4cac12a9df6b1bf" upstream="lineage-19.1-caf-msm8960" />
+  <project path="hardware/qcom-caf/msm8960/media" name="followmsi/android_hardware_qcom_media" remote="losul"
+           groups="qcom,pdk-qcom"
+           revision="a6a90709117cc790e30935dcb0c681c3f49a53be" upstream="lineage-19.1-caf-msm8960" />
+
+</manifest>

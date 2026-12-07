@@ -1,0 +1,839 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: microSD on SDCC3 on the rails BB10 left on
+
+BB10 powers the microSD card only while it is used: PM8922 L6 and L7
+(SSBI 0x0B8, 0x0BA) read 0x7d / 0x66 when idle and 0xdd / 0xc6 during I/O
+and for 10-20 s after it (seen on the device).  This kernel does not write
+to the PMIC.  A handoff made while BB10 reads the card arrives with both
+rails on, and nobody is left to switch them off.
+
+Q20_SD handles that case only, and only with q20_sd=on on the command line
+(default off: nothing is read).  It reads the two registers over the SSBI
+bus board-q20-tft.c registered; unless they are 0xdd and 0xc6 it prints
+'q20: sd: rails off (...), not probing' and registers nothing.  With the
+rails on it writes the SDC3 pad register (TLMM 0x20A4 = 0x1edb, BB10's
+value during I/O), provides the SDC3 clocks (PLL8, 400 kHz / 24 / 48 MHz)
+and registers SDCC3 with msm_sdcc: PIO, no card detect (that line is a
+PMIC GPIO), no UHS mode, no runtime suspend, write protected.
+
+msm_sdcc does not take 'no regulators': with vreg_data NULL its
+msmsdcc_setup_vreg() fails, MCI_POWER stays 0 and every request is refused
+('SDCC is in bad state', seen on the device).  So the board gives it
+translate_vdd() (returns 0) and one regulator of its own for the pad
+supply that only remembers and reports the level read from L7 (1.8 V), so
+that the driver sets IO_PAD_PWR_SWITCH.  No PMIC write anywhere.
+
+q20_sd=debug logs every request and set_ios of this host with the result
+and the controller's registers (the driver's own timeout messages are
+compiled out).  The CID is not printed.
+
+q20_sd=rw (and rw-debug) makes the write-protect callback say 'not
+protected'; nothing else differs.  Read-only works on the device
+(SDHC card, 4 bit, 48 MHz, no read error).
+
+Visible only with the test initramfs built in: q20_defconfig and
+q20_android_defconfig do not change.  SDCC1 is never registered.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/Kconfig        |  25 ++
+ arch/arm/mach-msm/Makefile       |   1 +
+ arch/arm/mach-msm/board-q20-sd.c | 739 +++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 765 insertions(+)
+ create mode 100644 arch/arm/mach-msm/board-q20-sd.c
+
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index 6da3ff2..4ee57b5 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1174,6 +1174,31 @@ config Q20_TZ_WDT
+ 	  Nothing pets across a suspend: use it with Q20_STAY_AWAKE.
+ 	  Hidden while the q20_defconfig initramfs is built in, like Q20_USB.
+ 
++config Q20_SD
++	bool "Q20: microSD on SDCC3, on the rails BB10 left on"
++	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on Q20_TFT_WDT && MSM_SSBI && MMC_MSM && !MMC_MSM_SDC1_SUPPORT
++	depends on REGULATOR
++	help
++	  BB10 powers the microSD card only while it is used, and this
++	  kernel does not write to the PMIC.  A handoff made while BB10 is
++	  reading the card arrives with both rails (PM8922 L6 and L7) on.
++	  With this option the kernel reads the two regulator control
++	  registers over SSBI; when they have the values BB10 uses during
++	  card I/O it sets up the SDC3 pads and clocks and registers SDCC3
++	  (PIO, no card detect, write protected).  Otherwise it prints
++	  "q20: sd: rails off" and registers nothing.  The regulator the
++	  msm_sdcc driver asks for is one of this file that only remembers;
++	  nothing is written to the PMIC.
++	  It does all this only with q20_sd=on on the command line; the
++	  default is off (nothing is read).  q20_sd=debug also logs every
++	  request of this host with its result.
++	  See arch/arm/mach-msm/board-q20-sd.c.
++
++	  SDCC1 is the eMMC with BB10 on it and must never be driven from
++	  Linux; the option refuses to build with MMC_MSM_SDC1_SUPPORT.
++	  Visible only with the test initramfs built in.
++
+ endif
+ 
+ config MSM_STACKED_MEMORY
+diff --git a/arch/arm/mach-msm/Makefile b/arch/arm/mach-msm/Makefile
+index e2f1ee3..758c657 100644
+--- a/arch/arm/mach-msm/Makefile
++++ b/arch/arm/mach-msm/Makefile
+@@ -341,6 +341,7 @@ obj-$(CONFIG_Q20_TLMM) += board-q20-tlmm.o
+ obj-$(CONFIG_Q20_WIFI) += board-q20-wifi.o
+ obj-$(CONFIG_Q20_TZ_WDT) += board-q20-tzwdt.o q20-tz-smc.o
+ AFLAGS_q20-tz-smc.o :=$(call as-instr,.arch_extension sec,-DREQUIRES_SEC=1)
++obj-$(CONFIG_Q20_SD) += board-q20-sd.o
+ 
+ CFLAGS_msm_vibrator.o += -Idrivers/staging/android
+ CFLAGS_board-9615.o += -Idrivers/usb/gadget
+diff --git a/arch/arm/mach-msm/board-q20-sd.c b/arch/arm/mach-msm/board-q20-sd.c
+new file mode 100644
+index 0000000..5dd998e
+--- /dev/null
++++ b/arch/arm/mach-msm/board-q20-sd.c
+@@ -0,0 +1,739 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): the microSD slot on SDCC3, on the rails BB10
++ * left on (CONFIG_Q20_SD).  For the test configuration.
++ *
++ * BB10 powers the card only while it is used: PM8922 L6 (card supply,
++ * SSBI 0x0B8) and L7 (pad supply, 0x0BA) read 0x7d / 0x66 when idle and
++ * 0xdd / 0xc6 during I/O and for some 10-20 s after it, and the SDC3 clocks
++ * run only during a transfer (seen on the device).  This kernel
++ * does not write to the PMIC, so it cannot switch the rails on.  But a
++ * handoff made while BB10 is reading the card arrives with both rails on,
++ * and nobody is left to switch them off.  That is the only case this file
++ * handles:
++ *
++ *   - It READS 0x0B8 and 0x0BA over the SSBI bus that board-q20-tft.c
++ *     registered.  Unless they are exactly 0xdd and 0xc6 it prints
++ *     "q20: sd: rails off (...), not probing" and registers nothing.
++ *   - With the rails on it programs what belongs to the SoC: the SDC3 pad
++ *     drive and pull register (TLMM 0x008020A4 = 0x1edb, the value BB10 has
++ *     there during I/O) and the SDC3 clocks (HCLK_CTL, NS, MD, RESET in the
++ *     clock controller, PLL8 as the source), and registers SDCC3 with the
++ *     msm_sdcc driver: PIO, no card detect (the card is there or the
++ *     handoff was not made that way; the core looks once when the host is
++ *     added), no runtime suspend (the card is set up once).
++ *
++ * msm_sdcc and regulators.  The driver does not accept "no regulators": with
++ * vreg_data NULL msmsdcc_setup_vreg() returns -EINVAL, set_ios() then leaves
++ * MCI_POWER at 0 and every request is refused ("SDCC is in bad state"; seen
++ * on the device).  So this file gives it
++ *   - translate_vdd(), which the driver calls instead of its regulator code
++ *     when the card is powered up or down; it does nothing and returns 0;
++ *   - a vreg_data that is not NULL, with no card supply in it.  The driver's
++ *     msmsdcc_hw_reset() (block error recovery) calls the regulator code
++ *     whatever translate_vdd is and BUG()s when it fails; with an entry that
++ *     has nothing to switch it finds nothing to do;
++ *   - one regulator of its own for the pad supply ("sdc_vdd_io"), which only
++ *     remembers.  It has no set_voltage; get_voltage returns what L7's
++ *     control register said at boot (0xc6: 1.8 V).  The driver needs that
++ *     number: the SDC3 pads are dual voltage and it sets IO_PAD_PWR_SWITCH
++ *     in MCI_CLK when the pad supply is below 2.7 V.  The entry is marked
++ *     always_on, so the driver never asks to disable it.
++ * Nothing of this touches the PMIC.
++ *
++ * The card comes over in whatever state BB10 left it, possibly in the middle
++ * of a transfer and in 1.8 V signalling at 192 MHz (the NS value BB10 runs
++ * with during I/O is that of SDR104).  The controller is reset by the driver
++ * (SDC3_RESET) and the core starts with CMD0, which the card obeys in every
++ * state.  There is no power cycle, so a card that was switched to 1.8 V
++ * signalling stays there; L7 is still at the level BB10 set for it, so pads
++ * and card agree.  The host offers no UHS mode: the card runs at 25 or
++ * 50 MHz timing.
++ *
++ * The slot is read-only unless the command line says q20_sd=rw (or
++ * rw-debug): the write-protect callback says "protected", so the block
++ * device is created read-only.  Read-only works on the device (card found,
++ * 4 bit, 48 MHz, reads without an error).
++ *
++ * q20_sd=rw makes the callback say "not protected" and changes nothing
++ * else: same host, same clocks, same PIO path of msm_sdcc.  What is
++ * different about writing here:
++ *   - There is no power cycle and no way to switch L6 or L7 back on.  If
++ *     the rails drop (nothing in Linux holds them; they were read once, at
++ *     boot) a write in flight is lost and the card cannot be brought back
++ *     before the next BB10 boot.  The driver's error recovery
++ *     (msmsdcc_hw_reset, mmc_blk_reset) can only reset the controller.
++ *   - The card is still in 1.8 V signalling from BB10 and runs high speed
++ *     timing at 48 MHz on 1.8 V pads; reads are clean, the write direction
++ *     (host driving DAT, CRC status and busy coming back on DAT0) is not
++ *     proven.
++ *   - Every restart of this board is a watchdog bite into a BB10 boot,
++ *     which powers the card as it likes.  Whatever the card has not
++ *     finished programming is lost, and an SD card has no cache flush
++ *     command this kernel knows (barriers do nothing): unmount or remount
++ *     read-only and sync before a restart, and expect a journal replay
++ *     after an unplanned one.
++ *   - The whole card becomes writable, p1 (the FAT partition BB10 reads to
++ *     keep the rails on) included.  Nothing in the kernel keeps writes
++ *     inside one partition; user space has to.
++ *   - Erase (MMC_CAP_ERASE, set by the driver) is reachable too: discard
++ *     and the BLKDISCARD of a mkfs.
++ *
++ * SDCC1 is the eMMC with BB10 on it and is never registered; the option
++ * refuses to build with MMC_MSM_SDC1_SUPPORT.
++ *
++ * Kernel command line:
++ *   q20_sd=off    (default) nothing is read and nothing is written
++ *   q20_sd=on     as above: two PMIC reads, and nothing more unless both
++ *                 rails are on
++ *   q20_sd=rw     as on, and the card is not write protected
++ *   q20_sd=rw-debug  as rw, with the log of q20_sd=debug
++ *   q20_sd=debug  as on, and every request of this host is logged with its
++ *                 result ("q20: sd: > CMD.." / "q20: sd: < CMD.."), and every
++ *                 set_ios with MCI_POWER, MCI_CLK, MCI_STATUS and
++ *                 MCI_TEST_INPUT read back.  The driver's own messages for
++ *                 command timeouts are compiled out (pr_debug), so without
++ *                 this a card that does not answer is silent.  The answers
++ *                 that carry the card's CID (CMD2, CMD10) are not printed.
++ */
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/module.h>
++#include <linux/device.h>
++#include <linux/platform_device.h>
++#include <linux/delay.h>
++#include <linux/clkdev.h>
++#include <linux/io.h>
++#include <linux/err.h>
++#include <linux/ioport.h>
++#include <linux/string.h>
++#include <linux/mmc/host.h>
++#include <linux/mmc/core.h>
++#include <linux/msm_ssbi.h>
++#include <linux/regulator/driver.h>
++#include <linux/regulator/machine.h>
++
++#include <asm/mach-types.h>
++#include <asm/mach/mmc.h>
++#include <mach/board.h>
++#include <mach/irqs.h>
++#include <mach/msm_iomap.h>
++#include <mach/clk-provider.h>
++
++#include "clock-local.h"
++
++/* ---- what is read from the PMIC (never written) ------------------------- */
++#define Q20_PM_REG_L6_CTRL	0x0B8	/* card supply */
++#define Q20_PM_REG_L7_CTRL	0x0BA	/* pad supply */
++#define Q20_PM_L6_ON		0xDD	/* BB10 during card I/O */
++#define Q20_PM_L7_ON		0xC6
++#define Q20_SSBI_BUS_NAME	"msm_ssbi.0"	/* board-q20-tft.c */
++
++/* ---- pads ---------------------------------------------------------------- */
++#define Q20_SDC3_HDRV_PULL_CTL	(MSM_TLMM_BASE + 0x20A4)
++#define Q20_SDC3_PADS_ACTIVE	0x1EDB	/* BB10 during card I/O; 0xa00 idle */
++
++/* ---- SDCC3 --------------------------------------------------------------- */
++
++static bool q20_sd_rw;		/* q20_sd=rw, q20_sd=rw-debug */
++
++/* 1: write protected (the block device is read-only).  0 only with q20_sd=rw. */
++static int q20_sd_wpswitch(struct device *dev)
++{
++	return q20_sd_rw ? 0 : 1;
++}
++
++static void q20_sd_dbg_install(struct device *dev);
++static bool q20_sd_debug;
++static const struct mmc_host_ops *q20_sd_orig_ops;
++
++/*
++ * Called by msm_sdcc in place of its regulator code: nothing to switch.  It
++ * is first called from the set_ios() that powers the slot off when the host
++ * is added, before any request: the place to put the q20_sd=debug hooks in.
++ */
++static u32 q20_sd_translate_vdd(struct device *dev, unsigned int vdd)
++{
++	if (q20_sd_debug && !q20_sd_orig_ops)
++		q20_sd_dbg_install(dev);
++	return 0;
++}
++
++/* ---- the pad supply as msm_sdcc sees it: remembered, never programmed --- */
++static int q20_sd_vdd_io_uV;
++static bool q20_sd_vdd_io_on = true;
++
++static int q20_sd_rail_get_voltage(struct regulator_dev *rdev)
++{
++	return q20_sd_vdd_io_uV;
++}
++
++static int q20_sd_rail_enable(struct regulator_dev *rdev)
++{
++	q20_sd_vdd_io_on = true;
++	return 0;
++}
++
++static int q20_sd_rail_disable(struct regulator_dev *rdev)
++{
++	q20_sd_vdd_io_on = false;
++	return 0;
++}
++
++static int q20_sd_rail_is_enabled(struct regulator_dev *rdev)
++{
++	return q20_sd_vdd_io_on;
++}
++
++/* No set_voltage and no list_voltage: msm_sdcc then never asks for a level. */
++static struct regulator_ops q20_sd_rail_ops = {
++	.get_voltage = q20_sd_rail_get_voltage,
++	.enable = q20_sd_rail_enable,
++	.disable = q20_sd_rail_disable,
++	.is_enabled = q20_sd_rail_is_enabled,
++};
++
++static struct regulator_desc q20_sd_rail_desc = {
++	.name = "q20_sd_l7_vdd_io",
++	.ops = &q20_sd_rail_ops,
++	.type = REGULATOR_VOLTAGE,
++	.owner = THIS_MODULE,
++};
++
++static struct regulator_consumer_supply q20_sd_rail_supply =
++	REGULATOR_SUPPLY("sdc_vdd_io", "msm_sdcc.3");
++
++static struct regulator_init_data q20_sd_rail_init = {
++	.constraints = {
++		.name = "q20_sd_l7_vdd_io",
++		.valid_ops_mask = REGULATOR_CHANGE_STATUS,
++	},
++	.num_consumer_supplies = 1,
++	.consumer_supplies = &q20_sd_rail_supply,
++};
++
++static struct platform_device q20_sd_rails_device = {
++	.name = "q20-sd-rails",
++	.id = -1,
++};
++
++static struct msm_mmc_reg_data q20_sdc3_vdd_io = {
++	.name = "sdc_vdd_io",
++	.always_on = 1,
++};
++
++/* q20_sd_rail_register() puts the pad rail in once it is registered. */
++static struct msm_mmc_slot_reg_data q20_sdc3_vreg_data = {
++	.vdd_data = NULL,
++	.vdd_io_data = NULL,
++};
++
++static unsigned int q20_sdc3_sup_clk_rates[] = {
++	400000, 24000000, 48000000
++};
++
++static struct mmc_platform_data q20_sdc3_data = {
++	/* L6 is 2.95 V.  No regulator is switched: see the top comment. */
++	.ocr_mask	= MMC_VDD_27_28 | MMC_VDD_28_29,
++	.mmc_bus_width	= MMC_CAP_4_BIT_DATA,
++	.sup_clk_table	= q20_sdc3_sup_clk_rates,
++	.sup_clk_cnt	= ARRAY_SIZE(q20_sdc3_sup_clk_rates),
++	.pin_data	= NULL,		/* dedicated pads, set up below */
++	.vreg_data	= &q20_sdc3_vreg_data,
++	.translate_vdd	= q20_sd_translate_vdd,
++	.wpswitch	= q20_sd_wpswitch,
++	.disable_runtime_pm = true,
++	/* No .status, no .status_irq: one look when the host is added. */
++	/* No .uhs_caps: no voltage switch and no tuning are ever asked for. */
++	/* No .msm_bus_voting_data: no bus fabric is registered on this board. */
++};
++
++/* MSM_SDC3_BASE up to the DML block, and its interrupt (devices-8960.c). */
++#define Q20_SDC3_PHYS		0x12180000
++#define Q20_SDC3_SIZE		0x800
++
++static struct resource q20_sdc3_resources[] = {
++	{
++		.name	= "core_mem",
++		.start	= Q20_SDC3_PHYS,
++		.end	= Q20_SDC3_PHYS + Q20_SDC3_SIZE - 1,
++		.flags	= IORESOURCE_MEM,
++	},
++	{
++		.name	= "core_irq",
++		.start	= SDC3_IRQ_0,
++		.end	= SDC3_IRQ_0,
++		.flags	= IORESOURCE_IRQ,
++	},
++};
++
++static struct platform_device q20_sdc3_device = {
++	.name		= "msm_sdcc",
++	.id		= 3,
++	.num_resources	= ARRAY_SIZE(q20_sdc3_resources),
++	.resource	= q20_sdc3_resources,
++	.dev		= {
++		.coherent_dma_mask = 0xffffffff,
++		.platform_data = &q20_sdc3_data,
++	},
++};
++
++/* ---- SDC3 clocks --------------------------------------------------------- */
++
++/* Offsets and bits as in clock-8960.c (SDCn_*_REG(3), sdc3_clk, sdc3_p_clk). */
++#define Q20_CC(off)			(MSM_CLK_CTL_BASE + (off))
++#define Q20_SDC3_HCLK_CTL		Q20_CC(0x2860)
++#define Q20_SDC3_APPS_CLK_MD		Q20_CC(0x2868)
++#define Q20_SDC3_APPS_CLK_NS		Q20_CC(0x286C)
++#define Q20_SDC3_RESET			Q20_CC(0x2870)
++#define Q20_CLK_HALT_DFAB_STATE		Q20_CC(0x2FC8)
++#define Q20_BB_PLL8_STATUS		Q20_CC(0x3158)
++#define Q20_BB_PLL_ENA_SC0		Q20_CC(0x34C0)
++#define Q20_PLL8_VOTE			BIT(8)
++#define Q20_PLL8_ACTIVE			BIT(16)
++#define Q20_SDC3_HCLK_EN		BIT(4)
++#define Q20_SDC3_HCLK_HALT		BIT(9)
++#define Q20_SDC3_CLK_HALT		BIT(4)	/* the card clock branch */
++#define Q20_PLL8_BB_MUX			3
++
++/*
++ * Stands for PLL8 (384 MHz), like q20_pll8_clk of board-q20-wifi.c: enable
++ * votes for it if the apps vote is not there and waits for the PLL to report
++ * active; the vote is never taken back.  Called with interrupts off.
++ */
++static int q20_sd_pll8_enable(struct clk *c)
++{
++	u32 ena = readl_relaxed(Q20_BB_PLL_ENA_SC0);
++	int n;
++
++	if (!(ena & Q20_PLL8_VOTE)) {
++		writel_relaxed(ena | Q20_PLL8_VOTE, Q20_BB_PLL_ENA_SC0);
++		mb();
++		pr_info("q20: sd: PLL8 had no apps vote (BB_PLL_ENA_SC0 0x%x): voted\n",
++			ena);
++	}
++	for (n = 0; n < 1000; n++) {
++		if (readl_relaxed(Q20_BB_PLL8_STATUS) & Q20_PLL8_ACTIVE)
++			return 0;
++		udelay(1);
++	}
++	pr_err("q20: sd: PLL8 is not active (status 0x%x)\n",
++	       readl_relaxed(Q20_BB_PLL8_STATUS));
++	return -ETIMEDOUT;
++}
++
++static struct clk_ops q20_sd_pll8_ops = {
++	.enable = q20_sd_pll8_enable,
++};
++
++static struct clk q20_sd_pll8_clk = {
++	.dbg_name = "q20_sd_pll8_clk",
++	.ops = &q20_sd_pll8_ops,
++	.rate = 384000000,
++	CLK_INIT(q20_sd_pll8_clk),
++};
++
++/* F_SDC() of clock-8960.c with the source fixed to PLL8. */
++#define Q20_F_SDC(f, d, m, n) \
++	{ \
++		.freq_hz = f, \
++		.src_clk = &q20_sd_pll8_clk, \
++		.md_val = MD8(16, m, 0, n), \
++		.ns_val = NS(23, 16, n, m, 5, 4, 3, d, 2, 0, Q20_PLL8_BB_MUX), \
++	}
++
++static struct clk_freq_tbl q20_clk_tbl_sdc3[] = {
++	Q20_F_SDC(  400000, 4, 1, 240),
++	Q20_F_SDC(24000000, 4, 1,   4),
++	Q20_F_SDC(48000000, 4, 1,   2),
++	F_END
++};
++
++/* CLK_SDC(sdc3_clk, 3, 4, ...) of clock-8960.c without the voltage class. */
++static struct rcg_clk q20_sdc3_clk = {
++	.b = {
++		.ctl_reg = Q20_SDC3_APPS_CLK_NS,
++		.en_mask = BIT(9),
++		.reset_reg = Q20_SDC3_RESET,
++		.reset_mask = BIT(0),
++		.halt_reg = Q20_CLK_HALT_DFAB_STATE,
++		.halt_bit = 4,
++	},
++	.ns_reg = Q20_SDC3_APPS_CLK_NS,
++	.md_reg = Q20_SDC3_APPS_CLK_MD,
++	.root_en_mask = BIT(11),
++	.ns_mask = (BM(23, 16) | BM(6, 0)),
++	.mnd_en_mask = BIT(8),
++	.set_rate = set_rate_mnd,
++	.freq_tbl = q20_clk_tbl_sdc3,
++	.current_freq = &rcg_dummy_freq,
++	.c = {
++		.dbg_name = "q20_sdc3_clk",
++		.ops = &clk_ops_rcg,
++		CLK_INIT(q20_sdc3_clk.c),
++	},
++};
++
++/* sdc3_p_clk of clock-8960.c without hardware clock gating. */
++static struct branch_clk q20_sdc3_p_clk = {
++	.b = {
++		.ctl_reg = Q20_SDC3_HCLK_CTL,
++		.en_mask = Q20_SDC3_HCLK_EN,
++		.halt_reg = Q20_CLK_HALT_DFAB_STATE,
++		.halt_bit = 9,
++	},
++	.c = {
++		.dbg_name = "q20_sdc3_p_clk",
++		.ops = &clk_ops_branch,
++		CLK_INIT(q20_sdc3_p_clk.c),
++	},
++};
++
++static struct clk_lookup q20_sdc3_clocks[] = {
++	CLK_LOOKUP("core_clk", q20_sdc3_clk.c, "msm_sdcc.3"),
++	CLK_LOOKUP("iface_clk", q20_sdc3_p_clk.c, "msm_sdcc.3"),
++};
++
++/*
++ * As q20_sdc4_bus_alive() of board-q20-wifi.c: switch the SDC3 AHB branch on
++ * for a moment and look at its status bit.  If the peripheral bus clock is
++ * stopped the branch never reports running, and the first access to the
++ * controller would hang.  The register is put back as it was found.
++ */
++static bool __init q20_sd_bus_alive(void)
++{
++	u32 ctl = readl_relaxed(Q20_SDC3_HCLK_CTL);
++	int n;
++
++	pr_info("q20: sd: SDC3 as found: HCLK_CTL 0x%x, MD 0x%x, NS 0x%x, RESET 0x%x, pads 0x%x, PLL8 vote %d, PLL8 active %d\n",
++		ctl, readl_relaxed(Q20_SDC3_APPS_CLK_MD),
++		readl_relaxed(Q20_SDC3_APPS_CLK_NS),
++		readl_relaxed(Q20_SDC3_RESET),
++		readl_relaxed(Q20_SDC3_HDRV_PULL_CTL),
++		!!(readl_relaxed(Q20_BB_PLL_ENA_SC0) & Q20_PLL8_VOTE),
++		!!(readl_relaxed(Q20_BB_PLL8_STATUS) & Q20_PLL8_ACTIVE));
++
++	writel_relaxed(ctl | Q20_SDC3_HCLK_EN, Q20_SDC3_HCLK_CTL);
++	mb();
++	for (n = 0; n < 500; n++) {
++		if (!(readl_relaxed(Q20_CLK_HALT_DFAB_STATE) &
++		      Q20_SDC3_HCLK_HALT))
++			break;
++		udelay(1);
++	}
++	if (n < 500 && !(readl_relaxed(Q20_CLK_HALT_DFAB_STATE) &
++			 Q20_SDC3_CLK_HALT)) {
++		/*
++		 * Both clocks run: look at the controller as BB10 left it
++		 * (read only; the driver resets it in its probe).  MCI_CLK
++		 * bit 21 is IO_PAD_PWR_SWITCH, bits 11:10 the bus width.
++		 */
++		void __iomem *mci = ioremap(Q20_SDC3_PHYS, Q20_SDC3_SIZE);
++
++		if (mci) {
++			pr_info("q20: sd: SDCC3 as found: MCI_POWER 0x%x, MCI_CLK 0x%x, MCI_STATUS 0x%x, MCI_VERSION 0x%x, MCI_TEST_INPUT 0x%x\n",
++				readl_relaxed(mci + 0x000),
++				readl_relaxed(mci + 0x004),
++				readl_relaxed(mci + 0x034),
++				readl_relaxed(mci + 0x050),
++				readl_relaxed(mci + 0x0D4));
++			iounmap(mci);
++		}
++	} else if (n < 500) {
++		pr_info("q20: sd: SDCC3 as found: the card clock is stopped, controller not read\n");
++	}
++	writel_relaxed(ctl, Q20_SDC3_HCLK_CTL);
++	mb();
++	return n < 500;
++}
++
++/*
++ * What a PM8922 PLDO control register says about its level, for the range
++ * both rails were seen in (1.5 V + 50 mV steps: 0x7d/0xdd = 2.95 V,
++ * 0x66/0xc6 = 1.8 V).  The range bits are in another register bank that
++ * cannot be read without a write, so this is trusted only because
++ * q20_sd_init() goes on with exactly 0xdd and 0xc6.
++ */
++static int __init q20_sd_pldo_uV(u8 ctrl)
++{
++	return 1500000 + 50000 * (ctrl & 0x1f);
++}
++
++/*
++ * Register the pad rail msm_sdcc reads its level from.  When that fails the
++ * host is still registered, without it: translate_vdd() and the empty
++ * vreg_data keep the driver working, only IO_PAD_PWR_SWITCH stays clear.
++ */
++static void __init q20_sd_rail_register(u8 l7)
++{
++	struct regulator_dev *rdev;
++	int rc;
++
++	q20_sd_vdd_io_uV = q20_sd_pldo_uV(l7);
++	rc = platform_device_register(&q20_sd_rails_device);
++	if (rc) {
++		pr_err("q20: sd: rails device = %d: no pad rail for msm_sdcc, IO_PAD_PWR_SWITCH will stay clear\n",
++		       rc);
++		return;
++	}
++	rdev = regulator_register(&q20_sd_rail_desc, &q20_sd_rails_device.dev,
++				  &q20_sd_rail_init, NULL, NULL);
++	if (IS_ERR(rdev)) {
++		pr_err("q20: sd: regulator %s = %ld: no pad rail for msm_sdcc, IO_PAD_PWR_SWITCH will stay clear\n",
++		       q20_sd_rail_desc.name, PTR_ERR(rdev));
++		return;
++	}
++	q20_sdc3_vreg_data.vdd_io_data = &q20_sdc3_vdd_io;
++	pr_info("q20: sd: pad rail for msm_sdcc: %d uV by L7's control register (remembered, never programmed): IO_PAD_PWR_SWITCH will be %s\n",
++		q20_sd_vdd_io_uV,
++		q20_sd_vdd_io_uV < 2700000 ? "set (1.8 V pads)" : "clear");
++}
++
++/*
++ * Read the two regulator control registers.  0 with both values, or an error
++ * when there is no bound SSBI controller (q20_tft=none) or it does not
++ * answer.  Nothing is written.
++ */
++static int __init q20_sd_read_rails(u8 *l6, u8 *l7)
++{
++	struct device *bus;
++	int rc;
++
++	bus = bus_find_device_by_name(&platform_bus_type, NULL,
++				      Q20_SSBI_BUS_NAME);
++	if (!bus)
++		return -ENODEV;
++	if (!bus->driver || !dev_get_drvdata(bus)) {
++		put_device(bus);
++		return -ENODEV;
++	}
++	rc = msm_ssbi_read(bus, Q20_PM_REG_L6_CTRL, l6, 1);
++	if (!rc)
++		rc = msm_ssbi_read(bus, Q20_PM_REG_L7_CTRL, l7, 1);
++	put_device(bus);
++	return rc;
++}
++
++/* ---- q20_sd=debug ------------------------------------------------------- */
++
++/*
++ * The host's operations are replaced by a copy in which request() and
++ * set_ios() are wrapped; everything else is the driver's.  Only this host is
++ * touched.  The core runs one request at a time on a host, so one slot is
++ * enough to remember whose completion callback was borrowed; a request that
++ * arrives while the slot is taken goes through unlogged.
++ */
++#define Q20_SD_DBG_REQS		300
++#define Q20_SD_DBG_IOS		120
++
++static struct mmc_host_ops q20_sd_dbg_ops;
++static struct mmc_request *q20_sd_dbg_mrq;
++static void (*q20_sd_dbg_done)(struct mmc_request *);
++static unsigned int q20_sd_dbg_reqs = Q20_SD_DBG_REQS;
++static unsigned int q20_sd_dbg_ios = Q20_SD_DBG_IOS;
++static void __iomem *q20_sd_dbg_mci;
++
++static void q20_sd_dbg_req_done(struct mmc_request *mrq)
++{
++	void (*done)(struct mmc_request *) = q20_sd_dbg_done;
++	struct mmc_command *cmd = mrq->cmd;
++
++	mrq->done = done;
++	q20_sd_dbg_mrq = NULL;
++
++	if ((cmd->flags & MMC_RSP_136) &&
++	    (cmd->opcode == 2 || cmd->opcode == 10))
++		pr_info("q20: sd: < CMD%u err %d (the CID, not shown), retries %u\n",
++			cmd->opcode, cmd->error, cmd->retries);
++	else if (cmd->flags & MMC_RSP_136)
++		pr_info("q20: sd: < CMD%u err %d resp 0x%08x 0x%08x 0x%08x 0x%08x, retries %u\n",
++			cmd->opcode, cmd->error, cmd->resp[0], cmd->resp[1],
++			cmd->resp[2], cmd->resp[3], cmd->retries);
++	else
++		pr_info("q20: sd: < CMD%u err %d resp 0x%08x, retries %u\n",
++			cmd->opcode, cmd->error, cmd->resp[0], cmd->retries);
++	if (mrq->data)
++		pr_info("q20: sd: <   data err %d, %u bytes transferred\n",
++			mrq->data->error, mrq->data->bytes_xfered);
++	if (mrq->stop)
++		pr_info("q20: sd: <   stop CMD%u err %d resp 0x%08x\n",
++			mrq->stop->opcode, mrq->stop->error,
++			mrq->stop->resp[0]);
++	if (!--q20_sd_dbg_reqs)
++		pr_info("q20: sd: %d requests logged, the rest is not\n",
++			Q20_SD_DBG_REQS);
++
++	if (done)
++		done(mrq);
++}
++
++static void q20_sd_dbg_request(struct mmc_host *mmc, struct mmc_request *mrq)
++{
++	if (q20_sd_dbg_reqs && !q20_sd_dbg_mrq) {
++		struct mmc_command *cmd = mrq->cmd;
++
++		q20_sd_dbg_mrq = mrq;
++		q20_sd_dbg_done = mrq->done;
++		mrq->done = q20_sd_dbg_req_done;
++		if (mrq->data)
++			pr_info("q20: sd: > CMD%u arg 0x%08x flags 0x%x, %s %u x %u bytes%s\n",
++				cmd->opcode, cmd->arg, cmd->flags,
++				mrq->data->flags & MMC_DATA_WRITE ?
++							"WRITE" : "read",
++				mrq->data->blocks, mrq->data->blksz,
++				mrq->stop ? ", with stop" : "");
++		else
++			pr_info("q20: sd: > CMD%u arg 0x%08x flags 0x%x\n",
++				cmd->opcode, cmd->arg, cmd->flags);
++	}
++	q20_sd_orig_ops->request(mmc, mrq);
++}
++
++static void q20_sd_dbg_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
++{
++	q20_sd_orig_ops->set_ios(mmc, ios);
++
++	if (!q20_sd_dbg_ios)
++		return;
++	if (!--q20_sd_dbg_ios)
++		pr_info("q20: sd: %d set_ios logged, the rest is not\n",
++			Q20_SD_DBG_IOS);
++	/*
++	 * The controller is read only while its bus clock is on and running;
++	 * the driver switches the clocks off when the core gates the card
++	 * clock (ios->clock 0).
++	 */
++	if (q20_sd_dbg_mci &&
++	    (readl_relaxed(Q20_SDC3_HCLK_CTL) & Q20_SDC3_HCLK_EN) &&
++	    !(readl_relaxed(Q20_CLK_HALT_DFAB_STATE) & Q20_SDC3_HCLK_HALT))
++		pr_info("q20: sd: ios clock %u vdd %u power %u width %u timing %u signal %u: MCI_POWER 0x%x MCI_CLK 0x%x MCI_STATUS 0x%x MCI_TEST_INPUT 0x%x, NS 0x%x\n",
++			ios->clock, ios->vdd, ios->power_mode, ios->bus_width,
++			ios->timing, ios->signal_voltage,
++			readl_relaxed(q20_sd_dbg_mci + 0x000),
++			readl_relaxed(q20_sd_dbg_mci + 0x004),
++			readl_relaxed(q20_sd_dbg_mci + 0x034),
++			readl_relaxed(q20_sd_dbg_mci + 0x0D4),
++			readl_relaxed(Q20_SDC3_APPS_CLK_NS));
++	else
++		pr_info("q20: sd: ios clock %u vdd %u power %u width %u timing %u signal %u: bus clock off, controller not read, NS 0x%x\n",
++			ios->clock, ios->vdd, ios->power_mode, ios->bus_width,
++			ios->timing, ios->signal_voltage,
++			readl_relaxed(Q20_SDC3_APPS_CLK_NS));
++}
++
++static void q20_sd_dbg_install(struct device *dev)
++{
++	struct mmc_host *mmc = dev_get_drvdata(dev);
++
++	if (!mmc || !mmc->ops || !mmc->ops->request || !mmc->ops->set_ios)
++		return;
++	q20_sd_dbg_ops = *mmc->ops;
++	q20_sd_dbg_ops.request = q20_sd_dbg_request;
++	q20_sd_dbg_ops.set_ios = q20_sd_dbg_set_ios;
++	q20_sd_orig_ops = mmc->ops;
++	mmc->ops = &q20_sd_dbg_ops;
++	pr_info("q20: sd: %s: requests and set_ios are logged from here (q20_sd=debug)\n",
++		mmc_hostname(mmc));
++}
++
++/* ---- init ---------------------------------------------------------------- */
++
++static bool q20_sd_enabled;
++
++static int __init q20_sd_setup(char *p)
++{
++	if (!p)
++		return -EINVAL;
++	if (!strcmp(p, "off")) {
++		q20_sd_enabled = false;
++		q20_sd_debug = false;
++		q20_sd_rw = false;
++	} else if (!strcmp(p, "on")) {
++		q20_sd_enabled = true;
++		q20_sd_debug = false;
++		q20_sd_rw = false;
++	} else if (!strcmp(p, "debug")) {
++		q20_sd_enabled = true;
++		q20_sd_debug = true;
++		q20_sd_rw = false;
++	} else if (!strcmp(p, "rw")) {
++		q20_sd_enabled = true;
++		q20_sd_debug = false;
++		q20_sd_rw = true;
++	} else if (!strcmp(p, "rw-debug")) {
++		q20_sd_enabled = true;
++		q20_sd_debug = true;
++		q20_sd_rw = true;
++	} else {
++		return -EINVAL;
++	}
++	return 0;
++}
++early_param("q20_sd", q20_sd_setup);
++
++/*
++ * subsys_initcall: after board-q20-tft.c has registered the SSBI bus
++ * (arch_initcall) and before the msm_sdcc driver (device_initcall).
++ */
++static int __init q20_sd_init(void)
++{
++	u8 l6 = 0, l7 = 0;
++	u32 pads;
++	int rc;
++
++	if (!machine_is_bb_classic())
++		return 0;
++	if (!q20_sd_enabled) {
++		pr_info("q20: sd: off (q20_sd=on to try the card on SDCC3)\n");
++		return 0;
++	}
++
++	rc = q20_sd_read_rails(&l6, &l7);
++	if (rc) {
++		pr_err("q20: sd: cannot read the PMIC (%d; q20_tft=none?): rails unknown, not probing\n",
++		       rc);
++		return 0;
++	}
++	if (l6 != Q20_PM_L6_ON || l7 != Q20_PM_L7_ON) {
++		pr_info("q20: sd: rails off (0x%02x 0x%02x), not probing\n",
++			l6, l7);
++		return 0;
++	}
++	pr_info("q20: sd: rails on as BB10 left them (L6 0x%02x, L7 0x%02x)\n",
++		l6, l7);
++	pr_info("q20: sd: by their control registers the card supply is %d uV and the pad supply %d uV\n",
++		q20_sd_pldo_uV(l6), q20_sd_pldo_uV(l7));
++
++	if (!q20_sd_bus_alive()) {
++		pr_err("q20: sd: the SDC3 bus clock does not start (CLK_HALT_DFAB_STATE 0x%x): the peripheral bus is not clocked, nothing registered\n",
++		       readl_relaxed(Q20_CLK_HALT_DFAB_STATE));
++		return 0;
++	}
++
++	pads = readl_relaxed(Q20_SDC3_HDRV_PULL_CTL);
++	if (pads != Q20_SDC3_PADS_ACTIVE) {
++		writel_relaxed(Q20_SDC3_PADS_ACTIVE, Q20_SDC3_HDRV_PULL_CTL);
++		mb();
++		pr_info("q20: sd: SDC3 pads 0x%x -> 0x%x\n", pads,
++			readl_relaxed(Q20_SDC3_HDRV_PULL_CTL));
++	}
++
++	q20_sd_rail_register(l7);
++	if (q20_sd_debug)
++		q20_sd_dbg_mci = ioremap(Q20_SDC3_PHYS, Q20_SDC3_SIZE);
++	clkdev_add_table(q20_sdc3_clocks, ARRAY_SIZE(q20_sdc3_clocks));
++
++	rc = platform_device_register(&q20_sdc3_device);
++	if (rc) {
++		pr_err("q20: sd: SDCC3 device = %d\n", rc);
++		return 0;
++	}
++	pr_info("q20: sd: SDCC3 registered (%s, PIO, no PMIC access, no card detect, no runtime suspend%s)\n",
++		q20_sd_rw ? "WRITABLE" : "read-only",
++		q20_sd_debug ? ", requests and set_ios logged" : "");
++	if (q20_sd_rw)
++		pr_warn("q20: sd: q20_sd=rw: the card is not write protected; no power cycle is possible and a restart is a watchdog bite, sync before it\n");
++	return 0;
++}
++subsys_initcall(q20_sd_init);

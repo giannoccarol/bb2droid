@@ -1,0 +1,2709 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: battery gauge, charger state, TSENS and heat
+ protection
+
+Android saw no battery: no gauge, charger or temperature driver was
+registered, and the charger BB10 programmed kept running on its own with
+none of battmgr's software limits (temperature bands, end of charge).
+
+board-q20-batt.c, every part off by default:
+
+q20_batt=on[,rt][,adc]: the MAX17047/50 gauge at 0x36 on GSBI3 (QUP
+brought up as board-q20-input.c does for GSBI2/9/11), read only; the
+gauge keeps the model BB10 programmed (Status POR clear, DesignCap
+0x1374) and is never written.  PM8922 charger registers 0x004-0x007,
+0x204, 0x205, 0x210-0x21D, 0x220-0x222, read only.  rt: the charger's
+interrupt real-time status, blocks 1, 2, 3, 5 (block select 0x1C0,
+under a lock now shared with the keypad's q20_kbd=full).  adc: the XO
+ADC through the apps arbiter (0x197-0x19B) for the battery thermistor
+(stock circuit and NTC table), battery ID and VBAT.  power_supply
+battery (capacity as BB10 shows it) and usb (USBIN_VALID or the USB
+active path bit).
+
+q20_thermal=ro|on[,fuse], q20_tsens_cal=b0,..,b4: the five TSENS
+sensors, read only; calibration bytes from the command line or QFPROM
+0x700404/0x700414.  on: shutdown (reboot -p, then power off = watchdog
+bite back to BB10) at SoC 100 C or battery 70 C, emergency restart at
+110 C / 75 C.  CONFIG_THERMAL zones tsens_tz_sensor0..4, q20_battery.
+
+q20_chg=guard|stock (needs adc): guard only sets CHG_CNTRL bit 1 outside
+6-53 C, above 4360 mV, with an unknown battery or a hot SoC; stock also
+writes IBAT_MAX (425/1075 mA) and VDD_MAX (4350/4000 mV) by the stock
+temperature bands and ends the charge as battmgr did.  No other charger
+register is written.
+
+q20_defconfig and q20_android_defconfig do not
+compile these files.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/configs/q20_android_test_defconfig |    2 +
+ arch/arm/mach-msm/Kconfig                   |   22 +
+ arch/arm/mach-msm/Makefile                  |    1 +
+ arch/arm/mach-msm/board-q20-batt.c          | 2570 +++++++++++++++++++++++++++
+ arch/arm/mach-msm/board-q20-input.c         |   13 +-
+ 5 files changed, 2607 insertions(+), 1 deletion(-)
+ create mode 100644 arch/arm/mach-msm/board-q20-batt.c
+
+diff --git a/arch/arm/configs/q20_android_test_defconfig b/arch/arm/configs/q20_android_test_defconfig
+index c698ed3..a1c3633 100644
+--- a/arch/arm/configs/q20_android_test_defconfig
++++ b/arch/arm/configs/q20_android_test_defconfig
+@@ -430,3 +430,5 @@ CONFIG_Q20_CLK_MEASURE=y
+ CONFIG_NEW_LEDS=y
+ CONFIG_LEDS_CLASS=y
+ CONFIG_Q20_USB_WATCH=y
++CONFIG_THERMAL=y
++CONFIG_Q20_BATT=y
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index 6f75819..e74bc90 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1328,6 +1328,28 @@ config Q20_USB_WATCH
+ 	  See arch/arm/mach-msm/board-q20-usbwatch.c.
+ 	  Visible only with the test initramfs built in.
+ 
++config Q20_BATT
++	bool "Q20: battery gauge, charger state, SoC temperature, heat protection"
++	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on MACH_BB_CLASSIC && Q20_TFT_WDT && MSM_SSBI && I2C_QUP && POWER_SUPPLY
++	help
++	  Builds board-q20-batt.c.  Each part is behind a command line
++	  switch that is off by default (nothing is read or written then):
++
++	  q20_batt=on[,rt][,adc]  MAX17047/50 gauge at 0x36 on GSBI3 (read
++	                       only), PM8922 charger registers (read only),
++	                       power_supply battery and usb.  rt reads the
++	                       charger's interrupt status (block select
++	                       0x1C0), adc the XO ADC (0x197-0x19B) for the
++	                       battery thermistor, ID and voltage.
++	  q20_thermal=ro|on[,fuse]  TSENS (read only); on shuts down when
++	                       the SoC or the battery gets too hot.
++	  q20_chg=guard|stock  charge control within the stock limits
++	                       (4350 mV, 1250 mA, 6-53 C); needs adc.
++
++	  See arch/arm/mach-msm/board-q20-batt.c.  Visible only with the
++	  test initramfs built in.
++
+ endif
+ 
+ config MSM_STACKED_MEMORY
+diff --git a/arch/arm/mach-msm/Makefile b/arch/arm/mach-msm/Makefile
+index 429b6cd..80cfbfb 100644
+--- a/arch/arm/mach-msm/Makefile
++++ b/arch/arm/mach-msm/Makefile
+@@ -351,6 +351,7 @@ obj-$(CONFIG_Q20_GPU) += board-q20-gpu.o
+ obj-$(CONFIG_Q20_CLK_MEASURE) += board-q20-clkmeas.o
+ obj-$(CONFIG_Q20_INPUT) += board-q20-input.o
+ obj-$(CONFIG_Q20_USB_WATCH) += board-q20-usbwatch.o
++obj-$(CONFIG_Q20_BATT) += board-q20-batt.o
+ 
+ CFLAGS_msm_vibrator.o += -Idrivers/staging/android
+ CFLAGS_board-9615.o += -Idrivers/usb/gadget
+diff --git a/arch/arm/mach-msm/board-q20-batt.c b/arch/arm/mach-msm/board-q20-batt.c
+new file mode 100644
+index 0000000..72b8c6c
+--- /dev/null
++++ b/arch/arm/mach-msm/board-q20-batt.c
+@@ -0,0 +1,2570 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): battery gauge, charger state, SoC temperature
++ * and heat protection on what BB10 left behind (CONFIG_Q20_BATT).
++ *
++ * Linux is entered from a running BB10 system.  BB10's battmgr programmed
++ * the fuel gauge and the PM8922 charger and then stopped existing; the
++ * charger hardware keeps doing what it was last told.  This file reads that
++ * state, reports it to Android through power_supply, watches the SoC's
++ * temperature sensors, and acts on heat.  Every part is off by default and
++ * reads or writes nothing then.
++ *
++ * 1. Gauge: Maxim MAX17047/MAX17050 (DevName 0x00AC for both) at 0x36 on
++ *    GSBI3 (QUP 0x16280000, TLMM 16 SDA / 17 SCL, function 1).  Nothing is
++ *    ever written to the gauge.  BB10 programs the cell model only when the
++ *    Status POR bit is set and clears POR afterwards; the gauge is powered
++ *    from the cell, so the model and what it learnt survive the handoff.
++ *    "BB10 state" below means: POR clear and DesignCap = 0x1374 (2490 mAh,
++ *    the stock model).  Without it the gauge runs on its power-on defaults;
++ *    the capacity is then taken from the open-circuit voltage instead
++ *    (stock 25 C OCV table of the PM8922 BMS data), never from RepSOC.
++ *    Values: RepSOC 0x06 shown the way BB10 shows it (min(100, (soc * 103 +
++ *    50) / 100)), VCELL 0x09 / AvgVCELL 0x19 / VFOCV 0xFB (78.125 uV),
++ *    Current 0x0A / AvgCurrent 0x0B (156.25 uA with the 10 mOhm sense
++ *    resistor; positive = into the cell), RemCapREP 0x05 / FullCAP 0x10 /
++ *    DesignCap 0x18 (0.5 mAh), Cycles 0x17 (1/100), TTE 0x11 / TTF 0x20
++ *    (5.625 s).  Temperature 0x08 is NOT measured by the gauge: CONFIG
++ *    0x2100 has Tex set and BB10 wrote the PMIC's battery thermistor reading
++ *    into it every minute, so after the handoff it holds the last value
++ *    BB10 wrote ("stale").
++ *
++ * 2. Charger: PM8922 over the SSBI bus board-q20-tft.c registered.  Read
++ *    only by default: PBL_ACCESS1/2 (0x004/0x005: the active input path and
++ *    the USB input current), SYS_CONFIG_1/2, CHG_CNTRL 0x204, IBAT_MAX 0x205,
++ *    0x210-0x21D, VDD_MAX 0x220, VDD_SAFE 0x221, 0x222.  0x206-0x20F (test
++ *    and PSI registers) and 0x21E/0x21F are not read.
++ *    With "rt" the charger's interrupt real-time status is read too:
++ *    blocks 1, 2, 3 and 5 (USBIN_VALID, BATT_INSERTED, FASTCHG, TRKLCHG,
++ *    CHGDONE, BAT_TEMP_OK, BATTTEMP_HOT/COLD, ...).  That is a write of the
++ *    block number to 0x1C0 and a read of 0x1C3, the same transaction the
++ *    keypad driver makes in q20_kbd=full; both take q20_pmic_irq_blk_lock.
++ *    With "adc" the PM8922 XO ADC is used through the apps arbiter (USRP,
++ *    0x197-0x19D: the only registers written) for the battery thermistor
++ *    (channel 8, ratiometric, stock circuit 73.2 kOhm / 11 kOhm and the
++ *    stock 47 kOhm NTC table), the battery ID (channel 9) and VBAT
++ *    (channel 1), with the calibration of pm8xxx-adc.c (625 mV and 1.25 V,
++ *    GND and VREF).
++ *
++ *      q20_batt=off           (default) nothing
++ *      q20_batt=on[,rt][,adc][,debug][,poll=<s>]
++ *
++ *    USB "online" is USBIN_VALID with rt, else bit 5 (USB active path) of
++ *    PBL_ACCESS1.  "Charging" is AvgCurrent > 20 mA (stock: 24 mA), or the
++ *    FASTCHG/TRKLCHG status bits with rt.  A cell under 3300 mV on three
++ *    reads in a row with no current going in asks for a shutdown (below the
++ *    stock 3400 mV; Android's own 0 % shutdown normally comes first).
++ *
++ * 3. SoC temperature: the five TSENS sensors (GCC 0x3620-0x3640), read
++ *    only.  BB10 leaves TSENS enabled with all five sensors and every
++ *    threshold interrupt off; this file never writes TSENS.  The code to
++ *    degree conversion needs the per-sensor calibration byte (the code at
++ *    30 C) from QFPROM 0x00700404 + n (spare 0x00700414 + n wins when not
++ *    zero), slope 0.910 C per code (board-8960.c):
++ *      q20_tsens_cal=b0,b1,b2,b3,b4   the five bytes, read under BB10
++ *      q20_thermal=...,fuse           Linux reads them from QFPROM (first
++ *                                     QFPROM read of this driver: an abort
++ *                                     is a panic, so read them under BB10
++ *                                     first)
++ *    Without either the temperature is an estimate: 40 C at the first valid
++ *    reading of each sensor plus the change of the code since, every
++ *    threshold below is applied 10 C lower, and the SoC never goes past
++ *    "critical" (no restart without sync on an estimate).  A sensor whose
++ *    code moves by more than 10 C between two readings is believed only
++ *    when the next reading agrees.
++ *
++ *      q20_thermal=off        (default) nothing
++ *      q20_thermal=ro[,fuse]  read and log, act on nothing
++ *      q20_thermal=on[,fuse]  read and act
++ *
++ *    Policy (proposals, not stock values; the stock SPF2 policy works on
++ *    virtual sensors this file does not have):
++ *      SoC  >= 75 C warm, >= 85 C hot (logged, uevent), >= 100 C critical:
++ *           an orderly shutdown ("reboot -p thermal-soc"; if that cannot
++ *           run, sync and the kernel's power off at once; if the phone is
++ *           still up 60 s later, sync and power off.  Power off on this
++ *           board is a watchdog bite back to BB10), >= 110 C: emergency
++ *           restart without sync.
++ *      Battery (adc only, readings within 3 C of the one before) >= 50 C
++ *           warm, >= 60 C hot, >= 70 C critical, >= 75 C emergency.
++ *    A level is entered on two readings in a row and left 5 C below it.
++ *    CPU1 cannot be taken off line on this board (platsmp-q20.c refuses)
++ *    and there is no cpufreq driver, so nothing is throttled here.
++ *
++ * 4. Charge control (off by default):
++ *      q20_chg=leave  (default) no charger register is written, ever
++ *      q20_chg=guard  only stops charging: bit 1 of CHG_CNTRL (0x204,
++ *                     CHARGE_DIS) is set when the battery temperature is
++ *                     unknown or outside 6-53 C, VDD_MAX/IBAT_MAX as left
++ *                     are above the stock band (42-53 C: 4000 mV/425 mA,
++ *                     6-18 C: 425 mA), the cell is above 4360 mV (held
++ *                     until 4290 mV), the battery ID is outside
++ *                     127.5-172.5 kOhm, the SoC is hot, or the stock
++ *                     software end of charge is reached (the PM8922's own
++ *                     is off); it is cleared again only if this file set
++ *                     it, at 9-50 C (2 C inside the bands) and below
++ *                     4340 mV, or below VDD_MAX - 60 mV after an end of
++ *                     charge
++ *      q20_chg=stock  guard plus the stock temperature bands of the
++ *                     Classic profile:
++ *                     6-18 C 425 mA / 4350 mV, 18-42 C 1075 mA / 4350 mV,
++ *                     42-53 C 425 mA / 4000 mV (IBAT_MAX after the PM8922
++ *                     correction BB10 applies), stock hysteresis, and
++ *                     the stock software end of charge (10 mA < AvgCurrent
++ *                     < 125 mA near VDD_MAX twice: stop; restart below
++ *                     VDD_MAX - 60 mV).  Refused unless VDD_SAFE reads
++ *                     <= 4360 mV and IBAT_SAFE <= 1250 mA, and without
++ *                     rt.  A stop BB10 left is taken over unless CHGFAIL
++ *                     is set or the cell is under 3000 mV.
++ *    Both need q20_batt=on with adc.  Both hold a wakelock (the poll must
++ *    not stop in a suspend while they are in charge).  The only charger registers written
++ *    are 0x204 bit 1, 0x205 bits 5:0 (codes 4 = 425 mA, 17 = 1075 mA) and
++ *    0x220 (0xB7 = 4350 mV, 0x26 = 4000 mV); everything is refused
++ *    otherwise.  No input current, VDD_SAFE, IBAT_SAFE, timer or trim
++ *    register is touched.
++ *
++ * Run time: /proc/q20_batt (root) shows everything; writing "poll" reads
++ * now, "chg=leave" stops charge control (registers stay as they are).
++ * /sys/class/power_supply/{battery,usb}, and with CONFIG_THERMAL
++ * /sys/class/thermal/thermal_zoneN of type tsens_tz_sensor0..4 and
++ * q20_battery (degrees C, as msm8960_tsens.c).
++ *
++ * Nothing here writes PMIC 0x129/0x12A, IMEM, SDCC1, a boot partition or a
++ * calibration area, a regulator, the gauge, or (without q20_chg) the
++ * charger.  Visible only with the test initramfs built in.
++ */
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/module.h>
++#include <linux/device.h>
++#include <linux/platform_device.h>
++#include <linux/delay.h>
++#include <linux/clkdev.h>
++#include <linux/io.h>
++#include <linux/err.h>
++#include <linux/ioport.h>
++#include <linux/string.h>
++#include <linux/ctype.h>
++#include <linux/mutex.h>
++#include <linux/spinlock.h>
++#include <linux/workqueue.h>
++#include <linux/jiffies.h>
++#include <linux/math64.h>
++#include <linux/ratelimit.h>
++#include <linux/i2c.h>
++#include <linux/msm_ssbi.h>
++#include <linux/power_supply.h>
++#include <linux/proc_fs.h>
++#include <linux/seq_file.h>
++#include <linux/uaccess.h>
++#include <linux/reboot.h>
++#include <linux/kmod.h>
++#include <linux/syscalls.h>
++#include <linux/sizes.h>
++#ifdef CONFIG_THERMAL
++#include <linux/thermal.h>
++#endif
++#ifdef CONFIG_HAS_WAKELOCK
++#include <linux/wakelock.h>
++#endif
++
++#include <asm/mach-types.h>
++#include <mach/board.h>
++#include <mach/irqs.h>
++#include <mach/msm_iomap.h>
++#include <mach/clk-provider.h>
++
++#include "clock-local.h"
++
++#define Q20B_SSBI_BUS_NAME	"msm_ssbi.0"	/* board-q20-tft.c */
++
++/* ======================================================================== */
++/* Command line                                                             */
++/* ======================================================================== */
++
++static bool q20b_on, q20b_rt, q20b_adc, q20b_debug;
++static int q20b_poll_s = 10;
++
++enum { Q20T_OFF, Q20T_RO, Q20T_ON };
++static int q20t_mode = Q20T_OFF;
++static bool q20t_fuse;
++static int q20t_cmd_cal[5];
++static bool q20t_have_cmd_cal;
++
++enum { Q20C_LEAVE, Q20C_GUARD, Q20C_STOCK };
++static int q20c_mode = Q20C_LEAVE;
++static const char *const q20c_names[] = { "leave", "guard", "stock" };
++
++static int __init q20b_setup(char *p)
++{
++	char buf[64], *s, *w;
++
++	if (!p)
++		return -EINVAL;
++	strlcpy(buf, p, sizeof(buf));
++	s = buf;
++	w = strsep(&s, ",");
++	if (!strcmp(w, "off")) {
++		q20b_on = false;
++		return 0;
++	}
++	if (strcmp(w, "on")) {
++		pr_warn("q20: batt: q20_batt=%s ignored: off or on[,rt][,adc][,debug][,poll=<s>]\n", p);
++		return 0;
++	}
++	q20b_on = true;
++	while ((w = strsep(&s, ",")) != NULL) {
++		int v;
++
++		if (!strcmp(w, "rt"))
++			q20b_rt = true;
++		else if (!strcmp(w, "adc"))
++			q20b_adc = true;
++		else if (!strcmp(w, "debug"))
++			q20b_debug = true;
++		else if (!strncmp(w, "poll=", 5) && !kstrtoint(w + 5, 0, &v) &&
++			 v >= 2 && v <= 120)
++			q20b_poll_s = v;
++		else
++			pr_warn("q20: batt: q20_batt word '%s' ignored\n", w);
++	}
++	return 0;
++}
++early_param("q20_batt", q20b_setup);
++
++static int __init q20t_setup(char *p)
++{
++	char buf[32], *s, *w;
++
++	if (!p)
++		return -EINVAL;
++	strlcpy(buf, p, sizeof(buf));
++	s = buf;
++	w = strsep(&s, ",");
++	if (!strcmp(w, "off"))
++		q20t_mode = Q20T_OFF;
++	else if (!strcmp(w, "ro"))
++		q20t_mode = Q20T_RO;
++	else if (!strcmp(w, "on"))
++		q20t_mode = Q20T_ON;
++	else {
++		pr_warn("q20: thermal: q20_thermal=%s ignored: off, ro or on[,fuse]\n", p);
++		return 0;
++	}
++	while ((w = strsep(&s, ",")) != NULL) {
++		if (!strcmp(w, "fuse"))
++			q20t_fuse = true;
++		else
++			pr_warn("q20: thermal: q20_thermal word '%s' ignored\n", w);
++	}
++	return 0;
++}
++early_param("q20_thermal", q20t_setup);
++
++static int __init q20t_cal_setup(char *p)
++{
++	char buf[48], *s, *w;
++	int n = 0, v, cal[5];
++
++	if (!p)
++		return -EINVAL;
++	strlcpy(buf, p, sizeof(buf));
++	s = buf;
++	while ((w = strsep(&s, ",")) != NULL) {
++		if (n >= 5 || kstrtoint(w, 0, &v) || v < 1 || v > 254) {
++			pr_warn("q20: thermal: q20_tsens_cal=%s ignored: five calibration bytes 1..254\n", p);
++			return 0;
++		}
++		cal[n++] = v;
++	}
++	if (n != 5) {
++		pr_warn("q20: thermal: q20_tsens_cal=%s ignored: five calibration bytes\n", p);
++		return 0;
++	}
++	memcpy(q20t_cmd_cal, cal, sizeof(cal));
++	q20t_have_cmd_cal = true;
++	return 0;
++}
++early_param("q20_tsens_cal", q20t_cal_setup);
++
++static int __init q20c_setup(char *p)
++{
++	int i;
++
++	for (i = 0; p && i < ARRAY_SIZE(q20c_names); i++) {
++		if (!strcmp(p, q20c_names[i])) {
++			q20c_mode = i;
++			return 0;
++		}
++	}
++	pr_warn("q20: chg: q20_chg=%s ignored: leave, guard or stock\n", p ? p : "");
++	return 0;
++}
++early_param("q20_chg", q20c_setup);
++
++/* ======================================================================== */
++/* Common state                                                             */
++/* ======================================================================== */
++
++/* abs() of 3.4 is long; the logs print int. */
++static int q20b_iabs(int v)
++{
++	return v < 0 ? -v : v;
++}
++
++static struct workqueue_struct *q20b_wq;
++static DEFINE_MUTEX(q20b_lock);		/* everything below */
++
++/* Thermal levels (policy in "Thermal policy" below). */
++enum { Q20T_LVL_NORMAL, Q20T_LVL_WARM, Q20T_LVL_HOT, Q20T_LVL_CRIT,
++       Q20T_LVL_EMERG, Q20T_NLVL };
++static int q20t_level;		/* the SoC's, for the charge guard */
++static struct platform_device q20b_device = {
++	.name = "q20-batt",
++	.id = -1,
++};
++
++static struct device *q20b_ssbi;
++static unsigned long q20b_ssbi_reads, q20b_ssbi_errors;
++
++/* PMIC registers this file may write, and how often it did. */
++#define Q20B_PM_IRQ_BLK_SEL	0x1C0
++#define Q20B_PM_IRQ_RT_STATUS	0x1C3
++#define Q20B_ADC_CNTRL1		0x197
++#define Q20B_ADC_AMUX		0x198
++#define Q20B_ADC_ANA		0x199
++#define Q20B_ADC_DIG		0x19A
++#define Q20B_ADC_RSV		0x19B
++#define Q20B_ADC_DATA1		0x19C
++#define Q20B_ADC_DATA0		0x19D
++#define Q20B_CHG_CNTRL		0x204
++#define Q20B_CHG_IBAT_MAX	0x205
++#define Q20B_CHG_VDD_MAX	0x220
++
++static const u16 q20b_pm_writable[] = {
++	Q20B_PM_IRQ_BLK_SEL,				/* rt */
++	Q20B_ADC_CNTRL1, Q20B_ADC_AMUX, Q20B_ADC_ANA,	/* adc */
++	Q20B_ADC_DIG, Q20B_ADC_RSV,
++	Q20B_CHG_CNTRL, Q20B_CHG_IBAT_MAX, Q20B_CHG_VDD_MAX,	/* q20_chg */
++};
++static unsigned long q20b_pm_writes[ARRAY_SIZE(q20b_pm_writable)];
++static unsigned long q20b_pm_refused;
++
++/*
++ * The interrupt block select register and the status read after it are one
++ * transaction shared with the keypad driver (q20_kbd=full).  msm_ssbi does
++ * not sleep, so a spinlock is enough.
++ */
++#ifdef CONFIG_Q20_INPUT
++extern spinlock_t q20_pmic_irq_blk_lock;
++#define q20b_irq_blk_lock q20_pmic_irq_blk_lock
++#else
++static DEFINE_SPINLOCK(q20b_irq_blk_lock);
++#endif
++
++static int q20b_pm_rd(u16 addr, u8 *val)
++{
++	int rc;
++
++	if (!q20b_ssbi)
++		return -ENODEV;
++	rc = msm_ssbi_read(q20b_ssbi, addr, val, 1);
++	q20b_ssbi_reads++;
++	if (rc)
++		q20b_ssbi_errors++;
++	return rc;
++}
++
++static int q20b_pm_wr(u16 addr, u8 val)
++{
++	int i, rc;
++
++	if (!q20b_ssbi)
++		return -ENODEV;
++	for (i = 0; i < ARRAY_SIZE(q20b_pm_writable); i++)
++		if (q20b_pm_writable[i] == addr)
++			break;
++	if (i == ARRAY_SIZE(q20b_pm_writable) || addr == 0x129 ||
++	    addr == 0x12A) {
++		q20b_pm_refused++;
++		pr_err("q20: batt: write of PMIC 0x%03x refused (not on this file's list)\n",
++		       addr);
++		return -EPERM;
++	}
++	rc = msm_ssbi_write(q20b_ssbi, addr, &val, 1);
++	q20b_pm_writes[i]++;
++	if (rc)
++		q20b_ssbi_errors++;
++	return rc;
++}
++
++/* ======================================================================== */
++/* I2C bus on GSBI3 (as board-q20-input.c brings up GSBI11, 2 and 9)         */
++/* ======================================================================== */
++
++#define Q20B_GSBI		3
++#define Q20B_GSBI_PHYS		0x16200000
++#define Q20B_QUP_PHYS		0x16280000
++#define Q20B_SDA		16
++#define Q20B_SCL		17
++#define Q20B_CC(off)		(MSM_CLK_CTL_BASE + (off))
++#define Q20B_HCLK_CTL		Q20B_CC(0x29C0 + 0x20 * (Q20B_GSBI - 1))
++#define Q20B_QUP_MD		Q20B_CC(0x29C8 + 0x20 * (Q20B_GSBI - 1))
++#define Q20B_QUP_NS		Q20B_CC(0x29CC + 0x20 * (Q20B_GSBI - 1))
++#define Q20B_GSBI_RESET		Q20B_CC(0x29DC + 0x20 * (Q20B_GSBI - 1))
++#define Q20B_HALT_CFPB_A	Q20B_CC(0x2FCC)
++#define Q20B_QUP_HALT_BIT	0	/* clock-8960.c gsbi3_qup_clk */
++#define Q20B_P_HALT_BIT		3	/* clock-8960.c gsbi3_p_clk */
++#define Q20B_BB_PLL8_STATUS	Q20B_CC(0x3158)
++#define Q20B_BB_PLL_ENA_SC0	Q20B_CC(0x34C0)
++#define Q20B_PLL8_VOTE		BIT(8)
++#define Q20B_PLL8_ACTIVE	BIT(16)
++#define Q20B_HCLK_EN		BIT(4)
++#define Q20B_QUP_RATE		24000000
++#define Q20B_GPIO_CFG(n)	(MSM_TLMM_BASE + 0x1000 + 0x10 * (n))
++#define Q20B_GPIO_IO(n)		(MSM_TLMM_BASE + 0x1004 + 0x10 * (n))
++#define Q20B_CFG_FUNC(cfg)	(((cfg) >> 2) & 0xf)
++
++static int q20b_pll8_enable(struct clk *c)
++{
++	u32 ena = readl_relaxed(Q20B_BB_PLL_ENA_SC0);
++	int n;
++
++	if (!(ena & Q20B_PLL8_VOTE)) {
++		writel_relaxed(ena | Q20B_PLL8_VOTE, Q20B_BB_PLL_ENA_SC0);
++		mb();
++		pr_info("q20: batt: PLL8 had no apps vote (BB_PLL_ENA_SC0 0x%x): voted\n",
++			ena);
++	}
++	for (n = 0; n < 1000; n++) {
++		if (readl_relaxed(Q20B_BB_PLL8_STATUS) & Q20B_PLL8_ACTIVE)
++			return 0;
++		udelay(1);
++	}
++	pr_err("q20: batt: PLL8 is not active (status 0x%x)\n",
++	       readl_relaxed(Q20B_BB_PLL8_STATUS));
++	return -ETIMEDOUT;
++}
++
++static struct clk_ops q20b_pll8_ops = {
++	.enable = q20b_pll8_enable,
++};
++
++static struct clk q20b_pll8_clk = {
++	.dbg_name = "q20b_pll8_clk",
++	.ops = &q20b_pll8_ops,
++	.rate = 384000000,
++	CLK_INIT(q20b_pll8_clk),
++};
++
++/* F_GSBI_QUP(24000000, pll8, 4, 1, 4): what BB10 left in GSBI3 (seen on the device). */
++static struct clk_freq_tbl q20b_clk_tbl_qup[] = {
++	{
++		.freq_hz = Q20B_QUP_RATE,
++		.src_clk = &q20b_pll8_clk,
++		.md_val = MD8(16, 1, 0, 4),
++		.ns_val = NS(23, 16, 4, 1, 5, 4, 3, 4, 2, 0, 3),
++	},
++	F_END
++};
++
++static struct rcg_clk q20b_gsbi3_qup_clk = {
++	.b = {
++		.ctl_reg = Q20B_QUP_NS,
++		.en_mask = BIT(9),
++		.reset_reg = Q20B_GSBI_RESET,
++		.reset_mask = BIT(0),
++		.halt_reg = Q20B_HALT_CFPB_A,
++		.halt_bit = Q20B_QUP_HALT_BIT,
++	},
++	.ns_reg = Q20B_QUP_NS,
++	.md_reg = Q20B_QUP_MD,
++	.root_en_mask = BIT(11),
++	.ns_mask = (BM(23, 16) | BM(6, 0)),
++	.mnd_en_mask = BIT(8),
++	.set_rate = set_rate_mnd,
++	.freq_tbl = q20b_clk_tbl_qup,
++	.current_freq = &rcg_dummy_freq,
++	.c = {
++		.dbg_name = "q20b_gsbi3_qup_clk",
++		.ops = &clk_ops_rcg,
++		CLK_INIT(q20b_gsbi3_qup_clk.c),
++	},
++};
++
++static struct branch_clk q20b_gsbi3_p_clk = {
++	.b = {
++		.ctl_reg = Q20B_HCLK_CTL,
++		.en_mask = Q20B_HCLK_EN,
++		.halt_reg = Q20B_HALT_CFPB_A,
++		.halt_bit = Q20B_P_HALT_BIT,
++	},
++	.c = {
++		.dbg_name = "q20b_gsbi3_p_clk",
++		.ops = &clk_ops_branch,
++		CLK_INIT(q20b_gsbi3_p_clk.c),
++	},
++};
++
++static struct clk_lookup q20b_gsbi3_lookups[] = {
++	CLK_LOOKUP("core_clk", q20b_gsbi3_qup_clk.c, "qup_i2c.3"),
++	CLK_LOOKUP("iface_clk", q20b_gsbi3_p_clk.c, "qup_i2c.3"),
++};
++
++/* The pins stay as BB10 set them up. */
++static void q20b_i2c_config_gpio(int iface, int config_type)
++{
++}
++
++/* 100 kHz: the gauge's bus speed under BB10. */
++static struct msm_i2c_platform_data q20b_i2c_pdata = {
++	.clk_freq = 100000,
++	.src_clk_rate = Q20B_QUP_RATE,
++	.msm_i2c_config_gpio = q20b_i2c_config_gpio,
++};
++
++static struct resource q20b_gsbi3_resources[] = {
++	{
++		.name	= "gsbi_qup_i2c_addr",
++		.start	= Q20B_GSBI_PHYS,
++		.end	= Q20B_GSBI_PHYS + 4 - 1,
++		.flags	= IORESOURCE_MEM,
++	},
++	{
++		.name	= "qup_phys_addr",
++		.start	= Q20B_QUP_PHYS,
++		.end	= Q20B_QUP_PHYS + 0x1000 - 1,
++		.flags	= IORESOURCE_MEM,
++	},
++	{
++		.name	= "qup_err_intr",
++		.start	= GSBI3_QUP_IRQ,
++		.end	= GSBI3_QUP_IRQ,
++		.flags	= IORESOURCE_IRQ,
++	},
++};
++
++static struct platform_device q20b_qup_device = {
++	.name = "qup_i2c",
++	.id = Q20B_GSBI,
++	.num_resources = ARRAY_SIZE(q20b_gsbi3_resources),
++	.resource = q20b_gsbi3_resources,
++	.dev = { .platform_data = &q20b_i2c_pdata },
++};
++
++static struct i2c_adapter *q20b_adap;
++static unsigned long q20b_i2c_xfers, q20b_i2c_errors;
++
++/*
++ * Log what BB10 left of GSBI3, check that it can be used as it is and
++ * register its QUP with i2c-qup.  The AHB branch is switched on for a
++ * moment to read GSBI_CTRL (an access to an unclocked block would hang) and
++ * HCLK_CTL is put back as it was found.  Same checks as q20_in_bus_up().
++ */
++static struct i2c_adapter * __init q20b_bus_up(void)
++{
++	u32 hclk = readl_relaxed(Q20B_HCLK_CTL);
++	u32 c_scl = __raw_readl(Q20B_GPIO_CFG(Q20B_SCL));
++	u32 c_sda = __raw_readl(Q20B_GPIO_CFG(Q20B_SDA));
++	int l_scl = __raw_readl(Q20B_GPIO_IO(Q20B_SCL)) & 1;
++	int l_sda = __raw_readl(Q20B_GPIO_IO(Q20B_SDA)) & 1;
++	void __iomem *gsbi;
++	struct i2c_adapter *adap;
++	u32 ctrl;
++	int n, rc;
++
++	pr_info("q20: batt: GSBI3 as found: HCLK_CTL 0x%x, QUP MD 0x%x NS 0x%x, RESET 0x%x, halt 0x%x, PLL8 vote %d active %d\n",
++		hclk, readl_relaxed(Q20B_QUP_MD), readl_relaxed(Q20B_QUP_NS),
++		readl_relaxed(Q20B_GSBI_RESET), readl_relaxed(Q20B_HALT_CFPB_A),
++		!!(readl_relaxed(Q20B_BB_PLL_ENA_SC0) & Q20B_PLL8_VOTE),
++		!!(readl_relaxed(Q20B_BB_PLL8_STATUS) & Q20B_PLL8_ACTIVE));
++	pr_info("q20: batt: GSBI3 pins as found: SDA TLMM %d cfg 0x%x level %d, SCL TLMM %d cfg 0x%x level %d\n",
++		Q20B_SDA, c_sda, l_sda, Q20B_SCL, c_scl, l_scl);
++	if (Q20B_CFG_FUNC(c_scl) != 1 || Q20B_CFG_FUNC(c_sda) != 1) {
++		pr_err("q20: batt: the gauge's pins are not on the GSBI function (1) and this driver does not reconfigure them: no gauge\n");
++		return NULL;
++	}
++	if (!l_scl || !l_sda)
++		pr_warn("q20: batt: an idle I2C bus reads 1 on both lines: the pull-up supply may be off or a chip holds the bus\n");
++
++	writel_relaxed(hclk | Q20B_HCLK_EN, Q20B_HCLK_CTL);
++	mb();
++	for (n = 0; n < 500; n++) {
++		if (!(readl_relaxed(Q20B_HALT_CFPB_A) & BIT(Q20B_P_HALT_BIT)))
++			break;
++		udelay(1);
++	}
++	if (n == 500) {
++		writel_relaxed(hclk, Q20B_HCLK_CTL);
++		mb();
++		pr_err("q20: batt: the GSBI3 bus clock does not start (halt 0x%x): no gauge\n",
++		       readl_relaxed(Q20B_HALT_CFPB_A));
++		return NULL;
++	}
++	ctrl = 0xffffffff;
++	gsbi = ioremap(Q20B_GSBI_PHYS, 4);
++	if (gsbi) {
++		ctrl = readl_relaxed(gsbi);
++		iounmap(gsbi);
++	}
++	writel_relaxed(hclk, Q20B_HCLK_CTL);
++	mb();
++	pr_info("q20: batt: GSBI3_CTRL as found 0x%x (protocol %u; 2 is I2C)\n",
++		ctrl, (ctrl >> 4) & 7);
++	if (ctrl == 0xffffffff || (((ctrl >> 4) & 7) != 2 && ((ctrl >> 4) & 7))) {
++		pr_err("q20: batt: GSBI3 is not set up for I2C and this driver does not take it from another protocol: no gauge\n");
++		return NULL;
++	}
++
++	clkdev_add_table(q20b_gsbi3_lookups, ARRAY_SIZE(q20b_gsbi3_lookups));
++	rc = platform_device_register(&q20b_qup_device);
++	if (rc) {
++		pr_err("q20: batt: qup_i2c.3 = %d: no gauge\n", rc);
++		return NULL;
++	}
++	adap = i2c_get_adapter(Q20B_GSBI);
++	if (!adap) {
++		pr_err("q20: batt: i2c-qup did not add adapter 3: no gauge\n");
++		return NULL;
++	}
++	pr_info("q20: batt: I2C adapter 3 on GSBI3, 100000 Hz, QUP clock %d Hz from PLL8 as BB10 programmed it\n",
++		Q20B_QUP_RATE);
++	return adap;
++}
++
++/* ======================================================================== */
++/* 1. Gauge: MAX17047/50, read only                                          */
++/* ======================================================================== */
++
++#define Q20G_ADDR		0x36
++#define Q20G_STATUS_POR		BIT(1)
++#define Q20G_STATUS_BST		BIT(3)	/* battery absent */
++#define Q20G_DESIGNCAP_BB10	0x1374	/* 2490 mAh: BB10's gauge model for battery ID 346/360 */
++#define Q20G_DEVNAME_17047	0x00AC
++
++struct q20g_regs {
++	u16 status, remcaprep, repsoc, age, temp, vcell;
++	s16 cur, avgcur;
++	u16 socmix, socav, remcapmix, fullcap, tte;
++	u16 cycles, designcap, avgvcell, config;
++	u16 ttf, devname, fullcapnom, vfocv;
++};
++
++static struct q20g_state {
++	bool present_bus;	/* the bus came up */
++	bool ok;		/* the last read worked */
++	bool bb10;		/* POR clear and the stock DesignCap */
++	bool ever_ok;
++	struct q20g_regs r;
++	unsigned long reads, errors, run_errors;
++	unsigned long jiffies_ok;
++} q20g;
++
++/* n little-endian words from reg on: the gauge increments the address. */
++static int q20g_read_words(u8 reg, u16 *out, int n)
++{
++	u8 buf[16];
++	struct i2c_msg msg[2] = {
++		{ .addr = Q20G_ADDR, .len = 1, .buf = &reg },
++		{ .addr = Q20G_ADDR, .flags = I2C_M_RD, .len = 2 * n, .buf = buf },
++	};
++	int rc, i;
++
++	if (n > 8)
++		return -EINVAL;
++	rc = i2c_transfer(q20b_adap, msg, 2);
++	q20b_i2c_xfers++;
++	if (rc != 2) {
++		q20b_i2c_errors++;
++		return rc < 0 ? rc : -EIO;
++	}
++	for (i = 0; i < n; i++)
++		out[i] = buf[2 * i] | (buf[2 * i + 1] << 8);
++	return 0;
++}
++
++static int q20g_read(struct q20g_regs *r)
++{
++	u16 w[8];
++	int rc;
++
++	rc = q20g_read_words(0x00, w, 1);		/* Status */
++	if (rc)
++		return rc;
++	r->status = w[0];
++	rc = q20g_read_words(0x05, w, 7);		/* 0x05..0x0B */
++	if (rc)
++		return rc;
++	r->remcaprep = w[0];
++	r->repsoc = w[1];
++	r->age = w[2];
++	r->temp = w[3];
++	r->vcell = w[4];
++	r->cur = (s16)w[5];
++	r->avgcur = (s16)w[6];
++	rc = q20g_read_words(0x0D, w, 5);		/* 0x0D..0x11 */
++	if (rc)
++		return rc;
++	r->socmix = w[0];
++	r->socav = w[1];
++	r->remcapmix = w[2];
++	r->fullcap = w[3];
++	r->tte = w[4];
++	rc = q20g_read_words(0x17, w, 3);		/* 0x17..0x19 */
++	if (rc)
++		return rc;
++	r->cycles = w[0];
++	r->designcap = w[1];
++	r->avgvcell = w[2];
++	rc = q20g_read_words(0x1D, w, 1);		/* CONFIG */
++	if (rc)
++		return rc;
++	r->config = w[0];
++	rc = q20g_read_words(0x20, w, 2);		/* TTF, DevName */
++	if (rc)
++		return rc;
++	r->ttf = w[0];
++	r->devname = w[1];
++	rc = q20g_read_words(0x23, w, 1);		/* FullCapNom */
++	if (rc)
++		return rc;
++	r->fullcapnom = w[0];
++	rc = q20g_read_words(0xFB, w, 1);		/* VFOCV */
++	if (rc)
++		return rc;
++	r->vfocv = w[0];
++	return 0;
++}
++
++/* Units, as BB10's gauge driver uses them. */
++static int q20g_mv(u16 raw)		{ return raw * 625 / 8000; }
++static int q20g_uv(u16 raw)		{ return raw * 625 / 8; }
++static int q20g_ua(s16 raw)		{ return (int)raw * 625 / 4; }
++static int q20g_uah(u16 raw)		{ return raw * 500; }
++static int q20g_secs(u16 raw)		{ return raw * 45 / 8; }
++
++/* BB10's percentage: RepSOC rounded, then min(100, (soc * 103 + 50) / 100). */
++static int q20g_soc_bb10(u16 repsoc)
++{
++	int soc = (repsoc + 128) >> 8;
++
++	soc = (soc * 103 + 50) / 100;
++	return soc > 100 ? 100 : soc;
++}
++
++/* BB10's BMS OCV table for the Classic's ATL battery, 25 C column. */
++static const struct { u8 pc; u16 mv; } q20g_ocv25[] = {
++	{ 100, 4317 }, { 95, 4252 }, { 90, 4195 }, { 85, 4140 }, { 80, 4088 },
++	{ 75, 4042 }, { 70, 3996 }, { 65, 3956 }, { 60, 3904 }, { 55, 3862 },
++	{ 50, 3834 }, { 45, 3812 }, { 40, 3794 }, { 35, 3779 }, { 30, 3766 },
++	{ 25, 3751 }, { 20, 3734 }, { 16, 3710 }, { 13, 3688 }, { 11, 3682 },
++	{ 10, 3680 }, { 9, 3678 }, { 8, 3676 }, { 7, 3673 }, { 6, 3666 },
++	{ 5, 3646 }, { 4, 3603 }, { 3, 3544 }, { 2, 3461 }, { 1, 3336 },
++	{ 0, 3000 },
++};
++
++static int q20g_soc_from_ocv(int mv)
++{
++	int i;
++
++	if (mv >= q20g_ocv25[0].mv)
++		return 100;
++	for (i = 1; i < ARRAY_SIZE(q20g_ocv25); i++) {
++		int hi = q20g_ocv25[i - 1].mv, lo = q20g_ocv25[i].mv;
++
++		if (mv >= lo)
++			return q20g_ocv25[i].pc + (mv - lo) *
++				(q20g_ocv25[i - 1].pc - q20g_ocv25[i].pc) /
++				(hi - lo);
++	}
++	return 0;
++}
++
++/* ======================================================================== */
++/* 2. Charger: registers (read only), status blocks (rt), ADC (adc)         */
++/* ======================================================================== */
++
++static const u16 q20p_regs[] = {
++	0x004, 0x005, 0x006, 0x007,
++	0x204, 0x205,
++	0x210, 0x211, 0x212, 0x213, 0x214, 0x215, 0x216, 0x217,
++	0x218, 0x219, 0x21A, 0x21B, 0x21C, 0x21D,
++	0x220, 0x221, 0x222,
++};
++#define Q20P_NREGS	ARRAY_SIZE(q20p_regs)
++
++/* Index of a register in q20p_regs (compile-time constant arguments). */
++static int q20p_ix(u16 reg)
++{
++	int i;
++
++	for (i = 0; i < Q20P_NREGS; i++)
++		if (q20p_regs[i] == reg)
++			return i;
++	return 0;
++}
++
++static const u8 q20p_rt_blocks[] = { 1, 2, 3, 5 };
++
++static struct q20p_state {
++	bool regs_ok, rt_ok;
++	u8 reg[Q20P_NREGS];
++	u8 found[Q20P_NREGS];	/* as found at boot */
++	bool found_ok;
++	u8 rt[4];		/* blocks 1, 2, 3, 5 */
++	u8 rt_found[4];
++	bool rt_found_ok;
++	unsigned long rt_reads, rt_errors;
++} q20p;
++
++#define Q20P_R(r_)	(q20p.reg[q20p_ix(r_)])
++#define Q20P_F(r_)	(q20p.found[q20p_ix(r_)])
++
++/* rt bits: block 1 */
++#define Q20P_USBIN_VALID(p)	(!!((p)->rt[0] & BIT(7)))
++#define Q20P_BATT_INSERTED(p)	(!!((p)->rt[0] & BIT(5)))
++#define Q20P_VBATDET_LOW(p)	(!!((p)->rt[0] & BIT(4)))
++/* block 2 */
++#define Q20P_CHGDONE(p)		(!!((p)->rt[1] & BIT(5)))
++#define Q20P_CHGFAIL(p)		(!!((p)->rt[1] & BIT(4)))
++#define Q20P_FASTCHG(p)		(!!((p)->rt[1] & BIT(1)))
++#define Q20P_TRKLCHG(p)		(!!((p)->rt[1] & BIT(0)))
++/* block 3 */
++#define Q20P_BATTTEMP_HOT(p)	(!!((p)->rt[2] & BIT(6)))
++#define Q20P_CHGHOT(p)		(!!((p)->rt[2] & BIT(5)))
++#define Q20P_BATTTEMP_COLD(p)	(!!((p)->rt[2] & BIT(4)))
++#define Q20P_BAT_TEMP_OK(p)	(!!((p)->rt[2] & BIT(2)))
++/* block 5 */
++#define Q20P_DCIN_VALID(p)	(!!((p)->rt[3] & BIT(2)))
++
++/* pm8921-charger.c encodings */
++static int q20p_vdd_mv(u8 v)	{ return (v & 0x7F) * 20 + 3240 + ((v & 0x80) ? 10 : 0); }
++static int q20p_v7_mv(u8 v)	{ return (v & 0x7F) * 20 + 3240; }
++static int q20p_ibat_ma(u8 v)	{ return (v & 0x3F) * 50 + 225; }
++static int q20p_vinmin_mv(u8 v)	{ return (v & 0x1F) * 100 + 3800; }
++static int q20p_tchg_min(u8 v)	{ return ((v & 0x7F) + 1) * 4; }
++static int q20p_ttrkl_min(u8 v)	{ return (v & 0x3F) + 1; }
++static int q20p_iterm_ma(u8 v)	{ return (v & 0x0F) * 10 + 50; }
++static const u16 q20p_iusb_ma[8] = { 100, 500, 700, 850, 900, 1100, 1300, 1500 };
++static int q20p_iusb(u8 pbl2)	{ return q20p_iusb_ma[(pbl2 >> 2) & 7]; }
++
++static int q20p_read_regs(u8 *out)
++{
++	int i, rc;
++
++	for (i = 0; i < Q20P_NREGS; i++) {
++		rc = q20b_pm_rd(q20p_regs[i], &out[i]);
++		if (rc)
++			return rc;
++	}
++	return 0;
++}
++
++static int q20p_read_rt(u8 *out)
++{
++	unsigned long flags;
++	int i, rc = 0;
++
++	for (i = 0; i < ARRAY_SIZE(q20p_rt_blocks) && !rc; i++) {
++		spin_lock_irqsave(&q20b_irq_blk_lock, flags);
++		rc = q20b_pm_wr(Q20B_PM_IRQ_BLK_SEL, q20p_rt_blocks[i]);
++		if (!rc)
++			rc = q20b_pm_rd(Q20B_PM_IRQ_RT_STATUS, &out[i]);
++		spin_unlock_irqrestore(&q20b_irq_blk_lock, flags);
++	}
++	q20p.rt_reads++;
++	if (rc)
++		q20p.rt_errors++;
++	return rc;
++}
++
++/* --- XO ADC (pm8xxx-adc.c, apps arbiter) --------------------------------- */
++
++#define Q20A_CNTRL1_EN_ARB	BIT(0)
++#define Q20A_CNTRL1_EOC		BIT(6)
++#define Q20A_CNTRL1_REQ		BIT(7)
++#define Q20A_RSV_KEEP		0x0F	/* RST, DTEST0, DTEST1, OP */
++#define Q20A_RSV_TRM		BIT(7)
++#define Q20A_ANA_DIG		0xA0	/* PM8XXX_ADC_ARB_ANA_DIG */
++#define Q20A_CH_VBAT		1
++#define Q20A_CH_BATT_THERM	8
++#define Q20A_CH_BATT_ID		9
++#define Q20A_CH_625MV		12
++#define Q20A_CH_125V		13
++#define Q20A_CH_MUXOFF		15
++#define Q20A_RSV1		1	/* PMIC_IN / XOADC_GND */
++#define Q20A_RSV2		2	/* PMIC_IN / BMS_CSP (batt_therm) */
++#define Q20A_RSV4		4	/* XOADC_GND / XOADC_GND */
++#define Q20A_RSV5		5	/* XOADC_VREF / XOADC_GND */
++#define Q20A_VDD_REF_MV		1800
++
++static struct q20a_state {
++	bool cal_ok;
++	int abs_1p25, abs_625, ratio_vref, ratio_gnd;
++	unsigned long cal_jiffies;
++	bool ok;
++	int therm_code, therm_mv, therm_ohm, temp_dc;	/* decidegrees C */
++	bool temp_ok;
++	int id_code, id_mv, id_ohm;
++	bool id_ok;
++	int vbat_code, vbat_mv;
++	bool vbat_ok;
++	unsigned long vbat_jiffies;
++	/*
++	 * The temperature that is used: a reading is taken only when the one
++	 * before it was within 3 C (one wrong conversion must not reach
++	 * Android's 68 C shutdown or the thermal policy).  A failed reading
++	 * keeps the last accepted one; it counts as unknown after 60 s.
++	 */
++	int prev_dc;
++	bool prev_ok;
++	int acc_dc;
++	bool acc_ok;
++	unsigned long acc_jiffies;
++	unsigned long rejected;
++	unsigned long convs, errors, timeouts;
++} q20a;
++
++static bool q20a_temp_known(void)
++{
++	return q20a.acc_ok && time_before(jiffies, q20a.acc_jiffies + 60 * HZ);
++}
++
++static int q20a_arb(bool on)
++{
++	int i, rc = 0;
++
++	/* "Write twice to the CNTRL register for the arbiter settings to take into effect" */
++	for (i = 0; i < 2 && !rc; i++)
++		rc = q20b_pm_wr(Q20B_ADC_CNTRL1, on ? Q20A_CNTRL1_EN_ARB : 0);
++	if (!rc && on)
++		rc = q20b_pm_wr(Q20B_ADC_CNTRL1, Q20A_CNTRL1_EN_ARB | Q20A_CNTRL1_REQ);
++	return rc;
++}
++
++/* One conversion: pm8xxx_adc_configure(), wait for EOC, read, arbiter off. */
++static int q20a_convert(int channel, int rsv, int *code)
++{
++	u8 v = 0, lsb = 0, msb = 0;
++	int n, rc;
++
++	rc = q20b_pm_wr(Q20B_ADC_AMUX, channel << 4);
++	if (!rc)
++		rc = q20b_pm_rd(Q20B_ADC_RSV, &v);
++	if (!rc)
++		rc = q20b_pm_wr(Q20B_ADC_RSV, (v & Q20A_RSV_KEEP) | (rsv << 4) |
++				Q20A_RSV_TRM);
++	if (!rc)
++		rc = q20b_pm_wr(Q20B_ADC_DIG, Q20A_ANA_DIG);
++	if (!rc)
++		rc = q20b_pm_wr(Q20B_ADC_ANA, Q20A_ANA_DIG);
++	if (!rc)
++		rc = q20a_arb(true);
++	if (rc)
++		goto out;
++	for (n = 0; n < 50; n++) {
++		usleep_range(2000, 2100);
++		rc = q20b_pm_rd(Q20B_ADC_CNTRL1, &v);
++		if (rc)
++			goto out;
++		if (v == (Q20A_CNTRL1_EOC | Q20A_CNTRL1_EN_ARB))
++			break;
++	}
++	if (n == 50) {
++		q20a.timeouts++;
++		rc = -ETIMEDOUT;
++		goto out;
++	}
++	rc = q20b_pm_rd(Q20B_ADC_DATA0, &lsb);
++	if (!rc)
++		rc = q20b_pm_rd(Q20B_ADC_DATA1, &msb);
++	if (!rc) {
++		*code = (msb << 8) | lsb;
++		/*
++		 * 15-bit result: above the midpoint of the overflow range it is
++		 * negative (pm8xxx_adc_read_adc_code()).
++		 */
++		if (*code > (1 << 15) + (1 << 14))
++			*code = (int)((u32)*code | 0xFFFF8000);
++	}
++out:
++	q20a_arb(false);
++	q20a.convs++;
++	if (rc)
++		q20a.errors++;
++	return rc;
++}
++
++static int q20a_calibrate(void)
++{
++	int rc;
++
++	rc = q20a_convert(Q20A_CH_125V, Q20A_RSV1, &q20a.abs_1p25);
++	if (!rc)
++		rc = q20a_convert(Q20A_CH_625MV, Q20A_RSV1, &q20a.abs_625);
++	if (!rc)
++		rc = q20a_convert(Q20A_CH_MUXOFF, Q20A_RSV5, &q20a.ratio_vref);
++	if (!rc)
++		rc = q20a_convert(Q20A_CH_MUXOFF, Q20A_RSV4, &q20a.ratio_gnd);
++	q20a.cal_ok = !rc && q20a.abs_1p25 > q20a.abs_625 &&
++		q20a.ratio_vref > q20a.ratio_gnd;
++	q20a.cal_jiffies = jiffies;
++	return q20a.cal_ok ? 0 : (rc ? rc : -ERANGE);
++}
++
++/* pm8xxx_adc_scale_default() for prescale 1/1: microvolts. */
++static int q20a_abs_uv(int code)
++{
++	s64 uv = (s64)(code - q20a.abs_625) * 625000;
++
++	uv = div_s64(uv, q20a.abs_1p25 - q20a.abs_625) + 625000;
++	return uv < 0 ? 0 : (int)uv;
++}
++
++/* pm8xxx_adc_scale_ratiometric_calib(): millivolts on the 1.8 V reference. */
++static int q20a_ratio_mv(int code)
++{
++	return div_s64((s64)(code - q20a.ratio_gnd) * Q20A_VDD_REF_MV,
++		       q20a.ratio_vref - q20a.ratio_gnd);
++}
++
++/*
++ * BB10's NTC table (47 kOhm at 25 C), ohms at
++ * -20..100 C in 1 C steps.  Rows below -20 C are left out: the stock table
++ * repeats a row at -24 C.
++ */
++#define Q20A_NTC_T0	(-20)
++static const u32 q20a_ntc[] = {
++	340200, 323300, 307400, 292300, 278100, 264700, 252000, 240000,
++	228700, 218000, 207800, 198200, 189100, 180500, 172300, 164500,
++	157100, 150200, 143500, 137200, 131200, 125500, 120100, 115000,
++	110100, 105400, 101000, 96800, 92790, 88970, 85320, 81850,
++	78540, 75380, 72370, 69500, 66760, 64140, 61650, 59260,
++	56980, 54800, 52720, 50730, 48820, 47000, 45250, 43580,
++	41980, 40450, 38980, 37580, 36230, 34940, 33700, 32520,
++	31380, 30280, 29240, 28230, 27260, 26340, 25450, 24590,
++	23770, 22980, 22220, 21480, 20780, 20100, 19450, 18820,
++	18220, 17640, 17080, 16540, 16020, 15510, 15030, 14560,
++	14110, 13670, 13260, 12850, 12460, 12080, 11710, 11360,
++	11020, 10690, 10360, 10050, 9752, 9460, 9178, 8905,
++	8641, 8386, 8139, 7899, 7668, 7442, 7224, 7014,
++	6810, 6612, 6421, 6237, 6058, 5885, 5718, 5554,
++	5397, 5244, 5097, 4954, 4817, 4683, 4555, 4431,
++	4310,
++};
++
++/* decidegrees C from ohms; false when outside the table. */
++static bool q20a_ntc_dc(int ohm, int *dc)
++{
++	int i, n = ARRAY_SIZE(q20a_ntc);
++
++	if (ohm > q20a_ntc[0] || ohm < q20a_ntc[n - 1])
++		return false;
++	for (i = 1; i < n; i++) {
++		if (ohm >= q20a_ntc[i]) {
++			int hi = q20a_ntc[i - 1], lo = q20a_ntc[i];
++
++			*dc = (Q20A_NTC_T0 + i - 1) * 10 +
++				(hi - ohm) * 10 / (hi - lo);
++			return true;
++		}
++	}
++	return false;
++}
++
++static void q20a_measure(void)
++{
++	int rc, uv;
++
++	q20a.ok = false;
++	q20a.temp_ok = false;
++	q20a.id_ok = false;
++	q20a.vbat_ok = false;
++	if (!q20a.cal_ok || time_after(jiffies, q20a.cal_jiffies + 600 * HZ)) {
++		rc = q20a_calibrate();
++		if (rc) {
++			pr_err_ratelimited("q20: batt: adc: calibration failed (%d): 1.25V %d 625mV %d vref %d gnd %d\n",
++					   rc, q20a.abs_1p25, q20a.abs_625,
++					   q20a.ratio_vref, q20a.ratio_gnd);
++			return;
++		}
++	}
++	/* Battery thermistor: the conversion BB10 uses. */
++	if (!q20a_convert(Q20A_CH_BATT_THERM, Q20A_RSV2, &q20a.therm_code)) {
++		int mv = q20a_ratio_mv(q20a.therm_code);
++
++		q20a.therm_mv = mv;
++		if (mv >= 1800)
++			mv = 1799;
++		if (mv > 0) {
++			q20a.therm_ohm = div_s64((s64)mv * 73200, 1800 - mv) -
++				11000;
++			q20a.temp_ok = q20a_ntc_dc(q20a.therm_ohm, &q20a.temp_dc);
++		}
++	}
++	if (q20a.temp_ok) {
++		if (q20a.prev_ok && q20b_iabs(q20a.temp_dc - q20a.prev_dc) <= 30) {
++			q20a.acc_dc = q20a.temp_dc;
++			q20a.acc_ok = true;
++			q20a.acc_jiffies = jiffies;
++		} else if (q20a.prev_ok) {
++			q20a.rejected++;
++		}
++		q20a.prev_dc = q20a.temp_dc;
++	}
++	q20a.prev_ok = q20a.temp_ok;
++	/* Battery ID: R = V * 100 kOhm / (1800 mV - V), as BB10 works it out. */
++	if (!q20a_convert(Q20A_CH_BATT_ID, Q20A_RSV1, &q20a.id_code)) {
++		uv = q20a_abs_uv(q20a.id_code);
++		q20a.id_mv = uv / 1000;
++		if (q20a.id_mv > 0 && q20a.id_mv < 1800) {
++			q20a.id_ohm = div_s64((s64)q20a.id_mv * 100000,
++					      1800 - q20a.id_mv);
++			q20a.id_ok = true;
++		}
++	}
++	/* VBAT: prescale 1/3 (board-8960-pmic.c vbat, CHAN_PATH_SCALING2). */
++	if (!q20a_convert(Q20A_CH_VBAT, Q20A_RSV1, &q20a.vbat_code)) {
++		q20a.vbat_mv = q20a_abs_uv(q20a.vbat_code) * 3 / 1000;
++		q20a.vbat_ok = q20a.vbat_mv > 2500 && q20a.vbat_mv < 4600;
++		if (q20a.vbat_ok)
++			q20a.vbat_jiffies = jiffies;
++	}
++	q20a.ok = true;
++}
++
++/* 346 "Classic-ATL" 127.5-172.5 kOhm (BB10's battery ID table). */
++static bool q20a_id_classic(void)
++{
++	return q20a.id_ok && q20a.id_ohm >= 127500 && q20a.id_ohm <= 172500;
++}
++
++/* ======================================================================== */
++/* 3. TSENS, read only                                                       */
++/* ======================================================================== */
++
++#define Q20T_CNTL		Q20B_CC(0x3620)
++#define Q20T_THRESHOLD		Q20B_CC(0x3624)
++#define Q20T_S0_STATUS		Q20B_CC(0x3628)
++#define Q20T_INT_STATUS		Q20B_CC(0x363C)
++#define Q20T_CONFIG		Q20B_CC(0x3640)
++#define Q20T_EN			BIT(0)
++#define Q20T_SW_RST		BIT(1)
++#define Q20T_SENSOR0_EN_SHIFT	3
++#define Q20T_TRDY		BIT(7)
++#define Q20T_N			5
++#define Q20T_SLOPE		910	/* millidegrees per code, board-8960.c */
++#define Q20T_CAL_DEGC		30
++#define Q20T_QFPROM_PHYS	0x00700000
++#define Q20T_QFPROM_CAL		0x404
++#define Q20T_QFPROM_SPARE	0x414
++#define Q20T_PERIOD_MS		2000
++
++static struct q20t_state {
++	bool usable;
++	u32 cntl, thr, intst, config;
++	int cal[Q20T_N];
++	enum { Q20T_CAL_NONE, Q20T_CAL_CMDLINE, Q20T_CAL_FUSE } cal_src;
++	u8 fuse_main[Q20T_N], fuse_spare[Q20T_N];
++	int boot_code[Q20T_N];	/* first valid code (the estimate's 40 C) */
++	bool boot_ok[Q20T_N];
++	int code[Q20T_N];
++	int last_code[Q20T_N];	/* last valid code, accepted or not */
++	bool last_ok[Q20T_N];
++	int mdeg[Q20T_N];
++	bool valid[Q20T_N];
++	int max_mdeg;		/* of the valid sensors; INT_MIN when none */
++	unsigned long reads, bad, jumps;
++} q20t;
++
++/* 11 codes = 10 C: a reading this far from the one before waits for the next. */
++#define Q20T_JUMP_CODES		11
++
++static int q20t_code_to_mdeg(int i, int code)
++{
++	if (q20t.cal_src == Q20T_CAL_NONE)
++		return 40000 + (code - q20t.boot_code[i]) * Q20T_SLOPE;
++	return Q20T_CAL_DEGC * 1000 + (code - q20t.cal[i]) * Q20T_SLOPE;
++}
++
++static void q20t_read(void)
++{
++	u32 intst = readl_relaxed(Q20T_INT_STATUS);
++	u32 cntl = readl_relaxed(Q20T_CNTL);
++	int i, max = INT_MIN;
++
++	q20t.reads++;
++	for (i = 0; i < Q20T_N; i++) {
++		u32 raw = readl_relaxed(Q20T_S0_STATUS + 4 * i);
++		int code = raw & 0xFF;
++
++		q20t.code[i] = code;
++		q20t.valid[i] = (cntl & Q20T_EN) && !(cntl & Q20T_SW_RST) &&
++			(cntl & BIT(Q20T_SENSOR0_EN_SHIFT + i)) &&
++			(intst & Q20T_TRDY) && raw < 0x100 && code > 0 &&
++			code < 0xFF;
++		if (!q20t.valid[i]) {
++			q20t.bad++;
++			continue;
++		}
++		if (!q20t.boot_ok[i]) {
++			q20t.boot_code[i] = code;
++			q20t.boot_ok[i] = true;
++		}
++		/*
++		 * A jump of more than 10 C between two 2 s readings is taken
++		 * only when the next reading agrees with it.
++		 */
++		if (q20t.last_ok[i] &&
++		    q20b_iabs(code - q20t.last_code[i]) > Q20T_JUMP_CODES) {
++			q20t.last_code[i] = code;
++			q20t.valid[i] = false;
++			q20t.jumps++;
++			continue;
++		}
++		q20t.last_code[i] = code;
++		q20t.last_ok[i] = true;
++		q20t.mdeg[i] = q20t_code_to_mdeg(i, code);
++		if (q20t.mdeg[i] > max)
++			max = q20t.mdeg[i];
++	}
++	q20t.max_mdeg = max;
++}
++
++static void __init q20t_fuse_read(void)
++{
++	void __iomem *q = ioremap(Q20T_QFPROM_PHYS, SZ_4K);
++	int i;
++
++	if (!q) {
++		pr_err("q20: thermal: cannot map QFPROM: no calibration from the fuses\n");
++		return;
++	}
++	for (i = 0; i < Q20T_N; i++) {
++		q20t.fuse_main[i] = readb_relaxed(q + Q20T_QFPROM_CAL + i);
++		q20t.fuse_spare[i] = readb_relaxed(q + Q20T_QFPROM_SPARE + i);
++	}
++	iounmap(q);
++	for (i = 0; i < Q20T_N; i++) {
++		int c = q20t.fuse_spare[i] ? q20t.fuse_spare[i] :
++			q20t.fuse_main[i];
++
++		if (!c || c == 0xFF) {
++			pr_err("q20: thermal: QFPROM calibration byte of sensor %d is 0x%02x: no calibration from the fuses\n",
++			       i, c);
++			return;
++		}
++		q20t.cal[i] = c;
++	}
++	q20t.cal_src = Q20T_CAL_FUSE;
++}
++
++/* ======================================================================== */
++/* power_supply                                                              */
++/* ======================================================================== */
++
++static struct q20b_view {
++	bool online, charging, present;
++	int status, health, capacity;
++	int temp_dc;
++	enum { Q20B_TEMP_NONE, Q20B_TEMP_ADC, Q20B_TEMP_GAUGE } temp_src;
++	const char *cap_src;
++} q20v;
++
++static struct power_supply q20b_psy_batt, q20b_psy_usb;
++static bool q20b_psy_up;
++
++static enum power_supply_property q20b_batt_props[] = {
++	POWER_SUPPLY_PROP_STATUS,
++	POWER_SUPPLY_PROP_HEALTH,
++	POWER_SUPPLY_PROP_PRESENT,
++	POWER_SUPPLY_PROP_TECHNOLOGY,
++	POWER_SUPPLY_PROP_CAPACITY,
++	POWER_SUPPLY_PROP_VOLTAGE_NOW,
++	POWER_SUPPLY_PROP_VOLTAGE_AVG,
++	POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN,
++	POWER_SUPPLY_PROP_CURRENT_NOW,
++	POWER_SUPPLY_PROP_CURRENT_AVG,
++	POWER_SUPPLY_PROP_CHARGE_COUNTER,
++	POWER_SUPPLY_PROP_CHARGE_FULL,
++	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
++	POWER_SUPPLY_PROP_CYCLE_COUNT,
++	POWER_SUPPLY_PROP_TEMP,
++	POWER_SUPPLY_PROP_TIME_TO_EMPTY_AVG,
++	POWER_SUPPLY_PROP_TIME_TO_FULL_AVG,
++};
++
++static int q20b_batt_get(struct power_supply *psy,
++			 enum power_supply_property psp,
++			 union power_supply_propval *val)
++{
++	struct q20g_regs *r = &q20g.r;
++	int rc = 0;
++
++	mutex_lock(&q20b_lock);
++	switch (psp) {
++	case POWER_SUPPLY_PROP_STATUS:
++		val->intval = q20v.status;
++		break;
++	case POWER_SUPPLY_PROP_HEALTH:
++		val->intval = q20v.health;
++		break;
++	case POWER_SUPPLY_PROP_PRESENT:
++		val->intval = q20v.present;
++		break;
++	case POWER_SUPPLY_PROP_TECHNOLOGY:
++		val->intval = POWER_SUPPLY_TECHNOLOGY_LION;
++		break;
++	case POWER_SUPPLY_PROP_CAPACITY:
++		val->intval = q20v.capacity;
++		break;
++	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
++		val->intval = q20g_uv(r->vcell);
++		break;
++	case POWER_SUPPLY_PROP_VOLTAGE_AVG:
++		val->intval = q20g_uv(r->avgvcell);
++		break;
++	case POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN:
++		val->intval = 4350000;		/* BB10's battery ID table */
++		break;
++	case POWER_SUPPLY_PROP_CURRENT_NOW:
++		val->intval = q20g_ua(r->cur);
++		break;
++	case POWER_SUPPLY_PROP_CURRENT_AVG:
++		val->intval = q20g_ua(r->avgcur);
++		break;
++	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
++		val->intval = q20g_uah(r->remcaprep);
++		break;
++	case POWER_SUPPLY_PROP_CHARGE_FULL:
++		val->intval = q20g_uah(r->fullcap);
++		break;
++	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
++		val->intval = q20g_uah(r->designcap);
++		break;
++	case POWER_SUPPLY_PROP_CYCLE_COUNT:
++		val->intval = r->cycles / 100;
++		break;
++	case POWER_SUPPLY_PROP_TEMP:
++		val->intval = q20v.temp_dc;
++		break;
++	case POWER_SUPPLY_PROP_TIME_TO_EMPTY_AVG:
++		val->intval = q20g_secs(r->tte);
++		break;
++	case POWER_SUPPLY_PROP_TIME_TO_FULL_AVG:
++		val->intval = q20g_secs(r->ttf);
++		break;
++	default:
++		rc = -EINVAL;
++	}
++	mutex_unlock(&q20b_lock);
++	return rc;
++}
++
++static enum power_supply_property q20b_usb_props[] = {
++	POWER_SUPPLY_PROP_ONLINE,
++	POWER_SUPPLY_PROP_PRESENT,
++	POWER_SUPPLY_PROP_CURRENT_MAX,
++	POWER_SUPPLY_PROP_VOLTAGE_MAX,
++};
++
++static int q20b_usb_get(struct power_supply *psy,
++			enum power_supply_property psp,
++			union power_supply_propval *val)
++{
++	int rc = 0;
++
++	mutex_lock(&q20b_lock);
++	switch (psp) {
++	case POWER_SUPPLY_PROP_ONLINE:
++	case POWER_SUPPLY_PROP_PRESENT:
++		val->intval = q20v.online;
++		break;
++	case POWER_SUPPLY_PROP_CURRENT_MAX:
++		/* the input current limit BB10 left (PBL_ACCESS2) */
++		val->intval = q20p.regs_ok ?
++			q20p_iusb(Q20P_R(0x005)) * 1000 : 0;
++		break;
++	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
++		val->intval = 5000000;
++		break;
++	default:
++		rc = -EINVAL;
++	}
++	mutex_unlock(&q20b_lock);
++	return rc;
++}
++
++static char *q20b_usb_supplied_to[] = { "battery" };
++
++static struct power_supply q20b_psy_batt = {
++	.name = "battery",
++	.type = POWER_SUPPLY_TYPE_BATTERY,
++	.properties = q20b_batt_props,
++	.num_properties = ARRAY_SIZE(q20b_batt_props),
++	.get_property = q20b_batt_get,
++};
++
++static struct power_supply q20b_psy_usb = {
++	.name = "usb",
++	.type = POWER_SUPPLY_TYPE_USB,
++	.supplied_to = q20b_usb_supplied_to,
++	.num_supplicants = ARRAY_SIZE(q20b_usb_supplied_to),
++	.properties = q20b_usb_props,
++	.num_properties = ARRAY_SIZE(q20b_usb_props),
++	.get_property = q20b_usb_get,
++};
++
++/* ======================================================================== */
++/* Shutdown paths                                                            */
++/* ======================================================================== */
++
++static bool q20b_shutdown_asked;
++static unsigned long q20b_shutdown_jiffies;
++static const char *q20b_shutdown_why;
++
++/*
++ * Android's own shutdown first ("reboot -p <why>": init stops the services
++ * and unmounts /data), then the kernel's.  Power off is a watchdog bite back
++ * to BB10 on this board (board-q20.c), which then runs its own policy.
++ */
++static void q20b_shutdown(const char *why)
++{
++	static char *argv[] = { "/system/bin/reboot", "-p", NULL, NULL };
++	static char *envp[] = { "HOME=/", "PATH=/system/bin:/sbin:/bin", NULL };
++	int rc;
++
++	if (q20b_shutdown_asked)
++		return;
++	q20b_shutdown_asked = true;
++	q20b_shutdown_jiffies = jiffies;
++	q20b_shutdown_why = why;
++	pr_emerg("q20: %s: asking for a shutdown\n", why);
++	argv[2] = (char *)why;
++	rc = call_usermodehelper(argv[0], argv, envp, UMH_WAIT_EXEC);
++	if (rc) {
++		/* no Android (test initramfs) or no exec: the kernel's own */
++		pr_emerg("q20: %s: reboot -p could not run (%d): sync and power off now\n",
++			 why, rc);
++		sys_sync();
++		kernel_power_off();
++	}
++}
++
++/*
++ * Called on every poll and thermal tick: a shutdown asked for 60 s ago that
++ * has not happened (reboot ran but init did not finish) is done here.
++ */
++static void q20b_shutdown_overdue(void)
++{
++	if (!q20b_shutdown_asked ||
++	    time_before(jiffies, q20b_shutdown_jiffies + 60 * HZ))
++		return;
++	pr_emerg("q20: %s: still running 60 s after the shutdown request: sync and power off now\n",
++		 q20b_shutdown_why);
++	sys_sync();
++	kernel_power_off();
++}
++
++static void q20b_emergency(const char *why)
++{
++	pr_emerg("q20: %s: EMERGENCY: restart now without sync\n", why);
++	emergency_restart();
++}
++
++/* ======================================================================== */
++/* 4. Charge control (q20_chg=guard|stock)                                   */
++/* ======================================================================== */
++
++#define Q20C_DIS		BIT(1)	/* CHG_CNTRL CHG_CHARGE_DIS_BIT */
++#define Q20C_IBAT_425		4	/* (425 - 225) / 50 */
++#define Q20C_IBAT_1075		17	/* (1075 - 225) / 50 */
++#define Q20C_VDD_4350		0xB7	/* 55 * 20 + 3240 + 10 */
++#define Q20C_VDD_4000		0x26	/* 38 * 20 + 3240 */
++
++/* BB10's charge profile rows for the Classic (decidegrees C). */
++static const struct q20c_band {
++	int lo, lo_hys, hi;	/* in: lo <= T < hi; stay while T >= lo + lo_hys */
++	u8 ibat, vdd;		/* 0 = no charging */
++	int ma, mv;
++} q20c_bands[] = {
++	{ INT_MIN / 2, 0, 60, 0, 0, 0, 4350 },
++	{ 60, -30, 180, Q20C_IBAT_425, Q20C_VDD_4350, 425, 4350 },
++	{ 180, -20, 420, Q20C_IBAT_1075, Q20C_VDD_4350, 1075, 4350 },
++	{ 420, -20, 530, Q20C_IBAT_425, Q20C_VDD_4000, 425, 4000 },
++	{ 530, -30, INT_MAX / 2, 0, 0, 0, 4000 },
++};
++
++static struct q20c_state {
++	bool refused;		/* stock refused: falls back to guard */
++	bool dis_by_us;
++	bool eoc_done;
++	bool hv_latch;		/* stopped above 4360 mV: until below 4290 mV */
++	int eoc_count;
++	int band;
++	const char *why;	/* last reason to stop */
++	unsigned long stops, starts, band_changes, eocs;
++} q20c = { .band = -1 };
++
++#ifdef CONFIG_HAS_WAKELOCK
++/* q20_chg=guard|stock: no suspend while this file is in charge of charging */
++static struct wake_lock q20c_wake;
++static bool q20c_wake_held;
++#endif
++
++static void q20c_hold_awake(bool hold)
++{
++#ifdef CONFIG_HAS_WAKELOCK
++	if (hold && !q20c_wake_held) {
++		wake_lock_init(&q20c_wake, WAKE_LOCK_SUSPEND, "q20_chg");
++		wake_lock(&q20c_wake);
++		q20c_wake_held = true;
++	} else if (!hold && q20c_wake_held) {
++		wake_unlock(&q20c_wake);
++		q20c_wake_held = false;
++	}
++#endif
++}
++
++static int q20c_masked_write(u16 reg, u8 mask, u8 val)
++{
++	u8 old, now;
++	int rc;
++
++	/* The only changes this file makes to the charger. */
++	if (!((reg == Q20B_CHG_CNTRL && mask == Q20C_DIS) ||
++	      (reg == Q20B_CHG_IBAT_MAX && mask == 0x3F &&
++	       (val == Q20C_IBAT_425 || val == Q20C_IBAT_1075)) ||
++	      (reg == Q20B_CHG_VDD_MAX && mask == 0xFF &&
++	       (val == Q20C_VDD_4350 || val == Q20C_VDD_4000)))) {
++		q20b_pm_refused++;
++		pr_err("q20: chg: refused: 0x%03x mask 0x%02x value 0x%02x\n",
++		       reg, mask, val);
++		return -EPERM;
++	}
++	rc = q20b_pm_rd(reg, &old);
++	if (rc)
++		return rc;
++	if ((old & mask) == (val & mask))
++		return 0;
++	rc = q20b_pm_wr(reg, (old & ~mask) | (val & mask));
++	if (!rc)
++		rc = q20b_pm_rd(reg, &now);
++	if (!rc && (now & mask) != (val & mask)) {
++		pr_err("q20: chg: 0x%03x reads 0x%02x after writing 0x%02x\n",
++		       reg, now, (old & ~mask) | (val & mask));
++		rc = -EIO;
++	}
++	return rc;
++}
++
++static void q20c_stop(const char *why)
++{
++	u8 v;
++
++	q20c.why = why;
++	if (q20b_pm_rd(Q20B_CHG_CNTRL, &v) || (v & Q20C_DIS))
++		return;
++	if (!q20c_masked_write(Q20B_CHG_CNTRL, Q20C_DIS, Q20C_DIS)) {
++		q20c.dis_by_us = true;
++		q20c.stops++;
++		pr_info("q20: chg: charging stopped (CHG_CNTRL bit 1 set): %s\n",
++			why);
++	}
++}
++
++static void q20c_start(const char *why)
++{
++	u8 v;
++
++	if (!q20c.dis_by_us)
++		return;		/* never undo what BB10 set */
++	if (q20b_pm_rd(Q20B_CHG_CNTRL, &v))
++		return;
++	if (!(v & Q20C_DIS) ||
++	    !q20c_masked_write(Q20B_CHG_CNTRL, Q20C_DIS, 0)) {
++		q20c.dis_by_us = false;
++		q20c.starts++;
++		pr_info("q20: chg: charging allowed again (CHG_CNTRL bit 1 cleared): %s\n",
++			why);
++	}
++}
++
++/*
++ * Band for temperature t (decidegrees) with the stock hysteresis
++ * (BatidGetAllowedVc: stay while T >= T_low + hysteresis and T <= T_high,
++ * else take the row that holds T).
++ */
++static int q20c_band_for(int t, int cur)
++{
++	int i;
++
++	if (cur >= 0 && t >= q20c_bands[cur].lo + q20c_bands[cur].lo_hys &&
++	    t < q20c_bands[cur].hi)
++		return cur;
++	for (i = 0; i < ARRAY_SIZE(q20c_bands); i++)
++		if (t >= q20c_bands[i].lo && t < q20c_bands[i].hi)
++			return i;
++	return 0;
++}
++
++/*
++ * Stock software end of charge (the condition met twice in a row), for
++ * guard and stock alike: the PM8922's own end-of-charge processing is
++ * switched off by BB10 (CHG_BUCK_CTRL_TEST3 0x91, no ITERM on the PM8922),
++ * so without this the charger floats at VDD_MAX until TCHG (480 min).
++ * Returns true while the charge counts as ended.
++ */
++static bool q20c_eoc(int vdd_mv, int vcell, int avg_ma)
++{
++	if (q20c.eoc_done) {
++		if (vcell < vdd_mv - 60) {
++			q20c.eoc_done = false;
++			q20c.eoc_count = 0;
++			pr_info("q20: chg: cell %d mV below VDD_MAX - 60 mV after the end of charge\n",
++				vcell);
++			return false;
++		}
++		return true;
++	}
++	if (q20v.online && vcell >= vdd_mv - 50 && avg_ma > 10 && avg_ma < 125) {
++		if (++q20c.eoc_count >= 2) {
++			q20c.eoc_done = true;
++			q20c.eocs++;
++			return true;
++		}
++	} else {
++		q20c.eoc_count = 0;
++	}
++	return false;
++}
++
++static void q20c_step(void)
++{
++	struct q20g_regs *r = &q20g.r;
++	int vcell = q20g_mv(r->vcell), avg_ma = q20g_ua(r->avgcur) / 1000;
++	int t = q20a.acc_dc;
++	const char *why = NULL;
++
++	if (q20c_mode == Q20C_LEAVE)
++		return;
++	if (q20c.hv_latch && q20g.ok && vcell < 4290)
++		q20c.hv_latch = false;
++	if (!q20a_temp_known())
++		why = "battery temperature unknown";
++	else if (!q20g.ok)
++		why = "gauge not answering";
++	else if (vcell > 4360 || q20c.hv_latch) {
++		q20c.hv_latch = true;
++		why = "cell above 4360 mV (stock VDD_SAFE); held until below 4290 mV";
++	} else if (!q20a_id_classic())
++		why = "battery ID outside 127.5-172.5 kOhm";
++	else if (q20t_level >= Q20T_LVL_HOT)
++		why = "SoC hot";
++	if (why) {
++		q20c_stop(why);
++		return;
++	}
++
++	if (q20c_mode == Q20C_GUARD || q20c.refused) {
++		/* What BB10 left in VDD_MAX and IBAT_MAX, against the stock band. */
++		int vdd = q20p.regs_ok ? q20p_vdd_mv(Q20P_R(0x220)) : 4360;
++		int ibat = q20p.regs_ok ? q20p_ibat_ma(Q20P_R(0x205)) : 3000;
++
++		if (!q20p.regs_ok)
++			q20c_stop("charger registers not read");
++		else if (t < 60 || t >= 530)
++			q20c_stop("battery temperature outside 6-53 C");
++		else if (t >= 420 && (vdd > 4000 || ibat > 425))
++			q20c_stop("42-53 C and VDD_MAX/IBAT_MAX above the stock 4000 mV / 425 mA");
++		else if (t < 180 && ibat > 425)
++			q20c_stop("6-18 C and IBAT_MAX above the stock 425 mA");
++		else if (q20c_eoc(vdd, vcell, avg_ma))
++			q20c_stop("end of charge (10 mA < AvgCurrent < 125 mA near VDD_MAX)");
++		else if (t >= 90 && t <= 500 && vcell < 4340 &&
++			 !(t >= 400 && (vdd > 4000 || ibat > 425)) &&
++			 !(t < 200 && ibat > 425))
++			q20c_start("guard: 9-50 C, below 4340 mV, VDD_MAX/IBAT_MAX within the band");
++		return;
++	}
++
++	/* stock: bands */
++	{
++		int b = q20c_band_for(t, q20c.band);
++		const struct q20c_band *bd = &q20c_bands[b];
++
++		if (b != q20c.band) {
++			pr_info("q20: chg: band %d -> %d at %d.%d C: %d mA / %d mV\n",
++				q20c.band, b, t / 10, q20b_iabs(t % 10), bd->ma, bd->mv);
++			q20c.band = b;
++			q20c.band_changes++;
++			q20c.eoc_count = 0;
++		}
++		if (!bd->ibat) {
++			q20c_stop("stock band without charging");
++			return;
++		}
++		if (q20c_masked_write(Q20B_CHG_VDD_MAX, 0xFF, bd->vdd) ||
++		    q20c_masked_write(Q20B_CHG_IBAT_MAX, 0x3F, bd->ibat)) {
++			q20c_stop("VDD_MAX/IBAT_MAX not set");
++			return;
++		}
++		if (q20c_eoc(bd->mv, vcell, avg_ma)) {
++			q20c_stop("end of charge (10 mA < AvgCurrent < 125 mA near VDD_MAX)");
++			return;
++		}
++		q20c_start("stock band");
++	}
++}
++
++/* Before stock control: VDD_SAFE and IBAT_SAFE must be within the stock limits. */
++static void __init q20c_check(void)
++{
++	int vsafe, isafe;
++
++	if (q20c_mode == Q20C_LEAVE)
++		return;
++	if (!q20b_on || !q20b_adc) {
++		pr_err("q20: chg: q20_chg=%s needs q20_batt=on with adc (battery temperature): stays leave\n",
++		       q20c_names[q20c_mode]);
++		q20c_mode = Q20C_LEAVE;
++		return;
++	}
++	if (!q20p.regs_ok) {
++		pr_err("q20: chg: charger registers not read: q20_chg stays leave\n");
++		q20c_mode = Q20C_LEAVE;
++		return;
++	}
++	vsafe = q20p_v7_mv(Q20P_R(0x221));
++	isafe = q20p_ibat_ma(Q20P_R(0x210));
++	pr_info("q20: chg: q20_chg=%s: VDD_SAFE %d mV, IBAT_SAFE %d mA, CHG_CNTRL 0x%02x as found\n",
++		q20c_names[q20c_mode], vsafe, isafe, Q20P_R(0x204));
++	if (q20c_mode == Q20C_STOCK && !q20b_rt) {
++		pr_err("q20: chg: q20_chg=stock needs q20_batt=on,rt (charger status bits): guard only\n");
++		q20c.refused = true;
++	}
++	if (q20c_mode == Q20C_STOCK && (vsafe > 4360 || isafe > 1250)) {
++		pr_err("q20: chg: VDD_SAFE %d mV or IBAT_SAFE %d mA above the stock 4360 mV / 1250 mA: stock refused, guard only\n",
++		       vsafe, isafe);
++		q20c.refused = true;
++	}
++	/*
++	 * stock replaces battmgr: a charge BB10 stopped is taken over, as an
++	 * ended charge when the cell is at or above 4290 mV (VBATDET).
++	 */
++	if (q20c_mode == Q20C_STOCK && !q20c.refused &&
++	    (Q20P_R(0x204) & Q20C_DIS) && q20p.rt_ok && Q20P_CHGFAIL(&q20p)) {
++		pr_err("q20: chg: stock: charging was stopped as found with CHGFAIL set: not taken over (stays stopped)\n");
++	} else if (q20c_mode == Q20C_STOCK && !q20c.refused &&
++		   (Q20P_R(0x204) & Q20C_DIS) &&
++		   (!q20g.ever_ok || q20g_mv(q20g.r.vcell) < 3000)) {
++		pr_err("q20: chg: stock: charging was stopped as found with the cell below 3000 mV or unread: not taken over\n");
++	} else if (q20c_mode == Q20C_STOCK && !q20c.refused &&
++	    (Q20P_R(0x204) & Q20C_DIS)) {
++		q20c.dis_by_us = true;
++		q20c.eoc_done = q20g.ever_ok && q20g_mv(q20g.r.vcell) >= 4290;
++		pr_info("q20: chg: stock: charging was stopped as found (CHG_CNTRL bit 1): taken over%s\n",
++			q20c.eoc_done ? " as an ended charge (cell at or above 4290 mV)" : "");
++	}
++}
++
++/* ======================================================================== */
++/* Thermal policy                                                            */
++/* ======================================================================== */
++
++static const char *const q20t_lvl_names[] = {
++	"normal", "warm", "hot", "critical", "emergency"
++};
++/* millidegrees: SoC (TSENS max) and battery (thermistor) */
++static const int q20t_soc_thr[Q20T_NLVL] = { 0, 75000, 85000, 100000, 110000 };
++static const int q20t_batt_thr[Q20T_NLVL] = { 0, 50000, 60000, 70000, 75000 };
++#define Q20T_HYST		5000
++#define Q20T_EST_MARGIN		10000	/* uncalibrated TSENS */
++
++struct q20t_lvl {
++	const char *name;
++	int level, pending, pending_n;
++	unsigned long changes;
++};
++static struct q20t_lvl q20t_soc = { .name = "SoC" }, q20t_bat = { .name = "battery" };
++static int q20b_lowv_count;
++
++/* New level of one sensor: entered on two readings in a row, left 5 C lower. */
++static void q20t_update(struct q20t_lvl *l, const int *thr, int mdeg, int margin)
++{
++	int want = Q20T_LVL_NORMAL, i;
++
++	for (i = Q20T_NLVL - 1; i > 0; i--) {
++		int on = thr[i] - margin;
++
++		if (mdeg >= on || (l->level >= i && mdeg >= on - Q20T_HYST)) {
++			want = i;
++			break;
++		}
++	}
++	if (want == l->level) {
++		l->pending_n = 0;
++		return;
++	}
++	if (want != l->pending) {
++		l->pending = want;
++		l->pending_n = 1;
++		return;
++	}
++	if (++l->pending_n < 2)
++		return;
++	pr_warn("q20: thermal: %s %d.%03d C: %s -> %s\n", l->name,
++		mdeg / 1000, q20b_iabs(mdeg % 1000), q20t_lvl_names[l->level],
++		q20t_lvl_names[want]);
++	l->level = want;
++	l->changes++;
++	l->pending_n = 0;
++	if (q20b_psy_up)
++		power_supply_changed(&q20b_psy_batt);
++}
++
++static void q20t_act(void)
++{
++	/* an estimate (no calibration) never restarts without sync */
++	int soc = q20t.cal_src == Q20T_CAL_NONE ?
++		min(q20t_soc.level, (int)Q20T_LVL_CRIT) : q20t_soc.level;
++	int lvl = max(soc, q20t_bat.level);
++	const char *why = soc >= q20t_bat.level ?
++		"thermal-soc" : "thermal-battery";
++
++	q20t_level = q20t_soc.level;
++	if (q20t_mode != Q20T_ON)
++		return;
++	if (lvl >= Q20T_LVL_EMERG)
++		q20b_emergency(why);
++	else if (lvl >= Q20T_LVL_CRIT)
++		q20b_shutdown(why);
++	q20b_shutdown_overdue();
++}
++
++/* ======================================================================== */
++/* The poll                                                                  */
++/* ======================================================================== */
++
++static unsigned long q20b_polls;
++static int q20b_last_reported_cap = -1, q20b_last_reported_status = -1;
++static int q20b_last_reported_online = -1, q20b_last_reported_health = -1;
++static unsigned long q20b_last_changed;
++static int q20b_zero_count;
++
++static void q20b_view_update(void)
++{
++	struct q20g_regs *r = &q20g.r;
++	int avg_ma = q20g_ua(r->avgcur) / 1000;
++	bool hot = false, cold = false;
++
++	/* online */
++	if (q20b_rt && q20p.rt_ok)
++		q20v.online = Q20P_USBIN_VALID(&q20p);
++	else if (q20p.regs_ok)
++		q20v.online = !!(Q20P_R(0x004) & BIT(5));
++	/*
++	 * temperature: the accepted thermistor reading (kept through a failed
++	 * one); before the first, the gauge's copy of what BB10 wrote
++	 */
++	if (q20b_adc && q20a.acc_ok) {
++		q20v.temp_dc = q20a.acc_dc;
++		q20v.temp_src = Q20B_TEMP_ADC;
++	} else if (q20g.ever_ok) {
++		q20v.temp_dc = (s16)r->temp * 10 / 256;
++		q20v.temp_src = Q20B_TEMP_GAUGE;
++	}
++	/* capacity */
++	if (q20g.ever_ok) {
++		int ocv = q20g_mv(r->vfocv), cap;
++
++		if (ocv < 3000 || ocv > 4400)
++			ocv = q20g_mv(r->avgvcell);
++		if (q20g.bb10) {
++			cap = q20g_soc_bb10(r->repsoc);
++			q20v.cap_src = "gauge";
++		} else {
++			cap = q20g_soc_from_ocv(ocv);
++			q20v.cap_src = "ocv";
++		}
++		/*
++		 * Android shuts down on one report of 0 %: report 0 only when
++		 * AvgVCELL was under 3400 mV (stock v_cutoff) on two polls in a
++		 * row, 1 otherwise.
++		 */
++		if (cap <= 0) {
++			if (q20g.ok && q20g_mv(r->avgvcell) < 3400)
++				q20b_zero_count++;
++			else
++				q20b_zero_count = 0;
++			cap = q20b_zero_count >= 2 ? 0 : 1;
++		} else {
++			q20b_zero_count = 0;
++		}
++		q20v.capacity = cap;
++	}
++	q20v.present = q20g.ever_ok && !(r->status & Q20G_STATUS_BST);
++	q20v.charging = q20v.online &&
++		(avg_ma > 20 || (q20b_rt && q20p.rt_ok &&
++				 (Q20P_FASTCHG(&q20p) || Q20P_TRKLCHG(&q20p))));
++	if (!q20v.online)
++		q20v.status = POWER_SUPPLY_STATUS_DISCHARGING;
++	else if (q20v.charging && q20v.capacity < 100)
++		q20v.status = POWER_SUPPLY_STATUS_CHARGING;
++	else if (q20v.capacity >= 100)
++		q20v.status = POWER_SUPPLY_STATUS_FULL;
++	else
++		q20v.status = POWER_SUPPLY_STATUS_NOT_CHARGING;
++	/* health */
++	if (q20v.temp_src == Q20B_TEMP_ADC) {
++		hot = q20v.temp_dc >= 530;
++		cold = q20v.temp_dc < 0;
++	}
++	if (q20b_rt && q20p.rt_ok) {
++		hot |= Q20P_BATTTEMP_HOT(&q20p);
++		cold |= Q20P_BATTTEMP_COLD(&q20p);
++	}
++	if (!q20g.ok && q20g.run_errors >= 3)
++		q20v.health = POWER_SUPPLY_HEALTH_UNKNOWN;
++	else if (hot)
++		q20v.health = POWER_SUPPLY_HEALTH_OVERHEAT;
++	else if (cold)
++		q20v.health = POWER_SUPPLY_HEALTH_COLD;
++	else if (q20g.ok && q20g_mv(r->vcell) > 4400)
++		q20v.health = POWER_SUPPLY_HEALTH_OVERVOLTAGE;
++	else
++		q20v.health = POWER_SUPPLY_HEALTH_GOOD;
++}
++
++static void q20b_poll_batt(void)
++{
++	struct q20g_regs r;
++	int rc;
++
++	/* gauge */
++	if (q20g.present_bus) {
++		rc = q20g_read(&r);
++		q20g.reads++;
++		if (rc) {
++			q20g.errors++;
++			q20g.run_errors++;
++			q20g.ok = false;
++			if (q20g.run_errors <= 3 || q20b_debug)
++				pr_err("q20: batt: gauge read failed (%d), %lu in a row\n",
++				       rc, q20g.run_errors);
++		} else if (!q20g_mv(r.vcell)) {
++			/* an all-zero answer is not a cell */
++			q20g.errors++;
++			q20g.run_errors++;
++			q20g.ok = false;
++		} else {
++			if (!q20g.ever_ok || q20g.run_errors >= 3)
++				pr_info("q20: batt: gauge answers: DevName 0x%04x Status 0x%04x DesignCap 0x%04x CONFIG 0x%04x\n",
++					r.devname, r.status, r.designcap,
++					r.config);
++			q20g.r = r;
++			q20g.ok = true;
++			q20g.ever_ok = true;
++			q20g.run_errors = 0;
++			q20g.jiffies_ok = jiffies;
++			q20g.bb10 = !(r.status & Q20G_STATUS_POR) &&
++				r.designcap == Q20G_DESIGNCAP_BB10;
++		}
++	}
++	/* charger */
++	if (q20b_ssbi) {
++		u8 regs[Q20P_NREGS], rt[4];
++
++		if (!q20p_read_regs(regs)) {
++			memcpy(q20p.reg, regs, sizeof(regs));
++			q20p.regs_ok = true;
++		} else {
++			q20p.regs_ok = false;
++		}
++		if (q20b_rt) {
++			if (!q20p_read_rt(rt)) {
++				memcpy(q20p.rt, rt, sizeof(rt));
++				q20p.rt_ok = true;
++			} else {
++				q20p.rt_ok = false;
++			}
++		}
++		if (q20b_adc)
++			q20a_measure();
++	}
++	q20b_view_update();
++
++	/*
++	 * low cell: AvgVCELL (as stock powerauth) under 3300 mV on three good
++	 * reads with nothing going in.  With the gauge silent for more than
++	 * 60 s, the ADC's VBAT stands in (USB present counts as charging).
++	 */
++	{
++		int mv = -1;
++		bool in = false;
++
++		if (q20g.ok) {
++			mv = q20g_mv(q20g.r.avgvcell);
++			in = q20g_ua(q20g.r.avgcur) > 0;
++		} else if (q20g.ever_ok &&
++			   time_after(jiffies, q20g.jiffies_ok + 60 * HZ) &&
++			   q20b_adc && q20a.vbat_ok &&
++			   time_before(jiffies, q20a.vbat_jiffies + 30 * HZ)) {
++			mv = q20a.vbat_mv;
++			in = q20v.online;
++		}
++		if (mv >= 2500 && mv < 3300 && !in) {
++			if (++q20b_lowv_count == 3) {
++				pr_emerg("q20: batt: cell at %d mV (%s), discharging, three reads in a row\n",
++					 mv, q20g.ok ? "gauge AvgVCELL" : "ADC VBAT");
++				q20b_shutdown("battery-low");
++			}
++		} else if (mv >= 0) {
++			q20b_lowv_count = 0;
++		}
++	}
++	q20b_shutdown_overdue();
++
++	/* battery temperature in the thermal policy: accepted readings only */
++	if (q20t_mode != Q20T_OFF && q20v.temp_src == Q20B_TEMP_ADC &&
++	    q20a_temp_known())
++		q20t_update(&q20t_bat, q20t_batt_thr, q20v.temp_dc * 100, 0);
++
++	q20c_step();
++
++	if (q20b_debug)
++		pr_info("q20: batt: poll %lu: soc %d%% (%s) %d mV %d mA %s temp %d.%d C online %d status %d health %d\n",
++			q20b_polls, q20v.capacity, q20v.cap_src ? q20v.cap_src : "-",
++			q20g_mv(q20g.r.vcell), q20g_ua(q20g.r.avgcur) / 1000,
++			q20g.ok ? "ok" : "stale", q20v.temp_dc / 10,
++			q20b_iabs(q20v.temp_dc % 10), q20v.online, q20v.status,
++			q20v.health);
++}
++
++static void q20b_report(void)
++{
++	bool changed = q20v.capacity != q20b_last_reported_cap ||
++		q20v.status != q20b_last_reported_status ||
++		q20v.online != q20b_last_reported_online ||
++		q20v.health != q20b_last_reported_health;
++
++	if (q20v.online != q20b_last_reported_online ||
++	    q20v.status != q20b_last_reported_status)
++		pr_info("q20: batt: usb online %d, status %d, %d%% (%s), %d mV, AvgCurrent %d mA\n",
++			q20v.online, q20v.status, q20v.capacity,
++			q20v.cap_src ? q20v.cap_src : "-", q20g_mv(q20g.r.vcell),
++			q20g_ua(q20g.r.avgcur) / 1000);
++	if (!changed && time_before(jiffies, q20b_last_changed + 60 * HZ))
++		return;
++	q20b_last_reported_cap = q20v.capacity;
++	q20b_last_reported_status = q20v.status;
++	q20b_last_reported_online = q20v.online;
++	q20b_last_reported_health = q20v.health;
++	q20b_last_changed = jiffies;
++	power_supply_changed(&q20b_psy_batt);
++	power_supply_changed(&q20b_psy_usb);
++}
++
++static void q20b_work_fn(struct work_struct *w);
++static DECLARE_DELAYED_WORK(q20b_work, q20b_work_fn);
++static void q20t_work_fn(struct work_struct *w);
++static DECLARE_DELAYED_WORK(q20t_work, q20t_work_fn);
++
++static void q20b_work_fn(struct work_struct *w)
++{
++	mutex_lock(&q20b_lock);
++	q20b_polls++;
++	q20b_poll_batt();
++	if (q20t_mode != Q20T_OFF)
++		q20t_act();
++	mutex_unlock(&q20b_lock);
++	if (q20b_psy_up)
++		q20b_report();
++	queue_delayed_work(q20b_wq, &q20b_work, q20b_poll_s * HZ);
++}
++
++static void q20t_work_fn(struct work_struct *w)
++{
++	mutex_lock(&q20b_lock);
++	q20t_read();
++	if (q20t.max_mdeg != INT_MIN)
++		q20t_update(&q20t_soc, q20t_soc_thr, q20t.max_mdeg,
++			    q20t.cal_src == Q20T_CAL_NONE ? Q20T_EST_MARGIN : 0);
++	q20t_act();
++	mutex_unlock(&q20b_lock);
++	queue_delayed_work(q20b_wq, &q20t_work, msecs_to_jiffies(Q20T_PERIOD_MS));
++}
++
++/* ======================================================================== */
++/* /proc/q20_batt                                                            */
++/* ======================================================================== */
++
++static void q20b_show_rt(struct seq_file *m)
++{
++	struct q20p_state *p = &q20p;
++
++	seq_printf(m, "rt: %s blocks1,2,3,5 %02x %02x %02x %02x usbin_valid=%d batt_inserted=%d vbatdet_low=%d fastchg=%d trklchg=%d chgdone=%d chgfail=%d bat_temp_ok=%d batttemp_hot=%d batttemp_cold=%d chghot=%d dcin_valid=%d reads=%lu errors=%lu\n",
++		   p->rt_ok ? "ok" : "FAILED", p->rt[0], p->rt[1], p->rt[2],
++		   p->rt[3], Q20P_USBIN_VALID(p), Q20P_BATT_INSERTED(p),
++		   Q20P_VBATDET_LOW(p), Q20P_FASTCHG(p), Q20P_TRKLCHG(p),
++		   Q20P_CHGDONE(p), Q20P_CHGFAIL(p), Q20P_BAT_TEMP_OK(p),
++		   Q20P_BATTTEMP_HOT(p), Q20P_BATTTEMP_COLD(p), Q20P_CHGHOT(p),
++		   Q20P_DCIN_VALID(p), p->rt_reads, p->rt_errors);
++	if (p->rt_found_ok)
++		seq_printf(m, "rt-found: %02x %02x %02x %02x\n", p->rt_found[0],
++			   p->rt_found[1], p->rt_found[2], p->rt_found[3]);
++}
++
++static void q20b_show_regs(struct seq_file *m, const char *tag, const u8 *v)
++{
++	int i;
++
++	seq_printf(m, "%s:", tag);
++	for (i = 0; i < Q20P_NREGS; i++)
++		seq_printf(m, " %03x=%02x", q20p_regs[i], v[i]);
++	seq_puts(m, "\n");
++	seq_printf(m, "%s-decoded: usb_active=%d dc_active=%d iusb=%dmA charge_dis=%d vref_therm=%d chg_en=%d usb_suspend=%d vdd_max=%dmV vdd_safe=%dmV vbatdet=%dmV ibat_max=%dmA ibat_safe=%dmA iterm=%dmA vin_min=%dmV tchg=%dmin ttrkl=%dmin twdog=0x%02x cntrl2=0x%02x temp_thresh=0x%02x\n",
++		   tag, !!(v[q20p_ix(0x004)] & BIT(5)), !!(v[q20p_ix(0x004)] & BIT(6)),
++		   q20p_iusb(v[q20p_ix(0x005)]), !!(v[q20p_ix(0x204)] & BIT(1)),
++		   !!(v[q20p_ix(0x204)] & BIT(7)), !!(v[q20p_ix(0x216)] & BIT(7)),
++		   !!(v[q20p_ix(0x216)] & BIT(2)), q20p_vdd_mv(v[q20p_ix(0x220)]),
++		   q20p_v7_mv(v[q20p_ix(0x221)]), q20p_v7_mv(v[q20p_ix(0x213)]),
++		   q20p_ibat_ma(v[q20p_ix(0x205)]), q20p_ibat_ma(v[q20p_ix(0x210)]),
++		   q20p_iterm_ma(v[q20p_ix(0x215)]), q20p_vinmin_mv(v[q20p_ix(0x217)]),
++		   q20p_tchg_min(v[q20p_ix(0x21B)]), q20p_ttrkl_min(v[q20p_ix(0x219)]),
++		   v[q20p_ix(0x218)], v[q20p_ix(0x212)], v[q20p_ix(0x21A)]);
++}
++
++static int q20b_proc_show(struct seq_file *m, void *v)
++{
++	struct q20g_regs *r = &q20g.r;
++	static const char *const tsrc[] = { "none", "adc", "gauge-stale" };
++	static const char *const csrc[] = { "none", "cmdline", "fuse" };
++	int i;
++
++	mutex_lock(&q20b_lock);
++	seq_printf(m, "q20_batt: %s rt=%d adc=%d poll=%ds polls=%lu; q20_thermal=%s fuse=%d; q20_chg=%s%s\n",
++		   q20b_on ? "on" : "off", q20b_rt, q20b_adc, q20b_poll_s,
++		   q20b_polls,
++		   q20t_mode == Q20T_ON ? "on" : q20t_mode == Q20T_RO ? "ro" : "off",
++		   q20t_fuse, q20c_names[q20c_mode],
++		   q20c.refused ? " (stock refused: guard)" : "");
++	if (q20b_on) {
++		seq_printf(m, "gauge: %s bus=%d bb10_state=%d reads=%lu errors=%lu in_a_row=%lu age_s=%u i2c_xfers=%lu i2c_errors=%lu\n",
++			   q20g.ok ? "ok" : (q20g.ever_ok ? "STALE" : "NONE"),
++			   q20g.present_bus, q20g.bb10, q20g.reads, q20g.errors,
++			   q20g.run_errors,
++			   q20g.ever_ok ? jiffies_to_msecs(jiffies - q20g.jiffies_ok) / 1000 : 0,
++			   q20b_i2c_xfers, q20b_i2c_errors);
++		seq_printf(m, "gauge-regs: status=%04x devname=%04x designcap=%04x config=%04x repsoc=%04x vcell=%04x avgvcell=%04x vfocv=%04x current=%04x avgcurrent=%04x temp=%04x remcaprep=%04x fullcap=%04x fullcapnom=%04x cycles=%04x tte=%04x ttf=%04x age=%04x socmix=%04x socav=%04x remcapmix=%04x\n",
++			   r->status, r->devname, r->designcap, r->config,
++			   r->repsoc, r->vcell, r->avgvcell, r->vfocv,
++			   (u16)r->cur, (u16)r->avgcur, r->temp, r->remcaprep,
++			   r->fullcap, r->fullcapnom, r->cycles, r->tte, r->ttf,
++			   r->age, r->socmix, r->socav, r->remcapmix);
++		seq_printf(m, "gauge-decoded: por=%d bst=%d repsoc=%d.%02d%% bb10_soc=%d%% ocv_soc=%d%% vcell=%dmV avgvcell=%dmV vfocv=%dmV current=%dmA avgcurrent=%dmA temp_written_by_bb10=%d.%dC remcap=%dmAh fullcap=%dmAh designcap=%dmAh cycles=%d tte=%ds ttf=%ds\n",
++			   !!(r->status & Q20G_STATUS_POR),
++			   !!(r->status & Q20G_STATUS_BST), r->repsoc >> 8,
++			   (r->repsoc & 0xFF) * 100 / 256, q20g_soc_bb10(r->repsoc),
++			   q20g_soc_from_ocv(q20g_mv(r->vfocv)), q20g_mv(r->vcell),
++			   q20g_mv(r->avgvcell), q20g_mv(r->vfocv),
++			   q20g_ua(r->cur) / 1000, q20g_ua(r->avgcur) / 1000,
++			   (s16)r->temp / 256, q20b_iabs(((s16)r->temp % 256) * 10 / 256),
++			   r->remcaprep / 2, r->fullcap / 2, r->designcap / 2,
++			   r->cycles / 100, q20g_secs(r->tte), q20g_secs(r->ttf));
++		if (q20p.regs_ok)
++			q20b_show_regs(m, "charger", q20p.reg);
++		else
++			seq_puts(m, "charger: NOT READ\n");
++		if (q20p.found_ok)
++			q20b_show_regs(m, "charger-found", q20p.found);
++		if (q20b_rt)
++			q20b_show_rt(m);
++		if (q20b_adc)
++			seq_printf(m, "adc: %s cal=%d 1.25V=%d 625mV=%d vref=%d gnd=%d therm code=%d %dmV %dohm temp=%s%d.%dC id code=%d %dmV %dohm classic=%d vbat code=%d %dmV accepted=%s%d.%dC rejected=%lu convs=%lu errors=%lu timeouts=%lu\n",
++				   q20a.ok ? "ok" : "FAILED", q20a.cal_ok,
++				   q20a.abs_1p25, q20a.abs_625, q20a.ratio_vref,
++				   q20a.ratio_gnd, q20a.therm_code, q20a.therm_mv,
++				   q20a.therm_ohm, q20a.temp_ok ? "" : "INVALID ",
++				   q20a.temp_dc / 10, q20b_iabs(q20a.temp_dc % 10),
++				   q20a.id_code, q20a.id_mv, q20a.id_ohm,
++				   q20a_id_classic(), q20a.vbat_code, q20a.vbat_mv,
++				   q20a_temp_known() ? "" : "NONE ",
++				   q20a.acc_dc / 10, q20b_iabs(q20a.acc_dc % 10),
++				   q20a.rejected, q20a.convs, q20a.errors,
++				   q20a.timeouts);
++		seq_printf(m, "android: online=%d status=%d health=%d present=%d capacity=%d (%s) temp=%d (%s) charging=%d lowv_count=%d\n",
++			   q20v.online, q20v.status, q20v.health, q20v.present,
++			   q20v.capacity, q20v.cap_src ? q20v.cap_src : "-",
++			   q20v.temp_dc, tsrc[q20v.temp_src], q20v.charging,
++			   q20b_lowv_count);
++	}
++	if (q20t_mode != Q20T_OFF) {
++		seq_printf(m, "tsens: %s cntl=%08x threshold=%08x int=%08x config=%08x cal=%s reads=%lu bad=%lu jumps=%lu max=%d.%03dC%s\n",
++			   q20t.usable ? "ok" : "UNUSABLE", q20t.cntl, q20t.thr,
++			   q20t.intst, q20t.config, csrc[q20t.cal_src], q20t.reads,
++			   q20t.bad, q20t.jumps,
++			   q20t.max_mdeg == INT_MIN ? 0 : q20t.max_mdeg / 1000,
++			   q20t.max_mdeg == INT_MIN ? 0 : q20b_iabs(q20t.max_mdeg % 1000),
++			   q20t.cal_src == Q20T_CAL_NONE ? " (ESTIMATE: 40 C at boot + change)" : "");
++		for (i = 0; i < Q20T_N; i++)
++			seq_printf(m, "tsens%d: code=%d boot_code=%d cal=%d %s %d.%03dC fuse=%02x spare=%02x\n",
++				   i, q20t.code[i], q20t.boot_code[i], q20t.cal[i],
++				   q20t.valid[i] ? "valid" : "INVALID",
++				   q20t.mdeg[i] / 1000, q20b_iabs(q20t.mdeg[i] % 1000),
++				   q20t.fuse_main[i], q20t.fuse_spare[i]);
++		seq_printf(m, "thermal: soc=%s (changes %lu) battery=%s (changes %lu) shutdown_asked=%d %s\n",
++			   q20t_lvl_names[q20t_soc.level], q20t_soc.changes,
++			   q20t_lvl_names[q20t_bat.level], q20t_bat.changes,
++			   q20b_shutdown_asked,
++			   q20b_shutdown_why ? q20b_shutdown_why : "");
++	}
++	if (q20c_mode != Q20C_LEAVE || q20c.stops || q20c.starts)
++		seq_printf(m, "chg: mode=%s band=%d dis_by_us=%d eoc_done=%d hv_latch=%d stops=%lu starts=%lu band_changes=%lu eocs=%lu last_stop=%s\n",
++			   q20c_names[q20c_mode], q20c.band, q20c.dis_by_us,
++			   q20c.eoc_done, q20c.hv_latch, q20c.stops, q20c.starts,
++			   q20c.band_changes, q20c.eocs, q20c.why ? q20c.why : "-");
++	seq_printf(m, "pmic: ssbi reads=%lu errors=%lu refused=%lu writes:",
++		   q20b_ssbi_reads, q20b_ssbi_errors, q20b_pm_refused);
++	for (i = 0; i < ARRAY_SIZE(q20b_pm_writable); i++)
++		seq_printf(m, " %03x=%lu", q20b_pm_writable[i], q20b_pm_writes[i]);
++	seq_puts(m, "\n");
++	mutex_unlock(&q20b_lock);
++	return 0;
++}
++
++static int q20b_proc_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, q20b_proc_show, NULL);
++}
++
++static ssize_t q20b_proc_write(struct file *file, const char __user *ubuf,
++			       size_t count, loff_t *ppos)
++{
++	char buf[16], *s;
++	size_t n = min(count, sizeof(buf) - 1);
++
++	if (copy_from_user(buf, ubuf, n))
++		return -EFAULT;
++	buf[n] = 0;
++	s = strim(buf);
++	if (!strcmp(s, "poll")) {
++		if (q20b_on) {
++			cancel_delayed_work(&q20b_work);
++			queue_delayed_work(q20b_wq, &q20b_work, 0);
++		}
++	} else if (!strcmp(s, "chg=leave")) {
++		mutex_lock(&q20b_lock);
++		if (q20c_mode != Q20C_LEAVE)
++			pr_info("q20: chg: q20_chg=%s -> leave (registers stay as they are; charge_dis set by this file: %d)\n",
++				q20c_names[q20c_mode], q20c.dis_by_us);
++		q20c_mode = Q20C_LEAVE;
++		q20c_hold_awake(false);
++		mutex_unlock(&q20b_lock);
++	} else {
++		return -EINVAL;
++	}
++	return count;
++}
++
++static const struct file_operations q20b_proc_fops = {
++	.open = q20b_proc_open,
++	.read = seq_read,
++	.write = q20b_proc_write,
++	.llseek = seq_lseek,
++	.release = single_release,
++};
++
++/* ======================================================================== */
++/* Thermal zones (CONFIG_THERMAL): degrees C, as msm8960_tsens.c             */
++/* ======================================================================== */
++
++#ifdef CONFIG_THERMAL
++static int q20t_tz_get_temp(struct thermal_zone_device *tz, unsigned long *temp)
++{
++	long i = (long)tz->devdata;
++	int t;
++
++	mutex_lock(&q20b_lock);
++	if (i < Q20T_N) {
++		if (!q20t.valid[i]) {
++			mutex_unlock(&q20b_lock);
++			return -EIO;
++		}
++		t = q20t.mdeg[i] / 1000;
++	} else {
++		if (q20v.temp_src != Q20B_TEMP_ADC) {
++			mutex_unlock(&q20b_lock);
++			return -EIO;
++		}
++		t = q20v.temp_dc / 10;
++	}
++	mutex_unlock(&q20b_lock);
++	*temp = t < 0 ? 0 : t;
++	return 0;
++}
++
++static struct thermal_zone_device_ops q20t_tz_ops = {
++	.get_temp = q20t_tz_get_temp,
++};
++
++static void __init q20t_tz_register(void)
++{
++	static char names[Q20T_N + 1][20];
++	long i;
++
++	for (i = 0; i <= Q20T_N; i++) {
++		struct thermal_zone_device *tz;
++
++		if (i == Q20T_N && !(q20b_on && q20b_adc))
++			break;
++		if (i < Q20T_N)
++			snprintf(names[i], sizeof(names[i]), "tsens_tz_sensor%ld", i);
++		else
++			strlcpy(names[i], "q20_battery", sizeof(names[i]));
++		tz = thermal_zone_device_register(names[i], 0, (void *)i,
++						  &q20t_tz_ops, 0, 0, 0, 0);
++		if (IS_ERR(tz))
++			pr_err("q20: thermal: zone %s not registered (%ld)\n",
++			       names[i], PTR_ERR(tz));
++	}
++}
++#else
++static void __init q20t_tz_register(void)
++{
++}
++#endif
++
++/* ======================================================================== */
++/* Init                                                                      */
++/* ======================================================================== */
++
++static void __init q20t_init(void)
++{
++	q20t.cntl = readl_relaxed(Q20T_CNTL);
++	q20t.thr = readl_relaxed(Q20T_THRESHOLD);
++	q20t.intst = readl_relaxed(Q20T_INT_STATUS);
++	q20t.config = readl_relaxed(Q20T_CONFIG);
++	pr_info("q20: thermal: TSENS as found: CNTL 0x%08x THRESHOLD 0x%08x INT_STATUS 0x%08x CONFIG 0x%08x\n",
++		q20t.cntl, q20t.thr, q20t.intst, q20t.config);
++	q20t_read();
++	pr_info("q20: thermal: TSENS codes as found: %d %d %d %d %d (valid %d%d%d%d%d)\n",
++		q20t.code[0], q20t.code[1], q20t.code[2], q20t.code[3],
++		q20t.code[4], q20t.valid[0], q20t.valid[1], q20t.valid[2],
++		q20t.valid[3], q20t.valid[4]);
++	q20t.usable = q20t.max_mdeg != INT_MIN;
++	if (!q20t.usable)
++		pr_err("q20: thermal: TSENS is not running as BB10 should have left it (enable, sensors, TRDY): no SoC temperature; this driver does not switch TSENS on\n");
++
++	if (q20t_have_cmd_cal) {
++		memcpy(q20t.cal, q20t_cmd_cal, sizeof(q20t.cal));
++		q20t.cal_src = Q20T_CAL_CMDLINE;
++	}
++	if (q20t_fuse) {
++		q20t_fuse_read();
++		pr_info("q20: thermal: QFPROM 0x700404: %02x %02x %02x %02x %02x, spare 0x700414: %02x %02x %02x %02x %02x%s\n",
++			q20t.fuse_main[0], q20t.fuse_main[1], q20t.fuse_main[2],
++			q20t.fuse_main[3], q20t.fuse_main[4], q20t.fuse_spare[0],
++			q20t.fuse_spare[1], q20t.fuse_spare[2], q20t.fuse_spare[3],
++			q20t.fuse_spare[4],
++			q20t_have_cmd_cal ? " (q20_tsens_cal= is used instead)" : "");
++		if (q20t_have_cmd_cal) {
++			memcpy(q20t.cal, q20t_cmd_cal, sizeof(q20t.cal));
++			q20t.cal_src = Q20T_CAL_CMDLINE;
++		}
++	}
++	if (q20t.cal_src == Q20T_CAL_NONE)
++		pr_warn("q20: thermal: no TSENS calibration (q20_tsens_cal= or q20_thermal=...,fuse): temperatures are estimates (40 C at boot) and the thresholds are applied 10 C lower\n");
++	q20t_read();
++	pr_info("q20: thermal: %s, calibration %s: %d.%03d C hottest; SoC thresholds warm %d hot %d critical %d emergency %d C%s\n",
++		q20t_mode == Q20T_ON ? "on (acts)" : "ro (logs only)",
++		q20t.cal_src == Q20T_CAL_FUSE ? "fuse" :
++		q20t.cal_src == Q20T_CAL_CMDLINE ? "cmdline" : "NONE",
++		q20t.max_mdeg == INT_MIN ? 0 : q20t.max_mdeg / 1000,
++		q20t.max_mdeg == INT_MIN ? 0 : q20b_iabs(q20t.max_mdeg % 1000),
++		q20t_soc_thr[1] / 1000, q20t_soc_thr[2] / 1000,
++		q20t_soc_thr[3] / 1000, q20t_soc_thr[4] / 1000,
++		q20t.cal_src == Q20T_CAL_NONE ? " (minus 10)" : "");
++}
++
++static void __init q20b_batt_init(void)
++{
++	u8 model = 0;
++
++	q20b_ssbi = bus_find_device_by_name(&platform_bus_type, NULL,
++					    Q20B_SSBI_BUS_NAME);
++	if (!q20b_ssbi || !q20b_ssbi->driver || !dev_get_drvdata(q20b_ssbi)) {
++		pr_err("q20: batt: no SSBI bus (q20_tft=none?): charger not read, no rt, no adc\n");
++		q20b_ssbi = NULL;
++	} else if (q20b_pm_rd(0x0E8, &model) || model != 0x0A) {
++		pr_err("q20: batt: PMIC model register 0x0E8 reads 0x%02x, not 0x0A (PM8922): charger not read\n",
++		       model);
++		q20b_ssbi = NULL;
++	}
++	if (q20b_ssbi) {
++		if (!q20p_read_regs(q20p.found)) {
++			q20p.found_ok = true;
++			memcpy(q20p.reg, q20p.found, sizeof(q20p.found));
++			q20p.regs_ok = true;
++			pr_info("q20: batt: charger as found: PBL1 0x%02x PBL2 0x%02x (iusb %d mA) SYS1 0x%02x SYS2 0x%02x CNTRL 0x%02x CNTRL2 0x%02x CNTRL3 0x%02x\n",
++				Q20P_F(0x004), Q20P_F(0x005), q20p_iusb(Q20P_F(0x005)),
++				Q20P_F(0x006), Q20P_F(0x007), Q20P_F(0x204),
++				Q20P_F(0x212), Q20P_F(0x216));
++			pr_info("q20: batt: charger as found: VDD_MAX %d mV VDD_SAFE %d mV IBAT_MAX %d mA IBAT_SAFE %d mA VBATDET %d mV VIN_MIN %d mV ITERM %d mA TCHG %d min TTRKL %d min TWDOG 0x%02x; charge_dis %d chg_en %d usb_suspend %d usb_active %d\n",
++				q20p_vdd_mv(Q20P_F(0x220)), q20p_v7_mv(Q20P_F(0x221)),
++				q20p_ibat_ma(Q20P_F(0x205)), q20p_ibat_ma(Q20P_F(0x210)),
++				q20p_v7_mv(Q20P_F(0x213)), q20p_vinmin_mv(Q20P_F(0x217)),
++				q20p_iterm_ma(Q20P_F(0x215)), q20p_tchg_min(Q20P_F(0x21B)),
++				q20p_ttrkl_min(Q20P_F(0x219)), Q20P_F(0x218),
++				!!(Q20P_F(0x204) & BIT(1)), !!(Q20P_F(0x216) & BIT(7)),
++				!!(Q20P_F(0x216) & BIT(2)), !!(Q20P_F(0x004) & BIT(5)));
++		} else {
++			pr_err("q20: batt: charger registers could not be read\n");
++		}
++		if (q20b_rt && !q20p_read_rt(q20p.rt_found)) {
++			q20p.rt_found_ok = true;
++			memcpy(q20p.rt, q20p.rt_found, sizeof(q20p.rt));
++			q20p.rt_ok = true;
++			pr_info("q20: batt: charger status as found (blocks 1,2,3,5): %02x %02x %02x %02x: usbin_valid %d batt_inserted %d fastchg %d trklchg %d chgdone %d bat_temp_ok %d hot %d cold %d\n",
++				q20p.rt[0], q20p.rt[1], q20p.rt[2], q20p.rt[3],
++				Q20P_USBIN_VALID(&q20p), Q20P_BATT_INSERTED(&q20p),
++				Q20P_FASTCHG(&q20p), Q20P_TRKLCHG(&q20p),
++				Q20P_CHGDONE(&q20p), Q20P_BAT_TEMP_OK(&q20p),
++				Q20P_BATTTEMP_HOT(&q20p), Q20P_BATTTEMP_COLD(&q20p));
++		}
++		if (q20b_adc) {
++			if (q20p.found_ok && !(Q20P_F(0x204) & BIT(7)))
++				pr_warn("q20: batt: adc: CHG_CNTRL bit 7 (VREF_BATT_THERM_FORCE_ON) is 0 as found: the thermistor bias may be on only part of the time; readings are taken only when two agree within 3 C\n");
++			q20a_measure();
++			pr_info("q20: batt: adc: %s; calibration 1.25V %d 625mV %d vref %d gnd %d; thermistor %d mV %d ohm %s%d.%d C; ID %d mV %d ohm (classic %d); VBAT %d mV\n",
++				q20a.ok ? "ok" : "FAILED", q20a.abs_1p25,
++				q20a.abs_625, q20a.ratio_vref, q20a.ratio_gnd,
++				q20a.therm_mv, q20a.therm_ohm,
++				q20a.temp_ok ? "" : "INVALID ", q20a.temp_dc / 10,
++				q20b_iabs(q20a.temp_dc % 10), q20a.id_mv, q20a.id_ohm,
++				q20a_id_classic(), q20a.vbat_mv);
++		}
++	} else {
++		q20b_rt = false;
++		q20b_adc = false;
++	}
++
++	q20b_adap = q20b_bus_up();
++	q20g.present_bus = q20b_adap != NULL;
++	if (q20g.present_bus) {
++		struct q20g_regs r;
++		int rc = q20g_read(&r);
++
++		if (rc) {
++			pr_err("q20: batt: gauge at 0x36 does not answer (%d)\n", rc);
++		} else {
++			q20g.r = r;
++			q20g.ok = q20g_mv(r.vcell) != 0;
++			q20g.ever_ok = q20g.ok;
++			q20g.jiffies_ok = jiffies;
++			q20g.bb10 = !(r.status & Q20G_STATUS_POR) &&
++				r.designcap == Q20G_DESIGNCAP_BB10;
++			pr_info("q20: batt: gauge as found: DevName 0x%04x (%s) Status 0x%04x (POR %d, battery %s) DesignCap 0x%04x FullCAP 0x%04x CONFIG 0x%04x: %s\n",
++				r.devname, r.devname == Q20G_DEVNAME_17047 ?
++				"MAX17047/MAX17050" : "NOT 0x00AC",
++				r.status, !!(r.status & Q20G_STATUS_POR),
++				(r.status & Q20G_STATUS_BST) ? "ABSENT" : "present",
++				r.designcap, r.fullcap, r.config,
++				q20g.bb10 ? "the model BB10 programmed" :
++				"NOT in BB10's state: capacity from the open-circuit voltage");
++			pr_info("q20: batt: gauge as found: RepSOC %d.%02d%% (BB10 shows %d%%) VCELL %d mV AvgVCELL %d mV VFOCV %d mV Current %d mA AvgCurrent %d mA (%s) Temperature %d C (written by BB10) RemCap %d mAh FullCAP %d mAh Cycles %d\n",
++				r.repsoc >> 8, (r.repsoc & 0xFF) * 100 / 256,
++				q20g_soc_bb10(r.repsoc), q20g_mv(r.vcell),
++				q20g_mv(r.avgvcell), q20g_mv(r.vfocv),
++				q20g_ua(r.cur) / 1000, q20g_ua(r.avgcur) / 1000,
++				r.avgcur > 0 ? "into the cell: charging" :
++				"out of the cell", (s16)r.temp / 256,
++				r.remcaprep / 2, r.fullcap / 2, r.cycles / 100);
++		}
++	}
++	q20b_view_update();
++	q20c_check();
++}
++
++/*
++ * Outside q20b_lock: registering sends a uevent, and the uevent reads every
++ * property through q20b_batt_get(), which takes the lock.
++ */
++static void __init q20b_psy_register(void)
++{
++	if (!q20g.ever_ok) {
++		pr_err("q20: batt: no gauge reading: no power_supply (Android keeps seeing no battery)\n");
++		return;
++	}
++	if (power_supply_register(&q20b_device.dev, &q20b_psy_batt)) {
++		pr_err("q20: batt: power_supply battery not registered\n");
++		return;
++	}
++	if (power_supply_register(&q20b_device.dev, &q20b_psy_usb)) {
++		pr_err("q20: batt: power_supply usb not registered\n");
++		return;
++	}
++	q20b_psy_up = true;
++}
++
++/*
++ * late_initcall: after the SSBI bus of board-q20-tft.c (arch), i2c-qup
++ * (arch), the power_supply class (subsys) and thermal_sys.
++ */
++static int __init q20b_init(void)
++{
++	int rc;
++
++	if (!machine_is_bb_classic())
++		return 0;
++	if (!q20b_on && q20t_mode == Q20T_OFF) {
++		pr_info("q20: batt: off (q20_batt=, q20_thermal=)%s\n",
++			q20c_mode != Q20C_LEAVE ? "; q20_chg ignored" : "");
++		return 0;
++	}
++	q20b_wq = create_singlethread_workqueue("q20_batt");
++	if (!q20b_wq) {
++		pr_err("q20: batt: no workqueue\n");
++		return 0;
++	}
++	rc = platform_device_register(&q20b_device);
++	if (rc) {
++		pr_err("q20: batt: platform device = %d\n", rc);
++		return 0;
++	}
++	mutex_lock(&q20b_lock);
++	if (q20b_on)
++		q20b_batt_init();
++	else if (q20c_mode != Q20C_LEAVE) {
++		pr_err("q20: chg: q20_chg=%s needs q20_batt=on,adc: stays leave\n",
++		       q20c_names[q20c_mode]);
++		q20c_mode = Q20C_LEAVE;
++	}
++	if (q20t_mode != Q20T_OFF)
++		q20t_init();
++	if (q20c_mode != Q20C_LEAVE)
++		q20c_hold_awake(true);
++	mutex_unlock(&q20b_lock);
++	if (q20b_on)
++		q20b_psy_register();
++	if (q20t_mode != Q20T_OFF)
++		q20t_tz_register();
++	if (!proc_create("q20_batt", S_IRUSR | S_IWUSR, NULL, &q20b_proc_fops))
++		pr_err("q20: batt: no /proc/q20_batt\n");
++	if (q20b_on)
++		queue_delayed_work(q20b_wq, &q20b_work, q20b_poll_s * HZ);
++	if (q20t_mode != Q20T_OFF)
++		queue_delayed_work(q20b_wq, &q20t_work,
++				   msecs_to_jiffies(Q20T_PERIOD_MS));
++	pr_info("q20: batt: started: q20_batt=%s%s%s q20_thermal=%s q20_chg=%s; PMIC writes allowed: %s%s%s\n",
++		q20b_on ? "on" : "off", q20b_rt ? ",rt" : "",
++		q20b_adc ? ",adc" : "",
++		q20t_mode == Q20T_ON ? "on" : q20t_mode == Q20T_RO ? "ro" : "off",
++		q20c_names[q20c_mode], q20b_rt ? "0x1C0 " : "",
++		q20b_adc ? "0x197-0x19B " : "",
++		q20c_mode == Q20C_LEAVE ? "(no charger register)" :
++		q20c_mode == Q20C_GUARD ? "0x204 bit 1" : "0x204 bit 1, 0x205, 0x220");
++	return 0;
++}
++late_initcall(q20b_init);
+diff --git a/arch/arm/mach-msm/board-q20-input.c b/arch/arm/mach-msm/board-q20-input.c
+index 217d450..82d1f62 100644
+--- a/arch/arm/mach-msm/board-q20-input.c
++++ b/arch/arm/mach-msm/board-q20-input.c
+@@ -900,12 +900,23 @@ static void q20_kbd_poll_matrix(void)
+ 		input_sync(q20_kbd_input);
+ }
+ 
++/*
++ * The block select write and the status read after it are one transaction.
++ * board-q20-batt.c (q20_batt=on,rt) makes the same one for the charger's
++ * blocks; both hold this lock.  msm_ssbi does not sleep.
++ */
++DEFINE_SPINLOCK(q20_pmic_irq_blk_lock);
++
+ static int q20_kbd_rt_status(u8 block, u8 *val)
+ {
+-	int rc = q20_kbd_wr(Q20_PM_IRQ_BLK_SEL, block);
++	unsigned long flags;
++	int rc;
+ 
++	spin_lock_irqsave(&q20_pmic_irq_blk_lock, flags);
++	rc = q20_kbd_wr(Q20_PM_IRQ_BLK_SEL, block);
+ 	if (!rc)
+ 		rc = q20_kbd_rd(Q20_PM_IRQ_RT_STATUS, val, 1);
++	spin_unlock_irqrestore(&q20_pmic_irq_blk_lock, flags);
+ 	return rc;
+ }
+ 

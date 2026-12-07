@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20) power key: kernel input device "pmic8xxx_pwrkey" (events arrive only with q20_kbd=full).
+# Default: the power key only wakes the screen and does not turn it off (KEYCODE_WAKEUP).
+#   Why: the 3.4 kernel of this phone does not support system suspend, and Android enables autosuspend when the
+#         screen turns off. Suspend itself is prevented by the wake lock of init.classic.rc, but the path that turns
+#         a dark screen back on has not been proven on the phone.
+#   The short-press behaviour of KEYCODE_POWER (config_shortPressOnPowerBehavior) is set by a resource only in 12L
+#   and cannot be changed from the command line (PhoneWindowManager.java). So the key layout file is swapped instead.
+# For the normal behaviour (short = screen off/on, long = power menu) put androidboot.q20.pwrkey=sleep on the command line.
+#   init.classic.rc then bind-mounts /vendor/etc/q20/pmic8xxx_pwrkey.sleep.kl over this file.
+key 116   WAKEUP

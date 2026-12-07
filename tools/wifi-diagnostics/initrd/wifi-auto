@@ -1,0 +1,16 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+# Started once at boot by /bin/mdev of the "auto" Wi-Fi initrd.  Does nothing
+# unless the kernel command line has q20wifi.auto.  Then, 10 s later, it runs
+# wscan; its lines are in the kernel log ("Q20-INIT: wifi-diag:"), so they are in
+# the ram_console also when no USB shell comes up.
+# Do not combine with q20init.wifiscan (the two scans would overlap; wscan
+# then waits for the other one).
+export PATH=/bin
+grep -q '\(^\| \)q20wifi\.auto\( \|$\)' /proc/cmdline 2>/dev/null || exit 0
+echo "Q20-INIT: wifi-diag: auto: wscan in 10 s" > /dev/kmsg
+sleep 10
+/bin/wscan > /dev/null 2>&1
+echo "Q20-INIT: wifi-diag: auto: wscan ended rc=$?" > /dev/kmsg
+exit 0

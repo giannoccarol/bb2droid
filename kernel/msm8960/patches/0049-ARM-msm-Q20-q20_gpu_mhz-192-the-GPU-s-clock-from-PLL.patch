@@ -1,0 +1,329 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: q20_gpu_mhz=192, the GPU's clock from PLL8 x
+ 1/2 (default 128)
+
+gfx3d_clk runs at 128 MHz, PLL8 x 1/3, the highest row of
+clk_tbl_gfx3d_8960 that needs neither PLL2 nor more than the low VDD_DIG.
+BB10 ran the GPU at 200 and 266.7 MHz from PLL2, which stays off here.  The
+table of the other SoCs of the family has one more row on PLL8,
+F_GFX3D(192000000, pll8, 1, 2): the same MN counter with M/N 1/2 (MD 0x1D,
+N field 0xE).  Whether this SoC's counter takes it is not known; the
+gfx3d line of /proc/q20_clk measures the result.
+
+clock-8960.c allows more than 128 MHz from VDD_DIG nominal, 1.05 V, on.
+Nothing here asks the RPM for that rail, so the core step reads what BB10
+left from the RPM's status word of PM8921 S3 (0x0010808C, read only) and
+stays at 128 MHz when it is below 1050000 uV or above 1300000.  The clock
+handed to kgsl reports the programmed rate, so kgsl's power level and its
+gpuclk file follow.  /proc/q20_gpu has a rate line.
+
+Without q20_gpu_mhz=192 nothing changes and the RPM page is not read.
+q20_defconfig and q20_android_defconfig do not
+compile these files.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/board-q20-clkmeas.c |   2 +-
+ arch/arm/mach-msm/board-q20-gpu.c     | 134 +++++++++++++++++++++++++++-------
+ 2 files changed, 109 insertions(+), 27 deletions(-)
+
+diff --git a/arch/arm/mach-msm/board-q20-clkmeas.c b/arch/arm/mach-msm/board-q20-clkmeas.c
+index 68a332c..1beb337 100644
+--- a/arch/arm/mach-msm/board-q20-clkmeas.c
++++ b/arch/arm/mach-msm/board-q20-clkmeas.c
+@@ -176,7 +176,7 @@ static struct q20_clk_sel {
+ 	u32 hz, raw_short, raw_full;
+ } q20_clk_list[] = {
+ 	/* what the two slow paths run on */
+-	{ "gfx3d",	T_MM_HS, 0x09, "128.0 MHz (PLL8 x 1/3, this board)" },
++	{ "gfx3d",	T_MM_HS, 0x09, "128.0 MHz (PLL8 x 1/3); 192.0 MHz with q20_gpu_mhz=192 (PLL8 x 1/2)" },
+ 	{ "gmem_axi",	T_MM_HS, 0x11, "the GPU's bus clock = mmfab" },
+ 	{ "mdp",	T_MM_HS, 0x1A, "76.8 MHz (PLL8 / 5, as BB10 left it)" },
+ 	{ "mdp_axi",	T_MM_HS, 0x15, "MDP's bus clock = mmfab" },
+diff --git a/arch/arm/mach-msm/board-q20-gpu.c b/arch/arm/mach-msm/board-q20-gpu.c
+index a1acdf0..c437618 100644
+--- a/arch/arm/mach-msm/board-q20-gpu.c
++++ b/arch/arm/mach-msm/board-q20-gpu.c
+@@ -35,7 +35,10 @@
+  *           has to leave its halt bit.
+  *   core    the apps vote for PLL8 if it is missing, then gfx3d_clk on PLL8,
+  *           M/N 1/3 = 128 MHz, the row F_GFX3D(128000000, pll8, 1, 3), in the
+- *           order of set_rate_mnd_banked() and __rcg_clk_enable_reg().  The
++ *           order of set_rate_mnd_banked() and __rcg_clk_enable_reg().  With
++ *           q20_gpu_mhz=192 on the command line: M/N 1/2 = 192 MHz, but only
++ *           when the RPM's status word of PM8921 S3 (VDD_DIG, read only)
++ *           says 1.05 V or more; otherwise 128 MHz and a line in the log.  The
+  *           bank BB10 left selected is the one programmed: the glitch-free
+  *           mux does not switch away from a bank whose source (PLL2) is
+  *           stopped.  A core clock found running is moved by programming
+@@ -43,7 +46,7 @@
+  *   power   only when the domain is off or clamped: footswitch_enable() of
+  *           footswitch-8x60.c (core clock at 27 MHz from PXO, resets
+  *           asserted, enable, clamp off, resets released, the core reset
+- *           once more), then 128 MHz again.
++ *           once more), then the core step's rate again.
+  *   reset   releases the gfx3d_p and imem_p resets if they are asserted and
+  *           pulses the core reset with the clock running, as
+  *           msm8960_clock_post_init() does (board_q20_gpu.core_reset=0: no
+@@ -81,7 +84,8 @@
+  *               checks the branch and switches it on again if it is off;
+  *               disabling does nothing, so the GPU is never clock gated and
+  *               "nap" and "sleep" are states of the driver only.  The rate
+- *               is 128 MHz whatever is asked for.
++ *               is the one the core step programmed (128 MHz, or 192 MHz
++ *               with q20_gpu_mhz=192) whatever is asked for.
+  *   power       no "vdd" regulator: kgsl then leaves the rail alone.  The
+  *               domain stays on.
+  *   bus         no msm_bus table, no bus_clk.
+@@ -100,8 +104,9 @@
+  *               system (vmalloc) heap and nothing else.
+  *
+  * Not touched: PLL2 (never switched on: 128 MHz is the most PLL8 gives this
+- * table and the most the LOW corner of VDD_DIG allows), the RPM, TrustZone,
+- * the PMIC, IMEM 0x2A03F000, SDCC1.
++ * table and the most the LOW corner of VDD_DIG allows; 192 MHz is PLL8 too),
++ * the RPM (one word of its status page is read for q20_gpu_mhz=192; no
++ * request), TrustZone, the PMIC, IMEM 0x2A03F000, SDCC1.
+  */
+ #define pr_fmt(fmt) "q20: gpu: " fmt
+ 
+@@ -202,6 +207,20 @@
+ #define Q20_GPU_HZ		128000000
+ #define MD_128			0x1Cu
+ #define NS_N_128		0xDu
++/* F_GFX3D(192000000, pll8, 1, 2): a row of clk_tbl_gfx3d (8064, 8930), not of clk_tbl_gfx3d_8960 */
++#define Q20_GPU_HZ_192		192000000
++#define MD_192			0x1Du
++#define NS_N_192		0xEu
++/* RPM status page, MSM_RPM_8960_STATUS_ID_PM8921_S3_0 (35): VDD_DIG, b22:0 = uV */
++#define Q20_RPM_STATUS_S3_PHYS	0x0010808C
++#define Q20_VDD_DIG_NOMINAL_UV	1050000		/* clock-8960.c set_vdd_dig_8960() */
++#define Q20_VDD_DIG_SANE_UV	1300000
++
++static unsigned int q20_gpu_mhz_want = 128;		/* q20_gpu_mhz= */
++static unsigned long q20_gpu_hz = Q20_GPU_HZ;		/* what the core step programs */
++static u32 q20_gpu_md = MD_128, q20_gpu_ns_n = NS_N_128;
++static u32 q20_gpu_vdd_dig_word;
++static int q20_gpu_rate_state;	/* 0 not decided, 1 as asked, 2 192 MHz refused */
+ 
+ #define GCC_BB_PLL8_STATUS	0x158
+ #define GCC_BB_PLL_ENA_SC0	0x4C0
+@@ -306,7 +325,7 @@ static struct q20_gpu_dev {
+ 	bool running;
+ 
+ 	bool domain_switched;	/* the power step ran the footswitch sequence */
+-	bool core_ready;	/* gfx3d_clk runs at 128 MHz from PLL8 */
++	bool core_ready;	/* gfx3d_clk runs at q20_gpu_hz from PLL8 */
+ 	bool id_ok, smmu_ok, registered, clocks_added, ion_added;
+ 	u32 periphid1, periphid2, patch_release, rbbm_status, chipid_raw;
+ 	u32 mh_mmu_config;
+@@ -584,22 +603,23 @@ static bool q20_gpu_core_running(void)
+ 	       !(mm_r(MM_VEC_A) & HALT_A_GFX3D);
+ }
+ 
+-/* Is the selected bank PLL8 with M/N 1/3, counter on? */
++/* Is the selected bank PLL8 with the M/N of q20_gpu_hz (1/3 or 1/2), counter on? */
+ static bool q20_gpu_core_is_128(void)
+ {
+ 	u32 cc = mm_r(MM_GFX3D_CC), ns = mm_r(MM_GFX3D_NS);
+ 	int bank = !!(cc & CC_BANK_SEL);
+ 
+ 	return ((ns >> NS_SRC_SHIFT(bank)) & 7) == MM_SRC_PLL8 &&
+-	       ((ns >> NS_N_SHIFT(bank)) & 0xF) == NS_N_128 &&
++	       ((ns >> NS_N_SHIFT(bank)) & 0xF) == q20_gpu_ns_n &&
+ 	       !(ns & NS_RST(bank)) &&
+-	       mm_r(bank ? MM_GFX3D_MD1 : MM_GFX3D_MD0) == MD_128 &&
++	       mm_r(bank ? MM_GFX3D_MD1 : MM_GFX3D_MD0) == q20_gpu_md &&
+ 	       (cc & CC_MND_EN(bank)) &&
+ 	       ((cc & CC_MODE_MASK(bank)) >> CC_MODE_SHIFT(bank)) == CC_MODE_DUAL_EDGE;
+ }
+ 
+ /*
+- * Program one bank: PLL8 with M/N 1/3 (128 MHz), or PXO undivided (27 MHz,
++ * Program one bank: PLL8 with the M/N of q20_gpu_hz (1/3 = 128 MHz, or
++ * 1/2 = 192 MHz after q20_gpu_rate_decide()), or PXO undivided (27 MHz,
+  * the reset rate of gfx3d_fs_data).  With @counter the NS source and the
+  * MN counter enable are written too (the clock is, or is about to be,
+  * running); otherwise that is left to q20_gpu_core_enable().
+@@ -613,12 +633,12 @@ static void q20_gpu_core_program(int bank, bool pxo, bool counter)
+ 	if (counter) {
+ 		ns &= ~NS_MASK(bank);
+ 		ns |= pxo ? (MM_SRC_PXO << NS_SRC_SHIFT(bank))
+-			  : (NS_N_128 << NS_N_SHIFT(bank)) | (MM_SRC_PLL8 << NS_SRC_SHIFT(bank));
++			  : (q20_gpu_ns_n << NS_N_SHIFT(bank)) | (MM_SRC_PLL8 << NS_SRC_SHIFT(bank));
+ 		mm_w(ns, MM_GFX3D_NS, pxo ? "core: bank source PXO, no divider"
+-					  : "core: bank source PLL8, N-M for 1/3");
++					  : "core: bank source PLL8, N-M of the rate");
+ 	}
+-	mm_w(pxo ? 0 : MD_128, bank ? MM_GFX3D_MD1 : MM_GFX3D_MD0,
+-	     pxo ? "core: MD 0" : "core: MD for M/N 1/3");
++	mm_w(pxo ? 0 : q20_gpu_md, bank ? MM_GFX3D_MD1 : MM_GFX3D_MD0,
++	     pxo ? "core: MD 0" : "core: MD of the rate");
+ 	cc = mm_r(MM_GFX3D_CC);
+ 	cc &= ~(CC_MND_EN(bank) | CC_MODE_MASK(bank));
+ 	if (!pxo) {
+@@ -639,8 +659,8 @@ static void q20_gpu_core_enable(int bank, bool pxo)
+ 
+ 	ns = mm_r(MM_GFX3D_NS) & ~NS_MASK(bank);
+ 	ns |= pxo ? (MM_SRC_PXO << NS_SRC_SHIFT(bank))
+-		  : (NS_N_128 << NS_N_SHIFT(bank)) | (MM_SRC_PLL8 << NS_SRC_SHIFT(bank));
+-	mm_w(ns, MM_GFX3D_NS, pxo ? "core: bank source PXO" : "core: bank source PLL8, N-M for 1/3");
++		  : (q20_gpu_ns_n << NS_N_SHIFT(bank)) | (MM_SRC_PLL8 << NS_SRC_SHIFT(bank));
++	mm_w(ns, MM_GFX3D_NS, pxo ? "core: bank source PXO" : "core: bank source PLL8, N-M of the rate");
+ 	cc = mm_r(MM_GFX3D_CC);
+ 	if (!pxo) {
+ 		cc |= CC_MND_EN(bank);
+@@ -670,7 +690,7 @@ static void q20_gpu_core_stop(void)
+ 	}
+ }
+ 
+-/* gfx3d_clk at 128 MHz from PLL8, or at 27 MHz from PXO. */
++/* gfx3d_clk at q20_gpu_hz from PLL8, or at 27 MHz from PXO. */
+ static int q20_gpu_core_set(bool pxo)
+ {
+ 	u32 cc = mm_r(MM_GFX3D_CC);
+@@ -702,17 +722,57 @@ static int q20_gpu_core_set(bool pxo)
+ 	}
+ 	if (!q20_gpu_runs(MM_VEC_A, HALT_A_GFX3D, 20)) {
+ 		pr_err("core: gfx3d_clk does not start on bank %d (%s): GFX3D_CC 0x%08x NS 0x%08x MD0 0x%x MD1 0x%x VEC_A 0x%08x\n",
+-		       bank, pxo ? "PXO" : "PLL8 1/3", mm_r(MM_GFX3D_CC), mm_r(MM_GFX3D_NS),
++		       bank, pxo ? "PXO" : q20_gpu_hz == Q20_GPU_HZ_192 ? "PLL8 1/2" : "PLL8 1/3",
++		       mm_r(MM_GFX3D_CC), mm_r(MM_GFX3D_NS),
+ 		       mm_r(MM_GFX3D_MD0), mm_r(MM_GFX3D_MD1), mm_r(MM_VEC_A));
+ 		return -EIO;
+ 	}
+ 	pr_info("core: gfx3d_clk runs on bank %d, %s: GFX3D_CC 0x%08x NS 0x%08x MD0 0x%x MD1 0x%x VEC_A 0x%08x\n",
+-		bank, pxo ? "PXO 27 MHz" : "PLL8 1/3 = 128 MHz", mm_r(MM_GFX3D_CC),
++		bank, pxo ? "PXO 27 MHz" : q20_gpu_hz == Q20_GPU_HZ_192 ?
++		"PLL8 1/2 = 192 MHz" : "PLL8 1/3 = 128 MHz", mm_r(MM_GFX3D_CC),
+ 		mm_r(MM_GFX3D_NS), mm_r(MM_GFX3D_MD0), mm_r(MM_GFX3D_MD1),
+ 		mm_r(MM_VEC_A));
+ 	return 0;
+ }
+ 
++/*
++ * q20_gpu_mhz=192.  clock-8960.c lets gfx3d_clk run above 128 MHz only from
++ * VDD_DIG nominal on, and nothing on this board asks the RPM for that rail:
++ * it is what BB10 left.  Read it from the RPM's status page (read only) and
++ * stay at 128 MHz when it is too low or the word makes no sense.  Once.
++ */
++static noinline void q20_gpu_rate_decide(void)
++{
++	void __iomem *p;
++	u32 uv;
++
++	if (q20_gpu_rate_state)
++		return;
++	q20_gpu_rate_state = 1;
++	if (q20_gpu_mhz_want != 192)
++		return;
++	p = ioremap(Q20_RPM_STATUS_S3_PHYS & PAGE_MASK, PAGE_SIZE);
++	if (!p) {
++		q20_gpu_rate_state = 2;
++		pr_err("rate: q20_gpu_mhz=192 refused: cannot map the RPM's status page: gfx3d_clk stays at 128 MHz\n");
++		return;
++	}
++	q20_gpu_vdd_dig_word = readl_relaxed(p + (Q20_RPM_STATUS_S3_PHYS & ~PAGE_MASK));
++	iounmap(p);
++	uv = q20_gpu_vdd_dig_word & 0x7FFFFF;
++	if (uv < Q20_VDD_DIG_NOMINAL_UV || uv > Q20_VDD_DIG_SANE_UV) {
++		q20_gpu_rate_state = 2;
++		pr_err("rate: q20_gpu_mhz=192 refused: the RPM's status word of PM8921 S3 (VDD_DIG) is 0x%08x = %u uV, not between %u and %u: gfx3d_clk stays at 128 MHz\n",
++		       q20_gpu_vdd_dig_word, uv, Q20_VDD_DIG_NOMINAL_UV, Q20_VDD_DIG_SANE_UV);
++		return;
++	}
++	q20_gpu_hz = Q20_GPU_HZ_192;
++	q20_gpu_md = MD_192;
++	q20_gpu_ns_n = NS_N_192;
++	pr_info("rate: q20_gpu_mhz=192: VDD_DIG is %u uV by the RPM's status page (word 0x%08x): gfx3d_clk will be PLL8 x 1/2 = 192 MHz (MD 0x%x, N field 0x%x)\n",
++		uv, q20_gpu_vdd_dig_word, q20_gpu_md, q20_gpu_ns_n);
++}
++
+ static int q20_gpu_step_core(void)
+ {
+ 	struct q20_gpu_dev *q = &q20gpu;
+@@ -727,9 +787,10 @@ static int q20_gpu_step_core(void)
+ 	rc = q20_gpu_pll8();
+ 	if (rc)
+ 		return rc;
++	q20_gpu_rate_decide();
+ 	if (q20_gpu_core_running() && q20_gpu_core_is_128()) {
+-		pr_info("core: gfx3d_clk already runs at 128 MHz from PLL8: GFX3D_CC 0x%08x NS 0x%08x\n",
+-			mm_r(MM_GFX3D_CC), mm_r(MM_GFX3D_NS));
++		pr_info("core: gfx3d_clk already runs at %lu MHz from PLL8: GFX3D_CC 0x%08x NS 0x%08x\n",
++			q20_gpu_hz / 1000000, mm_r(MM_GFX3D_CC), mm_r(MM_GFX3D_NS));
+ 	} else {
+ 		rc = q20_gpu_core_set(false);
+ 		if (rc)
+@@ -1077,7 +1138,7 @@ static int q20_gpu_clk_mem_enable(struct clk *c)
+ 	return q20_gpu_clk_branch_enable(Q20_CLK_MEM, AHB_IMEM, HALT_F_IMEM_P);
+ }
+ 
+-/* One rate.  kgsl asks for its lowest level when it sleeps; it stays at 128 MHz. */
++/* One rate.  kgsl asks for its lowest level when it sleeps; it stays at q20_gpu_hz. */
+ static int q20_gpu_clk_set_rate(struct clk *c, unsigned long rate)
+ {
+ 	return 0;
+@@ -1085,12 +1146,12 @@ static int q20_gpu_clk_set_rate(struct clk *c, unsigned long rate)
+ 
+ static long q20_gpu_clk_round_rate(struct clk *c, unsigned long rate)
+ {
+-	return Q20_GPU_HZ;
++	return q20_gpu_hz;
+ }
+ 
+ static unsigned long q20_gpu_clk_get_rate(struct clk *c)
+ {
+-	return Q20_GPU_HZ;
++	return q20_gpu_hz;
+ }
+ 
+ static struct clk_ops q20_gpu_core_clk_ops = {
+@@ -1283,8 +1344,11 @@ static int q20_gpu_step_register(void)
+ 	}
+ 
+ 	q20_kgsl_3d0_pdata.chipid = q20_gpu_chipid;
+-	pr_info("register: kgsl-3d0: 128 MHz fixed, chip id %s0x%08x (read 0x%08x), GPU MMU, no regulator, no bus table, no power scale policy, ION system heap only\n",
+-		q20_gpu_chipid ? "" : "read by kgsl, ", q20_gpu_chipid, q->chipid_raw);
++	q20_kgsl_3d0_pdata.pwrlevel[0].gpu_freq = q20_gpu_hz;
++	q20_gfx3d_clk.rate = q20_gpu_hz;
++	pr_info("register: kgsl-3d0: %lu MHz fixed, chip id %s0x%08x (read 0x%08x), GPU MMU, no regulator, no bus table, no power scale policy, ION system heap only\n",
++		q20_gpu_hz / 1000000, q20_gpu_chipid ? "" : "read by kgsl, ", q20_gpu_chipid,
++		q->chipid_raw);
+ 	rc = platform_device_register(&q20_kgsl_3d0);
+ 	if (rc) {
+ 		pr_err("register: kgsl-3d0: %d\n", rc);
+@@ -1410,6 +1474,12 @@ static int q20_gpu_proc_show(struct seq_file *m, void *v)
+ 	unsigned int i;
+ 
+ 	seq_printf(m, "mode: %s\n", q->mode);
++	seq_printf(m, "rate: q20_gpu_mhz=%u, gfx3d_clk is programmed for %lu Hz (%s); VDD_DIG word 0x%08x = %u uV%s\n",
++		   q20_gpu_mhz_want, q20_gpu_hz,
++		   q20_gpu_rate_state == 0 ? "the core step has not run" :
++		   q20_gpu_rate_state == 2 ? "192 MHz REFUSED" : "as asked",
++		   q20_gpu_vdd_dig_word, q20_gpu_vdd_dig_word & 0x7FFFFF,
++		   q20_gpu_mhz_want == 192 ? "" : " (not read: only for 192)");
+ 	if (!q->mapped) {
+ 		seq_printf(m, "state: off (q20_gpu=probe|kgsl|manual on the kernel command line)\n");
+ 		return 0;
+@@ -1510,6 +1580,18 @@ static int __init q20_gpu_setup(char *p)
+ }
+ early_param("q20_gpu", q20_gpu_setup);
+ 
++static int __init q20_gpu_mhz_setup(char *p)
++{
++	unsigned int v;
++
++	if (p && !kstrtouint(p, 10, &v) && (v == 128 || v == 192))
++		q20_gpu_mhz_want = v;
++	else
++		pr_warn("q20_gpu_mhz=%s ignored: 128 or 192\n", p ? p : "");
++	return 0;
++}
++early_param("q20_gpu_mhz", q20_gpu_mhz_setup);
++
+ /*
+  * For drivers/gpu/msm: the kgsl core and the adreno driver initialise only
+  * when the command line asks for the register step.  With q20_gpu=off (and

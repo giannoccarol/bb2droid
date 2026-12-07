@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# Files of the Adreno 225 user-space driver that go into the vendor image, with their
+# sha256 values. The files themselves are proprietary to their vendors and are not in this
+# repository.
+#
+# Driver: Qualcomm Adreno "V@45.0 (CL@3869936)", EGL 1.4, built 03/28/14 for Android 4.4.
+# Source: https://github.com/AdrianDC/proprietary_vendor_sony, folder blue-common (the
+#         commits are pinned in fetch-blobs.sh).
+# Fetch:   fetch-blobs.sh -> <repository>/local/gpu-driver/original/
+# Prepare: patch-blobs.sh -> <repository>/local/gpu-driver/patched/ (only eglsubAndroid.so changes)
+# Format: <source path>[:<install path>][|<sha256 after patch-blobs.sh>]
+#         Install paths are relative to /vendor.
+# The sha256 values are those of the prepared files. The values of the files as fetched
+# are in blobs-original.sha256.
+
+# EGL / GLES (required)
+vendor/lib/egl/libEGL_adreno.so|67c2403531305cbcae9992c3ea7b347c33a4254c48c14c3b2d09631f75e4728d
+vendor/lib/egl/libGLESv2_adreno.so|e517b3cfb189c504caf6d66f04ffe22808d7f756f302fc7c757dbb2d5ff707a0
+vendor/lib/egl/libGLESv1_CM_adreno.so|ccf713b8608fbe82174102ab5354323cb3b34f13ca009551bbb8929c65bc282f
+# EGL sub-driver (connects the driver to ANativeWindow and gralloc). The one file that
+# patch-blobs.sh changes: EGL_KHR_gl_colorspace -> DIS_ABL_ED_colorspace at 0x775f
+vendor/lib/egl/eglsubAndroid.so|f5fafdd1d7ba712d321083accd90ded4e0889f59758a934a9e191ff0d7984873
+
+# GSL (the kgsl ioctl layer), utilities, the a2xx shader compiler, C++ runtime (required)
+vendor/lib/libgsl.so|33c4dc4fe91785091df6ad5ba35aae923ddc5d79463facedcb54d42dbfe051bb
+vendor/lib/libadreno_utils.so|ee7ff1371b107ffb3031c566ee61e87e4a1feadc4949fae05bb2979c388d0461
+vendor/lib/libsc-a2xx.so|7651483b696c22396f3886e1c10c61549c278017b3fd83046ba9f8a33b1e3847
+# Android 12L has no libstlport. NEEDED by libGLESv2_adreno, libsc-a2xx and libq3dtools.
+vendor/lib/libstlport.so|977a9eb08e014b6c67f8f79778e81ff2a6705c8397ac6290faf21bc67739e119
+
+# Optional: libEGL/libGLES dlopen these by absolute path; loading is expected to continue
+# without them (not verified on the phone). The profiler (debug.egl.profiler) and S3D.
+vendor/lib/egl/libq3dtools_adreno.so|079a0360cfd1dbbdb7946acba008208befdc6d86311fd32c5daeb03b8fcb5cbc
+vendor/lib/egl/libGLESv2S3D_adreno.so|eba2b41d2205fcb5a793eac20e7237dac0efab64e721bcae0897e95b308c740d
+
+# C2D (used by copybit.msm8960 with TARGET_USES_C2D_COMPOSITION; the z180 2D cores of the
+# MSM8960, /dev/kgsl-2d0 and 2d1). Listed and verified, but not installed by the device tree.
+vendor/lib/libC2D2.so|71a8f0e398fd77ef86477a2a764f116dc166f9801420d8c120c876fc6d0489f9
+vendor/lib/libc2d2_z180.so|746fefabf7a22c36ce0ddab952358718fd8c260d33deced8218d9c025a4a52e0
+
+# GPU microcode. The kernel's kgsl driver asks for it with request_firmware (the A225
+# entry of adreno_gpulist). The kernel build of this project embeds these files in the
+# kernel image; the Android images do not carry them.
+etc/firmware/a225_pm4.fw|b35674bf10c0e4235b8642e4bf995aa05758b349872c174123dab6ad0635c4c7
+etc/firmware/a225_pfp.fw|a3f169a7c873c8895d4bf0d4cc0ef3f3a83e33bd1b5a0e26eed67cde187f491c
+etc/firmware/a225p5_pm4.fw|096a8abaf484e74a4f084d3cdd396cc2809d7f89cee3f25645a629a845ea37cf
+
+# Fetched but not installed
+#  - vendor/lib/libsc-a3xx.so, libllvm-a3xx.so, libllvm-arm.so, libc2d2_a3xx.so: for Adreno 3xx only.
+#    libc2d2_a3xx.so refers to android_atomic_acquire_load, which 12L does not have.
+#  - etc/firmware/leia_*_470.fw (A220), yamato_*.fw (A200/A205): for other chips.

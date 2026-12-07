@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+"""Check the final configuration of a kernel built for Android (runs on the host, no Docker needed).
+
+    kernel/msm8960/check-android-config.py [OUT_NAME or path to out/<name>]    default q20_android_defconfig
+
+Reads only kernel.config (the final .config) and System.map that build.sh leaves in out/<name>/.
+It checks two things.
+
+  A. Does this build contain what Android 12L (LineageOS 19.1) needs from a 3.4 kernel?
+     The table below lists each requirement with the reason for it.
+       required    = without it init, zygote, servicemanager or lmkd dies (a failure gives exit code 1)
+       recommended = without it some function is missing but the system still boots (a failure does
+                     not affect the exit code)
+     Features that have no configuration symbol (system call backports and the like) are checked
+     through their symbols in System.map.
+  B. Are the forbidden items off: eMMC (SDCC1), code that writes to IMEM (download mode cookie, dump
+     table), the PM8921 charger, PMIC core and regulators, and what enabling USB could drag in (host
+     mode, the CXO vote that calls the RPM).
+     The MMC core and the SDCC host driver themselves are not forbidden (Wi-Fi uses SDCC4). Only SDCC1
+     is forbidden: CONFIG_MMC_MSM_SDC1_SUPPORT must be off, and the only SD controller device must be
+     the board's q20_sdc4_device. That no resource carrying the SDCC1 address (0x12400000) is
+     referenced anywhere is checked on vmlinux by item 3 of check-image.py --android.
+     SSBI (the PMIC bus) is not forbidden either (the TFT watchdog uses 0x2B1). pm8921-core and the
+     drivers below it stay forbidden.
+
+The static check of whether the kernel is safe to put on the phone (addresses, call graph, zImage) is
+check-image.py --android. Both must pass.
+This script looks only at build outputs. It is not a result from the phone or from QEMU.
+"""
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+fails = 0
+soft = 0
+
+REQ = 'required'
+REC = 'recommended'
+FORBID = 'forbidden'
+NOTE = '%-11s %-7s ' % ('note', '')
+
+
+def row(grade, res, what, note=''):
+    global fails, soft
+    if res != 'OK':
+        if grade in (REQ, FORBID):
+            fails += 1
+        else:
+            soft += 1
+    print('%-11s %-7s %-46s %s' % (grade, res, what, note))
+
+
+def read_config(path):
+    d = {}
+    with open(path, encoding='utf-8') as f:
+        for line in f:
+            m = re.match(r'^(CONFIG_[A-Za-z0-9_]+)=(.*)$', line.rstrip('\n'))
+            if m:
+                d[m.group(1)] = m.group(2)
+    return d
+
+
+def read_symbols(path):
+    syms = set()
+    with open(path, encoding='ascii', errors='replace') as f:
+        for line in f:
+            p = line.split()
+            if len(p) == 3:
+                syms.add(p[2])
+    return syms
+
+
+# ---------------------------------------------------------------- A. Requirements
+# (grade, kind, name, expected, description)
+#   kind 'cfg': expected is 'y' | 'n' | a regular expression (matched against the whole value)
+#   kind 'sym': the symbol must be present in System.map (expected is not used)
+REQUIRED = [
+    ('## binder'),
+    (REQ, 'cfg', 'ANDROID_BINDER_IPC', 'y', 'servicemanager, hwservicemanager, vndservicemanager'),
+    (REQ, 'cfg', 'ANDROID_BINDER_DEVICES', r'^"binder,hwbinder,vndbinder"$', 'the three devices (3.4 has no binderfs)'),
+    (REQ, 'cfg', 'ANDROID_BINDER_IPC_32BIT', 'n', '64-bit interface (protocol 8). Pairs with BoardConfig TARGET_USES_64_BIT_BINDER'),
+    (REQ, 'sym', 'binder_alloc_mmap_handler', None, 'binder with the separate binder_alloc (4.x backport)'),
+    (REQ, 'cfg', 'ASHMEM', 'y', '/dev/ashmem (libcutils, ART)'),
+    ('## items whose absence makes init die with LOG(FATAL)'),
+    (REQ, 'sym', 'mmap_rnd_bits', None, 'vm.mmap_rnd_bits (init security.cpp)'),
+    (REQ, 'cfg', 'ARCH_MMAP_RND_BITS_MAX', r'^(1[6-9]|[2-9][0-9])$', 'init writes 16 on arm'),
+    (REQ, 'sym', 'kptr_restrict', None, 'kernel.kptr_restrict (init security.cpp)'),
+    (REQ, 'cfg', 'SECURITY_SELINUX', 'y', 'failing to load the policy is FATAL'),
+    (REQ, 'cfg', 'DEFAULT_SECURITY', r'^"selinux"$', ''),
+    (REQ, 'cfg', 'AUDIT', 'y', 'required by SELinux'),
+    (REQ, 'cfg', 'SECURITY_SELINUX_POLICYDB_VERSION_MAX', 'n', 'do not lower the policy version limit of 30'),
+    (REQ, 'cfg', 'NAMESPACES', 'y', 'mount namespace (mount_namespace.cpp)'),
+    (REQ, 'sym', 'mntns_operations', None, '/proc/<pid>/ns/mnt'),
+    (REQ, 'sym', 'sys_setns', None, ''),
+    (REQ, 'cfg', 'BLK_DEV_INITRD', 'y', 'ramdisk'),
+    (REQ, 'cfg', 'RD_GZIP', 'y', 'gzip ramdisk (BoardConfig default)'),
+    (REQ, 'cfg', 'TMPFS', 'y', '/dev, /mnt, /apex'),
+    (REQ, 'cfg', 'PROC_FS', 'y', ''),
+    (REQ, 'cfg', 'SYSFS', 'y', ''),
+    (REQ, 'cfg', 'EPOLL', 'y', ''),
+    (REQ, 'cfg', 'SIGNALFD', 'y', 'SIGCHLD handling in init'),
+    (REQ, 'cfg', 'TIMERFD', 'y', ''),
+    (REQ, 'cfg', 'EVENTFD', 'y', ''),
+    (REQ, 'cfg', 'INOTIFY_USER', 'y', ''),
+    (REQ, 'cfg', 'FUTEX', 'y', ''),
+    (REQ, 'cfg', 'UNIX', 'y', 'property service, sockets'),
+    ('## zygote, bionic'),
+    (REQ, 'cfg', 'SECCOMP', 'y', ''),
+    (REQ, 'cfg', 'SECCOMP_FILTER', 'y', 'a failing bionic install_filter is FATAL (applied when SELinux is enforcing)'),
+    (REQ, 'sym', 'sys_seccomp', None, 'seccomp(2) + TSYNC'),
+    (REQ, 'cfg', 'OABI_COMPAT', 'n', 'when on, SECCOMP_FILTER cannot be used on ARM'),
+    (REQ, 'cfg', 'AEABI', 'y', ''),
+    (REQ, 'cfg', 'VFP', 'y', ''),
+    (REQ, 'cfg', 'NEON', 'y', 'armeabi-v7a + NEON build'),
+    (REQ, 'cfg', 'SWP_EMULATE', 'y', 'the old swp instruction on ARMv7 SMP cores'),
+    (REC, 'sym', 'sys_memfd_create', None, 'memfd (ART and libcutils use it when present, ashmem otherwise)'),
+    (REC, 'sym', 'sys_getrandom', None, 'without it bionic falls back to /dev/urandom'),
+    ('## lmkd (critical service)'),
+    (REQ, 'cfg', 'ANDROID_LOW_MEMORY_KILLER', 'y', 'there is no PSI, so the minfree interface of the in-kernel LMK must exist'),
+    (REC, 'cfg', 'MEMCG', 'y', 'vmpressure path'),
+    ('## cgroup'),
+    (REQ, 'cfg', 'CGROUPS', 'y', ''),
+    (REC, 'cfg', 'CGROUP_SCHED', 'y', 'cpuctl'),
+    (REC, 'cfg', 'FAIR_GROUP_SCHED', 'y', 'cpu.shares'),
+    (REC, 'cfg', 'CGROUP_FREEZER', 'y', ''),
+    (REC, 'cfg', 'CGROUP_CPUACCT', 'y', ''),
+    (REC, 'cfg', 'RT_GROUP_SCHED', 'n', 'when on, SCHED_FIFO in cpuctl child groups gets EPERM (audio, SurfaceFlinger)'),
+    ('## file systems'),
+    (REQ, 'cfg', 'EXT4_FS', 'y', 'system, vendor, userdata'),
+    (REQ, 'cfg', 'EXT4_FS_SECURITY', 'y', 'SELinux labels'),
+    (REQ, 'cfg', 'FUSE_FS', 'y', 'Android 11+ /storage/emulated'),
+    (REC, 'cfg', 'F2FS_FS', 'y', 'when userdata is f2fs'),
+    (REC, 'cfg', 'F2FS_FS_SECURITY', 'y', ''),
+    (REC, 'cfg', 'QUOTA', 'y', 'installd statistics'),
+    (REC, 'cfg', 'ZRAM', 'y', ''),
+    (REC, 'cfg', 'BLK_DEV_LOOP', 'y', 'APEX (when not flattened), adb remount'),
+    (REC, 'cfg', 'BLK_DEV_DM', 'y', ''),
+    ('## network (the paths of a kernel without eBPF)'),
+    (REQ, 'cfg', 'INET', 'y', ''),
+    (REQ, 'cfg', 'IPV6', 'y', ''),
+    (REC, 'cfg', 'NETFILTER_XT_MATCH_QTAGUID', 'y', 'traffic accounting instead of eBPF'),
+    (REC, 'cfg', 'NETFILTER_XT_MATCH_QUOTA2', 'y', ''),
+    (REC, 'cfg', 'NETFILTER_XT_TARGET_IDLETIMER', 'y', ''),
+    (REC, 'cfg', 'INET_DIAG_DESTROY', 'y', 'SOCK_DESTROY'),
+    (REC, 'cfg', 'IP_MULTIPLE_TABLES', 'y', 'policy routing'),
+    (REC, 'cfg', 'IPV6_MULTIPLE_TABLES', 'y', ''),
+    (REC, 'cfg', 'TUN', 'y', 'VPN'),
+    ('## framework'),
+    (REC, 'cfg', 'ION', 'y', 'gralloc'),
+    (REC, 'cfg', 'SW_SYNC', 'y', ''),
+    (REC, 'cfg', 'UID_CPUTIME', 'y', '/proc/uid_cputime (battery statistics). Depends on PROFILING'),
+    (REC, 'cfg', 'PM_WAKELOCKS', 'y', '/sys/power/wake_lock'),
+    (REC, 'cfg', 'PM_AUTOSLEEP', 'y', ''),
+    (REC, 'cfg', 'INPUT_EVDEV', 'y', ''),
+    (REC, 'cfg', 'INPUT_UINPUT', 'y', ''),
+    (REC, 'cfg', 'IKCONFIG_PROC', 'y', '/proc/config.gz (tells on the phone which configuration the kernel has)'),
+    ('## USB (adb)'),
+    (REC, 'cfg', 'USB_G_ANDROID', 'y', 'android gadget (sysfs). 3.4 has no configfs gadget'),
+    (REC, 'sym', 'ffs_function_init', None, 'FunctionFS of the android gadget (adb)'),
+    (REC, 'sym', 'acm_function_bind_config', None, 'CDC ACM'),
+    (REC, 'sym', 'rndis_function_init', None, 'RNDIS'),
+    (REC, 'cfg', 'Q20_USB', 'y', 'HS-USB device registration (board-q20-usb.c)'),
+    (REC, 'cfg', 'Q20_STAY_AWAKE', 'y', 'blocks entry into suspend (board-q20-awake.c)'),
+    ('## PMIC TFT watchdog'),
+    (REC, 'cfg', 'MSM_SSBI', 'y', 'PMIC arbiter SSBI. The only slave is q20-tft-wdt'),
+    (REC, 'cfg', 'Q20_TFT_WDT', 'y', 'SSBI 0x2B1 (board-q20-tft.c). With the default q20_tft=leave it writes nothing'),
+    (REC, 'sym', 'q20_tft_probe', None, ''),
+    ('## TrustZone watchdog pet'),
+    (REC, 'cfg', 'Q20_TZ_WDT', 'y', 'pets the TZ watchdog in place of the stock bide (board-q20-tzwdt.c). Sends only with q20_park= and a Q20Z block'),
+    (REC, 'cfg', 'CRYPTO_SHA256', 'y', 'SHA-256 of the pet token (sha256-generic)'),
+    (REC, 'sym', 'q20_tz_smc', None, ''),
+    ('## Wi-Fi: BCM4334, SDCC4'),
+    (REC, 'cfg', 'MMC', 'y', 'SDIO'),
+    (REC, 'cfg', 'MMC_MSM', 'y', 'SDCC host driver. The only controller registered is SDCC4'),
+    (REC, 'cfg', 'MMC_CLKGATE', 'y', 'msm_sdcc.c calls mmc_host_may_gate_card() unconditionally'),
+    (REC, 'cfg', 'CFG80211', 'y', 'wificond, wpa_supplicant (nl80211)'),
+    (REC, 'cfg', 'BCMDHD', 'y', 'built in (not a module): the sysfs name is /sys/module/bcmdhd'),
+    (REC, 'cfg', 'BCMDHD_SW_OOB', 'y', 'software OOB, the same as the stock NVRAM (sd_gpout=4, sd_oobonly=1)'),
+    (REC, 'cfg', 'BCMDHD_FW_PATH', r'^"/vendor/etc/wifi/bcmdhd_sta\.bin"$', 'same value as WIFI_DRIVER_FW_PATH_STA in the device tree'),
+    (REC, 'cfg', 'BCMDHD_NVRAM_PATH', r'^"/vendor/etc/wifi/nvram_net\.txt"$', ''),
+    (REC, 'cfg', 'DHD_USE_SCHED_SCAN', 'n', 'the stock firmware has no pno'),
+    (REC, 'cfg', 'Q20_WIFI', 'y', 'SDCC4 + bcmdhd_wlan registration (board-q20-wifi.c)'),
+    (REC, 'cfg', 'Q20_TLMM', 'y', 'GPIO chip, TLMM summary interrupt, gpiomux (board-q20-tlmm.c)'),
+    (REC, 'sym', 'q20_wifi_init', None, ''),
+    (REC, 'sym', 'dhd_module_init', None, ''),
+    (REC, 'sym', 'dhd_enable_oob_intr', None, 'software OOB path'),
+    ('## recommended security values (android-base)'),
+    (REC, 'cfg', 'DEVMEM', 'n', '/dev/mem'),
+    (REC, 'cfg', 'DEVKMEM', 'n', '/dev/kmem'),
+    (REC, 'cfg', 'SECURITY_SELINUX_DISABLE', 'n', ''),
+    (REC, 'cfg', 'SECURITY_SELINUX_BOOTPARAM', 'n', ''),
+    (REC, 'cfg', 'CC_STACKPROTECTOR', 'y', ''),
+]
+
+# ---------------------------------------------------------------- B. Forbidden items
+FORBIDDEN_CFG = [
+    ('MMC_MSM_SDC1_SUPPORT', 'SDCC1 = eMMC (BB10 storage). Never enabled in Linux. Q20_WIFI does not build together with it either'),
+    ('MMC_MSM_SDC1_8_BIT_SUPPORT', ''),
+    ('MMC_MSM_SPS_SUPPORT', 'SDCC BAM/DML. The board gives its SDCC4 device PIO resources only'),
+    ('MSM_DLOAD_MODE', 'writes the download mode magic to IMEM 0x2A03F000'),
+    ('MSM_NATIVE_RESTART', 'restart.c: IMEM, PMIC, PS_HOLD'),
+    ('MSM_MEMORY_DUMP', 'writes the dump table address to IMEM'),
+    ('MSM_CACHE_DUMP', 'registers a dump buffer in IMEM/TZ'),
+    ('MSM_CACHE_ERP', ''),
+    ('MSM_TZ_LOG', 'TZ log area in IMEM'),
+    ('PM8921_CHARGER', 'the charging setup is not changed'),
+    ('PM8921_BMS', ''),
+    ('PM8XXX_CCADC', ''),
+    ('MFD_PM8921_CORE', 'the PMIC core and the drivers below it (charger, regulators, GPIO, IRQ) are not used. The only SSBI slave is q20-tft-wdt'),
+    ('MFD_PM8XXX', ''),
+    ('REGULATOR_PM8XXX', 'the PMIC regulators are not touched'),
+    ('GPIO_PM8XXX', 'the PMIC GPIOs (including the 32 kHz LPO candidates 41, 43, 44) are not touched'),
+    ('GPIO_PM8XXX_MPP', ''),
+    ('PM8XXX_DEBUG', 'arbitrary PMIC register writes through debugfs'),
+    ('REGULATOR_DUMMY', 'the USB rails must not resolve to something that is not a regulator of the board'),
+    ('USB_EHCI_MSM', 'host mode (VBUS 5 V output)'),
+    ('USB_EHCI_MSM_HSIC', ''),
+    ('USB_MSM_ACA', ''),
+    ('USB_OTG', 'OTG role switching'),
+    ('KEXEC', ''),
+]
+# Symbols that must not be in System.map (regular expressions): checks whether the code came in even
+# though the configuration is off.
+FORBIDDEN_SYM = [
+    (r'^(msm_restart|set_dload_mode|dload_mode_addr|msm_set_restart_mode|msm_restart_init)$', 'restart.c (download mode cookie)'),
+    (r'^(msm_dump_table_register|msm_cache_dump_.*|msm_memory_dump_.*)$', 'IMEM dump table'),
+    (r'^(pm8921_charger_.*|pm8921_chg_.*|pm_chg_.*|pm8921_bms_.*|pm8921_probe|pm8xxx_gpio_.*|pm8xxx_mpp_.*'
+     r'|pm8xxx_vreg_.*|pm8xxx_irq_.*|pm8xxx_debug_.*)$', 'PM8921 charger, PMIC core, regulators, GPIO'),
+    (r'^(bcmsdh_enable_hw_oob_intr)$', 'bcmdhd hardware OOB path (-DHW_OOB)'),
+    (r'^(ehci_msm_.*|msm_hsic_.*)$', 'USB host drivers'),
+]
+
+
+def main():
+    arg = sys.argv[1] if len(sys.argv) > 1 else 'q20_android_defconfig'
+    if arg in ('-h', '--help'):
+        print(__doc__)
+        return 0
+    out = arg if os.path.isdir(arg) else os.path.join(HERE, 'out', arg)
+    for n in ('kernel.config', 'System.map'):
+        if not os.path.exists(os.path.join(out, n)):
+            raise SystemExit('%s is missing: run build.sh first' % os.path.join(out, n))
+    cfg = read_config(os.path.join(out, 'kernel.config'))
+    syms = read_symbols(os.path.join(out, 'System.map'))
+    info = {}
+    bi = os.path.join(out, 'build-info.txt')
+    if os.path.exists(bi):
+        for line in open(bi, encoding='utf-8'):
+            if '=' in line:
+                k, v = line.rstrip('\n').split('=', 1)
+                info[k] = v
+    print('# Android kernel configuration check: %s' % out)
+    print('# defconfig=%s tree_state=%s zImage_sha256=%s' % (info.get('defconfig'), info.get('tree_state'),
+                                                             info.get('zImage_sha256')))
+    print('# %d configuration symbols, %d symbols' % (len(cfg), len(syms)))
+    if cfg.get('CONFIG_MACH_BB_CLASSIC') != 'y':
+        row(REQ, 'FAIL', 'CONFIG_MACH_BB_CLASSIC', 'not a Q20 kernel')
+
+    print('\n== A. Android 12L requirements')
+    for item in REQUIRED:
+        if isinstance(item, str):
+            print(item)
+            continue
+        grade, kind, name, want, note = item
+        if kind == 'sym':
+            row(grade, 'OK' if name in syms else 'missing', 'symbol ' + name, note)
+            continue
+        val = cfg.get('CONFIG_' + name, 'n')
+        if want in ('y', 'n'):
+            ok = (val == want)
+        else:
+            ok = re.match(want, val) is not None
+        row(grade, 'OK' if ok else ('missing' if want == 'y' else 'differs'), 'CONFIG_%s=%s' % (name, val), note)
+
+    print('\n== B. Forbidden items')
+    for name, note in FORBIDDEN_CFG:
+        val = cfg.get('CONFIG_' + name, 'n')
+        row(FORBID, 'OK' if val == 'n' else 'enabled', 'CONFIG_%s=%s' % (name, val), note)
+    for pat, note in FORBIDDEN_SYM:
+        found = sorted(s for s in syms if re.match(pat, s))
+        row(FORBID, 'OK' if not found else 'present', note, 'no symbol' if not found else ', '.join(found[:6]))
+    # CXO vote: msm_xo.c is built in because other drivers need it (MSM_XO=y), but USB must not call it.
+    # Whether it does is checked by the call graph of check-image.py --android. Here only the presence
+    # of the replacement functions is checked.
+    if cfg.get('CONFIG_Q20_USB') == 'y':
+        for s in ('q20_usb_xo_get', 'q20_usb_xo_mode_vote', 'q20_usb_register_vbus_sn'):
+            row(FORBID, 'OK' if s in syms else 'missing', 'symbol ' + s,
+                'the board takes the CXO vote and VBUS notification of msm_otg (instead of the RPM and PMIC)')
+
+    # SD controllers: only SDCC1 is forbidden. The board must register q20_sdc4_device and nothing else.
+    if cfg.get('CONFIG_MMC_MSM') == 'y':
+        row(FORBID, 'OK' if 'q20_sdc4_device' in syms else 'missing', 'symbol q20_sdc4_device',
+            'the only SD controller device is SDCC4 in board-q20-wifi.c (msm_add_sdcc() is not used)')
+        row(FORBID, 'OK' if cfg.get('CONFIG_Q20_WIFI') == 'y' else 'missing', 'CONFIG_MMC_MSM together with Q20_WIFI',
+            'SDCC4 (Wi-Fi) is the only reason to enable the SDCC driver')
+        for name in ('MMC_MSM_SDC2_SUPPORT', 'MMC_MSM_SDC3_SUPPORT', 'MMC_MSM_SDC4_SUPPORT', 'MMC_MSM_SDC5_SUPPORT'):
+            print(NOTE + 'CONFIG_%s=%s  (used by board files only; the Q20 board does not read it. '
+                  'SDC3 = microSD is not registered through this symbol)'
+                  % (name, cfg.get('CONFIG_' + name, 'n')))
+    # SSBI: the TFT driver must be its only slave.
+    if cfg.get('CONFIG_MSM_SSBI') == 'y':
+        row(FORBID, 'OK' if cfg.get('CONFIG_Q20_TFT_WDT') == 'y' else 'missing', 'CONFIG_MSM_SSBI together with Q20_TFT_WDT',
+            'the TFT watchdog (0x2B1) is the only reason to enable SSBI')
+
+    print('\n== Note: current values')
+    for name in ('Q20_WDT_MAX_SECONDS', 'Q20_WDT_DEFAULT_DEADMAN', 'Q20_FORCE_UP', 'Q20_NO_WFI', 'INITRAMFS_SOURCE',
+                 'CMDLINE', 'CPUSETS', 'BLK_CGROUP', 'PERF_EVENTS', 'STRICT_MEMORY_RWX', 'DEVTMPFS', 'PROFILING',
+                 'SECURITY_SELINUX_DEVELOP', 'ARCH_MMAP_RND_BITS', 'HZ', 'SMP', 'NR_CPUS', 'FB', 'USB_GADGET_VBUS_DRAW'):
+        print(NOTE + 'CONFIG_%s=%s' % (name, cfg.get('CONFIG_' + name, 'n')))
+
+    print('\nResult: %d required/forbidden failures, %d recommended items not met' % (fails, soft))
+    return 1 if fails else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

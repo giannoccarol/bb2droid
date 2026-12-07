@@ -1,0 +1,29 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+# udhcpc script for wjoin: sets the address and the default route on the
+# interface and leaves what the server said in /tmp/wj/lease (RAM).
+case "$1" in
+deconfig)
+	ifconfig "$interface" 0.0.0.0
+	;;
+bound|renew)
+	ifconfig "$interface" "$ip" ${subnet:+netmask $subnet} ${broadcast:+broadcast $broadcast}
+	while route del default dev "$interface" 2>/dev/null; do :; done
+	for r in $router; do
+		route add default gw "$r" dev "$interface"
+		break
+	done
+	mkdir -p /tmp/wj
+	{
+		echo "ip=$ip"
+		echo "subnet=$subnet"
+		echo "router=$router"
+		echo "dns=$dns"
+		echo "lease=$lease"
+	} > /tmp/wj/lease
+	: > /etc/resolv.conf
+	for d in $dns; do echo "nameserver $d" >> /etc/resolv.conf; done
+	;;
+esac
+exit 0

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright The bb2droid Authors -->
+<resources>
+    <string name="app_name">Q20 키 설정</string>
+    <string name="default_suffix">%1$s (기본값)</string>
+    <string name="pick_app">앱 고르기</string>
+    <string name="set_failed">설정을 저장하지 못했습니다</string>
+    <string name="ringer_normal">벨소리: 소리</string>
+    <string name="ringer_vibrate">벨소리: 진동</string>
+    <string name="ringer_silent">벨소리: 무음</string>
+    <string-array name="key_names">
+        <item>통화 키</item>
+        <item>블랙베리(메뉴) 키</item>
+        <item>종료 키</item>
+        <item>뒤로 키</item>
+        <item>트랙패드 누름</item>
+        <item>옆면 가운데 키</item>
+    </string-array>
+    <string-array name="action_names">
+        <item>다이얼러 (없으면 연락처)</item>
+        <item>앱 닫고 홈으로</item>
+        <item>최근 앱</item>
+        <item>홈</item>
+        <item>뒤로</item>
+        <item>메뉴</item>
+        <item>선택 (누름)</item>
+        <item>알림</item>
+        <item>어시스턴트</item>
+        <item>통화 키</item>
+        <item>연락처</item>
+        <item>검색</item>
+        <item>매너모드: 소리 / 진동 / 무음</item>
+        <item>미디어 음소거</item>
+        <item>재생 / 일시정지</item>
+        <item>아무것도 안 함</item>
+        <item>앱 실행…</item>
+        <item>기본값으로</item>
+    </string-array>
+</resources>

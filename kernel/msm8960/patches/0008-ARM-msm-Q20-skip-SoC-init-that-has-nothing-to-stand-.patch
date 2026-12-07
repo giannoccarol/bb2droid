@@ -1,0 +1,209 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: skip SoC init that has nothing to stand on
+
+ARCH_MSM8960 selects code whose initcalls assume a Qualcomm reference
+board.  On the BlackBerry Classic, which registers no RPM, clock,
+bus or IOMMU devices:
+
+ - msm_rpmrs_init() hits BUG_ON(!msm_rpmrs_levels): return early instead.
+ - msm_cpu_pwrctl_init() sets a bit in CPU0's power control register:
+   leave the register as BB10 programmed it.
+ - iommu_init() registers every SMMU: do not.
+ - msm_iommu_init() clears the APPS/GPU lock words in SMEM
+   (msm_iommu_lock_initialize(), CONFIG_MSM_IOMMU_GPU_SYNC), or oopses
+   in memset() if that SMEM item is missing: return -ENODEV.
+ - msm_mpm_init() takes the RPM's MPM interrupt: do not.
+ - IMEM (0x2A03F000) holds BB10 data, not the download-mode cookie: drop
+   it from the static I/O map so that nothing can reach it by accident.
+ - The SOC id: the MIDR fallback in read_msm_cpu_type() does not list
+   0x511F04D4 and the dummy socinfo is only filled in for the CDP machine
+   id, so without a usable SMEM record every cpu_is_msm8960() is false.
+   Force MSM_CPU_8960 for this machine.
+ - pet_watchdog() dereferences msm_wdt_base, which is NULL when the
+   msm_watchdog device is not registered.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/devices-iommu.c  |  6 ++++++
+ arch/arm/mach-msm/io.c             |  2 ++
+ arch/arm/mach-msm/mpm.c            |  5 +++++
+ arch/arm/mach-msm/msm_cpu_pwrctl.c |  5 +++++
+ arch/arm/mach-msm/msm_watchdog.c   |  2 +-
+ arch/arm/mach-msm/rpm_resources.c  | 10 ++++++++++
+ arch/arm/mach-msm/socinfo.c        |  9 ++++++++-
+ drivers/iommu/msm_iommu.c          |  8 ++++++++
+ 8 files changed, 45 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm/mach-msm/devices-iommu.c b/arch/arm/mach-msm/devices-iommu.c
+index 4facd28..854f8e4 100644
+--- a/arch/arm/mach-msm/devices-iommu.c
++++ b/arch/arm/mach-msm/devices-iommu.c
+@@ -17,6 +17,7 @@
+ #include <mach/irqs.h>
+ #include <mach/iommu.h>
+ #include <mach/socinfo.h>
++#include <asm/mach-types.h>
+ 
+ static struct resource msm_iommu_jpegd_resources[] = {
+ 	{
+@@ -994,6 +995,11 @@ static struct platform_device *msm_iommu_jpegd_ctx_devs[] = {
+ static int __init iommu_init(void)
+ {
+ 	int ret;
++
++	/* The Q20 board leaves the SMMUs exactly as BB10 programmed them. */
++	if (machine_is_bb_classic())
++		return 0;
++
+ 	if (!msm_soc_version_supports_iommu_v1()) {
+ 		pr_err("IOMMU v1 is not supported on this SoC version.\n");
+ 		return -ENODEV;
+diff --git a/arch/arm/mach-msm/io.c b/arch/arm/mach-msm/io.c
+index 615d577..bc501a2 100644
+--- a/arch/arm/mach-msm/io.c
++++ b/arch/arm/mach-msm/io.c
+@@ -193,7 +193,9 @@ static struct map_desc msm8960_io_desc[] __initdata = {
+ 	MSM_CHIP_DEVICE(SAW_L2, MSM8960),
+ 	MSM_CHIP_DEVICE(SIC_NON_SECURE, MSM8960),
+ 	MSM_CHIP_DEVICE(APCS_GCC, MSM8960),
++#ifndef CONFIG_MACH_BB_CLASSIC
+ 	MSM_CHIP_DEVICE(IMEM, MSM8960),
++#endif
+ 	MSM_CHIP_DEVICE(HDMI, MSM8960),
+ 	{
+ 		.virtual =  (unsigned long) MSM_SHARED_RAM_BASE,
+diff --git a/arch/arm/mach-msm/mpm.c b/arch/arm/mach-msm/mpm.c
+index c381017..03d14d0 100644
+--- a/arch/arm/mach-msm/mpm.c
++++ b/arch/arm/mach-msm/mpm.c
+@@ -23,6 +23,7 @@
+ #include <linux/slab.h>
+ #include <linux/spinlock.h>
+ #include <asm/hardware/gic.h>
++#include <asm/mach-types.h>
+ #include <mach/msm_iomap.h>
+ #include <mach/gpio.h>
+ 
+@@ -524,6 +525,10 @@ static int __init msm_mpm_init(void)
+ 	unsigned int irq = msm_mpm_dev_data.mpm_ipc_irq;
+ 	int rc;
+ 
++	/* No RPM driver on the Q20: do not take the RPM's MPM interrupt. */
++	if (machine_is_bb_classic())
++		return 0;
++
+ 	rc = request_irq(irq, msm_mpm_irq,
+ 			IRQF_TRIGGER_RISING, "mpm_drv", msm_mpm_irq);
+ 
+diff --git a/arch/arm/mach-msm/msm_cpu_pwrctl.c b/arch/arm/mach-msm/msm_cpu_pwrctl.c
+index 89b8a09..6024da2 100644
+--- a/arch/arm/mach-msm/msm_cpu_pwrctl.c
++++ b/arch/arm/mach-msm/msm_cpu_pwrctl.c
+@@ -14,6 +14,7 @@
+ #include <linux/init.h>
+ #include <linux/io.h>
+ #include <linux/errno.h>
++#include <asm/mach-types.h>
+ 
+ static const phys_addr_t primary_cpu_pwrctl_phys = 0x2088004;
+ 
+@@ -23,6 +24,10 @@ static int __init msm_cpu_pwrctl_init(void)
+ 	unsigned int value;
+ 	int rc = 0;
+ 
++	/* Entered from a running BB10: leave CPU0's power control alone. */
++	if (machine_is_bb_classic())
++		return 0;
++
+ 	pwrctl_ptr = ioremap_nocache(primary_cpu_pwrctl_phys, SZ_4K);
+ 	if (unlikely(!pwrctl_ptr)) {
+ 		pr_err("Failed to remap APCS_CPU_PWR_CTL register for CPU0\n");
+diff --git a/arch/arm/mach-msm/msm_watchdog.c b/arch/arm/mach-msm/msm_watchdog.c
+index b9c3189..05931f5 100644
+--- a/arch/arm/mach-msm/msm_watchdog.c
++++ b/arch/arm/mach-msm/msm_watchdog.c
+@@ -262,7 +262,7 @@ void pet_watchdog(void)
+ 	unsigned long long slack_ns;
+ 	unsigned long long bark_time_ns = bark_time * 1000000ULL;
+ 
+-	if (!enable)
++	if (!enable || !msm_wdt_base)
+ 		return;
+ 
+ 	if (smp_processor_id() != 0)
+diff --git a/arch/arm/mach-msm/rpm_resources.c b/arch/arm/mach-msm/rpm_resources.c
+index 2d2f023..5db5ef7 100644
+--- a/arch/arm/mach-msm/rpm_resources.c
++++ b/arch/arm/mach-msm/rpm_resources.c
+@@ -1094,6 +1094,16 @@ static int __init msm_rpmrs_init(void)
+ 	struct msm_rpm_iv_pair req;
+ 	int rc;
+ 
++	if (machine_is_bb_classic() && !msm_rpmrs_levels) {
++		/*
++		 * The Q20 board does not start the RPM driver and registers no
++		 * sleep levels.  With no levels msm_rpmrs_lowest_limits()
++		 * finds nothing and idle stays at WFI.
++		 */
++		pr_info("%s: no RPM resource levels, skipped\n", __func__);
++		return 0;
++	}
++
+ 	BUG_ON(!msm_rpmrs_levels);
+ 
+ 	if (cpu_is_msm8x60()) {
+diff --git a/arch/arm/mach-msm/socinfo.c b/arch/arm/mach-msm/socinfo.c
+index cef8727..333d966 100644
+--- a/arch/arm/mach-msm/socinfo.c
++++ b/arch/arm/mach-msm/socinfo.c
+@@ -724,7 +724,7 @@ arch_initcall(socinfo_init_sysdev);
+ 
+ static void * __init setup_dummy_socinfo(void)
+ {
+-	if (machine_is_msm8960_cdp())
++	if (machine_is_msm8960_cdp() || machine_is_bb_classic())
+ 		dummy_socinfo.id = 87;
+ 	else if (machine_is_msm9615_mtp() || machine_is_msm9615_cdp())
+ 		dummy_socinfo.id = 104;
+@@ -788,6 +788,13 @@ int __init socinfo_init(void)
+ 	if (socinfo->v1.id < ARRAY_SIZE(cpu_of_id))
+ 		cur_cpu = cpu_of_id[socinfo->v1.id];
+ 
++	if (machine_is_bb_classic() && cur_cpu != MSM_CPU_8960) {
++		pr_warn("%s: SMEM gives SOC id %u (cpu type %d); "
++			"the BlackBerry Classic is an MSM8960\n",
++			__func__, socinfo->v1.id, cur_cpu);
++		cur_cpu = MSM_CPU_8960;
++	}
++
+ 	switch (socinfo->v1.format) {
+ 	case 1:
+ 		pr_info("%s: v%u, id=%u, ver=%u.%u\n",
+diff --git a/drivers/iommu/msm_iommu.c b/drivers/iommu/msm_iommu.c
+index 05bb4a9..e688d09 100644
+--- a/drivers/iommu/msm_iommu.c
++++ b/drivers/iommu/msm_iommu.c
+@@ -26,6 +26,7 @@
+ 
+ #include <asm/cacheflush.h>
+ #include <asm/sizes.h>
++#include <asm/mach-types.h>
+ 
+ #include <mach/iommu_hw-8xxx.h>
+ #include <mach/iommu.h>
+@@ -1287,6 +1288,13 @@ static void __init setup_iommu_tex_classes(void)
+ 
+ static int __init msm_iommu_init(void)
+ {
++	/*
++	 * msm_iommu_lock_initialize() clears the APPS/GPU lock words in
++	 * shared memory.  The Q20 uses no IOMMU and must not write SMEM.
++	 */
++	if (machine_is_bb_classic())
++		return -ENODEV;
++
+ 	if (!msm_soc_version_supports_iommu_v1())
+ 		return -ENODEV;
+ 

@@ -1,0 +1,15 @@
+bus,addr_7bit,device,irq,other_pins,supply,note
+2,0x3b,CrucialTec optical trackpad,SoC GPIO 7,"reset SoC GPIO 18, shutdown SoC GPIO 11",,
+3,0x36,Maxim MAX17047/MAX17050 fuel gauge,,,,
+4,,camera sensors (S5K3H7 or OV8835; A2030),,"power enable SoC GPIO 78, 1.8 V enable SoC GPIO 22","L16 2.825 V, L12 1.25 V",addresses not known
+8,,Broadcom BCM20795 NFC controller,SoC GPIO 106,"reset SoC GPIO 72, wake SoC GPIO 68",LVS4,address not known
+9,0x31,TI LM3585 LCD bias and backlight driver,,power enable PMIC GPIO 22,,
+9,,headset interface IC,SoC GPIO 43 (assumed),reset SoC GPIO 2,L9 3.0 V,address not known
+10,,Analogix ANX7808 SlimPort transmitter,SoC GPIO 23,"power down SoC GPIO 107, reset SoC GPIO 39, cable detect SoC GPIO 24",,"board revision 5 and later; address not confirmed (the chip usually answers at 0x39, 0x3d, 0x3f, 0x40)"
+11,0x67,Synaptics S2716 touch controller,SoC GPIO 67,reset SoC GPIO 89,"L8 2.85 V, LVS2",
+12,0x1d,ST LIS3DSH accelerometer,SoC GPIO 10,,"L11 2.85 V, LVS5",
+12,0x69,InvenSense MPU-3050 gyroscope,SoC GPIO 69,,"L11, LVS5",one of the two gyroscopes is fitted
+12,0x6a,ST L3GD20 gyroscope (alternative),SoC GPIO 69,,"L11, LVS5",one of the two gyroscopes is fitted
+12,0x0e,Aichi AMI306 magnetometer,SoC GPIO 53,,"L11, LVS5",
+12,0x38,ROHM BH1761 light and proximity sensor,SoC GPIO 76,,"L11, LVS5",board revisions 0-3
+12,0x44,Intersil ISL29028 light and proximity sensor,SoC GPIO 76,,"L11, LVS5",board revision 4 and later

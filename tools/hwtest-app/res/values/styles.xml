@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright The bb2droid Authors -->
+<resources>
+    <color name="bg">#FF0B0D10</color>
+    <color name="icon_bg">#FF2E7D32</color>
+
+    <!-- Dark, no action bar: each screen draws its own one-line header to save height on the 720 x 720 panel. -->
+    <style name="Theme.HwTest" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:colorBackground">@color/bg</item>
+        <item name="android:colorAccent">#FF7BD17F</item>
+        <item name="android:colorPrimary">#FF1B5E20</item>
+        <item name="android:colorPrimaryDark">#FF000000</item>
+        <item name="android:statusBarColor">#FF000000</item>
+        <item name="android:navigationBarColor">#FF000000</item>
+        <!-- No grey veil over a focused view: it would tint test patterns and drawings. Tiles draw their own focus frame. -->
+        <item name="android:defaultFocusHighlightEnabled">false</item>
+    </style>
+</resources>

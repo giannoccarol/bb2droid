@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright The bb2droid Authors
+// BlackBerry Classic (Q20) — q20-evread: prints the key events of one input device, found by name, one per line
+// (/vendor/bin/q20-evread). `/vendor/bin/q20-keys.sh daemon` reads it through a pipe.
+// Why toolbox getevent is not used: see the top of q20-evread.c.
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+cc_binary {
+    name: "q20-evread",
+    vendor: true,
+    srcs: ["q20-evread.c"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+}

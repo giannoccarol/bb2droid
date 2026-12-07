@@ -1,0 +1,499 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: PM8922 TFT watchdog over SSBI
+
+BB10 runs a watchdog inside the PM8922 that it calls the thermal (TFT)
+watchdog: SSBI register 0x2B1 (bit 7 enable, bit 6 mode, bits 3:2 delay,
+bits 1:0 pet), normally 0xC6 and kicked every 40 s by a masked write of 2
+to bits 1:0.  Unkicked it resets the phone 53-54 s after the handoff
+(PMIC reset reason 0x565, seen on the device).  The 3.4 PM8921 drivers
+have no code for it.
+
+CONFIG_Q20_TFT_WDT registers the PMIC arbiter SSBI controller
+(0x00500000, msm_ssbi) with a single slave, a driver for that one
+register.  pm8921-core is not involved, so no charger, regulator, PMIC
+GPIO or PMIC interrupt code can run; the driver reads 0x002 and 0x0E8
+once and writes 0x2B1 only, and only if 0x0E8 says PM8922 (the check
+BB10's library makes).
+
+  q20_tft=leave  (default) read and log the register, write nothing
+  q20_tft=pet    kick now and every 20 s; if the enable bit is clear, arm
+                 first in BB10's order: delay = 1, pet = 2, mode = 0,
+                 enable = 1, mode = 1
+  q20_tft=off    clear the enable bit, nothing else
+  q20_tft=none   do not register the bus
+
+The value, the mode and the kick statistics are in sysfs under
+/sys/devices/platform/msm_ssbi.0/q20-tft-wdt/.  Failed transfers are
+logged and counted; the driver keeps going.
+
+Hidden for q20_defconfig like Q20_USB (depends on INITRAMFS_SOURCE=""),
+and MSM_SSBI stays off there, so that image does not change.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/Kconfig         |  18 ++
+ arch/arm/mach-msm/Makefile        |   1 +
+ arch/arm/mach-msm/board-q20-tft.c | 411 ++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 430 insertions(+)
+ create mode 100644 arch/arm/mach-msm/board-q20-tft.c
+
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index 0b92c68..77a1b95 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1102,6 +1102,24 @@ config Q20_STAY_AWAKE
+ 	  off.  See arch/arm/mach-msm/board-q20-awake.c.  Hidden while the
+ 	  q20_defconfig initramfs is built in, like Q20_USB.
+ 
++config Q20_TFT_WDT
++	bool "Q20: PM8922 TFT (thermal) watchdog over SSBI"
++	depends on INITRAMFS_SOURCE=""
++	depends on MSM_SSBI && !MFD_PM8921_CORE
++	help
++	  Registers the PMIC arbiter SSBI controller with one slave, a small
++	  driver for the PM8922 watchdog BB10 calls the thermal (TFT)
++	  watchdog: SSBI register 0x2B1.  Left running and not kicked, it
++	  resets the phone 53-54 s after the handoff.
++
++	  q20_tft=leave (default) writes nothing, q20_tft=pet kicks it every
++	  20 s (arming it first the way BB10's daemon does if it is off),
++	  q20_tft=off clears its enable bit, q20_tft=none does not register
++	  the bus.  0x2B1 is the only PMIC register ever written; pm8921-core
++	  and its charger, regulator, GPIO and interrupt drivers are not
++	  used.  See arch/arm/mach-msm/board-q20-tft.c.  Hidden while the
++	  q20_defconfig initramfs is built in, like Q20_USB.
++
+ endif
+ 
+ config MSM_STACKED_MEMORY
+diff --git a/arch/arm/mach-msm/Makefile b/arch/arm/mach-msm/Makefile
+index 99dc890..a3a0e8b 100644
+--- a/arch/arm/mach-msm/Makefile
++++ b/arch/arm/mach-msm/Makefile
+@@ -336,6 +336,7 @@ obj-$(CONFIG_MACH_VISKAN_HUASHAN) += board-viskan_huashan-camera.o
+ obj-$(CONFIG_MACH_BB_CLASSIC) += board-q20.o
+ obj-$(CONFIG_Q20_USB) += board-q20-usb.o
+ obj-$(CONFIG_Q20_STAY_AWAKE) += board-q20-awake.o
++obj-$(CONFIG_Q20_TFT_WDT) += board-q20-tft.o
+ 
+ CFLAGS_msm_vibrator.o += -Idrivers/staging/android
+ CFLAGS_board-9615.o += -Idrivers/usb/gadget
+diff --git a/arch/arm/mach-msm/board-q20-tft.c b/arch/arm/mach-msm/board-q20-tft.c
+new file mode 100644
+index 0000000..bde939e
+--- /dev/null
++++ b/arch/arm/mach-msm/board-q20-tft.c
+@@ -0,0 +1,411 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): PM8922 TFT ("thermal") watchdog
++ * (CONFIG_Q20_TFT_WDT).
++ *
++ * The PM8922 has a watchdog of its own that BB10 calls the thermal (TFT)
++ * watchdog.  It is one SSBI register, 0x2B1:
++ *
++ *   bit 7     enable
++ *   bit 6     mode          (BB10 runs with 1; what it selects is not known)
++ *   bit 4     force mode    (BB10 never writes it)
++ *   bit 3:2   delay         (BB10: 1)
++ *   bit 1:0   pet           (BB10: 2; writing the field is the kick)
++ *
++ * BB10's watchdog daemon runs it as 0xC6 and kicks it every 40 s with a
++ * masked write of 2 to bits 1:0.  If nobody kicks it the PMIC resets the
++ * phone 53-54 s later (PMIC reset reason 0x565, seen on the device).  The
++ * AP watchdog that board-q20.c handles is a different thing.
++ *
++ * This file registers the PMIC arbiter SSBI controller (0x00500000, the
++ * msm_ssbi driver; plain MMIO, no clock, no remote lock on MSM8960) with
++ * this driver as its one slave.  pm8921-core is NOT used: nothing probes
++ * the charger, the regulators, the PMIC GPIOs or the PMIC interrupts, so
++ * nothing BB10 left programmed in the PMIC can change.  The only SSBI
++ * register this file ever writes is 0x2B1; it reads 0x002 (revision) and
++ * 0x0E8 (model) once.
++ *
++ * Kernel command line:
++ *   q20_tft=leave  (default) write nothing.  The register is read and
++ *                  logged.  If the loader handed over with the watchdog
++ *                  enabled, the PMIC resets on schedule.
++ *   q20_tft=pet    Kick now and every 20 s.  If bit 7 is clear, first arm
++ *                  it in the order BB10's daemon uses: delay = 1, pet = 2,
++ *                  mode = 0, enable = 1, then mode = 1 (0x46 -> 0xC6).
++ *   q20_tft=off    Clear bit 7 and nothing else.
++ *   q20_tft=none   Do not register the SSBI controller at all.
++ *
++ * Writes are refused unless register 0x0E8 reads 0x0A (PM8922), which is
++ * the check BB10's library makes before it touches 0x2B1.  A failed read
++ * or write is logged and counted and the driver carries on.
++ *
++ * Run time: /sys/devices/platform/msm_ssbi.0/q20-tft-wdt/
++ *   reg    (ro) current value of 0x2B1 with the fields decoded
++ *   mode   (rw) leave | pet | off, same meaning as the command line
++ *   stats  (ro) kicks sent, errors, age of the last kick
++ *
++ * "pet" keeps the watchdog alive only while the kernel runs work items.
++ * Nothing kicks it across a suspend; use it with CONFIG_Q20_STAY_AWAKE.
++ */
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/module.h>
++#include <linux/platform_device.h>
++#include <linux/workqueue.h>
++#include <linux/mutex.h>
++#include <linux/jiffies.h>
++#include <linux/string.h>
++#include <linux/sizes.h>
++#include <linux/msm_ssbi.h>
++
++#include <asm/mach-types.h>
++
++/* PMIC arbiter command channel of the apps processor (devices-8960.c). */
++#define Q20_PMIC_SSBI_PHYS	0x00500000
++
++#define Q20_PM_REG_REV		0x002
++#define Q20_PM_REG_MODEL	0x0E8
++#define Q20_PM_MODEL_PM8922	0x0A
++#define Q20_PM_REG_TFT		0x2B1
++
++#define Q20_TFT_ENABLE		0x80
++#define Q20_TFT_MODE		0x40
++#define Q20_TFT_DELAY_MASK	0x0C
++#define Q20_TFT_DELAY_BB10	(1 << 2)
++#define Q20_TFT_PET_MASK	0x03
++#define Q20_TFT_PET_BB10	2
++
++#define Q20_TFT_PET_PERIOD_S	20	/* BB10 uses 40 s against a 53 s expiry */
++
++enum { Q20_TFT_NONE, Q20_TFT_LEAVE, Q20_TFT_PET, Q20_TFT_OFF };
++
++static const char * const q20_tft_mode_names[] = {
++	[Q20_TFT_NONE] = "none",
++	[Q20_TFT_LEAVE] = "leave",
++	[Q20_TFT_PET] = "pet",
++	[Q20_TFT_OFF] = "off",
++};
++
++static int q20_tft_mode = Q20_TFT_LEAVE;
++static DEFINE_MUTEX(q20_tft_lock);
++static struct device *q20_tft_bus;	/* the msm_ssbi controller */
++static bool q20_tft_is_pm8922;
++static unsigned long q20_tft_pets;
++static unsigned long q20_tft_errors;
++static unsigned long q20_tft_last_pet;	/* jiffies */
++static void q20_tft_work_fn(struct work_struct *work);
++static DECLARE_DELAYED_WORK(q20_tft_work, q20_tft_work_fn);
++
++static int q20_tft_parse(const char *p)
++{
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(q20_tft_mode_names); i++)
++		if (sysfs_streq(p, q20_tft_mode_names[i]))
++			return i;
++	return -EINVAL;
++}
++
++static int __init q20_tft_setup(char *p)
++{
++	int m;
++
++	if (!p)
++		return -EINVAL;
++	m = q20_tft_parse(p);
++	if (m < 0)
++		return m;
++	q20_tft_mode = m;
++	return 0;
++}
++early_param("q20_tft", q20_tft_setup);
++
++static int q20_tft_read(u16 addr, u8 *val)
++{
++	int rc = msm_ssbi_read(q20_tft_bus, addr, val, 1);
++
++	if (rc) {
++		q20_tft_errors++;
++		pr_err("q20: tft: read of PMIC register 0x%03x failed: %d\n",
++		       addr, rc);
++	}
++	return rc;
++}
++
++/*
++ * The one place that writes to the PMIC, and it writes register 0x2B1 only.
++ * Like BB10's pmic_ssbi_WriteByteMask(): read, replace the masked field,
++ * write -- always, because for the pet field the write itself is the kick.
++ */
++static int q20_tft_update(u8 mask, u8 val, const char *what)
++{
++	u8 old, new;
++	int rc;
++
++	if (!q20_tft_is_pm8922) {
++		pr_err("q20: tft: %s refused: the PMIC did not identify as a PM8922\n",
++		       what);
++		return -ENODEV;
++	}
++	rc = q20_tft_read(Q20_PM_REG_TFT, &old);
++	if (rc)
++		return rc;
++	new = (old & ~mask) | (val & mask);
++	rc = msm_ssbi_write(q20_tft_bus, Q20_PM_REG_TFT, &new, 1);
++	if (rc) {
++		q20_tft_errors++;
++		pr_err("q20: tft: %s: write 0x%02x (was 0x%02x) failed: %d\n",
++		       what, new, old, rc);
++		return rc;
++	}
++	if (mask != Q20_TFT_PET_MASK)
++		pr_info("q20: tft: %s: 0x%02x -> 0x%02x\n", what, old, new);
++	return 0;
++}
++
++static void q20_tft_describe(char *buf, size_t len, u8 v)
++{
++	snprintf(buf, len, "0x%02x (enable=%d mode=%d force=%d delay=%d pet=%d)",
++		 v, !!(v & Q20_TFT_ENABLE), !!(v & Q20_TFT_MODE), !!(v & 0x10),
++		 (v & Q20_TFT_DELAY_MASK) >> 2, v & Q20_TFT_PET_MASK);
++}
++
++static int q20_tft_kick(void)
++{
++	int rc = q20_tft_update(Q20_TFT_PET_MASK, Q20_TFT_PET_BB10, "kick");
++
++	if (!rc) {
++		q20_tft_pets++;
++		q20_tft_last_pet = jiffies;
++		/* The first few, then one line every ten minutes. */
++		if (q20_tft_pets <= 3 || !(q20_tft_pets % 30))
++			pr_info("q20: tft: kick %lu\n", q20_tft_pets);
++	}
++	return rc;
++}
++
++/* Call with q20_tft_lock held. */
++static void q20_tft_apply(int mode)
++{
++	u8 v;
++
++	cancel_delayed_work(&q20_tft_work);
++	q20_tft_mode = mode;
++
++	if (mode != Q20_TFT_LEAVE && !q20_tft_is_pm8922) {
++		pr_err("q20: tft: q20_tft=%s ignored: the PMIC did not identify as a PM8922, nothing is written\n",
++		       q20_tft_mode_names[mode]);
++		q20_tft_mode = Q20_TFT_LEAVE;
++		return;
++	}
++
++	switch (mode) {
++	case Q20_TFT_PET:
++		if (q20_tft_read(Q20_PM_REG_TFT, &v))
++			break;
++		if (!(v & Q20_TFT_ENABLE)) {
++			/* The order of BB10's daemon; each step is one write. */
++			if (q20_tft_update(Q20_TFT_DELAY_MASK,
++					   Q20_TFT_DELAY_BB10, "delay = 1") ||
++			    q20_tft_kick() ||
++			    q20_tft_update(Q20_TFT_MODE, 0, "mode = 0") ||
++			    q20_tft_update(Q20_TFT_ENABLE, Q20_TFT_ENABLE,
++					   "enable = 1") ||
++			    q20_tft_update(Q20_TFT_MODE, Q20_TFT_MODE,
++					   "mode = 1"))
++				pr_err("q20: tft: arming did not complete\n");
++		} else {
++			q20_tft_kick();
++		}
++		/* Keep trying even after an error: a missed kick is a reset. */
++		schedule_delayed_work(&q20_tft_work, Q20_TFT_PET_PERIOD_S * HZ);
++		break;
++	case Q20_TFT_OFF:
++		q20_tft_update(Q20_TFT_ENABLE, 0, "enable = 0");
++		break;
++	default:
++		if (!q20_tft_read(Q20_PM_REG_TFT, &v) && (v & Q20_TFT_ENABLE))
++			pr_warn("q20: tft: enabled and nobody kicks it: the PMIC resets the phone within a minute\n");
++		break;
++	}
++}
++
++static void q20_tft_work_fn(struct work_struct *work)
++{
++	mutex_lock(&q20_tft_lock);
++	if (q20_tft_mode == Q20_TFT_PET) {
++		q20_tft_kick();
++		schedule_delayed_work(&q20_tft_work, Q20_TFT_PET_PERIOD_S * HZ);
++	}
++	mutex_unlock(&q20_tft_lock);
++}
++
++/* ------------------------------------------------------------------ */
++/* sysfs                                                               */
++/* ------------------------------------------------------------------ */
++static ssize_t q20_tft_reg_show(struct device *dev,
++				struct device_attribute *attr, char *buf)
++{
++	char desc[64];
++	u8 v;
++	int rc;
++
++	mutex_lock(&q20_tft_lock);
++	rc = q20_tft_read(Q20_PM_REG_TFT, &v);
++	mutex_unlock(&q20_tft_lock);
++	if (rc)
++		return rc;
++	q20_tft_describe(desc, sizeof(desc), v);
++	return scnprintf(buf, PAGE_SIZE, "%s\n", desc);
++}
++
++static ssize_t q20_tft_mode_show(struct device *dev,
++				 struct device_attribute *attr, char *buf)
++{
++	return scnprintf(buf, PAGE_SIZE, "%s\n",
++			 q20_tft_mode_names[q20_tft_mode]);
++}
++
++static ssize_t q20_tft_mode_store(struct device *dev,
++				  struct device_attribute *attr,
++				  const char *buf, size_t count)
++{
++	int m = q20_tft_parse(buf);
++
++	if (m < 0 || m == Q20_TFT_NONE)
++		return -EINVAL;
++	mutex_lock(&q20_tft_lock);
++	pr_info("q20: tft: mode %s -> %s (sysfs)\n",
++		q20_tft_mode_names[q20_tft_mode], q20_tft_mode_names[m]);
++	q20_tft_apply(m);
++	mutex_unlock(&q20_tft_lock);
++	return count;
++}
++
++static ssize_t q20_tft_stats_show(struct device *dev,
++				  struct device_attribute *attr, char *buf)
++{
++	ssize_t n;
++
++	mutex_lock(&q20_tft_lock);
++	n = scnprintf(buf, PAGE_SIZE, "kicks %lu errors %lu last_kick_ms_ago %d pm8922 %d period_s %d\n",
++		      q20_tft_pets, q20_tft_errors,
++		      q20_tft_pets ?
++		      (int)jiffies_to_msecs(jiffies - q20_tft_last_pet) : -1,
++		      q20_tft_is_pm8922, Q20_TFT_PET_PERIOD_S);
++	mutex_unlock(&q20_tft_lock);
++	return n;
++}
++
++static struct device_attribute q20_tft_attrs[] = {
++	__ATTR(reg, S_IRUSR, q20_tft_reg_show, NULL),
++	__ATTR(mode, S_IRUSR | S_IWUSR, q20_tft_mode_show, q20_tft_mode_store),
++	__ATTR(stats, S_IRUSR, q20_tft_stats_show, NULL),
++};
++
++/* ------------------------------------------------------------------ */
++/* The SSBI slave                                                      */
++/* ------------------------------------------------------------------ */
++static int __devinit q20_tft_probe(struct platform_device *pdev)
++{
++	char desc[64];
++	u8 rev = 0, model = 0, v = 0;
++	int i, rc;
++
++	mutex_lock(&q20_tft_lock);
++	q20_tft_bus = pdev->dev.parent;
++
++	rc = q20_tft_read(Q20_PM_REG_MODEL, &model);
++	if (!rc)
++		q20_tft_read(Q20_PM_REG_REV, &rev);
++	q20_tft_is_pm8922 = !rc && model == Q20_PM_MODEL_PM8922;
++	if (rc)
++		pr_err("q20: tft: the PMIC does not answer on SSBI; nothing will be written\n");
++	else
++		pr_info("q20: tft: PMIC model register 0x%02x (%s), revision register 0x%02x\n",
++			model, q20_tft_is_pm8922 ? "PM8922" :
++			"not a PM8922: nothing will be written", rev);
++
++	if (!q20_tft_read(Q20_PM_REG_TFT, &v)) {
++		q20_tft_describe(desc, sizeof(desc), v);
++		pr_info("q20: tft: register 0x2b1 = %s, q20_tft=%s\n", desc,
++			q20_tft_mode_names[q20_tft_mode]);
++	}
++
++	q20_tft_apply(q20_tft_mode);
++
++	if (q20_tft_mode != Q20_TFT_LEAVE && !q20_tft_read(Q20_PM_REG_TFT, &v)) {
++		q20_tft_describe(desc, sizeof(desc), v);
++		pr_info("q20: tft: register 0x2b1 now %s\n", desc);
++	}
++	mutex_unlock(&q20_tft_lock);
++
++	for (i = 0; i < ARRAY_SIZE(q20_tft_attrs); i++) {
++		rc = device_create_file(&pdev->dev, &q20_tft_attrs[i]);
++		if (rc)
++			pr_err("q20: tft: sysfs %s: %d\n",
++			       q20_tft_attrs[i].attr.name, rc);
++	}
++	return 0;
++}
++
++static struct platform_driver q20_tft_driver = {
++	.probe = q20_tft_probe,
++	.driver = {
++		.name = "q20-tft-wdt",
++		.owner = THIS_MODULE,
++	},
++};
++
++static struct resource q20_tft_ssbi_resources[] = {
++	{
++		.start = Q20_PMIC_SSBI_PHYS,
++		.end = Q20_PMIC_SSBI_PHYS + SZ_4K - 1,
++		.flags = IORESOURCE_MEM,
++	},
++};
++
++/* No rsl_id: like msm8960_ssbi_pm8921_pdata, the arbiter needs no remote lock. */
++static struct msm_ssbi_platform_data q20_tft_ssbi_pdata = {
++	.controller_type = MSM_SBI_CTRL_PMIC_ARBITER,
++	.slave = {
++		.name = "q20-tft-wdt",
++	},
++};
++
++static struct platform_device q20_tft_ssbi_device = {
++	.name = "msm_ssbi",
++	.id = 0,
++	.num_resources = ARRAY_SIZE(q20_tft_ssbi_resources),
++	.resource = q20_tft_ssbi_resources,
++	.dev = {
++		.platform_data = &q20_tft_ssbi_pdata,
++	},
++};
++
++/*
++ * arch_initcall: the msm_ssbi driver registers at postcore, so both probes
++ * run right here, about as early as a kernel timer could have kicked.
++ */
++static int __init q20_tft_init(void)
++{
++	int rc;
++
++	if (!machine_is_bb_classic())
++		return 0;
++	if (q20_tft_mode == Q20_TFT_NONE) {
++		pr_info("q20: tft: q20_tft=none, the PMIC bus is not registered\n");
++		return 0;
++	}
++	rc = platform_driver_register(&q20_tft_driver);
++	if (rc) {
++		pr_err("q20: tft: driver: %d\n", rc);
++		return 0;
++	}
++	rc = platform_device_register(&q20_tft_ssbi_device);
++	if (rc)
++		pr_err("q20: tft: msm_ssbi device: %d\n", rc);
++	return 0;
++}
++arch_initcall(q20_tft_init);

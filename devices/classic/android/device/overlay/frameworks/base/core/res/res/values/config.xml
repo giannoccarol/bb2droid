@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright The bb2droid Authors
+
+  BlackBerry Classic (Q20): framework resource overlay.
+  Modelled on: followmsi/android_device_asus_flo@309119c1 overlay/frameworks/base/core/res/res/values/config.xml
+               and the same file of LineageOS/android_device_sony_blue-common@5da31ee.
+  Items whose values must come from measurements on the phone (brightness curve, vibration patterns and so on) are
+  not included.
+-->
+<resources>
+
+    <!-- No navigation bar. The physical keys of the top row already do back, recents and home (the close of the end
+         key), and at density 240 the bar takes 48 dp of 480 dp of height (10 %).
+         The Zinwa Q25, with the same screen, is also used with keys and no bar. This value goes into the vendor RRO,
+         and whether that RRO is applied on the phone is not confirmed. So qemu.hw.mainkeys=1, which means the same,
+         is also set in vendor.prop (DisplayPolicy.java and SystemUI StatusBar.java read that property after this
+         resource and let it override).
+         To show the bar again (without a reboot; the value persists): LineageSettings.System.FORCE_SHOW_NAVBAR=1. -->
+    <bool name="config_showNavigationBar">false</bool>
+
+    <!-- Without the bar, ViewConfiguration.hasPermanentMenuKey() answers "there is a menu key" (ViewConfiguration.java:
+         !hasNavigationBar). Some apps then hide their on-screen ⋮ menu button. The default assignment of the menu
+         (BlackBerry) key of this phone is recents (q20-keys.sh bb=recents), so with the button hidden there would be
+         no way to open the menu. 2 pins the answer to "no permanent menu key". The framework action bar and AppCompat
+         (API 19 and later) always show ⋮ whatever this value is. -->
+    <integer name="config_overrideHasPermanentMenuKey">2</integer>
+
+    <!-- Value for a build without sensors (Q20_WITH_SENSORS=false). In a build with sensors, overlay-sensors/ overrides it with true ("Sensors" in device.mk). -->
+    <bool name="config_supportAutoRotation">false</bool>
+
+    <!-- There is a notification LED (PM8922 RGB). Takes effect only with the lights HAL (Q20_WITH_LIGHTS). -->
+    <bool name="config_intrusiveNotificationLed">true</bool>
+
+    <!-- Value for a build without sensors. In a build with sensors, overlay-sensors/ overrides it with true and a brightness curve. -->
+    <bool name="config_automatic_brightness_available">false</bool>
+
+    <!-- Voice calls: the phone is Wi-Fi only for now. To become true when telephony is supported. -->
+    <bool name="config_voice_capable">false</bool>
+    <bool name="config_sms_capable">false</bool>
+
+    <!-- Do not show the lock screen by default. This concerns only users who have not set a screen lock
+         (LockPatternUtils.isLockScreenDisabled: with isSecure this value is ignored).
+         With the default (false), after a reboot that follows the skipped setup wizard, or after the screen has
+         turned off, the swipe-to-unlock screen covers the launcher. It dates from when no input device worked and the
+         lock screen could not be dismissed; remove this item once the lock screen is wanted. -->
+    <bool name="config_disableLockscreenByDefault">true</bool>
+
+    <!-- Which physical keys wake the phone while the screen is off is set by the WAKE flag of the key layouts. -->
+
+</resources>

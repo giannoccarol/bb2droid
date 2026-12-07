@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] usb: otg: msm_otg: build without CONFIG_MHL
+
+The Sony tree calls mhl_register_callback(), mhl_unregister_callback() and
+mhl_device_discovery() unconditionally but only includes <linux/mhl.h>
+under CONFIG_MHL, and the MHL core itself needs the HDMI panel code.
+Provide failing stubs so the OTG driver builds without MHL.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ drivers/usb/otg/msm_otg.c | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/drivers/usb/otg/msm_otg.c b/drivers/usb/otg/msm_otg.c
+index 290b6de..a2f36d3 100644
+--- a/drivers/usb/otg/msm_otg.c
++++ b/drivers/usb/otg/msm_otg.c
+@@ -57,6 +57,23 @@
+ #include <linux/usb/host_ext_event.h>
+ #endif
+ 
++#ifndef CONFIG_MHL
++/* Sony calls the MHL core unconditionally; stub it out when it is not built. */
++enum { MHL_DISCOVERY_RESULT_USB, MHL_DISCOVERY_RESULT_MHL };
++static inline int mhl_register_callback(const char *name,
++					void (*callback)(int online))
++{
++	return -ENODEV;
++}
++static inline int mhl_unregister_callback(const char *name)
++{
++	return -ENODEV;
++}
++static inline int mhl_device_discovery(const char *name, int *result)
++{
++	return -ENODEV;
++}
++#endif
+ #ifdef CONFIG_MHL
+ #include <linux/mhl.h>
+ #endif

@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# Upstream source pin, read by build-wpa.sh (sh syntax). libnl comes from
+# iw.source. A download whose sha256 differs stops the build.
+#   wpa_supplicant 2.10  BSD-3-Clause
+WPA_URL=https://w1.fi/releases/wpa_supplicant-2.10.tar.gz
+WPA_SHA256=20df7ae5154b3830355f8ab4269123a87affdea59fe74fe9292a91d0d7e17b2f

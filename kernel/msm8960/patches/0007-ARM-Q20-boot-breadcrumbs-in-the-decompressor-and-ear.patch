@@ -1,0 +1,337 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: Q20: boot breadcrumbs in the decompressor and early
+ kernel
+
+Write a stage code to one physical page from the first instruction of the
+decompressor up to setup_arch(), for boots that die before the RAM console
+exists.  head.S maps the page's section early; the board's map_io() maps
+the page again after paging_init().
+
+The address of the page is not a build constant: the object it lives in
+moves when BB10 reserves something else first.  The decompressor reads it
+from a parameter block in the zImage (tag at zImage+0x30, offset of the
+block at +0x34; address and its complement, default
+CONFIG_Q20_BREADCRUMB_PHYS) that the loader patches before the jump, and
+uses it only if the block is intact and the page is inside the trace
+window.  It hands the address to the kernel in r3 with ~r3 in r5; stext
+stores it in q20_bc_phys_addr.  0 means no breadcrumbs.
+
+do_one_initcall() records the address of the initcall it is running and
+how many have returned, and init_post() marks the handoff to /init.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/boot/compressed/head.S | 73 +++++++++++++++++++++++++++++++++++++++++
+ arch/arm/kernel/head-common.S   |  4 +++
+ arch/arm/kernel/head.S          | 48 +++++++++++++++++++++++++++
+ arch/arm/kernel/setup.c         |  8 +++++
+ init/main.c                     | 15 +++++++++
+ 5 files changed, 148 insertions(+)
+
+diff --git a/arch/arm/boot/compressed/head.S b/arch/arm/boot/compressed/head.S
+index 0443b58..77603b5 100644
+--- a/arch/arm/boot/compressed/head.S
++++ b/arch/arm/boot/compressed/head.S
+@@ -9,6 +9,19 @@
+  * published by the Free Software Foundation.
+  */
+ #include <linux/linkage.h>
++#ifdef CONFIG_MACH_BB_CLASSIC
++#include <mach/q20_breadcrumb.h>
++#endif
++#ifdef CONFIG_Q20_BREADCRUMB
++		/* Stage \id reached.  Corrupts r0, r1, r3, lr and the flags. */
++		.macro	q20_bc_z, id
++		mov	r0, #\id
++		bl	q20_bc_mark
++		.endm
++#else
++		.macro	q20_bc_z, id
++		.endm
++#endif
+ 
+ 	.arch	armv7-a
+ /*
+@@ -132,6 +145,10 @@ start:
+ 		.word	0x016f2818		@ Magic numbers to help the loader
+ 		.word	start			@ absolute load/run zImage address
+ 		.word	_edata			@ zImage end address
++#ifdef CONFIG_Q20_BREADCRUMB
++		.word	Q20_BC_ZTAG		@ +0x30: Q20 breadcrumb block ...
++		.word	q20_bc_param		@ +0x34: ... is at this offset
++#endif
+  THUMB(		.thumb			)
+ 1:		mov	r7, r1			@ save architecture ID
+ 		mov	r8, r2			@ save atags pointer
+@@ -168,6 +185,8 @@ not_angel:
+ 
+ 		.text
+ 
++		q20_bc_z 0x01			@ entered, MMU off
++
+ #ifdef CONFIG_AUTO_ZRELADDR
+ 		@ determine final kernel image address
+ 		mov	r4, pc
+@@ -178,6 +197,7 @@ not_angel:
+ #endif
+ 
+ 		bl	cache_on
++		q20_bc_z 0x02			@ 1:1 map and caches on
+ 
+ restart:	adr	r0, LC0
+ 		ldmia	r0, {r1, r2, r3, r6, r10, r11, r12}
+@@ -452,19 +472,72 @@ not_relocated:	mov	r0, #0
+  *   r7  = architecture ID
+  *   r8  = atags pointer
+  */
++		q20_bc_z 0x03			@ bss clear, decompressing
+ 		mov	r0, r4
+ 		mov	r1, sp			@ malloc space above stack
+ 		add	r2, sp, #0x10000	@ 64k max
+ 		mov	r3, r7
+ 		bl	decompress_kernel
++		q20_bc_z 0x04			@ decompressed
+ 		bl	cache_clean_flush
+ 		bl	cache_off
++#ifdef CONFIG_Q20_BREADCRUMB
++		mov	r0, #0x05		@ caches off, entering kernel
++		bl	q20_bc_mark
++		mov	r3, r1			@ the kernel gets the page in r3
++		mvn	r5, r3			@ (0 = none) and ~r3 in r5
++#endif
+ 		mov	r0, #0			@ must be zero
+ 		mov	r1, r7			@ restore architecture number
+ 		mov	r2, r8			@ restore atags pointer
+  ARM(		mov	pc, r4	)		@ call kernel
+  THUMB(		bx	r4	)		@ entry point is always ARM
+ 
++#ifdef CONFIG_Q20_BREADCRUMB
++/*
++ * Q20 boot breadcrumb (mach/q20_breadcrumb.h).
++ *
++ * In:  r0 = stage id (1..255)
++ * Out: r1 = physical address of the breadcrumb page, or 0 when the
++ *      parameter block below is damaged or names a page outside the
++ *      window; then nothing is written.
++ * Corrupts r0, r3 and the flags.  Position independent; works with the
++ * MMU off and with the decompressor's 1:1 mapping.
++ */
++q20_bc_mark:
++		ldr	r1, q20_bc_addr
++		ldr	r3, q20_bc_addr_inv
++		mvn	r3, r3
++		teq	r3, r1			@ block intact?
++		bne	1f
++		movs	r3, r1, lsl #20		@ page aligned?
++		bne	1f
++		movw	r3, #(Q20_BC_WIN_LO & 0xffff)
++		movt	r3, #(Q20_BC_WIN_LO >> 16)
++		cmp	r1, r3
++		blo	1f
++		movw	r3, #(Q20_BC_WIN_HI & 0xffff)
++		movt	r3, #(Q20_BC_WIN_HI >> 16)
++		cmp	r1, r3
++		bhs	1f
++		orr	r3, r0, #(Q20_BC_MAGIC & 0xff000000)
++		orr	r3, r3, #(Q20_BC_MAGIC & 0x00ff0000)
++		str	r3, [r1]
++		str	r3, [r1, r0, lsl #2]
++		mov	pc, lr
++1:		mov	r1, #0
++		mov	pc, lr
++
++		.align	2
++		.globl	q20_bc_param
++		.type	q20_bc_param, #object
++q20_bc_param:	.word	Q20_BC_PARAM_MAGIC
++q20_bc_addr:	.word	Q20_BC_PHYS		@ patched by the loader
++q20_bc_addr_inv: .word	0xffffffff - Q20_BC_PHYS @ patched by the loader
++		.word	Q20_BC_PHYS		@ build default, never patched
++		.size	q20_bc_param, . - q20_bc_param
++#endif
++
+ 		.align	2
+ 		.type	LC0, #object
+ LC0:		.word	LC0			@ r1
+diff --git a/arch/arm/kernel/head-common.S b/arch/arm/kernel/head-common.S
+index 27c79dd..60a70e9 100644
+--- a/arch/arm/kernel/head-common.S
++++ b/arch/arm/kernel/head-common.S
+@@ -78,6 +78,10 @@ ENDPROC(__vet_atags)
+  */
+ 	__INIT
+ __mmap_switched:
++#ifdef CONFIG_Q20_BREADCRUMB
++	q20_bc_virt_of r4, r5
++	q20_bc_store 0x12, r4, r5		@ MMU on
++#endif
+ 	adr	r3, __mmap_switched_data
+ 
+ 	ldmia	r3!, {r4, r5, r6, r7}
+diff --git a/arch/arm/kernel/head.S b/arch/arm/kernel/head.S
+index df0b291..f357edc 100644
+--- a/arch/arm/kernel/head.S
++++ b/arch/arm/kernel/head.S
+@@ -21,6 +21,9 @@
+ #include <asm/asm-offsets.h>
+ #include <asm/memory.h>
+ #include <asm/thread_info.h>
++#ifdef CONFIG_MACH_BB_CLASSIC
++#include <mach/q20_breadcrumb.h>
++#endif
+ #include <asm/pgtable.h>
+ 
+ #ifdef CONFIG_DEBUG_LL
+@@ -93,6 +96,22 @@ ENTRY(stext)
+ 
+ 	setmode	PSR_F_BIT | PSR_I_BIT | SVC_MODE, r9 @ ensure svc mode
+ 						@ and irqs disabled
++#ifdef CONFIG_Q20_BREADCRUMB
++	/*
++	 * The Q20 decompressor enters with r3 = physical address of the
++	 * breadcrumb page (0 = none) and r5 = ~r3.  If the pair is
++	 * consistent, r3 replaces the built-in default in q20_bc_phys_addr
++	 * (.data, so it survives the BSS clear).
++	 */
++	adr	r4, q20_bc_ref
++	ldr	r6, [r4]
++	add	r4, r4, r6			@ where q20_bc_phys_addr is now
++	mvn	r6, r5
++	teq	r6, r3
++	streq	r3, [r4]
++	ldr	r4, [r4]
++	q20_bc_store 0x10, r4, r5		@ kernel entered, MMU off
++#endif
+ 	mrc	p15, 0, r9, c0, c0		@ get processor id
+ 	bl	__lookup_processor_type		@ r5=procinfo r9=cpuid
+ 	movs	r10, r5				@ invalid processor (r5=0)?
+@@ -128,6 +147,12 @@ ENTRY(stext)
+ 	bl	__fixup_pv_table
+ #endif
+ 	bl	__create_page_tables
++#ifdef CONFIG_Q20_BREADCRUMB
++	adr	r0, q20_bc_ref
++	ldr	r3, [r0]
++	ldr	r0, [r0, r3]			@ q20_bc_phys_addr
++	q20_bc_store 0x11, r0, r3		@ page tables built
++#endif
+ 
+ 	/*
+ 	 * The following calls CPU specific code in a position independent
+@@ -150,6 +175,10 @@ ENDPROC(stext)
+ 2:	.long	.
+ 	.long	PAGE_OFFSET
+ #endif
++#ifdef CONFIG_Q20_BREADCRUMB
++q20_bc_ref:
++	.long	q20_bc_phys_addr - .		@ reachable with the MMU off
++#endif
+ 
+ /*
+  * Setup the initial page tables.  We only setup the barest
+@@ -267,6 +296,25 @@ __create_page_tables:
+ 	add	r6, r6, #1 << SECTION_SHIFT
+ 	str	r6, [r3]
+ 
++#ifdef CONFIG_Q20_BREADCRUMB
++	/*
++	 * Map the 1 MiB section holding the breadcrumb page so that
++	 * __mmap_switched and early setup_arch() can keep writing to it:
++	 * virtual Q20_BC_VIRT_SECTION + (page & 0x000ff000).  Only that one
++	 * page of the section is ever written.  paging_init() removes this;
++	 * the board's map_io() maps the page alone at the same address.
++	 */
++	adr	r0, q20_bc_ref
++	ldr	r3, [r0]
++	ldr	r3, [r0, r3]			@ q20_bc_phys_addr, 0 = none
++	ldr	r7, [r10, #PROCINFO_IO_MMUFLAGS] @ io_mmuflags
++	movw	r0, #(Q20_BC_VIRT_SECTION >> 18)
++	add	r0, r4, r0
++	movs	r3, r3, lsr #SECTION_SHIFT
++	orrne	r3, r7, r3, lsl #SECTION_SHIFT
++	strne	r3, [r0]
++#endif
++
+ #ifdef CONFIG_DEBUG_LL
+ #if !defined(CONFIG_DEBUG_ICEDCC) && !defined(CONFIG_DEBUG_SEMIHOSTING)
+ 	/*
+diff --git a/arch/arm/kernel/setup.c b/arch/arm/kernel/setup.c
+index 89e6c1d..dab1b26 100644
+--- a/arch/arm/kernel/setup.c
++++ b/arch/arm/kernel/setup.c
+@@ -62,6 +62,12 @@
+ #include "atags.h"
+ #include "tcm.h"
+ 
++#ifdef CONFIG_Q20_BREADCRUMB
++#include <mach/q20_breadcrumb.h>
++#else
++static inline void q20_breadcrumb(unsigned int id) { }
++#endif
++
+ #ifndef MEM_SIZE
+ #define MEM_SIZE	(16*1024*1024)
+ #endif
+@@ -978,6 +984,7 @@ void __init setup_arch(char **cmdline_p)
+ 		mdesc = setup_machine_tags(machine_arch_type);
+ 	machine_desc = mdesc;
+ 	machine_name = mdesc->name;
++	q20_breadcrumb(0x20);
+ 
+ 	setup_dma_zone(mdesc);
+ 
+@@ -994,6 +1001,7 @@ void __init setup_arch(char **cmdline_p)
+ 	*cmdline_p = cmd_line;
+ 
+ 	parse_early_param();
++	q20_breadcrumb(0x21);
+ 
+ 	if (mdesc->init_very_early)
+ 		mdesc->init_very_early();
+diff --git a/init/main.c b/init/main.c
+index f91924b..ffa790e 100644
+--- a/init/main.c
++++ b/init/main.c
+@@ -80,6 +80,10 @@
+ #include <asm/smp.h>
+ #endif
+ 
++#ifdef CONFIG_Q20_BREADCRUMB
++#include <mach/q20_breadcrumb.h>
++#endif
++
+ static int kernel_init(void *);
+ 
+ extern void init_IRQ(void);
+@@ -683,11 +687,19 @@ int __init_or_module do_one_initcall(initcall_t fn)
+ {
+ 	int count = preempt_count();
+ 	int ret;
++#ifdef CONFIG_Q20_BREADCRUMB
++	static unsigned int q20_initcalls_done;
++
++	q20_breadcrumb_aux(Q20_BC_AUX_INITCALL, (unsigned int)fn);
++#endif
+ 
+ 	if (initcall_debug)
+ 		ret = do_one_initcall_debug(fn);
+ 	else
+ 		ret = fn();
++#ifdef CONFIG_Q20_BREADCRUMB
++	q20_breadcrumb_aux(Q20_BC_AUX_INITCALLS_DONE, ++q20_initcalls_done);
++#endif
+ 
+ 	msgbuf[0] = 0;
+ 
+@@ -807,6 +819,9 @@ static void run_init_process(const char *init_filename)
+  */
+ static noinline int init_post(void)
+ {
++#ifdef CONFIG_Q20_BREADCRUMB
++	q20_breadcrumb(0x58);
++#endif
+ 	/* need to finish all async __init code before freeing the memory */
+ 	async_synchronize_full();
+ 	free_initmem();

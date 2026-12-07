@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Launcher: search apps when typing on the home screen
+
+On the home screen the launcher uses the activity default key mode
+DEFAULT_KEYS_SEARCH_LOCAL, so the first typed character reaches
+startSearch(), which starts the global search. A build without a global
+search app (for example one without the Google app) has nothing to
+handle that, so typing on a hardware keyboard does nothing.
+
+Open All apps and put the typed text into its search field instead, and
+let Enter on a hardware keyboard (IME_NULL with the key event) launch the
+highlighted first result, as IME_ACTION_SEARCH already does.
+
+This is for devices with a physical keyboard such as the BlackBerry
+Classic, where typing on the home screen is the usual way to find an
+app.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ src/com/android/launcher3/Launcher.java          | 16 ++++++++++++++++
+ .../search/AllAppsSearchBarController.java       | 11 +++++++++++
+ 2 files changed, 27 insertions(+)
+
+diff --git a/src/com/android/launcher3/Launcher.java b/src/com/android/launcher3/Launcher.java
+index 9216650..3d67640 100644
+--- a/src/com/android/launcher3/Launcher.java
++++ b/src/com/android/launcher3/Launcher.java
+@@ -1722,6 +1722,22 @@ public class Launcher extends StatefulActivity<LauncherState> implements Launche
+     @Override
+     public void startSearch(String initialQuery, boolean selectInitialQuery,
+             Bundle appSearchData, boolean globalSearch) {
++        // Q20: type on the home screen to search apps, as on BlackBerry. Activity#onKeyDown calls
++        // this with the first typed character (default key mode DEFAULT_KEYS_SEARCH_LOCAL, set in
++        // onCreate). Without a global search app (no Google app in the core GMS set) the default
++        // path below does nothing, so open All apps and put the text into its search field.
++        if (initialQuery != null && TextUtils.getTrimmedLength(initialQuery) > 0 && mAppsView != null
++                && mAppsView.getSearchUiManager() != null) {
++            ExtendedEditText searchField = mAppsView.getSearchUiManager().getEditText();
++            if (searchField != null) {
++                mStateManager.goToState(ALL_APPS, false /* animated */);
++                searchField.requestFocus();
++                searchField.setText(initialQuery);
++                searchField.setSelection(searchField.length());
++                return;
++            }
++        }
++
+         if (appSearchData == null) {
+             appSearchData = new Bundle();
+             appSearchData.putString("source", "launcher-search");
+diff --git a/src/com/android/launcher3/allapps/search/AllAppsSearchBarController.java b/src/com/android/launcher3/allapps/search/AllAppsSearchBarController.java
+index c24b2d4..aadf550 100644
+--- a/src/com/android/launcher3/allapps/search/AllAppsSearchBarController.java
++++ b/src/com/android/launcher3/allapps/search/AllAppsSearchBarController.java
+@@ -127,6 +127,17 @@ public class AllAppsSearchBarController
+             // selectFocusedView should return SearchTargetEvent that is passed onto onClick
+             return Launcher.getLauncher(mLauncher).getAppsView().launchHighlightedItem();
+         }
++        // Q20: Enter on a hardware keyboard reaches here as IME_NULL with the key event
++        // (TextView#onKeyDown/onKeyUp), not as IME_ACTION_SEARCH. Launch the highlighted
++        // (first) result on key down and swallow the matching key up.
++        if (actionId == EditorInfo.IME_NULL && event != null
++                && (event.getKeyCode() == KeyEvent.KEYCODE_ENTER
++                        || event.getKeyCode() == KeyEvent.KEYCODE_NUMPAD_ENTER)) {
++            if (event.getAction() == KeyEvent.ACTION_DOWN) {
++                return Launcher.getLauncher(mLauncher).getAppsView().launchHighlightedItem();
++            }
++            return true;
++        }
+         return false;
+     }
+ 
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,1423 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: add BlackBerry Classic (Q20) board
+
+Machine id 4960 (local, not registered), MACH_BB_CLASSIC, board-q20.c and
+q20_defconfig.  Linux is entered from a running BB10 system, so the board
+registers only the GIC, timers and a RAM console, and handles the AP
+watchdog that BB10 left running itself (q20_wdt=takeover|deadman,
+q20_wdt_max=).  It does not write IMEM, call TrustZone, start CPU1, or
+talk to the RPM, PMIC or clock controller.
+
+The RAM console and the breadcrumb page live in the object the takeover
+loader reserves in BB10's preserved memory (at 0xBFEFB000 when only
+the stock objects precede it).  Outside ATAG_MEM, Linux writes RAM only
+inside [Q20_TRACE_WINDOW_START, Q20_TRACE_WINDOW_END); a RAM console
+address from the command line that is neither there nor inside ATAG_MEM
+is refused.
+
+mach-msm/restart.c is not built for this board; a restart is a watchdog
+bite.  PHYS_OFFSET can be moved to 0x90000000 (Q20_PHYS_OFFSET_HIGH) so
+that nothing below BB10's ordinary RAM is overwritten.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/configs/q20_defconfig                  | 383 +++++++++++++++
+ arch/arm/mach-msm/Kconfig                       | 130 +++++-
+ arch/arm/mach-msm/Makefile                      |   3 +
+ arch/arm/mach-msm/Makefile.boot                 |   1 +
+ arch/arm/mach-msm/board-q20.c                   | 589 ++++++++++++++++++++++++
+ arch/arm/mach-msm/include/mach/q20_breadcrumb.h | 199 ++++++++
+ arch/arm/tools/mach-types                       |   1 +
+ 7 files changed, 1305 insertions(+), 1 deletion(-)
+ create mode 100644 arch/arm/configs/q20_defconfig
+ create mode 100644 arch/arm/mach-msm/board-q20.c
+ create mode 100644 arch/arm/mach-msm/include/mach/q20_breadcrumb.h
+
+diff --git a/arch/arm/configs/q20_defconfig b/arch/arm/configs/q20_defconfig
+new file mode 100644
+index 0000000..3576eca
+--- /dev/null
++++ b/arch/arm/configs/q20_defconfig
+@@ -0,0 +1,383 @@
++# SPDX-License-Identifier: GPL-2.0-only
++# Derived from blue_mint_defconfig of this tree.
++# CONFIG_ARM_PATCH_PHYS_VIRT is not set
++CONFIG_EXPERIMENTAL=y
++CONFIG_KERNEL_XZ=y
++CONFIG_TASKSTATS=y
++CONFIG_TASK_DELAY_ACCT=y
++CONFIG_TASK_XACCT=y
++CONFIG_TASK_IO_ACCOUNTING=y
++CONFIG_AUDIT=y
++CONFIG_RCU_FAST_NO_HZ=y
++CONFIG_RCU_BOOST=y
++CONFIG_IKCONFIG=y
++CONFIG_LOG_BUF_SHIFT=19
++CONFIG_CGROUPS=y
++CONFIG_CGROUP_FREEZER=y
++CONFIG_CGROUP_CPUACCT=y
++CONFIG_RESOURCE_COUNTERS=y
++CONFIG_MEMCG=y
++CONFIG_MEMCG_SWAP=y
++CONFIG_CGROUP_SCHED=y
++CONFIG_CFS_BANDWIDTH=y
++CONFIG_NAMESPACES=y
++# CONFIG_UTS_NS is not set
++# CONFIG_PID_NS is not set
++CONFIG_BLK_DEV_INITRD=y
++# CONFIG_RD_BZIP2 is not set
++# CONFIG_RD_LZO is not set
++CONFIG_PANIC_TIMEOUT=5
++CONFIG_KALLSYMS_ALL=y
++CONFIG_EMBEDDED=y
++# CONFIG_PERF_EVENTS is not set
++# CONFIG_SLUB_DEBUG is not set
++# CONFIG_COMPAT_BRK is not set
++CONFIG_JUMP_LABEL=y
++CONFIG_PARTITION_ADVANCED=y
++CONFIG_EFI_PARTITION=y
++# CONFIG_IOSCHED_ROW is not set
++CONFIG_DEFAULT_NOOP=y
++CONFIG_ARCH_MSM=y
++CONFIG_ARCH_MSM8960=y
++CONFIG_MSM_KRAIT_TBB_ABORT_HANDLER=y
++# CONFIG_MSM_STACKED_MEMORY is not set
++# CONFIG_MSM_FIQ_SUPPORT is not set
++# CONFIG_MSM_PROC_COMM is not set
++CONFIG_MSM_SMD=y
++CONFIG_MSM_SMD_PKG4=y
++# CONFIG_MSM_SMD_DEBUG is not set
++# CONFIG_MSM_SMD_LOGGING is not set
++# CONFIG_MSM_DMA_TEST is not set
++CONFIG_MSM_EVENT_TIMER=y
++CONFIG_MSM_BUS_SCALING=y
++CONFIG_MSM_BUS_RPM_MULTI_TIER_ENABLED=y
++CONFIG_MSM_WATCHDOG=y
++CONFIG_HAS_MACH_MEMUTILS=y
++CONFIG_NO_HZ=y
++CONFIG_HIGH_RES_TIMERS=y
++CONFIG_SMP=y
++# CONFIG_SMP_ON_UP is not set
++CONFIG_SCHED_MC=y
++CONFIG_PREEMPT=y
++CONFIG_AEABI=y
++CONFIG_HIGHMEM=y
++CONFIG_COMPACTION=y
++CONFIG_KSM=y
++CONFIG_ZSMALLOC=y
++CONFIG_BALANCE_ANON_FILE_RECLAIM=y
++CONFIG_PROCESS_RECLAIM=y
++CONFIG_SECCOMP=y
++CONFIG_CC_STACKPROTECTOR=y
++# CONFIG_CP_ACCESS is not set
++CONFIG_CPU_FREQ=y
++CONFIG_CPU_FREQ_GOV_POWERSAVE=y
++CONFIG_CPU_FREQ_GOV_INTERACTIVE=y
++CONFIG_CPU_IDLE=y
++CONFIG_VFP=y
++CONFIG_NEON=y
++CONFIG_KERNEL_MODE_NEON=y
++# CONFIG_CORE_DUMP_DEFAULT_ELF_HEADERS is not set
++CONFIG_PM_AUTOSLEEP=y
++CONFIG_PM_WAKELOCKS=y
++CONFIG_PM_WAKELOCKS_LIMIT=0
++# CONFIG_PM_WAKELOCKS_GC is not set
++CONFIG_PM_RUNTIME=y
++CONFIG_NET=y
++CONFIG_PACKET=y
++CONFIG_UNIX=y
++CONFIG_XFRM_USER=y
++CONFIG_XFRM_STATISTICS=y
++CONFIG_NET_KEY=y
++CONFIG_INET=y
++CONFIG_IP_MULTICAST=y
++CONFIG_IP_ADVANCED_ROUTER=y
++CONFIG_IP_MULTIPLE_TABLES=y
++CONFIG_IP_ROUTE_VERBOSE=y
++CONFIG_IP_PNP=y
++CONFIG_IP_PNP_DHCP=y
++CONFIG_NET_IPGRE_DEMUX=y
++CONFIG_INET_AH=y
++CONFIG_INET_ESP=y
++CONFIG_INET_IPCOMP=y
++# CONFIG_INET_LRO is not set
++CONFIG_INET_UDP_DIAG=y
++CONFIG_INET_DIAG_DESTROY=y
++CONFIG_TCP_CONG_ADVANCED=y
++CONFIG_IPV6_PRIVACY=y
++CONFIG_IPV6_ROUTER_PREF=y
++CONFIG_IPV6_ROUTE_INFO=y
++CONFIG_IPV6_OPTIMISTIC_DAD=y
++CONFIG_INET6_AH=y
++CONFIG_INET6_ESP=y
++CONFIG_INET6_IPCOMP=y
++CONFIG_IPV6_MIP6=y
++CONFIG_IPV6_MULTIPLE_TABLES=y
++CONFIG_IPV6_SUBTREES=y
++CONFIG_NETFILTER=y
++CONFIG_NF_CONNTRACK=y
++CONFIG_NF_CONNTRACK_SECMARK=y
++CONFIG_NF_CONNTRACK_EVENTS=y
++CONFIG_NF_CT_PROTO_DCCP=y
++CONFIG_NF_CT_PROTO_SCTP=y
++CONFIG_NF_CT_PROTO_UDPLITE=y
++CONFIG_NF_CONNTRACK_AMANDA=y
++CONFIG_NF_CONNTRACK_FTP=y
++CONFIG_NF_CONNTRACK_H323=y
++CONFIG_NF_CONNTRACK_IRC=y
++CONFIG_NF_CONNTRACK_NETBIOS_NS=y
++CONFIG_NF_CONNTRACK_PPTP=y
++CONFIG_NF_CONNTRACK_SANE=y
++CONFIG_NF_CONNTRACK_TFTP=y
++CONFIG_NF_CT_NETLINK=y
++CONFIG_NF_CT_NETLINK_HELPER=y
++CONFIG_NETFILTER_NETLINK_QUEUE_CT=y
++CONFIG_NETFILTER_TPROXY=y
++CONFIG_NETFILTER_XT_TARGET_CLASSIFY=y
++CONFIG_NETFILTER_XT_TARGET_CONNMARK=y
++CONFIG_NETFILTER_XT_TARGET_CONNSECMARK=y
++CONFIG_NETFILTER_XT_TARGET_HMARK=y
++CONFIG_NETFILTER_XT_TARGET_IDLETIMER=y
++CONFIG_NETFILTER_XT_TARGET_LOG=y
++CONFIG_NETFILTER_XT_TARGET_MARK=y
++CONFIG_NETFILTER_XT_TARGET_NFLOG=y
++CONFIG_NETFILTER_XT_TARGET_NFQUEUE=y
++CONFIG_NETFILTER_XT_TARGET_NOTRACK=y
++CONFIG_NETFILTER_XT_TARGET_TEE=y
++CONFIG_NETFILTER_XT_TARGET_TPROXY=y
++CONFIG_NETFILTER_XT_TARGET_TRACE=y
++CONFIG_NETFILTER_XT_TARGET_SECMARK=y
++CONFIG_NETFILTER_XT_TARGET_TCPMSS=y
++CONFIG_NETFILTER_XT_MATCH_COMMENT=y
++CONFIG_NETFILTER_XT_MATCH_CONNLABEL=y
++CONFIG_NETFILTER_XT_MATCH_CONNLIMIT=y
++CONFIG_NETFILTER_XT_MATCH_CONNMARK=y
++CONFIG_NETFILTER_XT_MATCH_CONNTRACK=y
++CONFIG_NETFILTER_XT_MATCH_HASHLIMIT=y
++CONFIG_NETFILTER_XT_MATCH_HELPER=y
++CONFIG_NETFILTER_XT_MATCH_IPRANGE=y
++CONFIG_NETFILTER_XT_MATCH_LENGTH=y
++CONFIG_NETFILTER_XT_MATCH_LIMIT=y
++CONFIG_NETFILTER_XT_MATCH_MAC=y
++CONFIG_NETFILTER_XT_MATCH_MARK=y
++CONFIG_NETFILTER_XT_MATCH_MULTIPORT=y
++CONFIG_NETFILTER_XT_MATCH_POLICY=y
++CONFIG_NETFILTER_XT_MATCH_PKTTYPE=y
++CONFIG_NETFILTER_XT_MATCH_QTAGUID=y
++CONFIG_NETFILTER_XT_MATCH_QUOTA=y
++CONFIG_NETFILTER_XT_MATCH_QUOTA2=y
++CONFIG_NETFILTER_XT_MATCH_QUOTA2_LOG=y
++CONFIG_NETFILTER_XT_MATCH_SOCKET=y
++CONFIG_NETFILTER_XT_MATCH_STATE=y
++CONFIG_NETFILTER_XT_MATCH_STATISTIC=y
++CONFIG_NETFILTER_XT_MATCH_STRING=y
++CONFIG_NETFILTER_XT_MATCH_TCPMSS=y
++CONFIG_NETFILTER_XT_MATCH_TIME=y
++CONFIG_NETFILTER_XT_MATCH_U32=y
++CONFIG_NF_CONNTRACK_IPV4=y
++CONFIG_IP_NF_IPTABLES=y
++CONFIG_IP_NF_MATCH_AH=y
++CONFIG_IP_NF_MATCH_ECN=y
++CONFIG_IP_NF_MATCH_RPFILTER=y
++CONFIG_IP_NF_MATCH_TTL=y
++CONFIG_IP_NF_FILTER=y
++CONFIG_IP_NF_TARGET_REJECT=y
++CONFIG_NF_NAT_IPV4=y
++CONFIG_IP_NF_TARGET_MASQUERADE=y
++CONFIG_IP_NF_TARGET_NETMAP=y
++CONFIG_IP_NF_TARGET_REDIRECT=y
++CONFIG_IP_NF_MANGLE=y
++CONFIG_IP_NF_RAW=y
++CONFIG_IP_NF_SECURITY=y
++CONFIG_IP_NF_ARPTABLES=y
++CONFIG_IP_NF_ARPFILTER=y
++CONFIG_IP_NF_ARP_MANGLE=y
++CONFIG_NF_CONNTRACK_IPV6=y
++CONFIG_NF_NAT_IPV6=y
++CONFIG_IP6_NF_IPTABLES=y
++CONFIG_IP6_NF_MATCH_AH=y
++CONFIG_IP6_NF_MATCH_EUI64=y
++CONFIG_IP6_NF_MATCH_FRAG=y
++CONFIG_IP6_NF_MATCH_OPTS=y
++CONFIG_IP6_NF_MATCH_HL=y
++CONFIG_IP6_NF_MATCH_IPV6HEADER=y
++CONFIG_IP6_NF_MATCH_MH=y
++CONFIG_IP6_NF_MATCH_RPFILTER=y
++CONFIG_IP6_NF_MATCH_RT=y
++CONFIG_IP6_NF_TARGET_HL=y
++CONFIG_IP6_NF_FILTER=y
++CONFIG_IP6_NF_TARGET_REJECT=y
++CONFIG_IP6_NF_MANGLE=y
++CONFIG_IP6_NF_RAW=y
++CONFIG_IP6_NF_SECURITY=y
++CONFIG_BRIDGE_NF_EBTABLES=y
++CONFIG_BRIDGE_EBT_BROUTE=y
++CONFIG_L2TP=y
++CONFIG_BRIDGE=y
++CONFIG_NET_SCHED=y
++CONFIG_NET_SCH_HTB=y
++CONFIG_NET_SCH_PRIO=y
++CONFIG_NET_SCH_NETEM=y
++CONFIG_NET_SCH_INGRESS=y
++CONFIG_NET_CLS_FW=y
++CONFIG_NET_CLS_U32=y
++CONFIG_CLS_U32_MARK=y
++CONFIG_NET_CLS_FLOW=y
++CONFIG_NET_EMATCH=y
++CONFIG_NET_EMATCH_CMP=y
++CONFIG_NET_EMATCH_NBYTE=y
++CONFIG_NET_EMATCH_U32=y
++CONFIG_NET_EMATCH_META=y
++CONFIG_NET_EMATCH_TEXT=y
++CONFIG_NET_CLS_ACT=y
++CONFIG_GENLOCK=y
++CONFIG_GENLOCK_MISCDEVICE=y
++CONFIG_SYNC=y
++CONFIG_SW_SYNC=y
++CONFIG_CMA=y
++CONFIG_BLK_DEV_LOOP=y
++CONFIG_BLK_DEV_RAM=y
++CONFIG_BLK_DEV_RAM_SIZE=8192
++CONFIG_ZRAM=y
++CONFIG_ZRAM_LZ4_COMPRESS=y
++CONFIG_UID_CPUTIME=y
++CONFIG_UID_STAT=y
++CONFIG_SCSI=y
++CONFIG_SCSI_TGT=y
++CONFIG_BLK_DEV_SD=y
++CONFIG_CHR_DEV_SG=y
++CONFIG_CHR_DEV_SCH=y
++CONFIG_SCSI_MULTI_LUN=y
++CONFIG_SCSI_CONSTANTS=y
++CONFIG_SCSI_LOGGING=y
++CONFIG_SCSI_SCAN_ASYNC=y
++CONFIG_MD=y
++CONFIG_BLK_DEV_DM=y
++CONFIG_DM_CRYPT=y
++CONFIG_DM_UEVENT=y
++CONFIG_DM_VERITY=y
++CONFIG_NETDEVICES=y
++CONFIG_DUMMY=y
++CONFIG_TUN=y
++CONFIG_PPP=y
++CONFIG_PPP_BSDCOMP=y
++CONFIG_PPP_DEFLATE=y
++CONFIG_PPP_FILTER=y
++CONFIG_PPP_MPPE=y
++CONFIG_PPTP=y
++CONFIG_PPPOL2TP=y
++CONFIG_PPPOLAC=y
++CONFIG_PPPOPNS=y
++CONFIG_PPP_ASYNC=y
++CONFIG_SLIP=y
++CONFIG_SLIP_COMPRESSED=y
++CONFIG_SLIP_MODE_SLIP6=y
++# CONFIG_INPUT_MOUSEDEV is not set
++CONFIG_INPUT_EVDEV=y
++# CONFIG_INPUT_MOUSE is not set
++CONFIG_INPUT_MISC=y
++CONFIG_INPUT_KEYCHORD=y
++CONFIG_INPUT_UINPUT=y
++# CONFIG_LEGACY_PTYS is not set
++CONFIG_I2C=y
++CONFIG_I2C_CHARDEV=y
++# CONFIG_I2C_MSM is not set
++CONFIG_DEBUG_GPIO=y
++CONFIG_GPIO_SYSFS=y
++# CONFIG_BATTERY_MSM is not set
++CONFIG_ION=y
++CONFIG_ION_MSM=y
++CONFIG_SOUND=y
++CONFIG_SND=y
++CONFIG_SND_DYNAMIC_MINORS=y
++# CONFIG_SND_ARM is not set
++# CONFIG_SND_SPI is not set
++CONFIG_SND_USB_AUDIO=y
++CONFIG_HIDRAW=y
++CONFIG_UHID=y
++CONFIG_USB_HIDDEV=y
++CONFIG_USB_ANNOUNCE_NEW_DEVICES=y
++CONFIG_USB_SUSPEND=y
++CONFIG_USB_ACM=y
++CONFIG_USB_STORAGE=y
++CONFIG_USB_STORAGE_DATAFAB=y
++CONFIG_USB_STORAGE_FREECOM=y
++CONFIG_USB_STORAGE_ISD200=y
++CONFIG_USB_STORAGE_USBAT=y
++CONFIG_USB_STORAGE_ALAUDA=y
++CONFIG_USB_STORAGE_ONETOUCH=y
++CONFIG_USB_STORAGE_KARMA=y
++CONFIG_USB_SERIAL=y
++CONFIG_USB_SERIAL_CSVT=y
++CONFIG_USB_GADGET=y
++CONFIG_USB_GADGET_DEBUG_FILES=y
++CONFIG_USB_CI13XXX_MSM=y
++CONFIG_USB_G_ANDROID=y
++CONFIG_LEDS_TRIGGERS=y
++CONFIG_SWITCH=y
++CONFIG_RTC_CLASS=y
++# CONFIG_RTC_DRV_MSM is not set
++CONFIG_STAGING=y
++CONFIG_ASHMEM=y
++CONFIG_ANDROID_RAM_CONSOLE=y
++CONFIG_ANDROID_TIMED_GPIO=y
++CONFIG_ANDROID_LOW_MEMORY_KILLER=y
++CONFIG_ANDROID_INTF_ALARM_DEV=y
++CONFIG_MSM_IOMMU=y
++CONFIG_ANDROID=y
++CONFIG_ANDROID_BINDER_IPC=y
++CONFIG_EXT4_FS=y
++CONFIG_EXT4_FS_SECURITY=y
++CONFIG_QUOTA=y
++CONFIG_QFMT_V2=y
++CONFIG_FUSE_FS=y
++CONFIG_SDFAT_SUPPORT_DIR_SYNC=y
++CONFIG_SDFAT_CHECK_RO_ATTR=y
++# CONFIG_SDFAT_DEBUG is not set
++CONFIG_TMPFS=y
++CONFIG_TMPFS_POSIX_ACL=y
++CONFIG_CONFIGFS_FS=y
++CONFIG_ECRYPT_FS=y
++CONFIG_SDCARD_FS=y
++CONFIG_CIFS=y
++CONFIG_NLS_ASCII=y
++CONFIG_PRINTK_TIME=y
++CONFIG_MAGIC_SYSRQ=y
++CONFIG_LOCKUP_DETECTOR=y
++CONFIG_BOOTPARAM_SOFTLOCKUP_PANIC=y
++# CONFIG_SCHED_DEBUG is not set
++CONFIG_SCHEDSTATS=y
++# CONFIG_DEBUG_PREEMPT is not set
++# CONFIG_RCU_CPU_STALL_VERBOSE is not set
++# CONFIG_EVENT_POWER_TRACING_DEPRECATED is not set
++CONFIG_ENABLE_DEFAULT_TRACERS=y
++CONFIG_PANIC_ON_DATA_CORRUPTION=y
++CONFIG_KEYS=y
++CONFIG_SECURITY=y
++CONFIG_SECURITY_NETWORK=y
++CONFIG_LSM_MMAP_MIN_ADDR=4096
++CONFIG_SECURITY_SELINUX=y
++CONFIG_CRYPTO_NULL=y
++CONFIG_CRYPTO_GCM=y
++CONFIG_CRYPTO_XCBC=y
++CONFIG_CRYPTO_SHA1_ARM=y
++CONFIG_CRYPTO_SHA256_ARM=y
++CONFIG_CRYPTO_SHA512=y
++CONFIG_CRYPTO_TWOFISH=y
++CONFIG_CRYPTO_LZ4=y
++CONFIG_CRYPTO_DEV_QCRYPTO=y
++CONFIG_CRYPTO_DEV_QCE=y
++CONFIG_CRYPTO_DEV_QCEDEV=y
++CONFIG_LOCALVERSION="-q20"
++# CONFIG_LOCALVERSION_AUTO is not set
++CONFIG_MACH_BB_CLASSIC=y
++# CONFIG_MSM_DLOAD_MODE is not set
++# CONFIG_MSM_MPM is not set
++CONFIG_POWER_SUPPLY=y
++# CONFIG_MSM_ROTATOR is not set
++# CONFIG_CPU_FREQ_MSM is not set
++CONFIG_USB=y
++# CONFIG_MMC is not set
++# CONFIG_FB is not set
++# CONFIG_SND_SOC is not set
++# CONFIG_RT_GROUP_SCHED is not set
++CONFIG_INITRAMFS_SOURCE="/src/q20-initramfs/initramfs.list"
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index cfd25aa..8cfc4f0 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -155,7 +155,7 @@ config ARCH_MSM8960
+ 	select CPU_HAS_L2_PMU
+ 	select MSM_SPM_V2
+ 	select MSM_L2_SPM
+-	select MSM_NATIVE_RESTART
++	select MSM_NATIVE_RESTART if !MACH_BB_CLASSIC
+ 	select ENABLE_VMALLOC_SAVINGS
+ 	select MSM_REMOTE_SPINLOCK_SFPB
+ 	select ARCH_SPARSEMEM_ENABLE
+@@ -945,6 +945,14 @@ config MACH_VISKAN_HUASHAN
+ 	help
+ 	  Support for the Sony Huashan
+ 
++config MACH_BB_CLASSIC
++	depends on ARCH_MSM8960
++	bool "BlackBerry Classic (Q20, SQC100)"
++	help
++	  Support for the BlackBerry Classic.  Linux is entered from a
++	  running BB10 (QNX) system by a loader, not from a boot
++	  loader; see arch/arm/mach-msm/board-q20.c.
++
+ config MACH_MSM_DUMMY
+ 	bool "NONE (No device)"
+ 
+@@ -952,6 +960,125 @@ endmenu
+ 
+ source "arch/arm/mach-msm/lge/Kconfig"
+ 
++if MACH_BB_CLASSIC
++
++config Q20_PHYS_OFFSET_HIGH
++	bool "Q20: run from 0x90000000 instead of 0x80200000"
++	default y
++	help
++	  The stock MSM8960 kernel is linked for RAM at 0x80200000 and is
++	  decompressed to 0x80208000.  On the Classic that range holds the
++	  boot ROM handoff records (0x80200000-0x8029eac3) and the QNX
++	  startup/IFS image (up to 0x81cc4fff).  With this option PHYS_OFFSET
++	  is 0x90000000 and the kernel is decompressed to 0x90008000, inside
++	  ordinary QNX sysram, so nothing below 0x90000000 is written.  RAM
++	  below 0x90000000 cannot be used by Linux then.
++
++config Q20_FORCE_UP
++	bool "Q20: never bring up CPU1 (same as nosmp)"
++	default y
++	help
++	  CPU1 stays parked by the loader on this board.  Bringing it up
++	  needs a TrustZone call to replace the cold boot address.
++
++config Q20_NO_WFI
++	bool "Q20: do not execute WFI in the idle loop"
++	default y
++	help
++	  Equivalent to booting with "nohlt": the idle loop spins.  A WFI
++	  starts whatever sequence the SPM of CPU0 is programmed for, and on
++	  this board that is what BB10 left.  "hlt" on the command line turns
++	  WFI back on.
++
++config Q20_WDT_DEFAULT_DEADMAN
++	bool "Q20: do not touch the AP watchdog unless q20_wdt=takeover"
++	default n
++	help
++	  BB10 leaves the AP watchdog running.  By default Linux takes it
++	  over: it pets it during early boot, reprograms it to bite only
++	  (45 s) and pets it every 10 s.  With this option the default is
++	  the dead-man mode instead: Linux never writes to the watchdog, so
++	  whatever the loader left armed resets the SoC on schedule.  The
++	  command line (q20_wdt=takeover|deadman) overrides either default.
++
++config Q20_WDT_MAX_SECONDS
++	int "Q20: stop petting the watchdog this many seconds after boot"
++	default 240
++	help
++	  Takeover mode only.  After this many seconds from init_machine the
++	  kernel stops petting, so the watchdog bites at most 45 s later and
++	  BB10 boots again even if Linux is alive but stuck.  0 = no limit.
++	  Overridden by q20_wdt_max=<seconds>.
++
++config Q20_TRACE_WINDOW_START
++	hex "Q20: start of the preserved memory Linux may write to"
++	default 0xBFEFB000
++	help
++	  BB10 keeps 0xBF1F7000-0xBFFF6FFF (preservedmem) across a reset.
++	  Its own objects (table of contents, slogger2_preserved, slogger,
++	  CPU_DLL, sanity_reset, core_dump) end at 0xBFEFAFFF on a stock
++	  system and are wiped by their owners on the next boot.  What
++	  follows is free; the loader reserves an object of its own in
++	  BB10's preserved memory there.  The breadcrumb page must lie in
++	  [START, END), and so must the RAM console unless it is inside
++	  ATAG_MEM.  Linux refuses anything else at run time.  Page aligned.
++
++config Q20_TRACE_WINDOW_END
++	hex "Q20: end (exclusive) of that window"
++	default 0xBFFF7000
++	help
++	  End of preservedmem.  The ring buffers (0xBFFF7000) and the
++	  ramdump descriptor (0xBFFFF000) follow.
++
++config Q20_RAM_CONSOLE_PHYS
++	hex "Q20: physical address of the RAM console"
++	default 0xBFF3B000
++	depends on ANDROID_RAM_CONSOLE
++	help
++	  Must survive the reset and be readable from BB10.  The default is
++	  offset 0x40000 of the loader's object when that object is at
++	  0xBFEFB000 (its contents survive a reboot there).
++	  Page aligned.  Overridden by q20_ramcon=<size>@<phys>, which the
++	  loader must pass when the object is somewhere else; q20_ramcon=0
++	  disables the console.
++
++config Q20_RAM_CONSOLE_SIZE
++	hex "Q20: size of the RAM console"
++	default 0x40000
++	depends on ANDROID_RAM_CONSOLE
++
++config Q20_BREADCRUMB
++	bool "Q20: write boot stage codes to a fixed physical page"
++	default y
++	help
++	  Records progress from the first instruction of the decompressor
++	  to the exec of /init in one page of RAM, for boots that die before
++	  the RAM console is up.  See mach/q20_breadcrumb.h.
++
++config Q20_BREADCRUMB_PHYS
++	hex "Q20: default physical address of the breadcrumb page"
++	default 0xBFEFC000
++	depends on Q20_BREADCRUMB
++	help
++	  Page aligned, inside the trace window above.  The default is the
++	  second page of the loader's object at 0xBFEFB000.  The loader
++	  zeroes it before the jump.
++
++	  This is only the value the zImage is built with.  The decompressor
++	  reads the address from a parameter block in the zImage (offset at
++	  zImage+0x34) and passes it on to the kernel, so that it can be
++	  changed without rebuilding when the object is somewhere else.
++	  See mach/q20_breadcrumb.h.
++
++config Q20_USB
++	bool "Q20: USB device controller (not implemented)"
++	depends on BROKEN
++	help
++	  Placeholder.  USB needs the RPM, XO, clock and HSUSB regulator
++	  bring-up that this board deliberately leaves out.
++
++endif
++
+ config MSM_STACKED_MEMORY
+ 	bool "Stacked Memory"
+ 	default y
+@@ -963,6 +1090,7 @@ config MSM_STACKED_MEMORY
+ config PHYS_OFFSET
+ 	hex
+ 	default "0x40800000" if ARCH_MSM9615
++	default "0x90000000" if Q20_PHYS_OFFSET_HIGH
+ 	default "0x80200000" if ARCH_APQ8064
+ 	default "0x80200000" if ARCH_MSM8960
+ 	default "0x80200000" if ARCH_MSM8930
+diff --git a/arch/arm/mach-msm/Makefile b/arch/arm/mach-msm/Makefile
+index 8dc2c00..fbc2ab1 100644
+--- a/arch/arm/mach-msm/Makefile
++++ b/arch/arm/mach-msm/Makefile
+@@ -332,6 +332,9 @@ board-viskan-all-objs += board-viskan.o board-viskan-display.o board-viskan-stor
+ obj-$(CONFIG_MACH_VISKAN_HUASHAN) += board-viskan-all.o board-viskan_huashan-gpiomux.o board-viskan_huashan-pmic.o board-viskan_huashan-regulator.o bms-batterydata-sleipner.o
+ obj-$(CONFIG_MACH_VISKAN_HUASHAN) += board-viskan_huashan-camera.o
+ 
++#BlackBerry Classic (Q20)
++obj-$(CONFIG_MACH_BB_CLASSIC) += board-q20.o
++
+ CFLAGS_msm_vibrator.o += -Idrivers/staging/android
+ CFLAGS_board-9615.o += -Idrivers/usb/gadget
+ 
+diff --git a/arch/arm/mach-msm/Makefile.boot b/arch/arm/mach-msm/Makefile.boot
+index b57d4e1..e499092 100644
+--- a/arch/arm/mach-msm/Makefile.boot
++++ b/arch/arm/mach-msm/Makefile.boot
+@@ -38,6 +38,7 @@ endif
+ 
+ # MSM8960
+    zreladdr-$(CONFIG_ARCH_MSM8960)	:= 0x80208000
++   zreladdr-$(CONFIG_Q20_PHYS_OFFSET_HIGH)	:= 0x90008000
+ 
+ # MSM8930
+    zreladdr-$(CONFIG_ARCH_MSM8930)	:= 0x80208000
+diff --git a/arch/arm/mach-msm/board-q20.c b/arch/arm/mach-msm/board-q20.c
+new file mode 100644
+index 0000000..4d64c7d
+--- /dev/null
++++ b/arch/arm/mach-msm/board-q20.c
+@@ -0,0 +1,589 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20, SQC100-1) board support.
++ *
++ * Linux is not started by a boot loader on this device.  BB10 (QNX) boots
++ * through the signed chain and a root-level loader then hands the CPU over:
++ * MMU and caches off, SVC mode, r0 = 0, r1 = MACH_TYPE_BB_CLASSIC,
++ * r2 = ATAGs.  Everything QNX set up (clocks, PMIC rails, the running modem
++ * and LPASS, the AP watchdog) is still live when we get here.
++ *
++ * This file therefore registers almost nothing.  It must not:
++ *   - write IMEM 0x2A03F000 (download-mode cookie, restart reason),
++ *   - call TrustZone (the cold/warm boot addresses there belong to QNX),
++ *   - start CPU1, power-collapse CPU0, scale the CPU clock, or (by default)
++ *     execute WFI,
++ *   - talk to the RPM, the PMIC, or the clock controller (so nothing that
++ *     QNX left on is ever switched off as "unused"),
++ *   - touch SDCC1 (eMMC), the modem, LPASS, WCNSS, MDP/DSI or the GPU.
++ *
++ * What it does do: GIC, timers, SOC info from SMEM (read only), the AP
++ * watchdog that QNX left running, a RAM console and boot breadcrumbs in the
++ * object the loader reserved in BB10's preserved memory, and a reset path
++ * that goes through a watchdog bite (the path BB10 itself recovers from).
++ *
++ * Outside the memory given in ATAG_MEM, Linux writes RAM only inside
++ * [CONFIG_Q20_TRACE_WINDOW_START, CONFIG_Q20_TRACE_WINDOW_END): one
++ * breadcrumb page and the RAM console.  The rest of the preserved memory
++ * (BB10's own objects below the window, the ring buffers and the ramdump
++ * descriptor above it) is never mapped.  See mach/q20_breadcrumb.h.
++ *
++ * Kernel command line (all optional):
++ *   q20_wdt=takeover|deadman   who owns the AP watchdog (see below)
++ *   q20_wdt_max=<seconds>      takeover only: stop petting this long after
++ *                              init_machine, 0 = never stop
++ *   q20_ramcon=<size>@<phys>   RAM console location, size 0 = none; must
++ *                              be inside the trace window or inside ATAG_MEM
++ *   hlt                        let the idle loop execute WFI
++ *                              (CONFIG_Q20_NO_WFI turns it off by default)
++ */
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/platform_device.h>
++#include <linux/io.h>
++#include <linux/delay.h>
++#include <linux/irq.h>
++#include <linux/memblock.h>
++#include <linux/persistent_ram.h>
++#include <linux/pm.h>
++#include <linux/smp.h>
++#include <linux/timer.h>
++#include <linux/jiffies.h>
++#include <linux/notifier.h>
++#include <linux/kdebug.h>
++#include <linux/string.h>
++
++#include <asm/mach-types.h>
++#include <asm/mach/arch.h>
++#include <asm/mach/map.h>
++#include <asm/mach/time.h>
++#include <asm/setup.h>
++#include <asm/hardware/gic.h>
++#include <asm/ptrace.h>
++#include <asm/system_misc.h>
++
++#include <mach/board.h>
++#include <mach/msm_iomap.h>
++#include <mach/socinfo.h>
++#include <mach/mpm.h>
++#include <mach/q20_breadcrumb.h>
++
++#include "timer.h"
++
++/* AP watchdog (WDT0) registers, relative to MSM_TMR0_BASE (0x0208A000). */
++#define Q20_WDT0_RST		0x38
++#define Q20_WDT0_EN		0x40
++#define Q20_WDT0_BARK_TIME	0x4C
++#define Q20_WDT0_BITE_TIME	0x5C
++#define Q20_WDT_HZ		32768
++/*
++ * Both values fit in 21 bits, the widest value seen in use on this SoC
++ * (BB10 writes 0x1B7F24 for its 55 s bite, msm_watchdog writes 0x180000).
++ */
++#define Q20_WDT_BITE_S		45
++#define Q20_WDT_BARK_S		60
++#define Q20_WDT_PET_S		10
++
++#define Q20_SHARED_RAM_PHYS	0x80000000
++
++/* ------------------------------------------------------------------ */
++/* AP watchdog                                                         */
++/* ------------------------------------------------------------------ */
++/*
++ * BB10 leaves WDT0 running (bark 50 s, bite 55 s, petted every 40 s by a
++ * daemon that no longer exists); the loader may have reprogrammed
++ * it.  mach-msm/msm_watchdog.c is not used: it starts only at late_initcall,
++ * programs bark before bite (the bark goes to TrustZone, which would write a
++ * register dump to a buffer BB10 registered) and makes an SCM call.
++ *
++ * q20_wdt=takeover (default)
++ *	Pet in map_io, after the timers are up and in init_machine.  Then
++ *	reprogram to bite only (bark 60 s > bite 45 s) and pet every 10 s
++ *	from a kernel timer.  q20_wdt_max=<s> (default
++ *	CONFIG_Q20_WDT_MAX_SECONDS) stops the pets that long after
++ *	init_machine, so a kernel that is alive but stuck still ends in a
++ *	bite and BB10 boots again.  q20_wdt_max=0 pets for ever.
++ * q20_wdt=deadman
++ *	Never write to the watchdog (except to restart).  Whatever the loader
++ *	left armed bites on schedule, however healthy Linux is.
++ */
++enum { Q20_WDT_TAKEOVER, Q20_WDT_DEADMAN };
++
++#ifdef CONFIG_Q20_WDT_DEFAULT_DEADMAN
++static int q20_wdt_mode = Q20_WDT_DEADMAN;
++#else
++static int q20_wdt_mode = Q20_WDT_TAKEOVER;
++#endif
++static unsigned int q20_wdt_max_s = CONFIG_Q20_WDT_MAX_SECONDS;
++static struct timer_list q20_wdt_timer;
++static unsigned long q20_wdt_stop_at;
++static bool q20_wdt_stopped;
++static unsigned int q20_wdt_pets;
++
++static int __init q20_wdt_setup(char *p)
++{
++	if (!p)
++		return -EINVAL;
++	if (!strcmp(p, "deadman"))
++		q20_wdt_mode = Q20_WDT_DEADMAN;
++	else if (!strcmp(p, "takeover"))
++		q20_wdt_mode = Q20_WDT_TAKEOVER;
++	else
++		return -EINVAL;
++	return 0;
++}
++early_param("q20_wdt", q20_wdt_setup);
++
++static int __init q20_wdt_max_setup(char *p)
++{
++	if (!p)
++		return -EINVAL;
++	q20_wdt_max_s = simple_strtoul(p, NULL, 0);
++	return 0;
++}
++early_param("q20_wdt_max", q20_wdt_max_setup);
++
++/* A pet is a plain write of 1 to WDT0_RST; it neither enables nor reconfigures. */
++static void q20_wdt_pet(void)
++{
++	if (q20_wdt_mode != Q20_WDT_TAKEOVER)
++		return;
++	__raw_writel(1, MSM_TMR0_BASE + Q20_WDT0_RST);
++	mb();
++}
++
++static void q20_wdt_timer_fn(unsigned long data)
++{
++	if (q20_wdt_stopped)
++		return;
++	if (q20_wdt_max_s && time_after_eq(jiffies, q20_wdt_stop_at)) {
++		q20_wdt_stopped = true;
++		q20_breadcrumb(0x5f);
++		pr_crit("q20: watchdog deadline (%u s) reached: no more pets, bite within %u s\n",
++			q20_wdt_max_s, Q20_WDT_BITE_S);
++		return;
++	}
++	q20_wdt_pet();
++	q20_breadcrumb_aux(Q20_BC_AUX_WDT_PETS, ++q20_wdt_pets);
++	mod_timer(&q20_wdt_timer, jiffies + Q20_WDT_PET_S * HZ);
++}
++
++/* Called from init_machine (arch_initcall): kernel timers work from here on. */
++static void __init q20_wdt_start(void)
++{
++	void __iomem *base = MSM_TMR0_BASE;
++
++	q20_breadcrumb_aux(Q20_BC_AUX_WDT_MODE, q20_wdt_mode);
++	q20_breadcrumb_aux(Q20_BC_AUX_WDT_MAX, q20_wdt_max_s);
++
++	if (q20_wdt_mode != Q20_WDT_TAKEOVER) {
++		pr_info("q20: watchdog: dead-man mode, Linux does not pet it\n");
++		return;
++	}
++
++	/* Same order as mach-msm/restart.c and BB10's own daemon. */
++	__raw_writel(0, base + Q20_WDT0_EN);
++	__raw_writel(1, base + Q20_WDT0_RST);
++	__raw_writel(Q20_WDT_BARK_S * Q20_WDT_HZ, base + Q20_WDT0_BARK_TIME);
++	__raw_writel(Q20_WDT_BITE_S * Q20_WDT_HZ, base + Q20_WDT0_BITE_TIME);
++	__raw_writel(1, base + Q20_WDT0_EN);
++	__raw_writel(1, base + Q20_WDT0_RST);
++	mb();
++
++	if (q20_wdt_max_s > 30 * 24 * 3600)
++		q20_wdt_max_s = 30 * 24 * 3600;
++	q20_wdt_stop_at = jiffies + (unsigned long)q20_wdt_max_s * HZ;
++	setup_timer(&q20_wdt_timer, q20_wdt_timer_fn, 0);
++	mod_timer(&q20_wdt_timer, jiffies + Q20_WDT_PET_S * HZ);
++
++	if (q20_wdt_max_s)
++		pr_info("q20: watchdog: bite %u s, pet every %u s, pets stop after %u s\n",
++			Q20_WDT_BITE_S, Q20_WDT_PET_S, q20_wdt_max_s);
++	else
++		pr_info("q20: watchdog: bite %u s, pet every %u s, no deadline\n",
++			Q20_WDT_BITE_S, Q20_WDT_PET_S);
++}
++
++/* ------------------------------------------------------------------ */
++/* Breadcrumb page                                                     */
++/* ------------------------------------------------------------------ */
++#ifdef CONFIG_Q20_BREADCRUMB
++/*
++ * Physical address of the breadcrumb page, 0 = none.  The decompressor
++ * hands the address from the zImage parameter block to stext, which stores
++ * it here with the MMU still off -- before __mmap_switched clears the BSS,
++ * hence the explicit section.  See mach/q20_breadcrumb.h.
++ */
++unsigned long q20_bc_phys_addr __attribute__((__section__(".data"))) =
++	Q20_BC_PHYS;
++#endif
++
++/* ------------------------------------------------------------------ */
++/* RAM console in the loader's preserved-memory object                 */
++/* ------------------------------------------------------------------ */
++#ifdef CONFIG_ANDROID_RAM_CONSOLE
++static phys_addr_t q20_ramcon_phys = CONFIG_Q20_RAM_CONSOLE_PHYS;
++static phys_addr_t q20_ramcon_size = CONFIG_Q20_RAM_CONSOLE_SIZE;
++static bool q20_ramcon_refused;
++
++/* q20_ramcon=<size>@<phys>, e.g. q20_ramcon=0x40000@0xbff3b000 */
++static int __init q20_ramcon_setup(char *p)
++{
++	char *at;
++	phys_addr_t size;
++
++	if (!p)
++		return -EINVAL;
++	size = memparse(p, &at);
++
++	if (!size) {
++		q20_ramcon_size = 0;	/* q20_ramcon=0: no RAM console */
++		return 0;
++	}
++	if (*at != '@')
++		return -EINVAL;
++	q20_ramcon_size = size;
++	q20_ramcon_phys = memparse(at + 1, NULL);
++	return 0;
++}
++early_param("q20_ramcon", q20_ramcon_setup);
++
++static struct persistent_ram_descriptor q20_ramcon_desc = {
++	.name = "ram_console",
++};
++
++static struct persistent_ram q20_ramcon_pram = {
++	.num_descs = 1,
++	.descs = &q20_ramcon_desc,
++};
++
++static struct platform_device q20_ramcon_device = {
++	.name = "ram_console",
++	.id = -1,
++};
++
++/*
++ * The console may be in memory Linux owns, or in the part of BB10's
++ * preserved memory that no stock object occupies.  Nowhere else: the
++ * address comes from the command line and a wrong one would have Linux
++ * write into somebody else's data.
++ */
++static bool __init q20_ramcon_allowed(phys_addr_t start, phys_addr_t size)
++{
++	phys_addr_t end = start + size;
++
++	if (end <= start)
++		return false;
++#ifdef CONFIG_Q20_BREADCRUMB
++	if (q20_bc_phys_addr && start < q20_bc_phys_addr + PAGE_SIZE &&
++	    q20_bc_phys_addr < end)
++		return false;
++#endif
++	if (start >= CONFIG_Q20_TRACE_WINDOW_START &&
++	    end <= CONFIG_Q20_TRACE_WINDOW_END)
++		return true;
++	return memblock_is_region_memory(start, size);
++}
++
++static void __init q20_reserve_ram_console(void)
++{
++	int ret;
++
++	if (!q20_ramcon_size)
++		return;
++	if ((q20_ramcon_phys | q20_ramcon_size) & ~PAGE_MASK) {
++		pr_err("q20: ram_console %#lx@%#lx is not page aligned, ignored\n",
++		       (unsigned long)q20_ramcon_size,
++		       (unsigned long)q20_ramcon_phys);
++		q20_ramcon_size = 0;
++		q20_ramcon_refused = true;
++		return;
++	}
++	if (!q20_ramcon_allowed(q20_ramcon_phys, q20_ramcon_size)) {
++		pr_err("q20: ram_console %#lx@%#lx is outside the trace window %#x-%#x and outside ATAG_MEM, or overlaps the breadcrumb page; ignored\n",
++		       (unsigned long)q20_ramcon_size,
++		       (unsigned long)q20_ramcon_phys,
++		       CONFIG_Q20_TRACE_WINDOW_START,
++		       CONFIG_Q20_TRACE_WINDOW_END - 1);
++		q20_ramcon_size = 0;
++		q20_ramcon_refused = true;
++		return;
++	}
++
++	q20_ramcon_desc.size = q20_ramcon_size;
++	q20_ramcon_pram.start = q20_ramcon_phys;
++	q20_ramcon_pram.size = q20_ramcon_size;
++	INIT_LIST_HEAD(&q20_ramcon_pram.node);
++
++	/*
++	 * If the address is inside a bank given to Linux this takes it away
++	 * from the allocator.  If it is outside (the normal case: the
++	 * loader's object in BB10's preserved memory), persistent_ram
++	 * ioremap()s it page by page instead; it need not be section aligned.
++	 */
++	ret = persistent_ram_early_init(&q20_ramcon_pram);
++	if (ret) {
++		pr_err("q20: ram_console reserve failed: %d\n", ret);
++		q20_ramcon_size = 0;
++	}
++}
++#else
++static void __init q20_reserve_ram_console(void) { }
++#endif
++
++static void __init q20_reserve(void)
++{
++	q20_reserve_ram_console();
++}
++
++/* ------------------------------------------------------------------ */
++/* Static I/O map                                                      */
++/* ------------------------------------------------------------------ */
++#ifdef CONFIG_Q20_BREADCRUMB
++static struct map_desc q20_bc_io_desc __initdata = {
++	.length = PAGE_SIZE,
++	.type = MT_DEVICE,
++};
++
++/*
++ * paging_init() has just removed the section head.S mapped.  Map the one
++ * page again, at the same virtual address (a page mapping: neither address
++ * is section aligned).  The address was checked by the decompressor and
++ * the built-in default at build time; check once more, because from here on
++ * a wrong one would be written to for as long as the kernel runs.
++ */
++static void __init q20_map_breadcrumb(void)
++{
++	unsigned long phys = q20_bc_phys_addr;
++
++	if (!phys)
++		return;
++	if ((phys & ~PAGE_MASK) || phys < Q20_BC_WIN_LO ||
++	    phys >= Q20_BC_WIN_HI) {
++		q20_bc_phys_addr = 0;
++		return;
++	}
++	q20_bc_io_desc.virtual = Q20_BC_VIRT_OF(phys);
++	q20_bc_io_desc.pfn = __phys_to_pfn(phys);
++	iotable_init(&q20_bc_io_desc, 1);
++}
++#else
++static void __init q20_map_breadcrumb(void) { }
++#endif
++
++static void __init q20_map_io(void)
++{
++	msm_shared_ram_phys = Q20_SHARED_RAM_PHYS;
++	msm_map_msm8960_io();
++	q20_map_breadcrumb();
++	q20_breadcrumb(0x30);
++#ifdef CONFIG_Q20_BREADCRUMB
++	q20_breadcrumb_aux(Q20_BC_AUX_PAGE_PHYS, q20_bc_phys_addr);
++#endif
++#ifdef CONFIG_ANDROID_RAM_CONSOLE
++	q20_breadcrumb_aux(Q20_BC_AUX_RAMCON_PHYS,
++			   q20_ramcon_size ? q20_ramcon_phys : 0);
++	q20_breadcrumb_aux(Q20_BC_AUX_RAMCON_SIZE, q20_ramcon_size);
++#endif
++	q20_wdt_pet();
++
++	/* Reads the SOCINFO item from SMEM; does not allocate or lock. */
++	if (socinfo_init() < 0)
++		pr_err("q20: socinfo_init() failed\n");
++	q20_breadcrumb_aux(Q20_BC_AUX_SOC_ID, socinfo_get_id());
++	q20_breadcrumb_aux(Q20_BC_AUX_SOC_VER, socinfo_get_version());
++	q20_breadcrumb_aux(Q20_BC_AUX_CPU_TYPE, read_msm_cpu_type());
++}
++
++static void __init q20_init_irq(void)
++{
++#ifdef CONFIG_MSM_MPM
++	msm_mpm_irq_extn_init(&msm8960_mpm_dev_data);
++#endif
++	gic_init(0, GIC_PPI_START, MSM_QGIC_DIST_BASE,
++		 (void *)MSM_QGIC_CPU_BASE);
++	q20_breadcrumb(0x31);
++}
++
++/* ------------------------------------------------------------------ */
++/* Oops and panic markers                                              */
++/* ------------------------------------------------------------------ */
++static unsigned int q20_oops_count;
++
++static int q20_die_event(struct notifier_block *nb, unsigned long ev, void *p)
++{
++	struct die_args *args = p;
++
++	q20_breadcrumb(0x7d);
++	if (!q20_oops_count && args && args->regs) {
++		q20_breadcrumb_aux(Q20_BC_AUX_OOPS_PC, args->regs->ARM_pc);
++		q20_breadcrumb_aux(Q20_BC_AUX_OOPS_LR, args->regs->ARM_lr);
++	}
++	q20_breadcrumb_aux(Q20_BC_AUX_OOPS_COUNT, ++q20_oops_count);
++	return NOTIFY_DONE;
++}
++
++static struct notifier_block q20_die_nb = {
++	.notifier_call = q20_die_event,
++};
++
++static int q20_panic_event(struct notifier_block *nb, unsigned long ev, void *p)
++{
++	q20_breadcrumb(0x7e);
++	/*
++	 * panic() restarts after CONFIG_PANIC_TIMEOUT through q20_restart().
++	 * Should that not happen, the watchdog ends it.
++	 */
++	q20_wdt_stopped = true;
++	return NOTIFY_DONE;
++}
++
++static struct notifier_block q20_panic_nb = {
++	.notifier_call = q20_panic_event,
++};
++
++static void __init q20_init_early(void)
++{
++#ifdef CONFIG_Q20_FORCE_UP
++	/*
++	 * Same effect as "nosmp": smp_prepare_cpus(0) leaves CPU1 out of the
++	 * present map, so nothing can cpu_up() it later.  CPU1 stays where
++	 * the loader parked it.
++	 */
++	setup_max_cpus = 0;
++#endif
++#ifdef CONFIG_Q20_NO_WFI
++	/*
++	 * Same effect as "nohlt": the idle loop spins instead of executing
++	 * WFI.  What a WFI does on this SoC depends on how the SPM (SAW) of
++	 * CPU0 is programmed, and that is whatever BB10 left behind; there
++	 * is no SPM driver to put it into clock-gating mode.  "hlt" on the
++	 * command line turns WFI back on.
++	 */
++	disable_hlt();
++#endif
++	register_die_notifier(&q20_die_nb);
++	atomic_notifier_chain_register(&panic_notifier_list, &q20_panic_nb);
++	q20_breadcrumb(0x32);
++}
++
++/*
++ * msm_timer_init() stops and reprograms the GPT and DGT that QNX was using
++ * and waits for the write to cross into the sleep-clock domain.  Mark both
++ * sides of it.
++ */
++static void __init q20_timer_init(void)
++{
++	q20_breadcrumb(0x33);
++	msm_timer.init();
++	q20_breadcrumb(0x34);
++	q20_wdt_pet();
++}
++
++static struct sys_timer q20_timer = {
++	.init = q20_timer_init,
++};
++
++/* ------------------------------------------------------------------ */
++/* Reset: watchdog bite only                                           */
++/* ------------------------------------------------------------------ */
++/*
++ * mach-msm/restart.c is not built for this board (see Kconfig): it writes
++ * the restart reason and the download-mode cookie to IMEM and drops
++ * PS_HOLD after reprogramming the PMIC.  Here a restart is a short WDT0
++ * bite and nothing else (same register sequence as the fallback at the end
++ * of msm_restart()).  This is used in dead-man mode too.
++ */
++static void q20_wdt_bite(void)
++{
++	void __iomem *base = MSM_TMR0_BASE;
++
++	local_irq_disable();
++	q20_breadcrumb(0x60);
++	__raw_writel(0, base + Q20_WDT0_EN);
++	__raw_writel(1, base + Q20_WDT0_RST);
++	__raw_writel(5 * 0x31F3, base + Q20_WDT0_BARK_TIME);
++	__raw_writel(0x31F3, base + Q20_WDT0_BITE_TIME);	/* ~0.39 s */
++	__raw_writel(1, base + Q20_WDT0_EN);
++	mb();
++	mdelay(10000);
++	pr_err("q20: watchdog bite did not reset the SoC\n");
++}
++
++static void q20_restart(char mode, const char *cmd)
++{
++	pr_notice("q20: restart via AP watchdog bite\n");
++	q20_wdt_bite();
++}
++
++/* There is no PMIC driver on this board, so "power off" is also a reset. */
++static void q20_power_off(void)
++{
++	pr_notice("q20: power off requested; resetting via watchdog instead\n");
++	q20_wdt_bite();
++}
++
++/* ------------------------------------------------------------------ */
++/* Devices                                                             */
++/* ------------------------------------------------------------------ */
++static struct platform_device *q20_board_devices[] __initdata = {
++#ifdef CONFIG_ANDROID_RAM_CONSOLE
++	&q20_ramcon_device,
++#endif
++};
++
++static void __init q20_init_machine(void)
++{
++	q20_breadcrumb(0x40);
++	q20_wdt_pet();
++	q20_wdt_start();
++
++	pm_power_off = q20_power_off;
++
++	platform_add_devices(q20_board_devices,
++			     ARRAY_SIZE(q20_board_devices));
++
++	pr_info("q20: board init done (soc id %u, version 0x%x, cpu type %d)\n",
++		socinfo_get_id(), socinfo_get_version(), read_msm_cpu_type());
++#ifdef CONFIG_Q20_BREADCRUMB
++	pr_info("q20: breadcrumb page %#lx\n", q20_bc_phys_addr);
++#endif
++#ifdef CONFIG_ANDROID_RAM_CONSOLE
++	if (q20_ramcon_refused)
++		pr_err("q20: ram_console request was refused (see above)\n");
++	else
++		pr_info("q20: ram_console %#lx@%#lx\n",
++			(unsigned long)q20_ramcon_size,
++			(unsigned long)q20_ramcon_phys);
++#endif
++	q20_breadcrumb(0x41);
++}
++
++/* One marker per initcall level (init_machine itself is the arch level). */
++#define Q20_BC_LEVEL(level, id)					\
++static int __init q20_bc_##level(void)				\
++{								\
++	if (machine_is_bb_classic())				\
++		q20_breadcrumb(id);				\
++	return 0;						\
++}								\
++level##_initcall(q20_bc_##level)
++
++Q20_BC_LEVEL(core, 0x38);
++Q20_BC_LEVEL(postcore, 0x39);
++Q20_BC_LEVEL(subsys, 0x42);
++Q20_BC_LEVEL(fs, 0x43);
++Q20_BC_LEVEL(device, 0x44);
++Q20_BC_LEVEL(late, 0x50);
++
++MACHINE_START(BB_CLASSIC, "BlackBerry Classic (Q20)")
++	.map_io = q20_map_io,
++	.reserve = q20_reserve,
++	.init_irq = q20_init_irq,
++	.handle_irq = gic_handle_irq,
++	.timer = &q20_timer,
++	.init_machine = q20_init_machine,
++	.init_early = q20_init_early,
++	.restart = q20_restart,
++MACHINE_END
+diff --git a/arch/arm/mach-msm/include/mach/q20_breadcrumb.h b/arch/arm/mach-msm/include/mach/q20_breadcrumb.h
+new file mode 100644
+index 0000000..7cdd8aa
+--- /dev/null
++++ b/arch/arm/mach-msm/include/mach/q20_breadcrumb.h
+@@ -0,0 +1,199 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20) boot breadcrumbs.
++ *
++ * The loader starts Linux with no console.  Until ram_console is
++ * registered (arch_initcall) the only evidence of how far the boot got is a
++ * stage code written to one physical page that survives the reset and is
++ * read back from BB10.
++ *
++ *   word[0]   = 0x5132xxxx, xxxx = id of the last stage reached
++ *   word[id]  = the same value (one slot per stage, id 1..1023)
++ *
++ * The loader must zero the page before jumping.  The page must not be part
++ * of the memory given to Linux in ATAG_MEM.
++ *
++ * Where the page is
++ *   BB10 keeps 0xBF1F7000-0xBFFF6FFF ("preservedmem") across a reset, but
++ *   its stock objects (up to 0xBFEFAFFF) are wiped by their owners on the
++ *   next boot.  The loader therefore reserves an object of its own
++ *   (0x80000 bytes) behind them and Linux uses the second page of it:
++ *
++ *     object + 0x00000  loader / payload breadcrumbs   (Linux never writes)
++ *     object + 0x01000  this page
++ *     object + 0x02000  payload log                    (Linux never writes)
++ *     object + 0x40000  ram_console, 0x40000 bytes     (q20_ramcon=)
++ *
++ *   With the five objects a stock system has the object is at 0xBFEFB000
++ *   and this page at 0xBFEFC000 (CONFIG_Q20_BREADCRUMB_PHYS).  The object
++ *   moves when BB10 reserves something else first, so the address is not a
++ *   build constant:
++ *
++ *   - The decompressor reads it from a parameter block inside the zImage
++ *     (arch/arm/boot/compressed/head.S, q20_bc_param).  zImage+0x30 holds
++ *     Q20_BC_ZTAG and zImage+0x34 the offset of the block:
++ *       +0  Q20_BC_PARAM_MAGIC
++ *       +4  physical address of the page      <- patched before loading
++ *       +8  its bitwise complement            <- patched before loading
++ *       +12 the address the image was built with (never patched)
++ *     The loader's tooling rewrites +4 and +8 in the image file.
++ *   - The decompressor uses the address only if the complement matches, it
++ *     is page aligned and it lies in [CONFIG_Q20_TRACE_WINDOW_START,
++ *     CONFIG_Q20_TRACE_WINDOW_END).  Otherwise it writes no breadcrumbs.
++ *   - It enters the kernel with r3 = that address (0 = none) and r5 = ~r3.
++ *     stext stores r3 in q20_bc_phys_addr when the pair is consistent; a
++ *     kernel entered some other way keeps the built-in default.
++ *
++ * Stage ids (word[0] holds the last one written, word[id] each one reached)
++ *   0x01 decompressor entered (MMU off)      0x10 kernel stext (MMU off)
++ *   0x02 decompressor cache/MMU on           0x11 initial page tables built
++ *   0x03 bss cleared, decompress starts      0x12 MMU on (__mmap_switched)
++ *   0x04 decompress done                     0x20 setup_arch: machine found
++ *   0x05 cache off, jumping to kernel        0x21 setup_arch: early params
++ *   0x30 map_io   0x32 init_early   0x31 init_irq   (in this order)
++ *   0x33 timer init entered   0x34 timer init done
++ *   0x38 core_initcall   0x39 postcore_initcall
++ *   0x40 init_machine entry (arch_initcall)   0x41 init_machine done
++ *   0x42 subsys_initcall   0x43 fs_initcall   0x44 device_initcall
++ *   0x50 late_initcall   0x58 all initcalls done, about to exec /init
++ *   0x5f watchdog deadline reached, pets stopped
++ *   0x60 restart requested   0x7d oops   0x7e panic
++ *
++ * Extra words (not stage codes; raw values)
++ *   word[0x100] initcall being run (kernel virtual address, see System.map)
++ *   word[0x101] number of initcalls that have returned
++ *   word[0x108] number of oopses   word[0x109]/[0x10a] pc/lr of the first
++ *   word[0x110] watchdog pets by the kernel timer (one per 10 s)
++ *   word[0x111] watchdog mode (0 takeover, 1 dead-man)   word[0x112] max s
++ *   word[0x118] SOC id from SMEM   word[0x119] SOC version
++ *   word[0x11a] enum msm_cpu Linux settled on
++ *   word[0x120] physical address of this page as the kernel sees it
++ *   word[0x121] ram_console physical address   word[0x122] its size
++ *               (both 0 when the console is off or was refused)
++ */
++#ifndef __MACH_Q20_BREADCRUMB_H
++#define __MACH_Q20_BREADCRUMB_H
++
++#define Q20_BC_MAGIC		0x51320000
++
++#define Q20_BC_AUX_INITCALL	0x100
++#define Q20_BC_AUX_INITCALLS_DONE 0x101
++#define Q20_BC_AUX_OOPS_COUNT	0x108
++#define Q20_BC_AUX_OOPS_PC	0x109
++#define Q20_BC_AUX_OOPS_LR	0x10a
++#define Q20_BC_AUX_WDT_PETS	0x110
++#define Q20_BC_AUX_WDT_MODE	0x111
++#define Q20_BC_AUX_WDT_MAX	0x112
++#define Q20_BC_AUX_SOC_ID	0x118
++#define Q20_BC_AUX_SOC_VER	0x119
++#define Q20_BC_AUX_CPU_TYPE	0x11a
++#define Q20_BC_AUX_PAGE_PHYS	0x120
++#define Q20_BC_AUX_RAMCON_PHYS	0x121
++#define Q20_BC_AUX_RAMCON_SIZE	0x122
++
++/* zImage: tag at +0x30, offset of the parameter block at +0x34. */
++#define Q20_BC_ZTAG		0x42303251	/* "Q20B" */
++#define Q20_BC_PARAM_MAGIC	0x50303251	/* "Q20P" */
++
++/*
++ * The page is mapped at this 1 MiB section plus its offset inside its own
++ * physical section: by head.S as a section (until paging_init()), then by
++ * the board's map_io() as a single page at the same virtual address.
++ */
++#define Q20_BC_VIRT_SECTION	0xFE800000
++#define Q20_BC_SECTION_OFFSET	0x000FF000
++
++#ifdef CONFIG_Q20_BREADCRUMB
++
++#define Q20_BC_PHYS		CONFIG_Q20_BREADCRUMB_PHYS
++#define Q20_BC_WIN_LO		CONFIG_Q20_TRACE_WINDOW_START
++#define Q20_BC_WIN_HI		CONFIG_Q20_TRACE_WINDOW_END
++
++#if (Q20_BC_PHYS & 0xFFF) || (Q20_BC_WIN_LO & 0xFFF) || (Q20_BC_WIN_HI & 0xFFF)
++#error "Q20: breadcrumb page and trace window must be page aligned"
++#endif
++#if Q20_BC_PHYS < Q20_BC_WIN_LO || Q20_BC_PHYS >= Q20_BC_WIN_HI
++#error "Q20: CONFIG_Q20_BREADCRUMB_PHYS is outside the trace window"
++#endif
++
++#ifdef __ASSEMBLY__
++
++	/*
++	 * Record stage \id in the page at \page (0 = no page).  \page is a
++	 * physical address with the MMU off or 1:1, or the virtual address
++	 * from q20_bc_virt_of.  Corrupts \tmp and the flags.
++	 */
++	.macro	q20_bc_store, id, page, tmp
++	movw	\tmp, #\id
++	movt	\tmp, #(Q20_BC_MAGIC >> 16)
++	teq	\page, #0
++	strne	\tmp, [\page]
++	strne	\tmp, [\page, #(4 * \id)]
++	.endm
++
++	/*
++	 * MMU on, kernel page tables: \page = virtual address of the page
++	 * (0 = no page).  Needs the section mapped by head.S.  Corrupts \tmp.
++	 */
++	.macro	q20_bc_virt_of, page, tmp
++	movw	\page, #:lower16:q20_bc_phys_addr
++	movt	\page, #:upper16:q20_bc_phys_addr
++	ldr	\page, [\page]
++	movw	\tmp, #(Q20_BC_VIRT_SECTION & 0xffff)
++	movt	\tmp, #(Q20_BC_VIRT_SECTION >> 16)
++	teq	\page, #0
++	ubfx	\page, \page, #12, #8
++	orrne	\page, \tmp, \page, lsl #12
++	.endm
++
++#else /* !__ASSEMBLY__ */
++
++/*
++ * Physical address of the page, 0 = none (board-q20.c).  Written once by
++ * head.S before the BSS is cleared, so it lives in .data.
++ */
++extern unsigned long q20_bc_phys_addr;
++
++#define Q20_BC_VIRT_OF(phys) \
++	(Q20_BC_VIRT_SECTION + ((phys) & Q20_BC_SECTION_OFFSET))
++
++/*
++ * Valid from __mmap_switched until paging_init() tears down the early
++ * section mapping, and again after the machine's map_io().  Do not call it
++ * in between.
++ */
++static inline void q20_breadcrumb(unsigned int id)
++{
++	unsigned long phys = q20_bc_phys_addr;
++	volatile unsigned int *p = (volatile unsigned int *)Q20_BC_VIRT_OF(phys);
++	unsigned int v = Q20_BC_MAGIC | (id & 0x3ff);
++
++	if (!phys)
++		return;
++	p[0] = v;
++	p[id & 0x3ff] = v;
++}
++
++/* Raw value in one of the extra words (0x100..0x3ff).  Same validity. */
++static inline void q20_breadcrumb_aux(unsigned int idx, unsigned int val)
++{
++	unsigned long phys = q20_bc_phys_addr;
++	volatile unsigned int *p = (volatile unsigned int *)Q20_BC_VIRT_OF(phys);
++
++	if (!phys)
++		return;
++	p[idx & 0x3ff] = val;
++}
++
++#endif /* __ASSEMBLY__ */
++
++#else /* !CONFIG_Q20_BREADCRUMB */
++
++#ifndef __ASSEMBLY__
++static inline void q20_breadcrumb(unsigned int id) { }
++static inline void q20_breadcrumb_aux(unsigned int idx, unsigned int val) { }
++#endif
++
++#endif /* CONFIG_Q20_BREADCRUMB */
++#endif /* __MACH_Q20_BREADCRUMB_H */
+diff --git a/arch/arm/tools/mach-types b/arch/arm/tools/mach-types
+index 4f755af..add9478 100644
+--- a/arch/arm/tools/mach-types
++++ b/arch/arm/tools/mach-types
+@@ -1203,3 +1203,4 @@ blue_cdb		MACH_BLUE_CDB		BLUE_CDB		3396
+ blue_tsubasa		MACH_BLUE_TSUBASA	BLUE_TSUBASA		3396
+ blue_mint		MACH_BLUE_MINT		BLUE_MINT		3396
+ blue_hayabusa		MACH_BLUE_HAYABUSA	BLUE_HAYABUSA		3396
++bb_classic		MACH_BB_CLASSIC		BB_CLASSIC		4960

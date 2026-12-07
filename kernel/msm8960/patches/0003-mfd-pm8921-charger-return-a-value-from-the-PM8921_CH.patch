@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] mfd: pm8921-charger: return a value from the !PM8921_CHARGER
+ stub
+
+pm8921_set_chg_vin_min() is declared int but its stub has no return
+statement, which gcc-wrapper.py turns into a build error for every file
+that includes the header (msm_otg.c) once PM8921_CHARGER is disabled.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ include/linux/mfd/pm8xxx/pm8921-charger.h | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/include/linux/mfd/pm8xxx/pm8921-charger.h b/include/linux/mfd/pm8xxx/pm8921-charger.h
+index 7516436..aa3c28c 100644
+--- a/include/linux/mfd/pm8xxx/pm8921-charger.h
++++ b/include/linux/mfd/pm8xxx/pm8921-charger.h
+@@ -327,6 +327,7 @@ int pm8921_is_batfet_closed(void);
+ #else
+ static inline int pm8921_set_chg_vin_min(bool recover, int voltage)
+ {
++	return -ENXIO;
+ }
+ static inline void pm8921_charger_vbus_draw(unsigned int mA)
+ {

@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): build configuration of hardware/broadcom/libbt. BCM4334, HCI UART (GSBI6, msm_serial_hs_lite).
+# BOARD_CUSTOM_BT_CONFIG of BoardConfig.mk points at this file (libbt vnd_buildcfg.mk).
+# The source files named below are those of hardware/broadcom/libbt in LineageOS 19.1.
+#
+# Mind the format (gen-buildcfg.sh turns every line into "#define NAME value"):
+#   - Comments must be whole lines that start with '#' in the first column. A comment after a value becomes part of the macro value.
+#   - No empty lines. That sed cannot remove them: a bare "#define " is left and compilation breaks.
+#   - A key missing here takes the #ifndef default of include/bt_vendor_brcm.h (which reads vnd_buildcfg.h first).
+#
+# --- UART -----------------------------------------------------------------------------------------
+# [Q20_BT_UART] msm_serial_hs_lite line=1 of the kernel's board-q20-bt.c → /dev/ttyHSL1.
+# The name is in three places: this line, init.q20.bluetooth.rc, sepolicy/file_contexts (grep Q20_BT_UART).
+# For testing on the phone, the UartPort line of /vendor/etc/bluetooth/bt_vendor.conf overrides this value without a rebuild (conf.c).
+# libbt always turns CRTSCTS (hardware flow control) on when it opens the port (userial_vendor.c). The kernel UART must support RTS/CTS.
+BLUETOOTH_UART_DEVICE_PORT = "/dev/ttyHSL1"
+# Target baud rate. Both the firmware (.hcd) download and the HCI traffic afterwards run at this speed (hardware.c).
+# libbt accepts only 4000000 3000000 2000000 1000000 921600 460800 230400 115200 ...
+# (hardware.c, userial_vendor.c). With any other value only the host drops to 115200 and no longer matches the chip.
+# The rate BB10 runs at, 3686400, is neither in that list nor a termios constant (B3686400) and cannot be used without changing libbt.
+# Above 3000000, libbt first sends the command that raises the chip's UART clock to 48 MHz (0xFC45) (hardware.c).
+# Values to step down through when testing (change this line only): 2000000 → 1000000 → 921600 → 115200.
+# At 115200 the 55 KB patch download takes about 5 seconds. Keep bluetooth.enable_timeout_ms (Bluetooth section of device.mk) above that.
+UART_TARGET_BAUD_RATE = 3000000
+#
+# --- Patch file (.hcd) ------------------------------------------------------------------------------
+# Where it is looked for. The name is fixed by FwPatchFileName of bt_vendor.conf (not relying on the name the chip reports).
+# Without the conf, a .hcd that starts with the chip's HCI local name is looked for in this directory (hardware.c).
+FW_PATCHFILE_LOCATION = "/vendor/firmware/"
+# Run-time configuration file. The default /etc/bluetooth/bt_vendor.conf is on the system side, so it is moved to vendor (bt_vendor_brcm.h).
+# Read at libbt init (bt_vendor_brcm.c). Accepted keys: UartPort FwPatchFilePath FwPatchFileName
+# FwPrePatchFileName UartForceUse2StopBits (conf.c).
+VENDOR_LIB_CONF_FILE = "/vendor/etc/bluetooth/bt_vendor.conf"
+# Time to wait (ms) after the patch download for the chip to come back up. 0 picks from a table, which lacks the BCM4334 and gives 100
+# (hardware.c). Set to 200, following the note that the BCM43241 needed 200 (bt_vendor_brcm.h).
+FW_PATCH_SETTLEMENT_DELAY_MS = 200
+#
+# --- Bluetooth address --------------------------------------------------------------------------------
+# FALSE: the address handed over by the HAL (bluetooth_address.cc) is written to the chip with HCI_VSC_WRITE_BD_ADDR (0xFC01)
+# (hardware.c). The default address of the chip and firmware is not used. Do not change to TRUE.
+USE_CONTROLLER_BDADDR = FALSE
+#
+# --- Low-power mode (LPM) ---------------------------------------------------------------------------
+# The kernel holds BT_WAKE (TLMM 38) high. The chip's sleep mode is sent as 0 (off).
+# After firmware configuration the HAL always calls LPM_SET_MODE(enable) (vendor_interface.cc), and libbt then sends
+# 0xFC27 with this value (hardware.c). With 0 the chip ignores BT_WAKE/HOST_WAKE.
+LPM_SLEEP_MODE = 0
+# BT_WAKE is not driven through proc (bluesleep) or a UART ioctl (upio.c). The kernel has neither.
+BT_WAKE_VIA_PROC = FALSE
+BT_WAKE_VIA_USERIAL_IOCTL = FALSE
+#
+# --- SCO (call audio): out of scope -------------------------------------------------------------------
+# The HIDL 1.0 HAL does not call BT_VND_OP_SCO_CFG or SET_AUDIO_STATE (vendor_interface.cc). The path that calls
+# hw_sco_config at the end of firmware configuration is also closed when this value is FALSE (hardware.c). So the SCO
+# configuration commands (0xFC1C/0xFC1E/0xFC6D) are not sent and the chip keeps the configuration of the .hcd and ROM (PCM pins).
+# The SCO_PCM_* values stay at their defaults (SCO_PCM_ROUTING 0 = PCM, bt_vendor_brcm.h).
+BTHW_FW_EXTENDED_CONFIGURATION = FALSE
+SCO_USE_I2S_INTERFACE = FALSE
+#
+# --- Logging ------------------------------------------------------------------------------------------
+# BTHW: logs the chip name, patch file and delay value to logcat (hardware.c).
+BTVND_DBG = FALSE
+BTHW_DBG = TRUE
+VNDUSERIAL_DBG = FALSE
+UPIO_DBG = FALSE

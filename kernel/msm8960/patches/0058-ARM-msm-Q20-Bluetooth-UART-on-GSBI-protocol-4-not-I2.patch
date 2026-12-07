@@ -1,0 +1,308 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: Bluetooth UART on GSBI protocol 4, not I2C +
+ 2-wire UART
+
+On the device, with the previous commit, the BCM4334 powered up (CTS low 31 ms
+after BT_EN), the UART clock was 7.3728 MHz and libbt-vendor's HCI
+commands went out (tx 184), but nothing came back (rx 0).  With the tty
+open GSBI6_CTRL read 0x60: msm_serial_hs_lite writes protocol 6, I2C and
+a 2-wire UART, whenever the port has a GSBI resource.  RFR (TLMM 29)
+then stays high and the chip, with flow control on, never sends.
+Writing 0x40 (protocol 4, the UART with CTS and RFR) by hand brought RFR
+low, and HCI Reset and Read Local Version were answered.
+
+The driver writes GSBI_CTRL in two places, both with the GSBI bus clock
+on: msm_hsl_config_port() when the port is registered (pclk enabled
+around it) and msm_hsl_startup() on every open and resume (uart_open()
+powers the port first).  Its test, (ctrl & 0x60) != 0x60, would put 0x60
+back on the next open.  set_termios, the baud rate code, power and
+shutdown do not touch GSBI_CTRL.
+
+The hs_lite platform data has no field for the protocol (config_gpio
+makes the driver gpio_request() pins; type is not read), so, with
+CONFIG_Q20_BT only:
+- msm_serial_hslite_platform_data gets gsbi_4wire_uart;
+- msm_hsl_q20_gsbi() replaces the two writes: with the field set it
+  writes 0x40 when bits 6:4 are not 4 (the whole register, as the driver
+  does) and logs the change; without it, the driver's own test and 0x60,
+  so any other hs_lite port is as before;
+- board-q20-bt.c sets the field for /dev/ttyHSL1, keeps its GSBI6_CTRL
+  mapping and shows in /proc/q20_bt the RFR and CTS pad levels and, only
+  while the tty is open (port mutex held, pm_state on, bus clock not
+  halted), GSBI6_CTRL and the UARTDM MR1 flow-control bits.
+
+q20_defconfig and q20_android_defconfig do not see the option; the
+header's field is inside #ifdef CONFIG_Q20_BT.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/board-q20-bt.c                   | 81 ++++++++++++++++++++--
+ .../arm/mach-msm/include/mach/msm_serial_hs_lite.h |  8 +++
+ drivers/tty/serial/msm_serial_hs_lite.c            | 45 ++++++++++++
+ 3 files changed, 128 insertions(+), 6 deletions(-)
+
+diff --git a/arch/arm/mach-msm/board-q20-bt.c b/arch/arm/mach-msm/board-q20-bt.c
+index 26dd02b..9131e63 100644
+--- a/arch/arm/mach-msm/board-q20-bt.c
++++ b/arch/arm/mach-msm/board-q20-bt.c
+@@ -24,6 +24,14 @@
+  *    Bluetooth off BB10 leaves them on function 0 (read on the device:
+  *    CFG26-29 = 0x0, 0x2, 0x0, 0x0), so they are set here.  The drive and
+  *    pull are the ones BB10 configures (no pull, 2 mA).
++ *    GSBI6 has to run protocol 4 (GSBI_PROTOCOL_UART, 0x40, a 4-wire UART).
++ *    msm_serial_hs_lite writes protocol 6 (I2C + 2-wire UART) on its own;
++ *    then RFR stays high and the chip never sends (seen on the device:
++ *    tx 184 rx 0; with 0x40 written by hand RFR went low and HCI Reset
++ *    was answered).
++ *    The platform data's gsbi_4wire_uart (a Q20 part of the driver) asks
++ *    for protocol 4 where the driver writes GSBI_CTRL: when the port is
++ *    registered and every time the tty is opened.
+  * 2. Clocks.  BB10 leaves every GSBI6 clock register at 0 with Bluetooth off
+  *    (HCLK_CTL 0x2A60, UART MD 0x2A70, NS 0x2A74; halt bits 18 and 19 of
+  *    CLK_HALT_CFPB_STATEB 0x2FD0 set).  The UART clock is programmed from
+@@ -50,8 +58,9 @@
+  * touches TLMM 79 or SDCC4.  Nothing here writes a PMIC register, a
+  * regulator, the RPM, IMEM, SDCC1, a boot or calibration area, or any TLMM
+  * pin other than 26-29, 38 and 80.  The GSBI6 registers themselves are read
+- * only with the GSBI6 bus clock on.  Visible only with the test initramfs
+- * built in.
++ * only with the GSBI6 bus clock on: at boot with HCLK on for that moment,
++ * in /proc/q20_bt only while the tty is open (the driver has the clocks on
++ * then).  Visible only with the test initramfs built in.
+  */
+ #include <linux/kernel.h>
+ #include <linux/init.h>
+@@ -71,6 +80,7 @@
+ #include <linux/rfkill.h>
+ #include <linux/proc_fs.h>
+ #include <linux/seq_file.h>
++#include <linux/serial_core.h>
+ 
+ #include <asm/mach-types.h>
+ #include <mach/board.h>
+@@ -325,11 +335,13 @@ static struct resource q20bt_uart_resources[] = {
+ /*
+  * config_gpio 0: the pins are set up here (gpiomux), not by gpio_request()
+  * in the driver.  set_uart_clk_zero: rate 0 when the tty is closed.
++ * gsbi_4wire_uart: GSBI protocol 4, so that CTS and RFR stay on the UART.
+  */
+ static struct msm_serial_hslite_platform_data q20bt_uart_pdata = {
+ 	.config_gpio = 0,
+ 	.set_uart_clk_zero = true,
+ 	.line = 1,
++	.gsbi_4wire_uart = true,
+ };
+ 
+ static struct platform_device q20bt_uart_device = {
+@@ -396,6 +408,7 @@ static char q20bt_found_clk[160];
+ static u32 q20bt_found_cfg[ARRAY_SIZE(q20bt_pins)];
+ static u32 q20bt_found_io[ARRAY_SIZE(q20bt_pins)];
+ static u32 q20bt_found_ctrl = 0xffffffff;
++static void __iomem *q20bt_gsbi;	/* GSBI6_CTRL, kept for /proc/q20_bt */
+ static bool q20bt_uart_up, q20bt_en_level;
+ static unsigned long q20bt_ups, q20bt_downs;
+ static unsigned long q20bt_last_change;		/* jiffies */
+@@ -495,7 +508,10 @@ static const struct rfkill_ops q20bt_rfkill_ops = {
+ /*
+  * GSBI6 must be idle or a UART: read GSBI6_CTRL with the bus clock on for
+  * that moment, as board-q20-sensors.c reads GSBI12.  Protocol (bits 6:4):
+- * 0 none, 4 UART, 6 I2C + UART (what msm_serial_hs_lite writes).
++ * 0 none, 4 UART (what this port asks the driver for), 6 I2C + UART (what
++ * msm_serial_hs_lite writes for other ports).
++ * The mapping is kept: /proc/q20_bt reads the register again, only while
++ * the tty is open.
+  */
+ static int __init q20bt_check_gsbi(void)
+ {
+@@ -526,10 +542,8 @@ static int __init q20bt_check_gsbi(void)
+ 		return -ETIMEDOUT;
+ 	}
+ 	gsbi = ioremap(Q20BT_GSBI_PHYS, 4);
+-	if (gsbi) {
++	if (gsbi)
+ 		q20bt_found_ctrl = readl_relaxed(gsbi);
+-		iounmap(gsbi);
+-	}
+ 	writel_relaxed(hclk, Q20BT_HCLK_CTL);
+ 	mb();
+ 	proto = (q20bt_found_ctrl >> 4) & 7;
+@@ -539,8 +553,11 @@ static int __init q20bt_check_gsbi(void)
+ 		snprintf(q20bt_state, sizeof(q20bt_state),
+ 			 "not registered: GSBI6_CTRL 0x%x is not idle or a UART",
+ 			 q20bt_found_ctrl);
++		if (gsbi)
++			iounmap(gsbi);
+ 		return -EBUSY;
+ 	}
++	q20bt_gsbi = gsbi;
+ 	return 0;
+ }
+ 
+@@ -646,6 +663,57 @@ static int __init q20bt_rfkill_up(void)
+ /* /proc/q20_bt                                                             */
+ /* ======================================================================== */
+ 
++/*
++ * GSBI6_CTRL and the UARTDM MR1 flow-control bits, read only while the tty
++ * is open: uart_open() has the port powered then (msm_hsl_power(0): GSBI6
++ * bus and UART clocks on) and the tty_port mutex, held here, keeps it so
++ * until the read is done (uart_close() and suspend power it down under the
++ * same mutex).  The bus clock's halt bit is checked as well.  Closed, no
++ * GSBI6 register is read.  RFR and CTS are pad levels from TLMM, which is
++ * always clocked.
++ */
++#define Q20BT_UARTDM_MR1	0x00	/* msm_serial_hs_hwreg.h UARTDM_MR1_ADDR */
++#define Q20BT_MR1_CTS_CTL	BIT(6)	/* UARTDM_MR1_CTS_CTL_BMSK */
++#define Q20BT_MR1_RX_RDY_CTL	BIT(7)	/* UARTDM_MR1_RX_RDY_CTL_BMSK, auto RFR */
++
++static noinline void q20bt_proc_uart(struct seq_file *m)
++{
++	struct uart_port *up = q20bt_uart_up ?
++		platform_get_drvdata(&q20bt_uart_device) : NULL;
++	struct uart_state *state = up ? up->state : NULL;
++	bool open = false, read = false;
++	u32 ctrl = 0, mr1 = 0;
++
++	seq_printf(m, "now:   RFR (TLMM %d) %u, CTS (TLMM %d) %u (pad levels: RFR low = we take bytes, CTS low = the chip does)\n",
++		   Q20BT_RFR, __raw_readl(Q20BT_GPIO_IO(Q20BT_RFR)) & 1,
++		   Q20BT_CTS, __raw_readl(Q20BT_GPIO_IO(Q20BT_CTS)) & 1);
++	if (!state || !q20bt_gsbi) {
++		seq_puts(m, "now:   GSBI6_CTRL not read: no UART\n");
++		return;
++	}
++	if (mutex_lock_interruptible(&state->port.mutex))
++		return;
++	open = test_bit(ASYNCB_INITIALIZED, &state->port.flags);
++	if (open && state->pm_state == 0 && up->membase &&
++	    !(readl_relaxed(Q20BT_HALT_CFPB_B) & BIT(Q20BT_P_HALT_BIT))) {
++		ctrl = readl_relaxed(q20bt_gsbi);
++		mr1 = readl_relaxed(up->membase + Q20BT_UARTDM_MR1);
++		read = true;
++	}
++	mutex_unlock(&state->port.mutex);
++	if (read)
++		seq_printf(m, "now:   GSBI6_CTRL 0x%x (protocol %u%s), MR1 0x%x (CTS flow %d, auto RFR %d), /dev/ttyHSL%d open\n",
++			   ctrl, (ctrl >> 4) & 7,
++			   ((ctrl >> 4) & 7) == 4 ? ": 4-wire UART" :
++			   ((ctrl >> 4) & 7) == 6 ? ": I2C + 2-wire UART, RFR not driven" : "",
++			   mr1, !!(mr1 & Q20BT_MR1_CTS_CTL),
++			   !!(mr1 & Q20BT_MR1_RX_RDY_CTL), q20bt_line);
++	else
++		seq_printf(m, "now:   GSBI6_CTRL not read: /dev/ttyHSL%d %s\n",
++			   q20bt_line, open ? "open but the GSBI6 bus clock is off" :
++			   "closed (GSBI6 clocks off)");
++}
++
+ static int q20bt_proc_show(struct seq_file *m, void *v)
+ {
+ 	u32 ns = readl_relaxed(Q20BT_UART_NS);
+@@ -677,6 +745,7 @@ static int q20bt_proc_show(struct seq_file *m, void *v)
+ 		   f ? f->freq_hz : 0, readl_relaxed(Q20BT_UART_MD), ns,
+ 		   !!(ns & BIT(11)), !!(ns & BIT(9)), readl_relaxed(Q20BT_HCLK_CTL),
+ 		   readl_relaxed(Q20BT_HALT_CFPB_B));
++	q20bt_proc_uart(m);
+ 	return 0;
+ }
+ 
+diff --git a/arch/arm/mach-msm/include/mach/msm_serial_hs_lite.h b/arch/arm/mach-msm/include/mach/msm_serial_hs_lite.h
+index f164751..2bcaeb4 100644
+--- a/arch/arm/mach-msm/include/mach/msm_serial_hs_lite.h
++++ b/arch/arm/mach-msm/include/mach/msm_serial_hs_lite.h
+@@ -39,6 +39,14 @@ struct msm_serial_hslite_platform_data {
+ 	bool use_pm;
+ 	int line;
+ 	int type;
++#ifdef CONFIG_Q20_BT
++	/*
++	 * Q20 (board-q20-bt.c): write GSBI_PROTOCOL_UART (0x40, a 4-wire UART:
++	 * CTS and RFR on the GSBI's pins) to GSBI_CTRL instead of the driver's
++	 * GSBI_PROTOCOL_I2C_UART (0x60, I2C + a 2-wire UART).
++	 */
++	bool gsbi_4wire_uart;
++#endif
+ };
+ 
+ #endif
+diff --git a/drivers/tty/serial/msm_serial_hs_lite.c b/drivers/tty/serial/msm_serial_hs_lite.c
+index 5a06939..1f79e4c 100644
+--- a/drivers/tty/serial/msm_serial_hs_lite.c
++++ b/drivers/tty/serial/msm_serial_hs_lite.c
+@@ -699,6 +699,42 @@ static void msm_hsl_deinit_clock(struct uart_port *port)
+ 	clk_en(port, 0);
+ }
+ 
++#ifdef CONFIG_Q20_BT
++/*
++ * Q20 (board-q20-bt.c): a port whose platform data has gsbi_4wire_uart gets
++ * GSBI protocol 4 (GSBI_PROTOCOL_UART, 0x40): the UART keeps its CTS and RFR
++ * pins.  With the driver's protocol 6 (I2C + 2-wire UART) the BCM4334's CTS
++ * input, our RFR, stays high and the chip never sends.  Any other port gets
++ * the driver's own test and write.  Called where the driver wrote, with the
++ * GSBI bus clock on: config_port enables it around the call, and uart_open()
++ * powers the port (msm_hsl_power(0)) before startup.  Like the driver, the
++ * whole register is written.
++ */
++#define MSM_HSL_Q20_GSBI_PROTOCOL_MASK	0x70	/* GSBI_CTRL bits 6:4 */
++
++static noinline void msm_hsl_q20_gsbi(struct uart_port *port)
++{
++	struct msm_hsl_port *msm_hsl_port = UART_TO_MSM(port);
++	const struct msm_serial_hslite_platform_data *pdata =
++					port->dev->platform_data;
++	unsigned int ctrl = ioread32(msm_hsl_port->mapped_gsbi +
++				     GSBI_CONTROL_ADDR);
++
++	if (!pdata || !pdata->gsbi_4wire_uart) {
++		if ((ctrl & GSBI_PROTOCOL_I2C_UART) != GSBI_PROTOCOL_I2C_UART)
++			iowrite32(GSBI_PROTOCOL_I2C_UART,
++				  msm_hsl_port->mapped_gsbi + GSBI_CONTROL_ADDR);
++		return;
++	}
++	if ((ctrl & MSM_HSL_Q20_GSBI_PROTOCOL_MASK) == GSBI_PROTOCOL_UART)
++		return;
++	iowrite32(GSBI_PROTOCOL_UART,
++		  msm_hsl_port->mapped_gsbi + GSBI_CONTROL_ADDR);
++	pr_info("msm_serial_hsl%d: GSBI_CTRL 0x%x -> 0x%x (4-wire UART)\n",
++		port->line, ctrl, GSBI_PROTOCOL_UART);
++}
++#endif
++
+ static int msm_hsl_startup(struct uart_port *port)
+ {
+ 	struct msm_hsl_port *msm_hsl_port = UART_TO_MSM(port);
+@@ -716,6 +752,10 @@ static int msm_hsl_startup(struct uart_port *port)
+ 	if (!(is_console(port)) || (!port->cons) ||
+ 		(port->cons && (!(port->cons->flags & CON_ENABLED)))) {
+ 
++#ifdef CONFIG_Q20_BT
++		if (msm_serial_hsl_has_gsbi(port))
++			msm_hsl_q20_gsbi(port);
++#else
+ 		if (msm_serial_hsl_has_gsbi(port))
+ 			if ((ioread32(msm_hsl_port->mapped_gsbi +
+ 				GSBI_CONTROL_ADDR) & GSBI_PROTOCOL_I2C_UART)
+@@ -723,6 +763,7 @@ static int msm_hsl_startup(struct uart_port *port)
+ 				iowrite32(GSBI_PROTOCOL_I2C_UART,
+ 					msm_hsl_port->mapped_gsbi +
+ 						GSBI_CONTROL_ADDR);
++#endif
+ 
+ 		if (pdata && pdata->config_gpio) {
+ 			ret = gpio_request(pdata->uart_tx_gpio,
+@@ -1022,10 +1063,14 @@ static void msm_hsl_config_port(struct uart_port *port, int flags)
+ 	if (msm_serial_hsl_has_gsbi(port)) {
+ 		if (msm_hsl_port->pclk)
+ 			clk_prepare_enable(msm_hsl_port->pclk);
++#ifdef CONFIG_Q20_BT
++		msm_hsl_q20_gsbi(port);
++#else
+ 		if ((ioread32(msm_hsl_port->mapped_gsbi + GSBI_CONTROL_ADDR) &
+ 			GSBI_PROTOCOL_I2C_UART) != GSBI_PROTOCOL_I2C_UART)
+ 			iowrite32(GSBI_PROTOCOL_I2C_UART,
+ 				msm_hsl_port->mapped_gsbi + GSBI_CONTROL_ADDR);
++#endif
+ 		if (msm_hsl_port->pclk)
+ 			clk_disable_unprepare(msm_hsl_port->pclk);
+ 	}

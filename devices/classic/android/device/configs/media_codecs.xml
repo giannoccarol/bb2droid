@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright The bb2droid Authors
+
+  BlackBerry Classic (Q20): only the Google software codecs are listed.
+  The VIDC hardware codecs (OMX.qcom.video.*) can be added, following
+  followmsi/android_device_asus_flo@309119c1 configs/media_codecs.xml, once the kernel vidc driver, its firmware and
+  libOmxVdec/Venc are in place.
+-->
+<MediaCodecs>
+    <Include href="media_codecs_google_audio.xml" />
+    <Include href="media_codecs_google_video_le.xml" />
+</MediaCodecs>

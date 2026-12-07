@@ -1,0 +1,256 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+# wjoin [-o] [-v] [-t seconds] [-x address]: join one network on wlan0, get an
+#        address with DHCP, ping the router.  Leaves the link up.
+# wjoin -d: leave (stops wpa_supplicant and udhcpc, clears the address).
+# wjoin -s: what the link looks like now.
+#
+# The network name and the passphrase are read from standard input, one line
+# each, and are not echoed.  They are not arguments (arguments show in ps),
+# and they are never written to the kernel log, to the output, or to anything
+# that outlives this boot: the configuration goes to a file in /tmp (RAM,
+# mode 600) that is removed as soon as wpa_supplicant has read it.
+#   -o  open network: no passphrase is asked for
+#   -v  also print the address, the router and the name servers (terminal only)
+#   -t  how long to wait for the connection (default 40 s: room for a second try)
+#   -x  also ping this address (for example a host on the Internet)
+# An empty passphrase line also means an open network.  WPA and WPA2 with a
+# passphrase (8 to 63 characters, or 64 hex digits); nothing else.
+#
+# What it prints has no SSID and no full address in it.  wpa_supplicant's own
+# log (/tmp/wj/log) does: do not copy it into a file of the repository.
+# It always ends, also behind a pipe (see wscan).  Every line except the -v
+# ones also goes to the kernel log as "Q20-INIT: wifi-diag: join: ...".
+# Exit 0 PASS, 1 FAIL, 2 could not run.
+I=wlan0 TMO=40 OPEN=0 V=0 X= MODE=join
+while [ $# -gt 0 ]; do
+	case "$1" in
+	-o) OPEN=1 ;;
+	-v) V=1 ;;
+	-t) TMO=$2; shift ;;
+	-x) X=$2; shift ;;
+	-d) MODE=down ;;
+	-s) MODE=status ;;
+	esac
+	shift
+done
+case "$TMO" in ''|*[!0-9]*) TMO=40 ;; esac
+[ $TMO -gt 120 ] && TMO=120
+D=/tmp/wj
+TTY=0
+say() { echo "wjoin: $*"; echo "Q20-INIT: wifi-diag: join: $*" > /dev/kmsg 2>/dev/null; }
+now() { awk '{ printf "%d", $1 * 1000 }' /proc/uptime; }
+alive() { _st=$(sed 's/^.*) //' /proc/$1/stat 2>/dev/null | cut -c1); [ -n "$_st" ] && [ "$_st" != Z ]; }
+run() {
+	_s=$1; _o=$2; shift 2
+	STUCK=
+	"$@" < /dev/null > "$_o" 2>&1 &
+	_p=$!
+	_n=$((_s * 10))
+	while [ $_n -gt 0 ] && alive $_p; do usleep 100000; _n=$((_n - 1)); done
+	if alive $_p; then
+		STUCK="state=$(sed 's/^.*) //' /proc/$_p/stat 2>/dev/null | cut -c1) wchan=$(cat /proc/$_p/wchan 2>/dev/null)"
+		kill $_p 2>/dev/null; usleep 200000
+		kill -9 $_p 2>/dev/null; usleep 200000
+		if alive $_p; then RC=125; return 125; fi
+		wait $_p 2>/dev/null
+		RC=124; return 124
+	fi
+	wait $_p 2>/dev/null
+	RC=$?
+	return $RC
+}
+irqs() {
+	grep -iE 'sdcc|bcm|dhd|wlan' /proc/interrupts 2>/dev/null | awk '{
+		n = $1; sub(/:$/, "", n); c = 0
+		for (i = 2; i <= NF && $i ~ /^[0-9]+$/; i++) c += $i
+		s = ""; for (; i <= NF; i++) s = s (s == "" ? "" : " ") $i
+		print n, c, s }'
+}
+# What wpa_supplicant said, as event names and counts only.
+events() {
+	grep -oE 'CTRL-EVENT-[A-Z-]+|Key negotiation completed|4-Way Handshake failed|WRONG_KEY|pre-shared key may be incorrect|reason=[0-9]+|status_code=[0-9]+|Trying to associate|Trying to authenticate|Associated with|PTK=[A-Z0-9-]+|GTK=[A-Z0-9-]+|No suitable network|nl80211: [A-Za-z ]*failed[A-Za-z :]*' $D/log 2>/dev/null |
+		sort | uniq -c | awk '{ c = $1; $1 = ""; sub(/^ /, ""); printf "%s%s x%d", (NR > 1 ? ", " : ""), $0, c } END { if (NR == 0) printf "nothing" }'
+}
+link() {	# frequency, signal and rate of the current link; no address, no name
+	run 5 $D/link iw dev $I link
+	if grep -q '^Connected to' $D/link; then
+		echo "connected, $(sed -n 's/^[ \t]*\(freq\|signal\|tx bitrate\): */\1 /p' $D/link | tr '\n' ',' | sed 's/,$//; s/,/, /g')"
+	else
+		echo "not connected${STUCK:+ (iw stopped: $STUCK)}"
+	fi
+}
+class() {	# which kind of IPv4 address, without saying which one
+	case "$1" in
+	10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*) echo private ;;
+	169.254.*) echo link-local ;;
+	'') echo none ;;
+	*) echo public ;;
+	esac
+}
+stop_all() {
+	if [ -r $D/pid ]; then
+		p=$(cat $D/pid)
+		kill $p 2>/dev/null; usleep 300000
+		alive $p && kill -9 $p 2>/dev/null
+	fi
+	for p in $(pidof wpa_supplicant) $(pidof udhcpc); do kill $p 2>/dev/null; done
+	usleep 200000
+	for p in $(pidof wpa_supplicant) $(pidof udhcpc); do kill -9 $p 2>/dev/null; done
+	ifconfig $I 0.0.0.0 2>/dev/null
+}
+restore() { [ $TTY = 1 ] && stty echo 2>/dev/null; rm -f $D/conf; }
+trap 'restore; echo; echo "wjoin: interrupted"; exit 130' INT TERM HUP
+
+[ -d /sys/class/net/$I ] || { say "FAIL: no $I"; exit 2; }
+mkdir -p $D && chmod 700 $D || { echo "wjoin: cannot make $D"; exit 2; }
+
+case $MODE in
+down)
+	stop_all
+	rm -rf $D
+	say "down: wpa_supplicant and udhcpc stopped, address cleared ($I stays up; ifconfig $I down switches the chip off)"
+	exit 0 ;;
+status)
+	echo "wjoin: link: $(link)"
+	echo "wjoin: wpa_supplicant: $(pidof wpa_supplicant > /dev/null && echo running || echo not running); events: $(events)"
+	echo "wjoin: address: $(class "$(sed -n 's/^ip=//p' $D/lease 2>/dev/null)")"
+	exit 0 ;;
+esac
+
+for f in /bin/iw /bin/wpa_supplicant /bin/wifi-udhcpc; do
+	[ -x $f ] || { say "FAIL: no $f: the Wi-Fi initrd was not loaded, or was built without wpa_supplicant"; exit 2; }
+done
+
+# The name and the passphrase: from the terminal without echo, or from a pipe.
+if [ -t 0 ]; then TTY=1; stty -echo 2>/dev/null; fi
+[ $TTY = 1 ] && printf 'wjoin: network name (not shown): '
+IFS= read -r S
+[ $TTY = 1 ] && echo
+P=
+if [ $OPEN = 0 ]; then
+	[ $TTY = 1 ] && printf 'wjoin: passphrase (not shown; empty line = open network): '
+	IFS= read -r P
+	[ $TTY = 1 ] && echo
+fi
+[ $TTY = 1 ] && stty echo 2>/dev/null
+S=$(printf '%s' "$S" | tr -d '\r')
+P=$(printf '%s' "$P" | tr -d '\r')
+SL=$(printf '%s' "$S" | wc -c) PL=$(printf '%s' "$P" | wc -c)
+[ $SL -ge 1 ] && [ $SL -le 32 ] || { say "FAIL: the network name has $SL bytes (1 to 32)"; exit 2; }
+KIND=wpa-psk
+if [ $PL = 0 ]; then
+	KIND=open
+elif [ $PL = 64 ] && ! printf '%s' "$P" | grep -q '[^0-9A-Fa-f]'; then
+	KIND=wpa-psk-hex
+elif [ $PL -lt 8 ] || [ $PL -gt 63 ]; then
+	say "FAIL: the passphrase has $PL characters (8 to 63, or 64 hex digits)"; exit 2
+fi
+
+stop_all
+rm -f $D/log $D/lease $D/pid
+S0=$(cut -d. -f1 /proc/uptime)
+FL=$(cat /sys/class/net/$I/flags 2>/dev/null)
+if [ $((FL & 1)) = 0 ]; then
+	t0=$(now)
+	run 45 $D/up ifconfig $I up
+	say "up: rc=$RC in $(($(now) - t0)) ms"
+	[ $RC = 0 ] || { say "FAIL: ifconfig $I up failed${STUCK:+ ($STUCK)}"; exit 1; }
+fi
+irqs > $D/irq0
+ST=/sys/class/net/$I/statistics
+rx0=$(cat $ST/rx_packets 2>/dev/null) tx0=$(cat $ST/tx_packets 2>/dev/null)
+
+( umask 077
+  {
+	echo 'network={'
+	printf '\tssid=%s\n' "$(printf '%s' "$S" | hexdump -v -e '1/1 "%02x"')"
+	echo '	scan_ssid=1'
+	case $KIND in
+	open)		echo '	key_mgmt=NONE' ;;
+	wpa-psk)	echo '	key_mgmt=WPA-PSK'; printf '\tpsk="%s"\n' "$P" ;;
+	wpa-psk-hex)	echo '	key_mgmt=WPA-PSK'; printf '\tpsk=%s\n' "$P" ;;
+	esac
+	echo '}'
+  } > $D/conf )
+S= P=
+say "start: name of $SL bytes, $KIND, waiting up to $TMO s"
+t0=$(now)
+run 15 $D/start wpa_supplicant -B -t -i $I -D nl80211 -c $D/conf -f $D/log -P $D/pid
+SRC=$RC
+rm -f $D/conf
+if [ $SRC != 0 ]; then
+	say "FAIL: wpa_supplicant did not start: rc=$SRC${STUCK:+ ($STUCK)} $(grep -v '^$' $D/start | head -n 2 | tr '\n' ' ' | cut -c1-160)"
+	say "events: $(events)"
+	exit 1
+fi
+
+n=$((TMO * 10)) OK=0 WHY=
+while [ $n -gt 0 ]; do
+	if grep -q 'CTRL-EVENT-CONNECTED' $D/log 2>/dev/null; then OK=1; break; fi
+	# One failed handshake can be the access point's doing; wpa_supplicant tries again after about 10 s.
+	if [ "$(grep -c 'WRONG_KEY' $D/log 2>/dev/null)" -ge 2 ]; then WHY="the passphrase was not accepted (twice)"; break; fi
+	pidof wpa_supplicant > /dev/null || { WHY="wpa_supplicant ended"; break; }
+	usleep 100000
+	n=$((n - 1))
+done
+MS=$(($(now) - t0))
+say "events: $(events)"
+if [ $OK = 0 ]; then
+	[ -n "$WHY" ] || WHY="no connection in $TMO s"
+	grep -q 'WRONG_KEY' $D/log 2>/dev/null && [ $OK = 0 ] && case "$WHY" in *passphrase*) ;; *) WHY="$WHY (one handshake failed: passphrase?)" ;; esac
+	grep -q 'Trying to a' $D/log 2>/dev/null || WHY="$WHY (the network was never tried: wrong name, other band, out of range, or scans fail: run wscan)"
+	dmesg | awk -v t="$S0" '{ s = $0; sub(/^\[ */, "", s); if (s + 0 >= t + 0) print }' | grep -E 'dhd|wl_|CFG80211' |
+		grep -vi 'ssid\|Q20-INIT' | sed 's/\(\([0-9A-Fa-f]\{2\}:\)\{3\}\)[0-9A-Fa-f]\{2\}:[0-9A-Fa-f]\{2\}:[0-9A-Fa-f]\{2\}/\1xx:xx:xx/g' |
+		tail -n 6 | sed 's/^/wjoin: kernel: /'
+	say "FAIL: $WHY after $MS ms; link: $(link).  wjoin -d cleans up"
+	exit 1
+fi
+say "connected: in $MS ms; link: $(link)"
+
+# DHCP: one lease, then udhcpc ends (no renewal: this is a test of minutes).
+t0=$(now)
+run 30 $D/dhcp udhcpc -i $I -f -n -q -t 6 -T 3 -s /bin/wifi-udhcpc
+DRC=$RC
+IP=$(sed -n 's/^ip=//p' $D/lease 2>/dev/null)
+GW=$(sed -n 's/^router=//p' $D/lease 2>/dev/null | cut -d' ' -f1)
+say "dhcp: rc=$DRC in $(($(now) - t0)) ms, address: $(class "$IP"), netmask $(sed -n 's/^subnet=//p' $D/lease 2>/dev/null), router: $([ -n "$GW" ] && echo yes || echo no), name servers: $(sed -n 's/^dns=//p' $D/lease 2>/dev/null | wc -w)${STUCK:+ STOPPED ($STUCK)}"
+[ $V = 1 ] && echo "wjoin: (terminal only) address $IP router $GW dns $(sed -n 's/^dns=//p' $D/lease 2>/dev/null)"
+if [ $DRC != 0 ] || [ -z "$IP" ]; then
+	say "FAIL: connected, but no DHCP lease ($(grep -v '^$' $D/dhcp | tail -n 1 | cut -c1-80)); link: $(link)"
+	exit 1
+fi
+
+# ping <what> <address>: PINGOK=1 when at least one answer came
+ping1() {
+	run 15 $D/ping ping -c 4 -W 2 $2
+	PINGOK=0
+	grep -q ' [1-9][0-9]* packets received' $D/ping && PINGOK=1
+	say "ping $1: $(sed -n 's/^\([0-9]* packets transmitted, [0-9]* packets received\).*/\1/p' $D/ping)$(sed -n 's/^round-trip.*= /, ms min\/avg\/max /p' $D/ping)${STUCK:+ STOPPED ($STUCK)}"
+}
+RET=0
+if [ -n "$GW" ]; then
+	ping1 router $GW
+	[ $PINGOK = 1 ] || RET=1
+else
+	say "ping: the lease has no router"
+	RET=1
+fi
+if [ -n "$X" ]; then
+	ping1 "-x address" "$X"
+	[ $PINGOK = 1 ] || RET=1
+fi
+irqs > $D/irq1
+awk 'NR == FNR { b[$1] = $2; next }
+     { n = $1; c = $2; $1 = ""; $2 = ""; sub(/^ +/, "")
+       printf "irq %s (%s): +%d\n", n, $0, c - ((n in b) ? b[n] : 0) }' $D/irq0 $D/irq1 | while read -r l; do say "$l"; done
+say "counters: rx_packets +$(($(cat $ST/rx_packets) - rx0)) tx_packets +$(($(cat $ST/tx_packets) - tx0)) rx_errors $(cat $ST/rx_errors) tx_errors $(cat $ST/tx_errors); link: $(link)"
+rm -f $D/irq0 $D/irq1 $D/ping $D/dhcp $D/start $D/link $D/up
+trap - INT TERM HUP
+if [ $RET = 0 ]; then
+	say "PASS: joined ($KIND), DHCP lease, the router answers.  The link stays up; wjoin -d leaves"
+else
+	say "FAIL: joined and leased, but no answer to ping.  wjoin -s, wjoin -d"
+fi
+exit $RET

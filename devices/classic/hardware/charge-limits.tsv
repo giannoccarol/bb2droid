@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# Charger, battery-monitor and fuel-gauge limits of the BlackBerry Classic, as fields of the Linux 3.4
+# platform data the kernel board file fills in. origin: bb10 = the value BB10 runs this phone with;
+# bb10-register = the same limit rounded to what the charger register can hold; chosen = BB10 has no
+# counterpart and a conservative value was picked.
+struct	field	value	unit	origin
+pm8921_charger_platform_data	max_voltage	4350	mV	bb10
+pm8921_charger_platform_data	min_voltage	3400	mV	chosen
+pm8921_charger_platform_data	safe_current_ma	1250	mA	bb10
+pm8921_charger_platform_data	max_bat_chg_current	1075	mA	bb10-register
+pm8921_charger_platform_data	cool_temp	18	degC	bb10
+pm8921_charger_platform_data	warm_temp	42	degC	bb10
+pm8921_charger_platform_data	cool_bat_chg_current	425	mA	bb10-register
+pm8921_charger_platform_data	warm_bat_chg_current	425	mA	bb10-register
+pm8921_charger_platform_data	cool_bat_voltage	4350	mV	bb10
+pm8921_charger_platform_data	warm_bat_voltage	4000	mV	bb10
+pm8921_charger_platform_data	hysteresis_temp	3	degC	chosen
+pm8921_charger_platform_data	btc_override	1	bool	bb10
+pm8921_charger_platform_data	btc_override_cold_degc	6	degC	bb10
+pm8921_charger_platform_data	btc_override_hot_degc	53	degC	bb10
+pm8921_charger_platform_data	btc_delay_ms	10000	ms	chosen
+pm8921_charger_platform_data	btc_panic_if_cant_stop_chg	1	bool	chosen
+pm8921_charger_platform_data	cold_thr	PM_SMBC_BATT_TEMP_COLD_THR__HIGH	enum	bb10
+pm8921_charger_platform_data	hot_thr	PM_SMBC_BATT_TEMP_HOT_THR__LOW	enum	bb10
+pm8921_charger_platform_data	term_current	120	mA	bb10
+pm8921_charger_platform_data	resume_voltage_delta	60	mV	bb10
+pm8921_charger_platform_data	resume_charge_percent	99	%	chosen
+pm8921_charger_platform_data	safety_time	480	min	bb10
+pm8921_charger_platform_data	ttrkl_time	41	min	bb10
+pm8921_charger_platform_data	trkl_voltage	2800	mV	bb10
+pm8921_charger_platform_data	weak_voltage	2900	mV	bb10
+pm8921_charger_platform_data	trkl_current	50	mA	bb10
+pm8921_charger_platform_data	weak_current	0	mA	bb10
+pm8921_charger_platform_data	vin_min	4300	mV	bb10
+pm8921_charger_platform_data	usb_max_current	1500	mA	bb10
+pm8921_charger_platform_data	alarm_low_mv	3100	mV	bb10
+pm8921_charger_platform_data	alarm_high_mv	4400	mV	bb10
+pm8921_charger_platform_data	thermal_mitigation	{1075,1000,750,500}	mA	chosen
+pm8921_charger_platform_data	rconn_mohm	0	mOhm	chosen
+pm8921_charger_platform_data	update_time	60000	ms	bb10
+pm8921_charger_platform_data	stop_chg_upon_expiry	1	bool	chosen
+pm8921_charger_platform_data	has_dc_supply	0	bool	bb10
+pm8921-charger.c	VDD_MAX_INCREASE_MV	10	mV	bb10
+usb policy	SDP	500	mA	bb10
+usb policy	CDP	1500	mA	bb10
+usb policy	DCP	1500	mA	bb10
+usb policy	unknown	500	mA	bb10
+pm8921_bms_platform_data	r_sense_uohm	10000	uOhm	bb10
+pm8921_bms_platform_data	v_cutoff	3400	mV	bb10
+pm8921_bms_platform_data	max_voltage_uv	4324000	uV	bb10
+pm8921_bms_platform_data	chg_term_ua	125000	uA	bb10
+bms_battery_data	fcc	2515	mAh	bb10
+bms_battery_data	default_rbatt_mohm	168	mOhm	bb10
+max17042_platform_data	enable_por_init	false	bool	chosen
+max17042_platform_data	enable_current_sense	true	bool	bb10
+max17042_platform_data	r_sns	10000	uOhm	bb10
+max17047 registers	DesignCap/FullCAP/FullCapNom	0x1374	raw	bb10
+max17047 registers	ICHGTerm	0x0320	raw	bb10
+max17047 registers	V_empty (0x3A)	0xAA56	raw	bb10
+max17047 registers	CONFIG	0x2100	raw	bb10
+shutdown	low battery voltage	3400	mV	bb10
+thermal	battery shutdown temperature	70	degC	chosen
+thermal	battery charge-stop temperature	53	degC	bb10
+adc	batt_therm map	replace adcmap_btm_threshold[]	-	bb10

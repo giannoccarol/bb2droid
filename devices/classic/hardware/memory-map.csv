@@ -1,0 +1,21 @@
+start,end,size_mib,kind,name,linux
+0x80000000,0x801fffff,2.0,keep,smem (shared memory with the modem processors),
+0x80200000,0x8029eac3,0.62,keep,boot records left by the boot ROM and boot loader for BB10,
+0x8029eac4,0x81cc4fff,26.15,keep,BB10 startup program and boot image,
+0x81cc5000,0x86432fff,71.43,sysram,sysram,
+0x86433000,0x883fffff,31.8,keep,unnamed (not in the BB10 map),
+0x88400000,0x8d3fffff,80.0,keep,q6_memory_hole (modem software),
+0x8d400000,0x8d9fffff,6.0,keep,q6_fw (modem firmware),
+0x8da00000,0x8ebfffff,18.0,keep,lpass (audio DSP),
+0x8ec00000,0x8f6fffff,11.0,sysram,sysram,
+0x8f700000,0x8f7fffff,1.0,keep,tz (TrustZone),
+0x8f800000,0x8fafffff,3.0,sysram,sysram,
+0x8fb00000,0x8fdfffff,3.0,keep,efs (modem file system buffer),
+0x8fe00000,0x8fffffff,2.0,sysram,sysram,
+0x90000000,0xbf0fffff,753.0,sysram,sysram,bank 1
+0xbf100000,0xbf1f5fff,0.96,sysram,sysram tail,
+0xbf1f6000,0xbf1f6fff,0.0,keep,reset_info,
+0xbf1f7000,0xbfff6fff,14.0,trace,preservedmem (survives a reset),
+0xbfff7000,0xbfffefff,0.03,keep,inactive_ringbuffer and ringbuffer,
+0xbffff000,0xbfffffff,0.0,keep,ramdump,
+0xc0000000,0xffffffff,1024.0,sysram,sysram,bank 2

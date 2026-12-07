@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# Upstream source pins, read by build-iw.sh and build-wpa.sh (sh syntax).
+# A download whose sha256 differs stops the build.
+#   iw 4.9        ISC licence
+#   libnl 3.2.25  LGPL-2.1
+IW_URL=https://mirrors.edge.kernel.org/pub/software/network/iw/iw-4.9.tar.xz
+IW_SHA256=324cc805fad52cba2c16b9ab569906889fb645cc962aac4cfda1db85d2de97ce
+LIBNL_URL=https://github.com/thom311/libnl/releases/download/libnl3_2_25/libnl-3.2.25.tar.gz
+LIBNL_SHA256=8beb7590674957b931de6b7f81c530b85dc7c1ad8fbda015398bc1e8d1ce8ec5

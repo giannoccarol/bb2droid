@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright The bb2droid Authors -->
+<!-- White chip with four pins a side and a green sensor dot, inside the 66 dp safe zone of the 108 dp adaptive icon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- pins: top, bottom, left, right -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M43.5,31h3v7h-3z M49.5,31h3v7h-3z M55.5,31h3v7h-3z M61.5,31h3v7h-3z
+                          M43.5,70h3v7h-3z M49.5,70h3v7h-3z M55.5,70h3v7h-3z M61.5,70h3v7h-3z
+                          M31,43.5h7v3h-7z M31,49.5h7v3h-7z M31,55.5h7v3h-7z M31,61.5h7v3h-7z
+                          M70,43.5h7v3h-7z M70,49.5h7v3h-7z M70,55.5h7v3h-7z M70,61.5h7v3h-7z" />
+    <!-- chip body -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M42,38h24a4,4 0,0 1,4 4v24a4,4 0,0 1,-4 4h-24a4,4 0,0 1,-4 -4v-24a4,4 0,0 1,4 -4z" />
+    <!-- sensor: green ring and dot -->
+    <path
+        android:fillColor="#FF2E7D32"
+        android:pathData="M54,44a10,10 0,1 1,0 20a10,10 0,1 1,0 -20z M54,47.5a6.5,6.5 0,1 0,0 13a6.5,6.5 0,1 0,0 -13z" />
+    <path
+        android:fillColor="#FF2E7D32"
+        android:pathData="M54,51a3,3 0,1 1,0 6a3,3 0,1 1,0 -6z" />
+</vector>

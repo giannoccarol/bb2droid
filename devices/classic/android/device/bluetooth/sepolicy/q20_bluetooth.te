@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): policy for Bluetooth only. BoardConfig.mk adds it only with Q20_WITH_BLUETOOTH=true.
+# The phone runs permissive for now. This file lists, ahead of time, the allow rules an enforcing policy will need
+# (not yet confirmed against avc denials on the phone).
+
+# --- Bluetooth HAL (android.hardware.bluetooth@1.0-service, hal_bluetooth_default) -----------------
+# Already allowed: hci_attach_dev rw, sysfs_bluetooth_writable rw, read/write of bluetooth_prop and
+# exported_bluetooth_prop (system/sepolicy public/hal_bluetooth.te), read/write of /data/vendor/bluetooth
+# (bluetooth_data_file; device/qcom/sepolicy-legacy legacy-common/hal_bluetooth_default.te),
+# /vendor/etc/bluetooth/bt_vendor.conf (vendor_configs_file, public/domain.te).
+# Missing: the patch file /vendor/firmware/BCM4334B0.hcd (the legacy qcom policy labels it firmware_file).
+r_dir_file(hal_bluetooth_default, firmware_file)
+
+# --- init (vendor_init): the chown/chmod of init.q20.bluetooth.rc ------------------------------------
+# sysfs_bluetooth_writable is an fs_type, so vendor_init may already setattr it (public/vendor_init.te).
+# For character devices nothing but kmsg is allowed (same file). This line can go if it is replaced by a ueventd rule
+# (/dev/ttyHSL1 0660 bluetooth bluetooth).
+allow vendor_init hci_attach_dev:chr_file { getattr setattr };
+
+# --- Address file script /vendor/bin/q20-bt-addr.sh ------------------------------------------------
+type q20_bt_addr, domain;
+type q20_bt_addr_exec, exec_type, vendor_file_type, file_type;
+init_daemon_domain(q20_bt_addr)
+
+# #!/vendor/bin/sh and the vendor toybox/toolbox (getprop log od tr cut head printf mv chmod rm). PATH is /vendor/bin only.
+allow q20_bt_addr q20_bt_addr_exec:file r_file_perms;
+allow q20_bt_addr { vendor_shell_exec vendor_toolbox_exec }:file rx_file_perms;
+# The command-line address ro.boot.btmacaddr (bluetooth_prop, system/sepolicy private/property_contexts)
+get_prop(q20_bt_addr, bluetooth_prop)
+# /data/vendor/bluetooth/bdaddr, bdaddr.local. Security weakening: a vendor domain writes a core data type (bluetooth_data_file).
+# It is the same weakening as hal_bluetooth_default of the legacy qcom policy, and BoardConfig.mk has the neverallow checks off.
+allow q20_bt_addr bluetooth_data_file:dir rw_dir_perms;
+allow q20_bt_addr bluetooth_data_file:file create_file_perms;

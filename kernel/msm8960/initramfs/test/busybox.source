@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# The busybox of the test initramfs.  Read by container-build.sh (sh variable assignments).
+# Source: Ubuntu 16.04 (xenial-updates, main) busybox-static 1:1.22.0-15ubuntu1.4, armhf.
+#   Statically linked (glibc 2.23), ARMv7-A Thumb-2 VFPv3; the ELF note asks for kernel 3.2.0
+#   or later.  It is a package of the same distribution as the build image (Ubuntu 16.04).
+#   `apt-get download --print-uris busybox-static:armhf` in that image gives the address
+#   below and the size 694006.
+BUSYBOX_DEB_URL=http://ports.ubuntu.com/ubuntu-ports/pool/main/b/busybox/busybox-static_1.22.0-15ubuntu1.4_armhf.deb
+BUSYBOX_DEB_NAME=busybox-static_1.22.0-15ubuntu1.4_armhf.deb
+BUSYBOX_DEB_SHA256=30dffec31f85640af1d36718bc15b3b08c02fed3d42f5b59a31e446af98fa4aa
+# ./bin/busybox inside the package (1,119,004 bytes)
+BUSYBOX_BIN_SHA256=fd2c4401db5eae86eefafb4649682ed881c6665bfcb745eeefb2143985e231f5

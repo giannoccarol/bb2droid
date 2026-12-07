@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] staging: android: persistent_ram: ioremap buffers outside
+ kernel memory
+
+persistent_ram_buffer_map() vmap()s struct pages, so the buffer has to be
+inside memory the kernel owns.  On the BlackBerry Classic the RAM console
+lives in a region the previous OS (BB10) preserves across a reset and that
+is deliberately not passed to Linux in ATAG_MEM.  Fall back to ioremap()
+when the address has no struct page.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ drivers/staging/android/persistent_ram.c | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/drivers/staging/android/persistent_ram.c b/drivers/staging/android/persistent_ram.c
+index 07b1679..74ec491 100644
+--- a/drivers/staging/android/persistent_ram.c
++++ b/drivers/staging/android/persistent_ram.c
+@@ -334,6 +334,20 @@ static int persistent_ram_buffer_map(phys_addr_t start, phys_addr_t size,
+ 	page_start = start - offset_in_page(start);
+ 	page_count = DIV_ROUND_UP(size + offset_in_page(start), PAGE_SIZE);
+ 
++	if (!pfn_valid(page_start >> PAGE_SHIFT)) {
++		/*
++		 * Not memory the kernel owns (e.g. a region preserved by the
++		 * previous OS): there are no struct pages to vmap().
++		 */
++		prz->vaddr = ioremap(page_start, page_count * PAGE_SIZE);
++		if (!prz->vaddr) {
++			pr_err("%s: Failed to ioremap %u pages\n", __func__,
++				page_count);
++			return -ENOMEM;
++		}
++		goto mapped;
++	}
++
+ 	prot = pgprot_noncached(PAGE_KERNEL);
+ 
+ 	pages = kmalloc(sizeof(struct page *) * page_count, GFP_KERNEL);
+@@ -354,6 +368,7 @@ static int persistent_ram_buffer_map(phys_addr_t start, phys_addr_t size,
+ 		return -ENOMEM;
+ 	}
+ 
++mapped:
+ 	prz->buffer = prz->vaddr + offset_in_page(start);
+ 	prz->buffer_size = size - sizeof(struct persistent_ram_buffer);
+ 

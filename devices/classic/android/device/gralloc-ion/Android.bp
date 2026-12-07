@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright The bb2droid Authors
+// BlackBerry Classic (Q20) — gralloc.q20ion: ION system-heap buffers + the buffer handle of the msm8960 display HAL
+// + copy to q20fb
+//
+// The Adreno 225 user-space driver (eglsubAndroid.so) reads the gralloc handle directly, so the handle layout is
+// that of hardware/qcom-caf/msm8960/display/libgralloc. The only kernel facility used is the system heap of /dev/ion.
+// Selected with ro.hardware.gralloc=q20ion (init.classic.rc sets it when androidboot.q20.gfx=adreno|sw-ion).
+// Without the property hw_get_module picks gralloc.classic (ashmem) through ro.hardware (= classic).
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+cc_library_headers {
+    name: "q20_gralloc_ion_headers",
+    vendor: true,
+    export_include_dirs: ["."],
+}
+
+cc_library_shared {
+    name: "gralloc.q20ion",
+    vendor: true,
+    relative_install_path: "hw",
+    srcs: [
+        "framebuffer.cpp",
+        "gralloc.cpp",
+    ],
+    header_libs: ["libhardware_headers"],
+    shared_libs: [
+        "libcutils",
+        "liblog",
+    ],
+    cflags: [
+        "-DLOG_TAG=\"gralloc.q20ion\"",
+        "-Wall",
+        "-Wno-missing-field-initializers",
+        "-Wno-unused-parameter",
+    ],
+}

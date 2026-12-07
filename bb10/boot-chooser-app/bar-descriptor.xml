@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright The bb2droid Authors -->
+<qnx xmlns="http://www.qnx.com/schemas/application/1.0">
+  <id>org.bb2droid.bootchooser</id>
+  <name>Boot Chooser</name>
+  <description>Switch from BB10 to Android, follow every step, and choose what starts at boot.</description>
+  <versionNumber>1.2.0</versionNumber>
+  <buildId>3</buildId>
+  <author>bb2droid</author>
+  <platformArchitecture>armle-v7</platformArchitecture>
+  <initialWindow><systemChrome>none</systemChrome></initialWindow>
+  <icon><image>icon.png</image></icon>
+  <asset path="boot-chooser-app" entry="true" type="Qnx/Elf">boot-chooser-app</asset>
+  <asset path="icon.png">icon.png</asset>
+  <asset path="FONT-LICENSE.txt">FONT-LICENSE.txt</asset>
+  <permission system="true">run_native</permission>
+</qnx>

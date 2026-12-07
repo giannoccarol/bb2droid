@@ -1,0 +1,694 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): init.classic.rc
+# Installed as /vendor/etc/init/hw/init.classic.rc (init loads it when androidboot.hardware=classic)
+#
+# Modelled on: followmsi/android_device_asus_flo@309119c1 rootdir/etc/init.flo.rc,
+#              Khalvat-M/device_samsung_msm8974-common@8c8985f3 rootdir/etc/init.qcom.rc
+# Some sysfs paths are the usual ones of the 3.4 CAF drivers and belong to drivers the Q20 kernel
+# does not have yet; a write to a missing node only logs an error.
+#
+
+import /vendor/etc/init/hw/init.classic.usb.rc
+
+# ---------------------------------------------------------------------------------------------------
+# Boot-time choices. All are made on the kernel command line with androidboot.q20.* (no image has to
+# be rebuilt). Without a value the normal behaviour applies.
+#   androidboot.q20.data=sd|ram     where userdata lives. sd (default) = card p4 (ext4), ram = tmpfs
+#                                   (nothing is written to the card; lost at reboot)
+#   androidboot.q20.headless=1      boot without a display: surfaceflinger, composer and allocator
+#                                   are not started. 0 or absent is a boot with a display; the
+#                                   kernel command line must then have q20_fb=takeover for
+#                                   /dev/graphics/fb0 to exist, or the composer service keeps dying
+#   androidboot.q20.fb_ms=<ms>      period at which q20fb pushes frames to the panel (kernel default
+#                                   100, minimum 20). Untouched when absent
+#   androidboot.q20.logkmsg=1       copy selected logcat tags to /dev/kmsg (→ ram_console)
+#   androidboot.q20.usb=acm         a root shell on a CDC ACM serial port instead of adb
+#                                   (init.classic.usb.rc)
+#   androidboot.q20.bootanim=1      turn the boot animation on. Off by default
+#                                   (debug.sf.nobootanimation=1 in gfx-sw.prop): drawn by
+#                                   SwiftShader on a single core (nosmp) it used the whole core and
+#                                   delayed the boot by more than five minutes
+#   androidboot.q20.fps=<10..60>    vsync rate given to SurfaceFlinger and apps (debug.q20.fb.fps).
+#                                   Default 15 (gfx-sw.prop), 60 with androidboot.q20.gfx=adreno
+#                                   ("Per-frame refresh" below)
+#   androidboot.q20.zvnice=<nice>   nice value of zygote's JIT pool thread
+#                                   (-Xjitzygotepthreadpriority). Default 0; the AOSP value is 19.
+#                                   zygote forks system_server only after this thread has verified
+#                                   the classes of the mainline modules
+#   androidboot.q20.anim=1          leave the window, transition and animator scales alone. By
+#                                   default all three are set to 0 after boot
+#   androidboot.q20.density=<dpi>   display density. Default 240 (ro.sf.lcd_density in vendor.prop);
+#                                   overridden through qemu.sf.lcd_density
+#   androidboot.q20.stayon=0|keep   0 = put the stay-awake settings back to the AOSP defaults,
+#                                   keep = leave them alone. The default (1) sets, after boot,
+#                                   stay_on_while_plugged_in=7 and screen_off_timeout to the maximum
+#                                   and sends WAKEUP. Shell commands are in /vendor/bin/q20-boot.sh
+#   androidboot.q20.suw=run         do not skip the LineageOS setup wizard. The default (skip) skips
+#                                   it after boot
+#   androidboot.q20.wdtguard=0      turn off the clean reboot shortly before q20_wdt_max. The
+#                                   default (1) runs only when /data is on the card
+#   androidboot.q20.mkfs=fsmgr      format a blank p4 the AOSP way (fs_mgr formattable, with
+#                                   BLKDISCARD). By default (nodiscard) "q20-boot.sh data-prep"
+#                                   formats it without BLKDISCARD
+#   With data=sd, when /data cannot be mounted the boot falls back to tmpfs
+#   ("q20-boot.sh data-check", vendor.q20.data_state)
+#   androidboot.q20.suspend=allow   do not take the Android-side wake lock that prevents suspend. By
+#                                   default (never) init writes q20_android_no_suspend to
+#                                   /sys/power/wake_lock and holds it for good
+#   androidboot.q20.pwrkey=sleep    give the power key its normal behaviour (short press = screen
+#                                   off). By default it only wakes (KEYCODE_WAKEUP)
+#   androidboot.q20.acmguard=0      turn off the watcher that restores the ACM gadget configuration
+#                                   (q20-acm-guard). It runs only with usb=acm
+#   androidboot.q20.wifimac=fw      leave the Wi-Fi address as the firmware reports it (the shared
+#                                   placeholder address of the NVRAM file; for testing). By default
+#                                   (local) a locally administered address made once in /data is
+#                                   used ("q20-boot.sh wifi-mac"). androidboot.wifimacaddr= on the
+#                                   kernel command line wins over both (the kernel applies it)
+#   androidboot.q20.gfx=sw|sw-ion|adreno   graphics path. Absent or sw: SwiftShader + gralloc.classic.
+#                                   sw-ion  = SwiftShader + gralloc.q20ion (ION system heap, msm8960
+#                                             handles): changes the gralloc only
+#                                   adreno  = Adreno 225 blobs + gralloc.q20ion. The kernel command
+#                                             line must have q20_gpu=kgsl kgsl.mmutype=gpummu for
+#                                             /dev/kgsl-3d0 and /dev/ion to exist, or surfaceflinger
+#                                             keeps dying
+#   androidboot.q20.gltest=1        run /vendor/bin/q20-gltest -k once during boot (early-boot,
+#                                   before SurfaceFlinger). Its result line "Q20-GLTEST RESULT: …"
+#                                   goes to logcat and /dev/kmsg (→ ram_console)
+#   androidboot.q20.navbar=1        show the on-screen navigation bar. Off by default
+#                                   (qemu.hw.mainkeys=1 in vendor.prop). For when the physical keys
+#                                   do not respond; at run time FORCE_SHOW_NAVBAR does the same
+# ---------------------------------------------------------------------------------------------------
+on early-init
+    mount debugfs debugfs /sys/kernel/debug
+    chmod 0755 /sys/kernel/debug
+
+    # sd when ro.boot.q20.data is absent. The two late-fs actions branch on this copy (an init
+    # property condition cannot express "not set").
+    setprop vendor.q20.data ${ro.boot.q20.data:-sd}
+    # How a blank p4 is formatted. The default nodiscard = "q20-boot.sh data-prep" formats with
+    # mke2fs -E nodiscard. fsmgr = the AOSP path (formattable of fs_mgr; mke2fs issues BLKDISCARD
+    # over all of p4). See the late-fs section below.
+    setprop vendor.q20.mkfs ${ro.boot.q20.mkfs:-nodiscard}
+    # For the same reason headless gets a copy with the default filled in (absent = 0 = with display).
+    setprop vendor.q20.headless ${ro.boot.q20.headless:-0}
+    # Graphics path (sw when absent). The "Graphics path switch" actions below branch on
+    # ro.boot.q20.gfx; this copy is for display and for the init-stage actions.
+    setprop vendor.q20.gfx ${ro.boot.q20.gfx:-sw}
+    # Whether the animation scales are set to 0 after boot (0 = they are). See q20-anim-off below.
+    setprop vendor.q20.anim ${ro.boot.q20.anim:-0}
+    # Stay awake (1 = stay on, 0 = revert, anything else = leave alone), setup wizard (skip = skip
+    # it), clean reboot before the watchdog deadline.
+    setprop vendor.q20.stayon ${ro.boot.q20.stayon:-1}
+    setprop vendor.q20.suw ${ro.boot.q20.suw:-skip}
+    setprop vendor.q20.wdtguard ${ro.boot.q20.wdtguard:-1}
+    # Suspend prevention (never = prevent), ACM gadget watcher (1 = run). See the "on init" action
+    # below and q20-acm-guard.
+    setprop vendor.q20.suspend ${ro.boot.q20.suspend:-never}
+    setprop vendor.q20.acmguard ${ro.boot.q20.acmguard:-1}
+    # Priority of zygote's JIT pool thread. AOSP runs it at nice 19 (art/runtime/jit/jit.h,
+    # kJitZygotePoolThreadPthreadDefaultPriority). zygote's PreZygoteFork (jit.cc Jit::PreZygoteFork
+    # → the join in ThreadPool::DeleteThreads) waits until the ZygoteVerificationTask of that thread
+    # has verified every boot class path class outside the boot image (the mainline APEX jars).
+    # On one core, nice 19 loses to the other boot work and the system_server fork is minutes late
+    # (measured: 43 s → 343 s).
+    # AndroidRuntime passes dalvik.vm.extra-opts on as runtime options (AndroidRuntime.cpp).
+    setprop dalvik.vm.extra-opts -Xjitzygotepthreadpriority:${ro.boot.q20.zvnice:-0}
+
+    # A microSD card is not a rotating medium. The scheduler is deadline, which puts reads ahead of
+    # writes: noop queues an app's reads (page faults) behind the large writes of dex2oat and Play
+    # installs. 3.4 has no BLK_CGROUP, so Android's LowIoPriority (blkio) has no effect.
+    # Read-ahead is 512 KiB during boot and 128 KiB afterwards (see the I/O section below).
+    # The kernel configuration has CONFIG_IOSCHED_DEADLINE=y (default noop). On a kernel without it
+    # only this line fails and noop stays.
+    write /sys/block/mmcblk0/queue/scheduler deadline
+    write /sys/block/mmcblk0/bdi/read_ahead_kb 512
+
+    # [Optional, a guess, untested] 12L creates process groups as uid_*/pid_* under the cgroup v2
+    # root (/sys/fs/cgroup). 3.4 has no cgroup2, so createProcessGroup and killProcessGroup fail and
+    # only log (system/core/libprocessgroup/processgroup.cpp; init and zygote do not treat this as
+    # fatal in 12L). Mounting a v1 hierarchy without controllers at the same path would make the
+    # uid/pid directories and writes to cgroup.procs work, which could bring group kill back. Try it
+    # if child processes are seen to survive after their app has exited.
+    #mount cgroup none /sys/fs/cgroup none,name=q20procgroup
+    #chown system system /sys/fs/cgroup
+    #chmod 0755 /sys/fs/cgroup
+
+# Display density (optional). Set before SurfaceFlinger and zygote (DisplayMetrics.DENSITY_DEVICE)
+# start. ro.sf.lcd_density is a ro. property already set by build.prop and cannot be changed here;
+# both read qemu.sf.lcd_density first
+# (frameworks/base/core/java/android/util/DisplayMetrics.java getDeviceDensity, SurfaceFlinger.cpp).
+on early-init && property:ro.boot.q20.density=*
+    setprop qemu.sf.lcd_density ${ro.boot.q20.density}
+
+# Navigation bar (optional). Override qemu.hw.mainkeys before system_server (DisplayPolicy) and
+# SystemUI start. vendor/build.prop is read before this action (qemu.* is not ro. and can be
+# overridden).
+on early-init && property:ro.boot.q20.navbar=1
+    setprop qemu.hw.mainkeys 0
+
+# Suspend prevention (Android side). This kernel does not support system suspend: once entered, the
+# watchdog is no longer petted and the USB shell freezes.
+# Android 12L enables autosuspend when the screen turns off (PowerManagerService → libsuspend →
+# ISystemSuspend.enableAutosuspend). The suspend thread (initAutosuspend in
+# system/hardware/interfaces/suspend/1.0/default/SystemSuspend.cpp) reads /sys/power/wakeup_count,
+# writes the value back, then writes "mem" to /sys/power/state. The read of wakeup_count does not
+# return while any wakeup source is held (kernel drivers/base/power/wakeup.c pm_get_wakeup_count,
+# block=true). Writing a name to /sys/power/wake_lock creates a wakeup source that is held until it
+# is released (CONFIG_PM_WAKELOCKS=y, kernel/power/wakelock.c pm_wake_lock → __pm_stay_awake). So
+# the suspend thread stays blocked in the read and never writes "mem".
+# With the screen off (Asleep), processes are not frozen and kernel timers and USB keep running.
+# Property conditions are evaluated when the trigger fires. This uses the copy made in early-init,
+# so it sits on the init trigger (still long before system_server).
+# To release at run time: echo q20_android_no_suspend > /sys/power/wake_unlock
+# The kernel has a separate mechanism with the same purpose (CONFIG_Q20_STAY_AWAKE, command line
+# q20_suspend=allow). Either one alone prevents suspend.
+on init && property:vendor.q20.suspend=never
+    write /sys/power/wake_lock q20_android_no_suspend
+
+on init
+    # On a kernel with no input device at all, ueventd never has a reason to create /dev/input.
+    # Without the directory, EventHub in system_server dies with LOG_ALWAYS_FATAL in
+    # inotify_add_watch ('Could not register INotify for /dev/input'). The kernel configuration has
+    # INPUT, INPUT_EVDEV and INPUT_UINPUT; when devices appear, ueventd creates their nodes here.
+    mkdir /dev/input 0755 root input
+
+    # eBPF is turned off (ro.kernel.ebpf.supported=false) in system.prop and vendor.prop.
+    # build.prop is read when init initialises properties, so bpfloader and netd see the value in
+    # time. [flo] sets it here with setprop (init.flo.rc). A ro. property can be written only once,
+    # so having both would only add an error to the log.
+
+    symlink /sdcard /mnt/sdcard
+    symlink /sdcard /storage/sdcard0
+
+on fs
+    mount_all /vendor/etc/fstab.classic --early
+
+# TODO: to show the boot animation before /data is mounted, start these in late-fs as [flo] does:
+#   start vendor.configstore-hal / start vendor.gralloc-2-0 / start surfaceflinger / start bootanim
+#   wait_for_prop hwservicemanager.ready true
+
+# userdata = card p4 (default). The kernel command line must have q20_sd=rw (without it the card is
+# read-only).
+# First boot: p4 is formatted when its first 4 KiB are all zero.
+#   Default (vendor.q20.mkfs=nodiscard): before mount_all, "q20-boot.sh data-prep" formats with
+#     mke2fs -t ext4 -b 4096 -E nodiscard + e2fsdroid (the commands of fs_mgr, plus nodiscard).
+#     SD erase (BLKDISCARD) has never been exercised on this board. system and vendor are on the
+#     same card, so a stuck erase would stop all of Android. Hence the default without erase.
+#   androidboot.q20.mkfs=fsmgr: the AOSP path (fs_mgr.cpp partition_wiped → fs_mgr_format.cpp,
+#     BLKDISCARD over all of p4).
+# Actions of the same late-fs trigger run in file order. This action must stay above the mount_all
+# below.
+on late-fs && property:vendor.q20.data=sd && property:vendor.q20.mkfs=nodiscard
+    exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh data-prep
+
+# Fallback to RAM. When mount_all cannot mount /data (card read-only, p4 damaged, format failed, no
+# device), init would otherwise try to reboot into recovery and hang because there is no misc
+# partition (builtins.cpp reboot_into_recovery), or, with no device, go on booting without /data (on
+# the empty read-only directory of system). data-check verifies /data and, if it is missing, mounts
+# the same tmpfs as data=ram. The data of that boot is lost at reboot. vendor.q20.data_state tells
+# which case applies:
+#   sd = card p4; ram-fallback = fell back to tmpfs (init had already raised nonencrypted);
+#   ram-fallback-trigger = fell back to tmpfs and init had not raised nonencrypted (mount_all
+#   failed), so the action below raises it instead.
+# init carries on with the next command of an action even when mount_all returns an error.
+on late-fs && property:vendor.q20.data=sd
+    mount_all /vendor/etc/fstab.classic --late
+    exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh data-check
+
+# The condition of zygote-start (ro.crypto.state=unsupported) has been set by data-check inside
+# late-fs. class_start main and late_start are in "on nonencrypted" of init.rc. This value is not
+# set when init has already raised nonencrypted.
+on property:vendor.q20.data_state=ram-fallback-trigger
+    trigger nonencrypted
+
+# userdata = RAM (test configuration). Nothing is written to the card; lost at reboot.
+# The tmpfs of 3.4 does not accept user.* extended attributes, which makes 12L wipe the data of
+# user 0 on every boot. The kernel option CONFIG_Q20_TMPFS_USER_XATTR (a patch in the kernel patch
+# set) is needed to reach the launcher. On the card's ext4 (data=sd) the option is not needed
+# (CONFIG_EXT4_FS_XATTR=y).
+on late-fs && property:vendor.q20.data=ram
+    mount tmpfs tmpfs /data nosuid nodev noatime mode=0771,uid=1000,gid=1000,size=640m
+    mount_all /vendor/etc/fstab.classic.ram --late
+
+# ---------------------------------------------------------------------------------------------------
+# Graphics path switch. One vendor image, chosen at boot. system.img stays the same.
+#
+# gralloc: hw_get_module("gralloc") looks at ro.hardware.gralloc before ro.hardware (= classic)
+# (hardware/libhardware/hardware.c). No build.prop has this property, so init can set it once.
+# Unset, the module is gralloc.classic (ashmem); set, it is gralloc.q20ion (ION, msm8960 handles).
+#
+# EGL: the 12L Loader looks at ro.hardware.egl only (frameworks/native/opengl/libs/EGL/Loader.cpp;
+# 12L has no run-time switch property such as persist.graphics.egl). Its value is the swiftshader of
+# /vendor/build.prop, and being ro. it cannot be changed from an rc file (the vendor value overrides
+# the adreno of /system/build.prop). So the name stays and the files are swapped: the _adreno.so
+# files of the same directory are bind-mounted over
+# /vendor/lib/egl/lib{EGL,GLESv1_CM,GLESv2}_swiftshader.so.
+# The blobs find each other by the absolute path /vendor/lib/egl/…_adreno.so and by SONAME; a
+# bind-mounted file has the same device and inode as the original, so the linker treats the two as
+# one library (loaded once).
+# vendor is a first_stage_mount and is mounted by post-fs; the processes that open EGL
+# (surfaceflinger, zygote) start later.
+# The log shows the driver name swiftshader, but the vendor in "EGL information" must be Qualcomm.
+on early-init && property:ro.boot.q20.gfx=adreno
+    setprop ro.hardware.gralloc q20ion
+
+on early-init && property:ro.boot.q20.gfx=sw-ion
+    setprop ro.hardware.gralloc q20ion
+
+# Per-path properties of HWUI and zygote.
+#
+# ro.config.avoid_gfx_accel: when true, ActivityManager.isHighEndGfx() is false. The windows of
+#   system_server are drawn in software (ThreadedRenderer.java initForSystemProcess) and apps drop
+#   their EGL context at TRIM_MEMORY_MODERATE (WindowManagerGlobal.java). On the SwiftShader paths
+#   (sw, sw-ion) it is true; on adreno it is not set (= false).
+#   A ro. property is set only once (property_service.cpp). All build.prop files are read before
+#   the rc files (init.cpp: PropertyInit, then LoadBootScripts), so a value in gfx-sw.prop could not
+#   be changed here. It is therefore absent from gfx-sw.prop and set here (like ro.hardware.gralloc
+#   above).
+#   The path is told apart by vendor.q20.gfx (the copy with the default sw filled in at early-init).
+#   That copy is set inside an early-init action, so it cannot serve as a condition of the same
+#   early-init (conditions are checked all at once when the trigger is dequeued:
+#   action_manager.cpp). It is used one stage later, at init (as with vendor.q20.suspend). zygote
+#   starts after that, at zygote-start.
+#   If the command-line value is none of sw, sw-ion, adreno, no action matches (make-atags.py, which
+#   builds the boot parameters, rejects such values).
+#
+# ro.zygote.disable_gl_preload: when true, zygote does not preload the EGL driver (ZygoteInit.java).
+#   It is not in vendor. A ramdisk may carry it as true in /adb_debug.prop; that file is read after
+#   every build.prop and wins (property_service.cpp), so with such a ramdisk it is true on every
+#   path and the lines below fail harmlessly with "Read-only property was already set" (the value is
+#   the same).
+#   With a ramdisk that lacks the line, true is set on sw and sw-ion only and adreno leaves it
+#   empty, so zygote preloads the Adreno blobs. If the blobs keep /dev/kgsl-3d0 open at that point,
+#   zygote dies at its first fork (the descriptor is not on the allow list: fd_utils.cpp). In that
+#   case use a ramdisk that sets the property.
+on init && property:vendor.q20.gfx=sw
+    setprop ro.config.avoid_gfx_accel true
+    setprop ro.zygote.disable_gl_preload true
+
+on init && property:vendor.q20.gfx=sw-ion
+    setprop ro.config.avoid_gfx_accel true
+    setprop ro.zygote.disable_gl_preload true
+
+# debug.hwui.use_buffer_age: the false of gfx-sw.prop is overridden with true on adreno only.
+#   The present blobs (Adreno 225, V@45.0) offer neither EGL_EXT_buffer_age nor
+#   EGL_KHR_partial_update. HWUI then chooses the Preserved swap behaviour whatever this value is
+#   (EglManager.cpp). If the blobs or the EGL wrapper change and the extension appears, BufferAge is
+#   used from then on.
+#   The value that really changes the swap behaviour is debug.hwui.use_partial_updates=false
+#   (Discard: the whole window is redrawn), set at run time.
+on init && property:ro.boot.q20.gfx=adreno
+    setprop debug.hwui.use_buffer_age true
+
+on post-fs && property:ro.boot.q20.gfx=adreno
+    mount none /vendor/lib/egl/libEGL_adreno.so /vendor/lib/egl/libEGL_swiftshader.so bind
+    mount none /vendor/lib/egl/libGLESv1_CM_adreno.so /vendor/lib/egl/libGLESv1_CM_swiftshader.so bind
+    mount none /vendor/lib/egl/libGLESv2_adreno.so /vendor/lib/egl/libGLESv2_swiftshader.so bind
+    setprop vendor.q20.gfx.bound adreno
+
+# Run the GL driver test tool once during boot (optional). It opens the driver by path, so it tests
+# the Adreno blobs whatever the switch above says.
+# early-boot: the /dev nodes and logd exist; surfaceflinger and zygote do not yet. -k: also write
+# each line to /dev/kmsg.
+# userdebug only (seclabel su).
+service q20-gltest /vendor/bin/q20-gltest -k -t 120
+    disabled
+    oneshot
+    user root
+    group root graphics
+    seclabel u:r:su:s0
+
+on early-boot && property:ro.boot.q20.gltest=1
+    start q20-gltest
+
+# Normal power key behaviour (optional). The default layout
+# (/vendor/usr/keylayout/pmic8xxx_pwrkey.kl) maps it to KEYCODE_WAKEUP.
+# The file is swapped before system_server (EventHub) reads the key layouts. vendor is read-only, so
+# the replacement is bind-mounted over the file.
+on post-fs && property:ro.boot.q20.pwrkey=sleep
+    mount none /vendor/etc/q20/pmic8xxx_pwrkey.sleep.kl /vendor/usr/keylayout/pmic8xxx_pwrkey.kl bind
+
+on post-fs
+    # ZRAM
+    write /sys/block/zram0/comp_algorithm lz4
+    # Two compression streams (two cores). The max_comp_streams= flag of the fstab is not written
+    # because the 12L fs_mgr opens the file with "re" (system/core/fs_mgr/fs_mgr.cpp). Written
+    # before disksize (swapon_all).
+    write /sys/block/zram0/max_comp_streams 2
+    swapon_all /vendor/etc/fstab.classic
+    write /proc/sys/vm/page-cluster 0
+    write /proc/sys/vm/swappiness 100
+
+on post-fs-data
+    # Wi-Fi [klte]
+    mkdir /data/vendor/wifi 0770 wifi wifi
+    mkdir /data/vendor/wifi/wpa 0770 wifi wifi
+    mkdir /data/vendor/wifi/wpa/sockets 0770 wifi wifi
+    # Wi-Fi address: the macaddr= of the NVRAM file is a placeholder that is the same on every
+    # phone. A copy with only that line changed is kept in /data/vendor/wifi/ and the nvram_path of
+    # bcmdhd is pointed at it. This must happen before Wi-Fi is turned on (wlan0 up).
+    # userdebug only (su domain). The value is not logged.
+    exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh wifi-mac
+
+    # Bluetooth
+    mkdir /data/vendor/bluetooth 0770 bluetooth bluetooth
+
+# Boot without a display. On a kernel without panel, MDP or KGSL drivers, surfaceflinger dies in EGL
+# initialisation, and each death takes zygote and system_server down with it through
+# "onrestart restart zygote" (surfaceflinger.rc).
+# A stop issued before class_start sets SVC_DISABLED and the service is not started
+# (init/service.cpp StartIfNotDisabled).
+# composer and allocator have "onrestart restart surfaceflinger" and are stopped as well (when they
+# die they bring surfaceflinger back up).
+# In this configuration system_server starts, waits ten seconds for the default display, ends with
+# an exception and starts again (DisplayManagerService WAIT_FOR_DEFAULT_DISPLAY_TIMEOUT). That loop
+# is as far as a headless boot gets.
+on early-boot && property:ro.boot.q20.headless=1
+    stop surfaceflinger
+    stop bootanim
+    stop vendor.hwcomposer-2-1
+    stop vendor.gralloc-2-0
+
+# Boot with a display (software rendering: gfx-sw.mk). surfaceflinger, bootanim, composer and
+# allocator start from their own rc files in class core/hal/animation. All that is left to do here
+# is to give fb0 to Android alone.
+# fbcon: the kernel has FRAMEBUFFER_CONSOLE=y. When fbcon=map:9 is missing from the command line,
+# the kernel console keeps printing on fb0 over SurfaceFlinger's picture. Detach vtcon1 ("frame
+# buffer device"); when it does not exist this ends with one error line.
+on early-boot && property:vendor.q20.headless=0
+    write /sys/class/vtconsole/vtcon1/bind 0
+
+# q20fb refresh period (optional). A module parameter of the driver, so it can be changed at run
+# time (board_q20_display.refresh_ms; see the parameter list in the kernel documentation).
+on early-boot && property:ro.boot.q20.fb_ms=*
+    write /sys/module/board_q20_display/parameters/refresh_ms ${ro.boot.q20.fb_ms}
+
+# Boot animation (off by default). bootanimation reads debug.sf.nobootanimation as soon as it starts
+# and exits at once when it is 1 (frameworks/base/cmds/bootanimation/BootAnimationUtil.cpp
+# bootAnimationDisabled). With it off, the panel keeps the kernel's picture until SystemUI and the
+# launcher produce their first frame.
+on early-boot && property:ro.boot.q20.bootanim=1
+    setprop debug.sf.nobootanimation 0
+
+# Per-frame refresh.
+# After its copy, fb_post of gralloc.q20ion asks q20fb to send that frame (Q20FB_IOC_PUSH). The
+# kernel's 100 ms timer rests from the first request on. Sending one frame takes about 13 ms (DSI at
+# 474 Mbit/s × 2 lanes) with the copy in front of it, so 60 Hz does not fit that path.
+# The default vsync rate for GPU rendering is raised here (sw and sw-ion stay at 15). When the
+# command line has androidboot.q20.fps, the action further below overrides it (actions of the same
+# trigger run in file order).
+# For the old behaviour: setprop debug.q20.fb.push 0 and restart the composer, or put
+# board_q20_display.push=0 on the command line.
+# 60 Hz: the default is 60. It assumes the path that hands buffers over without a copy (command line
+# board_q20_display.flip=4 + Q20FB_IOC_FLIP in gralloc.q20ion). On a kernel without that switch,
+# 60 Hz runs over the copy path and more frames are late (9 % janky frames were measured). Use
+# androidboot.q20.fps=30 then.
+on early-boot && property:ro.boot.q20.gfx=adreno
+    setprop debug.q20.fb.fps 60
+
+# Safety net for the permissions of the kgsl and ion nodes. The rules themselves are in
+# /vendor/etc/ueventd.rc.
+# The nodes appear only after the kernel's delayed start-up chain (board_q20_gpu.delay_ms, default
+# 8 s). If surfaceflinger (class core) starts earlier it cannot open the driver and keeps dying, so
+# wait here. Without q20_gpu=kgsl on the command line this waits 15 seconds and moves on (that boot
+# gets no picture anyway; see gfx=adreno at the top of this file).
+on early-boot && property:ro.boot.q20.gfx=adreno
+    wait /dev/kgsl-3d0 15
+    chown system system /dev/kgsl-3d0
+    chmod 0666 /dev/kgsl-3d0
+    chown system system /dev/ion
+    chmod 0664 /dev/ion
+
+on early-boot && property:ro.boot.q20.gfx=sw-ion
+    wait /dev/ion 15
+    chown system system /dev/ion
+    chmod 0664 /dev/ion
+
+# vsync rate (optional). The composer service (class hal) reads it once when it opens fb, so it must
+# be written before that.
+on early-boot && property:ro.boot.q20.fps=*
+    setprop debug.q20.fb.fps ${ro.boot.q20.fps}
+
+# Animation scales 0 (the same as "Animation off" in the developer options). These are settings and
+# cannot be given as properties, so they are written after boot.
+# Avoids drawing dozens of frames for every window transition while the CPU does the rendering.
+# userdebug only (seclabel su). Not verified on the device.
+service q20-anim-off /system/bin/sh -c "cmd settings put global window_animation_scale 0; cmd settings put global transition_animation_scale 0; cmd settings put global animator_duration_scale 0"
+    disabled
+    oneshot
+    user root
+    group root
+    seclabel u:r:su:s0
+
+on property:sys.boot_completed=1 && property:vendor.q20.anim=0
+    start q20-anim-off
+
+# Stay awake (default). With no working input device there is no way to wake a screen that has
+# turned off. These are settings, written after boot.
+# The 60 seconds of PowerManagerService (default screen_off_timeout) count from boot completion.
+# userdebug only (seclabel su).
+service q20-stayon /system/bin/sh /vendor/bin/q20-boot.sh stayon
+    disabled
+    oneshot
+    user root
+    group root
+    seclabel u:r:su:s0
+
+service q20-stayon-off /system/bin/sh /vendor/bin/q20-boot.sh stayon-off
+    disabled
+    oneshot
+    user root
+    group root
+    seclabel u:r:su:s0
+
+on property:sys.boot_completed=1 && property:vendor.q20.stayon=1
+    start q20-stayon
+
+on property:sys.boot_completed=1 && property:vendor.q20.stayon=0
+    start q20-stayon-off
+
+# Skip the setup wizard (default, for the bring-up phase only). At density 320 the wizard's buttons
+# were off screen, and it dates from when there was no input device.
+# For steps that need the wizard, such as a Google sign-in, use androidboot.q20.suw=run.
+service q20-suw-skip /system/bin/sh /vendor/bin/q20-boot.sh suw-skip
+    disabled
+    oneshot
+    user root
+    group root
+    seclabel u:r:su:s0
+
+on property:sys.boot_completed=1 && property:vendor.q20.suw=skip
+    start q20-suw-skip
+
+# Clean reboot before the watchdog deadline. The kernel stops petting the watchdog q20_wdt_max
+# seconds after start (→ bite within 45 seconds → back to BB10).
+# When /data is the card's ext4, that bite equals cutting the power with the file system mounted.
+# 180 seconds before the deadline the system goes down through init's reboot path
+# (system/core/init/reboot.cpp: stop services → umount → kernel restart → the bite of q20_restart).
+service q20-wdt-guard /system/bin/sh /vendor/bin/q20-boot.sh wdt-guard
+    disabled
+    oneshot
+    user root
+    group root
+    seclabel u:r:su:s0
+
+on post-fs-data && property:vendor.q20.data=sd && property:vendor.q20.wdtguard=1
+    start q20-wdt-guard
+
+# ACM gadget watcher (only with usb=acm). When the gadget configuration stops being acm or is
+# disabled, it is restored ("q20-boot.sh acm-guard", at most five times).
+# The shell process itself is restarted by init (q20-acm-shell is not oneshot).
+# userdebug only (seclabel su).
+service q20-acm-guard /system/bin/sh /vendor/bin/q20-boot.sh acm-guard
+    disabled
+    oneshot
+    user root
+    group root
+    seclabel u:r:su:s0
+
+on post-fs && property:ro.boot.q20.usb=acm && property:vendor.q20.acmguard=1
+    start q20-acm-guard
+
+# ---------------------------------------------------------------------------------------------------
+# Special keys: action assignment for the six keys (call, BlackBerry, end, back, trackpad click,
+# middle side key). Script: /vendor/bin/q20-keys.sh
+# The user's choice is in the properties persist.q20.key.<call|bb|end|back|click|mute> (values and
+# defaults are at the top of the script).
+#   q20-keys-apply  copies the properties to the kernel's /sys/devices/platform/q20-keypad/special.
+#                   Once at boot and whenever a property changes. persist properties are visible
+#                   after load_persist_props in post-fs-data, so it runs on the boot trigger. That
+#                   is before system_server (EventHub) starts, so the assignment holds from the
+#                   first key press. On an older kernel without that sysfs file it does nothing.
+#   q20-keys        reads the separate q20-hotkeys device (keys whose action is "hot") and carries
+#                   out dial, close, keycode:N and app:<package>. It calls cmd (activity, package,
+#                   input), so it is started after boot. It exits at once when the device is absent.
+#                   Android does not open that device (/vendor/etc/excluded-input-devices.xml).
+# Both run as root (sysfs writes, key injection, permission to close tasks). userdebug only
+# (seclabel su). Security weakening: one resident root process.
+# To stop at run time: /vendor/bin/q20-keys.sh stop (or setprop q20.keys.stop 1). `stop q20-keys`
+# does not bring it down: this kernel has no cgroup v2, so init cannot find the processes of the
+# service (see the top of the script). To start again: start q20-keys.
+# On-screen choice: the key-settings app in the launcher (/vendor/app/Q20Keys, which writes
+# persist.q20.key.* as android.uid.system). Log: logcat -s q20-keys (two lines per press,
+# "press …" and "done …").
+service q20-keys-apply /vendor/bin/q20-keys.sh apply
+    disabled
+    oneshot
+    user root
+    group root
+    seclabel u:r:su:s0
+
+service q20-keys /vendor/bin/q20-keys.sh daemon
+    disabled
+    oneshot
+    user root
+    group root input
+    seclabel u:r:su:s0
+
+on boot
+    start q20-keys-apply
+
+on property:persist.q20.key.call=*
+    start q20-keys-apply
+
+on property:persist.q20.key.bb=*
+    start q20-keys-apply
+
+on property:persist.q20.key.end=*
+    start q20-keys-apply
+
+on property:persist.q20.key.back=*
+    start q20-keys-apply
+
+on property:persist.q20.key.click=*
+    start q20-keys-apply
+
+on property:persist.q20.key.mute=*
+    start q20-keys-apply
+
+on property:sys.boot_completed=1
+    start q20-keys
+
+# I/O and memory tuning. Every value can be put back with echo.
+on property:sys.boot_completed=1
+    # Dirty pages: a non-Go device keeps the kernel defaults (10 %/20 %/30 s); init.rc lowers them
+    # only for low_ram. On a slow SD card this keeps accumulated writes from holding fsync and
+    # fault reads up for tens of seconds. Writing the bytes values sets the ratios to 0.
+    write /proc/sys/vm/dirty_background_bytes 4194304
+    write /proc/sys/vm/dirty_bytes 16777216
+    write /proc/sys/vm/dirty_expire_centisecs 200
+    # Amount read per fault after boot
+    write /sys/block/mmcblk0/bdi/read_ahead_kb 128
+    # CPU share of background apps (HighEnergySaving) and of dex2oat after boot
+    # (Dex2oatPerformance). On 3.4, without uclamp and cpuset, both groups get the same 1024 as
+    # top-app. With 52 they get about 5 % when the UI is busy and everything when it is idle (CFS
+    # hands unused share on).
+    write /dev/cpuctl/background/cpu.shares 52
+    write /dev/cpuctl/dex2oat/cpu.shares 52
+
+service q20-keys-stop /vendor/bin/q20-keys.sh stop
+    disabled
+    oneshot
+    user root
+    group root
+    seclabel u:r:su:s0
+
+on property:q20.keys.stop=1
+    start q20-keys-stop
+    setprop q20.keys.stop 0
+
+# logcat → /dev/kmsg → ram_console. When USB does not work, the ram_console recovered after the
+# next handoff is the only record of how far the boot got.
+# ram_console is a 256 KiB ring, so the tags are narrow: boot progress events, the information lines
+# of zygote (begin/end preload are D) and system_server, fatal errors.
+# userdebug only (seclabel su). Security weakening: log lines are copied into the kernel log (only
+# when switched on from the command line).
+service q20-logkmsg /system/bin/logcat -b main,system,crash,events -v brief -f /dev/kmsg Zygote:D SystemServer:I SystemServiceManager:I AndroidRuntime:E boot_progress_start:I boot_progress_preload_start:I boot_progress_preload_end:I boot_progress_system_run:I boot_progress_pms_start:I boot_progress_ams_ready:I boot_progress_enable_screen:I *:F
+    disabled
+    user root
+    group root log
+    seclabel u:r:su:s0
+
+on post-fs && property:ro.boot.q20.logkmsg=1
+    start q20-logkmsg
+
+on early-boot
+    # set RLIMIT_MEMLOCK to 64MB [flo]
+    setrlimit 8 67108864 67108864
+    write /sys/block/mmcblk0/queue/add_random 0
+
+on boot
+    # --- CPU: two Krait cores. Governor and frequency table are not decided yet ------------------
+    # TODO: compare the table of the 3.4 CAF acpuclock-8960 with the limits BB10 uses, then set values.
+    #write /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor interactive
+    #write /sys/devices/system/cpu/cpu1/cpufreq/scaling_governor interactive
+    # The mpdecision blob is not used. Core on/off is left to the kernel default.
+
+    # --- Display and backlight --------------------------------------------------------------------
+    # The name lights.msm8960 writes to; the kernel's LED class device is named to match.
+    chown system system /sys/class/leds/lcd-backlight/brightness
+    chmod 0664 /sys/class/leds/lcd-backlight/brightness
+    # msm_fb (MDP4) node
+    chown system graphics /sys/class/graphics/fb0/idle_time
+    chmod 0664 /sys/class/graphics/fb0/idle_time
+
+    # --- Notification LED (PM8922 RGB) ------------------------------------------------------------
+    chown system system /sys/class/leds/red/brightness
+    chown system system /sys/class/leds/green/brightness
+    chown system system /sys/class/leds/blue/brightness
+    chown system system /sys/class/leds/red/blink
+    chown system system /sys/class/leds/green/blink
+    chown system system /sys/class/leds/blue/blink
+
+    # --- Vibrator (PM8922, timed_output; kernel q20_vib=on, board-q20-vib.c) ----------------------
+    # The rc of vibrator@1.0-service.lineage also chowns the strength node (vtg_level, 25–30 =
+    # 2.5–3.0 V) at early-boot.
+    chown system system /sys/class/timed_output/vibrator/enable
+    chown system system /sys/class/timed_output/vibrator/vtg_level
+
+    # --- Wi-Fi: bcmdhd firmware and NVRAM paths [klte][jf init.qcom.rc] ---------------------------
+    # The sysfs name of the built-in module is bcmdhd (Makefile of the 3.4.113 tree: bcmdhd.o). When
+    # the HAL (user wifi) turns Wi-Fi on it writes the STA or AP firmware path to firmware_path
+    # (libwifi-hal wifi_change_fw_path). Both nodes are created 0660 root.
+    chown wifi wifi /sys/module/bcmdhd/parameters/firmware_path
+    chown wifi wifi /sys/module/bcmdhd/parameters/nvram_path
+    # The default paths are in the kernel configuration
+    # (CONFIG_BCMDHD_FW_PATH=/vendor/etc/wifi/bcmdhd_sta.bin,
+    # CONFIG_BCMDHD_NVRAM_PATH=/vendor/etc/wifi/nvram_net.txt). nvram_path is not written again
+    # here: "q20-boot.sh wifi-mac" in post-fs-data has already written the path of the per-phone
+    # copy (this action runs after it).
+
+    # --- Bluetooth --------------------------------------------------------------------------------
+    # Permissions of the UART (/dev/ttyHSL1) and rfkill are in /vendor/etc/init/init.q20.bluetooth.rc
+    # (installed only with Q20_WITH_BLUETOOTH=true).
+    # The kernel has no bluesleep (/proc/bluetooth/sleep) and the low-power mode of libbt is off
+    # (bluetooth/vnd_classic.txt).
+
+    # --- Audio ------------------------------------------------------------------------------------
+    # TODO: how LPASS is loaded (PIL, without TrustZone), /dev/snd permissions, ACDB path.
+
+    # --- Charging ---------------------------------------------------------------------------------
+    # No charging-related sysfs node is touched here until the charging limits have been compared
+    # with the ones BB10 uses.
+
+# ---------------------------------------------------------------------------------------------------
+# What is not in this file
+# ---------------------------------------------------------------------------------------------------
+# - The wpa_supplicant service: with WIFI_HIDL_UNIFIED_SUPPLICANT_SERVICE_RC_ENTRY := true,
+#   external/wpa_supplicant_8 installs a unified rc in /vendor/etc/init/. Defining it again here
+#   would be a duplicate error ([klte] init.qcom.rc does not have it either).
+# - HAL services: each module installs its own rc and VINTF fragment in /vendor/etc/init and
+#   /vendor/etc/vintf/manifest.
+# - LMK tuning: 3.4 has no PSI (it has memcg vmpressure). The 12L lmkd runs in in-kernel mode when
+#   it can write the minfree of the kernel LMK (lmkd.cpp) and does not use ro.lmk.*. The kernel LMK
+#   kills only when both free memory and file cache are below minfree.
+# - Battery and temperature (kernel switches q20_batt= and q20_thermal=): nothing belongs here.
+#   /sys/class/power_supply is read by the Health HAL (android.hardware.health@2.1-service,
+#   device.mk) and all its nodes are read-only (0444). Android reads thermal zones only through a
+#   Thermal HAL, which is not included yet. On a kernel with the switches off the nodes are simply
+#   absent and this file behaves the same.
+# - Power off and reboot → back to BB10: whether the restart path of Linux (PS_HOLD, restart reason)
+#   leads to a normal BB10 boot is a kernel matter. If a hook on the init side becomes necessary it
+#   goes here.

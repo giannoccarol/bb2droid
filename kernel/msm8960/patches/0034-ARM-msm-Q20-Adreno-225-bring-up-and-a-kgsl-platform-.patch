@@ -1,0 +1,1802 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: Adreno 225 bring-up and a kgsl platform device
+
+BB10 hands the GPU over with its power domain on, its bus clocks running
+and its resets released, but with the core clock off and its source (PLL2)
+stopped (seen on the device); another time the gfx3d_p reset was asserted.
+No clock, regulator, bus or IOMMU driver runs on this board.
+
+board-q20-gpu.c brings the GPU up in steps, each logged with the values
+before and after every write and each stopping the chain when it fails:
+the gfx3d_p, imem_p and gmem_axi branches; gfx3d_clk on PLL8 with M/N 1/3
+(128 MHz, the highest rate that does not need PLL2 or a higher VDD_DIG
+corner) in the order clock-8960.c uses; the footswitch sequence of
+footswitch-8x60.c when the domain is off; the resets; the chip id from
+RBBM_PERIPHID1/2 and RBBM_PATCH_RELEASE; and the GPU's SMMU at 0x07C00000,
+where a context left translating through QNX's page tables is switched
+off.  GPU and SMMU accesses are made with external aborts caught; the
+display code's handlers are chained.
+
+q20_gpu=off (default) maps, reads and writes nothing.  q20_gpu=probe runs
+the steps up to the chip id and the SMMU.  q20_gpu=kgsl then registers
+kgsl-3d0 with three clocks that are checked on enable and never switched
+off, one rate, two power levels, no regulator, no bus table, no IOMMU
+data, the chip id 2.2.0.6 that board-8960.c gives an MSM8960 v3, and an
+ION device with only the system heap, which kgsl's probe needs.
+
+With Q20_GPU kgsl has no trustzone power scale policy (it makes SCM
+calls), and the kgsl core and the adreno driver initialise only when the
+command line asks for kgsl.  PLL2, the RPM, TrustZone, the PMIC and MAXI_EN5
+are not written.
+
+Visible only with the test initramfs built in:
+q20_defconfig and q20_android_defconfig do not change.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/Kconfig                |   18 +
+ arch/arm/mach-msm/Makefile               |    1 +
+ arch/arm/mach-msm/board-q20-display.c    |    9 +-
+ arch/arm/mach-msm/board-q20-gpu.c        | 1542 ++++++++++++++++++++++++++++++
+ arch/arm/mach-msm/include/mach/q20_gpu.h |   26 +
+ drivers/gpu/msm/Makefile                 |    2 +
+ drivers/gpu/msm/adreno.c                 |    8 +
+ drivers/gpu/msm/adreno.h                 |    5 +-
+ drivers/gpu/msm/kgsl.c                   |    8 +
+ drivers/gpu/msm/kgsl_pwrscale.c          |    2 +-
+ 10 files changed, 1615 insertions(+), 6 deletions(-)
+ create mode 100644 arch/arm/mach-msm/board-q20-gpu.c
+ create mode 100644 arch/arm/mach-msm/include/mach/q20_gpu.h
+
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index 05a1224..fb1b3b5 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1281,6 +1281,24 @@ config Q20_SMP
+ 	  arch/arm/mach-msm/platsmp-q20.c.
+ 	  Visible only with the test initramfs built in.
+ 
++config Q20_GPU
++	bool "Q20: Adreno 225 bring-up after the handoff"
++	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on MACH_BB_CLASSIC && ARCH_MSM8960
++	help
++	  Builds board-q20-gpu.c.  q20_gpu=off (default) reads and writes
++	  nothing and keeps kgsl from initialising.  q20_gpu=probe brings up
++	  the GPU's bus clocks, its core clock at 128 MHz from PLL8, the
++	  power domain and the resets, reads the chip id at 0x04300000 and
++	  looks at the GPU's SMMU.  q20_gpu=kgsl then registers the kgsl-3d0
++	  platform device (and an ION device with the system heap) with
++	  fixed clocks, no regulator, no bus scaling and the GPU's own MMU.
++
++	  With this option kgsl has no "trustzone" power scale policy (no
++	  SCM call).  PLL2, the RPM, TrustZone and the PMIC are not touched.
++	  See arch/arm/mach-msm/board-q20-gpu.c.
++	  Visible only with the test initramfs built in.
++
+ endif
+ 
+ config MSM_STACKED_MEMORY
+diff --git a/arch/arm/mach-msm/Makefile b/arch/arm/mach-msm/Makefile
+index d0bc124..631d932 100644
+--- a/arch/arm/mach-msm/Makefile
++++ b/arch/arm/mach-msm/Makefile
+@@ -347,6 +347,7 @@ obj-$(CONFIG_Q20_TZ_WDT) += board-q20-tzwdt.o q20-tz-smc.o
+ AFLAGS_q20-tz-smc.o :=$(call as-instr,.arch_extension sec,-DREQUIRES_SEC=1)
+ obj-$(CONFIG_Q20_SD) += board-q20-sd.o
+ obj-$(CONFIG_Q20_FB) += board-q20-display.o
++obj-$(CONFIG_Q20_GPU) += board-q20-gpu.o
+ obj-$(CONFIG_Q20_INPUT) += board-q20-input.o
+ 
+ CFLAGS_msm_vibrator.o += -Idrivers/staging/android
+diff --git a/arch/arm/mach-msm/board-q20-display.c b/arch/arm/mach-msm/board-q20-display.c
+index c0d8eae..9966758 100644
+--- a/arch/arm/mach-msm/board-q20-display.c
++++ b/arch/arm/mach-msm/board-q20-display.c
+@@ -139,6 +139,7 @@
+ #include <asm/signal.h>
+ #include <asm/ptrace.h>
+ #include <mach/irqs.h>
++#include <mach/q20_gpu.h>
+ 
+ #include "board-q20-display-panel.h"
+ 
+@@ -521,8 +522,8 @@ static bool q20_fb_mdp_bus_on(void)
+  * the access and an asynchronous one is ignored; both are counted.  At any
+  * other time the answer is the one do_bad() gives: not handled.
+  */
+-static int q20_fb_abort_sync(unsigned long addr, unsigned int fsr,
+-			     struct pt_regs *regs)
++int q20_fb_abort_sync(unsigned long addr, unsigned int fsr,
++		      struct pt_regs *regs)
+ {
+ 	if (!q20_fb_guard || user_mode(regs))
+ 		return 1;
+@@ -536,8 +537,8 @@ static int q20_fb_abort_sync(unsigned long addr, unsigned int fsr,
+  * at the return to user space long after the access.  For two seconds after
+  * a guarded access it is put down to that access, whatever was running.
+  */
+-static int q20_fb_abort_async(unsigned long addr, unsigned int fsr,
+-			      struct pt_regs *regs)
++int q20_fb_abort_async(unsigned long addr, unsigned int fsr,
++		       struct pt_regs *regs)
+ {
+ 	if (!q20_fb_guard &&
+ 	    !(q20_fb_guard_until && time_before(jiffies, q20_fb_guard_until)))
+diff --git a/arch/arm/mach-msm/board-q20-gpu.c b/arch/arm/mach-msm/board-q20-gpu.c
+new file mode 100644
+index 0000000..00afed3
+--- /dev/null
++++ b/arch/arm/mach-msm/board-q20-gpu.c
+@@ -0,0 +1,1542 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): Adreno 225 bring-up and the kgsl platform device.
++ * For the test configuration.
++ *
++ * What BB10 leaves (read on the device 92 s after the handoff, nothing
++ * written):
++ *
++ *   GFX3D_GFS_CTL 0x31f     the GPU power domain is ON and not clamped
++ *                           (b8 enable, b5 clamp of footswitch-8x60.c)
++ *   AHB_EN        0xd500000a  gfx3d_p (b3) on, imem_p (b6) off, smmu_p (b15) off
++ *   MAXI_EN       0x050007f9  gmem_axi (b24) on
++ *   GFX3D_CC      0x80ff0880  branch (b0) and root (b2) OFF, bank 1 selected
++ *   GFX3D_NS      0x00b70001  bank 1 source 1 = PLL2 (MM_PLL1), M/N 1/4 (MD1 0x1b):
++ *                           200 MHz when PLL2 runs.  PLL2 is off.
++ *   SW_RESET_CORE 0x0002e244, _AHB 0x5887: the gfx3d core (b12), gfx3d_p (b10)
++ *                           and imem_p (b8) resets are released
++ *
++ * That is a GPU whose driver stopped the core clock and the PLL but left
++ * the domain, the bus clocks and the resets up.  Another time the same
++ * phone was handed over with SW_RESET_AHB 0x5c8f (gfx3d_p in reset), so
++ * the state is not always this one, and every step below starts by looking.
++ *
++ * Offsets and bits are those of clock-8960.c and footswitch-8x60.c of this
++ * tree.  On the MSM8960 (not the 8960AB) the GPU's bus clock is gmem_axi
++ * (MAXI_EN b24); MAXI_EN5 b25 (gfx3d_axi) belongs to the APQ8064 and the
++ * 8960AB, reads 0 here and is never written.
++ *
++ * Steps (q20: gpu: step <name>: ...), each stops the chain when it fails and
++ * the boot goes on:
++ *
++ *   found   read and print the clock controller's GPU registers.  No write.
++ *   bus     gfx3d_p and imem_p (AHB_EN b3, b6), gmem_axi (MAXI_EN b24); each
++ *           has to leave its halt bit.
++ *   core    the apps vote for PLL8 if it is missing, then gfx3d_clk on PLL8,
++ *           M/N 1/3 = 128 MHz, the row F_GFX3D(128000000, pll8, 1, 3), in the
++ *           order of set_rate_mnd_banked() and __rcg_clk_enable_reg().  The
++ *           bank BB10 left selected is the one programmed: the glitch-free
++ *           mux does not switch away from a bank whose source (PLL2) is
++ *           stopped.  A core clock found running is moved by programming
++ *           the other bank and switching.
++ *   power   only when the domain is off or clamped: footswitch_enable() of
++ *           footswitch-8x60.c (core clock at 27 MHz from PXO, resets
++ *           asserted, enable, clamp off, resets released, the core reset
++ *           once more), then 128 MHz again.
++ *   reset   releases the gfx3d_p and imem_p resets if they are asserted and
++ *           pulses the core reset with the clock running, as
++ *           msm8960_clock_post_init() does (board_q20_gpu.core_reset=0: no
++ *           pulse).  Whatever BB10's driver had in the GPU, including its
++ *           own MMU setting, is gone after this.
++ *   id      RBBM_PERIPHID1/2, RBBM_PATCH_RELEASE, RBBM_STATUS and a few more,
++ *           read only.  "PASS" when the chip id says core 2, major 2.
++ *   smmu    smmu_p on, then the GPU's SMMU (0x07C00000, clocked by gfx3d_clk)
++ *           is read; a context with translation on (pointing at page tables
++ *           of the dead QNX) is switched off, as for MDP.  0x07D00000 is the
++ *           gfx2d0 SMMU on this SoC and is not touched.
++ *   register (kgsl) the clocks, an ION device with the system heap and the
++ *           kgsl-3d0 platform device; see below.
++ *
++ * GPU and SMMU registers are read and written with external aborts caught,
++ * like the MDP SMMUs in board-q20-display.c.  When that file has its
++ * handlers installed too, ours come later and pass on what is not ours.
++ *
++ * Command line:
++ *   q20_gpu=off          (default) nothing is mapped, read or written, and
++ *                        kgsl does not initialise
++ *   q20_gpu=probe        found+bus+core+power+reset+id+smmu
++ *   q20_gpu=kgsl         the same, then register
++ *   q20_gpu=manual       nothing at boot; steps are written to /proc/q20_gpu
++ *   q20_gpu=manual-kgsl  manual, with the kgsl core initialised so that
++ *                        "register" can be written later
++ *   q20_gpu=a+b+c        steps by name ("probe" and "kgsl" also stand for
++ *                        their chains)
++ * /proc/q20_gpu: what was found, what is there now, every write with the
++ * value before and after, the chip id.  The chain starts
++ * board_q20_gpu.delay_ms (8000) after the initcall.
++ *
++ * kgsl (drivers/gpu/msm, CONFIG_MSM_KGSL):
++ *   clocks      core_clk, iface_clk, mem_iface_clk of this file.  Enabling one
++ *               checks the branch and switches it on again if it is off;
++ *               disabling does nothing, so the GPU is never clock gated and
++ *               "nap" and "sleep" are states of the driver only.  The rate
++ *               is 128 MHz whatever is asked for.
++ *   power       no "vdd" regulator: kgsl then leaves the rail alone.  The
++ *               domain stays on.
++ *   bus         no msm_bus table, no bus_clk.
++ *   MMU         the GPU's own (kgsl.mmutype=gpummu; this board has no IOMMU
++ *               driver, and the step refuses when one is present).
++ *   power scale two power levels, with which kgsl refuses every policy; with
++ *               CONFIG_Q20_GPU the "trustzone" policy, which makes SCM
++ *               calls, is not built at all.
++ *   chip id     board_q20_gpu.chipid, default 2.2.0.6: the MSM8960 v3 reads
++ *               patch level 5 but is 6 (msm8960_gfx_init() of board-8960.c),
++ *               and this phone is a v3 (MSM8960_V3.2.1.1).  0: kgsl reads it.
++ *   firmware    a225_pm4.fw, a225_pfp.fw (and a225p5_pm4.fw) are built in
++ *               (CONFIG_EXTRA_FIRMWARE).
++ *   ION         kgsl_device_platform_probe() creates an ION client and
++ *               oopses without an ION device, so one is registered with the
++ *               system (vmalloc) heap and nothing else.
++ *
++ * Not touched: PLL2 (never switched on: 128 MHz is the most PLL8 gives this
++ * table and the most the LOW corner of VDD_DIG allows), the RPM, TrustZone,
++ * the PMIC, IMEM 0x2A03F000, SDCC1.
++ */
++#define pr_fmt(fmt) "q20: gpu: " fmt
++
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/module.h>
++#include <linux/moduleparam.h>
++#include <linux/platform_device.h>
++#include <linux/delay.h>
++#include <linux/io.h>
++#include <linux/err.h>
++#include <linux/mutex.h>
++#include <linux/spinlock.h>
++#include <linux/workqueue.h>
++#include <linux/jiffies.h>
++#include <linux/string.h>
++#include <linux/slab.h>
++#include <linux/uaccess.h>
++#include <linux/proc_fs.h>
++#include <linux/seq_file.h>
++#include <linux/clkdev.h>
++#include <linux/iommu.h>
++#include <linux/ion.h>
++#include <linux/msm_ion.h>
++
++#include <asm/mach-types.h>
++#include <asm/bug.h>
++#include <asm/signal.h>
++#include <asm/ptrace.h>
++#include <mach/irqs.h>
++#include <mach/kgsl.h>
++#include <mach/clk-provider.h>
++#include <mach/q20_gpu.h>
++
++/* ---- physical addresses (msm_iomap-8960.h, devices-8960.c, devices-iommu.c) */
++#define Q20_MMCC_PHYS		0x04000000
++#define Q20_GCC_PHYS		0x00903000	/* 0x158 BB_PLL8_STATUS, 0x4C0 BB_PLL_ENA_SC0 */
++#define Q20_GPU_PHYS		0x04300000
++#define Q20_GPU_SIZE		0x00020000	/* kgsl_3d0_resources_8960 */
++#define Q20_GPU_MAP		0x00002000	/* what the id step reads */
++#define Q20_SMMU_GFX3D_PHYS	0x07C00000
++#define Q20_SMMU_SIZE		0x00100000
++
++/* ---- multimedia clock controller (clock-8960.c, footswitch-8x60.c) -------- */
++#define MM_AHB_EN		0x008	/* b3 gfx3d_p, b6 imem_p, b15 smmu_p */
++#define MM_MAXI_EN		0x018	/* b24 gmem_axi */
++#define MM_AHB_EN2		0x038	/* hardware gating: b27 gfx3d_p, b12 imem_p */
++#define MM_GFX3D_CC		0x080
++#define MM_GFX3D_MD0		0x084
++#define MM_GFX3D_MD1		0x088
++#define MM_GFX3D_NS		0x08C
++#define MM_GFX3D_GFS_CTL	0x188	/* b8 enable, b5 clamp, b9 retention */
++#define MM_VEC_A		0x1C8	/* halt: b4 gfx3d */
++#define MM_VEC_E		0x1D8	/* halt: b6 gmem_axi */
++#define MM_VEC_F		0x1DC	/* halt: b4 gfx3d_p, b10 imem_p, b22 smmu_p */
++#define MM_SW_RESET_AXI		0x208
++#define MM_SW_RESET_AHB		0x20C	/* b10 gfx3d_p, b8 imem_p */
++#define MM_SW_RESET_CORE	0x210	/* b12 gfx3d */
++#define MM_MAXI_EN5		0x244	/* 8064/8960AB only (b25 gfx3d_axi).  Read only */
++#define MM_PLL1_MODE		0x31C	/* "PLL2".  Read only */
++#define MM_PLL1_L		0x320
++#define MM_PLL1_M		0x324
++#define MM_PLL1_N		0x328
++#define MM_PLL1_STATUS		0x334
++
++#define AHB_GFX3D		BIT(3)
++#define AHB_IMEM		BIT(6)
++#define AHB_SMMU		BIT(15)
++#define MAXI_GMEM		BIT(24)
++#define HALT_A_GFX3D		BIT(4)
++#define HALT_E_GMEM_AXI		BIT(6)
++#define HALT_F_GFX3D_P		BIT(4)
++#define HALT_F_IMEM_P		BIT(10)
++#define HALT_F_SMMU_P		BIT(22)
++#define RST_AHB_GFX3D		BIT(10)
++#define RST_AHB_IMEM		BIT(8)
++#define RST_CORE_GFX3D		BIT(12)
++#define GFS_ENABLE		BIT(8)
++#define GFS_CLAMP		BIT(5)
++
++/* gfx3d_clk: rcg_clk gfx3d_clk and bmnd_info_gfx3d of clock-8960.c */
++#define CC_BRANCH		BIT(0)
++#define CC_ROOT			BIT(2)
++#define CC_BANK_SEL		BIT(11)
++#define CC_RETAIN		BIT(31)
++#define CC_MND_EN(bank)		((bank) ? BIT(5) : BIT(8))
++#define CC_MODE_SHIFT(bank)	((bank) ? 6 : 9)
++#define CC_MODE_MASK(bank)	(3u << CC_MODE_SHIFT(bank))
++#define CC_MODE_DUAL_EDGE	2u
++#define NS_RST(bank)		((bank) ? BIT(22) : BIT(23))
++#define NS_N_SHIFT(bank)	((bank) ? 14 : 18)
++#define NS_SRC_SHIFT(bank)	((bank) ? 0 : 3)
++#define NS_MASK(bank)		((0xFu << NS_N_SHIFT(bank)) | (7u << NS_SRC_SHIFT(bank)))
++#define MM_SRC_PXO		0u
++#define MM_SRC_PLL2		1u
++#define MM_SRC_PLL8		2u
++/* F_GFX3D(128000000, pll8, 1, 3): MD4(4, 1, 0, 3), ~(n - m) in the NS */
++#define Q20_GPU_HZ		128000000
++#define MD_128			0x1Cu
++#define NS_N_128		0xDu
++
++#define GCC_BB_PLL8_STATUS	0x158
++#define GCC_BB_PLL_ENA_SC0	0x4C0
++#define GCC_PLL8_VOTE		BIT(8)
++#define GCC_PLL8_ACTIVE		BIT(16)
++
++/* ---- Adreno 2xx (a2xx_reg.h, kgsl_mmu.h); word offsets << 2 --------------- */
++#define A2_RBBM_PATCH_RELEASE	(0x0001 << 2)
++#define A2_RBBM_CNTL		(0x003B << 2)
++#define A2_MH_MMU_CONFIG	(0x0040 << 2)
++#define A2_MH_MMU_PT_BASE	(0x0042 << 2)
++#define A2_RBBM_PM_OVERRIDE1	(0x039C << 2)
++#define A2_RBBM_INT_STATUS	(0x03B5 << 2)
++#define A2_MASTER_INT_SIGNAL	(0x03B7 << 2)
++#define A2_RBBM_PERIPHID1	(0x03F9 << 2)
++#define A2_RBBM_PERIPHID2	(0x03FA << 2)
++#define A2_RBBM_STATUS		(0x05D0 << 2)
++
++/* ---- MSM SMMU v0 (msm_iommu_hw-8xxx.h), as in board-q20-display.c -------- */
++#define SMMU_CTX(n)		((n) << 12)
++#define SMMU_SCTLR		0x000
++#define SMMU_TTBR0		0x010
++#define SMMU_TTBCR		0x018
++#define SMMU_FSR		0x020
++#define SMMU_M2VCBR(n)		(0xFF000 + 4 * (n))
++#define SMMU_CBACR(n)		(0xFF800 + 4 * (n))
++#define SMMU_CR			0xFFF80
++#define SMMU_ESR		0xFFF88
++#define SMMU_REV		0xFFFF4
++#define SMMU_IDR		0xFFFF8
++#define SMMU_SCTLR_M		BIT(0)
++
++/* ---- parameters ---------------------------------------------------------- */
++
++static int q20_gpu_delay_ms = 8000;
++module_param_named(delay_ms, q20_gpu_delay_ms, int, 0644);
++MODULE_PARM_DESC(delay_ms, "start of the q20_gpu= chain after the initcall");
++
++static int q20_gpu_bank = -1;
++module_param_named(bank, q20_gpu_bank, int, 0644);
++MODULE_PARM_DESC(bank, "gfx3d_clk bank to program with the clock off: -1 the selected one, 0, 1");
++
++static int q20_gpu_core_reset = 1;
++module_param_named(core_reset, q20_gpu_core_reset, int, 0644);
++MODULE_PARM_DESC(core_reset, "pulse the gfx3d core reset in the reset step");
++
++static unsigned int q20_gpu_chipid = ADRENO_CHIPID(2, 2, 0, 6);
++module_param_named(chipid, q20_gpu_chipid, uint, 0644);
++MODULE_PARM_DESC(chipid, "chip id given to kgsl; 0: kgsl reads the registers");
++
++static int q20_gpu_smmu_must = 1;
++module_param_named(smmu_must, q20_gpu_smmu_must, int, 0644);
++MODULE_PARM_DESC(smmu_must, "register kgsl only after the smmu step has passed");
++
++/* ---- state ---------------------------------------------------------------- */
++
++struct q20_gpu_reg {
++	const char *name;
++	u32 off;
++};
++
++static const struct q20_gpu_reg q20_gpu_mm_regs[] = {
++	{ "AHB_EN", MM_AHB_EN }, { "MAXI_EN", MM_MAXI_EN }, { "AHB_EN2", MM_AHB_EN2 },
++	{ "GFX3D_CC", MM_GFX3D_CC }, { "GFX3D_MD0", MM_GFX3D_MD0 },
++	{ "GFX3D_MD1", MM_GFX3D_MD1 }, { "GFX3D_NS", MM_GFX3D_NS },
++	{ "GFX3D_GFS_CTL", MM_GFX3D_GFS_CTL },
++	{ "VEC_A", MM_VEC_A }, { "VEC_E", MM_VEC_E }, { "VEC_F", MM_VEC_F },
++	{ "SW_RESET_AXI", MM_SW_RESET_AXI }, { "SW_RESET_AHB", MM_SW_RESET_AHB },
++	{ "SW_RESET_CORE", MM_SW_RESET_CORE }, { "MAXI_EN5", MM_MAXI_EN5 },
++	{ "PLL2_MODE", MM_PLL1_MODE }, { "PLL2_L", MM_PLL1_L }, { "PLL2_M", MM_PLL1_M },
++	{ "PLL2_N", MM_PLL1_N }, { "PLL2_STATUS", MM_PLL1_STATUS },
++};
++#define Q20_GPU_NREGS	ARRAY_SIZE(q20_gpu_mm_regs)
++
++struct q20_gpu_write {
++	u32 phys, before, val, after;
++	const char *why;
++};
++#define Q20_GPU_NWRITES	64
++
++enum { ST_NOT_RUN = 0, ST_OK, ST_FAILED };
++
++static struct q20_gpu_dev {
++	struct mutex lock;
++	void __iomem *mmcc, *gcc, *gpu, *smmu;
++	struct delayed_work boot_work;
++	char chain[96];
++	bool mapped, hooked, kgsl_boot;
++	const char *mode;
++
++	u32 found[Q20_GPU_NREGS];
++	u32 found_pll8_ena, found_pll8_status;
++	bool have_found;
++
++	struct q20_gpu_write writes[Q20_GPU_NWRITES];
++	unsigned int n_writes, n_writes_lost;
++
++	int step_state[8];
++	int step_rc[8];
++	char last_step[16];
++	int last_rc;
++	bool running;
++
++	bool domain_switched;	/* the power step ran the footswitch sequence */
++	bool core_ready;	/* gfx3d_clk runs at 128 MHz from PLL8 */
++	bool id_ok, smmu_ok, registered, clocks_added, ion_added;
++	u32 periphid1, periphid2, patch_release, rbbm_status, chipid_raw;
++	u32 mh_mmu_config;
++	int smmu_on;		/* contexts found with translation on */
++	u32 smmu_sctlr[2];
++
++	/* clock side (kgsl) */
++	unsigned int clk_en[3], clk_refix[3], clk_fail[3];
++} q20gpu;
++
++static volatile int q20_gpu_guard;	/* an external abort is expected */
++static volatile int q20_gpu_aborted;
++static unsigned long q20_gpu_guard_until;
++
++#define MM(o)	(q20gpu.mmcc + (o))
++
++static inline u32 mm_r(u32 o) { return readl_relaxed(MM(o)); }
++
++static void q20_gpu_note(u32 phys, u32 before, u32 val, u32 after, const char *why)
++{
++	struct q20_gpu_dev *q = &q20gpu;
++
++	if (q->n_writes < Q20_GPU_NWRITES) {
++		struct q20_gpu_write *w = &q->writes[q->n_writes++];
++
++		w->phys = phys;
++		w->before = before;
++		w->val = val;
++		w->after = after;
++		w->why = why;
++	} else {
++		q->n_writes_lost++;
++	}
++}
++
++/* A write of a step: the value before and the value read back are kept. */
++static void mm_w(u32 v, u32 o, const char *why)
++{
++	u32 before = mm_r(o), after;
++
++	writel_relaxed(v, MM(o));
++	mb();
++	after = mm_r(o);
++	q20_gpu_note(Q20_MMCC_PHYS + o, before, v, after, why);
++}
++
++/* True when @bit of halt register @off goes to 0 (clock running) within @ms. */
++static bool q20_gpu_runs(u32 off, u32 bit, int ms)
++{
++	int i;
++
++	for (i = 0; i < ms * 10; i++) {
++		if (!(mm_r(off) & bit))
++			return true;
++		udelay(100);
++	}
++	return false;
++}
++
++/* ---- external aborts ------------------------------------------------------ */
++
++/*
++ * While q20_gpu_guard is set a synchronous external abort skips the access
++ * and an asynchronous one is ignored; both are counted.  At any other time
++ * the abort goes to the display code's handlers, which these replaced if
++ * q20_fb= was given, or is not handled (what do_bad() says).
++ */
++static int q20_gpu_abort_sync(unsigned long addr, unsigned int fsr,
++			      struct pt_regs *regs)
++{
++	if (q20_gpu_guard && !user_mode(regs)) {
++		q20_gpu_aborted++;
++		regs->ARM_pc += 4;
++		return 0;
++	}
++#ifdef CONFIG_Q20_FB
++	return q20_fb_abort_sync(addr, fsr, regs);
++#else
++	return 1;
++#endif
++}
++
++static int q20_gpu_abort_async(unsigned long addr, unsigned int fsr,
++			       struct pt_regs *regs)
++{
++	if (q20_gpu_guard ||
++	    (q20_gpu_guard_until && time_before(jiffies, q20_gpu_guard_until))) {
++		q20_gpu_aborted++;
++		return 0;
++	}
++#ifdef CONFIG_Q20_FB
++	return q20_fb_abort_async(addr, fsr, regs);
++#else
++	return 1;
++#endif
++}
++
++static u32 q20_gpu_guarded_read(void __iomem *p, bool *bad)
++{
++	u32 v;
++	int before = q20_gpu_aborted;
++
++	q20_gpu_guard = 1;
++	barrier();
++	v = readl_relaxed(p);
++	mb();
++	udelay(20);
++	q20_gpu_guard_until = jiffies + 2 * HZ;
++	q20_gpu_guard = 0;
++	if (q20_gpu_aborted != before) {
++		*bad = true;
++		return 0xdeadabcd;
++	}
++	return v;
++}
++
++static void q20_gpu_guarded_write(u32 v, void __iomem *p, bool *bad)
++{
++	int before = q20_gpu_aborted;
++
++	q20_gpu_guard = 1;
++	barrier();
++	writel_relaxed(v, p);
++	mb();
++	udelay(20);
++	q20_gpu_guard_until = jiffies + 2 * HZ;
++	q20_gpu_guard = 0;
++	if (q20_gpu_aborted != before)
++		*bad = true;
++}
++
++/* ---- step: found ---------------------------------------------------------- */
++
++static u32 q20_gpu_found(u32 off)
++{
++	unsigned int i;
++
++	for (i = 0; i < Q20_GPU_NREGS; i++)
++		if (q20_gpu_mm_regs[i].off == off)
++			return q20gpu.found[i];
++	return 0;
++}
++
++static const char *q20_gpu_src_name(u32 src)
++{
++	switch (src) {
++	case MM_SRC_PXO:  return "PXO";
++	case MM_SRC_PLL2: return "PLL2";
++	case MM_SRC_PLL8: return "PLL8";
++	case 3:           return "PLL3/15";
++	case 4:           return "gnd";
++	default:          return "?";
++	}
++}
++
++static int q20_gpu_step_found(void)
++{
++	struct q20_gpu_dev *q = &q20gpu;
++	unsigned int i;
++	u32 cc, ns, gfs, ahb, maxi, va, ve, vf, rc, ra;
++	int bank;
++
++	for (i = 0; i < Q20_GPU_NREGS; i++)
++		q->found[i] = mm_r(q20_gpu_mm_regs[i].off);
++	q->found_pll8_ena = readl_relaxed(q->gcc + GCC_BB_PLL_ENA_SC0);
++	q->found_pll8_status = readl_relaxed(q->gcc + GCC_BB_PLL8_STATUS);
++	q->have_found = true;
++
++	ahb = q20_gpu_found(MM_AHB_EN);
++	maxi = q20_gpu_found(MM_MAXI_EN);
++	cc = q20_gpu_found(MM_GFX3D_CC);
++	ns = q20_gpu_found(MM_GFX3D_NS);
++	gfs = q20_gpu_found(MM_GFX3D_GFS_CTL);
++	va = q20_gpu_found(MM_VEC_A);
++	ve = q20_gpu_found(MM_VEC_E);
++	vf = q20_gpu_found(MM_VEC_F);
++	rc = q20_gpu_found(MM_SW_RESET_CORE);
++	ra = q20_gpu_found(MM_SW_RESET_AHB);
++	bank = !!(cc & CC_BANK_SEL);
++
++	pr_info("found: AHB_EN 0x%08x MAXI_EN 0x%08x AHB_EN2 0x%08x GFX3D_CC 0x%08x MD0 0x%x MD1 0x%x NS 0x%08x GFS_CTL 0x%x\n",
++		ahb, maxi, q20_gpu_found(MM_AHB_EN2), cc,
++		q20_gpu_found(MM_GFX3D_MD0), q20_gpu_found(MM_GFX3D_MD1), ns, gfs);
++	pr_info("found: VEC_A 0x%08x VEC_E 0x%08x VEC_F 0x%08x SW_RESET_AXI 0x%08x AHB 0x%08x CORE 0x%08x MAXI_EN5 0x%x\n",
++		va, ve, vf, q20_gpu_found(MM_SW_RESET_AXI), ra, rc,
++		q20_gpu_found(MM_MAXI_EN5));
++	pr_info("found: PLL2 MODE 0x%x L 0x%x M 0x%x N 0x%x STATUS 0x%x; PLL8 vote 0x%x status 0x%x\n",
++		q20_gpu_found(MM_PLL1_MODE), q20_gpu_found(MM_PLL1_L),
++		q20_gpu_found(MM_PLL1_M), q20_gpu_found(MM_PLL1_N),
++		q20_gpu_found(MM_PLL1_STATUS), q->found_pll8_ena,
++		q->found_pll8_status);
++	pr_info("found: power domain %s, clamp %s; gfx3d_p %s (halt %d, reset %d), imem_p %s (halt %d, reset %d), gmem_axi %s (halt %d)\n",
++		(gfs & GFS_ENABLE) ? "ON" : "off", (gfs & GFS_CLAMP) ? "ON" : "off",
++		(ahb & AHB_GFX3D) ? "on" : "off", !!(vf & HALT_F_GFX3D_P), !!(ra & RST_AHB_GFX3D),
++		(ahb & AHB_IMEM) ? "on" : "off", !!(vf & HALT_F_IMEM_P), !!(ra & RST_AHB_IMEM),
++		(maxi & MAXI_GMEM) ? "on" : "off", !!(ve & HALT_E_GMEM_AXI));
++	pr_info("found: core clock branch %s root %s (halt %d, reset %d), bank %d selected: source %s, mode %u, MND %s; other bank: source %s\n",
++		(cc & CC_BRANCH) ? "on" : "off", (cc & CC_ROOT) ? "on" : "off",
++		!!(va & HALT_A_GFX3D), !!(rc & RST_CORE_GFX3D), bank,
++		q20_gpu_src_name((ns >> NS_SRC_SHIFT(bank)) & 7),
++		(cc & CC_MODE_MASK(bank)) >> CC_MODE_SHIFT(bank),
++		(cc & CC_MND_EN(bank)) ? "on" : "off",
++		q20_gpu_src_name((ns >> NS_SRC_SHIFT(!bank)) & 7));
++	return 0;
++}
++
++/* ---- step: bus ------------------------------------------------------------ */
++
++static int q20_gpu_step_bus(void)
++{
++	u32 ahb0 = mm_r(MM_AHB_EN), maxi0 = mm_r(MM_MAXI_EN);
++	u32 vf0 = mm_r(MM_VEC_F), ve0 = mm_r(MM_VEC_E), vf, ve;
++
++	if ((ahb0 & (AHB_GFX3D | AHB_IMEM)) != (AHB_GFX3D | AHB_IMEM))
++		mm_w(mm_r(MM_AHB_EN) | AHB_GFX3D | AHB_IMEM, MM_AHB_EN,
++		     "bus: gfx3d_p (b3) and imem_p (b6) on");
++	q20_gpu_runs(MM_VEC_F, HALT_F_GFX3D_P | HALT_F_IMEM_P, 5);
++	vf = mm_r(MM_VEC_F);
++	pr_info("bus: AHB_EN 0x%08x -> 0x%08x, VEC_F 0x%08x -> 0x%08x (halted: gfx3d_p %d imem_p %d)\n",
++		ahb0, mm_r(MM_AHB_EN), vf0, vf, !!(vf & HALT_F_GFX3D_P),
++		!!(vf & HALT_F_IMEM_P));
++	if (vf & (HALT_F_GFX3D_P | HALT_F_IMEM_P)) {
++		pr_err("bus: an interface clock does not start: the multimedia AHB is not clocked, or the branch is not what clock-8960.c says\n");
++		return -EIO;
++	}
++
++	if (!(maxi0 & MAXI_GMEM))
++		mm_w(mm_r(MM_MAXI_EN) | MAXI_GMEM, MM_MAXI_EN, "bus: gmem_axi (b24) on");
++	q20_gpu_runs(MM_VEC_E, HALT_E_GMEM_AXI, 10);
++	ve = mm_r(MM_VEC_E);
++	pr_info("bus: MAXI_EN 0x%08x -> 0x%08x, VEC_E 0x%08x -> 0x%08x (halted: gmem_axi %d)\n",
++		maxi0, mm_r(MM_MAXI_EN), ve0, ve, !!(ve & HALT_E_GMEM_AXI));
++	if (ve & HALT_E_GMEM_AXI) {
++		/* It hangs off the multimedia fabric clock, which only the RPM switches. */
++		pr_err("bus: gmem_axi does not start: the multimedia AXI fabric is not clocked (RPM vote)\n");
++		return -EIO;
++	}
++	return 0;
++}
++
++/* ---- step: core ----------------------------------------------------------- */
++
++static int q20_gpu_pll8(void)
++{
++	struct q20_gpu_dev *q = &q20gpu;
++	u32 ena = readl_relaxed(q->gcc + GCC_BB_PLL_ENA_SC0), st;
++	int n;
++
++	if (!(ena & GCC_PLL8_VOTE)) {
++		writel_relaxed(ena | GCC_PLL8_VOTE, q->gcc + GCC_BB_PLL_ENA_SC0);
++		mb();
++		q20_gpu_note(Q20_GCC_PHYS + GCC_BB_PLL_ENA_SC0, ena, ena | GCC_PLL8_VOTE,
++			     readl_relaxed(q->gcc + GCC_BB_PLL_ENA_SC0),
++			     "core: apps vote for PLL8 (b8)");
++		pr_info("core: PLL8 had no apps vote (BB_PLL_ENA_SC0 0x%x): voted\n", ena);
++	}
++	for (n = 0; n < 2000; n++) {
++		st = readl_relaxed(q->gcc + GCC_BB_PLL8_STATUS);
++		if (st & GCC_PLL8_ACTIVE)
++			break;
++		udelay(1);
++	}
++	st = readl_relaxed(q->gcc + GCC_BB_PLL8_STATUS);
++	pr_info("core: PLL8 vote 0x%x status 0x%x (%s)\n",
++		readl_relaxed(q->gcc + GCC_BB_PLL_ENA_SC0), st,
++		(st & GCC_PLL8_ACTIVE) ? "active" : "NOT active");
++	return (st & GCC_PLL8_ACTIVE) ? 0 : -EIO;
++}
++
++static bool q20_gpu_core_running(void)
++{
++	u32 cc = mm_r(MM_GFX3D_CC);
++
++	return (cc & (CC_BRANCH | CC_ROOT)) == (CC_BRANCH | CC_ROOT) &&
++	       !(mm_r(MM_VEC_A) & HALT_A_GFX3D);
++}
++
++/* Is the selected bank PLL8 with M/N 1/3, counter on? */
++static bool q20_gpu_core_is_128(void)
++{
++	u32 cc = mm_r(MM_GFX3D_CC), ns = mm_r(MM_GFX3D_NS);
++	int bank = !!(cc & CC_BANK_SEL);
++
++	return ((ns >> NS_SRC_SHIFT(bank)) & 7) == MM_SRC_PLL8 &&
++	       ((ns >> NS_N_SHIFT(bank)) & 0xF) == NS_N_128 &&
++	       !(ns & NS_RST(bank)) &&
++	       mm_r(bank ? MM_GFX3D_MD1 : MM_GFX3D_MD0) == MD_128 &&
++	       (cc & CC_MND_EN(bank)) &&
++	       ((cc & CC_MODE_MASK(bank)) >> CC_MODE_SHIFT(bank)) == CC_MODE_DUAL_EDGE;
++}
++
++/*
++ * Program one bank: PLL8 with M/N 1/3 (128 MHz), or PXO undivided (27 MHz,
++ * the reset rate of gfx3d_fs_data).  With @counter the NS source and the
++ * MN counter enable are written too (the clock is, or is about to be,
++ * running); otherwise that is left to q20_gpu_core_enable().
++ */
++static void q20_gpu_core_program(int bank, bool pxo, bool counter)
++{
++	u32 ns, cc;
++
++	ns = mm_r(MM_GFX3D_NS) | NS_RST(bank);
++	mm_w(ns, MM_GFX3D_NS, "core: bank MND reset asserted");
++	if (counter) {
++		ns &= ~NS_MASK(bank);
++		ns |= pxo ? (MM_SRC_PXO << NS_SRC_SHIFT(bank))
++			  : (NS_N_128 << NS_N_SHIFT(bank)) | (MM_SRC_PLL8 << NS_SRC_SHIFT(bank));
++		mm_w(ns, MM_GFX3D_NS, pxo ? "core: bank source PXO, no divider"
++					  : "core: bank source PLL8, N-M for 1/3");
++	}
++	mm_w(pxo ? 0 : MD_128, bank ? MM_GFX3D_MD1 : MM_GFX3D_MD0,
++	     pxo ? "core: MD 0" : "core: MD for M/N 1/3");
++	cc = mm_r(MM_GFX3D_CC);
++	cc &= ~(CC_MND_EN(bank) | CC_MODE_MASK(bank));
++	if (!pxo) {
++		cc |= CC_MODE_DUAL_EDGE << CC_MODE_SHIFT(bank);
++		if (counter)
++			cc |= CC_MND_EN(bank);
++	}
++	mm_w(cc, MM_GFX3D_CC, pxo ? "core: bank MN counter off, bypass"
++				  : "core: bank mode dual edge");
++	ns &= ~NS_RST(bank);
++	mm_w(ns, MM_GFX3D_NS, "core: bank MND reset released");
++}
++
++/* __rcg_clk_enable_reg(): NS, MN counter, root, branch. */
++static void q20_gpu_core_enable(int bank, bool pxo)
++{
++	u32 ns, cc;
++
++	ns = mm_r(MM_GFX3D_NS) & ~NS_MASK(bank);
++	ns |= pxo ? (MM_SRC_PXO << NS_SRC_SHIFT(bank))
++		  : (NS_N_128 << NS_N_SHIFT(bank)) | (MM_SRC_PLL8 << NS_SRC_SHIFT(bank));
++	mm_w(ns, MM_GFX3D_NS, pxo ? "core: bank source PXO" : "core: bank source PLL8, N-M for 1/3");
++	cc = mm_r(MM_GFX3D_CC);
++	if (!pxo) {
++		cc |= CC_MND_EN(bank);
++		mm_w(cc, MM_GFX3D_CC, "core: MN counter on");
++	}
++	cc |= CC_ROOT;
++	mm_w(cc, MM_GFX3D_CC, "core: root on (b2)");
++	cc |= CC_BRANCH;
++	mm_w(cc, MM_GFX3D_CC, "core: branch on (b0)");
++}
++
++/* __rcg_clk_disable_reg() without the low-power NS: branch, root. */
++static void q20_gpu_core_stop(void)
++{
++	u32 cc = mm_r(MM_GFX3D_CC);
++	int i;
++
++	if (cc & CC_BRANCH) {
++		cc &= ~CC_BRANCH;
++		mm_w(cc, MM_GFX3D_CC, "core: branch off");
++		for (i = 0; i < 200 && !(mm_r(MM_VEC_A) & HALT_A_GFX3D); i++)
++			udelay(1);
++	}
++	if (cc & CC_ROOT) {
++		cc &= ~CC_ROOT;
++		mm_w(cc, MM_GFX3D_CC, "core: root off");
++	}
++}
++
++/* gfx3d_clk at 128 MHz from PLL8, or at 27 MHz from PXO. */
++static int q20_gpu_core_set(bool pxo)
++{
++	u32 cc = mm_r(MM_GFX3D_CC);
++	int cur = !!(cc & CC_BANK_SEL), bank;
++
++	if (q20_gpu_core_running()) {
++		/*
++		 * set_rate_mnd_banked() for a running clock: the other
++		 * bank, then the switch, then the old bank's counter off.
++		 */
++		bank = !cur;
++		q20_gpu_core_program(bank, pxo, true);
++		cc = mm_r(MM_GFX3D_CC) ^ CC_BANK_SEL;
++		mm_w(cc, MM_GFX3D_CC, "core: bank switched (clock running)");
++		udelay(10);
++		cc &= ~CC_MND_EN(cur);
++		mm_w(cc, MM_GFX3D_CC, "core: old bank MN counter off");
++	} else {
++		q20_gpu_core_stop();
++		bank = cur;
++		if (q20_gpu_bank == 0 || q20_gpu_bank == 1)
++			bank = q20_gpu_bank;
++		q20_gpu_core_program(bank, pxo, false);
++		if (bank != cur) {
++			cc = mm_r(MM_GFX3D_CC) ^ CC_BANK_SEL;
++			mm_w(cc, MM_GFX3D_CC, "core: bank selected (board_q20_gpu.bank)");
++		}
++		q20_gpu_core_enable(bank, pxo);
++	}
++	if (!q20_gpu_runs(MM_VEC_A, HALT_A_GFX3D, 20)) {
++		pr_err("core: gfx3d_clk does not start on bank %d (%s): GFX3D_CC 0x%08x NS 0x%08x MD0 0x%x MD1 0x%x VEC_A 0x%08x\n",
++		       bank, pxo ? "PXO" : "PLL8 1/3", mm_r(MM_GFX3D_CC), mm_r(MM_GFX3D_NS),
++		       mm_r(MM_GFX3D_MD0), mm_r(MM_GFX3D_MD1), mm_r(MM_VEC_A));
++		return -EIO;
++	}
++	pr_info("core: gfx3d_clk runs on bank %d, %s: GFX3D_CC 0x%08x NS 0x%08x MD0 0x%x MD1 0x%x VEC_A 0x%08x\n",
++		bank, pxo ? "PXO 27 MHz" : "PLL8 1/3 = 128 MHz", mm_r(MM_GFX3D_CC),
++		mm_r(MM_GFX3D_NS), mm_r(MM_GFX3D_MD0), mm_r(MM_GFX3D_MD1),
++		mm_r(MM_VEC_A));
++	return 0;
++}
++
++static int q20_gpu_step_core(void)
++{
++	struct q20_gpu_dev *q = &q20gpu;
++	int rc;
++
++	q->core_ready = false;
++	if (mm_r(MM_VEC_E) & HALT_E_GMEM_AXI) {
++		/* gfx3d_clk depends on gmem_axi_clk in clock-8960.c */
++		pr_err("core: gmem_axi is not running (step bus first)\n");
++		return -EIO;
++	}
++	rc = q20_gpu_pll8();
++	if (rc)
++		return rc;
++	if (q20_gpu_core_running() && q20_gpu_core_is_128()) {
++		pr_info("core: gfx3d_clk already runs at 128 MHz from PLL8: GFX3D_CC 0x%08x NS 0x%08x\n",
++			mm_r(MM_GFX3D_CC), mm_r(MM_GFX3D_NS));
++	} else {
++		rc = q20_gpu_core_set(false);
++		if (rc)
++			return rc;
++	}
++	q->core_ready = true;
++	return 0;
++}
++
++/* ---- step: power ---------------------------------------------------------- */
++
++static int q20_gpu_step_power(void)
++{
++	struct q20_gpu_dev *q = &q20gpu;
++	u32 gfs = mm_r(MM_GFX3D_GFS_CTL), cc;
++	int rc;
++
++	q->domain_switched = false;
++	if ((gfs & (GFS_ENABLE | GFS_CLAMP)) == GFS_ENABLE) {
++		pr_info("power: the GPU power domain is on as BB10 left it (GFX3D_GFS_CTL 0x%x): nothing written\n",
++			gfs);
++		goto retain;
++	}
++	if (!q->core_ready) {
++		pr_err("power: the domain is off (GFX3D_GFS_CTL 0x%x) and the core clock is not up (step core first)\n",
++		       gfs);
++		return -EIO;
++	}
++	pr_info("power: the GPU power domain is OFF or clamped (GFX3D_GFS_CTL 0x%x): footswitch_enable() sequence\n",
++		gfs);
++	/* gfx3d_fs_data: core_clk at its reset rate (27 MHz), iface_clk. */
++	q->core_ready = false;
++	rc = q20_gpu_core_set(true);
++	if (rc)
++		return rc;
++	mm_w(mm_r(MM_SW_RESET_AHB) | RST_AHB_GFX3D, MM_SW_RESET_AHB,
++	     "power: gfx3d_p reset asserted (b10)");
++	mm_w(mm_r(MM_SW_RESET_CORE) | RST_CORE_GFX3D, MM_SW_RESET_CORE,
++	     "power: gfx3d core reset asserted (b12)");
++	udelay(10);
++	gfs |= GFS_ENABLE;
++	mm_w(gfs, MM_GFX3D_GFS_CTL, "power: footswitch enable (b8)");
++	udelay(20);
++	gfs &= ~GFS_CLAMP;
++	mm_w(gfs, MM_GFX3D_GFS_CTL, "power: clamp off (b5)");
++	udelay(10);
++	mm_w(mm_r(MM_SW_RESET_CORE) & ~RST_CORE_GFX3D, MM_SW_RESET_CORE,
++	     "power: gfx3d core reset released");
++	mm_w(mm_r(MM_SW_RESET_AHB) & ~RST_AHB_GFX3D, MM_SW_RESET_AHB,
++	     "power: gfx3d_p reset released");
++	/* "Toggle core reset again after first power-on (required for GFX3D)" */
++	mm_w(mm_r(MM_SW_RESET_CORE) | RST_CORE_GFX3D, MM_SW_RESET_CORE,
++	     "power: gfx3d core reset asserted again");
++	udelay(10);
++	mm_w(mm_r(MM_SW_RESET_CORE) & ~RST_CORE_GFX3D, MM_SW_RESET_CORE,
++	     "power: gfx3d core reset released again");
++	udelay(10);
++	q->domain_switched = true;
++	gfs = mm_r(MM_GFX3D_GFS_CTL);
++	pr_info("power: GFX3D_GFS_CTL 0x%x, SW_RESET_CORE 0x%08x AHB 0x%08x, VEC_A 0x%08x VEC_F 0x%08x\n",
++		gfs, mm_r(MM_SW_RESET_CORE), mm_r(MM_SW_RESET_AHB), mm_r(MM_VEC_A),
++		mm_r(MM_VEC_F));
++	if ((gfs & (GFS_ENABLE | GFS_CLAMP)) != GFS_ENABLE) {
++		pr_err("power: the GPU power domain does not follow the write\n");
++		return -EIO;
++	}
++	rc = q20_gpu_core_set(false);
++	if (rc)
++		return rc;
++	q->core_ready = true;
++retain:
++	/* clk_set_flags(core_clk, CLKFLAG_RETAIN): memories keep state unclocked. */
++	cc = mm_r(MM_GFX3D_CC);
++	if (!(cc & CC_RETAIN))
++		mm_w(cc | CC_RETAIN, MM_GFX3D_CC, "power: core memory retention (b31)");
++	return 0;
++}
++
++/* ---- step: reset ---------------------------------------------------------- */
++
++static int q20_gpu_step_reset(void)
++{
++	struct q20_gpu_dev *q = &q20gpu;
++	u32 ra0 = mm_r(MM_SW_RESET_AHB), rc0 = mm_r(MM_SW_RESET_CORE);
++	u32 gfs = mm_r(MM_GFX3D_GFS_CTL);
++
++	if ((gfs & (GFS_ENABLE | GFS_CLAMP)) != GFS_ENABLE) {
++		pr_err("reset: the power domain is not on (GFX3D_GFS_CTL 0x%x; step power first)\n", gfs);
++		return -EIO;
++	}
++	if (ra0 & (RST_AHB_GFX3D | RST_AHB_IMEM))
++		mm_w(mm_r(MM_SW_RESET_AHB) & ~(RST_AHB_GFX3D | RST_AHB_IMEM),
++		     MM_SW_RESET_AHB, "reset: gfx3d_p (b10) and imem_p (b8) resets released");
++	if (q->domain_switched) {
++		pr_info("reset: the core was reset when the domain came up\n");
++	} else if (q20_gpu_core_reset) {
++		if (!q20_gpu_core_running()) {
++			pr_err("reset: the core clock is not running (step core first)\n");
++			return -EIO;
++		}
++		/* msm8960_clock_post_init(): reset the 3D core while clocked. */
++		mm_w(mm_r(MM_SW_RESET_CORE) | RST_CORE_GFX3D, MM_SW_RESET_CORE,
++		     "reset: gfx3d core reset asserted (b12)");
++		udelay(10);
++		mm_w(mm_r(MM_SW_RESET_CORE) & ~RST_CORE_GFX3D, MM_SW_RESET_CORE,
++		     "reset: gfx3d core reset released");
++		udelay(10);
++	} else if (rc0 & RST_CORE_GFX3D) {
++		mm_w(mm_r(MM_SW_RESET_CORE) & ~RST_CORE_GFX3D, MM_SW_RESET_CORE,
++		     "reset: gfx3d core reset released");
++		udelay(10);
++	}
++	pr_info("reset: SW_RESET_AHB 0x%08x -> 0x%08x, SW_RESET_CORE 0x%08x -> 0x%08x%s\n",
++		ra0, mm_r(MM_SW_RESET_AHB), rc0, mm_r(MM_SW_RESET_CORE),
++		q->domain_switched ? "" :
++		q20_gpu_core_reset ? " (core reset pulsed)" : " (no pulse: core_reset=0)");
++	if ((mm_r(MM_SW_RESET_AHB) & (RST_AHB_GFX3D | RST_AHB_IMEM)) ||
++	    (mm_r(MM_SW_RESET_CORE) & RST_CORE_GFX3D)) {
++		pr_err("reset: a reset does not follow the write\n");
++		return -EIO;
++	}
++	if (!q20_gpu_runs(MM_VEC_A, HALT_A_GFX3D, 10) ||
++	    (mm_r(MM_VEC_F) & (HALT_F_GFX3D_P | HALT_F_IMEM_P))) {
++		pr_err("reset: a clock stopped: VEC_A 0x%08x VEC_F 0x%08x\n",
++		       mm_r(MM_VEC_A), mm_r(MM_VEC_F));
++		return -EIO;
++	}
++	return 0;
++}
++
++/* ---- step: id ------------------------------------------------------------- */
++
++/* Everything the GPU needs before its registers answer. */
++static int q20_gpu_ready(const char *who)
++{
++	u32 gfs = mm_r(MM_GFX3D_GFS_CTL), vf = mm_r(MM_VEC_F);
++	u32 ra = mm_r(MM_SW_RESET_AHB), rc = mm_r(MM_SW_RESET_CORE);
++
++	if ((gfs & (GFS_ENABLE | GFS_CLAMP)) != GFS_ENABLE ||
++	    (vf & HALT_F_GFX3D_P) || !q20_gpu_core_running() ||
++	    (ra & RST_AHB_GFX3D) || (rc & RST_CORE_GFX3D)) {
++		pr_err("%s: the GPU is not powered, clocked and out of reset (GFS_CTL 0x%x VEC_F 0x%08x GFX3D_CC 0x%08x VEC_A 0x%08x SW_RESET_AHB 0x%08x CORE 0x%08x): its registers are not read\n",
++		       who, gfs, vf, mm_r(MM_GFX3D_CC), mm_r(MM_VEC_A), ra, rc);
++		return -EIO;
++	}
++	return 0;
++}
++
++static int q20_gpu_step_id(void)
++{
++	struct q20_gpu_dev *q = &q20gpu;
++	bool bad = false;
++	u32 core, major, cntl, pmo, ints, mis, ptb;
++	int rc;
++
++	q->id_ok = false;
++	rc = q20_gpu_ready("id");
++	if (rc)
++		return rc;
++
++	q->periphid1 = q20_gpu_guarded_read(q->gpu + A2_RBBM_PERIPHID1, &bad);
++	if (bad) {
++		pr_err("id: external abort on the first read of a GPU register (0x%08x; %d so far): the GPU does not answer on the bus. Nothing more read\n",
++		       Q20_GPU_PHYS + A2_RBBM_PERIPHID1, q20_gpu_aborted);
++		return -EACCES;
++	}
++	q->periphid2 = q20_gpu_guarded_read(q->gpu + A2_RBBM_PERIPHID2, &bad);
++	q->patch_release = q20_gpu_guarded_read(q->gpu + A2_RBBM_PATCH_RELEASE, &bad);
++	q->rbbm_status = q20_gpu_guarded_read(q->gpu + A2_RBBM_STATUS, &bad);
++	cntl = q20_gpu_guarded_read(q->gpu + A2_RBBM_CNTL, &bad);
++	pmo = q20_gpu_guarded_read(q->gpu + A2_RBBM_PM_OVERRIDE1, &bad);
++	ints = q20_gpu_guarded_read(q->gpu + A2_RBBM_INT_STATUS, &bad);
++	mis = q20_gpu_guarded_read(q->gpu + A2_MASTER_INT_SIGNAL, &bad);
++	q->mh_mmu_config = q20_gpu_guarded_read(q->gpu + A2_MH_MMU_CONFIG, &bad);
++	ptb = q20_gpu_guarded_read(q->gpu + A2_MH_MMU_PT_BASE, &bad);
++	if (bad) {
++		pr_err("id: external abort while reading GPU registers (%d so far); what was read: PERIPHID1 0x%08x PERIPHID2 0x%08x\n",
++		       q20_gpu_aborted, q->periphid1, q->periphid2);
++		return -EACCES;
++	}
++
++	/* a2xx_getchipid() of adreno.c for an MSM8960 */
++	core = q->periphid1 & 0xF;
++	major = (q->periphid2 >> 4) & 0xF;
++	q->chipid_raw = (core << 24) | (major << 16) |
++			((q->patch_release & 0xFF) << 8) |
++			((q->patch_release >> 16) & 0xFF);
++	pr_info("id: RBBM_PERIPHID1 0x%08x PERIPHID2 0x%08x PATCH_RELEASE 0x%08x RBBM_STATUS 0x%08x RBBM_CNTL 0x%08x PM_OVERRIDE1 0x%08x\n",
++		q->periphid1, q->periphid2, q->patch_release, q->rbbm_status, cntl, pmo);
++	pr_info("id: RBBM_INT_STATUS 0x%08x MASTER_INT_SIGNAL 0x%08x MH_MMU_CONFIG 0x%08x (GPU MMU %s) MH_MMU_PT_BASE 0x%08x\n",
++		ints, mis, q->mh_mmu_config, (q->mh_mmu_config & 1) ? "ON" : "off", ptb);
++	pr_info("id: chip id 0x%08x = core %u major %u minor %u patch %u\n",
++		q->chipid_raw, core, major, (q->chipid_raw >> 8) & 0xFF,
++		q->chipid_raw & 0xFF);
++	if (core != 2 || major != 2) {
++		pr_err("id: FAIL: not an Adreno 225 (core 2, major 2). %s\n",
++		       (!q->periphid1 && !q->periphid2 && !q->patch_release) ?
++		       "Everything reads 0: the block is not clocked or is held in reset" :
++		       "The registers answer with something else");
++		return -ENODEV;
++	}
++	q->id_ok = true;
++	pr_info("id: PASS: Adreno 225, chip id 0x%08x (the MSM8960 v3 reads patch 5 and is given to kgsl as 0x%08x)\n",
++		q->chipid_raw, q20_gpu_chipid ? q20_gpu_chipid : q->chipid_raw);
++	return 0;
++}
++
++/* ---- step: smmu ----------------------------------------------------------- */
++
++static int q20_gpu_step_smmu(void)
++{
++	struct q20_gpu_dev *q = &q20gpu;
++	void __iomem *b = q->smmu;
++	u32 ahb = mm_r(MM_AHB_EN), idr;
++	bool bad = false;
++	int c, on = 0, rc;
++
++	q->smmu_ok = false;
++	q->smmu_on = 0;
++	/* msm_iommu.9: iface_clk smmu_p_clk, core_clk gfx3d_clk (clock-8960.c). */
++	rc = q20_gpu_ready("smmu");
++	if (rc)
++		return rc;
++	if (!(ahb & AHB_SMMU))
++		mm_w(ahb | AHB_SMMU, MM_AHB_EN, "smmu: smmu_p on (b15)");
++	if (!q20_gpu_runs(MM_VEC_F, HALT_F_SMMU_P, 5)) {
++		pr_err("smmu: smmu_p does not start: AHB_EN 0x%08x VEC_F 0x%08x; SMMU not read\n",
++		       mm_r(MM_AHB_EN), mm_r(MM_VEC_F));
++		return -EIO;
++	}
++	pr_info("smmu: smmu_p runs (AHB_EN 0x%08x -> 0x%08x)\n", ahb, mm_r(MM_AHB_EN));
++
++	idr = q20_gpu_guarded_read(b + SMMU_IDR, &bad);
++	if (!bad)
++		pr_info("smmu: gfx3d IDR 0x%08x REV 0x%08x CR 0x%08x ESR 0x%08x M2VCBR[0..1] 0x%08x 0x%08x\n",
++			idr, q20_gpu_guarded_read(b + SMMU_REV, &bad),
++			q20_gpu_guarded_read(b + SMMU_CR, &bad),
++			q20_gpu_guarded_read(b + SMMU_ESR, &bad),
++			q20_gpu_guarded_read(b + SMMU_M2VCBR(0), &bad),
++			q20_gpu_guarded_read(b + SMMU_M2VCBR(1), &bad));
++	for (c = 0; c < 2 && !bad; c++) {
++		u32 sctlr = q20_gpu_guarded_read(b + SMMU_CTX(c) + SMMU_SCTLR, &bad);
++		u32 after;
++
++		q->smmu_sctlr[c] = sctlr;
++		pr_info("smmu: gfx3d ctx %d SCTLR 0x%08x TTBR0 0x%08x TTBCR 0x%08x FSR 0x%08x CBACR 0x%08x%s\n",
++			c, sctlr,
++			q20_gpu_guarded_read(b + SMMU_CTX(c) + SMMU_TTBR0, &bad),
++			q20_gpu_guarded_read(b + SMMU_CTX(c) + SMMU_TTBCR, &bad),
++			q20_gpu_guarded_read(b + SMMU_CTX(c) + SMMU_FSR, &bad),
++			q20_gpu_guarded_read(b + SMMU_CBACR(c), &bad),
++			(sctlr & SMMU_SCTLR_M) ? " TRANSLATION ON" : "");
++		if (bad || !(sctlr & SMMU_SCTLR_M))
++			continue;
++		on++;
++		q20_gpu_guarded_write(sctlr & ~SMMU_SCTLR_M,
++				      b + SMMU_CTX(c) + SMMU_SCTLR, &bad);
++		after = q20_gpu_guarded_read(b + SMMU_CTX(c) + SMMU_SCTLR, &bad);
++		q20_gpu_note(Q20_SMMU_GFX3D_PHYS + SMMU_CTX(c) + SMMU_SCTLR, sctlr,
++			     sctlr & ~SMMU_SCTLR_M, after,
++			     "smmu: translation off (SCTLR.M)");
++		pr_info("smmu: gfx3d ctx %d translation switched off: SCTLR 0x%08x -> 0x%08x\n",
++			c, sctlr, after);
++		if (!bad && (after & SMMU_SCTLR_M)) {
++			pr_err("smmu: gfx3d ctx %d keeps translation on\n", c);
++			q->smmu_on = on;
++			return -EIO;
++		}
++	}
++	q->smmu_on = on;
++	if (bad) {
++		pr_err("smmu: external abort (%d so far): the normal world may not touch the GPU SMMU here, or it is not clocked. State unknown, nothing more written\n",
++		       q20_gpu_aborted);
++		return -EACCES;
++	}
++	pr_info("smmu: %d context(s) had translation on%s\n", on,
++		on ? ", now off" : ": the GPU's bus addresses are physical addresses");
++	q->smmu_ok = true;
++	return 0;
++}
++
++/* ---- kgsl: clocks ---------------------------------------------------------- */
++
++#ifdef CONFIG_MSM_KGSL
++enum { Q20_CLK_CORE, Q20_CLK_IFACE, Q20_CLK_MEM };
++
++/* For the clock callbacks (interrupts off): no record. */
++static inline void mm_w_raw(u32 v, u32 o) { writel_relaxed(v, MM(o)); mb(); }
++
++/*
++ * Called with interrupts off.  The steps have brought everything up; these
++ * check, and repair what something switched off in between.  Nothing is
++ * ever switched off here.
++ */
++static int q20_gpu_clk_core_enable(struct clk *c)
++{
++	struct q20_gpu_dev *q = &q20gpu;
++	u32 cc = mm_r(MM_GFX3D_CC);
++	int i;
++
++	q->clk_en[Q20_CLK_CORE]++;
++	if ((cc & (CC_BRANCH | CC_ROOT)) != (CC_BRANCH | CC_ROOT)) {
++		q->clk_refix[Q20_CLK_CORE]++;
++		cc |= CC_ROOT;
++		mm_w_raw(cc, MM_GFX3D_CC);
++		cc |= CC_BRANCH;
++		mm_w_raw(cc, MM_GFX3D_CC);
++	}
++	for (i = 0; i < 500; i++) {
++		if (!(mm_r(MM_VEC_A) & HALT_A_GFX3D))
++			return 0;
++		udelay(1);
++	}
++	q->clk_fail[Q20_CLK_CORE]++;
++	return -EIO;
++}
++
++static int q20_gpu_clk_branch_enable(int idx, u32 en, u32 halt)
++{
++	struct q20_gpu_dev *q = &q20gpu;
++	u32 ahb = mm_r(MM_AHB_EN);
++	int i;
++
++	q->clk_en[idx]++;
++	if (!(ahb & en)) {
++		q->clk_refix[idx]++;
++		mm_w_raw(ahb | en, MM_AHB_EN);
++	}
++	for (i = 0; i < 500; i++) {
++		if (!(mm_r(MM_VEC_F) & halt))
++			return 0;
++		udelay(1);
++	}
++	q->clk_fail[idx]++;
++	return -EIO;
++}
++
++static int q20_gpu_clk_iface_enable(struct clk *c)
++{
++	return q20_gpu_clk_branch_enable(Q20_CLK_IFACE, AHB_GFX3D, HALT_F_GFX3D_P);
++}
++
++static int q20_gpu_clk_mem_enable(struct clk *c)
++{
++	return q20_gpu_clk_branch_enable(Q20_CLK_MEM, AHB_IMEM, HALT_F_IMEM_P);
++}
++
++/* One rate.  kgsl asks for its lowest level when it sleeps; it stays at 128 MHz. */
++static int q20_gpu_clk_set_rate(struct clk *c, unsigned long rate)
++{
++	return 0;
++}
++
++static long q20_gpu_clk_round_rate(struct clk *c, unsigned long rate)
++{
++	return Q20_GPU_HZ;
++}
++
++static unsigned long q20_gpu_clk_get_rate(struct clk *c)
++{
++	return Q20_GPU_HZ;
++}
++
++static struct clk_ops q20_gpu_core_clk_ops = {
++	.enable = q20_gpu_clk_core_enable,
++	.set_rate = q20_gpu_clk_set_rate,
++	.round_rate = q20_gpu_clk_round_rate,
++	.get_rate = q20_gpu_clk_get_rate,
++};
++
++static struct clk_ops q20_gpu_iface_clk_ops = {
++	.enable = q20_gpu_clk_iface_enable,
++};
++
++static struct clk_ops q20_gpu_mem_clk_ops = {
++	.enable = q20_gpu_clk_mem_enable,
++};
++
++static struct clk q20_gfx3d_clk = {
++	.dbg_name = "q20_gfx3d_clk",
++	.ops = &q20_gpu_core_clk_ops,
++	.rate = Q20_GPU_HZ,
++	CLK_INIT(q20_gfx3d_clk),
++};
++
++static struct clk q20_gfx3d_p_clk = {
++	.dbg_name = "q20_gfx3d_p_clk",
++	.ops = &q20_gpu_iface_clk_ops,
++	CLK_INIT(q20_gfx3d_p_clk),
++};
++
++static struct clk q20_gfx3d_imem_p_clk = {
++	.dbg_name = "q20_gfx3d_imem_p_clk",
++	.ops = &q20_gpu_mem_clk_ops,
++	CLK_INIT(q20_gfx3d_imem_p_clk),
++};
++
++static struct clk_lookup q20_gpu_clocks[] = {
++	CLK_LOOKUP("core_clk", q20_gfx3d_clk, "kgsl-3d0.0"),
++	CLK_LOOKUP("iface_clk", q20_gfx3d_p_clk, "kgsl-3d0.0"),
++	CLK_LOOKUP("mem_iface_clk", q20_gfx3d_imem_p_clk, "kgsl-3d0.0"),
++};
++
++/* ---- kgsl: devices --------------------------------------------------------- */
++
++static struct ion_platform_heap q20_gpu_ion_heaps[] = {
++	{
++		.id	= ION_SYSTEM_HEAP_ID,
++		.type	= ION_HEAP_TYPE_SYSTEM,
++		.name	= ION_VMALLOC_HEAP_NAME,
++	},
++};
++
++static struct ion_platform_data q20_gpu_ion_pdata = {
++	.nr = ARRAY_SIZE(q20_gpu_ion_heaps),
++	.heaps = q20_gpu_ion_heaps,
++};
++
++static struct platform_device q20_gpu_ion_device = {
++	.name = "ion-msm",
++	.id = 1,
++	.dev = { .platform_data = &q20_gpu_ion_pdata },
++};
++
++static struct resource q20_kgsl_3d0_resources[] = {
++	{
++		.name = KGSL_3D0_REG_MEMORY,
++		.start = Q20_GPU_PHYS,
++		.end = Q20_GPU_PHYS + Q20_GPU_SIZE - 1,
++		.flags = IORESOURCE_MEM,
++	},
++	{
++		.name = KGSL_3D0_IRQ,
++		.start = GFX3D_IRQ,
++		.end = GFX3D_IRQ,
++		.flags = IORESOURCE_IRQ,
++	},
++};
++
++/*
++ * Two levels: kgsl_pwrscale_attach_policy() refuses with fewer than three,
++ * and the clock has one rate anyway.  The last level is the rate kgsl sets
++ * when it sleeps.  No bus table, no IOMMU data, no DCVS core info.
++ */
++static struct kgsl_device_platform_data q20_kgsl_3d0_pdata = {
++	.pwrlevel = {
++		{ .gpu_freq = Q20_GPU_HZ, .bus_freq = 0, .io_fraction = 100 },
++		{ .gpu_freq = 27000000, .bus_freq = 0 },
++	},
++	.init_level = 0,
++	.num_levels = 2,
++	.set_grp_async = NULL,
++	.idle_timeout = HZ / 12,
++	.clk_map = KGSL_CLK_CORE | KGSL_CLK_IFACE | KGSL_CLK_MEM_IFACE,
++};
++
++static struct platform_device q20_kgsl_3d0 = {
++	.name = "kgsl-3d0",
++	.id = 0,
++	.num_resources = ARRAY_SIZE(q20_kgsl_3d0_resources),
++	.resource = q20_kgsl_3d0_resources,
++	.dev = { .platform_data = &q20_kgsl_3d0_pdata },
++};
++
++static int q20_gpu_step_register(void)
++{
++	struct q20_gpu_dev *q = &q20gpu;
++	int rc;
++
++	if (q->registered) {
++		pr_info("register: kgsl-3d0 is registered already\n");
++		return 0;
++	}
++	if (!q->kgsl_boot) {
++		pr_err("register: the kgsl core was not initialised at boot (q20_gpu=kgsl or manual-kgsl)\n");
++		return -EPERM;
++	}
++	if (!q->id_ok) {
++		pr_err("register: the id step has not passed\n");
++		return -EPERM;
++	}
++	if (!q->smmu_ok && q20_gpu_smmu_must) {
++		pr_err("register: the smmu step has not passed (board_q20_gpu.smmu_must=0 to go on anyway)\n");
++		return -EPERM;
++	}
++	if (iommu_present(&platform_bus_type)) {
++		pr_err("register: an IOMMU driver is present; kgsl would use it instead of the GPU's own MMU\n");
++		return -EPERM;
++	}
++	rc = q20_gpu_ready("register");
++	if (rc)
++		return rc;
++
++	if (!q->clocks_added) {
++		clkdev_add_table(q20_gpu_clocks, ARRAY_SIZE(q20_gpu_clocks));
++		q->clocks_added = true;
++	}
++	if (!q->ion_added) {
++		rc = platform_device_register(&q20_gpu_ion_device);
++		if (rc) {
++			pr_err("register: ion-msm: %d\n", rc);
++			return rc;
++		}
++		q->ion_added = true;
++	}
++	if (!platform_get_drvdata(&q20_gpu_ion_device)) {
++		/* kgsl would dereference the missing ION device. */
++		pr_err("register: the ION driver did not take ion-msm: kgsl-3d0 not registered\n");
++		return -ENODEV;
++	}
++
++	q20_kgsl_3d0_pdata.chipid = q20_gpu_chipid;
++	pr_info("register: kgsl-3d0: 128 MHz fixed, chip id %s0x%08x (read 0x%08x), GPU MMU, no regulator, no bus table, no power scale policy, ION system heap only\n",
++		q20_gpu_chipid ? "" : "read by kgsl, ", q20_gpu_chipid, q->chipid_raw);
++	rc = platform_device_register(&q20_kgsl_3d0);
++	if (rc) {
++		pr_err("register: kgsl-3d0: %d\n", rc);
++		return rc;
++	}
++	q->registered = true;
++	if (!q20_kgsl_3d0.dev.driver) {
++		pr_err("register: no driver took kgsl-3d0 (see the kgsl lines above)\n");
++		return -ENODEV;
++	}
++	pr_info("register: kgsl-3d0 probed; /dev/kgsl-3d0 opens start the GPU (firmware, ring buffer)\n");
++	return 0;
++}
++#else
++static int q20_gpu_step_register(void)
++{
++	pr_err("register: this kernel has no CONFIG_MSM_KGSL\n");
++	return -ENODEV;
++}
++#endif
++
++/* ---- chains ----------------------------------------------------------------- */
++
++static const struct q20_gpu_step {
++	const char *name;
++	int (*fn)(void);
++} q20_gpu_steps[] = {
++	{ "found", q20_gpu_step_found },
++	{ "bus", q20_gpu_step_bus },
++	{ "core", q20_gpu_step_core },
++	{ "power", q20_gpu_step_power },
++	{ "reset", q20_gpu_step_reset },
++	{ "id", q20_gpu_step_id },
++	{ "smmu", q20_gpu_step_smmu },
++	{ "register", q20_gpu_step_register },
++};
++#define Q20_GPU_NSTEPS	ARRAY_SIZE(q20_gpu_steps)
++#define Q20_GPU_STEP_ID		5
++#define Q20_GPU_STEP_SMMU	6
++
++#define Q20_GPU_CHAIN_PROBE	"found+bus+core+power+reset+id+smmu"
++#define Q20_GPU_CHAIN_KGSL	Q20_GPU_CHAIN_PROBE "+register"
++
++static int q20_gpu_run_one(const char *name)
++{
++	struct q20_gpu_dev *q = &q20gpu;
++	unsigned int i;
++	int rc;
++
++	for (i = 0; i < Q20_GPU_NSTEPS; i++)
++		if (!strcmp(name, q20_gpu_steps[i].name))
++			break;
++	if (i == Q20_GPU_NSTEPS) {
++		pr_err("unknown step '%s'\n", name);
++		return -EINVAL;
++	}
++	if (i && !q->have_found) {
++		/* The record of what BB10 left has to come before any write. */
++		rc = q20_gpu_run_one("found");
++		if (rc)
++			return rc;
++	}
++	strlcpy(q->last_step, name, sizeof(q->last_step));
++	pr_info("step %s: begin\n", name);
++	rc = q20_gpu_steps[i].fn();
++	q->step_state[i] = rc ? ST_FAILED : ST_OK;
++	q->step_rc[i] = rc;
++	q->last_rc = rc;
++	if (rc)
++		pr_err("step %s: FAILED (%d)\n", name, rc);
++	else
++		pr_info("step %s: ok (0)\n", name);
++	return rc;
++}
++
++/* "a+b+c"; "probe" and "kgsl" stand for their chains.  Stops at the first failure. */
++static int q20_gpu_run(const char *chain)
++{
++	struct q20_gpu_dev *q = &q20gpu;
++	char buf[sizeof(q->chain) + sizeof(Q20_GPU_CHAIN_KGSL)], *p = buf, *tok;
++	int rc = 0;
++
++	if (!q->mapped)
++		return -ENODEV;
++	if (!strcmp(chain, "probe"))
++		chain = Q20_GPU_CHAIN_PROBE;
++	else if (!strcmp(chain, "kgsl"))
++		chain = Q20_GPU_CHAIN_KGSL;
++	strlcpy(buf, chain, sizeof(buf));
++
++	mutex_lock(&q->lock);
++	q->running = true;
++	while ((tok = strsep(&p, "+ \n")) != NULL) {
++		if (!*tok)
++			continue;
++		rc = q20_gpu_run_one(tok);
++		if (rc) {
++			pr_err("chain stopped at step %s (%d); the boot goes on\n", tok, rc);
++			break;
++		}
++	}
++	q->running = false;
++	mutex_unlock(&q->lock);
++	return rc;
++}
++
++static void q20_gpu_boot_fn(struct work_struct *work)
++{
++	struct q20_gpu_dev *q = &q20gpu;
++	int rc;
++
++	pr_info("chain '%s' starts\n", q->chain);
++	rc = q20_gpu_run(q->chain);
++	pr_info("chain '%s' done: %d (aborts caught: %d, writes: %u)\n", q->chain, rc,
++		q20_gpu_aborted, q->n_writes + q->n_writes_lost);
++}
++
++/* ---- /proc/q20_gpu ---------------------------------------------------------- */
++
++static int q20_gpu_proc_show(struct seq_file *m, void *v)
++{
++	struct q20_gpu_dev *q = &q20gpu;
++	unsigned int i;
++
++	seq_printf(m, "mode: %s\n", q->mode);
++	if (!q->mapped) {
++		seq_printf(m, "state: off (q20_gpu=probe|kgsl|manual on the kernel command line)\n");
++		return 0;
++	}
++	seq_printf(m, "state: %s, last step %s rc %d, aborts %d\n",
++		   q->running ? "running" : "idle",
++		   q->last_step[0] ? q->last_step : "none", q->last_rc, q20_gpu_aborted);
++	seq_printf(m, "steps:");
++	for (i = 0; i < Q20_GPU_NSTEPS; i++) {
++		if (q->step_state[i] == ST_NOT_RUN)
++			seq_printf(m, " %s=-", q20_gpu_steps[i].name);
++		else if (q->step_state[i] == ST_OK)
++			seq_printf(m, " %s=ok", q20_gpu_steps[i].name);
++		else
++			seq_printf(m, " %s=FAILED(%d)", q20_gpu_steps[i].name, q->step_rc[i]);
++	}
++	seq_printf(m, "\n");
++	seq_printf(m, "chip: %s\n", q->id_ok ? "PASS" :
++		   q->step_state[Q20_GPU_STEP_ID] == ST_FAILED ? "FAIL" : "not decided");
++	if (q->step_state[Q20_GPU_STEP_ID] != ST_NOT_RUN)
++		seq_printf(m, "id: chipid=0x%08x periphid1=0x%08x periphid2=0x%08x patch_release=0x%08x rbbm_status=0x%08x mh_mmu_config=0x%08x kgsl_chipid=0x%08x\n",
++			   q->chipid_raw, q->periphid1, q->periphid2, q->patch_release,
++			   q->rbbm_status, q->mh_mmu_config, q20_gpu_chipid);
++	if (q->step_state[Q20_GPU_STEP_SMMU] != ST_NOT_RUN)
++		seq_printf(m, "smmu: %s sctlr_found=0x%08x,0x%08x translation_on=%d\n",
++			   q->smmu_ok ? "ok" : "FAILED", q->smmu_sctlr[0], q->smmu_sctlr[1],
++			   q->smmu_on);
++	seq_printf(m, "kgsl: core_initialised=%d registered=%d domain_switched=%d clk_enable=%u/%u/%u reenabled=%u/%u/%u failed=%u/%u/%u\n",
++		   q->kgsl_boot, q->registered, q->domain_switched,
++		   q->clk_en[0], q->clk_en[1], q->clk_en[2],
++		   q->clk_refix[0], q->clk_refix[1], q->clk_refix[2],
++		   q->clk_fail[0], q->clk_fail[1], q->clk_fail[2]);
++	if (q->have_found) {
++		seq_printf(m, "found:");
++		for (i = 0; i < Q20_GPU_NREGS; i++)
++			seq_printf(m, " %s=0x%x", q20_gpu_mm_regs[i].name, q->found[i]);
++		seq_printf(m, " PLL8_ENA=0x%x PLL8_STATUS=0x%x\n", q->found_pll8_ena,
++			   q->found_pll8_status);
++	}
++	/* The clock controller is always readable; the GPU is not read here. */
++	seq_printf(m, "now:  ");
++	for (i = 0; i < Q20_GPU_NREGS; i++)
++		seq_printf(m, " %s=0x%x", q20_gpu_mm_regs[i].name,
++			   mm_r(q20_gpu_mm_regs[i].off));
++	seq_printf(m, " PLL8_ENA=0x%x PLL8_STATUS=0x%x\n",
++		   readl_relaxed(q->gcc + GCC_BB_PLL_ENA_SC0),
++		   readl_relaxed(q->gcc + GCC_BB_PLL8_STATUS));
++	seq_printf(m, "writes: %u%s\n", q->n_writes,
++		   q->n_writes_lost ? " (more were not recorded)" : "");
++	for (i = 0; i < q->n_writes; i++)
++		seq_printf(m, "w%02u 0x%08x: 0x%08x -> 0x%08x (read back 0x%08x) %s\n", i,
++			   q->writes[i].phys, q->writes[i].before, q->writes[i].val,
++			   q->writes[i].after, q->writes[i].why);
++	return 0;
++}
++
++static int q20_gpu_proc_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, q20_gpu_proc_show, NULL);
++}
++
++/* Root writes a chain: "probe", "kgsl", "id", "found+bus", ... */
++static ssize_t q20_gpu_proc_write(struct file *file, const char __user *ubuf,
++				  size_t count, loff_t *ppos)
++{
++	char buf[96];
++	size_t n = min(count, sizeof(buf) - 1);
++	int rc;
++
++	if (!q20gpu.mapped)
++		return -ENODEV;
++	if (copy_from_user(buf, ubuf, n))
++		return -EFAULT;
++	buf[n] = 0;
++	rc = q20_gpu_run(strim(buf));
++	return rc ? rc : count;
++}
++
++static const struct file_operations q20_gpu_proc_fops = {
++	.owner		= THIS_MODULE,
++	.open		= q20_gpu_proc_open,
++	.read		= seq_read,
++	.write		= q20_gpu_proc_write,
++	.llseek		= seq_lseek,
++	.release	= single_release,
++};
++
++/* ---- init ------------------------------------------------------------------- */
++
++static char q20_gpu_mode[96] = "off";
++
++static int __init q20_gpu_setup(char *p)
++{
++	if (!p || !*p || strlen(p) >= sizeof(q20_gpu_mode))
++		return -EINVAL;
++	strlcpy(q20_gpu_mode, p, sizeof(q20_gpu_mode));
++	return 0;
++}
++early_param("q20_gpu", q20_gpu_setup);
++
++/*
++ * For drivers/gpu/msm: the kgsl core and the adreno driver initialise only
++ * when the command line asks for the register step.  With q20_gpu=off (and
++ * probe, and manual) kgsl allocates nothing and registers nothing.
++ */
++int q20_gpu_kgsl_wanted(void)
++{
++	if (!machine_is_bb_classic())
++		return 1;
++	return !strcmp(q20_gpu_mode, "kgsl") || !strcmp(q20_gpu_mode, "manual-kgsl") ||
++	       strstr(q20_gpu_mode, "register") != NULL;
++}
++
++static noinline int __init q20_gpu_map(void)
++{
++	struct q20_gpu_dev *q = &q20gpu;
++
++	q->mmcc = ioremap(Q20_MMCC_PHYS, 0x1000);
++	q->gcc = ioremap(Q20_GCC_PHYS, 0x1000);
++	q->gpu = ioremap(Q20_GPU_PHYS, Q20_GPU_MAP);
++	q->smmu = ioremap(Q20_SMMU_GFX3D_PHYS, Q20_SMMU_SIZE);
++	if (!q->mmcc || !q->gcc || !q->gpu || !q->smmu)
++		return -ENOMEM;
++	return 0;
++}
++
++static int __init q20_gpu_init(void)
++{
++	struct q20_gpu_dev *q = &q20gpu;
++	bool manual;
++
++	if (!machine_is_bb_classic())
++		return 0;
++	mutex_init(&q->lock);
++	q->mode = q20_gpu_mode;
++	proc_create("q20_gpu", 0644, NULL, &q20_gpu_proc_fops);
++	if (!strcmp(q20_gpu_mode, "off")) {
++		pr_info("off (q20_gpu=probe|kgsl|manual to look at the Adreno 225)\n");
++		return 0;
++	}
++	if (q20_gpu_map()) {
++		pr_err("cannot map: nothing done\n");
++		return 0;
++	}
++	q->mapped = true;
++	q->kgsl_boot = q20_gpu_kgsl_wanted();
++	INIT_DELAYED_WORK(&q->boot_work, q20_gpu_boot_fn);
++
++	/*
++	 * "external abort on non-linefetch" and "imprecise external abort".
++	 * After q20_fb_init() (link order): its handlers are called from
++	 * ours for what is not ours.
++	 */
++	hook_fault_code(8, q20_gpu_abort_sync, SIGBUS, 0,
++			"external abort on non-linefetch");
++	hook_fault_code(22, q20_gpu_abort_async, SIGBUS, 0,
++			"imprecise external abort");
++	q->hooked = true;
++
++	manual = !strcmp(q20_gpu_mode, "manual") || !strcmp(q20_gpu_mode, "manual-kgsl");
++	pr_info("q20_gpu=%s: kgsl core %s\n", q20_gpu_mode,
++		q->kgsl_boot ? "initialised" : "not initialised");
++	if (manual)
++		return 0;
++	strlcpy(q->chain, q20_gpu_mode, sizeof(q->chain));
++	schedule_delayed_work(&q->boot_work,
++			      msecs_to_jiffies(q20_gpu_delay_ms < 0 ? 0 : q20_gpu_delay_ms));
++	pr_info("chain '%s' starts in %d ms\n", q->chain, q20_gpu_delay_ms);
++	return 0;
++}
++late_initcall(q20_gpu_init);
+diff --git a/arch/arm/mach-msm/include/mach/q20_gpu.h b/arch/arm/mach-msm/include/mach/q20_gpu.h
+new file mode 100644
+index 0000000..54bcbf4
+--- /dev/null
++++ b/arch/arm/mach-msm/include/mach/q20_gpu.h
+@@ -0,0 +1,26 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): what board-q20-gpu.c shares with
++ * board-q20-display.c and drivers/gpu/msm.  Test configuration only.
++ */
++#ifndef __MACH_Q20_GPU_H
++#define __MACH_Q20_GPU_H
++
++struct pt_regs;
++
++/*
++ * True when the kernel command line asks for kgsl (q20_gpu=kgsl,
++ * manual-kgsl or a chain with the register step).  Otherwise the kgsl core
++ * and the adreno driver do not initialise.
++ */
++int q20_gpu_kgsl_wanted(void);
++
++/*
++ * The display code's external abort handlers.  board-q20-gpu.c installs its
++ * own after them and calls these for an abort that is not its own.
++ */
++int q20_fb_abort_sync(unsigned long addr, unsigned int fsr, struct pt_regs *regs);
++int q20_fb_abort_async(unsigned long addr, unsigned int fsr, struct pt_regs *regs);
++
++#endif
+diff --git a/drivers/gpu/msm/Makefile b/drivers/gpu/msm/Makefile
+index fec5363..f2a4b25 100644
+--- a/drivers/gpu/msm/Makefile
++++ b/drivers/gpu/msm/Makefile
+@@ -15,7 +15,9 @@ msm_kgsl_core-y = \
+ msm_kgsl_core-$(CONFIG_DEBUG_FS) += kgsl_debugfs.o
+ msm_kgsl_core-$(CONFIG_MSM_KGSL_CFF_DUMP) += kgsl_cffdump.o
+ msm_kgsl_core-$(CONFIG_MSM_KGSL_DRM) += kgsl_drm.o
++ifndef CONFIG_Q20_GPU
+ msm_kgsl_core-$(CONFIG_MSM_SCM) += kgsl_pwrscale_trustzone.o
++endif
+ msm_kgsl_core-$(CONFIG_MSM_SLEEP_STATS_DEVICE) += kgsl_pwrscale_idlestats.o
+ msm_kgsl_core-$(CONFIG_MSM_DCVS) += kgsl_pwrscale_msm.o
+ msm_kgsl_core-$(CONFIG_SYNC) += kgsl_sync.o
+diff --git a/drivers/gpu/msm/adreno.c b/drivers/gpu/msm/adreno.c
+index 184e0b8..3f09c09 100644
+--- a/drivers/gpu/msm/adreno.c
++++ b/drivers/gpu/msm/adreno.c
+@@ -25,6 +25,9 @@
+ #include <mach/msm_bus.h>
+ #include <mach/msm_dcvs.h>
+ #include <mach/msm_dcvs_scm.h>
++#ifdef CONFIG_Q20_GPU
++#include <mach/q20_gpu.h>
++#endif
+ 
+ #include "kgsl.h"
+ #include "kgsl_pwrscale.h"
+@@ -3947,6 +3950,11 @@ static struct platform_driver adreno_platform_driver = {
+ 
+ static int __init kgsl_3d_init(void)
+ {
++#ifdef CONFIG_Q20_GPU
++	/* Only when the command line asks for it (q20_gpu=kgsl). */
++	if (!q20_gpu_kgsl_wanted())
++		return 0;
++#endif
+ 	return platform_driver_register(&adreno_platform_driver);
+ }
+ 
+diff --git a/drivers/gpu/msm/adreno.h b/drivers/gpu/msm/adreno.h
+index a6d14ef..a6a8150 100644
+--- a/drivers/gpu/msm/adreno.h
++++ b/drivers/gpu/msm/adreno.h
+@@ -49,7 +49,10 @@
+ #define KGSL_NOP_IB_IDENTIFIER	        0x20F20F20
+ #define KGSL_NOP_DATA_FILLER		0xFEEDFACE
+ 
+-#ifdef CONFIG_MSM_SCM
++#if defined(CONFIG_Q20_GPU)
++/* The trustzone policy makes SCM calls; this board makes none for the GPU. */
++#define ADRENO_DEFAULT_PWRSCALE_POLICY  NULL
++#elif defined(CONFIG_MSM_SCM)
+ #define ADRENO_DEFAULT_PWRSCALE_POLICY  (&kgsl_pwrscale_policy_tz)
+ #elif defined CONFIG_MSM_SLEEP_STATS_DEVICE
+ #define ADRENO_DEFAULT_PWRSCALE_POLICY  (&kgsl_pwrscale_policy_idlestats)
+diff --git a/drivers/gpu/msm/kgsl.c b/drivers/gpu/msm/kgsl.c
+index 32d3c5f..036dce8 100755
+--- a/drivers/gpu/msm/kgsl.c
++++ b/drivers/gpu/msm/kgsl.c
+@@ -29,6 +29,9 @@
+ #include <linux/io.h>
+ #include <mach/socinfo.h>
+ #include <linux/mman.h>
++#ifdef CONFIG_Q20_GPU
++#include <mach/q20_gpu.h>
++#endif
+ 
+ #include "kgsl.h"
+ #include "kgsl_debugfs.h"
+@@ -3563,6 +3566,11 @@ static void kgsl_core_exit(void)
+ static int __init kgsl_core_init(void)
+ {
+ 	int result = 0;
++#ifdef CONFIG_Q20_GPU
++	/* Only when the command line asks for it (q20_gpu=kgsl). */
++	if (!q20_gpu_kgsl_wanted())
++		return 0;
++#endif
+ 	/* alloc major and minor device numbers */
+ 	result = alloc_chrdev_region(&kgsl_driver.major, 0, KGSL_DEVICE_MAX,
+ 				  KGSL_NAME);
+diff --git a/drivers/gpu/msm/kgsl_pwrscale.c b/drivers/gpu/msm/kgsl_pwrscale.c
+index afef62e..5559b5d 100644
+--- a/drivers/gpu/msm/kgsl_pwrscale.c
++++ b/drivers/gpu/msm/kgsl_pwrscale.c
+@@ -42,7 +42,7 @@ __ATTR(_name, _mode, _show, _store)
+ /* Master list of available policies */
+ 
+ static struct kgsl_pwrscale_policy *kgsl_pwrscale_policies[] = {
+-#ifdef CONFIG_MSM_SCM
++#if defined(CONFIG_MSM_SCM) && !defined(CONFIG_Q20_GPU)
+ 	&kgsl_pwrscale_policy_tz,
+ #endif
+ #ifdef CONFIG_MSM_SLEEP_STATS_DEVICE

@@ -1,0 +1,191 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: GPIO chip, TLMM summary interrupt and gpiomux
+ on demand
+
+The base board registers no GPIO chip.  q20_tlmm_init() (CONFIG_Q20_TLMM, no
+prompt, selected by the options that need a GPIO) registers the msmgpio
+device, which makes gpio-msm-v2 add its chip and request the TLMM summary
+interrupt, and allocates the gpiomux tables.  It installs no pin setting:
+pins nobody asks for stay as BB10 configured them.
+
+BB10 takes GPIO interrupts through the direct-connect slots.  A summary
+interrupt it left enabled for the apps processor would be asserted with
+no Linux handler behind it, so every GPIO_INTR_CFG is read first, what is
+found enabled is logged, and the enable bit of those routed to the apps
+processor is cleared.
+
+Not built for q20_defconfig.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/Kconfig          |   7 +++
+ arch/arm/mach-msm/Makefile         |   1 +
+ arch/arm/mach-msm/board-q20-tlmm.c | 105 +++++++++++++++++++++++++++++++++++++
+ arch/arm/mach-msm/board-q20-tlmm.h |  14 +++++
+ 4 files changed, 127 insertions(+)
+ create mode 100644 arch/arm/mach-msm/board-q20-tlmm.c
+ create mode 100644 arch/arm/mach-msm/board-q20-tlmm.h
+
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index 77a1b95..9a3846b 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1120,6 +1120,13 @@ config Q20_TFT_WDT
+ 	  used.  See arch/arm/mach-msm/board-q20-tft.c.  Hidden while the
+ 	  q20_defconfig initramfs is built in, like Q20_USB.
+ 
++config Q20_TLMM
++	bool
++	help
++	  The MSM GPIO chip, the TLMM summary interrupt and the gpiomux
++	  tables for the BlackBerry Classic.  Selected by the options that
++	  need a GPIO (Q20_WIFI).  See arch/arm/mach-msm/board-q20-tlmm.c.
++
+ endif
+ 
+ config MSM_STACKED_MEMORY
+diff --git a/arch/arm/mach-msm/Makefile b/arch/arm/mach-msm/Makefile
+index a3a0e8b..4d98228 100644
+--- a/arch/arm/mach-msm/Makefile
++++ b/arch/arm/mach-msm/Makefile
+@@ -337,6 +337,7 @@ obj-$(CONFIG_MACH_BB_CLASSIC) += board-q20.o
+ obj-$(CONFIG_Q20_USB) += board-q20-usb.o
+ obj-$(CONFIG_Q20_STAY_AWAKE) += board-q20-awake.o
+ obj-$(CONFIG_Q20_TFT_WDT) += board-q20-tft.o
++obj-$(CONFIG_Q20_TLMM) += board-q20-tlmm.o
+ 
+ CFLAGS_msm_vibrator.o += -Idrivers/staging/android
+ CFLAGS_board-9615.o += -Idrivers/usb/gadget
+diff --git a/arch/arm/mach-msm/board-q20-tlmm.c b/arch/arm/mach-msm/board-q20-tlmm.c
+new file mode 100644
+index 0000000..6e42a01
+--- /dev/null
++++ b/arch/arm/mach-msm/board-q20-tlmm.c
+@@ -0,0 +1,105 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): TLMM GPIO chip and gpiomux (CONFIG_Q20_TLMM).
++ *
++ * board-q20.c registers no GPIO chip: every pin stays as BB10 configured it.
++ * A driver that needs gpio_request(), a GPIO interrupt or a gpiomux setting
++ * (the first one is Wi-Fi, board-q20-wifi.c) calls q20_tlmm_init(), which
++ *
++ *  - registers the "msmgpio" device, so gpio-msm-v2 adds its chip (TLMM
++ *    GPIO 0..151) and requests the TLMM summary interrupt;
++ *  - allocates the gpiomux tables.  No setting is installed here: a pin
++ *    that nobody installs a setting for is not rewritten when it is
++ *    requested (msm_gpiomux_get() skips pins without one).
++ *
++ * BB10 takes its GPIO interrupts through the direct-connect slots, not the
++ * summary line.  Should it have left a summary interrupt enabled and routed
++ * to the apps processor, that line would be asserted with no Linux handler
++ * for it (msm_summary_irq_handler() only looks at interrupts Linux itself
++ * enabled) and the kernel would spin in it.  So before the summary
++ * interrupt is requested, every GPIO_INTR_CFG is read, the ones found
++ * enabled are logged, and those routed to the apps processor get their
++ * enable bit (bit 0) cleared.  That is the only TLMM register this file
++ * writes.  The direct-connect slots are left as they are: their GIC lines
++ * stay masked until a Linux driver asks for one.
++ */
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/io.h>
++#include <linux/platform_device.h>
++
++#include <mach/msm_iomap.h>
++#include <mach/gpiomux.h>
++#include <mach/irqs.h>
++
++#include "board-q20-tlmm.h"
++
++/* Same layout as drivers/gpio/gpio-msm-v2.c. */
++#define Q20_GPIO_INTR_CFG_SU(n)	(MSM_TLMM_BASE + 0x0400 + (0x04 * (n)))
++#define Q20_GPIO_INTR_CFG(n)	(MSM_TLMM_BASE + 0x1008 + (0x10 * (n)))
++#define Q20_INTR_ENABLE		BIT(0)
++#define Q20_TARGET_PROC_MASK	0x7
++#define Q20_TARGET_PROC_APPS	4
++
++static struct platform_device q20_gpio_device = {
++	.name = "msmgpio",
++	.id = -1,
++};
++
++static void __init q20_tlmm_quiesce_summary(void)
++{
++	unsigned int n, found = 0, cleared = 0;
++	u32 cfg, su;
++
++	for (n = 0; n < NR_MSM_GPIOS; n++) {
++		cfg = __raw_readl(Q20_GPIO_INTR_CFG(n));
++		if (!(cfg & Q20_INTR_ENABLE))
++			continue;
++		su = __raw_readl(Q20_GPIO_INTR_CFG_SU(n));
++		found++;
++		if ((su & Q20_TARGET_PROC_MASK) == Q20_TARGET_PROC_APPS) {
++			__raw_writel(cfg & ~Q20_INTR_ENABLE,
++				     Q20_GPIO_INTR_CFG(n));
++			cleared++;
++			pr_info("q20: tlmm: gpio %u had a summary interrupt enabled for the apps processor (cfg 0x%x, su 0x%x): disabled\n",
++				n, cfg, su);
++		} else {
++			pr_info("q20: tlmm: gpio %u has an interrupt enabled for another target (cfg 0x%x, su 0x%x): left alone\n",
++				n, cfg, su);
++		}
++	}
++	mb();
++	pr_info("q20: tlmm: %u of %u GPIO interrupt enables found set, %u cleared\n",
++		found, (unsigned int)NR_MSM_GPIOS, cleared);
++}
++
++int __init q20_tlmm_init(void)
++{
++	static bool done;
++	static int rc;
++
++	if (done)
++		return rc;
++	done = true;
++
++	q20_tlmm_quiesce_summary();
++
++	rc = msm_gpiomux_init(NR_GPIO_IRQS);
++	if (rc) {
++		pr_err("q20: tlmm: msm_gpiomux_init: %d\n", rc);
++		return rc;
++	}
++	rc = platform_device_register(&q20_gpio_device);
++	if (rc) {
++		pr_err("q20: tlmm: msmgpio device: %d\n", rc);
++		return rc;
++	}
++	if (!q20_gpio_device.dev.driver) {
++		pr_err("q20: tlmm: the msmgpio driver did not bind\n");
++		rc = -ENODEV;
++		return rc;
++	}
++	pr_info("q20: tlmm: GPIO chip and summary interrupt registered\n");
++	return 0;
++}
+diff --git a/arch/arm/mach-msm/board-q20-tlmm.h b/arch/arm/mach-msm/board-q20-tlmm.h
+new file mode 100644
+index 0000000..4055fd5
+--- /dev/null
++++ b/arch/arm/mach-msm/board-q20-tlmm.h
+@@ -0,0 +1,14 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright The bb2droid Authors */
++/* BlackBerry Classic (Q20): TLMM GPIO chip and gpiomux.  See board-q20-tlmm.c. */
++#ifndef __ARCH_ARM_MACH_MSM_BOARD_Q20_TLMM_H
++#define __ARCH_ARM_MACH_MSM_BOARD_Q20_TLMM_H
++
++/*
++ * Registers the MSM GPIO chip (and with it the TLMM summary interrupt) and
++ * the gpiomux tables.  May be called more than once and from any initcall at
++ * arch level or later; every call returns the result of the first.
++ */
++int q20_tlmm_init(void);
++
++#endif

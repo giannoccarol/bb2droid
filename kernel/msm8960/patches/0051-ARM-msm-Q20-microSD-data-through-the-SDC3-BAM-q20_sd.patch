@@ -1,0 +1,698 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: microSD data through the SDC3 BAM
+ (q20_sd_dma=on, off by default)
+
+msm_sdcc moves every byte of the microSD through the SDCC FIFO in
+msmsdcc_pio_irq(), with interrupts off on that core: 8.8 MB/s read and a
+core busy meanwhile on the device.  MSM8960 has no data mover channel for
+its SD controllers; each SDCC has a DML and a BAM (devices-8960.c), and
+BB10's own driver maps the SDC3 core, DML and BAM and moves data through
+them.
+
+q20_sd_dma=on (board-q20-sd.c):
+- while both SDC3 clocks run at handoff, read the DML and the BAM as BB10
+  left them (read only) and check REVISION and NUM_PIPES as sps/bam.c does;
+- register the SPS core (msm_sps: pipe_mem only mapped, dfab_clk and
+  mem_clk dummy clocks, no BAM-DMA engine) and require it to bind;
+- give SDCC3 its dml_mem, bam_mem and bam_irq resources; msm_sdcc then
+  resets the BAM, connects pipes 1 and 2, programs the DML and moves
+  transfers over 64 bytes through them;
+- if msm_sdcc's probe fails with them, register SDCC3 again without them
+  at late_initcall (PIO);
+- the request hook of q20_sd=debug is installed for this too and watches
+  BAM transfers: a failure among the first 64, or the 4th failure in all,
+  puts the host back to PIO before the next request (BAM interrupt
+  disabled, the BAM bit of hw_caps cleared, a scatterlist pre_req mapped
+  unmapped so post_req cannot invalidate what PIO wrote);
+- /sys/module/board_q20_sd/parameters/dma shows the mode and the counts
+  and takes pio or bam.
+Any doubt before registration leaves the host on PIO.  The card holds the
+root file system.
+
+q20_sd_hz=24000000 caps the card clock at 24 MHz (default 48 MHz, high
+speed timing; no UHS mode is offered).
+
+Q20_WIFI no longer depends on !MMC_MSM_SPS_SUPPORT: SDCC4 has no BAM
+resources and stays PIO (the CONFIG_MMC_MSM_SPS_SUPPORT blocks of
+msm_sdcc.c are the BAM functions and their stubs, behind is_sps_mode()).
+q20_android_test_defconfig adds CONFIG_SPS and CONFIG_MMC_MSM_SPS_SUPPORT.
+
+Without q20_sd_dma=on the SD and Wi-Fi hosts behave as before.  q20_defconfig does not see these options; the .config of
+q20_android_defconfig does not change.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/configs/q20_android_test_defconfig |   3 +
+ arch/arm/mach-msm/Kconfig                   |   2 +-
+ arch/arm/mach-msm/board-q20-sd.c            | 459 +++++++++++++++++++++++++++-
+ 3 files changed, 454 insertions(+), 10 deletions(-)
+
+diff --git a/arch/arm/configs/q20_android_test_defconfig b/arch/arm/configs/q20_android_test_defconfig
+index a1c3633..21d7886 100644
+--- a/arch/arm/configs/q20_android_test_defconfig
++++ b/arch/arm/configs/q20_android_test_defconfig
+@@ -432,3 +432,6 @@ CONFIG_LEDS_CLASS=y
+ CONFIG_Q20_USB_WATCH=y
+ CONFIG_THERMAL=y
+ CONFIG_Q20_BATT=y
++CONFIG_SPS=y
++# CONFIG_SPS_SUPPORT_BAMDMA is not set
++CONFIG_MMC_MSM_SPS_SUPPORT=y
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index e74bc90..828961a 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1130,7 +1130,7 @@ config Q20_TLMM
+ config Q20_WIFI
+ 	bool "Q20: BCM4334 Wi-Fi on SDCC4 (bcmdhd platform glue)"
+ 	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+-	depends on MMC_MSM && !MMC_MSM_SDC1_SUPPORT && !MMC_MSM_SPS_SUPPORT
++	depends on MMC_MSM && !MMC_MSM_SDC1_SUPPORT
+ 	depends on MSM_GPIOMUX && GPIO_MSM_V2
+ 	select Q20_TLMM
+ 	select WIFI_CONTROL_FUNC
+diff --git a/arch/arm/mach-msm/board-q20-sd.c b/arch/arm/mach-msm/board-q20-sd.c
+index 5dd998e..fa4b58f 100644
+--- a/arch/arm/mach-msm/board-q20-sd.c
++++ b/arch/arm/mach-msm/board-q20-sd.c
+@@ -80,6 +80,34 @@
+  *   - Erase (MMC_CAP_ERASE, set by the driver) is reachable too: discard
+  *     and the BLKDISCARD of a mkfs.
+  *
++ * Data through the BAM (q20_sd_dma=on).  By default every byte
++ * goes through the controller's FIFO in msmsdcc_pio_irq(), with interrupts
++ * off on that core (8.8 MB/s read on the device, a core busy meanwhile).
++ * MSM8960 has no data mover channel for its SD controllers; each SDCC has a
++ * DML and a BAM instead (devices-8960.c), and BB10's driver uses the SDC3 ones.
++ * With q20_sd_dma=on:
++ *   - q20_sd_bus_alive() also reads the DML and the BAM as BB10 left them
++ *     while both SDC3 clocks run (read only).  If they could not be read, or
++ *     the BAM's REVISION or pipe count is not what msm_sdcc's BAM code accepts,
++ *     the host stays PIO;
++ *   - the SPS core is registered ("msm_sps": its pipe_mem area is only mapped,
++ *     dfab_clk and mem_clk are dummy clocks, no BAM-DMA engine); if it does
++ *     not bind, the host stays PIO;
++ *   - SDCC3 gets its DML (0x12180800), BAM (0x12182000) and BAM interrupt as
++ *     resources; msm_sdcc then resets and enables the BAM, connects pipes 1
++ *     (from the card) and 2 (to the card), programs the DML, and moves every
++ *     transfer over 64 bytes through them.  A probe that fails with them is
++ *     followed, at late_initcall, by registering SDCC3 again without them;
++ *   - the request hook below watches BAM transfers.  A failure among the
++ *     first 64, or the fourth failure in all, sends the host back to PIO
++ *     from the next request.  /sys/module/board_q20_sd/parameters/dma shows
++ *     the mode and counts and takes "pio" or "bam".
++ * The BAM is a bus master: it writes what it reads from the card straight
++ * into memory.  Whether TrustZone lets it reach the RAM Linux gives it, and
++ * whether its interrupt reaches Linux, is only known on the device; a
++ * transfer whose BAM interrupt never comes ends at msm_sdcc's 30 s request
++ * timeout and is then retried in PIO.
++ *
+  * SDCC1 is the eMMC with BB10 on it and is never registered; the option
+  * refuses to build with MMC_MSM_SDC1_SUPPORT.
+  *
+@@ -96,6 +124,10 @@
+  *                 command timeouts are compiled out (pr_debug), so without
+  *                 this a card that does not answer is silent.  The answers
+  *                 that carry the card's CID (CMD2, CMD10) are not printed.
++ *   q20_sd_dma=on  data over 64 bytes through the SDC3 BAM and DML (above);
++ *                 off (default) is PIO as before
++ *   q20_sd_hz=24000000  highest card clock 24 MHz instead of 48 MHz
++ *                 (high speed timing either way; no UHS mode is offered)
+  */
+ #include <linux/kernel.h>
+ #include <linux/init.h>
+@@ -113,6 +145,9 @@
+ #include <linux/msm_ssbi.h>
+ #include <linux/regulator/driver.h>
+ #include <linux/regulator/machine.h>
++#include <linux/interrupt.h>
++#include <linux/dma-mapping.h>
++#include <linux/moduleparam.h>
+ 
+ #include <asm/mach-types.h>
+ #include <asm/mach/mmc.h>
+@@ -121,7 +156,11 @@
+ #include <mach/msm_iomap.h>
+ #include <mach/clk-provider.h>
+ 
++#include <mach/msm_sps.h>
++
+ #include "clock-local.h"
++/* struct msmsdcc_host: the BAM bit of hw_caps and the BAM interrupt (q20_sd_dma) */
++#include "../../../drivers/mmc/host/msm_sdcc.h"
+ 
+ /* ---- what is read from the PMIC (never written) ------------------------- */
+ #define Q20_PM_REG_L6_CTRL	0x0B8	/* card supply */
+@@ -148,6 +187,22 @@ static void q20_sd_dbg_install(struct device *dev);
+ static bool q20_sd_debug;
+ static const struct mmc_host_ops *q20_sd_orig_ops;
+ 
++/* q20_sd_dma=on (see the top comment) */
++static bool q20_sd_dma;
++static bool q20_sd_bam_seen;		/* the BAM was read at handoff */
++static u32 q20_sd_bam_rev, q20_sd_bam_pipes;
++static bool q20_sd_bam_tried;		/* SDCC3 registered with its DML and BAM */
++static struct msmsdcc_host *q20_sd_bam_host;	/* msm_sdcc runs it with the BAM */
++static bool q20_sd_bam_want = true;	/* false: PIO from the next request */
++static bool q20_sd_bam_irq_off;		/* the BAM interrupt was disabled here */
++static unsigned int q20_sd_bam_ok, q20_sd_bam_err;
++static bool q20_sd_bam_wrote;
++#define Q20_SD_BAM_PROBATION	64	/* a failure before this many good ones: PIO */
++#define Q20_SD_BAM_MAX_ERR	4	/* or this many failures in all */
++
++/* q20_sd_hz= */
++static unsigned int q20_sd_max_hz = 48000000;
++
+ /*
+  * Called by msm_sdcc in place of its regulator code: nothing to switch.  It
+  * is first called from the set_ios() that powers the slot off when the host
+@@ -155,7 +210,7 @@ static const struct mmc_host_ops *q20_sd_orig_ops;
+  */
+ static u32 q20_sd_translate_vdd(struct device *dev, unsigned int vdd)
+ {
+-	if (q20_sd_debug && !q20_sd_orig_ops)
++	if ((q20_sd_debug || q20_sd_bam_tried) && !q20_sd_orig_ops)
+ 		q20_sd_dbg_install(dev);
+ 	return 0;
+ }
+@@ -252,6 +307,17 @@ static struct mmc_platform_data q20_sdc3_data = {
+ /* MSM_SDC3_BASE up to the DML block, and its interrupt (devices-8960.c). */
+ #define Q20_SDC3_PHYS		0x12180000
+ #define Q20_SDC3_SIZE		0x800
++/* The DML and the BAM of SDC3 (MSM_SDC3_DML_BASE, MSM_SDC3_BAM_BASE). */
++#define Q20_SDC3_DML_PHYS	0x12180800
++#define Q20_SDC3_DML_SIZE	0x1800
++#define Q20_SDC3_BAM_PHYS	0x12182000
++#define Q20_SDC3_BAM_SIZE	0x2000
++/* The device shows only the first two resources unless q20_sd_dma=on. */
++#define Q20_SDC3_PIO_RES	2
++
++static void q20_sd_dev_release(struct device *dev)
++{
++}
+ 
+ static struct resource q20_sdc3_resources[] = {
+ 	{
+@@ -266,19 +332,89 @@ static struct resource q20_sdc3_resources[] = {
+ 		.end	= SDC3_IRQ_0,
+ 		.flags	= IORESOURCE_IRQ,
+ 	},
++	/* q20_sd_dma=on only (num_resources is raised by q20_sd_bam_setup()) */
++	{
++		.name	= "dml_mem",
++		.start	= Q20_SDC3_DML_PHYS,
++		.end	= Q20_SDC3_DML_PHYS + Q20_SDC3_DML_SIZE - 1,
++		.flags	= IORESOURCE_MEM,
++	},
++	{
++		.name	= "bam_mem",
++		.start	= Q20_SDC3_BAM_PHYS,
++		.end	= Q20_SDC3_BAM_PHYS + Q20_SDC3_BAM_SIZE - 1,
++		.flags	= IORESOURCE_MEM,
++	},
++	{
++		.name	= "bam_irq",
++		.start	= SDC3_BAM_IRQ,
++		.end	= SDC3_BAM_IRQ,
++		.flags	= IORESOURCE_IRQ,
++	},
+ };
+ 
+ static struct platform_device q20_sdc3_device = {
+ 	.name		= "msm_sdcc",
+ 	.id		= 3,
+-	.num_resources	= ARRAY_SIZE(q20_sdc3_resources),
++	.num_resources	= Q20_SDC3_PIO_RES,
++	.resource	= q20_sdc3_resources,
++	.dev		= {
++		.coherent_dma_mask = 0xffffffff,
++		.platform_data = &q20_sdc3_data,
++		.release = q20_sd_dev_release,
++	},
++};
++
++/* Registered by q20_sd_late() only, when msm_sdcc did not take the BAM one. */
++static struct platform_device q20_sdc3_pio_device = {
++	.name		= "msm_sdcc",
++	.id		= 3,
++	.num_resources	= Q20_SDC3_PIO_RES,
+ 	.resource	= q20_sdc3_resources,
+ 	.dev		= {
+ 		.coherent_dma_mask = 0xffffffff,
+ 		.platform_data = &q20_sdc3_data,
++		.release = q20_sd_dev_release,
++	},
++};
++
++/* ---- q20_sd_dma=on: the SPS core ------------------------------------------- */
++
++/*
++ * msm_sdcc registers the SDC3 BAM with the SPS core, which must have probed.
++ * Its probe wants a "pipe_mem" area (only mapped here: msm_sdcc keeps its
++ * descriptor FIFOs in system memory) and two clocks: dfab_clk, an RPM vote
++ * for the peripheral fabric (it runs as BB10 left it; the SDC3 AHB check
++ * below depends on that already), and mem_clk, the pipe memory's (unused).
++ * Both are dummy clocks.  CONFIG_SPS_SUPPORT_BAMDMA is off: the BAM-DMA
++ * engine is not touched.
++ */
++static struct resource q20_sps_resources[] = {
++	{
++		.name	= "pipe_mem",
++		.start	= 0x12800000,		/* as devices-8960.c */
++		.end	= 0x12800000 + 0x4000 - 1,
++		.flags	= IORESOURCE_MEM,
+ 	},
+ };
+ 
++static struct msm_sps_platform_data q20_sps_pdata;	/* no BAM-DMA pipes */
++
++static struct platform_device q20_sps_device = {
++	.name		= "msm_sps",
++	.id		= -1,
++	.num_resources	= ARRAY_SIZE(q20_sps_resources),
++	.resource	= q20_sps_resources,
++	.dev		= {
++		.platform_data = &q20_sps_pdata,
++	},
++};
++
++static struct clk_lookup q20_sps_clocks[] = {
++	CLK_DUMMY("dfab_clk", NULL, "msm_sps", 0),
++	CLK_DUMMY("mem_clk", NULL, "msm_sps", 0),
++};
++
+ /* ---- SDC3 clocks --------------------------------------------------------- */
+ 
+ /* Offsets and bits as in clock-8960.c (SDCn_*_REG(3), sdc3_clk, sdc3_p_clk). */
+@@ -395,6 +531,57 @@ static struct clk_lookup q20_sdc3_clocks[] = {
+ 	CLK_LOOKUP("iface_clk", q20_sdc3_p_clk.c, "msm_sdcc.3"),
+ };
+ 
++/* BAM registers (the layout of sps/bam.c without NDP) and DML registers. */
++#define Q20_BAM_CTRL		0xF80
++#define Q20_BAM_REVISION	0xF84
++#define Q20_BAM_IRQ_EN		0xF9C
++#define Q20_BAM_NUM_PIPES	0xFBC
++#define Q20_BAM_TRUST		0xFF0
++#define Q20_BAM_P_CTRL(n)	(0x0000 + 128 * (n))
++#define Q20_BAM_P_DESC_FIFO(n)	(0x101C + 64 * (n))
++#define Q20_DML_CONFIG		0x00
++#define Q20_DML_STATUS		0x04
++#define Q20_DML_PIPE_ID		0x1C
++
++/*
++ * q20_sd_dma=on only, from q20_sd_bus_alive() while both SDC3 clocks run:
++ * the DML and the BAM as BB10 left them (read only; msm_sdcc resets both),
++ * and what msm_sdcc's BAM code checks (sps/bam.c bam_init(): REVISION 2 to
++ * 0x2f; msm_sdcc uses pipes 1 and 2).
++ */
++static void __init q20_sd_bam_as_found(void)
++{
++	void __iomem *dml = ioremap(Q20_SDC3_DML_PHYS, 0x100);
++	void __iomem *bam = ioremap(Q20_SDC3_BAM_PHYS, Q20_SDC3_BAM_SIZE);
++
++	if (dml && bam) {
++		u32 pipes = readl_relaxed(bam + Q20_BAM_NUM_PIPES);
++
++		q20_sd_bam_rev = readl_relaxed(bam + Q20_BAM_REVISION) & 0xff;
++		q20_sd_bam_pipes = pipes & 0xff;
++		q20_sd_bam_seen = true;
++		pr_info("q20: sd: SDC3 DML as found: CONFIG 0x%x, STATUS 0x%x, PIPE_ID 0x%x\n",
++			readl_relaxed(dml + Q20_DML_CONFIG),
++			readl_relaxed(dml + Q20_DML_STATUS),
++			readl_relaxed(dml + Q20_DML_PIPE_ID));
++		pr_info("q20: sd: SDC3 BAM as found: CTRL 0x%x, REVISION 0x%x, NUM_PIPES 0x%x, IRQ_EN 0x%x, TRUST 0x%x; pipe 1 CTRL 0x%x desc 0x%x, pipe 2 CTRL 0x%x desc 0x%x\n",
++			readl_relaxed(bam + Q20_BAM_CTRL),
++			readl_relaxed(bam + Q20_BAM_REVISION), pipes,
++			readl_relaxed(bam + Q20_BAM_IRQ_EN),
++			readl_relaxed(bam + Q20_BAM_TRUST),
++			readl_relaxed(bam + Q20_BAM_P_CTRL(1)),
++			readl_relaxed(bam + Q20_BAM_P_DESC_FIFO(1)),
++			readl_relaxed(bam + Q20_BAM_P_CTRL(2)),
++			readl_relaxed(bam + Q20_BAM_P_DESC_FIFO(2)));
++	} else {
++		pr_err("q20: sd: cannot map the SDC3 DML and BAM\n");
++	}
++	if (bam)
++		iounmap(bam);
++	if (dml)
++		iounmap(dml);
++}
++
+ /*
+  * As q20_sdc4_bus_alive() of board-q20-wifi.c: switch the SDC3 AHB branch on
+  * for a moment and look at its status bit.  If the peripheral bus clock is
+@@ -439,6 +626,8 @@ static bool __init q20_sd_bus_alive(void)
+ 				readl_relaxed(mci + 0x050),
+ 				readl_relaxed(mci + 0x0D4));
+ 			iounmap(mci);
++			if (q20_sd_dma)
++				q20_sd_bam_as_found();
+ 		}
+ 	} else if (n < 500) {
+ 		pr_info("q20: sd: SDCC3 as found: the card clock is stopped, controller not read\n");
+@@ -530,18 +719,113 @@ static int __init q20_sd_read_rails(u8 *l6, u8 *l7)
+ static struct mmc_host_ops q20_sd_dbg_ops;
+ static struct mmc_request *q20_sd_dbg_mrq;
+ static void (*q20_sd_dbg_done)(struct mmc_request *);
++static bool q20_sd_dbg_log;		/* the borrowed request is logged */
++static bool q20_sd_dbg_bam;		/* the borrowed request goes through the BAM */
+ static unsigned int q20_sd_dbg_reqs = Q20_SD_DBG_REQS;
+ static unsigned int q20_sd_dbg_ios = Q20_SD_DBG_IOS;
+ static void __iomem *q20_sd_dbg_mci;
+ 
++/*
++ * q20_sd_dma=on: the result of a transfer that went through the BAM.  Called
++ * where msm_sdcc completes the request (interrupt or tasklet): only counts
++ * and decides; the switch itself is made by q20_sd_bam_switch().
++ */
++static void q20_sd_bam_result(struct mmc_request *mrq)
++{
++	struct mmc_data *data = mrq->data;
++
++	if (!data->error) {
++		if (!q20_sd_bam_ok++)
++			pr_info("q20: sd: first BAM transfer done: CMD%u, %u bytes %s\n",
++				mrq->cmd->opcode, data->bytes_xfered,
++				data->flags & MMC_DATA_WRITE ? "written" : "read");
++		if ((data->flags & MMC_DATA_WRITE) && !q20_sd_bam_wrote) {
++			q20_sd_bam_wrote = true;
++			pr_info("q20: sd: first BAM write done: CMD%u, %u bytes\n",
++				mrq->cmd->opcode, data->bytes_xfered);
++		}
++		return;
++	}
++	q20_sd_bam_err++;
++	pr_err("q20: sd: BAM transfer failed: CMD%u %s, data err %d, %u of %u bytes; %u good before it, failure %u\n",
++	       mrq->cmd->opcode,
++	       data->flags & MMC_DATA_WRITE ? "WRITE" : "read", data->error,
++	       data->bytes_xfered, data->blksz * data->blocks,
++	       q20_sd_bam_ok, q20_sd_bam_err);
++	if (q20_sd_bam_want && (q20_sd_bam_ok < Q20_SD_BAM_PROBATION ||
++				q20_sd_bam_err >= Q20_SD_BAM_MAX_ERR)) {
++		q20_sd_bam_want = false;
++		pr_err("q20: sd: PIO from the next request\n");
++	}
++}
++
++/*
++ * q20_sd_dma=on: before a request is handed to msm_sdcc, change between the
++ * BAM and PIO if asked (a failure above, or the dma parameter).  Only here,
++ * between requests, and in process context (mmc core calls ->request from
++ * its threads), so disable_irq() may wait.
++ *   to PIO: the BAM interrupt off first (msm_sdcc's BAM callback BUG()s
++ *     outside BAM mode), then the BAM bit of hw_caps, then a scatterlist
++ *     that pre_req mapped for the BAM is unmapped here: post_req would
++ *     otherwise unmap it after PIO filled it, and for a read that
++ *     invalidates the cache lines PIO wrote.
++ *   to the BAM: the bit back with reset_bam set (msm_sdcc resets the BAM
++ *     and the DML before its next BAM transfer), then the interrupt on.
++ */
++static void q20_sd_bam_switch(struct mmc_host *mmc, struct mmc_request *mrq)
++{
++	struct msmsdcc_host *host = q20_sd_bam_host;
++	unsigned int irq = host->bam_irqres->start;
++	struct mmc_data *data = mrq->data;
++	unsigned long flags;
++	bool bam = is_sps_mode(host);
++
++	if (bam == q20_sd_bam_want)
++		return;
++	if (bam) {
++		if (!q20_sd_bam_irq_off) {
++			disable_irq(irq);
++			q20_sd_bam_irq_off = true;
++		}
++		spin_lock_irqsave(&host->lock, flags);
++		host->hw_caps &= ~MSMSDCC_SPS_BAM_SUP;
++		spin_unlock_irqrestore(&host->lock, flags);
++		if (data && data->host_cookie) {
++			dma_unmap_sg(mmc_dev(mmc), data->sg, data->sg_len,
++				     data->flags & MMC_DATA_READ ?
++				     DMA_FROM_DEVICE : DMA_TO_DEVICE);
++			data->host_cookie = 0;
++		}
++		pr_warn("q20: sd: %s: PIO from here (BAM transfers: %u done, %u failed)\n",
++			mmc_hostname(mmc), q20_sd_bam_ok, q20_sd_bam_err);
++	} else {
++		spin_lock_irqsave(&host->lock, flags);
++		host->hw_caps |= MSMSDCC_SPS_BAM_SUP;
++		host->sps.reset_bam = true;
++		spin_unlock_irqrestore(&host->lock, flags);
++		if (q20_sd_bam_irq_off) {
++			enable_irq(irq);
++			q20_sd_bam_irq_off = false;
++		}
++		pr_warn("q20: sd: %s: BAM again from here (BAM and DML are reset first)\n",
++			mmc_hostname(mmc));
++	}
++}
++
+ static void q20_sd_dbg_req_done(struct mmc_request *mrq)
+ {
+ 	void (*done)(struct mmc_request *) = q20_sd_dbg_done;
+ 	struct mmc_command *cmd = mrq->cmd;
++	bool log = q20_sd_dbg_log, bam = q20_sd_dbg_bam;
+ 
+ 	mrq->done = done;
+ 	q20_sd_dbg_mrq = NULL;
+ 
++	if (bam)
++		q20_sd_bam_result(mrq);
++	if (!log)
++		goto out;
++
+ 	if ((cmd->flags & MMC_RSP_136) &&
+ 	    (cmd->opcode == 2 || cmd->opcode == 10))
+ 		pr_info("q20: sd: < CMD%u err %d (the CID, not shown), retries %u\n",
+@@ -564,26 +848,36 @@ static void q20_sd_dbg_req_done(struct mmc_request *mrq)
+ 		pr_info("q20: sd: %d requests logged, the rest is not\n",
+ 			Q20_SD_DBG_REQS);
+ 
++out:
+ 	if (done)
+ 		done(mrq);
+ }
+ 
+ static void q20_sd_dbg_request(struct mmc_host *mmc, struct mmc_request *mrq)
+ {
+-	if (q20_sd_dbg_reqs && !q20_sd_dbg_mrq) {
++	if (q20_sd_bam_host)
++		q20_sd_bam_switch(mmc, mrq);
++
++	if (!q20_sd_dbg_mrq &&
++	    ((q20_sd_debug && q20_sd_dbg_reqs) || q20_sd_bam_host)) {
+ 		struct mmc_command *cmd = mrq->cmd;
+ 
+ 		q20_sd_dbg_mrq = mrq;
+ 		q20_sd_dbg_done = mrq->done;
++		q20_sd_dbg_log = q20_sd_debug && q20_sd_dbg_reqs;
++		/* msmsdcc_is_dma_possible(): 64 bytes (MCI_FIFOSIZE) or less is PIO */
++		q20_sd_dbg_bam = q20_sd_bam_host && is_sps_mode(q20_sd_bam_host) &&
++			mrq->data &&
++			mrq->data->blksz * mrq->data->blocks > MCI_FIFOSIZE;
+ 		mrq->done = q20_sd_dbg_req_done;
+-		if (mrq->data)
++		if (q20_sd_dbg_log && mrq->data)
+ 			pr_info("q20: sd: > CMD%u arg 0x%08x flags 0x%x, %s %u x %u bytes%s\n",
+ 				cmd->opcode, cmd->arg, cmd->flags,
+ 				mrq->data->flags & MMC_DATA_WRITE ?
+ 							"WRITE" : "read",
+ 				mrq->data->blocks, mrq->data->blksz,
+ 				mrq->stop ? ", with stop" : "");
+-		else
++		else if (q20_sd_dbg_log)
+ 			pr_info("q20: sd: > CMD%u arg 0x%08x flags 0x%x\n",
+ 				cmd->opcode, cmd->arg, cmd->flags);
+ 	}
+@@ -630,11 +924,98 @@ static void q20_sd_dbg_install(struct device *dev)
+ 		return;
+ 	q20_sd_dbg_ops = *mmc->ops;
+ 	q20_sd_dbg_ops.request = q20_sd_dbg_request;
+-	q20_sd_dbg_ops.set_ios = q20_sd_dbg_set_ios;
++	if (q20_sd_debug)
++		q20_sd_dbg_ops.set_ios = q20_sd_dbg_set_ios;
+ 	q20_sd_orig_ops = mmc->ops;
+ 	mmc->ops = &q20_sd_dbg_ops;
+-	pr_info("q20: sd: %s: requests and set_ios are logged from here (q20_sd=debug)\n",
+-		mmc_hostname(mmc));
++	if (q20_sd_debug)
++		pr_info("q20: sd: %s: requests and set_ios are logged from here (q20_sd=debug)\n",
++			mmc_hostname(mmc));
++	if (q20_sd_bam_tried) {
++		struct msmsdcc_host *host = mmc_priv(mmc);
++
++		if (is_sps_mode(host) && host->bam_irqres) {
++			q20_sd_bam_host = host;
++			pr_info("q20: sd: %s: transfers over %d bytes go through the BAM; a failure among the first %d, or the %dth in all, puts it back to PIO (/sys/module/board_q20_sd/parameters/dma)\n",
++				mmc_hostname(mmc), MCI_FIFOSIZE,
++				Q20_SD_BAM_PROBATION, Q20_SD_BAM_MAX_ERR);
++		} else {
++			pr_err("q20: sd: %s: registered with its BAM, but msm_sdcc runs it without one (PIO)\n",
++			       mmc_hostname(mmc));
++		}
++	}
++}
++
++/* /sys/module/board_q20_sd/parameters/dma: the mode now; "pio" or "bam" to change */
++static int q20_sd_dma_param_set(const char *val, const struct kernel_param *kp)
++{
++	if (sysfs_streq(val, "pio")) {
++		q20_sd_bam_want = false;
++	} else if (sysfs_streq(val, "bam")) {
++		if (!q20_sd_bam_host)
++			return -ENODEV;
++		q20_sd_bam_want = true;
++	} else {
++		return -EINVAL;
++	}
++	return 0;
++}
++
++static int q20_sd_dma_param_get(char *buf, const struct kernel_param *kp)
++{
++	bool bam;
++
++	if (!q20_sd_bam_host)
++		return scnprintf(buf, PAGE_SIZE, "pio (no BAM; q20_sd_dma=%s)",
++				 q20_sd_dma ? "on" : "off");
++	bam = is_sps_mode(q20_sd_bam_host);
++	return scnprintf(buf, PAGE_SIZE, "%s%s; BAM transfers %u done, %u failed",
++			 bam ? "bam" : "pio",
++			 bam == q20_sd_bam_want ? "" :
++			 q20_sd_bam_want ? " (bam from the next request)" :
++					   " (pio from the next request)",
++			 q20_sd_bam_ok, q20_sd_bam_err);
++}
++
++static struct kernel_param_ops q20_sd_dma_param_ops = {
++	.set = q20_sd_dma_param_set,
++	.get = q20_sd_dma_param_get,
++};
++module_param_cb(dma, &q20_sd_dma_param_ops, NULL, 0644);
++
++/*
++ * q20_sd_dma=on: the SPS core up and SDCC3 given its DML and BAM, or nothing
++ * (PIO) at the first doubt: the card carries the root file system and
++ * msm_sdcc fails its whole probe when it cannot set up the BAM.
++ */
++static void __init q20_sd_bam_setup(void)
++{
++	int rc;
++
++	if (!IS_ENABLED(CONFIG_MMC_MSM_SPS_SUPPORT)) {
++		pr_err("q20: sd: q20_sd_dma=on, but this kernel has no CONFIG_MMC_MSM_SPS_SUPPORT: PIO\n");
++		return;
++	}
++	if (!q20_sd_bam_seen) {
++		pr_err("q20: sd: q20_sd_dma=on, but the SDC3 BAM was not read at handoff (a clock was stopped): PIO\n");
++		return;
++	}
++	if (q20_sd_bam_rev < 2 || q20_sd_bam_rev > 0x2f || q20_sd_bam_pipes < 3) {
++		pr_err("q20: sd: SDC3 BAM REVISION 0x%x with %u pipes is not one msm_sdcc drives: PIO\n",
++		       q20_sd_bam_rev, q20_sd_bam_pipes);
++		return;
++	}
++	clkdev_add_table(q20_sps_clocks, ARRAY_SIZE(q20_sps_clocks));
++	rc = platform_device_register(&q20_sps_device);
++	if (rc || !q20_sps_device.dev.driver) {
++		pr_err("q20: sd: the SPS core did not come up (%s %d): PIO\n",
++		       rc ? "not registered," : "msm_sps probe failed,", rc);
++		return;
++	}
++	q20_sdc3_device.num_resources = ARRAY_SIZE(q20_sdc3_resources);
++	q20_sd_bam_tried = true;
++	pr_info("q20: sd: SPS core up (no BAM-DMA engine; dfab_clk and mem_clk are dummies); SDCC3 gets its DML 0x%x, BAM 0x%x and IRQ %d\n",
++		Q20_SDC3_DML_PHYS, Q20_SDC3_BAM_PHYS, SDC3_BAM_IRQ);
+ }
+ 
+ /* ---- init ---------------------------------------------------------------- */
+@@ -672,6 +1053,33 @@ static int __init q20_sd_setup(char *p)
+ }
+ early_param("q20_sd", q20_sd_setup);
+ 
++static int __init q20_sd_dma_setup(char *p)
++{
++	if (!p)
++		return -EINVAL;
++	if (!strcmp(p, "on"))
++		q20_sd_dma = true;
++	else if (!strcmp(p, "off"))
++		q20_sd_dma = false;
++	else
++		return -EINVAL;
++	return 0;
++}
++early_param("q20_sd_dma", q20_sd_dma_setup);
++
++static int __init q20_sd_hz_setup(char *p)
++{
++	unsigned long hz;
++
++	if (!p || kstrtoul(p, 0, &hz))
++		return -EINVAL;
++	if (hz != 24000000 && hz != 48000000)
++		return -EINVAL;
++	q20_sd_max_hz = hz;
++	return 0;
++}
++early_param("q20_sd_hz", q20_sd_hz_setup);
++
+ /*
+  * subsys_initcall: after board-q20-tft.c has registered the SSBI bus
+  * (arch_initcall) and before the msm_sdcc driver (device_initcall).
+@@ -722,6 +1130,10 @@ static int __init q20_sd_init(void)
+ 	q20_sd_rail_register(l7);
+ 	if (q20_sd_debug)
+ 		q20_sd_dbg_mci = ioremap(Q20_SDC3_PHYS, Q20_SDC3_SIZE);
++	if (q20_sd_dma)
++		q20_sd_bam_setup();
++	if (q20_sd_max_hz < 48000000)
++		q20_sdc3_data.sup_clk_cnt = 2;		/* 400 kHz, 24 MHz */
+ 	clkdev_add_table(q20_sdc3_clocks, ARRAY_SIZE(q20_sdc3_clocks));
+ 
+ 	rc = platform_device_register(&q20_sdc3_device);
+@@ -729,11 +1141,40 @@ static int __init q20_sd_init(void)
+ 		pr_err("q20: sd: SDCC3 device = %d\n", rc);
+ 		return 0;
+ 	}
+-	pr_info("q20: sd: SDCC3 registered (%s, PIO, no PMIC access, no card detect, no runtime suspend%s)\n",
++	pr_info("q20: sd: SDCC3 registered (%s, %s, no PMIC access, no card detect, no runtime suspend%s)\n",
+ 		q20_sd_rw ? "WRITABLE" : "read-only",
++		q20_sd_bam_tried ? "BAM for transfers over 64 bytes" : "PIO",
+ 		q20_sd_debug ? ", requests and set_ios logged" : "");
++	if (q20_sd_max_hz < 48000000)
++		pr_info("q20: sd: card clock at most %u Hz (q20_sd_hz)\n",
++			q20_sd_max_hz);
+ 	if (q20_sd_rw)
+ 		pr_warn("q20: sd: q20_sd=rw: the card is not write protected; no power cycle is possible and a restart is a watchdog bite, sync before it\n");
+ 	return 0;
+ }
+ subsys_initcall(q20_sd_init);
++
++/*
++ * q20_sd_dma=on: msm_sdcc (device_initcall) has probed SDCC3 by now.  If it
++ * refused the device with the DML and BAM resources, register SDCC3 again
++ * without them.
++ */
++static int __init q20_sd_late(void)
++{
++	int rc;
++
++	if (!q20_sd_bam_tried || q20_sdc3_device.dev.driver)
++		return 0;
++	pr_err("q20: sd: msm_sdcc did not take SDCC3 with its DML and BAM (see the msm_sdcc lines above): registering it again for PIO\n");
++	platform_device_unregister(&q20_sdc3_device);
++	q20_sd_bam_tried = false;
++	q20_sd_bam_host = NULL;
++	q20_sd_orig_ops = NULL;
++	rc = platform_device_register(&q20_sdc3_pio_device);
++	if (rc)
++		pr_err("q20: sd: SDCC3 PIO device = %d\n", rc);
++	else
++		pr_info("q20: sd: SDCC3 registered again (PIO)\n");
++	return 0;
++}
++late_initcall(q20_sd_late);

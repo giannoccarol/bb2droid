@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: configs: Q20 Android configurations: TrustZone watchdog
+ pet
+
+  + Q20_TZ_WDT (selects CRYPTO_SHA256) in q20_android_defconfig and
+    q20_android_test_defconfig
+
+Without q20_park= on the command line the driver sends nothing.
+q20_defconfig is unchanged.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/configs/q20_android_defconfig      | 1 +
+ arch/arm/configs/q20_android_test_defconfig | 1 +
+ 2 files changed, 2 insertions(+)
+
+diff --git a/arch/arm/configs/q20_android_defconfig b/arch/arm/configs/q20_android_defconfig
+index f0d0f7e..15ba054 100644
+--- a/arch/arm/configs/q20_android_defconfig
++++ b/arch/arm/configs/q20_android_defconfig
+@@ -409,3 +409,4 @@ CONFIG_BCMDHD_NVRAM_PATH="/vendor/etc/wifi/nvram_net.txt"
+ # CONFIG_BCM4339 is not set
+ # CONFIG_DHD_USE_STATIC_BUF is not set
+ # CONFIG_DHD_USE_SCHED_SCAN is not set
++CONFIG_Q20_TZ_WDT=y
+diff --git a/arch/arm/configs/q20_android_test_defconfig b/arch/arm/configs/q20_android_test_defconfig
+index d78f42d..5ee9e16 100644
+--- a/arch/arm/configs/q20_android_test_defconfig
++++ b/arch/arm/configs/q20_android_test_defconfig
+@@ -410,3 +410,4 @@ CONFIG_BCMDHD_NVRAM_PATH="/vendor/etc/wifi/nvram_net.txt"
+ # CONFIG_DHD_USE_SCHED_SCAN is not set
+ CONFIG_INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ CONFIG_DEVMEM=y
++CONFIG_Q20_TZ_WDT=y

@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: configs: q20_android_test_defconfig: clock measurement
+ built in
+
+  + Q20_CLK_MEASURE
+
+Off unless the command line says q20_clkmeas=on.
+q20_defconfig and q20_android_defconfig are unchanged.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/configs/q20_android_test_defconfig | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/arch/arm/configs/q20_android_test_defconfig b/arch/arm/configs/q20_android_test_defconfig
+index 544af85..79314fd 100644
+--- a/arch/arm/configs/q20_android_test_defconfig
++++ b/arch/arm/configs/q20_android_test_defconfig
+@@ -426,3 +426,4 @@ CONFIG_EXTRA_FIRMWARE="a225_pm4.fw a225_pfp.fw a225p5_pm4.fw"
+ CONFIG_EXTRA_FIRMWARE_DIR="/src/q20-gpu-fw"
+ CONFIG_KGSL_PER_PROCESS_PAGE_TABLE=y
+ CONFIG_MSM_KGSL_PAGE_TABLE_COUNT=24
++CONFIG_Q20_CLK_MEASURE=y

@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# Files taken from a user-supplied MindTheGapps 12.1.0 arm package when Google apps are
+# requested (BB2DROID_GAPPS_ZIP). None of these files is in this repository, and Google apps are
+# never part of images published by the project.
+#
+# Package: MindTheGapps-12.1.0-arm-20231025_200802.zip
+#   project page   https://github.com/MindTheGapps
+#   zip sha256     b978e61d5b7dbe3b166b540ed763493d0ccae4becd7e9835c0023ba3b45662b0
+#   signing certificate release.x509.pem sha256
+#                  efd45e07d29a13db60f6db46a6d8b7c42f65ed657b274a3e946c850766bc1399
+#                  (the same as the otacert inside the zip; the whole-file signature of the
+#                  zip verifies against it)
+#
+# Format: <set>|<path inside the zip>|<sha256>
+#   set  core = the default (Q20_GMS_SET=core): only what signing in to the Play Store,
+#               installing apps and syncing a Google account need.
+#        full = added with Q20_GMS_SET=full: the six apps that the MindTheGapps installer
+#               itself drops when space is short (Velvet, SetupWizard, GoogleRestore,
+#               MarkupGoogle, talkback, GoogleTTS), and others that a phone used for
+#               messaging apps does not need (speech recognition and synthesis, Android Auto,
+#               Exchange, Google dialer support, the gesture typing library, feedback).
+# install-device-tree.sh first checks the sha256 of the zip, then extracts only the files
+# listed here, checks each against its sha256 and places it in the source tree at
+# vendor/q20-gapps/proprietary/<path inside the zip>. All listed files are extracted
+# regardless of the set; q20-gapps.mk decides what is installed.
+#
+# Signatures (apksigner verify): every APK of the core set verifies.
+#   Phonesky, the sync adapters, PartnerSetup: Google certificate f0fd6c5b...db83
+#     (SHA-1 38918a45...5788).
+#   GmsCore, GoogleServicesFramework: v3 signer 7ce83c1b...5053, with the certificate above
+#     as the first entry of the signing lineage (Google's key rotation).
+#   The two overlays: the MindTheGapps release key 91370e89...6776 (the key that signs the zip).
+#   PrebuiltExchange3Google of the full set DOES NOT VERIFY (CERT.SF announces a v2
+#   signature, but the APK has no v2 block: it was repacked after signing). PackageManager
+#   will reject that APK (full set only).
+
+# --- core: apps ---
+core|system/product/priv-app/GmsCore/GmsCore.apk|14708142f5cb32b0a275a2ea4df472b6300381510f2430abc3bb21f04a8a0116
+core|system/product/priv-app/Phonesky/Phonesky.apk|175f326f408db7307380f0409412880a93e11bf39fbe3096765addcf3b3ca0e5
+core|system/product/priv-app/GooglePartnerSetup/GooglePartnerSetup.apk|6cf766d70b559e97a7707b6a9b792495d4fc97ec8cd983ba453a90b7c354eb2e
+core|system/product/app/GoogleCalendarSyncAdapter/GoogleCalendarSyncAdapter.apk|044cc57bce2f6ae3930c28fd784ae12a1781ff09d204db50e775093ecef12661
+core|system/product/app/GoogleContactsSyncAdapter/GoogleContactsSyncAdapter.apk|5396a4ddf818f69a51d34a10ab23c8356add171ef2394f5bbca9e63b74594f4e
+core|system/system_ext/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk|dd69b04b98d9b086138ac7b27924c9731c1c22357904a0ac40b53d720d13312b
+# --- core: overlays (static, targets android and SettingsProvider) ---
+core|system/product/overlay/GmsOverlay.apk|e911a622fa1c7827d76e0969f2e2234d3332f20547e7ac76a53bf2426b3f2588
+core|system/product/overlay/GmsSettingsProviderOverlay.apk|9b712da607a774470199a780219facfe39b18b4fb9365add6aef14319f6fc253
+# --- core: permission allow-lists, default permissions, sysconfig ---
+core|system/product/etc/permissions/privapp-permissions-google-product.xml|61bb1c9c1d11421838df7c4e9dd54268d13ec11a4baa508475e17a60ecd356d9
+core|system/system_ext/etc/permissions/privapp-permissions-google-system-ext.xml|b60425682f05ec57d6344ed72d25bfa69238cdf9050308f85eb91a076286a3a0
+core|system/product/etc/default-permissions/default-permissions-google.xml|60a4470e3802f1ce8c414fddca43b81bec20c408376a736f04d1d294d72dc7c8
+core|system/product/etc/default-permissions/default-permissions-mtg.xml|8f269a3fbb7baf12c65818dab12cad2e50cbfeb8c7d36da5f8257f7d71f7c67e
+core|system/product/etc/sysconfig/google.xml|8519d55d9557743f5f089ed9be11da357b8e7fa1f9f59db58f19287e75b080fb
+core|system/product/etc/sysconfig/google_build.xml|724875dc95f7fb7eb950714f9a474a9a304e081626d9364647e02409e4bdae9c
+core|system/product/etc/sysconfig/google-hiddenapi-package-allowlist.xml|47612877a9484d9426a9964843016f0da34153f7f1446fbabcfba7e469790cd1
+core|system/product/etc/sysconfig/d2d_cable_migration_feature.xml|364372d5bb87bbf22b2628b14e2b56d521fb17ce27df804713c6fbea2eb2088c
+core|system/product/etc/security/fsverity/gms_fsverity_cert.der|1a78f5d70b87441c7d13384179e377f4f3105be25814eef05cd95d1b736775b9
+
+# --- full: the large optional apps of MindTheGapps ---
+full|system/product/priv-app/Velvet/Velvet.apk|36c8cc61d83aaffb85d02495944b76a9bebfa69dc40f0b990d1af36af5428d3c
+full|system/system_ext/priv-app/SetupWizard/SetupWizard.apk|20464920a6ec296d069c5c9782d0a7c4ec31bfb73f8af5f47dbea79ae0717062
+full|system/product/priv-app/GoogleRestore/GoogleRestore.apk|9aad55d9be64cd80fda9e8cc909a7bb4612e4558ce28ec30d8e40db6989cf4bd
+full|system/product/app/MarkupGoogle/MarkupGoogle.apk|d5df733aba8ae697a111b04169a333b16c92271e499a1c80a3008c2970037a7b
+full|system/product/app/MarkupGoogle/lib/arm/libsketchology_native.so|a4168da8391328b658a52ce47ee976b13821679a9ad699b3c02eb42a3fada1fc
+full|system/product/app/talkback/talkback.apk|a753860334b9d6c5c27f1742df6cae31f86425db52f5b4aafee3fe6dc75bbf36
+# --- full: not needed on a phone used for messaging apps ---
+full|system/product/app/SpeechServicesByGoogle/SpeechServicesByGoogle.apk|3a80dea403fd8310731542bce74677bb1ed6ff2df20ba7364aedbaaa52153670
+full|system/product/app/PrebuiltExchange3Google/PrebuiltExchange3Google.apk|3f65c5fb9da1e341590373497a520c18b286eb44946d0b1b6a8e588e6985acdb
+full|system/product/priv-app/AndroidAutoStub/AndroidAutoStub.apk|53631af703bb43fb1d0931ca92adf1c4b34a9ad6bb392a4ee3c75a4436ce7f38
+full|system/system_ext/priv-app/GoogleFeedback/GoogleFeedback.apk|27e71539f0f3eab25c372578b2814e4b46b22744367c303a6f0762e0200d70fc
+full|system/product/etc/permissions/com.google.android.dialer.support.xml|b3b530828259e81adffbd78cd64735afe65849f78dc2bb09b62e14b8ddef3244
+full|system/product/framework/com.google.android.dialer.support.jar|584859f94fe2dd0c4aec65f514a990b6f4fc8290bfd7565e2fe036d761aee89e
+full|system/product/lib/libjni_latinimegoogle.so|442a2a8bfcb25489564bc9433a916fa4dc0dba9000fe6f6f03f5939b985091e6

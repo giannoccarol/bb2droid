@@ -1,0 +1,913 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: let CPU1 out of the loader's park stub
+
+Android on one Krait core with software rendering is far too slow.  The
+second core was never switched off: the loader moved it, before
+CPU0 left QNX, into a stub in a page of BB10's preserved memory (q20_park=),
+where it sits with the MMU and the data cache off and looks at a release
+word each time a wfe returns.
+
+Q20_SMP builds platsmp-q20.c in place of platsmp.c.  It does not make the
+TrustZone call that registers a cold boot address, and writes neither the
+SAW2 rail word nor the Krait ACC reset sequence: the address TrustZone
+holds is BB10's, no SPM or clock driver runs on this board, and the core is
+not in reset.  boot_secondary() checks that the stub is alive (its counter
+moves on a sev), writes the physical address of q20_secondary_entry
+(headsmp-q20.S) to the release word and sends an event.
+
+The entry code switches to SVC, records what the core looks like in a trace
+block of the park page (CPSR, SCTLR, MPIDR, the stub's registers, ACTLR,
+TTBCR, the state of its GIC CPU interface) and waits in a pen.  CPU0 looks
+at that record before it opens the pen, so a core in an unexpected state
+never reaches secondary_startup and a late one never loads a stack that is
+gone.  platform_secondary_init() sets up the GIC CPU interface and drops
+whatever interrupt QNX left pending for the core before Linux can take it
+for an IPI.  Each step is a stage word in the park page, which survives a
+reset; /proc/q20_smp shows it.
+
+q20_smp=off (default): CPU1 is not a possible CPU, as before.
+q20_smp=manual: possible and present, started by writing 1 to
+/sys/devices/system/cpu/cpu1/online.  q20_smp=boot: started by smp_init().
+A failure at any step leaves CPU0 running alone.  CPU1 cannot be taken
+offline again (CPU_DOWN_PREPARE is refused): there is no way back into the
+stub and no power collapse.
+
+Both cores stay on the clock and rail BB10 left; nothing is scaled.  The
+TrustZone watchdog pet stays pinned to CPU0.  platsmp.c is not edited.
+Visible only with the test initramfs built in and Q20_FORCE_UP off:
+q20_defconfig and q20_android_defconfig do not change.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/Kconfig       |  17 ++
+ arch/arm/mach-msm/Makefile      |   4 +
+ arch/arm/mach-msm/headsmp-q20.S | 109 +++++++
+ arch/arm/mach-msm/platsmp-q20.c | 613 ++++++++++++++++++++++++++++++++++++++++
+ arch/arm/mach-msm/platsmp-q20.h |  75 +++++
+ 5 files changed, 818 insertions(+)
+ create mode 100644 arch/arm/mach-msm/headsmp-q20.S
+ create mode 100644 arch/arm/mach-msm/platsmp-q20.c
+ create mode 100644 arch/arm/mach-msm/platsmp-q20.h
+
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index 2295581..5c86d64 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1264,6 +1264,23 @@ config Q20_INPUT
+ 	  pm8921-core is not used.  See arch/arm/mach-msm/board-q20-input.c.
+ 	  Visible only with the test initramfs built in.
+ 
++config Q20_SMP
++	bool "Q20: let CPU1 out of the loader's park stub"
++	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on SMP && HOTPLUG_CPU && ARCH_MSM8960 && !Q20_FORCE_UP
++	help
++	  Builds platsmp-q20.c in place of platsmp.c.  CPU1 is not reset and
++	  TrustZone, the SAW and the Krait ACC are not touched: the core
++	  still sits in the stub the loader parked it in, and is
++	  let go by writing the address of the kernel's entry code to the
++	  stub's release word (q20_park=<address> on the command line).
++
++	  q20_smp=off (default) leaves CPU1 parked, q20_smp=manual makes it
++	  startable with /sys/devices/system/cpu/cpu1/online, q20_smp=boot
++	  starts it at boot.  CPU1 cannot be taken offline again.  See
++	  arch/arm/mach-msm/platsmp-q20.c.
++	  Visible only with the test initramfs built in.
++
+ endif
+ 
+ config MSM_STACKED_MEMORY
+diff --git a/arch/arm/mach-msm/Makefile b/arch/arm/mach-msm/Makefile
+index e4dbc51..d0bc124 100644
+--- a/arch/arm/mach-msm/Makefile
++++ b/arch/arm/mach-msm/Makefile
+@@ -51,8 +51,12 @@ obj-$(CONFIG_SMP) += headsmp.o
+ ifdef CONFIG_ARCH_MSM8625
+ 	obj-$(CONFIG_SMP) += platsmp-8625.o
+ else
++ifdef CONFIG_Q20_SMP
++	obj-$(CONFIG_SMP) += platsmp-q20.o headsmp-q20.o
++else
+ 	obj-$(CONFIG_SMP) += platsmp.o
+ endif
++endif
+ obj-$(CONFIG_HOTPLUG_CPU) += hotplug.o
+ 
+ ifdef CONFIG_ARCH_MSM8960
+diff --git a/arch/arm/mach-msm/headsmp-q20.S b/arch/arm/mach-msm/headsmp-q20.S
+new file mode 100644
+index 0000000..bdf17dc
+--- /dev/null
++++ b/arch/arm/mach-msm/headsmp-q20.S
+@@ -0,0 +1,109 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): where CPU1 enters the kernel when it is let out
++ * of the loader's park stub (CONFIG_Q20_SMP, platsmp-q20.c).
++ *
++ * The stub branches here (bx, ARM state) with the MMU and the data cache off,
++ * in SYS mode, A and I masked, F not masked, no stack, r0 = this address,
++ * r7 = physical address of the park page (the loader's release protocol).
++ * The core was never reset: clocks, rail and the TrustZone side
++ * are as BB10 left them.
++ *
++ * What it does, in order:
++ *   1. SVC mode, A, I and F masked.
++ *   2. Find q20_smp_boot through its physical address and read from it the
++ *      physical address of the trace block (park page + 0x800).  CPU0 wrote
++ *      both words through the cache and flushed them; they are read here
++ *      with the data cache off.
++ *   3. Stage 1.  Record what the core looks like: CPSR as entered, SCTLR,
++ *      MPIDR, r7, r0, ACTLR, TTBCR, and (read only) GICC_CTLR and GICC_PMR of
++ *      its GIC CPU interface.
++ *   4. Not core 1: stage 0xE1 and stay (wfe) for ever.
++ *   5. Stage 2 and wait in the pen (wfe) until q20_smp_boot.go is the go
++ *      word.  CPU0 looks at what was recorded before it writes that word, so
++ *      a core in an unexpected state never reaches secondary_startup, and a
++ *      core that arrives after CPU0 gave up finds the pen shut: it never
++ *      loads a stack that __cpu_up() has taken away again.
++ *   6. Stage 3 and secondary_startup (head.S), which is entered the way the
++ *      stock msm_secondary_startup enters it.
++ *
++ * Every store goes to the trace block; nothing else is written.  The pen has
++ * to stay for as long as the kernel runs: .cpuinit.text is kept because
++ * Q20_SMP depends on HOTPLUG_CPU.
++ */
++#include <linux/linkage.h>
++#include <linux/init.h>
++#include <asm/assembler.h>
++#include <asm/ptrace.h>
++
++#include "platsmp-q20.h"
++
++	__CPUINIT
++	.arm
++	.align	5
++ENTRY(q20_secondary_entry)
++	mrs	r9, cpsr			@ as the stub left it
++	cpsid	aif, #SVC_MODE
++	mov	r10, r0
++	mov	r11, r7
++
++	adr	r4, 3f
++	ldmia	r4, {r5, r6}
++	sub	r4, r4, r5			@ physical - virtual
++	add	r6, r6, r4			@ &q20_smp_boot, physical
++	ldr	r8, [r6, #Q20B_TRACE_PA]	@ trace block, physical
++
++	mov	r1, #Q20S_ST_ENTERED
++	str	r1, [r8, #Q20S_STAGE]
++	str	r9, [r8, #Q20S_CPSR]
++	mrc	p15, 0, r1, c1, c0, 0		@ SCTLR
++	str	r1, [r8, #Q20S_SCTLR]
++	mrc	p15, 0, r3, c0, c0, 5		@ MPIDR
++	str	r3, [r8, #Q20S_MPIDR]
++	str	r11, [r8, #Q20S_R7]
++	str	r10, [r8, #Q20S_R0]
++	mrc	p15, 0, r1, c1, c0, 1		@ ACTLR
++	str	r1, [r8, #Q20S_ACTLR]
++	mrc	p15, 0, r1, c2, c0, 2		@ TTBCR
++	str	r1, [r8, #Q20S_TTBCR]
++	ldr	r2, 4f				@ GIC CPU interface, physical
++	ldr	r1, [r2, #0x00]			@ GICC_CTLR (read only)
++	str	r1, [r8, #Q20S_GICC_CTLR]
++	ldr	r1, [r2, #0x04]			@ GICC_PMR (read only)
++	str	r1, [r8, #Q20S_GICC_PMR]
++
++	and	r3, r3, #15
++	cmp	r3, #1
++	beq	1f
++	mov	r1, #Q20S_ST_WRONG_CORE
++	str	r1, [r8, #Q20S_STAGE]
++	dsb
++0:	wfe
++	b	0b
++
++1:	mov	r3, #0
++	str	r3, [r8, #Q20S_PEN_LOOKS]
++	mov	r1, #Q20S_ST_PEN
++	str	r1, [r8, #Q20S_STAGE]
++	dsb
++	ldr	r2, 5f
++2:	ldr	r1, [r6, #Q20B_GO]		@ data cache off: what is in memory
++	cmp	r1, r2
++	beq	6f
++	add	r3, r3, #1
++	str	r3, [r8, #Q20S_PEN_LOOKS]
++	wfe
++	b	2b
++
++6:	mov	r1, #Q20S_ST_GO
++	str	r1, [r8, #Q20S_STAGE]
++	dsb
++	b	secondary_startup
++ENDPROC(q20_secondary_entry)
++
++	.align	2
++3:	.long	.
++	.long	q20_smp_boot
++4:	.long	Q20_GICC_PHYS
++5:	.long	Q20B_GO_WORD
+diff --git a/arch/arm/mach-msm/platsmp-q20.c b/arch/arm/mach-msm/platsmp-q20.c
+new file mode 100644
+index 0000000..59d78f8
+--- /dev/null
++++ b/arch/arm/mach-msm/platsmp-q20.c
+@@ -0,0 +1,613 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Copyright The bb2droid Authors
++ *
++ * The pen release code follows arch/arm/mach-msm/platsmp.c:
++ *  Copyright (C) 2002 ARM Ltd.
++ *  All Rights Reserved
++ *  Copyright (c) 2010-2012, The Linux Foundation. All rights reserved.
++ */
++/*
++ * BlackBerry Classic (Q20): the second core (CONFIG_Q20_SMP).
++ *
++ * Built in place of platsmp.c (see the Makefile).  platsmp.c starts CPU1 the
++ * way a boot loader's kernel does: a TrustZone call that registers the cold
++ * boot address (SCM 0x401), the SAW2 rail word, the Krait ACC reset sequence,
++ * then a pen.  None of that is used here, and none of it would stand on
++ * anything: the address TrustZone holds is BB10's, the SPM and clock drivers
++ * are not running, and the core is not in reset.
++ *
++ * On this board CPU1 was never switched off.  The loader moved it,
++ * before CPU0 left QNX, into a stub in the "park page" (a page of BB10's
++ * preserved memory outside every bank Linux is given; q20_park=<address> on
++ * the command line, the same word board-q20-tzwdt.c uses).  It sits there
++ * with the MMU and the data cache off, A and I masked, and looks at one word
++ * each time a wfe returns.  Letting it go is: write the physical address of
++ * the entry code to that word, dsb, sev (the loader's release protocol).  No
++ * TrustZone call, no SAW, no ACC, no clock or rail is touched: both cores
++ * run on what BB10 left.
++ *
++ *   q20_smp=off      (default) CPU1 is not a possible CPU.  Same as before.
++ *   q20_smp=manual   CPU1 is possible and present but not started at boot:
++ *                    echo 1 > /sys/devices/system/cpu/cpu1/online
++ *   q20_smp=boot     CPU1 is started by smp_init().
++ *   nosmp, maxcpus=0 as ever: CPU1 is not present, whatever q20_smp= says.
++ *
++ * A failure leaves CPU0 running on its own.  Every step CPU1 reaches is a
++ * stage word in the park page (platsmp-q20.h), written from the first
++ * instruction on, so CPU0 can say how far it came; the page survives a reset
++ * and can be read from BB10 as well.  /proc/q20_smp shows all of it.
++ *
++ * What is not supported: taking CPU1 offline again.  There is no way back
++ * into the stub and no power collapse (hotplug.c would call the SPM driver).
++ * CPU_DOWN_PREPARE for CPU1 is refused.
++ */
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/cpu.h>
++#include <linux/cpumask.h>
++#include <linux/delay.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/jiffies.h>
++#include <linux/math64.h>
++#include <linux/notifier.h>
++#include <linux/proc_fs.h>
++#include <linux/sched.h>
++#include <linux/seq_file.h>
++#include <linux/smp.h>
++#include <linux/spinlock.h>
++#include <linux/string.h>
++
++#include <asm/cacheflush.h>
++#include <asm/cputype.h>
++#include <asm/delay.h>
++#include <asm/hardware/gic.h>
++#include <asm/mach-types.h>
++#include <asm/smp_plat.h>
++#include <asm/cp15.h>
++
++#include <mach/msm_iomap.h>
++#include <mach/socinfo.h>
++
++#include "pm.h"
++#include "platsmp-q20.h"
++
++extern void q20_secondary_entry(void);
++
++/* Read by headsmp-q20.S with the data cache off: flush after every write. */
++struct q20_smp_boot_words {
++	u32 trace_pa;
++	u32 go;
++};
++struct q20_smp_boot_words q20_smp_boot __cacheline_aligned = { 0, 0 };
++
++/* hotplug.c wants this; nothing here waits on it but boot_secondary(). */
++volatile int pen_release = -1;
++
++enum { Q20_SMP_OFF, Q20_SMP_MANUAL, Q20_SMP_BOOT };
++static int q20_smp_mode = Q20_SMP_OFF;
++static unsigned long q20_smp_park_pa;
++static bool q20_smp_park_given;
++static void __iomem *q20_smp_park;	/* the whole page, mapped */
++static const char *q20_smp_why_not = "q20_smp=off";
++
++/* Set once CPU1 has left a place it could be found in again. */
++static bool q20_smp_lost;
++static bool q20_smp_refused;
++static unsigned int q20_smp_attempts;
++static u32 q20_smp_looks_before, q20_smp_looks_after;
++static u64 q20_smp_speed_ns[2];
++static u32 q20_smp_entry_pa;	/* q20_secondary_entry, physical */
++
++static DEFINE_SPINLOCK(boot_lock);
++
++static int __init q20_smp_setup(char *p)
++{
++	if (!p)
++		return -EINVAL;
++	if (!strcmp(p, "off"))
++		q20_smp_mode = Q20_SMP_OFF;
++	else if (!strcmp(p, "manual") || !strcmp(p, "on"))
++		q20_smp_mode = Q20_SMP_MANUAL;
++	else if (!strcmp(p, "boot"))
++		q20_smp_mode = Q20_SMP_BOOT;
++	else
++		return -EINVAL;
++	return 0;
++}
++early_param("q20_smp", q20_smp_setup);
++
++/* board-q20-tzwdt.c parses the same word for itself. */
++static int __init q20_smp_park_setup(char *p)
++{
++	if (!p || kstrtoul(p, 0, &q20_smp_park_pa))
++		return -EINVAL;
++	q20_smp_park_given = true;
++	return 0;
++}
++early_param("q20_park", q20_smp_park_setup);
++
++static inline u32 q20_park_rd(unsigned int off)
++{
++	return readl_relaxed(q20_smp_park + off);
++}
++
++static inline u32 q20_trace_rd(unsigned int off)
++{
++	return readl_relaxed(q20_smp_park + Q20S_OFFSET + off);
++}
++
++static inline void q20_trace_wr(unsigned int off, u32 v)
++{
++	writel_relaxed(v, q20_smp_park + Q20S_OFFSET + off);
++}
++
++/* Stages CPU1 writes once it runs with the MMU on. */
++static void q20_smp_stage(u32 stage)
++{
++	if (q20_smp_park) {
++		q20_trace_wr(Q20S_STAGE, stage);
++		mb();
++	}
++}
++
++static void q20_smp_flush_boot_words(void)
++{
++	smp_wmb();
++	__cpuc_flush_dcache_area((void *)&q20_smp_boot, sizeof(q20_smp_boot));
++	outer_clean_range(__pa(&q20_smp_boot), __pa(&q20_smp_boot + 1));
++}
++
++static void __cpuinit write_pen_release(int val)
++{
++	pen_release = val;
++	smp_wmb();
++	__cpuc_flush_dcache_area((void *)&pen_release, sizeof(pen_release));
++	outer_clean_range(__pa(&pen_release), __pa(&pen_release + 1));
++}
++
++/* ------------------------------------------------------------------ */
++/* CPU1 side                                                           */
++/* ------------------------------------------------------------------ */
++/*
++ * The GIC CPU interface of this core is as QNX left it, and the core sat
++ * masked through the handoff: an SGI QNX sent it then may still be pending.
++ * Linux would take SGI 6 for IPI_CPU_STOP.  With the interface set up and
++ * interrupts still masked in the CPSR: clear what is pending of the banked
++ * PPIs (all disabled by gic_cpu_init) and acknowledge and end whatever the
++ * interface still presents.  Nobody sends this CPU a Linux IPI before it is
++ * online.
++ */
++static noinline void __cpuinit q20_smp_drain_gic(void)
++{
++	void __iomem *dist = MSM_QGIC_DIST_BASE;
++	void __iomem *cpu_base = MSM_QGIC_CPU_BASE;
++	u32 iar, n = 0, first = 0xffffffff;
++
++	writel_relaxed(0xffff0000, dist + GIC_DIST_PENDING_CLEAR);
++	mb();
++	while (n < 64) {
++		iar = readl_relaxed(cpu_base + GIC_CPU_INTACK);
++		if ((iar & 0x3ff) >= 1020)
++			break;
++		if (!n)
++			first = iar;
++		writel_relaxed(iar, cpu_base + GIC_CPU_EOI);
++		mb();
++		n++;
++	}
++	q20_trace_wr(Q20S_DRAINED, n);
++	q20_trace_wr(Q20S_DRAIN_FIRST, first);
++}
++
++void __cpuinit platform_secondary_init(unsigned int cpu)
++{
++	q20_smp_stage(Q20S_ST_C);
++
++	/* First call per CPU: only marks it and sets up a completion. */
++	WARN_ON(msm_platform_secondary_init(cpu));
++
++	gic_secondary_init(0);
++	q20_smp_stage(Q20S_ST_GIC);
++
++	q20_smp_drain_gic();
++	q20_smp_stage(Q20S_ST_DRAINED);
++
++	write_pen_release(-1);
++
++	/* Synchronise with the boot thread. */
++	spin_lock(&boot_lock);
++	spin_unlock(&boot_lock);
++	q20_smp_stage(Q20S_ST_SYNCED);
++}
++
++/* ------------------------------------------------------------------ */
++/* CPU0 side                                                           */
++/* ------------------------------------------------------------------ */
++static void q20_smp_log_park(const char *what)
++{
++	pr_info("q20: smp: %s: park page 0x%08lx magic 0x%08x version 0x%08x release 0x%08x state 0x%08x looks %u taken 0x%08x sctlr 0x%08x mpidr 0x%08x mode %u\n",
++		what, q20_smp_park_pa, q20_park_rd(Q20K_MAGIC),
++		q20_park_rd(Q20K_VERSION), q20_park_rd(Q20K_RELEASE),
++		q20_park_rd(Q20K_STATE), q20_park_rd(Q20K_LOOKS),
++		q20_park_rd(Q20K_TAKEN), q20_park_rd(Q20K_SCTLR),
++		q20_park_rd(Q20K_MPIDR), q20_park_rd(Q20K_MODE));
++}
++
++static void q20_smp_log_trace(const char *what)
++{
++	pr_info("q20: smp: %s: stage 0x%02x cpsr 0x%08x sctlr 0x%08x mpidr 0x%08x r7 0x%08x r0 0x%08x actlr 0x%08x ttbcr 0x%x gicc_ctlr 0x%x gicc_pmr 0x%x pen looks %u drained %u first 0x%x\n",
++		what, q20_trace_rd(Q20S_STAGE), q20_trace_rd(Q20S_CPSR),
++		q20_trace_rd(Q20S_SCTLR), q20_trace_rd(Q20S_MPIDR),
++		q20_trace_rd(Q20S_R7), q20_trace_rd(Q20S_R0),
++		q20_trace_rd(Q20S_ACTLR), q20_trace_rd(Q20S_TTBCR),
++		q20_trace_rd(Q20S_GICC_CTLR), q20_trace_rd(Q20S_GICC_PMR),
++		q20_trace_rd(Q20S_PEN_LOOKS), q20_trace_rd(Q20S_DRAINED),
++		q20_trace_rd(Q20S_DRAIN_FIRST));
++}
++
++/*
++ * Is CPU1 in the stub, going round its loop?  Nothing is written.  The stub
++ * counts every look at the release word; a sev makes it look once more.
++ */
++static int __cpuinit q20_smp_stub_alive(void)
++{
++	u32 magic = q20_park_rd(Q20K_MAGIC), state = q20_park_rd(Q20K_STATE);
++	u32 sctlr = q20_park_rd(Q20K_SCTLR), mpidr = q20_park_rd(Q20K_MPIDR);
++	u32 release = q20_park_rd(Q20K_RELEASE);
++	u32 entry = q20_smp_entry_pa;
++	int i;
++
++	if (magic != Q20K_MAGIC_VALUE || state != Q20K_PARKED) {
++		pr_err("q20: smp: the park page does not say that CPU1 is parked\n");
++		return -ENODEV;
++	}
++	if ((mpidr & 0xff) != 1 || (sctlr & (CR_M | CR_C))) {
++		pr_err("q20: smp: the stub was not entered by core 1 with the MMU and the data cache off\n");
++		return -ENODEV;
++	}
++	if (release && release != entry) {
++		pr_err("q20: smp: the release word is already 0x%08x, not written by this kernel\n",
++		       release);
++		return -ENODEV;
++	}
++	if (q20_park_rd(Q20K_CAP)) {
++		pr_err("q20: smp: the stub was written for a rehearsal (it leaves by itself)\n");
++		return -ENODEV;
++	}
++
++	q20_smp_looks_before = q20_park_rd(Q20K_LOOKS);
++	for (i = 0; i < 100; i++) {
++		dsb_sev();
++		udelay(200);
++		q20_smp_looks_after = q20_park_rd(Q20K_LOOKS);
++		if (q20_smp_looks_after != q20_smp_looks_before)
++			return 0;
++	}
++	pr_err("q20: smp: CPU1 is not going round the stub's loop (looks %u for 20 ms of sev)\n",
++	       q20_smp_looks_before);
++	return -ENODEV;
++}
++
++/* Wait for a stage word; 0 when it was seen. */
++static int __cpuinit q20_smp_wait_stage(u32 want, unsigned int ms)
++{
++	unsigned long timeout = jiffies + msecs_to_jiffies(ms) + 1;
++
++	do {
++		if (q20_trace_rd(Q20S_STAGE) == want)
++			return 0;
++		dsb_sev();
++		udelay(50);
++	} while (time_before(jiffies, timeout));
++	return q20_trace_rd(Q20S_STAGE) == want ? 0 : -ETIMEDOUT;
++}
++
++/* From the stub into the pen of headsmp-q20.S. */
++static noinline int __cpuinit q20_smp_release(void)
++{
++	u32 entry = q20_smp_entry_pa;
++	u32 state, stage;
++	int ret;
++
++	ret = q20_smp_stub_alive();
++	if (ret) {
++		q20_smp_log_park("not released");
++		return ret;
++	}
++	pr_info("q20: smp: CPU1 is in the stub (looks %u -> %u); releasing it to 0x%08x\n",
++		q20_smp_looks_before, q20_smp_looks_after, entry);
++
++	if (q20_park_rd(Q20K_RELEASE) != entry) {
++		memset_io(q20_smp_park + Q20S_OFFSET, 0, Q20S_BYTES);
++		q20_trace_wr(Q20S_MAGIC, Q20S_MAGIC_VALUE);
++		mb();
++		q20_smp_boot.trace_pa = q20_smp_park_pa + Q20S_OFFSET;
++		q20_smp_boot.go = 0;
++		q20_smp_flush_boot_words();
++
++		writel_relaxed(entry, q20_smp_park + Q20K_RELEASE);
++		mb();
++	}
++	q20_trace_wr(Q20S_ATTEMPT, q20_smp_attempts);
++	mb();
++	dsb_sev();
++
++	ret = q20_smp_wait_stage(Q20S_ST_PEN, 500);
++	if (!ret)
++		return 0;
++
++	state = q20_park_rd(Q20K_STATE);
++	stage = q20_trace_rd(Q20S_STAGE);
++	q20_smp_log_park("no pen");
++	q20_smp_log_trace("no pen");
++	if (state == Q20K_PARKED && stage == Q20S_ST_NONE) {
++		/*
++		 * The stub has not looked yet, or wfe does not return.  The
++		 * release word stays: should the core come later it finds
++		 * the pen shut and waits there.  Trying again is allowed.
++		 */
++		pr_err("q20: smp: CPU1 did not leave the stub within 500 ms (it is still parked)\n");
++		return -ETIMEDOUT;
++	}
++	if (stage == Q20S_ST_WRONG_CORE) {
++		pr_err("q20: smp: the core that came is not core 1; it stays in the entry code\n");
++		q20_smp_refused = true;
++		return -ENODEV;
++	}
++	pr_crit("q20: smp: CPU1 left the stub (state 0x%08x) and stopped at stage 0x%02x: LOST, no further attempt\n",
++		state, stage);
++	q20_smp_lost = true;
++	return -EIO;
++}
++
++int __cpuinit boot_secondary(unsigned int cpu, struct task_struct *idle)
++{
++	unsigned long timeout;
++	u32 stage, cpsr, sctlr, mpidr;
++	int ret;
++
++	if (cpu != 1 || !q20_smp_park)
++		return -ENODEV;
++	if (q20_smp_lost || q20_smp_refused) {
++		pr_err("q20: smp: CPU1 was %s in an earlier attempt; not trying again\n",
++		       q20_smp_lost ? "lost" : "refused");
++		return -EIO;
++	}
++	q20_smp_attempts++;
++
++	/* Both cores run on the clock BB10 left: no second calibration. */
++	preset_lpj = loops_per_jiffy;
++
++	stage = q20_trace_rd(Q20S_MAGIC) == Q20S_MAGIC_VALUE ?
++		q20_trace_rd(Q20S_STAGE) : Q20S_ST_NONE;
++	if (stage != Q20S_ST_PEN) {
++		ret = q20_smp_release();
++		if (ret)
++			return ret;
++	}
++
++	/* In the pen.  Look at the core before it gets a stack. */
++	cpsr = q20_trace_rd(Q20S_CPSR);
++	sctlr = q20_trace_rd(Q20S_SCTLR);
++	mpidr = q20_trace_rd(Q20S_MPIDR);
++	q20_smp_log_trace("in the pen");
++	if ((mpidr & 0xff) != 1 || (sctlr & (CR_M | CR_C)) ||
++	    (cpsr & MODE_MASK) == USR_MODE) {
++		pr_err("q20: smp: CPU1 is not in the state the entry code expects; it stays in the pen\n");
++		q20_smp_refused = true;
++		return -EIO;
++	}
++
++	spin_lock(&boot_lock);
++	write_pen_release(cpu_logical_map(cpu));
++	q20_smp_boot.go = Q20B_GO_WORD;
++	q20_smp_flush_boot_words();
++	dsb_sev();
++
++	timeout = jiffies + (1 * HZ);
++	while (time_before(jiffies, timeout)) {
++		smp_rmb();
++		if (pen_release == -1)
++			break;
++		dsb_sev();
++		udelay(10);
++	}
++	spin_unlock(&boot_lock);
++
++	if (pen_release != -1) {
++		/* It has the stack and the page tables: it cannot be recalled. */
++		q20_smp_lost = true;
++		write_pen_release(-1);
++		q20_smp_log_trace("no answer");
++		pr_crit("q20: smp: CPU1 left the pen and did not reach platform_secondary_init within 1 s (stage 0x%02x): LOST, CPU0 goes on alone\n",
++			q20_trace_rd(Q20S_STAGE));
++		return -ENOSYS;
++	}
++	return 0;
++}
++
++/* noinline: a build check looks for the window constants in a q20_ function. */
++static noinline bool __init q20_smp_park_ok(unsigned long pa)
++{
++	return !(pa & ~PAGE_MASK) && pa >= CONFIG_Q20_TRACE_WINDOW_START &&
++	       pa + PAGE_SIZE <= CONFIG_Q20_TRACE_WINDOW_END &&
++	       !pfn_valid(__phys_to_pfn(pa));
++}
++
++void __init smp_init_cpus(void)
++{
++	set_cpu_possible(0, true);
++
++	if (q20_smp_mode == Q20_SMP_OFF)
++		q20_smp_why_not = "q20_smp=off (default)";
++	else if (!q20_smp_park_given)
++		q20_smp_why_not = "no q20_park= on the command line";
++	else if (!q20_smp_park_ok(q20_smp_park_pa))
++		q20_smp_why_not = "q20_park= is not a page of the trace window outside the kernel's memory";
++	else if (get_core_count() < 2 || nr_cpu_ids < 2)
++		q20_smp_why_not = "one core";
++	else {
++		q20_smp_why_not = NULL;
++		set_cpu_possible(1, true);
++	}
++	if (q20_smp_why_not)
++		pr_info("q20: smp: CPU1 stays parked: %s\n", q20_smp_why_not);
++
++	set_smp_cross_call(gic_raise_softirq);
++}
++
++/* Only called with more than one possible CPU and max_cpus != 0. */
++void __init platform_smp_prepare_cpus(unsigned int max_cpus)
++{
++	q20_smp_park = ioremap(q20_smp_park_pa, PAGE_SIZE);
++	if (!q20_smp_park) {
++		q20_smp_why_not = "cannot map the park page";
++		pr_err("q20: smp: %s 0x%08lx: CPU1 stays parked\n",
++		       q20_smp_why_not, q20_smp_park_pa);
++		set_cpu_present(1, false);
++		return;
++	}
++	q20_smp_entry_pa = virt_to_phys(q20_secondary_entry);
++	q20_smp_log_park("found");
++	if (q20_smp_mode == Q20_SMP_MANUAL) {
++		/* smp_init() starts nothing; cpu_up(1) works later. */
++		setup_max_cpus = 1;
++		pr_info("q20: smp: manual: CPU1 is started by writing 1 to /sys/devices/system/cpu/cpu1/online\n");
++	} else {
++		pr_info("q20: smp: boot: CPU1 is started by smp_init()\n");
++	}
++}
++
++/* ------------------------------------------------------------------ */
++/* Notifier, speed check, /proc/q20_smp                                */
++/* ------------------------------------------------------------------ */
++/* How long the calibrated delay loop of one jiffy takes on this core. */
++static void q20_smp_speed_fn(void *p)
++{
++	u64 *ns = p, t;
++	unsigned long flags;
++
++	local_irq_save(flags);
++	t = sched_clock();
++	__delay(loops_per_jiffy);
++	*ns = sched_clock() - t;
++	local_irq_restore(flags);
++}
++
++/*
++ * Sent to CPU1 without waiting: a CPU1 that is online but never enables
++ * its interrupts must not take the thread on CPU0 with it.
++ */
++static void q20_smp_ipi_fn(void *p)
++{
++	q20_smp_speed_fn(&q20_smp_speed_ns[1]);
++	q20_smp_stage(Q20S_ST_IPI);
++	pr_info("q20: smp: CPU1 answered a function call IPI.  One jiffy of the delay loop took %llu us on CPU0 and %llu us on CPU1 (nominal %u)\n",
++		(unsigned long long)div_u64(q20_smp_speed_ns[0], 1000),
++		(unsigned long long)div_u64(q20_smp_speed_ns[1], 1000),
++		(unsigned int)(USEC_PER_SEC / HZ));
++}
++
++static int __cpuinit q20_smp_cpu_event(struct notifier_block *nb,
++				       unsigned long action, void *hcpu)
++{
++	unsigned int cpu = (unsigned long)hcpu;
++
++	if (cpu != 1)
++		return NOTIFY_OK;
++
++	switch (action & ~CPU_TASKS_FROZEN) {
++	case CPU_STARTING:
++		q20_smp_stage(Q20S_ST_STARTING);
++		break;
++	case CPU_ONLINE:
++		q20_smp_stage(Q20S_ST_ONLINE);
++		q20_smp_log_trace("online");
++		pr_info("q20: smp: CPU1 is online (attempt %u)\n",
++			q20_smp_attempts);
++		smp_call_function_single(0, q20_smp_speed_fn,
++					 &q20_smp_speed_ns[0], 1);
++		smp_call_function_single(1, q20_smp_ipi_fn, NULL, 0);
++		break;
++	case CPU_UP_CANCELED:
++		if (q20_smp_park &&
++		    q20_trace_rd(Q20S_MAGIC) == Q20S_MAGIC_VALUE &&
++		    q20_trace_rd(Q20S_STAGE) >= Q20S_ST_GO) {
++			q20_smp_lost = true;
++			q20_smp_log_trace("canceled");
++			pr_crit("q20: smp: CPU1 was let out of the pen and did not come online: LOST, CPU0 goes on alone\n");
++		}
++		break;
++	case CPU_DOWN_PREPARE:
++		pr_warn("q20: smp: CPU1 cannot be taken offline on this board\n");
++		return notifier_from_errno(-EPERM);
++	}
++	return NOTIFY_OK;
++}
++
++static struct notifier_block __refdata q20_smp_cpu_nb = {
++	.notifier_call = q20_smp_cpu_event,
++	.priority = INT_MAX,
++};
++
++static int q20_smp_proc_show(struct seq_file *m, void *v)
++{
++	static const char * const modes[] = { "off", "manual", "boot" };
++
++	seq_printf(m, "mode %s\n", modes[q20_smp_mode]);
++	seq_printf(m, "cpu1 possible %d present %d online %d\n",
++		   cpu_possible(1), cpu_present(1), cpu_online(1));
++	if (q20_smp_why_not)
++		seq_printf(m, "parked because: %s\n", q20_smp_why_not);
++	seq_printf(m, "attempts %u lost %d refused %d\n", q20_smp_attempts,
++		   q20_smp_lost, q20_smp_refused);
++	seq_printf(m, "entry 0x%08lx\n",
++		   (unsigned long)q20_smp_entry_pa);
++	if (!q20_smp_park)
++		return 0;
++	seq_printf(m, "park 0x%08lx magic 0x%08x version 0x%08x release 0x%08x state 0x%08x looks %u taken 0x%08x sctlr 0x%08x mpidr 0x%08x mode %u\n",
++		   q20_smp_park_pa, q20_park_rd(Q20K_MAGIC),
++		   q20_park_rd(Q20K_VERSION), q20_park_rd(Q20K_RELEASE),
++		   q20_park_rd(Q20K_STATE), q20_park_rd(Q20K_LOOKS),
++		   q20_park_rd(Q20K_TAKEN), q20_park_rd(Q20K_SCTLR),
++		   q20_park_rd(Q20K_MPIDR), q20_park_rd(Q20K_MODE));
++	seq_printf(m, "trace magic 0x%08x stage 0x%02x cpsr 0x%08x sctlr 0x%08x mpidr 0x%08x r7 0x%08x r0 0x%08x actlr 0x%08x ttbcr 0x%x gicc_ctlr 0x%x gicc_pmr 0x%x pen_looks %u attempt %u drained %u first 0x%x\n",
++		   q20_trace_rd(Q20S_MAGIC), q20_trace_rd(Q20S_STAGE),
++		   q20_trace_rd(Q20S_CPSR), q20_trace_rd(Q20S_SCTLR),
++		   q20_trace_rd(Q20S_MPIDR), q20_trace_rd(Q20S_R7),
++		   q20_trace_rd(Q20S_R0), q20_trace_rd(Q20S_ACTLR),
++		   q20_trace_rd(Q20S_TTBCR), q20_trace_rd(Q20S_GICC_CTLR),
++		   q20_trace_rd(Q20S_GICC_PMR), q20_trace_rd(Q20S_PEN_LOOKS),
++		   q20_trace_rd(Q20S_ATTEMPT), q20_trace_rd(Q20S_DRAINED),
++		   q20_trace_rd(Q20S_DRAIN_FIRST));
++	seq_printf(m, "stub looks before the release %u -> %u\n",
++		   q20_smp_looks_before, q20_smp_looks_after);
++	seq_printf(m, "delay loop of one jiffy: cpu0 %llu us cpu1 %llu us\n",
++		   (unsigned long long)div_u64(q20_smp_speed_ns[0], 1000),
++		   (unsigned long long)div_u64(q20_smp_speed_ns[1], 1000));
++	return 0;
++}
++
++static int q20_smp_proc_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, q20_smp_proc_show, NULL);
++}
++
++static const struct file_operations q20_smp_proc_fops = {
++	.open = q20_smp_proc_open,
++	.read = seq_read,
++	.llseek = seq_lseek,
++	.release = single_release,
++};
++
++static int __init q20_smp_late_init(void)
++{
++	if (!machine_is_bb_classic())
++		return 0;
++	register_cpu_notifier(&q20_smp_cpu_nb);
++	proc_create("q20_smp", S_IRUGO, NULL, &q20_smp_proc_fops);
++	return 0;
++}
++early_initcall(q20_smp_late_init);
+diff --git a/arch/arm/mach-msm/platsmp-q20.h b/arch/arm/mach-msm/platsmp-q20.h
+new file mode 100644
+index 0000000..c4f728f
+--- /dev/null
++++ b/arch/arm/mach-msm/platsmp-q20.h
+@@ -0,0 +1,75 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): words shared by platsmp-q20.c and headsmp-q20.S
++ * (CONFIG_Q20_SMP).  Plain defines only: this is included from assembly.
++ */
++#ifndef __MACH_MSM_PLATSMP_Q20_H
++#define __MACH_MSM_PLATSMP_Q20_H
++
++/*
++ * The park page as the loader wrote it (the OWK_* offsets of its critical
++ * section).  The stub's code is in front of 0x200, the Q20Z block of the
++ * TrustZone watchdog is at 0x400-0x47f.
++ */
++#define Q20K_MAGIC		0x200
++#define Q20K_VERSION		0x204
++#define Q20K_RELEASE		0x208	/* 0 = stay; else the stub branches there */
++#define Q20K_STATE		0x20C
++#define Q20K_LOOKS		0x210
++#define Q20K_TAKEN		0x214
++#define Q20K_SCTLR		0x218
++#define Q20K_MPIDR		0x21C
++#define Q20K_MODE		0x220	/* 0 wfe, 1 poll */
++#define Q20K_CAP		0x228
++#define Q20K_MAGIC_VALUE	0x4B303251	/* "Q20K" */
++#define Q20K_PARKED		0x4B500001
++#define Q20K_RELEASED		0x4B500002
++
++/*
++ * The trace block: park page + Q20S_OFFSET, 0x40 bytes.  The loader zeroes
++ * the whole page on every run and uses nothing behind 0x480.  CPU0 writes
++ * MAGIC and ATTEMPT, CPU1 the rest (with the MMU off up to stage 3, through
++ * the kernel's mapping of the page from 0x10 on).
++ */
++#define Q20S_OFFSET		0x800
++#define Q20S_BYTES		0x40
++#define Q20S_MAGIC		0x00
++#define Q20S_STAGE		0x04
++#define Q20S_CPSR		0x08	/* as the stub left it */
++#define Q20S_SCTLR		0x0C
++#define Q20S_MPIDR		0x10
++#define Q20S_R7			0x14	/* the stub's r7: the park page */
++#define Q20S_R0			0x18	/* the stub's r0: the entry address */
++#define Q20S_ACTLR		0x1C
++#define Q20S_TTBCR		0x20
++#define Q20S_GICC_CTLR		0x24
++#define Q20S_GICC_PMR		0x28
++#define Q20S_PEN_LOOKS		0x2C
++#define Q20S_ATTEMPT		0x30
++#define Q20S_DRAINED		0x34	/* stale interrupts acknowledged */
++#define Q20S_DRAIN_FIRST	0x38	/* GICC_IAR of the first one */
++#define Q20S_MAGIC_VALUE	0x53303251	/* "Q20S" */
++
++/* Q20S_STAGE */
++#define Q20S_ST_NONE		0x00
++#define Q20S_ST_ENTERED		0x01	/* q20_secondary_entry, SVC, masked */
++#define Q20S_ST_PEN		0x02	/* state recorded, waiting in the pen */
++#define Q20S_ST_GO		0x03	/* left for secondary_startup */
++#define Q20S_ST_C		0x10	/* platform_secondary_init, MMU on */
++#define Q20S_ST_GIC		0x11	/* GIC CPU interface set up */
++#define Q20S_ST_DRAINED		0x12	/* stale interrupts dropped */
++#define Q20S_ST_SYNCED		0x13	/* pen_release answered, boot lock taken */
++#define Q20S_ST_STARTING	0x14	/* CPU_STARTING notifiers */
++#define Q20S_ST_ONLINE		0x20	/* CPU_ONLINE seen by CPU0 */
++#define Q20S_ST_IPI		0x21	/* answered a function call IPI */
++#define Q20S_ST_WRONG_CORE	0xE1	/* MPIDR is not core 1: stays in wfe */
++
++/* struct q20_smp_boot_words */
++#define Q20B_TRACE_PA		0x00
++#define Q20B_GO			0x04
++#define Q20B_GO_WORD		0x51474F31	/* "1OGQ" */
++
++#define Q20_GICC_PHYS		0x02002000	/* MSM8960_QGIC_CPU_PHYS */
++
++#endif

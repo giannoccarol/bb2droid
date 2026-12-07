@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# sha256 of the font files make-font.py reads, as they are in DejaVu Fonts 2.33
+# (dejavu-fonts-ttf-2.33.tar.bz2, folder ttf/). make-font.py stops when a file differs.
+2e108a6d8a628e51da033273afdd043910ca5e6b8dc5618f94d08b35b1a888ee  DejaVuSans.ttf
+a1641faac2d593ee8e8e7e7333134b3cface5f9c4903d5bef1e8fecc51b0d0e7  DejaVuSans-Bold.ttf

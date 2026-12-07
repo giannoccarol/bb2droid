@@ -1,0 +1,273 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] msm: kgsl: Q20: give back the global buffers' GPU addresses
+ when a page table dies
+
+With kgsl.perprocess=1 and the GPU MMU the first process to close its
+last /dev/kgsl-3d0 file took the kernel down on the device:
+
+  kernel BUG at lib/genalloc.c:252!
+  PC is at gen_pool_destroy+0x10c/0x110
+  (_kgsl_destroy_pagetable) from (kgsl_destroy_process_private)
+  from (kgsl_release) from (fput)
+
+gen_pool_destroy() found the first page of the table's address pool
+still taken.  adreno_setup_pt() maps the ring buffer, memptrs, memstore
+and setstate buffers into every new table with kgsl_mmu_map_global(),
+which takes their GPU addresses from that table's own pool (GPU MMU; with
+the IOMMU only the global table has a pool for them).  CAF "msm: kgsl:
+Prevent race conditions when freeing memory" (Change-Id
+Idf85fbd4bca29c18597f4b0e737c207f002ab266) moved gen_pool_free() out of
+kgsl_mmu_unmap() into kgsl_mmu_put_gpuaddr(), and adreno_cleanup_pt()
+still only unmaps.  The global table is never destroyed, so only
+per-process tables with the GPU MMU meet it.
+
+Behind CONFIG_Q20_GPU:
+- a table notes the globals kgsl_mmu_map_global() put in it and
+  _kgsl_destroy_pagetable() gives their addresses back with
+  kgsl_mmu_put_gpuaddr() after kgsl_cleanup_pt() unmapped them, once
+  each (kgsl_setup_pt()'s error path can run adreno_cleanup_pt() twice);
+  so does the error path of kgsl_mmu_createpagetableobject();
+- a pool with anything still taken after that is reported and leaked
+  instead of handed to gen_pool_destroy();
+- when kgsl_mmu_map_global() fails for a new table the global keeps the
+  address the other tables use (a failed allocation left 0 there), and a
+  global that would sit at a different address makes it fail (it
+  returned 0);
+- /sys/module/kgsl/parameters/ptdestroyed and ptleaked count both.
+
+With kgsl.perprocess=0 (the default) the one table is never destroyed and
+nothing changes.  q20_defconfig and
+q20_android_defconfig do not compile this driver.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ drivers/gpu/msm/kgsl_mmu.c | 156 +++++++++++++++++++++++++++++++++++++++++++++
+ drivers/gpu/msm/kgsl_mmu.h |   9 +++
+ 2 files changed, 165 insertions(+)
+
+diff --git a/drivers/gpu/msm/kgsl_mmu.c b/drivers/gpu/msm/kgsl_mmu.c
+index de8f595..c699a68 100644
+--- a/drivers/gpu/msm/kgsl_mmu.c
++++ b/drivers/gpu/msm/kgsl_mmu.c
+@@ -31,6 +31,122 @@ static enum kgsl_mmutype kgsl_mmu_type;
+ 
+ static void pagetable_remove_sysfs_objects(struct kgsl_pagetable *pagetable);
+ 
++#ifdef CONFIG_Q20_GPU
++/*
++ * Q20: per-process page tables with the GPU MMU (kgsl.perprocess=1,
++ * kgsl.mmutype=gpummu).
++ *
++ * kgsl_mmu_map_global() takes every global buffer's GPU address from the
++ * new table's own pool, first thing in a fresh pool, so the globals sit at
++ * the same addresses in every table.  Since CAF "msm: kgsl: Prevent race
++ * conditions when freeing memory" (Change-Id
++ * Idf85fbd4bca29c18597f4b0e737c207f002ab266) kgsl_mmu_unmap() no longer
++ * frees an address, kgsl_mmu_put_gpuaddr() does, and adreno_cleanup_pt()
++ * only unmaps.  The global table is never destroyed; a process's table
++ * is, when its last kgsl file closes, and gen_pool_destroy() found the
++ * globals still taken: kernel BUG at lib/genalloc.c:252 on the device.
++ *
++ * A table now notes the globals mapped into it and gives their addresses
++ * back, once each, after kgsl_cleanup_pt() unmapped them.  A pool with
++ * anything still taken after that is reported and leaked (about 8 KiB of
++ * bitmap) instead of handed to gen_pool_destroy().
++ */
++#include <linux/moduleparam.h>
++#include <linux/bitmap.h>
++
++#undef MODULE_PARAM_PREFIX
++#define MODULE_PARAM_PREFIX "kgsl."
++
++static atomic_t q20_pt_destroyed = ATOMIC_INIT(0);
++static atomic_t q20_pt_leaked = ATOMIC_INIT(0);
++
++static int q20_count_get(char *buffer, const struct kernel_param *kp)
++{
++	return sprintf(buffer, "%d", atomic_read((atomic_t *)kp->arg));
++}
++
++static int q20_count_set(const char *val, const struct kernel_param *kp)
++{
++	return -EPERM;
++}
++
++static const struct kernel_param_ops q20_count_ops = {
++	.set = q20_count_set,
++	.get = q20_count_get,
++};
++module_param_cb(ptdestroyed, &q20_count_ops, &q20_pt_destroyed, 0444);
++MODULE_PARM_DESC(ptdestroyed, "Q20: GPU page tables destroyed since boot");
++module_param_cb(ptleaked, &q20_count_ops, &q20_pt_leaked, 0444);
++MODULE_PARM_DESC(ptleaked,
++"Q20: page table address pools left allocated (not destroyed) because something was still in them");
++
++static void q20_pt_note_global(struct kgsl_pagetable *pt,
++				struct kgsl_memdesc *memdesc)
++{
++	unsigned int i;
++
++	if (pt == NULL || kgsl_mmu_type == KGSL_MMU_TYPE_NONE)
++		return;
++	for (i = 0; i < pt->q20_nglobals; i++)
++		if (pt->q20_globals[i] == memdesc)
++			return;
++	if (pt->q20_nglobals < ARRAY_SIZE(pt->q20_globals))
++		pt->q20_globals[pt->q20_nglobals++] = memdesc;
++	else
++		pr_err("kgsl: q20: pagetable %u: no room to note global 0x%08x\n",
++			pt->name, memdesc->gpuaddr);
++}
++
++/* after kgsl_cleanup_pt(): give back the addresses the globals took */
++static unsigned int q20_pt_put_globals(struct kgsl_pagetable *pt)
++{
++	unsigned int i, n = pt->q20_nglobals;
++
++	for (i = 0; i < n; i++)
++		kgsl_mmu_put_gpuaddr(pt, pt->q20_globals[i]);
++	pt->q20_nglobals = 0;
++	return n;
++}
++
++struct q20_pool_busy {
++	u64 first;
++	unsigned int units;
++};
++
++static void q20_pool_busy_chunk(struct gen_pool *pool,
++				struct gen_pool_chunk *chunk, void *data)
++{
++	struct q20_pool_busy *busy = data;
++	int order = pool->min_alloc_order;
++	int end_bit = (chunk->end_addr - chunk->start_addr) >> order;
++	int bit = find_next_bit(chunk->bits, end_bit, 0);
++
++	if (bit >= end_bit)
++		return;
++	if (busy->units == 0)
++		busy->first = chunk->start_addr + ((u64)bit << order);
++	busy->units += bitmap_weight(chunk->bits, end_bit);
++}
++
++/* gen_pool_destroy() BUGs on a pool that is not empty: leak it instead */
++static void q20_pool_destroy(struct kgsl_pagetable *pt,
++				struct gen_pool *pool, const char *what)
++{
++	struct q20_pool_busy busy = { 0, 0 };
++
++	gen_pool_for_each_chunk(pool, q20_pool_busy_chunk, &busy);
++	if (busy.units) {
++		atomic_inc(&q20_pt_leaked);
++		pr_err("kgsl: q20: pagetable %u: %s still has %u unit(s) taken, "
++			"first at 0x%08x: pool leaked, not destroyed\n",
++			pt->name, what, busy.units, (unsigned int)busy.first);
++		WARN_ONCE(1, "kgsl: q20: page table pool not empty\n");
++		return;
++	}
++	gen_pool_destroy(pool);
++}
++#endif
++
+ static int kgsl_cleanup_pt(struct kgsl_pagetable *pt)
+ {
+ 	int i;
+@@ -90,10 +206,25 @@ static void _kgsl_destroy_pagetable(struct kgsl_pagetable *pagetable)
+ 
+ 	kgsl_cleanup_pt(pagetable);
+ 
++#ifdef CONFIG_Q20_GPU
++	{
++		unsigned int n = q20_pt_put_globals(pagetable);
++
++		if (pagetable->kgsl_pool)
++			q20_pool_destroy(pagetable, pagetable->kgsl_pool,
++					"kgsl_pool");
++		if (pagetable->pool)
++			q20_pool_destroy(pagetable, pagetable->pool, "pool");
++		atomic_inc(&q20_pt_destroyed);
++		pr_info_once("kgsl: q20: pagetable %u destroyed, %u global "
++			"address range(s) given back first\n", pagetable->name, n);
++	}
++#else
+ 	if (pagetable->kgsl_pool)
+ 		gen_pool_destroy(pagetable->kgsl_pool);
+ 	if (pagetable->pool)
+ 		gen_pool_destroy(pagetable->pool);
++#endif
+ 
+ 	pagetable->pt_ops->mmu_destroy_pagetable(pagetable->priv);
+ 
+@@ -561,10 +692,20 @@ static struct kgsl_pagetable *kgsl_mmu_createpagetableobject(
+ err_mmu_create:
+ 	pagetable->pt_ops->mmu_destroy_pagetable(pagetable->priv);
+ err_pool:
++#ifdef CONFIG_Q20_GPU
++	q20_pt_put_globals(pagetable);
++	q20_pool_destroy(pagetable, pagetable->pool, "pool");
++#else
+ 	gen_pool_destroy(pagetable->pool);
++#endif
+ err_kgsl_pool:
++#ifdef CONFIG_Q20_GPU
++	if (pagetable->kgsl_pool)
++		q20_pool_destroy(pagetable, pagetable->kgsl_pool, "kgsl_pool");
++#else
+ 	if (pagetable->kgsl_pool)
+ 		gen_pool_destroy(pagetable->kgsl_pool);
++#endif
+ err_alloc:
+ 	kfree(pagetable);
+ 
+@@ -899,14 +1040,29 @@ int kgsl_mmu_map_global(struct kgsl_pagetable *pagetable,
+ 		KGSL_CORE_ERR("pt %pK addr mismatch phys 0x%08x"
+ 			"gpu 0x%0x 0x%08x", pagetable, memdesc->physaddr,
+ 			gpuaddr, memdesc->gpuaddr);
++#ifdef CONFIG_Q20_GPU
++		result = -EINVAL;
++#endif
+ 		goto error_unmap;
+ 	}
++#ifdef CONFIG_Q20_GPU
++	q20_pt_note_global(pagetable, memdesc);
++#endif
+ 	return result;
+ error_unmap:
+ 	kgsl_mmu_unmap(pagetable, memdesc);
+ error_put_gpuaddr:
+ 	kgsl_mmu_put_gpuaddr(pagetable, memdesc);
+ error:
++#ifdef CONFIG_Q20_GPU
++	/*
++	 * Keep the address every other table maps this buffer at: a failed
++	 * kgsl_mmu_get_gpuaddr() leaves 0 there, a mismatch the new one.
++	 * (gpuaddr is 0 when memdesc is NULL.)
++	 */
++	if (gpuaddr)
++		memdesc->gpuaddr = gpuaddr;
++#endif
+ 	return result;
+ }
+ EXPORT_SYMBOL(kgsl_mmu_map_global);
+diff --git a/drivers/gpu/msm/kgsl_mmu.h b/drivers/gpu/msm/kgsl_mmu.h
+index 25b1858..81d7115 100644
+--- a/drivers/gpu/msm/kgsl_mmu.h
++++ b/drivers/gpu/msm/kgsl_mmu.h
+@@ -116,6 +116,15 @@ struct kgsl_pagetable {
+ 	unsigned int tlb_flags;
+ 	unsigned int fault_addr;
+ 	void *priv;
++#ifdef CONFIG_Q20_GPU
++	/*
++	 * Q20: global buffers whose GPU address kgsl_mmu_map_global() took
++	 * from this table's pool.  kgsl_cleanup_pt() only unmaps them;
++	 * _kgsl_destroy_pagetable() gives the addresses back.
++	 */
++	struct kgsl_memdesc *q20_globals[8];
++	unsigned int q20_nglobals;
++#endif
+ };
+ 
+ struct kgsl_mmu;

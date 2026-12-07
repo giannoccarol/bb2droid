@@ -1,0 +1,390 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: keyboard light (PM8922 keypad backlight
+ block), off by default
+
+The light under the keys is left on by BB10 and stayed on with the screen
+off.  BB10 drives it with the PMIC's keypad backlight block at
+SSBI 0x270-0x27F (not yet confirmed by reading the device): 0x27B chooses
+the bank 0x270-0x275 show, bit 6 of 0x271 takes the bank's PWM value from
+0x273, 0x278 is the banks' current, bit 7 of 0x27E the block.
+
+q20_kbl=auto|hal (default off: nothing of the block is read), in a keyboard
+mode that writes the PMIC.  The block is read first, bank by bank, and
+nothing more is written unless the block is on with current on a bank.
+Then the only writes are the bank select (put back), bit 6 of 0x271 and the
+PWM value 0x273 of banks 0 to 2; dark is PWM 0, the block itself stays as
+found.  auto: on with a key and when the screen's backlight comes on, off
+q20_kbl_secs (5) seconds after the last key and with the screen.  hal:
+/sys/class/leds/keyboard-backlight.  /sys/devices/platform/q20-keypad/kbl
+shows and changes it.
+
+q20_defconfig and q20_android_defconfig do not
+compile this file.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/board-q20-input.c | 312 +++++++++++++++++++++++++++++++++++-
+ 1 file changed, 310 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm/mach-msm/board-q20-input.c b/arch/arm/mach-msm/board-q20-input.c
+index 437c6f1..217d450 100644
+--- a/arch/arm/mach-msm/board-q20-input.c
++++ b/arch/arm/mach-msm/board-q20-input.c
+@@ -477,6 +477,9 @@ static unsigned int q20_kbd_log_uneven = 10, q20_kbd_log_line = 30,
+ static unsigned int q20_kbd_poll_us, q20_kbd_poll_us_max;	/* one poll */
+ static void q20_kbd_work_fn(struct work_struct *work);
+ static DECLARE_DELAYED_WORK(q20_kbd_work, q20_kbd_work_fn);
++/* the keyboard's light (section 5) */
++static void q20_kbl_activity(void);
++static void q20_kbl_screen(bool on);
+ 
+ /* The slot of a key of row 5 of the matrix, or -1. */
+ static int q20_sp_slot(int row, int col)
+@@ -1033,6 +1036,8 @@ static void q20_kbd_work_fn(struct work_struct *work)
+ 		ktime_t t0 = ktime_get();
+ 		bool first = false;
+ 
++		unsigned long events = q20_kbd_events;
++
+ 		q20_kbd_polls++;
+ 		q20_kbd_poll_matrix();
+ 		if (q20_kbd_mode == Q20_KBD_FULL) {
+@@ -1043,6 +1048,8 @@ static void q20_kbd_work_fn(struct work_struct *work)
+ 				q20_kbd_poll_sides();
+ 			}
+ 		}
++		if (q20_kbd_events != events)
++			q20_kbl_activity();
+ 		q20_kbd_poll_us = ktime_us_delta(ktime_get(), t0);
+ 		if (!first && q20_kbd_poll_us > q20_kbd_poll_us_max)
+ 			q20_kbd_poll_us_max = q20_kbd_poll_us;
+@@ -2927,10 +2934,15 @@ static void q20_bl_work_fn(struct work_struct *work)
+ 		return;
+ 	rc = q20_in_i2c_write(&q20_in_gsbi9, Q20_BL_ADDR, frame, sizeof(frame));
+ 	q20_bl_writes++;
+-	if (rc)
++	if (rc) {
+ 		q20_bl_errors++;
+-	else
++	} else {
++		bool was_off = !q20_bl_set;
++
+ 		q20_bl_set = level;
++		if (!level || was_off)
++			q20_kbl_screen(level != 0);
++	}
+ 	q20_in_trace("bl %d -> level %d: %d", b, level, rc);
+ 	if (q20_bl_log || rc) {
+ 		if (q20_bl_log)
+@@ -3002,6 +3014,301 @@ static void __init q20_bl_init(void)
+ }
+ 
+ /* ======================================================================== */
++/* 5. Keyboard light: the KPDBL block of the PM8922                          */
++/* ======================================================================== */
++/*
++ * BB10 leaves the light under the keys on, and it stayed on with the screen
++ * off.  BB10's backlight code (not confirmed on the device) drives it with
++ * the PMIC's keypad backlight block at SSBI 0x270-0x27F: 0x27B bits 1:0
++ * choose the bank that 0x270-0x275 show, 0x271 bit 6 makes the bank take its
++ * PWM value from 0x273, 0x278 holds the banks' current, 0x27E bit 7 switches
++ * the block on.  Bank 0 and 1 are the keys, bank 2 the row above them.
++ *
++ * q20_kbl=auto|hal (default off: the block is not read) and a keyboard mode
++ * that writes the PMIC (on, full).  The block is read first, bank by bank
++ * (0x27B is written for that and put back), and nothing more is written
++ * unless it shows the block on and current on the banks.  After that the
++ * writes are, per bank: the bank select, bit 6 of 0x271 if it is not set,
++ * and the PWM value 0x273 (0 = dark; the block, the current and the scan
++ * stay as BB10 left them).  0x129 and 0x12A are not near this.
++ *
++ *   auto  on with a key and when the screen comes on, off q20_kbl_secs
++ *         seconds (default 5) after the last key, off with the screen
++ *         (the screen is the lcd-backlight level of section 4)
++ *   hal   only /sys/class/leds/keyboard-backlight sets it
++ *
++ * /sys/devices/platform/q20-keypad/kbl shows the state and takes "auto",
++ * "hal", "secs=<n>" and "level=<0..255>" (the brightness when on).
++ */
++#define Q20_KBL_BANK(n)		(0x270 + (n))	/* 0x270-0x275, by bank */
++#define Q20_KBL_BYPASS		0x271
++#define Q20_KBL_BYPASS_EN	0x40
++#define Q20_KBL_PWM		0x273
++#define Q20_KBL_CURRENT		0x278
++#define Q20_KBL_SELECT		0x27B
++#define Q20_KBL_SCAN		0x27C
++#define Q20_KBL_MODULE		0x27E
++#define Q20_KBL_MODULE_EN	0x80
++#define Q20_KBL_BANKS		3
++
++enum { Q20_KBL_OFF, Q20_KBL_AUTO, Q20_KBL_HAL };
++static int q20_kbl_mode = Q20_KBL_OFF;
++static int q20_kbl_secs = 5;
++static bool q20_kbl_ready, q20_kbl_screen_on = true;
++/* the PWM value of each bank at full brightness: stock 100 % */
++static u8 q20_kbl_full[Q20_KBL_BANKS] = { 0xB0, 0x90, 0xB0 };
++static u8 q20_kbl_found[Q20_KBL_BANKS];
++static int q20_kbl_level = 255;		/* brightness when on, 0..255 */
++static int q20_kbl_want = -1, q20_kbl_now = -1;	/* 0..255, -1 not known */
++static unsigned long q20_kbl_last;	/* jiffies of the last key */
++static unsigned long q20_kbl_writes, q20_kbl_errors;
++static unsigned int q20_kbl_log = 16;
++static void q20_kbl_work_fn(struct work_struct *work);
++static DECLARE_DELAYED_WORK(q20_kbl_work, q20_kbl_work_fn);
++
++static int __init q20_kbl_setup(char *p)
++{
++	if (!p)
++		return -EINVAL;
++	if (!strcmp(p, "auto"))
++		q20_kbl_mode = Q20_KBL_AUTO;
++	else if (!strcmp(p, "hal"))
++		q20_kbl_mode = Q20_KBL_HAL;
++	else if (strcmp(p, "off"))
++		return -EINVAL;
++	return 0;
++}
++early_param("q20_kbl", q20_kbl_setup);
++
++static int __init q20_kbl_secs_setup(char *p)
++{
++	int v;
++
++	if (!p || kstrtoint(p, 0, &v) || v < 1 || v > 3600)
++		return -EINVAL;
++	q20_kbl_secs = v;
++	return 0;
++}
++early_param("q20_kbl_secs", q20_kbl_secs_setup);
++
++/* Write brightness b to the three banks (q20_kbd_lock held). */
++static int q20_kbl_write(int b)
++{
++	u8 sel, v;
++	int n, rc;
++
++	rc = q20_kbd_rd(Q20_KBL_SELECT, &sel, 1);
++	if (rc)
++		return rc;
++	for (n = 0; n < Q20_KBL_BANKS && !rc; n++) {
++		rc = q20_kbd_wr(Q20_KBL_SELECT, (sel & ~3) | n);
++		if (!rc)
++			rc = q20_kbd_rd(Q20_KBL_BYPASS, &v, 1);
++		if (!rc && !(v & Q20_KBL_BYPASS_EN))
++			rc = q20_kbd_wr(Q20_KBL_BYPASS, v | Q20_KBL_BYPASS_EN);
++		if (!rc)
++			rc = q20_kbd_wr(Q20_KBL_PWM,
++					(b * q20_kbl_full[n] + 127) / 255);
++	}
++	q20_kbd_wr(Q20_KBL_SELECT, sel);
++	q20_kbl_writes++;
++	if (rc)
++		q20_kbl_errors++;
++	return rc;
++}
++
++static void q20_kbl_work_fn(struct work_struct *work)
++{
++	int want, rc;
++
++	mutex_lock(&q20_kbd_lock);
++	if (!q20_kbl_ready || q20_kbd_mode < Q20_KBD_ON)
++		goto out;
++	if (q20_kbl_mode == Q20_KBL_AUTO) {
++		unsigned long end = q20_kbl_last + q20_kbl_secs * HZ;
++
++		if (!q20_kbl_screen_on || !time_before(jiffies, end)) {
++			q20_kbl_want = 0;
++		} else {
++			q20_kbl_want = q20_kbl_level;
++			queue_delayed_work(q20_in_wq, &q20_kbl_work,
++					   end - jiffies + 1);
++		}
++	}
++	want = q20_kbl_want;
++	if (want < 0 || want == q20_kbl_now)
++		goto out;
++	rc = q20_kbl_write(want);
++	if (!rc)
++		q20_kbl_now = want;
++	q20_in_trace("kbl %d: %d", want, rc);
++	if (q20_kbl_log || rc) {
++		if (q20_kbl_log)
++			q20_kbl_log--;
++		pr_info("q20: kbl: brightness %d: %s (%d)\n", want,
++			rc ? "write failed" : "written", rc);
++	}
++out:
++	mutex_unlock(&q20_kbd_lock);
++}
++
++/* A key went down or up (q20_kbd_lock held, on the input work queue). */
++static void q20_kbl_activity(void)
++{
++	if (!q20_kbl_ready || q20_kbl_mode != Q20_KBL_AUTO ||
++	    !q20_kbl_screen_on)
++		return;
++	q20_kbl_last = jiffies;
++	if (q20_kbl_now != q20_kbl_level) {
++		/* a timer still pending would hold the new request back */
++		cancel_delayed_work(&q20_kbl_work);
++		queue_delayed_work(q20_in_wq, &q20_kbl_work, 0);
++	}
++}
++
++/* The screen's backlight went to 0 or came back (input work queue). */
++static void q20_kbl_screen(bool on)
++{
++	q20_kbl_screen_on = on;
++	if (!q20_kbl_ready || q20_kbl_mode != Q20_KBL_AUTO)
++		return;
++	q20_kbl_last = jiffies;
++	cancel_delayed_work(&q20_kbl_work);
++	queue_delayed_work(q20_in_wq, &q20_kbl_work, 0);
++}
++
++static void q20_kbl_led_set(struct led_classdev *led,
++			    enum led_brightness value)
++{
++	/* in auto the light follows the keys; the value is kept for hal */
++	if (q20_kbl_mode != Q20_KBL_HAL)
++		return;
++	q20_kbl_want = value;
++	cancel_delayed_work(&q20_kbl_work);
++	queue_delayed_work(q20_in_wq, &q20_kbl_work, 0);
++}
++
++static struct led_classdev q20_kbl_led = {
++	.name = "keyboard-backlight",
++	.max_brightness = 255,
++	.brightness_set = q20_kbl_led_set,
++};
++
++static ssize_t q20_kbl_show(struct device *dev, struct device_attribute *attr,
++			    char *buf)
++{
++	return sprintf(buf, "%s secs=%d level=%d now %d screen %d, as found pwm %02x %02x %02x, full %02x %02x %02x, writes %lu errors %lu%s\n",
++		       q20_kbl_mode == Q20_KBL_AUTO ? "auto" :
++		       q20_kbl_mode == Q20_KBL_HAL ? "hal" : "off",
++		       q20_kbl_secs, q20_kbl_level, q20_kbl_now,
++		       q20_kbl_screen_on, q20_kbl_found[0], q20_kbl_found[1],
++		       q20_kbl_found[2], q20_kbl_full[0], q20_kbl_full[1],
++		       q20_kbl_full[2], q20_kbl_writes, q20_kbl_errors,
++		       q20_kbl_ready ? "" : " NOT READY");
++}
++
++static ssize_t q20_kbl_store(struct device *dev, struct device_attribute *attr,
++			     const char *buf, size_t count)
++{
++	char word[24];
++	int v;
++
++	strlcpy(word, buf, sizeof(word));
++	strim(word);
++	mutex_lock(&q20_kbd_lock);
++	if (!strcmp(word, "auto")) {
++		q20_kbl_mode = Q20_KBL_AUTO;
++	} else if (!strcmp(word, "hal")) {
++		q20_kbl_mode = Q20_KBL_HAL;
++	} else if (!strncmp(word, "secs=", 5) && !kstrtoint(word + 5, 0, &v) &&
++		   v >= 1 && v <= 3600) {
++		q20_kbl_secs = v;
++	} else if (!strncmp(word, "level=", 6) &&
++		   !kstrtoint(word + 6, 0, &v) && v >= 0 && v <= 255) {
++		q20_kbl_level = v;
++	} else {
++		mutex_unlock(&q20_kbd_lock);
++		return -EINVAL;
++	}
++	q20_kbl_last = jiffies;
++	mutex_unlock(&q20_kbd_lock);
++	if (q20_kbl_ready) {
++		cancel_delayed_work(&q20_kbl_work);
++		queue_delayed_work(q20_in_wq, &q20_kbl_work, 0);
++	}
++	return count;
++}
++static struct device_attribute q20_kbl_attr =
++	__ATTR(kbl, S_IRUGO | S_IWUSR, q20_kbl_show, q20_kbl_store);
++
++static void __init q20_kbl_init(void)
++{
++	u8 cur, sel, scan, mod[2], cfg, bank[6];
++	int n, rc;
++
++	if (q20_kbl_mode == Q20_KBL_OFF)
++		return;
++	if (q20_kbd_mode < Q20_KBD_ON || !q20_kbd_bus) {
++		pr_err("q20: kbl: needs q20_kbd=on or full (the bank select is a PMIC write): not started\n");
++		return;
++	}
++	mutex_lock(&q20_kbd_lock);
++	rc = q20_kbd_rd(Q20_KBL_CURRENT, &cur, 1);
++	if (!rc)
++		rc = q20_kbd_rd(Q20_KBL_SELECT, &sel, 1);
++	if (!rc)
++		rc = q20_kbd_rd(Q20_KBL_SCAN, &scan, 1);
++	if (!rc)
++		rc = q20_kbd_rd(0x27D, mod, 2);
++	if (!rc)
++		rc = q20_kbd_rd(0x27F, &cfg, 1);
++	if (rc) {
++		mutex_unlock(&q20_kbd_lock);
++		pr_err("q20: kbl: reading 0x278-0x27F failed (%d): not started\n",
++		       rc);
++		return;
++	}
++	pr_info("q20: kbl: as found: current 0x278 = 0x%02x, select 0x27B = 0x%02x, scan 0x27C = 0x%02x, 0x27D = 0x%02x, module 0x27E = 0x%02x, 0x27F = 0x%02x\n",
++		cur, sel, scan, mod[0], mod[1], cfg);
++	if (!(mod[1] & Q20_KBL_MODULE_EN) || !(cur & 0x77)) {
++		mutex_unlock(&q20_kbd_lock);
++		pr_err("q20: kbl: the block is not on with current on a bank: not what BB10 leaves with the keys lit, nothing written\n");
++		return;
++	}
++	for (n = 0; n < Q20_KBL_BANKS && !rc; n++) {
++		rc = q20_kbd_wr(Q20_KBL_SELECT, (sel & ~3) | n);
++		if (!rc)
++			rc = q20_kbd_rd(Q20_KBL_BANK(0), bank, sizeof(bank));
++		if (rc)
++			break;
++		q20_kbl_found[n] = bank[3];
++		pr_info("q20: kbl: bank %d as found: 0x270-0x275 = %02x %02x %02x %02x %02x %02x (pwm 0x%02x, %s)\n",
++			n, bank[0], bank[1], bank[2], bank[3], bank[4],
++			bank[5], bank[3], bank[1] & Q20_KBL_BYPASS_EN ?
++			"taken from 0x273" : "from the ramp table");
++	}
++	q20_kbd_wr(Q20_KBL_SELECT, sel);
++	mutex_unlock(&q20_kbd_lock);
++	if (rc) {
++		pr_err("q20: kbl: reading the banks failed (%d): not started\n",
++		       rc);
++		return;
++	}
++	if (device_create_file(&q20_kbd_device.dev, &q20_kbl_attr))
++		pr_err("q20: kbl: sysfs file kbl failed\n");
++	if (IS_ENABLED(CONFIG_LEDS_CLASS) &&
++	    led_classdev_register(NULL, &q20_kbl_led))
++		pr_err("q20: kbl: no keyboard-backlight LED\n");
++	q20_kbl_last = jiffies;
++	q20_kbl_ready = true;
++	pr_info("q20: kbl: mode %s, %d s; writes per bank: select 0x27B, bit 6 of 0x271, pwm 0x273 (full %02x %02x %02x)\n",
++		q20_kbl_mode == Q20_KBL_AUTO ? "auto" : "hal", q20_kbl_secs,
++		q20_kbl_full[0], q20_kbl_full[1], q20_kbl_full[2]);
++	if (q20_kbl_mode == Q20_KBL_AUTO)
++		queue_delayed_work(q20_in_wq, &q20_kbl_work, 0);
++}
++
++/* ======================================================================== */
+ 
+ /*
+  * late_initcall: after the SSBI bus of board-q20-tft.c (arch), the i2c-qup
+@@ -3027,6 +3334,7 @@ static int __init q20_input_init(void)
+ 	q20_touch_init();
+ 	q20_oj_init();
+ 	q20_bl_init();
++	q20_kbl_init();
+ 	return 0;
+ }
+ late_initcall(q20_input_init);

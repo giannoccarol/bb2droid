@@ -1,0 +1,844 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: battery present as BB10 decides it, VDD_DIG
+ from the RPM's request page
+
+Two readings were wrong on the device:
+
+1. power_supply battery said present 0 with the battery in.  It came from
+the gauge's Status Bst bit, as max17042_battery.c reads it; the gauge read
+Status 0x0008 with CONFIG 0x2100 while the charger's BATT_INSERTED bit was
+1 and VCELL 4287 mV.  Bst is the gauge's own battery detection on AIN,
+which runs only with the THRM bias (CONFIG ETHRM or FTHRM); BB10 programs
+CONFIG 0x2100 (Ts, Tex: the temperature comes from the host) and never
+reads Bst: its gauge driver looks at Status for POR only.  BB10's presence
+test is the charger's BATT_INSERTED status, and when that says no on a non-removable
+battery, the battery ID line under 1600 mV.  board-q20-batt.c now does the
+same with rt (and adc for the ID), uses Bst only when ETHRM or FTHRM is
+set, and otherwise takes a gauge cell voltage of 2.5-4.5 V.  The source is
+in /proc/q20_batt (present=1 (charger)).
+
+2. The regulator words of the RPM's status page (PM8921_S3_0 0x0010808C,
+S8_0, L23_0, L24_0) read 0, while the clock words of the same page are
+right.  The layout is rpm-8960.h's and the clock words prove the base and
+the indexing; this RPM firmware does not fill the regulator words, and no
+Linux code reads them (msm_rpm_get_status() has one caller, clock-rpm.c).
+What the applications processor asked for is in the request page
+(0x00108600 + 4 * MSM_RPM_8960_ID_*, written by BB10 before the handoff)
+and what the RPM took for it in the acknowledge page (0x00108A00 + 4 * id);
+that indexing carried Linux's own MM_FABRIC_CLK request and its echo.
+
+mach/q20_rails.h reads VDD_DIG from the status, request and acknowledge
+words of S3 and, with q20_rail_pmic=on, from the PM8922's S3 control
+register over SSBI (pm8921-core.c addresses, read only: no write, no bank
+select), whose two possible encodings are narrowed to what a running SoC
+can have; S5 has to read what SAW2 VCTL of CPU0 holds or the PMIC reading
+cannot vouch for 1.05 V.  The q20_gpu_mhz=192 gate of board-q20-gpu.c
+takes 192 MHz only when one source says 1.05-1.3 V (the request word only
+when the acknowledge word holds the same value) and none says less.
+cat /proc/q20_clk prints every rail word of the three pages, the
+supported-resource words, the non-zero status words and the verdict;
+echo cpu reads the PMIC registers with q20_rail_pmic=on.  The whole RPM
+page is mapped for reading; it is written only with q20_mmfab= as before.
+
+q20_defconfig and q20_android_defconfig do not
+compile these files.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/board-q20-batt.c         |  49 +++++-
+ arch/arm/mach-msm/board-q20-clkmeas.c      | 160 ++++++++++++++---
+ arch/arm/mach-msm/board-q20-gpu.c          |  75 +++++---
+ arch/arm/mach-msm/include/mach/q20_rails.h | 270 +++++++++++++++++++++++++++++
+ 4 files changed, 497 insertions(+), 57 deletions(-)
+ create mode 100644 arch/arm/mach-msm/include/mach/q20_rails.h
+
+diff --git a/arch/arm/mach-msm/board-q20-batt.c b/arch/arm/mach-msm/board-q20-batt.c
+index 72b8c6c..6c04538 100644
+--- a/arch/arm/mach-msm/board-q20-batt.c
++++ b/arch/arm/mach-msm/board-q20-batt.c
+@@ -55,6 +55,14 @@
+  *    FASTCHG/TRKLCHG status bits with rt.  A cell under 3300 mV on three
+  *    reads in a row with no current going in asks for a shutdown (below the
+  *    stock 3400 mV; Android's own 0 % shutdown normally comes first).
++ *    "present" goes by what BB10's charger code goes by:
++ *    with rt the charger's BATT_INSERTED bit, and
++ *    when that says no, the battery ID line under 1600 mV (adc; the battery
++ *    is non-removable).  Without rt, a cell voltage of 2.5-4.5 V from the
++ *    gauge.  The gauge's Status Bst is used only while its battery
++ *    detection runs (CONFIG ETHRM or FTHRM: AIN against the THRM bias);
++ *    BB10 leaves CONFIG 0x2100 (Ts, Tex) and Bst reads 1 with the battery in
++ *    (seen on the device).  BB10 itself reads Status only for POR.
+  *
+  * 3. SoC temperature: the five TSENS sensors (GCC 0x3620-0x3640), read
+  *    only.  BB10 leaves TSENS enabled with all five sensors and every
+@@ -639,7 +647,11 @@ static struct i2c_adapter * __init q20b_bus_up(void)
+ 
+ #define Q20G_ADDR		0x36
+ #define Q20G_STATUS_POR		BIT(1)
+-#define Q20G_STATUS_BST		BIT(3)	/* battery absent */
++#define Q20G_STATUS_BST		BIT(3)	/* battery absent, when detection runs */
++#define Q20G_CONFIG_FTHRM	BIT(3)
++#define Q20G_CONFIG_ETHRM	BIT(4)
++/* Bst is the gauge's battery detection (AIN against the THRM bias): only with ETHRM or FTHRM */
++#define Q20G_BST_VALID(config)	(!!((config) & (Q20G_CONFIG_ETHRM | Q20G_CONFIG_FTHRM)))
+ #define Q20G_DESIGNCAP_BB10	0x1374	/* 2490 mAh: BB10's gauge model for battery ID 346/360 */
+ #define Q20G_DEVNAME_17047	0x00AC
+ 
+@@ -1270,6 +1282,7 @@ static struct q20b_view {
+ 	int temp_dc;
+ 	enum { Q20B_TEMP_NONE, Q20B_TEMP_ADC, Q20B_TEMP_GAUGE } temp_src;
+ 	const char *cap_src;
++	const char *present_src;
+ } q20v;
+ 
+ static struct power_supply q20b_psy_batt, q20b_psy_usb;
+@@ -1904,7 +1917,25 @@ static void q20b_view_update(void)
+ 		}
+ 		q20v.capacity = cap;
+ 	}
+-	q20v.present = q20g.ever_ok && !(r->status & Q20G_STATUS_BST);
++	/* present: as BB10's charger code decides it (file head, part 2) */
++	if (q20b_rt && q20p.rt_ok) {
++		q20v.present = Q20P_BATT_INSERTED(&q20p);
++		q20v.present_src = "charger";
++		if (!q20v.present && q20b_adc && q20a.id_ok && q20a.id_mv > 0 &&
++		    q20a.id_mv < 1600) {
++			q20v.present = true;
++			q20v.present_src = "battery-id";
++		}
++	} else if (q20g.ever_ok && Q20G_BST_VALID(r->config)) {
++		q20v.present = !(r->status & Q20G_STATUS_BST);
++		q20v.present_src = "gauge-bst";
++	} else if (q20g.ever_ok) {
++		q20v.present = q20g_mv(r->vcell) >= 2500 && q20g_mv(r->vcell) <= 4500;
++		q20v.present_src = "gauge-vcell";
++	} else {
++		q20v.present = false;
++		q20v.present_src = "none";
++	}
+ 	q20v.charging = q20v.online &&
+ 		(avg_ma > 20 || (q20b_rt && q20p.rt_ok &&
+ 				 (Q20P_FASTCHG(&q20p) || Q20P_TRKLCHG(&q20p))));
+@@ -2163,9 +2194,10 @@ static int q20b_proc_show(struct seq_file *m, void *v)
+ 			   (u16)r->cur, (u16)r->avgcur, r->temp, r->remcaprep,
+ 			   r->fullcap, r->fullcapnom, r->cycles, r->tte, r->ttf,
+ 			   r->age, r->socmix, r->socav, r->remcapmix);
+-		seq_printf(m, "gauge-decoded: por=%d bst=%d repsoc=%d.%02d%% bb10_soc=%d%% ocv_soc=%d%% vcell=%dmV avgvcell=%dmV vfocv=%dmV current=%dmA avgcurrent=%dmA temp_written_by_bb10=%d.%dC remcap=%dmAh fullcap=%dmAh designcap=%dmAh cycles=%d tte=%ds ttf=%ds\n",
++		seq_printf(m, "gauge-decoded: por=%d bst=%d bst_used=%d repsoc=%d.%02d%% bb10_soc=%d%% ocv_soc=%d%% vcell=%dmV avgvcell=%dmV vfocv=%dmV current=%dmA avgcurrent=%dmA temp_written_by_bb10=%d.%dC remcap=%dmAh fullcap=%dmAh designcap=%dmAh cycles=%d tte=%ds ttf=%ds\n",
+ 			   !!(r->status & Q20G_STATUS_POR),
+-			   !!(r->status & Q20G_STATUS_BST), r->repsoc >> 8,
++			   !!(r->status & Q20G_STATUS_BST),
++			   Q20G_BST_VALID(r->config), r->repsoc >> 8,
+ 			   (r->repsoc & 0xFF) * 100 / 256, q20g_soc_bb10(r->repsoc),
+ 			   q20g_soc_from_ocv(q20g_mv(r->vfocv)), q20g_mv(r->vcell),
+ 			   q20g_mv(r->avgvcell), q20g_mv(r->vfocv),
+@@ -2194,8 +2226,9 @@ static int q20b_proc_show(struct seq_file *m, void *v)
+ 				   q20a.acc_dc / 10, q20b_iabs(q20a.acc_dc % 10),
+ 				   q20a.rejected, q20a.convs, q20a.errors,
+ 				   q20a.timeouts);
+-		seq_printf(m, "android: online=%d status=%d health=%d present=%d capacity=%d (%s) temp=%d (%s) charging=%d lowv_count=%d\n",
++		seq_printf(m, "android: online=%d status=%d health=%d present=%d (%s) capacity=%d (%s) temp=%d (%s) charging=%d lowv_count=%d\n",
+ 			   q20v.online, q20v.status, q20v.health, q20v.present,
++			   q20v.present_src ? q20v.present_src : "-",
+ 			   q20v.capacity, q20v.cap_src ? q20v.cap_src : "-",
+ 			   q20v.temp_dc, tsrc[q20v.temp_src], q20v.charging,
+ 			   q20b_lowv_count);
+@@ -2465,11 +2498,13 @@ static void __init q20b_batt_init(void)
+ 			q20g.jiffies_ok = jiffies;
+ 			q20g.bb10 = !(r.status & Q20G_STATUS_POR) &&
+ 				r.designcap == Q20G_DESIGNCAP_BB10;
+-			pr_info("q20: batt: gauge as found: DevName 0x%04x (%s) Status 0x%04x (POR %d, battery %s) DesignCap 0x%04x FullCAP 0x%04x CONFIG 0x%04x: %s\n",
++			pr_info("q20: batt: gauge as found: DevName 0x%04x (%s) Status 0x%04x (POR %d, Bst %d%s) DesignCap 0x%04x FullCAP 0x%04x CONFIG 0x%04x: %s\n",
+ 				r.devname, r.devname == Q20G_DEVNAME_17047 ?
+ 				"MAX17047/MAX17050" : "NOT 0x00AC",
+ 				r.status, !!(r.status & Q20G_STATUS_POR),
+-				(r.status & Q20G_STATUS_BST) ? "ABSENT" : "present",
++				!!(r.status & Q20G_STATUS_BST),
++				Q20G_BST_VALID(r.config) ? "" :
++				", not used: battery detection is off in CONFIG",
+ 				r.designcap, r.fullcap, r.config,
+ 				q20g.bb10 ? "the model BB10 programmed" :
+ 				"NOT in BB10's state: capacity from the open-circuit voltage");
+diff --git a/arch/arm/mach-msm/board-q20-clkmeas.c b/arch/arm/mach-msm/board-q20-clkmeas.c
+index 1beb337..f368cf5 100644
+--- a/arch/arm/mach-msm/board-q20-clkmeas.c
++++ b/arch/arm/mach-msm/board-q20-clkmeas.c
+@@ -26,9 +26,9 @@
+  *   MMCC 0x040001B4 DBG_CFG_REG_HS    multimedia debug multiplexer, fast
+  *   MMCC 0x040001B8 DBG_CFG_REG_LS    the same, slow
+  * Read: GCC 0x00902DCC RINGOSC_STATUS, the configuration registers in the
+- * table at the end of /proc/q20_clk, and the RPM's status page (0x00108000,
+- * the first 0x200 bytes: what the RPM says it gives each bus, in kHz, and
+- * the regulator words).
++ * table at the end of /proc/q20_clk, and the RPM's message RAM (0x00108000:
++ * what the RPM says it gives each bus, in kHz, and the regulator words of
++ * the status, request and acknowledge pages).
+  * Measuring makes no request to the RPM (see "One request to the RPM" below for
+  * the one request this file can make, behind its own switch).
+  * Not written by a measurement: PLLTEST_PAD_CFG
+@@ -105,9 +105,24 @@
+  * phone.  Nothing persistent is touched.  Without "echo cpu" none of them
+  * is mapped.
+  * cat also prints the HFPLL and PLL2 configuration registers (in the
+- * blocks the table above already reads) and the regulator words of the
+- * RPM's status page (rpm-8960.h layout, not checked against BlackBerry's
+- * RPM firmware).
++ * blocks the table above already reads).
++ *
++ * The rails, read only.
++ *
++ * The regulator words of the RPM's status page (PM8921_S3_0 at 0x0010808C
++ * and the others of rpm-8960.h) read 0 on the device while the clock words
++ * of the same page are right: this RPM firmware does not report regulators
++ * there.  cat now prints, for S1-S8, L23 and L24, the status word, the word
++ * of the request page (0x00108600 + 4 * MSM_RPM_8960_ID_*: what BB10 last
++ * asked the RPM for) and of the acknowledge page (0x00108A00 + 4 * id),
++ * the supported-resource words, every non-zero status word, and the
++ * VDD_DIG verdict the q20_gpu_mhz=192 gate of board-q20-gpu.c goes by
++ * (mach/q20_rails.h).  The whole RPM page (0x1000) is mapped for that and
++ * read only; it is written only with q20_mmfab= as before.
++ * With q20_rail_pmic=on, "echo cpu" also reads the PM8922 control registers
++ * of S3, S8, S5, S6, L23 and L24 over SSBI (seven single-byte reads with
++ * the model register; no write, no bank select) and cat says what they
++ * mean.  S5 has to read what SAW2 of CPU0 holds.
+  */
+ #define pr_fmt(fmt) "q20: clk: " fmt
+ 
+@@ -128,14 +143,14 @@
+ 
+ #include <asm/mach-types.h>
+ #include <mach/msm-krait-l2-accessors.h>
++#include <mach/q20_rails.h>
+ 
+ #define Q20_GCC_PHYS		0x00900000
+ #define Q20_GCC_SIZE		0x4000
+ #define Q20_MMCC_PHYS		0x04000000
+ #define Q20_MMCC_SIZE		0x1000
+ #define Q20_RPM_STATUS_PHYS	0x00108000	/* MSM_RPM_PAGE_STATUS, word n = status id n */
+-#define Q20_RPM_STATUS_SIZE	0x200
+-#define Q20_RPM_SIZE		0x1000		/* with q20_mmfab=: status, control, request, acknowledge */
++#define Q20_RPM_SIZE		0x1000		/* status, control, request, acknowledge; written only with q20_mmfab= */
+ #define Q20_APCS_GCC_PHYS	0x02011000
+ #define Q20_APCS_IPC		0x008
+ #define Q20_APCS_IPC_RPM	4		/* msm8960_rpm_data.ipc_rpm_val */
+@@ -548,8 +563,12 @@ static struct {
+ 	int state[3];		/* as q20_clk_sel.state */
+ 	u32 hz[3], raw_full[3], raw_short[3];
+ 	unsigned long lpj;
++	struct q20_rails_pmic pmic;	/* q20_rail_pmic=on */
++	bool pmic_read;
+ } q20cpu;
+ 
++static bool q20_rail_pmic;		/* q20_rail_pmic=on: PM8922 regulator registers at echo cpu */
++
+ /* noinline: a build check reviews its ioremap under this name. */
+ static noinline u32 q20_cpu_peek(u32 phys)
+ {
+@@ -687,6 +706,13 @@ static int q20_cpu_read(void)
+ 			q20cpu.saw_sts1[i], q20cpu.saw_vctl[i],
+ 			q20_cpu_ftsmps_uv(q20cpu.saw_vctl[i]), q20_cpu_ftsmps_uv(q20cpu.saw_sts1[i]));
+ 	}
++	if (q20_rail_pmic) {
++		q20_rails_pmic_read(&q20cpu.pmic);
++		q20cpu.pmic_read = true;
++		pr_info("cpu: PM8922 over SSBI (read only): rc %d model 0x%02x S3 0x%02x S8 0x%02x S5 0x%02x S6 0x%02x L23 0x%02x L24 0x%02x\n",
++			q20cpu.pmic.rc, q20cpu.pmic.model, q20cpu.pmic.s3, q20cpu.pmic.s8,
++			q20cpu.pmic.s5, q20cpu.pmic.s6, q20cpu.pmic.l23, q20cpu.pmic.l24);
++	}
+ 	q20cpu.lpj = loops_per_jiffy;
+ 	q20_cpu_measure_locked();
+ 	for (i = 0; i < 3; i++)
+@@ -741,16 +767,22 @@ static void q20_cpu_show(struct seq_file *m)
+ 	seq_printf(m, "cpu loops_per_jiffy %lu (HZ %d)\n", q20cpu.lpj, HZ);
+ }
+ 
+-/* rpm-8960.h MSM_RPM_8960_STATUS_ID_PM8921_*: word 0 of a regulator, b22:0 = uV */
+-static const struct { u8 id; const char *name, *note; } q20_clk_rpm_vreg[] = {
+-	{ 31, "PM8921_S1_0", "" },
+-	{ 33, "PM8921_S2_0", "" },
+-	{ 35, "PM8921_S3_0", "VDD_DIG: 945000 low, 1050000 nominal, 1150000 high (clock-8960.c)" },
+-	{ 37, "PM8921_S4_0", "" },
+-	{ 43, "PM8921_S7_0", "" },
+-	{ 45, "PM8921_S8_0", "the HFPLLs' supply A, 2050000" },
+-	{ 91, "PM8921_L23_0", "the HFPLLs' supply B, 1800000" },
+-	{ 93, "PM8921_L24_0", "VDD_MEM: 1050000 or 1150000 (acpuclock-8960.c)" },
++/*
++ * rpm-8960.h: word 0 of a regulator in the status page (st,
++ * MSM_RPM_8960_STATUS_ID_PM8921_*_0) and in the request and acknowledge pages
++ * (id, MSM_RPM_8960_ID_PM8921_*_0); b22:0 = uV.
++ */
++static const struct { u8 st, id; const char *name, *note; } q20_clk_rpm_vreg[] = {
++	{ 31, 117, "S1", "" },
++	{ 33, 119, "S2", "" },
++	{ 35, 121, "S3", "VDD_DIG: 945000 low, 1050000 nominal, 1150000 high (clock-8960.c)" },
++	{ 37, 123, "S4", "" },
++	{ 39, 125, "S5", "Krait 0, set through SAW2" },
++	{ 41, 127, "S6", "Krait 1, set through SAW2" },
++	{ 43, 129, "S7", "" },
++	{ 45, 131, "S8", "the HFPLLs' supply A, 2050000" },
++	{ 91, 177, "L23", "the HFPLLs' supply B, 1800000" },
++	{ 93, 179, "L24", "VDD_MEM: 1050000 or 1150000 (acpuclock-8960.c)" },
+ };
+ 
+ static const struct q20_clk_reg {
+@@ -839,6 +871,75 @@ static const struct { u8 id; const char *name; } q20_clk_rpm[] = {
+ 	{ 29, "MMSS_FABRIC_CFG_IOCTL" },
+ };
+ 
++/* Called with q20clk.lock held: the rails (mach/q20_rails.h). */
++static void q20_rail_show(struct seq_file *m)
++{
++	void __iomem *p = q20clk.rpm;
++	const struct q20_rails_pmic *pm = &q20cpu.pmic;
++	struct q20_vdd_dig v;
++	int i, n = 0;
++
++	seq_printf(m, "rpm-status SUPPORTED_RESOURCES 0x%08x 0x%08x 0x%08x RESERVED 0x%08x\n",
++		   readl_relaxed(p + 3 * 4), readl_relaxed(p + 4 * 4),
++		   readl_relaxed(p + 5 * 4), readl_relaxed(p + 6 * 4));
++	seq_puts(m, "rpm-status non-zero words 19-124:");
++	for (i = 19; i <= 124; i++) {
++		u32 w = readl_relaxed(p + i * 4);
++
++		if (w) {
++			seq_printf(m, " [%d]=0x%x", i, w);
++			n++;
++		}
++	}
++	seq_puts(m, n ? "\n" : " none\n");
++	for (i = 0; i < ARRAY_SIZE(q20_clk_rpm_vreg); i++) {
++		u32 st = readl_relaxed(p + q20_clk_rpm_vreg[i].st * 4);
++		u32 rq = readl_relaxed(p + Q20_RPM_REQ + q20_clk_rpm_vreg[i].id * 4);
++		u32 ak = readl_relaxed(p + Q20_RPM_ACK + q20_clk_rpm_vreg[i].id * 4);
++
++		seq_printf(m, "rail %-3s rpm status[%u] 0x%08x %u uV, request[%u] 0x%08x %u uV, ack 0x%08x %u uV  %s\n",
++			   q20_clk_rpm_vreg[i].name, q20_clk_rpm_vreg[i].st, st, Q20_RPM_UV(st),
++			   q20_clk_rpm_vreg[i].id, rq, Q20_RPM_UV(rq), ak, Q20_RPM_UV(ak),
++			   q20_clk_rpm_vreg[i].note);
++	}
++	memset(&v, 0, sizeof(v));
++	v.status = readl_relaxed(p + Q20_RPM_ST_S3_0 * 4);
++	v.req = readl_relaxed(p + Q20_RPM_REQ + Q20_RPM_ID_S3_0 * 4);
++	v.ack = readl_relaxed(p + Q20_RPM_ACK + Q20_RPM_ID_S3_0 * 4);
++	if (!q20cpu.pmic_read) {
++		seq_printf(m, "rail pmic not read (%s)\n", q20_rail_pmic ?
++			   "echo cpu > /proc/q20_clk reads it" : "q20_rail_pmic=on on the command line");
++	} else {
++		v.pmic = true;
++		v.pm = *pm;
++		v.saw_vctl = q20cpu.saw_vctl[0];
++		seq_printf(m, "rail pmic rc %d model 0x%02x (0x0a = PM8922), read at the last echo cpu\n",
++			   pm->rc, pm->model);
++	}
++	if (q20cpu.pmic_read && !pm->rc) {
++		seq_printf(m, "rail pmic S3  0x1e0 0x%02x: %d uV in advanced mode, %d uV in legacy mode (test2 bank 7 not read)\n",
++			   pm->s3, q20_smps_adv_uv(pm->s3), q20_smps_leg_uv(pm->s3));
++		seq_printf(m, "rail pmic S8  0x1f8 0x%02x: %d uV in advanced mode, %d uV in legacy mode\n",
++			   pm->s8, q20_smps_adv_uv(pm->s8), q20_smps_leg_uv(pm->s8));
++		seq_printf(m, "rail pmic S5  0x025 0x%02x: %d uV; SAW2 of cpu0 VCTL 0x%02x: %s\n",
++			   pm->s5, q20_ftsmps_uv(pm->s5), q20cpu.saw_vctl[0] & 0xFF,
++			   pm->s5 == (q20cpu.saw_vctl[0] & 0xFF) ? "the same: the register map holds" : "DIFFERENT");
++		seq_printf(m, "rail pmic S6  0x036 0x%02x: %d uV; SAW2 of cpu1 VCTL 0x%02x: %s\n",
++			   pm->s6, q20_ftsmps_uv(pm->s6), q20cpu.saw_vctl[1] & 0xFF,
++			   pm->s6 == (q20cpu.saw_vctl[1] & 0xFF) ? "the same" : "DIFFERENT");
++		seq_printf(m, "rail pmic L23 0x0da 0x%02x: enable %d; %d uV in the normal range (+25000 with the fine step), %d uV in the low range (+12500) (test2 banks 2 and 4 not read)\n",
++			   pm->l23, !!(pm->l23 & 0x80), 1500000 + (pm->l23 & 0x1F) * 50000,
++			   750000 + (pm->l23 & 0x1F) * 25000);
++		seq_printf(m, "rail pmic L24 0x0dc 0x%02x: enable %d; %d uV in advanced mode (test2 bank not read)\n",
++			   pm->l24, !!(pm->l24 & 0x80), (pm->l24 & 0x40) ?
++			   375000 + (pm->l24 & 0x3F) * 6250 : 750000 + (pm->l24 & 0x3F) * 12500);
++	}
++	q20_vdd_dig_judge(&v);
++	seq_printf(m, "rail vdd_dig verdict %s: %s\n",
++		   v.verdict > 0 ? "OK (1.05 V or more)" :
++		   v.verdict < 0 ? "LOW OR CONTRADICTED" : "UNKNOWN", v.why);
++}
++
+ static int q20_clk_show(struct seq_file *m, void *v)
+ {
+ 	static const char * const st[] = { "-", "ok", "OFF", "NO-REFERENCE" };
+@@ -877,13 +978,8 @@ static int q20_clk_show(struct seq_file *m, void *v)
+ 			   q20_clk_rpm[i].id >= 11 && q20_clk_rpm[i].id <= 18 ?
+ 			   " kHz (RPM status, read only)" : "");
+ 	}
+-	for (i = 0; q20clk.rpm && i < ARRAY_SIZE(q20_clk_rpm_vreg); i++) {
+-		u32 v = readl_relaxed(q20clk.rpm + q20_clk_rpm_vreg[i].id * 4);
+-
+-		seq_printf(m, "rpm 0x%08x %-26s 0x%08x  %u uV (b22:0 of the RPM's status word)  %s\n",
+-			   Q20_RPM_STATUS_PHYS + q20_clk_rpm_vreg[i].id * 4,
+-			   q20_clk_rpm_vreg[i].name, v, v & 0x7FFFFF, q20_clk_rpm_vreg[i].note);
+-	}
++	if (q20clk.rpm)
++		q20_rail_show(m);
+ 	q20_cpu_show(m);
+ 	mutex_unlock(&q20clk.lock);
+ 	return 0;
+@@ -963,6 +1059,14 @@ static int __init q20_clk_setup(char *p)
+ }
+ early_param("q20_clkmeas", q20_clk_setup);
+ 
++/* board-q20-gpu.c takes the same switch for the q20_gpu_mhz=192 gate. */
++static int __init q20_rail_pmic_setup(char *p)
++{
++	q20_rail_pmic = p && !strcmp(p, "on");
++	return 0;
++}
++early_param("q20_rail_pmic", q20_rail_pmic_setup);
++
+ static int __init q20_clk_init(void)
+ {
+ 	if (!machine_is_bb_classic())
+@@ -979,7 +1083,8 @@ static int __init q20_clk_init(void)
+ 		q20clk.ipc = ioremap(Q20_APCS_GCC_PHYS, 0x10);
+ 		q20clk.rpm_rw = q20clk.rpm && q20clk.ipc;
+ 	} else {
+-		q20clk.rpm = ioremap(Q20_RPM_STATUS_PHYS, Q20_RPM_STATUS_SIZE);
++		/* read only: the status, request and acknowledge words */
++		q20clk.rpm = ioremap(Q20_RPM_STATUS_PHYS, Q20_RPM_SIZE);
+ 	}
+ 	if (!q20clk.gcc || !q20clk.mmcc) {
+ 		pr_err("cannot map the clock controllers\n");
+@@ -989,6 +1094,9 @@ static int __init q20_clk_init(void)
+ 		pr_err("no /proc/q20_clk\n");
+ 	else
+ 		pr_info("/proc/q20_clk: echo all > it, then read it.  Nothing is written until then\n");
++	pr_info("rails: PM8922 regulator registers %s\n", q20_rail_pmic ?
++		"read at echo cpu (q20_rail_pmic=on: SSBI, read only)" :
++		"not read (q20_rail_pmic=on)");
+ 	pr_info("rpm: mmfab requests %s\n", q20clk.rpm_rw ?
+ 		(q20_mmfab_boot_khz ? "allowed, one now" : "allowed (echo mmfab <kHz> > /proc/q20_clk)") :
+ 		"off: request, control pages and the IPC register are not mapped");
+diff --git a/arch/arm/mach-msm/board-q20-gpu.c b/arch/arm/mach-msm/board-q20-gpu.c
+index c437618..7651f66 100644
+--- a/arch/arm/mach-msm/board-q20-gpu.c
++++ b/arch/arm/mach-msm/board-q20-gpu.c
+@@ -37,8 +37,10 @@
+  *           M/N 1/3 = 128 MHz, the row F_GFX3D(128000000, pll8, 1, 3), in the
+  *           order of set_rate_mnd_banked() and __rcg_clk_enable_reg().  With
+  *           q20_gpu_mhz=192 on the command line: M/N 1/2 = 192 MHz, but only
+- *           when the RPM's status word of PM8921 S3 (VDD_DIG, read only)
+- *           says 1.05 V or more; otherwise 128 MHz and a line in the log.  The
++ *           when VDD_DIG reads 1.05 V or more by mach/q20_rails.h (the
++ *           RPM's request, acknowledge and status words of PM8921 S3, and
++ *           with q20_rail_pmic=on the PM8922's S3 register; read only);
++ *           otherwise 128 MHz and a line in the log.  The
+  *           bank BB10 left selected is the one programmed: the glitch-free
+  *           mux does not switch away from a bank whose source (PLL2) is
+  *           stopped.  A core clock found running is moved by programming
+@@ -105,8 +107,10 @@
+  *
+  * Not touched: PLL2 (never switched on: 128 MHz is the most PLL8 gives this
+  * table and the most the LOW corner of VDD_DIG allows; 192 MHz is PLL8 too),
+- * the RPM (one word of its status page is read for q20_gpu_mhz=192; no
+- * request), TrustZone, the PMIC, IMEM 0x2A03F000, SDCC1.
++ * the RPM (three words of its message RAM are read for q20_gpu_mhz=192; no
++ * request), TrustZone, the PMIC (for q20_gpu_mhz=192 with q20_rail_pmic=on
++ * seven registers are read over SSBI, and SAW2 VCTL of CPU0; nothing is
++ * written), IMEM 0x2A03F000, SDCC1.
+  */
+ #define pr_fmt(fmt) "q20: gpu: " fmt
+ 
+@@ -140,6 +144,7 @@
+ #include <mach/kgsl.h>
+ #include <mach/clk-provider.h>
+ #include <mach/q20_gpu.h>
++#include <mach/q20_rails.h>
+ 
+ /* ---- physical addresses (msm_iomap-8960.h, devices-8960.c, devices-iommu.c) */
+ #define Q20_MMCC_PHYS		0x04000000
+@@ -211,15 +216,12 @@
+ #define Q20_GPU_HZ_192		192000000
+ #define MD_192			0x1Du
+ #define NS_N_192		0xEu
+-/* RPM status page, MSM_RPM_8960_STATUS_ID_PM8921_S3_0 (35): VDD_DIG, b22:0 = uV */
+-#define Q20_RPM_STATUS_S3_PHYS	0x0010808C
+-#define Q20_VDD_DIG_NOMINAL_UV	1050000		/* clock-8960.c set_vdd_dig_8960() */
+-#define Q20_VDD_DIG_SANE_UV	1300000
+ 
+ static unsigned int q20_gpu_mhz_want = 128;		/* q20_gpu_mhz= */
+ static unsigned long q20_gpu_hz = Q20_GPU_HZ;		/* what the core step programs */
+ static u32 q20_gpu_md = MD_128, q20_gpu_ns_n = NS_N_128;
+-static u32 q20_gpu_vdd_dig_word;
++static struct q20_vdd_dig q20_gpu_vdd;			/* q20_gpu_mhz=192: what the gate saw */
++static bool q20_gpu_rail_pmic;				/* q20_rail_pmic=on */
+ static int q20_gpu_rate_state;	/* 0 not decided, 1 as asked, 2 192 MHz refused */
+ 
+ #define GCC_BB_PLL8_STATUS	0x158
+@@ -738,39 +740,57 @@ static int q20_gpu_core_set(bool pxo)
+ /*
+  * q20_gpu_mhz=192.  clock-8960.c lets gfx3d_clk run above 128 MHz only from
+  * VDD_DIG nominal on, and nothing on this board asks the RPM for that rail:
+- * it is what BB10 left.  Read it from the RPM's status page (read only) and
+- * stay at 128 MHz when it is too low or the word makes no sense.  Once.
++ * it is what BB10 left.  Read it every way mach/q20_rails.h knows (the
++ * RPM's status, request and acknowledge words of PM8921 S3; with
++ * q20_rail_pmic=on the PM8922's S3 register, its map checked by S5 against
++ * SAW2 of CPU0) and stay at 128 MHz unless one of them says 1.05-1.3 V and
++ * none says otherwise.  Read only, once.  The status word alone
++ * reads 0 on this phone: its RPM firmware does not report regulators there.
+  */
+ static noinline void q20_gpu_rate_decide(void)
+ {
++	struct q20_vdd_dig *v = &q20_gpu_vdd;
+ 	void __iomem *p;
+-	u32 uv;
+ 
+ 	if (q20_gpu_rate_state)
+ 		return;
+ 	q20_gpu_rate_state = 1;
+ 	if (q20_gpu_mhz_want != 192)
+ 		return;
+-	p = ioremap(Q20_RPM_STATUS_S3_PHYS & PAGE_MASK, PAGE_SIZE);
++	p = ioremap(Q20_RPM_PHYS, PAGE_SIZE);
+ 	if (!p) {
+ 		q20_gpu_rate_state = 2;
+-		pr_err("rate: q20_gpu_mhz=192 refused: cannot map the RPM's status page: gfx3d_clk stays at 128 MHz\n");
++		pr_err("rate: q20_gpu_mhz=192 refused: cannot map the RPM's message RAM: gfx3d_clk stays at 128 MHz\n");
+ 		return;
+ 	}
+-	q20_gpu_vdd_dig_word = readl_relaxed(p + (Q20_RPM_STATUS_S3_PHYS & ~PAGE_MASK));
++	v->status = readl_relaxed(p + Q20_RPM_ST_S3_0 * 4);
++	v->req = readl_relaxed(p + Q20_RPM_REQ + Q20_RPM_ID_S3_0 * 4);
++	v->ack = readl_relaxed(p + Q20_RPM_ACK + Q20_RPM_ID_S3_0 * 4);
+ 	iounmap(p);
+-	uv = q20_gpu_vdd_dig_word & 0x7FFFFF;
+-	if (uv < Q20_VDD_DIG_NOMINAL_UV || uv > Q20_VDD_DIG_SANE_UV) {
++	if (q20_gpu_rail_pmic) {
++		v->pmic = true;
++		q20_rails_pmic_read(&v->pm);
++		if (!v->pm.rc) {
++			p = ioremap(Q20_SAW2_CPU0_PHYS, PAGE_SIZE);
++			if (p) {
++				v->saw_vctl = readl_relaxed(p + Q20_SAW2_VCTL);
++				iounmap(p);
++			}
++		}
++	}
++	q20_vdd_dig_judge(v);
++	if (v->verdict <= 0) {
+ 		q20_gpu_rate_state = 2;
+-		pr_err("rate: q20_gpu_mhz=192 refused: the RPM's status word of PM8921 S3 (VDD_DIG) is 0x%08x = %u uV, not between %u and %u: gfx3d_clk stays at 128 MHz\n",
+-		       q20_gpu_vdd_dig_word, uv, Q20_VDD_DIG_NOMINAL_UV, Q20_VDD_DIG_SANE_UV);
++		pr_err("rate: q20_gpu_mhz=192 refused: VDD_DIG %s (%s): gfx3d_clk stays at 128 MHz\n",
++		       v->verdict < 0 ? "is below 1.05 V or the readings disagree" : "is not known",
++		       v->why);
+ 		return;
+ 	}
+ 	q20_gpu_hz = Q20_GPU_HZ_192;
+ 	q20_gpu_md = MD_192;
+ 	q20_gpu_ns_n = NS_N_192;
+-	pr_info("rate: q20_gpu_mhz=192: VDD_DIG is %u uV by the RPM's status page (word 0x%08x): gfx3d_clk will be PLL8 x 1/2 = 192 MHz (MD 0x%x, N field 0x%x)\n",
+-		uv, q20_gpu_vdd_dig_word, q20_gpu_md, q20_gpu_ns_n);
++	pr_info("rate: q20_gpu_mhz=192: VDD_DIG 1.05 V or more (%s): gfx3d_clk will be PLL8 x 1/2 = 192 MHz (MD 0x%x, N field 0x%x)\n",
++		v->why, q20_gpu_md, q20_gpu_ns_n);
+ }
+ 
+ static int q20_gpu_step_core(void)
+@@ -1474,12 +1494,11 @@ static int q20_gpu_proc_show(struct seq_file *m, void *v)
+ 	unsigned int i;
+ 
+ 	seq_printf(m, "mode: %s\n", q->mode);
+-	seq_printf(m, "rate: q20_gpu_mhz=%u, gfx3d_clk is programmed for %lu Hz (%s); VDD_DIG word 0x%08x = %u uV%s\n",
++	seq_printf(m, "rate: q20_gpu_mhz=%u, gfx3d_clk is programmed for %lu Hz (%s); VDD_DIG %s\n",
+ 		   q20_gpu_mhz_want, q20_gpu_hz,
+ 		   q20_gpu_rate_state == 0 ? "the core step has not run" :
+ 		   q20_gpu_rate_state == 2 ? "192 MHz REFUSED" : "as asked",
+-		   q20_gpu_vdd_dig_word, q20_gpu_vdd_dig_word & 0x7FFFFF,
+-		   q20_gpu_mhz_want == 192 ? "" : " (not read: only for 192)");
++		   q20_gpu_vdd.why[0] ? q20_gpu_vdd.why : "not read (only for 192)");
+ 	if (!q->mapped) {
+ 		seq_printf(m, "state: off (q20_gpu=probe|kgsl|manual on the kernel command line)\n");
+ 		return 0;
+@@ -1592,6 +1611,14 @@ static int __init q20_gpu_mhz_setup(char *p)
+ }
+ early_param("q20_gpu_mhz", q20_gpu_mhz_setup);
+ 
++/* board-q20-clkmeas.c takes the same switch for echo cpu. */
++static int __init q20_gpu_rail_pmic_setup(char *p)
++{
++	q20_gpu_rail_pmic = p && !strcmp(p, "on");
++	return 0;
++}
++early_param("q20_rail_pmic", q20_gpu_rail_pmic_setup);
++
+ /*
+  * For drivers/gpu/msm: the kgsl core and the adreno driver initialise only
+  * when the command line asks for the register step.  With q20_gpu=off (and
+diff --git a/arch/arm/mach-msm/include/mach/q20_rails.h b/arch/arm/mach-msm/include/mach/q20_rails.h
+new file mode 100644
+index 0000000..388674b
+--- /dev/null
++++ b/arch/arm/mach-msm/include/mach/q20_rails.h
+@@ -0,0 +1,270 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): what the rails are set to, read without writing
++ * anything.  For the test configuration: board-q20-clkmeas.c ("echo cpu" and
++ * cat of /proc/q20_clk) and board-q20-gpu.c (the q20_gpu_mhz=192 gate).
++ *
++ * 1. The RPM's message RAM at 0x00108000 (msm8960_rpm_data in devices-8960.c,
++ *    the enums of rpm-8960.h, msm_rpm_read() of rpm.c: word n of a page is
++ *    id n).
++ *
++ *    status page (+0x000), word n = MSM_RPM_8960_STATUS_ID n.  On this phone
++ *      (RPM 3.0, build 0x01018c45) the clock words are filled
++ *      (APPS_FABRIC_CLK 492000 kHz, EBI1_CLK 492000 kHz, MM_FABRIC_CLK
++ *      follows Linux's request), but PM8921_S3_0 (35), S8_0 (45), L23_0 (91)
++ *      and L24_0 (93) read 0: this firmware does
++ *      not report regulators there.  Linux has no reader for those words
++ *      either: msm_rpm_get_status() has one caller, clock-rpm.c.
++ *    request page (+0x600), word n = MSM_RPM_8960_ID n: what the
++ *      applications processor last asked the RPM for, i.e. what BB10 wrote
++ *      before the handoff (msm_rpm_set_exclusive()).  The same indexing
++ *      carried Linux's MM_FABRIC_CLK request (id 29) on the device and was
++ *      acknowledged.  Word 0 of a regulator: b22:0 uV, b23 pull down, b27:24
++ *      pin control, b31:28 pin function (rpm-regulator-8960.c smps_parts,
++ *      ldo_parts).  The page has one word per resource for both sets, so it
++ *      is the vote of the last request for that resource, active or sleep.
++ *    acknowledge page (+0xA00), same indexing: the value the RPM answered
++ *      with for this processor's last request of that resource (it echoed
++ *      Linux's 76800 kHz for MM_FABRIC_CLK).
++ *    The rail is the RPM's aggregate of every master's active vote, so not
++ *    below the applications processor's.
++ *
++ * 2. PM8922 regulator control registers over SSBI (the controller
++ *    board-q20-tft.c registers), read only, when q20_rail_pmic=on is on the
++ *    command line.  Addresses: regulator_data of drivers/mfd/pm8921-core.c,
++ *    which a PM8922 (REG_HWREV_2 0x0E8 = 0x0A) uses unchanged:
++ *      S3 0x1E0 (VDD_DIG), S8 0x1F8 (HFPLL supply A), L23 0x0DA (HFPLL
++ *      supply B, PLDO), L24 0x0DC (VDD_MEM, NLDO1200), S5 0x025 and S6 0x036
++ *      (FTSMPS, the Krait cores: the SPM writes them through SAW2, so S5
++ *      must read what SAW2 VCTL of CPU0 holds; that checks the map).
++ *    SMPS control byte (pm8xxx-regulator.c): advanced mode b7:6 band (off,
++ *      375 mV + 12.5 mV, 750 mV + 12.5 mV, 1500 mV + 25 mV steps), b5:0
++ *      vprog; legacy mode b7 enable, b6 pull down, b5 vref (mode 2, 750 mV +
++ *      25 mV steps; mode 3 needs test2 bank 1 and ends at 725 mV), else mode
++ *      1 (1500 mV + 50 mV steps), b4:0 vprog.  Which mode is in force is in
++ *      test2 bank 7, which takes a bank select write to read: not done here.
++ *      Both readings are worked out and, for VDD_DIG, only those a running
++ *      SoC can have (900-1300 mV; clock-8960.c uses 945, 1050 and 1150 mV)
++ *      are kept.
++ *    LDO bytes need test bank registers too (range, fine step, advanced
++ *    mode); the readings shown for L23 and L24 say which assumption they
++ *    rest on.
++ *
++ * Nothing here writes: no RPM request, no SSBI write, no bank select.
++ */
++#ifndef __ARCH_ARM_MACH_MSM_Q20_RAILS_H
++#define __ARCH_ARM_MACH_MSM_Q20_RAILS_H
++
++#include <linux/kernel.h>
++#include <linux/errno.h>
++#include <linux/string.h>
++#include <linux/device.h>
++#include <linux/platform_device.h>
++#include <linux/msm_ssbi.h>
++
++#define Q20_RPM_PHYS		0x00108000
++#define Q20_RPM_REQ		0x600
++#define Q20_RPM_ACK		0xA00
++#define Q20_RPM_UV(w)		((w) & 0x7FFFFF)
++/* rpm-8960.h */
++#define Q20_RPM_ST_S3_0		35	/* MSM_RPM_8960_STATUS_ID_PM8921_S3_0 */
++#define Q20_RPM_ID_S3_0		121	/* MSM_RPM_8960_ID_PM8921_S3_0 */
++
++#define Q20_PM_MODEL		0x0E8	/* REG_HWREV_2 */
++#define Q20_PM_MODEL_PM8922	0x0A
++#define Q20_PM_S3		0x1E0
++#define Q20_PM_S8		0x1F8
++#define Q20_PM_S5		0x025
++#define Q20_PM_S6		0x036
++#define Q20_PM_L23		0x0DA
++#define Q20_PM_L24		0x0DC
++
++#define Q20_SAW2_CPU0_PHYS	0x02089000
++#define Q20_SAW2_VCTL		0x14
++
++#define Q20_VDD_DIG_RUN_MIN	900000
++#define Q20_VDD_DIG_RUN_MAX	1300000
++#define Q20_VDD_DIG_NOMINAL	1050000	/* clock-8960.c: gfx3d above 128 MHz */
++#define Q20_VDD_DIG_SANE	1300000
++
++/* An SMPS control byte read in advanced mode; 0: band off. */
++static inline int q20_smps_adv_uv(u8 c)
++{
++	int p = c & 0x3F;
++
++	switch (c & 0xC0) {
++	case 0x40: return 375000 + p * 12500;
++	case 0x80: return 750000 + p * 12500;
++	case 0xC0: return 1500000 + p * 25000;
++	}
++	return 0;
++}
++
++/* The same byte in legacy mode (mode 3 left out, see above); 0: disabled. */
++static inline int q20_smps_leg_uv(u8 c)
++{
++	int p = c & 0x1F;
++
++	if (!(c & 0x80))
++		return 0;
++	return (c & 0x20) ? 750000 + p * 25000 : 1500000 + p * 50000;
++}
++
++/* An FTSMPS control byte, also the SAW2 VCTL value (saw-regulator.c). */
++static inline int q20_ftsmps_uv(u8 c)
++{
++	int p = c & 0x3F;
++
++	switch (c & 0xC0) {
++	case 0x40: return 350000 + p * 6250;
++	case 0x80: return 700000 + p * 12500;
++	case 0xC0: return 1400000 + p * 50000;
++	}
++	return 0;
++}
++
++struct q20_rails_pmic {
++	int rc;		/* 0 read; -ENODEV no SSBI controller; -EIO not a PM8922 */
++	u8 model, s3, s8, s5, s6, l23, l24;
++};
++
++/* The SSBI controller of board-q20-tft.c, bound; NULL without it. */
++static inline struct device *q20_rails_ssbi_get(void)
++{
++	struct device *d = bus_find_device_by_name(&platform_bus_type, NULL,
++						   "msm_ssbi.0");
++
++	if (d && (!d->driver || !dev_get_drvdata(d))) {
++		put_device(d);
++		d = NULL;
++	}
++	return d;
++}
++
++/* Seven single-byte reads over SSBI.  Nothing is written. */
++static inline void q20_rails_pmic_read(struct q20_rails_pmic *p)
++{
++	static const u16 addr[6] = {
++		Q20_PM_S3, Q20_PM_S8, Q20_PM_S5, Q20_PM_S6, Q20_PM_L23, Q20_PM_L24,
++	};
++	u8 *out[6] = { &p->s3, &p->s8, &p->s5, &p->s6, &p->l23, &p->l24 };
++	struct device *d = q20_rails_ssbi_get();
++	int i;
++
++	memset(p, 0, sizeof(*p));
++	if (!d) {
++		p->rc = -ENODEV;
++		return;
++	}
++	p->rc = msm_ssbi_read(d, Q20_PM_MODEL, &p->model, 1);
++	if (!p->rc && p->model != Q20_PM_MODEL_PM8922)
++		p->rc = -EIO;
++	for (i = 0; !p->rc && i < 6; i++)
++		p->rc = msm_ssbi_read(d, addr[i], out[i], 1);
++	put_device(d);
++}
++
++/*
++ * VDD_DIG from every source there is, and the verdict the q20_gpu_mhz=192
++ * gate goes by: 1 = at least 1.05 V, -1 = some source says less (or says
++ * something a running SoC cannot have), 0 = nothing says.
++ *   RPM status word: counts when not 0.
++ *   RPM request word: counts when not 0; it says "at least 1.05 V" only when
++ *     the acknowledge word holds the same value (the RPM took it).
++ *   PMIC S3 (q20_rail_pmic=on): the readings a running SoC can have; it
++ *     says "at least 1.05 V" only when every such reading is 1.05-1.3 V and
++ *     S5 reads what SAW2 holds (the register map is the one assumed).  A
++ *     reading below 1.05 V always counts against.
++ */
++struct q20_vdd_dig {
++	u32 status, req, ack;		/* the three RPM words of PM8921 S3 */
++	bool pmic;			/* q20_rail_pmic=on and read */
++	struct q20_rails_pmic pm;
++	u32 saw_vctl;			/* SAW2 VCTL of CPU0 */
++	int pm_n, pm_lo, pm_hi;		/* S3 readings a running SoC can have */
++	bool pm_map_ok;
++	int verdict;
++	char why[200];
++};
++
++static inline bool q20_vdd_dig_ok(u32 uv)
++{
++	return uv >= Q20_VDD_DIG_NOMINAL && uv <= Q20_VDD_DIG_SANE;
++}
++
++static inline void q20_vdd_dig_judge(struct q20_vdd_dig *v)
++{
++	u32 st = Q20_RPM_UV(v->status), rq = Q20_RPM_UV(v->req), ak = Q20_RPM_UV(v->ack);
++	int yes = 0, no = 0, len = 0, i;
++	int r[2];
++
++	v->pm_n = 0;
++	v->pm_lo = 0;
++	v->pm_hi = 0;
++	v->pm_map_ok = false;
++	v->why[0] = 0;
++#define Q20_WHY(...) (len += scnprintf(v->why + len, sizeof(v->why) - len, __VA_ARGS__))
++	if (st) {
++		if (q20_vdd_dig_ok(st)) {
++			yes++;
++			Q20_WHY("status %u ok; ", st);
++		} else {
++			no++;
++			Q20_WHY("status %u OUT; ", st);
++		}
++	} else {
++		Q20_WHY("status 0 (not reported); ");
++	}
++	if (rq) {
++		if (!q20_vdd_dig_ok(rq)) {
++			no++;
++			Q20_WHY("request %u OUT; ", rq);
++		} else if (ak == rq) {
++			yes++;
++			Q20_WHY("request %u acked ok; ", rq);
++		} else {
++			Q20_WHY("request %u but ack %u: not counted; ", rq, ak);
++		}
++	} else {
++		Q20_WHY("request 0 (BB10 sent none); ");
++	}
++	if (v->pmic && !v->pm.rc) {
++		v->pm_map_ok = v->saw_vctl && (v->pm.s5 == (v->saw_vctl & 0xFF));
++		r[0] = q20_smps_adv_uv(v->pm.s3);
++		r[1] = q20_smps_leg_uv(v->pm.s3);
++		for (i = 0; i < 2; i++) {
++			if (r[i] < Q20_VDD_DIG_RUN_MIN || r[i] > Q20_VDD_DIG_RUN_MAX)
++				continue;
++			if (!v->pm_n || r[i] < v->pm_lo)
++				v->pm_lo = r[i];
++			if (r[i] > v->pm_hi)
++				v->pm_hi = r[i];
++			v->pm_n++;
++		}
++		if (!v->pm_n) {
++			if (v->pm_map_ok)
++				no++;
++			Q20_WHY("pmic S3 0x%02x no running reading (map %s)%s; ", v->pm.s3,
++				v->pm_map_ok ? "ok" : "unconfirmed",
++				v->pm_map_ok ? " OUT" : ": not counted");
++		} else if (v->pm_lo < Q20_VDD_DIG_NOMINAL || v->pm_hi > Q20_VDD_DIG_SANE) {
++			no++;
++			Q20_WHY("pmic S3 0x%02x %d..%d OUT; ", v->pm.s3, v->pm_lo, v->pm_hi);
++		} else if (v->pm_map_ok) {
++			yes++;
++			Q20_WHY("pmic S3 0x%02x %d..%d ok; ", v->pm.s3, v->pm_lo, v->pm_hi);
++		} else {
++			Q20_WHY("pmic S3 0x%02x %d..%d, map unconfirmed (S5 0x%02x, SAW2 0x%02x): not counted; ",
++				v->pm.s3, v->pm_lo, v->pm_hi, v->pm.s5, v->saw_vctl & 0xFF);
++		}
++	} else if (v->pmic) {
++		Q20_WHY("pmic not read (%d); ", v->pm.rc);
++	} else {
++		Q20_WHY("pmic not read (q20_rail_pmic=on); ");
++	}
++#undef Q20_WHY
++	v->verdict = no ? -1 : yes ? 1 : 0;
++}
++
++#endif

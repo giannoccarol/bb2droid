@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright The bb2droid Authors
+
+  BlackBerry Classic (Q20): framework values used only when there are sensors. With Q20_WITH_SENSORS=true in device.mk
+  this directory is put at the very front of DEVICE_PACKAGE_OVERLAYS. Where overlay/ has the same name, the value of
+  this file wins:
+    earlier entries of the list take priority. build/soong/java/android_resources.go puts later directories earlier
+    on the aapt2 command line and aapt2 lets the later value win; for an RRO, build/soong/java/androidmk.go passes
+    the order reversed and build/make/core/package_internal.mk reverses it again, so the rule is the same.
+  framework-res is among PRODUCT_ENFORCE_RRO_TARGETS, so these values too go into the vendor RRO
+  (framework-res__auto_generated_rro_vendor.apk). That this RRO is applied on the phone is not confirmed yet. The
+  effect of it not applying is noted per item.
+-->
+<resources>
+
+    <!-- Screen rotation by the accelerometer. Overrides the false of overlay/ (if the RRO does not apply, the AOSP default
+         true stays, with the same result).
+         With a 720x720 square and a fixed keyboard below it:
+         - The default of the auto-rotate setting stays off (SettingsProvider def_accelerometer_rotation=false); it is
+           turned on in the quick settings. Even when off, apps that request sensorLandscape or sensor (video, games)
+           pick the orientation by the sensor (DisplayRotation.java). With this value false the sensor would be
+           ignored in that case too and landscape apps would always be at 90°.
+         - 180° is blocked: there is no use for an orientation with the keyboard above the screen
+           (config_allowAllRotations, same file; the rotation-angle setting of Lineage can override this default).
+         - Rotated to landscape, the keyboard is beside the screen. Being square, the size apps get is the same
+           (480x480 dp). -->
+    <bool name="config_supportAutoRotation">true</bool>
+    <bool name="config_allowAllRotations">false</bool>
+
+    <!-- Automatic brightness (light sensor q20-light). Overrides the false of overlay/. If the RRO does not apply, the
+         automatic brightness entry does not appear (no alternative).
+         Without the display nits tables (config_screenBrightnessNits/Backlight, config_autoBrightnessDisplayValuesNits)
+         12L uses the simple mapping lux → backlight integer (1–255): services/core/java/com/android/server/display/
+         BrightnessMappingStrategy.java (SimpleMappingStrategy; it prepends the 0 lux point itself, which is why
+         Backlight has one value more than Levels; lux must be strictly increasing and backlight non-decreasing, or
+         automatic brightness is turned off).
+         lights.msm8960 writes the backlight integer as is to /sys/class/leds/lcd-backlight/brightness (0–255).
+         The values are a first estimate: a little below the middle under indoor fluorescent light of 300–500 lux,
+         near the minimum of the setting (10) in a dark room (below 3 lux). To be tuned by eye.
+         To inspect: dumpsys display | grep -iE 'mAmbientLux|mScreenAutoBrightness|BrightnessMapping' -->
+    <bool name="config_automatic_brightness_available">true</bool>
+    <integer-array name="config_autoBrightnessLevels">
+        <item>3</item>
+        <item>10</item>
+        <item>30</item>
+        <item>60</item>
+        <item>120</item>
+        <item>250</item>
+        <item>500</item>
+        <item>1000</item>
+        <item>2000</item>
+        <item>4000</item>
+        <item>8000</item>
+    </integer-array>
+    <integer-array name="config_autoBrightnessLcdBacklightValues">
+        <item>12</item>
+        <item>20</item>
+        <item>32</item>
+        <item>45</item>
+        <item>60</item>
+        <item>80</item>
+        <item>105</item>
+        <item>135</item>
+        <item>170</item>
+        <item>205</item>
+        <item>235</item>
+        <item>255</item>
+    </integer-array>
+
+    <!-- Proximity (screen off during a call): no resource is needed. When DisplayPowerController finds a wake-up
+         proximity sensor it supports PROXIMITY_SCREEN_OFF_WAKE_LOCK (see the k_sen comment in sensors.c). With
+         config_voice_capable=false (Wi-Fi only) there is no call screen at present; it will be used as is once calls
+         are supported. -->
+
+    <!-- Holster (lid switch q20-hall, SW_LID): sleep when inserted, wake when taken out (waking on removal does not
+         depend on this value: PhoneWindowManager.java). 12L decides whether to sleep by Settings.Global.LID_BEHAVIOR
+         (same file), and this resource only sets its default when the settings database is first created
+         (SettingsProvider DatabaseHelper.java: config_lidControlsSleep → 1 SLEEP). It does not apply to a /data that
+         is already in use: settings put global lid_behavior 1 -->
+    <bool name="config_lidControlsSleep">true</bool>
+
+</resources>

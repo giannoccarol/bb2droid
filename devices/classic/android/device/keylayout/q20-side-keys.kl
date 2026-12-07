@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20) side keys: kernel input device "q20-side-keys" (events arrive only with q20_kbd=full).
+# Volume + (115), volume − (114), middle key (113 = KEY_MUTE; mute and play/pause in BB10).
+# No WAKE flag: these keys are easily pressed in a pocket.
+# Current kernels do not report the middle key on this device (PM8922_keypad reports the code of the action
+# assigned to it; see "special keys" in PM8922_keypad.kl). The 113 line stays for older kernels.
+key 113   VOLUME_MUTE
+key 114   VOLUME_DOWN
+key 115   VOLUME_UP

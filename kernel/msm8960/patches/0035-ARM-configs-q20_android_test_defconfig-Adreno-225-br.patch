@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: configs: q20_android_test_defconfig: Adreno 225
+ bring-up, kgsl
+
+  + Q20_GPU
+  + MSM_KGSL (without the z180 2D driver)
+  + EXTRA_FIRMWARE a225_pm4.fw a225_pfp.fw a225p5_pm4.fw
+
+Without q20_gpu= on the command line nothing of this runs.
+q20_defconfig and q20_android_defconfig are unchanged.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/configs/q20_android_test_defconfig | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/arch/arm/configs/q20_android_test_defconfig b/arch/arm/configs/q20_android_test_defconfig
+index 9991827..ec58128 100644
+--- a/arch/arm/configs/q20_android_test_defconfig
++++ b/arch/arm/configs/q20_android_test_defconfig
+@@ -419,3 +419,8 @@ CONFIG_I2C_QUP=y
+ CONFIG_Q20_INPUT=y
+ # CONFIG_Q20_FORCE_UP is not set
+ CONFIG_Q20_SMP=y
++CONFIG_Q20_GPU=y
++CONFIG_MSM_KGSL=y
++# CONFIG_MSM_KGSL_2D is not set
++CONFIG_EXTRA_FIRMWARE="a225_pm4.fw a225_pfp.fw a225p5_pm4.fw"
++CONFIG_EXTRA_FIRMWARE_DIR="/src/q20-gpu-fw"

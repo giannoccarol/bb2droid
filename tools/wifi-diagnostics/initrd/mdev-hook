@@ -1,0 +1,19 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+# /bin/mdev of the "auto" Wi-Fi initrd only (mk-wifi-initrd.py --auto).
+#
+# The test initramfs's /init is built into the kernel and cannot be changed
+# from an initrd.  Its shell runs busybox applets itself whatever is in /bin
+# (so a /bin/sleep or a /bin/mdev put there is never used by /init), but it
+# also does "echo /bin/mdev > /proc/sys/kernel/hotplug", and the kernel runs
+# that path for every uevent.  "busybox --install -s /bin" leaves a /bin/mdev
+# that is already there alone.  So this file is the one place an initrd can
+# start something of its own at boot: on the first uevent after /init set the
+# helper (with q20init.usb=acm the USB gadget makes several in the first
+# second) it starts /bin/wifi-auto, once, and in every case it then becomes
+# the real mdev.  The kernel starts it with no open files and its own PATH.
+if mkdir /tmp/.wifi-auto 2>/dev/null; then
+	/bin/wifi-auto < /dev/null > /dev/null 2>&1 &
+fi
+exec /bin/busybox mdev "$@"

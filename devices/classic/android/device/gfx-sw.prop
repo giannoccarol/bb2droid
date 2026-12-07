@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): graphics properties for software rendering (Q20_GFX=sw). They go to /vendor/build.prop.
+# Why a .prop file: see "Properties" in gfx-sw.mk.
+# They override, key by key, any Adreno values left in /system/build.prop (the init log then shows
+# "Overriding previous property").
+
+# EGL: the 12L Loader looks for /vendor/lib/egl/lib{EGL,GLESv1_CM,GLESv2}_swiftshader.so.
+# With androidboot.q20.gfx=adreno, init.classic.rc bind-mounts the Adreno blobs over those three files (the names stay).
+ro.hardware.egl=swiftshader
+# 131072 = GLES 2.0, not 196608 (GLES 3.0). This is a ro. property and cannot be changed by a boot
+# switch, and libgsl.so of the Adreno blobs reads it ("Android framework reported version 2. So,
+# don't force ES30"); the A225 goes up to GLES 2.0 only. SwiftShader does not read the value. Only
+# the version the framework reports to apps drops to 2.0
+# (HWUI uses a GLES 2 context; the gles backend of SurfaceFlinger asks the driver directly).
+ro.opengles.version=131072
+
+# SurfaceFlinger. backend=gles: simpler than the 12L default SkiaGL (threaded) and without shader precompilation. Blur is off.
+debug.renderengine.backend=gles
+ro.surface_flinger.supports_background_blur=0
+ro.surface_flinger.has_wide_color_display=false
+ro.surface_flinger.has_HDR_display=false
+ro.surface_flinger.use_color_management=false
+ro.surface_flinger.protected_contents=false
+# SwiftShader and HWC2OnFbAdapter produce no fences.
+ro.surface_flinger.running_without_sync_framework=true
+debug.sf.vsync_reactor_ignore_present_fences=true
+debug.sf.latch_unsignaled=0
+debug.sf.enable_gl_backpressure=0
+
+# HWUI: SkiaGL as is (12L has no CPU canvas pipeline)
+# With androidboot.q20.gfx=adreno, init.classic.rc overrides this with true (a debug. property can be set again).
+debug.hwui.use_buffer_age=false
+# ro.config.avoid_gfx_accel is not here. A ro. property is set only once and build.prop is read
+# before the rc files, so a value here could not be changed by a boot switch. "Per-path properties
+# of HWUI and zygote" in init.classic.rc sets it to true for sw and sw-ion only (adreno leaves it
+# unset = false).
+
+# The framebuffer HAL of gralloc.classic. Read once when the composer service opens it.
+# fps: the vsync that SurfaceFlinger and Choreographer receive. The panel is refreshed by the
+# kernel's refresh_ms (default 100 ms = 10 Hz), so faster frames never reach the screen and only
+# cost CPU. At 30, SurfaceFlinger + bootanimation + composer used 80 % of one core on the phone.
+# Hence 15 (changed with androidboot.q20.fps on the command line; raise it together with a lower
+# androidboot.q20.fb_ms).
+debug.q20.fb.fps=15
+
+# Boot animation off (default). To turn it on: androidboot.q20.bootanim=1 on the command line (init.classic.rc).
+debug.sf.nobootanimation=1

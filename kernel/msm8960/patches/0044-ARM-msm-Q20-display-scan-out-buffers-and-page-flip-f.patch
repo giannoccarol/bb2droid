@@ -1,0 +1,464 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: display: scan-out buffers and page flip for 60
+ Hz (off by default)
+
+Measured on the device at 60 Hz: the composer's post waits
+11.1 ms for the frame before it to reach the panel and then copies the new
+one into fb0 for 4.5 ms, 15.6 ms of a 16.7 ms period on SurfaceFlinger's
+main thread; 9 % of the frames of a scrolling list were late.
+
+board_q20_display.flip=<n> (1 to 4, default 0) allocates n blocks of 4 MiB
+when the display code initialises, and board-q20-gpu.c registers each as an
+ION carveout heap next to the system heap (ids 24, 20, 16, 8).  The gralloc
+of the vendor image takes the composer's target buffers from those heaps.
+Q20FB_IOC_FLIP takes the fd of such a buffer and makes MDP's RGB1 pipe read
+it for the next frame: address, stride and colour order are written when
+the frame is started.  The call returns when the frame before it has left,
+so the buffer the panel is being fed from is never drawn to again early.
+Only a buffer that starts at the base of one of the blocks is accepted.
+The pipe goes back to fb0 when the last user closes /dev/fb0 and when a
+frame is pushed with Q20FB_IOC_PUSH.  board_q20_display.flip_bgr=1 swaps
+red and blue for flipped frames.
+
+With flip=0 nothing is allocated, no heap is added and the ioctl answers
+ENOTTY.  q20_defconfig and q20_android_defconfig do
+not compile these files.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/board-q20-display.c    | 243 ++++++++++++++++++++++++++++++-
+ arch/arm/mach-msm/board-q20-gpu.c        |  45 +++++-
+ arch/arm/mach-msm/include/mach/q20_gpu.h |   8 +
+ 3 files changed, 292 insertions(+), 4 deletions(-)
+
+diff --git a/arch/arm/mach-msm/board-q20-display.c b/arch/arm/mach-msm/board-q20-display.c
+index 4ffd937..0b05a14 100644
+--- a/arch/arm/mach-msm/board-q20-display.c
++++ b/arch/arm/mach-msm/board-q20-display.c
+@@ -169,6 +169,11 @@
+ #include <linux/interrupt.h>
+ #include <linux/wait.h>
+ #include <linux/workqueue.h>
++#include <linux/uaccess.h>
++#ifdef CONFIG_ION
++#include <linux/ion.h>
++#include <linux/msm_ion.h>
++#endif
+ #include <linux/jiffies.h>
+ #include <linux/ktime.h>
+ #include <linux/math64.h>
+@@ -486,6 +491,49 @@ MODULE_PARM_DESC(idle_ms, "push mode: refresh by timer after this long without a
+ #define Q20FB_IOC_WAIT		_IO('Q', 0x21)
+ #define Q20FB_PUSH_ASYNC	1
+ 
++/*
++ * Page flipping.  Without it every frame is
++ * copied into fb0 by the composer (2 MiB, 4.5 ms) and the copy has to wait
++ * for the frame before it to leave (MDP reads fb0 for the 13 ms a transfer
++ * takes).  At 60 Hz that is 15.6 ms of a 16.7 ms frame gone in fb_post().
++ *
++ * board_q20_display.flip=<n> (1..4, default 0) allocates n buffers of 4 MiB.
++ * board-q20-gpu.c hands each to ION as a carveout heap, gralloc allocates
++ * SurfaceFlinger's client target from them and the GPU renders into them.
++ *
++ *   Q20FB_IOC_FLIP  _IOW('Q', 0x22, struct q20fb_flip)
++ *       fd      an ION buffer (dma-buf).  It must start at one of the n
++ *               buffers; anything else is -EINVAL, and the caller copies as
++ *               before.  -1: back to fb0.
++ *       stride  bytes per row of that buffer (the GPU's aligned width * 4)
++ *       flags   Q20FB_FLIP_SYNC: return when this frame has been sent
++ *       The call waits until the frame before it has left (so the buffer it
++ *       showed may be drawn into again once the call returns), points RGB1
++ *       at the new buffer and queues the frame.  The pixels are taken as
++ *       R, G, B, x unless flip_bgr=1.
++ *   -ENOTTY: flip=0, or no ION.
++ *
++ * The timer's frames (idle_ms) send whatever buffer was shown last.  When
++ * the last user of /dev/fb0 closes it, RGB1 reads fb0 again.
++ */
++struct q20fb_flip {
++	__s32 fd;
++	__u32 stride;
++	__u32 flags;
++	__u32 reserved;
++};
++#define Q20FB_IOC_FLIP		_IOW('Q', 0x22, struct q20fb_flip)
++#define Q20FB_FLIP_SYNC		1
++#define Q20_SCAN_ORDER		10			/* 4 MiB each */
++
++static int q20_fb_flip;
++module_param_named(flip, q20_fb_flip, int, 0444);
++MODULE_PARM_DESC(flip, "scan-out buffers of 4 MiB for Q20FB_IOC_FLIP, 0..4; 0 (default): none, every frame is copied to fb0");
++
++static int q20_fb_flip_bgr;
++module_param_named(flip_bgr, q20_fb_flip_bgr, int, 0644);
++MODULE_PARM_DESC(flip_bgr, "1: flipped buffers hold B, G, R, x; 0 (default): R, G, B, x as the GPU writes them");
++
+ /* ---- state ---------------------------------------------------------------- */
+ 
+ struct q20_fb_buf {
+@@ -514,6 +562,18 @@ static struct q20_fb_dev {
+ 	int mdp_path;		/* as programmed by the mdp step */
+ 	bool mdp_swap;		/* as programmed: the buffer is R, G, B, x */
+ 
++	/* scan-out buffers */
++	struct q20_fb_buf scan[Q20_FB_SCAN_MAX];
++	int n_scan;
++	int scan_cur;		/* which one RGB1 reads; -1: fb0 */
++	u32 scan_stride;
++	bool scan_dirty;	/* RGB1 has to be written before the next frame */
++	unsigned int n_flip, n_flip_bad, n_flip_revert;
++	atomic_t users;		/* opens of /dev/fb0 from user space */
++#ifdef CONFIG_ION
++	struct ion_client *ion;
++#endif
++
+ 	/* frames on request */
+ 	struct workqueue_struct *push_wq;
+ 	struct work_struct push_work;
+@@ -2042,6 +2102,7 @@ static int q20_fb_step_mdp(void)
+ 	}
+ 	q->mdp_path = q20_fb_path;
+ 	q->mdp_swap = !!q20_fb_swap;
++	q->scan_dirty = q->scan_cur >= 0;
+ 
+ 	if (q20_fb_irq && !q->irq_storm) {
+ 		static bool requested;
+@@ -2086,6 +2147,33 @@ static void q20_fb_fill_shadow(void)
+ }
+ 
+ /*
++ * Which buffer RGB1 reads.  Called with the lock held and no frame on its
++ * way.  mdp4_overlay_dsi_cmd.c does the same before a kick: pipe registers,
++ * then the flush bits.
++ */
++static void q20_fb_scan_apply(void)
++{
++	struct q20_fb_dev *q = &q20fb;
++	u32 rgb = MDP_PIPE(MDP_PIPE_RGB1);
++
++	if (!q->scan_dirty || q->mdp_path)
++		return;
++	if (q->scan_cur >= 0) {
++		mdp_w(q->scan[q->scan_cur].phys, rgb + MDP_PIPE_SRCP0_ADDR);
++		mdp_w(q->scan_stride, rgb + MDP_PIPE_SRC_YSTRIDE);
++		mdp_w(q20_fb_flip_bgr ? MDP_UNPACK_BGRX : MDP_UNPACK_RGBX,
++		      rgb + MDP_PIPE_SRC_UNPACK);
++	} else {
++		mdp_w(q->fb.phys, rgb + MDP_PIPE_SRCP0_ADDR);
++		mdp_w(Q20_FB_STRIDE, rgb + MDP_PIPE_SRC_YSTRIDE);
++		mdp_w(q->mdp_swap ? MDP_UNPACK_RGBX : MDP_UNPACK_BGRX,
++		      rgb + MDP_PIPE_SRC_UNPACK);
++	}
++	mdp_w(BIT(2 + MDP_PIPE_RGB1) | BIT(0), MDP_REG_FLUSH);
++	q->scan_dirty = false;
++}
++
++/*
+  * One frame.  With the "ov" path overlay 0 is kicked and feeds DMA_P, which
+  * hands the pixels to the DSI host; mdp4_overlay_dsi_cmd.c waits for "DMA_P
+  * done" in that case, not for "overlay 0 done".  On the device the first
+@@ -2114,6 +2202,7 @@ static int q20_fb_frame(bool verbose)
+ 		mdp_w(MDP_INT_OVERLAY0_DONE | MDP_INT_DMA_P_DONE, MDP_INTR_CLEAR);
+ 	if (q->mdp_path)
+ 		q20_fb_fill_shadow();
++	q20_fb_scan_apply();
+ 	q20_fb_dsi_mdp_mask(true);
+ 	t0 = jiffies;
+ 	end = t0 + msecs_to_jiffies(200);
+@@ -2326,6 +2415,127 @@ static void q20_fb_push_fn(struct work_struct *work)
+ 	mutex_unlock(&q->lock);
+ }
+ 
++int q20_fb_scanout_chunk(int i, unsigned long *phys, unsigned long *size)
++{
++	struct q20_fb_dev *q = &q20fb;
++
++	if (i < 0 || i >= q->n_scan)
++		return -ENOENT;
++	*phys = q->scan[i].phys;
++	*size = PAGE_SIZE << Q20_SCAN_ORDER;
++	return 0;
++}
++
++/* Which scan-out buffer the ION buffer behind @fd is; negative: none. */
++static int q20_fb_scan_lookup(int fd, u32 stride)
++{
++#ifdef CONFIG_ION
++	struct q20_fb_dev *q = &q20fb;
++	struct ion_handle *h;
++	ion_phys_addr_t phys = 0;
++	size_t len = 0;
++	int i, rc;
++
++	mutex_lock(&q->lock);
++	if (IS_ERR_OR_NULL(q->ion))
++		q->ion = msm_ion_client_create(-1, "q20fb");
++	mutex_unlock(&q->lock);
++	if (IS_ERR_OR_NULL(q->ion))
++		return -ENODEV;
++	h = ion_import_dma_buf(q->ion, fd);
++	if (IS_ERR_OR_NULL(h))
++		return -EBADF;
++	/* The system heap has no physical address: -ENODEV from here. */
++	rc = ion_phys(q->ion, h, &phys, &len);
++	ion_free(q->ion, h);
++	if (rc)
++		return -EINVAL;
++	for (i = 0; i < q->n_scan; i++)
++		if (phys == q->scan[i].phys)
++			break;
++	if (i == q->n_scan || len > (PAGE_SIZE << Q20_SCAN_ORDER) ||
++	    (u64)stride * Q20_YRES > len)
++		return -EINVAL;
++	return i;
++#else
++	return -ENODEV;
++#endif
++}
++
++static int q20_fb_flip_ioctl(unsigned long arg)
++{
++	struct q20_fb_dev *q = &q20fb;
++	struct q20fb_flip f;
++	int idx = -1, rc;
++
++	if (!q->n_scan || !q20_fb_push || !q->push_wq)
++		return -ENOTTY;
++	if (copy_from_user(&f, (void __user *)arg, sizeof(f)))
++		return -EFAULT;
++	if (f.reserved || (f.flags & ~Q20FB_FLIP_SYNC))
++		return -EINVAL;
++	if (!q->mdp_ready || !q->dsi_ready || q->mdp_path)
++		return -ENODEV;
++	if (f.fd >= 0) {
++		if (f.stride < Q20_FB_STRIDE || f.stride > 8192 || (f.stride & 3))
++			return -EINVAL;
++		idx = q20_fb_scan_lookup(f.fd, f.stride);
++		if (idx < 0) {
++			q->n_flip_bad++;
++			return idx;
++		}
++	}
++	/* The frame before this one has left when this returns. */
++	flush_work(&q->push_work);
++	mutex_lock(&q->lock);
++	if (!q->push_mode) {
++		q->push_mode = true;
++		pr_info("flip: frames by Q20FB_IOC_FLIP from now on (pid %d): buffer %d at 0x%08lx, stride %u, %s; the timer only after %d ms without one\n",
++			task_tgid_nr(current), idx, idx < 0 ? q->fb.phys : q->scan[idx].phys,
++			f.stride, q20_fb_flip_bgr ? "B G R x" : "R G B x", q20_fb_idle_ms);
++	}
++	q->scan_cur = idx;
++	q->scan_stride = f.stride;
++	q->scan_dirty = true;
++	q->n_flip++;
++	q->last_push = jiffies;
++	mutex_unlock(&q->lock);
++	queue_work(q->push_wq, &q->push_work);
++	if (!(f.flags & Q20FB_FLIP_SYNC))
++		return 0;
++	flush_work(&q->push_work);
++	mutex_lock(&q->lock);
++	rc = q->push_rc;
++	mutex_unlock(&q->lock);
++	return rc;
++}
++
++static int q20_fb_open(struct fb_info *info, int user)
++{
++	if (user)
++		atomic_inc(&q20fb.users);
++	return 0;
++}
++
++/* The composer is gone: nothing owns the flipped buffer any more. */
++static int q20_fb_release(struct fb_info *info, int user)
++{
++	struct q20_fb_dev *q = &q20fb;
++
++	if (!user || !atomic_dec_and_test(&q->users))
++		return 0;
++	if (q->scan_cur < 0)
++		return 0;
++	flush_work(&q->push_work);
++	mutex_lock(&q->lock);
++	q->scan_cur = -1;
++	q->scan_dirty = true;
++	q->n_flip_revert++;
++	mutex_unlock(&q->lock);
++	pr_info("flip: the last user closed /dev/fb0: RGB1 reads fb0 again from the next frame\n");
++	return 0;
++}
++
+ /*
+  * Called with the frame buffer's own lock held (do_fb_ioctl()), which the
+  * steps never take after the buffer is registered.
+@@ -2335,6 +2545,8 @@ static int q20_fb_ioctl(struct fb_info *info, unsigned int cmd, unsigned long ar
+ 	struct q20_fb_dev *q = &q20fb;
+ 	int rc;
+ 
++	if (cmd == Q20FB_IOC_FLIP)
++		return q20_fb_flip_ioctl(arg);
+ 	if (cmd != Q20FB_IOC_PUSH && cmd != Q20FB_IOC_WAIT)
+ 		return -ENOTTY;
+ 	if (!q20_fb_push || !q->push_wq)
+@@ -2357,6 +2569,13 @@ static int q20_fb_ioctl(struct fb_info *info, unsigned int cmd, unsigned long ar
+ 			task_tgid_nr(current), q20_fb_idle_ms);
+ 	}
+ 	q->last_push = jiffies;
++	if (q->scan_cur >= 0) {
++		mutex_lock(&q->lock);
++		q->scan_cur = -1;
++		q->scan_dirty = true;
++		q->n_flip_revert++;
++		mutex_unlock(&q->lock);
++	}
+ 	if (arg & Q20FB_PUSH_ASYNC) {
+ 		q->n_push_async++;
+ 		queue_work(q->push_wq, &q->push_work);
+@@ -2376,6 +2595,8 @@ static struct fb_ops q20_fb_ops = {
+ 	.fb_copyarea	= cfb_copyarea,
+ 	.fb_imageblit	= cfb_imageblit,
+ 	.fb_ioctl	= q20_fb_ioctl,
++	.fb_open	= q20_fb_open,
++	.fb_release	= q20_fb_release,
+ };
+ 
+ static void q20_fb_refresh_fn(struct work_struct *work)
+@@ -2664,7 +2885,7 @@ static ssize_t q20_fb_stats_show(struct device *dev, struct device_attribute *at
+ 		mutex_unlock(&q->lock);
+ 	}
+ 	return scnprintf(buf, PAGE_SIZE,
+-		"step=%s rc=%d clk=%d dsi=%d mdp=%d fb=%d auto=%d path=%s frames=%u ok=%u fail=%u mdp_irq=%u ov_done=%u dmap_done=%u underrun=%u dsi_irq=%u dsi_dma=%u dsi_mdp=%u dsi_err=%u cmd_ok=%u cmd_fail=%u last_mdp=0x%x last_dsi=0x%x err=0x%x/0x%x/0x%x/0x%x/0x%x rddpm=%d id=%d/%d storm=%d aborts=%d mdp_ver=0x%x stray=%u gfs=0x%x rst=0x%x lane=%s ulps_exit=%u/%u rehost=%u push=%u async=%u push_fail=%u/%u push_us=%u/%u/%u auto_skip=%u pushmode=%d swap=%d\n",
++		"step=%s rc=%d clk=%d dsi=%d mdp=%d fb=%d auto=%d path=%s frames=%u ok=%u fail=%u mdp_irq=%u ov_done=%u dmap_done=%u underrun=%u dsi_irq=%u dsi_dma=%u dsi_mdp=%u dsi_err=%u cmd_ok=%u cmd_fail=%u last_mdp=0x%x last_dsi=0x%x err=0x%x/0x%x/0x%x/0x%x/0x%x rddpm=%d id=%d/%d storm=%d aborts=%d mdp_ver=0x%x stray=%u gfs=0x%x rst=0x%x lane=%s ulps_exit=%u/%u rehost=%u push=%u async=%u push_fail=%u/%u push_us=%u/%u/%u auto_skip=%u pushmode=%d swap=%d scan=%d cur=%d flip=%u flip_bad=%u flip_revert=%u\n",
+ 		q->last_step[0] ? q->last_step : "none", q->last_rc,
+ 		q->clk_ready, q->dsi_ready, q->mdp_ready, q->fb_registered,
+ 		q->auto_refresh, q->mdp_path ? "dma" : "ov",
+@@ -2680,7 +2901,8 @@ static ssize_t q20_fb_stats_show(struct device *dev, struct device_attribute *at
+ 		q->push_us_last,
+ 		q->n_push > q->n_push_fail ?
+ 			(unsigned int)div_u64(q->push_us_sum, q->n_push - q->n_push_fail) : 0,
+-		q->push_us_max, q->n_auto_skip, q->push_mode, q->mdp_swap);
++		q->push_us_max, q->n_auto_skip, q->push_mode, q->mdp_swap,
++		q->n_scan, q->scan_cur, q->n_flip, q->n_flip_bad, q->n_flip_revert);
+ }
+ 
+ static DEVICE_ATTR(cmd, S_IWUSR, NULL, q20_fb_cmd_store);
+@@ -2733,6 +2955,23 @@ static int __init q20_fb_init(void)
+ 		pr_err("cannot map or allocate (%d): nothing done\n", rc);
+ 		return 0;
+ 	}
++	q->scan_cur = -1;
++#ifdef CONFIG_ION
++	while (q->n_scan < q20_fb_flip && q->n_scan < Q20_FB_SCAN_MAX) {
++		struct q20_fb_buf *b = &q->scan[q->n_scan];
++
++		if (q20_fb_buf_alloc(b, Q20_SCAN_ORDER))
++			break;
++		/* user space and the GPU map it; the kernel never looks */
++		vunmap(b->virt);
++		b->virt = NULL;
++		pr_info("flip: scan-out buffer %d: 4 MiB at 0x%08lx\n", q->n_scan, b->phys);
++		q->n_scan++;
++	}
++	if (q20_fb_flip > 0 && q->n_scan < q20_fb_flip)
++		pr_warn("flip: %d of %d scan-out buffers (no 4 MiB block left, or more than %d asked for)\n",
++			q->n_scan, q20_fb_flip, Q20_FB_SCAN_MAX);
++#endif
+ 	q->pdev = platform_device_register_simple("q20-fb", -1, NULL, 0);
+ 	if (IS_ERR(q->pdev)) {
+ 		pr_err("platform device: %ld\n", PTR_ERR(q->pdev));
+diff --git a/arch/arm/mach-msm/board-q20-gpu.c b/arch/arm/mach-msm/board-q20-gpu.c
+index 00afed3..a1acdf0 100644
+--- a/arch/arm/mach-msm/board-q20-gpu.c
++++ b/arch/arm/mach-msm/board-q20-gpu.c
+@@ -1135,7 +1135,14 @@ static struct clk_lookup q20_gpu_clocks[] = {
+ 
+ /* ---- kgsl: devices --------------------------------------------------------- */
+ 
+-static struct ion_platform_heap q20_gpu_ion_heaps[] = {
++/*
++ * The system heap, then one carveout heap per scan-out buffer of the
++ * display code (board_q20_display.flip=<n>).  A buffer for the panel has to
++ * be physically contiguous: MDP has no page tables on this board.  One heap
++ * per buffer because the buffers are separate 4 MiB blocks; user space asks
++ * for all the ids at once and ION takes the first with room.
++ */
++static struct ion_platform_heap q20_gpu_ion_heaps[1 + Q20_FB_SCAN_MAX] = {
+ 	{
+ 		.id	= ION_SYSTEM_HEAP_ID,
+ 		.type	= ION_HEAP_TYPE_SYSTEM,
+@@ -1143,11 +1150,44 @@ static struct ion_platform_heap q20_gpu_ion_heaps[] = {
+ 	},
+ };
+ 
++static const struct {
++	unsigned int id;
++	const char *name;
++} q20_gpu_scan_heaps[Q20_FB_SCAN_MAX] = {
++	{ ION_SF_HEAP_ID,	"q20-scan0" },
++	{ ION_CAMERA_HEAP_ID,	"q20-scan1" },
++	{ ION_CP_WB_HEAP_ID,	"q20-scan2" },
++	{ ION_CP_MM_HEAP_ID,	"q20-scan3" },
++};
++
+ static struct ion_platform_data q20_gpu_ion_pdata = {
+-	.nr = ARRAY_SIZE(q20_gpu_ion_heaps),
++	.nr = 1,
+ 	.heaps = q20_gpu_ion_heaps,
+ };
+ 
++static void q20_gpu_ion_scan_heaps(void)
++{
++#ifdef CONFIG_Q20_FB
++	int i, n = 1;
++
++	for (i = 0; i < Q20_FB_SCAN_MAX; i++) {
++		unsigned long phys, size;
++
++		if (q20_fb_scanout_chunk(i, &phys, &size))
++			break;
++		q20_gpu_ion_heaps[n].id = q20_gpu_scan_heaps[i].id;
++		q20_gpu_ion_heaps[n].type = ION_HEAP_TYPE_CARVEOUT;
++		q20_gpu_ion_heaps[n].name = q20_gpu_scan_heaps[i].name;
++		q20_gpu_ion_heaps[n].base = phys;
++		q20_gpu_ion_heaps[n].size = size;
++		q20_gpu_ion_heaps[n].memory_type = ION_EBI_TYPE;
++		n++;
++	}
++	q20_gpu_ion_pdata.nr = n;
++	pr_info("register: ION: system heap and %d scan-out heap(s)\n", n - 1);
++#endif
++}
++
+ static struct platform_device q20_gpu_ion_device = {
+ 	.name = "ion-msm",
+ 	.id = 1,
+@@ -1228,6 +1268,7 @@ static int q20_gpu_step_register(void)
+ 		q->clocks_added = true;
+ 	}
+ 	if (!q->ion_added) {
++		q20_gpu_ion_scan_heaps();
+ 		rc = platform_device_register(&q20_gpu_ion_device);
+ 		if (rc) {
+ 			pr_err("register: ion-msm: %d\n", rc);
+diff --git a/arch/arm/mach-msm/include/mach/q20_gpu.h b/arch/arm/mach-msm/include/mach/q20_gpu.h
+index 54bcbf4..8471b95 100644
+--- a/arch/arm/mach-msm/include/mach/q20_gpu.h
++++ b/arch/arm/mach-msm/include/mach/q20_gpu.h
+@@ -23,4 +23,12 @@ int q20_gpu_kgsl_wanted(void);
+ int q20_fb_abort_sync(unsigned long addr, unsigned int fsr, struct pt_regs *regs);
+ int q20_fb_abort_async(unsigned long addr, unsigned int fsr, struct pt_regs *regs);
+ 
++/*
++ * The display's scan-out buffers (board_q20_display.flip=<n>): physically
++ * contiguous, allocated when the display code initialises and never freed.
++ * board-q20-gpu.c makes each an ION carveout heap.  -ENOENT past the last.
++ */
++#define Q20_FB_SCAN_MAX	4
++int q20_fb_scanout_chunk(int i, unsigned long *phys, unsigned long *size);
++
+ #endif

@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: optionally never suspend
+
+Android suspends the system whenever no wakelock is held.  On MSM8960 that
+is msm_pm_enter(): WFI or power collapse of CPU0 through the SPM, the RPM
+and TrustZone, none of which this board has set up.
+
+CONFIG_Q20_STAY_AWAKE holds a wakelock from postcore_initcall on and
+refuses PM_SUSPEND_PREPARE.  q20_suspend=allow turns it off.  Hidden for
+q20_defconfig like Q20_USB; the Kconfig and Makefile hunks are in the
+previous commit.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/board-q20-awake.c | 74 +++++++++++++++++++++++++++++++++++++
+ 1 file changed, 74 insertions(+)
+ create mode 100644 arch/arm/mach-msm/board-q20-awake.c
+
+diff --git a/arch/arm/mach-msm/board-q20-awake.c b/arch/arm/mach-msm/board-q20-awake.c
+new file mode 100644
+index 0000000..b18f2ec
+--- /dev/null
++++ b/arch/arm/mach-msm/board-q20-awake.c
+@@ -0,0 +1,74 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): never suspend (CONFIG_Q20_STAY_AWAKE).
++ *
++ * Android writes "mem" to /sys/power/state as soon as it holds no wakelock.
++ * On MSM8960 that ends in msm_pm_enter(): a WFI or power collapse of CPU0
++ * with the SPM, the RPM and a TrustZone call involved.  The board has none of
++ * those set up -- the SPM of CPU0 is still programmed by BB10 and the RPM
++ * driver is not initialised -- so the board must not get there.
++ *
++ * A wakelock that is never released does it for Android: the wakeup-count
++ * handshake its suspend service uses then never completes, and autosleep
++ * never triggers.  A bare "echo mem > /sys/power/state" does not look at
++ * wakeup sources, so a PM notifier refuses PM_SUSPEND_PREPARE as well.
++ * The idle loop is not affected (see CONFIG_Q20_NO_WFI).
++ *
++ * Kernel command line:
++ *   q20_suspend=allow		do not take the wakelock
++ */
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/notifier.h>
++#include <linux/string.h>
++#include <linux/suspend.h>
++#include <linux/wakelock.h>
++
++#include <asm/mach-types.h>
++
++static struct wake_lock q20_awake_lock;
++static bool q20_awake_skip;
++
++static int __init q20_suspend_setup(char *p)
++{
++	if (!p)
++		return -EINVAL;
++	if (!strcmp(p, "allow"))
++		q20_awake_skip = true;
++	else if (!strcmp(p, "never"))
++		q20_awake_skip = false;
++	else
++		return -EINVAL;
++	return 0;
++}
++early_param("q20_suspend", q20_suspend_setup);
++
++static int q20_awake_pm_event(struct notifier_block *nb, unsigned long event,
++			      void *unused)
++{
++	if (event != PM_SUSPEND_PREPARE)
++		return NOTIFY_DONE;
++	pr_warn("q20: system suspend refused (CONFIG_Q20_STAY_AWAKE)\n");
++	return NOTIFY_BAD;
++}
++
++static struct notifier_block q20_awake_pm_nb = {
++	.notifier_call = q20_awake_pm_event,
++};
++
++static int __init q20_stay_awake_init(void)
++{
++	if (!machine_is_bb_classic())
++		return 0;
++	if (q20_awake_skip) {
++		pr_warn("q20: q20_suspend=allow: system suspend is not blocked\n");
++		return 0;
++	}
++	wake_lock_init(&q20_awake_lock, WAKE_LOCK_SUSPEND, "q20_no_suspend");
++	wake_lock(&q20_awake_lock);
++	register_pm_notifier(&q20_awake_pm_nb);
++	pr_info("q20: system suspend blocked (wakelock q20_no_suspend)\n");
++	return 0;
++}
++postcore_initcall(q20_stay_awake_init);

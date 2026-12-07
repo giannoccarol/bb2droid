@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright The bb2droid Authors -->
+<!-- android.uid.system: needed to write the properties persist.q20.key.* and for AudioManager.setRingerModeInternal
+     (STATUS_BAR_SERVICE permission). The package installs only if its platform-key signature matches that of the
+     system image (the test key of the same build tree). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.q20.keys"
+    android:sharedUserId="android.uid.system">
+
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+
+    <application
+        android:label="@string/app_name"
+        android:icon="@android:drawable/ic_menu_preferences"
+        android:theme="@android:style/Theme.DeviceDefault.DayNight"
+        android:allowBackup="false">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- q20-keys.sh (root) calls this with cmd activity broadcast. The signature permission keeps other apps
+             from sending it. -->
+        <receiver
+            android:name=".RingerReceiver"
+            android:exported="true"
+            android:permission="android.permission.STATUS_BAR_SERVICE">
+            <intent-filter>
+                <action android:name="org.q20.keys.action.CYCLE_RINGER" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

@@ -1,0 +1,54 @@
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright The bb2droid Authors
+
+  BlackBerry Classic (Q20): device VINTF manifest (base fragment)
+
+  target-level="legacy": the same as the flo, jf and htc trees, which ship 19.1 on a 3.4 kernel
+    (followmsi/android_device_asus_flo@309119c1 manifest.xml). Khalvat-M/device_samsung_msm8974-common@8c8985f3 uses "3".
+  It pairs with PRODUCT_ENFORCE_VINTF_MANIFEST_OVERRIDE := true (device.mk). The 3.4 kernel is in the kernel
+  requirements of no FCM, so the kernel compatibility check cannot be passed.
+
+  Only HALs that "do not install a VINTF fragment themselves" are listed here. The HALs below have modules that install
+  their fragment and are not listed (declaring the same HAL twice is a conflict at assembly):
+    android.hardware.health@2.1-service, android.hardware.security.keymint-service (keymint, secureclock, sharedsecret),
+    android.hardware.gatekeeper@1.0-service.software, android.hardware.usb@1.0-service.basic,
+    android.hardware.wifi@1.0-service.legacy, wpa_supplicant/hostapd, android.hardware.drm@1.4-service.clearkey
+  That those modules bring a fragment is concluded from the flo and klte manifests, which lack these entries while
+  using the services; the assemble_vintf output of a build confirms it.
+
+  Additional per-HAL fragments: manifest_bluetooth.xml, manifest_lights.xml, manifest_vibrator.xml, manifest_sensors.xml
+  (switches in BoardConfig.mk); for graphics, manifest_graphics_sw.xml (BoardConfig.mk).
+-->
+<manifest version="1.0" type="device" target-level="legacy">
+    <!-- configstore: build/make/target/product/base_vendor.mk always includes the service but installs no fragment.
+         Without a declaration hwservicemanager refuses the registration and the service dies with SIGABRT again
+         and again. -->
+    <hal format="hidl">
+        <name>android.hardware.configstore</name>
+        <transport>hwbinder</transport>
+        <version>1.1</version>
+        <interface>
+            <name>ISurfaceFlingerConfigs</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+    <hal format="hidl">
+        <name>android.hardware.audio</name>
+        <transport>hwbinder</transport>
+        <version>6.0</version>
+        <interface>
+            <name>IDevicesFactory</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+    <hal format="hidl">
+        <name>android.hardware.audio.effect</name>
+        <transport>hwbinder</transport>
+        <version>6.0</version>
+        <interface>
+            <name>IEffectsFactory</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+</manifest>

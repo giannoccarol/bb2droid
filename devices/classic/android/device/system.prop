@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): properties that go to /system/build.prop
+# The reference-tree tags are explained at the top of BoardConfig.mk.
+
+# No eBPF (3.4 kernel). The bpfloader and netd patches of LineageOS-UL read this property
+# (android_system_bpf@8a936bb877, android_system_netd@e3c9266d2c). Its default is true, so it must be present.
+# [klte][jf][htc] set it in build.prop, [flo] in init.rc. bpfloader and netd are system-side
+# processes; the same value is in system.prop and vendor.prop (so it survives when only one of the
+# partitions is replaced).
+ro.kernel.ebpf.supported=false
+
+# Binary XML off [flo][htc]. Text XML instead of the ABX of 12L (debugging, compatibility with old tools).
+persist.sys.binary_xml=false
+
+# iorapd and perfetto read-ahead off [htc]. 3.4 lacks the perfetto trace sources.
+ro.iorapd.enable=false
+
+# fdsan only warns [flo]. Old blobs break the fd ownership rules.
+debug.fdsan=warn_once
+
+# ART: dex2oat swap off [flo][htc]
+dalvik.vm.dex2oat-swap=false
+
+# ART: after boot (sys.boot_completed=1), app installs, updates and background dexopt use one dex2oat thread.
+# One core then stays free for the UI even while the Play Store updates all Google apps at once
+# after the first sign-in (seen on the phone: dex2oat32 at 100 %, load average 12). The price is a
+# longer compilation. Boot-time dexopt keeps two threads.
+# installd reads the value every time it starts dex2oat (frameworks/native/cmds/installd/run_dex2oat.cpp),
+# so it can be tried and reverted at once with setprop.
+dalvik.vm.dex2oat-threads=1
+dalvik.vm.boot-dex2oat-threads=2

@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] java: put the module's own header jar first when sharding javac
+
+With javac_shard_size set, each shard sees the rest of the module only
+through the module's turbine header jar, which was appended after the
+dependencies. framework-minus-apex statically links
+audiopolicy-types-aidl-java and spatializer-aidl-java, whose header jars
+carry the AIDL-generated android.media.AudioPatch, AudioPortConfig and
+AudioDevicePort. A shard that uses the framework's own classes of the
+same names but does not contain their sources then resolves the AIDL
+ones:
+
+  frameworks/base/media/java/android/media/HwAudioSource.java:160:
+  error: cannot find symbol  symbol: method sources()
+  location: variable patch of type AudioPatch
+
+Whether this happens depends on where the shard boundary falls. Android
+13 Soong prepends the header jar that holds only the module's own
+classes (java/base.go, "flags.classpath =
+append(classpath{headerJarFileWithoutDepsOrJarjar}, flags.classpath...)").
+Do the same here with the module's turbine jar.
+
+The combined header jar must stay at the end. It also holds the static
+dependencies without jarjar, and moving it to the front makes
+services.core pick android.hardware.contexthub.V1_0 from there while
+V1_2 still comes from framework.jar, where android.hidl.base is renamed:
+
+  ContextHubService.java:139: error: ContextHubServiceCallback is not
+  abstract and does not override abstract method getDebugInfo() in
+  IContexthubCallback
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ java/base.go | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/java/base.go b/java/base.go
+index df70efb..0ead786 100644
+--- a/java/base.go
++++ b/java/base.go
+@@ -984,6 +984,12 @@ func (j *Module) compile(ctx android.ModuleContext, aaptSrcJar android.Path) {
+ 		}
+ 
+ 		if enableSharding {
++			// The classes compiled from this module's own sources go first, so that a class defined in
++			// this module wins over a class of the same name in a dependency, as it does without
++			// sharding. Only the module's own turbine output is moved: the combined header jar also
++			// holds the static dependencies and stays at the end.
++			ownHeaderJar := android.PathForModuleOut(ctx, "turbine", jarName)
++			flags.classpath = append(classpath{ownHeaderJar}, flags.classpath...)
+ 			flags.classpath = append(flags.classpath, headerJarFileWithoutJarjar)
+ 			shardSize := int(*(j.properties.Javac_shard_size))
+ 			var shardSrcs []android.Paths
+-- 
+2.34.1
+

@@ -1,0 +1,763 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: BCM4334 Wi-Fi on SDCC4 for bcmdhd
+
+CONFIG_Q20_WIFI registers SDCC4 (0x121C0000, 4 bit, virtual card detect,
+no regulators) and the bcmdhd_wlan platform device (WL_REG_ON on TLMM 79,
+host wake on TLMM 42 falling edge, MAC address from
+androidboot.wifimacaddr=, country XV/28) from an arch_initcall of its
+own; board-q20.c is not touched.  q20_wifi=off registers nothing.
+
+The board still has no clock driver, RPM or bus fabric.  The file
+provides what SDCC4 needs and nothing more:
+
+ - core_clk and iface_clk for msm_sdcc.4 are an rcg and a branch of
+   clock-local.c set up like sdc4_clk and sdc4_p_clk in clock-8960.c,
+   without a voltage class.  They write SDC4_HCLK_CTL, SDC4_APPS_CLK_MD,
+   SDC4_APPS_CLK_NS and the SDC4 reset register (0x00902880-0x00902890)
+   and nothing else.  400 kHz, 24 MHz and 48 MHz from PLL8; at 48 MHz the
+   register values are the ones read from the device under BB10.
+ - Their parent stands for PLL8: enabling it sets the apps vote
+   (BB_PLL_ENA_SC0 bit 8) if it is clear and never clears it.
+ - There is no bus_clk and no bus vote: the peripheral bus runs on the
+   RPM vote BB10 left.  The AHB branch is switched on once and its status
+   checked before anything is registered; if the bus is not clocked the
+   controller is not registered.
+ - PIO only (no DMA or BAM resource).
+
+SDCC4 is the only SD controller registered.  The device is defined here
+instead of going through msm_add_sdcc(), so the msm_device_sdc* table,
+which contains SDCC1 (eMMC, BB10's storage), stays unreferenced, and the
+option refuses to build with MMC_MSM_SDC1_SUPPORT.
+
+Where the 32 kHz sleep clock of the chip comes from is still unknown; the
+PMIC is not touched.  Hidden for q20_defconfig like Q20_USB.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/Kconfig          |  21 ++
+ arch/arm/mach-msm/Makefile         |   1 +
+ arch/arm/mach-msm/board-q20-wifi.c | 669 +++++++++++++++++++++++++++++++++++++
+ 3 files changed, 691 insertions(+)
+ create mode 100644 arch/arm/mach-msm/board-q20-wifi.c
+
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index 9a3846b..40e457b 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1127,6 +1127,27 @@ config Q20_TLMM
+ 	  tables for the BlackBerry Classic.  Selected by the options that
+ 	  need a GPIO (Q20_WIFI).  See arch/arm/mach-msm/board-q20-tlmm.c.
+ 
++config Q20_WIFI
++	bool "Q20: BCM4334 Wi-Fi on SDCC4 (bcmdhd platform glue)"
++	depends on INITRAMFS_SOURCE=""
++	depends on MMC_MSM && !MMC_MSM_SDC1_SUPPORT && !MMC_MSM_SPS_SUPPORT
++	depends on MSM_GPIOMUX && GPIO_MSM_V2
++	select Q20_TLMM
++	select WIFI_CONTROL_FUNC
++	help
++	  Registers SDCC4 (the only SD controller this board registers) and
++	  the bcmdhd_wlan platform device: WL_REG_ON on TLMM 79, host wake on
++	  TLMM 42, virtual card detect.  Use it with BCMDHD and
++	  BCMDHD_SW_OOB.  The SDC4 clocks are programmed by the board file
++	  itself (no clock driver, no RPM); nothing else in the clock
++	  controller and nothing in the PMIC is touched.  q20_wifi=off on the
++	  command line registers nothing.  See
++	  arch/arm/mach-msm/board-q20-wifi.c.
++
++	  SDCC1 is the eMMC with BB10 on it and must never be driven from
++	  Linux; the option refuses to build with MMC_MSM_SDC1_SUPPORT.
++	  Hidden while the q20_defconfig initramfs is built in, like Q20_USB.
++
+ endif
+ 
+ config MSM_STACKED_MEMORY
+diff --git a/arch/arm/mach-msm/Makefile b/arch/arm/mach-msm/Makefile
+index 4d98228..4195c3b 100644
+--- a/arch/arm/mach-msm/Makefile
++++ b/arch/arm/mach-msm/Makefile
+@@ -338,6 +338,7 @@ obj-$(CONFIG_Q20_USB) += board-q20-usb.o
+ obj-$(CONFIG_Q20_STAY_AWAKE) += board-q20-awake.o
+ obj-$(CONFIG_Q20_TFT_WDT) += board-q20-tft.o
+ obj-$(CONFIG_Q20_TLMM) += board-q20-tlmm.o
++obj-$(CONFIG_Q20_WIFI) += board-q20-wifi.o
+ 
+ CFLAGS_msm_vibrator.o += -Idrivers/staging/android
+ CFLAGS_board-9615.o += -Idrivers/usb/gadget
+diff --git a/arch/arm/mach-msm/board-q20-wifi.c b/arch/arm/mach-msm/board-q20-wifi.c
+new file mode 100644
+index 0000000..1938b27
+--- /dev/null
++++ b/arch/arm/mach-msm/board-q20-wifi.c
+@@ -0,0 +1,669 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20, SQC100-1): BCM4334 Wi-Fi on SDCC4 for bcmdhd
++ * (CONFIG_Q20_WIFI).
++ *
++ * Wiring (as stock BB10 10.3.3.3216 uses it, and registers read on the device):
++ *
++ *   chip        0x4334 rev 3 (B1), package 2, board 0x5de rev P205 (device)
++ *   SDCC4 0x121C0000, 4 bit, 1.8 V I/O     TLMM 83..87 DAT3..0/CMD, 88 CLK
++ *                                          (func 2, 4 mA; stock values)
++ *               Stock programs sdc4_clk for 48 MHz (PLL8, pre-divider 4,
++ *               M/N 1/2) and gates it and the bus clock while idle.
++ *   WL_REG_ON   TLMM 79, output, active high.  200 ms settle time: a
++ *               conservative value, the delay of the stock driver is
++ *               not known.
++ *   host wake   TLMM 42, input, pull-down, reads 0 while idle.  The
++ *               firmware drives it from chip GPIO 4 (NVRAM sd_gpout=4,
++ *               sd_gpval=1, sd_oobonly=1): software out-of-band interrupt,
++ *               so bcmdhd must be built WITHOUT -DHW_OOB
++ *               (CONFIG_BCMDHD_SW_OOB).  Stock takes it on the FALLING
++ *               edge: TLMM direct-connect slot 6 = GPIO 42 with the
++ *               polarity bit clear (active low), GIC interrupt 42 edge
++ *               triggered (registers read on the device).
++ *   supplies    none under host control: stock has no PMIC client for
++ *               WLAN.  VBAT and the 1.8 V I/O rail are on before we run.
++ *   32 kHz LPO  not controlled by the stock WLAN driver either; whatever
++ *               BB10 left running is inherited.  Nothing here touches the
++ *               PMIC (PM8922 GPIO 41/43/44 in particular).
++ *
++ * The board has no clock driver, no RPM and no bus fabric, and this file
++ * does not add them.  What SDCC4 needs is provided here, and only that:
++ *
++ *   GPIO        q20_tlmm_init() (board-q20-tlmm.c): GPIO chip, the TLMM
++ *               summary interrupt for the host wake line, gpiomux.
++ *   clocks      three clocks of this file, looked up by msm_sdcc.4 only:
++ *               core_clk   the SDC4 M/N counter, root and branch
++ *                          (SDC4_APPS_CLK_MD/NS 0x00902888/0x0090288C, reset
++ *                          0x00902890), 400 kHz / 24 MHz / 48 MHz from PLL8
++ *                          with the divider values of clock-8960.c, which
++ *                          are the values read from the device at 48 MHz;
++ *               iface_clk  the SDC4 AHB branch (SDC4_HCLK_CTL 0x00902880);
++ *               their parent stands for PLL8.  Enabling it sets the apps
++ *               vote for PLL8 (BB_PLL_ENA_SC0 bit 8) if that is clear and
++ *               never clears it again: other things BB10 left running
++ *               (USB, see board-q20-usb.c) may live on the same vote.
++ *               No voltage vote (no RPM), no "bus_clk": the peripheral bus
++ *               (DFAB) runs on the vote BB10 left with the RPM.  Before the
++ *               controller is registered the AHB branch is switched on once
++ *               and its status bit checked; if the bus clock is not
++ *               running, nothing is registered.
++ *   bus vote    none (.msm_bus_voting_data is not set).
++ *   data path   PIO: the device has no DMA or BAM resource.
++ *
++ * SDCC4 is the only SD controller this board registers.  The device and
++ * its resources are defined here; msm_add_sdcc() and the msm_device_sdc*
++ * table of devices-8960.c, which could register SDCC1 (eMMC), are not used
++ * and stay unreferenced.
++ *
++ * Card detect is virtual: bcmdhd raises WL_REG_ON and then asks for a
++ * rescan of SDCC4.  The slot therefore must NOT be marked non-removable.
++ *
++ * Kernel command line:
++ *   q20_wifi=off                 register nothing (no GPIO chip either,
++ *                                unless something else asks for it)
++ *   q20_wlan_irq=falling|rising|level   host wake trigger (default falling)
++ *   androidboot.wifimacaddr=xx:xx:xx:xx:xx:xx
++ */
++
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/platform_device.h>
++#include <linux/delay.h>
++#include <linux/clkdev.h>
++#include <linux/io.h>
++#include <linux/sizes.h>
++#include <linux/err.h>
++#include <linux/gpio.h>
++#include <linux/ioport.h>
++#include <linux/irq.h>
++#include <linux/string.h>
++#include <linux/if_ether.h>
++#include <linux/etherdevice.h>
++#include <linux/mmc/host.h>
++#include <linux/wlan_plat.h>
++
++#include <asm/mach-types.h>
++#include <asm/mach/mmc.h>
++#include <mach/board.h>
++#include <mach/gpiomux.h>
++#include <mach/irqs.h>
++#include <mach/msm_iomap.h>
++#include <mach/clk-provider.h>
++
++#include "clock-local.h"
++#include "board-q20-tlmm.h"
++
++#define Q20_GPIO_WLAN_INT	42	/* WLAN_INT_N in the stock table; falling edge */
++#define Q20_GPIO_WLAN_EN	79	/* WL_REG_ON */
++
++#define Q20_WLAN_ON_DELAY_MS	200	/* not measured on stock; see the top comment */
++#define Q20_WLAN_OFF_DELAY_MS	20
++
++/* ---- pins --------------------------------------------------------------- */
++
++/* Stock values, read back on the device with Wi-Fi up (GPIO_CFG 0x04b/0x049). */
++static struct gpiomux_setting q20_sdc4_cmd_data_cfg = {
++	.func = GPIOMUX_FUNC_2,
++	.drv  = GPIOMUX_DRV_4MA,
++	.pull = GPIOMUX_PULL_UP,
++};
++
++static struct gpiomux_setting q20_sdc4_clk_cfg = {
++	.func = GPIOMUX_FUNC_2,
++	.drv  = GPIOMUX_DRV_4MA,
++	.pull = GPIOMUX_PULL_DOWN,
++};
++
++static struct gpiomux_setting q20_wlan_en_cfg = {
++	.func = GPIOMUX_FUNC_GPIO,
++	.drv  = GPIOMUX_DRV_2MA,
++	.pull = GPIOMUX_PULL_NONE,
++	.dir  = GPIOMUX_OUT_LOW,
++};
++
++static struct gpiomux_setting q20_wlan_int_cfg = {
++	.func = GPIOMUX_FUNC_GPIO,
++	.drv  = GPIOMUX_DRV_2MA,
++	.pull = GPIOMUX_PULL_DOWN,
++	.dir  = GPIOMUX_IN,
++};
++
++/*
++ * The same setting is used active and suspended.  Stock never moves these
++ * pins away from the SDC4 function, and the chip keeps its SDIO state while
++ * the host sleeps (MMC_PM_KEEP_POWER).
++ */
++#define Q20_MUX(n, cfg) {					\
++	.gpio = (n),						\
++	.settings = {						\
++		[GPIOMUX_ACTIVE]    = &(cfg),			\
++		[GPIOMUX_SUSPENDED] = &(cfg),			\
++	},							\
++}
++
++static struct msm_gpiomux_config q20_wifi_gpiomux[] __initdata = {
++	Q20_MUX(83, q20_sdc4_cmd_data_cfg),	/* SDC4_DATA_3 */
++	Q20_MUX(84, q20_sdc4_cmd_data_cfg),	/* SDC4_DATA_2 */
++	Q20_MUX(85, q20_sdc4_cmd_data_cfg),	/* SDC4_DATA_1 */
++	Q20_MUX(86, q20_sdc4_cmd_data_cfg),	/* SDC4_DATA_0 */
++	Q20_MUX(87, q20_sdc4_cmd_data_cfg),	/* SDC4_CMD */
++	Q20_MUX(88, q20_sdc4_clk_cfg),		/* SDC4_CLK */
++	Q20_MUX(Q20_GPIO_WLAN_EN, q20_wlan_en_cfg),
++	Q20_MUX(Q20_GPIO_WLAN_INT, q20_wlan_int_cfg),
++};
++
++/* ---- MAC address -------------------------------------------------------- */
++
++/*
++ * The stock NVRAM file only has a placeholder address.  BB10 reads the real
++ * one from its own NVRAM (/dev/nvram) and writes it to the chip at start.
++ * Here the loader passes it on the command line:
++ *	androidboot.wifimacaddr=xx:xx:xx:xx:xx:xx
++ * Without it bcmdhd keeps whatever the firmware reports (the placeholder,
++ * unless the chip OTP has an address).
++ */
++static u8 q20_wlan_mac[ETH_ALEN];
++static bool q20_wlan_mac_valid;
++
++static int __init q20_wlan_mac_setup(char *p)
++{
++	unsigned int b[ETH_ALEN];
++	int i;
++
++	if (sscanf(p, "%2x:%2x:%2x:%2x:%2x:%2x",
++		   &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != ETH_ALEN)
++		return 0;
++	for (i = 0; i < ETH_ALEN; i++)
++		q20_wlan_mac[i] = b[i];
++	q20_wlan_mac_valid = is_valid_ether_addr(q20_wlan_mac);
++	return 0;
++}
++early_param("androidboot.wifimacaddr", q20_wlan_mac_setup);
++
++static int q20_wlan_get_mac_addr(unsigned char *buf)
++{
++	if (!q20_wlan_mac_valid)
++		return -EOPNOTSUPP;	/* bcmdhd falls back to the firmware's address */
++	memcpy(buf, q20_wlan_mac, ETH_ALEN);
++	return 0;
++}
++
++/* ---- power and virtual card detect ------------------------------------- */
++
++static int q20_wlan_power_state;
++
++static int q20_wlan_power(int on)
++{
++	on = !!on;
++	pr_info("q20-wifi: WL_REG_ON %d -> %d\n", q20_wlan_power_state, on);
++	gpio_set_value(Q20_GPIO_WLAN_EN, on);
++	q20_wlan_power_state = on;
++	msleep(on ? Q20_WLAN_ON_DELAY_MS : Q20_WLAN_OFF_DELAY_MS);
++	return 0;
++}
++
++static int q20_wlan_reset(int on)
++{
++	return 0;	/* no separate reset line */
++}
++
++static int q20_wlan_cd;
++static void (*q20_wlan_status_cb)(int card_present, void *dev_id);
++static void *q20_wlan_status_cb_devid;
++
++static int q20_wlan_status_register(void (*callback)(int card_present,
++						      void *dev_id),
++				    void *dev_id)
++{
++	if (q20_wlan_status_cb)
++		return -EAGAIN;
++	q20_wlan_status_cb = callback;
++	q20_wlan_status_cb_devid = dev_id;
++	return 0;
++}
++
++static unsigned int q20_wlan_status(struct device *dev)
++{
++	return q20_wlan_cd;
++}
++
++static int q20_wlan_set_carddetect(int val)
++{
++	q20_wlan_cd = !!val;
++	if (q20_wlan_status_cb)
++		q20_wlan_status_cb(q20_wlan_cd, q20_wlan_status_cb_devid);
++	else
++		pr_warn("q20-wifi: card detect %d but SDCC4 is not registered\n",
++			q20_wlan_cd);
++	return 0;
++}
++
++/* ---- country ------------------------------------------------------------ */
++
++/*
++ * bcmdhd's built-in table maps ISO codes to locale revisions of the Nexus
++ * firmware.  The stock BB10 image runs with ccode=XV regrev=28 from NVRAM
++ * plus 802.11d (the firmware has "wl11d").  Until the stock behaviour for
++ * SIM-derived country codes is read on the device, answer every request
++ * with the NVRAM default so that the regulatory state stays what BB10 used.
++ * Layout must match struct cntry_locales_custom in bcmdhd (wl_iw.h).
++ */
++#define Q20_WLC_CNTRY_BUF_SZ	4
++
++struct q20_cntry_locales_custom {
++	char iso_abbrev[Q20_WLC_CNTRY_BUF_SZ];
++	char custom_locale[Q20_WLC_CNTRY_BUF_SZ];
++	int  custom_locale_rev;
++};
++
++static struct q20_cntry_locales_custom q20_wlan_default_locale = {
++	"", "XV", 28
++};
++
++static void *q20_wlan_get_country_code(char *ccode)
++{
++	return &q20_wlan_default_locale;
++}
++
++/* ---- bcmdhd platform device -------------------------------------------- */
++
++/*
++ * Software OOB, falling edge: what the stock driver uses on this board (see
++ * the top comment) and also what bcmdhd itself picks when it is built
++ * without HW_OOB and the platform gives no flags (bcmsdh_linux.c).  bcmdhd
++ * re-reads the interrupt status after it re-enables the line, so an edge
++ * that arrives while the line is masked is not lost.
++ * The line is low while idle and the NVRAM says the chip drives it high to
++ * signal, so the falling edge is presumably the end of a pulse; this was
++ * not observed.  "q20_wlan_irq=rising" or "q20_wlan_irq=level" (high level)
++ * on the command line switch the trigger without a rebuild.
++ */
++static struct resource q20_wlan_resources[] = {
++	[0] = {
++		.name	= "bcmdhd_wlan_irq",
++		.start	= MSM_GPIO_TO_INT(Q20_GPIO_WLAN_INT),
++		.end	= MSM_GPIO_TO_INT(Q20_GPIO_WLAN_INT),
++		.flags	= IORESOURCE_IRQ | IORESOURCE_IRQ_LOWEDGE |
++			  IORESOURCE_IRQ_SHAREABLE,
++	},
++};
++
++static const char *q20_wlan_irq_name = "falling-edge";
++
++static int __init q20_wlan_irq_setup(char *p)
++{
++	unsigned long trig;
++
++	if (!strcmp(p, "falling")) {
++		trig = IORESOURCE_IRQ_LOWEDGE;
++		q20_wlan_irq_name = "falling-edge";
++	} else if (!strcmp(p, "rising")) {
++		trig = IORESOURCE_IRQ_HIGHEDGE;
++		q20_wlan_irq_name = "rising-edge";
++	} else if (!strcmp(p, "level")) {
++		trig = IORESOURCE_IRQ_HIGHLEVEL;
++		q20_wlan_irq_name = "level-high";
++	} else {
++		pr_warn("q20-wifi: q20_wlan_irq=%s ignored (falling, rising, level)\n",
++			p);
++		return 0;
++	}
++	q20_wlan_resources[0].flags = IORESOURCE_IRQ | trig |
++				      IORESOURCE_IRQ_SHAREABLE;
++	return 0;
++}
++early_param("q20_wlan_irq", q20_wlan_irq_setup);
++
++static struct wifi_platform_data q20_wlan_control = {
++	.set_power		= q20_wlan_power,
++	.set_reset		= q20_wlan_reset,
++	.set_carddetect		= q20_wlan_set_carddetect,
++	.get_mac_addr		= q20_wlan_get_mac_addr,
++	.get_country_code	= q20_wlan_get_country_code,
++};
++
++static struct platform_device q20_wlan_device = {
++	.name		= "bcmdhd_wlan",
++	.id		= 1,
++	.num_resources	= ARRAY_SIZE(q20_wlan_resources),
++	.resource	= q20_wlan_resources,
++	.dev		= {
++		.platform_data = &q20_wlan_control,
++	},
++};
++
++/* ---- SDCC4 -------------------------------------------------------------- */
++
++static struct msm_mmc_gpio q20_sdc4_gpio[] = {
++	{83, "sdc4_dat_3"},
++	{84, "sdc4_dat_2"},
++	{85, "sdc4_dat_1"},
++	{86, "sdc4_dat_0"},
++	{87, "sdc4_cmd"},
++	{88, "sdc4_clk"},
++};
++
++static struct msm_mmc_gpio_data q20_sdc4_gpio_data = {
++	.gpio = q20_sdc4_gpio,
++	.size = ARRAY_SIZE(q20_sdc4_gpio),
++};
++
++static struct msm_mmc_pin_data q20_sdc4_pin_data = {
++	.is_gpio = 1,
++	.gpio_data = &q20_sdc4_gpio_data,
++};
++
++/*
++ * Stock runs the bus at 48 MHz (SDC4 NS/MD registers read on the device);
++ * sdc4_clk itself tops out at 67 MHz.
++ */
++static unsigned int q20_sdc4_sup_clk_rates[] = {
++	400000, 24000000, 48000000
++};
++
++/*
++ * msm_sdcc calls this in place of its regulator code when it powers the slot
++ * up or down.  Without it (vreg_data is NULL) msmsdcc_setup_vreg() returns
++ * -EINVAL, MCI_POWER stays 0 and every request is refused; that is what
++ * SDCC3 did on the device.  Nothing to switch here: the chip is
++ * powered through WL_REG_ON.
++ */
++static u32 q20_sdc4_translate_vdd(struct device *dev, unsigned int vdd)
++{
++	return 0;
++}
++
++static struct mmc_platform_data q20_sdc4_data = {
++	/*
++	 * The I/O rail is 1.8 V.  The mask is the one of the MSM8960 Galaxy
++	 * S III, which has this chip on SDCC4.  The 2.7-2.9 V bits are there
++	 * because Broadcom SDIO cores usually answer CMD5 with the 2.7-3.6 V
++	 * windows only, and the core drops a card it shares no window with
++	 * (not checked on this chip; CAF's own SDC4 data has 1.8 V only).
++	 * No regulator is switched: vreg_data is NULL.
++	 */
++	.ocr_mask	= MMC_VDD_165_195 | MMC_VDD_27_28 | MMC_VDD_28_29,
++	.mmc_bus_width	= MMC_CAP_4_BIT_DATA,
++	.sup_clk_table	= q20_sdc4_sup_clk_rates,
++	.sup_clk_cnt	= ARRAY_SIZE(q20_sdc4_sup_clk_rates),
++	.pin_data	= &q20_sdc4_pin_data,
++	.vreg_data	= NULL,
++	.translate_vdd	= q20_sdc4_translate_vdd,
++	.status		= q20_wlan_status,
++	.register_status_notify = q20_wlan_status_register,
++	/* .nonremovable stays false: see the comment at the top. */
++	/* No .msm_bus_voting_data: no bus fabric is registered on this board. */
++};
++
++/* MSM_SDC4_BASE up to the DML block, and its interrupt (devices-8960.c). */
++#define Q20_SDC4_PHYS		0x121C0000
++#define Q20_SDC4_SIZE		0x800
++
++static struct resource q20_sdc4_resources[] = {
++	{
++		.name	= "core_mem",
++		.start	= Q20_SDC4_PHYS,
++		.end	= Q20_SDC4_PHYS + Q20_SDC4_SIZE - 1,
++		.flags	= IORESOURCE_MEM,
++	},
++	{
++		.name	= "core_irq",
++		.start	= SDC4_IRQ_0,
++		.end	= SDC4_IRQ_0,
++		.flags	= IORESOURCE_IRQ,
++	},
++};
++
++static struct platform_device q20_sdc4_device = {
++	.name		= "msm_sdcc",
++	.id		= 4,
++	.num_resources	= ARRAY_SIZE(q20_sdc4_resources),
++	.resource	= q20_sdc4_resources,
++	.dev		= {
++		.coherent_dma_mask = 0xffffffff,
++		.platform_data = &q20_sdc4_data,
++	},
++};
++
++/* ---- SDC4 clocks -------------------------------------------------------- */
++
++/* Offsets and bits as in clock-8960.c. */
++#define Q20_CC(off)			(MSM_CLK_CTL_BASE + (off))
++#define Q20_SDC4_HCLK_CTL		Q20_CC(0x2880)
++#define Q20_SDC4_APPS_CLK_MD		Q20_CC(0x2888)
++#define Q20_SDC4_APPS_CLK_NS		Q20_CC(0x288C)
++#define Q20_SDC4_RESET			Q20_CC(0x2890)
++#define Q20_CLK_HALT_DFAB_STATE		Q20_CC(0x2FC8)
++#define Q20_BB_PLL8_STATUS		Q20_CC(0x3158)
++#define Q20_BB_PLL_ENA_SC0		Q20_CC(0x34C0)
++#define Q20_PLL8_VOTE			BIT(8)
++#define Q20_PLL8_ACTIVE			BIT(16)
++#define Q20_SDC4_HCLK_EN		BIT(4)
++#define Q20_SDC4_HCLK_HALT		BIT(8)
++#define Q20_PLL8_BB_MUX			3
++
++/*
++ * Stands for PLL8 (384 MHz).  Enable votes for it if the apps vote is not
++ * already there and waits for the PLL to report active.  There is no
++ * disable: the vote is never taken back (see the comment at the top).
++ * Called with interrupts off (clk_enable()), hence the busy wait.
++ */
++static int q20_pll8_enable(struct clk *c)
++{
++	u32 ena = readl_relaxed(Q20_BB_PLL_ENA_SC0);
++	int n;
++
++	if (!(ena & Q20_PLL8_VOTE)) {
++		writel_relaxed(ena | Q20_PLL8_VOTE, Q20_BB_PLL_ENA_SC0);
++		mb();
++		pr_info("q20-wifi: PLL8 had no apps vote (BB_PLL_ENA_SC0 0x%x): voted\n",
++			ena);
++	}
++	for (n = 0; n < 1000; n++) {
++		if (readl_relaxed(Q20_BB_PLL8_STATUS) & Q20_PLL8_ACTIVE)
++			return 0;
++		udelay(1);
++	}
++	pr_err("q20-wifi: PLL8 is not active (status 0x%x)\n",
++	       readl_relaxed(Q20_BB_PLL8_STATUS));
++	return -ETIMEDOUT;
++}
++
++static struct clk_ops q20_pll8_ops = {
++	.enable = q20_pll8_enable,
++};
++
++static struct clk q20_pll8_clk = {
++	.dbg_name = "q20_pll8_clk",
++	.ops = &q20_pll8_ops,
++	.rate = 384000000,
++	CLK_INIT(q20_pll8_clk),
++};
++
++/* F_SDC() of clock-8960.c with the source fixed to PLL8. */
++#define Q20_F_SDC(f, d, m, n) \
++	{ \
++		.freq_hz = f, \
++		.src_clk = &q20_pll8_clk, \
++		.md_val = MD8(16, m, 0, n), \
++		.ns_val = NS(23, 16, n, m, 5, 4, 3, d, 2, 0, Q20_PLL8_BB_MUX), \
++	}
++
++/* 48 MHz gives MD 0x000100FD and NS 0x00FE005B, the values BB10 had. */
++static struct clk_freq_tbl q20_clk_tbl_sdc4[] = {
++	Q20_F_SDC(  400000, 4, 1, 240),
++	Q20_F_SDC(24000000, 4, 1,   4),
++	Q20_F_SDC(48000000, 4, 1,   2),
++	F_END
++};
++
++/* CLK_SDC(sdc4_clk, 4, 3, ...) of clock-8960.c without the voltage class. */
++static struct rcg_clk q20_sdc4_clk = {
++	.b = {
++		.ctl_reg = Q20_SDC4_APPS_CLK_NS,
++		.en_mask = BIT(9),
++		.reset_reg = Q20_SDC4_RESET,
++		.reset_mask = BIT(0),
++		.halt_reg = Q20_CLK_HALT_DFAB_STATE,
++		.halt_bit = 3,
++	},
++	.ns_reg = Q20_SDC4_APPS_CLK_NS,
++	.md_reg = Q20_SDC4_APPS_CLK_MD,
++	.root_en_mask = BIT(11),
++	.ns_mask = (BM(23, 16) | BM(6, 0)),
++	.mnd_en_mask = BIT(8),
++	.set_rate = set_rate_mnd,
++	.freq_tbl = q20_clk_tbl_sdc4,
++	.current_freq = &rcg_dummy_freq,
++	.c = {
++		.dbg_name = "q20_sdc4_clk",
++		.ops = &clk_ops_rcg,
++		CLK_INIT(q20_sdc4_clk.c),
++	},
++};
++
++/* sdc4_p_clk of clock-8960.c without hardware clock gating. */
++static struct branch_clk q20_sdc4_p_clk = {
++	.b = {
++		.ctl_reg = Q20_SDC4_HCLK_CTL,
++		.en_mask = Q20_SDC4_HCLK_EN,
++		.halt_reg = Q20_CLK_HALT_DFAB_STATE,
++		.halt_bit = 8,
++	},
++	.c = {
++		.dbg_name = "q20_sdc4_p_clk",
++		.ops = &clk_ops_branch,
++		CLK_INIT(q20_sdc4_p_clk.c),
++	},
++};
++
++static struct clk_lookup q20_sdc4_clocks[] = {
++	CLK_LOOKUP("core_clk", q20_sdc4_clk.c, "msm_sdcc.4"),
++	CLK_LOOKUP("iface_clk", q20_sdc4_p_clk.c, "msm_sdcc.4"),
++};
++
++/*
++ * SDCC4 sits on the peripheral bus (DFAB), which the RPM clocks on votes
++ * this board cannot make.  Switch the SDC4 AHB branch on for a moment and
++ * look at its status bit: if the bus clock is stopped the branch never
++ * reports running, and the first access to the controller would hang.
++ */
++static bool __init q20_sdc4_bus_alive(void)
++{
++	u32 ctl = readl_relaxed(Q20_SDC4_HCLK_CTL);
++	int n;
++
++	pr_info("q20-wifi: SDC4 clocks as found: HCLK_CTL 0x%x, MD 0x%x, NS 0x%x, PLL8 vote %d, PLL8 active %d\n",
++		ctl, readl_relaxed(Q20_SDC4_APPS_CLK_MD),
++		readl_relaxed(Q20_SDC4_APPS_CLK_NS),
++		!!(readl_relaxed(Q20_BB_PLL_ENA_SC0) & Q20_PLL8_VOTE),
++		!!(readl_relaxed(Q20_BB_PLL8_STATUS) & Q20_PLL8_ACTIVE));
++
++	writel_relaxed(ctl | Q20_SDC4_HCLK_EN, Q20_SDC4_HCLK_CTL);
++	mb();
++	for (n = 0; n < 500; n++) {
++		if (!(readl_relaxed(Q20_CLK_HALT_DFAB_STATE) &
++		      Q20_SDC4_HCLK_HALT))
++			break;
++		udelay(1);
++	}
++	writel_relaxed(ctl, Q20_SDC4_HCLK_CTL);
++	mb();
++	return n < 500;
++}
++
++/* ---- init --------------------------------------------------------------- */
++
++static bool q20_wifi_enabled = true;
++
++static int __init q20_wifi_setup(char *p)
++{
++	if (!p)
++		return -EINVAL;
++	if (!strcmp(p, "off"))
++		q20_wifi_enabled = false;
++	else if (!strcmp(p, "on"))
++		q20_wifi_enabled = true;
++	else
++		return -EINVAL;
++	return 0;
++}
++early_param("q20_wifi", q20_wifi_setup);
++
++/*
++ * arch_initcall: after the msmgpio driver (postcore) and before msm_sdcc
++ * (device) and bcmdhd (late), like q20_usb_init().
++ */
++static int __init q20_wifi_init(void)
++{
++	int rc;
++
++	if (!machine_is_bb_classic())
++		return 0;
++	if (!q20_wifi_enabled) {
++		pr_info("q20-wifi: disabled on the command line\n");
++		return 0;
++	}
++
++	rc = q20_tlmm_init();
++	if (rc) {
++		pr_err("q20-wifi: no GPIO chip (%d), nothing registered\n", rc);
++		return 0;
++	}
++
++	if (!q20_sdc4_bus_alive()) {
++		pr_err("q20-wifi: the SDC4 bus clock does not start (CLK_HALT_DFAB_STATE 0x%x): the peripheral bus is not clocked, nothing registered\n",
++		       readl_relaxed(Q20_CLK_HALT_DFAB_STATE));
++		return 0;
++	}
++
++	msm_gpiomux_install(q20_wifi_gpiomux, ARRAY_SIZE(q20_wifi_gpiomux));
++
++	rc = gpio_request(Q20_GPIO_WLAN_EN, "WL_REG_ON");
++	if (rc) {
++		pr_err("q20-wifi: gpio_request(WL_REG_ON) = %d\n", rc);
++		return 0;
++	}
++	/*
++	 * BB10 may hand over with the chip powered.  Start from a known state:
++	 * low for longer than the chip needs to drop its regulators.
++	 */
++	gpio_direction_output(Q20_GPIO_WLAN_EN, 0);
++	msleep(Q20_WLAN_OFF_DELAY_MS);
++
++	rc = gpio_request(Q20_GPIO_WLAN_INT, "WL_HOST_WAKE");
++	if (rc) {
++		pr_err("q20-wifi: gpio_request(WL_HOST_WAKE) = %d\n", rc);
++		goto err_en;
++	}
++	gpio_direction_input(Q20_GPIO_WLAN_INT);
++
++	clkdev_add_table(q20_sdc4_clocks, ARRAY_SIZE(q20_sdc4_clocks));
++
++	rc = platform_device_register(&q20_sdc4_device);
++	if (rc) {
++		pr_err("q20-wifi: SDCC4 device = %d\n", rc);
++		goto err_int;
++	}
++
++	rc = platform_device_register(&q20_wlan_device);
++	if (rc) {
++		pr_err("q20-wifi: bcmdhd_wlan device = %d\n", rc);
++		return 0;	/* SDCC4 stays registered; nothing will power the chip */
++	}
++
++	pr_info("q20-wifi: SDCC4 + bcmdhd_wlan registered (WL_REG_ON %d, irq gpio %d, %s, MAC %s)\n",
++		Q20_GPIO_WLAN_EN, Q20_GPIO_WLAN_INT,
++		q20_wlan_irq_name,
++		q20_wlan_mac_valid ? "from command line" : "from firmware");
++	return 0;
++
++err_int:
++	gpio_free(Q20_GPIO_WLAN_INT);
++err_en:
++	gpio_free(Q20_GPIO_WLAN_EN);
++	return 0;
++}
++arch_initcall(q20_wifi_init);

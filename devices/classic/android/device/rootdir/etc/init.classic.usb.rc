@@ -1,0 +1,123 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2012 The Android Open Source Project
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): USB configuration (the 3.4 android gadget: /sys/class/android_usb, adb over FunctionFS)
+#
+# Modelled on: followmsi/android_device_asus_flo@309119c1 rootdir/etc/init.flo.usb.rc
+# Assumes: CONFIG_USB_G_ANDROID, FunctionFS inside the android gadget (f_fs, v1 descriptors), the
+# gadget controller ci13xxx_msm (msm_hsusb).
+# adbd: daemon/usb_legacy.cpp of packages/modules/adb (the old FunctionFS path) and the v1
+# descriptor fallback of usb_ffs.cpp are in this source tree. With ro.adb.nonblocking_ffs=0,
+# usb_init() takes that path.
+# VID/PID are Google's shared values (18D1:4EE7 adb, 4EE1 mtp, 4EE2 mtp+adb).
+#
+# The gadget rules for sys.usb.config=none and =adb are not here. AOSP's
+# /system/etc/init/hw/init.usb.rc has the same rules (under sys.usb.configfs=0); having them here
+# too would run them twice and make USB enumerate twice in a row [flo has none either].
+# "functions adb" goes to FunctionFS thanks to f_ffs/aliases below (functions_store in the kernel's
+# android.c).
+#
+# When adbd starts: its service definition is updatable, so it starts only after
+# perform_apex_config in post-fs-data (/system/bin/adbd is not in the image; the override
+# definition of /apex/com.android.adbd/etc/init.rc arrives at that point).
+# Problems before that cannot be seen over adb. The ACM serial shell below is for those.
+#
+
+on init
+    write /sys/class/android_usb/android0/f_rndis/manufacturer BlackBerry
+    write /sys/class/android_usb/android0/f_rndis/vendorID 18D1
+    write /sys/class/android_usb/android0/f_rndis/wceis 1
+
+on boot
+    # ro.serialno comes from androidboot.serialno on the command line. Without it a fixed string is
+    # used (never a number that identifies the phone).
+    write /sys/class/android_usb/android0/iSerial ${ro.serialno:-Q20LINEAGE}
+    write /sys/class/android_usb/android0/iManufacturer ${ro.product.manufacturer}
+    write /sys/class/android_usb/android0/iProduct ${ro.product.model}
+
+on fs
+    mkdir /dev/usb-ffs 0770 shell shell
+    mkdir /dev/usb-ffs/adb 0770 shell shell
+    mount functionfs adb /dev/usb-ffs/adb uid=2000,gid=2000
+    write /sys/class/android_usb/android0/f_ffs/aliases adb
+
+    # The f_fs of 3.4 has no AIO [flo]
+    setprop sys.usb.ffs.aio_compat 1
+    setprop persist.adb.nonblocking_ffs 0
+    setprop ro.adb.nonblocking_ffs 0
+
+on property:sys.usb.config=mtp && property:sys.usb.configfs=0
+    stop adbd
+    write /sys/class/android_usb/android0/enable 0
+    write /sys/class/android_usb/android0/idVendor 18D1
+    write /sys/class/android_usb/android0/idProduct 4EE1
+    write /sys/class/android_usb/android0/functions mtp
+    write /sys/class/android_usb/android0/enable 1
+    setprop sys.usb.state ${sys.usb.config}
+
+on property:sys.usb.config=mtp,adb && property:sys.usb.configfs=0
+    write /sys/class/android_usb/android0/enable 0
+    write /sys/class/android_usb/android0/idVendor 18D1
+    write /sys/class/android_usb/android0/idProduct 4EE2
+    write /sys/class/android_usb/android0/functions mtp,adb
+    write /sys/class/android_usb/android0/enable 1
+    start adbd
+    setprop sys.usb.state ${sys.usb.config}
+
+# rndis (tethering), ptp and midi are out of scope. When needed, take them from the same file of flo.
+
+# ---------------------------------------------------------------------------------------------------
+# ACM serial root shell. Only with androidboot.q20.usb=acm on the command line.
+# ---------------------------------------------------------------------------------------------------
+# Instead of adb, one CDC ACM port is offered with a root shell on it. The gadget configuration is
+# the one of the kernel test initramfs (kernel/msm8960/initramfs in the repository), for which
+# enumeration and the shell are known to work on the phone: 0525:a4a7, bDeviceClass 2,
+# acm_transports=tty.
+# On the host: screen /dev/cu.usbmodem* 115200 (macOS) or screen /dev/ttyACM0 115200 (Linux)
+# It is started straight from the init trigger, so it is alive before /data is mounted and before
+# the APEX setup (adbd starts only after post-fs-data).
+# sys.usb.configfs is set to a value that is neither 0 nor 1, which puts all AOSP gadget rules
+# (=0: android_usb, =1: configfs) to sleep. Otherwise "setprop sys.usb.config
+# ${persist.sys.usb.config}" of the boot trigger would switch the gadget to adb and cut the shell.
+# In this mode adbd does not start and no other USB configuration such as MTP works. For testing only.
+# Security weakening (only when switched on from the command line; userdebug only): an
+# unauthenticated root shell is open on USB.
+service q20-acm-shell /system/bin/sh
+    console ttyGS0
+    disabled
+    user root
+    group root shell log readproc
+    seclabel u:r:su:s0
+    setenv HOSTNAME q20
+
+on init && property:ro.boot.q20.usb=acm
+    setprop sys.usb.configfs 2
+    write /sys/class/android_usb/android0/enable 0
+    write /sys/class/android_usb/android0/idVendor 0525
+    write /sys/class/android_usb/android0/idProduct a4a7
+    write /sys/class/android_usb/android0/bDeviceClass 2
+    write /sys/class/android_usb/android0/bDeviceSubClass 0
+    write /sys/class/android_usb/android0/bDeviceProtocol 0
+    write /sys/class/android_usb/android0/iSerial ${ro.serialno:-Q20LINEAGE}
+    write /sys/class/android_usb/android0/f_acm/acm_transports tty
+    write /sys/class/android_usb/android0/functions acm
+    write /sys/class/android_usb/android0/enable 1
+    wait /dev/ttyGS0 5
+    start q20-acm-shell
+
+# The two actions below exist because, in this mode, the screen turned off and the shell froze
+# around the time a key was pressed.
+#
+# (1) In this mode the framework (UsbDeviceManager) changes sys.usb.config on screen lock and on USB
+#     setting changes and waits for sys.usb.state to take the same value. All gadget rules are
+#     asleep (configfs=2), so nobody answers, every attempt times out and it keeps reverting to
+#     "none". This only gives the answer and leaves the gadget alone. The ACM port stays.
+on property:sys.usb.config=* && property:sys.usb.configfs=2
+    setprop sys.usb.state ${sys.usb.config}
+
+# (2) When the shell ends (a USB re-enumeration hangs the tty up and sh exits), init starts it again
+#     (the default for a service that is not oneshot, at 5-second intervals). A shell stopped with
+#     "stop q20-acm-shell" is not covered by that, so it is started again here.
+on property:init.svc.q20-acm-shell=stopped && property:ro.boot.q20.usb=acm
+    start q20-acm-shell

@@ -1,0 +1,502 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: read the CPUs' clocks and rails, histogram of
+ flip gaps
+
+Android at 60 Hz still feels slow and nothing says how fast the two Kraits
+run: no clock driver is registered, both cores are on whatever BB10 left,
+and the delay loop is calibrated from the timer (13.50 BogoMIPS at any CPU
+rate).  HWUI's own frame statistics stayed at 0 frames for an app that
+scrolled on the panel.
+
+echo cpu > /proc/q20_clk reads, and /proc/q20_clk then prints: the three
+HFPLLs (mode, L, M, N, status), the clock muxes (L2CPMR, the CP15 indirect
+registers 0x4501, 0x5501, 0x0500), the AUX source selects, SAW2 of each
+core (the voltage of PM8921 S5 and S6 as last set through it), the PTE
+efuse word (speed bin, PVS), and the rate of krait0, krait1 and l2 measured
+with the frequency counter (clock-8960.c TEST_CPUL2).  Written: the debug
+registers every measurement writes and GCC_APCS_CLK_DIAG, the debug mux of
+the CPU clocks; all are put back.  No PLL, mux, SAW, PMIC or RPM request.
+The SAW2 blocks, the ACC registers and the efuse word are read here for the
+first time on this board; a read that aborts is an oops (under Android,
+whose init.rc sets panic_on_oops, a panic and a restart), and an XPU that
+guards one may reset the phone.  None of them is mapped without the echo.
+
+/proc/q20_clk also prints the HFPLL and PLL2 registers and the regulator
+words of the RPM's status page (S3 = VDD_DIG, L24 = VDD_MEM, S8, L23); the
+layout is rpm-8960.h's and has not been checked against BlackBerry's RPM.
+
+/sys/devices/platform/q20-fb/flip_hist counts the gaps between flips in
+buckets around the 16.7 ms of 60 Hz, whatever app drew the frame; a write
+clears it.
+
+q20_defconfig and q20_android_defconfig do not
+compile these files.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/board-q20-clkmeas.c | 280 +++++++++++++++++++++++++++++++++-
+ arch/arm/mach-msm/board-q20-display.c |  75 ++++++++-
+ 2 files changed, 352 insertions(+), 3 deletions(-)
+
+diff --git a/arch/arm/mach-msm/board-q20-clkmeas.c b/arch/arm/mach-msm/board-q20-clkmeas.c
+index e25aec8..68a332c 100644
+--- a/arch/arm/mach-msm/board-q20-clkmeas.c
++++ b/arch/arm/mach-msm/board-q20-clkmeas.c
+@@ -27,7 +27,8 @@
+  *   MMCC 0x040001B8 DBG_CFG_REG_LS    the same, slow
+  * Read: GCC 0x00902DCC RINGOSC_STATUS, the configuration registers in the
+  * table at the end of /proc/q20_clk, and the RPM's status page (0x00108000,
+- * the first 0x80 bytes: what the RPM says it gives each bus, in kHz).
++ * the first 0x200 bytes: what the RPM says it gives each bus, in kHz, and
++ * the regulator words).
+  * Measuring makes no request to the RPM (see "One request to the RPM" below for
+  * the one request this file can make, behind its own switch).
+  * Not written by a measurement: PLLTEST_PAD_CFG
+@@ -87,6 +88,26 @@
+  * further request is made until the next boot.  A value above 177780 kHz
+  * is refused: nothing in this file asks for voltage.  0 withdraws the
+  * request (the fabric goes back to 27 MHz / 8).
++ *
++ * The CPUs, read only.
++ *
++ * No clock driver is registered for the two Kraits; they run on whatever
++ * BB10 left.  "echo cpu > /proc/q20_clk" reads the HFPLLs, the L2CPMR muxes
++ * (CP15 indirect registers), the AUX source selects (ACC 0x02088014,
++ * 0x02098014, APCS 0x02011028), SAW2 of each core (0x02089000, 0x02099000:
++ * ID, STS0, STS1, VCTL), the PTE efuse word (QFPROM 0x007000C0), and
++ * measures krait0, krait1 and l2 with the counter above through
++ * GCC_APCS_CLK_DIAG (0x0201101C), which is saved and put back like the
++ * other debug registers.  The ACC, SAW2 and QFPROM words are read here for
++ * the first time on this board: a read that aborts is an oops (the shell
++ * that echoed dies; under Android, whose init.rc sets panic_on_oops, the
++ * kernel panics and restarts), and an XPU that guards one may reset the
++ * phone.  Nothing persistent is touched.  Without "echo cpu" none of them
++ * is mapped.
++ * cat also prints the HFPLL and PLL2 configuration registers (in the
++ * blocks the table above already reads) and the regulator words of the
++ * RPM's status page (rpm-8960.h layout, not checked against BlackBerry's
++ * RPM firmware).
+  */
+ #define pr_fmt(fmt) "q20: clk: " fmt
+ 
+@@ -106,13 +127,14 @@
+ #include <linux/seq_file.h>
+ 
+ #include <asm/mach-types.h>
++#include <mach/msm-krait-l2-accessors.h>
+ 
+ #define Q20_GCC_PHYS		0x00900000
+ #define Q20_GCC_SIZE		0x4000
+ #define Q20_MMCC_PHYS		0x04000000
+ #define Q20_MMCC_SIZE		0x1000
+ #define Q20_RPM_STATUS_PHYS	0x00108000	/* MSM_RPM_PAGE_STATUS, word n = status id n */
+-#define Q20_RPM_STATUS_SIZE	0x80
++#define Q20_RPM_STATUS_SIZE	0x200
+ #define Q20_RPM_SIZE		0x1000		/* with q20_mmfab=: status, control, request, acknowledge */
+ #define Q20_APCS_GCC_PHYS	0x02011000
+ #define Q20_APCS_IPC		0x008
+@@ -502,6 +524,235 @@ out:
+ 
+ /* ---- /proc/q20_clk ----------------------------------------------------------- */
+ 
++/* ---- the CPUs' clocks and supplies as BB10 left them (echo cpu) ---------------- */
++
++#define Q20_APCS_DIAG		0x01C	/* GCC_APCS_CLK_DIAG */
++#define Q20_QFPROM_PTE_PHYS	0x007000C0
++
++static const struct q20_cpu_dom {
++	const char *name;
++	u16 hfpll;		/* in the GCC block */
++	u32 aux_phys, saw_phys, l2cpmr;
++	u8 diag_sel;		/* clock-8960.c TEST_CPUL2() */
++} q20_cpu_dom[3] = {
++	{ "krait0", 0x3200, 0x02088014, 0x02089000, 0x4501, 0 },
++	{ "krait1", 0x3300, 0x02098014, 0x02099000, 0x5501, 1 },
++	{ "l2",     0x3400, 0x02011028, 0,          0x0500, 2 },
++};
++
++static struct {
++	bool ran;
++	u32 mode[3], l[3], m[3], n[3], status[3], aux[3], l2cpmr[3];
++	u32 saw_id[2], saw_sts0[2], saw_sts1[2], saw_vctl[2];
++	u32 pte;
++	int state[3];		/* as q20_clk_sel.state */
++	u32 hz[3], raw_full[3], raw_short[3];
++	unsigned long lpj;
++} q20cpu;
++
++/* noinline: a build check reviews its ioremap under this name. */
++static noinline u32 q20_cpu_peek(u32 phys)
++{
++	void __iomem *p = ioremap(phys & PAGE_MASK, PAGE_SIZE);
++	u32 v;
++
++	if (!p)
++		return 0xdeadbeef;
++	v = readl_relaxed(p + (phys & ~PAGE_MASK));
++	iounmap(p);
++	return v;
++}
++
++/*
++ * measure_clk_set_parent() TEST_TYPE_CPUL2: half the rate comes out of the
++ * mux (an eighth on Krait v3, cpu_is_krait_v3(); this phone's MIDR
++ * 0x511F04D4 is not one of those).  noinline: a build check reviews its
++ * ioremap under this name.
++ */
++static noinline void q20_cpu_measure_locked(void)
++{
++	void __iomem *g = q20clk.gcc, *apcs;
++	const u32 ticks = 0x4000;
++	u32 test, pdm, ring, tcxo, diag;
++	int i;
++
++	apcs = ioremap(Q20_APCS_GCC_PHYS, 0x40);
++	if (!apcs)
++		return;
++	test = readl_relaxed(g + GCC_CLK_TEST);
++	pdm = readl_relaxed(g + GCC_PDM_CLK_NS);
++	ring = readl_relaxed(g + GCC_RINGOSC_NS);
++	tcxo = readl_relaxed(g + GCC_RINGOSC_TCXO_CTL);
++	diag = readl_relaxed(apcs + Q20_APCS_DIAG);
++	pr_info("cpu: saved CLK_TEST 0x%08x PDM_CLK_NS 0x%08x RINGOSC_NS 0x%08x RINGOSC_TCXO_CTL 0x%08x APCS_CLK_DIAG 0x%08x\n",
++		test, pdm, ring, tcxo, diag);
++
++	writel_relaxed(0x2898, g + GCC_PDM_CLK_NS);
++	writel_relaxed(0xA00, g + GCC_RINGOSC_NS);
++	mb();
++	for (i = 0; i < 3; i++) {
++		u64 v;
++
++		writel_relaxed(0x4030400, g + GCC_CLK_TEST);
++		writel_relaxed(0x80 | ((u32)q20_cpu_dom[i].diag_sel << 3), apcs + Q20_APCS_DIAG);
++		mb();
++		udelay(50);
++		q20cpu.hz[i] = 0;
++		if (q20_clk_run(0x1000, &q20cpu.raw_short[i]) ||
++		    q20_clk_run(ticks, &q20cpu.raw_full[i])) {
++			q20cpu.state[i] = 3;
++			break;
++		}
++		if (q20cpu.raw_full[i] == q20cpu.raw_short[i]) {
++			q20cpu.state[i] = 2;
++			continue;
++		}
++		v = ((u64)q20cpu.raw_full[i] * 10 + 15) * 4800000ULL;
++		q20cpu.hz[i] = 2 * (u32)div_u64(v, ticks * 10 + 35);
++		q20cpu.state[i] = 1;
++	}
++	writel_relaxed(diag, apcs + Q20_APCS_DIAG);
++	writel_relaxed(tcxo, g + GCC_RINGOSC_TCXO_CTL);
++	writel_relaxed(ring, g + GCC_RINGOSC_NS);
++	writel_relaxed(pdm, g + GCC_PDM_CLK_NS);
++	writel_relaxed(test, g + GCC_CLK_TEST);
++	mb();
++	pr_info("cpu: restored: CLK_TEST 0x%08x PDM_CLK_NS 0x%08x RINGOSC_NS 0x%08x RINGOSC_TCXO_CTL 0x%08x APCS_CLK_DIAG 0x%08x\n",
++		readl_relaxed(g + GCC_CLK_TEST), readl_relaxed(g + GCC_PDM_CLK_NS),
++		readl_relaxed(g + GCC_RINGOSC_NS), readl_relaxed(g + GCC_RINGOSC_TCXO_CTL),
++		readl_relaxed(apcs + Q20_APCS_DIAG));
++	iounmap(apcs);
++}
++
++/* PM8921 FTSMPS set point as the SAW holds it (saw-regulator.c). */
++static u32 q20_cpu_ftsmps_uv(u32 v)
++{
++	u32 p = v & 0x3F;
++
++	switch (v & 0xC0) {
++	case 0x40: return 350000 + p * 6250;
++	case 0x80: return 700000 + p * 12500;
++	case 0xC0: return 1400000 + p * 50000;
++	}
++	return 0;
++}
++
++/* kHz the registers stand for; 0: the secondary source (PLL8 in acpuclock-8960.c). */
++static u32 q20_cpu_reg_khz(int i)
++{
++	u32 l = q20cpu.l[i] & 0x7F;
++
++	switch (q20cpu.l2cpmr[i] & 3) {
++	case 1: return 27000 * l;
++	case 2: return 13500 * l;
++	}
++	return 0;
++}
++
++static int q20_cpu_read(void)
++{
++	int i;
++
++	if (!q20clk.gcc)
++		return -ENODEV;
++	mutex_lock(&q20clk.lock);
++	for (i = 0; i < 3; i++) {
++		const struct q20_cpu_dom *d = &q20_cpu_dom[i];
++		void __iomem *h = q20clk.gcc + d->hfpll;
++
++		q20cpu.mode[i] = readl_relaxed(h + 0x00);
++		q20cpu.l[i] = readl_relaxed(h + 0x08);
++		q20cpu.m[i] = readl_relaxed(h + 0x0C);
++		q20cpu.n[i] = readl_relaxed(h + 0x10);
++		q20cpu.status[i] = readl_relaxed(h + 0x1C);
++		q20cpu.l2cpmr[i] = get_l2_indirect_reg(d->l2cpmr);
++		pr_info("cpu: %s L2CPMR 0x%08x HFPLL MODE 0x%x L 0x%x M 0x%x N 0x%x STATUS 0x%x: %u kHz by the registers\n",
++			d->name, q20cpu.l2cpmr[i], q20cpu.mode[i], q20cpu.l[i], q20cpu.m[i],
++			q20cpu.n[i], q20cpu.status[i], q20_cpu_reg_khz(i));
++	}
++	for (i = 0; i < 3; i++)
++		q20cpu.aux[i] = q20_cpu_peek(q20_cpu_dom[i].aux_phys);
++	q20cpu.pte = q20_cpu_peek(Q20_QFPROM_PTE_PHYS);
++	pr_info("cpu: AUX_CLK_SEL 0x%x 0x%x 0x%x, PTE efuse 0x%08x\n",
++		q20cpu.aux[0], q20cpu.aux[1], q20cpu.aux[2], q20cpu.pte);
++	for (i = 0; i < 2; i++) {
++		u32 s = q20_cpu_dom[i].saw_phys;
++
++		q20cpu.saw_id[i] = q20_cpu_peek(s + 0x04);
++		q20cpu.saw_sts0[i] = q20_cpu_peek(s + 0x0C);
++		q20cpu.saw_sts1[i] = q20_cpu_peek(s + 0x10);
++		q20cpu.saw_vctl[i] = q20_cpu_peek(s + 0x14);
++		pr_info("cpu: %s SAW2 ID 0x%08x STS0 0x%08x STS1 0x%08x VCTL 0x%08x: %u uV set, %u uV now\n",
++			q20_cpu_dom[i].name, q20cpu.saw_id[i], q20cpu.saw_sts0[i],
++			q20cpu.saw_sts1[i], q20cpu.saw_vctl[i],
++			q20_cpu_ftsmps_uv(q20cpu.saw_vctl[i]), q20_cpu_ftsmps_uv(q20cpu.saw_sts1[i]));
++	}
++	q20cpu.lpj = loops_per_jiffy;
++	q20_cpu_measure_locked();
++	for (i = 0; i < 3; i++)
++		pr_info("cpu: %s measured %s %u Hz (raw %u, short run %u)\n", q20_cpu_dom[i].name,
++			q20cpu.state[i] == 1 ? "ok" : q20cpu.state[i] == 2 ? "OFF" : "NO-REFERENCE",
++			q20cpu.hz[i], q20cpu.raw_full[i], q20cpu.raw_short[i]);
++	q20cpu.ran = true;
++	mutex_unlock(&q20clk.lock);
++	return 0;
++}
++
++/* Called with q20clk.lock held. */
++static void q20_cpu_show(struct seq_file *m)
++{
++	static const char * const st[] = { "-", "ok", "OFF", "NO-REFERENCE" };
++	static const char * const pri[] = {
++		"the secondary source (PLL8, 384 MHz, in acpuclock-8960.c)",
++		"HFPLL", "HFPLL / 2", "?" };
++	u32 bin, pvs;
++	int i;
++
++	if (!q20cpu.ran) {
++		seq_puts(m, "cpu: not read yet (echo cpu > /proc/q20_clk)\n");
++		return;
++	}
++	for (i = 0; i < 3; i++) {
++		const struct q20_cpu_dom *d = &q20_cpu_dom[i];
++
++		seq_printf(m, "cpu %-6s L2CPMR[0x%04x] 0x%08x: primary %u = %s, secondary %u; HFPLL MODE 0x%x L %u M %u N %u STATUS 0x%x; AUX_CLK_SEL 0x%x\n",
++			   d->name, d->l2cpmr, q20cpu.l2cpmr[i], q20cpu.l2cpmr[i] & 3,
++			   pri[q20cpu.l2cpmr[i] & 3], (q20cpu.l2cpmr[i] >> 2) & 3,
++			   q20cpu.mode[i], q20cpu.l[i] & 0x7F, q20cpu.m[i], q20cpu.n[i],
++			   q20cpu.status[i], q20cpu.aux[i]);
++		seq_printf(m, "cpu %-6s by the registers %u kHz; measured %s %u Hz %u.%03u MHz (raw %u/%u)\n",
++			   d->name, q20_cpu_reg_khz(i), st[q20cpu.state[i]], q20cpu.hz[i],
++			   q20cpu.hz[i] / 1000000, (q20cpu.hz[i] / 1000) % 1000,
++			   q20cpu.raw_full[i], q20cpu.raw_short[i]);
++	}
++	for (i = 0; i < 2; i++)
++		seq_printf(m, "cpu %-6s SAW2 0x%08x ID 0x%08x STS0 0x%08x STS1 0x%08x VCTL 0x%08x: PM8921 S%d set to %u uV, now %u uV\n",
++			   q20_cpu_dom[i].name, q20_cpu_dom[i].saw_phys, q20cpu.saw_id[i],
++			   q20cpu.saw_sts0[i], q20cpu.saw_sts1[i], q20cpu.saw_vctl[i], 5 + i,
++			   q20_cpu_ftsmps_uv(q20cpu.saw_vctl[i]), q20_cpu_ftsmps_uv(q20cpu.saw_sts1[i]));
++	bin = q20cpu.pte & 0xF;
++	if (bin == 0xF)
++		bin = (q20cpu.pte >> 4) & 0xF;
++	pvs = (q20cpu.pte >> 10) & 7;
++	if (pvs == 7)
++		pvs = (q20cpu.pte >> 13) & 7;
++	seq_printf(m, "cpu PTE efuse 0x%08x: speed bin %u, PVS %u (0 slow 1 nominal 3 fast; 7 or 15 = not blown)\n",
++		   q20cpu.pte, bin, pvs);
++	seq_printf(m, "cpu loops_per_jiffy %lu (HZ %d)\n", q20cpu.lpj, HZ);
++}
++
++/* rpm-8960.h MSM_RPM_8960_STATUS_ID_PM8921_*: word 0 of a regulator, b22:0 = uV */
++static const struct { u8 id; const char *name, *note; } q20_clk_rpm_vreg[] = {
++	{ 31, "PM8921_S1_0", "" },
++	{ 33, "PM8921_S2_0", "" },
++	{ 35, "PM8921_S3_0", "VDD_DIG: 945000 low, 1050000 nominal, 1150000 high (clock-8960.c)" },
++	{ 37, "PM8921_S4_0", "" },
++	{ 43, "PM8921_S7_0", "" },
++	{ 45, "PM8921_S8_0", "the HFPLLs' supply A, 2050000" },
++	{ 91, "PM8921_L23_0", "the HFPLLs' supply B, 1800000" },
++	{ 93, "PM8921_L24_0", "VDD_MEM: 1050000 or 1150000 (acpuclock-8960.c)" },
++};
++
+ static const struct q20_clk_reg {
+ 	u8 mm;			/* 1: MMCC, 0: GCC */
+ 	u16 off;
+@@ -544,6 +795,19 @@ static const struct q20_clk_reg {
+ 	{ 1, 0x240, "DBG_BUS_VEC_J",	"" },
+ 	{ 1, 0x31C, "MM_PLL1_MODE",	"PLL2, 800 MHz: never written here" },
+ 	{ 1, 0x334, "MM_PLL1_STATUS",	"" },
++	{ 1, 0x320, "MM_PLL1_L_VAL",	"800 MHz from 27 MHz: L 29, M 17, N 27" },
++	{ 1, 0x324, "MM_PLL1_M_VAL",	"" },
++	{ 1, 0x328, "MM_PLL1_N_VAL",	"" },
++	{ 1, 0x32C, "MM_PLL1_CONFIG",	"" },
++	{ 0, 0x3200, "HFPLL0_MODE",	"Krait 0: b0 output b1 !bypass b2 !reset" },
++	{ 0, 0x3208, "HFPLL0_L_VAL",	"x 27 MHz (0x38 = 1512 MHz)" },
++	{ 0, 0x321C, "HFPLL0_STATUS",	"" },
++	{ 0, 0x3300, "HFPLL1_MODE",	"Krait 1" },
++	{ 0, 0x3308, "HFPLL1_L_VAL",	"" },
++	{ 0, 0x331C, "HFPLL1_STATUS",	"" },
++	{ 0, 0x3400, "HFPLL_L2_MODE",	"L2 cache" },
++	{ 0, 0x3408, "HFPLL_L2_L_VAL",	"x 27 MHz (0x32 = 1350 MHz)" },
++	{ 0, 0x341C, "HFPLL_L2_STATUS",	"" },
+ 	{ 0, 0x3140, "BB_PLL8_MODE",	"" },
+ 	{ 0, 0x3144, "BB_PLL8_L_VAL",	"384 MHz from 27 MHz: L 14, M 2, N 9" },
+ 	{ 0, 0x3148, "BB_PLL8_M_VAL",	"" },
+@@ -613,6 +877,14 @@ static int q20_clk_show(struct seq_file *m, void *v)
+ 			   q20_clk_rpm[i].id >= 11 && q20_clk_rpm[i].id <= 18 ?
+ 			   " kHz (RPM status, read only)" : "");
+ 	}
++	for (i = 0; q20clk.rpm && i < ARRAY_SIZE(q20_clk_rpm_vreg); i++) {
++		u32 v = readl_relaxed(q20clk.rpm + q20_clk_rpm_vreg[i].id * 4);
++
++		seq_printf(m, "rpm 0x%08x %-26s 0x%08x  %u uV (b22:0 of the RPM's status word)  %s\n",
++			   Q20_RPM_STATUS_PHYS + q20_clk_rpm_vreg[i].id * 4,
++			   q20_clk_rpm_vreg[i].name, v, v & 0x7FFFFF, q20_clk_rpm_vreg[i].note);
++	}
++	q20_cpu_show(m);
+ 	mutex_unlock(&q20clk.lock);
+ 	return 0;
+ }
+@@ -642,6 +914,10 @@ static ssize_t q20_clk_write(struct file *file, const char __user *buf,
+ 		rc = q20_rpm_mmfab(khz);
+ 		return rc ? rc : count;
+ 	}
++	if (!strcmp(name, "cpu")) {
++		rc = q20_cpu_read();
++		return rc ? rc : count;
++	}
+ 	if (!strcmp(name, "rpmack")) {
+ 		rc = q20_rpm_take_stale_ack();
+ 		return rc ? rc : count;
+diff --git a/arch/arm/mach-msm/board-q20-display.c b/arch/arm/mach-msm/board-q20-display.c
+index 0b05a14..e240add 100644
+--- a/arch/arm/mach-msm/board-q20-display.c
++++ b/arch/arm/mach-msm/board-q20-display.c
+@@ -523,6 +523,11 @@ struct q20fb_flip {
+ 	__u32 reserved;
+ };
+ #define Q20FB_IOC_FLIP		_IOW('Q', 0x22, struct q20fb_flip)
++#define Q20_FLIP_BUCKETS	9
++/* upper edges of the buckets in 0.1 ms; the last bucket is everything above */
++static const u16 q20_fb_flip_edge[Q20_FLIP_BUCKETS - 1] = {
++	130, 155, 180, 210, 290, 370, 540, 1040
++};
+ #define Q20FB_FLIP_SYNC		1
+ #define Q20_SCAN_ORDER		10			/* 4 MiB each */
+ 
+@@ -569,6 +574,9 @@ static struct q20_fb_dev {
+ 	u32 scan_stride;
+ 	bool scan_dirty;	/* RGB1 has to be written before the next frame */
+ 	unsigned int n_flip, n_flip_bad, n_flip_revert;
++	unsigned int flip_hist[Q20_FLIP_BUCKETS];
++	s64 flip_last_ns;
++	u32 flip_gap_max_us;	/* the longest gap below the last bucket */
+ 	atomic_t users;		/* opens of /dev/fb0 from user space */
+ #ifdef CONFIG_ION
+ 	struct ion_client *ion;
+@@ -2462,6 +2470,31 @@ static int q20_fb_scan_lookup(int fd, u32 stride)
+ #endif
+ }
+ 
++/*
++ * The gap between two flips, taken when the frame is handed to the worker
++ * (the frame before it has left by then).  At 60 Hz a frame in time comes
++ * 16.7 ms after the one before; one period missed is 33.3 ms, two are 50.
++ * 104 ms and more is the screen standing still, not a late frame.
++ * Called with q->lock held.
++ */
++static void q20_fb_flip_account(struct q20_fb_dev *q)
++{
++	s64 now = ktime_to_ns(ktime_get());
++	u32 us;
++	int b;
++
++	if (q->flip_last_ns) {
++		us = (u32)min_t(s64, div_s64(now - q->flip_last_ns, 1000), 0x7fffffff);
++		for (b = 0; b < Q20_FLIP_BUCKETS - 1; b++)
++			if (us < (u32)q20_fb_flip_edge[b] * 100)
++				break;
++		q->flip_hist[b]++;
++		if (b < Q20_FLIP_BUCKETS - 1 && us > q->flip_gap_max_us)
++			q->flip_gap_max_us = us;
++	}
++	q->flip_last_ns = now;
++}
++
+ static int q20_fb_flip_ioctl(unsigned long arg)
+ {
+ 	struct q20_fb_dev *q = &q20fb;
+@@ -2498,6 +2531,7 @@ static int q20_fb_flip_ioctl(unsigned long arg)
+ 	q->scan_stride = f.stride;
+ 	q->scan_dirty = true;
+ 	q->n_flip++;
++	q20_fb_flip_account(q);
+ 	q->last_push = jiffies;
+ 	mutex_unlock(&q->lock);
+ 	queue_work(q->push_wq, &q->push_work);
+@@ -2908,6 +2942,44 @@ static ssize_t q20_fb_stats_show(struct device *dev, struct device_attribute *at
+ static DEVICE_ATTR(cmd, S_IWUSR, NULL, q20_fb_cmd_store);
+ static DEVICE_ATTR(stats, S_IRUGO, q20_fb_stats_show, NULL);
+ 
++static ssize_t q20_fb_flip_hist_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct q20_fb_dev *q = &q20fb;
++	unsigned int h[Q20_FLIP_BUCKETS], n = 0, late = 0, max_us;
++	int b;
++
++	mutex_lock(&q->lock);
++	memcpy(h, q->flip_hist, sizeof(h));
++	max_us = q->flip_gap_max_us;
++	mutex_unlock(&q->lock);
++	for (b = 0; b < Q20_FLIP_BUCKETS - 1; b++) {
++		n += h[b];
++		if (b >= 3)
++			late += h[b];
++	}
++	return scnprintf(buf, PAGE_SIZE,
++		"gap_ms    <13 13-15.5 15.5-18   18-21   21-29   29-37   37-54  54-104   >=104\n"
++		"count %7u %7u %7u %7u %7u %7u %7u %7u %7u\n"
++		"moving=%u late=%u (18 ms and more, %u.%u%%) max_us=%u idle_gaps=%u\n",
++		h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8],
++		n, late, n ? late * 100 / n : 0, n ? (late * 1000 / n) % 10 : 0,
++		max_us, h[8]);
++}
++
++static ssize_t q20_fb_flip_hist_store(struct device *dev, struct device_attribute *attr,
++				      const char *buf, size_t count)
++{
++	struct q20_fb_dev *q = &q20fb;
++
++	mutex_lock(&q->lock);
++	memset(q->flip_hist, 0, sizeof(q->flip_hist));
++	q->flip_gap_max_us = 0;
++	q->flip_last_ns = 0;
++	mutex_unlock(&q->lock);
++	return count;
++}
++static DEVICE_ATTR(flip_hist, S_IRUGO | S_IWUSR, q20_fb_flip_hist_show, q20_fb_flip_hist_store);
++
+ /* ---- init ---------------------------------------------------------------------------------- */
+ 
+ static char q20_fb_mode[160] __initdata = "off";
+@@ -2978,7 +3050,8 @@ static int __init q20_fb_init(void)
+ 		return 0;
+ 	}
+ 	if (device_create_file(&q->pdev->dev, &dev_attr_cmd) ||
+-	    device_create_file(&q->pdev->dev, &dev_attr_stats))
++	    device_create_file(&q->pdev->dev, &dev_attr_stats) ||
++	    device_create_file(&q->pdev->dev, &dev_attr_flip_hist))
+ 		pr_err("sysfs files missing\n");
+ 
+ 	/* "external abort on non-linefetch" and "imprecise external abort" */

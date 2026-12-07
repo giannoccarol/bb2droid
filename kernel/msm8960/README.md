@@ -1,0 +1,165 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright The bb2droid Authors -->
+# Kernel (MSM8960, Linux 3.4)
+
+The Linux kernel the loader hands the CPU to. It is not a fork kept in this
+repository but a recipe:
+
+- **Base**: `LineageOS/android_kernel_sony_msm8x60`, commit
+  `e52cfeafb72d86941552af50afeb21407fb96778` (branch `lineage-18.1`, Linux
+  3.4.113), an MSM8960 kernel that already carries the Android back-ports
+  LineageOS needs.
+- **Series**: `patches/*.patch`, applied in order with `git am`. It adds the
+  BlackBerry Classic board (a machine that starts from the state BB10 left the
+  hardware in: no boot loader has set up clocks, rails or pins for Linux),
+  its drivers, and the three configurations below. The kernel is GPL-2.0, and
+  so is each patch.
+
+The handoff enters the kernel the way a boot loader would: the payload jumps
+to the zImage with a boot parameter (ATAG) list that `make-atags.py` builds
+from a boot configuration (`devices/classic/boot/default.json`, or `development.json` next to it).
+
+## Configurations
+
+| defconfig | What it is for |
+|---|---|
+| `q20_defconfig` | The minimal configuration. Only what is needed to prove a handoff: the board, the watchdogs, the RAM console and breadcrumbs, and a built-in first-stage `/init` (`initramfs/q20-init.c`) that logs that user space was reached and then restarts into BB10. No USB, storage, display or radio. |
+| `q20_android_defconfig` | The minimal board plus what Android 12L needs from the kernel, with the USB gadget, the PMIC and TrustZone watchdogs and Wi-Fi. No built-in initramfs: the Android ramdisk comes from the loader as `ATAG_INITRD2`. |
+| `q20_android_test_defconfig` | `q20_android_defconfig` plus every other Classic driver of the series (microSD, display, input, second core, GPU, battery, sensors, Bluetooth UART, …), `/dev/mem`, and a built-in busybox initramfs (`initramfs/test/`) whose `/init` reports to the kernel log and offers a shell on the USB serial gadget. A ramdisk passed by the loader is unpacked over the built-in one. This is the kernel the boot configurations in `devices/classic/boot` are written for. It builds the Adreno 225 microcode into the kernel (see "GPU microcode"). |
+
+A defconfig of the base tree (for example `blue_mint_defconfig`) builds the
+unpatched base commit, which is useful for checking the toolchain.
+
+## Build
+
+Linux 3.4 needs GCC 4.9, and a kernel tree needs a case-sensitive file
+system. Docker provides both: the image `bb2droid-kernel-build` (Ubuntu 16.04
+with `gcc-4.9-arm-linux-gnueabi`, from `Dockerfile`; `BB2DROID_KERNEL_IMAGE`
+names another) and a named volume (`bb2droid-kernel-src` unless
+`BB2DROID_KERNEL_VOLUME` says otherwise) that holds the source and the
+build directories. `build.sh` creates either when missing. The first run
+needs the network (the base commit, and the busybox package for the test
+configuration).
+
+    kernel/msm8960/build.sh q20_defconfig
+    kernel/msm8960/build.sh q20_android_defconfig
+    kernel/msm8960/build.sh q20_android_test_defconfig
+
+`build.sh <defconfig> [make targets]`:
+
+1. fetches the base commit into `/src/kernel` of the volume (shallow);
+2. applies `patches/*.patch` when the defconfig name starts with `q20`
+   (`PATCHES=0|1` forces it), and remembers the tree state so that an
+   unchanged tree is not checked out again;
+3. prepares what the configurations refer to by in-container path: the
+   first-stage `/init` in `/src/q20-initramfs`, the test initramfs in
+   `/src/q20-initramfs-test`, the GPU microcode in `/src/q20-gpu-fw`;
+4. builds in `/src/build/<OUT_NAME>` and copies `zImage`, `Image`, `vmlinux`,
+   `System.map`, `kernel.config`, `build-info.txt` and `build.log` to
+   `out/<OUT_NAME>/` (not committed).
+
+Environment: `JOBS`, `LOG`, `CLEAN=1`, `PATCHES`, `CONFIG_FRAGMENT`,
+`OUT_NAME`, `KERNEL_REPO`, `KERNEL_COMMIT`, `BB2DROID_KERNEL_VOLUME`,
+`BB2DROID_KERNEL_IMAGE`, `GPU_FW_DIR`; the head of `build.sh` explains each.
+
+### Reproducible output
+
+The same base commit, series, configuration and inputs give the same
+`zImage`, byte for byte:
+
+- the builder identity in the kernel banner is fixed by the build script
+  (`KBUILD_BUILD_USER=bb2droid`, `KBUILD_BUILD_HOST=build`), and so is the
+  build number (`KBUILD_BUILD_VERSION=1`);
+- the build time (`KBUILD_BUILD_TIMESTAMP`) is the commit time of the base
+  commit, not the time of the build or of `git am`;
+- files that go into a built-in initramfs or are built in as firmware get
+  that same time as their modification time;
+- the compiler is the distribution's GCC 4.9.3 package, the busybox of the
+  test initramfs is a distribution package pinned by sha256
+  (`initramfs/test/busybox.source`), and the microcode is pinned by sha256
+  (`gpu-fw.sha256`).
+
+`build-info.txt` records the base commit, a hash of the applied series, the
+sha256 of the `zImage`, and the symbol addresses the loader side uses.
+
+## Inputs
+
+| Input | Where it comes from |
+|---|---|
+| Base kernel | fetched by `build.sh` from `KERNEL_REPO` at `KERNEL_COMMIT` |
+| Patch series | `patches/` |
+| Toolchain | the Docker image built from `Dockerfile` |
+| busybox (test configuration only) | downloaded by the build, checked against `initramfs/test/busybox.source` |
+| Adreno 225 microcode (test configuration only) | supplied by you in `local/gpu-firmware`, see below |
+
+### GPU microcode
+
+`q20_android_test_defconfig` names three microcode files in
+`CONFIG_EXTRA_FIRMWARE`. They are not part of this repository. Put them in
+`local/gpu-firmware` at the repository root (or point `GPU_FW_DIR` at another
+folder) and check them:
+
+    kernel/msm8960/check-gpu-fw.sh
+
+The script only compares the files with `gpu-fw.sha256`; it copies and
+downloads nothing. A build of that configuration stops with an error that
+names the folder when the folder is missing, when a file is missing, or when
+a hash differs. The other two configurations do not use the folder.
+
+| File | Where to get it |
+|---|---|
+| `a225_pm4.fw` | The linux-firmware repository, `qcom/a225_pm4.fw`. That file has the sha256 listed in `gpu-fw.sha256`. Redistributable under linux-firmware's Qualcomm licence; this repository carries the texts as `LICENSES/LICENSE.qcom` and `LICENSES/NOTICE.qcom`. |
+| `a225_pfp.fw` | The linux-firmware repository, `qcom/a225_pfp.fw`. Same remarks. |
+| `a225p5_pm4.fw` | **Not in linux-firmware.** It comes with vendor Adreno 2xx graphics driver packages for Android (as `etc/firmware/a225p5_pm4.fw`). Take it from a device or driver package you are entitled to use; it must match `gpu-fw.sha256`. |
+
+A kernel image of this configuration has the three files built in. Do not
+publish such an image without the texts of `LICENSES/LICENSE.qcom` and
+`LICENSES/NOTICE.qcom`, and do not publish it at all while `a225p5_pm4.fw`
+is inside: no licence that allows redistributing that file is known.
+
+## Boot parameters
+
+`make-atags.py` builds and checks the ATAG list (memory banks, command line,
+ramdisk position) for a given kernel build:
+
+    python3 kernel/msm8960/make-atags.py build -c <boot configuration.json> \
+        --build-info out/<name>/build-info.txt --kernel-config out/<name>/kernel.config \
+        --zimage-file out/<name>/zImage -o atags.bin --dump atags.txt
+    python3 kernel/msm8960/make-atags.py parse atags.bin
+
+It refuses lists the kernel or the handoff could not live with, such as
+banks that overlap memory that must survive (preserved memory, the RAM
+console, the park page of the parked core) or a ramdisk on top of the kernel.
+`patch-crumb-addr.py` moves the breadcrumb page address inside a built
+`zImage` without a rebuild, for when the preserved-memory object is not at
+its usual address. The bundle script in `bb10/loader` runs both.
+
+## Checks
+
+None of these needs the phone.
+
+| Command | What it verifies |
+|---|---|
+| `python3 make-atags.py selftest` | the built-in RAM map against `devices/classic/hardware/memory-map.csv`, encode/decode round trips, and that bad lists are refused |
+| `python3 patch-crumb-addr.py selftest` | finding and rewriting the address block on synthetic images, and every refusal |
+| `python3 check-android-config.py [out name]` | a built `kernel.config`/`System.map` has what Android 12L requires, and the parts that must stay off (eMMC host, PMIC core and charger, download-mode cookie, …) are off. Written for `q20_android_defconfig` (the default); the test configuration deliberately differs in two items (`/dev/mem`, the SDCC data mover for the microSD) and is reported as such |
+| `python3 check-image.py [--android [--test]] [out name]` | static safety check of a built kernel before it goes on a phone: forbidden symbols and addresses are unreferenced, the breadcrumb and RAM-console addresses stay inside their window, the breadcrumb machine code writes nowhere else (emulated), and every sensitive call reachable from the board code is on a reviewed list. No option for `q20_defconfig`, `--android` for `q20_android_defconfig`, `--android --test` for `q20_android_test_defconfig` |
+| `python3 tz-proto-test.py` | the data formats of the TrustZone watchdog pet driver agree with the payload and the loader (`bb10/payload`, `bb10/loader`); needs a host C compiler |
+| `python3 smp-entry-test.py [out dir]` | the second core's entry code of a built test-configuration kernel, run under the Unicorn emulator (needs the `unicorn` Python package) |
+| `initramfs/test/sim-init.py` | the `/init` of the test initramfs, run with the real busybox inside the build image against fake sysfs files; the command is at the top of the file |
+
+`tz-proto-test.py` and `smp-entry-test.py` read kernel files that exist only
+in the series; `series_files.py` rebuilds them from `patches/` into
+`out/work/`.
+
+## Files
+
+| File | |
+|---|---|
+| `build.sh`, `container-build.sh`, `Dockerfile` | the build (host side, in-container side, image) |
+| `patches/` | the series |
+| `initramfs/q20-init.c`, `initramfs/initramfs.list.in` | first-stage `/init` of `q20_defconfig` (no libc) and its file list |
+| `initramfs/test/` | `/init` of the test configuration, its file list, the busybox pin, the simulation |
+| `gpu-fw.sha256`, `check-gpu-fw.sh` | microcode hashes and the verifier |
+| `make-atags.py`, `patch-crumb-addr.py` | boot parameter list; breadcrumb address in a built image |
+| `check-*.py`, `*-test.py`, `tz-proto-test.c`, `series_files.py` | the checks above |

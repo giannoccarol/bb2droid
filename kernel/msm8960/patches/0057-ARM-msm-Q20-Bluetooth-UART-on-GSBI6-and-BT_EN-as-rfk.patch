@@ -1,0 +1,925 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: Bluetooth UART on GSBI6 and BT_EN as rfkill
+
+The BCM4334 that gives the board its Wi-Fi also has the Bluetooth core,
+on its own UART: GSBI6 UARTDM, TLMM 26-29 (TX, RX, CTS, RFR) on
+function 2, BT_REG_ON on TLMM 80, BT_WAKE on 38 and HOST_WAKE on 15.
+BB10 leaves all of it off when Bluetooth is off: the pins on function 0,
+every GSBI6 clock register at 0 and BT_EN low.
+
+q20_bt=on[,wake=high|low][,en_ms=<ms>][,line=<n>] (board-q20-bt.c, off
+by default: nothing is read or written then):
+- registers GSBI6 UARTDM (0x16540000, IRQ SPI 156) with
+  msm_serial_hs_lite as /dev/ttyHSL1, with GSBI6_CTRL checked first
+  (read with the bus clock on for that moment; idle or a UART only) and
+  GSBI6_RESET released if found set;
+- the UART clock comes from the clock-8960.c table (PLL8, M/N), through
+  clocks of this file looked up by msm_serial_hsl.1 only; the driver sets
+  the rate to 0 when the tty is closed, so MD and NS go back to 0;
+- TLMM 26-29 on function 2 through gpiomux (no pull, 2 mA: BB10's UART
+  pin setting), BT_WAKE (active high) driven high for good (no LPM yet),
+  BT_EN low at boot and offered as the rfkill switch "bcm4334"
+  (bluetooth), blocked and persistent, so it stays low until user space
+  unblocks it; unblocking does what BB10's Bluetooth driver does: BT_EN low for
+  at least 50 ms, high, then the chip's RTS (TLMM 28) polled every
+  millisecond until it is low, at most en_ms (1000);
+- /proc/q20_bt (root) shows what BB10 left and the state now.
+
+msm_serial_hs_lite stops at 460800 baud (7.3728 MHz and the CSR
+divider).  With CONFIG_Q20_BT only, rates above that up to 4 Mbaud set
+the UART clock to 16 x the rate and the divider to one; clk_set_rate()
+takes a mutex, so it is called before the port lock.  Rates above
+2 Mbaud need VDD_DIG at NOMINAL, which has no client here and runs on the
+corner BB10 left (SDC4 at 48 MHz needs the same and runs).
+
+The kernel Bluetooth stack is not enabled: Android's libbt-vendor talks
+H4 over the tty and powers the chip through rfkill.
+
+q20_defconfig and q20_android_defconfig do not
+see the option.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/configs/q20_android_test_defconfig |   3 +
+ arch/arm/mach-msm/Kconfig                   |  15 +
+ arch/arm/mach-msm/Makefile                  |   1 +
+ arch/arm/mach-msm/board-q20-bt.c            | 742 ++++++++++++++++++++++++++++
+ drivers/tty/serial/msm_serial_hs_lite.c     |  47 ++
+ 5 files changed, 808 insertions(+)
+ create mode 100644 arch/arm/mach-msm/board-q20-bt.c
+
+diff --git a/arch/arm/configs/q20_android_test_defconfig b/arch/arm/configs/q20_android_test_defconfig
+index ac7ad35..359cc84 100644
+--- a/arch/arm/configs/q20_android_test_defconfig
++++ b/arch/arm/configs/q20_android_test_defconfig
+@@ -437,3 +437,6 @@ CONFIG_SPS=y
+ CONFIG_MMC_MSM_SPS_SUPPORT=y
+ CONFIG_Q20_VIB=y
+ CONFIG_Q20_SENSORS=y
++CONFIG_SERIAL_MSM_HSL=y
++CONFIG_RFKILL=y
++CONFIG_Q20_BT=y
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index 99c32d4..aba5d94 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1383,6 +1383,21 @@ config Q20_SENSORS
+ 	  poll_delay; a chip measures only while enabled.  Off by default.
+ 	  Visible only with the test initramfs built in.
+ 
++config Q20_BT
++	bool "Q20: BCM4334 Bluetooth UART on GSBI6, BT_EN as rfkill"
++	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on MACH_BB_CLASSIC && SERIAL_MSM_HSL=y && RFKILL=y
++	select Q20_TLMM
++	help
++	  Builds board-q20-bt.c.  With q20_bt=on on the command line:
++	  GSBI6 UARTDM (0x16540000) as /dev/ttyHSL1 through
++	  msm_serial_hs_lite, TLMM 26-29 on the UART function, the GSBI6
++	  UART clock from PLL8 (up to 4 Mbaud: 16 x the rate above 460800,
++	  a Q20 part of msm_serial_hs_lite.c), BT_WAKE (TLMM 38) held at its
++	  asserted level, and BT_EN (TLMM 80) as the rfkill switch
++	  "bcm4334", blocked at boot.  State in /proc/q20_bt.  Off by
++	  default.  Visible only with the test initramfs built in.
++
+ endif
+ 
+ config MSM_STACKED_MEMORY
+diff --git a/arch/arm/mach-msm/Makefile b/arch/arm/mach-msm/Makefile
+index 9cea1f4..f87adf8 100644
+--- a/arch/arm/mach-msm/Makefile
++++ b/arch/arm/mach-msm/Makefile
+@@ -354,6 +354,7 @@ obj-$(CONFIG_Q20_USB_WATCH) += board-q20-usbwatch.o
+ obj-$(CONFIG_Q20_BATT) += board-q20-batt.o
+ obj-$(CONFIG_Q20_VIB) += board-q20-vib.o
+ obj-$(CONFIG_Q20_SENSORS) += board-q20-sensors.o board-q20-sensor-chips.o
++obj-$(CONFIG_Q20_BT) += board-q20-bt.o
+ 
+ CFLAGS_msm_vibrator.o += -Idrivers/staging/android
+ CFLAGS_board-9615.o += -Idrivers/usb/gadget
+diff --git a/arch/arm/mach-msm/board-q20-bt.c b/arch/arm/mach-msm/board-q20-bt.c
+new file mode 100644
+index 0000000..26dd02b
+--- /dev/null
++++ b/arch/arm/mach-msm/board-q20-bt.c
+@@ -0,0 +1,742 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): Bluetooth half of the BCM4334 on GSBI6 UARTDM,
++ * BT_EN as an rfkill switch (CONFIG_Q20_BT).
++ *
++ *   q20_bt=off   (default) nothing is read or written
++ *   q20_bt=on[,wake=high|low][,en_ms=<ms>][,line=<0-2>]
++ *       register GSBI6 UARTDM with msm_serial_hs_lite as /dev/ttyHSL<line>
++ *       (default 1), put TLMM 26-29 on the UART function, drive BT_WAKE to
++ *       its asserted level (default high) and offer BT_EN as the rfkill
++ *       switch "bcm4334" (type bluetooth, blocked at boot).  Unblocking
++ *       raises BT_EN (after at least 50 ms low) and waits for the chip's
++ *       RTS, at most en_ms (default 1000, 10-5000), before it returns.
++ *       The chip comes up in its ROM at 115200 baud, 8N1, RTS/CTS.
++ *       Downloading the .hcd, raising the baud rate and everything else is
++ *       user space (libbt-vendor, or an HCI tool in the test shell).
++ *
++ * Results: /proc/q20_bt (root, read only).
++ *
++ * 1. UART.  GSBI6: GSBI 0x16500000, UARTDM 0x16540000, IRQ SPI 156.  BB10
++ *    opens the port at 115200 baud and then runs the chip at 3.6864
++ *    Mbaud.  Pins TLMM 26 TX, 27 RX, 28 CTS, 29 RFR on function 2.  With
++ *    Bluetooth off BB10 leaves them on function 0 (read on the device:
++ *    CFG26-29 = 0x0, 0x2, 0x0, 0x0), so they are set here.  The drive and
++ *    pull are the ones BB10 configures (no pull, 2 mA).
++ * 2. Clocks.  BB10 leaves every GSBI6 clock register at 0 with Bluetooth off
++ *    (HCLK_CTL 0x2A60, UART MD 0x2A70, NS 0x2A74; halt bits 18 and 19 of
++ *    CLK_HALT_CFPB_STATEB 0x2FD0 set).  The UART clock is programmed from
++ *    the clock-8960.c table (PLL8 with M/N) by msm_serial_hs_lite through
++ *    the clocks of this file: 7.3728 MHz up to 460800 baud as the driver
++ *    always did, 16 x the rate above that (q20 part of the driver, the CSR
++ *    divider is then 1).  When the tty is closed the driver sets the rate to
++ *    0 (set_uart_clk_zero): MD and the NS rate fields go back to 0, the
++ *    values BB10 left.  Rates above 32 MHz (above 2 Mbaud) need VDD_DIG at
++ *    NOMINAL in clock-8960.c; there is no RPM client here, so they run on
++ *    the corner BB10 left (SDC4 at 48 MHz has the same requirement and runs
++ *    under the Wi-Fi driver).  GSBI6_RESET 0x2A7C bit 0 is cleared if found
++ *    set (logged); nothing else of the reset is touched.
++ * 3. Power (as BB10's Bluetooth driver does it).  BT_EN (BT_REG_ON) TLMM 80,
++ *    active high, pull-down: low at boot (the chip held in reset, as BB10
++ *    leaves it with Bluetooth off), high while the rfkill switch is
++ *    unblocked.  BT_WAKE (host to chip) TLMM 38, active high: driven high
++ *    for good, so the chip never sleeps on its account (no low power mode yet).
++ *    HOST_WAKE (chip to host) TLMM 15, active high: only its level is read,
++ *    for /proc/q20_bt; its configuration is not touched.
++ *
++ * Shared with Wi-Fi (board-q20-wifi.c): VBAT, VDDIO and the 32 kHz LPO.
++ * Only WL_REG_ON (79) and BT_REG_ON (80) are separate, so this file never
++ * touches TLMM 79 or SDCC4.  Nothing here writes a PMIC register, a
++ * regulator, the RPM, IMEM, SDCC1, a boot or calibration area, or any TLMM
++ * pin other than 26-29, 38 and 80.  The GSBI6 registers themselves are read
++ * only with the GSBI6 bus clock on.  Visible only with the test initramfs
++ * built in.
++ */
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/module.h>
++#include <linux/device.h>
++#include <linux/platform_device.h>
++#include <linux/delay.h>
++#include <linux/clkdev.h>
++#include <linux/io.h>
++#include <linux/err.h>
++#include <linux/gpio.h>
++#include <linux/string.h>
++#include <linux/mutex.h>
++#include <linux/jiffies.h>
++#include <linux/ktime.h>
++#include <linux/hrtimer.h>
++#include <linux/rfkill.h>
++#include <linux/proc_fs.h>
++#include <linux/seq_file.h>
++
++#include <asm/mach-types.h>
++#include <mach/board.h>
++#include <mach/irqs.h>
++#include <mach/msm_iomap.h>
++#include <mach/gpiomux.h>
++#include <mach/clk-provider.h>
++#include <mach/msm_serial_hs_lite.h>
++
++#include "clock-local.h"
++#include "board-q20-tlmm.h"
++
++/* ======================================================================== */
++/* Command line                                                             */
++/* ======================================================================== */
++
++static bool q20bt_on, q20bt_wake_high = true;
++static int q20bt_en_ms = 1000;
++static int q20bt_line = 1;
++
++static int __init q20bt_setup(char *p)
++{
++	char buf[64], *s, *w;
++	int v;
++
++	if (!p)
++		return -EINVAL;
++	strlcpy(buf, p, sizeof(buf));
++	s = buf;
++	w = strsep(&s, ",");
++	if (!strcmp(w, "off")) {
++		q20bt_on = false;
++		return 0;
++	}
++	if (strcmp(w, "on")) {
++		pr_warn("q20: bt: q20_bt=%s ignored: off or on[,wake=high|low][,en_ms=<ms>][,line=<n>]\n", p);
++		return 0;
++	}
++	q20bt_on = true;
++	while ((w = strsep(&s, ",")) != NULL) {
++		if (!strcmp(w, "wake=high"))
++			q20bt_wake_high = true;
++		else if (!strcmp(w, "wake=low"))
++			q20bt_wake_high = false;
++		else if (!strncmp(w, "en_ms=", 6) && !kstrtoint(w + 6, 10, &v) &&
++			 v >= 10 && v <= 5000)
++			q20bt_en_ms = v;
++		else if (!strncmp(w, "line=", 5) && !kstrtoint(w + 5, 10, &v) &&
++			 v >= 0 && v <= 2)
++			q20bt_line = v;
++		else
++			pr_warn("q20: bt: q20_bt word '%s' ignored\n", w);
++	}
++	return 0;
++}
++early_param("q20_bt", q20bt_setup);
++
++static DEFINE_MUTEX(q20bt_lock);	/* BT_EN and the counters */
++
++/* ======================================================================== */
++/* Registers                                                                */
++/* ======================================================================== */
++
++#define Q20BT_GSBI		6
++#define Q20BT_GSBI_PHYS		0x16500000
++#define Q20BT_UARTDM_PHYS	(Q20BT_GSBI_PHYS + 0x40000)	/* 0x16540000 */
++#define Q20BT_CC(off)		(MSM_CLK_CTL_BASE + (off))
++#define Q20BT_HCLK_CTL		Q20BT_CC(0x29C0 + 0x20 * (Q20BT_GSBI - 1))	/* 0x2A60 */
++#define Q20BT_UART_MD		Q20BT_CC(0x29D0 + 0x20 * (Q20BT_GSBI - 1))	/* 0x2A70 */
++#define Q20BT_UART_NS		Q20BT_CC(0x29D4 + 0x20 * (Q20BT_GSBI - 1))	/* 0x2A74 */
++#define Q20BT_GSBI_RESET	Q20BT_CC(0x29DC + 0x20 * (Q20BT_GSBI - 1))	/* 0x2A7C */
++#define Q20BT_HALT_CFPB_B	Q20BT_CC(0x2FD0)
++#define Q20BT_UART_HALT_BIT	18	/* clock-8960.c gsbi6_uart_clk */
++#define Q20BT_P_HALT_BIT	19	/* clock-8960.c gsbi6_p_clk */
++#define Q20BT_BB_PLL8_STATUS	Q20BT_CC(0x3158)
++#define Q20BT_BB_PLL_ENA_SC0	Q20BT_CC(0x34C0)
++#define Q20BT_PLL8_VOTE		BIT(8)
++#define Q20BT_PLL8_ACTIVE	BIT(16)
++#define Q20BT_HCLK_EN		BIT(4)
++#define Q20BT_GPIO_CFG(n)	(MSM_TLMM_BASE + 0x1000 + 0x10 * (n))
++#define Q20BT_GPIO_IO(n)	(MSM_TLMM_BASE + 0x1004 + 0x10 * (n))
++
++#define Q20BT_TX		26
++#define Q20BT_RX		27
++#define Q20BT_CTS		28
++#define Q20BT_RFR		29
++#define Q20BT_HOST_WAKE		15	/* chip to host; read only */
++#define Q20BT_WAKE		38	/* host to chip */
++#define Q20BT_EN		80	/* BT_REG_ON, active high */
++
++static const int q20bt_pins[] = {
++	Q20BT_TX, Q20BT_RX, Q20BT_CTS, Q20BT_RFR,
++	Q20BT_HOST_WAKE, Q20BT_WAKE, Q20BT_EN,
++};
++static const char *const q20bt_pin_names[] = {
++	"TX", "RX", "CTS", "RFR", "HOST_WAKE", "BT_WAKE", "BT_EN",
++};
++
++/* ======================================================================== */
++/* Clocks (as board-q20-sensors.c does for GSBI12)                          */
++/* ======================================================================== */
++
++static int q20bt_pll8_enable(struct clk *c)
++{
++	u32 ena = readl_relaxed(Q20BT_BB_PLL_ENA_SC0);
++	int n;
++
++	if (!(ena & Q20BT_PLL8_VOTE)) {
++		writel_relaxed(ena | Q20BT_PLL8_VOTE, Q20BT_BB_PLL_ENA_SC0);
++		mb();
++		pr_info("q20: bt: PLL8 had no apps vote (BB_PLL_ENA_SC0 0x%x): voted\n",
++			ena);
++	}
++	for (n = 0; n < 1000; n++) {
++		if (readl_relaxed(Q20BT_BB_PLL8_STATUS) & Q20BT_PLL8_ACTIVE)
++			return 0;
++		udelay(1);
++	}
++	pr_err("q20: bt: PLL8 is not active (status 0x%x)\n",
++	       readl_relaxed(Q20BT_BB_PLL8_STATUS));
++	return -ETIMEDOUT;
++}
++
++static struct clk_ops q20bt_pll8_ops = {
++	.enable = q20bt_pll8_enable,
++};
++
++static struct clk q20bt_pll8_clk = {
++	.dbg_name = "q20bt_pll8_clk",
++	.ops = &q20bt_pll8_ops,
++	.rate = 384000000,
++	CLK_INIT(q20bt_pll8_clk),
++};
++
++/* Source 0 of the GSBI UART mux: no clock.  Used for the 0 Hz entry. */
++static struct clk_ops q20bt_gnd_ops;
++
++static struct clk q20bt_gnd_clk = {
++	.dbg_name = "q20bt_gnd_clk",
++	.ops = &q20bt_gnd_ops,
++	CLK_INIT(q20bt_gnd_clk),
++};
++
++/*
++ * clock-8960.c selects source 5 (gnd_to_bb_mux) for 0 Hz.  This file selects
++ * 0, so that with the root off the NS register goes back to 0x00000000,
++ * what BB10 leaves with Bluetooth off.  The root is disabled either way.
++ */
++#define Q20BT_SRC_GND	0
++#define Q20BT_SRC_PLL8	3	/* clock-8960.c pll8_to_bb_mux */
++
++/* clock-8960.c F_GSBI_UART() and clk_tbl_gsbi_uart[], with this file's sources. */
++#define Q20BT_F(f, s, d, m, n) \
++	{ \
++		.freq_hz = f, \
++		.src_clk = &q20bt_##s##_clk, \
++		.md_val = MD16(m, n), \
++		.ns_val = NS(31, 16, n, m, 5, 4, 3, d, 2, 0, Q20BT_SRC_##s), \
++	}
++
++#define Q20BT_SRC_gnd	Q20BT_SRC_GND
++#define Q20BT_SRC_pll8	Q20BT_SRC_PLL8
++
++static struct clk_freq_tbl q20bt_clk_tbl_uart[] = {
++	Q20BT_F(       0, gnd,  1,  0,   0),
++	Q20BT_F( 1843200, pll8, 2,  6, 625),
++	Q20BT_F( 3686400, pll8, 2, 12, 625),
++	Q20BT_F( 7372800, pll8, 2, 24, 625),	/* up to 460800 baud */
++	Q20BT_F(14745600, pll8, 2, 48, 625),	/* 921600 */
++	Q20BT_F(16000000, pll8, 4,  1,   6),	/* 1000000 */
++	Q20BT_F(24000000, pll8, 4,  1,   4),	/* 1500000 */
++	Q20BT_F(32000000, pll8, 4,  1,   3),	/* 2000000 */
++	Q20BT_F(40000000, pll8, 1,  5,  48),	/* 2500000, VDD_DIG NOMINAL from here */
++	Q20BT_F(46400000, pll8, 1, 29, 240),	/* 2900000 */
++	Q20BT_F(48000000, pll8, 4,  1,   2),	/* 3000000 */
++	Q20BT_F(51200000, pll8, 1,  2,  15),	/* 3200000 */
++	Q20BT_F(56000000, pll8, 1,  7,  48),	/* 3500000 */
++	Q20BT_F(58982400, pll8, 1, 96, 625),	/* 3686400, BB10's rate */
++	Q20BT_F(64000000, pll8, 2,  1,   3),	/* 4000000 */
++	F_END
++};
++
++static struct rcg_clk q20bt_uart_clk = {
++	.b = {
++		.ctl_reg = Q20BT_UART_NS,
++		.en_mask = BIT(9),
++		.reset_reg = Q20BT_GSBI_RESET,
++		.reset_mask = BIT(0),
++		.halt_reg = Q20BT_HALT_CFPB_B,
++		.halt_bit = Q20BT_UART_HALT_BIT,
++	},
++	.ns_reg = Q20BT_UART_NS,
++	.md_reg = Q20BT_UART_MD,
++	.root_en_mask = BIT(11),
++	.ns_mask = (BM(31, 16) | BM(6, 0)),
++	.mnd_en_mask = BIT(8),
++	.set_rate = set_rate_mnd,
++	.freq_tbl = q20bt_clk_tbl_uart,
++	.current_freq = &rcg_dummy_freq,
++	.c = {
++		.dbg_name = "q20bt_gsbi6_uart_clk",
++		.ops = &clk_ops_rcg,
++		CLK_INIT(q20bt_uart_clk.c),
++	},
++};
++
++static struct branch_clk q20bt_p_clk = {
++	.b = {
++		.ctl_reg = Q20BT_HCLK_CTL,
++		.en_mask = Q20BT_HCLK_EN,
++		.halt_reg = Q20BT_HALT_CFPB_B,
++		.halt_bit = Q20BT_P_HALT_BIT,
++	},
++	.c = {
++		.dbg_name = "q20bt_gsbi6_p_clk",
++		.ops = &clk_ops_branch,
++		CLK_INIT(q20bt_p_clk.c),
++	},
++};
++
++static char q20bt_dev_name[24] = "msm_serial_hsl.1";
++
++static struct clk_lookup q20bt_lookups[] = {
++	CLK_LOOKUP("core_clk", q20bt_uart_clk.c, q20bt_dev_name),
++	CLK_LOOKUP("iface_clk", q20bt_p_clk.c, q20bt_dev_name),
++};
++
++/* ======================================================================== */
++/* UART device                                                              */
++/* ======================================================================== */
++
++static struct resource q20bt_uart_resources[] = {
++	{
++		.name	= "uartdm_resource",
++		.start	= Q20BT_UARTDM_PHYS,
++		.end	= Q20BT_UARTDM_PHYS + PAGE_SIZE - 1,
++		.flags	= IORESOURCE_MEM,
++	},
++	{
++		.start	= GSBI6_UARTDM_IRQ,
++		.end	= GSBI6_UARTDM_IRQ,
++		.flags	= IORESOURCE_IRQ,
++	},
++	{
++		.name	= "gsbi_resource",
++		.start	= Q20BT_GSBI_PHYS,
++		.end	= Q20BT_GSBI_PHYS + 4 - 1,
++		.flags	= IORESOURCE_MEM,
++	},
++};
++
++/*
++ * config_gpio 0: the pins are set up here (gpiomux), not by gpio_request()
++ * in the driver.  set_uart_clk_zero: rate 0 when the tty is closed.
++ */
++static struct msm_serial_hslite_platform_data q20bt_uart_pdata = {
++	.config_gpio = 0,
++	.set_uart_clk_zero = true,
++	.line = 1,
++};
++
++static struct platform_device q20bt_uart_device = {
++	.name = "msm_serial_hsl",
++	.id = 1,
++	.num_resources = ARRAY_SIZE(q20bt_uart_resources),
++	.resource = q20bt_uart_resources,
++	.dev = { .platform_data = &q20bt_uart_pdata },
++};
++
++/* ======================================================================== */
++/* Pins                                                                     */
++/* ======================================================================== */
++
++/*
++ * BB10's UART pin setting for the 4-wire GSBI6 UART:
++ * function 2, no pull, 2 mA, all four pins.
++ */
++static struct gpiomux_setting q20bt_uart_cfg = {
++	.func = GPIOMUX_FUNC_2,
++	.drv  = GPIOMUX_DRV_2MA,
++	.pull = GPIOMUX_PULL_NONE,
++};
++
++/* BB10 with Bluetooth off: output low, pull-down. */
++static struct gpiomux_setting q20bt_en_cfg = {
++	.func = GPIOMUX_FUNC_GPIO,
++	.drv  = GPIOMUX_DRV_2MA,
++	.pull = GPIOMUX_PULL_DOWN,
++	.dir  = GPIOMUX_OUT_LOW,
++};
++
++/* Active high under BB10; held asserted here (no LPM yet). */
++static struct gpiomux_setting q20bt_wake_cfg = {
++	.func = GPIOMUX_FUNC_GPIO,
++	.drv  = GPIOMUX_DRV_2MA,
++	.pull = GPIOMUX_PULL_DOWN,
++	.dir  = GPIOMUX_OUT_HIGH,	/* GPIOMUX_OUT_LOW with wake=low */
++};
++
++#define Q20BT_MUX(n, cfg) {					\
++	.gpio = (n),						\
++	.settings = {						\
++		[GPIOMUX_ACTIVE]    = &(cfg),			\
++		[GPIOMUX_SUSPENDED] = &(cfg),			\
++	},							\
++}
++
++static struct msm_gpiomux_config q20bt_gpiomux[] = {
++	Q20BT_MUX(Q20BT_TX, q20bt_uart_cfg),
++	Q20BT_MUX(Q20BT_RX, q20bt_uart_cfg),
++	Q20BT_MUX(Q20BT_CTS, q20bt_uart_cfg),
++	Q20BT_MUX(Q20BT_RFR, q20bt_uart_cfg),
++	Q20BT_MUX(Q20BT_WAKE, q20bt_wake_cfg),
++	Q20BT_MUX(Q20BT_EN, q20bt_en_cfg),
++};
++
++/* ======================================================================== */
++/* State for /proc/q20_bt                                                   */
++/* ======================================================================== */
++
++static char q20bt_state[128] = "not started";
++static char q20bt_found_clk[160];
++static u32 q20bt_found_cfg[ARRAY_SIZE(q20bt_pins)];
++static u32 q20bt_found_io[ARRAY_SIZE(q20bt_pins)];
++static u32 q20bt_found_ctrl = 0xffffffff;
++static bool q20bt_uart_up, q20bt_en_level;
++static unsigned long q20bt_ups, q20bt_downs;
++static unsigned long q20bt_last_change;		/* jiffies */
++static struct rfkill *q20bt_rfkill;
++static struct platform_device *q20bt_rfkill_dev;
++
++static void q20bt_snapshot(void)
++{
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(q20bt_pins); i++) {
++		q20bt_found_cfg[i] = __raw_readl(Q20BT_GPIO_CFG(q20bt_pins[i]));
++		q20bt_found_io[i] = __raw_readl(Q20BT_GPIO_IO(q20bt_pins[i]));
++	}
++	snprintf(q20bt_found_clk, sizeof(q20bt_found_clk),
++		 "HCLK_CTL 0x%x UART MD 0x%08x NS 0x%08x RESET 0x%x halt 0x%08x PLL8 vote %d active %d",
++		 readl_relaxed(Q20BT_HCLK_CTL), readl_relaxed(Q20BT_UART_MD),
++		 readl_relaxed(Q20BT_UART_NS), readl_relaxed(Q20BT_GSBI_RESET),
++		 readl_relaxed(Q20BT_HALT_CFPB_B),
++		 !!(readl_relaxed(Q20BT_BB_PLL_ENA_SC0) & Q20BT_PLL8_VOTE),
++		 !!(readl_relaxed(Q20BT_BB_PLL8_STATUS) & Q20BT_PLL8_ACTIVE));
++}
++
++/* ======================================================================== */
++/* rfkill: BT_EN                                                            */
++/* ======================================================================== */
++
++/*
++ * BB10's power-up order: BT_WAKE high, BT_EN low, 50 ms, BT_EN
++ * high, then the chip's RTS (our CTS, TLMM 28) polled every millisecond for
++ * up to a second before HCI_Reset at 115200.  The same here; the level of
++ * TLMM 28 is read from GPIO_IN_OUT, which follows the pad on any function.
++ * Never waiting for CTS is not an error: user space sends HCI_Reset anyway
++ * and the time is shown in /proc/q20_bt.
++ */
++#define Q20BT_EN_LOW_MS		50
++
++static unsigned long q20bt_low_since;	/* jiffies when BT_EN went low */
++static int q20bt_ready_us = -1;		/* CTS low after BT_EN high; -1 not seen */
++
++static int q20bt_set_block(void *data, bool blocked)
++{
++	unsigned int low_ms;
++	ktime_t t0;
++	s64 us;
++
++	mutex_lock(&q20bt_lock);
++	if (!blocked && !q20bt_en_level) {
++		gpio_set_value(Q20BT_WAKE, q20bt_wake_high);
++		low_ms = jiffies_to_msecs(jiffies - q20bt_low_since);
++		if (low_ms < Q20BT_EN_LOW_MS)
++			msleep(Q20BT_EN_LOW_MS - low_ms);
++		gpio_set_value(Q20BT_EN, 1);
++		q20bt_en_level = true;
++		q20bt_ups++;
++		q20bt_last_change = jiffies;
++		t0 = ktime_get();
++		q20bt_ready_us = -1;
++		for (;;) {
++			us = ktime_us_delta(ktime_get(), t0);
++			if (!(__raw_readl(Q20BT_GPIO_IO(Q20BT_CTS)) & 1)) {
++				q20bt_ready_us = (int)us;
++				break;
++			}
++			if (us >= q20bt_en_ms * 1000LL)
++				break;
++			usleep_range(1000, 1200);
++		}
++		if (q20bt_ready_us >= 0)
++			pr_info("q20: bt: BT_EN high, CTS low after %d us, HOST_WAKE %d\n",
++				q20bt_ready_us,
++				__raw_readl(Q20BT_GPIO_IO(Q20BT_HOST_WAKE)) & 1);
++		else
++			pr_warn("q20: bt: BT_EN high, CTS still high after %d ms, HOST_WAKE %d\n",
++				q20bt_en_ms,
++				__raw_readl(Q20BT_GPIO_IO(Q20BT_HOST_WAKE)) & 1);
++	} else if (blocked && q20bt_en_level) {
++		gpio_set_value(Q20BT_EN, 0);
++		q20bt_en_level = false;
++		q20bt_downs++;
++		q20bt_last_change = jiffies;
++		q20bt_low_since = jiffies;
++		pr_info("q20: bt: BT_EN low\n");
++	}
++	mutex_unlock(&q20bt_lock);
++	return 0;
++}
++
++static const struct rfkill_ops q20bt_rfkill_ops = {
++	.set_block = q20bt_set_block,
++};
++
++/* ======================================================================== */
++/* Bring-up                                                                 */
++/* ======================================================================== */
++
++/*
++ * GSBI6 must be idle or a UART: read GSBI6_CTRL with the bus clock on for
++ * that moment, as board-q20-sensors.c reads GSBI12.  Protocol (bits 6:4):
++ * 0 none, 4 UART, 6 I2C + UART (what msm_serial_hs_lite writes).
++ */
++static int __init q20bt_check_gsbi(void)
++{
++	u32 hclk = readl_relaxed(Q20BT_HCLK_CTL);
++	u32 rst = readl_relaxed(Q20BT_GSBI_RESET);
++	void __iomem *gsbi;
++	unsigned int proto;
++	int n;
++
++	if (rst & BIT(0)) {
++		writel_relaxed(rst & ~BIT(0), Q20BT_GSBI_RESET);
++		mb();
++		pr_info("q20: bt: GSBI6_RESET was 0x%x: reset released\n", rst);
++	}
++	writel_relaxed(hclk | Q20BT_HCLK_EN, Q20BT_HCLK_CTL);
++	mb();
++	for (n = 0; n < 500; n++) {
++		if (!(readl_relaxed(Q20BT_HALT_CFPB_B) & BIT(Q20BT_P_HALT_BIT)))
++			break;
++		udelay(1);
++	}
++	if (n == 500) {
++		writel_relaxed(hclk, Q20BT_HCLK_CTL);
++		mb();
++		snprintf(q20bt_state, sizeof(q20bt_state),
++			 "not registered: GSBI6 bus clock does not start (halt 0x%x)",
++			 readl_relaxed(Q20BT_HALT_CFPB_B));
++		return -ETIMEDOUT;
++	}
++	gsbi = ioremap(Q20BT_GSBI_PHYS, 4);
++	if (gsbi) {
++		q20bt_found_ctrl = readl_relaxed(gsbi);
++		iounmap(gsbi);
++	}
++	writel_relaxed(hclk, Q20BT_HCLK_CTL);
++	mb();
++	proto = (q20bt_found_ctrl >> 4) & 7;
++	pr_info("q20: bt: GSBI6_CTRL as found 0x%x (protocol %u)\n",
++		q20bt_found_ctrl, proto);
++	if (q20bt_found_ctrl == 0xffffffff || (proto && proto != 4 && proto != 6)) {
++		snprintf(q20bt_state, sizeof(q20bt_state),
++			 "not registered: GSBI6_CTRL 0x%x is not idle or a UART",
++			 q20bt_found_ctrl);
++		return -EBUSY;
++	}
++	return 0;
++}
++
++static int __init q20bt_pins_up(void)
++{
++	int i, rc;
++
++	rc = q20_tlmm_init();
++	if (rc) {
++		snprintf(q20bt_state, sizeof(q20bt_state),
++			 "not registered: q20_tlmm_init = %d", rc);
++		return rc;
++	}
++	if (!q20bt_wake_high)
++		q20bt_wake_cfg.dir = GPIOMUX_OUT_LOW;
++	msm_gpiomux_install(q20bt_gpiomux, ARRAY_SIZE(q20bt_gpiomux));
++
++	/* BT_EN first, low: whatever BB10 left, the chip starts from reset. */
++	rc = gpio_request(Q20BT_EN, "BT_EN");
++	if (rc) {
++		snprintf(q20bt_state, sizeof(q20bt_state),
++			 "not registered: gpio_request(BT_EN) = %d", rc);
++		return rc;
++	}
++	gpio_direction_output(Q20BT_EN, 0);
++	q20bt_en_level = false;
++	q20bt_low_since = jiffies;
++
++	rc = gpio_request(Q20BT_WAKE, "BT_WAKE");
++	if (rc) {
++		snprintf(q20bt_state, sizeof(q20bt_state),
++			 "not registered: gpio_request(BT_WAKE) = %d", rc);
++		return rc;
++	}
++	gpio_direction_output(Q20BT_WAKE, q20bt_wake_high);
++
++	/* The UART pins are never gpio_request()ed: take their mux setting. */
++	for (i = Q20BT_TX; i <= Q20BT_RFR; i++) {
++		rc = msm_gpiomux_get(i);
++		if (rc) {
++			snprintf(q20bt_state, sizeof(q20bt_state),
++				 "not registered: msm_gpiomux_get(%d) = %d", i, rc);
++			return rc;
++		}
++	}
++	return 0;
++}
++
++static int __init q20bt_uart_register(void)
++{
++	int rc;
++
++	snprintf(q20bt_dev_name, sizeof(q20bt_dev_name), "msm_serial_hsl.%d",
++		 q20bt_line);
++	q20bt_uart_device.id = q20bt_line;
++	q20bt_uart_pdata.line = q20bt_line;
++	clkdev_add_table(q20bt_lookups, ARRAY_SIZE(q20bt_lookups));
++	rc = platform_device_register(&q20bt_uart_device);
++	if (rc) {
++		snprintf(q20bt_state, sizeof(q20bt_state),
++			 "not registered: %s = %d", q20bt_dev_name, rc);
++		return rc;
++	}
++	if (!platform_get_drvdata(&q20bt_uart_device)) {
++		snprintf(q20bt_state, sizeof(q20bt_state),
++			 "%s registered but msm_serial_hs_lite did not take it",
++			 q20bt_dev_name);
++		return -ENODEV;
++	}
++	q20bt_uart_up = true;
++	return 0;
++}
++
++static int __init q20bt_rfkill_up(void)
++{
++	int rc;
++
++	q20bt_rfkill_dev = platform_device_register_simple("q20-bt", -1, NULL, 0);
++	if (IS_ERR(q20bt_rfkill_dev)) {
++		rc = PTR_ERR(q20bt_rfkill_dev);
++		q20bt_rfkill_dev = NULL;
++		return rc;
++	}
++	q20bt_rfkill = rfkill_alloc("bcm4334", &q20bt_rfkill_dev->dev,
++				    RFKILL_TYPE_BLUETOOTH, &q20bt_rfkill_ops, NULL);
++	if (!q20bt_rfkill)
++		return -ENOMEM;
++	/*
++	 * Blocked, and persistent: rfkill_register() then keeps this state
++	 * instead of syncing to the global default (unblocked), so BT_EN
++	 * stays low until user space unblocks the switch.
++	 */
++	rfkill_init_sw_state(q20bt_rfkill, true);
++	rc = rfkill_register(q20bt_rfkill);
++	if (rc) {
++		rfkill_destroy(q20bt_rfkill);
++		q20bt_rfkill = NULL;
++	}
++	return rc;
++}
++
++/* ======================================================================== */
++/* /proc/q20_bt                                                             */
++/* ======================================================================== */
++
++static int q20bt_proc_show(struct seq_file *m, void *v)
++{
++	u32 ns = readl_relaxed(Q20BT_UART_NS);
++	struct clk_freq_tbl *f = q20bt_uart_clk.current_freq;
++	int i;
++
++	seq_printf(m, "switch: on, wake=%s, en_ms=%d, line=%d\n",
++		   q20bt_wake_high ? "high" : "low", q20bt_en_ms, q20bt_line);
++	seq_printf(m, "state: %s\n", q20bt_state);
++	seq_printf(m, "found: %s GSBI6_CTRL 0x%x\n", q20bt_found_clk,
++		   q20bt_found_ctrl);
++	for (i = 0; i < ARRAY_SIZE(q20bt_pins); i++)
++		seq_printf(m, "found: TLMM %2d %-9s cfg 0x%03x io 0x%x\n",
++			   q20bt_pins[i], q20bt_pin_names[i], q20bt_found_cfg[i],
++			   q20bt_found_io[i]);
++	mutex_lock(&q20bt_lock);
++	seq_printf(m, "power: BT_EN %d, ups %lu, downs %lu, last change %u ms after boot, CTS low %d us after the last BT_EN high (-1: not seen)\n",
++		   q20bt_en_level, q20bt_ups, q20bt_downs,
++		   q20bt_last_change ? jiffies_to_msecs(q20bt_last_change -
++							INITIAL_JIFFIES) : 0,
++		   q20bt_ready_us);
++	mutex_unlock(&q20bt_lock);
++	for (i = 0; i < ARRAY_SIZE(q20bt_pins); i++)
++		seq_printf(m, "now:   TLMM %2d %-9s cfg 0x%03x io 0x%x\n",
++			   q20bt_pins[i], q20bt_pin_names[i],
++			   __raw_readl(Q20BT_GPIO_CFG(q20bt_pins[i])),
++			   __raw_readl(Q20BT_GPIO_IO(q20bt_pins[i])));
++	seq_printf(m, "now:   UART clock %u Hz (table), MD 0x%08x NS 0x%08x (root %d, branch %d) HCLK_CTL 0x%x halt 0x%08x\n",
++		   f ? f->freq_hz : 0, readl_relaxed(Q20BT_UART_MD), ns,
++		   !!(ns & BIT(11)), !!(ns & BIT(9)), readl_relaxed(Q20BT_HCLK_CTL),
++		   readl_relaxed(Q20BT_HALT_CFPB_B));
++	return 0;
++}
++
++static int q20bt_proc_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, q20bt_proc_show, NULL);
++}
++
++static const struct file_operations q20bt_proc_fops = {
++	.owner = THIS_MODULE,
++	.open = q20bt_proc_open,
++	.read = seq_read,
++	.llseek = seq_lseek,
++	.release = single_release,
++};
++
++/* late_initcall: after msm_serial_hs_lite and rfkill (module_init / subsys). */
++static int __init q20bt_init(void)
++{
++	int rc;
++
++	if (!machine_is_bb_classic())
++		return 0;
++	if (!q20bt_on) {
++		pr_info("q20: bt: off (q20_bt=on for the BCM4334 Bluetooth UART): GSBI6 and TLMM 26-29/38/80 are not touched\n");
++		return 0;
++	}
++	q20bt_snapshot();
++	pr_info("q20: bt: GSBI6 as found: %s\n", q20bt_found_clk);
++	pr_info("q20: bt: TLMM as found: TX 0x%x/%x RX 0x%x/%x CTS 0x%x/%x RFR 0x%x/%x HOST_WAKE 0x%x/%x BT_WAKE 0x%x/%x BT_EN 0x%x/%x (cfg/io)\n",
++		q20bt_found_cfg[0], q20bt_found_io[0], q20bt_found_cfg[1],
++		q20bt_found_io[1], q20bt_found_cfg[2], q20bt_found_io[2],
++		q20bt_found_cfg[3], q20bt_found_io[3], q20bt_found_cfg[4],
++		q20bt_found_io[4], q20bt_found_cfg[5], q20bt_found_io[5],
++		q20bt_found_cfg[6], q20bt_found_io[6]);
++	if (q20bt_found_io[6] & 1)
++		pr_warn("q20: bt: BB10 left BT_EN high (Bluetooth on at the handoff): the chip is reset now\n");
++
++	rc = q20bt_check_gsbi();
++	if (!rc)
++		rc = q20bt_pins_up();
++	if (!rc)
++		rc = q20bt_uart_register();
++	if (!rc) {
++		rc = q20bt_rfkill_up();
++		if (rc)
++			snprintf(q20bt_state, sizeof(q20bt_state),
++				 "/dev/ttyHSL%d up, rfkill not registered (%d): BT_EN stays low",
++				 q20bt_line, rc);
++		else
++			snprintf(q20bt_state, sizeof(q20bt_state),
++				 "/dev/ttyHSL%d on GSBI6, rfkill bcm4334 (BT_EN), BT_WAKE %s",
++				 q20bt_line, q20bt_wake_high ? "high" : "low");
++	}
++	if (rc)
++		pr_err("q20: bt: %s\n", q20bt_state);
++	else
++		pr_info("q20: bt: %s\n", q20bt_state);
++	if (!proc_create("q20_bt", S_IRUSR, NULL, &q20bt_proc_fops))
++		pr_err("q20: bt: no /proc/q20_bt\n");
++	return 0;
++}
++late_initcall(q20bt_init);
+diff --git a/drivers/tty/serial/msm_serial_hs_lite.c b/drivers/tty/serial/msm_serial_hs_lite.c
+index 3377a4d..5a06939 100644
+--- a/drivers/tty/serial/msm_serial_hs_lite.c
++++ b/drivers/tty/serial/msm_serial_hs_lite.c
+@@ -579,6 +579,13 @@ static void msm_hsl_set_baud_rate(struct uart_port *port, unsigned int baud)
+ 	unsigned int vid;
+ 	struct msm_hsl_port *msm_hsl_port = UART_TO_MSM(port);
+ 
++#ifdef CONFIG_Q20_BT
++	/* Q20: the clock is 16 x baud above 460800 (msm_hsl_q20_clock()). */
++	if (baud > 460800) {
++		baud_code = UARTDM_CSR_115200;
++		rxstale = 31;
++	} else
++#endif
+ 	switch (baud) {
+ 	case 300:
+ 		baud_code = UARTDM_CSR_75;
+@@ -799,6 +806,34 @@ static void msm_hsl_shutdown(struct uart_port *port)
+ 	}
+ }
+ 
++#ifdef CONFIG_Q20_BT
++/*
++ * Q20 (board-q20-bt.c): above 460800 baud the UART clock is set to 16 times
++ * the rate and msm_hsl_set_baud_rate() divides by one (CSR 0xFF); up to
++ * 460800 it is the 7.3728 MHz msm_hsl_power() sets.  clk_set_rate() takes
++ * a mutex, so this is called before the port lock is taken.  A rate the
++ * clock table does not have falls back to 115200.
++ */
++#define MSM_HSL_Q20_MAX_BAUD	4000000
++
++static unsigned int msm_hsl_q20_clock(struct uart_port *port,
++				      unsigned int baud)
++{
++	struct msm_hsl_port *msm_hsl_port = UART_TO_MSM(port);
++	unsigned long rate = baud > 460800 ? baud * 16UL : 7372800UL;
++
++	if (clk_get_rate(msm_hsl_port->clk) == rate)
++		return baud;
++	if (!clk_set_rate(msm_hsl_port->clk, rate))
++		return baud;
++	pr_err("%s: no %lu Hz UART clock for %u baud: 115200\n", __func__,
++	       rate, baud);
++	if (clk_get_rate(msm_hsl_port->clk) != 7372800)
++		clk_set_rate(msm_hsl_port->clk, 7372800);
++	return 115200;
++}
++#endif
++
+ static void msm_hsl_set_termios(struct uart_port *port,
+ 				struct ktermios *termios,
+ 				struct ktermios *old)
+@@ -810,10 +845,22 @@ static void msm_hsl_set_termios(struct uart_port *port,
+ 	if (!termios->c_cflag)
+ 		return;
+ 
++#ifdef CONFIG_Q20_BT
++	{
++		unsigned int want = uart_get_baud_rate(port, termios, old, 300,
++						       MSM_HSL_Q20_MAX_BAUD);
++
++		baud = msm_hsl_q20_clock(port, want);
++		if (baud != want)
++			tty_termios_encode_baud_rate(termios, baud, baud);
++	}
++	spin_lock_irqsave(&port->lock, flags);
++#else
+ 	spin_lock_irqsave(&port->lock, flags);
+ 
+ 	/* calculate and set baud rate */
+ 	baud = uart_get_baud_rate(port, termios, old, 300, 460800);
++#endif
+ 
+ 	msm_hsl_set_baud_rate(port, baud);
+ 

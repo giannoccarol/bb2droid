@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright The bb2droid Authors
+
+  BlackBerry Classic (Q20): input devices that Android (EventHub) must not open. Installed as /vendor/etc/excluded-input-devices.xml
+  InputManagerService.getExcludedDeviceNames reads this file from /system/etc and /vendor/etc
+  (frameworks/base/services/core/java/com/android/server/input/InputManagerService.java).
+  q20-hotkeys: the device on which the kernel reports only presses and releases of special keys whose action is "hot"
+    (KEY_F15…F20). Only "/vendor/bin/q20-keys.sh daemon" reads it.
+  q20-accel, q20-gyro, q20-mag, q20-light, q20-prox (kernel q20_sensors=on): read only by the sensor HAL (sensors.q20).
+    EventHub closes a device right after opening it when its name is in this list
+    (frameworks/native/services/inputflinger/reader/EventHub.cpp).
+    Not excluded, the device would be opened and classified, and with INPUT_PROP_ACCELEROMETER set by the kernel it would
+    also be taken as a sensor device of InputReader.
+  q20-hall (SW_LID) is not excluded: InputReader has to read it as the lid switch (config_lidControlsSleep of overlay-sensors).
+-->
+<devices>
+    <device name="q20-hotkeys" />
+    <device name="q20-accel" />
+    <device name="q20-gyro" />
+    <device name="q20-mag" />
+    <device name="q20-light" />
+    <device name="q20-prox" />
+</devices>

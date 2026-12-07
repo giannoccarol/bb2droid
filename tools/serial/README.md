@@ -1,0 +1,35 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright The bb2droid Authors -->
+# Serial console watchers
+
+Developer tools that watch the phone's USB CDC-ACM serial console from a Mac after the handoff.
+The test kernel configuration (`q20_android_test_defconfig`) exposes a shell on the gadget serial
+port, which macOS shows as `/dev/cu.usbmodem*`. Kernels built from the other configurations have no
+such shell, so these scripts are of no use with them.
+
+| Script | What it does |
+|---|---|
+| `usb-first-watch.py` | Checks that USB comes up at all. Records the USB devices and serial ports present at start, logs every change, sends `uname -a` and a few read-only commands to any new serial port, and prints `PASS` when a Linux 3.4 shell answers (exit code 0) or `FAIL` with the likely reason (exit code 1). It also follows the Mac kernel log and tells you when macOS is holding the device behind the "Allow accessory to connect" prompt. |
+| `usb-long-watch.py` | Keeps the console open for a long run. Waits for the port, sends a status command at a fixed period (uptime, TrustZone watchdog statistics, recent watchdog lines of `dmesg`) and appends everything the shell prints to a log with Mac wall-clock time stamps. Commands written to the file named with `-c` are sent once and the file is removed. |
+
+## Running
+
+Start the watcher on the Mac before starting the handoff on the phone, from the repository root:
+
+```sh
+python3 tools/serial/usb-first-watch.py -t 90 -o tools/serial/out/first.log
+python3 tools/serial/usb-long-watch.py -o tools/serial/out/long.log -c tools/serial/out/cmd -t 1600 -p 30
+```
+
+Create `tools/serial/out/` first; it is git-ignored. `usb-long-watch.py` opens
+`/dev/cu.usbmodemQ20TEST1` unless `--port` names another device.
+
+## Requirements
+
+macOS and Python 3. Only the standard library is used (`termios`, `select`); pyserial is not needed.
+`usb-first-watch.py` also calls `ioreg`, `/usr/bin/log` and `osascript`, which ship with macOS.
+
+## Logs are private
+
+The logs record everything the phone's shell prints, which can include what is typed on the phone
+and names that identify the handset. Keep them out of commits, issues and any other shared place.

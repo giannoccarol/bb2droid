@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): vendor file_contexts
+#
+# The phone boots permissive for now (androidboot.selinux=permissive). The labels must be right all the same: vold,
+# fs_mgr and init act on block device types, and the audit log of an enforcing policy is based on labels.
+# Only types that already exist in the public AOSP policy are used here. Nodes labelled by the legacy qcom policy
+# (device/qcom/sepolicy-legacy: /dev/kgsl-3d0, /dev/ion, /dev/smd* and so on) are not repeated (the same regular
+# expression written twice is a conflict).
+# An entry that needs a new type is added after defining the type with the q20_ prefix in file.te or device.te.
+
+# The Android partitions on the microSD card (SDCC3). The card has an MBR, so there are no by-name links
+# (see the head of rootdir/etc/fstab.classic).
+# p1 is the FAT32 for BB10 and is not labelled (default block_device). The whole device /dev/block/mmcblk0 is
+# labelled root_block_device by the legacy qcom policy.
+/dev/block/mmcblk0p2      u:object_r:system_block_device:s0
+/dev/block/mmcblk0p3      u:object_r:system_block_device:s0
+/dev/block/mmcblk0p4      u:object_r:userdata_block_device:s0
+
+# Still to be added (each needs its type defined first):
+#   Wi-Fi/Bluetooth  /vendor/etc/wifi/bcmdhd_.*\.bin, nvram_net\.txt, /vendor/firmware/BCM4334B0\.hcd
+#         /sys/module/bcmdhd/parameters/(firmware|nvram)_path  → genfs_contexts
+#   LEDs  /sys/class/leds/(red|green|blue|lcd-backlight)/…  → sysfs_leds (genfs_contexts)
+#         /sys/class/timed_output/vibrator/enable           → sysfs_vibrator (nothing to add: private/genfs_contexts of
+#           device/lineage/sepolicy/common already labels all of /sys/devices/virtual/timed_output/vibrator, and its
+#           vendor/file_contexts labels vibrator@1.0-service.lineage as hal_vibrator_default_exec)
+#   Audio /dev/snd/…, /dev/msm_acdb                          → audio_device
+#   Graphics blobs (/vendor/lib/egl/…)                       → same_process_hal_file
+#   Sensors /data/vendor/sensors(/.*)?                       → q20_sensors_data_file (magnetometer calibration; see the note in file.te)

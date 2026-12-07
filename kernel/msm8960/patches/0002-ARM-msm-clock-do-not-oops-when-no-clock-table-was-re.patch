@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: clock: do not oops when no clock table was
+ registered
+
+clock_late_init() dereferences clk_init_data unconditionally.  The
+BlackBerry Classic board never calls msm_clock_init(): it leaves every
+clock exactly as BB10 left it.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/clock.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/arch/arm/mach-msm/clock.c b/arch/arm/mach-msm/clock.c
+index 4d2d6a2..3559822 100644
+--- a/arch/arm/mach-msm/clock.c
++++ b/arch/arm/mach-msm/clock.c
+@@ -570,7 +570,7 @@ static int __init clock_late_init(void)
+ 		kfree(h);
+ 	}
+ 
+-	if (clk_init_data->late_init)
++	if (clk_init_data && clk_init_data->late_init)
+ 		ret = clk_init_data->late_init();
+ 	return ret;
+ }

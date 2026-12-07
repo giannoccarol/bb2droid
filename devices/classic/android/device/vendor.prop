@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): properties that go to /vendor/build.prop
+# The reference-tree tags are explained at the top of BoardConfig.mk.
+
+# --- No eBPF (same value as system.prop) --------------------------------------------------------
+ro.kernel.ebpf.supported=false
+
+# --- Display -------------------------------------------------------------------------------------
+# 720x720 at 3.5 inches (about 291 ppi). The matching density bucket is xhdpi (320), but the default is 240 (hdpi).
+#   320 → 360x360 dp. Minus the 24 dp status bar and the 48 dp navigation bar, 288 dp of height are left.
+#          The LineageOS setup wizard was drawn in two columns with its buttons off screen.
+#   240 → 480x480 dp (sw480dp). 408 dp of height are left. With `wm density 240` the launcher and the settings lay out normally.
+#          A 48 dp touch target is 72 px ≈ 6.3 mm (96 px ≈ 8.4 mm at 320).
+# /system/build.prop has 320 as well. init reads /vendor/build.prop later and overrides it (the same
+# mechanism as in "Properties" of gfx-sw.mk).
+# To change at run time: androidboot.q20.density=<value> on the command line → init.classic.rc sets qemu.sf.lcd_density
+# (DisplayMetrics.java getDeviceDensity and SurfaceFlinger.cpp read it before ro.sf.lcd_density).
+ro.sf.lcd_density=240
+
+# No on-screen navigation bar. The physical keys of the top row do back, recents and home. It means
+# the same as config_showNavigationBar=false of the overlay. That overlay is a vendor RRO whose
+# effect on the phone is not confirmed, so this property, which works without RROs, is set as well
+# (DisplayPolicy.java, SystemUI StatusBar.java; vendor_init may write qemu_hw_prop: vendor_init.te).
+# To show the bar again (without a reboot; the value persists): LineageSettings.System.FORCE_SHOW_NAVBAR=1
+# (DisplayPolicy.hasNavigationBar ORs it in).
+# To choose at boot: androidboot.q20.navbar=1 on the command line → init.classic.rc overrides qemu.hw.mainkeys with 0.
+qemu.hw.mainkeys=1
+
+# --- Graphics ------------------------------------------------------------------------------------
+# Graphics properties are kept in one place and not here: gfx-sw.prop
+# (ro.hardware.egl=swiftshader, debug.renderengine.backend=gles and so on).
+
+# --- Memory (2 GiB RAM, not Go) -----------------------------------------------------------------
+# ro.config.low_ram is not set. When true, apps reduce features on ActivityManager.isLowRamDevice()
+# and the system turns some features off too. Whether large messaging apps are free of side effects
+# is unknown.
+# lmkd: 3.4 has no PSI (it has memcg vmpressure: mm/vmpressure.c). The 12L lmkd chooses in-kernel
+# mode merely when it can write the minfree of the kernel LMK (init.rc makes it root:system 0664)
+# (system/memory/lmkd/lmkd.cpp) and then only writes the minfree and adj values set by the framework
+# to the kernel. So the ro.lmk.* tunables have no effect on this phone.
+# The kernel LMK kills only when both free memory and file cache are below minfree.
+
+# --- Wi-Fi --------------------------------------------------------------------------------------
+wifi.interface=wlan0
+
+# --- Bluetooth ----------------------------------------------------------------------------------
+# The Bluetooth properties are in bluetooth/bluetooth.prop (BoardConfig.mk adds it only with Q20_WITH_BLUETOOTH=true).
+# persist.bluetooth.bluetooth_audio_hal.disabled must not be set here: A2DP goes through Bluetooth
+# audio HAL 2.1 (false in bluetooth.prop), and the same key with different values in two files stops
+# the build (build/make/tools/post_process_props.py). In a build without Bluetooth nothing reads the
+# property (its reader is the Bluetooth stack).
+
+# --- Audio (a stub until the CAF HAL works) ------------------------------------------------------
+audio.offload.disable=1
+
+# --- Media ---------------------------------------------------------------------------------------
+# Codec2 software codecs. When VIDC OMX is enabled, switch to debug.stagefright.ccodec=0 as [flo][htc] do.

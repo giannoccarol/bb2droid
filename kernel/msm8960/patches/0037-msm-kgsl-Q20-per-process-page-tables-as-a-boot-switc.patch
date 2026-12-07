@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] msm: kgsl: Q20: per-process page tables as a boot switch
+
+On this board the GPU's own MMU is the only thing between one process's
+GPU mappings and another's, and KGSL_PER_PROCESS_PAGE_TABLE is a build
+option.  Switching it on means a pool of page tables (256 KiB each,
+contiguous) allocated when kgsl initialises; if that fails there is no GPU.
+
+With Q20_GPU and the option built in, kgsl.perprocess=1 on the command
+line gives every process its own table.  The default, 0, behaves as a
+kernel built without the option: kgsl_mmu_is_perprocess() is 0 and the
+pool holds one table.
+
+q20_defconfig and q20_android_defconfig do not
+compile this driver.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ drivers/gpu/msm/kgsl.c     | 14 ++++++++++++++
+ drivers/gpu/msm/kgsl_mmu.h |  7 +++++++
+ 2 files changed, 21 insertions(+)
+
+diff --git a/drivers/gpu/msm/kgsl.c b/drivers/gpu/msm/kgsl.c
+index 036dce8..b26944e 100755
+--- a/drivers/gpu/msm/kgsl.c
++++ b/drivers/gpu/msm/kgsl.c
+@@ -51,6 +51,13 @@ static char *ksgl_mmu_type;
+ module_param_named(ptcount, kgsl_pagetable_count, int, 0);
+ MODULE_PARM_DESC(kgsl_pagetable_count,
+ "Minimum number of pagetables for KGSL to allocate at initialization time");
++#if defined(CONFIG_Q20_GPU) && defined(CONFIG_KGSL_PER_PROCESS_PAGE_TABLE)
++/* Read by kgsl_mmu_is_perprocess().  0: as built without the option. */
++int kgsl_q20_perprocess;
++module_param_named(perprocess, kgsl_q20_perprocess, int, 0444);
++MODULE_PARM_DESC(perprocess,
++"Q20: 1 gives every process its own GPU page table, 0 (default) shares one");
++#endif
+ module_param_named(mmutype, ksgl_mmu_type, charp, 0);
+ MODULE_PARM_DESC(ksgl_mmu_type,
+ "Type of MMU to be used for graphics. Valid values are 'iommu' or 'gpummu' or 'nommu'");
+@@ -3527,6 +3534,13 @@ EXPORT_SYMBOL(kgsl_device_platform_remove);
+ static int __devinit
+ kgsl_ptdata_init(void)
+ {
++#if defined(CONFIG_Q20_GPU) && defined(CONFIG_KGSL_PER_PROCESS_PAGE_TABLE)
++	/* one shared table needs a pool of one, as without the option */
++	if (!kgsl_q20_perprocess)
++		kgsl_pagetable_count = 1;
++	pr_info("kgsl: q20: per-process page tables %s, pool of %d\n",
++		kgsl_q20_perprocess ? "on" : "off", kgsl_pagetable_count);
++#endif
+ 	kgsl_driver.ptpool = kgsl_mmu_ptpool_init(kgsl_pagetable_count);
+ 
+ 	if (!kgsl_driver.ptpool)
+diff --git a/drivers/gpu/msm/kgsl_mmu.h b/drivers/gpu/msm/kgsl_mmu.h
+index a1e1835..25b1858 100644
+--- a/drivers/gpu/msm/kgsl_mmu.h
++++ b/drivers/gpu/msm/kgsl_mmu.h
+@@ -366,8 +366,15 @@ static inline int kgsl_mmu_sync_unlock(struct kgsl_mmu *mmu,
+  * 0 if not.
+  */
+ #ifdef CONFIG_KGSL_PER_PROCESS_PAGE_TABLE
++#ifdef CONFIG_Q20_GPU
++extern int kgsl_q20_perprocess;
++#endif
+ static inline int kgsl_mmu_is_perprocess(void)
+ {
++#ifdef CONFIG_Q20_GPU
++	if (!kgsl_q20_perprocess)
++		return 0;
++#endif
+ 
+ 	/* We presently do not support per-process for IOMMU-v2 */
+ 	return (kgsl_mmu_get_mmutype() != KGSL_MMU_TYPE_IOMMU)

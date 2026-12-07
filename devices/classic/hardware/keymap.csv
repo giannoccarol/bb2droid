@@ -1,0 +1,43 @@
+row,col,label,linux_key,layout
+0,0,H,KEY_H,default
+0,1,U,KEY_U,default
+0,2,J,KEY_J,default
+0,3,N,KEY_N,default
+0,4,Y,KEY_Y,default
+0,5,B,KEY_B,default
+0,6,Enter,KEY_ENTER,default
+1,0,L,KEY_L,default
+1,1,O,KEY_O,default
+1,2,K,KEY_K,default
+1,3,M,KEY_M,default
+1,4,I,KEY_I,default
+1,5,$ (4),KEY_4,default
+1,6,Backspace,KEY_BACKSPACE,default
+2,0,S,KEY_S,default
+2,1,E,KEY_E,default
+2,2,Left Shift,KEY_LEFTSHIFT,default
+2,3,Z,KEY_Z,default
+2,4,D,KEY_D,default
+2,5,X,KEY_X,default
+2,6,P,KEY_P,default
+3,0,G,KEY_G,default
+3,1,R,KEY_R,default
+3,2,F,KEY_F,default
+3,3,C,KEY_C,default
+3,4,T,KEY_T,default
+3,5,V,KEY_V,default
+3,6,Right Shift,KEY_RIGHTSHIFT,default
+4,0,W,KEY_W,default
+4,1,Q,KEY_Q,default
+4,2,0,KEY_0,default
+4,3,Space,KEY_SPACE,default
+4,4,Sym,KEY_F22,default
+4,5,Alt,KEY_LEFTALT,default
+4,6,A,KEY_A,default
+5,0,Trackpad press,KEY_SELECT,default
+5,2,Send (call),KEY_SEND,default
+5,3,"End (hang up, power)",KEY_END,default
+5,4,Menu,KEY_MENU,default
+5,5,Back,KEY_BACK,default
+5,7,"End (hang up, power)",KEY_END,default
+3,6,Fn,KEY_FN,alternate

@@ -1,0 +1,13 @@
+gsbi,base,protocol,pins,irq_gic_spi,clients
+1,0x16000000,unused,,,
+2,0x16100000,I2C,"GPIO 12, 13 (function 1)",149,trackpad 0x3b
+3,0x16200000,I2C,"GPIO 16, 17 (function 1)",151,fuel gauge 0x36
+4,0x16300000,I2C,"GPIO 20, 21 (function 1)",153,camera sensors
+5,0x16400000,unused,,155,
+6,0x16500000,UART(DM),"GPIO 26 TX, 27 RX, 28 CTS, 29 RFR (function 2)",156,Bluetooth HCI (BCM4334)
+7,0x16600000,unused (I2C on board revisions 1-4 only),"GPIO 32, 33 (function 1)",159,
+8,0x1a000000,I2C + UART,"I2C GPIO 36, 37; UART GPIO 34 TX, 35 RX (function 1)",161,"NFC controller; UART is a debug port on the USB ID pin, off on the Classic"
+9,0x1a100000,I2C + UART,"I2C GPIO 95, 96; UART GPIO 93 TX, 94 RX (function 2)",190,"backlight driver LM3585 0x31, headset IC; UART is the serial console"
+10,0x1a200000,I2C,"GPIO 73, 74 (function 2)",192,SlimPort transmitter ANX7808 (board revision 5 and later)
+11,0x12440000,I2C,"GPIO 40, 41 (function 1)",194,touch screen 0x67
+12,0x12480000,I2C,"GPIO 44, 45 (function 1)",196,sensors

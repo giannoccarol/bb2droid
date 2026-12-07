@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright The bb2droid Authors
+// BlackBerry Classic (Q20) — q20-gltest: checks the GPU driver from a shell (/vendor/bin/q20-gltest)
+//
+// Opens the Adreno 225 user-space driver directly by path, without SurfaceFlinger and Android's EGL wrapper, and
+// checks pbuffer context → strings → shaders → triangle, texture, FBO → glReadPixels, then allocation and locking
+// in gralloc.q20ion and an EGLImage of such a buffer (sampled and rendered to).
+// Not linked against libEGL or libGLESv2 (dlopen + dlsym). Usage: top of q20-gltest.cpp.
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+cc_binary {
+    name: "q20-gltest",
+    vendor: true,
+    srcs: ["q20-gltest.cpp"],
+    header_libs: [
+        "gl_headers",
+        "libhardware_headers",
+        "libnativebase_headers",
+        "q20_gralloc_ion_headers",
+    ],
+    shared_libs: [
+        "libcutils",
+        "liblog",
+    ],
+    cflags: [
+        "-Wall",
+        "-Wno-unused-parameter",
+    ],
+}

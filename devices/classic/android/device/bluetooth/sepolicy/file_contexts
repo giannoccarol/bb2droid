@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): labels for Bluetooth only. BoardConfig.mk adds this directory to
+# BOARD_VENDOR_SEPOLICY_DIRS only with Q20_WITH_BLUETOOTH=true. The policy of a build without it does not change.
+#
+# Already labelled by other policy (not repeated: the same regular expression written twice is a conflict):
+#   /vendor/firmware(/.*)?        firmware_file        device/qcom/sepolicy-legacy common/file_contexts
+#   /data/vendor/bluetooth(/.*)?  bluetooth_data_file  same file
+#   /dev/ttyHSL0                  console_device       same file (/dev/ttyHS[0-9]* does not match ttyHSL1)
+#   android.hardware.bluetooth@1.x-service  hal_bluetooth_default_exec  system/sepolicy vendor/file_contexts
+
+# [Q20_BT_UART] HCI UART. ueventd applies this label when it creates the node. hal_bluetooth may read and write hci_attach_dev
+# (system/sepolicy public/hal_bluetooth.te).
+/dev/ttyHSL1                                        u:object_r:hci_attach_dev:s0
+
+# rfkill state. The real path is /sys/devices/<platform device>/rfkill/rfkillN/state (/sys/class/rfkill/… is a link).
+# ueventd runs restorecon on /sys/devices at coldboot and on uevents (system/core/init ueventd.cpp, devices.cpp).
+# The device name is not pinned; the state of every rfkill gets the same type: AOSP likewise gives the state of
+# /class/rfkill/rfkill0–3 the type sysfs_bluetooth_writable (system/sepolicy private/genfs_contexts). bcm4334 is the
+# only rfkill of this phone.
+/sys/devices/.*/rfkill/rfkill[0-9]+/state           u:object_r:sysfs_bluetooth_writable:s0
+
+# Address file script (bluetooth/q20-bt-addr.sh)
+/(vendor|system/vendor)/bin/q20-bt-addr\.sh         u:object_r:q20_bt_addr_exec:s0

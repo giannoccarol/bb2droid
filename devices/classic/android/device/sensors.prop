@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): sensors. With Q20_WITH_SENSORS=true, BoardConfig.mk adds this file to
+# TARGET_VENDOR_PROP (→ /vendor/build.prop).
+# Why not PRODUCT_VENDOR_PROPERTIES: as in "Properties" of gfx-sw.mk (non-Treble, so it would go to /system/build.prop).
+#
+# hw_get_module("sensors") looks at ro.hardware.sensors first (hardware/libhardware/hardware.c).
+# Without it the search order is ro.hardware (classic) → ro.product.board → ro.board.platform (msm8960) → default.
+# To try another sensor module: install it as /vendor/lib/hw/sensors.<name>.so and change only this value.
+ro.hardware.sensors=q20

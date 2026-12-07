@@ -1,0 +1,766 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: keypad rows in whole rounds, power key, side
+ key search, trackpad axes
+
+Fixes for what using Android by hand on the device showed.
+
+Keyboard: one press typed a row of wrong letters.  KEYP_RECENT_DATA is one
+register that returns the next row with every read, and the scanner starts
+again at row 0 only when the key state changes.  The rows come round after
+7 reads on this board, not after the 12 KEYP_CTRL 0xf6 stands for in
+pmic8xxx-keypad.c, and the driver read 8 every 20 ms: the trace shows the
+first row again in the eighth byte, and a held key one row higher with every
+poll (the first sample after a press was the right one: T, then D, I, Y,
+menu, sym).  A poll now reads two rounds of q20_kbd_cycle rows (default 7,
+also a sysfs file) and drops the sample when the rounds differ; the raw file
+reads whole rounds as well.  Key bits in a row without keys are reported.
+
+Power key: column 7 read 0 in all seven rows, or in three neighbouring
+ones, while some key that is not on the keyboard was held, and the stock
+table has one entry there (end, power when held).  It is taken for the power
+key on top and sent as KEY_POWER on pmic8xxx_pwrkey in every mode; in
+q20_kbd=full the PMIC's power key bit is ORed in.  Which key it really is
+has not been seen on the device.
+
+q20_keys= now defaults to end,power: the key layout of the device tree maps
+key 446 to HOME, and the power key is wanted as Android's power key.
+q20_keys=none holds both back as before.
+
+Side keys: they are read only in q20_kbd=full, and their blocks and bits
+are taken from BB10's drivers, not measured.  In that mode all 32
+interrupt blocks of the PMIC are now read in turn, one every 40 ms, and
+every bit that changes is logged and traced with block, bit and PM GPIO
+number (eight changes a block).  Still the only PMIC writes: bit 0 of 0x149
+and the block select 0x1C0.
+
+Trackpad: x = -b, y = a moved the wrong way.  The default is the half turn
+of that, x = b, y = -a; q20_tpad=...,swap,invx,invy and the sysfs file axes
+change it without a rebuild.
+
+q20_defconfig and q20_android_defconfig do not
+compile this file.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/board-q20-input.c | 446 +++++++++++++++++++++++++++++++-----
+ 1 file changed, 384 insertions(+), 62 deletions(-)
+
+diff --git a/arch/arm/mach-msm/board-q20-input.c b/arch/arm/mach-msm/board-q20-input.c
+index 24f9ffc..73e379a 100644
+--- a/arch/arm/mach-msm/board-q20-input.c
++++ b/arch/arm/mach-msm/board-q20-input.c
+@@ -19,6 +19,22 @@
+  *    the charger, the regulators or the PMIC interrupts), so the scanner is
+  *    polled every 20 ms over the SSBI bus board-q20-tft.c registered.
+  *
++ *    KEYP_RECENT_DATA is one register: every read of it returns the next
++ *    row and the scanner starts again at row 0 only when the key state
++ *    changes.  On this board the rows come round after 7 reads (seen on the
++ *    device: a byte read 8 times showed the first row again in the
++ *    eighth place, and a held key moved up one row with every poll of 8
++ *    reads, which typed a different letter every 20 ms).  So a poll reads a
++ *    whole number of rounds, two of them, and takes the sample only when
++ *    both rounds are equal.  q20_kbd_cycle=<5..18> sets the length of a
++ *    round (default 7), /sys/devices/platform/q20-keypad/cycle at run time.
++ *
++ *    Column 7 is not a key of the matrix: it reads 0 in every row (or in a
++ *    few neighbouring rows) while one key outside the keyboard is held, and
++ *    the stock table has one entry for it, "end (power when held)".  It is
++ *    taken for the power key on top (not verified on the device) and is
++ *    reported as such, whatever rows show it.
++ *
+  *      q20_kbd=off   (default) nothing
+  *      q20_kbd=ro    KEYP_RECENT_DATA is read and nothing in the PMIC is
+  *                    written.  The scanner documents no read without the
+@@ -31,18 +47,23 @@
+  *                    the PMIC interrupt real-time status (block select
+  *                    register 0x1C0 is written, 0x1C3 read; blocks 6, 25,
+  *                    26, 28).  A key found active at boot is left out.
++ *                    The blocks, bits and polarities come from pm8921.h and
++ *                    BB10's drivers, not from measurement, so in this
++ *                    mode every interrupt block of the PMIC is read in turn
++ *                    as well (one every 40 ms) and each bit that changes is
++ *                    logged and traced with its block, bit and PM GPIO
++ *                    number: hold a side key for three seconds and the log
++ *                    says where it is.
+  *
+- *    Two keys put Android to sleep and are therefore not sent unless asked
+- *    for (they are logged and traced instead):
++ *    Two keys can be held back (they are logged and traced instead):
+  *
+- *      q20_keys=end    the End key of the matrix (row 5, columns 3 and 7)
+- *                      sends key 446.  Android maps it to ENDCALL, whose
+- *                      default action is "go to sleep", and nothing but the
+- *                      power key wakes it again.
+- *      q20_keys=power  the power key bit (q20_kbd=full) sends KEY_POWER.  Its
+- *                      block, bit and polarity come from pm8921.h and the
+- *                      stock binaries, not from the device.
+- *      q20_keys=end,power  both;  q20_keys=none  neither (default)
++ *      q20_keys=end    the End key of the matrix (row 5 column 3) sends key
++ *                      446, which the key layout of the device tree maps to
++ *                      HOME.
++ *      q20_keys=power  the power key sends KEY_POWER on pmic8xxx_pwrkey:
++ *                      column 7 of the matrix in every mode, and the PMIC's
++ *                      power key bit in q20_kbd=full.
++ *      q20_keys=end,power  both (default);  q20_keys=none  neither
+  *
+  *    The mode can be changed at run time:
+  *    /sys/devices/platform/q20-keypad/mode, and .../raw reads the scanner
+@@ -77,7 +98,12 @@
+  *      q20_tpad=wake  when found shut down, the stock power-up is run first:
+  *                     the output latches of TLMM 11 and 18 are written, then
+  *                     soft reset and shutter limit over I2C.
+- *      further words: poll, debug.
++ *      further words: poll, debug, and for the axes swap, invx, invy.  The
++ *      default is x = second delta, y = -(first delta): with both signs
++ *      the other way the pointer moves the wrong way on the device.
++ *      swap exchanges the two deltas, invx and invy turn a
++ *      sign round; /sys/devices/platform/q20-trackpad/axes takes the same
++ *      words at run time ("none" for the default).
+  *
+  * The I2C buses use drivers/i2c/busses/i2c-qup.c with two clocks of this
+  * file per bus (the QUP clock at the 24 MHz BB10 programmed, the AHB
+@@ -116,6 +142,7 @@
+ #include <linux/interrupt.h>
+ #include <linux/irq.h>
+ #include <linux/jiffies.h>
++#include <linux/ktime.h>
+ #include <linux/bitops.h>
+ #include <linux/i2c.h>
+ #include <linux/input.h>
+@@ -313,9 +340,14 @@ static int q20_in_attn_irq(const char *who, int gpio, int slot)
+ #define Q20_PM_IRQ_RT_STATUS	0x1C3
+ 
+ #define Q20_KBD_ROWS		6	/* rows with keys */
+-#define Q20_KBD_READ_ROWS	8	/* rows read per poll */
+ #define Q20_KBD_HW_ROWS_MAX	18
++#define Q20_KBD_CYCLE_MIN	5
++#define Q20_KBD_CYCLE_DEF	7	/* rows before the data repeats (device) */
++#define Q20_KBD_ROUNDS		2	/* rounds read per poll */
++#define Q20_KBD_READ_MAX	(Q20_KBD_ROUNDS * Q20_KBD_HW_ROWS_MAX)
+ #define Q20_KBD_COLS		8
++#define Q20_KBD_KEY_COLS	0x7f	/* columns with keys of the matrix */
++#define Q20_KBD_LINE_COL	0x80	/* column 7: the key outside the matrix */
+ #define Q20_KBD_PERIOD_MS	20
+ #define Q20_KBD_MAX_DOWN	8	/* more keys than this: not a real state */
+ 
+@@ -337,7 +369,7 @@ static const unsigned short q20_kbd_map[Q20_KBD_ROWS][Q20_KBD_COLS] = {
+ 	{ KEY_G, KEY_R, KEY_F, KEY_C, KEY_T, KEY_V, KEY_RIGHTSHIFT, 0 },
+ 	{ KEY_W, KEY_Q, KEY_0, KEY_SPACE, Q20_KEY_SYM, KEY_LEFTALT, KEY_A, 0 },
+ 	{ Q20_KEY_CLICK, 0, Q20_KEY_CALL, Q20_KEY_END, KEY_MENU, KEY_BACK, 0,
+-	  Q20_KEY_END },
++	  0 },	/* column 7: q20_kbd_line_key() */
+ };
+ 
+ /* Power key and side keys: PM8921 interrupt block and bit, level when down. */
+@@ -348,6 +380,7 @@ struct q20_kbd_side {
+ 	unsigned short code;
+ 	bool usable, down;
+ };
++#define Q20_KBD_SIDE_POWER	0	/* index of the power key bit */
+ static struct q20_kbd_side q20_kbd_sides[] = {
+ 	{ "power (PWRKEY press)", 6, 3, true, KEY_POWER },
+ 	{ "volume up (PM GPIO 16)", 25, 7, false, KEY_VOLUMEUP },
+@@ -356,24 +389,38 @@ static struct q20_kbd_side q20_kbd_sides[] = {
+ };
+ 
+ static int q20_kbd_mode = Q20_KBD_OFF;
+-/* q20_keys=: the two keys that put Android to sleep are sent only when asked */
+-static bool q20_kbd_send_end, q20_kbd_send_power;
++/* q20_keys=: the End key and the power key can be held back */
++static bool q20_kbd_send_end = true, q20_kbd_send_power = true;
++static int q20_kbd_cycle = Q20_KBD_CYCLE_DEF;
++/* the power key: column 7 of the matrix, the PMIC bit, and what was sent */
++static bool q20_kbd_line_down, q20_kbd_pon_down, q20_kbd_power_sent;
++static u32 q20_kbd_line_rows;	/* rows that showed column 7 last */
++/* the PMIC interrupt blocks, all of them (q20_kbd=full): last value read */
++#define Q20_PM_IRQ_BLOCKS	32
++static u8 q20_kbd_blk[Q20_PM_IRQ_BLOCKS];
++static u8 q20_kbd_blk_log[Q20_PM_IRQ_BLOCKS];	/* changes still to report */
++static bool q20_kbd_blk_have[Q20_PM_IRQ_BLOCKS];
++static unsigned int q20_kbd_blk_next;
+ /* how many more lines of each kind go to the kernel log */
+ static unsigned int q20_kbd_log_rows = 40, q20_kbd_log_keys = 24,
+ 		    q20_kbd_log_held = 20, q20_kbd_log_sides = 40,
+ 		    q20_kbd_log_bad = 10;
+-static u8 q20_kbd_seen[Q20_KBD_READ_ROWS];	/* raw rows last logged */
++static u8 q20_kbd_seen[Q20_KBD_HW_ROWS_MAX];	/* raw rows last logged */
+ static bool q20_kbd_have_seen;
+ static DEFINE_MUTEX(q20_kbd_lock);
+ static struct device *q20_kbd_bus;
+ static struct input_dev *q20_kbd_input, *q20_kbd_side_input, *q20_kbd_pwr_input;
+ static u8 q20_kbd_state[Q20_KBD_ROWS];		/* 1 = down */
+-static u8 q20_kbd_last[Q20_KBD_READ_ROWS];	/* previous raw sample */
++static u8 q20_kbd_last[Q20_KBD_HW_ROWS_MAX];	/* previous raw sample */
+ static bool q20_kbd_have_last;
+ static int q20_kbd_hw_rows;
+ static bool q20_kbd_sides_ready;
+ static unsigned long q20_kbd_polls, q20_kbd_events, q20_kbd_errors,
+-		     q20_kbd_ghosts, q20_kbd_bogus, q20_kbd_pm_writes;
++		     q20_kbd_ghosts, q20_kbd_bogus, q20_kbd_pm_writes,
++		     q20_kbd_uneven, q20_kbd_unmapped;
++static unsigned int q20_kbd_log_uneven = 10, q20_kbd_log_line = 30,
++		    q20_kbd_log_blk = 60;
++static unsigned int q20_kbd_poll_us, q20_kbd_poll_us_max;	/* one poll */
+ static void q20_kbd_work_fn(struct work_struct *work);
+ static DECLARE_DELAYED_WORK(q20_kbd_work, q20_kbd_work_fn);
+ 
+@@ -411,6 +458,18 @@ static int __init q20_kbd_keys_setup(char *p)
+ }
+ early_param("q20_keys", q20_kbd_keys_setup);
+ 
++static int __init q20_kbd_cycle_setup(char *p)
++{
++	int n;
++
++	if (!p || kstrtoint(p, 0, &n) || n < Q20_KBD_CYCLE_MIN ||
++	    n > Q20_KBD_HW_ROWS_MAX)
++		return -EINVAL;
++	q20_kbd_cycle = n;
++	return 0;
++}
++early_param("q20_kbd_cycle", q20_kbd_cycle_setup);
++
+ static int q20_kbd_rd(u16 addr, u8 *buf, int len)
+ {
+ 	int rc = msm_ssbi_read(q20_kbd_bus, addr, buf, len);
+@@ -435,6 +494,10 @@ static int q20_kbd_wr(u16 addr, u8 val)
+  * pmic8xxx-keypad.c: set the read-state bit, wait two 32 kHz clocks, read,
+  * wait four clocks, put KEYP_SCAN back as it was.  A bit that is 0 is a key
+  * that is down.
++ *
++ * msm_ssbi_read() reads the one register n times and each read returns the
++ * next row.  n must be a whole number of rounds (q20_kbd_cycle), or the
++ * next read starts in the middle of one: q20_kbd_read_rounds().
+  */
+ static int q20_kbd_read_rows(u8 *rows, int n, bool sync)
+ {
+@@ -478,34 +541,123 @@ static bool q20_kbd_ghost(const u8 *down)
+ 	return false;
+ }
+ 
++/*
++ * Q20_KBD_ROUNDS rounds of q20_kbd_cycle rows.  Returns 0 with the first
++ * round in rows when all rounds are equal, 1 when they are not (the round is
++ * not q20_kbd_cycle rows long, or the state changed during the read), a
++ * negative error of the bus otherwise.  all gets everything that was read.
++ */
++static int q20_kbd_read_rounds(u8 *rows, u8 *all, bool sync)
++{
++	int n = q20_kbd_cycle, i, rc;
++
++	rc = q20_kbd_read_rows(all, Q20_KBD_ROUNDS * n, sync);
++	if (rc)
++		return rc;
++	memcpy(rows, all, n);
++	for (i = n; i < Q20_KBD_ROUNDS * n; i++)
++		if (all[i] != all[i % n])
++			return 1;
++	return 0;
++}
++
++/* The power key, from column 7 of the matrix and from the PMIC bit. */
++static void q20_kbd_power_update(const char *why)
++{
++	bool down = q20_kbd_line_down || q20_kbd_pon_down;
++	bool send = q20_kbd_send_power && q20_kbd_pwr_input;
++
++	if (down == q20_kbd_power_sent)
++		return;
++	/* a key that went down unsent is not released, and the other way */
++	if (!send && down)
++		return;
++	q20_kbd_power_sent = down;
++	q20_in_trace("power key %s (%s)%s", down ? "down" : "up", why,
++		     q20_kbd_pwr_input ? "" : " NO DEVICE");
++	if (!q20_kbd_pwr_input)
++		return;
++	input_report_key(q20_kbd_pwr_input, KEY_POWER, down);
++	input_sync(q20_kbd_pwr_input);
++}
++
++/* Column 7: rows is the set of rows that read 0 there (bit r = row r). */
++static void q20_kbd_line_key(u32 rows)
++{
++	bool down = rows != 0;
++
++	if (down == q20_kbd_line_down && (!down || rows == q20_kbd_line_rows))
++		return;
++	if (down != q20_kbd_line_down) {
++		q20_in_trace("kbd column 7 %s rows %05x: power key%s",
++			     down ? "down" : "up", rows,
++			     q20_kbd_send_power ? "" : " NOT SENT");
++		if (q20_kbd_log_line) {
++			q20_kbd_log_line--;
++			pr_info("q20: kbd: column 7 %s (rows 0x%05x of %d): taken for the power key%s\n",
++				down ? "down" : "up", rows, q20_kbd_cycle,
++				q20_kbd_send_power ? ", KEY_POWER" :
++				": not sent (q20_keys=power)");
++		}
++		q20_kbd_events++;
++	}
++	q20_kbd_line_down = down;
++	q20_kbd_line_rows = rows;
++	q20_kbd_power_update("column 7");
++}
++
+ static void q20_kbd_poll_matrix(void)
+ {
+-	u8 raw[Q20_KBD_READ_ROWS], down[Q20_KBD_ROWS];
++	u8 raw[Q20_KBD_HW_ROWS_MAX], all[Q20_KBD_READ_MAX], down[Q20_KBD_ROWS];
+ 	bool sync = q20_kbd_mode != Q20_KBD_RO;
+-	int r, c, total = 0;
++	int n = q20_kbd_cycle, r, c, total = 0, rc;
+ 	bool changed = false;
++	u32 line = 0, stray = 0;
+ 
+-	if (q20_kbd_read_rows(raw, Q20_KBD_READ_ROWS, sync))
++	rc = q20_kbd_read_rounds(raw, all, sync);
++	if (rc < 0)
+ 		return;
++	if (rc) {
++		char hex[3 * Q20_KBD_READ_MAX + 1];
++
++		q20_kbd_uneven++;
++		q20_in_hex(hex, sizeof(hex), all, Q20_KBD_ROUNDS * n);
++		q20_in_trace("kbd uneven %s", hex);
++		if (q20_kbd_log_uneven) {
++			q20_kbd_log_uneven--;
++			pr_info("q20: kbd: the %d rounds of %d rows differ: %s: sample dropped (q20_kbd_cycle= when this repeats)\n",
++				Q20_KBD_ROUNDS, n, hex);
++		}
++		return;
++	}
++	memset(down, 0, sizeof(down));
+ 	if (!sync) {
+ 		/* no hardware handshake: take a sample only when seen twice */
+-		bool same = q20_kbd_have_last &&
+-			    !memcmp(raw, q20_kbd_last, sizeof(raw));
++		bool same = q20_kbd_have_last && !memcmp(raw, q20_kbd_last, n);
+ 
+-		memcpy(q20_kbd_last, raw, sizeof(raw));
++		memcpy(q20_kbd_last, raw, n);
+ 		q20_kbd_have_last = true;
+ 		if (!same)
+ 			return;
+ 	}
+-	for (r = 0; r < Q20_KBD_ROWS; r++) {
+-		down[r] = ~raw[r];
+-		total += hweight8(down[r]);
++	for (r = 0; r < n; r++) {
++		u8 d = ~raw[r];
++
++		if (d & Q20_KBD_LINE_COL)
++			line |= BIT(r);
++		d &= Q20_KBD_KEY_COLS;
++		if (r < Q20_KBD_ROWS) {
++			down[r] = d;
++			total += hweight8(d);
++		} else if (d) {
++			stray |= BIT(r);
++		}
+ 	}
+ 	/* the raw rows whenever they change, before anything is rejected */
+-	if (!q20_kbd_have_seen || memcmp(raw, q20_kbd_seen, sizeof(raw))) {
+-		char hex[3 * Q20_KBD_READ_ROWS + 1];
++	if (!q20_kbd_have_seen || memcmp(raw, q20_kbd_seen, n)) {
++		char hex[3 * Q20_KBD_HW_ROWS_MAX + 1];
+ 
+-		q20_in_hex(hex, sizeof(hex), raw, Q20_KBD_READ_ROWS);
++		q20_in_hex(hex, sizeof(hex), raw, n);
+ 		q20_in_trace("kbd rows %s (%d down)", hex, total);
+ 		if (q20_kbd_log_rows) {
+ 			q20_kbd_log_rows--;
+@@ -513,9 +665,21 @@ static void q20_kbd_poll_matrix(void)
+ 				hex, total, q20_kbd_have_seen ? "" :
+ 				": first sample");
+ 		}
+-		memcpy(q20_kbd_seen, raw, sizeof(raw));
++		memcpy(q20_kbd_seen, raw, n);
+ 		q20_kbd_have_seen = true;
++		if (stray) {
++			/* a row without keys: the rows are out of step */
++			q20_kbd_unmapped++;
++			q20_in_trace("kbd key bits in rows without keys %05x",
++				     stray);
++			if (q20_kbd_log_bad) {
++				q20_kbd_log_bad--;
++				pr_info("q20: kbd: key bits in rows without keys (0x%05x): the rows may be out of step\n",
++					stray);
++			}
++		}
+ 	}
++	q20_kbd_line_key(line);
+ 	if (total > Q20_KBD_MAX_DOWN) {
+ 		q20_kbd_bogus++;
+ 		if (q20_kbd_log_bad) {
+@@ -553,7 +717,7 @@ static void q20_kbd_poll_matrix(void)
+ 				     held ? " NOT SENT" : "");
+ 			if (held && q20_kbd_log_held) {
+ 				q20_kbd_log_held--;
+-				pr_info("q20: kbd: End key (row %d col %d) %s: not sent (q20_keys=end sends key %d, which puts Android to sleep)\n",
++				pr_info("q20: kbd: End key (row %d col %d) %s: not sent (q20_keys=end sends key %d)\n",
+ 					r, c, is_down ? "down" : "up",
+ 					Q20_KEY_END);
+ 			} else if (!held && q20_kbd_log_keys) {
+@@ -579,48 +743,104 @@ static int q20_kbd_rt_status(u8 block, u8 *val)
+ 	return rc;
+ }
+ 
++/*
++ * One interrupt block's real-time status, remembered; a bit that changed
++ * is reported with its place.  Blocks 24-29 are the PM GPIOs (GPIO n is bit
++ * (n - 1) % 8 of block 24 + (n - 1) / 8), 16 and 17 the MPPs.
++ */
++static int q20_kbd_block(u8 block, u8 *val)
++{
++	u8 v, diff;
++	int rc = q20_kbd_rt_status(block, &v), bit;
++
++	if (rc)
++		return rc;
++	diff = q20_kbd_blk_have[block] ? v ^ q20_kbd_blk[block] : 0;
++	for (bit = 0; diff && bit < 8; bit++) {
++		if (!(diff & BIT(bit)) || !q20_kbd_blk_log[block])
++			continue;
++		q20_kbd_blk_log[block]--;
++		q20_in_trace("pmic block %u bit %d -> %d (%02x, gpio %d)",
++			     block, bit, !!(v & BIT(bit)), v,
++			     block >= 24 && block <= 29 ?
++			     (block - 24) * 8 + bit + 1 : 0);
++		if (q20_kbd_log_blk) {
++			q20_kbd_log_blk--;
++			pr_info("q20: kbd: PMIC interrupt status block %u bit %d -> %d (block 0x%02x%s%d)\n",
++				block, bit, !!(v & BIT(bit)), v,
++				block >= 24 && block <= 29 ? ", PM GPIO " :
++				", not a GPIO block ",
++				block >= 24 && block <= 29 ?
++				(block - 24) * 8 + bit + 1 : 0);
++		}
++	}
++	q20_kbd_blk[block] = v;
++	q20_kbd_blk_have[block] = true;
++	if (val)
++		*val = v;
++	return 0;
++}
++
+ static void q20_kbd_poll_sides(void)
+ {
+ 	int i;
+ 
+ 	for (i = 0; i < ARRAY_SIZE(q20_kbd_sides); i++) {
+ 		struct q20_kbd_side *s = &q20_kbd_sides[i];
+-		struct input_dev *in = i ? q20_kbd_side_input :
+-					   q20_kbd_pwr_input;
+-		bool down, held;
++		bool down;
+ 		u8 v;
+ 
+-		if (!s->usable || q20_kbd_rt_status(s->block, &v))
++		if (q20_kbd_block(s->block, &v) || !s->usable)
+ 			continue;
+ 		down = !!(v & BIT(s->bit)) == s->down_level;
+ 		if (down == s->down)
+ 			continue;
+ 		s->down = down;
+-		held = s->code == KEY_POWER && !q20_kbd_send_power;
+ 		q20_in_trace("side %s: block %u = %02x: key %u %s%s", s->name,
+ 			     s->block, v, s->code, down ? "down" : "up",
+-			     held ? " NOT SENT" : "");
++			     i == Q20_KBD_SIDE_POWER && !q20_kbd_send_power ?
++			     " NOT SENT" : "");
+ 		if (q20_kbd_log_sides) {
+ 			q20_kbd_log_sides--;
+ 			pr_info("q20: kbd: %s: status block %u = 0x%02x, bit %u: key %u %s%s\n",
+ 				s->name, s->block, v, s->bit, s->code,
+-				down ? "down" : "up", held ?
++				down ? "down" : "up",
++				i == Q20_KBD_SIDE_POWER && !q20_kbd_send_power ?
+ 				": not sent (q20_keys=power sends KEY_POWER)" :
+ 				"");
+ 		}
+ 		q20_kbd_events++;
+-		if (held)
++		if (i == Q20_KBD_SIDE_POWER) {
++			q20_kbd_pon_down = down;
++			q20_kbd_power_update("PMIC power key bit");
+ 			continue;
+-		input_report_key(in, s->code, down);
+-		input_sync(in);
++		}
++		input_report_key(q20_kbd_side_input, s->code, down);
++		input_sync(q20_kbd_side_input);
+ 	}
++	/* and one of all the blocks in turn, to find a key that is elsewhere */
++	q20_kbd_block(q20_kbd_blk_next, NULL);
++	q20_kbd_blk_next = (q20_kbd_blk_next + 1) % Q20_PM_IRQ_BLOCKS;
+ }
+ 
+-/* First use of q20_kbd=full: what the four status bits say with no key held. */
++/* First use of q20_kbd=full: what the status bits say with no key held. */
+ static void q20_kbd_sides_as_found(void)
+ {
++	char hex[3 * Q20_PM_IRQ_BLOCKS + 1];
++	u8 all[Q20_PM_IRQ_BLOCKS];
+ 	int i;
+ 
++	memset(all, 0, sizeof(all));
++	for (i = 0; i < Q20_PM_IRQ_BLOCKS; i++) {
++		q20_kbd_blk_log[i] = 8;
++		q20_kbd_block(i, &all[i]);
++	}
++	pr_info("q20: kbd: PMIC interrupt real-time status as found, blocks 0-31: %s\n",
++		q20_in_hex(hex, sizeof(hex), all, Q20_PM_IRQ_BLOCKS));
++	q20_in_trace("pmic blocks 0-15 %s",
++		     q20_in_hex(hex, sizeof(hex), all, 16));
++	q20_in_trace("pmic blocks 16-31 %s",
++		     q20_in_hex(hex, sizeof(hex), all + 16, 16));
+ 	for (i = 0; i < ARRAY_SIZE(q20_kbd_sides); i++) {
+ 		struct q20_kbd_side *s = &q20_kbd_sides[i];
+ 		u8 v = 0;
+@@ -642,14 +862,22 @@ static void q20_kbd_work_fn(struct work_struct *work)
+ {
+ 	mutex_lock(&q20_kbd_lock);
+ 	if (q20_kbd_mode != Q20_KBD_OFF) {
++		ktime_t t0 = ktime_get();
++		bool first = false;
++
+ 		q20_kbd_polls++;
+ 		q20_kbd_poll_matrix();
+ 		if (q20_kbd_mode == Q20_KBD_FULL) {
+-			if (!q20_kbd_sides_ready)
++			if (!q20_kbd_sides_ready) {
+ 				q20_kbd_sides_as_found();
+-			else if (!(q20_kbd_polls & 1))
++				first = true;
++			} else if (!(q20_kbd_polls & 1)) {
+ 				q20_kbd_poll_sides();
++			}
+ 		}
++		q20_kbd_poll_us = ktime_us_delta(ktime_get(), t0);
++		if (!first && q20_kbd_poll_us > q20_kbd_poll_us_max)
++			q20_kbd_poll_us_max = q20_kbd_poll_us;
+ 		queue_delayed_work(q20_in_wq, &q20_kbd_work,
+ 				   msecs_to_jiffies(Q20_KBD_PERIOD_MS));
+ 	}
+@@ -716,21 +944,48 @@ static ssize_t q20_kbd_keys_store(struct device *dev,
+ 	return count;
+ }
+ 
++static ssize_t q20_kbd_cycle_show(struct device *dev,
++				  struct device_attribute *attr, char *buf)
++{
++	return sprintf(buf, "%d\n", q20_kbd_cycle);
++}
++
++static ssize_t q20_kbd_cycle_store(struct device *dev,
++				   struct device_attribute *attr,
++				   const char *buf, size_t count)
++{
++	int n;
++
++	if (kstrtoint(buf, 0, &n) || n < Q20_KBD_CYCLE_MIN ||
++	    n > Q20_KBD_HW_ROWS_MAX)
++		return -EINVAL;
++	mutex_lock(&q20_kbd_lock);
++	pr_info("q20: kbd: rows in a round %d -> %d\n", q20_kbd_cycle, n);
++	q20_kbd_cycle = n;
++	q20_kbd_have_last = false;
++	q20_kbd_have_seen = false;
++	mutex_unlock(&q20_kbd_lock);
++	return count;
++}
++
+ static ssize_t q20_kbd_stats_show(struct device *dev,
+ 				  struct device_attribute *attr, char *buf)
+ {
+-	return sprintf(buf, "mode %s polls %lu events %lu errors %lu ghosts %lu bogus %lu pmic_writes %lu\n",
++	return sprintf(buf, "mode %s polls %lu events %lu errors %lu ghosts %lu bogus %lu pmic_writes %lu cycle %d uneven %lu rows_without_keys %lu power col7 %d (rows %05x) pmic %d sent %d poll_us %u max %u\n",
+ 		       q20_kbd_mode_names[q20_kbd_mode], q20_kbd_polls,
+ 		       q20_kbd_events, q20_kbd_errors, q20_kbd_ghosts,
+-		       q20_kbd_bogus, q20_kbd_pm_writes);
++		       q20_kbd_bogus, q20_kbd_pm_writes, q20_kbd_cycle,
++		       q20_kbd_uneven, q20_kbd_unmapped, q20_kbd_line_down,
++		       q20_kbd_line_rows, q20_kbd_pon_down, q20_kbd_power_sent,
++		       q20_kbd_poll_us, q20_kbd_poll_us_max);
+ }
+ 
+-/* One read of every row the scanner is set up for, in the current mode. */
++/* Two rounds of rows in the current mode (a whole number of rounds). */
+ static ssize_t q20_kbd_raw_show(struct device *dev,
+ 				struct device_attribute *attr, char *buf)
+ {
+-	u8 rows[Q20_KBD_HW_ROWS_MAX], reg[3] = { 0, 0, 0 };
+-	int i, n = q20_kbd_hw_rows, rc, len;
++	u8 rows[Q20_KBD_READ_MAX], reg[3] = { 0, 0, 0 };
++	int i, n = Q20_KBD_ROUNDS * q20_kbd_cycle, rc, len;
+ 
+ 	mutex_lock(&q20_kbd_lock);
+ 	q20_kbd_rd(Q20_KEYP_CTRL, &reg[0], 1);
+@@ -739,9 +994,9 @@ static ssize_t q20_kbd_raw_show(struct device *dev,
+ 	rc = q20_kbd_read_rows(rows, n, q20_kbd_mode == Q20_KBD_ON ||
+ 			       q20_kbd_mode == Q20_KBD_FULL);
+ 	mutex_unlock(&q20_kbd_lock);
+-	len = sprintf(buf, "ctrl 0x%02x scan 0x%02x test 0x%02x read(%s) rc %d rows",
++	len = sprintf(buf, "ctrl 0x%02x scan 0x%02x test 0x%02x read(%s) rc %d cycle %d rows",
+ 		      reg[0], reg[1], reg[2],
+-		      q20_kbd_mode_names[q20_kbd_mode], rc);
++		      q20_kbd_mode_names[q20_kbd_mode], rc, q20_kbd_cycle);
+ 	for (i = 0; i < n; i++)
+ 		len += sprintf(buf + len, " %02x", rows[i]);
+ 	len += sprintf(buf + len, "\n");
+@@ -753,6 +1008,8 @@ static struct device_attribute q20_kbd_attrs[] = {
+ 	__ATTR(stats, S_IRUGO, q20_kbd_stats_show, NULL),
+ 	__ATTR(raw, S_IRUSR, q20_kbd_raw_show, NULL),
+ 	__ATTR(keys, S_IRUGO | S_IWUSR, q20_kbd_keys_show, q20_kbd_keys_store),
++	__ATTR(cycle, S_IRUGO | S_IWUSR, q20_kbd_cycle_show,
++	       q20_kbd_cycle_store),
+ };
+ 
+ static struct platform_device q20_kbd_device = {
+@@ -867,8 +1124,9 @@ static void __init q20_kbd_init(void)
+ 	}
+ 	/*
+ 	 * The power key and the side keys get devices of their own, named as
+-	 * the Android key layouts of the device tree expect.  They report
+-	 * only in q20_kbd=full.
++	 * the Android key layouts of the device tree expect.  The side keys
++	 * report only in q20_kbd=full, the power key in every mode (column 7
++	 * of the matrix).
+ 	 */
+ 	in = q20_kbd_new_input("pmic8xxx_pwrkey");
+ 	if (in)
+@@ -894,15 +1152,17 @@ static void __init q20_kbd_init(void)
+ 		q20_kbd_sides_ready = true;
+ 	}
+ 
++	pr_info("q20: kbd: %d rows in a round (KEYP_CTRL says up to %d), %d rounds read per poll\n",
++		q20_kbd_cycle, q20_kbd_hw_rows, Q20_KBD_ROUNDS);
+ 	pr_info("q20: kbd: polling every %d ms, mode %s (%s)\n",
+ 		Q20_KBD_PERIOD_MS, q20_kbd_mode_names[q20_kbd_mode],
+ 		q20_kbd_mode == Q20_KBD_RO ? "no PMIC write" :
+ 		q20_kbd_mode == Q20_KBD_ON ?
+ 		"PMIC writes: bit 0 of 0x149 around each read" :
+ 		"PMIC writes: bit 0 of 0x149 around each read, 0x1C0 block select");
+-	pr_info("q20: kbd: End key %s, power key %s (q20_keys=%s%s)\n",
++	pr_info("q20: kbd: End key %s, power key (column 7%s) %s (q20_keys=%s%s)\n",
+ 		q20_kbd_send_end ? "sends key 446" : "logged only, not sent",
+-		q20_kbd_mode != Q20_KBD_FULL ? "not read in this mode" :
++		q20_kbd_mode != Q20_KBD_FULL ? "" : " and the PMIC bit",
+ 		q20_kbd_send_power ? "sends KEY_POWER" : "logged only, not sent",
+ 		q20_kbd_send_end ? "end" : "", q20_kbd_send_power ?
+ 		(q20_kbd_send_end ? ",power" : "power") :
+@@ -1970,6 +2230,7 @@ static void __init q20_touch_init(void)
+ 
+ static char q20_oj_opts[32];
+ static bool q20_oj_enabled, q20_oj_wake, q20_oj_poll, q20_oj_debug;
++static bool q20_oj_swap, q20_oj_invx, q20_oj_invy;	/* against the default */
+ static DEFINE_MUTEX(q20_oj_lock);
+ static struct input_dev *q20_oj_input;
+ static int q20_oj_irq;
+@@ -1996,6 +2257,9 @@ static int __init q20_oj_setup(char *p)
+ 		q20_oj_enabled = false;
+ 	q20_oj_poll = q20_in_word(p, "poll");
+ 	q20_oj_debug = q20_in_word(p, "debug");
++	q20_oj_swap = q20_in_word(p, "swap");
++	q20_oj_invx = q20_in_word(p, "invx");
++	q20_oj_invy = q20_in_word(p, "invy");
+ 	return 0;
+ }
+ early_param("q20_tpad", q20_oj_setup);
+@@ -2047,10 +2311,31 @@ static bool q20_oj_service(void)
+ 			q20_oj_dropped++;
+ 			continue;
+ 		}
+-		/* the sensor is mounted turned: x = -b, y = a (unverified) */
+-		input_report_rel(q20_oj_input, REL_X, -(s8)m[2]);
+-		input_report_rel(q20_oj_input, REL_Y, (s8)m[1]);
+-		input_sync(q20_oj_input);
++		{
++			/*
++			 * The sensor is mounted turned.  x = -b, y = a moved
++			 * the wrong way on the device, so the
++			 * default is the half turn of that: x = b, y = -a.
++			 */
++			int x = (s8)m[2], y = -(s8)m[1];
++
++			if (q20_oj_swap) {
++				int t = x;
++
++				x = y;
++				y = t;
++			}
++			if (q20_oj_invx)
++				x = -x;
++			if (q20_oj_invy)
++				y = -y;
++			input_report_rel(q20_oj_input, REL_X, x);
++			input_report_rel(q20_oj_input, REL_Y, y);
++			input_sync(q20_oj_input);
++			if (!(q20_oj_reports & 7))
++				q20_in_trace("tpad a %d b %d -> x %d y %d",
++					     (s8)m[1], (s8)m[2], x, y);
++		}
+ 		q20_oj_reports++;
+ 		if (q20_oj_debug && q20_oj_debug_left) {
+ 			q20_oj_debug_left--;
+@@ -2130,8 +2415,41 @@ static ssize_t q20_oj_info_show(struct device *dev,
+ 		       q20_in_hex(hex, sizeof(hex), q20_oj_last, 6));
+ }
+ 
++static ssize_t q20_oj_axes_show(struct device *dev,
++				struct device_attribute *attr, char *buf)
++{
++	return sprintf(buf, "%s%s%s%s(x = %s%s, y = %s%s; a, b = first, second delta)\n",
++		       q20_oj_swap ? "swap " : "", q20_oj_invx ? "invx " : "",
++		       q20_oj_invy ? "invy " : "",
++		       q20_oj_swap || q20_oj_invx || q20_oj_invy ? "" : "none ",
++		       q20_oj_swap != q20_oj_invx ? "-" : "",
++		       q20_oj_swap ? "a" : "b",
++		       q20_oj_swap == q20_oj_invy ? "-" : "",
++		       q20_oj_swap ? "b" : "a");
++}
++
++static ssize_t q20_oj_axes_store(struct device *dev,
++				 struct device_attribute *attr,
++				 const char *buf, size_t count)
++{
++	char words[32], *p;
++
++	strlcpy(words, buf, sizeof(words));
++	for (p = words; *p; p++)
++		if (*p == ' ' || *p == '\n')
++			*p = ',';
++	q20_oj_swap = q20_in_word(words, "swap");
++	q20_oj_invx = q20_in_word(words, "invx");
++	q20_oj_invy = q20_in_word(words, "invy");
++	pr_info("q20: tpad: axes: swap %d invx %d invy %d\n", q20_oj_swap,
++		q20_oj_invx, q20_oj_invy);
++	return count;
++}
++
+ static struct device_attribute q20_oj_attr =
+ 	__ATTR(info, S_IRUGO, q20_oj_info_show, NULL);
++static struct device_attribute q20_oj_axes_attr =
++	__ATTR(axes, S_IRUGO | S_IWUSR, q20_oj_axes_show, q20_oj_axes_store);
+ 
+ static struct platform_device q20_oj_device = {
+ 	.name = "q20-trackpad",
+@@ -2214,8 +2532,12 @@ static void __init q20_oj_init(void)
+ 		pr_err("q20: tpad: device = %d\n", rc);
+ 		return;
+ 	}
+-	if (device_create_file(&q20_oj_device.dev, &q20_oj_attr))
+-		pr_err("q20: tpad: sysfs file info failed\n");
++	if (device_create_file(&q20_oj_device.dev, &q20_oj_attr) ||
++	    device_create_file(&q20_oj_device.dev, &q20_oj_axes_attr))
++		pr_err("q20: tpad: sysfs file info or axes failed\n");
++	pr_info("q20: tpad: axes: x = %s%s, y = %s%s of the two deltas a, b (q20_tpad=...,swap,invx,invy)\n",
++		q20_oj_swap != q20_oj_invx ? "-" : "", q20_oj_swap ? "a" : "b",
++		q20_oj_swap == q20_oj_invy ? "-" : "", q20_oj_swap ? "b" : "a");
+ 	in = input_allocate_device();
+ 	if (!in)
+ 		return;

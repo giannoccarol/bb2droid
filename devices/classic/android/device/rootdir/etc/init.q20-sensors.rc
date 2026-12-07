@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): adjustment of the sensor HAL service. Installed as /vendor/etc/init/init.q20-sensors.rc
+# Included only with Q20_WITH_SENSORS=true in device.mk.
+#
+# Why it is needed: sensors.q20 reads the kernel sensors through evdev (/dev/input/eventN). Those
+# nodes are root:input 0660 (rootdir/etc/ueventd.classic.rc, "Input"). The AOSP service definition
+# has no input group:
+#   hardware/interfaces/sensors/1.0/default/android.hardware.sensors@1.0-service.rc:
+#          user system / group system wakelock uhid context_hub
+# So the service of the same name is defined again with override, adding only the input group. The
+# other lines equal the original.
+#   system/core/init/README.md (override: the definition read last wins),
+#   service_parser.cpp (a duplicate definition without override is dropped with an
+#   "ignored duplicate" error).
+# Read order: init reads the files of /vendor/etc/init in name order (parser.cpp std::sort, init.cpp).
+#   "android.hardware.sensors@1.0-service.rc" < "init.q20-sensors.rc", so this definition is read
+#   later and wins. If this file were renamed to sort before 'a', the override would be read first
+#   and the original dropped as a duplicate (same result, but with an error in the boot log).
+# Compared with the alternative: giving /dev/input to the system group through ueventd would let
+#   every app process with the system uid, not only InputReader, read key input. ueventd cannot
+#   pick out the sensor nodes alone (/dev rules look at the node name only: devices.cpp).
+#   The override gives input to the sensor service alone. Security impact: the sensor service
+#   (system uid) can also read the keyboard and touch evdev nodes. When SELinux is made enforcing,
+#   allow hal_sensors_default to read input_device but narrow it by splitting the node labels
+#   (see the sensor note in sepolicy/vendor/genfs_contexts).
+#
+service vendor.sensors-hal-1-0 /vendor/bin/hw/android.hardware.sensors@1.0-service
+    override
+    interface android.hardware.sensors@1.0::ISensors default
+    class hal
+    user system
+    group system wakelock uhid context_hub input
+    capabilities BLOCK_SUSPEND
+    rlimit rtprio 10 10
+
+# Magnetometer calibration (sensors.q20, magcal.c: q20-mag.cal). The service is class hal (on boot),
+# so this directory exists before it starts.
+on post-fs-data
+    mkdir /data/vendor/sensors 0770 system system

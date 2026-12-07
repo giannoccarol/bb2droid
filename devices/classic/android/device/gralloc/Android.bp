@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright The bb2droid Authors
+// BlackBerry Classic (Q20) — gralloc.classic: ashmem buffers + the q20fb framebuffer (software-rendering baseline)
+//
+// Adapted from hardware/libhardware/modules/gralloc (gralloc.default, LineageOS 19.1).
+// What changed is described at the top of framebuffer.cpp and gralloc.cpp.
+// hw_get_module("gralloc") looks for the ro.hardware (= classic) name before gralloc.default.
+// Used by: allocator@2.0-service, mapper@2.0-impl-2.1 (in each process), composer@2.1-service (HWC2OnFbAdapter),
+// SwiftShader (libEGL_swiftshader opens it directly with hw_get_module).
+
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+cc_library_shared {
+    name: "gralloc.classic",
+    vendor: true,
+    relative_install_path: "hw",
+    srcs: [
+        "framebuffer.cpp",
+        "gralloc.cpp",
+        "mapper.cpp",
+    ],
+    header_libs: ["libhardware_headers"],
+    shared_libs: [
+        "libcutils",
+        "liblog",
+    ],
+    cflags: [
+        "-DLOG_TAG=\"gralloc.q20\"",
+        "-Wall",
+        "-Wno-missing-field-initializers",
+        "-Wno-unused-parameter",
+    ],
+}

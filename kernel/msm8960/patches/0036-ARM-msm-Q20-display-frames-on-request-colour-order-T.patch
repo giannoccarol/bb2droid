@@ -1,0 +1,418 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: display: frames on request, colour order, TE
+ probe
+
+Until now the panel was refreshed from /dev/fb0 by a timer, ten times a
+second.  On the device the Adreno 225 composed at a 15 Hz
+vsync and the glass still showed exactly ten frames a second.
+
+/dev/fb0 takes two ioctls.  Q20FB_IOC_PUSH sends the buffer once, either
+waiting for MDP and the DSI host to report the frame as sent or, with
+Q20FB_PUSH_ASYNC, from a work queue.  Q20FB_IOC_WAIT returns when no frame
+is on its way, which a writer needs before it changes the buffer: MDP
+reads it for the whole transfer.  The first push stops the timer refresh;
+after that the timer only sends a frame when nothing was pushed for
+idle_ms (1000).  Two failed pushes in a row set the host and MDP up again,
+at most five times.  board_q20_display.push=0 keeps the old behaviour, and
+so does a user that never calls the ioctls.
+
+A frame is 1 555 200 bytes of RGB888; two lanes at 474 Mbit/s carry it in
+13.1 ms, so 76 frames a second is the ceiling.  stats gains the push
+counters and the measured time per pushed frame.
+
+With swap=1 the frame buffer now reports red in byte 0, and the colour
+bars and the palette follow, so that a writer holding RGBA pixels copies
+rows instead of exchanging bytes.
+
+The te step samples TLMM 0 (MDP_VSYNC_P) for 300 ms and logs the edges.
+It writes nothing; tear check stays off.
+
+q20_defconfig and q20_android_defconfig do not
+compile this file.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/board-q20-display.c | 254 ++++++++++++++++++++++++++++++++--
+ 1 file changed, 246 insertions(+), 8 deletions(-)
+
+diff --git a/arch/arm/mach-msm/board-q20-display.c b/arch/arm/mach-msm/board-q20-display.c
+index 9966758..4ffd937 100644
+--- a/arch/arm/mach-msm/board-q20-display.c
++++ b/arch/arm/mach-msm/board-q20-display.c
+@@ -73,6 +73,7 @@
+  *               from it ten times a second
+  *   auto, noauto   start and stop that refresh
+  *   mdp-reset   software reset of overlay 0 and DMA_P
++ *   te          sample the TE pin (TLMM 0) for 300 ms; read only
+  *
+  * Kernel command line:
+  *   q20_fb=off       (default) nothing is mapped, read or written
+@@ -107,6 +108,44 @@
+  * LANE_CTRL 0x1313, 0x1300, 0 with 2 ms between them brought LANE_STATUS to
+  * 0x1717; after that RDDPM read 0x9c and the bars were on the glass.
+  * q20_fb_dsi_ulps_exit() is that sequence.
++ *
++ * Frames on request.  The refresh work alone puts a picture on the glass
++ * ten times a second, and that caps a composer that draws faster: with the
++ * GPU drawing, the panel showed exactly 10 frames a second while
++ * SurfaceFlinger ran at 15.  So /dev/fb0 takes two ioctls:
++ *
++ *   Q20FB_IOC_PUSH  _IO('Q', 0x20), argument = flags
++ *       Send the frame buffer to the panel once.  Without flags the call
++ *       returns when MDP and the DSI host have reported the frame as sent
++ *       (0) or have not within 200 ms (-ETIMEDOUT), as the "frame" step
++ *       does.  With Q20FB_PUSH_ASYNC (1) the frame is queued and the call
++ *       returns at once.
++ *   Q20FB_IOC_WAIT  _IO('Q', 0x21)
++ *       Wait until no frame is on its way; returns the result of the last
++ *       pushed one.  The writer calls it before it changes the buffer: MDP
++ *       reads the buffer for the whole transfer (about 13 ms, below).
++ *
++ * The first push stops the ten-a-second refresh ("push mode").  From then
++ * on the refresh work only sends a frame when nothing was pushed for
++ * idle_ms (1000; 0: never), so a console or a dead composer still shows.
++ * board_q20_display.push=0 makes both ioctls fail with -ENOTTY and keeps
++ * the old behaviour; nothing changes for a user that never calls them.
++ *
++ * How fast: a frame is 720 x 720 x 3 bytes = 1 555 200 bytes of RGB888 in
++ * DCS long packets.  Two lanes at 474 Mbit/s carry 118.5 MB/s, so the pixels
++ * alone take 13.1 ms (14.4 ms at 431): at most 76 frames a second, which
++ * is the 76 "MDP done" a second a busy host raised on the device.  The
++ * push statistics (push_us in stats) are the measured figure.
++ *
++ * Tearing: the panel is told to raise TE (35h 00h, 44h 01h D9h in the stock
++ * initialisation) and TLMM 0 is on function 1 (MDP_VSYNC_P), but tear check
++ * stays off here: nothing has shown yet that the pulse arrives.  The "te"
++ * step samples the pin for 300 ms and logs the edges; it writes nothing.
++ *
++ * Colour order: with board_q20_display.swap=1 MDP reads the buffer as
++ * R, G, B, x and the frame buffer says so (red.offset 0), so that a writer
++ * holding RGBA pixels copies rows instead of exchanging bytes.  The colour
++ * bars, the palette and the frame buffer console follow.
+  */
+ #define pr_fmt(fmt) "q20: fb: " fmt
+ 
+@@ -131,6 +170,10 @@
+ #include <linux/wait.h>
+ #include <linux/workqueue.h>
+ #include <linux/jiffies.h>
++#include <linux/ktime.h>
++#include <linux/math64.h>
++#include <linux/sched.h>
++#include <linux/ioctl.h>
+ #include <linux/string.h>
+ 
+ #include <asm/cacheflush.h>
+@@ -430,6 +473,19 @@ static int q20_fb_force_reset;
+ module_param_named(force_reset, q20_fb_force_reset, int, 0644);
+ MODULE_PARM_DESC(force_reset, "1: the reset step pulses TLMM 97 even when the line was found low");
+ 
++static int q20_fb_push = 1;
++module_param_named(push, q20_fb_push, int, 0644);
++MODULE_PARM_DESC(push, "1: /dev/fb0 takes Q20FB_IOC_PUSH and Q20FB_IOC_WAIT; 0: -ENOTTY, refresh by timer only");
++
++static int q20_fb_idle_ms = 1000;
++module_param_named(idle_ms, q20_fb_idle_ms, int, 0644);
++MODULE_PARM_DESC(idle_ms, "push mode: refresh by timer after this long without a push; 0: never");
++
++/* /dev/fb0 ioctls; the argument of PUSH is the flags word itself */
++#define Q20FB_IOC_PUSH		_IO('Q', 0x20)
++#define Q20FB_IOC_WAIT		_IO('Q', 0x21)
++#define Q20FB_PUSH_ASYNC	1
++
+ /* ---- state ---------------------------------------------------------------- */
+ 
+ struct q20_fb_buf {
+@@ -456,6 +512,17 @@ static struct q20_fb_dev {
+ 	spinlock_t irq_lock;	/* DSI_INT_CTRL masks */
+ 	unsigned int n_dsi_stray;	/* "MDP done" with no frame kicked */
+ 	int mdp_path;		/* as programmed by the mdp step */
++	bool mdp_swap;		/* as programmed: the buffer is R, G, B, x */
++
++	/* frames on request */
++	struct workqueue_struct *push_wq;
++	struct work_struct push_work;
++	bool push_mode;		/* a push was seen: the timer only fills gaps */
++	unsigned long last_push;	/* jiffies */
++	int push_rc;
++	unsigned int n_push, n_push_async, n_push_fail, n_push_recover, n_auto_skip;
++	unsigned int push_us_last, push_us_max;
++	u64 push_us_sum;
+ 
+ 	/* interrupt side */
+ 	unsigned int n_mdp_irq, n_ov_done, n_dmap_done, n_underrun;
+@@ -1974,6 +2041,7 @@ static int q20_fb_step_mdp(void)
+ 		mdp_w(BIT(2 + MDP_PIPE_RGB1) | BIT(0), MDP_REG_FLUSH);
+ 	}
+ 	q->mdp_path = q20_fb_path;
++	q->mdp_swap = !!q20_fb_swap;
+ 
+ 	if (q20_fb_irq && !q->irq_storm) {
+ 		static bool requested;
+@@ -2138,6 +2206,9 @@ static void q20_fb_rect(int x, int y, int w, int h, u32 rgb)
+ 
+ 	if (x < 0 || y < 0 || x + w > Q20_XRES || y + h > Q20_YRES)
+ 		return;
++	/* @rgb is 0xRRGGBB; with swap the buffer has red in byte 0 */
++	if (q20_fb_swap)
++		rgb = (rgb & 0xff00ff00) | ((rgb >> 16) & 0xff) | ((rgb & 0xff) << 16);
+ 	for (j = y; j < y + h; j++)
+ 		for (i = x; i < x + w; i++)
+ 			fb[j * Q20_XRES + i] = rgb;
+@@ -2197,25 +2268,134 @@ static int q20_fb_setcolreg(unsigned regno, unsigned red, unsigned green,
+ 	if (regno >= 16)
+ 		return 1;
+ 	((u32 *)info->pseudo_palette)[regno] =
+-		((red >> 8) << 16) | ((green >> 8) << 8) | (blue >> 8);
++		((red >> 8) << info->var.red.offset) | ((green >> 8) << 8) |
++		((blue >> 8) << info->var.blue.offset);
+ 	return 0;
+ }
+ 
++/* ---- frames on request ------------------------------------------------------------- */
++
++/*
++ * One pushed frame, timed.  Called with the lock held.  A frame that is
++ * not taken leaves MDP busy and every later one fails; after two in a row
++ * the host and MDP are set up again, as after a failed read, at most five
++ * times.
++ */
++static int q20_fb_push_locked(void)
++{
++	struct q20_fb_dev *q = &q20fb;
++	ktime_t t0 = ktime_get();
++	unsigned int us;
++	int rc;
++
++	rc = q20_fb_frame(false);
++	us = (unsigned int)ktime_us_delta(ktime_get(), t0);
++	q->n_push++;
++	q->last_push = jiffies;
++	if (rc) {
++		q->n_push_fail++;
++		if (q->fail_run >= 2 && q->n_push_recover < 5) {
++			int rc2;
++
++			q->n_push_recover++;
++			pr_warn("push: %u frames in a row failed (%d): running dsi and mdp again (%u of 5)\n",
++				q->fail_run, rc, q->n_push_recover);
++			rc2 = q20_fb_step_dsi();
++			if (!rc2)
++				rc2 = q20_fb_step_mdp();
++			if (rc2)
++				pr_err("push: the host did not come up again (%d)\n", rc2);
++			else
++				q->fail_run = 0;
++		}
++	} else {
++		q->push_us_last = us;
++		q->push_us_sum += us;
++		if (us > q->push_us_max)
++			q->push_us_max = us;
++	}
++	return rc;
++}
++
++static void q20_fb_push_fn(struct work_struct *work)
++{
++	struct q20_fb_dev *q = &q20fb;
++
++	mutex_lock(&q->lock);
++	q->push_rc = q20_fb_push_locked();
++	mutex_unlock(&q->lock);
++}
++
++/*
++ * Called with the frame buffer's own lock held (do_fb_ioctl()), which the
++ * steps never take after the buffer is registered.
++ */
++static int q20_fb_ioctl(struct fb_info *info, unsigned int cmd, unsigned long arg)
++{
++	struct q20_fb_dev *q = &q20fb;
++	int rc;
++
++	if (cmd != Q20FB_IOC_PUSH && cmd != Q20FB_IOC_WAIT)
++		return -ENOTTY;
++	if (!q20_fb_push || !q->push_wq)
++		return -ENOTTY;
++	if (cmd == Q20FB_IOC_WAIT) {
++		flush_work(&q->push_work);
++		/* a frame of the refresh work or of a step */
++		mutex_lock(&q->lock);
++		rc = q->push_rc;
++		mutex_unlock(&q->lock);
++		return rc;
++	}
++	if (arg & ~(unsigned long)Q20FB_PUSH_ASYNC)
++		return -EINVAL;
++	if (!q->mdp_ready || !q->dsi_ready)
++		return -ENODEV;
++	if (!q->push_mode) {
++		q->push_mode = true;
++		pr_info("push: frames on request from now on (pid %d); the timer only after %d ms without one\n",
++			task_tgid_nr(current), q20_fb_idle_ms);
++	}
++	q->last_push = jiffies;
++	if (arg & Q20FB_PUSH_ASYNC) {
++		q->n_push_async++;
++		queue_work(q->push_wq, &q->push_work);
++		return 0;
++	}
++	flush_work(&q->push_work);
++	mutex_lock(&q->lock);
++	rc = q->push_rc = q20_fb_push_locked();
++	mutex_unlock(&q->lock);
++	return rc;
++}
++
+ static struct fb_ops q20_fb_ops = {
+ 	.owner		= THIS_MODULE,
+ 	.fb_setcolreg	= q20_fb_setcolreg,
+ 	.fb_fillrect	= cfb_fillrect,
+ 	.fb_copyarea	= cfb_copyarea,
+ 	.fb_imageblit	= cfb_imageblit,
++	.fb_ioctl	= q20_fb_ioctl,
+ };
+ 
+ static void q20_fb_refresh_fn(struct work_struct *work)
+ {
+ 	struct q20_fb_dev *q = &q20fb;
+ 	int ms = q20_fb_refresh_ms;
++	bool idle = true;
+ 
+ 	mutex_lock(&q->lock);
+-	if (q->auto_refresh) {
++	if (q->push_mode && q20_fb_push) {
++		/* frames come by ioctl: only fill a gap of idle_ms */
++		int gap = q20_fb_idle_ms;
++
++		idle = gap > 0 &&
++		       time_after_eq(jiffies, q->last_push + msecs_to_jiffies(gap));
++		ms = gap < 100 ? 1000 : gap;
++		if (!idle)
++			q->n_auto_skip++;
++	}
++	if (q->auto_refresh && idle) {
+ 		q20_fb_frame(false);
+ 		if (q->fail_run >= 2) {
+ 			q->auto_refresh = false;
+@@ -2275,11 +2455,12 @@ static int q20_fb_step_fb(void)
+ 	info->var.xres = info->var.xres_virtual = Q20_XRES;
+ 	info->var.yres = info->var.yres_virtual = Q20_YRES;
+ 	info->var.bits_per_pixel = 32;
+-	info->var.red.offset = 16;
++	/* the order the mdp step programmed; fixed once registered */
++	info->var.red.offset = q->mdp_swap ? 0 : 16;
+ 	info->var.red.length = 8;
+ 	info->var.green.offset = 8;
+ 	info->var.green.length = 8;
+-	info->var.blue.offset = 0;
++	info->var.blue.offset = q->mdp_swap ? 16 : 0;
+ 	info->var.blue.length = 8;
+ 	info->var.width = 62;		/* mm, from the stock mode table */
+ 	info->var.height = 62;
+@@ -2303,11 +2484,59 @@ static int q20_fb_step_fb(void)
+ 	}
+ 	q->info = info;
+ 	q->fb_registered = true;
+-	pr_info("fb: fb%d registered: %dx%d, 32 bpp (B G R x), %u bytes at 0x%08lx\n",
+-		info->node, Q20_XRES, Q20_YRES, info->fix.smem_len, q->fb.phys);
++	pr_info("fb: fb%d registered: %dx%d, 32 bpp (%s), %u bytes at 0x%08lx, push ioctls %s\n",
++		info->node, Q20_XRES, Q20_YRES, q->mdp_swap ? "R G B x" : "B G R x",
++		info->fix.smem_len, q->fb.phys, q20_fb_push ? "on" : "off");
+ 	return q20_fb_step_auto();
+ }
+ 
++/*
++ * Does the panel's tearing-effect pulse reach TLMM 0?  Reads the pin as
++ * fast as the bus allows for 300 ms and counts the rising edges.  A panel
++ * that scans 60 times a second with TE on gives about 18 edges 16.7 ms
++ * apart.  Read only: the pin configuration is logged, not changed.
++ */
++static int q20_fb_step_te(void)
++{
++	struct q20_fb_dev *q = &q20fb;
++	void __iomem *in = q->tlmm + TLMM_IN_OUT(Q20_GPIO_TE);
++	u32 cfg = readl_relaxed(q->tlmm + TLMM_CFG(Q20_GPIO_TE));
++	ktime_t t0 = ktime_get(), now, first = t0, last = t0, rise = t0;
++	unsigned int edges = 0, samples = 0, high = 0;
++	s64 high_us = 0;
++	int prev, cur;
++
++	prev = readl_relaxed(in) & 1;
++	for (;;) {
++		now = ktime_get();
++		if (ktime_us_delta(now, t0) >= 300000)
++			break;
++		cur = readl_relaxed(in) & 1;
++		samples++;
++		high += cur;
++		if (cur && !prev) {
++			if (!edges++)
++				first = now;
++			last = rise = now;
++		} else if (!cur && prev && edges) {
++			high_us += ktime_us_delta(now, rise);
++		}
++		prev = cur;
++		if (!(samples & 0x3ff))
++			cond_resched();
++	}
++	pr_info("te: TLMM %d GPIO_CFG 0x%x (function %u, output %s): %u samples in 300 ms, %u high, %u rising edges",
++		Q20_GPIO_TE, cfg, TLMM_CFG_FUNC(cfg), (cfg & TLMM_CFG_OE) ? "on" : "off",
++		samples, high, edges);
++	if (edges > 1)
++		pr_cont(", period %lld us, high %lld us: TE arrives\n",
++			(long long)div_s64(ktime_us_delta(last, first), edges - 1),
++			(long long)div_s64(high_us, edges));
++	else
++		pr_cont(": no TE pulse train on this pin (level %d)\n", prev);
++	return 0;
++}
++
+ /* ---- chains --------------------------------------------------------------------------- */
+ 
+ static const struct q20_fb_step {
+@@ -2335,6 +2564,7 @@ static const struct q20_fb_step {
+ 	{ "fb",		q20_fb_step_fb },
+ 	{ "auto",	q20_fb_step_auto },
+ 	{ "noauto",	q20_fb_step_noauto },
++	{ "te",		q20_fb_step_te },
+ };
+ 
+ #define Q20_CHAIN_TAKEOVER	"clk+smmu+dsi+mdp+bars+frame+rddpm+fb"
+@@ -2434,7 +2664,7 @@ static ssize_t q20_fb_stats_show(struct device *dev, struct device_attribute *at
+ 		mutex_unlock(&q->lock);
+ 	}
+ 	return scnprintf(buf, PAGE_SIZE,
+-		"step=%s rc=%d clk=%d dsi=%d mdp=%d fb=%d auto=%d path=%s frames=%u ok=%u fail=%u mdp_irq=%u ov_done=%u dmap_done=%u underrun=%u dsi_irq=%u dsi_dma=%u dsi_mdp=%u dsi_err=%u cmd_ok=%u cmd_fail=%u last_mdp=0x%x last_dsi=0x%x err=0x%x/0x%x/0x%x/0x%x/0x%x rddpm=%d id=%d/%d storm=%d aborts=%d mdp_ver=0x%x stray=%u gfs=0x%x rst=0x%x lane=%s ulps_exit=%u/%u rehost=%u\n",
++		"step=%s rc=%d clk=%d dsi=%d mdp=%d fb=%d auto=%d path=%s frames=%u ok=%u fail=%u mdp_irq=%u ov_done=%u dmap_done=%u underrun=%u dsi_irq=%u dsi_dma=%u dsi_mdp=%u dsi_err=%u cmd_ok=%u cmd_fail=%u last_mdp=0x%x last_dsi=0x%x err=0x%x/0x%x/0x%x/0x%x/0x%x rddpm=%d id=%d/%d storm=%d aborts=%d mdp_ver=0x%x stray=%u gfs=0x%x rst=0x%x lane=%s ulps_exit=%u/%u rehost=%u push=%u async=%u push_fail=%u/%u push_us=%u/%u/%u auto_skip=%u pushmode=%d swap=%d\n",
+ 		q->last_step[0] ? q->last_step : "none", q->last_rc,
+ 		q->clk_ready, q->dsi_ready, q->mdp_ready, q->fb_registered,
+ 		q->auto_refresh, q->mdp_path ? "dma" : "ov",
+@@ -2446,7 +2676,11 @@ static ssize_t q20_fb_stats_show(struct device *dev, struct device_attribute *at
+ 		q->rddpm, q->id1, q->id2, q->irq_storm, q20_fb_aborted,
+ 		q->mdp_version, q->n_dsi_stray, mm_r(MM_MDP_GFS_CTL),
+ 		mm_r(MM_SW_RESET_CORE), lane, q->ulps_exit_ok, q->ulps_exit_fail,
+-		q->rehost);
++		q->rehost, q->n_push, q->n_push_async, q->n_push_fail, q->n_push_recover,
++		q->push_us_last,
++		q->n_push > q->n_push_fail ?
++			(unsigned int)div_u64(q->push_us_sum, q->n_push - q->n_push_fail) : 0,
++		q->push_us_max, q->n_auto_skip, q->push_mode, q->mdp_swap);
+ }
+ 
+ static DEVICE_ATTR(cmd, S_IWUSR, NULL, q20_fb_cmd_store);
+@@ -2481,6 +2715,10 @@ static int __init q20_fb_init(void)
+ 	init_waitqueue_head(&q->wq);
+ 	INIT_DELAYED_WORK(&q->boot_work, q20_fb_boot_fn);
+ 	INIT_DELAYED_WORK(&q->refresh_work, q20_fb_refresh_fn);
++	INIT_WORK(&q->push_work, q20_fb_push_fn);
++	q->push_wq = create_singlethread_workqueue("q20fb_push");
++	if (!q->push_wq)
++		pr_err("no push work queue: Q20FB_IOC_PUSH will fail\n");
+ 	q->rddpm = q->id1 = q->id2 = -1;
+ 	q->burst_start = jiffies;
+ 

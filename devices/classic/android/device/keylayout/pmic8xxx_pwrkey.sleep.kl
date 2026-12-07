@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20) power key, normal layout. Installed as /vendor/etc/q20/pmic8xxx_pwrkey.sleep.kl
+# With androidboot.q20.pwrkey=sleep on the command line, init.classic.rc bind-mounts it over /vendor/usr/keylayout/pmic8xxx_pwrkey.kl.
+# Modelled on: followmsi/android_device_asus_flo@309119c1 keylayout/pmic8xxx_pwrkey.kl
+key 116   POWER

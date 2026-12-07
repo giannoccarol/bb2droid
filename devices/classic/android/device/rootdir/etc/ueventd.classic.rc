@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): ueventd rules. Installed as /vendor/etc/ueventd.rc
+#
+# The install path matters: the 12L ueventd reads the old path /vendor/ueventd.rc only when
+# ro.product.first_api_level is at most 31 (system/core/init/ueventd.cpp GetConfiguration). No
+# build.prop of this build has that property (post_process_props.py removed it on the system side),
+# so only /system/etc/ueventd.rc is read, and what that file imports is /vendor/etc/ueventd.rc.
+# Installed at the old path, these rules were never applied and /dev/kgsl-3d0 and /dev/ion came up
+# root 0600.
+# Only the lines that must differ from the AOSP default (/system/etc/ueventd.rc) are kept:
+# /dev/uinput (AOSP uhid:uhid), /dev/rtc0 (AOSP 0640) and /dev/genlock (the blobs do not use it; it
+# stays root 0600) are not listed.
+# Modelled on: Khalvat-M/device_samsung_msm8974-common@8c8985f3 rootdir/etc/ueventd.qcom.rc,
+#              followmsi/android_device_asus_flo@309119c1 rootdir/etc/ueventd.flo.rc
+# Node names are the usual ones of the 3.4 CAF drivers; some belong to drivers the Q20 kernel does
+# not have yet.
+#
+
+# Graphics
+/dev/kgsl-3d0             0666   system     system
+/dev/kgsl-2d0             0666   root       root
+/dev/kgsl-2d1             0666   root       root
+/dev/ion                  0664   system     system
+/dev/graphics/fb*         0660   system     graphics
+/dev/msm_rotator          0660   system     system
+
+# Media (for when the VIDC hardware codecs are enabled)
+/dev/msm_vidc_dec         0660   system     audio
+/dev/msm_vidc_dec_sec     0660   system     audio
+/dev/msm_vidc_enc         0660   system     audio
+/dev/msm_vidc_reg         0660   system     audio
+
+# Audio
+/dev/snd/*                0660   system     audio
+/dev/msm_acdb             0660   system     audio
+
+# Bluetooth UART: /dev/ttyHSL1 on GSBI6. Its permissions are set by
+# /vendor/etc/init/init.q20.bluetooth.rc, which is installed only with Q20_WITH_BLUETOOTH=true (this
+# file cannot be split by a build switch).
+
+# Clock
+/dev/alarm                0664   system     radio
+
+# Input
+/dev/input/*              0660   root       input
+
+# Modem and GPS: not supported yet. Kept closed.
+#/dev/smd*                0660   system     system
+#/dev/qmi*                0640   radio      radio
+#/dev/diag                0660   system     oem_2950
+
+# sysfs
+/sys/class/leds/lcd-backlight           brightness   0664  system  system
+/sys/class/leds/red                     brightness   0664  system  system
+/sys/class/leds/green                   brightness   0664  system  system
+/sys/class/leds/blue                    brightness   0664  system  system
+/sys/class/timed_output/vibrator        enable       0664  system  system
+/sys/class/timed_output/vibrator        vtg_level    0664  system  system
+
+# Sensors (kernel q20_sensors=on). Each chip gets one input device per function (q20-accel,
+# q20-gyro, q20-mag, q20-light, q20-prox) below its I2C client. The kernel creates enable and
+# poll_delay as root 0664 and the sensor HAL (user system) writes them. The other attributes are
+# read-only.
+# When a path has a '*' that is not at its end, ueventd matches with fnmatch(FNM_PATHNAME): '*' does
+#   not cross '/' (system/core/init/devices.cpp). So the lines below match 12-00XX/input/inputN only
+#   and not the eventN below it.
+#   Because the name contains the subsystem ("input"), the /sys/class/input/inputN form is tried
+#   first (same file), does not match, and the real path is matched. q20-hall is not below I2C (it
+#   is a TLMM GPIO) and is not concerned; a device without the attribute is skipped (the access
+#   check in the same file).
+# Path: /sys/devices/i2c-12/12-00XX/input/inputN. i2c-qup.c of 3.4 does not set adapter.dev.parent
+#   (qup_i2c_probe gives only nr and calls i2c_add_numbered_adapter), so the adapter appears at
+#   /sys/devices/i2c-12 and not below platform/qup_i2c.12. A rule written for platform/qup_i2c.12/…
+#   does not match (HAL writes then fail with EACCES, the nodes stay root 0664).
+#   devices.cpp: the path that is matched is "/sys" + the DEVPATH of the uevent as is (parent paths
+#   are not tried).
+# When it applies: at the add uevent of the input device and at ueventd coldboot. The attributes are
+#   in->dev.groups, so device_add creates them before the add uevent.
+/sys/devices/i2c-12/12-*/input/input*   enable       0664  system  system
+/sys/devices/i2c-12/12-*/input/input*   poll_delay   0664  system  system

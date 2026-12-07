@@ -1,0 +1,248 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20) QWERTY: kernel input device "PM8922_keypad". Installed as /vendor/usr/keychars/PM8922_keypad.kcm
+#
+# The alt layer reproduces what is printed on the keys of the phone (and what BB10 produces), from A to Z:
+#   * ! 9 5 2 6 / : - ; ' " . , + @ # 3 4 ( _ ? 1 8 ) 7
+#   The "$" key gives '$' on every layer, and alt + Backspace is Delete.
+# ALPHA: a keyboard whose keys are letters first, with digits and symbols on alt. Pressing and releasing alt once
+#   applies it to the next character (MetaKeyKeyListener), and in a field that takes only numbers the character
+#   of the number property is produced.
+type ALPHA
+
+# BlackBerry list keys: only when the app does not use the key (not in a text field and not an app shortcut), T goes
+# to the top, B to the bottom, Space one screen down and Shift + Space one screen up. A "fallback" key code is sent
+# only when the app did not handle the original key (the fallback key of InputDispatcher; parseKeyProperty of
+# KeyCharacterMap.cpp accepts a character plus a fallback), so typing and app shortcuts are unaffected. Lists,
+# scroll views and web pages take PAGE_UP/PAGE_DOWN/MOVE_HOME/MOVE_END.
+# Idea from: SableOS for the Zinwa Q25, device/xelex/Q25 patch 1502 "Space, T and B scroll in any app"
+# (github.com/aimindseye/zinwaq25-sableos, Apache-2.0). Only the idea was taken; it was written anew for this file.
+# To undo: remove "fallback …" from the three keys (B, T, SPACE) below and rewrite vendor.
+
+key A {
+    label: 'A'
+    base: 'a'
+    shift, capslock: 'A'
+    alt: '*'
+}
+
+key B {
+    label: 'B'
+    base: 'b' fallback MOVE_END
+    shift, capslock: 'B'
+    alt: '!'
+}
+
+key C {
+    label: 'C'
+    number: '9'
+    base: 'c'
+    shift, capslock: 'C'
+    alt: '9'
+}
+
+key D {
+    label: 'D'
+    number: '5'
+    base: 'd'
+    shift, capslock: 'D'
+    alt: '5'
+}
+
+key E {
+    label: 'E'
+    number: '2'
+    base: 'e'
+    shift, capslock: 'E'
+    alt: '2'
+}
+
+key F {
+    label: 'F'
+    number: '6'
+    base: 'f'
+    shift, capslock: 'F'
+    alt: '6'
+}
+
+key G {
+    label: 'G'
+    base: 'g'
+    shift, capslock: 'G'
+    alt: '/'
+}
+
+key H {
+    label: 'H'
+    base: 'h'
+    shift, capslock: 'H'
+    alt: ':'
+}
+
+key I {
+    label: 'I'
+    base: 'i'
+    shift, capslock: 'I'
+    alt: '-'
+}
+
+key J {
+    label: 'J'
+    base: 'j'
+    shift, capslock: 'J'
+    alt: ';'
+}
+
+key K {
+    label: 'K'
+    base: 'k'
+    shift, capslock: 'K'
+    alt: '\''
+}
+
+key L {
+    label: 'L'
+    base: 'l'
+    shift, capslock: 'L'
+    alt: '"'
+}
+
+key M {
+    label: 'M'
+    base: 'm'
+    shift, capslock: 'M'
+    alt: '.'
+}
+
+key N {
+    label: 'N'
+    base: 'n'
+    shift, capslock: 'N'
+    alt: ','
+}
+
+key O {
+    label: 'O'
+    base: 'o'
+    shift, capslock: 'O'
+    alt: '+'
+}
+
+key P {
+    label: 'P'
+    base: 'p'
+    shift, capslock: 'P'
+    alt: '@'
+}
+
+key Q {
+    label: 'Q'
+    base: 'q'
+    shift, capslock: 'Q'
+    alt: '#'
+}
+
+key R {
+    label: 'R'
+    number: '3'
+    base: 'r'
+    shift, capslock: 'R'
+    alt: '3'
+}
+
+key S {
+    label: 'S'
+    number: '4'
+    base: 's'
+    shift, capslock: 'S'
+    alt: '4'
+}
+
+key T {
+    label: 'T'
+    base: 't' fallback MOVE_HOME
+    shift, capslock: 'T'
+    alt: '('
+}
+
+key U {
+    label: 'U'
+    base: 'u'
+    shift, capslock: 'U'
+    alt: '_'
+}
+
+key V {
+    label: 'V'
+    base: 'v'
+    shift, capslock: 'V'
+    alt: '?'
+}
+
+key W {
+    label: 'W'
+    number: '1'
+    base: 'w'
+    shift, capslock: 'W'
+    alt: '1'
+}
+
+key X {
+    label: 'X'
+    number: '8'
+    base: 'x'
+    shift, capslock: 'X'
+    alt: '8'
+}
+
+key Y {
+    label: 'Y'
+    base: 'y'
+    shift, capslock: 'Y'
+    alt: ')'
+}
+
+key Z {
+    label: 'Z'
+    number: '7'
+    base: 'z'
+    shift, capslock: 'Z'
+    alt: '7'
+}
+
+# The dedicated zero and dollar keys use the Linux KEY_0 and KEY_4 codes.
+key 0 {
+    label: '0'
+    number: '0'
+    base, alt: '0'
+}
+
+key 4 {
+    label: '$'
+    base, alt: '$'
+}
+
+key SPACE {
+    label: ' '
+    base: ' ' fallback PAGE_DOWN
+    shift: ' ' fallback PAGE_UP
+    alt: ' '
+    ctrl: fallback LANGUAGE_SWITCH
+}
+
+key ENTER {
+    label: '\n'
+    base, alt: '\n'
+}
+
+# Sym: the character that opens the character picker (KeyCharacterMap.PICKER_DIALOG_INPUT).
+key SYM {
+    base, alt: '\uef01'
+}
+
+# alt + Backspace = Delete (as in BB10). Left alone, Android text fields take alt + Backspace as "delete the whole line".
+# replace changes the key code and clears the alt state before EventHub passes the key on (KeyCharacterMap.cpp tryRemapKey).
+key DEL {
+    alt: replace FORWARD_DEL
+}

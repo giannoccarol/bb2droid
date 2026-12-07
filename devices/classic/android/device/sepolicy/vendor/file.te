@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): file types. New types are defined with the q20_ prefix
+# (so that they do not clash with names of the legacy qcom policy or the AOSP policy).
+# Example:
+#type q20_wifi_firmware_file, vendor_file_type, file_type;
+
+# Sensors (commented out; to be enabled with an enforcing policy. Their users are in the sensor notes of
+# genfs_contexts and file_contexts):
+#type q20_sysfs_sensors, sysfs_type, fs_type;
+#type q20_sensors_data_file, file_type, data_file_type;

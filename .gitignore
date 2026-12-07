@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+
+# Build inputs that cannot be redistributed (NDKs, sysroots, fonts, firmware, keys).
+/local/
+
+# Build and test outputs of every component.
+out/
+
+# Python byte code.
+__pycache__/
+*.pyc
+
+# macOS folder metadata.
+.DS_Store

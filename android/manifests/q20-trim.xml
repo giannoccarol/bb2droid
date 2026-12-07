@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright The bb2droid Authors -->
+<!--
+  Leaves out of the sync the projects that a build for a single arm32 MSM8960 target does
+  not use.
+  Base manifest: LineageOS-UL/android lineage-19.1 (default.xml + snippets/lineage.xml +
+  snippets/losul.xml + snippets/pixel.xml). The paths and names below exist in
+  LineageOS/android lineage-19.1 as well. Every entry is optional="true", so a project that
+  is absent is skipped.
+  android/build/sync.sh copies this file to .repo/local_manifests/.
+
+  The nine darwin host prebuilts are not removed here but by the group selection of repo
+  init (default,-darwin).
+
+  If soong stops with "depends on undefined module" or "module ... not found", delete the
+  line of the project concerned and fetch that one project again:
+    android/build/sync.sh one <path>
+-->
+<manifest>
+
+  <!-- 1. Kernel module sources for the Pixel 6/6a (all of snippets/pixel.xml). Used only to build those devices' kernels. -->
+  <remove-project path="kernel/google/raviole/private/google-modules/amplifiers" name="kernel/google-modules/amplifiers" optional="true" />
+  <remove-project path="kernel/google/raviole/private/google-modules/aoc" name="kernel/google-modules/aoc" optional="true" />
+  <remove-project path="kernel/google/raviole/private/google-modules/aoc_ipc" name="kernel/google-modules/aoc-ipc" optional="true" />
+  <remove-project path="kernel/google/raviole/private/google-modules/bluetooth/broadcom" name="kernel/google-modules/bluetooth/broadcom" optional="true" />
+  <remove-project path="kernel/google/raviole/private/google-modules/bms" name="kernel/google-modules/bms" optional="true" />
+  <remove-project path="kernel/google/raviole/private/google-modules/display" name="kernel/google-modules/display" optional="true" />
+  <remove-project path="kernel/google/raviole/private/google-modules/edgetpu" name="kernel/google-modules/edgetpu" optional="true" />
+  <remove-project path="kernel/google/raviole/private/google-modules/gpu" name="kernel/google-modules/gpu" optional="true" />
+  <remove-project path="kernel/google/raviole/private/google-modules/lwis" name="kernel/google-modules/lwis" optional="true" />
+  <remove-project path="kernel/google/raviole/private/google-modules/nfc" name="kernel/google-modules/nfc" optional="true" />
+  <remove-project path="kernel/google/raviole/private/google-modules/power/reset" name="kernel/google-modules/power/reset" optional="true" />
+  <remove-project path="kernel/google/raviole/private/google-modules/touch/common" name="kernel/google-modules/touch/common" optional="true" />
+  <remove-project path="kernel/google/raviole/private/google-modules/touch/fts" name="kernel/google-modules/touch/fts_touch" optional="true" />
+  <remove-project path="kernel/google/raviole/private/google-modules/touch/sec" name="kernel/google-modules/touch/sec_touch" optional="true" />
+  <remove-project path="kernel/google/raviole/private/google-modules/uwb" name="kernel/google-modules/uwb" optional="true" />
+  <remove-project path="kernel/google/raviole/private/google-modules/wlan/bcmdhd4389" name="kernel/google-modules/wlan/bcmdhd/bcm4389" optional="true" />
+  <remove-project path="kernel/google/bluejay/private/devices/google/bluejay" name="kernel/devices/google/bluejay" optional="true" />
+  <remove-project path="kernel/google/bluejay/private/google-modules/amplifiers" name="kernel/google-modules/amplifiers" optional="true" />
+  <remove-project path="kernel/google/bluejay/private/google-modules/aoc" name="kernel/google-modules/aoc" optional="true" />
+  <remove-project path="kernel/google/bluejay/private/google-modules/aoc_ipc" name="kernel/google-modules/aoc-ipc" optional="true" />
+  <remove-project path="kernel/google/bluejay/private/google-modules/bluetooth/broadcom" name="kernel/google-modules/bluetooth/broadcom" optional="true" />
+  <remove-project path="kernel/google/bluejay/private/google-modules/bms" name="kernel/google-modules/bms" optional="true" />
+  <remove-project path="kernel/google/bluejay/private/google-modules/display" name="kernel/google-modules/display" optional="true" />
+  <remove-project path="kernel/google/bluejay/private/google-modules/edgetpu" name="kernel/google-modules/edgetpu" optional="true" />
+  <remove-project path="kernel/google/bluejay/private/google-modules/fingerprint/fpc" name="kernel/google-modules/fingerprint/fpc" optional="true" />
+  <remove-project path="kernel/google/bluejay/private/google-modules/gpu" name="kernel/google-modules/gpu" optional="true" />
+  <remove-project path="kernel/google/bluejay/private/google-modules/lwis" name="kernel/google-modules/lwis" optional="true" />
+  <remove-project path="kernel/google/bluejay/private/google-modules/nfc" name="kernel/google-modules/nfc" optional="true" />
+  <remove-project path="kernel/google/bluejay/private/google-modules/power/reset" name="kernel/google-modules/power/reset" optional="true" />
+  <remove-project path="kernel/google/bluejay/private/google-modules/sensors/hall_sensor" name="kernel/google-modules/sensors/hall_sensor" optional="true" />
+  <remove-project path="kernel/google/bluejay/private/google-modules/touch/common" name="kernel/google-modules/touch/common" optional="true" />
+  <remove-project path="kernel/google/bluejay/private/google-modules/touch/fts" name="kernel/google-modules/touch/fts_touch" optional="true" />
+  <remove-project path="kernel/google/bluejay/private/google-modules/touch/sec" name="kernel/google-modules/touch/sec_touch" optional="true" />
+  <remove-project path="kernel/google/bluejay/private/google-modules/uwb" name="kernel/google-modules/uwb" optional="true" />
+  <remove-project path="kernel/google/bluejay/private/google-modules/wlan/bcmdhd4389" name="kernel/google-modules/wlan/bcmdhd/bcm4389" optional="true" />
+
+  <!-- 2. Prebuilt GKI kernels and modules for the emulator and Cuttlefish. The Linux 3.4 kernel of this port is built separately. -->
+  <remove-project path="kernel/prebuilts/4.19/arm64" name="kernel/prebuilts/4.19/arm64" optional="true" />
+  <remove-project path="kernel/prebuilts/5.4/arm64" name="kernel/prebuilts/5.4/arm64" optional="true" />
+  <remove-project path="kernel/prebuilts/5.4/x86_64" name="kernel/prebuilts/5.4/x86-64" optional="true" />
+  <remove-project path="kernel/prebuilts/5.10/arm64" name="kernel/prebuilts/5.10/arm64" optional="true" />
+  <remove-project path="kernel/prebuilts/5.10/x86_64" name="kernel/prebuilts/5.10/x86-64" optional="true" />
+  <remove-project path="kernel/prebuilts/mainline/arm64" name="kernel/prebuilts/mainline/arm64" optional="true" />
+  <remove-project path="kernel/prebuilts/common-modules/virtual-device/4.19/arm64" name="kernel/prebuilts/common-modules/virtual-device/4.19/arm64" optional="true" />
+  <remove-project path="kernel/prebuilts/common-modules/virtual-device/4.19/x86-64" name="kernel/prebuilts/common-modules/virtual-device/4.19/x86-64" optional="true" />
+  <remove-project path="kernel/prebuilts/common-modules/virtual-device/5.10/arm64" name="kernel/prebuilts/common-modules/virtual-device/5.10/arm64" optional="true" />
+  <remove-project path="kernel/prebuilts/common-modules/virtual-device/5.10/x86-64" name="kernel/prebuilts/common-modules/virtual-device/5.10/x86-64" optional="true" />
+  <remove-project path="kernel/prebuilts/common-modules/virtual-device/5.4/arm64" name="kernel/prebuilts/common-modules/virtual-device/5.4/arm64" optional="true" />
+  <remove-project path="kernel/prebuilts/common-modules/virtual-device/5.4/x86-64" name="kernel/prebuilts/common-modules/virtual-device/5.4/x86-64" optional="true" />
+  <remove-project path="kernel/prebuilts/common-modules/virtual-device/mainline/arm64" name="kernel/prebuilts/common-modules/virtual-device/mainline/arm64" optional="true" />
+  <remove-project path="kernel/prebuilts/common-modules/virtual-device/mainline/x86-64" name="kernel/prebuilts/common-modules/virtual-device/mainline/x86-64" optional="true" />
+
+  <!-- 3. Prebuilt WebView apks for other architectures. external/chromium-webview/Android.mk (os_pickup.mk) picks only the one for TARGET_ARCH. -->
+  <remove-project path="external/chromium-webview/prebuilt/arm64" name="LineageOS/android_external_chromium-webview_prebuilt_arm64" optional="true" />
+  <remove-project path="external/chromium-webview/prebuilt/x86" name="LineageOS/android_external_chromium-webview_prebuilt_x86" optional="true" />
+  <remove-project path="external/chromium-webview/prebuilt/x86_64" name="LineageOS/android_external_chromium-webview_prebuilt_x86_64" optional="true" />
+
+  <!-- 4. Emulator binaries and emulator kernel images (only for sdk and emulator targets). -->
+  <remove-project path="prebuilts/android-emulator" name="platform/prebuilts/android-emulator" optional="true" />
+  <remove-project path="prebuilts/qemu-kernel" name="platform/prebuilts/qemu-kernel" optional="true" />
+
+  <!-- 5. The Windows cross host toolchain prebuilts/gcc/linux-x86/host/x86_64-w64-mingw32-4.8 cannot be
+       left out and is therefore not listed: libwinpthread in build/soong/Android.bp refers to
+       "mingw-libwinpthread-notice" inside it, and soong_build stops with
+       `"libwinpthread" depends on undefined module "mingw-libwinpthread-notice"`
+       (work tree about 0.3 GiB). -->
+
+  <!--
+    6. Candidates (synced by default). Only when space is short: enable them one at a time
+       and check with `m nothing`. An Android.bp of another project may refer to modules
+       inside them, so they are riskier than groups 1 to 4.
+
+  <remove-project path="device/google/cuttlefish_prebuilts" name="device/google/cuttlefish_prebuilts" optional="true" />
+  <remove-project path="hardware/qcom/sdm845/display" name="LineageOS/android_hardware_qcom_sdm845_display" optional="true" />
+  <remove-project path="hardware/qcom/sdm845/media" name="LineageOS/android_hardware_qcom_sdm845_media" optional="true" />
+  <remove-project path="hardware/qcom/sm7250/display" name="LineageOS/android_hardware_qcom_sm7250_display" optional="true" />
+  <remove-project path="hardware/qcom/sm7250/media" name="LineageOS/android_hardware_qcom_sm7250_media" optional="true" />
+  <remove-project path="hardware/qcom/sm8150/display" name="LineageOS/android_hardware_qcom_sm8150_display" optional="true" />
+  <remove-project path="hardware/qcom/sm8150/media" name="LineageOS/android_hardware_qcom_sm8150_media" optional="true" />
+  <remove-project path="prebuilts/gdb/linux-x86" name="platform/prebuilts/gdb/linux-x86" optional="true" />
+  -->
+
+</manifest>

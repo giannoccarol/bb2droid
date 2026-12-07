@@ -1,0 +1,880 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# Q20 test initramfs /init (q20_android_test_defconfig).  /bin/sh is busybox.
+#
+# Kernel command line:
+#   q20init.usb=acm|off   USB gadget set up through android_usb sysfs (default acm:
+#                         one CDC ACM port, a shell on /dev/ttyGS0).  "adb" is
+#                         accepted but falls back to acm: there is no adbd in here.
+#   q20init.hold=<s>      restart (reboot -f -> watchdog bite -> BB10) this many
+#                         seconds after /init started.  Default 20, as in q20-init.
+#   q20init.halt          never restart from here.
+#   q20init.sdwtest       run /bin/sdwtest once, right after the "sd:" report
+#                         (see below; it refuses without q20_sd=rw).
+#   q20init.wifiscan      run /bin/wifiscan once, 12 s after the start (see
+#                         below; it needs q20_wifi=on|debug and the Wi-Fi initrd).
+#
+# Everything this script reports goes to the kernel log as "Q20-INIT: ...", so it
+# is in the ram_console after the next boot.
+#
+#   alive ...     every second for the first 10 s, then every 10 s: USB state and
+#                 the TFT and TrustZone watchdog statistics
+#   usbdiag ...   with each alive line and right after the gadget is enabled: the
+#                 UDC's interrupt totals and seven registers (debug sysfs files of
+#                 the gadget; read only)
+#   sd: ...       once, when a /sys/block/mmcblk* shows up (CONFIG_Q20_SD,
+#                 q20_sd=on|debug and a handoff with the card rails on) or,
+#                 when none did, 10 s after the start: hosts and their ios,
+#                 the card, block devices, /proc/partitions, the sha256 of the
+#                 first 512 bytes and of 1 MiB further in, and what the
+#                 kernel log says (counts of the failure messages, the card
+#                 line, with q20_sd=debug the commands that failed).  Read
+#                 only: nothing is mounted and nothing is written to the
+#                 card.  In the USB shell "sdinfo" prints the same and the
+#                 kernel's mmc, SDCC and "q20: sd" lines.
+#   sdw: ...      only when "sdwtest" is run (USB shell, or q20init.sdwtest):
+#                 the one thing in here that writes to the card.  With
+#                 q20_sd=rw it saves 1 MiB inside partition 4, writes a
+#                 pattern there, reads it back, and puts the saved megabyte
+#                 back.  "sdwtest -n" only checks and says what it would do.
+#   fb: ...       once, when /dev/fb0 shows up (CONFIG_Q20_FB and a q20_fb= chain
+#                 with the fb step): geometry, then a band of magenta and white
+#                 blocks written through /dev/fb0 into rows 684-715 and read
+#                 back.  With each alive line: the driver's counters (fb=[...]).
+#                 In the USB shell "fbinfo" prints the counters and the
+#                 kernel's "q20: fb" lines; "fbcmd <steps>" runs driver steps.
+#   gpu: ...      once, 14 s after the start, when q20_gpu= is not off
+#                 (CONFIG_Q20_GPU): the step results, the chip id and the SMMU
+#                 line of /proc/q20_gpu.  In the USB shell "gpuinfo" prints
+#                 all of /proc/q20_gpu (what BB10 left, what is there now,
+#                 every write with the value before and after), kgsl's sysfs
+#                 files and the kernel's "q20: gpu" and kgsl lines.  It only
+#                 reads.  "gpuinfo open" also opens /dev/kgsl-3d0 once, which
+#                 makes kgsl start the GPU (microcode, ring buffer): that is
+#                 more than the read-only report needs and can hang.  "gpucmd <steps>"
+#                 runs driver steps ("probe", "id", "found+bus", ...).
+#   input: ...    once, 3 s after the start: the input devices and the drivers'
+#                 counters (CONFIG_Q20_INPUT; q20_kbd=, q20_touch=, q20_tpad=).
+#                 In the USB shell "inputinfo" prints the same with
+#                 /proc/bus/input/devices, interrupts and the kernel's lines;
+#                 "inputdump [seconds]" prints the events as text and
+#                 always ends; "kbdwatch [seconds]" prints the keypad
+#                 scanner's rows while keys are held down.
+
+#   wifi: ...     once, 6 s after the start, when q20_wifi=on|debug: what
+#                 /proc/q20_wifi says (the pins and SDC4 clocks as BB10 left
+#                 them and now), the SDIO card, wlan0, whether the firmware,
+#                 the NVRAM file and iw are there (they come in a second
+#                 initrd; tools/wifi-diagnostics/mk-wifi-initrd.py).  "wifiinfo" in
+#                 the USB shell prints the same and the kernel's lines.
+#                 "wifiscan" (or q20init.wifiscan) brings wlan0 up, which
+#                 downloads the firmware, scans once and reports how many
+#                 networks answered.  Both always end.  The interface
+#                 address is printed with its last three bytes as xx, and
+#                 so is every address in the kernel lines they show.
+
+BB=/bin/busybox
+$BB mount -t proc proc /proc
+$BB mount -t sysfs sysfs /sys
+$BB --install -s /bin
+export PATH=/bin
+export HOME=/ TERM=vt100 PS1='q20# '
+exec 0</dev/null 1>/dev/kmsg 2>&1
+
+log() { echo "Q20-INIT: $*" > /dev/kmsg; }
+
+HOLD=20 HALT=0 USB=acm SDW=0 WSCAN=0
+for w in $(cat /proc/cmdline); do
+	case "$w" in
+	q20init.hold=*) HOLD=${w#q20init.hold=} ;;
+	q20init.halt) HALT=1 ;;
+	q20init.sdwtest) SDW=1 ;;
+	q20init.wifiscan) WSCAN=1 ;;
+	q20init.usb=*) USB=${w#q20init.usb=} ;;
+	esac
+done
+case "$HOLD" in ''|*[!0-9]*) HOLD=20 ;; esac
+
+log "start: $(uname -r), hold=$HOLD halt=$HALT usb=$USB sdwtest=$SDW wifiscan=$WSCAN"
+
+# No devtmpfs in this kernel: mdev fills /dev from sysfs, now and on hotplug.
+mdev -s
+[ -e /proc/sys/kernel/hotplug ] && echo /bin/mdev > /proc/sys/kernel/hotplug
+
+A=/sys/class/android_usb/android0
+TFT=/sys/devices/platform/msm_ssbi.0/q20-tft-wdt
+TZ=/sys/devices/platform/q20-tz-wdt
+G=$(ls -d /sys/devices/platform/msm_otg/msm_hsusb/gadget /sys/devices/platform/msm_hsusb/gadget 2>/dev/null | head -n1)
+
+put() {		# put <value> <file>: write and say so when it fails
+	if ! echo "$1" > "$2"; then
+		log "usb: writing '$1' to $2 failed"
+		return 1
+	fi
+}
+
+# usbdiag <mark>: interrupt totals and USBCMD, USBSTS, USBINTR, DEVICEADDR,
+# PORTSC, OTGSC, USBMODE in one line.
+usbdiag() {
+	if [ -z "$G" ] || [ ! -r $G/inters ]; then
+		log "usbdiag $1: no gadget sysfs"
+		return
+	fi
+	i=$(grep -E '^[?*]' $G/inters | tr -s ' \n' ' ')
+	r=$(grep -E 'reg\[0x(0140|0144|0148|0154|0184|01A4|01A8)\]' $G/registers | sed 's/reg\[0x0*//; s/\] = 0x/=/' | tr '\n' ' ')
+	log "usbdiag $1: state=$(cat $A/state 2>/dev/null || echo none) $i| $r"
+}
+
+# The card on SDCC3, read only.  /bin/sdinfo is for the USB shell: hosts, the
+# card, block devices, partitions, two sha256 sums, a summary of the kernel
+# log and the kernel's mmc, SDCC and "q20: sd" lines.  Nothing is mounted and
+# nothing is written to the card; the card's CID and serial number are not
+# printed.
+cat > /bin/sdinfo <<'SDINFO'
+#!/bin/sh
+# sdinfo [-q]: the microSD card as the kernel sees it (read only).  -q: no kernel log.
+kl() { dmesg | grep -E 'mmc|q20: sd|SDCC' | grep -v Q20-INIT; }
+c() { kl | grep -c "$1"; }
+echo "blocks: $(ls /sys/block 2>/dev/null | grep mmcblk | tr '\n' ' ')hosts: $(ls /sys/class/mmc_host 2>/dev/null | tr '\n' ' ')"
+[ -d /sys/kernel/debug/mmc0 ] || mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+for h in /sys/class/mmc_host/mmc*; do
+	[ -d $h ] || continue
+	n=${h##*/}
+	[ -r /sys/kernel/debug/$n/ios ] && echo "$n ios: $(tr -s '\t\n' ' ;' < /sys/kernel/debug/$n/ios)"
+	for k in $h/$n:*; do
+		[ -e $k/type ] || continue
+		echo "$n card ${k##*:}: type=$(cat $k/type) name=$(cat $k/name 2>/dev/null) csd=$(cat $k/csd 2>/dev/null) scr=$(cat $k/scr 2>/dev/null) state=$(cat /sys/kernel/debug/$n/${k##*/}/state 2>/dev/null) status=$(cat /sys/kernel/debug/$n/${k##*/}/status 2>/dev/null)"
+	done
+done
+grep -iE 'sdcc|mmc' /proc/interrupts | tr -s ' ' | sed 's/^/irq:/'
+grep -E 'major|mmcblk' /proc/partitions | tr -s ' ' | sed 's/^/partitions:/'
+for b in /sys/block/mmcblk*; do
+	[ -e $b/size ] || continue
+	d=${b##*/}
+	echo "$d sectors=$(cat $b/size) ro=$(cat $b/ro) type=$(cat $b/device/type 2>/dev/null) name=$(cat $b/device/name 2>/dev/null)"
+	for q in $b/${d}p*; do
+		[ -e $q/start ] && echo "${q##*/} start=$(cat $q/start) sectors=$(cat $q/size)"
+	done
+	if [ -b /dev/$d ]; then
+		echo "$d first 512 bytes sha256=$(dd if=/dev/$d bs=512 count=1 2>/dev/null | sha256sum | cut -d' ' -f1)"
+		t0=$(cut -d. -f1 /proc/uptime)
+		dd if=/dev/$d bs=512 skip=2048 count=2048 2>/dev/null > /sd.tmp
+		echo "$d 1 MiB from sector 2048: $(wc -c < /sd.tmp) bytes sha256=$(sha256sum < /sd.tmp | cut -d' ' -f1) in $(($(cut -d. -f1 /proc/uptime) - t0)) s"
+		rm -f /sd.tmp
+	else
+		echo "no /dev/$d"
+	fi
+done
+# What the kernel log says, in one place.  Timeouts of CMD52, CMD5 and CMD8 are
+# the core asking whether this is an SDIO or an old card: normal.
+echo "kernel: vreg-fail=$(c 'Failed to setup voltage regulators') bad-state=$(c 'SDCC is in bad state') cmd-crc=$(c 'Command CRC error') data-timeout=$(c 'Data timeout') data-crc=$(c 'Data CRC error') req-timeout=$(c 'Request timeout') retried=$(c 'req failed')"
+kl | grep -E 'new .*card at|whilst initialising|card .* removed|not all|claims to support|Problem|problem|q20: sd: (rails|pad rail|cannot|the SDC3 bus|SDCC3 device|regulator)' | sed 's/^/kernel: /'
+if kl | grep -q 'q20: sd: [<>] CMD'; then
+	echo "trace: $(c 'q20: sd: > CMD') sent, $(c 'q20: sd: < CMD[0-9]* err 0 ') ok; failed: $(kl | grep 'q20: sd: < CMD' | grep -v ' err 0 ' | sed 's/.*< \(CMD[0-9]*\) err \(-*[0-9]*\).*/\1:\2/' | sort | uniq -c | tr -s ' \n' ' ')"
+	kl | grep 'q20: sd: ios' | tail -n 2 | sed 's/^/trace: /'
+fi
+[ "$1" = -q ] || kl | grep -v '\[<'
+exit 0
+SDINFO
+chmod 755 /bin/sdinfo
+
+# The write test for q20_sd=rw.  The only thing in this initramfs that writes
+# to the card, and only when it is asked to (the shell, or q20init.sdwtest).
+cat > /bin/sdwtest <<'SDWTEST'
+#!/bin/sh
+# sdwtest [-n] [<MiB>]: write test of the microSD card, inside partition 4 only.
+#   Reads the MBR and checks the four partitions against the layout of
+#   installer/sdcard (p1 FAT32 256 MiB, p2 3072 MiB, p3 256 MiB, p4 the
+#   rest, at least 1 GiB) and against what the kernel shows for p4.  Then it
+#   saves 1 MiB of p4, writes a pattern there, reads it back from the card,
+#   puts the saved megabyte back and reads that back too.  Every transfer goes
+#   through the partition device of p4, which cannot reach outside p4.
+#   <MiB>: where in p4 (default: the last megabyte but one).
+#   -n: the checks and the plan only; nothing is written.
+#   Exit 0 PASS, 1 FAIL, 2 REFUSED (nothing was written).
+D=mmcblk0
+P=${D}p4
+DEV=/dev
+SYS=/sys/block/$D
+TMP=/tmp
+say() { echo "sdwtest: $*"; echo "Q20-INIT: sdw: $*" > /dev/kmsg; }
+die() { say "REFUSED: $* (nothing was written)"; exit 2; }
+sha() { sha256sum < $1 | cut -d' ' -f1; }
+now() { awk '{ printf "%d", $1 * 1000 }' /proc/uptime; }
+kerr() { dmesg | grep -cE 'mmcblk0: error|end_request: I/O error|Data timeout|Data CRC error|Request timeout|mmc0: .*(req failed|reset)'; }
+
+DRY=0
+[ "$1" = -n ] && { DRY=1; shift; }
+OFF=$1
+mkdir -p $TMP
+[ -d $SYS ] || die "no $SYS: no card (q20_sd=, rails off at the handoff?)"
+mdev -s
+[ -b $DEV/$D ] || die "no $DEV/$D"
+
+# The four primary entries of the MBR: type, first sector, sectors.
+TBL=$(dd if=$DEV/$D bs=512 count=1 2>/dev/null | hexdump -v -e '1/1 "%u\n"' | awk '
+	{ b[NR - 1] = $1 }
+	function le32(o) { return b[o] + 256 * b[o + 1] + 65536 * b[o + 2] + 16777216 * b[o + 3] }
+	END {
+		if (NR != 512) { print "short read"; exit }
+		if (b[510] != 85 || b[511] != 170) { print "no 55AA signature"; exit }
+		for (i = 0; i < 4; i++) {
+			o = 446 + 16 * i
+			printf "%d %d %d ", b[o + 4], le32(o + 8), le32(o + 12)
+		}
+	}')
+set -- $TBL
+[ $# = 12 ] || die "cannot read the partition table of $DEV/$D ($TBL)"
+T1=$1 S1=$2 N1=$3 T2=$4 S2=$5 N2=$6 T3=$7 S3=$8 N3=$9
+shift 9
+T4=$1 S4=$2 N4=$3
+DS=$(cat $SYS/size)
+say "table: p1 type $T1 start $S1 sectors $N1, p2 type $T2 start $S2 sectors $N2, p3 type $T3 start $S3 sectors $N3, p4 type $T4 start $S4 sectors $N4; card $DS sectors"
+[ $T1 = 12 ] || die "p1 is not FAT32 LBA (type 12), this is not the Q20 card layout"
+[ $T2 = 131 ] && [ $T3 = 131 ] && [ $T4 = 131 ] || die "p2, p3 and p4 are not all Linux (type 131), this is not the Q20 card layout"
+[ $N1 = 524288 ] || die "p1 is not 256 MiB"
+[ $N2 = 6291456 ] || die "p2 is not 3072 MiB"
+[ $N3 = 524288 ] || die "p3 is not 256 MiB"
+[ $S1 -ge 2048 ] && [ $((S1 + N1)) -le $S2 ] && [ $((S2 + N2)) -le $S3 ] && [ $((S3 + N3)) -le $S4 ] || die "the partitions overlap or are out of order"
+[ $((S4 % 2048)) = 0 ] || die "p4 does not start on a MiB boundary"
+[ $N4 -ge 2097152 ] || die "p4 is smaller than 1 GiB"
+[ $((S4 + N4)) -le $DS ] || die "p4 ends beyond the card"
+[ -d $SYS/$P ] || die "the kernel shows no $P"
+[ "$(cat $SYS/$P/start)" = $S4 ] && [ "$(cat $SYS/$P/size)" = $N4 ] || die "the kernel's $P (start $(cat $SYS/$P/start) sectors $(cat $SYS/$P/size)) is not the table's p4"
+[ -b $DEV/$P ] || die "no $DEV/$P"
+grep -q "$P " /proc/mounts && die "$P is mounted"
+
+M=$((N4 / 2048))
+[ -n "$OFF" ] || OFF=$((M - 2))
+case "$OFF" in *[!0-9]*) die "bad offset '$OFF' (MiB into p4)" ;; esac
+[ $OFF -ge 1 ] && [ $((OFF + 1)) -le $M ] || die "offset $OFF MiB is outside 1..$((M - 1))"
+A=$((S4 + OFF * 2048))
+[ $A -ge $S4 ] && [ $((A + 2048)) -le $((S4 + N4)) ] || die "internal: sectors $A..$((A + 2047)) are outside p4"
+RO=$(cat $SYS/ro)
+say "plan: 1 MiB at $OFF MiB into $P = card sectors $A..$((A + 2047)); p4 is $S4..$((S4 + N4 - 1)); $D ro=$RO"
+if [ $DRY = 1 ]; then
+	say "dry run (-n): nothing written"
+	exit 0
+fi
+grep -qE '(^| )q20_sd=rw(-debug)?( |$)' /proc/cmdline || die "the command line has no q20_sd=rw"
+[ "$RO" = 0 ] || die "$D is read-only (ro=$RO)"
+
+rd() { dd if=$DEV/$P of=$1 bs=4096 skip=$((OFF * 256)) count=256 2>/dev/null; }
+wr() { dd if=$1 of=$DEV/$P bs=4096 seek=$((OFF * 256)) count=256 conv=notrunc,fsync 2>/dev/null; }
+# Out of the page cache, so that the next read comes from the card.
+flush() {
+	sync
+	blockdev --flushbufs $DEV/$P 2>/dev/null
+	blockdev --flushbufs $DEV/$D 2>/dev/null
+	echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
+}
+st() { set -- $(cat $SYS/$P/stat); echo "$3 $7"; }	# sectors read, sectors written
+others() {	# sectors written to p1, p2 and p3 since boot
+	n=0
+	for q in 1 2 3; do
+		set -- $(cat $SYS/${D}p$q/stat 2>/dev/null)
+		n=$((n + ${7:-0}))
+	done
+	echo $n
+}
+clean() { rm -f $TMP/sdw.pat $TMP/sdw.chk; }
+
+O0=$(others)
+E0=$(kerr)
+rd $TMP/sdw.orig
+if [ "$(wc -c < $TMP/sdw.orig)" != 1048576 ]; then
+	say "FAIL: could not read the megabyte ($(wc -c < $TMP/sdw.orig) bytes); nothing was written"
+	rm -f $TMP/sdw.orig
+	exit 1
+fi
+HO=$(sha $TMP/sdw.orig)
+flush
+rd $TMP/sdw.chk
+if [ "$(sha $TMP/sdw.chk)" != "$HO" ]; then
+	say "FAIL: two reads of the same megabyte differ ($HO, $(sha $TMP/sdw.chk)); nothing was written"
+	rm -f $TMP/sdw.orig; clean
+	exit 1
+fi
+dd if=/dev/urandom of=$TMP/sdw.pat bs=4096 count=256 2>/dev/null
+[ "$(wc -c < $TMP/sdw.pat)" = 1048576 ] || dd if=/bin/busybox of=$TMP/sdw.pat bs=4096 count=256 2>/dev/null
+HP=$(sha $TMP/sdw.pat)
+if [ "$(wc -c < $TMP/sdw.pat)" != 1048576 ] || [ "$HP" = "$HO" ]; then
+	rm -f $TMP/sdw.orig; clean
+	die "no usable pattern"
+fi
+say "saved: sha256 $HO; pattern: sha256 $HP"
+
+set -- $(st); R0=$1 W0=$2
+t0=$(now)
+wr $TMP/sdw.pat
+rc=$?
+flush
+t1=$(now)
+set -- $(st); R1=$1 W1=$2
+rd $TMP/sdw.chk
+t2=$(now)
+set -- $(st); R2=$1
+HR=$(sha $TMP/sdw.chk)
+say "write: dd=$rc, $((W1 - W0)) sectors written in $((t1 - t0)) ms; read back: $((R2 - R1)) sectors from the card in $((t2 - t1)) ms, sha256 $HR"
+WHY=
+[ $rc = 0 ] || WHY="$WHY the write failed (dd=$rc);"
+[ "$HR" = "$HP" ] || WHY="$WHY what was read back is not the pattern;"
+[ $((W1 - W0)) -ge 2048 ] || WHY="$WHY fewer than 2048 sectors reached the card;"
+[ $((R2 - R1)) -ge 2048 ] || WHY="$WHY the read back did not come from the card;"
+
+# The saved megabyte goes back whatever happened above.
+i=0
+ROK=0
+while [ $i -lt 3 ] && [ $ROK = 0 ]; do
+	i=$((i + 1))
+	wr $TMP/sdw.orig
+	rc=$?
+	flush
+	rd $TMP/sdw.chk
+	HB=$(sha $TMP/sdw.chk)
+	[ $rc = 0 ] && [ "$HB" = "$HO" ] && ROK=1
+	say "restore, try $i: dd=$rc, read back sha256 $HB: $([ $ROK = 1 ] && echo the saved megabyte is back || echo NOT what was saved)"
+done
+O1=$(others)
+E1=$(kerr)
+say "meanwhile: $((O1 - O0)) sectors written to p1-p3, $((E1 - E0)) new mmc error lines in the kernel log"
+[ $((O1 - O0)) = 0 ] || WHY="$WHY something wrote to p1-p3;"
+[ $((E1 - E0)) -le 0 ] || WHY="$WHY the kernel logged mmc errors (dmesg);"
+clean
+if [ $ROK = 0 ]; then
+	say "FAIL: the saved megabyte is NOT back on the card.$WHY It is still in $TMP/sdw.orig (RAM: gone at the restart).  By hand: dd if=$TMP/sdw.orig of=$DEV/$P bs=4096 seek=$((OFF * 256)) count=256 conv=notrunc,fsync"
+	exit 1
+fi
+rm -f $TMP/sdw.orig
+if [ -n "$WHY" ]; then
+	say "FAIL:$WHY the saved megabyte is back"
+	exit 1
+fi
+say "PASS: 1 MiB written to $P at $OFF MiB, read back from the card, and the saved megabyte restored"
+exit 0
+SDWTEST
+chmod 755 /bin/sdwtest
+
+# Wi-Fi (CONFIG_Q20_WIFI, q20_wifi=on|debug).  /bin/wifiinfo only reads.
+# /bin/wifiscan brings wlan0 up (bcmdhd raises WL_REG_ON and downloads the
+# firmware and the NVRAM file) and scans once; it transmits probe requests
+# with the regulatory settings of the stock NVRAM file (ccode XV, regrev 28).
+# Neither prints the last three bytes of an interface or access point
+# address, and neither can hang: what may block in the kernel is run in the
+# background and given up on after a while.
+cat > /bin/wifiinfo <<'WIFIINFO'
+#!/bin/sh
+# wifiinfo [-q]: the BCM4334 on SDCC4 as the kernel sees it (read only).  -q: no kernel log.
+W=/proc/q20_wifi
+I=wlan0
+mask() { sed 's/\(\([0-9A-Fa-f]\{2\}:\)\{3\}\)[0-9A-Fa-f]\{2\}:[0-9A-Fa-f]\{2\}:[0-9A-Fa-f]\{2\}/\1xx:xx:xx/g'; }
+kl() { dmesg | grep -E 'q20-wifi|q20: tlmm|mmc[0-9]|SDCC|sdio|dhd|wl_|wifi_|bcmsdh|Dongle|Firmware|cfg80211|wlan' | grep -v Q20-INIT | mask; }
+c() { kl | grep -c "$1"; }
+if [ ! -r $W ]; then
+	echo "wifiinfo: no $W: this kernel has no CONFIG_Q20_WIFI"
+	exit 0
+fi
+sed 's/^/wifiinfo: /' $W
+case "$(sed -n 's/^state: //p' $W)" in
+on*)	;;
+*)	exit 0 ;;
+esac
+[ -d /sys/kernel/debug/mmc0 ] || mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+for h in /sys/class/mmc_host/mmc*; do
+	[ -d $h ] || continue
+	n=${h##*/}
+	[ -r /sys/kernel/debug/$n/ios ] && echo "wifiinfo: $n ios: $(tr -s '\t\n' ' ;' < /sys/kernel/debug/$n/ios)"
+	for k in $h/$n:*; do
+		[ -e $k/type ] || continue
+		[ "$(cat $k/type)" = SDIO ] || continue
+		echo "wifiinfo: $n card ${k##*:}: type=SDIO vendor=$(cat $k/vendor 2>/dev/null) device=$(cat $k/device 2>/dev/null)"
+		for f in $k/$n:*; do
+			[ -e $f/class ] && echo "wifiinfo: $n function ${f##*:}: class=$(cat $f/class) vendor=$(cat $f/vendor) device=$(cat $f/device) driver=$(readlink $f/driver 2>/dev/null | sed 's|.*/||')"
+		done
+	done
+done
+P=/sys/module/bcmdhd/parameters
+if [ -d /sys/module/bcmdhd ]; then
+	echo "wifiinfo: bcmdhd: $(dmesg | grep -o 'Dongle Host Driver, version [^ ]*' | tail -n 1) firmware_path=$(cat $P/firmware_path 2>/dev/null) nvram_path=$(cat $P/nvram_path 2>/dev/null)"
+else
+	echo "wifiinfo: bcmdhd: not in this kernel"
+fi
+for f in /vendor/etc/wifi/bcmdhd_sta.bin /vendor/etc/wifi/nvram_net.txt /bin/iw; do
+	if [ -f $f ]; then
+		echo "wifiinfo: file $f: $(wc -c < $f) bytes sha256=$(sha256sum < $f | cut -c1-16)"
+	else
+		echo "wifiinfo: file $f: MISSING (the Wi-Fi initrd was not loaded)"
+	fi
+done
+if [ -d /sys/class/net/$I ]; then
+	echo "wifiinfo: $I: flags=$(cat /sys/class/net/$I/flags) operstate=$(cat /sys/class/net/$I/operstate 2>/dev/null) address=$(mask < /sys/class/net/$I/address)"
+else
+	echo "wifiinfo: $I: none (interfaces: $(ls /sys/class/net 2>/dev/null | tr '\n' ' '))"
+fi
+grep -iE 'sdcc|mmc|bcm|dhd|wlan' /proc/interrupts | tr -s ' ' | sed 's/^/wifiinfo: irq:/'
+echo "wifiinfo: kernel: power-up-failed=$(c 'failed to power up wifi chip') registration-timeout=$(c 'sdio_register_driver timeout') firmware-up=$(c 'Firmware up') download-failed=$(c 'download.*fail') cmd-timeout=$(c 'CmdTimeout\|Command timeout\|err -110') crc=$(c 'CRC')"
+kl | grep -E 'new .*SDIO card|Firmware up|register interface|F1 signature|chip ID|wl_android_wifi_o|failed|FAIL|rror|q20-wifi: (WL_REG_ON low|SDCC4 \+|the SDC4 bus|no GPIO)' | tail -n 20 | sed 's/^/wifiinfo: kernel: /'
+[ "$1" = -q ] || kl | grep -v '\[<'
+exit 0
+WIFIINFO
+
+cat > /bin/wifiscan <<'WIFISCAN'
+#!/bin/sh
+# wifiscan [-v] [-k]: wlan0 up (firmware download), one scan, how many networks.
+#   -v  also list what was found (SSID, frequency, signal; addresses masked).
+#       The list goes to the terminal only, not to the kernel log.
+#   -k  keep going when a check fails
+# Leaves wlan0 up.  "ifconfig wlan0 down" switches the chip off again.
+I=wlan0 V=0 KEEP=0
+for a in "$@"; do
+	case "$a" in -v) V=1 ;; -k) KEEP=1 ;; esac
+done
+T=/tmp
+say() { echo "wifiscan: $*"; echo "Q20-INIT: wifi: $*" > /dev/kmsg; }
+mask() { sed 's/\(\([0-9A-Fa-f]\{2\}:\)\{3\}\)[0-9A-Fa-f]\{2\}:[0-9A-Fa-f]\{2\}:[0-9A-Fa-f]\{2\}/\1xx:xx:xx/g'; }
+now() { awk '{ printf "%d", $1 * 1000 }' /proc/uptime; }
+stop() { say "FAIL: $*"; [ $KEEP = 1 ] || exit 1; }
+# bounded <seconds> <out> <command...>: run in the background, give up after
+# <seconds> without waiting for it (it may sit in the kernel).  0 ok, 1 the
+# command failed, 2 still running.
+bounded() {
+	n=$(($1 * 5)); o=$2; shift 2
+	rm -f $T/ws.rc
+	( "$@" > $o 2>&1; echo $? > $T/ws.rc ) &
+	while [ $n -gt 0 ] && [ ! -e $T/ws.rc ]; do usleep 200000; n=$((n - 1)); done
+	[ -e $T/ws.rc ] || return 2
+	[ "$(cat $T/ws.rc)" = 0 ]
+}
+st=$(sed -n 's/^state: //p' /proc/q20_wifi 2>/dev/null)
+case "$st" in
+on*)	;;
+*)	say "FAIL: Wi-Fi is ${st:-not in this kernel} (q20_wifi=on on the kernel command line)"; exit 1 ;;
+esac
+[ -d /sys/class/net/$I ] || { say "FAIL: no $I: the chip did not answer on SDCC4 or bcmdhd did not attach (wifiinfo)"; exit 1; }
+for f in /vendor/etc/wifi/bcmdhd_sta.bin /vendor/etc/wifi/nvram_net.txt /bin/iw; do
+	[ -f $f ] || { say "FAIL: $f is missing: the Wi-Fi initrd was not loaded"; exit 1; }
+done
+t0=$(now)
+bounded 45 $T/ws.up ifconfig $I up
+rc=$?
+say "up: rc=$rc in $(($(now) - t0)) ms, flags=$(cat /sys/class/net/$I/flags) address=$(mask < /sys/class/net/$I/address) $(tr '\n' ' ' < $T/ws.up)"
+if [ $rc != 0 ]; then
+	dmesg | grep -E 'dhd|wl_|bcmsdh|q20-wifi|mmc[0-9]' | grep -v Q20-INIT | mask | tail -n 12 | sed 's/^/wifiscan: kernel: /'
+	[ $rc = 2 ] && { say "FAIL: ifconfig $I up is still in the kernel after 45 s"; exit 1; }
+	stop "ifconfig $I up failed: the firmware did not come up"
+fi
+say "firmware: $(dmesg | grep -E 'Firmware up|Firmware version|wl0: ' | mask | tail -n 2 | sed 's/^.*\] //' | tr '\n' ' ')"
+bounded 5 $T/ws.reg iw reg get
+say "regulatory (cfg80211): $(tr -s '\n\t' ' ' < $T/ws.reg | cut -c1-120)"
+t0=$(now)
+bounded 25 $T/ws.scan iw dev $I scan
+rc=$?
+if [ $rc = 1 ] && grep -qi 'busy' $T/ws.scan; then
+	say "scan: busy, reading the results of the scan in progress in 5 s"
+	sleep 5
+	bounded 10 $T/ws.scan iw dev $I scan dump
+	rc=$?
+fi
+ms=$(($(now) - t0))
+if [ $rc != 0 ]; then
+	say "scan: rc=$rc in $ms ms: $(head -n 2 $T/ws.scan | tr '\n' ' ')"
+	[ $rc = 2 ] && { say "FAIL: the scan did not end in 25 s"; exit 1; }
+	stop "the scan was refused"
+fi
+n=$(grep -c '^BSS ' $T/ws.scan)
+n24=$(grep -c 'freq: 2[0-9][0-9][0-9]$' $T/ws.scan)
+n5=$(grep -c 'freq: 5[0-9][0-9][0-9]$' $T/ws.scan)
+best=$(sed -n 's/^.*signal: \(-[0-9]*\).*/\1/p' $T/ws.scan | sort -n | tail -n 1)
+say "scan: rc=0 in $ms ms, networks=$n (2.4 GHz $n24, 5 GHz $n5), strongest ${best:-?} dBm"
+if [ $V = 1 ]; then
+	awk '/^BSS /{ if (b) print b, f, s, n; b=substr($2,1,17); f=""; s=""; n="" }
+	     /freq:/{ f=$2 " MHz" } /signal:/{ s=$2 " dBm" } /SSID:/{ $1=""; n="\"" substr($0,2) "\"" }
+	     END{ if (b) print b, f, s, n }' $T/ws.scan | mask | sed 's/^/wifiscan: /'
+fi
+rm -f $T/ws.up $T/ws.reg $T/ws.scan $T/ws.rc
+if [ "$n" -gt 0 ] 2>/dev/null; then
+	say "PASS: $n networks seen"
+	exit 0
+fi
+say "FAIL: the scan ended but saw no network (antenna path, country, or nothing in range)"
+exit 1
+WIFISCAN
+chmod 755 /bin/wifiinfo /bin/wifiscan
+
+# Called every second until a disk shows up; then its report goes to the log once.
+SD_DONE=0
+sd_check() {
+	ls /sys/block 2>/dev/null | grep -q mmcblk || return
+	SD_DONE=1
+	mdev -s
+	/bin/sdinfo -q | while read -r l; do log "sd: $l"; done
+	# q20init.sdwtest: its lines go to the log as "Q20-INIT: sdw: ...".
+	[ $SDW = 1 ] && /bin/sdwtest > /dev/null 2>&1
+}
+
+# The panel (CONFIG_Q20_FB).  $FB exists unless q20_fb=off.
+FB=/sys/devices/platform/q20-fb
+FBG=/sys/class/graphics/fb0
+FBDEV=/dev/fb0
+cat > /bin/fbinfo <<'FBINFO'
+#!/bin/sh
+# fbinfo [-q]: the display driver's counters.  -q: no kernel log.
+FB=/sys/devices/platform/q20-fb
+if [ -r $FB/stats ]; then cat $FB/stats; else echo "no $FB (q20_fb=off)"; fi
+[ "$1" = -q ] || dmesg | grep -E 'q20: fb|Q20-INIT: fb'
+exit 0
+FBINFO
+cat > /bin/fbcmd <<'FBCMD'
+#!/bin/sh
+# fbcmd <steps>: run display driver steps ("frame", "dsi+mdp+frame", ...) and
+# show what the kernel logged for them.
+FB=/sys/devices/platform/q20-fb
+[ -w $FB/cmd ] || { echo "no $FB/cmd (q20_fb=off)"; exit 1; }
+n=$(dmesg | grep -c 'q20: fb')
+echo "$*" > $FB/cmd
+echo "rc=$?"
+dmesg | grep 'q20: fb' | tail -n +$((n + 1))
+cat $FB/stats
+FBCMD
+chmod 755 /bin/fbinfo /bin/fbcmd
+
+# The Adreno 225 (CONFIG_Q20_GPU, q20_gpu=probe|kgsl|manual).  gpuinfo only
+# reads unless "open" is given.
+cat > /bin/gpuinfo <<'GPUINFO'
+#!/bin/sh
+# gpuinfo [-q] [open]: /proc/q20_gpu, kgsl's files and the kernel's lines.
+# -q: no kernel log.  open: open /dev/kgsl-3d0 once (kgsl starts the GPU).
+G=/proc/q20_gpu
+Q=0; O=0
+for a in "$@"; do case $a in -q) Q=1;; open) O=1;; esac; done
+if [ ! -r $G ]; then
+	echo "gpuinfo: no $G: this kernel has no CONFIG_Q20_GPU"
+	exit 0
+fi
+sed 's/^/gpuinfo: /' $G
+S=/sys/class/kgsl/kgsl-3d0
+if [ -d $S ]; then
+	for f in gpuclk max_gpuclk gpu_available_frequencies num_pwrlevels idle_timer gpubusy reset_count pwrscale/policy pwrscale/avail_policies; do
+		[ -r $S/$f ] && echo "gpuinfo: kgsl $f: $(tr '\n' ' ' < $S/$f 2>/dev/null)"
+	done
+	mdev -s
+	echo "gpuinfo: nodes: $(ls -l /dev/kgsl-3d0 /dev/ion 2>&1 | tr -s ' ' | tr '\n' ';')"
+else
+	echo "gpuinfo: no $S: kgsl-3d0 is not registered (q20_gpu=kgsl, or gpucmd register after q20_gpu=manual-kgsl)"
+fi
+grep -iE 'kgsl|gfx|ion' /proc/interrupts | tr -s ' ' | sed 's/^/gpuinfo: irq:/'
+if [ $O = 1 ]; then
+	if [ -c /dev/kgsl-3d0 ]; then
+		echo "gpuinfo: opening /dev/kgsl-3d0 (kgsl loads the microcode and starts the ring buffer)"
+		sync
+		if ( exec 3< /dev/kgsl-3d0 ) 2>/dev/null; then echo "gpuinfo: open: ok"; else echo "gpuinfo: open: FAILED"; fi
+		[ -r $S/gpuclk ] && echo "gpuinfo: kgsl gpuclk after open: $(cat $S/gpuclk)"
+	else
+		echo "gpuinfo: open: no /dev/kgsl-3d0"
+	fi
+fi
+[ $Q = 1 ] || dmesg | grep -E 'q20: gpu|kgsl|adreno|ion' | tail -n 80 | sed 's/^/gpuinfo: kernel: /'
+exit 0
+GPUINFO
+cat > /bin/gpucmd <<'GPUCMD'
+#!/bin/sh
+# gpucmd <steps>: run GPU steps ("probe", "kgsl", "found", "bus+core", "id",
+# "register", ...) and show what the kernel logged for them.
+G=/proc/q20_gpu
+[ -w $G ] || { echo "no $G (no CONFIG_Q20_GPU)"; exit 1; }
+grep -q '^state: off' $G && { echo "q20_gpu=off: give q20_gpu=manual (or probe, kgsl) on the kernel command line"; exit 1; }
+n=$(dmesg | grep -c 'q20: gpu')
+echo "$*" > $G
+echo "rc=$?"
+dmesg | grep 'q20: gpu' | tail -n +$((n + 1))
+grep -E '^(state|steps|chip|id|smmu|kgsl):' $G
+GPUCMD
+chmod 755 /bin/gpuinfo /bin/gpucmd
+
+# Keyboard, touch screen and trackpad (CONFIG_Q20_INPUT; q20_kbd=, q20_touch=,
+# q20_tpad=).  Both commands only read.
+cat > /bin/inputinfo <<'INPUTINFO'
+#!/bin/sh
+# inputinfo [-q]: input devices, the drivers' counters, interrupts and I2C
+# errors (read only).  -q: no kernel log.
+nodes() {	# mdev without a configuration puts eventN in /dev: add /dev/input
+	mkdir -p /dev/input
+	for s in /sys/class/input/event*; do
+		[ -r $s/dev ] || continue
+		n=${s##*/}
+		[ -c /dev/input/$n ] || mknod /dev/input/$n c $(sed 's/:/ /' $s/dev)
+	done
+}
+nodes
+n=0
+for s in /sys/class/input/event*; do
+	[ -r $s/device/name ] || continue
+	n=$((n + 1))
+	echo "inputinfo: /dev/input/${s##*/} = $(cat $s/device/name)"
+done
+echo "inputinfo: devices $n"
+for d in q20-keypad q20-touch q20-trackpad; do
+	S=/sys/devices/platform/$d
+	if [ ! -d $S ]; then echo "inputinfo: $d: absent (switch off, or not started: see the log)"; continue; fi
+	for f in mode keys stats raw info; do
+		[ -r $S/$f ] && cat $S/$f | while read -r l; do echo "inputinfo: $d $f: $l"; done
+	done
+done
+echo "inputinfo: interrupts:"
+grep -E 'q20-|qup' /proc/interrupts
+echo "inputinfo: i2c errors in the kernel log: $(dmesg | grep -cE 'qup_i2c.*(rror|imeout|NACK)')"
+echo "inputinfo: /proc/bus/input/devices:"
+cat /proc/bus/input/devices
+[ "$1" = -q ] || dmesg | grep -E 'q20: (kbd|touch|tpad|input|system suspend)|qup_i2c|input: '
+exit 0
+INPUTINFO
+cat > /bin/inputdump <<'INPUTDUMP'
+#!/bin/sh
+# inputdump [seconds]: print the events of every input device as text for
+# that long (default 10, at most 300), then what the drivers recorded in that
+# time (/proc/q20_input_trace).  One line per event: time, device, text.
+#
+# It always ends and never holds the caller's output open: each reader is one
+# background dd that writes to a file of its own (no pipe, nothing of it on
+# stdout or stderr), the readers are killed by process id, and the files are
+# turned into text afterwards, in the foreground.  Background "dd | hexdump |
+# awk" loops stopped with "killall dd" do not work here: this busybox runs dd
+# inside a copy of the shell, so killall finds no process of that name, the
+# readers stay blocked on idle devices with the caller's pipe open, and
+# "inputdump 45 | tail" never sees the end.
+T=${1:-10}
+case "$T" in ''|*[!0-9]*) T=10 ;; esac
+[ $T -gt 300 ] && T=300
+/bin/inputinfo -q | grep '^inputinfo: /dev'
+ls /dev/input/event* > /dev/null 2>&1 || { echo "inputdump: no input device"; exit 1; }
+D=/tmp/inputdump.$$
+rm -rf $D
+mkdir -p $D
+S0=$(tail -n 1 /proc/q20_input_trace 2>/dev/null | cut -d' ' -f1)
+PIDS=
+for d in /dev/input/event*; do
+	dd if=$d of=$D/${d##*/} bs=16 < /dev/null > /dev/null 2>&1 &
+	PIDS="$PIDS $!"
+done
+trap 'kill -9 $PIDS 2>/dev/null; rm -rf $D; echo "inputdump: interrupted"; exit 130' INT TERM HUP
+echo "inputdump: reading for $T s"
+sleep $T
+kill $PIDS 2>/dev/null
+usleep 200000
+kill -9 $PIDS 2>/dev/null
+trap - INT TERM HUP
+for f in $D/event*; do
+	[ -s $f ] || continue
+	hexdump -v -e '16/1 "%02x " "\n"' $f | awk -v n=${f##*/} '
+	function h(s,  i, v) { v = 0; for (i = 1; i <= length(s); i++) v = v * 16 + index("0123456789abcdef", substr(s, i, 1)) - 1; return v }
+	BEGIN {
+		split("5:$(4) 11:0 14:DEL 16:Q 17:W 18:E 19:R 20:T 21:Y 22:U 23:I 24:O 25:P 28:ENTER 30:A 31:S 32:D 33:F 34:G 35:H 36:J 37:K 38:L 42:LSHIFT 44:Z 45:X 46:C 47:V 48:B 49:N 50:M 54:RSHIFT 56:ALT 57:SPACE 113:MUTE 114:VOL- 115:VOL+ 116:POWER 139:MENU 158:BACK 169:CALL 272:BTN_MOUSE 352:CLICK 446:END 464:SYM", a, " ")
+		for (i in a) { split(a[i], kv, ":"); key[kv[1]] = kv[2] }
+		abs[47] = "SLOT"; abs[48] = "TOUCH_MAJOR"; abs[53] = "X"; abs[54] = "Y"; abs[57] = "TRACKING_ID"; abs[58] = "PRESSURE"
+	}
+	NF == 16 {
+		t = h($10 $9); c = h($12 $11); v = h($16 $15 $14 $13); if (v >= 2147483648) v -= 4294967296
+		ts = sprintf("%d.%03d", h($4 $3 $2 $1), h($8 $7 $6 $5) / 1000)
+		if (t == 0) s = "SYN"
+		else if (t == 1) s = sprintf("KEY %d (%s) %s", c, (c in key) ? key[c] : "?", v == 1 ? "down" : v == 0 ? "up" : "repeat")
+		else if (t == 2) s = sprintf("REL %s %d", c == 0 ? "X" : c == 1 ? "Y" : c, v)
+		else if (t == 3) s = sprintf("ABS %s %d", (c in abs) ? abs[c] : c, v)
+		else if (t == 4 && c == 4) s = sprintf("SCAN row %d col %d", int(v / 8), v % 8)
+		else s = sprintf("type %d code %d value %d", t, c, v)
+		print "inputdump: " ts " " n ": " s
+	}'
+done > $D/text
+sort -s -n -k 2,2 $D/text
+echo "inputdump: events $(grep -c . $D/text)"
+rm -rf $D
+if [ -r /proc/q20_input_trace ]; then
+	echo "inputdump: driver trace (sequence, time, text):"
+	awk -v s0="${S0:--1}" '$1 + 0 > s0 + 0 { print "inputdump: trace " $0 }' /proc/q20_input_trace
+fi
+echo "inputdump: end ($T s)"
+exit 0
+INPUTDUMP
+cat > /bin/kbdwatch <<'KBDWATCH'
+#!/bin/sh
+# kbdwatch [seconds]: read the keypad scanner's rows five times a second for
+# that long (default 10, at most 120) and print them whenever they change,
+# and once every 5 s.  Hold keys down while it runs.  A row byte is ff with
+# no key down; a 0 bit is a key.  It reads through q20-keypad/raw, in the
+# driver's current mode (with q20_kbd=on that sets and clears bit 0 of
+# KEYP_SCAN, as every poll does).  Runs in the foreground only.
+T=${1:-10}
+case "$T" in ''|*[!0-9]*) T=10 ;; esac
+[ $T -gt 120 ] && T=120
+K=/sys/devices/platform/q20-keypad
+[ -r $K/raw ] || { echo "kbdwatch: no $K/raw (q20_kbd=off, or the keypad did not start)"; exit 1; }
+echo "kbdwatch: $T s, mode $(cat $K/mode), keys $(cat $K/keys 2>/dev/null); stats: $(cat $K/stats)"
+N=$((T * 5)) I=0 LAST=
+while [ $I -lt $N ]; do
+	V=$(cat $K/raw)
+	if [ "$V" != "$LAST" ] || [ $((I % 25)) = 0 ]; then
+		echo "kbdwatch: $(cut -d' ' -f1 /proc/uptime) $V"
+		LAST=$V
+	fi
+	usleep 200000
+	I=$((I + 1))
+done
+echo "kbdwatch: stats: $(cat $K/stats)"
+echo "kbdwatch: the driver's own log of row changes and keys (it samples every 20 ms):"
+dmesg | grep -E 'q20: kbd: (rows|key|End|.*status block|.*dropped)' | tail -n 60
+echo "kbdwatch: end ($T s)"
+exit 0
+KBDWATCH
+chmod 755 /bin/inputinfo /bin/inputdump /bin/kbdwatch
+
+# Called every second until fb0 is there.  The driver's own picture (colour
+# bars, "Q20 LINUX") is already in the frame buffer; this adds a band only
+# user space draws: 16 blocks of 45 pixels, magenta and white in turn, 32 rows
+# high, below the text.  Pixels are B G R x.
+FB_DONE=0
+fb_check() {
+	[ -e $FBG/virtual_size ] || return
+	FB_DONE=1
+	mdev -s
+	log "fb: fb0 $(cat $FBG/name 2>/dev/null) size=$(cat $FBG/virtual_size) bpp=$(cat $FBG/bits_per_pixel) stride=$(cat $FBG/stride 2>/dev/null)"
+	if [ ! -c $FBDEV ]; then
+		log "fb: no $FBDEV"
+		return
+	fi
+	if [ "$(cat $FBG/virtual_size)" != 720,720 ] || [ "$(cat $FBG/bits_per_pixel)" != 32 ]; then
+		log "fb: not 720x720 at 32 bpp, nothing drawn"
+		return
+	fi
+	W=/tmp/fbw
+	mkdir -p $W
+	printf '\377\000\377\000' > $W/m
+	printf '\377\377\377\000' > $W/w
+	: > $W/m45; : > $W/w45
+	i=0
+	while [ $i -lt 45 ]; do
+		cat $W/m >> $W/m45
+		cat $W/w >> $W/w45
+		i=$((i + 1))
+	done
+	: > $W/row
+	i=0
+	while [ $i -lt 8 ]; do
+		cat $W/m45 $W/w45 >> $W/row
+		i=$((i + 1))
+	done
+	: > $W/band
+	i=0
+	while [ $i -lt 32 ]; do
+		cat $W/row >> $W/band
+		i=$((i + 1))
+	done
+	dd if=$W/band of=$FBDEV bs=2880 seek=684 conv=notrunc 2>/dev/null
+	rc=$?
+	want=$(sha256sum < $W/band | cut -d' ' -f1)
+	got=$(dd if=$FBDEV bs=2880 skip=684 count=32 2>/dev/null | sha256sum | cut -d' ' -f1)
+	if [ $rc = 0 ] && [ "$want" = "$got" ]; then
+		log "fb: user band written to rows 684-715 ($(wc -c < $W/band) bytes) and read back: match"
+	else
+		log "fb: user band FAILED: dd=$rc want=$want got=$got"
+	fi
+	rm -rf $W
+	sleep 1
+	log "fb: after the band: $(cat $FB/stats 2>/dev/null || echo none)"
+}
+
+usb_acm() {
+	if [ ! -d $A ]; then
+		log "usb: no $A (q20_usb=off, or the gadget did not bind)"
+		return 1
+	fi
+	[ "$(cat $A/enable)" = 1 ] && put 0 $A/enable
+	# The descriptor g_serial uses for one ACM port (0525:a4a7, device class
+	# CDC): macOS binds its own CDC ACM driver, /dev/cu.usbmodem*.
+	put 0525 $A/idVendor
+	put a4a7 $A/idProduct
+	put 2 $A/bDeviceClass
+	put 0 $A/bDeviceSubClass
+	put 0 $A/bDeviceProtocol
+	echo Q20 > $A/iManufacturer 2>/dev/null
+	echo "Q20 Linux test" > $A/iProduct 2>/dev/null
+	echo Q20TEST > $A/iSerial 2>/dev/null
+	put tty $A/f_acm/acm_transports || return 1
+	put acm $A/functions || return 1
+	put 1 $A/enable || return 1
+	usbdiag enabled
+	n=0
+	while [ ! -e /sys/class/tty/ttyGS0 ] && [ $n -lt 50 ]; do
+		usleep 100000
+		n=$((n + 1))
+	done
+	mdev -s
+	if [ -c /dev/ttyGS0 ]; then
+		log "usb: acm enabled, functions=$(cat $A/functions) state=$(cat $A/state), /dev/ttyGS0 ready"
+	else
+		log "usb: acm enabled but there is no /dev/ttyGS0, state=$(cat $A/state)"
+		return 1
+	fi
+}
+
+# A session leader that opens the tty gets it as controlling terminal, so ^C
+# and job control work.  The shell comes back when it exits or the port hangs up.
+serial_shell() {
+	while :; do
+		if [ -c /dev/ttyGS0 ]; then
+			log "shell: starting on ttyGS0"
+			setsid sh -c 'exec <>/dev/ttyGS0 >&0 2>&1
+echo
+echo "Q20 Linux test shell ($(uname -r)).  dmesg | reboot -f | devmem ADDR | cat /proc/cmdline | sdinfo | sdwtest [-n] | wifiinfo [-q] | wifiscan [-v] | iw ... | fbinfo | fbcmd STEPS | gpuinfo [-q] [open] | gpucmd STEPS | inputinfo [-q] | inputdump [SECONDS] | kbdwatch [SECONDS]"
+exec sh -i'
+			log "shell: ended ($?)"
+		fi
+		sleep 2
+	done
+}
+
+case "$USB" in
+off)	log "usb: left alone (q20init.usb=off)" ;;
+adb)	log "usb: adb needs adbd, which this initramfs does not have; using acm"
+	usb_acm && serial_shell & ;;
+*)	usb_acm && serial_shell & ;;
+esac
+
+T0=$(cut -d. -f1 /proc/uptime)
+N=0
+while :; do
+	sleep 1
+	NOW=$(cut -d. -f1 /proc/uptime)
+	E=$((NOW - T0))
+	if [ $N -lt 10 ] || [ $((N % 10)) = 0 ]; then
+		log "alive t=$E usb=$(cat $A/state 2>/dev/null || echo none) tft=[$(cat $TFT/stats 2>/dev/null || echo none)] tz=[$(cat $TZ/stats 2>/dev/null || echo none)]"
+		[ -r $FB/stats ] && log "alive t=$E fb=[$(cat $FB/stats)]"
+		usbdiag $E
+	fi
+	[ $FB_DONE = 0 ] && [ -d $FB ] && fb_check
+	[ $FB_DONE = 0 ] && [ -d $FB ] && [ $N = 20 ] && log "fb: no fb0 after 20 s: $(cat $FB/stats 2>/dev/null || echo none)"
+	[ $N = 3 ] && /bin/inputinfo -q | grep -E '^inputinfo: (/dev|devices|q20-)' | while read -r l; do log "input: ${l#inputinfo: }"; done
+	[ $SD_DONE = 0 ] && sd_check
+	# Wi-Fi: silent when off (the default).
+	if [ $N = 6 ] && grep -q '^state: on' /proc/q20_wifi 2>/dev/null; then
+		/bin/wifiinfo -q | while read -r l; do log "wifi: ${l#wifiinfo: }"; done
+	fi
+	# GPU: silent when off (the default).  The chain starts 8 s after the initcalls.
+	if [ $N = 14 ] && [ -r /proc/q20_gpu ] && ! grep -q '^state: off' /proc/q20_gpu; then
+		grep -E '^(state|steps|chip|id|smmu|kgsl|writes):' /proc/q20_gpu | while read -r l; do log "gpu: $l"; done
+	fi
+	[ $N = 12 ] && [ $WSCAN = 1 ] && /bin/wifiscan > /dev/null 2>&1 &
+	if [ $SD_DONE = 0 ] && [ $N = 10 ]; then
+		log "sd: no /sys/block/mmcblk* after 10 s (hosts: $(ls /sys/class/mmc_host 2>/dev/null | tr '\n' ' '))"
+		# With a host there is something to say about why (q20_sd=off: no host, silent).
+		[ -n "$(ls /sys/class/mmc_host 2>/dev/null)" ] && /bin/sdinfo -q | while read -r l; do log "sd: $l"; done
+	fi
+	N=$((N + 1))
+	if [ $HALT = 0 ] && [ $E -ge $HOLD ]; then
+		log "hold over after $E s: restarting (watchdog bite)"
+		sync
+		reboot -f
+		log "reboot -f returned"
+		sleep 5
+	fi
+done

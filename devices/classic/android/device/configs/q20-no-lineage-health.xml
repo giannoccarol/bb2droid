@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright The bb2droid Authors
+
+  BlackBerry Classic (Q20): removes the feature declaration of Lineage charging control (Lineage Health).
+  Installed as /vendor/etc/permissions/q20-no-lineage-health.xml ("Lineage Health" in device.mk).
+
+  Why: vendor/lineage/config/lineage_sdk_common.mk puts /product/etc/permissions/org.lineageos.health.xml (the feature
+  org.lineageos.health) on every device. But HealthInterfaceService registers the binder "lineagehealth" only when the
+  AIDL HAL vendor.lineage.health.IChargingControl/default exists (lineage-sdk …/internal/health/HealthInterfaceService.java,
+  ChargingControlController.java). This phone does not have that HAL.
+  With the feature declared but no service, the HealthInterface constructor throws
+  RuntimeException("Unable to get HealthInterfaceService …") (lineage-sdk sdk/src/java/lineageos/health/HealthInterface.java).
+  The charging control summary of LineageParts (ChargingControlSettings.SUMMARY_PROVIDER, called from PartsUpdater.java)
+  does not catch the exception and the app crashes (this showed once the battery was reported as present).
+
+  With the feature removed by this file (<unavailable-feature>, SystemConfig.java):
+  - The HealthInterface constructor does not throw (the feature check comes first). The summary becomes "disabled"
+    (getEnabled → checkService false).
+  - LineageSystemServer does not start a service whose feature is absent (LineageSystemServer.java).
+  - The "Charging control" entry of Settings > Battery is hidden anyway (lineage:requiresService="lineagehealth",
+    Settings power_usage_summary.xml).
+  What is lost: nothing. Without the HAL, charging control never worked. Writes to the charger are the business of the
+  kernel's q20_chg=.
+  To undo: remove the line for this file from device.mk and rebuild vendor (or delete this file from /vendor on the
+  phone and reboot).
+-->
+<permissions>
+    <unavailable-feature name="org.lineageos.health" />
+</permissions>

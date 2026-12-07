@@ -1,0 +1,151 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: column 7 of the keypad is the End key, not the
+ power key
+
+On the device the End key worked
+like the power key.  The trace has no special key end at all, four pairs of
+column 7 and, apart from them, the PMIC's power key bit going down and up
+for the power key on top.  So column 7 (all rows) is the End key, and row 5
+column 3 never was; the power key is the PMIC bit alone.
+
+Column 7 is now reported as the special key end with the action chosen for
+it (default hot), under q20_keys=end.  KEY_POWER comes from the PMIC bit
+only, which is read in q20_kbd=full.
+
+q20_defconfig and q20_android_defconfig do not compile this file.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/board-q20-input.c | 56 +++++++++++++++++++++++--------------
+ 1 file changed, 35 insertions(+), 21 deletions(-)
+
+diff --git a/arch/arm/mach-msm/board-q20-input.c b/arch/arm/mach-msm/board-q20-input.c
+index 59e7746..437c6f1 100644
+--- a/arch/arm/mach-msm/board-q20-input.c
++++ b/arch/arm/mach-msm/board-q20-input.c
+@@ -32,8 +32,9 @@
+  *    Column 7 is not a key of the matrix: it reads 0 in every row (or in a
+  *    few neighbouring rows) while one key outside the keyboard is held, and
+  *    the stock table has one entry for it, "end (power when held)".  It is
+- *    taken for the power key on top (not verified on the device) and is
+- *    reported as such, whatever rows show it.
++ *    the End key (seen on the device) and is reported as the special
++ *    key end, whatever rows show it.  The power key on top is the PMIC's
++ *    power key bit and is read in q20_kbd=full only.
+  *
+  *      q20_kbd=off   (default) nothing
+  *      q20_kbd=ro    KEYP_RECENT_DATA is read and nothing in the PMIC is
+@@ -57,12 +58,10 @@
+  *
+  *    Two keys can be held back (they are logged and traced instead):
+  *
+- *      q20_keys=end    the End key of the matrix (row 5 column 3) sends key
+- *                      446, which the key layout of the device tree maps to
+- *                      HOME.
++ *      q20_keys=end    the End key (column 7) is reported with the action
++ *                      chosen for the special key end.
+  *      q20_keys=power  the power key sends KEY_POWER on pmic8xxx_pwrkey:
+- *                      column 7 of the matrix in every mode, and the PMIC's
+- *                      power key bit in q20_kbd=full.
++ *                      the PMIC's power key bit, in q20_kbd=full.
+  *      q20_keys=end,power  both (default);  q20_keys=none  neither
+  *
+  *    The mode can be changed at run time:
+@@ -369,8 +368,8 @@ static const unsigned short q20_kbd_map[Q20_KBD_ROWS][Q20_KBD_COLS] = {
+ 	{ KEY_S, KEY_E, KEY_LEFTSHIFT, KEY_Z, KEY_D, KEY_X, KEY_P, 0 },
+ 	{ KEY_G, KEY_R, KEY_F, KEY_C, KEY_T, KEY_V, KEY_RIGHTSHIFT, 0 },
+ 	{ KEY_W, KEY_Q, KEY_0, KEY_SPACE, Q20_KEY_SYM, KEY_LEFTALT, KEY_A, 0 },
+-	{ Q20_KEY_CLICK, 0, Q20_KEY_CALL, Q20_KEY_END, KEY_MENU, KEY_BACK, 0,
+-	  0 },	/* column 7: q20_kbd_line_key() */
++	{ Q20_KEY_CLICK, 0, Q20_KEY_CALL, 0, KEY_MENU, KEY_BACK, 0,
++	  0 },	/* column 7, the End key: q20_kbd_line_key() */
+ };
+ 
+ /* Power key and side keys: PM8921 interrupt block and bit, level when down. */
+@@ -447,6 +446,7 @@ static bool q20_kbd_send_end = true, q20_kbd_send_power = true;
+ static int q20_kbd_cycle = Q20_KBD_CYCLE_DEF;
+ /* the power key: column 7 of the matrix, the PMIC bit, and what was sent */
+ static bool q20_kbd_line_down, q20_kbd_pon_down, q20_kbd_power_sent;
++static bool q20_kbd_end_sent;	/* the End key (column 7) went down sent */
+ static u32 q20_kbd_line_rows;	/* rows that showed column 7 last */
+ /* the PMIC interrupt blocks, all of them (q20_kbd=full): last value read */
+ #define Q20_PM_IRQ_BLOCKS	32
+@@ -486,7 +486,6 @@ static int q20_sp_slot(int row, int col)
+ 	switch (col) {
+ 	case 0: return Q20_SP_CLICK;
+ 	case 2: return Q20_SP_CALL;
+-	case 3: return Q20_SP_END;
+ 	case 4: return Q20_SP_BB;
+ 	case 5: return Q20_SP_BACK;
+ 	}
+@@ -705,10 +704,14 @@ static int q20_kbd_read_rounds(u8 *rows, u8 *all, bool sync)
+ 	return 0;
+ }
+ 
+-/* The power key, from column 7 of the matrix and from the PMIC bit. */
++/*
++ * The power key on top: the PMIC's power key bit (q20_kbd=full).  Column 7
++ * of the matrix is not the power key, although BB10's key table mentions
++ * power for it: that is the End key.
++ */
+ static void q20_kbd_power_update(const char *why)
+ {
+-	bool down = q20_kbd_line_down || q20_kbd_pon_down;
++	bool down = q20_kbd_pon_down;
+ 	bool send = q20_kbd_send_power && q20_kbd_pwr_input;
+ 
+ 	if (down == q20_kbd_power_sent)
+@@ -733,21 +736,30 @@ static void q20_kbd_line_key(u32 rows)
+ 	if (down == q20_kbd_line_down && (!down || rows == q20_kbd_line_rows))
+ 		return;
+ 	if (down != q20_kbd_line_down) {
+-		q20_in_trace("kbd column 7 %s rows %05x: power key%s",
++		/*
++		 * The End key (seen on the device: the End key
++		 * showed here, all rows, and never at row 5 column 3; the
++		 * power key on top showed in the PMIC bit only).
++		 */
++		q20_in_trace("kbd column 7 %s rows %05x: End key%s",
+ 			     down ? "down" : "up", rows,
+-			     q20_kbd_send_power ? "" : " NOT SENT");
++			     q20_kbd_send_end ? "" : " NOT SENT");
+ 		if (q20_kbd_log_line) {
+ 			q20_kbd_log_line--;
+-			pr_info("q20: kbd: column 7 %s (rows 0x%05x of %d): taken for the power key%s\n",
++			pr_info("q20: kbd: column 7 %s (rows 0x%05x of %d): the End key%s\n",
+ 				down ? "down" : "up", rows, q20_kbd_cycle,
+-				q20_kbd_send_power ? ", KEY_POWER" :
+-				": not sent (q20_keys=power)");
++				q20_kbd_send_end ? "" :
++				": not sent (q20_keys=end)");
+ 		}
+ 		q20_kbd_events++;
++		/* a key that went down unsent is not released */
++		if (q20_kbd_send_end || (!down && q20_kbd_end_sent)) {
++			q20_kbd_end_sent = down;
++			q20_sp_report(Q20_SP_END, down);
++		}
+ 	}
+ 	q20_kbd_line_down = down;
+ 	q20_kbd_line_rows = rows;
+-	q20_kbd_power_update("column 7");
+ }
+ 
+ static void q20_kbd_poll_matrix(void)
+@@ -1378,9 +1390,11 @@ static void __init q20_kbd_init(void)
+ 		q20_kbd_mode == Q20_KBD_ON ?
+ 		"PMIC writes: bit 0 of 0x149 around each read" :
+ 		"PMIC writes: bit 0 of 0x149 around each read, 0x1C0 block select");
+-	pr_info("q20: kbd: End key %s, power key (column 7%s) %s (q20_keys=%s%s)\n",
+-		q20_kbd_send_end ? "sends key 446" : "logged only, not sent",
+-		q20_kbd_mode != Q20_KBD_FULL ? "" : " and the PMIC bit",
++	pr_info("q20: kbd: End key (column 7) %s, power key (%s) %s (q20_keys=%s%s)\n",
++		q20_kbd_send_end ? "sends its special key action" :
++		"logged only, not sent",
++		q20_kbd_mode != Q20_KBD_FULL ? "not read in this mode" :
++		"the PMIC bit",
+ 		q20_kbd_send_power ? "sends KEY_POWER" : "logged only, not sent",
+ 		q20_kbd_send_end ? "end" : "", q20_kbd_send_power ?
+ 		(q20_kbd_send_end ? ",power" : "power") :

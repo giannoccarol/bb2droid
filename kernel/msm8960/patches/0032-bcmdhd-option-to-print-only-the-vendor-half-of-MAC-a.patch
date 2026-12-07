@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] bcmdhd: option to print only the vendor half of MAC addresses
+
+The driver prints the interface address in the kernel log when the
+firmware comes up ('Broadcom Dongle Host Driver mac=') and when the
+interface is registered.  The kernel log of the BlackBerry Classic is kept
+in the RAM console and ends up in logs that get shared, which should not
+carry the device's identifiers.
+
+BCMDHD_MASK_MAC (default y with Q20_WIFI, n otherwise) builds with
+-DMASK_MAC_PRINT: MACDBG prints the first three bytes and xx:xx:xx.  This
+also shortens the peer addresses the driver prints.  SIMPLE_MAC_PRINT,
+which prints the first and the last two bytes, is left as it was.
+
+q20_defconfig does not compile this driver.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ drivers/net/wireless/bcmdhd/Kconfig            | 12 ++++++++++++
+ drivers/net/wireless/bcmdhd/Makefile           |  4 ++++
+ drivers/net/wireless/bcmdhd/include/bcmutils.h |  5 ++++-
+ 3 files changed, 20 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/wireless/bcmdhd/Kconfig b/drivers/net/wireless/bcmdhd/Kconfig
+index dc9060f..ba9faeb 100644
+--- a/drivers/net/wireless/bcmdhd/Kconfig
++++ b/drivers/net/wireless/bcmdhd/Kconfig
+@@ -53,6 +53,18 @@ config BCMDHD_SW_OOB
+ 	  the SDPCM mailbox and re-reads the interrupt status after it
+ 	  re-enables the line, so an edge triggered host interrupt works.
+ 
++config BCMDHD_MASK_MAC
++	bool "Print only the vendor half of MAC addresses"
++	depends on BCMDHD
++	default y if Q20_WIFI
++	default n
++	---help---
++	  The driver prints the address of the interface in the kernel log
++	  when the firmware comes up and when the interface is registered.
++	  With this option MACDBG prints the first three bytes and "xx" for
++	  the rest, for the device's own address and for peers alike, so
++	  that a kernel log can be kept without the device's identifier.
++
+ config DHD_USE_STATIC_BUF
+ 	bool "Enable memory preallocation"
+ 	depends on BCMDHD
+diff --git a/drivers/net/wireless/bcmdhd/Makefile b/drivers/net/wireless/bcmdhd/Makefile
+index dff1671..3822a7a 100644
+--- a/drivers/net/wireless/bcmdhd/Makefile
++++ b/drivers/net/wireless/bcmdhd/Makefile
+@@ -27,6 +27,10 @@ ifeq ($(CONFIG_BCMDHD_SW_OOB),)
+ DHDCFLAGS += -DHW_OOB
+ endif
+ 
++ifneq ($(CONFIG_BCMDHD_MASK_MAC),)
++DHDCFLAGS += -DMASK_MAC_PRINT
++endif
++
+ DHDOFILES = aiutils.o bcmsdh_sdmmc_linux.o dhd_linux.o siutils.o bcmutils.o   \
+ 	dhd_linux_sched.o dhd_sdio.o bcmwifi_channels.o bcmevent.o hndpmu.o   \
+ 	bcmsdh.o dhd_cdc.o bcmsdh_linux.o dhd_common.o dhd_wlfc.o dhd_ip.o    \
+diff --git a/drivers/net/wireless/bcmdhd/include/bcmutils.h b/drivers/net/wireless/bcmdhd/include/bcmutils.h
+index b580610..9657ca7 100644
+--- a/drivers/net/wireless/bcmdhd/include/bcmutils.h
++++ b/drivers/net/wireless/bcmdhd/include/bcmutils.h
+@@ -744,7 +744,10 @@ extern bool isclr(const void *array, uint bit);
+ 							(ea).octet[3], \
+ 							(ea).octet[4], \
+ 							(ea).octet[5]
+-#if !defined(SIMPLE_MAC_PRINT)
++#if defined(MASK_MAC_PRINT)
++#define MACDBG				"%02x:%02x:%02x:xx:xx:xx"
++#define MAC2STRDBG(ea) (ea)[0], (ea)[1], (ea)[2]
++#elif !defined(SIMPLE_MAC_PRINT)
+ #define MACDBG "%02x:%02x:%02x:%02x:%02x:%02x"
+ #define MAC2STRDBG(ea) (ea)[0], (ea)[1], (ea)[2], (ea)[3], (ea)[4], (ea)[5]
+ #else

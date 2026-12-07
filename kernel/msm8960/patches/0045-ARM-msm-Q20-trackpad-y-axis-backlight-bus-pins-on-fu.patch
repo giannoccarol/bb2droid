@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: trackpad y axis, backlight bus pins on
+ function 2
+
+Trackpad: left and right were right, up and down were not; invy was.  The
+default is now x = -a, y = b.
+
+Backlight: the bus was not registered because the two pins of GSBI9 (TLMM
+95, 96) read cfg 0x208, function 2, and the check wanted function 1 as on
+GSBI2 and GSBI11.  The QUP clock of GSBI9 was found programmed exactly as
+on those two (MD 0x100fb, NS 0xfc005b), so BB10 does use the QUP for I2C
+there and function 2 is the I2C pair of these pins.  The check takes the
+function per bus.  Everything after it is as before: the protocol of the
+GSBI must be 6 or 2, the chip must answer and show the bias and the
+backlight enabled, and only the brightness frame is written.
+
+q20_defconfig and q20_android_defconfig do not
+compile this file.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/board-q20-input.c | 26 ++++++++++++++++++--------
+ 1 file changed, 18 insertions(+), 8 deletions(-)
+
+diff --git a/arch/arm/mach-msm/board-q20-input.c b/arch/arm/mach-msm/board-q20-input.c
+index 808df4d..59e7746 100644
+--- a/arch/arm/mach-msm/board-q20-input.c
++++ b/arch/arm/mach-msm/board-q20-input.c
+@@ -1583,6 +1583,7 @@ Q20_IN_QUP_RESOURCES(q20_in_gsbi9_resources, 0x1A100000, 0x1A180000,
+ 
+ struct q20_in_bus {
+ 	bool shared;		/* I2C next to a UART: protocol 6 is fine too */
++	int func;		/* TLMM function of the two pins, 0 = 1 */
+ 	int n;			/* GSBI number and I2C adapter number */
+ 	const char *who;	/* log prefix of the user */
+ 	int scl, sda;
+@@ -1633,6 +1634,13 @@ static struct q20_in_bus q20_in_gsbi2 = {
+ 
+ static struct q20_in_bus q20_in_gsbi9 = {
+ 	.shared = true,
++	/*
++	 * On the device both pins read cfg 0x208, function 2 with no
++	 * pull, and the QUP clock is programmed as on the two other I2C
++	 * buses (MD 0x100fb, NS 0xfc005b): on GSBI9 the I2C pair is
++	 * function 2 (function 1 of these pins is the UART's flow control).
++	 */
++	.func = 2,
+ 	.n = 9,
+ 	.who = "bl",
+ 	.sda = 95,
+@@ -1675,9 +1683,10 @@ static struct i2c_adapter * __init q20_in_bus_up(struct q20_in_bus *b)
+ 		!!(readl_relaxed(Q20_IN_BB_PLL8_STATUS) & Q20_IN_PLL8_ACTIVE));
+ 	pr_info("q20: %s: GSBI%d pins as found: SDA TLMM %d cfg 0x%x level %d, SCL TLMM %d cfg 0x%x level %d\n",
+ 		b->who, b->n, b->sda, c_sda, l_sda, b->scl, c_scl, l_scl);
+-	if (Q20_IN_CFG_FUNC(c_scl) != 1 || Q20_IN_CFG_FUNC(c_sda) != 1) {
+-		pr_err("q20: %s: the pins are not on the GSBI function and this driver does not reconfigure them: bus not registered\n",
+-		       b->who);
++	if (Q20_IN_CFG_FUNC(c_scl) != (b->func ? b->func : 1) ||
++	    Q20_IN_CFG_FUNC(c_sda) != (b->func ? b->func : 1)) {
++		pr_err("q20: %s: the pins are not on the GSBI function (%d) and this driver does not reconfigure them: bus not registered\n",
++		       b->who, b->func ? b->func : 1);
+ 		return NULL;
+ 	}
+ 	if (!l_scl || !l_sda)
+@@ -2583,10 +2592,11 @@ static bool q20_oj_service(void)
+ 			 * The sensor is mounted turned.  With x = b, y = -a a
+ 			 * finger moving right moved the pointer down (seen on
+ 			 * the device), so right is a < 0 and x = -a.
+-			 * The sign of y has not been seen: y = -b is the half
+-			 * turn; invy makes it b.
++			 * With y = -b up and down were the wrong way round
++			 * (invy was right), so the
++			 * default is x = -a, y = b.
+ 			 */
+-			int x = -(s8)m[1], y = -(s8)m[2];
++			int x = -(s8)m[1], y = (s8)m[2];
+ 
+ 			if (q20_oj_swap) {
+ 				int t = x;
+@@ -2693,7 +2703,7 @@ static ssize_t q20_oj_axes_show(struct device *dev,
+ 		       q20_oj_swap || q20_oj_invx || q20_oj_invy ? "" : "none ",
+ 		       q20_oj_invx ? "" : "-",
+ 		       q20_oj_swap ? "b" : "a",
+-		       q20_oj_invy ? "" : "-",
++		       q20_oj_invy ? "-" : "",
+ 		       q20_oj_swap ? "a" : "b");
+ }
+ 
+@@ -2806,7 +2816,7 @@ static void __init q20_oj_init(void)
+ 		pr_err("q20: tpad: sysfs file info or axes failed\n");
+ 	pr_info("q20: tpad: axes: x = %s%s, y = %s%s of the two deltas a, b (q20_tpad=...,swap,invx,invy)\n",
+ 		q20_oj_invx ? "" : "-", q20_oj_swap ? "b" : "a",
+-		q20_oj_invy ? "" : "-", q20_oj_swap ? "a" : "b");
++		q20_oj_invy ? "-" : "", q20_oj_swap ? "a" : "b");
+ 	in = input_allocate_device();
+ 	if (!in)
+ 		return;

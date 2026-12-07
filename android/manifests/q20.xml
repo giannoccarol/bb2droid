@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright The bb2droid Authors -->
+<!--
+  Local manifest for the BlackBerry Classic, for the LineageOS-UL base manifest (the
+  supported combination).
+
+    repo init -u https://github.com/LineageOS-UL/android.git -b lineage-19.1
+    cp q20.xml <source root>/.repo/local_manifests/q20.xml      (install-device-tree.sh does this)
+
+  The LineageOS-UL manifest (snippets/losul.xml) already brings the forks that a Linux 3.4
+  kernel needs:
+    art, bionic, external/perfetto, external/jemalloc_new, frameworks/av, frameworks/base, frameworks/native,
+    frameworks/opt/telephony, hardware/lineage/interfaces, hardware/ril, hardware/qcom/{audio,display,media},
+    hardware/qcom-caf/msm8974/*, packages/modules/adb, system/bpf, system/core, system/netd, system/sepolicy,
+    vendor/lineage, device/qcom/sepolicy-legacy
+  so this file only adds what the BlackBerry Classic needs beyond that.
+
+  The device tree (device/blackberry/classic) is not a manifest project: install-device-tree.sh
+  copies it from this repository (devices/classic/android/device). Files that cannot be
+  redistributed (GPU driver, firmware) are supplied by the user and copied by the same script.
+
+  Every revision below is pinned to a commit id, so that the build does not change when a
+  branch moves. The base manifest itself is not pinned: its own projects follow their branches.
+-->
+<manifest>
+
+  <!-- Kernel source used for the kernel headers of the Android build: Sony msm8x60, Linux 3.4.113.
+       The kernel that boots on the phone is built separately (kernel/msm8960 in this
+       repository) from the same commit. If this entry is ever replaced by another kernel
+       tree, change path together with TARGET_KERNEL_SOURCE and TARGET_KERNEL_CONFIG in
+       BoardConfig.mk. -->
+  <project path="kernel/sony/msm8x60" name="LineageOS/android_kernel_sony_msm8x60" remote="losul"
+           revision="e52cfeafb72d86941552af50afeb21407fb96778" upstream="lineage-18.1" />
+
+  <!-- CAF HALs for msm8960. Neither official LineageOS nor LineageOS-UL has an msm8960 branch
+       for 19.1 (LineageOS-UL has one only for 20.0 and 21.0). These are the forks that the
+       LineageOS 19.1 port for the Nexus 7 (flo) uses. -->
+  <project path="hardware/qcom-caf/msm8960/audio" name="followmsi/android_hardware_qcom_audio" remote="losul"
+           groups="qcom,qcom_audio,pdk-qcom"
+           revision="7d62e7d4ccbd600b09210c51bd2ab44853b484de" upstream="lineage-19.1-caf-msm8960" />
+  <project path="hardware/qcom-caf/msm8960/display" name="followmsi/android_hardware_qcom_display" remote="losul"
+           groups="pdk-qcom,qcom,qcom_display"
+           revision="d585e60cc48d07aadddac0c8a4cac12a9df6b1bf" upstream="lineage-19.1-caf-msm8960" />
+  <project path="hardware/qcom-caf/msm8960/media" name="followmsi/android_hardware_qcom_media" remote="losul"
+           groups="qcom,pdk-qcom"
+           revision="a6a90709117cc790e30935dcb0c681c3f49a53be" upstream="lineage-19.1-caf-msm8960" />
+  <!-- hardware/qcom-caf/msm8960/Android.mk (a link to os_pickup.mk) would have to be a linkfile of
+       the hardware/qcom-caf/common project, but that project belongs to the base manifest and
+       cannot be changed from here. install-device-tree.sh creates the symbolic link after
+       the sync. -->
+
+  <!--
+    Projects brought in line with the official LineageOS 19.1 manifest.
+
+    The LineageOS-UL manifest is no longer updated, but every project in it that is named
+    "LineageOS/..." has no pinned revision and follows the head of lineage-19.1, which keeps
+    receiving security backports. Meanwhile the official manifest (LineageOS/android
+    lineage-19.1) replaced the AOSP projects below by its own forks, and the head of other
+    repositories depends on those forks. The case that actually broke the build:
+      libdng_sdk in external/dng_sdk (LineageOS, 533d879 "Update to DNG SDK 1.7.1 2502") links
+      libjpeg with sdk_version: "current", and libjpeg in AOSP android-12.1.0_r22 has no SDK
+      variant:
+      soong_build: dependency "libjpeg" of "libdng_sdk" missing variant ... sdk:sdk,link:shared
+    So every project that the official manifest replaced by a fork is replaced by the same
+    fork here, pinned to the head of lineage-19.1 at the time of writing. Only
+    external/libjpeg-turbo was strictly needed for the analysis step; the others are aligned
+    to avoid the same kind of mismatch (which shows only when compiling) and missing
+    security backports.
+    Not aligned: prebuilts/abi-dumps/vndk (VNDK is not used, and it is large);
+    external/python/pyyaml and vendor/apn (used by the head of the official vendor/lineage;
+    this tree uses the LineageOS-UL fork of vendor/lineage, which does not need them).
+  -->
+  <remove-project path="external/avb" name="platform/external/avb" />
+  <project path="external/avb" name="LineageOS/android_external_avb" remote="losul" groups="pdk"
+           revision="377b2786a5f018a53c691d5f7e97386c464a28ea" upstream="lineage-19.1" />
+  <remove-project path="external/libhevc" name="platform/external/libhevc" />
+  <project path="external/libhevc" name="LineageOS/android_external_libhevc" remote="losul" groups="pdk"
+           revision="53ea2223daef1e9975e06a8fe87f316c54cb1f67" upstream="lineage-19.1" />
+  <remove-project path="external/libjpeg-turbo" name="platform/external/libjpeg-turbo" />
+  <project path="external/libjpeg-turbo" name="LineageOS/android_external_libjpeg-turbo" remote="losul" groups="pdk"
+           revision="a8fbc788d585e8c979fbba7e9aced095632f1aa2" upstream="lineage-19.1" />
+  <remove-project path="external/libpng" name="platform/external/libpng" />
+  <project path="external/libpng" name="LineageOS/android_external_libpng" remote="losul" groups="pdk"
+           revision="c3bf87a7f07b7e87eae1e0579ffc14e27838a792" upstream="lineage-19.1" />
+  <remove-project path="external/sqlite" name="platform/external/sqlite" />
+  <project path="external/sqlite" name="LineageOS/android_external_sqlite" remote="losul" groups="pdk"
+           revision="7c471fed74cd561f0eab7684301b16070d5a7801" upstream="lineage-19.1" />
+  <remove-project path="external/tremolo" name="platform/external/tremolo" />
+  <project path="external/tremolo" name="LineageOS/android_external_tremolo" remote="losul" groups="pdk"
+           revision="e71c80a8f44d8d875646c619452c9e482a9a3218" upstream="lineage-19.1" />
+  <remove-project path="packages/apps/CertInstaller" name="platform/packages/apps/CertInstaller" />
+  <project path="packages/apps/CertInstaller" name="LineageOS/android_packages_apps_CertInstaller" remote="losul" groups="pdk-cw-fs,pdk-fs"
+           revision="1e519c24612f21c58b564d2ff757db5ee184706e" upstream="lineage-19.1" />
+  <remove-project path="packages/apps/KeyChain" name="platform/packages/apps/KeyChain" />
+  <project path="packages/apps/KeyChain" name="LineageOS/android_packages_apps_Keychain" remote="losul" groups="pdk-fs"
+           revision="c168d2f5d5df960d8f3b1db10fcde1a693b6fa28" upstream="lineage-19.1" />
+  <remove-project path="packages/apps/TV" name="platform/packages/apps/TV" />
+  <project path="packages/apps/TV" name="LineageOS/android_packages_apps_TV" remote="losul" groups="pdk"
+           revision="a617b39c28e7eaf3485c59be193f16e710bfb1c4" upstream="lineage-19.1" />
+  <remove-project path="packages/modules/CellBroadcastService" name="platform/packages/modules/CellBroadcastService" />
+  <project path="packages/modules/CellBroadcastService" name="LineageOS/android_packages_modules_CellBroadcastService" remote="losul" groups="pdk"
+           revision="d59cd94e1cd9378b7e135eb19874827d2d87f55c" upstream="lineage-19.1" />
+  <remove-project path="packages/services/BuiltInPrintService" name="platform/packages/services/BuiltInPrintService" />
+  <project path="packages/services/BuiltInPrintService" name="LineageOS/android_packages_services_BuiltInPrintService" remote="losul" groups="pdk-cw-fs,pdk-fs"
+           revision="bbc7a319560c64c14e10ae6db97887c8da0c5a35" upstream="lineage-19.1" />
+  <remove-project path="packages/services/Iwlan" name="platform/packages/services/Iwlan" />
+  <project path="packages/services/Iwlan" name="LineageOS/android_packages_services_Iwlan" remote="losul" groups="pdk-cw-fs,pdk-fs"
+           revision="5a2df326f2b55fbd8b16192bb296857580797143" upstream="lineage-19.1" />
+  <remove-project path="system/incremental_delivery" name="platform/system/incremental_delivery" />
+  <project path="system/incremental_delivery" name="LineageOS/android_system_incremental_delivery" remote="losul" groups="pdk"
+           revision="87ab71d7ffc2e9e900f6bf251f70591ddd4863ba" upstream="lineage-19.1" />
+  <remove-project path="system/libufdt" name="platform/system/libufdt" />
+  <project path="system/libufdt" name="LineageOS/android_system_libufdt" remote="losul" groups="pdk"
+           revision="ae0bcf6870608dbfc6f10b4c9ef5c9a7d6b423a6" upstream="lineage-19.1" />
+
+</manifest>

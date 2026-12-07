@@ -1,0 +1,86 @@
+bb2droid
+Copyright The bb2droid Authors
+
+Every source file names its licence in an SPDX-License-Identifier line or
+carries the notice of the work it was adapted from. The licence texts are in
+LICENSES/:
+
+  Apache-2.0.txt          the project's own code, scripts and documentation
+                          and the Android device tree
+  GPL-2.0-only.txt        the Linux kernel patch series in
+                          kernel/msm8960/patches/ (each file the series
+                          creates or changes is under the licence of the
+                          kernel it applies to)
+  Linux-syscall-note.txt  the exception that goes with GPL-2.0-only for
+                          devices/classic/android/device/gralloc-ion/q20_ion.h,
+                          which restates part of the kernel's user-space ABI
+  LICENSE.qcom,           the terms under which the linux-firmware project
+  NOTICE.qcom             distributes the Adreno microcode files a225_pm4.fw
+                          and a225_pfp.fw. The files themselves are not in
+                          this repository (see kernel/msm8960/README.md,
+                          "GPU microcode"); a kernel image that has them
+                          built in must be accompanied by these two texts.
+
+Android robot
+
+  The boot picture (artwork/boot-picture/) and the icon of the boot chooser
+  app contain a drawing of the Android robot.
+
+  The Android robot is reproduced or modified from work created and shared by
+  Google and used according to terms described in the Creative Commons 3.0
+  Attribution License.
+
+  Android is a trademark of Google LLC.
+
+Fonts
+
+  The bitmap font of the boot chooser app is rendered from the DejaVu fonts.
+  Their licence (Bitstream Vera and Arev) is in
+  bb10/boot-chooser-app/FONT-LICENSE.txt.
+
+Android Open Source Project
+
+  The gralloc modules in devices/classic/android/device/gralloc/ and
+  devices/classic/android/device/gralloc-ion/ are adapted from the gralloc
+  module of the Android Open Source Project, and
+  devices/classic/android/device/rootdir/etc/init.classic.usb.rc,
+  devices/classic/android/device/bluetooth/audio_policy_configuration_bt.xml and
+  devices/classic/android/device/overlay/packages/apps/Trebuchet/res/xml/device_profiles.xml
+  from files of the same project:
+
+    Copyright (C) 2008 The Android Open Source Project
+    Copyright 2012 The Android Open Source Project
+    Copyright (C) 2016 The Android Open Source Project
+    Copyright (C) 2017 The Android Open Source Project
+
+    Licensed under the Apache License, Version 2.0.
+
+The Linux Foundation
+
+  devices/classic/android/device/gralloc-ion/gralloc_priv.h and gralloc.cpp
+  contain parts of the Qualcomm display HAL (libgralloc):
+
+    Copyright (c) 2011-2013, 2019 The Linux Foundation. All rights reserved.
+    Copyright (c) 2011-2013, The Linux Foundation. All rights reserved.
+
+    Licensed under the Apache License, Version 2.0.
+
+  devices/classic/android/device/gralloc-ion/q20_ion.h restates structure
+  layouts, ioctl numbers and heap ids of include/linux/ion.h and
+  include/linux/msm_ion.h of the Linux 3.4 MSM kernel:
+
+    Copyright (C) 2011 Google, Inc.
+    Copyright (c) 2011-2012, The Linux Foundation. All rights reserved.
+    Copyright (c) 2012-2013, The Linux Foundation. All rights reserved.
+
+    GPL-2.0-only WITH Linux-syscall-note.
+
+Linux kernel
+
+  The pen release code of arch/arm/mach-msm/platsmp-q20.c (patch 0030 of the
+  kernel series) follows arch/arm/mach-msm/platsmp.c:
+
+    Copyright (C) 2002 ARM Ltd.
+    Copyright (c) 2010-2012, The Linux Foundation. All rights reserved.
+
+    GPL-2.0-only.

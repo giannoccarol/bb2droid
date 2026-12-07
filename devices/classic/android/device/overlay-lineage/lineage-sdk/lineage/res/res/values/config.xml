@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright The bb2droid Authors
+
+  BlackBerry Classic (Q20): lineage-sdk overlay.
+  The bit definitions are those in the comments of followmsi/android_device_asus_flo@309119c1
+  overlay-lineage/lineage-sdk/lineage/res/res/values/config.xml.
+-->
+<resources>
+
+    <!-- Hardware keys: 1 Home, 2 Back, 4 Menu, 8 Assistant, 16 App switch, 32 Camera, 64 Volume.
+         Home(1) + Back(2) + Menu(4) + App switch(16) + Volume(64) → 87.
+         Any action can be assigned to the six special keys (persist.q20.key.*, /vendor/bin/q20-keys.sh) and the default
+         assignment has back, recents and home (the close of the end key). The LineageOS button settings show only
+         the keys whose bit is set here.
+         This file is a static overlay compiled into org.lineageos.platform-res.apk of system (it is not among the
+         PRODUCT_ENFORCE_RRO_TARGETS of device.mk). As a vendor RRO it was not applied on the phone. Changing it means
+         rewriting system. -->
+    <integer name="config_deviceHardwareKeys">87</integer>
+
+    <!-- Keys that can wake the phone. 0 until the wakeup configuration on the kernel side has been checked. -->
+    <integer name="config_deviceHardwareWakeKeys">0</integer>
+
+    <!-- LED: 1 RGB notification, 2 RGB battery, 8 blinking. Takes effect only with the lights HAL. -->
+    <integer name="config_deviceLightCapabilities">11</integer>
+
+</resources>

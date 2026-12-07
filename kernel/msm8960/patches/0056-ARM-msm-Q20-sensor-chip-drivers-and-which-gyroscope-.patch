@@ -1,0 +1,2189 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: sensor chip drivers, and which gyroscope
+ answers at 0x69
+
+The probe of the previous commit found LIS3DSH, AMI306 and the RPR-0400 family on GSBI12; 0x69 read
+WHO_AM_I 0x00 and 0x6A did not answer.  BB10's MPU-3050 initialisation reads PWR_MGM
+first and, when SLEEP is set, wakes the chip and waits 101 ms before it
+reads WHO_AM_I, then puts it back to sleep: asleep, the gyroscope is not
+identified by one read.
+
+q20_sensors=probe[,hz=][,nohall][,wake] reads 0x69 further (PWR_MGM 0x3E,
+ST WHO_AM_I 0x0F, MPU-6xxx WHO_AM_I 0x75, SMPLRT_DIV 0x15, DLPF_FS_SYNC
+0x16) and names the gyroscope from them; wake (probe only) runs BB10's
+wake-and-read once, PWR_MGM put back as found.  Nothing else is written.
+
+q20_sensors=on[,hz=][,nohall][,noaccel][,nogyro][,nomag][,nolight]
+[,ax=][,gx=][,mx=][,psn=][,psf=] probes, then adds an i2c client for each
+fitted chip and binds board-q20-sensor-chips.c to it:
+- q20-accel (LIS3DSH, +-4 g), q20-gyro (MPU-3050 woken and checked as BB10
+  does, or an L3G4200D/L3GD20/L3GD20H), q20-mag (AMI306, continuous 10 or
+  20 Hz, OTP fine offsets written after SRST), q20-light and q20-prox
+  (RPR-0400: BB10's Classic lux rows, x1/x64 range switch, 200 mA LED,
+  proximity near/far thresholds in raw counts);
+- input devices with ABS values in micro-m/s^2, micro-rad/s, nT, millilux
+  and near/far, each sample closed by MSC_SERIAL and SYN_REPORT; sysfs
+  enable, poll_delay, limits, chip, raw, stats, axes (axis map), cal,
+  ps_thresholds, lux_scale;
+- every chip polled from one freezable work queue (no interrupt line, no
+  TLMM, PMIC or regulator write), measuring only while enabled, put into
+  BB10's idle or power-down values at bind, disable, suspend and shutdown;
+- default axis maps are BB10's (identity for every chip,
+  no remap inside the stock drivers).
+
+q20_defconfig and q20_android_defconfig do not
+see the option.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/Kconfig                  |   19 +-
+ arch/arm/mach-msm/Makefile                 |    2 +-
+ arch/arm/mach-msm/board-q20-sensor-chips.c | 1591 ++++++++++++++++++++++++++++
+ arch/arm/mach-msm/board-q20-sensors.c      |  306 +++++-
+ arch/arm/mach-msm/board-q20-sensors.h      |   33 +
+ 5 files changed, 1918 insertions(+), 33 deletions(-)
+ create mode 100644 arch/arm/mach-msm/board-q20-sensor-chips.c
+ create mode 100644 arch/arm/mach-msm/board-q20-sensors.h
+
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index 44f116b..99c32d4 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1367,16 +1367,21 @@ config Q20_VIB
+ 	  in.
+ 
+ config Q20_SENSORS
+-	bool "Q20: sensor bus GSBI12, chip identification, holster switch"
++	bool "Q20: sensor bus GSBI12, sensor chips, holster switch"
+ 	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on MACH_BB_CLASSIC && I2C_QUP && INPUT
+ 	help
+-	  Builds board-q20-sensors.c.  With q20_sensors=probe on the command
+-	  line: the GSBI12 I2C bus as BB10 left it (adapter 12), one
+-	  identification read of each sensor chip BB10 knows for this board
+-	  (nothing is written to a chip), results in /proc/q20_sensors, and
+-	  the holster switch (TLMM 58, read only) as SW_LID of "q20-hall".
+-	  Off by default.  Visible only with the test initramfs built in.
++	  Builds board-q20-sensors.c and board-q20-sensor-chips.c.  With
++	  q20_sensors=probe on the command line: the GSBI12 I2C bus as BB10
++	  left it (adapter 12), identification reads of each sensor chip BB10
++	  knows for this board (nothing is written to a chip; ",wake" runs
++	  BB10's MPU-3050 wake-and-read once), results in /proc/q20_sensors,
++	  and the holster switch (TLMM 58, read only) as SW_LID of "q20-hall".
++	  With q20_sensors=on: the same, then polled input devices for the
++	  fitted chips (q20-accel LIS3DSH, q20-gyro MPU-3050 or L3G, q20-mag
++	  AMI306, q20-light and q20-prox RPR-0400) with sysfs enable and
++	  poll_delay; a chip measures only while enabled.  Off by default.
++	  Visible only with the test initramfs built in.
+ 
+ endif
+ 
+diff --git a/arch/arm/mach-msm/Makefile b/arch/arm/mach-msm/Makefile
+index 2c935d5..9cea1f4 100644
+--- a/arch/arm/mach-msm/Makefile
++++ b/arch/arm/mach-msm/Makefile
+@@ -353,7 +353,7 @@ obj-$(CONFIG_Q20_INPUT) += board-q20-input.o
+ obj-$(CONFIG_Q20_USB_WATCH) += board-q20-usbwatch.o
+ obj-$(CONFIG_Q20_BATT) += board-q20-batt.o
+ obj-$(CONFIG_Q20_VIB) += board-q20-vib.o
+-obj-$(CONFIG_Q20_SENSORS) += board-q20-sensors.o
++obj-$(CONFIG_Q20_SENSORS) += board-q20-sensors.o board-q20-sensor-chips.o
+ 
+ CFLAGS_msm_vibrator.o += -Idrivers/staging/android
+ CFLAGS_board-9615.o += -Idrivers/usb/gadget
+diff --git a/arch/arm/mach-msm/board-q20-sensor-chips.c b/arch/arm/mach-msm/board-q20-sensor-chips.c
+new file mode 100644
+index 0000000..7722c0d
+--- /dev/null
++++ b/arch/arm/mach-msm/board-q20-sensor-chips.c
+@@ -0,0 +1,1591 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): sensor chip drivers on GSBI12 (CONFIG_Q20_SENSORS,
++ * q20_sensors=on).  board-q20-sensors.c brings the bus up, reads which chips
++ * answer, and adds an i2c client for each fitted chip; this file binds them.
++ *
++ *   chip                 client      input device(s)        event units
++ *   ST LIS3DSH           12-001d     q20-accel  ABS_X/Y/Z   micro-m/s^2
++ *   InvenSense MPU-3050  12-0069     q20-gyro   ABS_X/Y/Z   micro-rad/s
++ *   ST L3G4200D/L3GD20   12-0069/6a  q20-gyro   ABS_X/Y/Z   micro-rad/s
++ *   Aichi AMI306         12-000e     q20-mag    ABS_X/Y/Z   nT (OTP offsets,
++ *                                                           no hard iron)
++ *   ROHM RPR-0400 family 12-0038     q20-light  ABS_MISC    millilux
++ *                                    q20-prox   ABS_DISTANCE 0 near, 1 far
++ *
++ * Every sample is the ABS values, EV_MSC MSC_SERIAL (a counter, so that a
++ * sample whose values did not change still reaches user space: the input
++ * core drops repeated ABS values) and SYN_REPORT.  All chips are polled from
++ * one freezable work queue; no chip interrupt line (TLMM 10, 53, 69, 76) is
++ * used and no TLMM, PMIC or regulator register is touched.  A chip measures
++ * only while its input device is enabled; at bind time and when disabled it
++ * is put into its power-down or sleep mode.
++ *
++ * sysfs on each input device (/sys/class/input/inputN/, parent the client):
++ *   enable        rw  0/1
++ *   poll_delay    rw  ms between samples, clipped to min_delay_us..max_delay_us
++ *   min_delay_us, max_delay_us, range, resolution, power_ua, chip   r
++ *   axes          rw (root)  3-axis devices: which chip axis, with which sign,
++ *                 each output axis is ("x y z", "-y x z", "-yx-z" ...)
++ *   raw, stats    r   last chip counts (light: DATA0 DATA1 gain; proximity:
++ *                     PS, PS less the ambient term, near), sample/error counters
++ *   cal           r   AMI306: OTP fine offsets, sensitivities, version, serial
++ *   ps_thresholds rw (root)  RPR-0400 proximity: "near far" raw PS counts
++ *   lux_scale     rw (root)  RPR-0400: per mille applied to the ROHM formula
++ * Units are chosen so that the HAL multiplies by a constant: 1e-6 (accel,
++ * gyro), 1e-3 (mag to uT, light to lux).
++ *
++ * Axis maps: chip axes to the Android device frame (x right, y up, z out of
++ * the screen).  Defaults below, command line ax=/gx=/mx= or the axes file
++ * change them.
++ */
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/module.h>
++#include <linux/device.h>
++#include <linux/slab.h>
++#include <linux/delay.h>
++#include <linux/i2c.h>
++#include <linux/input.h>
++#include <linux/mutex.h>
++#include <linux/workqueue.h>
++#include <linux/jiffies.h>
++#include <linux/math64.h>
++#include <linux/pm.h>
++#include <linux/seq_file.h>
++#include <linux/string.h>
++
++#include "board-q20-sensors.h"
++
++enum { Q20S_F_ACCEL, Q20S_F_GYRO, Q20S_F_MAG, Q20S_F_LIGHT, Q20S_F_PROX };
++
++struct q20s_cdev;
++struct q20s_sensor;
++
++struct q20s_chip_ops {
++	const char *drv;
++	int (*bind)(struct q20s_cdev *c);
++	int (*power)(struct q20s_sensor *s, bool on);	/* s->running already set */
++	int (*settle)(struct q20s_sensor *s);		/* optional, once after power on */
++	int (*rate)(struct q20s_sensor *s);		/* optional, delay changed */
++	int (*sample)(struct q20s_sensor *s, s32 *v);	/* output units, chip axes */
++	void (*down)(struct q20s_cdev *c);		/* shutdown, remove */
++};
++
++struct q20s_sensor {
++	struct q20s_cdev *c;
++	const char *name;
++	int func, naxes;
++	struct input_dev *input;
++	struct delayed_work work;
++	struct mutex ctl;		/* enable, delay, suspend; outside q20s_io */
++	bool enabled, running, settling;
++	unsigned int delay_ms, min_ms, max_ms;
++	unsigned int start_ms;		/* power on to first sample */
++	unsigned int settle_ms;		/* settle() to first sample */
++	unsigned long next;
++	u32 serial;
++	u8 map[3];
++	s8 sign[3];
++	s32 raw[3];
++	s64 mul[3];			/* per chip axis: out = raw * mul / div */
++	s32 div;
++	int range, resolution, power_ua;
++	unsigned long samples, errors;
++	int last_err;
++};
++
++struct q20s_cdev {
++	struct i2c_client *client;
++	const struct q20s_chip_ops *ops;
++	const char *chip;
++	u8 id;
++	int nsensors;
++	struct q20s_sensor s[2];
++	union {
++		struct {
++			u8 odr;
++		} lis;
++		struct {
++			u8 pwr_found;
++			unsigned long slept;	/* jiffies when put to sleep */
++		} mpu;
++		struct {
++			u8 otp[3];
++			u16 sens[3], ver, sn;
++		} ami;
++		struct {
++			u16 near_th, far_th;
++			u32 lux_scale;
++			int near;		/* -1 unknown, 0 far, 1 near */
++			int gain64;		/* ALS gain: 0 x1, 1 x64 */
++			int skip;		/* ALS samples to drop after a gain change */
++			u16 d1;			/* last DATA1, for the PS ambient term */
++		} rpr;
++	} u;
++};
++
++static DEFINE_MUTEX(q20s_io);		/* chip I/O and sample state */
++static struct workqueue_struct *q20s_wq;
++static struct q20s_opts q20s_opts;
++static struct q20s_cdev *q20s_cdevs[6];
++
++static const unsigned int q20s_abs3[3] = { ABS_X, ABS_Y, ABS_Z };
++
++/* ======================================================================== */
++/* I2C                                                                      */
++/* ======================================================================== */
++
++static int q20s_rd(struct i2c_client *cl, u8 reg, u8 *buf, int len)
++{
++	struct i2c_msg msg[2] = {
++		{ .addr = cl->addr, .len = 1, .buf = &reg },
++		{ .addr = cl->addr, .flags = I2C_M_RD, .len = len, .buf = buf },
++	};
++	int rc = i2c_transfer(cl->adapter, msg, 2);
++
++	return rc == 2 ? 0 : rc < 0 ? rc : -EIO;
++}
++
++static int q20s_rd8(struct i2c_client *cl, u8 reg, u8 *val)
++{
++	return q20s_rd(cl, reg, val, 1);
++}
++
++static int q20s_wr(struct i2c_client *cl, u8 reg, const u8 *val, int len)
++{
++	u8 buf[4];
++	struct i2c_msg msg = { .addr = cl->addr, .len = len + 1, .buf = buf };
++	int rc;
++
++	if (len > 3)
++		return -EINVAL;
++	buf[0] = reg;
++	memcpy(buf + 1, val, len);
++	rc = i2c_transfer(cl->adapter, &msg, 1);
++	return rc == 1 ? 0 : rc < 0 ? rc : -EIO;
++}
++
++static int q20s_wr8(struct i2c_client *cl, u8 reg, u8 val)
++{
++	return q20s_wr(cl, reg, &val, 1);
++}
++
++/* ======================================================================== */
++/* ST LIS3DSH accelerometer (0x1D)                                          */
++/* ======================================================================== */
++
++/*
++ * BB10's LIS3DSH driver:
++ * init 0x23 = 0x01 (STRT), 0x20 = 0, 0x21 = 0x08, 0x22 = 0x08, 0x25 = 0x10,
++ * 0x23 = 0x48, and the same values when it stops; +-4 g (0x24 = 0x08,
++ * 1/8192 g a count), no axis change inside the driver.  It reads through the
++ * FIFO; this driver reads OUT_X_L.. directly with BDU set instead.
++ */
++#define LIS_WHO_AM_I		0x0f
++#define LIS_CTRL4		0x20	/* ODR[7:4] BDU ZEN YEN XEN */
++#define LIS_CTRL1		0x21	/* state machine 1 */
++#define LIS_CTRL2		0x22	/* state machine 2 */
++#define LIS_CTRL3		0x23	/* DR_EN IEA IEL INT2_EN INT1_EN VFILT - STRT */
++#define LIS_CTRL5		0x24	/* BW[7:6] FSCALE[5:3] ST[2:1] SIM */
++#define LIS_CTRL6		0x25	/* BOOT FIFO_EN WTM_EN ADD_INC P1_* P2_BOOT */
++#define LIS_OUT_X_L		0x28
++#define LIS_CTRL3_STRT		0x01	/* soft reset */
++#define LIS_CTRL3_IDLE		0x48	/* BB10's idle value: IEA, INT1_EN, no source */
++#define LIS_SM_IDLE		0x08	/* BB10's CTRL_REG1/2 */
++#define LIS_CTRL4_OFF		0x00	/* power down (BB10) */
++#define LIS_CTRL4_ON		0x0f	/* BDU and the three axes; ODR or'ed in */
++#define LIS_CTRL5_FS		0x08	/* +-4 g, 800 Hz anti-alias (BB10) */
++#define LIS_CTRL6_ADD_INC	0x10
++
++/* ODR code, rate in mHz */
++static const struct { u8 odr; unsigned int mhz; } q20s_lis_odr[] = {
++	{ 1, 3125 }, { 2, 6250 }, { 3, 12500 }, { 4, 25000 }, { 5, 50000 },
++	{ 6, 100000 }, { 7, 400000 },
++};
++
++/* The slowest output rate at least twice the poll rate (400 Hz at most). */
++static int q20s_lis_odr_for(unsigned int delay_ms, unsigned int *mhz)
++{
++	unsigned int want = 2000000 / delay_ms, i;
++
++	for (i = 0; i < ARRAY_SIZE(q20s_lis_odr) - 1; i++)
++		if (q20s_lis_odr[i].mhz >= want)
++			break;
++	*mhz = q20s_lis_odr[i].mhz;
++	return q20s_lis_odr[i].odr;
++}
++
++static int q20s_lis_bind(struct q20s_cdev *c)
++{
++	struct q20s_sensor *s = &c->s[0];
++	int rc;
++
++	rc = q20s_rd8(c->client, LIS_WHO_AM_I, &c->id);
++	if (rc)
++		return rc;
++	if (c->id != 0x3f && c->id != 0x40)
++		return -ENODEV;
++	/* BB10's init: soft reset, then its idle values (power down). */
++	rc = q20s_wr8(c->client, LIS_CTRL3, LIS_CTRL3_STRT);
++	if (!rc) {
++		usleep_range(2000, 3000);
++		rc = q20s_wr8(c->client, LIS_CTRL4, LIS_CTRL4_OFF);
++	}
++	if (!rc)
++		rc = q20s_wr8(c->client, LIS_CTRL1, LIS_SM_IDLE);
++	if (!rc)
++		rc = q20s_wr8(c->client, LIS_CTRL2, LIS_SM_IDLE);
++	if (!rc)
++		rc = q20s_wr8(c->client, LIS_CTRL6, LIS_CTRL6_ADD_INC);
++	if (!rc)
++		rc = q20s_wr8(c->client, LIS_CTRL3, LIS_CTRL3_IDLE);
++	if (rc)
++		return rc;
++	c->chip = "LIS3DSH";
++	c->nsensors = 1;
++	s->name = "q20-accel";
++	s->func = Q20S_F_ACCEL;
++	s->naxes = 3;
++	s->min_ms = 10;
++	s->max_ms = 1000;
++	s->delay_ms = 200;
++	/* +-4 g, 16 bits: 8 g / 65536 a count; micro-m/s^2 = raw * 8 * 9806650 / 65536 */
++	s->mul[0] = s->mul[1] = s->mul[2] = 8LL * 9806650;
++	s->div = 65536;
++	s->range = 4 * 9806650;
++	s->resolution = 1197;
++	s->power_ua = 200;
++	return 0;
++}
++
++static int q20s_lis_rate(struct q20s_sensor *s)
++{
++	struct q20s_cdev *c = s->c;
++	unsigned int mhz;
++
++	c->u.lis.odr = q20s_lis_odr_for(s->delay_ms, &mhz);
++	return q20s_wr8(c->client, LIS_CTRL4, LIS_CTRL4_ON | (c->u.lis.odr << 4));
++}
++
++static int q20s_lis_power(struct q20s_sensor *s, bool on)
++{
++	struct q20s_cdev *c = s->c;
++	unsigned int mhz;
++	int rc;
++
++	if (!on)
++		return q20s_wr8(c->client, LIS_CTRL4, LIS_CTRL4_OFF);
++	c->u.lis.odr = q20s_lis_odr_for(s->delay_ms, &mhz);
++	s->start_ms = 1000000 / mhz + 5;
++	rc = q20s_wr8(c->client, LIS_CTRL4, LIS_CTRL4_OFF);
++	if (!rc)
++		rc = q20s_wr8(c->client, LIS_CTRL6, LIS_CTRL6_ADD_INC);
++	if (!rc)
++		rc = q20s_wr8(c->client, LIS_CTRL5, LIS_CTRL5_FS);
++	if (!rc)
++		rc = q20s_wr8(c->client, LIS_CTRL4, LIS_CTRL4_ON | (c->u.lis.odr << 4));
++	return rc;
++}
++
++static int q20s_lis_sample(struct q20s_sensor *s, s32 *v)
++{
++	u8 b[6];
++	int rc = q20s_rd(s->c->client, LIS_OUT_X_L, b, 6);
++
++	if (rc)
++		return rc;
++	v[0] = (s16)(b[0] | b[1] << 8);
++	v[1] = (s16)(b[2] | b[3] << 8);
++	v[2] = (s16)(b[4] | b[5] << 8);
++	return 0;
++}
++
++static void q20s_lis_down(struct q20s_cdev *c)
++{
++	q20s_wr8(c->client, LIS_CTRL4, LIS_CTRL4_OFF);
++}
++
++static const struct q20s_chip_ops q20s_lis_ops = {
++	.drv = Q20S_DRV_LIS3DSH,
++	.bind = q20s_lis_bind,
++	.power = q20s_lis_power,
++	.rate = q20s_lis_rate,
++	.sample = q20s_lis_sample,
++	.down = q20s_lis_down,
++};
++
++/* ======================================================================== */
++/* InvenSense MPU-3050 gyroscope (0x69)                                     */
++/* ======================================================================== */
++
++#define MPU_WHO_AM_I		0x00
++#define MPU_SMPLRT_DIV		0x15
++#define MPU_DLPF_FS_SYNC	0x16	/* EXT_SYNC[7:5] FS_SEL[4:3] DLPF_CFG[2:0] */
++#define MPU_INT_CFG		0x17
++#define MPU_GYRO_XOUT_H		0x1d
++#define MPU_USER_CTRL		0x3d
++#define MPU_PWR_MGM		0x3e	/* H_RESET SLEEP STBY_XG/YG/ZG CLK_SEL[2:0] */
++#define MPU_PWR_SLEEP		0x40
++#define MPU_FS_2000_DLPF_42	(0x18 | 3)	/* +-2000 dps, 42 Hz, 1 kHz inside */
++#define MPU_SMPLRT_100		9		/* 1 kHz / (9 + 1): BB10's 100 Hz pair */
++#define MPU_SLEEP_GAP_MS	101
++
++/*
++ * BB10's MPU-3050 initialisation, followed as it is:
++ * read PWR_MGM; if SLEEP is set write 0x00 and wait 101 ms; read WHO_AM_I and
++ * require (v & 0x7E) == 0x68; then USER_CTRL = 0x00, PWR_MGM = 0x40 (sleep).
++ * BB10 leaves the chip asleep, and asleep its WHO_AM_I reads 0x00 on the
++ * device (q20_sensors=probe).  Its start: at least
++ * 101 ms after the last sleep, PWR_MGM = 0x00 (internal oscillator) when
++ * asleep, 101 ms, DLPF_FS_SYNC = 0x18 | DLPF, SMPLRT_DIV (100 Hz: 9 / DLPF
++ * 3), then FIFO and interrupt set-up this driver does not use (it reads
++ * GYRO_XOUT_H.. directly, INT_CFG 0); stop: PWR_MGM = 0x40.  2000/32768 dps
++ * a count, no axis change inside the driver.
++ */
++static int q20s_mpu_bind(struct q20s_cdev *c)
++{
++	struct i2c_client *cl = c->client;
++	struct q20s_sensor *s = &c->s[0];
++	u8 pwr = 0, id = 0;
++	int rc;
++
++	rc = q20s_rd8(cl, MPU_PWR_MGM, &pwr);
++	if (rc)
++		return rc;
++	c->u.mpu.pwr_found = pwr;
++	if (pwr & MPU_PWR_SLEEP) {
++		rc = q20s_wr8(cl, MPU_PWR_MGM, 0x00);
++		if (rc)
++			return rc;
++		msleep(101);
++	}
++	rc = q20s_rd8(cl, MPU_WHO_AM_I, &id);
++	c->id = id;
++	pr_info("q20: sensors: 0x69: PWR_MGM as found 0x%02x, WHO_AM_I %s0x%02x after %s\n",
++		pwr, rc ? "-- " : "", id, pwr & MPU_PWR_SLEEP ? "waking it as BB10 does" : "no wake");
++	if (rc || (id & 0x7e) != 0x68) {
++		q20s_wr8(cl, MPU_PWR_MGM, pwr);		/* as it was found */
++		return rc ? rc : -ENODEV;
++	}
++	rc = q20s_wr8(cl, MPU_USER_CTRL, 0x00);
++	if (!rc)
++		rc = q20s_wr8(cl, MPU_PWR_MGM, MPU_PWR_SLEEP);
++	if (rc)
++		return rc;
++	c->chip = "MPU-3050";
++	c->nsensors = 1;
++	s->name = "q20-gyro";
++	s->func = Q20S_F_GYRO;
++	s->naxes = 3;
++	s->min_ms = 10;
++	s->max_ms = 1000;
++	s->delay_ms = 200;
++	s->start_ms = MPU_SLEEP_GAP_MS;	/* as BB10 waits after waking it */
++	s->settle_ms = 30;
++	/* 2000/32768 dps a count: micro-rad/s = raw * 34906585 / 32768 */
++	s->mul[0] = s->mul[1] = s->mul[2] = 34906585;
++	s->div = 32768;
++	s->range = 34906585;	/* 2000 dps */
++	s->resolution = 1065;
++	s->power_ua = 6100;
++	c->u.mpu.slept = jiffies;
++	return 0;
++}
++
++static int q20s_mpu_power(struct q20s_sensor *s, bool on)
++{
++	struct q20s_cdev *c = s->c;
++	unsigned long ready = c->u.mpu.slept + msecs_to_jiffies(MPU_SLEEP_GAP_MS);
++
++	if (!on) {
++		c->u.mpu.slept = jiffies;
++		return q20s_wr8(c->client, MPU_PWR_MGM, MPU_PWR_SLEEP);
++	}
++	if (time_before(jiffies, ready))	/* BB10: 101 ms since it went to sleep */
++		msleep(jiffies_to_msecs(ready - jiffies));
++	/* Configuration waits for settle(): the chip is given BB10's 101 ms first. */
++	return q20s_wr8(c->client, MPU_PWR_MGM, 0x00);
++}
++
++static int q20s_mpu_settle(struct q20s_sensor *s)
++{
++	struct i2c_client *cl = s->c->client;
++	int rc;
++
++	rc = q20s_wr8(cl, MPU_DLPF_FS_SYNC, MPU_FS_2000_DLPF_42);
++	if (!rc)
++		rc = q20s_wr8(cl, MPU_SMPLRT_DIV, MPU_SMPLRT_100);
++	if (!rc)
++		rc = q20s_wr8(cl, MPU_INT_CFG, 0x00);
++	return rc;
++}
++
++static int q20s_mpu_sample(struct q20s_sensor *s, s32 *v)
++{
++	u8 b[6];
++	int rc = q20s_rd(s->c->client, MPU_GYRO_XOUT_H, b, 6);
++
++	if (rc)
++		return rc;
++	v[0] = (s16)(b[0] << 8 | b[1]);
++	v[1] = (s16)(b[2] << 8 | b[3]);
++	v[2] = (s16)(b[4] << 8 | b[5]);
++	return 0;
++}
++
++static void q20s_mpu_down(struct q20s_cdev *c)
++{
++	c->u.mpu.slept = jiffies;
++	q20s_wr8(c->client, MPU_PWR_MGM, MPU_PWR_SLEEP);
++}
++
++static const struct q20s_chip_ops q20s_mpu_ops = {
++	.drv = Q20S_DRV_MPU3050,
++	.bind = q20s_mpu_bind,
++	.power = q20s_mpu_power,
++	.settle = q20s_mpu_settle,
++	.sample = q20s_mpu_sample,
++	.down = q20s_mpu_down,
++};
++
++/* ======================================================================== */
++/* ST L3G4200D / L3GD20 / L3GD20H gyroscope (0x69 or 0x6A)                  */
++/* ======================================================================== */
++
++#define L3G_WHO_AM_I		0x0f
++#define L3G_CTRL1		0x20	/* DR[7:6] BW[5:4] PD Z Y X */
++#define L3G_CTRL2		0x21
++#define L3G_CTRL3		0x22
++#define L3G_CTRL4		0x23	/* BDU BLE FS[5:4] ... */
++#define L3G_CTRL5		0x24	/* BOOT FIFO_EN ... */
++#define L3G_OUT_X_L		0x28
++#define L3G_AUTOINC		0x80
++/*
++ * BB10's L3GD20 driver: discover CTRL5 = 0x80, CTRL1 = 0x07; start
++ * CTRL1 = 0x07, CTRL4 = 0xB0 (BDU, +-2000 dps), FIFO set-up, CTRL1 = 0x3F
++ * (95 Hz) .. 0xFF; 70 mdps a count, no axis change inside the driver.  This
++ * driver reads OUT_X_L.. directly (CTRL3, CTRL5 0: no FIFO, no interrupt).
++ */
++#define L3G_CTRL1_OFF		0x07	/* power down (BB10's value) */
++#define L3G_CTRL1_ON		0x3f	/* 95 Hz (100 Hz on L3G4200D), BW 25, three axes */
++#define L3G_CTRL4_ON		0xb0	/* BDU, +-2000 dps (BB10's value) */
++
++static int q20s_l3g_bind(struct q20s_cdev *c)
++{
++	struct i2c_client *cl = c->client;
++	struct q20s_sensor *s = &c->s[0];
++	int rc;
++
++	rc = q20s_rd8(cl, L3G_WHO_AM_I, &c->id);
++	if (rc)
++		return rc;
++	switch (c->id) {
++	case 0xd3:
++		c->chip = "L3G4200D";
++		break;
++	case 0xd4:
++		c->chip = "L3GD20";
++		break;
++	case 0xd7:
++		c->chip = "L3GD20H";
++		break;
++	default:
++		return -ENODEV;
++	}
++	/* BB10's r3gd20_discover: CTRL5 = 0x80 (reload trimming), CTRL1 = 0x07. */
++	rc = q20s_wr8(cl, L3G_CTRL5, 0x80);
++	if (!rc) {
++		msleep(10);
++		rc = q20s_wr8(cl, L3G_CTRL1, L3G_CTRL1_OFF);
++	}
++	if (rc)
++		return rc;
++	c->nsensors = 1;
++	s->name = "q20-gyro";
++	s->func = Q20S_F_GYRO;
++	s->naxes = 3;
++	s->min_ms = 10;
++	s->max_ms = 1000;
++	s->delay_ms = 200;
++	s->start_ms = 300;
++	/* 70 mdps a count: micro-rad/s = raw * 7 * (pi / 180 * 1e8) / 10000 */
++	s->mul[0] = s->mul[1] = s->mul[2] = 7LL * 1745329;
++	s->div = 10000;
++	s->range = 34906585;
++	s->resolution = 1222;
++	s->power_ua = 6100;
++	return 0;
++}
++
++static int q20s_l3g_power(struct q20s_sensor *s, bool on)
++{
++	struct i2c_client *cl = s->c->client;
++	int rc;
++
++	rc = q20s_wr8(cl, L3G_CTRL1, L3G_CTRL1_OFF);
++	if (!on || rc)
++		return rc;
++	rc = q20s_wr8(cl, L3G_CTRL2, 0x00);
++	if (!rc)
++		rc = q20s_wr8(cl, L3G_CTRL3, 0x00);
++	if (!rc)
++		rc = q20s_wr8(cl, L3G_CTRL4, L3G_CTRL4_ON);
++	if (!rc)
++		rc = q20s_wr8(cl, L3G_CTRL5, 0x00);
++	if (!rc)
++		rc = q20s_wr8(cl, L3G_CTRL1, L3G_CTRL1_ON);
++	return rc;
++}
++
++static int q20s_l3g_sample(struct q20s_sensor *s, s32 *v)
++{
++	u8 b[6];
++	int rc = q20s_rd(s->c->client, L3G_OUT_X_L | L3G_AUTOINC, b, 6);
++
++	if (rc)
++		return rc;
++	v[0] = (s16)(b[0] | b[1] << 8);
++	v[1] = (s16)(b[2] | b[3] << 8);
++	v[2] = (s16)(b[4] | b[5] << 8);
++	return 0;
++}
++
++static void q20s_l3g_down(struct q20s_cdev *c)
++{
++	q20s_wr8(c->client, L3G_CTRL1, L3G_CTRL1_OFF);
++}
++
++static const struct q20s_chip_ops q20s_l3g_ops = {
++	.drv = Q20S_DRV_L3G,
++	.bind = q20s_l3g_bind,
++	.power = q20s_l3g_power,
++	.sample = q20s_l3g_sample,
++	.down = q20s_l3g_down,
++};
++
++/* ======================================================================== */
++/* Aichi AMI306 magnetometer (0x0E)                                         */
++/* ======================================================================== */
++
++/*
++ * BB10's AMI306 driver: discover reads WIA, version 0xE8, serial
++ * 0xEA, fine output 0x90, the 0 gauss fine offsets 0xF8/FA/FC (& 0x7F),
++ * sensitivities 0x96 and cross-axis 0x9C, writes the OTP offsets to OFFX/Y/Z
++ * as {v, 0}, then SRST and CTRL1 = 0; start: SRST, CTRL1 = 0x80 (10 Hz
++ * continuous) or 0x90 (20 Hz), CTRL2 = 0x0C (DREN, DRP), CTRL4 = 0xA07E;
++ * data 0x10.. little-endian, uT = counts * 100 / SEN; it moves the fine
++ * offsets as the field moves and corrects for cross-axis terms, this driver
++ * does neither (the window around the OTP offsets holds the earth's field).
++ * No axis change inside the driver.  Here OFFX/Y/Z are written after SRST.
++ */
++#define AMI_WIA			0x0f
++#define AMI_DATAX		0x10	/* X, Y, Z: little-endian s16 */
++#define AMI_CTRL1		0x1b
++#define AMI_CTRL1_PC1		0x80	/* active, continuous 10 Hz */
++#define AMI_CTRL1_ODR20		0x10	/* 20 Hz */
++#define AMI_CTRL2		0x1c
++#define AMI_CTRL2_BB10		0x0c	/* DREN, DRDY active high */
++#define AMI_CTRL3		0x1d
++#define AMI_CTRL3_SRST		0x80
++#define AMI_CTRL4		0x5c	/* 16 bits */
++#define AMI_CTRL4_HS		0xa07e	/* high-speed mode */
++#define AMI_OFFX		0x6c	/* fine offsets, 16 bits, 7 used */
++#define AMI_OFFY		0x72
++#define AMI_OFFZ		0x78
++#define AMI_SENS		0x96	/* X, Y, Z sensitivity, counts a gauss */
++#define AMI_VER			0xe8
++#define AMI_SN			0xea
++#define AMI_OFFOTP		0xf8	/* fine offsets for 0 gauss, X Y Z, 16 bits each */
++#define AMI_SENS_DEFAULT	600
++
++static int q20s_ami_bind(struct q20s_cdev *c)
++{
++	struct i2c_client *cl = c->client;
++	struct q20s_sensor *s = &c->s[0];
++	u8 b[6];
++	int rc, i;
++
++	rc = q20s_rd8(cl, AMI_WIA, &c->id);
++	if (rc)
++		return rc;
++	if (c->id != 0x46)
++		return -ENODEV;
++	rc = q20s_rd(cl, AMI_OFFOTP, b, 6);
++	if (rc)
++		return rc;
++	for (i = 0; i < 3; i++)
++		c->u.ami.otp[i] = b[2 * i] & 0x7f;
++	rc = q20s_rd(cl, AMI_SENS, b, 6);
++	if (rc)
++		return rc;
++	for (i = 0; i < 3; i++)
++		c->u.ami.sens[i] = b[2 * i] | b[2 * i + 1] << 8;
++	if (!q20s_rd(cl, AMI_VER, b, 2))
++		c->u.ami.ver = b[0] | b[1] << 8;
++	if (!q20s_rd(cl, AMI_SN, b, 2))
++		c->u.ami.sn = b[0] | b[1] << 8;
++	rc = q20s_wr8(cl, AMI_CTRL3, AMI_CTRL3_SRST);	/* BB10's discover ends so */
++	if (!rc) {
++		usleep_range(1000, 2000);
++		rc = q20s_wr8(cl, AMI_CTRL1, 0x00);	/* power down */
++	}
++	if (rc)
++		return rc;
++	c->chip = "AMI306";
++	c->nsensors = 1;
++	s->name = "q20-mag";
++	s->func = Q20S_F_MAG;
++	s->naxes = 3;
++	s->min_ms = 50;				/* 20 Hz continuous at most */
++	s->max_ms = 1000;
++	s->delay_ms = 200;
++	/* nT = raw * 100000 / counts a gauss (600 typical: 167 nT a count) */
++	for (i = 0; i < 3; i++) {
++		u16 sens = c->u.ami.sens[i];
++
++		if (sens < 300 || sens > 1200)
++			sens = AMI_SENS_DEFAULT;
++		s->mul[i] = (100000U * AMI_SENS_DEFAULT) / sens;	/* 32-bit division */
++	}
++	s->div = AMI_SENS_DEFAULT;
++	s->range = 2048 * 100000 / AMI_SENS_DEFAULT;	/* the window around the OTP offsets */
++	s->resolution = 100000 / AMI_SENS_DEFAULT;
++	s->power_ua = 500;
++	pr_info("q20: sensors: AMI306: OTP fine offsets %u %u %u, sensitivity %u %u %u, version 0x%04x\n",
++		c->u.ami.otp[0], c->u.ami.otp[1], c->u.ami.otp[2],
++		c->u.ami.sens[0], c->u.ami.sens[1], c->u.ami.sens[2], c->u.ami.ver);
++	return 0;
++}
++
++static u8 q20s_ami_ctrl1(const struct q20s_sensor *s)
++{
++	return AMI_CTRL1_PC1 | (s->delay_ms < 100 ? AMI_CTRL1_ODR20 : 0);
++}
++
++static int q20s_ami_power(struct q20s_sensor *s, bool on)
++{
++	struct q20s_cdev *c = s->c;
++	struct i2c_client *cl = c->client;
++	u8 v[2];
++	int rc, i;
++	static const u8 off_reg[3] = { AMI_OFFX, AMI_OFFY, AMI_OFFZ };
++
++	if (!on)
++		return q20s_wr8(cl, AMI_CTRL1, 0x00);
++	rc = q20s_wr8(cl, AMI_CTRL3, AMI_CTRL3_SRST);
++	if (rc)
++		return rc;
++	usleep_range(1000, 2000);
++	rc = q20s_wr8(cl, AMI_CTRL1, q20s_ami_ctrl1(s));
++	if (!rc)
++		rc = q20s_wr8(cl, AMI_CTRL2, AMI_CTRL2_BB10);
++	if (!rc) {
++		v[0] = AMI_CTRL4_HS & 0xff;
++		v[1] = AMI_CTRL4_HS >> 8;
++		rc = q20s_wr(cl, AMI_CTRL4, v, 2);
++	}
++	for (i = 0; !rc && i < 3; i++) {
++		v[0] = c->u.ami.otp[i];
++		v[1] = 0;
++		rc = q20s_wr(cl, off_reg[i], v, 2);
++	}
++	/* The first result: 100 ms at 10 Hz, 50 ms at 20 Hz. */
++	s->start_ms = s->delay_ms < 100 ? 60 : 110;
++	return rc;
++}
++
++static int q20s_ami_rate(struct q20s_sensor *s)
++{
++	return q20s_wr8(s->c->client, AMI_CTRL1, q20s_ami_ctrl1(s));
++}
++
++/* Continuous measurement: the latest result is in DATAX.. at any time. */
++static int q20s_ami_sample(struct q20s_sensor *s, s32 *v)
++{
++	u8 b[6];
++	int rc = q20s_rd(s->c->client, AMI_DATAX, b, 6);
++
++	if (rc)
++		return rc;
++	v[0] = (s16)(b[0] | b[1] << 8);
++	v[1] = (s16)(b[2] | b[3] << 8);
++	v[2] = (s16)(b[4] | b[5] << 8);
++	return 0;
++}
++
++static void q20s_ami_down(struct q20s_cdev *c)
++{
++	q20s_wr8(c->client, AMI_CTRL1, 0x00);
++}
++
++static const struct q20s_chip_ops q20s_ami_ops = {
++	.drv = Q20S_DRV_AMI306,
++	.bind = q20s_ami_bind,
++	.power = q20s_ami_power,
++	.rate = q20s_ami_rate,
++	.sample = q20s_ami_sample,
++	.down = q20s_ami_down,
++};
++
++/* ======================================================================== */
++/* ROHM RPR-0400 family light and proximity (0x38, BB10's "bh1761")         */
++/* ======================================================================== */
++
++/*
++ * BB10's light/proximity driver and its configuration: reset and stop
++ * 0x40 = 0xC0; start: 0x40 = 0xC0, thresholds, 0x41 MODE (0x06 both, 0x05
++ * ALS, 0x03 PS: 100 ms each), 0x42 = 0x03 (ALS x1, LED 200 mA), 0x43 = 0x01,
++ * interrupts; ALS gain x1 <-> x64 (0x42 bits 5:2 = 0x28) when DATA0 < 100 at
++ * x1 or > 16000 at x64; lux = (a * DATA0 + b * DATA1) / gain from the
++ * Classic rows below (no integration-time term), times a calibration factor
++ * (1.0 by default), 0..65535; proximity PS - DATA1 / gain * 0.0079, with the
++ * near/far window set from above (no fixed thresholds in BB10): the defaults
++ * here are a guess to be measured on the device (ps_thresholds, psn=/psf=).
++ * This driver polls (INTERRUPT = 0, the INT line is not used).
++ */
++#define RPR_SYSTEMCONTROL	0x40	/* SW_RESET INT_RESET PART_ID[5:0] = 0x09 */
++#define RPR_SYS_RESET		0xc0	/* BB10's reset and stop */
++#define RPR_MODECONTROL		0x41	/* [3:0] measurement times */
++#define RPR_ALSPSCONTROL	0x42	/* ALS gain [5:2], LED current [1:0] */
++#define RPR_PERSISTENCE		0x43
++#define RPR_PSDATA		0x44	/* 12 bits, little-endian */
++#define RPR_ALSDATA0		0x46	/* DATA0, DATA1 little-endian */
++#define RPR_INTERRUPT		0x4a
++#define RPR_MODE_STANDBY	0x0
++#define RPR_MODE_PS100		0x3
++#define RPR_MODE_ALS100		0x5
++#define RPR_MODE_BOTH100	0x6
++#define RPR_GAIN_X1		0x00
++#define RPR_GAIN_X64		0x28
++#define RPR_LED_200MA		0x03	/* BB10 */
++#define RPR_NEAR_DEFAULT	300	/* guess: measure on the device */
++#define RPR_FAR_DEFAULT		220
++#define RPR_MLUX_MAX		65535000
++
++/* lux * 10000 * gain = a * DATA0 + b * DATA1, first row with DATA1/DATA0 < ratio (* 10000). */
++static const struct { u32 ratio; s32 a, b; } q20s_rpr_rows[2][3] = {
++	{ { 10108, 141943, -125944 }, { 10790, 61261, -46127 }, { 0, 40262, -26666 } },	/* x1 */
++	{ { 10430, 141590, -121748 }, { 11137, 60765, -44254 }, { 0, 39727, -25363 } },	/* x64 */
++};
++
++static s32 q20s_rpr_mlux(struct q20s_cdev *c, u16 d0, u16 d1)
++{
++	int g = c->u.rpr.gain64, k;
++	s64 x;
++
++	if (d0 == 0xffff)
++		return RPR_MLUX_MAX;
++	if (!d0)
++		return 0;
++	for (k = 0; k < 2; k++)
++		if ((u32)d1 * 10000 < (u32)d0 * q20s_rpr_rows[g][k].ratio)
++			break;
++	x = (s64)q20s_rpr_rows[g][k].a * d0 + (s64)q20s_rpr_rows[g][k].b * d1;
++	if (x <= 0)
++		return 0;
++	x = div_s64(x, g ? 640 : 10);			/* millilux */
++	x = div_s64(x * c->u.rpr.lux_scale, 1000);
++	return x > RPR_MLUX_MAX ? RPR_MLUX_MAX : (s32)x;
++}
++
++static int q20s_rpr_bind(struct q20s_cdev *c)
++{
++	struct i2c_client *cl = c->client;
++	struct q20s_sensor *l = &c->s[0], *p = &c->s[1];
++	int rc;
++
++	rc = q20s_rd8(cl, RPR_SYSTEMCONTROL, &c->id);
++	if (rc)
++		return rc;
++	if ((c->id & 0x3f) != 0x09)
++		return -ENODEV;
++	rc = q20s_wr8(cl, RPR_SYSTEMCONTROL, RPR_SYS_RESET);	/* standby */
++	if (rc)
++		return rc;
++	c->chip = "RPR-0400";
++	c->nsensors = 2;
++	c->u.rpr.near_th = RPR_NEAR_DEFAULT;
++	c->u.rpr.far_th = RPR_FAR_DEFAULT;
++	if (q20s_opts.ps_near && q20s_opts.ps_far < q20s_opts.ps_near &&
++	    q20s_opts.ps_near <= 0xfff) {		/* psn=, psf= */
++		c->u.rpr.near_th = q20s_opts.ps_near;
++		c->u.rpr.far_th = q20s_opts.ps_far;
++	}
++	c->u.rpr.lux_scale = 1000;
++	c->u.rpr.near = -1;
++
++	l->name = "q20-light";
++	l->func = Q20S_F_LIGHT;
++	l->naxes = 1;
++	l->min_ms = 120;
++	l->max_ms = 2000;
++	l->delay_ms = 200;
++	l->start_ms = 130;
++	l->range = RPR_MLUX_MAX;
++	l->resolution = 222;		/* x64, first row */
++	l->power_ua = 100;
++
++	p->name = "q20-prox";
++	p->func = Q20S_F_PROX;
++	p->naxes = 1;
++	p->min_ms = 100;
++	p->max_ms = 1000;
++	p->delay_ms = 100;
++	p->start_ms = 130;
++	p->range = 1;
++	p->resolution = 1;
++	p->power_ua = 800;		/* 200 mA LED pulses every 100 ms (guess) */
++	return 0;
++}
++
++static int q20s_rpr_power(struct q20s_sensor *s, bool on)
++{
++	struct q20s_cdev *c = s->c;
++	struct i2c_client *cl = c->client;
++	bool als = c->s[0].running, ps = c->s[1].running;
++	u8 mode = als && ps ? RPR_MODE_BOTH100 : als ? RPR_MODE_ALS100 :
++		  ps ? RPR_MODE_PS100 : RPR_MODE_STANDBY;
++	int rc = 0;
++
++	if (!als && !ps)			/* the last user: BB10's stop */
++		return q20s_wr8(cl, RPR_SYSTEMCONTROL, RPR_SYS_RESET);
++	if (s->func == Q20S_F_PROX && on)
++		c->u.rpr.near = -1;
++	if (s->func == Q20S_F_LIGHT && on)
++		c->u.rpr.skip = 0;
++	if (on && (als + ps) == 1) {		/* the first user: BB10's start */
++		c->u.rpr.gain64 = 0;
++		c->u.rpr.d1 = 0;
++		rc = q20s_wr8(cl, RPR_SYSTEMCONTROL, RPR_SYS_RESET);
++		if (!rc) {
++			usleep_range(2000, 3000);
++			rc = q20s_wr8(cl, RPR_ALSPSCONTROL, RPR_GAIN_X1 | RPR_LED_200MA);
++		}
++		if (!rc)
++			rc = q20s_wr8(cl, RPR_PERSISTENCE, 0x01);
++		if (!rc)
++			rc = q20s_wr8(cl, RPR_INTERRUPT, 0x00);	/* no interrupt output */
++	}
++	if (!rc)
++		rc = q20s_wr8(cl, RPR_MODECONTROL, mode);
++	return rc;
++}
++
++static int q20s_rpr_sample(struct q20s_sensor *s, s32 *v)
++{
++	struct q20s_cdev *c = s->c;
++	u8 b[4];
++	u16 d0, d1;
++	int rc, ps, psc, gain;
++
++	if (s->func == Q20S_F_LIGHT) {
++		rc = q20s_rd(c->client, RPR_ALSDATA0, b, 4);
++		if (rc)
++			return rc;
++		if (c->u.rpr.skip > 0) {	/* integrated across a gain change */
++			c->u.rpr.skip--;
++			return 1;
++		}
++		d0 = b[0] | b[1] << 8;
++		d1 = b[2] | b[3] << 8;
++		c->u.rpr.d1 = d1;
++		s->raw[0] = d0;
++		s->raw[1] = d1;
++		s->raw[2] = c->u.rpr.gain64 ? 64 : 1;
++		v[0] = q20s_rpr_mlux(c, d0, d1);
++		/* BB10's range switch, for the next measurements */
++		if ((!c->u.rpr.gain64 && d0 < 100) || (c->u.rpr.gain64 && d0 > 16000)) {
++			c->u.rpr.gain64 = !c->u.rpr.gain64;
++			c->u.rpr.skip = 1;
++			rc = q20s_wr8(c->client, RPR_ALSPSCONTROL,
++				      (c->u.rpr.gain64 ? RPR_GAIN_X64 : RPR_GAIN_X1) | RPR_LED_200MA);
++			if (rc)
++				return rc;
++		}
++		return 0;
++	}
++	rc = q20s_rd(c->client, RPR_PSDATA, b, 2);
++	if (rc)
++		return rc;
++	ps = (b[0] | b[1] << 8) & 0xfff;
++	psc = ps;
++	if (c->s[0].running) {		/* BB10's ambient term: DATA1 / gain * 0.0079 */
++		gain = c->u.rpr.gain64 ? 64 : 1;
++		psc -= c->u.rpr.d1 * 79 / 10000 / gain;
++		if (psc < 0)
++			psc = 0;
++	}
++	if (psc >= c->u.rpr.near_th)
++		c->u.rpr.near = 1;
++	else if (psc <= c->u.rpr.far_th || c->u.rpr.near < 0)
++		c->u.rpr.near = 0;
++	s->raw[0] = ps;
++	s->raw[1] = psc;
++	s->raw[2] = c->u.rpr.near;
++	v[0] = c->u.rpr.near ? 0 : 1;
++	return 0;
++}
++
++static void q20s_rpr_down(struct q20s_cdev *c)
++{
++	q20s_wr8(c->client, RPR_SYSTEMCONTROL, RPR_SYS_RESET);
++}
++
++static const struct q20s_chip_ops q20s_rpr_ops = {
++	.drv = Q20S_DRV_RPR0400,
++	.bind = q20s_rpr_bind,
++	.power = q20s_rpr_power,
++	.sample = q20s_rpr_sample,
++	.down = q20s_rpr_down,
++};
++
++/* ======================================================================== */
++/* Common: polling, reporting, enable/delay                                 */
++/* ======================================================================== */
++
++static void q20s_report(struct q20s_sensor *s, const s32 *v)
++{
++	int i;
++
++	if (s->naxes == 3) {
++		for (i = 0; i < 3; i++)
++			s->raw[i] = v[i];
++		for (i = 0; i < 3; i++) {
++			int a = s->map[i];
++			s32 out = (s32)div_s64(v[a] * s->mul[a], s->div);
++
++			input_report_abs(s->input, q20s_abs3[i], s->sign[i] < 0 ? -out : out);
++		}
++	} else {
++		input_report_abs(s->input, s->func == Q20S_F_PROX ? ABS_DISTANCE : ABS_MISC, v[0]);
++	}
++	input_event(s->input, EV_MSC, MSC_SERIAL, ++s->serial);
++	input_sync(s->input);
++}
++
++static void q20s_work_fn(struct work_struct *work)
++{
++	struct q20s_sensor *s = container_of(to_delayed_work(work), struct q20s_sensor, work);
++	const struct q20s_chip_ops *ops = s->c->ops;
++	unsigned long now, step;
++	s32 v[3] = { 0, 0, 0 };
++	int rc;
++
++	mutex_lock(&q20s_io);
++	if (!s->enabled || !s->running)
++		goto out;
++	if (s->settling) {
++		s->settling = false;
++		rc = ops->settle(s);
++		if (rc) {
++			s->errors++;
++			s->last_err = rc;
++		}
++		s->next = jiffies + msecs_to_jiffies(s->settle_ms);
++		queue_delayed_work(q20s_wq, &s->work, msecs_to_jiffies(s->settle_ms));
++		goto out;
++	}
++	rc = ops->sample(s, v);
++	if (rc > 0) {
++		/* nothing new this time */
++	} else if (rc) {
++		s->errors++;
++		s->last_err = rc;
++		if (s->errors <= 8)
++			pr_warn("q20: sensors: %s: read failed (%d)\n", s->name, rc);
++	} else {
++		s->samples++;
++		q20s_report(s, v);
++	}
++	step = msecs_to_jiffies(s->delay_ms);
++	s->next += step;
++	now = jiffies;
++	if (time_after_eq(now, s->next))	/* late: do not catch up in a burst */
++		s->next = now + 1;
++	queue_delayed_work(q20s_wq, &s->work, s->next - now);
++out:
++	mutex_unlock(&q20s_io);
++}
++
++/* ctl held, q20s_io held. */
++static int q20s_start(struct q20s_sensor *s)
++{
++	unsigned int first;
++	int rc;
++
++	s->running = true;
++	s->settling = s->c->ops->settle != NULL;
++	rc = s->c->ops->power(s, true);
++	if (rc) {
++		s->running = false;
++		s->settling = false;
++		s->c->ops->power(s, false);
++		s->errors++;
++		s->last_err = rc;
++		return rc;
++	}
++	first = msecs_to_jiffies(s->start_ms) + 1;
++	s->next = jiffies + first;
++	queue_delayed_work(q20s_wq, &s->work, first);
++	return 0;
++}
++
++/* ctl held, q20s_io held; the caller cancels the work after dropping q20s_io. */
++static void q20s_stop(struct q20s_sensor *s)
++{
++	s->running = false;
++	s->settling = false;
++	s->c->ops->power(s, false);
++}
++
++static struct q20s_sensor *q20s_of(struct device *dev)
++{
++	return input_get_drvdata(to_input_dev(dev));
++}
++
++static ssize_t q20s_enable_show(struct device *dev, struct device_attribute *a, char *buf)
++{
++	return scnprintf(buf, PAGE_SIZE, "%d\n", q20s_of(dev)->enabled);
++}
++
++static ssize_t q20s_enable_store(struct device *dev, struct device_attribute *a,
++				 const char *buf, size_t count)
++{
++	struct q20s_sensor *s = q20s_of(dev);
++	unsigned int on;
++	int rc = 0;
++
++	if (kstrtouint(buf, 10, &on) || on > 1)
++		return -EINVAL;
++	mutex_lock(&s->ctl);
++	if (on && !s->enabled) {
++		mutex_lock(&q20s_io);
++		s->enabled = true;
++		rc = q20s_start(s);
++		if (rc)
++			s->enabled = false;
++		mutex_unlock(&q20s_io);
++	} else if (!on && s->enabled) {
++		mutex_lock(&q20s_io);
++		s->enabled = false;
++		if (s->running)
++			q20s_stop(s);
++		mutex_unlock(&q20s_io);
++		cancel_delayed_work_sync(&s->work);
++	}
++	mutex_unlock(&s->ctl);
++	return rc ? rc : count;
++}
++
++static ssize_t q20s_delay_show(struct device *dev, struct device_attribute *a, char *buf)
++{
++	return scnprintf(buf, PAGE_SIZE, "%u\n", q20s_of(dev)->delay_ms);
++}
++
++static ssize_t q20s_delay_store(struct device *dev, struct device_attribute *a,
++				const char *buf, size_t count)
++{
++	struct q20s_sensor *s = q20s_of(dev);
++	unsigned int ms;
++	int rc = 0;
++
++	if (kstrtouint(buf, 10, &ms))
++		return -EINVAL;
++	ms = clamp(ms, s->min_ms, s->max_ms);
++	mutex_lock(&s->ctl);
++	mutex_lock(&q20s_io);
++	if (ms != s->delay_ms) {
++		s->delay_ms = ms;
++		if (s->running && s->c->ops->rate)
++			rc = s->c->ops->rate(s);
++	}
++	mutex_unlock(&q20s_io);
++	mutex_unlock(&s->ctl);
++	return rc ? rc : count;
++}
++
++#define Q20S_SHOW_INT(_name, _expr)						\
++static ssize_t q20s_##_name##_show(struct device *dev,				\
++				   struct device_attribute *a, char *buf)	\
++{										\
++	struct q20s_sensor *s = q20s_of(dev);					\
++	return scnprintf(buf, PAGE_SIZE, "%d\n", (int)(_expr));		\
++}
++
++Q20S_SHOW_INT(min_delay_us, s->min_ms * 1000)
++Q20S_SHOW_INT(max_delay_us, s->max_ms * 1000)
++Q20S_SHOW_INT(range, s->range)
++Q20S_SHOW_INT(resolution, s->resolution)
++Q20S_SHOW_INT(power_ua, s->power_ua)
++
++static ssize_t q20s_chip_show(struct device *dev, struct device_attribute *a, char *buf)
++{
++	return scnprintf(buf, PAGE_SIZE, "%s\n", q20s_of(dev)->c->chip);
++}
++
++static void q20s_axes_print(const struct q20s_sensor *s, char *out, size_t len)
++{
++	snprintf(out, len, "%s%c %s%c %s%c",
++		 s->sign[0] < 0 ? "-" : "", 'x' + s->map[0],
++		 s->sign[1] < 0 ? "-" : "", 'x' + s->map[1],
++		 s->sign[2] < 0 ? "-" : "", 'x' + s->map[2]);
++}
++
++/* "x y z", "-y x z", "-yx-z", "+x,-y,z": each of x, y, z once, optional sign. */
++static int q20s_axes_parse(const char *p, u8 *map, s8 *sign)
++{
++	int n = 0, seen = 0, neg = 0;
++
++	for (; *p && *p != '\n'; p++) {
++		if (*p == ' ' || *p == ',' || *p == '+' || *p == '\t')
++			continue;
++		if (*p == '-') {
++			neg = 1;
++			continue;
++		}
++		if (*p < 'x' || *p > 'z' || n == 3 || (seen & BIT(*p - 'x')))
++			return -EINVAL;
++		seen |= BIT(*p - 'x');
++		map[n] = *p - 'x';
++		sign[n++] = neg ? -1 : 1;
++		neg = 0;
++	}
++	return n == 3 && !neg ? 0 : -EINVAL;
++}
++
++static ssize_t q20s_axes_show(struct device *dev, struct device_attribute *a, char *buf)
++{
++	struct q20s_sensor *s = q20s_of(dev);
++	char t[16];
++
++	mutex_lock(&q20s_io);
++	q20s_axes_print(s, t, sizeof(t));
++	mutex_unlock(&q20s_io);
++	return scnprintf(buf, PAGE_SIZE, "%s\n", t);
++}
++
++static ssize_t q20s_axes_store(struct device *dev, struct device_attribute *a,
++			       const char *buf, size_t count)
++{
++	struct q20s_sensor *s = q20s_of(dev);
++	u8 map[3];
++	s8 sign[3];
++
++	if (q20s_axes_parse(buf, map, sign))
++		return -EINVAL;
++	mutex_lock(&q20s_io);
++	memcpy(s->map, map, 3);
++	memcpy(s->sign, sign, 3);
++	mutex_unlock(&q20s_io);
++	return count;
++}
++
++static ssize_t q20s_raw_show(struct device *dev, struct device_attribute *a, char *buf)
++{
++	struct q20s_sensor *s = q20s_of(dev);
++	ssize_t n;
++
++	mutex_lock(&q20s_io);
++	/* x y z | light: DATA0 DATA1 gain | proximity: PS PS-ambient near */
++	n = scnprintf(buf, PAGE_SIZE, "%d %d %d\n", s->raw[0], s->raw[1], s->raw[2]);
++	mutex_unlock(&q20s_io);
++	return n;
++}
++
++static ssize_t q20s_stats_show(struct device *dev, struct device_attribute *a, char *buf)
++{
++	struct q20s_sensor *s = q20s_of(dev);
++	ssize_t n;
++
++	mutex_lock(&q20s_io);
++	n = scnprintf(buf, PAGE_SIZE,
++		      "enabled=%d running=%d delay_ms=%u samples=%lu errors=%lu last_err=%d\n",
++		      s->enabled, s->running, s->delay_ms, s->samples, s->errors, s->last_err);
++	mutex_unlock(&q20s_io);
++	return n;
++}
++
++static ssize_t q20s_cal_show(struct device *dev, struct device_attribute *a, char *buf)
++{
++	struct q20s_cdev *c = q20s_of(dev)->c;
++
++	return scnprintf(buf, PAGE_SIZE,
++			 "otp_fine %u %u %u sens %u %u %u version 0x%04x serial 0x%04x\n",
++			 c->u.ami.otp[0], c->u.ami.otp[1], c->u.ami.otp[2],
++			 c->u.ami.sens[0], c->u.ami.sens[1], c->u.ami.sens[2],
++			 c->u.ami.ver, c->u.ami.sn);
++}
++
++static ssize_t q20s_ps_th_show(struct device *dev, struct device_attribute *a, char *buf)
++{
++	struct q20s_cdev *c = q20s_of(dev)->c;
++
++	return scnprintf(buf, PAGE_SIZE, "%u %u\n", c->u.rpr.near_th, c->u.rpr.far_th);
++}
++
++static ssize_t q20s_ps_th_store(struct device *dev, struct device_attribute *a,
++				const char *buf, size_t count)
++{
++	struct q20s_cdev *c = q20s_of(dev)->c;
++	unsigned int n, f;
++
++	if (sscanf(buf, "%u %u", &n, &f) != 2 || n > 0xfff || f >= n)
++		return -EINVAL;
++	mutex_lock(&q20s_io);
++	c->u.rpr.near_th = n;
++	c->u.rpr.far_th = f;
++	mutex_unlock(&q20s_io);
++	return count;
++}
++
++static ssize_t q20s_lux_scale_show(struct device *dev, struct device_attribute *a, char *buf)
++{
++	return scnprintf(buf, PAGE_SIZE, "%u\n", q20s_of(dev)->c->u.rpr.lux_scale);
++}
++
++static ssize_t q20s_lux_scale_store(struct device *dev, struct device_attribute *a,
++				    const char *buf, size_t count)
++{
++	struct q20s_cdev *c = q20s_of(dev)->c;
++	unsigned int v;
++
++	if (kstrtouint(buf, 10, &v) || v < 100 || v > 100000)
++		return -EINVAL;
++	mutex_lock(&q20s_io);
++	c->u.rpr.lux_scale = v;
++	mutex_unlock(&q20s_io);
++	return count;
++}
++
++/* enable/poll_delay: 0664, ueventd gives them to system for the HAL. */
++static DEVICE_ATTR(enable, 0664, q20s_enable_show, q20s_enable_store);
++static DEVICE_ATTR(poll_delay, 0664, q20s_delay_show, q20s_delay_store);
++static DEVICE_ATTR(min_delay_us, 0444, q20s_min_delay_us_show, NULL);
++static DEVICE_ATTR(max_delay_us, 0444, q20s_max_delay_us_show, NULL);
++static DEVICE_ATTR(range, 0444, q20s_range_show, NULL);
++static DEVICE_ATTR(resolution, 0444, q20s_resolution_show, NULL);
++static DEVICE_ATTR(power_ua, 0444, q20s_power_ua_show, NULL);
++static DEVICE_ATTR(chip, 0444, q20s_chip_show, NULL);
++static DEVICE_ATTR(raw, 0444, q20s_raw_show, NULL);
++static DEVICE_ATTR(stats, 0444, q20s_stats_show, NULL);
++static DEVICE_ATTR(axes, 0644, q20s_axes_show, q20s_axes_store);
++static DEVICE_ATTR(cal, 0444, q20s_cal_show, NULL);
++static DEVICE_ATTR(ps_thresholds, 0644, q20s_ps_th_show, q20s_ps_th_store);
++static DEVICE_ATTR(lux_scale, 0644, q20s_lux_scale_show, q20s_lux_scale_store);
++
++#define Q20S_COMMON_ATTRS						\
++	&dev_attr_enable.attr, &dev_attr_poll_delay.attr,		\
++	&dev_attr_min_delay_us.attr, &dev_attr_max_delay_us.attr,	\
++	&dev_attr_range.attr, &dev_attr_resolution.attr,		\
++	&dev_attr_power_ua.attr, &dev_attr_chip.attr,			\
++	&dev_attr_raw.attr, &dev_attr_stats.attr
++
++static struct attribute *q20s_attrs_xyz[] = { Q20S_COMMON_ATTRS, &dev_attr_axes.attr, NULL };
++static struct attribute *q20s_attrs_mag[] = { Q20S_COMMON_ATTRS, &dev_attr_axes.attr,
++					      &dev_attr_cal.attr, NULL };
++static struct attribute *q20s_attrs_light[] = { Q20S_COMMON_ATTRS, &dev_attr_lux_scale.attr, NULL };
++static struct attribute *q20s_attrs_prox[] = { Q20S_COMMON_ATTRS, &dev_attr_ps_thresholds.attr, NULL };
++
++static const struct attribute_group q20s_group_xyz = { .attrs = q20s_attrs_xyz };
++static const struct attribute_group q20s_group_mag = { .attrs = q20s_attrs_mag };
++static const struct attribute_group q20s_group_light = { .attrs = q20s_attrs_light };
++static const struct attribute_group q20s_group_prox = { .attrs = q20s_attrs_prox };
++static const struct attribute_group *q20s_groups_xyz[] = { &q20s_group_xyz, NULL };
++static const struct attribute_group *q20s_groups_mag[] = { &q20s_group_mag, NULL };
++static const struct attribute_group *q20s_groups_light[] = { &q20s_group_light, NULL };
++static const struct attribute_group *q20s_groups_prox[] = { &q20s_group_prox, NULL };
++
++/* ======================================================================== */
++/* Binding                                                                  */
++/* ======================================================================== */
++
++/*
++ * Default axis maps, chip axes to the Android frame.  BB10's
++ * sensor configuration gives x, y, z for every chip (no remap after the
++ * chip drivers).
++ */
++static const char *q20s_default_axes(int func)
++{
++	switch (func) {
++	case Q20S_F_ACCEL:
++		return q20s_opts.accel ? q20s_opts.accel : "x y z";
++	case Q20S_F_GYRO:
++		return q20s_opts.gyro ? q20s_opts.gyro : "x y z";
++	case Q20S_F_MAG:
++		return q20s_opts.mag ? q20s_opts.mag : "x y z";
++	}
++	return "x y z";
++}
++
++static int q20s_input_add(struct q20s_cdev *c, struct q20s_sensor *s)
++{
++	struct input_dev *in;
++	int i, rc;
++
++	s->c = c;
++	mutex_init(&s->ctl);
++	INIT_DELAYED_WORK(&s->work, q20s_work_fn);
++	if (s->naxes == 3 &&
++	    q20s_axes_parse(q20s_default_axes(s->func), s->map, s->sign)) {
++		pr_warn("q20: sensors: %s: axis map '%s' not understood: x y z\n",
++			s->name, q20s_default_axes(s->func));
++		q20s_axes_parse("x y z", s->map, s->sign);
++	}
++	in = input_allocate_device();
++	if (!in)
++		return -ENOMEM;
++	in->name = s->name;
++	in->phys = s->name;
++	in->id.bustype = BUS_I2C;
++	in->dev.parent = &c->client->dev;
++	__set_bit(EV_ABS, in->evbit);
++	__set_bit(EV_MSC, in->evbit);
++	__set_bit(MSC_SERIAL, in->mscbit);
++	switch (s->func) {
++	case Q20S_F_LIGHT:
++		input_set_abs_params(in, ABS_MISC, 0, s->range, 0, 0);
++		in->dev.groups = q20s_groups_light;
++		break;
++	case Q20S_F_PROX:
++		input_set_abs_params(in, ABS_DISTANCE, 0, 1, 0, 0);
++		input_abs_set_val(in, ABS_DISTANCE, 1);
++		in->dev.groups = q20s_groups_prox;
++		break;
++	default:
++		for (i = 0; i < 3; i++)
++			input_set_abs_params(in, q20s_abs3[i], -s->range, s->range, 0, 0);
++		in->dev.groups = s->func == Q20S_F_MAG ? q20s_groups_mag : q20s_groups_xyz;
++		break;
++	}
++	input_set_drvdata(in, s);
++	s->input = in;
++	rc = input_register_device(in);
++	if (rc) {
++		input_free_device(in);
++		s->input = NULL;
++	}
++	return rc;
++}
++
++static const struct q20s_chip_ops *q20s_ops_of(const char *name)
++{
++	static const struct q20s_chip_ops *const all[] = {
++		&q20s_lis_ops, &q20s_mpu_ops, &q20s_l3g_ops, &q20s_ami_ops, &q20s_rpr_ops,
++	};
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(all); i++)
++		if (!strcmp(all[i]->drv, name))
++			return all[i];
++	return NULL;
++}
++
++static int q20s_chip_probe(struct i2c_client *cl, const struct i2c_device_id *id)
++{
++	struct q20s_cdev *c;
++	int i, rc;
++
++	c = kzalloc(sizeof(*c), GFP_KERNEL);
++	if (!c)
++		return -ENOMEM;
++	c->client = cl;
++	c->ops = q20s_ops_of(id->name);
++	if (!c->ops) {
++		kfree(c);
++		return -ENODEV;
++	}
++	mutex_lock(&q20s_io);
++	rc = c->ops->bind(c);
++	mutex_unlock(&q20s_io);
++	if (rc) {
++		pr_err("q20: sensors: 0x%02x %s: not bound (%d, id 0x%02x)\n",
++		       cl->addr, id->name, rc, c->id);
++		kfree(c);
++		return rc;
++	}
++	for (i = 0; i < c->nsensors; i++) {
++		rc = q20s_input_add(c, &c->s[i]);
++		if (rc) {
++			pr_err("q20: sensors: %s: input device = %d\n", c->s[i].name, rc);
++			while (--i >= 0)
++				input_unregister_device(c->s[i].input);
++			kfree(c);
++			return rc;
++		}
++	}
++	i2c_set_clientdata(cl, c);
++	for (i = 0; i < ARRAY_SIZE(q20s_cdevs); i++)
++		if (!q20s_cdevs[i]) {
++			q20s_cdevs[i] = c;
++			break;
++		}
++	for (i = 0; i < c->nsensors; i++) {
++		char t[16] = "";
++
++		if (c->s[i].naxes == 3)
++			q20s_axes_print(&c->s[i], t, sizeof(t));
++		pr_info("q20: sensors: 0x%02x %s (id 0x%02x): %s, axes %s, off until enabled\n",
++			cl->addr, c->chip, c->id, c->s[i].name, t[0] ? t : "-");
++	}
++	return 0;
++}
++
++/* Every user of the chip stopped, chip in its power-down mode. */
++static void q20s_chip_quiesce(struct q20s_cdev *c, bool forget)
++{
++	int i;
++
++	for (i = 0; i < c->nsensors; i++) {
++		struct q20s_sensor *s = &c->s[i];
++
++		mutex_lock(&s->ctl);
++		mutex_lock(&q20s_io);
++		if (forget)
++			s->enabled = false;
++		if (s->running)
++			q20s_stop(s);
++		mutex_unlock(&q20s_io);
++		cancel_delayed_work_sync(&s->work);
++		mutex_unlock(&s->ctl);
++	}
++	mutex_lock(&q20s_io);
++	c->ops->down(c);
++	mutex_unlock(&q20s_io);
++}
++
++static int q20s_chip_remove(struct i2c_client *cl)
++{
++	struct q20s_cdev *c = i2c_get_clientdata(cl);
++	int i;
++
++	q20s_chip_quiesce(c, true);
++	for (i = 0; i < c->nsensors; i++)
++		input_unregister_device(c->s[i].input);
++	for (i = 0; i < ARRAY_SIZE(q20s_cdevs); i++)
++		if (q20s_cdevs[i] == c)
++			q20s_cdevs[i] = NULL;
++	kfree(c);
++	return 0;
++}
++
++static void q20s_chip_shutdown(struct i2c_client *cl)
++{
++	struct q20s_cdev *c = i2c_get_clientdata(cl);
++
++	if (c)
++		q20s_chip_quiesce(c, true);
++}
++
++#ifdef CONFIG_PM_SLEEP
++static int q20s_chip_suspend(struct device *dev)
++{
++	q20s_chip_quiesce(i2c_get_clientdata(to_i2c_client(dev)), false);
++	return 0;
++}
++
++static int q20s_chip_resume(struct device *dev)
++{
++	struct q20s_cdev *c = i2c_get_clientdata(to_i2c_client(dev));
++	int i;
++
++	for (i = 0; i < c->nsensors; i++) {
++		struct q20s_sensor *s = &c->s[i];
++
++		mutex_lock(&s->ctl);
++		mutex_lock(&q20s_io);
++		if (s->enabled && !s->running && q20s_start(s))
++			pr_warn("q20: sensors: %s: did not start again after resume (%d)\n",
++				s->name, s->last_err);
++		mutex_unlock(&q20s_io);
++		mutex_unlock(&s->ctl);
++	}
++	return 0;
++}
++#endif
++
++static SIMPLE_DEV_PM_OPS(q20s_chip_pm, q20s_chip_suspend, q20s_chip_resume);
++
++static const struct i2c_device_id q20s_chip_ids[] = {
++	{ Q20S_DRV_LIS3DSH, 0 },
++	{ Q20S_DRV_MPU3050, 0 },
++	{ Q20S_DRV_L3G, 0 },
++	{ Q20S_DRV_AMI306, 0 },
++	{ Q20S_DRV_RPR0400, 0 },
++	{ }
++};
++
++static struct i2c_driver q20s_chip_driver = {
++	.driver = {
++		.name = "q20-sensor-chip",
++		.owner = THIS_MODULE,
++		.pm = &q20s_chip_pm,
++	},
++	.probe = q20s_chip_probe,
++	.remove = q20s_chip_remove,
++	.shutdown = q20s_chip_shutdown,
++	.id_table = q20s_chip_ids,
++};
++
++int q20s_chips_register(const struct q20s_opts *opts)
++{
++	int rc;
++
++	if (opts)
++		q20s_opts = *opts;
++	q20s_wq = create_freezable_workqueue("q20-sensors");
++	if (!q20s_wq)
++		return -ENOMEM;
++	rc = i2c_add_driver(&q20s_chip_driver);
++	if (rc) {
++		destroy_workqueue(q20s_wq);
++		q20s_wq = NULL;
++	}
++	return rc;
++}
++
++int q20s_chips_add(struct i2c_adapter *adap, const char *type, unsigned short addr)
++{
++	struct i2c_board_info info = { .addr = addr };
++	struct i2c_client *cl;
++
++	if (!q20s_wq)
++		return -ENODEV;
++	strlcpy(info.type, type, sizeof(info.type));
++	cl = i2c_new_device(adap, &info);
++	if (!cl)
++		return -EBUSY;
++	if (!i2c_get_clientdata(cl)) {		/* the driver did not bind */
++		i2c_unregister_device(cl);
++		return -ENODEV;
++	}
++	return 0;
++}
++
++void q20s_chips_show(struct seq_file *m)
++{
++	int i, j, n = 0;
++
++	mutex_lock(&q20s_io);
++	for (i = 0; i < ARRAY_SIZE(q20s_cdevs); i++) {
++		struct q20s_cdev *c = q20s_cdevs[i];
++
++		if (!c)
++			continue;
++		for (j = 0; j < c->nsensors; j++) {
++			struct q20s_sensor *s = &c->s[j];
++			char t[16] = "-";
++
++			if (s->naxes == 3)
++				q20s_axes_print(s, t, sizeof(t));
++			seq_printf(m, "driver: %-9s %-8s 0x%02x %s enabled %d delay %u ms axes %s samples %lu errors %lu (%d)\n",
++				   s->name, c->chip, c->client->addr, dev_name(&s->input->dev),
++				   s->enabled, s->delay_ms, t, s->samples, s->errors, s->last_err);
++			n++;
++		}
++	}
++	mutex_unlock(&q20s_io);
++	if (!n)
++		seq_puts(m, "driver: none bound\n");
++}
+diff --git a/arch/arm/mach-msm/board-q20-sensors.c b/arch/arm/mach-msm/board-q20-sensors.c
+index 19defd1..63bf338 100644
+--- a/arch/arm/mach-msm/board-q20-sensors.c
++++ b/arch/arm/mach-msm/board-q20-sensors.c
+@@ -5,12 +5,20 @@
+  * the holster switch (CONFIG_Q20_SENSORS).
+  *
+  *   q20_sensors=off      (default) nothing is read or written
+- *   q20_sensors=probe[,hz=<Hz>][,nohall]
++ *   q20_sensors=probe[,hz=<Hz>][,nohall][,wake]
+  *       register the GSBI12 I2C bus (adapter 12), read the identification
+- *       register of every chip BB10's sensor service knows for this board
+- *       (one I2C read each, nothing is written to a chip), and offer the
++ *       registers of every chip BB10's sensor service knows for this board
++ *       (I2C reads only, nothing is written to a chip), and offer the
+  *       holster switch as SW_LID.  hz: bus speed, 10000-400000 (default
+- *       100000).  nohall: no switch device.
++ *       100000).  nohall: no switch device.  wake: one exception to "no
++ *       writes", BB10's own MPU-3050 sequence at 0x69 (see 2.).
++ *   q20_sensors=on[,hz=<Hz>][,nohall][,noaccel][,nogyro][,nomag][,nolight]
++ *                 [,ax=<map>][,gx=<map>][,mx=<map>]
++ *       probe, then bind the drivers of board-q20-sensor-chips.c to the
++ *       fitted chips (input devices q20-accel, q20-gyro, q20-mag, q20-light,
++ *       q20-prox; each chip measures only while enabled).  no<kind>: leave
++ *       that chip alone.  ax/gx/mx: axis map of the accelerometer, gyroscope,
++ *       magnetometer, e.g. -yx-z (output x = -chip y, y = chip x, z = -chip z).
+  *
+  * Results: /proc/q20_sensors (root); writing "probe" to it reads the chips
+  * again.
+@@ -48,6 +56,19 @@
+  *    read of one byte; no register of a chip is written, and the chips stay
+  *    in whatever mode BB10 left them.
+  *
++ *    0x69 answers with WHO_AM_I 0x00 on the device and 0x6A
++ *    does not answer.  BB10's MPU-3050 initialisation
++ *    reads PWR_MGM 0x3E first and, when SLEEP (bit 6) is set, writes 0x00 and
++ *    waits 101 ms before it reads WHO_AM_I, and ends with PWR_MGM = 0x40: BB10
++ *    leaves the gyroscope asleep, where its WHO_AM_I read 0.  So 0x69 is read
++ *    further (identification only): 0x3E (MPU-3050 PWR_MGM), 0x0F (WHO_AM_I
++ *    of ST gyroscopes: L3G4200D 0xD3, L3GD20 0xD4, L3GD20H 0xD7), 0x75
++ *    (WHO_AM_I of MPU-6050/6500/9250), 0x15 and 0x16 (MPU-3050 sample rate
++ *    and full scale as BB10 left them).  With "wake" (probe only) BB10's
++ *    sequence is run once when SLEEP is set: PWR_MGM = 0x00, 101 ms, read
++ *    WHO_AM_I, PWR_MGM back to the value found.  In "on" mode the MPU-3050
++ *    driver runs the same sequence when it binds.
++ *
+  * 3. Holster switch: TLMM 58 PROX_SW_N (BB10: GPIO input, no pull; high at
+  *    rest, low with the magnet).  Read only: GPIO_IN_OUT bit 0 every 200 ms,
+  *    two equal readings to change.  Input device "q20-hall", EV_SW SW_LID
+@@ -55,10 +76,10 @@
+  *    BB10 left it.
+  *
+  * i2c-dev (CONFIG_I2C_CHARDEV, already on in this configuration) makes
+- * /dev/i2c-12 for the new adapter, root only like the other buses.  Nothing
+- * here writes a PMIC register, a regulator, IMEM, SDCC1, a boot or
+- * calibration area, or a TLMM configuration.  Visible only with the test
+- * initramfs built in.
++ * /dev/i2c-12 for the new adapter, root only like the other buses; in "on"
++ * mode the bound chips' addresses are busy for it.  Nothing here writes a
++ * PMIC register, a regulator, IMEM, SDCC1, a boot or calibration area, or a
++ * TLMM configuration.  Visible only with the test initramfs built in.
+  */
+ #include <linux/kernel.h>
+ #include <linux/init.h>
+@@ -87,39 +108,82 @@
+ #include <mach/clk-provider.h>
+ 
+ #include "clock-local.h"
++#include "board-q20-sensors.h"
+ 
+ /* ======================================================================== */
+ /* Command line                                                             */
+ /* ======================================================================== */
+ 
+ static bool q20s_on, q20s_hall_on = true;
++static bool q20s_drivers, q20s_wake;	/* "on"; "probe,wake" */
++static bool q20s_skip[4];		/* noaccel, nogyro, nomag, nolight */
+ static int q20s_hz = 100000;
++static char q20s_cmdline[128];
++static struct q20s_opts q20s_opts;
++
++static const char *const q20s_skip_words[4] = { "noaccel", "nogyro", "nomag", "nolight" };
++
++/* An axis map word: three of [+-]x/y/z, each letter once (e.g. -yx-z). */
++static bool __init q20s_axes_ok(const char *p)
++{
++	int n = 0, seen = 0;
++
++	for (; *p; p++) {
++		if (*p == '-' || *p == '+')
++			continue;
++		if (*p < 'x' || *p > 'z' || (seen & BIT(*p - 'x')))
++			return false;
++		seen |= BIT(*p - 'x');
++		n++;
++	}
++	return n == 3;
++}
+ 
+ static int __init q20s_setup(char *p)
+ {
+-	char buf[48], *s, *w;
+-	int v;
++	char *s, *w;
++	int v, k;
+ 
+ 	if (!p)
+ 		return -EINVAL;
+-	strlcpy(buf, p, sizeof(buf));
+-	s = buf;
++	strlcpy(q20s_cmdline, p, sizeof(q20s_cmdline));
++	s = q20s_cmdline;
+ 	w = strsep(&s, ",");
+ 	if (!strcmp(w, "off")) {
+ 		q20s_on = false;
+ 		return 0;
+ 	}
+-	if (strcmp(w, "probe")) {
+-		pr_warn("q20: sensors: q20_sensors=%s ignored: off or probe[,hz=<Hz>][,nohall]\n", p);
++	if (strcmp(w, "probe") && strcmp(w, "on")) {
++		pr_warn("q20: sensors: q20_sensors=%s ignored: off, probe[,...] or on[,...]\n", p);
+ 		return 0;
+ 	}
+ 	q20s_on = true;
++	q20s_drivers = !strcmp(w, "on");
+ 	while ((w = strsep(&s, ",")) != NULL) {
++		for (k = 0; k < 4; k++)
++			if (!strcmp(w, q20s_skip_words[k]))
++				break;
+ 		if (!strncmp(w, "hz=", 3) && !kstrtoint(w + 3, 10, &v) &&
+ 		    v >= 10000 && v <= 400000)
+ 			q20s_hz = v;
+ 		else if (!strcmp(w, "nohall"))
+ 			q20s_hall_on = false;
++		else if (!strcmp(w, "wake") && !q20s_drivers)
++			q20s_wake = true;
++		else if (k < 4 && q20s_drivers)
++			q20s_skip[k] = true;
++		else if (q20s_drivers && !strncmp(w, "ax=", 3) && q20s_axes_ok(w + 3))
++			q20s_opts.accel = w + 3;
++		else if (q20s_drivers && !strncmp(w, "gx=", 3) && q20s_axes_ok(w + 3))
++			q20s_opts.gyro = w + 3;
++		else if (q20s_drivers && !strncmp(w, "mx=", 3) && q20s_axes_ok(w + 3))
++			q20s_opts.mag = w + 3;
++		else if (q20s_drivers && !strncmp(w, "psn=", 4) && !kstrtoint(w + 4, 10, &v) &&
++			 v > 0 && v <= 0xfff)
++			q20s_opts.ps_near = v;
++		else if (q20s_drivers && !strncmp(w, "psf=", 4) && !kstrtoint(w + 4, 10, &v) &&
++			 v >= 0 && v < 0xfff)
++			q20s_opts.ps_far = v;
+ 		else
+ 			pr_warn("q20: sensors: q20_sensors word '%s' ignored\n", w);
+ 	}
+@@ -402,22 +466,35 @@ static const char *const q20s_kinds[] = {
+ struct q20s_chip {
+ 	u8 addr, reg, mask, want, want2;	/* want2: another accepted value, 0 none */
+ 	bool ack_only;				/* no identification register */
++	bool info;				/* read for the gyroscope's identity only */
+ 	int kind;
+ 	const char *name;
+ };
+ 
++/* The first six rows say which chips answer; the 0x69 rows after them identify the gyroscope (2.). */
+ static const struct q20s_chip q20s_chips[] = {
+-	{ 0x1d, 0x0f, 0xff, 0x3f, 0x40, false, Q20S_ACCEL, "LIS3DSH" },
+-	{ 0x69, 0x00, 0x7e, 0x68, 0x00, false, Q20S_GYRO, "MPU-3050" },
+-	{ 0x6a, 0x0f, 0xff, 0xd4, 0x00, false, Q20S_GYRO, "L3GD20" },
+-	{ 0x0e, 0x0f, 0xff, 0x46, 0x00, false, Q20S_MAG, "AMI306" },
+-	{ 0x38, 0x40, 0x3f, 0x09, 0x00, false, Q20S_LIGHT, "RPR-0400" },
+-	{ 0x44, 0x01, 0x00, 0x00, 0x00, true, Q20S_LIGHT, "ISL29028" },
++	{ 0x1d, 0x0f, 0xff, 0x3f, 0x40, false, false, Q20S_ACCEL, "LIS3DSH" },
++	{ 0x69, 0x00, 0x7e, 0x68, 0x00, false, false, Q20S_GYRO, "MPU-3050" },
++	{ 0x6a, 0x0f, 0xff, 0xd4, 0x00, false, false, Q20S_GYRO, "L3GD20" },
++	{ 0x0e, 0x0f, 0xff, 0x46, 0x00, false, false, Q20S_MAG, "AMI306" },
++	{ 0x38, 0x40, 0x3f, 0x09, 0x00, false, false, Q20S_LIGHT, "RPR-0400" },
++	{ 0x44, 0x01, 0x00, 0x00, 0x00, true, false, Q20S_LIGHT, "ISL29028" },
++	{ 0x69, 0x3e, 0x00, 0x00, 0x00, false, true, Q20S_GYRO, "PWR_MGM" },
++	{ 0x69, 0x0f, 0x00, 0x00, 0x00, false, true, Q20S_GYRO, "ST WAI" },
++	{ 0x69, 0x75, 0x00, 0x00, 0x00, false, true, Q20S_GYRO, "MPU6 WAI" },
++	{ 0x69, 0x15, 0x00, 0x00, 0x00, false, true, Q20S_GYRO, "SMPLRT" },
++	{ 0x69, 0x16, 0x00, 0x00, 0x00, false, true, Q20S_GYRO, "DLPF_FS" },
+ };
++#define Q20S_ROW_MPU	1	/* 0x69 0x00 */
++#define Q20S_ROW_L3G	2	/* 0x6a 0x0f */
++#define Q20S_ROW_PWR	6	/* 0x69 0x3e */
++#define Q20S_ROW_STWAI	7	/* 0x69 0x0f */
++#define Q20S_ROW_MPU6	8	/* 0x69 0x75 */
+ 
+-enum { Q20S_NOT_READ, Q20S_MATCH, Q20S_ACK, Q20S_OTHER, Q20S_ABSENT, Q20S_ERROR };
++enum { Q20S_NOT_READ, Q20S_MATCH, Q20S_ACK, Q20S_OTHER, Q20S_ABSENT, Q20S_ERROR, Q20S_READ };
+ static const char *const q20s_verdicts[] = {
+ 	"not read", "match", "ack (no id register)", "OTHER ID", "no answer", "bus error",
++	"read",
+ };
+ 
+ static struct {
+@@ -455,6 +532,8 @@ static void q20s_probe(void)
+ 			v = Q20S_ERROR;
+ 		else if (c->ack_only)
+ 			v = Q20S_ACK;
++		else if (c->info)
++			v = Q20S_READ;
+ 		else if ((val & c->mask) == c->want ||
+ 			 (c->want2 && (val & c->mask) == c->want2))
+ 			v = Q20S_MATCH;
+@@ -471,12 +550,123 @@ static void q20s_probe(void)
+ 	q20s_probe_jiffies = jiffies;
+ }
+ 
++/*
++ * What answers at 0x69/0x6A, from the rows above (and the wake read):
++ * returns the driver to bind and its address, NULL when none.
++ */
++static int q20s_wake_rc = 1;		/* 1 not tried */
++static u8 q20s_wake_id, q20s_wake_pwr;
++
++static bool q20s_row_val(int i, u8 *val)
++{
++	*val = q20s_res[i].val;
++	return q20s_res[i].verdict != Q20S_NOT_READ && !q20s_res[i].rc;
++}
++
++static const char *q20s_gyro_ident(char *out, size_t len, unsigned short *addr)
++{
++	u8 v00, v0f, v3e, v75, l3g;
++	bool a00 = q20s_row_val(Q20S_ROW_MPU, &v00);
++	bool a0f = q20s_row_val(Q20S_ROW_STWAI, &v0f);
++	bool a3e = q20s_row_val(Q20S_ROW_PWR, &v3e);
++	bool a75 = q20s_row_val(Q20S_ROW_MPU6, &v75);
++	bool al3g = q20s_row_val(Q20S_ROW_L3G, &l3g);
++
++	*addr = 0x69;
++	if (al3g && l3g == 0xd4) {
++		*addr = 0x6a;
++		snprintf(out, len, "L3GD20 at 0x6a (WHO_AM_I 0xd4, BB10's r3gd20)");
++		return Q20S_DRV_L3G;
++	}
++	if (!a00 && !a0f && !a3e) {
++		snprintf(out, len, "none answers at 0x69 or 0x6a");
++		return NULL;
++	}
++	if (a00 && (v00 & 0x7e) == 0x68) {
++		snprintf(out, len, "MPU-3050 at 0x69 (WHO_AM_I 0x%02x, awake: PWR_MGM 0x%02x)", v00, v3e);
++		return Q20S_DRV_MPU3050;
++	}
++	if (q20s_wake_rc == 0 && (q20s_wake_id & 0x7e) == 0x68) {
++		snprintf(out, len, "MPU-3050 at 0x69 (asleep, PWR_MGM 0x%02x; WHO_AM_I 0x%02x once woken as BB10 does)",
++			 q20s_wake_pwr, q20s_wake_id);
++		return Q20S_DRV_MPU3050;
++	}
++	if (a0f && (v0f == 0xd3 || v0f == 0xd4 || v0f == 0xd7)) {
++		snprintf(out, len, "ST %s at 0x69 (0x0f = 0x%02x)",
++			 v0f == 0xd3 ? "L3G4200D type" : v0f == 0xd4 ? "L3GD20" : "L3GD20H", v0f);
++		return Q20S_DRV_L3G;
++	}
++	if (a75 && (v75 == 0x68 || v75 == 0x70 || v75 == 0x71 || v75 == 0x73)) {
++		snprintf(out, len, "InvenSense MPU-6xxx/9xxx at 0x69 (0x75 = 0x%02x): no driver here", v75);
++		return NULL;
++	}
++	if (a00 && (v00 == 0x0f || v00 == 0xd1)) {
++		snprintf(out, len, "Bosch %s at 0x69 (0x00 = 0x%02x): no driver here",
++			 v00 == 0x0f ? "BMG160" : "BMI160", v00);
++		return NULL;
++	}
++	if (a00 && v00 == 0x00 && a3e && (v3e & 0x40)) {
++		if (q20s_wake_rc == 1)
++			snprintf(out, len, "MPU-3050 at 0x69 asleep, most likely (PWR_MGM 0x%02x SLEEP, WHO_AM_I 0x00 asleep): BB10 wakes it before reading WHO_AM_I",
++				 v3e);
++		else
++			snprintf(out, len, "unclear: PWR_MGM 0x%02x SLEEP but WHO_AM_I %s0x%02x once woken (%d)",
++				 v3e, q20s_wake_rc ? "-- " : "", q20s_wake_id, q20s_wake_rc);
++		/* "on": the MPU-3050 driver wakes it as BB10 does and checks WHO_AM_I itself. */
++		return q20s_wake_rc == 1 ? Q20S_DRV_MPU3050 : NULL;
++	}
++	snprintf(out, len, "unclear: 0x69 0x00=%s0x%02x 0x0f=%s0x%02x 0x3e=%s0x%02x 0x75=%s0x%02x",
++		 a00 ? "" : "--", v00, a0f ? "" : "--", v0f, a3e ? "" : "--", v3e,
++		 a75 ? "" : "--", v75);
++	return NULL;
++}
++
++/*
++ * probe,wake: BB10's own identification of the MPU-3050 (mpu3050_init), the
++ * one write of probe mode.  Only when PWR_MGM has SLEEP set; PWR_MGM is put
++ * back to the value found.
++ */
++static void q20s_gyro_wake(void)
++{
++	u8 pwr = 0, id = 0, reg[2];
++	struct i2c_msg w = { .addr = 0x69, .len = 2, .buf = reg };
++	int rc;
++
++	rc = q20s_read_reg(0x69, 0x3e, &pwr);
++	if (rc || !(pwr & 0x40)) {
++		q20s_wake_rc = rc ? rc : -EALREADY;
++		pr_info("q20: sensors: wake: 0x69 PWR_MGM %s0x%02x: %s\n", rc ? "-- " : "",
++			rc ? 0 : pwr, rc ? "no answer" : "not asleep, nothing written");
++		return;
++	}
++	q20s_wake_pwr = pwr;
++	reg[0] = 0x3e;
++	reg[1] = 0x00;
++	rc = i2c_transfer(q20s_adap, &w, 1) == 1 ? 0 : -EIO;
++	if (!rc) {
++		msleep(101);
++		rc = q20s_read_reg(0x69, 0x00, &id);
++		reg[1] = pwr;			/* back to sleep as found */
++		if (i2c_transfer(q20s_adap, &w, 1) != 1)
++			pr_err("q20: sensors: wake: 0x69 PWR_MGM not put back to 0x%02x\n", pwr);
++	}
++	q20s_wake_rc = rc;
++	q20s_wake_id = id;
++	pr_info("q20: sensors: wake: 0x69 PWR_MGM 0x%02x -> 0x00, 101 ms, WHO_AM_I %s0x%02x, PWR_MGM back to 0x%02x\n",
++		pwr, rc ? "-- " : "", id, pwr);
++}
++
+ /* "LIS3DSH", "MPU-3050 or L3GD20?" ... per kind, for the log and /proc. */
+ static void q20s_verdict(int kind, char *out, size_t len)
+ {
+ 	int i, n = 0, other = 0;
+ 	const char *name = NULL;
++	unsigned short addr;
+ 
++	if (kind == Q20S_GYRO) {
++		q20s_gyro_ident(out, len, &addr);
++		return;
++	}
+ 	for (i = 0; i < ARRAY_SIZE(q20s_chips); i++) {
+ 		if (q20s_chips[i].kind != kind)
+ 			continue;
+@@ -586,7 +776,7 @@ static noinline void __init q20s_hall_init(void)
+ 
+ static int q20s_proc_show(struct seq_file *m, void *v)
+ {
+-	char verdict[48];
++	char verdict[160];
+ 	int i, k;
+ 
+ 	mutex_lock(&q20s_lock);
+@@ -598,7 +788,11 @@ static int q20s_proc_show(struct seq_file *m, void *v)
+ 	for (i = 0; i < ARRAY_SIZE(q20s_chips); i++) {
+ 		const struct q20s_chip *c = &q20s_chips[i];
+ 
+-		if (q20s_res[i].verdict == Q20S_NOT_READ || q20s_res[i].rc)
++		if (c->info && q20s_res[i].verdict != Q20S_NOT_READ && !q20s_res[i].rc)
++			seq_printf(m, "0x%02x %-9s %-16s reg 0x%02x = 0x%02x (identification)\n",
++				   c->addr, c->name, q20s_kinds[c->kind], c->reg,
++				   q20s_res[i].val);
++		else if (q20s_res[i].verdict == Q20S_NOT_READ || q20s_res[i].rc)
+ 			seq_printf(m, "0x%02x %-9s %-16s reg 0x%02x = --   %s (%d)\n",
+ 				   c->addr, c->name, q20s_kinds[c->kind], c->reg,
+ 				   q20s_verdicts[q20s_res[i].verdict],
+@@ -608,15 +802,24 @@ static int q20s_proc_show(struct seq_file *m, void *v)
+ 				   c->addr, c->name, q20s_kinds[c->kind], c->reg,
+ 				   q20s_res[i].val, q20s_verdicts[q20s_res[i].verdict]);
+ 	}
++	if (q20s_wake_rc != 1)
++		seq_printf(m, "wake: 0x69 PWR_MGM 0x%02x, WHO_AM_I %s0x%02x once woken (%d)\n",
++			   q20s_wake_pwr, q20s_wake_rc ? "-- " : "", q20s_wake_id, q20s_wake_rc);
+ 	seq_puts(m, "fitted:");
+ 	for (k = 0; k < Q20S_NKIND; k++) {
++		if (k == Q20S_GYRO)
++			continue;
+ 		q20s_verdict(k, verdict, sizeof(verdict));
+ 		seq_printf(m, " %s=%s", q20s_kinds[k], verdict);
+ 	}
+ 	seq_putc(m, '\n');
++	q20s_verdict(Q20S_GYRO, verdict, sizeof(verdict));
++	seq_printf(m, "gyroscope: %s\n", verdict);
+ 	mutex_unlock(&q20s_lock);
+ 	seq_printf(m, "hall: %s; level %d, SW_LID %d, changes %lu\n", q20s_hall_why,
+ 		   q20s_hall_last, q20s_hall_state, q20s_hall_changes);
++	if (q20s_drivers)
++		q20s_chips_show(m);
+ 	return 0;
+ }
+ 
+@@ -653,26 +856,79 @@ static const struct file_operations q20s_proc_fops = {
+ 	.release = single_release,
+ };
+ 
++/* "on": bind the chip drivers to what the probe found.  Mutex held. */
++static noinline void __init q20s_bind_chips(void)
++{
++	static const struct {
++		int kind, row;
++		const char *drv;
++		unsigned short addr;
++	} plain[] = {
++		{ Q20S_ACCEL, 0, Q20S_DRV_LIS3DSH, 0x1d },
++		{ Q20S_MAG, 3, Q20S_DRV_AMI306, 0x0e },
++		{ Q20S_LIGHT, 4, Q20S_DRV_RPR0400, 0x38 },
++	};
++	char why[160];
++	const char *drv;
++	unsigned short addr;
++	int i, rc;
++
++	rc = q20s_chips_register(&q20s_opts);
++	if (rc) {
++		pr_err("q20: sensors: chip drivers not registered (%d)\n", rc);
++		return;
++	}
++	for (i = 0; i < ARRAY_SIZE(plain); i++) {
++		if (q20s_skip[plain[i].kind]) {
++			pr_info("q20: sensors: %s left alone (%s)\n", q20s_kinds[plain[i].kind],
++				q20s_skip_words[plain[i].kind]);
++			continue;
++		}
++		if (q20s_res[plain[i].row].verdict != Q20S_MATCH)
++			continue;
++		rc = q20s_chips_add(q20s_adap, plain[i].drv, plain[i].addr);
++		if (rc)
++			pr_err("q20: sensors: %s at 0x%02x not bound (%d)\n", plain[i].drv,
++			       plain[i].addr, rc);
++	}
++	if (q20s_res[5].verdict == Q20S_ACK)
++		pr_warn("q20: sensors: ISL29028 answers at 0x44: this kernel has no driver for it\n");
++	drv = q20s_gyro_ident(why, sizeof(why), &addr);
++	if (q20s_skip[Q20S_GYRO]) {
++		pr_info("q20: sensors: gyroscope left alone (nogyro)\n");
++	} else if (drv) {
++		rc = q20s_chips_add(q20s_adap, drv, addr);
++		if (rc)
++			pr_err("q20: sensors: %s at 0x%02x not bound (%d): %s\n", drv, addr, rc, why);
++	} else {
++		pr_info("q20: sensors: no gyroscope driver bound: %s\n", why);
++	}
++}
++
+ /* late_initcall: after i2c-qup (subsys) and the input core. */
+ static int __init q20s_init(void)
+ {
+-	char verdict[48];
++	char verdict[160];
+ 	int k;
+ 
+ 	if (!machine_is_bb_classic())
+ 		return 0;
+ 	if (!q20s_on) {
+-		pr_info("q20: sensors: off (q20_sensors=probe to identify the sensor chips)\n");
++		pr_info("q20: sensors: off (q20_sensors=probe to identify the sensor chips, on for the drivers)\n");
+ 		return 0;
+ 	}
+ 	mutex_lock(&q20s_lock);
+ 	q20s_adap = q20s_bus_up();
+ 	if (q20s_adap) {
+ 		q20s_probe();
++		if (q20s_wake)
++			q20s_gyro_wake();
+ 		for (k = 0; k < Q20S_NKIND; k++) {
+ 			q20s_verdict(k, verdict, sizeof(verdict));
+ 			pr_info("q20: sensors: %s: %s\n", q20s_kinds[k], verdict);
+ 		}
++		if (q20s_drivers)
++			q20s_bind_chips();
+ 	}
+ 	mutex_unlock(&q20s_lock);
+ 	if (q20s_hall_on)
+diff --git a/arch/arm/mach-msm/board-q20-sensors.h b/arch/arm/mach-msm/board-q20-sensors.h
+new file mode 100644
+index 0000000..82d6ca9
+--- /dev/null
++++ b/arch/arm/mach-msm/board-q20-sensors.h
+@@ -0,0 +1,33 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): between the sensor bus (board-q20-sensors.c) and
++ * the sensor chip drivers (board-q20-sensor-chips.c).  CONFIG_Q20_SENSORS.
++ */
++#ifndef __ARCH_ARM_MACH_MSM_BOARD_Q20_SENSORS_H
++#define __ARCH_ARM_MACH_MSM_BOARD_Q20_SENSORS_H
++
++struct i2c_adapter;
++struct seq_file;
++
++/* i2c_board_info type names the chip driver binds to. */
++#define Q20S_DRV_LIS3DSH	"q20-lis3dsh"
++#define Q20S_DRV_MPU3050	"q20-mpu3050"
++#define Q20S_DRV_L3G		"q20-l3g"
++#define Q20S_DRV_AMI306		"q20-ami306"
++#define Q20S_DRV_RPR0400	"q20-rpr0400"
++
++/*
++ * From the command line: axis maps (ax=, gx=, mx=; NULL when not given) and
++ * proximity thresholds in raw PS counts (psn=, psf=; 0 when not given).
++ */
++struct q20s_opts {
++	const char *accel, *gyro, *mag;
++	unsigned int ps_near, ps_far;
++};
++
++int q20s_chips_register(const struct q20s_opts *opts);
++int q20s_chips_add(struct i2c_adapter *adap, const char *type, unsigned short addr);
++void q20s_chips_show(struct seq_file *m);
++
++#endif

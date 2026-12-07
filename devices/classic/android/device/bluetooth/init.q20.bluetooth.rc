@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): Bluetooth (BCM4334, HCI UART). Installed as /vendor/etc/init/init.q20.bluetooth.rc
+# In the image only with Q20_WITH_BLUETOOTH=true ("Bluetooth" in device.mk). A build without it does not have this file.
+#
+# Kernel side (board-q20-bt.c):
+#   UART     /dev/ttyHSL1 (msm_serial_hs_lite line=1, GSBI6)
+#   Power    rfkill "bcm4334", type bluetooth, blocked at boot. BT_EN = GPIO 80
+#   BT_WAKE  TLMM 38, held high by the kernel (libbt low-power mode off: LPM_SLEEP_MODE=0 in vnd_classic.txt)
+# The HAL (android.hardware.bluetooth@1.0-service) runs as user bluetooth, group bluetooth (the rc of that module).
+#
+
+on early-boot
+    # [Q20_BT_UART] HCI UART. The label (hci_attach_dev) is applied by bluetooth/sepolicy/file_contexts when ueventd creates the node.
+    chown bluetooth bluetooth /dev/ttyHSL1
+    chmod 0660 /dev/ttyHSL1
+    # rfkill: libbt finds the first N whose /sys/class/rfkill/rfkill<N>/type is "bluetooth" and writes 0/1 to its state
+    # (hardware/broadcom/libbt src/upio.c). type is readable as is (0444).
+    # bcm4334 is the only rfkill of this phone, hence rfkill0. If another rfkill appears, adjust the number.
+    # The label (sysfs_bluetooth_writable) is applied by ueventd through the /sys line of bluetooth/sepolicy/file_contexts.
+    chown bluetooth bluetooth /sys/class/rfkill/rfkill0/state
+    chmod 0660 /sys/class/rfkill/rfkill0/state
+
+on post-fs-data
+    # Sets up the Bluetooth address file (/data/vendor/bluetooth/bdaddr, ro.bt.bdaddr_path). The rules are at the top of q20-bt-addr.sh.
+    # Transitions automatically into the domain q20_bt_addr (bluetooth/sepolicy/q20_bluetooth.te). The value is not logged.
+    mkdir /data/vendor/bluetooth 0770 bluetooth bluetooth
+    exec - bluetooth bluetooth -- /vendor/bin/q20-bt-addr.sh

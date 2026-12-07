@@ -1,0 +1,948 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: pet the TrustZone watchdog in place of BB10's
+ bide
+
+BB10's integrity daemon registers with TrustZone at boot and then has to
+send a pet every 480 s; TrustZone resets the phone 577-600 s after the
+last one and the watchdog cannot be switched off.  After the handoff to
+Linux nobody sends them.
+
+Q20_TZ_WDT sends them from the kernel: token = SHA-256(LE32(counter) || H),
+written with the stock 0x44 byte command to the stock manager's own SCM
+buffer (mapped uncached; it is outside the kernel's memory) and followed
+by the stock smc (r0 = 1, r1 = a stack address, r2 = buffer, repeated while
+r0 == 1).  scm_call() is not used: its command has another header and
+lives at another address, and TrustZone has only been seen to accept the
+stock shape.  The loader's bare-metal payload pets this way on the device:
+r0 = 0, status 0, answer header c/c/1, and the phone
+outlives the old deadline.
+
+H, the counter and the buffer address come from the Q20Z block the loader
+leaves at park page + 0x400; q20_park=0x<pa> on the command line says
+where the page is.  The block is read in an arch_initcall, H is wiped from
+it there, and the first pet is sent as soon as SHA-256 is registered
+(device_initcall_sync), then one every 240 s from a timer pinned to CPU0.
+With q20_tz=off nothing is taken, but H is still wiped from the block.
+No block, a bad sum or a buffer outside QNX's low RAM: one line in the log
+and no pet.  The counter goes up before each smc and is never taken back,
+as in bide.  H and the tokens are never printed.
+
+Hidden for q20_defconfig like Q20_USB.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/Kconfig                     |  26 ++
+ arch/arm/mach-msm/Makefile                    |   2 +
+ arch/arm/mach-msm/board-q20-tzwdt.c           | 576 ++++++++++++++++++++++++++
+ arch/arm/mach-msm/include/mach/q20_tz_proto.h | 205 +++++++++
+ arch/arm/mach-msm/q20-tz-smc.S                |  54 +++
+ 5 files changed, 863 insertions(+)
+ create mode 100644 arch/arm/mach-msm/board-q20-tzwdt.c
+ create mode 100644 arch/arm/mach-msm/include/mach/q20_tz_proto.h
+ create mode 100644 arch/arm/mach-msm/q20-tz-smc.S
+
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index 9985b44..6da3ff2 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1148,6 +1148,32 @@ config Q20_WIFI
+ 	  Linux; the option refuses to build with MMC_MSM_SDC1_SUPPORT.
+ 	  Hidden while the q20_defconfig initramfs is built in, like Q20_USB.
+ 
++config Q20_TZ_WDT
++	bool "Q20: pet the TrustZone watchdog in place of BB10's bide"
++	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	select CRYPTO
++	select CRYPTO_SHA256
++	help
++	  BB10's integrity daemon (bide) has to send TrustZone a pet every
++	  480 s; without one the phone is reset 577-600 s after the last.
++	  The watchdog cannot be switched off.  With this option the kernel
++	  sends the pets: a SHA-256 token over a counter and this boot's
++	  secret, written to the stock SCM command buffer and followed by
++	  the stock smc, from a timer on CPU0, first when the driver starts
++	  and then every 240 s.
++
++	  The secret, the counter and the buffer address come from the
++	  "Q20Z" block the loader leaves 0x400 bytes into CPU1's
++	  park page; q20_park=0x<address> on the command line says where
++	  that page is.  Without the argument or without a valid block
++	  nothing is sent.  The secret is wiped from the block when it is
++	  read and is never printed.  q20_tz=off on the command line
++	  disables the pets; the secret is still wiped from the block.
++	  See arch/arm/mach-msm/board-q20-tzwdt.c.
++
++	  Nothing pets across a suspend: use it with Q20_STAY_AWAKE.
++	  Hidden while the q20_defconfig initramfs is built in, like Q20_USB.
++
+ endif
+ 
+ config MSM_STACKED_MEMORY
+diff --git a/arch/arm/mach-msm/Makefile b/arch/arm/mach-msm/Makefile
+index 4195c3b..e2f1ee3 100644
+--- a/arch/arm/mach-msm/Makefile
++++ b/arch/arm/mach-msm/Makefile
+@@ -339,6 +339,8 @@ obj-$(CONFIG_Q20_STAY_AWAKE) += board-q20-awake.o
+ obj-$(CONFIG_Q20_TFT_WDT) += board-q20-tft.o
+ obj-$(CONFIG_Q20_TLMM) += board-q20-tlmm.o
+ obj-$(CONFIG_Q20_WIFI) += board-q20-wifi.o
++obj-$(CONFIG_Q20_TZ_WDT) += board-q20-tzwdt.o q20-tz-smc.o
++AFLAGS_q20-tz-smc.o :=$(call as-instr,.arch_extension sec,-DREQUIRES_SEC=1)
+ 
+ CFLAGS_msm_vibrator.o += -Idrivers/staging/android
+ CFLAGS_board-9615.o += -Idrivers/usb/gadget
+diff --git a/arch/arm/mach-msm/board-q20-tzwdt.c b/arch/arm/mach-msm/board-q20-tzwdt.c
+new file mode 100644
+index 0000000..28ec9b6
+--- /dev/null
++++ b/arch/arm/mach-msm/board-q20-tzwdt.c
+@@ -0,0 +1,576 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): petting the TrustZone watchdog
++ * (CONFIG_Q20_TZ_WDT).
++ *
++ * BB10's integrity daemon (bide) registers with TrustZone at boot and from
++ * then on has to send a "pet" every 480 s.  If the pets stop, TrustZone
++ * resets the phone 577-600 s after the last one (seen on the device).  The
++ * watchdog cannot be switched off.  After the handoff to Linux bide is
++ * gone, so this driver sends the pets in its place:
++ *
++ *   token   = SHA-256( LE32(counter) || H ), counter one more for each pet
++ *   command = the 0x44 bytes the stock manager writes to its shared buffer,
++ *             in that same buffer, followed by its smc (q20-tz-smc.S)
++ *
++ * H, the counter and the address of the stock buffer are this boot's state
++ * of bide.  The loader leaves them in the "Q20Z" block, 0x400 bytes into
++ * CPU1's park page, and the kernel is told where that page is with
++ * q20_park=0x<physical address> on the command line.  The formats are in
++ * mach/q20_tz_proto.h.  TrustZone accepts a pet made this way by bare-metal
++ * code (the loader's payload) and moves its deadline.
++ *
++ * What this file touches:
++ *   park page    read 0x80 bytes at +0x400; if the magic is there, zero the
++ *                32 bytes of H at +0x420.  Nothing else in the page.
++ *   stock buffer the first 0x44 bytes of the page the block names, except
++ *                the two words TrustZone writes (+0x18, +0x1C).
++ * Both are outside the kernel's memory banks and are reached with ioremap(),
++ * i.e. uncached, like the stock manager's PROT_NOCACHE mapping: no cache
++ * maintenance is needed or done.  scm_call() is not used: it would build
++ * the command in a buffer of its own with another header (len 0x24,
++ * resp_hdr_offset 0x18), and TrustZone has only ever been seen to accept
++ * the stock shape at the stock address.
++ *
++ * When and where:
++ *   arch_initcall         read the block, take H and the counter into
++ *                         kernel memory, wipe H in the block, map the buffer
++ *   device_initcall_sync  (SHA-256 is registered by then) first pet at once,
++ *                         then one every 240 s
++ * Every pet is sent from one timer, in softirq context on CPU0 with
++ * interrupts enabled: the stock manager is bound to CPU0, and TrustZone
++ * answers "interrupted" (r0 = 1) when it wants the normal world to take an
++ * interrupt first.  The timer does not depend on a work queue or on any
++ * thread being scheduled, like the AP watchdog pet in board-q20.c.
++ *
++ * Schedule: 240 s is less than half of the deadline, so one pet may fail or
++ * come late and the next still arrives in time.  If the next regular pet
++ * would come more than 540 s after the last accepted one, it is sent at
++ * 540 s instead, and after that every 10 s.
++ *
++ * Counter: as in bide, it is incremented before the pet is sent and never
++ * taken back, whatever the answer (bide adds one, then computes the
++ * token, then kicks; a failed kick is only reported and the next pet
++ * uses the next value).  One case differs on purpose: when no smc was
++ * issued at all (SHA-256 failed, or the command did not read back from the
++ * buffer) the counter stays.  bide has already incremented when its hash
++ * call fails and is then one ahead of TrustZone, which never saw that
++ * value; there is nothing in that to copy.
++ *
++ * Nothing pets across a suspend: use with CONFIG_Q20_STAY_AWAKE, which
++ * refuses suspend.  Nothing is done on reboot or panic: there is nothing to
++ * hand back, the watchdog keeps running and the next BB10 boot registers
++ * again.
++ *
++ * H and the tokens are never printed and are not in sysfs.
++ *
++ * Kernel command line:
++ *   q20_park=0x<pa>      CPU1's park page (the loader checks it against its
++ *                        own --park-base)
++ *   q20_tz=pet           (default) as above
++ *   q20_tz=off           pet nothing and take nothing; with q20_park= H is
++ *                        still wiped from the block (only its magic is read)
++ *   q20_tz_period=<s>    10..480, default 240
++ *
++ * Run time: /sys/devices/platform/q20-tz-wdt/stats (read only).
++ */
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/module.h>
++#include <linux/platform_device.h>
++#include <linux/timer.h>
++#include <linux/jiffies.h>
++#include <linux/smp.h>
++#include <linux/string.h>
++#include <linux/slab.h>
++#include <linux/err.h>
++#include <linux/io.h>
++#include <linux/mm.h>
++#include <crypto/hash.h>
++
++#include <asm/memory.h>
++#include <asm/mach-types.h>
++
++#include <mach/q20_tz_proto.h>
++
++asmlinkage u32 q20_tz_smc(u32 cmd_pa, u32 most, u32 *used);
++
++#define Q20_TZ_PERIOD_S		240	/* default; the stock period is 480 */
++#define Q20_TZ_PERIOD_MIN_S	10
++#define Q20_TZ_PERIOD_MAX_S	480
++#define Q20_TZ_LATEST_S		540	/* resets seen from 577 s after a pet */
++#define Q20_TZ_RETRY_S		10	/* spacing once Q20_TZ_LATEST_S is over */
++#define Q20_TZ_SMC_MOST		4096	/* smc instructions for one pet */
++
++/* The free tail of BB10's preservedmem: where the loader's pages are. */
++#ifdef CONFIG_Q20_TRACE_WINDOW_START
++#define Q20_TZ_PARK_LO		CONFIG_Q20_TRACE_WINDOW_START
++#define Q20_TZ_PARK_END		CONFIG_Q20_TRACE_WINDOW_END
++#else
++#define Q20_TZ_PARK_LO		0xBFEFB000
++#define Q20_TZ_PARK_END		0xBFFF7000
++#endif
++
++/*
++ * QNX system RAM below the Linux banks: where the stock manager's buffer can
++ * be (0x81ed0000 on the device).  The same windows the loader and the
++ * payload use.
++ */
++static const struct {
++	u32 lo, last;
++} q20_tz_buf_windows[] = {
++	{ 0x81CC5000, 0x86432FFF },
++	{ 0x8EC00000, 0x8F6FFFFF },
++	{ 0x8F800000, 0x8FAFFFFF },
++};
++
++enum {
++	Q20_TZ_OFF,		/* q20_tz=off */
++	Q20_TZ_NO_PARK,		/* no usable q20_park= */
++	Q20_TZ_NO_BLOCK,	/* no valid Q20Z block */
++	Q20_TZ_BAD_BUF,		/* the block names a buffer this driver refuses */
++	Q20_TZ_NO_SHA,		/* no SHA-256, or it failed its test vector */
++	Q20_TZ_READY,		/* block taken, buffer mapped, waiting for SHA-256 */
++	Q20_TZ_PETTING,
++};
++
++static const char * const q20_tz_state_names[] = {
++	"off", "no-park", "no-block", "bad-buffer", "no-sha256", "ready",
++	"petting",
++};
++
++static int q20_tz_state = Q20_TZ_NO_PARK;
++static bool q20_tz_enabled = true;
++static unsigned long q20_tz_park_pa;
++static bool q20_tz_park_given;
++static unsigned int q20_tz_period_s = Q20_TZ_PERIOD_S;
++
++static struct q20z_block q20_tz_blk;		/* h[] is the secret-ish part */
++static u32 q20_tz_counter;			/* the last value used */
++static void __iomem *q20_tz_buf;		/* one page at blk.tzbuf_pa */
++static struct shash_desc *q20_tz_desc;
++static struct timer_list q20_tz_timer;
++
++static unsigned long q20_tz_pets;		/* smc issued */
++static unsigned long q20_tz_ok;
++static unsigned long q20_tz_failed;		/* smc issued, not accepted */
++static unsigned long q20_tz_skipped;		/* no smc: trouble before it */
++static unsigned long q20_tz_last_ok;		/* jiffies; stock's at first */
++static unsigned long q20_tz_next;		/* jiffies */
++static u32 q20_tz_last_r0, q20_tz_last_status, q20_tz_last_value;
++static u32 q20_tz_last_hdr[3], q20_tz_last_tries;
++
++static int __init q20_tz_setup(char *p)
++{
++	if (!p)
++		return -EINVAL;
++	if (!strcmp(p, "off"))
++		q20_tz_enabled = false;
++	else if (!strcmp(p, "pet"))
++		q20_tz_enabled = true;
++	else
++		return -EINVAL;
++	return 0;
++}
++early_param("q20_tz", q20_tz_setup);
++
++static int __init q20_tz_park_setup(char *p)
++{
++	if (!p || kstrtoul(p, 0, &q20_tz_park_pa))
++		return -EINVAL;
++	q20_tz_park_given = true;
++	return 0;
++}
++early_param("q20_park", q20_tz_park_setup);
++
++static int __init q20_tz_period_setup(char *p)
++{
++	unsigned int s;
++
++	if (!p || kstrtouint(p, 0, &s) || s < Q20_TZ_PERIOD_MIN_S ||
++	    s > Q20_TZ_PERIOD_MAX_S)
++		return -EINVAL;
++	q20_tz_period_s = s;
++	return 0;
++}
++early_param("q20_tz_period", q20_tz_period_setup);
++
++/* A page that is not memory the kernel was given. */
++static bool q20_tz_outside_ram(unsigned long pa)
++{
++	return !(pa & ~PAGE_MASK) && !pfn_valid(__phys_to_pfn(pa));
++}
++
++static bool q20_tz_buf_ok(u32 pa)
++{
++	int i;
++
++	if (!q20_tz_outside_ram(pa))
++		return false;
++	for (i = 0; i < ARRAY_SIZE(q20_tz_buf_windows); i++)
++		if (pa >= q20_tz_buf_windows[i].lo &&
++		    pa + PAGE_SIZE - 1 <= q20_tz_buf_windows[i].last)
++			return true;
++	return false;
++}
++
++/* ------------------------------------------------------------------ */
++/* one pet                                                             */
++/* ------------------------------------------------------------------ */
++
++/* memset() that the compiler may not drop as a store to a dying object. */
++static noinline void q20_tz_wipe(void *p, size_t n)
++{
++	memset(p, 0, n);
++	asm volatile("" : : "r" (p) : "memory");
++}
++
++static int q20_tz_sha256(const u8 *data, unsigned int len, u8 *out)
++{
++	return crypto_shash_digest(q20_tz_desc, data, len, out);
++}
++
++/* Timer (softirq) context on CPU0. */
++static void q20_tz_pet(void)
++{
++	u8 in[Q20_TZ_TOKEN_IN_BYTES], token[Q20_TZ_TOKEN_BYTES];
++	u32 pa = q20_tz_blk.tzbuf_pa, counter = q20_tz_counter + 1;
++	u32 off, val, r0, used = 0, status, bad = 0;
++	unsigned int i;
++	int ret;
++	bool ok;
++
++	q20_tz_token_input(in, counter, q20_tz_blk.h);
++	ret = q20_tz_sha256(in, sizeof(in), token);
++	q20_tz_wipe(in, sizeof(in));
++	if (ret) {
++		q20_tz_skipped++;
++		pr_err("q20: tz: SHA-256 failed (%d): no pet sent, counter stays 0x%08x\n",
++		       ret, q20_tz_counter);
++		return;
++	}
++
++	for (i = 0; q20_tz_cmd_step(i, pa, token, &off, &val); i++)
++		writel_relaxed(val, q20_tz_buf + off);
++	for (i = 0; q20_tz_cmd_step(i, pa, token, &off, &val); i++)
++		bad |= readl_relaxed(q20_tz_buf + off) ^ val;
++	q20_tz_wipe(token, sizeof(token));
++	if (bad) {
++		q20_tz_skipped++;
++		pr_err("q20: tz: the command does not read back from 0x%08x: no pet sent, counter stays 0x%08x\n",
++		       pa, q20_tz_counter);
++		return;
++	}
++
++	/* From here the pet counts as sent, as in bide. */
++	q20_tz_counter = counter;
++	q20_tz_pets++;
++	mb();
++	r0 = q20_tz_smc(pa, Q20_TZ_SMC_MOST, &used);
++
++	for (i = 0; i < 3; i++)
++		q20_tz_last_hdr[i] = readl_relaxed(q20_tz_buf + 4 * i);
++	status = readl_relaxed(q20_tz_buf + Q20_TZ_BUF_STATUS);
++	q20_tz_last_value = readl_relaxed(q20_tz_buf + Q20_TZ_BUF_VALUE);
++	q20_tz_last_r0 = r0;
++	q20_tz_last_status = status;
++	q20_tz_last_tries = used;
++
++	ok = !r0 && !status && q20_tz_last_hdr[0] == Q20_TZ_RESP_W0 &&
++	     q20_tz_last_hdr[1] == Q20_TZ_RESP_W1 &&
++	     q20_tz_last_hdr[2] == Q20_TZ_RESP_W2;
++	if (ok) {
++		q20_tz_ok++;
++		q20_tz_last_ok = jiffies;
++		pr_info("q20: tz: pet %lu counter=0x%08x r0=%d status=%d hdr=%x/%x/%x smc=%u ok\n",
++			q20_tz_pets, counter, (int)r0, (int)status,
++			q20_tz_last_hdr[0], q20_tz_last_hdr[1],
++			q20_tz_last_hdr[2], used);
++	} else {
++		q20_tz_failed++;
++		pr_emerg("q20: tz: pet %lu counter=0x%08x r0=%d status=%d hdr=%x/%x/%x smc=%u NOT ACCEPTED (%s); %lu s since the last accepted pet\n",
++			 q20_tz_pets, counter, (int)r0, (int)status,
++			 q20_tz_last_hdr[0], q20_tz_last_hdr[1],
++			 q20_tz_last_hdr[2], used,
++			 r0 == 1 ? "still \"interrupted\" at the smc limit" :
++			 r0 ? "r0" : status ? "status" : "answer header",
++			 (jiffies - q20_tz_last_ok) / HZ);
++	}
++}
++
++static void q20_tz_timer_fn(unsigned long data)
++{
++	unsigned long now, next, latest;
++
++	if (WARN_ON_ONCE(smp_processor_id() != 0)) {
++		/* Not CPU0: send nothing from here, go back there. */
++		q20_tz_timer.expires = jiffies + 1;
++		add_timer_on(&q20_tz_timer, 0);
++		return;
++	}
++
++	q20_tz_pet();
++
++	now = jiffies;
++	next = now + q20_tz_period_s * HZ;
++	latest = q20_tz_last_ok + Q20_TZ_LATEST_S * HZ;
++	if (time_after(next, latest)) {
++		next = now + Q20_TZ_RETRY_S * HZ;
++		if (time_after(latest, next))
++			next = latest;
++	}
++	q20_tz_next = next;
++	mod_timer_pinned(&q20_tz_timer, next);
++}
++
++/* ------------------------------------------------------------------ */
++/* sysfs                                                               */
++/* ------------------------------------------------------------------ */
++static ssize_t q20_tz_stats_show(struct device *dev,
++				 struct device_attribute *attr, char *buf)
++{
++	unsigned long now = jiffies;
++	ssize_t n;
++
++	n = scnprintf(buf, PAGE_SIZE, "state=%s period_s=%u",
++		      q20_tz_state_names[q20_tz_state], q20_tz_period_s);
++	if (q20_tz_state < Q20_TZ_READY)
++		goto out;
++	n += scnprintf(buf + n, PAGE_SIZE - n,
++		       " pets=%lu ok=%lu failed=%lu skipped=%lu counter=0x%08x since_ok_s=%lu",
++		       q20_tz_pets, q20_tz_ok, q20_tz_failed, q20_tz_skipped,
++		       q20_tz_counter, (now - q20_tz_last_ok) / HZ);
++	if (q20_tz_state == Q20_TZ_PETTING)
++		n += scnprintf(buf + n, PAGE_SIZE - n, " next_s=%ld",
++			       (long)(q20_tz_next - now) / HZ);
++	if (q20_tz_pets)
++		n += scnprintf(buf + n, PAGE_SIZE - n,
++			       " last: r0=%d status=%d hdr=%x/%x/%x value=0x%08x smc=%u",
++			       (int)q20_tz_last_r0, (int)q20_tz_last_status,
++			       q20_tz_last_hdr[0], q20_tz_last_hdr[1],
++			       q20_tz_last_hdr[2], q20_tz_last_value,
++			       q20_tz_last_tries);
++	n += scnprintf(buf + n, PAGE_SIZE - n, " tzbuf=0x%08x park=0x%08lx",
++		       q20_tz_blk.tzbuf_pa, q20_tz_park_pa);
++out:
++	n += scnprintf(buf + n, PAGE_SIZE - n, "\n");
++	return n;
++}
++static DEVICE_ATTR(stats, S_IRUGO, q20_tz_stats_show, NULL);
++
++/* ------------------------------------------------------------------ */
++/* init                                                                */
++/* ------------------------------------------------------------------ */
++static const char *q20_tz_block_error(int err)
++{
++	switch (err) {
++	case Q20Z_E_EMPTY:	return "it is all zero (the loader had no bide state)";
++	case Q20Z_E_MAGIC:	return "no Q20Z magic";
++	case Q20Z_E_VERSION:	return "unknown version";
++	case Q20Z_E_SUM:	return "the sum does not match (H already wiped, or damage)";
++	case Q20Z_E_NSUM:	return "the complement of the sum does not match";
++	case Q20Z_E_TAIL:	return "it is not zero behind the sums";
++	}
++	return "?";
++}
++
++/*
++ * Take the block out of the park page.  Run as early as ioremap() and the
++ * log allow, so that H stays in the page (which survives a reset) as
++ * briefly as possible.
++ */
++static int __init q20_tz_block_init(void)
++{
++	static const char never[] __initconst =
++		"the TrustZone watchdog is NOT petted (it resets the phone about 580 s after the last stock pet)";
++	void __iomem *park;
++	u8 raw[Q20Z_BYTES];
++	u32 stock_age_ms, w[5];
++	int err, i, left = 0;
++
++	if (!machine_is_bb_classic())
++		return 0;
++	if (!q20_tz_enabled)
++		q20_tz_state = Q20_TZ_OFF;
++	if (!q20_tz_park_given) {
++		if (q20_tz_enabled)
++			pr_warn("q20: tz: no q20_park= on the command line: %s\n",
++				never);
++		else
++			pr_info("q20: tz: disabled on the command line, and no q20_park=: nothing read, nothing wiped: %s\n",
++				never);
++		return 0;
++	}
++	if (q20_tz_park_pa < Q20_TZ_PARK_LO ||
++	    q20_tz_park_pa + PAGE_SIZE > Q20_TZ_PARK_END ||
++	    !q20_tz_outside_ram(q20_tz_park_pa)) {
++		pr_err("q20: tz: q20_park=0x%08lx is not a page of 0x%08x-0x%08x outside the kernel's memory: %s\n",
++		       q20_tz_park_pa, Q20_TZ_PARK_LO, Q20_TZ_PARK_END - 1, never);
++		return 0;
++	}
++
++	park = ioremap(q20_tz_park_pa, PAGE_SIZE);
++	if (!park) {
++		pr_err("q20: tz: cannot map the park page 0x%08lx: %s\n",
++		       q20_tz_park_pa, never);
++		return 0;
++	}
++	if (!q20_tz_enabled) {
++		/*
++		 * q20_tz=off: H is not taken, but it does not stay in the
++		 * park page either.  Only the magic word is read.
++		 */
++		bool magic = readl(park + Q20Z_OFFSET + Q20Z_O_MAGIC) ==
++			     Q20Z_MAGIC;
++
++		if (magic) {
++			memset_io(park + Q20Z_OFFSET + Q20Z_O_H, 0,
++				  Q20Z_H_BYTES);
++			mb();
++			for (i = 0; i < Q20Z_H_BYTES; i++)
++				left |= readb(park + Q20Z_OFFSET + Q20Z_O_H + i);
++		}
++		iounmap(park);
++		pr_info("q20: tz: disabled on the command line: %s; Q20Z block at 0x%08lx: %s\n",
++			never, q20_tz_park_pa + Q20Z_OFFSET,
++			!magic ? "no magic, nothing wiped" :
++			left ? "H did NOT read back as zero after the wipe" :
++			"H wiped without being read");
++		return 0;
++	}
++
++	memcpy_fromio(raw, park + Q20Z_OFFSET, sizeof(raw));
++	err = q20z_parse(raw, &q20_tz_blk);
++	if (q20z_get32(raw + Q20Z_O_MAGIC) == Q20Z_MAGIC) {
++		/* Whatever else is wrong with it, H does not stay there. */
++		memset_io(park + Q20Z_OFFSET + Q20Z_O_H, 0, Q20Z_H_BYTES);
++		mb();
++		for (i = 0; i < Q20Z_H_BYTES; i++)
++			left |= readb(park + Q20Z_OFFSET + Q20Z_O_H + i);
++	}
++	q20_tz_wipe(raw, sizeof(raw));
++	iounmap(park);
++
++	q20_tz_state = Q20_TZ_NO_BLOCK;
++	if (err != Q20Z_OK) {
++		pr_warn("q20: tz: no usable Q20Z block at 0x%08lx: %s: %s\n",
++			q20_tz_park_pa + Q20Z_OFFSET, q20_tz_block_error(err),
++			never);
++		return 0;
++	}
++	if (left)
++		pr_err("q20: tz: H did not read back as zero after the wipe of the block\n");
++
++	q20_tz_counter = q20_tz_blk.counter;
++	/* When the last stock pet was, as far as the block tells. */
++	stock_age_ms = Q20_TZ_PERIOD_MAX_S * 1000;
++	if (q20_tz_blk.period_ms &&
++	    q20_tz_blk.period_ms <= Q20_TZ_PERIOD_MAX_S * 1000 &&
++	    q20_tz_blk.left_ms <= q20_tz_blk.period_ms)
++		stock_age_ms = q20_tz_blk.period_ms - q20_tz_blk.left_ms;
++	q20_tz_last_ok = jiffies - msecs_to_jiffies(stock_age_ms);
++	pr_info("q20: tz: Q20Z block at 0x%08lx: counter=0x%08x tzbuf=0x%08x period=%u ms left=%u ms bide pid=%u; H taken%s\n",
++		q20_tz_park_pa + Q20Z_OFFSET, q20_tz_blk.counter,
++		q20_tz_blk.tzbuf_pa, q20_tz_blk.period_ms, q20_tz_blk.left_ms,
++		q20_tz_blk.pid, left ? "" : " and wiped from the block");
++
++	q20_tz_state = Q20_TZ_BAD_BUF;
++	if (!q20_tz_buf_ok(q20_tz_blk.tzbuf_pa)) {
++		pr_err("q20: tz: tzbuf 0x%08x is not a page of QNX's low system RAM outside the kernel's memory: %s\n",
++		       q20_tz_blk.tzbuf_pa, never);
++		goto forget;
++	}
++	q20_tz_buf = ioremap(q20_tz_blk.tzbuf_pa, PAGE_SIZE);
++	if (!q20_tz_buf) {
++		pr_err("q20: tz: cannot map tzbuf 0x%08x: %s\n",
++		       q20_tz_blk.tzbuf_pa, never);
++		goto forget;
++	}
++	for (i = 0; i < 4; i++)
++		w[i] = readl_relaxed(q20_tz_buf + 4 * i);
++	w[4] = readl_relaxed(q20_tz_buf + Q20_TZ_BUF_STATUS);
++	pr_info("q20: tz: stock buffer as found: hdr=%x/%x/%x id=%#x status=%#x%s\n",
++		w[0], w[1], w[2], w[3], w[4],
++		w[0] == Q20_TZ_RESP_W0 && w[1] == Q20_TZ_RESP_W1 &&
++		w[2] == Q20_TZ_RESP_W2 && w[3] == Q20_TZ_SCM_ID && !w[4] ?
++		" (the answer of an accepted pet)" :
++		" (NOT what an accepted stock pet leaves)");
++	q20_tz_state = Q20_TZ_READY;
++	return 0;
++
++forget:
++	memset(&q20_tz_blk.h, 0, sizeof(q20_tz_blk.h));
++	return 0;
++}
++arch_initcall(q20_tz_block_init);
++
++/* SHA-256("abc"), FIPS 180-2 appendix B.1 */
++static const u8 q20_tz_abc[32] __initconst = {
++	0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea,
++	0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23,
++	0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c,
++	0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad,
++};
++
++/* After the device initcalls: the SHA-256 implementations are registered. */
++static int __init q20_tz_start(void)
++{
++	static const char * const names[] = { "sha256-generic", "sha256" };
++	struct crypto_shash *tfm = ERR_PTR(-ENOENT);
++	struct platform_device *pdev;
++	u8 digest[32];
++	int i, ret;
++
++	if (!machine_is_bb_classic())
++		return 0;
++
++	pdev = platform_device_register_simple("q20-tz-wdt", -1, NULL, 0);
++	if (IS_ERR(pdev))
++		pr_err("q20: tz: sysfs device: %ld\n", PTR_ERR(pdev));
++	else if (device_create_file(&pdev->dev, &dev_attr_stats))
++		pr_err("q20: tz: sysfs stats file\n");
++
++	if (q20_tz_state != Q20_TZ_READY)
++		return 0;
++
++	q20_tz_state = Q20_TZ_NO_SHA;
++	for (i = 0; i < ARRAY_SIZE(names) && IS_ERR(tfm); i++)
++		tfm = crypto_alloc_shash(names[i], 0, 0);
++	if (IS_ERR(tfm)) {
++		pr_emerg("q20: tz: no SHA-256 (%ld): the TrustZone watchdog is NOT petted\n",
++			 PTR_ERR(tfm));
++		goto forget;
++	}
++	q20_tz_desc = kzalloc(sizeof(*q20_tz_desc) + crypto_shash_descsize(tfm),
++			      GFP_KERNEL);
++	if (!q20_tz_desc || crypto_shash_digestsize(tfm) != sizeof(digest)) {
++		pr_emerg("q20: tz: SHA-256 set-up failed: the TrustZone watchdog is NOT petted\n");
++		goto forget;
++	}
++	q20_tz_desc->tfm = tfm;
++	q20_tz_desc->flags = 0;
++	ret = q20_tz_sha256("abc", 3, digest);
++	if (ret || memcmp(digest, q20_tz_abc, sizeof(digest))) {
++		pr_emerg("q20: tz: %s fails the SHA-256 test vector (%d): the TrustZone watchdog is NOT petted\n",
++			 crypto_tfm_alg_driver_name(crypto_shash_tfm(tfm)), ret);
++		goto forget;
++	}
++
++	q20_tz_state = Q20_TZ_PETTING;
++	pr_info("q20: tz: petting on CPU0 every %u s with %s, first pet now (%lu s after the last stock pet by the block)\n",
++		q20_tz_period_s,
++		crypto_tfm_alg_driver_name(crypto_shash_tfm(tfm)),
++		(jiffies - q20_tz_last_ok) / HZ);
++	setup_timer(&q20_tz_timer, q20_tz_timer_fn, 0);
++	q20_tz_timer.expires = jiffies;
++	q20_tz_next = jiffies;
++	add_timer_on(&q20_tz_timer, 0);
++	return 0;
++
++forget:
++	/* Nothing will use H: do not keep it. */
++	memset(&q20_tz_blk.h, 0, sizeof(q20_tz_blk.h));
++	return 0;
++}
++device_initcall_sync(q20_tz_start);
+diff --git a/arch/arm/mach-msm/include/mach/q20_tz_proto.h b/arch/arm/mach-msm/include/mach/q20_tz_proto.h
+new file mode 100644
+index 0000000..ba933f2
+--- /dev/null
++++ b/arch/arm/mach-msm/include/mach/q20_tz_proto.h
+@@ -0,0 +1,205 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): the stock TrustZone watchdog pet, as data.
++ *
++ * Everything here is plain arithmetic on bytes, with no kernel interface in
++ * it, so that the same text is compiled into board-q20-tzwdt.c and into the
++ * host test, which compares it with the loader's own code and with the
++ * payload's.  The includer provides u8 and u32.
++ *
++ * 1. The "Q20Z" block: this boot's state of the stock watchdog client
++ *    (BB10's bide), left by the loader 0x400 bytes into CPU1's
++ *    park page.  Little-endian words:
++ *
++ *      +0x00  magic 0x5A303251 ("Q20Z")       +0x04  version 1
++ *      +0x08  counter: the last value the stock side used.  The first pet
++ *             from here is counter + 1
++ *      +0x0C  physical address of the stock SCM command buffer
++ *      +0x10  the stock pet period in ms       +0x14  ms that were left to
++ *             the next stock pet when the loader last looked
++ *      +0x18  pid of bide (for the log)        +0x1C  0
++ *      +0x20  H, 32 bytes
++ *      +0x40  sum of the sixteen words of [0, 0x40)     +0x44  ~sum
++ *      +0x48  zero up to 0x80
++ *
++ * 2. The token of a pet: SHA-256 over 36 bytes, the counter (little-endian,
++ *    already incremented) followed by H.
++ *
++ * 3. The command buffer of a pet, the 0x44 bytes the stock manager
++ *    (trustzone-msm8x60) writes to its shared buffer B before its smc:
++ *
++ *      B+0x00  0x18        B+0x04  0x10        B+0x08  0
++ *      B+0x0C  0x0003F840  (service 254, command 0x40)
++ *      B+0x10  physical address of B+0x18      B+0x14  0x2C
++ *      B+0x18  status, B+0x1C value: written by TrustZone, left as found
++ *      B+0x20  the token, 32 bytes             B+0x40  0x20
++ *
++ *    An accepted pet comes back with r0 = 0, B+0x18 = 0 and B+0x00..0x0B
++ *    rewritten to 0xC, 0xC, 1 (seen after the stock pets and after the
++ *    payload's pet on the device).
++ */
++#ifndef __MACH_Q20_TZ_PROTO_H
++#define __MACH_Q20_TZ_PROTO_H
++
++#define Q20Z_OFFSET		0x400	/* in the park page */
++#define Q20Z_BYTES		0x80
++#define Q20Z_MAGIC		0x5A303251
++#define Q20Z_VERSION		1
++#define Q20Z_O_MAGIC		0x00
++#define Q20Z_O_VERSION		0x04
++#define Q20Z_O_COUNTER		0x08
++#define Q20Z_O_BUF_PA		0x0C
++#define Q20Z_O_PERIOD_MS	0x10
++#define Q20Z_O_LEFT_MS		0x14
++#define Q20Z_O_PID		0x18
++#define Q20Z_O_H		0x20
++#define Q20Z_O_SUM		0x40
++#define Q20Z_O_NSUM		0x44
++#define Q20Z_H_BYTES		32
++
++enum {
++	Q20Z_OK,
++	Q20Z_E_EMPTY,		/* all of it is zero: the loader had no state */
++	Q20Z_E_MAGIC,
++	Q20Z_E_VERSION,
++	Q20Z_E_SUM,		/* +0x40 is not the sum (H wiped, or damage) */
++	Q20Z_E_NSUM,		/* +0x44 is not its complement */
++	Q20Z_E_TAIL,		/* something behind +0x48 */
++};
++
++struct q20z_block {
++	u32 counter;
++	u32 tzbuf_pa;
++	u32 period_ms;
++	u32 left_ms;
++	u32 pid;
++	u8 h[Q20Z_H_BYTES];
++};
++
++static inline u32 q20z_get32(const u8 *p)
++{
++	return (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24;
++}
++
++static inline void q20z_put32(u8 *p, u32 v)
++{
++	p[0] = v;
++	p[1] = v >> 8;
++	p[2] = v >> 16;
++	p[3] = v >> 24;
++}
++
++/* raw: Q20Z_BYTES copied out of the park page.  *out is written only for Q20Z_OK. */
++static inline int q20z_parse(const u8 *raw, struct q20z_block *out)
++{
++	u32 sum = 0, any = 0, i;
++
++	for (i = 0; i < Q20Z_BYTES; i++)
++		any |= raw[i];
++	if (!any)
++		return Q20Z_E_EMPTY;
++	if (q20z_get32(raw + Q20Z_O_MAGIC) != Q20Z_MAGIC)
++		return Q20Z_E_MAGIC;
++	if (q20z_get32(raw + Q20Z_O_VERSION) != Q20Z_VERSION)
++		return Q20Z_E_VERSION;
++	for (i = 0; i < Q20Z_O_SUM; i += 4)
++		sum += q20z_get32(raw + i);
++	if (q20z_get32(raw + Q20Z_O_SUM) != sum)
++		return Q20Z_E_SUM;
++	if (q20z_get32(raw + Q20Z_O_NSUM) != ~sum)
++		return Q20Z_E_NSUM;
++	for (i = Q20Z_O_NSUM + 4; i < Q20Z_BYTES; i++)
++		if (raw[i])
++			return Q20Z_E_TAIL;
++	out->counter = q20z_get32(raw + Q20Z_O_COUNTER);
++	out->tzbuf_pa = q20z_get32(raw + Q20Z_O_BUF_PA);
++	out->period_ms = q20z_get32(raw + Q20Z_O_PERIOD_MS);
++	out->left_ms = q20z_get32(raw + Q20Z_O_LEFT_MS);
++	out->pid = q20z_get32(raw + Q20Z_O_PID);
++	for (i = 0; i < Q20Z_H_BYTES; i++)
++		out->h[i] = raw[Q20Z_O_H + i];
++	return Q20Z_OK;
++}
++
++/* ---- token ---------------------------------------------------------- */
++#define Q20_TZ_TOKEN_BYTES	32
++#define Q20_TZ_TOKEN_IN_BYTES	(4 + Q20Z_H_BYTES)
++
++/* What is hashed for the pet that carries this counter value. */
++static inline void q20_tz_token_input(u8 in[Q20_TZ_TOKEN_IN_BYTES], u32 counter,
++				      const u8 h[Q20Z_H_BYTES])
++{
++	u32 i;
++
++	q20z_put32(in, counter);
++	for (i = 0; i < Q20Z_H_BYTES; i++)
++		in[4 + i] = h[i];
++}
++
++/* ---- command buffer -------------------------------------------------- */
++#define Q20_TZ_SCM_LEN		0x18
++#define Q20_TZ_SCM_BUF_OFF	0x10
++#define Q20_TZ_SCM_RESP_OFF	0
++#define Q20_TZ_SCM_ID		0x0003F840
++#define Q20_TZ_SCM_ARG_LEN	0x2C
++#define Q20_TZ_BUF_STATUS	0x18
++#define Q20_TZ_BUF_VALUE	0x1C
++#define Q20_TZ_BUF_TOKEN	0x20
++#define Q20_TZ_BUF_HLEN		0x40
++#define Q20_TZ_BUF_BYTES	0x44
++#define Q20_TZ_CMD_STEPS	15	/* word writes of one command */
++
++/* The accepted answer in B+0x00, +0x04, +0x08. */
++#define Q20_TZ_RESP_W0		0xC
++#define Q20_TZ_RESP_W1		0xC
++#define Q20_TZ_RESP_W2		1
++
++/*
++ * The word writes of one command, in the order the payload that petted on
++ * the device made them (token, its length, header, id, arguments).  Returns 0
++ * past the last one.  B+0x18 and B+0x1C are never written.
++ */
++static inline int q20_tz_cmd_step(unsigned int step, u32 buf_pa,
++				  const u8 token[Q20_TZ_TOKEN_BYTES],
++				  u32 *off, u32 *val)
++{
++	if (step < 8) {
++		*off = Q20_TZ_BUF_TOKEN + 4 * step;
++		*val = q20z_get32(token + 4 * step);
++		return 1;
++	}
++	switch (step) {
++	case 8:
++		*off = Q20_TZ_BUF_HLEN;
++		*val = Q20_TZ_TOKEN_BYTES;
++		return 1;
++	case 9:
++		*off = 0x00;
++		*val = Q20_TZ_SCM_LEN;
++		return 1;
++	case 10:
++		*off = 0x04;
++		*val = Q20_TZ_SCM_BUF_OFF;
++		return 1;
++	case 11:
++		*off = 0x08;
++		*val = Q20_TZ_SCM_RESP_OFF;
++		return 1;
++	case 12:
++		*off = 0x0C;
++		*val = Q20_TZ_SCM_ID;
++		return 1;
++	case 13:
++		*off = 0x10;
++		*val = buf_pa + Q20_TZ_BUF_STATUS;
++		return 1;
++	case 14:
++		*off = 0x14;
++		*val = Q20_TZ_SCM_ARG_LEN;
++		return 1;
++	}
++	return 0;
++}
++
++#endif
+diff --git a/arch/arm/mach-msm/q20-tz-smc.S b/arch/arm/mach-msm/q20-tz-smc.S
+new file mode 100644
+index 0000000..530ffaa
+--- /dev/null
++++ b/arch/arm/mach-msm/q20-tz-smc.S
+@@ -0,0 +1,54 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): the smc of the TrustZone watchdog pet
++ * (CONFIG_Q20_TZ_WDT, board-q20-tzwdt.c).
++ *
++ * u32 q20_tz_smc(u32 cmd_pa, u32 most, u32 *used)
++ *
++ * One SCM call the way the stock manager (BB10's trustzone-msm8x60) makes it
++ * and the way the loader's payload makes the pet that TrustZone accepts
++ * (payload_smc in the payload):
++ *
++ *	r0 = 1, r1 = an address on the stack, r2 = physical address of the
++ *	command buffer; BPIALL, isb, smc #0; again while r0 == 1; BPIALL.
++ *
++ * The instructions are those of payload_smc, one for one (a host test
++ * compares the two files).  r1 is what the kernel's own smc() (scm.c) calls
++ * the context id: an address on the caller's stack that identifies the call
++ * when it is resumed.  Like the stock stub and the payload this passes sp
++ * itself.  It is a virtual address here, as it is in BB10 and in scm.c.
++ *
++ * r0 == 1 means "interrupted, call again".  The stock loop has no bound; this
++ * one gives up after `most` smc instructions and returns the 1.  *used gets
++ * the number of smc instructions.  r4-r12 come back from the secure world
++ * unchanged (scm.c relies on the same and lists only r3 as clobbered).
++ */
++#include <linux/linkage.h>
++
++#ifdef REQUIRES_SEC
++	.arch_extension sec
++#endif
++
++	.text
++ENTRY(q20_tz_smc)
++	stmfd	sp!, {r4-r12, lr}
++	mov	r4, r1
++	mov	r5, r2
++	mov	r6, #0
++	mov	r2, r0
++	mov	r0, #1
++	mov	r1, sp
++	mcr	p15, 0, r0, c7, c5, 6		@ BPIALL
++	isb
++1:	add	r6, r6, #1
++	smc	#0
++	teq	r0, #1
++	bne	2f
++	cmp	r6, r4
++	blo	1b
++2:	mcr	p15, 0, r0, c7, c5, 6		@ BPIALL
++	str	r6, [r5]
++	ldmfd	sp!, {r4-r12, lr}
++	mov	pc, lr
++ENDPROC(q20_tz_smc)

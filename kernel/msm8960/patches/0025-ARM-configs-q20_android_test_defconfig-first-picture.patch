@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: configs: q20_android_test_defconfig: first picture on
+ the panel
+
+  + FB, FRAMEBUFFER_CONSOLE (fonts; fbcon=map:9 keeps the console off the
+    panel), Q20_FB
+
+Without q20_fb= on the command line it does nothing.  q20_defconfig and
+q20_android_defconfig are unchanged.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/configs/q20_android_test_defconfig | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm/configs/q20_android_test_defconfig b/arch/arm/configs/q20_android_test_defconfig
+index 7fc7653..1a0d6b5 100644
+--- a/arch/arm/configs/q20_android_test_defconfig
++++ b/arch/arm/configs/q20_android_test_defconfig
+@@ -376,7 +376,6 @@ CONFIG_POWER_SUPPLY=y
+ # CONFIG_MSM_ROTATOR is not set
+ # CONFIG_CPU_FREQ_MSM is not set
+ CONFIG_USB=y
+-# CONFIG_FB is not set
+ # CONFIG_SND_SOC is not set
+ # CONFIG_RT_GROUP_SCHED is not set
+ CONFIG_Q20_USB=y
+@@ -412,3 +411,6 @@ CONFIG_INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ CONFIG_DEVMEM=y
+ CONFIG_Q20_TZ_WDT=y
+ CONFIG_Q20_SD=y
++CONFIG_FB=y
++CONFIG_FRAMEBUFFER_CONSOLE=y
++CONFIG_Q20_FB=y

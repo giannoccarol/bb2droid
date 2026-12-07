@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] bcmdhd: software OOB option and run-time NVRAM path
+
+The Makefile hard-codes -DHW_OOB.  CONFIG_BCMDHD_SW_OOB leaves it out for
+boards whose NVRAM signals the host through a chip GPIO (sd_gpout=,
+sd_oobonly=1), such as the BlackBerry Classic.  The default is unchanged.
+
+nvram_path becomes writable through sysfs and is picked up in dhd_open()
+like firmware_path, so that another NVRAM file can be tried by taking the
+interface down and up instead of rebooting.
+
+BCMDHD_SW_OOB depends on BCMDHD, which depends on MMC: the option does
+not exist for q20_defconfig.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ drivers/net/wireless/bcmdhd/Kconfig     | 14 ++++++++++++++
+ drivers/net/wireless/bcmdhd/Makefile    |  6 +++++-
+ drivers/net/wireless/bcmdhd/dhd_linux.c | 10 +++++++++-
+ 3 files changed, 28 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/net/wireless/bcmdhd/Kconfig b/drivers/net/wireless/bcmdhd/Kconfig
+index 9c633e6..dc9060f 100644
+--- a/drivers/net/wireless/bcmdhd/Kconfig
++++ b/drivers/net/wireless/bcmdhd/Kconfig
+@@ -39,6 +39,20 @@ config BCMDHD_WEXT
+ 	help
+ 	  Enables WEXT support
+ 
++config BCMDHD_SW_OOB
++	bool "Out-of-band interrupt driven by the firmware (no HW_OOB)"
++	depends on BCMDHD
++	default n
++	---help---
++	  The driver is built with -DOOB_INTR_ONLY -DHW_OOB: the SDIO core of
++	  the chip drives the host wake line (CCCR SEPINT, level triggered).
++
++	  Say Y for boards whose NVRAM routes the interrupt through a chip
++	  GPIO instead (sd_gpout=, sd_gpval=, sd_oobonly=1).  HW_OOB is then
++	  left out, the driver asks the firmware for OOB signalling through
++	  the SDPCM mailbox and re-reads the interrupt status after it
++	  re-enables the line, so an edge triggered host interrupt works.
++
+ config DHD_USE_STATIC_BUF
+ 	bool "Enable memory preallocation"
+ 	depends on BCMDHD
+diff --git a/drivers/net/wireless/bcmdhd/Makefile b/drivers/net/wireless/bcmdhd/Makefile
+index cf7d7ef..dff1671 100644
+--- a/drivers/net/wireless/bcmdhd/Makefile
++++ b/drivers/net/wireless/bcmdhd/Makefile
+@@ -9,7 +9,7 @@ DHDCFLAGS = -Wall -Wstrict-prototypes -Dlinux -DBCMDRIVER                     \
+ 	-DBCMDONGLEHOST -DUNRELEASEDCHIP -DBCMDMA32 -DBCMFILEIMAGE            \
+ 	-DDHDTHREAD -DDHD_DEBUG -DSDTEST -DBDC                                \
+ 	-DDHD_BCMEVENTS -DSHOW_EVENTS -DPROP_TXSTATUS -DBCMDBG                \
+-	-DCUSTOMER_HW2 -DOOB_INTR_ONLY -DHW_OOB                               \
++	-DCUSTOMER_HW2 -DOOB_INTR_ONLY                                        \
+ 	-DMMC_SDIO_ABORT -DBCMSDIO -DBCMLXSDMMC -DBCMPLATFORM_BUS -DWLP2P     \
+ 	-DWIFI_ACT_FRAME -DARP_OFFLOAD_SUPPORT                                \
+ 	-DKEEP_ALIVE -DGET_CUSTOM_MAC_ENABLE -DPKT_FILTER_SUPPORT             \
+@@ -23,6 +23,10 @@ DHDCFLAGS = -Wall -Wstrict-prototypes -Dlinux -DBCMDRIVER                     \
+ 	-Idrivers/net/wireless/bcmdhd -Idrivers/net/wireless/bcmdhd/include   \
+ 	-Idrivers/net/wireless/bcmdhd/common/include
+ 
++ifeq ($(CONFIG_BCMDHD_SW_OOB),)
++DHDCFLAGS += -DHW_OOB
++endif
++
+ DHDOFILES = aiutils.o bcmsdh_sdmmc_linux.o dhd_linux.o siutils.o bcmutils.o   \
+ 	dhd_linux_sched.o dhd_sdio.o bcmwifi_channels.o bcmevent.o hndpmu.o   \
+ 	bcmsdh.o dhd_cdc.o bcmsdh_linux.o dhd_common.o dhd_wlfc.o dhd_ip.o    \
+diff --git a/drivers/net/wireless/bcmdhd/dhd_linux.c b/drivers/net/wireless/bcmdhd/dhd_linux.c
+index 19850d4..66641fd 100644
+--- a/drivers/net/wireless/bcmdhd/dhd_linux.c
++++ b/drivers/net/wireless/bcmdhd/dhd_linux.c
+@@ -400,7 +400,7 @@ module_param(dhd_arp_mode, uint, 0);
+ module_param(disable_proptx, int, 0644);
+ /* load firmware and/or nvram values from the filesystem */
+ module_param_string(firmware_path, firmware_path, MOD_PARAM_PATHLEN, 0660);
+-module_param_string(nvram_path, nvram_path, MOD_PARAM_PATHLEN, 0);
++module_param_string(nvram_path, nvram_path, MOD_PARAM_PATHLEN, 0660);
+ 
+ /* Watchdog interval */
+ 
+@@ -2902,6 +2902,14 @@ dhd_open(struct net_device *net)
+ 		strncpy(fw_path, firmware_path, sizeof(fw_path)-1);
+ 		firmware_path[0] = '\0';
+ 	}
++	/* Same for the NVRAM path, so that it can be changed without a reboot */
++	if (strlen(nvram_path) != 0) {
++		if (nvram_path[strlen(nvram_path)-1] == '\n')
++			nvram_path[strlen(nvram_path)-1] = '\0';
++		bzero(nv_path, MOD_PARAM_PATHLEN);
++		strncpy(nv_path, nvram_path, sizeof(nv_path)-1);
++		nvram_path[0] = '\0';
++	}
+ 
+ 
+ 

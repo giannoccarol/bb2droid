@@ -1,0 +1,575 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: Wi-Fi off unless asked for, record of the
+ state found, request log
+
+q20_wifi= now has to say on (or debug) before anything is registered.  With
+off, with no argument and with anything else nothing is read and nothing
+is written: SDCC4, its clocks and TLMM 79, 42 and 83-88 stay as BB10 left
+them, and bcmdhd finds no platform device.
+
+With q20_wifi=on, before the first write: the configuration and level of
+WL_REG_ON, the host wake line and the six SDC4 pins, the direct-connect
+slot BB10 used for the host wake line, the SDC4 clock registers and, when
+both SDC4 clocks happen to run, MCI_POWER, MCI_CLK, MCI_STATUS and
+MCI_VERSION are read and logged, and kept for /proc/q20_wifi, which shows
+them next to the current values (TLMM and clock controller only: the
+controller is not read later, its bus clock may be off).  BB10 may hand the
+chip over powered with its own firmware running; WL_REG_ON is now held low
+for 100 ms (20 before) and the log says whether the chip was on.
+
+The host is never runtime suspended (disable_runtime_pm), like SDCC3 in
+board-q20-sd.c, which is the configuration that ran on the device.
+
+q20_wifi=debug wraps request() and set_ios() of this host only, as
+q20_sd=debug does: the first 48 requests after each rise of WL_REG_ON and
+up to 64 requests that fail are logged with their result.  msm_sdcc's own
+messages for a command that times out are compiled out, so without this a
+chip that does not answer CMD5 is silent.
+
+q20_defconfig does not compile this file.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/Kconfig          |   6 +-
+ arch/arm/mach-msm/board-q20-wifi.c | 375 +++++++++++++++++++++++++++++++++++--
+ 2 files changed, 359 insertions(+), 22 deletions(-)
+
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index 5c86d64..05a1224 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1140,9 +1140,9 @@ config Q20_WIFI
+ 	  TLMM 42, virtual card detect.  Use it with BCMDHD and
+ 	  BCMDHD_SW_OOB.  The SDC4 clocks are programmed by the board file
+ 	  itself (no clock driver, no RPM); nothing else in the clock
+-	  controller and nothing in the PMIC is touched.  q20_wifi=off on the
+-	  command line registers nothing.  See
+-	  arch/arm/mach-msm/board-q20-wifi.c.
++	  controller and nothing in the PMIC is touched.  Nothing is
++	  registered, read or written unless q20_wifi=on (or q20_wifi=debug)
++	  is on the command line.  See arch/arm/mach-msm/board-q20-wifi.c.
+ 
+ 	  SDCC1 is the eMMC with BB10 on it and must never be driven from
+ 	  Linux; the option refuses to build with MMC_MSM_SDC1_SUPPORT.
+diff --git a/arch/arm/mach-msm/board-q20-wifi.c b/arch/arm/mach-msm/board-q20-wifi.c
+index 1938b27..36863cb 100644
+--- a/arch/arm/mach-msm/board-q20-wifi.c
++++ b/arch/arm/mach-msm/board-q20-wifi.c
+@@ -60,9 +60,28 @@
+  * Card detect is virtual: bcmdhd raises WL_REG_ON and then asks for a
+  * rescan of SDCC4.  The slot therefore must NOT be marked non-removable.
+  *
++ * Handoff.  BB10 may hand the chip over powered, with its own firmware
++ * running and SDCC4 in whatever state its driver left.  Before anything is
++ * written, the pins (TLMM 79, 42, 83..88), the direct-connect slot of the
++ * host wake line, the SDC4 clock registers and, when both SDC4 clocks happen
++ * to run, the controller are read and logged ("as found"); /proc/q20_wifi
++ * keeps that record next to the current values.  Then WL_REG_ON is taken low
++ * for Q20_WLAN_REINIT_MS so that the chip forgets BB10's firmware, and stays
++ * low until bcmdhd raises it.  msm_sdcc resets the controller in its probe.
++ *
+  * Kernel command line:
+- *   q20_wifi=off                 register nothing (no GPIO chip either,
+- *                                unless something else asks for it)
++ *   q20_wifi=off   (default, and anything else that is not listed here)
++ *                  nothing is registered, nothing is read and nothing is
++ *                  written: SDCC4, its clocks and TLMM 79/42/83..88 stay as
++ *                  BB10 left them.  bcmdhd finds no platform device and
++ *                  returns at once.
++ *   q20_wifi=on    as described above
++ *   q20_wifi=debug as on, and the first requests of the SDIO host after each
++ *                  rise of WL_REG_ON and every request that fails are
++ *                  logged ("q20-wifi: > CMD.." / "< CMD.."), and every
++ *                  set_ios.  msm_sdcc's own messages for a command that
++ *                  times out are compiled out, so without this a chip that
++ *                  does not answer CMD5 is silent.
+  *   q20_wlan_irq=falling|rising|level   host wake trigger (default falling)
+  *   androidboot.wifimacaddr=xx:xx:xx:xx:xx:xx
+  */
+@@ -83,6 +102,9 @@
+ #include <linux/etherdevice.h>
+ #include <linux/mmc/host.h>
+ #include <linux/wlan_plat.h>
++#include <linux/proc_fs.h>
++#include <linux/seq_file.h>
++#include <linux/mmc/core.h>
+ 
+ #include <asm/mach-types.h>
+ #include <asm/mach/mmc.h>
+@@ -100,6 +122,7 @@
+ 
+ #define Q20_WLAN_ON_DELAY_MS	200	/* not measured on stock; see the top comment */
+ #define Q20_WLAN_OFF_DELAY_MS	20
++#define Q20_WLAN_REINIT_MS	100	/* low after the handoff; see the top comment */
+ 
+ /* ---- pins --------------------------------------------------------------- */
+ 
+@@ -193,11 +216,17 @@ static int q20_wlan_get_mac_addr(unsigned char *buf)
+ /* ---- power and virtual card detect ------------------------------------- */
+ 
+ static int q20_wlan_power_state;
++static unsigned int q20_wlan_power_ups;
++static void q20_wifi_dbg_rearm(void);
+ 
+ static int q20_wlan_power(int on)
+ {
+ 	on = !!on;
+ 	pr_info("q20-wifi: WL_REG_ON %d -> %d\n", q20_wlan_power_state, on);
++	if (on) {
++		q20_wlan_power_ups++;
++		q20_wifi_dbg_rearm();
++	}
+ 	gpio_set_value(Q20_GPIO_WLAN_EN, on);
+ 	q20_wlan_power_state = on;
+ 	msleep(on ? Q20_WLAN_ON_DELAY_MS : Q20_WLAN_OFF_DELAY_MS);
+@@ -370,8 +399,15 @@ static unsigned int q20_sdc4_sup_clk_rates[] = {
+  * SDCC3 did on the device.  Nothing to switch here: the chip is
+  * powered through WL_REG_ON.
+  */
++static bool q20_wifi_debug;
++static const struct mmc_host_ops *q20_wifi_orig_ops;
++static void q20_wifi_dbg_install(struct device *dev);
++
+ static u32 q20_sdc4_translate_vdd(struct device *dev, unsigned int vdd)
+ {
++	/* The first set_ios of the host: the earliest point it can be hooked. */
++	if (q20_wifi_debug && !q20_wifi_orig_ops)
++		q20_wifi_dbg_install(dev);
+ 	return 0;
+ }
+ 
+@@ -393,6 +429,12 @@ static struct mmc_platform_data q20_sdc4_data = {
+ 	.translate_vdd	= q20_sdc4_translate_vdd,
+ 	.status		= q20_wlan_status,
+ 	.register_status_notify = q20_wlan_status_register,
++	/*
++	 * As SDCC3 (board-q20-sd.c), which is the configuration that ran on
++	 * the device: the host is never runtime suspended.  The card clock is
++	 * still gated while the bus is idle (MMC_CLKGATE).
++	 */
++	.disable_runtime_pm = true,
+ 	/* .nonremovable stays false: see the comment at the top. */
+ 	/* No .msm_bus_voting_data: no bus fabric is registered on this board. */
+ };
+@@ -442,6 +484,7 @@ static struct platform_device q20_sdc4_device = {
+ #define Q20_PLL8_ACTIVE			BIT(16)
+ #define Q20_SDC4_HCLK_EN		BIT(4)
+ #define Q20_SDC4_HCLK_HALT		BIT(8)
++#define Q20_SDC4_CLK_HALT		BIT(3)	/* the card clock branch */
+ #define Q20_PLL8_BB_MUX			3
+ 
+ /*
+@@ -544,22 +587,84 @@ static struct clk_lookup q20_sdc4_clocks[] = {
+ 	CLK_LOOKUP("iface_clk", q20_sdc4_p_clk.c, "msm_sdcc.4"),
+ };
+ 
++/* ---- what BB10 left ------------------------------------------------------ */
++
++/* Same layout as drivers/gpio/gpio-msm-v2.c.  Read only. */
++#define Q20_GPIO_CFG(n)		(MSM_TLMM_BASE + 0x1000 + (0x10 * (n)))
++#define Q20_GPIO_IN_OUT(n)	(MSM_TLMM_BASE + 0x1004 + (0x10 * (n)))
++#define Q20_GPIO_INTR_CFG(n)	(MSM_TLMM_BASE + 0x1008 + (0x10 * (n)))
++#define Q20_DIR_CONN_CFG(slot)	(MSM_TLMM_BASE + 0x0700 + (0x04 * (slot)))
++#define Q20_WLAN_DIR_CONN_SLOT	6	/* BB10's interrupt for GPIO 42 */
++
++static const u8 q20_wifi_pins[] = {
++	Q20_GPIO_WLAN_EN, Q20_GPIO_WLAN_INT, 83, 84, 85, 86, 87, 88
++};
++
++struct q20_wifi_regs {
++	u32 cfg[ARRAY_SIZE(q20_wifi_pins)];
++	u32 io[ARRAY_SIZE(q20_wifi_pins)];
++	u32 intr_cfg, dir_conn;
++	u32 hclk, md, ns, reset, halt, pll_ena, pll8;
++	bool mci_read;
++	u32 mci_power, mci_clk, mci_status, mci_version;
++};
++
++static struct q20_wifi_regs q20_wifi_found;
++static bool q20_wifi_found_valid;
++
++/* TLMM and the clock controller only: both can be read at any time. */
++static void q20_wifi_read_regs(struct q20_wifi_regs *r)
++{
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(q20_wifi_pins); i++) {
++		r->cfg[i] = readl_relaxed(Q20_GPIO_CFG(q20_wifi_pins[i]));
++		r->io[i] = readl_relaxed(Q20_GPIO_IN_OUT(q20_wifi_pins[i]));
++	}
++	r->intr_cfg = readl_relaxed(Q20_GPIO_INTR_CFG(Q20_GPIO_WLAN_INT));
++	r->dir_conn = readl_relaxed(Q20_DIR_CONN_CFG(Q20_WLAN_DIR_CONN_SLOT));
++	r->hclk = readl_relaxed(Q20_SDC4_HCLK_CTL);
++	r->md = readl_relaxed(Q20_SDC4_APPS_CLK_MD);
++	r->ns = readl_relaxed(Q20_SDC4_APPS_CLK_NS);
++	r->reset = readl_relaxed(Q20_SDC4_RESET);
++	r->halt = readl_relaxed(Q20_CLK_HALT_DFAB_STATE);
++	r->pll_ena = readl_relaxed(Q20_BB_PLL_ENA_SC0);
++	r->pll8 = readl_relaxed(Q20_BB_PLL8_STATUS);
++}
++
++/* GPIO_IN_OUT: bit 0 is the pin, bit 1 the output latch.  GPIO_CFG bit 9: output enable. */
++static bool q20_wifi_chip_was_on(const struct q20_wifi_regs *r)
++{
++	return (r->cfg[0] & BIT(9)) && (r->io[0] & BIT(1));
++}
++
+ /*
+  * SDCC4 sits on the peripheral bus (DFAB), which the RPM clocks on votes
+  * this board cannot make.  Switch the SDC4 AHB branch on for a moment and
+  * look at its status bit: if the bus clock is stopped the branch never
+  * reports running, and the first access to the controller would hang.
++ * The register is put back as it was found.
+  */
+ static bool __init q20_sdc4_bus_alive(void)
+ {
+-	u32 ctl = readl_relaxed(Q20_SDC4_HCLK_CTL);
++	struct q20_wifi_regs *r = &q20_wifi_found;
++	u32 ctl;
+ 	int n;
+ 
+-	pr_info("q20-wifi: SDC4 clocks as found: HCLK_CTL 0x%x, MD 0x%x, NS 0x%x, PLL8 vote %d, PLL8 active %d\n",
+-		ctl, readl_relaxed(Q20_SDC4_APPS_CLK_MD),
+-		readl_relaxed(Q20_SDC4_APPS_CLK_NS),
+-		!!(readl_relaxed(Q20_BB_PLL_ENA_SC0) & Q20_PLL8_VOTE),
+-		!!(readl_relaxed(Q20_BB_PLL8_STATUS) & Q20_PLL8_ACTIVE));
++	q20_wifi_read_regs(r);
++	q20_wifi_found_valid = true;
++	ctl = r->hclk;
++
++	pr_info("q20-wifi: as found: WL_REG_ON cfg 0x%x io 0x%x (chip %s), host wake cfg 0x%x io 0x%x intr 0x%x, direct-connect slot %d 0x%x\n",
++		r->cfg[0], r->io[0], q20_wifi_chip_was_on(r) ? "ON" : "off",
++		r->cfg[1], r->io[1], r->intr_cfg, Q20_WLAN_DIR_CONN_SLOT,
++		r->dir_conn);
++	pr_info("q20-wifi: as found: SDC4 pins 83..88 cfg 0x%x 0x%x 0x%x 0x%x 0x%x 0x%x\n",
++		r->cfg[2], r->cfg[3], r->cfg[4], r->cfg[5], r->cfg[6],
++		r->cfg[7]);
++	pr_info("q20-wifi: SDC4 clocks as found: HCLK_CTL 0x%x, MD 0x%x, NS 0x%x, RESET 0x%x, CLK_HALT_DFAB_STATE 0x%x, PLL8 vote %d, PLL8 active %d\n",
++		ctl, r->md, r->ns, r->reset, r->halt,
++		!!(r->pll_ena & Q20_PLL8_VOTE), !!(r->pll8 & Q20_PLL8_ACTIVE));
+ 
+ 	writel_relaxed(ctl | Q20_SDC4_HCLK_EN, Q20_SDC4_HCLK_CTL);
+ 	mb();
+@@ -569,25 +674,243 @@ static bool __init q20_sdc4_bus_alive(void)
+ 			break;
+ 		udelay(1);
+ 	}
++	if (n < 500 && !(readl_relaxed(Q20_CLK_HALT_DFAB_STATE) &
++			 Q20_SDC4_CLK_HALT)) {
++		/*
++		 * Both clocks run (BB10 was talking to the chip): look at the
++		 * controller as it was left.  Read only; the driver resets it
++		 * in its probe.
++		 */
++		void __iomem *mci = ioremap(Q20_SDC4_PHYS, Q20_SDC4_SIZE);
++
++		if (mci) {
++			r->mci_power = readl_relaxed(mci + 0x000);
++			r->mci_clk = readl_relaxed(mci + 0x004);
++			r->mci_status = readl_relaxed(mci + 0x034);
++			r->mci_version = readl_relaxed(mci + 0x050);
++			r->mci_read = true;
++			iounmap(mci);
++			pr_info("q20-wifi: SDCC4 as found: MCI_POWER 0x%x, MCI_CLK 0x%x, MCI_STATUS 0x%x, MCI_VERSION 0x%x\n",
++				r->mci_power, r->mci_clk, r->mci_status,
++				r->mci_version);
++		}
++	} else if (n < 500) {
++		pr_info("q20-wifi: SDCC4 as found: the card clock is stopped, controller not read\n");
++	}
+ 	writel_relaxed(ctl, Q20_SDC4_HCLK_CTL);
+ 	mb();
+ 	return n < 500;
+ }
+ 
+-/* ---- init --------------------------------------------------------------- */
++/* ---- q20_wifi=debug ------------------------------------------------------ */
++
++/*
++ * As q20_sd=debug (board-q20-sd.c): the host's operations are replaced by a
++ * copy in which request() and set_ios() are wrapped; only this host is
++ * touched.  The core runs one request at a time on a host, so one slot is
++ * enough to remember whose completion callback was borrowed.  A firmware
++ * download is thousands of CMD53, so only the first requests after each rise
++ * of WL_REG_ON are printed, and after those the ones that fail.  Nothing a
++ * request carries identifies the device (SDIO has no CID; the address the
++ * firmware reports travels in data blocks, which are not printed).
++ */
++#define Q20_WIFI_DBG_REQS	48	/* after each rise of WL_REG_ON */
++#define Q20_WIFI_DBG_FAILS	64	/* failed requests, in all */
++#define Q20_WIFI_DBG_IOS	60
++
++static struct mmc_host_ops q20_wifi_dbg_ops;
++static struct mmc_request *q20_wifi_dbg_mrq;
++static void (*q20_wifi_dbg_done)(struct mmc_request *);
++static bool q20_wifi_dbg_show;
++static unsigned int q20_wifi_dbg_reqs;
++static unsigned int q20_wifi_dbg_fails = Q20_WIFI_DBG_FAILS;
++static unsigned int q20_wifi_dbg_ios = Q20_WIFI_DBG_IOS;
++static unsigned int q20_wifi_req_total, q20_wifi_req_failed;
++
++static void q20_wifi_dbg_rearm(void)
++{
++	q20_wifi_dbg_reqs = Q20_WIFI_DBG_REQS;
++}
++
++static void q20_wifi_dbg_req_done(struct mmc_request *mrq)
++{
++	void (*done)(struct mmc_request *) = q20_wifi_dbg_done;
++	struct mmc_command *cmd = mrq->cmd;
++	int err = cmd->error ? cmd->error : (mrq->data ? mrq->data->error : 0);
++	bool show = q20_wifi_dbg_show;
++
++	mrq->done = done;
++	q20_wifi_dbg_mrq = NULL;
++
++	if (err)
++		q20_wifi_req_failed++;
++	if (!show && err && q20_wifi_dbg_fails) {
++		q20_wifi_dbg_fails--;
++		show = true;
++		pr_info("q20-wifi: > CMD%u arg 0x%08x flags 0x%x%s (failed, shown afterwards)\n",
++			cmd->opcode, cmd->arg, cmd->flags,
++			mrq->data ? ", with data" : "");
++	}
++	if (show) {
++		pr_info("q20-wifi: < CMD%u err %d resp 0x%08x, retries %u\n",
++			cmd->opcode, cmd->error, cmd->resp[0], cmd->retries);
++		if (mrq->data)
++			pr_info("q20-wifi: <   data err %d, %u bytes transferred\n",
++				mrq->data->error, mrq->data->bytes_xfered);
++	}
++	if (done)
++		done(mrq);
++}
++
++static void q20_wifi_dbg_request(struct mmc_host *mmc, struct mmc_request *mrq)
++{
++	if (!q20_wifi_dbg_mrq) {
++		struct mmc_command *cmd = mrq->cmd;
++
++		q20_wifi_req_total++;
++		q20_wifi_dbg_mrq = mrq;
++		q20_wifi_dbg_done = mrq->done;
++		mrq->done = q20_wifi_dbg_req_done;
++		q20_wifi_dbg_show = false;
++		if (q20_wifi_dbg_reqs) {
++			q20_wifi_dbg_show = true;
++			if (mrq->data)
++				pr_info("q20-wifi: > CMD%u arg 0x%08x flags 0x%x, %s %u x %u bytes\n",
++					cmd->opcode, cmd->arg, cmd->flags,
++					mrq->data->flags & MMC_DATA_WRITE ?
++								"write" : "read",
++					mrq->data->blocks, mrq->data->blksz);
++			else
++				pr_info("q20-wifi: > CMD%u arg 0x%08x flags 0x%x\n",
++					cmd->opcode, cmd->arg, cmd->flags);
++			if (!--q20_wifi_dbg_reqs)
++				pr_info("q20-wifi: %d requests logged since WL_REG_ON rose, from here only the ones that fail\n",
++					Q20_WIFI_DBG_REQS);
++		}
++	}
++	q20_wifi_orig_ops->request(mmc, mrq);
++}
++
++static void q20_wifi_dbg_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
++{
++	q20_wifi_orig_ops->set_ios(mmc, ios);
++
++	if (!q20_wifi_dbg_ios)
++		return;
++	if (!--q20_wifi_dbg_ios)
++		pr_info("q20-wifi: %d set_ios logged, the rest is not\n",
++			Q20_WIFI_DBG_IOS);
++	/* The controller itself is not read: its clocks may be off by now. */
++	pr_info("q20-wifi: ios clock %u vdd %u power %u width %u timing %u: HCLK_CTL 0x%x NS 0x%x CLK_HALT_DFAB_STATE 0x%x\n",
++		ios->clock, ios->vdd, ios->power_mode, ios->bus_width,
++		ios->timing, readl_relaxed(Q20_SDC4_HCLK_CTL),
++		readl_relaxed(Q20_SDC4_APPS_CLK_NS),
++		readl_relaxed(Q20_CLK_HALT_DFAB_STATE));
++}
+ 
+-static bool q20_wifi_enabled = true;
++static void q20_wifi_dbg_install(struct device *dev)
++{
++	struct mmc_host *mmc = dev_get_drvdata(dev);
++
++	if (!mmc || !mmc->ops || !mmc->ops->request || !mmc->ops->set_ios)
++		return;
++	q20_wifi_dbg_ops = *mmc->ops;
++	q20_wifi_dbg_ops.request = q20_wifi_dbg_request;
++	q20_wifi_dbg_ops.set_ios = q20_wifi_dbg_set_ios;
++	q20_wifi_orig_ops = mmc->ops;
++	mmc->ops = &q20_wifi_dbg_ops;
++	pr_info("q20-wifi: %s: requests and set_ios are logged from here (q20_wifi=debug)\n",
++		mmc_hostname(mmc));
++}
++
++/* ---- /proc/q20_wifi ------------------------------------------------------ */
++
++static bool q20_wifi_enabled;
++static const char *q20_wifi_state = "off (q20_wifi=on to try)";
++
++static void q20_wifi_show_regs(struct seq_file *m, const char *tag,
++			       const struct q20_wifi_regs *r)
++{
++	seq_printf(m, "%s: wl_reg_on cfg=0x%x io=0x%x chip=%s\n", tag,
++		   r->cfg[0], r->io[0], q20_wifi_chip_was_on(r) ? "on" : "off");
++	seq_printf(m, "%s: host_wake cfg=0x%x io=0x%x intr_cfg=0x%x dir_conn%d=0x%x\n",
++		   tag, r->cfg[1], r->io[1], r->intr_cfg,
++		   Q20_WLAN_DIR_CONN_SLOT, r->dir_conn);
++	seq_printf(m, "%s: sdc4_pins cfg=0x%x,0x%x,0x%x,0x%x,0x%x,0x%x io=0x%x,0x%x,0x%x,0x%x,0x%x,0x%x\n",
++		   tag, r->cfg[2], r->cfg[3], r->cfg[4], r->cfg[5], r->cfg[6],
++		   r->cfg[7], r->io[2], r->io[3], r->io[4], r->io[5],
++		   r->io[6], r->io[7]);
++	seq_printf(m, "%s: sdc4_clk hclk_ctl=0x%x md=0x%x ns=0x%x reset=0x%x halt_dfab=0x%x hclk_running=%d clk_running=%d pll8_vote=%d pll8_active=%d\n",
++		   tag, r->hclk, r->md, r->ns, r->reset, r->halt,
++		   !(r->halt & Q20_SDC4_HCLK_HALT),
++		   !(r->halt & Q20_SDC4_CLK_HALT),
++		   !!(r->pll_ena & Q20_PLL8_VOTE),
++		   !!(r->pll8 & Q20_PLL8_ACTIVE));
++	if (r->mci_read)
++		seq_printf(m, "%s: sdcc4 mci_power=0x%x mci_clk=0x%x mci_status=0x%x mci_version=0x%x\n",
++			   tag, r->mci_power, r->mci_clk, r->mci_status,
++			   r->mci_version);
++	else
++		seq_printf(m, "%s: sdcc4 not read\n", tag);
++}
+ 
++static int q20_wifi_proc_show(struct seq_file *m, void *v)
++{
++	struct q20_wifi_regs now;
++
++	seq_printf(m, "state: %s\n", q20_wifi_state);
++	if (!q20_wifi_enabled)
++		return 0;	/* off: nothing is read either */
++	if (q20_wifi_found_valid)
++		q20_wifi_show_regs(m, "found", &q20_wifi_found);
++	memset(&now, 0, sizeof(now));
++	q20_wifi_read_regs(&now);
++	q20_wifi_show_regs(m, "now", &now);
++	seq_printf(m, "power: wl_reg_on=%d rises=%u card_detect=%d\n",
++		   q20_wlan_power_state, q20_wlan_power_ups, q20_wlan_cd);
++	seq_printf(m, "irq: gpio=%d trigger=%s\n", Q20_GPIO_WLAN_INT,
++		   q20_wlan_irq_name);
++	seq_printf(m, "mac: %s\n", q20_wlan_mac_valid ?
++		   "from the command line" : "from the firmware");
++	seq_printf(m, "country: XV/28 for every request\n");
++	if (q20_wifi_debug)
++		seq_printf(m, "debug: hooked=%d requests=%u failed=%u\n",
++			   !!q20_wifi_orig_ops, q20_wifi_req_total,
++			   q20_wifi_req_failed);
++	else
++		seq_printf(m, "debug: off (q20_wifi=debug)\n");
++	return 0;
++}
++
++static int q20_wifi_proc_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, q20_wifi_proc_show, NULL);
++}
++
++static const struct file_operations q20_wifi_proc_fops = {
++	.open		= q20_wifi_proc_open,
++	.read		= seq_read,
++	.llseek		= seq_lseek,
++	.release	= single_release,
++};
++
++/* ---- init --------------------------------------------------------------- */
++
++/* Off unless asked for: anything but "on" and "debug" leaves it off. */
+ static int __init q20_wifi_setup(char *p)
+ {
++	q20_wifi_enabled = false;
++	q20_wifi_debug = false;
+ 	if (!p)
+ 		return -EINVAL;
+-	if (!strcmp(p, "off"))
+-		q20_wifi_enabled = false;
+-	else if (!strcmp(p, "on"))
++	if (!strcmp(p, "on")) {
+ 		q20_wifi_enabled = true;
+-	else
+-		return -EINVAL;
++	} else if (!strcmp(p, "debug")) {
++		q20_wifi_enabled = true;
++		q20_wifi_debug = true;
++	} else if (strcmp(p, "off")) {
++		pr_warn("q20-wifi: q20_wifi=%s is not off, on or debug: off\n", p);
++	}
+ 	return 0;
+ }
+ early_param("q20_wifi", q20_wifi_setup);
+@@ -602,20 +925,23 @@ static int __init q20_wifi_init(void)
+ 
+ 	if (!machine_is_bb_classic())
+ 		return 0;
++	proc_create("q20_wifi", 0444, NULL, &q20_wifi_proc_fops);
+ 	if (!q20_wifi_enabled) {
+-		pr_info("q20-wifi: disabled on the command line\n");
++		pr_info("q20-wifi: off (q20_wifi=on to try the chip on SDCC4): SDCC4 and TLMM 79 are not touched\n");
+ 		return 0;
+ 	}
+ 
+ 	rc = q20_tlmm_init();
+ 	if (rc) {
+ 		pr_err("q20-wifi: no GPIO chip (%d), nothing registered\n", rc);
++		q20_wifi_state = "on, but no GPIO chip: nothing registered";
+ 		return 0;
+ 	}
+ 
+ 	if (!q20_sdc4_bus_alive()) {
+ 		pr_err("q20-wifi: the SDC4 bus clock does not start (CLK_HALT_DFAB_STATE 0x%x): the peripheral bus is not clocked, nothing registered\n",
+ 		       readl_relaxed(Q20_CLK_HALT_DFAB_STATE));
++		q20_wifi_state = "on, but the peripheral bus is not clocked: nothing registered";
+ 		return 0;
+ 	}
+ 
+@@ -624,14 +950,20 @@ static int __init q20_wifi_init(void)
+ 	rc = gpio_request(Q20_GPIO_WLAN_EN, "WL_REG_ON");
+ 	if (rc) {
+ 		pr_err("q20-wifi: gpio_request(WL_REG_ON) = %d\n", rc);
++		q20_wifi_state = "on, but WL_REG_ON could not be requested: nothing registered";
+ 		return 0;
+ 	}
+ 	/*
+-	 * BB10 may hand over with the chip powered.  Start from a known state:
+-	 * low for longer than the chip needs to drop its regulators.
++	 * BB10 may hand over with the chip powered and its firmware running.
++	 * Start from a known state: low for longer than the chip needs to
++	 * drop its regulators.  bcmdhd raises the line when it starts.
+ 	 */
+ 	gpio_direction_output(Q20_GPIO_WLAN_EN, 0);
+-	msleep(Q20_WLAN_OFF_DELAY_MS);
++	msleep(Q20_WLAN_REINIT_MS);
++	pr_info("q20-wifi: WL_REG_ON low for %d ms (the chip was %s at the handoff), io now 0x%x\n",
++		Q20_WLAN_REINIT_MS,
++		q20_wifi_chip_was_on(&q20_wifi_found) ? "ON" : "off",
++		readl_relaxed(Q20_GPIO_IN_OUT(Q20_GPIO_WLAN_EN)));
+ 
+ 	rc = gpio_request(Q20_GPIO_WLAN_INT, "WL_HOST_WAKE");
+ 	if (rc) {
+@@ -651,8 +983,12 @@ static int __init q20_wifi_init(void)
+ 	rc = platform_device_register(&q20_wlan_device);
+ 	if (rc) {
+ 		pr_err("q20-wifi: bcmdhd_wlan device = %d\n", rc);
++		q20_wifi_state = "on, SDCC4 registered, but no bcmdhd_wlan device";
+ 		return 0;	/* SDCC4 stays registered; nothing will power the chip */
+ 	}
++	q20_wifi_state = q20_wifi_debug ?
++		"on, SDCC4 and bcmdhd_wlan registered, requests logged" :
++		"on, SDCC4 and bcmdhd_wlan registered";
+ 
+ 	pr_info("q20-wifi: SDCC4 + bcmdhd_wlan registered (WL_REG_ON %d, irq gpio %d, %s, MAC %s)\n",
+ 		Q20_GPIO_WLAN_EN, Q20_GPIO_WLAN_INT,
+@@ -663,6 +999,7 @@ static int __init q20_wifi_init(void)
+ err_int:
+ 	gpio_free(Q20_GPIO_WLAN_INT);
+ err_en:
++	q20_wifi_state = "on, but SDCC4 or the host wake line failed: nothing registered";
+ 	gpio_free(Q20_GPIO_WLAN_EN);
+ 	return 0;
+ }
