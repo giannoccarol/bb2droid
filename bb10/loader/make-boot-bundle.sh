@@ -12,7 +12,8 @@
 #     [run-id]     a run id, new for every run. Default: the host time, 0x<month day hour minute>
 #   Environment (all optional):
 #     BB2DROID_BUNDLE_KERNEL=<folder>     kernel build output: zImage, build-info.txt, kernel.config
-#                                (default kernel/msm8960/out/q20_android_defconfig)
+#                                (default kernel/msm8960/out/q20_android_defconfig, the configuration
+#                                that runs Android: see kernel/msm8960/README.md)
 #     BB2DROID_BUNDLE_CONFIG=<json>        boot configuration for make-atags.py
 #                                (default devices/classic/boot/default.json; development.json next to
 #                                it adds the unauthenticated USB root shell, see the README there)
@@ -22,7 +23,9 @@
 #                                ATAG_INITRD2; the address given to make-payload.py --seg is read back
 #                                from the segment line of that tool's dump, so it has one source.
 #                                If the boot configuration already names an initrd_file, that file
-#                                is carried without this variable
+#                                is carried without this variable. A kernel without a built-in
+#                                initramfs (q20_android_defconfig) needs it: make-atags.py refuses
+#                                the boot parameters otherwise
 #     BB2DROID_BUNDLE_RAMDISK_ADDR=<hex>   where the ramdisk goes. Default: the start of `initrd` in the
 #                                boot configuration, else 0x93000000
 #     BB2DROID_BUNDLE_PARK=<hex>          address this boot's `pmem-object reserve bb2droid_park 1000` printed.
@@ -33,7 +36,9 @@
 #   pack-bundle.py refuses a larger one.
 # Steps (each calls an existing tool; the zImage of the kernel build is not modified):
 #   1 patch-crumb-addr.py set  in a copy of the zImage, point the breadcrumb page at <pmem-base>+0x1000
-#   2 make-atags.py build      ATAG list (q20_ramcon=0x40000@<pmem-base>+0x40000, placed at 0x90000100)
+#   2 make-atags.py build      ATAG list (q20_ramcon=0x40000@<pmem-base>+0x40000, placed at 0x90000100).
+#                              It refuses a command line with a switch the kernel has no code for
+#                              (q20_sd=rw without CONFIG_Q20_SD in kernel.config), naming the option
 #   3 make-payload.py build --preset kernel --seg 0x92000000:zImage --seg 0x90000100:atags [--seg <address>:ramdisk]
 #                              (the blob: the header lists the segments)
 #   4 pack-bundle.py build       blob + segment bytes = the boot bundle
@@ -86,8 +91,10 @@ print(" ".join([w for w in words if not w.startswith("q20_park=")] + ["q20_park=
 		|| die "could not read the command line from $A"
 	set -- "$@" --cmdline "$CMD"
 fi
-python3 -I "$T/make-atags.py" build "$@" > "$W/make-atags.txt" \
-	|| die "make-atags.py failed ($W/make-atags.txt)"
+if ! python3 -I "$T/make-atags.py" build "$@" > "$W/make-atags.txt"; then
+	grep '^error: ' "$W/make-atags.txt" >&2 || true
+	die "make-atags.py refused the boot parameters for $K with $A ($W/make-atags.txt)"
+fi
 # The address and file of the ramdisk segment are read from the line make-atags.py wrote into the
 # dump (the same values as ATAG_INITRD2)
 IADDR=
@@ -116,7 +123,8 @@ if [ -n "$IADDR" ]; then
 else
 	echo "BUNDLE initrd none (two segments)"
 fi
-pw=$(grep -o 'q20_park=[^ "]*' "$W/atags.txt" | tail -1 || true)
+# from the ATAG_CMDLINE line of the dump (its hex lines cut words at 16 bytes)
+pw=$(grep 'ATAG_CMDLINE' "$W/atags.txt" | grep -o 'q20_park=[^ "]*' | tail -1 || true)
 echo "BUNDLE cmdline ${pw:-no q20_park= (the kernel is not told where the park page and the Q20Z block are; set BB2DROID_BUNDLE_PARK)}"
 grep -E '^(flags|hold|final|timeline)' "$W/boot.blob.txt" || true
 sum=$(cksum < "$W/boot.bundle" | awk '{print $1 ":" $2}')

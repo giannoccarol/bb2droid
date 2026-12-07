@@ -32,7 +32,10 @@ build options (each overrides the entry of the same name in the configuration fi
                            sym__end in build-info.txt).
     --build-info FILE      out/<name>/build-info.txt. phys_offset and kernel-end are read from it.
     --kernel-config FILE   out/<name>/kernel.config. The default breadcrumb and ram_console addresses
-                           are read from it and checked.
+                           are read from it and checked, and so is every switch of the command line:
+                           one whose code the kernel does not have (q20_sd=rw without CONFIG_Q20_SD)
+                           is an error that names the option (SWITCH_OPTIONS). A kernel without a
+                           built-in initramfs needs a ramdisk (--initrd) or root= on the command line.
     --zimage ADDR[,SIZE]   Load range of the zImage. Used only for the overlap checks. Without SIZE,
                            the size of --zimage-file is used.
     --zimage-file FILE     The zImage that will really be loaded. Its breadcrumb address block is read
@@ -385,6 +388,91 @@ def kernel_view_of_banks(banks):
 
 
 # ---------------------------------------------------------------- check
+# Command-line switches and the kernel options that read them. The kernel ignores a switch whose
+# code is not built in, so a boot with it lacks what the switch asks for: q20_sd=rw without
+# CONFIG_Q20_SD finds no microSD card, and Android, whose partitions are on the card, does not start.
+# With --kernel-config such a switch is an error that names the option.
+#   switch: (options, one of which must be y; values that ask for nothing and need no option)
+SWITCH_OPTIONS = {
+    'q20_smp': (('Q20_SMP',), ('off',)),
+    'q20_tz': (('Q20_TZ_WDT',), ('off',)),
+    'q20_tz_period': (('Q20_TZ_WDT',), ()),
+    'q20_tft': (('Q20_TFT_WDT',), ('leave',)),
+    'q20_wifi': (('Q20_WIFI',), ('off',)),
+    'q20_wlan_irq': (('Q20_WIFI',), ()),
+    'q20_sd': (('Q20_SD',), ('off',)),
+    'q20_sd_dma': (('Q20_SD',), ('off',)),
+    'q20_sd_hz': (('Q20_SD',), ()),
+    'q20_fb': (('Q20_FB',), ('off',)),
+    'q20_kbd': (('Q20_INPUT',), ('off',)),
+    'q20_keys': (('Q20_INPUT',), ()),
+    'q20_special': (('Q20_INPUT',), ()),
+    'q20_kbd_cycle': (('Q20_INPUT',), ()),
+    'q20_i2c_hz': (('Q20_INPUT',), ()),
+    'q20_touch': (('Q20_INPUT',), ('off',)),
+    'q20_tpad': (('Q20_INPUT',), ('off',)),
+    'q20_bl': (('Q20_INPUT',), ('off',)),
+    'q20_kbl': (('Q20_INPUT',), ('off',)),
+    'q20_kbl_secs': (('Q20_INPUT',), ()),
+    'q20_gpu': (('Q20_GPU',), ('off',)),
+    'q20_gpu_mhz': (('Q20_GPU',), ('128',)),
+    'q20_rail_pmic': (('Q20_GPU', 'Q20_CLK_MEASURE'), ('off',)),
+    'q20_clkmeas': (('Q20_CLK_MEASURE',), ('off',)),
+    'q20_mmfab': (('Q20_CLK_MEASURE',), ()),
+    'q20_usb': (('Q20_USB',), ('off',)),
+    'q20_usb_replug': (('Q20_USB_WATCH',), ('off',)),
+    'q20_suspend': (('Q20_STAY_AWAKE',), ('allow',)),
+    'q20_batt': (('Q20_BATT',), ('off',)),
+    'q20_thermal': (('Q20_BATT',), ('off',)),
+    'q20_tsens_cal': (('Q20_BATT',), ()),
+    'q20_chg': (('Q20_BATT',), ('leave',)),
+    'q20_vib': (('Q20_VIB',), ('off',)),
+    'q20_sensors': (('Q20_SENSORS',), ('off',)),
+    'q20_bt': (('Q20_BT',), ('off',)),
+    'q20_audio': (('Q20_AUDIO_PROBE',), ('off',)),
+    'kgsl.perprocess': (('KGSL_PER_PROCESS_PAGE_TABLE',), ('0',)),
+}
+# Switches named by a prefix (module parameters): prefix -> options.
+SWITCH_PREFIX_OPTIONS = {'board_q20_display.': ('Q20_FB',), 'kgsl.': ('MSM_KGSL',)}
+# Read by board-q20.c, which every Q20 kernel has, or addresses the tools put on the command line.
+SWITCH_ALWAYS = ('q20_wdt', 'q20_wdt_max', 'q20_ramcon', 'q20_park')
+# One value, or one word of a comma-separated value, that needs an option of its own:
+#   (switch, value or word, option, what the option does)
+SWITCH_VALUE_OPTIONS = [
+    ('q20_touch', 'debug', 'Q20_INPUT_LOG', 'the input event log of the test configuration'),
+    ('q20_tpad', 'debug', 'Q20_INPUT_LOG', 'the input event log of the test configuration'),
+    ('androidboot.q20.data', 'ram', 'Q20_TMPFS_USER_XATTR', 'user.* attributes on tmpfs, without which Android cannot keep /data on tmpfs'),
+    ('androidboot.q20.gfx', 'adreno', 'MSM_KGSL', 'the kgsl device the Adreno driver opens'),
+]
+
+
+def switch_option_check(words, kcfg):
+    """(errors, warnings) for switches of the command line that the kernel configuration kcfg (CONFIG_* -> value) has no code for."""
+    errs, warns = [], []
+
+    def have(opt):
+        return kcfg.get('CONFIG_' + opt) == 'y'
+
+    for w in words:
+        key, _eq, val = w.partition('=')
+        if key in SWITCH_OPTIONS:
+            opts, inert = SWITCH_OPTIONS[key]
+            if val not in inert and not any(have(o) for o in opts):
+                errs.append('%s: the kernel has no %s and ignores this switch (build the kernel with it, as q20_android_defconfig is, '
+                            'or remove the switch)' % (w, ' or '.join('CONFIG_' + o for o in opts)))
+        else:
+            pre = [p for p in SWITCH_PREFIX_OPTIONS if key.startswith(p)]
+            if pre:
+                opts = SWITCH_PREFIX_OPTIONS[pre[0]]
+                if not any(have(o) for o in opts):
+                    errs.append('%s: the kernel has no %s and ignores this switch' % (w, ' or '.join('CONFIG_' + o for o in opts)))
+            elif (key.startswith('q20_') or key.startswith('board_q20_')) and key not in SWITCH_ALWAYS:
+                warns.append('%s: make-atags.py does not know which kernel option reads this switch (add it to SWITCH_OPTIONS)' % w)
+        for name, want, opt, what in SWITCH_VALUE_OPTIONS:
+            if key == name and want in val.split(',') and not have(opt):
+                errs.append('%s: %s needs CONFIG_%s (%s), which the kernel does not have' % (w, want, opt, what))
+    return errs, warns
+
 
 def check(blob, opt):
     """(list of errors, list of warnings, summary)"""
@@ -574,6 +662,16 @@ def check(blob, opt):
         else:
             warns.append('q20_chg=%s: writes charger registers (0x204 bit 1%s). Use it only after the read-only values have been checked on the device'
                          % (_chg[-1], ', 0x205, 0x220' if _chg[-1] == 'stock' else ''))
+    if opt.get('kernel_cfg') is not None:
+        e, w = switch_option_check(words, opt['kernel_cfg'])
+        errs.extend(e)
+        warns.extend(w)
+        # q20_android_defconfig builds in no initramfs: its /init is the Android ramdisk's.
+        if not opt['kernel_cfg'].get('CONFIG_INITRAMFS_SOURCE') and s['initrd'] is None \
+                and not any(w.startswith('root=') for w in words):
+            errs.append('the kernel has no built-in initramfs (CONFIG_INITRAMFS_SOURCE is empty) and the list has no ramdisk '
+                        '(ATAG_INITRD2): the kernel would find no /init and stop. Give the Android ramdisk (--initrd-file; '
+                        'BB2DROID_BUNDLE_RAMDISK for make-boot-bundle.sh)')
     s['breadcrumb'] = opt.get('breadcrumb')
     tzw = [w for w in words if w.startswith('q20_tz=')]
     s['tz_off'] = bool(tzw) and tzw[-1] == 'q20_tz=off'
@@ -841,8 +939,10 @@ def options_from(args, cfg):
     opt['breadcrumb'] = None
     opt['ramcon_default'] = None
     opt['tz_wdt'] = False
+    opt['kernel_cfg'] = None
     if kc:
         kv = read_kv(kc)
+        opt['kernel_cfg'] = kv
         opt['tz_wdt'] = kv.get('CONFIG_Q20_TZ_WDT') == 'y'
         if kv.get('CONFIG_Q20_BREADCRUMB') == 'y':
             opt['breadcrumb'] = parse_num(kv['CONFIG_Q20_BREADCRUMB_PHYS'])
@@ -1202,6 +1302,53 @@ def cmd_selftest(_args):
     ok(errs_of(b, ird=(0x93000000, 0), **zi), 'initrd of size 0')
     ok(errs_of([(0x90000000 + i * 0x200000, 0x100000) for i in range(9)]), 'nine banks')
     ok(errs_of(b, zimage=(0xbf000000, 0x200000)), 'zImage past the end of a bank')
+    # Switches against the kernel configuration
+    every = {'CONFIG_' + o: 'y' for opts, _inert in SWITCH_OPTIONS.values() for o in opts}
+
+    def kc(*opts):
+        """A kernel configuration with the test initramfs built in and the options given."""
+        d = {'CONFIG_INITRAMFS_SOURCE': '/src/q20-initramfs-test/initramfs.list'}
+        d.update(('CONFIG_' + o, 'y') for o in opts)
+        return d
+    every.update({'CONFIG_' + o: 'y' for opts in SWITCH_PREFIX_OPTIONS.values() for o in opts})
+    every.update({'CONFIG_' + o: 'y' for _s, _v, o, _w in SWITCH_VALUE_OPTIONS})
+    e = errs_of(b, 'q20_sd=rw', kernel_cfg=kc())
+    ok(len(e) == 1 and 'CONFIG_Q20_SD' in e[0], 'q20_sd=rw without CONFIG_Q20_SD: %r' % (e,))
+    ok(errs_of(b, 'q20_sd=rw', kernel_cfg=kc('Q20_SD')) == [], 'q20_sd=rw with CONFIG_Q20_SD')
+    ok(errs_of(b, 'q20_sd=off q20_tft=leave q20_gpu_mhz=128 kgsl.perprocess=0', kernel_cfg=kc()) == [], 'inert values need no option')
+    ok(errs_of(b, 'q20_sd=rw') == [], 'no kernel configuration, no switch check')
+    e = errs_of(b, 'q20_touch=on,debug', kernel_cfg=kc('Q20_INPUT'))
+    ok(len(e) == 1 and 'CONFIG_Q20_INPUT_LOG' in e[0], 'debug word without the input event log: %r' % (e,))
+    ok(errs_of(b, 'q20_touch=on', kernel_cfg=kc('Q20_INPUT')) == [], 'q20_touch=on with CONFIG_Q20_INPUT')
+    ok(errs_of(b, 'q20_rail_pmic=on', kernel_cfg=kc('Q20_CLK_MEASURE')) == [], 'a switch two options read')
+    e = errs_of(b, 'q20_audio=probe', kernel_cfg=kc())
+    ok(len(e) == 1 and 'CONFIG_Q20_AUDIO_PROBE' in e[0], 'q20_audio=probe without CONFIG_Q20_AUDIO_PROBE: %r' % (e,))
+    ok(errs_of(b, 'q20_audio=probe,noreset', kernel_cfg=kc('Q20_AUDIO_PROBE')) == [] and
+       errs_of(b, 'q20_audio=off', kernel_cfg=kc()) == [], 'q20_audio=probe with the option, q20_audio=off without it')
+    ok(errs_of(b, 'board_q20_display.flip=4', kernel_cfg=kc()) and errs_of(b, 'kgsl.mmutype=gpummu', kernel_cfg=kc()),
+       'module parameters without their driver')
+    ok(errs_of(b, 'androidboot.q20.data=ram', kernel_cfg=kc()) and errs_of(b, 'androidboot.q20.data=sd', kernel_cfg=kc()) == [],
+       'androidboot.q20.data=ram needs user.* attributes on tmpfs')
+    ok(errs_of(b, 'androidboot.q20.gfx=adreno', kernel_cfg=kc()) and errs_of(b, 'androidboot.q20.gfx=sw', kernel_cfg=kc()) == [],
+       'androidboot.q20.gfx=adreno needs kgsl')
+    ok(errs_of(b, 'q20_wdt=takeover q20_wdt_max=0 nosmp ignore_loglevel', kernel_cfg=kc()) == [], 'switches of every Q20 kernel')
+    ok(any('q20_frobnicate' in w for w in check(encode(b, 'q20_frobnicate=1'), dict(base, kernel_cfg=kc()))[1]),
+       'warning for a switch the table does not know')
+    release = {'CONFIG_INITRAMFS_SOURCE': '', 'CONFIG_Q20_SD': 'y'}
+    e = errs_of(b, 'q20_sd=rw', kernel_cfg=release)
+    ok(len(e) == 1 and 'no built-in initramfs' in e[0], 'kernel without an initramfs and no ramdisk: %r' % (e,))
+    ok(errs_of(b, 'q20_sd=rw', ird=(0x93000000, 0x150000), kernel_cfg=release, zimage=(0x92000000, 0x300000),
+               zimage_work=(0x92000000, 0x311000)) == [], 'kernel without an initramfs, with the ramdisk')
+    ok(errs_of(b, 'q20_sd=rw root=/dev/mmcblk0p2', kernel_cfg=release) == [], 'kernel without an initramfs, root= on the command line')
+    boot = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'devices', 'classic', 'boot')
+    for name in ('default.json', 'development.json'):
+        if os.path.exists(os.path.join(boot, name)):
+            with open(os.path.join(boot, name), encoding='utf-8') as f:
+                words = json.load(f)['cmdline'].split()
+            e, w = switch_option_check(words, every)
+            ok(e == [] and w == [], '%s: switches the table does not know: %r %r' % (name, e, w))
+            ok(not any(x in ('q20_touch', 'q20_tpad') and 'debug' in v.split(',') for x, _q, v in (y.partition('=') for y in words)),
+               '%s asks for the input event log, which q20_android_defconfig does not have' % name)
     # 7. The kernel's handling of 4 GiB: the last bank loses one page.
     kb = kernel_view_of_banks(b)
     ok(kb[1] == (0xc0000000, 0x3ffff000), '4 GiB bank %r' % (kb,))

@@ -4,9 +4,10 @@
 """Check the final configuration of a kernel built for Android (runs on the host, no Docker needed).
 
     kernel/msm8960/check-android-config.py [OUT_NAME or path to out/<name>]    default q20_android_defconfig
+    kernel/msm8960/check-android-config.py --test [OUT_NAME or path]           default q20_android_test_defconfig
 
 Reads only kernel.config (the final .config) and System.map that build.sh leaves in out/<name>/.
-It checks two things.
+It checks three things.
 
   A. Does this build contain what Android 12L (LineageOS 19.1) needs from a 3.4 kernel?
      The table below lists each requirement with the reason for it.
@@ -18,12 +19,19 @@ It checks two things.
   B. Are the forbidden items off: eMMC (SDCC1), code that writes to IMEM (download mode cookie, dump
      table), the PM8921 charger, PMIC core and regulators, and what enabling USB could drag in (host
      mode, the CXO vote that calls the RPM).
-     The MMC core and the SDCC host driver themselves are not forbidden (Wi-Fi uses SDCC4). Only SDCC1
-     is forbidden: CONFIG_MMC_MSM_SDC1_SUPPORT must be off, and the only SD controller device must be
-     the board's q20_sdc4_device. That no resource carrying the SDCC1 address (0x12400000) is
-     referenced anywhere is checked on vmlinux by item 3 of check-image.py --android.
-     SSBI (the PMIC bus) is not forbidden either (the TFT watchdog uses 0x2B1). pm8921-core and the
+     The MMC core and the SDCC host driver themselves are not forbidden (Wi-Fi uses SDCC4, the microSD
+     slot SDCC3). Only SDCC1 is forbidden: CONFIG_MMC_MSM_SDC1_SUPPORT must be off, and the only SD
+     controller devices must be the board's q20_sdc4_device and q20_sdc3_device. That no resource
+     carrying the SDCC1 address (0x12400000) is referenced anywhere is checked on vmlinux by item 3 of
+     check-image.py --android.
+     SSBI (the PMIC bus) is not forbidden either (the TFT watchdog uses 0x2B1, and the microSD, input,
+     battery and vibrator code read or write their few registers through it). pm8921-core and the
      drivers below it stay forbidden.
+  C. Are the test aids of q20_android_test_defconfig off: the built-in initramfs (its /init opens a
+     root shell on the USB serial port), /dev/mem, the input event log, user.* attributes on tmpfs, the
+     codec probe over SLIMbus; and
+     is the kernel log restricted. With --test these items are only listed, as the differences the
+     test configuration has on purpose.
 
 The static check of whether the kernel is safe to put on the phone (addresses, call graph, zImage) is
 check-image.py --android. Both must pass.
@@ -180,16 +188,33 @@ REQUIRED = [
     (REC, 'cfg', 'CFG80211', 'y', 'wificond, wpa_supplicant (nl80211)'),
     (REC, 'cfg', 'BCMDHD', 'y', 'built in (not a module): the sysfs name is /sys/module/bcmdhd'),
     (REC, 'cfg', 'BCMDHD_SW_OOB', 'y', 'software OOB, the same as the stock NVRAM (sd_gpout=4, sd_oobonly=1)'),
-    (REC, 'cfg', 'BCMDHD_FW_PATH', r'^"/vendor/etc/wifi/bcmdhd_sta\.bin"$', 'same value as WIFI_DRIVER_FW_PATH_STA in the device tree'),
-    (REC, 'cfg', 'BCMDHD_NVRAM_PATH', r'^"/vendor/etc/wifi/nvram_net\.txt"$', ''),
     (REC, 'cfg', 'DHD_USE_SCHED_SCAN', 'n', 'the stock firmware has no pno'),
     (REC, 'cfg', 'Q20_WIFI', 'y', 'SDCC4 + bcmdhd_wlan registration (board-q20-wifi.c)'),
     (REC, 'cfg', 'Q20_TLMM', 'y', 'GPIO chip, TLMM summary interrupt, gpiomux (board-q20-tlmm.c)'),
     (REC, 'sym', 'q20_wifi_init', None, ''),
     (REC, 'sym', 'dhd_module_init', None, ''),
     (REC, 'sym', 'dhd_enable_oob_intr', None, 'software OOB path'),
+    ('## the Classic: Android runs from the microSD card, on the panel, with the keyboard and touch screen'),
+    (REQ, 'cfg', 'Q20_SD', 'y', 'microSD on SDCC3 (board-q20-sd.c): system, vendor and data are on the card'),
+    (REQ, 'cfg', 'MMC_BLOCK', 'y', '/dev/block/mmcblk0'),
+    (REQ, 'sym', 'q20_sdc3_device', None, ''),
+    (REC, 'cfg', 'MMC_MSM_SPS_SUPPORT', 'y', 'BAM/DML transfers of the microSD (q20_sd_dma=on)'),
+    (REC, 'cfg', 'SPS', 'y', ''),
+    (REQ, 'cfg', 'FB', 'y', '/dev/graphics/fb0'),
+    (REQ, 'cfg', 'Q20_FB', 'y', 'the panel as BB10 left it (board-q20-display.c, q20_fb=takeover)'),
+    (REQ, 'cfg', 'Q20_INPUT', 'y', 'keyboard, touch screen, trackpad, backlights (board-q20-input.c)'),
+    (REQ, 'cfg', 'I2C_QUP', 'y', 'the I2C buses of the touch screen, trackpad, gauge and sensors'),
+    (REC, 'cfg', 'Q20_SMP', 'y', 'the second core (platsmp-q20.c, q20_smp=boot)'),
+    (REC, 'cfg', 'Q20_GPU', 'y', 'Adreno 225 (board-q20-gpu.c, q20_gpu=kgsl). Without it only androidboot.q20.gfx=sw works'),
+    (REC, 'cfg', 'MSM_KGSL', 'y', '/dev/kgsl-3d0 for the Adreno user-space driver'),
+    (REC, 'cfg', 'EXTRA_FIRMWARE', r'^".*a225_pm4\.fw.*"$', 'the GPU microcode is built in (the Android images do not carry it)'),
+    (REC, 'cfg', 'Q20_CLK_MEASURE', 'y', 'q20_mmfab=: the multimedia fabric clock the display and the GPU need'),
+    (REC, 'cfg', 'Q20_BATT', 'y', 'battery gauge, charger state, thermal shutdown (board-q20-batt.c)'),
+    (REC, 'cfg', 'Q20_VIB', 'y', 'vibrator (board-q20-vib.c)'),
+    (REC, 'cfg', 'Q20_SENSORS', 'y', 'accelerometer, gyroscope, magnetometer, light, proximity, holster (board-q20-sensors.c)'),
+    (REC, 'cfg', 'Q20_BT', 'y', 'Bluetooth UART and BT_EN rfkill (board-q20-bt.c)'),
+    (REC, 'cfg', 'Q20_USB_WATCH', 'y', 'plugs the USB device in again after a bus suspend without end (board-q20-usbwatch.c)'),
     ('## recommended security values (android-base)'),
-    (REC, 'cfg', 'DEVMEM', 'n', '/dev/mem'),
     (REC, 'cfg', 'DEVKMEM', 'n', '/dev/kmem'),
     (REC, 'cfg', 'SECURITY_SELINUX_DISABLE', 'n', ''),
     (REC, 'cfg', 'SECURITY_SELINUX_BOOTPARAM', 'n', ''),
@@ -200,7 +225,6 @@ REQUIRED = [
 FORBIDDEN_CFG = [
     ('MMC_MSM_SDC1_SUPPORT', 'SDCC1 = eMMC (BB10 storage). Never enabled in Linux. Q20_WIFI does not build together with it either'),
     ('MMC_MSM_SDC1_8_BIT_SUPPORT', ''),
-    ('MMC_MSM_SPS_SUPPORT', 'SDCC BAM/DML. The board gives its SDCC4 device PIO resources only'),
     ('MSM_DLOAD_MODE', 'writes the download mode magic to IMEM 0x2A03F000'),
     ('MSM_NATIVE_RESTART', 'restart.c: IMEM, PMIC, PS_HOLD'),
     ('MSM_MEMORY_DUMP', 'writes the dump table address to IMEM'),
@@ -222,7 +246,30 @@ FORBIDDEN_CFG = [
     ('USB_MSM_ACA', ''),
     ('USB_OTG', 'OTG role switching'),
     ('KEXEC', ''),
+    ('SND_SOC', 'no ASoC sound card: making sound through the codec is not approved yet (the test configuration only finds the codec, '
+                'CONFIG_Q20_AUDIO_PROBE)'),
 ]
+# ---------------------------------------------------------------- C. Test aids
+# (name, value in q20_android_defconfig, value in q20_android_test_defconfig, reason)
+TEST_AIDS = [
+    ('INITRAMFS_SOURCE', '""', '"/src/q20-initramfs-test/initramfs.list"',
+     'built-in busybox initramfs: without an Android ramdisk its /init opens a root shell on the USB serial port'),
+    ('DEVMEM', 'n', 'y', '/dev/mem'),
+    ('Q20_INPUT_LOG', 'n', 'y', 'input events (typed text, touch positions) in the kernel log, the RAM console and /proc/q20_input_trace'),
+    ('Q20_TMPFS_USER_XATTR', 'n', 'y', 'user.* attributes on tmpfs, kept in kernel memory without a limit (androidboot.q20.data=ram)'),
+    ('SECURITY_DMESG_RESTRICT', 'y', 'n', 'the kernel log only for readers with CAP_SYSLOG'),
+    ('Q20_AUDIO_PROBE', 'n', 'y', 'finding the WCD9310 codec over SLIMbus (q20_audio=, board-q20-audio.c): with q20_audio=probe it writes the '
+                                  'SLIMbus core clock, the PLL4 vote, the SLIMbus manager and PM GPIO 34'),
+    ('SLIMBUS', 'n', 'y', 'the SLIMbus core, for CONFIG_Q20_AUDIO_PROBE only'),
+    ('WCD9310_CODEC', 'n', 'y', 'the wcd9xxx codec core driver, for CONFIG_Q20_AUDIO_PROBE only'),
+    ('BCMDHD_FW_PATH', '"/mnt/vendor/q20-firmware/bcmdhd_sta.bin"', '"/vendor/etc/wifi/bcmdhd_sta.bin"',
+     'default Wi-Fi firmware path, the same as WIFI_DRIVER_FW_PATH_STA in the device tree: the tmpfs that '
+     '"q20-boot.sh firmware-import" fills with the checked files from the card. The test configuration keeps the '
+     'vendor-image path, where the Wi-Fi diagnostics ramdisk (tools/wifi-diagnostics/mk-wifi-initrd.py) puts them'),
+    ('BCMDHD_NVRAM_PATH', '"/mnt/vendor/q20-firmware/nvram_net.txt"', '"/vendor/etc/wifi/nvram_net.txt"',
+     'default Wi-Fi calibration (NVRAM) path; as BCMDHD_FW_PATH'),
+]
+
 # Symbols that must not be in System.map (regular expressions): checks whether the code came in even
 # though the configuration is off.
 FORBIDDEN_SYM = [
@@ -236,7 +283,11 @@ FORBIDDEN_SYM = [
 
 
 def main():
-    arg = sys.argv[1] if len(sys.argv) > 1 else 'q20_android_defconfig'
+    args = sys.argv[1:]
+    test = '--test' in args
+    if test:
+        args.remove('--test')
+    arg = args[0] if args else ('q20_android_test_defconfig' if test else 'q20_android_defconfig')
     if arg in ('-h', '--help'):
         print(__doc__)
         return 0
@@ -291,12 +342,13 @@ def main():
             row(FORBID, 'OK' if s in syms else 'missing', 'symbol ' + s,
                 'the board takes the CXO vote and VBUS notification of msm_otg (instead of the RPM and PMIC)')
 
-    # SD controllers: only SDCC1 is forbidden. The board must register q20_sdc4_device and nothing else.
+    # SD controllers: only SDCC1 is forbidden. The board registers q20_sdc4_device (Wi-Fi) and
+    # q20_sdc3_device (microSD) and nothing else.
     if cfg.get('CONFIG_MMC_MSM') == 'y':
         row(FORBID, 'OK' if 'q20_sdc4_device' in syms else 'missing', 'symbol q20_sdc4_device',
-            'the only SD controller device is SDCC4 in board-q20-wifi.c (msm_add_sdcc() is not used)')
+            'the SD controller devices are SDCC4 in board-q20-wifi.c and SDCC3 in board-q20-sd.c (msm_add_sdcc() is not used)')
         row(FORBID, 'OK' if cfg.get('CONFIG_Q20_WIFI') == 'y' else 'missing', 'CONFIG_MMC_MSM together with Q20_WIFI',
-            'SDCC4 (Wi-Fi) is the only reason to enable the SDCC driver')
+            'SDCC4 (Wi-Fi) and SDCC3 (microSD, Q20_SD) are the only reasons to enable the SDCC driver')
         for name in ('MMC_MSM_SDC2_SUPPORT', 'MMC_MSM_SDC3_SUPPORT', 'MMC_MSM_SDC4_SUPPORT', 'MMC_MSM_SDC5_SUPPORT'):
             print(NOTE + 'CONFIG_%s=%s  (used by board files only; the Q20 board does not read it. '
                   'SDC3 = microSD is not registered through this symbol)'
@@ -305,6 +357,14 @@ def main():
     if cfg.get('CONFIG_MSM_SSBI') == 'y':
         row(FORBID, 'OK' if cfg.get('CONFIG_Q20_TFT_WDT') == 'y' else 'missing', 'CONFIG_MSM_SSBI together with Q20_TFT_WDT',
             'the TFT watchdog (0x2B1) is the only reason to enable SSBI')
+
+    print('\n== C. Test aids' + (' (--test: the differences of the test configuration, listed only)' if test else ''))
+    for name, release, testval, note in TEST_AIDS:
+        val = cfg.get('CONFIG_' + name, 'n')
+        if test:
+            print(NOTE + 'CONFIG_%s=%s  (q20_android_defconfig: %s; %s)' % (name, val, release, note))
+        else:
+            row(FORBID if release != 'y' else REQ, 'OK' if val == release else 'differs', 'CONFIG_%s=%s' % (name, val), note)
 
     print('\n== Note: current values')
     for name in ('Q20_WDT_MAX_SECONDS', 'Q20_WDT_DEFAULT_DEADMAN', 'Q20_FORCE_UP', 'Q20_NO_WFI', 'INITRAMFS_SOURCE',

@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: configs: q20_android_defconfig: Classic drivers, no test
+ aids
+
+q20_android_defconfig had the watchdogs, USB and Wi-Fi, but not the
+drivers Android needs on the phone: microSD, display, input, second core,
+GPU.  Only q20_android_test_defconfig had them, together with what a
+kernel for daily use should not have.
+
+It now has every driver option of the test configuration, with the same
+values, and leaves out:
+- the built-in busybox initramfs, whose /init opens a root shell on the
+  USB serial port when no Android ramdisk is given; the ramdisk comes
+  from the boot bundle (ATAG_INITRD2);
+- /dev/mem;
+- the input event log (CONFIG_Q20_INPUT_LOG);
+- user.* attributes on tmpfs (CONFIG_Q20_TMPFS_USER_XATTR), which only a
+  /data on tmpfs (androidboot.q20.data=ram) needs.
+It also restricts the kernel log to readers with CAP_SYSLOG
+(CONFIG_SECURITY_DMESG_RESTRICT).
+
+The Adreno 225 microcode is built in as in the test configuration; the
+Android images do not carry it.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/configs/q20_android_defconfig | 35 +++++++++++++++++++++++++++++++++-
+ 1 file changed, 34 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm/configs/q20_android_defconfig b/arch/arm/configs/q20_android_defconfig
+index 15ba054..7f5a4e9 100644
+--- a/arch/arm/configs/q20_android_defconfig
++++ b/arch/arm/configs/q20_android_defconfig
+@@ -376,7 +376,6 @@ CONFIG_POWER_SUPPLY=y
+ # CONFIG_MSM_ROTATOR is not set
+ # CONFIG_CPU_FREQ_MSM is not set
+ CONFIG_USB=y
+-# CONFIG_FB is not set
+ # CONFIG_SND_SOC is not set
+ # CONFIG_RT_GROUP_SCHED is not set
+ CONFIG_Q20_USB=y
+@@ -410,3 +409,37 @@ CONFIG_BCMDHD_NVRAM_PATH="/vendor/etc/wifi/nvram_net.txt"
+ # CONFIG_DHD_USE_STATIC_BUF is not set
+ # CONFIG_DHD_USE_SCHED_SCAN is not set
+ CONFIG_Q20_TZ_WDT=y
++# The Classic's drivers, as in q20_android_test_defconfig, without its test
++# aids: no built-in initramfs (the Android ramdisk comes from the boot
++# bundle), no /dev/mem, no input event log, no user.* attributes on tmpfs.
++# Only privileged readers get the kernel log.
++CONFIG_SECURITY_DMESG_RESTRICT=y
++CONFIG_Q20_SD=y
++CONFIG_FB=y
++CONFIG_FRAMEBUFFER_CONSOLE=y
++CONFIG_Q20_FB=y
++CONFIG_I2C_QUP=y
++CONFIG_Q20_INPUT=y
++# CONFIG_Q20_FORCE_UP is not set
++CONFIG_Q20_SMP=y
++CONFIG_Q20_GPU=y
++CONFIG_MSM_KGSL=y
++# CONFIG_MSM_KGSL_2D is not set
++CONFIG_EXTRA_FIRMWARE="a225_pm4.fw a225_pfp.fw a225p5_pm4.fw"
++CONFIG_EXTRA_FIRMWARE_DIR="/src/q20-gpu-fw"
++CONFIG_KGSL_PER_PROCESS_PAGE_TABLE=y
++CONFIG_MSM_KGSL_PAGE_TABLE_COUNT=24
++CONFIG_Q20_CLK_MEASURE=y
++CONFIG_NEW_LEDS=y
++CONFIG_LEDS_CLASS=y
++CONFIG_Q20_USB_WATCH=y
++CONFIG_THERMAL=y
++CONFIG_Q20_BATT=y
++CONFIG_SPS=y
++# CONFIG_SPS_SUPPORT_BAMDMA is not set
++CONFIG_MMC_MSM_SPS_SUPPORT=y
++CONFIG_Q20_VIB=y
++CONFIG_Q20_SENSORS=y
++CONFIG_SERIAL_MSM_HSL=y
++CONFIG_RFKILL=y
++CONFIG_Q20_BT=y

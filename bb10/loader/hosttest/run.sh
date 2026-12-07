@@ -19,6 +19,9 @@
 # 4. flow.sh      — handoff-loader.c built natively against shim/ and run through every subcommand and
 #                   failure path (verdicts and exit codes). Does not run the assembly. Also runs
 #                   pack-bundle.py selftest and the segment bundles of mkfake.py.
+# 5. bundle-test.sh — make-boot-bundle.sh with made-up kernel builds and the real boot
+#                   configurations: the defaults, an explicit choice, and the refusal of a command
+#                   line whose switches the kernel has no code for.
 # Steps 2 and 3 need a Python with the Unicorn package (tested with 2.1.4), for example
 #   python3 -m venv <dir> && <dir>/bin/pip install unicorn
 # and BB2DROID_EMU_PYTHON=<dir>/bin/python (default: python3 on PATH).
@@ -60,6 +63,8 @@ log=$work/hosttest-output.txt
         "$profile/device-profile.h"
     echo "### 4. flow.sh (handoff-loader.c natively, fake QNX, C models of the sections)"
     DEVICE=${DEVICE:-classic} "$here/flow.sh"
+    echo "### 5. bundle-test.sh (make-boot-bundle.sh with made-up kernels)"
+    BB2DROID_LOADER_WORK=$work "$here/bundle-test.sh"
     echo "### all host tests passed"
 } 2>&1 | tee "$log"
 exit "${PIPESTATUS[0]}"

@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: configs: q20_android_test_defconfig: codec recognition
+
+SLIMbus, its MSM controller, the WCD9310 core driver and
+CONFIG_Q20_AUDIO_PROBE (q20_audio=, off by default).  No ASoC:
+CONFIG_SND_SOC stays off.  q20_android_defconfig is not changed; the
+option is not visible there.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/configs/q20_android_test_defconfig | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/arch/arm/configs/q20_android_test_defconfig b/arch/arm/configs/q20_android_test_defconfig
+index c6b927f..2b23a95 100644
+--- a/arch/arm/configs/q20_android_test_defconfig
++++ b/arch/arm/configs/q20_android_test_defconfig
+@@ -441,3 +441,7 @@ CONFIG_Q20_SENSORS=y
+ CONFIG_SERIAL_MSM_HSL=y
+ CONFIG_RFKILL=y
+ CONFIG_Q20_BT=y
++CONFIG_SLIMBUS=y
++CONFIG_SLIMBUS_MSM_CTRL=y
++CONFIG_WCD9310_CODEC=y
++CONFIG_Q20_AUDIO_PROBE=y

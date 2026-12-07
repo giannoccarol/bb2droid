@@ -5,8 +5,9 @@
 
     python3 kernel/msm8960/smp-entry-test.py [out dir]     (needs the unicorn Python package)
 
-The out dir is a build.sh result of q20_android_test_defconfig (its Image and System.map are
-read); default out/q20_android_test_defconfig.
+The out dir is a build.sh result of an Android configuration (its Image and System.map are
+read); default out/q20_android_defconfig. Both Android configurations have the second-core code,
+and so does a build with the fragment no-gpu-firmware.config, which needs no GPU microcode.
 
 What this is: the machine code of the entry as it is in the built Image, loaded at its physical
 address and entered the way the loader's park stub leaves the parked core (MMU off, SYS mode,
@@ -31,7 +32,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.dont_write_bytecode = True
 sys.path.insert(0, HERE)
 from series_files import extract     # noqa: E402
-OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, 'out', 'q20_android_test_defconfig')
+OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, 'out', 'q20_android_defconfig')
 PHYS, VIRT, TEXT_OFF = 0x90000000, 0xC0000000, 0x8000
 PARK = 0xBFF7B000
 GICC = 0x02002000

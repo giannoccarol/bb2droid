@@ -79,12 +79,16 @@ GPUFW=${GPU_FW_DIR:-$ROOT/local/gpu-firmware}
 GPUFW_MOUNT=()
 if [ -d "$GPUFW" ]; then GPUFW_MOUNT=(-v "$GPUFW":/gpufw:ro); fi
 
+# The block ends with the container's exit status, so that a failed build fails this script
+# (pipefail; tee itself succeeds) instead of looking like a success next to the results of an
+# earlier build in the same folder.
 {
     echo "# kernel/msm8960 build.sh"
     echo "# start: $(date '+%Y-%m-%d %H:%M:%S %Z')"
     echo "# defconfig=$DEFCONFIG out=$OUT_NAME targets=$TARGETS jobs=$JOBS fragment=${CONFIG_FRAGMENT:-none}"
     echo "# repo=$KERNEL_REPO commit=$KERNEL_COMMIT"
     echo "# image=$IMAGE ($(docker image inspect -f '{{.Id}}' "$IMAGE")) volume=$VOLUME"
+    rc=0
     docker run --rm \
         -v "$VOLUME":/src \
         -v "$HERE":/tool:ro \
@@ -100,8 +104,9 @@ if [ -d "$GPUFW" ]; then GPUFW_MOUNT=(-v "$GPUFW":/gpufw:ro); fi
         -e PATCHES="${PATCHES:-auto}" \
         -e CONFIG_FRAGMENT="${CONFIG_FRAGMENT:-}" \
         -e GPUFW_HOST="$GPUFW" \
-        "$IMAGE" sh /tool/container-build.sh
-    echo "# end: $(date '+%Y-%m-%d %H:%M:%S %Z')"
+        "$IMAGE" sh /tool/container-build.sh || rc=$?
+    echo "# end: $(date '+%Y-%m-%d %H:%M:%S %Z') exit $rc"
+    exit $rc
 } 2>&1 | tee "$LOG"
 
 if [ -f "$OUT/zImage" ]; then

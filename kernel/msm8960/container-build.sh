@@ -156,11 +156,39 @@ PY
     TEST_INITRAMFS=$T
 fi
 
-# Adreno 225 microcode (only configurations with CONFIG_EXTRA_FIRMWARE_DIR="/src/q20-gpu-fw").
-# The files are not in the repository: the user places them in local/gpu-firmware and
-# build.sh mounts that folder as /gpufw.  A configuration that needs them never builds
-# without them: every file must be there and match gpu-fw.sha256.
-if grep -q '/src/q20-gpu-fw' "$K/arch/arm/configs/$DEFCONFIG" 2>/dev/null; then
+echo "== make $DEFCONFIG"
+make O="$O" "$DEFCONFIG"
+
+if [ -n "${CONFIG_FRAGMENT:-}" ]; then
+    echo "== configuration fragment: $CONFIG_FRAGMENT"
+    # merge_config.sh of 3.4 has no -O and there is no olddefconfig target (both since 3.7).
+    # Delete the existing lines of the symbols the fragment names, append the fragment,
+    # and let oldconfig settle the result.
+    FRAG=/tool/$CONFIG_FRAGMENT
+    SYMS=$(sed -n 's/^\(CONFIG_[A-Za-z0-9_]*\)=.*/\1/p; s/^# \(CONFIG_[A-Za-z0-9_]*\) is not set$/\1/p' "$FRAG")
+    for sym in $SYMS; do
+        sed -i "/^$sym=/d; /^# $sym is not set\$/d" "$O/.config"
+    done
+    grep -E '^(CONFIG_[A-Za-z0-9_]*=|# CONFIG_[A-Za-z0-9_]* is not set$)' "$FRAG" >> "$O/.config"
+    yes '' | make O="$O" oldconfig >/dev/null
+    for sym in $SYMS; do
+        wanted=$(grep -E "^($sym=|# $sym is not set\$)" "$FRAG" | tail -1)
+        got=$(grep -E "^($sym=|# $sym is not set\$)" "$O/.config" | tail -1 || true)
+        if [ "$wanted" != "$got" ]; then
+            echo "   fragment not applied: wanted '$wanted', got '${got:-nothing}'"
+        else
+            echo "   $got"
+        fi
+    done
+fi
+
+# Adreno 225 microcode (only when the final configuration, after a fragment, has
+# CONFIG_EXTRA_FIRMWARE_DIR="/src/q20-gpu-fw").  The files are not in the repository: the
+# user places them in local/gpu-firmware and build.sh mounts that folder as /gpufw.  A
+# configuration that needs them never builds without them: every file must be there and
+# match gpu-fw.sha256.  The fragment no-gpu-firmware.config empties CONFIG_EXTRA_FIRMWARE
+# for a build check without the files (such a kernel cannot start the GPU).
+if grep -q '^CONFIG_EXTRA_FIRMWARE_DIR="/src/q20-gpu-fw"$' "$O/.config"; then
     F=/src/q20-gpu-fw
     GPUFW_SHOWN=${GPUFW_HOST:-local/gpu-firmware}
     if [ ! -d /gpufw ]; then
@@ -184,32 +212,6 @@ if grep -q '/src/q20-gpu-fw' "$K/arch/arm/configs/$DEFCONFIG" 2>/dev/null; then
         touch -d "@$(git -C "$K" log -1 --format=%ct "$KERNEL_COMMIT")" "$F/$name"
     done < /tool/gpu-fw.sha256
     echo "== GPU microcode: $(ls "$F" | tr '\n' ' ')"
-fi
-
-echo "== make $DEFCONFIG"
-make O="$O" "$DEFCONFIG"
-
-if [ -n "${CONFIG_FRAGMENT:-}" ]; then
-    echo "== configuration fragment: $CONFIG_FRAGMENT"
-    # merge_config.sh of 3.4 has no -O and there is no olddefconfig target (both since 3.7).
-    # Delete the existing lines of the symbols the fragment names, append the fragment,
-    # and let oldconfig settle the result.
-    FRAG=/tool/$CONFIG_FRAGMENT
-    SYMS=$(sed -n 's/^\(CONFIG_[A-Za-z0-9_]*\)=.*/\1/p; s/^# \(CONFIG_[A-Za-z0-9_]*\) is not set$/\1/p' "$FRAG")
-    for sym in $SYMS; do
-        sed -i "/^$sym=/d; /^# $sym is not set\$/d" "$O/.config"
-    done
-    grep -E '^(CONFIG_[A-Za-z0-9_]*=|# CONFIG_[A-Za-z0-9_]* is not set$)' "$FRAG" >> "$O/.config"
-    yes '' | make O="$O" oldconfig >/dev/null
-    for sym in $SYMS; do
-        want=$(grep -E "^($sym=|# $sym is not set\$)" "$FRAG" | tail -1)
-        got=$(grep -E "^($sym=|# $sym is not set\$)" "$O/.config" | tail -1 || true)
-        if [ "$want" != "$got" ]; then
-            echo "   fragment not applied: wanted '$want', got '${got:-nothing}'"
-        else
-            echo "   $got"
-        fi
-    done
 fi
 
 # Pin the build time, build number, user and host (all four are part of the kernel
@@ -252,7 +254,8 @@ fi
     echo "gcc=$(${CROSS_COMPILE}gcc -dumpversion)"
     echo "zImage_size=$(stat -c %s /out/zImage)"
     echo "zImage_sha256=$(sha256sum /out/zImage | cut -d' ' -f1)"
-    echo "vmlinux_size=$(${CROSS_COMPILE}size "$O/vmlinux" | sed -n 2p | tr -s ' \t' ' ')"
+    # text data bss dec hex (without the file name, which holds the build directory)
+    echo "vmlinux_size=$(${CROSS_COMPILE}size "$O/vmlinux" | awk 'NR == 2 { print $1, $2, $3, $4, $5 }')"
     # Layout of the decompressor and of the kernel proper (used by the loader)
     ${CROSS_COMPILE}nm "$O/vmlinux" | awk '$3=="_text"||$3=="_stext"||$3=="_end"||$3=="__bss_start"||$3=="swapper_pg_dir"||$3=="stext"||$3=="q20_bc_phys_addr"{print "sym_"$3"=0x"$1}'
     # zreladdr is a linker symbol only when AUTO_ZRELADDR is off.

@@ -5,11 +5,13 @@
 
     kernel/msm8960/check-image.py [OUT_NAME or path to out/<name>]    default q20_defconfig
     kernel/msm8960/check-image.py --android q20_android_defconfig     kernel built from q20_android_defconfig
+    kernel/msm8960/check-image.py --android --test q20_android_test_defconfig
 
 --android runs the same checks and differs only in what q20_android_defconfig changes on purpose (see
 "Android profile" below). The rules for IMEM, SDCC1 (eMMC), the charger, pm8921-core, the UART, the display
 and the breadcrumb addresses stay the same. A kernel built from q20_android_defconfig fails without this
-option, and a kernel built from the minimal configuration (q20_defconfig) fails with it.
+option, and a kernel built from the minimal configuration (q20_defconfig) fails with it. --test adds the
+test aids of q20_android_test_defconfig (see "Test profile").
 
 Only kernel.config, vmlinux, zImage and build-info.txt, which build.sh copies to out/<name>/, are read.
 check-android-config.py checks what Android needs from the configuration; this script only asks "is it safe
@@ -68,16 +70,25 @@ Android profile (--android)
     (items 1 and 4)
   - The roots of item 7 also gain SSBI, the GPIO chip, SDCC, bcmdhd, cfg80211 and the functions of
     board-q20-tft.c, board-q20-tlmm.c and board-q20-wifi.c. Item 8 also consults IOMAP_OK_ANDROID
+  - The Classic's drivers (microSD on SDCC3, display, keyboard/touch/trackpad, second core, GPU, clock
+    measurement, battery and thermal, vibrator, sensors, Bluetooth UART): their configuration rules, the
+    symbols that must be present (PRESENT_DRIVERS), the SDCC3 resource of item 3c, and their roots and
+    reviewed calls and I/O map entries for items 7 and 8 (DRIVER_*, applied by apply_driver_notes())
+  - Test aids must be off: CONFIG_DEVMEM, CONFIG_Q20_INPUT_LOG (no /proc/q20_input_trace symbols),
+    CONFIG_Q20_TMPFS_USER_XATTR; CONFIG_SECURITY_DMESG_RESTRICT=y
+  - The Adreno 225 microcode symbols must be present unless CONFIG_EXTRA_FIRMWARE is empty (a build with
+    the fragment no-gpu-firmware.config), which is reported as WARN: such a kernel cannot start the GPU
   - The default profile (no option) stays strict: MMC and SSBI must be absent from both the configuration
     and the symbols
 
 Test profile (--android --test, default target q20_android_test_defconfig)
-  - Same as the Android profile except for two settings: CONFIG_INITRAMFS_SOURCE must be the test initramfs
-    (/src/q20-initramfs-test/initramfs.list) and CONFIG_DEVMEM=y (busybox devmem in the shell)
+  - Same as the Android profile except for the test aids: CONFIG_INITRAMFS_SOURCE must be the test
+    initramfs (/src/q20-initramfs-test/initramfs.list), CONFIG_DEVMEM=y (busybox devmem in the shell),
+    CONFIG_Q20_INPUT_LOG=y (with the /proc/q20_input_trace symbols), CONFIG_Q20_TMPFS_USER_XATTR=y
   - The busybox and init sha256 of the initramfs recorded in build-info.txt must match
     initramfs/test/busybox.source and initramfs/test/init
   - Giving only --android for a test configuration kernel, or --test for a q20_android_defconfig kernel,
-    fails in item 1
+    fails in items 1 and 4
 
 Exit code: 1 if anything failed.
 """
@@ -391,81 +402,91 @@ def check_config(cfg):
     if ANDROID:
         over = dict(CONFIG_RULES_ANDROID)
         extra = list(CONFIG_RULES_ANDROID_EXTRA)
+        # The Classic's drivers: both Android configurations have them.
+        extra.append(('Q20_SD', 'y', 'microSD = SDCC3 (board-q20-sd.c). Registered only when the rails were handed over switched on. The PMIC is only read'))
+        extra.append(('MMC_BLOCK', 'y', '/dev/mmcblk0 (read-only through the write-protect callback. Writable only with q20_sd=rw or rw-debug)'))
+        # First picture. Only the fbdev core is enabled; FB_MSM (msm_fb, MDP4, mipi_dsi) stays off.
+        over['FB'] = ('y', 'fbdev core (/dev/fb0). board-q20-display.c touches MDP and DSI only when q20_fb= is given (default off)')
+        extra.append(('Q20_FB', 'y', 'first picture = MDP4 + DSI1 command mode (board-q20-display.c). Default q20_fb=off'))
+        extra.append(('FB_MSM', 'n', 'the msm_fb, MDP4 and mipi_dsi drivers of the tree are not used (they call the clock framework and regulators)'))
+        extra.append(('FRAMEBUFFER_CONSOLE', 'y', 'font (font_vga_8x16) and fbcon. With fbcon=map:9 on the command line no console attaches to the panel'))
+        # Keyboard, touch screen, trackpad
+        extra.append(('Q20_INPUT', 'y', 'keyboard (PM8922 keypad, polled over SSBI), touch (RMI4, GSBI11), trackpad (GSBI2). '
+                                        'board-q20-input.c. Default q20_kbd=off q20_touch=off q20_tpad=off'))
+        extra.append(('I2C_QUP', 'y', 'I2C master of the GSBIs (i2c-qup.c). board-q20-input.c registers the devices only when their switch is on'))
+        extra.append(('KEYBOARD_PMIC8XXX', 'n', 'the pmic8xxx-keypad of the tree is not used (it needs pm8921-core)'))
+        # Second core. platsmp-q20.c is built instead of platsmp.c (no SCM, SAW or ACC).
+        over['Q20_FORCE_UP'] = ('n', 'platsmp-q20.c is what keeps CPU1 out of the present map. Without '
+                                     'q20_smp=manual|boot on the command line CPU1 is not even in the possible map (default off). nosmp is honoured too')
+        extra.append(('Q20_SMP', 'y', 'lets CPU1 out of the park stub of the loader (platsmp-q20.c, headsmp-q20.S). '
+                                      'No TrustZone call (0x401), no SAW2 or Krait ACC write. Default q20_smp=off'))
+        extra.append(('HOTPLUG_CPU', 'y', 'brought up late through /sys/devices/system/cpu/cpu1/online. platsmp-q20.c refuses to take it down'))
+        # Adreno 225 bring-up and kgsl
+        extra.append(('Q20_GPU', 'y', 'GPU bus and core clock (PLL8 128 MHz), power domain, reset, chip ID, GPU SMMU (board-q20-gpu.c). '
+                                      'Default q20_gpu=off: no mapping, read or write, and kgsl is not initialised either. No PLL2, RPM, TZ or PMIC write. '
+                                      'Only with q20_gpu_mhz=192 (patch 0049, default 128) PLL8 1/2 = 192 MHz: VDD_DIG is read (patch 0052: the S3 word of the RPM status, request and ACK pages; '
+                                      'with q20_rail_pmic=on the PM8922 S3 register over SSBI, read only) and the rate is refused without evidence of 1.05 V or more'))
+        extra.append(('MSM_KGSL', 'y', 'kgsl and adreno. kgsl_core_init and kgsl_3d_init go ahead only with q20_gpu=kgsl|manual-kgsl'))
+        extra.append(('MSM_KGSL_2D', 'n', 'z180 (the 2D core) is not used'))
+        extra.append(('Q20_CLK_MEASURE', 'y', 'clock measurement (board-q20-clkmeas.c). Maps and creates /proc/q20_clk (root) only with q20_clkmeas=on or q20_mmfab= on the command line. '
+                                              'A measurement writes only the debug multiplexer and the six counter registers, and restores them. With q20_mmfab=<kHz> it sends one RPM request, '
+                                              'the multimedia fabric clock (patch 0041), which the display and the GPU need. No PLL or PMIC write'))
+        # Patch 0050: gauge, charger state, TSENS, thermal protection. The other thermal drivers write to TSENS and the PMIC, so they stay off.
+        extra.append(('Q20_BATT', 'y', '(patch 0050): board-q20-batt.c. Default q20_batt=off q20_thermal=off q20_chg=leave (no read, no write)'))
+        extra.append(('THERMAL', 'y', '(patch 0050): /sys/class/thermal (only the zones of board-q20-batt.c are registered)'))
+        extra.append(('THERMAL_TSENS8960', 'n', 'msm8960_tsens.c resets TSENS and writes thresholds. board-q20-batt.c only reads'))
+        extra.append(('THERMAL_PM8XXX', 'n', 'pm8xxx-tm takes the PMIC over-temperature shutdown over into software (needs pm8921-core)'))
+        extra.append(('THERMAL_MONITOR', 'n', 'msm_thermal throttles cpufreq and takes cores down (neither exists on this board)'))
+        extra.append(('BATTERY_MAX17042', 'n', 'the max17042_battery of the tree writes to the gauge with the MAX17042 layout. board-q20-batt.c only reads'))
+        extra.append(('KGSL_PER_PROCESS_PAGE_TABLE', 'y', 'only the code is built in. It is switched on by kgsl.perprocess=1 on the command line (patch 0037, default 0 = one table, one pool)'))
+        # Patch 0051: SDC3 BAM and DML. The PIO-only rule of CONFIG_RULES_ANDROID_EXTRA is replaced.
+        extra = [e for e in extra if e[0] != 'MMC_MSM_SPS_SUPPORT']
+        extra.append(('MMC_MSM_SPS_SUPPORT', 'y', '(patch 0051): BAM/DML path of msm_sdcc. Used only when the device has dml_mem, bam_mem and bam_irq: '
+                                                  'SDCC3 gets those resources only with q20_sd_dma=on (default PIO), SDCC4 (Wi-Fi) never does (PIO)'))
+        extra.append(('SPS', 'y', '(patch 0051): SPS core. board-q20-sd.c registers the msm_sps device only with q20_sd_dma=on'))
+        extra.append(('SPS_SUPPORT_BAMDMA', 'n', 'the BAM-DMA engine (0x12240000) is not used'))
+        # Patches 0054, 0055: vibrator, sensor bus, chip detection, holster switch
+        extra.append(('Q20_VIB', 'y', '(patch 0054): board-q20-vib.c. Default q20_vib=off (no read, no write). '
+                                      'The only PMIC write is 0x04A, with the values 0x00 and 0xC8-0xF0 (2.5-3.0 V)'))
+        extra.append(('PM8XXX_VIBRATOR', 'n', 'the pm8xxx-vibrator of the tree needs pm8921-core. board-q20-vib.c writes 0x04A only'))
+        extra.append(('Q20_SENSORS', 'y', '(patches 0055, 0056): board-q20-sensors.c, board-q20-sensor-chips.c. Default q20_sensors=off (no read, no write). '
+                                          'With probe: registers the GSBI12 I2C bus, reads the chip identification registers (two writes to 0x69 PWR_MGM only with wake), reads TLMM 58. '
+                                          'With on: an I2C chip driver for each chip that matched (polled input, measures only while enabled). No TLMM, PMIC or regulator write'))
+        # Patch 0057: Bluetooth UART (GSBI6 UARTDM) and BT_EN rfkill. SERIAL_MSM_HSL=n of the minimal profile changes.
+        over['SERIAL_MSM_HSL'] = ('y', '(patch 0057): msm_serial_hs_lite. board-q20-bt.c registers one device, and only when q20_bt=on and GSBI6_CTRL is empty or '
+                                       'UART (msm_serial_hsl.1 = /dev/ttyHSL1, GSBI6 UARTDM 0x16540000). With the default off nothing is registered')
+        extra.append(('SERIAL_MSM_HSL_CONSOLE', 'n', '(patch 0057): the kernel console is not attached to the Bluetooth UART'))
+        extra.append(('Q20_BT', 'y', '(patch 0057): board-q20-bt.c. Default q20_bt=off (no read, no write). With on: releases the GSBI6 reset, switches HCLK on briefly, '
+                                     'configures TLMM 26-29 (func 2), 38 and 80, rfkill bcm4334 (blocked at boot). No PMIC, regulator or RPM write'))
+        extra.append(('RFKILL', 'y', '(patch 0057): BT_EN switch as rfkill bcm4334 (registered blocked and persistent)'))
+        extra.append(('RFKILL_INPUT', 'n', 'key presses do not change radio power'))
+        extra.append(('BT', 'n', 'the kernel Bluetooth stack (hci_uart) is not used. The Android libbt-vendor speaks H4 over the tty'))
+        # No sound card and nothing towards the audio DSP in either Android configuration (patches 0065-0067)
+        extra.append(('SND_SOC', 'n', 'no ASoC sound card: making sound is not approved yet. The test configuration only finds the codec (CONFIG_Q20_AUDIO_PROBE)'))
+        extra.append(('MSM_LPASS_8960', 'n', 'lpass-8960.c restarts the SoC when the audio DSP reports a fault. The DSP BB10 left running is not managed by Linux'))
+        if TEST:
+            extra.append(('Q20_AUDIO_PROBE', 'y', 'test (patches 0065-0067): board-q20-audio.c. Default q20_audio=off (no read, no write). state reads only; '
+                                                  'probe writes the SLIMbus core clock (only when found off), the PLL4 vote (only when PLL4 is found stopped), '
+                                                  'the SLIMbus manager and PM GPIO 34 (0x171, bank select and bank 1 only)'))
+            extra.append(('SLIMBUS', 'y', 'test: the SLIMbus core, for CONFIG_Q20_AUDIO_PROBE'))
+            extra.append(('SLIMBUS_MSM_CTRL', 'y', 'test: the MSM SLIMbus manager driver. board-q20-audio.c registers its device only with q20_audio=probe (no BAM resource)'))
+            extra.append(('WCD9310_CODEC', 'y', 'test: the wcd9xxx codec core driver (no ASoC codec driver). Its slave device is added only with q20_audio=probe'))
+        else:
+            extra.append(('Q20_AUDIO_PROBE', 'n', 'finding the codec over SLIMbus belongs to the test configuration only'))
+            extra.append(('SLIMBUS', 'n', 'SLIMbus is used by the test configuration only (CONFIG_Q20_AUDIO_PROBE)'))
+            extra.append(('WCD9310_CODEC', 'n', 'the codec core driver is used by the test configuration only (CONFIG_Q20_AUDIO_PROBE)'))
         if TEST:
             over['INITRAMFS_SOURCE'] = (('re', '^"%s"$' % re.escape(TEST_INITRAMFS)),
                                         'test initramfs (busybox + initramfs/test/init)')
             extra.append(('DEVMEM', 'y', 'test: registers are read from the shell with busybox devmem'))
-            extra.append(('Q20_SD', 'y', 'test: microSD = SDCC3 (board-q20-sd.c). Registered only when the rails were handed over switched on. The PMIC is only read'))
-            extra.append(('MMC_BLOCK', 'y', 'test: /dev/mmcblk0 (read-only through the write-protect callback. Writable only with q20_sd=rw or rw-debug)'))
-            # First picture. Only the fbdev core is enabled; FB_MSM (msm_fb, MDP4, mipi_dsi) stays off.
-            over['FB'] = ('y', 'test: fbdev core (/dev/fb0). board-q20-display.c touches MDP and DSI only when q20_fb= is given (default off)')
-            extra.append(('Q20_FB', 'y', 'test: first picture = MDP4 + DSI1 command mode (board-q20-display.c). Default q20_fb=off'))
-            extra.append(('FB_MSM', 'n', 'the msm_fb, MDP4 and mipi_dsi drivers of the tree are not used (they call the clock framework and regulators)'))
-            extra.append(('FRAMEBUFFER_CONSOLE', 'y', 'test: font (font_vga_8x16) and fbcon. With fbcon=map:9 on the command line no console attaches to the panel'))
-            # Keyboard, touch screen, trackpad
-            extra.append(('Q20_INPUT', 'y', 'test: keyboard (PM8922 keypad, polled over SSBI), touch (RMI4, GSBI11), trackpad (GSBI2). '
-                                            'board-q20-input.c. Default q20_kbd=off q20_touch=off q20_tpad=off'))
-            extra.append(('I2C_QUP', 'y', 'test: I2C master of the GSBIs (i2c-qup.c). board-q20-input.c registers the devices only when their switch is on'))
-            extra.append(('KEYBOARD_PMIC8XXX', 'n', 'the pmic8xxx-keypad of the tree is not used (it needs pm8921-core)'))
-            # Second core. platsmp-q20.c is built instead of platsmp.c (no SCM, SAW or ACC).
-            over['Q20_FORCE_UP'] = ('n', 'test: platsmp-q20.c is what keeps CPU1 out of the present map. Without '
-                                         'q20_smp=manual|boot on the command line CPU1 is not even in the possible map (default off). nosmp is honoured too')
-            extra.append(('Q20_SMP', 'y', 'test: lets CPU1 out of the park stub of the loader (platsmp-q20.c, headsmp-q20.S). '
-                                          'No TrustZone call (0x401), no SAW2 or Krait ACC write. Default q20_smp=off'))
-            extra.append(('HOTPLUG_CPU', 'y', 'test: brought up late through /sys/devices/system/cpu/cpu1/online. platsmp-q20.c refuses to take it down'))
-            # Adreno 225 bring-up and kgsl
-            extra.append(('Q20_GPU', 'y', 'test: GPU bus and core clock (PLL8 128 MHz), power domain, reset, chip ID, GPU SMMU (board-q20-gpu.c). '
-                                          'Default q20_gpu=off: no mapping, read or write, and kgsl is not initialised either. No PLL2, RPM, TZ or PMIC write. '
-                                          'Only with q20_gpu_mhz=192 (patch 0049, default 128) PLL8 1/2 = 192 MHz: VDD_DIG is read (patch 0052: the S3 word of the RPM status, request and ACK pages; '
-                                          'with q20_rail_pmic=on the PM8922 S3 register over SSBI, read only) and the rate is refused without evidence of 1.05 V or more'))
-            extra.append(('MSM_KGSL', 'y', 'test: kgsl and adreno. kgsl_core_init and kgsl_3d_init go ahead only with q20_gpu=kgsl|manual-kgsl'))
-            extra.append(('MSM_KGSL_2D', 'n', 'z180 (the 2D core) is not used'))
-            extra.append(('Q20_CLK_MEASURE', 'y', 'test: clock measurement (board-q20-clkmeas.c). Maps and creates /proc/q20_clk only with q20_clkmeas=on on the command line. '
-                                                  'It writes only the debug multiplexer and the six counter registers, and restores them. No RPM request, PLL or PMIC write'))
-            # Patch 0050: gauge, charger state, TSENS, thermal protection. The other thermal drivers write to TSENS and the PMIC, so they stay off.
-            extra.append(('Q20_BATT', 'y', 'test (patch 0050): board-q20-batt.c. Default q20_batt=off q20_thermal=off q20_chg=leave (no read, no write)'))
-            extra.append(('THERMAL', 'y', 'test (patch 0050): /sys/class/thermal (only the zones of board-q20-batt.c are registered)'))
-            extra.append(('THERMAL_TSENS8960', 'n', 'msm8960_tsens.c resets TSENS and writes thresholds. board-q20-batt.c only reads'))
-            extra.append(('THERMAL_PM8XXX', 'n', 'pm8xxx-tm takes the PMIC over-temperature shutdown over into software (needs pm8921-core)'))
-            extra.append(('THERMAL_MONITOR', 'n', 'msm_thermal throttles cpufreq and takes cores down (neither exists on this board)'))
-            extra.append(('BATTERY_MAX17042', 'n', 'the max17042_battery of the tree writes to the gauge with the MAX17042 layout. board-q20-batt.c only reads'))
-            extra.append(('KGSL_PER_PROCESS_PAGE_TABLE', 'y', 'test: only the code is built in. It is switched on by kgsl.perprocess=1 on the command line (patch 0037, default 0 = one table, one pool)'))
-            # Patch 0051: SDC3 BAM and DML. The MMC_MSM_SPS_SUPPORT=n rule of the Android profile changes for the test profile only.
-            extra = [e for e in extra if e[0] != 'MMC_MSM_SPS_SUPPORT']
-            extra.append(('MMC_MSM_SPS_SUPPORT', 'y', 'test (patch 0051): BAM/DML path of msm_sdcc. Used only when the device has dml_mem, bam_mem and bam_irq: '
-                                                      'SDCC3 gets those resources only with q20_sd_dma=on (default PIO), SDCC4 (Wi-Fi) never does (PIO)'))
-            extra.append(('SPS', 'y', 'test (patch 0051): SPS core. board-q20-sd.c registers the msm_sps device only with q20_sd_dma=on'))
-            extra.append(('SPS_SUPPORT_BAMDMA', 'n', 'the BAM-DMA engine (0x12240000) is not used'))
-            # Patches 0054, 0055: vibrator, sensor bus, chip detection, holster switch
-            extra.append(('Q20_VIB', 'y', 'test (patch 0054): board-q20-vib.c. Default q20_vib=off (no read, no write). '
-                                          'The only PMIC write is 0x04A, with the values 0x00 and 0xC8-0xF0 (2.5-3.0 V)'))
-            extra.append(('PM8XXX_VIBRATOR', 'n', 'the pm8xxx-vibrator of the tree needs pm8921-core. board-q20-vib.c writes 0x04A only'))
-            extra.append(('Q20_SENSORS', 'y', 'test (patches 0055, 0056): board-q20-sensors.c, board-q20-sensor-chips.c. Default q20_sensors=off (no read, no write). '
-                                              'With probe: registers the GSBI12 I2C bus, reads the chip identification registers (two writes to 0x69 PWR_MGM only with wake), reads TLMM 58. '
-                                              'With on: an I2C chip driver for each chip that matched (polled input, measures only while enabled). No TLMM, PMIC or regulator write'))
-            # Patch 0057: Bluetooth UART (GSBI6 UARTDM) and BT_EN rfkill. SERIAL_MSM_HSL=n of the other two profiles changes for the test profile only.
-            over['SERIAL_MSM_HSL'] = ('y', 'test (patch 0057): msm_serial_hs_lite. board-q20-bt.c registers one device, and only when q20_bt=on and GSBI6_CTRL is empty or '
-                                           'UART (msm_serial_hsl.1 = /dev/ttyHSL1, GSBI6 UARTDM 0x16540000). With the default off nothing is registered')
-            extra.append(('SERIAL_MSM_HSL_CONSOLE', 'n', 'test (patch 0057): the kernel console is not attached to the Bluetooth UART'))
-            extra.append(('Q20_BT', 'y', 'test (patch 0057): board-q20-bt.c. Default q20_bt=off (no read, no write). With on: releases the GSBI6 reset, switches HCLK on briefly, '
-                                         'configures TLMM 26-29 (func 2), 38 and 80, rfkill bcm4334 (blocked at boot). No PMIC, regulator or RPM write'))
-            extra.append(('RFKILL', 'y', 'test (patch 0057): BT_EN switch as rfkill bcm4334 (registered blocked and persistent)'))
-            extra.append(('RFKILL_INPUT', 'n', 'key presses do not change radio power'))
-            extra.append(('BT', 'n', 'the kernel Bluetooth stack (hci_uart) is not used. The Android libbt-vendor speaks H4 over the tty'))
+            extra.append(('Q20_INPUT_LOG', 'y', 'test: input events in the kernel log and in /proc/q20_input_trace (patch 0061)'))
+            extra.append(('Q20_TMPFS_USER_XATTR', 'y', 'test: user.* attributes on tmpfs, for /data on tmpfs (androidboot.q20.data=ram)'))
         else:
+            # The test aids q20_android_defconfig leaves out (patch 0064).
             extra.append(('DEVMEM', 'n', '/dev/mem exists in the test configuration only'))
-            extra.append(('Q20_SD', 'n', 'the microSD (SDCC3) code belongs to the test configuration only'))
-            extra.append(('Q20_FB', 'n', 'the first-picture code (board-q20-display.c) belongs to the test configuration only'))
-            extra.append(('Q20_INPUT', 'n', 'the keyboard, touch and trackpad code (board-q20-input.c) belongs to the test configuration only'))
-            extra.append(('Q20_SMP', 'n', 'the second-core code (platsmp-q20.c) belongs to the test configuration only'))
-            extra.append(('Q20_GPU', 'n', 'the GPU bring-up code (board-q20-gpu.c) belongs to the test configuration only'))
-            extra.append(('Q20_CLK_MEASURE', 'n', 'the clock measurement code (board-q20-clkmeas.c) belongs to the test configuration only'))
-            extra.append(('MSM_KGSL', 'n', 'kgsl belongs to the test configuration only'))
-            extra.append(('I2C_QUP', 'n', 'the GSBI I2C master belongs to the test configuration only'))
-            extra.append(('Q20_BATT', 'n', 'the gauge, charger and TSENS code (board-q20-batt.c) belongs to the test configuration only'))
-            extra.append(('Q20_VIB', 'n', 'the vibrator code (board-q20-vib.c) belongs to the test configuration only'))
-            extra.append(('Q20_SENSORS', 'n', 'the sensor bus code (board-q20-sensors.c) belongs to the test configuration only'))
-            extra.append(('Q20_BT', 'n', 'the Bluetooth code (board-q20-bt.c) belongs to the test configuration only'))
+            extra.append(('Q20_INPUT_LOG', 'n', 'the input event log (typed text, touch positions; the kernel log goes to the RAM console) belongs to the test configuration only'))
+            extra.append(('Q20_TMPFS_USER_XATTR', 'n', 'user.* attributes on tmpfs (kernel memory without a limit) belong to the test configuration only'))
+            extra.append(('SECURITY_DMESG_RESTRICT', 'y', 'the kernel log is for readers with CAP_SYSLOG only'))
         rules = [(s, over[s][0], over[s][1]) if s in over else (s, w, y) for s, w, y in CONFIG_RULES] + extra
     for sym, want, why in rules:
         val = cfg.get('CONFIG_' + sym, 'n')
@@ -529,11 +550,11 @@ ABSENT = [
     (r'^(msm_fb_probe|msm_fb_init|mdp_probe|mdp4_.*|mipi_dsi_.*)$', 'MDP and panel drivers'),
     (r'^(msm_serial_.*|msm_hsl_.*|msm_hs_.*probe)$', 'MSM UART drivers'),
 ]
-# Test profile only (patch 0057): msm_serial_hs_lite (msm_hsl_*, msm_serial_hsl_*) is the Bluetooth UART and may be present.
+# Android profiles (patch 0057): msm_serial_hs_lite (msm_hsl_*, msm_serial_hsl_*) is the Bluetooth UART and may be present.
 # msm_serial.c and msm_serial_hs.c (DMA) must still be absent.
-ABSENT_TEST_NARROW = {
+ABSENT_DRIVERS_NARROW = {
     'MSM UART drivers': (r'^(msm_serial_(?!hsl_).*|msm_hs_.*probe)$',
-                         'test (patch 0057): only msm_serial_hs_lite is present (board-q20-bt.c registers one GSBI6 UART with q20_bt=on). '
+                         '(patch 0057): only msm_serial_hs_lite is present (board-q20-bt.c registers one GSBI6 UART with q20_bt=on). '
                          'msm_serial.c and msm_serial_hs.c: '),
 }
 PRESENT_ANDROID = ['q20_usb_init', 'q20_usb_xo_get', 'q20_usb_xo_mode_vote', 'q20_usb_register_vbus_sn',
@@ -550,60 +571,68 @@ ABSENT_MINIMAL = ['q20_usb_init', 'q20_usb_register_vbus_sn', 'q20_stay_awake_in
 SDCC_OTHER_PHYS = [('SDCC2', 0x12140000), ('SDCC3', 0x12180000), ('SDCC4', 0x121C0000), ('SDCC5', 0x12200000)]
 SDCC_SPAN = 0x3000
 SDCC4_OK = re.compile(r'^q20_sdc4_resources$')
-# Test profile only (--android --test): SDCC3, which board-q20-sd.c registers when the rails are on.
+# Android profiles: SDCC3, which board-q20-sd.c registers when the rails are on.
 SDCC3_OK = re.compile(r'^q20_sdc3_resources$')
-PRESENT_TEST = ['q20_secondary_entry', 'q20_smp_boot', 'q20_smp_release', 'q20_smp_drain_gic',
-                'q20_sd_init', 'q20_sd_setup', 'q20_sd_pll8_enable', 'q20_sd_wpswitch', 'q20_sdc3_device', 'mmc_blk_probe',
-                'q20_sd_translate_vdd', 'q20_sd_rail_get_voltage', 'q20_sd_dbg_request', 'q20_sd_dbg_set_ios',
-                # first picture
-                'q20_fb_init', 'q20_fb_setup', 'q20_fb_map', 'q20_fb_run', 'q20_fb_frame', 'q20_fb_step_dsi', 'q20_fb_step_mdp',
-                # keyboard, touch, trackpad
-                'q20_input_init', 'q20_kbd_setup', 'q20_touch_setup', 'q20_oj_setup', 'q20_kbd_work_fn', 'q20_kbd_read_rows',
-                'q20_touch_thread', 'q20_oj_thread', 'q20_in_pll8_enable', 'q20_in_i2c_read', 'qup_i2c_probe', 'qup_i2c_xfer',
-                # GPU bring-up and kgsl
-                'q20_gpu_init', 'q20_gpu_setup', 'q20_gpu_map', 'q20_gpu_step_core', 'q20_gpu_step_id', 'q20_gpu_step_smmu',
-                'q20_gpu_step_register', 'q20_gpu_kgsl_wanted', 'q20_gpu_abort_sync', 'kgsl_core_init', 'adreno_probe',
-                '_fw_a225_pm4_fw_bin', '_fw_a225_pfp_fw_bin',
-                # clock measurement
-                'q20_clk_init', 'q20_clk_show',
-                # CPU clock and rail read-out, flip interval histogram, q20_gpu_mhz=
-                'q20_cpu_peek', 'q20_cpu_measure_locked', 'q20_fb_flip_hist_show', 'q20_gpu_rate_decide', 'q20_gpu_mhz_setup',
-                # patch 0050: gauge, charger state, TSENS, thermal protection
-                'q20b_init', 'q20b_setup', 'q20t_setup', 'q20c_setup', 'q20b_work_fn', 'q20t_work_fn', 'q20t_read', 'q20g_read',
-                'q20b_pm_wr', 'q20c_masked_write', 'q20a_convert', 'q20b_gsbi3_resources', 'q20_pmic_irq_blk_lock',
-                # patch 0051: SDC3 BAM
-                'q20_sd_late', 'q20_sps_device', 'q20_sdc3_pio_device',
-                # patches 0054, 0055: vibrator, sensor bus, chip detection, holster switch
-                'q20v_init', 'q20v_setup', 'q20v_enable', 'q20v_timer_fn', 'q20v_check_fn', 'q20v_emergency_stop',
-                'q20v_restart', 'q20v_power_off', 'q20v_panic_event', 'q20v_reboot_event', 'q20v_arb_cmd',
-                'q20s_init', 'q20s_setup', 'q20s_bus_up', 'q20s_probe', 'q20s_hall_init', 'q20s_hall_fn',
-                'q20s_pll8_enable', 'q20s_gsbi12_resources',
-                # patch 0056: sensor chip drivers (board-q20-sensor-chips.c), gyroscope detection
-                'q20s_bind_chips', 'q20s_chips_register', 'q20s_chips_add', 'q20s_chip_probe', 'q20s_work_fn',
-                'q20s_enable_store',
-                # patch 0057: Bluetooth UART and BT_EN rfkill (board-q20-bt.c), msm_serial_hs_lite
-                'q20bt_init', 'q20bt_setup', 'q20bt_set_block', 'q20bt_pll8_enable', 'q20bt_proc_show',
-                'q20bt_uart_resources', 'msm_serial_hsl_probe',
-                # patch 0058: GSBI protocol 4 on the BT port, GSBI6_CTRL and MR1 in /proc/q20_bt (only while open)
-                'msm_hsl_q20_gsbi', 'q20bt_proc_uart']
-# Must be absent from the test configuration too: the trustzone power policy of kgsl (SCM calls).
-ABSENT_TEST = ['kgsl_pwrscale_policy_tz', 'tz_init', 'tz_idle', 'tz_sleep', 'z180_probe']
-ABSENT_NOT_TEST = ['q20_secondary_entry', 'q20_smp_boot', 'q20_smp_release',
-                   'q20_sd_init', 'q20_sd_setup', 'q20_sd_pll8_enable', 'q20_sd_wpswitch', 'q20_sdc3_device', 'q20_sdc3_resources',
+PRESENT_DRIVERS = ['q20_secondary_entry', 'q20_smp_boot', 'q20_smp_release', 'q20_smp_drain_gic',
+                   'q20_sd_init', 'q20_sd_setup', 'q20_sd_pll8_enable', 'q20_sd_wpswitch', 'q20_sdc3_device', 'mmc_blk_probe',
                    'q20_sd_translate_vdd', 'q20_sd_rail_get_voltage', 'q20_sd_dbg_request', 'q20_sd_dbg_set_ios',
+                   # first picture
                    'q20_fb_init', 'q20_fb_setup', 'q20_fb_map', 'q20_fb_run', 'q20_fb_frame', 'q20_fb_step_dsi', 'q20_fb_step_mdp',
-                   'register_framebuffer', 'fb_open',
+                   # keyboard, touch, trackpad
                    'q20_input_init', 'q20_kbd_setup', 'q20_touch_setup', 'q20_oj_setup', 'q20_kbd_work_fn', 'q20_kbd_read_rows',
                    'q20_touch_thread', 'q20_oj_thread', 'q20_in_pll8_enable', 'q20_in_i2c_read', 'qup_i2c_probe', 'qup_i2c_xfer',
-                   'q20_in_gsbi11_resources', 'q20_in_gsbi2_resources',
+                   # GPU bring-up and kgsl
                    'q20_gpu_init', 'q20_gpu_setup', 'q20_gpu_map', 'q20_gpu_step_core', 'q20_gpu_step_id', 'q20_gpu_step_smmu',
                    'q20_gpu_step_register', 'q20_gpu_kgsl_wanted', 'q20_gpu_abort_sync', 'kgsl_core_init', 'adreno_probe',
-                   'q20_kgsl_3d0', 'q20_gpu_ion_device', '_fw_a225_pm4_fw_bin', '_fw_a225_pfp_fw_bin',
-                   'q20_clk_init', 'q20_clk_show', 'q20_clk_list',
-                   'q20_cpu_peek', 'q20_cpu_measure_locked', 'q20_cpu_dom', 'q20_fb_flip_hist_show', 'q20_fb_flip_edge',
-                   'q20_gpu_rate_decide', 'q20_gpu_mhz_setup',
+                   # clock measurement
+                   'q20_clk_init', 'q20_clk_show',
+                   # CPU clock and rail read-out, flip interval histogram, q20_gpu_mhz=
+                   'q20_cpu_peek', 'q20_cpu_measure_locked', 'q20_fb_flip_hist_show', 'q20_gpu_rate_decide', 'q20_gpu_mhz_setup',
+                   # patch 0050: gauge, charger state, TSENS, thermal protection
                    'q20b_init', 'q20b_setup', 'q20t_setup', 'q20c_setup', 'q20b_work_fn', 'q20t_work_fn', 'q20t_read', 'q20g_read',
                    'q20b_pm_wr', 'q20c_masked_write', 'q20a_convert', 'q20b_gsbi3_resources', 'q20_pmic_irq_blk_lock',
+                   # patch 0051: SDC3 BAM
+                   'q20_sd_late', 'q20_sps_device', 'q20_sdc3_pio_device',
+                   # patches 0054, 0055: vibrator, sensor bus, chip detection, holster switch
+                   'q20v_init', 'q20v_setup', 'q20v_enable', 'q20v_timer_fn', 'q20v_check_fn', 'q20v_emergency_stop',
+                   'q20v_restart', 'q20v_power_off', 'q20v_panic_event', 'q20v_reboot_event', 'q20v_arb_cmd',
+                   'q20s_init', 'q20s_setup', 'q20s_bus_up', 'q20s_probe', 'q20s_hall_init', 'q20s_hall_fn',
+                   'q20s_pll8_enable', 'q20s_gsbi12_resources',
+                   # patch 0056: sensor chip drivers (board-q20-sensor-chips.c), gyroscope detection
+                   'q20s_bind_chips', 'q20s_chips_register', 'q20s_chips_add', 'q20s_chip_probe', 'q20s_work_fn',
+                   'q20s_enable_store',
+                   # patch 0057: Bluetooth UART and BT_EN rfkill (board-q20-bt.c), msm_serial_hs_lite
+                   'q20bt_init', 'q20bt_setup', 'q20bt_set_block', 'q20bt_pll8_enable', 'q20bt_proc_show',
+                   'q20bt_uart_resources', 'msm_serial_hsl_probe',
+                   # patch 0058: GSBI protocol 4 on the BT port, GSBI6_CTRL and MR1 in /proc/q20_bt (only while open)
+                   'msm_hsl_q20_gsbi', 'q20bt_proc_uart']
+# The Adreno 225 microcode built in through CONFIG_EXTRA_FIRMWARE (gpu-fw.sha256).
+GPU_FW_SYMBOLS = ['_fw_a225_pm4_fw_bin', '_fw_a225_pfp_fw_bin']
+# Test aids that only the test configuration builds (patch 0061: CONFIG_Q20_INPUT_LOG).
+PRESENT_TEST_AIDS = ['q20_in_trace_show', 'q20_in_trace_open']
+# Test aid of the test configuration (patches 0065-0067: CONFIG_Q20_AUDIO_PROBE): the codec probe over SLIMbus.
+PRESENT_AUDIO_PROBE = ['q20_au_init', 'q20_au_setup', 'q20_au_slim_clk_enable', 'q20_au_pm_write', 'msm_slim_probe',
+                       'wcd9xxx_slim_probe']
+# msm_slim_ctrl itself is a device of devices-8960.c that every MSM8960 kernel has and nothing registers.
+ABSENT_NO_AUDIO_PROBE = r'^(q20_au_.*|msm_slim_(?!ctrl$).*|slim_add_numbered_controller|slim_register_board_info|wcd9xxx_.*)$'
+# Must be absent from the Android configurations too: the trustzone power policy of kgsl (SCM calls).
+ABSENT_DRIVERS = ['kgsl_pwrscale_policy_tz', 'tz_init', 'tz_idle', 'tz_sleep', 'z180_probe']
+ABSENT_NO_DRIVERS = ['q20_secondary_entry', 'q20_smp_boot', 'q20_smp_release',
+                     'q20_sd_init', 'q20_sd_setup', 'q20_sd_pll8_enable', 'q20_sd_wpswitch', 'q20_sdc3_device', 'q20_sdc3_resources',
+                     'q20_sd_translate_vdd', 'q20_sd_rail_get_voltage', 'q20_sd_dbg_request', 'q20_sd_dbg_set_ios',
+                     'q20_fb_init', 'q20_fb_setup', 'q20_fb_map', 'q20_fb_run', 'q20_fb_frame', 'q20_fb_step_dsi', 'q20_fb_step_mdp',
+                     'register_framebuffer', 'fb_open',
+                     'q20_input_init', 'q20_kbd_setup', 'q20_touch_setup', 'q20_oj_setup', 'q20_kbd_work_fn', 'q20_kbd_read_rows',
+                     'q20_touch_thread', 'q20_oj_thread', 'q20_in_pll8_enable', 'q20_in_i2c_read', 'qup_i2c_probe', 'qup_i2c_xfer',
+                     'q20_in_gsbi11_resources', 'q20_in_gsbi2_resources',
+                     'q20_gpu_init', 'q20_gpu_setup', 'q20_gpu_map', 'q20_gpu_step_core', 'q20_gpu_step_id', 'q20_gpu_step_smmu',
+                     'q20_gpu_step_register', 'q20_gpu_kgsl_wanted', 'q20_gpu_abort_sync', 'kgsl_core_init', 'adreno_probe',
+                     'q20_kgsl_3d0', 'q20_gpu_ion_device', '_fw_a225_pm4_fw_bin', '_fw_a225_pfp_fw_bin',
+                     'q20_clk_init', 'q20_clk_show', 'q20_clk_list',
+                     'q20_cpu_peek', 'q20_cpu_measure_locked', 'q20_cpu_dom', 'q20_fb_flip_hist_show', 'q20_fb_flip_edge',
+                     'q20_gpu_rate_decide', 'q20_gpu_mhz_setup',
+                     'q20b_init', 'q20b_setup', 'q20t_setup', 'q20c_setup', 'q20b_work_fn', 'q20t_work_fn', 'q20t_read', 'q20g_read',
+                     'q20b_pm_wr', 'q20c_masked_write', 'q20a_convert', 'q20b_gsbi3_resources', 'q20_pmic_irq_blk_lock',
                 # patch 0051: SDC3 BAM
                 'q20_sd_late', 'q20_sps_device', 'q20_sdc3_pio_device',
                 # patches 0054, 0055: vibrator, sensor bus, chip detection, holster switch
@@ -811,26 +840,25 @@ def check_vmlinux(elf, cfg):
             elif ANDROID and cname == 'SDCC4' and SDCC4_OK.match(nm) and kind == 'word':
                 live4 += (v == base)
                 row('OK', 'SDCC4 address 0x%08x' % v, desc + ': resource of the device that board-q20-wifi.c registers')
-            elif TEST and cname == 'SDCC3' and SDCC3_OK.match(nm) and kind == 'word':
+            elif ANDROID and cname == 'SDCC3' and SDCC3_OK.match(nm) and kind == 'word':
                 live3 += (v == base)
-                row('OK', 'SDCC3 address 0x%08x' % v, desc + ': resource of the device that board-q20-sd.c registers only when the rails are on (test)')
+                row('OK', 'SDCC3 address 0x%08x' % v, desc + ': resource of the device that board-q20-sd.c registers only when the rails are on')
             elif ANDROID and cname == 'SDCC4' and nm == 'q20_wifi_init' and v == base:
                 row('OK', 'SDCC4 address 0x%08x' % v, desc + ': mapping with which q20_sdc4_bus_alive() of board-q20-wifi.c reads the controller state once, right after '
                     'the handoff, after seeing q20_wifi=on or debug and both SDC4 clocks running. Read only')
-            elif TEST and cname == 'SDCC3' and nm == 'q20_sd_init' and v == base:
+            elif ANDROID and cname == 'SDCC3' and nm == 'q20_sd_init' and v == base:
                 row('OK', 'SDCC3 address 0x%08x' % v, desc + ': mapping with which board-q20-sd.c reads the controller after checking the rails and the bus clock '
-                    '(the state right after the handoff, once, and the set_ios record of q20_sd=debug or rw-debug). Read only (test)')
+                    '(the state right after the handoff, once, and the set_ios record of q20_sd=debug or rw-debug). Read only')
             elif ANDROID and cname == 'SDCC3' and SDCC3_OK.match(nm):
-                row('FAIL', 'SDCC3 address 0x%08x' % v, desc + ': the microSD code belongs to the test configuration only')
+                row('FAIL', 'SDCC3 address 0x%08x' % v, desc + ': not in the reviewed list (only the resource words of q20_sdc3_resources and the mapping in q20_sd_init are)')
             elif ANDROID:
                 row('note' if cname != 'SDCC4' else 'FAIL', '%s address 0x%08x' % (cname, v),
-                    desc + ': not in the reviewed list (only SDCC1 is forbidden, but the board registers one SD controller, SDCC4)')
+                    desc + ': not in the reviewed list (only SDCC1 is forbidden; the board registers SDCC4 and, with q20_sd=, SDCC3)')
             else:
                 row('FAIL', '%s address 0x%08x' % (cname, v), desc + ': the minimal configuration registers no SD controller')
     if ANDROID:
         row('OK' if live4 == 1 else 'FAIL', 'SD controller resources the board registers', 'SDCC4 in %d place(s) (must be one)' % live4)
-        row('OK' if live3 == (1 if TEST else 0) else 'FAIL', 'SD controller resources the board registers',
-            'SDCC3 in %d place(s) (%s)' % (live3, 'test: must be one' if TEST else 'must be none'))
+        row('OK' if live3 == 1 else 'FAIL', 'SD controller resources the board registers', 'SDCC3 in %d place(s) (must be one)' % live3)
     # PMIC arbiter: 0x00500000 is a common constant, so only words laid out as a resource (start, end = start + 0xfff) count.
     pm = []
     for loc, kind, v in sorted(img.refs_to_range(SSBI_PMIC_PHYS, SSBI_PMIC_PHYS + 1, kinds=('word',))):
@@ -859,29 +887,38 @@ def check_vmlinux(elf, cfg):
     section('4. Symbols (vmlinux)')
     names = set(elf.by_name)
     if ANDROID:
-        for nm in PRESENT_ANDROID:
-            row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else 'missing (not built from q20_android_defconfig)')
-        if TEST:
-            for nm in PRESENT_TEST:
-                row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else 'missing (not the test configuration)')
-            found = [nm for nm in ABSENT_TEST if nm in names]
-            row('OK' if not found else 'FAIL', 'kgsl trustzone power policy, z180',
-                'none' if not found else ', '.join(found) + ': must not be built with CONFIG_Q20_GPU')
+        for nm in PRESENT_ANDROID + PRESENT_DRIVERS:
+            row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else 'missing (not built from an Android configuration of this series)')
+        found = [nm for nm in ABSENT_DRIVERS if nm in names]
+        row('OK' if not found else 'FAIL', 'kgsl trustzone power policy, z180',
+            'none' if not found else ', '.join(found) + ': must not be built with CONFIG_Q20_GPU')
+        # The microcode is built in unless a fragment emptied CONFIG_EXTRA_FIRMWARE (no-gpu-firmware.config).
+        if cfg.get('CONFIG_EXTRA_FIRMWARE', '""') != '""':
+            for nm in GPU_FW_SYMBOLS:
+                row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else 'missing (CONFIG_EXTRA_FIRMWARE names it)')
         else:
-            found = [nm for nm in ABSENT_NOT_TEST if nm in names]
-            row('OK' if not found else 'FAIL', 'board-q20-sd.c',
-                'none' if not found else ', '.join(found) + ': code of the test configuration is present (check with --android --test)')
+            row('WARN', 'GPU microcode', 'none built in (CONFIG_EXTRA_FIRMWARE is empty): the GPU cannot start. A build check, not a kernel for a phone')
+        if TEST:
+            for nm in PRESENT_TEST_AIDS + PRESENT_AUDIO_PROBE:
+                row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else 'missing (not the test configuration)')
+        else:
+            found = [nm for nm in PRESENT_TEST_AIDS if nm in names]
+            row('OK' if not found else 'FAIL', 'input event trace (/proc/q20_input_trace)',
+                'none' if not found else ', '.join(found) + ': a test aid of the test configuration is present (check with --android --test)')
+            found = sorted(n for n in names if re.match(ABSENT_NO_AUDIO_PROBE, n))
+            row('OK' if not found else 'FAIL', 'codec probe over SLIMbus (board-q20-audio.c, SLIMbus, wcd9xxx)',
+                'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
     else:
-        found = [nm for nm in ABSENT_MINIMAL + ABSENT_NOT_TEST if nm in names]
+        found = [nm for nm in ABSENT_MINIMAL + ABSENT_NO_DRIVERS if nm in names]
         row('OK' if not found else 'FAIL', 'board-q20-usb.c, board-q20-awake.c',
             'none' if not found else ', '.join(found) + ': code of q20_android_defconfig is present (check with --android)')
     for pat, what in ABSENT + (ABSENT_ANDROID if ANDROID else []):
         if ANDROID and what in ABSENT_NOT_ANDROID:
-            row('note', what, 'not forbidden in the Android profile (Wi-Fi = SDCC4, TFT watchdog = SSBI 0x2B1). Items 3 and 3c look at SDCC1 and the device resources')
+            row('note', what, 'not forbidden in the Android profile (Wi-Fi = SDCC4, microSD = SDCC3, the PMIC registers of the board files = SSBI). Items 3 and 3c look at SDCC1 and the device resources')
             continue
         note = ''
-        if TEST and what in ABSENT_TEST_NARROW:
-            pat, note = ABSENT_TEST_NARROW[what]
+        if ANDROID and what in ABSENT_DRIVERS_NARROW:
+            pat, note = ABSENT_DRIVERS_NARROW[what]
         found = sorted(n for n in names if re.match(pat, n))
         row('OK' if not found else 'FAIL', what, note + ('none' if not found else ', '.join(found[:6])))
     for nm in PRESENT:
@@ -966,11 +1003,11 @@ CG_ROOTS_ANDROID = re.compile(
     r'|q20_usb_.*|q20_awake_.*|q20_stay_awake_init'
     # TFT watchdog (SSBI), GPIO chip, SDCC4, bcmdhd, cfg80211
     r'|q20_tft_.*|msm_ssbi_.*|q20_tlmm_.*|q20_wifi_.*|q20_wlan_.*|q20_pll8_.*|q20_sdc4_.*'
-    # test configuration only: microSD = SDCC3
+    # microSD = SDCC3
     r'|q20_sd_.*|q20_sdc3_.*'
-    # test configuration only: first picture
+    # first picture
     r'|q20_fb_.*'
-    # test configuration only: keyboard, touch, trackpad and the GSBI I2C master
+    # keyboard, touch, trackpad and the GSBI I2C master
     r'|q20_input_.*|q20_in_.*|q20_kbd_.*|q20_touch_.*|q20_rmi_.*|q20_oj_.*|qup_i2c_.*|i2c_qup_.*'
     r'|msm_gpio_.*|msm_summary_irq_handler|rcg_clk_.*|branch_clk_.*|set_rate_mnd'
     r'|msmsdcc_.*|mmc_.*|sdio_.*|process_sdio_.*'
@@ -1020,7 +1057,7 @@ _VREG_WHY = ('SDCC4 has plat->vreg_data NULL, so no regulator call is reached (m
              'msmsdcc_setup_pwr does not call setup_vreg (lines 2918-2920)')
 _NOHOST_WHY = 'called only by other host drivers (mmci, omap_hsmmc, tmio and so on). msm_sdcc.c and bcmdhd have no such call'
 # TrustZone watchdog pet (board-q20-tzwdt.c, q20-tz-smc.S). Item 7b looks at the places of the smc instruction separately.
-# Test configuration only: board-q20-display.c. Not called with q20_fb=off (the default).
+# board-q20-display.c. Not called with q20_fb=off (the default).
 CALL_OK_ANDROID[('__arm_ioremap', 'q20_fb_map')] = (
     'first picture (Q20_FB): MMCC 0x04000000, DSI1 0x04700000, MDP 0x05100000, MMSS SFPB 0x05700000, MDP SMMU 0x07500000 and 0x07600000, '
     'TLMM 0x00801000 (slots of GPIO 0 and 97), GCC 0x00903000 (PLL8 vote and status). Nothing is mapped with q20_fb=off. '
@@ -1195,6 +1232,12 @@ def check_callgraph(elf):
             row('FAIL', '%s <- %s' % (callee, path(f)), 'call not reviewed')
     if not any(1 for c, _cl, _f in sites if c.startswith('smem_')):
         row('FAIL', 'smem_alloc <- socinfo_init', 'a known call was not found (the detection does not work)')
+    if TEST:
+        # board-q20-audio.c writes the PMIC through one function, which refuses every register but 0x171 (PM GPIO 34).
+        w = [f for f, nm in start.items() if nm == 'msm_ssbi_write']
+        callers = sorted(start[f] for f, ts in edges.items() if any(x in ts for x in w) and start[f].startswith('q20_au_'))
+        row('OK' if callers == ['q20_au_pm_write'] else 'FAIL', 'PMIC writes of board-q20-audio.c',
+            'msm_ssbi_write is called by %s (must be q20_au_pm_write alone: 0x171 only, bank select or bank 1)' % (', '.join(callers) or 'nothing'))
     check_smc(elf, funcs, func_at, start, edges, prev)
     return set(prev), func_at, start
 
@@ -1311,11 +1354,11 @@ IOMAP_OK_ANDROID = [
     ('TLMM', r'^q20_wifi_read_regs$', 'read only: GPIO_CFG and GPIO_IN_OUT of TLMM 79, 42 and 83-88, GPIO_INTR_CFG of 42, direct-connect slot 6 '
                                       '(once right after the handoff and whenever /proc/q20_wifi is read. Not called with q20_wifi=off)'),
     ('TLMM', r'^q20_wifi_init$', 'read only: after lowering WL_REG_ON, GPIO_IN_OUT of TLMM 79 is read once for the log. Writes go through gpiolib and gpiomux (item 7)'),
-    # Test configuration only (board-q20-sd.c). The other configurations do not have this function (item 4).
+    # board-q20-sd.c. q20_defconfig does not have this function (item 4).
     ('CLK_CTL', r'^q20_sd_pll8_enable$', 'only sets BB_PLL_ENA_SC0 bit 8 (the PLL8 vote of apps). BB_PLL8_STATUS is read'),
     ('CLK_CTL', r'^q20_sd_(init|bus_alive)$', 'only when L6 and L7 are on: q20_sd_bus_alive() switches SDC3_HCLK_CTL bit 4 on and restores the previous value. Everything else is read'),
     ('TLMM', r'^q20_sd_init$', 'only when L6 and L7 are on: the stock I/O value 0x1edb to SDC3_HDRV_PULL_CTL (0x20A4). No other TLMM register is written'),
-    # Test configuration only (board-q20-input.c). The other configurations do not have these functions (item 4).
+    # board-q20-input.c. q20_defconfig does not have these functions (item 4).
     ('CLK_CTL', r'^q20_in_pll8_enable$', 'only sets BB_PLL_ENA_SC0 bit 8 (the PLL8 vote of apps). BB_PLL8_STATUS is read'),
     ('CLK_CTL', r'^(q20_in_bus_up|q20_input_init)$',
      'only when q20_touch= or q20_tpad= is on: q20_in_bus_up() reads HCLK_CTL, QUP MD/NS, RESET, CLK_HALT_CFPB_STATEA/C and the '
@@ -1374,7 +1417,7 @@ RAMTOP_OK = [
     (lambda v, ma: v == 0xBFDFFFFF, r'^netdev_increment_features$', 'netdev feature bit mask'),
     (lambda v, ma: True, r'^K256$', 'SHA-256 constant table (data inside .text)'),
     (lambda v, ma: v == 0xBF800000, r'^a2xx_drawctxt_create$',
-     'test: -1.0f. A floating-point constant put into the GPU command stream (adreno_a2xx.c lines 789, 1024). Not an address'),
+     '-1.0f. A floating-point constant put into the GPU command stream (adreno_a2xx.c lines 789, 1024). Not an address'),
     (lambda v, ma: v == 0xBF597FC7, r'^sha256_transform$', 'SHA-256 round constant K[23] (crypto/sha256_generic.c, built for CRYPTO_SHA256). Not an address'),
 ]
 # Places in data sections whose values are coincidence altogether (compressed data, symbol name table). They are not examined.
@@ -2014,21 +2057,21 @@ def check_test_initramfs(info):
         row('OK' if got and got == want else 'FAIL', what, 'build-info %s, repository %s' % (got, want))
 
 
-# Test profile: the same driver functions are also called for SDCC3 (board-q20-sd.c). That case is appended to the reason.
-_SD3_CLK_NOTE = (' [test: msm_sdcc.3 gets q20_sdc3_clk (SDC3_APPS_CLK_MD/NS, SDC3_RESET) and q20_sdc3_p_clk '
+# Android profiles: the same driver functions are also called for SDCC3 (board-q20-sd.c). That case is appended to the reason.
+_SD3_CLK_NOTE = (' [msm_sdcc.3 gets q20_sdc3_clk (SDC3_APPS_CLK_MD/NS, SDC3_RESET) and q20_sdc3_p_clk '
                  '(SDC3_HCLK_CTL) of board-q20-sd.c the same way. The parent is q20_sd_pll8_clk (only sets the vote). Registered only with q20_sd=on, debug, rw or rw-debug and with L6 and L7 on]')
-TEST_NOTES = {
-    ('__arm_ioremap', 'msmsdcc_probe'): ' [test: also 0x800 bytes of SDCC3 0x12180000 (q20_sdc3_resources, item 3c)]',
-    ('gpio_request', 'msmsdcc_setup_pins'): ' [test: SDCC3 has pin_data NULL and returns at once (line 2867). Its pads are dedicated pads]',
-    ('gpio_request', 'msmsdcc_slot_status'): ' [test: SDCC3 has neither status nor status_gpio and does not get here (-ENOENT at lines 6001-6002; lines 4353, 6006)]',
-    ('gpio_direction_input', 'msmsdcc_slot_status'): ' [test: SDCC3 has neither status nor status_gpio and does not get here]',
-    ('gpio_request', 'msmsdcc_get_ro'): ' [test: SDCC3 has plat->wpswitch (q20_sd_wpswitch: 0 only with q20_sd=rw or rw-debug, otherwise 1) and does not take the GPIO path (line 3446)]',
-    ('gpio_direction_input', 'msmsdcc_get_ro'): ' [test: SDCC3 has plat->wpswitch and does not get here]',
+DRIVER_NOTES = {
+    ('__arm_ioremap', 'msmsdcc_probe'): ' [also 0x800 bytes of SDCC3 0x12180000 (q20_sdc3_resources, item 3c)]',
+    ('gpio_request', 'msmsdcc_setup_pins'): ' [SDCC3 has pin_data NULL and returns at once (line 2867). Its pads are dedicated pads]',
+    ('gpio_request', 'msmsdcc_slot_status'): ' [SDCC3 has neither status nor status_gpio and does not get here (-ENOENT at lines 6001-6002; lines 4353, 6006)]',
+    ('gpio_direction_input', 'msmsdcc_slot_status'): ' [SDCC3 has neither status nor status_gpio and does not get here]',
+    ('gpio_request', 'msmsdcc_get_ro'): ' [SDCC3 has plat->wpswitch (q20_sd_wpswitch: 0 only with q20_sd=rw or rw-debug, otherwise 1) and does not take the GPIO path (line 3446)]',
+    ('gpio_direction_input', 'msmsdcc_get_ro'): ' [SDCC3 has plat->wpswitch and does not get here]',
 }
 
 
-# Calls that exist in the test profile only (board-q20-sd.c).
-# Test profile: clocks and GPIOs of i2c-qup (qup_i2c.11 = touch, qup_i2c.2 = trackpad). Line numbers refer to drivers/i2c/busses/i2c-qup.c of the base kernel tree.
+# Calls of the Classic's drivers, which only the Android configurations build (board-q20-sd.c and the files below).
+# Clocks and GPIOs of i2c-qup (qup_i2c.11 = touch, qup_i2c.2 = trackpad). Line numbers refer to drivers/i2c/busses/i2c-qup.c of the base kernel tree.
 _IN_CLK_WHY = ('qup_i2c.11 and qup_i2c.2 get only the four clocks of board-q20-input.c: core_clk = q20_in_gsbiN_qup_clk (GSBIn_QUP_APPS_MD/NS, GSBIn_RESET; '
                'the table has a single rate, 24 MHz (PLL8/4, M/N 1/4), the setting BB10 left), iface_clk = q20_in_gsbiN_p_clk (GSBIn_HCLK_CTL bit 4). '
                'The parent is q20_in_pll8_clk (only sets the vote). The devices are registered only when q20_touch= or q20_tpad= is on and the check of q20_in_bus_up() passed. '
@@ -2042,39 +2085,39 @@ _IN_CLK_WHY = ('qup_i2c.11 and qup_i2c.2 get only the four clocks of board-q20-i
 _IN_GPIO_WHY = ('the board gives the qup_i2c devices no IORESOURCE_IO (i2c_clk, i2c_sda), so every i2c_gpios entry is -1 (lines 1251-1256), '
                 'and it supplies msm_i2c_config_gpio (q20_in_i2c_config_gpio: does nothing), so qup_i2c_recover_bus_busy() returns on its first line (lines 699-700). '
                 'The pins keep the GSBI function BB10 left them in')
-TEST_CALL_OK = {
-    ('__arm_ioremap', 'q20b_init'): ('test (patch 0050): with q20_batt=on q20b_bus_up() reads 4 bytes (GSBI_CTRL) of GSBI3 0x16200000 once, '
+DRIVER_CALL_OK = {
+    ('__arm_ioremap', 'q20b_init'): ('(patch 0050): with q20_batt=on q20b_bus_up() reads 4 bytes (GSBI_CTRL) of GSBI3 0x16200000 once, '
                                      'after seeing the pins on function 1 and the AHB branch running, and unmaps at once (no write). Only with q20_thermal=...,fuse '
                                      'q20t_fuse_read() maps one page of QFPROM 0x00700000, reads ten bytes at 0x404-0x408 and 0x414-0x418 and unmaps at once. '
                                      'Linux reads the fuses for the first time on this board there, so an abort is a panic during boot (hence the default is q20_tsens_cal= on the command line)'),
-    ('emergency_restart', 'q20t_act'): ('test (patch 0050): only with q20_thermal=on and after two consecutive readings of the SoC at 110 C or more (100 C estimated without calibration) or the battery at 75 C or more. '
+    ('emergency_restart', 'q20t_act'): ('(patch 0050): only with q20_thermal=on and after two consecutive readings of the SoC at 110 C or more (100 C estimated without calibration) or the battery at 75 C or more. '
                                        'arm_pm_restart = q20_restart -> watchdog bite (back to BB10)'),
-    ('__arm_ioremap', 'q20_clk_init'): ('test (clock measurement): only with q20_clkmeas=on on the command line. GCC 0x00900000 (0x4000), MMCC 0x04000000 (0x1000), '
+    ('__arm_ioremap', 'q20_clk_init'): ('clock measurement: only with q20_clkmeas=on on the command line. GCC 0x00900000 (0x4000), MMCC 0x04000000 (0x1000), '
                                         'RPM page 0x00108000 (the whole 0x1000 since patch 0052, read only: regulator words of the status, request and ACK pages. Nothing is written to the control page). It writes the six registers CLK_TEST, PDM_CLK_NS, RINGOSC_NS, '
                                         'RINGOSC_TCXO_CTL, DBG_CFG_REG_HS and LS, and restores them after measuring (header of board-q20-clkmeas.c). '
                                         'Only with q20_mmfab=manual|<kHz> on the command line it maps the whole RPM page (0x1000) and APCS IPC 0x02011000 (0x10) and writes a single MM_FABRIC_CLK request '
                                         '(request page +29, REQ_SEL_0..2, REQ_CTX_0, IPC bit 2, clearing ACK) (patch 0041)'),
-    ('__arm_ioremap', 'q20_gpu_map'): ('test (GPU bring-up): only when q20_gpu= is not off. MMCC 0x04000000 (0x1000), GCC 0x00903000 (0x1000: BB_PLL8_STATUS, '
+    ('__arm_ioremap', 'q20_gpu_map'): ('GPU bring-up: only when q20_gpu= is not off. MMCC 0x04000000 (0x1000), GCC 0x00903000 (0x1000: BB_PLL8_STATUS, '
                                        'BB_PLL_ENA_SC0), GPU 0x04300000 (0x2000), GPU SMMU 0x07C00000 (0x100000). The only writes are those in the per-step list in the header of board-q20-gpu.c, '
                                        'and /proc/q20_gpu keeps the value before and after each write. GPU and SMMU accesses are made with external aborts caught. '
                                        'The MAXI_EN5 and PLL2 registers are only read'),
-    ('__arm_ioremap', 'q20_cpu_peek'): ('test (patch 0048): only with q20_clkmeas=on and after cpu was written to /proc/q20_clk. Maps one page, reads one word and '
+    ('__arm_ioremap', 'q20_cpu_peek'): ('(patch 0048): only with q20_clkmeas=on and after cpu was written to /proc/q20_clk. Maps one page, reads one word and '
                                         'unmaps at once. It reads only the AUX source selection of the ACC 0x02088014, 0x02098014, 0x02011028, '
                                         'ID, STS0, STS1 and VCTL of SAW2 0x02089000 and 0x02099000, and the PTE fuse word 0x007000C0 (QFPROM). No write. Linux reads the SAW2, ACC and fuse '
                                         'addresses for the first time on this board there, so an abort is an oops (under Android a panic and restart through panic_on_oops=1 of init.rc). If an XPU blocks them '
                                         'the phone may reboot (no persistent state is touched. Not on the boot path). It is noinline and therefore found under this name'),
-    ('__arm_ioremap', 'q20_cpu_measure_locked'): ('test (patch 0048): only under the same condition as above (echo cpu). 0x40 bytes of APCS GCC 0x02011000. It writes '
+    ('__arm_ioremap', 'q20_cpu_measure_locked'): ('(patch 0048): only under the same condition as above (echo cpu). 0x40 bytes of APCS GCC 0x02011000. It writes '
                                                   'GCC_APCS_CLK_DIAG alone (+0x1C, the debug multiplexer of the CPU clocks: TEST_CPUL2 of clock-8960.c) and restores the previous value '
                                                   'after measuring. The remaining writes go to the measurement registers of the GCC mapped by q20_clk_init (CLK_TEST, PDM_CLK_NS, RINGOSC_NS, '
                                                   'RINGOSC_TCXO_CTL) and are restored too. No HFPLL, mux, SAW, PMIC or RPM request write'),
-    ('__arm_ioremap', 'q20_gpu_rate_decide'): ('test (patches 0049, 0052): once only, with q20_gpu_mhz=192 on the command line and when the core step of the GPU runs. Maps one RPM page, '
+    ('__arm_ioremap', 'q20_gpu_rate_decide'): ('(patches 0049, 0052): once only, with q20_gpu_mhz=192 on the command line and when the core step of the GPU runs. Maps one RPM page, '
                                                '0x00108000, reads the status word 0x0010808C, the request word 0x001087E4 and the ACK word 0x00108BE4 of PM8921 S3 (VDD_DIG) '
                                                'and unmaps at once (mach/q20_rails.h). No write (no RPM request is sent). With q20_rail_pmic=on on the command line it only reads seven PM8922 registers '
                                                'over SSBI (0x0E8, S3 0x1E0, S8 0x1F8, S5 0x025, S6 0x036, L23 0x0DA, L24 0x0DC. No bank select write either) and '
                                                'maps one page of SAW2 0x02089000, reads VCTL alone and unmaps at once (an address echo cpu has already read on the phone). '
                                                'Without any evidence of 1.05-1.3 V, or with a single value saying it is lower, 192 MHz is refused and 128 MHz stays. '
                                                'By default (no q20_gpu_mhz, or 128) nothing is mapped'),
-    ('__arm_ioremap', 'platform_smp_prepare_cpus'): ('test (second core): one page, the park page of q20_park= (CPU1 becomes possible only when it is inside the trace window and outside the banks: '
+    ('__arm_ioremap', 'platform_smp_prepare_cpus'): ('second core: one page, the park page of q20_park= (CPU1 becomes possible only when it is inside the trace window and outside the banks: '
                                                      'smp_init_cpus -> q20_smp_park_ok). The only writes are the release word (+0x208) and the trace block (+0x800, 0x40 bytes)'),
     ('__arm_ioremap', 'qup_i2c_probe'): ('q20_in_gsbi11_resources and q20_in_gsbi2_resources: 0x1000 bytes of QUP 0x12460000 and 0x16180000 and '
                                          '4 bytes of GSBI 0x12440000 and 0x16100000 (the first transfer writes the I2C protocol 0x20 to GSBI_CTRL, line 791). '
@@ -2096,11 +2139,11 @@ TEST_CALL_OK = {
     ('gpio_direction_output', 'qup_i2c_recover_bus_busy'): _IN_GPIO_WHY,
     ('msm_gpiomux_write', 'qup_i2c_recover_bus_busy'): _IN_GPIO_WHY,
     ('gpio_request', 'i2c_qup_pm_resume_runtime'): _IN_GPIO_WHY,
-    ('__arm_ioremap', 'q20v_init'): ('test (patch 0054): only with q20_vib=on, a PM8922 as PMIC (0x0E8 = 0x0A) and bits 2:0 of 0x04A at 0. '
+    ('__arm_ioremap', 'q20v_init'): ('(patch 0054): only with q20_vib=on, a PM8922 as PMIC (0x0E8 = 0x0A) and bits 2:0 of 0x04A at 0. '
                                      'One page of the PMIC arbiter 0x00500000 (the same place board-q20-tft.c gives msm_ssbi). Only the emergency stop writes through it: '
                                      'the panic notifier and the arm_pm_restart and pm_power_off wrappers (q20v_emergency_stop) see the arbiter idle and then '
                                      'issue just two commands to PA_CMD, 0x00004A00 (write 0x00 to 0x04A) and 0x01004A00 (read 0x04A). Every other path uses msm_ssbi'),
-    ('__arm_ioremap', 'q20s_bus_up'): ('test (patch 0055): with q20_sensors=probe 4 bytes (GSBI_CTRL) of GSBI12 0x12480000 are read once, after seeing the pins on function 1, '
+    ('__arm_ioremap', 'q20s_bus_up'): ('(patch 0055): with q20_sensors=probe 4 bytes (GSBI_CTRL) of GSBI12 0x12480000 are read once, after seeing the pins on function 1, '
                                        'MD/NS at the 24 MHz of BB10 and the AHB branch running, and unmapped at once (no write)'),
     ('__arm_ioremap', 'q20_in_bus_up'): ('4 bytes (GSBI_CTRL) of GSBI11 0x12440000 or GSBI2 0x16100000. Read once and unmapped at once, only when q20_touch= or q20_tpad= is on and after seeing the pins on '
                                          'the GSBI function and the AHB branch running (to see that the protocol is I2C). No write'),
@@ -2110,33 +2153,33 @@ TEST_CALL_OK = {
                                        '[patch 0051] only with q20_sd_dma=on and both SDC3 clocks running, q20_sd_bam_as_found() maps DML 0x12180800 (0x100) and '
                                        'BAM 0x12182000 (0x2000), reads CONFIG, STATUS, PIPE_ID, CTRL, REVISION, NUM_PIPES, IRQ_EN, TRUST and CTRL and DESC_FIFO_ADDR '
                                        'of pipes 1 and 2, and unmaps at once. No write'),
-    ('__arm_ioremap', 'msmsdcc_sps_init'): ('test (patch 0051): bam_mem 0x12182000 (0x2000) of SDCC3. Only when the device has that resource = only with q20_sd_dma=on and '
+    ('__arm_ioremap', 'msmsdcc_sps_init'): ('(patch 0051): bam_mem 0x12182000 (0x2000) of SDCC3. Only when the device has that resource = only with q20_sd_dma=on and '
                                             'after the checks of q20_sd_bam_setup() (BAM REVISION 2-0x2f and 3 or more pipes as read at the handoff, msm_sps bound) passed. '
                                             'SDCC4 has no BAM resource and does not get here'),
-    ('__arm_ioremap', 'msmsdcc_dml_init'): ('test (patch 0051): dml_mem 0x12180800 (0x1800) of SDCC3. Same condition as msmsdcc_sps_init. '
+    ('__arm_ioremap', 'msmsdcc_dml_init'): ('(patch 0051): dml_mem 0x12180800 (0x1800) of SDCC3. Same condition as msmsdcc_sps_init. '
                                             'Writes DML_SW_RESET, CONFIG, the pipe sizes and PIPE_ID (msm_sdcc_dml.c)'),
-    ('__arm_ioremap', 'sps_register_bam_device'): ('test (patch 0051): maps only when the caller gave no virtual address (sps.c). msmsdcc_sps_init passes '
+    ('__arm_ioremap', 'sps_register_bam_device'): ('(patch 0051): maps only when the caller gave no virtual address (sps.c). msmsdcc_sps_init passes '
                                                    'the BAM mapping it made itself, so this path is not taken. Same condition as msmsdcc_sps_init. '
                                                    'The BAM-DMA engine is not in the build (SPS_SUPPORT_BAMDMA=n)'),
 }
 
 
-# Test configuration only (patches 0057, 0058): Bluetooth UART (board-q20-bt.c) and msm_serial_hs_lite. Line numbers refer to
+# Patches 0057, 0058: Bluetooth UART (board-q20-bt.c) and msm_serial_hs_lite. Line numbers refer to
 # drivers/tty/serial/msm_serial_hs_lite.c of the tree with every patch up to 0058 applied.
-_BT_CLK_WHY = ('test (patch 0057): msm_serial_hsl.1 gets only the two clocks of board-q20-bt.c (the clkdev table is bound to this device name alone): '
+_BT_CLK_WHY = ('(patch 0057): msm_serial_hsl.1 gets only the two clocks of board-q20-bt.c (the clkdev table is bound to this device name alone): '
                'core_clk = q20bt_uart_clk (GSBI6_UART_APPS_MD/NS 0x2A70, 0x2A74, reset 0x2A7C bit 0; the table is the GSBI UART table of clock-8960.c with '
                '0 Hz and 1.8432-64 MHz, the source is q20bt_pll8_clk (only sets the vote), 0 Hz has source 0), iface_clk = q20bt_p_clk (GSBI6_HCLK_CTL 0x2A60 bit 4). '
                'Opening the tty gives 7.3728 MHz (msm_hsl_power line 1100), above 460800 baud 16 x baud (only rates in the table, otherwise it falls back to 115200: '
                'msm_hsl_q20_clock lines 864-874), closing it switches off and sets 0 Hz (set_uart_clk_zero, lines 1107-1110: MD and NS go back to the 0 BB10 left). '
                'Above 32 MHz (2 Mbaud) VDD_DIG NOMINAL is needed, but there is no RPM client, so it runs at the level BB10 left (same condition as SDC4 at 48 MHz). '
                'loopback_enable is called from debugfs (root) only (line 251). The device is registered only with q20_bt=on and GSBI6_CTRL empty or UART')
-_BT_PIN_WHY = ('test (patch 0057): only with q20_bt=on and after q20bt_check_gsbi() passed (q20bt_pins_up is inlined into q20bt_init). '
+_BT_PIN_WHY = ('(patch 0057): only with q20_bt=on and after q20bt_check_gsbi() passed (q20bt_pins_up is inlined into q20bt_init). '
                'msm_gpiomux_install puts TLMM 26-29 on func 2, no pull, 2 mA (the GSBI6 UART setting BB10 uses) and 38 (BT_WAKE) and 80 (BT_EN) on '
                'GPIO output with pull-down. msm_gpiomux_get (26-29) only counts that setting as active. gpio_request and gpio_direction_output put '
                '80 Low (chip reset) and 38 High (Low with wake=low). The two pins go to the Bluetooth core of the BCM4334 only, as under BB10. '
                'WL_REG_ON (79) and host wake (42) of Wi-Fi and HOST_WAKE (15) are left alone')
-TEST_CALL_OK.update({
-    ('__arm_ioremap', 'q20bt_init'): ('test (patches 0057, 0058): only with q20_bt=on. q20bt_check_gsbi() (inlined) reads 4 bytes (GSBI_CTRL) of GSBI6 0x16500000 once, '
+DRIVER_CALL_OK.update({
+    ('__arm_ioremap', 'q20bt_init'): ('(patches 0057, 0058): only with q20_bt=on. q20bt_check_gsbi() (inlined) reads 4 bytes (GSBI_CTRL) of GSBI6 0x16500000 once, '
                                       'after switching HCLK_CTL bit 4 on briefly and seeing halt bit 19 clear (no write). '
                                       'If the protocol is not 0 (none), 4 (UART) or 6 (I2C+UART) it unmaps and registers no UART. If it passes, the mapping stays (0058) and '
                                       'q20bt_proc_uart reads it again only while the tty is open (port mutex, pm_state 0, halt bit 19 clear)'),
@@ -2144,108 +2187,171 @@ TEST_CALL_OK.update({
     ('gpio_direction_output', 'q20bt_init'): _BT_PIN_WHY,
     ('msm_gpiomux_install', 'q20bt_init'): _BT_PIN_WHY,
     ('msm_gpiomux_get', 'q20bt_init'): _BT_PIN_WHY,
-    ('__gpio_set_value', 'q20bt_set_block'): ('test (patch 0057): only through set_block of rfkill bcm4334 (user space writing /dev/rfkill or the rfkill state. '
+    ('__gpio_set_value', 'q20bt_set_block'): ('(patch 0057): only through set_block of rfkill bcm4334 (user space writing /dev/rfkill or the rfkill state. '
                                              'Under Android only the bluetooth group may write). Unblock raises BT_WAKE (38) and, after seeing that BT_EN (80) was Low for '
                                              '50 ms or more, sets it High. Block sets BT_EN Low. The rfkill is registered blocked and persistent, and only with q20_bt=on'),
-    ('__arm_ioremap', 'msm_hsl_request_port'): ('test (patch 0057): the one device registered is msm_serial_hsl.1 of board-q20-bt.c (q20_bt=on). '
+    ('__arm_ioremap', 'msm_hsl_request_port'): ('(patch 0057): the one device registered is msm_serial_hsl.1 of board-q20-bt.c (q20_bt=on). '
                                                 'uartdm_resource = one page (0x1000) of GSBI6 UARTDM 0x16540000, gsbi_resource = 4 bytes of GSBI6 0x16500000 '
                                                 '(q20bt_uart_resources). GSBI_CTRL is written only by msm_hsl_q20_gsbi (lines 715-735), in config_port (line 1067, with pclk on) and '
                                                 'in startup (line 757, after uart_open switched the clocks on with msm_hsl_power(0)): this port is '
                                                 'gsbi_4wire_uart and gets protocol 4 (0x40), other ports get 0x60 as in the driver (0058). '
                                                 'The board registers it only when GSBI_CTRL is 0, 4 or 6'),
-    ('gpio_request', 'msm_hsl_startup'): ('test (patch 0057): only with pdata->config_gpio (line 768). q20bt_uart_pdata of board-q20-bt.c has '
+    ('gpio_request', 'msm_hsl_startup'): ('(patch 0057): only with pdata->config_gpio (line 768). q20bt_uart_pdata of board-q20-bt.c has '
                                           'config_gpio = 0, so this is not reached. The board sets the pins up through gpiomux'),
 })
 for _fn in ('clk_en', 'msm_hsl_config_port', 'msm_serial_hsl_probe'):
     for _c in ('clk_enable', 'clk_disable', 'clk_prepare', 'clk_unprepare'):
-        TEST_CALL_OK[(_c, _fn)] = _BT_CLK_WHY
+        DRIVER_CALL_OK[(_c, _fn)] = _BT_CLK_WHY
 for _fn in ('msm_hsl_power', 'msm_hsl_set_termios', 'msm_hsl_loopback_enable_set', 'msm_hsl_loopback_enable_get'):
-    TEST_CALL_OK[('clk_set_rate', _fn)] = _BT_CLK_WHY
+    DRIVER_CALL_OK[('clk_set_rate', _fn)] = _BT_CLK_WHY
 
-# Test configuration only: second core. cpu_up() is called through sysfs (a function pointer), so what is below it is added as roots.
-# In the other profiles the same names belong to platsmp.c (which calls scm_set_boot_addr) and are not made roots: there
+# Second core. cpu_up() is called through sysfs (a function pointer), so what is below it is added as roots.
+# In the minimal profile the same names belong to platsmp.c (which calls scm_set_boot_addr) and are not made roots: there
 # CPU1 is not in the present map and they are never called.
-TEST_ROOTS_SMP = r'|q20_smp_.*|boot_secondary|platform_secondary_init|platform_smp_prepare_cpus|smp_init_cpus'
-# Test configuration only: the write handler of /proc/q20_clk and the GPU steps are called through function pointers (proc file
+DRIVER_ROOTS_SMP = r'|q20_smp_.*|boot_secondary|platform_secondary_init|platform_smp_prepare_cpus|smp_init_cpus'
+# The write handler of /proc/q20_clk and the GPU steps are called through function pointers (proc file
 # operations, step table, delayed work) and are not reached by direct calls from an initcall. They are made roots by name so that item 7 sees the ioremap calls below them.
-TEST_ROOTS_PERF = r'|q20_clk_.*|q20_cpu_.*|q20_gpu_.*'
-# Test configuration only (patch 0050): board-q20-batt.c. The work (delayed work), the proc write and the power_supply and thermal
+DRIVER_ROOTS_PERF = r'|q20_clk_.*|q20_cpu_.*|q20_gpu_.*'
+# Patch 0050: board-q20-batt.c. The work (delayed work), the proc write and the power_supply and thermal
 # callbacks are called through function pointers. They are made roots by name to see the register accesses and sensitive calls below them.
-TEST_ROOTS_BATT = r'|q20b_.*|q20t_.*|q20g_.*|q20p_.*|q20a_.*|q20c_.*'
-# Test configuration only (patches 0054, 0055): board-q20-vib.c and board-q20-sensors.c. timed_output, hrtimer, work, notifiers, the
+DRIVER_ROOTS_BATT = r'|q20b_.*|q20t_.*|q20g_.*|q20p_.*|q20a_.*|q20c_.*'
+# Patches 0054, 0055: board-q20-vib.c and board-q20-sensors.c. timed_output, hrtimer, work, notifiers, the
 # arm_pm_restart and pm_power_off wrappers, proc and the clock operations are called through function pointers. Made roots by name.
-TEST_ROOTS_VIB_SENSORS = r'|q20v_.*|q20s_.*'
-# Test configuration only (patch 0057): board-q20-bt.c (rfkill set_block, clock operations, proc) and msm_serial_hs_lite (probe, the tty
+DRIVER_ROOTS_VIB_SENSORS = r'|q20v_.*|q20s_.*'
+# Patch 0057: board-q20-bt.c (rfkill set_block, clock operations, proc) and msm_serial_hs_lite (probe, the tty
 # operations and runtime PM are called through function pointers). Made roots by name to see the clock, GPIO and ioremap calls and the register accesses below them.
-TEST_ROOTS_BT = r'|q20bt_.*|msm_hsl_.*|msm_serial_hsl_.*'
-_SMP_WHY = ('test (second core): platsmp-q20.c. With q20_smp=manual platform_smp_prepare_cpus() lowers setup_max_cpus to 1 and the loop ends at once; '
+DRIVER_ROOTS_BT = r'|q20bt_.*|msm_hsl_.*|msm_serial_hsl_.*'
+_SMP_WHY = ('second core: platsmp-q20.c. With q20_smp=manual platform_smp_prepare_cpus() lowers setup_max_cpus to 1 and the loop ends at once; '
             'only with q20_smp=boot is CPU1 brought up here. With q20_smp=off (the default) or nosmp CPU1 is not in the possible/present maps. '
             'boot_secondary() uses no TrustZone, SAW or ACC and writes only the release word of the park page')
-TEST_CALL_OVERRIDE = {
+DRIVER_CALL_OVERRIDE = {
     ('cpu_up', 'smp_init'): _SMP_WHY,
     ('msm_spm_set_low_power_mode', 'msm_platform_secondary_init'):
-        'test (second core): the first call on each CPU only marks warm_boot and initialises the completion and returns (hotplug.c 164-168). A second call '
+        'second core: the first call on each CPU only marks warm_boot and initialises the completion and returns (hotplug.c 164-168). A second call '
         'happens only when CPU1 is taken down and brought up again, and platsmp-q20.c refuses CPU_DOWN_PREPARE',
 }
-TEST_IOMAP_OK = [
-    ('CLK_CTL', r'^q20b_pll8_enable$', 'test (patch 0050): only sets BB_PLL_ENA_SC0 bit 8 (the PLL8 vote of apps). BB_PLL8_STATUS is read'),
-    ('CLK_CTL', r'^(q20b_init|q20b_bus_up)$', 'test (patch 0050), only with q20_batt=on: switches GSBI3 HCLK_CTL bit 4 on briefly and restores the value it '
+DRIVER_IOMAP_OK = [
+    ('CLK_CTL', r'^q20b_pll8_enable$', '(patch 0050): only sets BB_PLL_ENA_SC0 bit 8 (the PLL8 vote of apps). BB_PLL8_STATUS is read'),
+    ('CLK_CTL', r'^(q20b_init|q20b_bus_up)$', '(patch 0050), only with q20_batt=on: switches GSBI3 HCLK_CTL bit 4 on briefly and restores the value it '
      'found (in order to read GSBI_CTRL). GSBI3 QUP MD/NS, RESET, CLK_HALT_CFPB_STATEA, BB_PLL_ENA_SC0 and BB_PLL8_STATUS are read. '
      'When q20_thermal is not off, TSENS 0x3620-0x3640 is read only (nothing is written to TSENS)'),
-    ('CLK_CTL', r'^q20t_(read|init|work_fn)$', 'test (patch 0050), only when q20_thermal is not off: TSENS_CNTL, S0-S4_STATUS and INT_STATUS, read only'),
-    ('TLMM', r'^(q20b_init|q20b_bus_up)$', 'test (patch 0050), only with q20_batt=on: GPIO_CFG and GPIO_IN_OUT of TLMM 16 and 17 (gauge SDA, SCL), read only'),
-    ('CLK_CTL', r'^q20s_pll8_enable$', 'test (patch 0055): only sets BB_PLL_ENA_SC0 bit 8 (the PLL8 vote of apps). BB_PLL8_STATUS is read'),
-    ('CLK_CTL', r'^(q20s_init|q20s_bus_up)$', 'test (patch 0055), only with q20_sensors=probe: switches GSBI12 HCLK_CTL (0x2B20) bit 4 on briefly and restores the value it '
+    ('CLK_CTL', r'^q20t_(read|init|work_fn)$', '(patch 0050), only when q20_thermal is not off: TSENS_CNTL, S0-S4_STATUS and INT_STATUS, read only'),
+    ('TLMM', r'^(q20b_init|q20b_bus_up)$', '(patch 0050), only with q20_batt=on: GPIO_CFG and GPIO_IN_OUT of TLMM 16 and 17 (gauge SDA, SCL), read only'),
+    ('CLK_CTL', r'^q20s_pll8_enable$', '(patch 0055): only sets BB_PLL_ENA_SC0 bit 8 (the PLL8 vote of apps). BB_PLL8_STATUS is read'),
+    ('CLK_CTL', r'^(q20s_init|q20s_bus_up)$', '(patch 0055), only with q20_sensors=probe: switches GSBI12 HCLK_CTL (0x2B20) bit 4 on briefly and restores the value it '
      'found (in order to read GSBI_CTRL). GSBI12 QUP MD/NS, RESET, CLK_HALT_CFPB_STATEC, BB_PLL_ENA_SC0 and BB_PLL8_STATUS are read'),
-    ('TLMM', r'^(q20s_init|q20s_bus_up)$', 'test (patch 0055), only with q20_sensors=probe: GPIO_CFG and GPIO_IN_OUT of TLMM 44 and 45 (sensor bus SDA, SCL), read only'),
-    ('TLMM', r'^(q20s_init|q20s_hall_.*)$', 'test (patch 0055), only with q20_sensors=probe and without nohall: GPIO_CFG of TLMM 58 (holster PROX_SW_N) '
+    ('TLMM', r'^(q20s_init|q20s_bus_up)$', '(patch 0055), only with q20_sensors=probe: GPIO_CFG and GPIO_IN_OUT of TLMM 44 and 45 (sensor bus SDA, SCL), read only'),
+    ('TLMM', r'^(q20s_init|q20s_hall_.*)$', '(patch 0055), only with q20_sensors=probe and without nohall: GPIO_CFG of TLMM 58 (holster PROX_SW_N) '
      'once and GPIO_IN_OUT bit 0 every 200 ms, read only'),
-    ('CLK_CTL', r'^q20bt_pll8_enable$', 'test (patch 0057): only sets BB_PLL_ENA_SC0 bit 8 (the PLL8 vote of apps). BB_PLL8_STATUS is read'),
-    ('CLK_CTL', r'^q20bt_init$', 'test (patch 0057), only with q20_bt=on: q20bt_snapshot() reads GSBI6 HCLK_CTL, UART MD/NS, RESET, CLK_HALT_CFPB_STATEB, '
+    ('CLK_CTL', r'^q20bt_pll8_enable$', '(patch 0057): only sets BB_PLL_ENA_SC0 bit 8 (the PLL8 vote of apps). BB_PLL8_STATUS is read'),
+    ('CLK_CTL', r'^q20bt_init$', '(patch 0057), only with q20_bt=on: q20bt_snapshot() reads GSBI6 HCLK_CTL, UART MD/NS, RESET, CLK_HALT_CFPB_STATEB, '
      'BB_PLL_ENA_SC0 and BB_PLL8_STATUS. q20bt_check_gsbi() clears GSBI6_RESET (0x2A7C) bit 0 if it is set and switches HCLK_CTL (0x2A60) bit 4 on '
      'briefly and restores the value it found (in order to read GSBI_CTRL)'),
-    ('CLK_CTL', r'^(q20bt_proc_show|q20bt_proc_uart)$', 'test (patches 0057, 0058): reading /proc/q20_bt (root 0400). GSBI6 UART MD/NS, HCLK_CTL and CLK_HALT_CFPB_STATEB, read only'),
-    ('TLMM', r'^(q20bt_init|q20bt_proc_show|q20bt_proc_uart)$', 'test (patches 0057, 0058), only with q20_bt=on: GPIO_CFG and GPIO_IN_OUT of TLMM 26-29, 15, 38 and 80, read only '
+    ('CLK_CTL', r'^(q20bt_proc_show|q20bt_proc_uart)$', '(patches 0057, 0058): reading /proc/q20_bt (root 0400). GSBI6 UART MD/NS, HCLK_CTL and CLK_HALT_CFPB_STATEB, read only'),
+    ('TLMM', r'^(q20bt_init|q20bt_proc_show|q20bt_proc_uart)$', '(patches 0057, 0058), only with q20_bt=on: GPIO_CFG and GPIO_IN_OUT of TLMM 26-29, 15, 38 and 80, read only '
      '(the pin settings are written through gpiomux and gpiolib, item 7)'),
-    ('TLMM', r'^q20bt_set_block$', 'test (patch 0057): on rfkill unblock, GPIO_IN_OUT bit 0 of TLMM 28 (chip RTS = our CTS) and 15 (HOST_WAKE), read only'),
-    ('QGIC_CPU', r'^(platform_secondary_init|q20_smp_drain_gic)$', 'test (second core): on the GIC CPU interface of CPU1 itself, reads GICC_IAR and writes it back to GICC_EOIR to '
+    ('TLMM', r'^q20bt_set_block$', '(patch 0057): on rfkill unblock, GPIO_IN_OUT bit 0 of TLMM 28 (chip RTS = our CTS) and 15 (HOST_WAKE), read only'),
+    ('QGIC_CPU', r'^(platform_secondary_init|q20_smp_drain_gic)$', 'second core: on the GIC CPU interface of CPU1 itself, reads GICC_IAR and writes it back to GICC_EOIR to '
                                                'discard interrupts left from the time under QNX (q20_smp_drain_gic, with interrupts masked). That of CPU0 is not touched (banked registers)'),
-    ('QGIC_DIST', r'^(platform_secondary_init|q20_smp_drain_gic)$', 'test (second core): one write of 0xffff0000 to GICD_ICPENDR0 (clears the banked pending PPI bits of CPU1). SPIs are not touched'),
+    ('QGIC_DIST', r'^(platform_secondary_init|q20_smp_drain_gic)$', 'second core: one write of 0xffff0000 to GICD_ICPENDR0 (clears the banked pending PPI bits of CPU1). SPIs are not touched'),
+]
+
+# Test profile only (patches 0065-0067, CONFIG_Q20_AUDIO_PROBE): the codec probe over SLIMbus. The probes of the SLIMbus
+# controller and of the wcd9xxx core, the controller's interrupt, its receive thread, runtime PM and bus operations,
+# the satellite work, the codec's interrupt thread and debugfs files and the clock operations of board-q20-audio.c are
+# called through function pointers; they are made roots by name so that item 7 lists the sensitive calls below them.
+AUDIO_ROOTS = (r'|q20_au_.*|msm_slim_.*|msm_sat_.*|slim_sat_.*|msm_xfer_msg|msm_set_laddr|msm_clk_pause_wakeup|msm_config_port'
+               r'|msm_get_msg_buf|addr_to_sat|wcd9xxx_.*|codec_debug_.*|slim_.*')
+# Line numbers refer to drivers/slimbus/slim-msm-ctrl.c and drivers/mfd/wcd9xxx-core.c of the tree with every patch applied.
+_AU_RCLK_WHY = ('msm_slim_ctrl.1 gets one clock, core_clk = q20_au_slim_clk of board-q20-audio.c (the clkdev table is bound to this device name alone). '
+                'iface_clk has no lookup, so hclk is NULL (line 2094) and every hclk call returns at once. q20_au_slim_clk has no prepare, disable or '
+                'unprepare operation; its enable writes only when the SLIMbus core clock was found off, and only with q20_audio=probe '
+                '(see the LPASS_CLK_CTL and CLK_CTL entries of item 8). board-q20-audio.c enables it before it registers the controller, so the count '
+                'never returns to 0: the clock-pause path (line 925) and system suspend do not switch it off. The rate is set as 24.576 MHz '
+                '(clk_set_rate returns before calling the operation, line 2144)')
+_AU_SUPPLY_WHY = ('the board gives the codec no regulator names (q20_au_tabla1x_pdata, q20_au_tabla2x_pdata), so num_of_supplies is 0 (line 541) '
+                  'and every loop over the supplies runs zero times (lines 557, 577, 587, 605, 607). The rails stay as BB10 left them')
+_AU_RESET_WHY = ('reset_gpio is 0 in the board data (line 1142), so wcd9xxx_reset() does nothing (line 290). The I2C path (line 781) has no device: '
+                 'no "tabla top level" I2C device is registered. The codec reset is done by q20_au_codec_reset() over SSBI (PM GPIO 34, bank 1 only)')
+AUDIO_CALL_OK = {
+    ('__arm_ioremap', 'msm_slim_probe'): ('8 KiB of the SLIMbus manager 0x28080000 (slimbus_physical of q20_au_slim_resources, line 2038). The BAM '
+                                          'ioremap (line 2044) and the slew register ioremap of the inlined msm_slim_prg_slew (line 1964) are not '
+                                          'reached: the board gives neither resource'),
+    ('__arm_ioremap', 'q20_au_log_manager'): ('4 KiB of the SLIMbus manager 0x28080000, read only (nine configuration and status words), only while '
+                                              'LCC_SLIMBUS_STATUS bit 0 shows the core clock running, unmapped at once'),
+    ('gpio_request', 'wcd9xxx_reset'): _AU_RESET_WHY,
+    ('gpio_direction_output', 'wcd9xxx_reset'): _AU_RESET_WHY,
+    ('regulator_set_voltage', 'wcd9xxx_enable_supplies'): _AU_SUPPLY_WHY,
+    ('regulator_set_voltage', 'wcd9xxx_disable_supplies'): _AU_SUPPLY_WHY,
+    ('regulator_disable', 'regulator_bulk_enable'): _AU_SUPPLY_WHY + ' (regulator_bulk_enable is called with 0 consumers)',
+    ('regulator_disable', 'regulator_bulk_disable'): _AU_SUPPLY_WHY + ' (regulator_bulk_disable is called with 0 consumers)',
+    ('regulator_enable', 'regulator_bulk_disable'): _AU_SUPPLY_WHY + ' (regulator_bulk_disable is called with 0 consumers)',
+    ('clk_prepare', 'q20_au_init'): 'q20_au_slim_clk only (clk_prepare_enable): see ' + _AU_RCLK_WHY,
+    ('clk_enable', 'q20_au_init'): 'q20_au_slim_clk only (clk_prepare_enable): see ' + _AU_RCLK_WHY,
+    ('clk_unprepare', 'q20_au_init'): 'q20_au_slim_clk only, when its enable failed (clk_prepare_enable). It has no unprepare operation',
+}
+for _fn in ('msm_slim_probe', 'msm_slim_suspend', 'msm_slim_resume', 'msm_xfer_msg', 'msm_clk_pause_wakeup'):
+    for _c in ('clk_enable', 'clk_disable', 'clk_prepare', 'clk_unprepare', 'clk_set_rate'):
+        AUDIO_CALL_OK[(_c, _fn)] = _AU_RCLK_WHY
+AUDIO_IOMAP_OK = [
+    ('LPASS_CLK_CTL', r'^q20_au_(log_clocks|log_manager|pll4_khz|pll4_lmn_khz|slim_want|slim_clk_runs|init)$',
+     'test (patch 0066), only with q20_audio=state or probe, read only: PLL4 MODE, L, M, N and STATUS, the SLIMbus core clock NS, MD and '
+     'STATUS, the codec speaker and microphone clocks NS, MD and STATUS, AHBEX'),
+    ('LPASS_CLK_CTL', r'^q20_au_slim_clk_enable$',
+     'test (patch 0066): reads PLL4 L/M/N/STATUS and the SLIMbus clock NS, MD, STATUS. Writes only LCC_SLIMBUS_NS (0xCC) and LCC_SLIMBUS_MD (0xD0), '
+     'only with q20_audio=probe and only when the clock was found off (the set_rate_mnd and __rcg_clk_enable_reg order of clock-local.c, for 24.576 MHz)'),
+    ('CLK_CTL', r'^q20_au_log_clocks$', 'test (patch 0066), read only: BB_PLL_ENA_SC0 and SLIMBUS_XO_SRC_CLK_CTL'),
+    ('CLK_CTL', r'^q20_au_slim_clk_enable$',
+     'test (patch 0066): BB_PLL_ENA_SC0 bit 4 (the applications vote for PLL4), set only when PLL4 was found not running and its L/M/N give its '
+     'plan, cleared again if PLL4 does not start. Nothing else of the global clock controller is written'),
+    ('TLMM', r'^q20_au_(log_pins|init)$', 'test (patch 0066), read only: GPIO_CFG and GPIO_IN_OUT of TLMM 59-62 and the SLIMbus pad slew register (0x207C)'),
 ]
 
 
-def apply_test_notes():
+def apply_audio_notes():
+    """Test profile: roots, reviewed calls and I/O map entries of the codec probe over SLIMbus."""
     global CG_ROOTS_ANDROID
     assert CG_ROOTS_ANDROID.pattern.endswith(')$')
-    CG_ROOTS_ANDROID = re.compile(CG_ROOTS_ANDROID.pattern[:-2] + TEST_ROOTS_SMP + TEST_ROOTS_PERF + TEST_ROOTS_BATT
-                                  + TEST_ROOTS_VIB_SENSORS + TEST_ROOTS_BT + ')$')
-    for key, why in TEST_CALL_OVERRIDE.items():
-        if key not in CALL_OK:
-            raise SystemExit('TEST_CALL_OVERRIDE: no such entry %r' % (key,))
-        CALL_OK[key] = why
-    IOMAP_OK_ANDROID.extend(TEST_IOMAP_OK)
-    for key, why in TEST_CALL_OK.items():
+    CG_ROOTS_ANDROID = re.compile(CG_ROOTS_ANDROID.pattern[:-2] + AUDIO_ROOTS + ')$')
+    IOMAP_OK_ANDROID.extend(AUDIO_IOMAP_OK)
+    for key, why in AUDIO_CALL_OK.items():
         if key in CALL_OK_ANDROID:
-            raise SystemExit('TEST_CALL_OK: entry exists already %r' % (key,))
+            raise SystemExit('AUDIO_CALL_OK: entry exists already %r' % (key,))
+        CALL_OK_ANDROID[key] = why
+
+
+def apply_driver_notes():
+    global CG_ROOTS_ANDROID
+    assert CG_ROOTS_ANDROID.pattern.endswith(')$')
+    CG_ROOTS_ANDROID = re.compile(CG_ROOTS_ANDROID.pattern[:-2] + DRIVER_ROOTS_SMP + DRIVER_ROOTS_PERF + DRIVER_ROOTS_BATT
+                                  + DRIVER_ROOTS_VIB_SENSORS + DRIVER_ROOTS_BT + ')$')
+    for key, why in DRIVER_CALL_OVERRIDE.items():
+        if key not in CALL_OK:
+            raise SystemExit('DRIVER_CALL_OVERRIDE: no such entry %r' % (key,))
+        CALL_OK[key] = why
+    IOMAP_OK_ANDROID.extend(DRIVER_IOMAP_OK)
+    for key, why in DRIVER_CALL_OK.items():
+        if key in CALL_OK_ANDROID:
+            raise SystemExit('DRIVER_CALL_OK: entry exists already %r' % (key,))
         CALL_OK_ANDROID[key] = why
     for key, why in list(CALL_OK_ANDROID.items()):
         if why is _SDC4_CLK_WHY or key[1] == 'rcg_clk_set_rate':
             CALL_OK_ANDROID[key] = why + _SD3_CLK_NOTE
             if key[1] == 'rcg_clk_set_rate':
-                CALL_OK_ANDROID[key] += (' [test: q20_in_gsbi11_qup_clk and q20_in_gsbi2_qup_clk of board-q20-input.c are rcgs too. Their table has 24 MHz alone and '
+                CALL_OK_ANDROID[key] += (' [q20_in_gsbi11_qup_clk and q20_in_gsbi2_qup_clk of board-q20-input.c are rcgs too. Their table has 24 MHz alone and '
                                          'the only source is q20_in_pll8_clk, so there is no source to change]')
-                CALL_OK_ANDROID[key] += (' [test (patch 0057): q20bt_uart_clk of board-q20-bt.c is an rcg too. Its sources are q20bt_pll8_clk (no disable operation) and '
+                CALL_OK_ANDROID[key] += (' [patch 0057: q20bt_uart_clk of board-q20-bt.c is an rcg too. Its sources are q20bt_pll8_clk (no disable operation) and '
                                          'q20bt_gnd_clk of the 0 Hz entry (no operations), and 0 Hz is selected only after the tty was closed and the clock switched off]')
         elif why is _VREG_WHY:
             CALL_OK_ANDROID[key] = why + (
-                ' [test: SDCC3 also supplies translate_vdd (q20_sd_translate_vdd, returns 0 only). Its vreg_data has no card supply entry and '
+                ' [SDCC3 also supplies translate_vdd (q20_sd_translate_vdd, returns 0 only). Its vreg_data has no card supply entry and '
                 'a single pad supply entry (sdc_vdd_io = q20_sd_l7_vdd_io of board-q20-sd.c). That regulator only remembers whether it is on and the voltage read from the L7 control '
                 'register at boot, and sends nothing to the PMIC or the RPM (q20_sd_rail_ops). It has no set_voltage or list_voltage, so '
                 'set_voltage_sup=0 and regulator_set_voltage is not called, and it is always_on, so regulator_disable is not called either. '
                 'regulator_enable is called once, from msmsdcc_vreg_reset in probe (q20_sd_rail_enable: a flag only)]')
-    for key, note in TEST_NOTES.items():
+    for key, note in DRIVER_NOTES.items():
         if key not in CALL_OK_ANDROID:
-            raise SystemExit('TEST_NOTES: entry without a review reason %r' % (key,))
+            raise SystemExit('DRIVER_NOTES: entry without a review reason %r' % (key,))
         CALL_OK_ANDROID[key] += note
 
 
@@ -2260,7 +2366,10 @@ def main():
             raise SystemExit('--test is used together with --android')
         TEST = True
         args.remove('--test')
-        apply_test_notes()
+    if ANDROID:
+        apply_driver_notes()
+    if TEST:
+        apply_audio_notes()
     arg = args[0] if args else ('q20_android_test_defconfig' if TEST else
                                 'q20_android_defconfig' if ANDROID else 'q20_defconfig')
     if arg in ('-h', '--help'):

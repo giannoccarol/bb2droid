@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: configs: q20_android_defconfig: Wi-Fi files from the
+ card's firmware area
+
+Release images no longer carry the phone's Wi-Fi firmware and calibration
+file.  The installer copies the phone's own files into the firmware area
+of the microSD card, and Android puts the copies that match its list into
+/mnt/vendor/q20-firmware at boot.  Point bcmdhd's default paths there, so
+that a boot on which nothing writes firmware_path or nvram_path still
+names the checked files and never a file of the vendor image.
+
+q20_android_test_defconfig keeps /vendor/etc/wifi/: the Wi-Fi diagnostics
+ramdisk puts the files there.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/configs/q20_android_defconfig | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm/configs/q20_android_defconfig b/arch/arm/configs/q20_android_defconfig
+index 7f5a4e9..e6769ea 100644
+--- a/arch/arm/configs/q20_android_defconfig
++++ b/arch/arm/configs/q20_android_defconfig
+@@ -403,8 +403,8 @@ CONFIG_CFG80211=y
+ CONFIG_Q20_WIFI=y
+ CONFIG_BCMDHD=y
+ CONFIG_BCMDHD_SW_OOB=y
+-CONFIG_BCMDHD_FW_PATH="/vendor/etc/wifi/bcmdhd_sta.bin"
+-CONFIG_BCMDHD_NVRAM_PATH="/vendor/etc/wifi/nvram_net.txt"
++CONFIG_BCMDHD_FW_PATH="/mnt/vendor/q20-firmware/bcmdhd_sta.bin"
++CONFIG_BCMDHD_NVRAM_PATH="/mnt/vendor/q20-firmware/nvram_net.txt"
+ # CONFIG_BCM4339 is not set
+ # CONFIG_DHD_USE_STATIC_BUF is not set
+ # CONFIG_DHD_USE_SCHED_SCAN is not set

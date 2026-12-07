@@ -1,0 +1,357 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: the Classic's drivers without a built-in
+ initramfs
+
+The options of the microSD slot, the display, the input devices, the
+second core, the GPU, clock measurement, the USB watch, the battery and
+thermal code, the vibrator, the sensors and Bluetooth were visible only
+while the test initramfs was built in, so that q20_android_defconfig did
+not change while they were brought up.  A kernel that runs Android from
+the card needs them, and it gets its ramdisk from the boot bundle.
+
+They now depend on INITRAMFS_SOURCE being empty or the test initramfs,
+as Q20_USB and the other options of the board already do; the minimal
+initramfs of q20_defconfig still hides them.  The user.* attributes on
+tmpfs stay with the test initramfs.  Comments that called a file part of
+the test configuration are corrected; no code changes.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/Kconfig                  | 54 +++++++++++++++++-------------
+ arch/arm/mach-msm/board-q20-batt.c         |  2 +-
+ arch/arm/mach-msm/board-q20-bt.c           |  2 +-
+ arch/arm/mach-msm/board-q20-clkmeas.c      |  3 +-
+ arch/arm/mach-msm/board-q20-display.c      |  1 -
+ arch/arm/mach-msm/board-q20-gpu.c          |  1 -
+ arch/arm/mach-msm/board-q20-input.c        |  2 +-
+ arch/arm/mach-msm/board-q20-sd.c           |  2 +-
+ arch/arm/mach-msm/board-q20-sensors.c      |  2 +-
+ arch/arm/mach-msm/board-q20-vib.c          |  2 +-
+ arch/arm/mach-msm/include/mach/q20_gpu.h   |  2 +-
+ arch/arm/mach-msm/include/mach/q20_rails.h |  2 +-
+ 12 files changed, 40 insertions(+), 35 deletions(-)
+
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index 525f3a0..9c0d467 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1176,7 +1176,7 @@ config Q20_TZ_WDT
+ 
+ config Q20_SD
+ 	bool "Q20: microSD on SDCC3, on the rails BB10 left on"
+-	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on Q20_TFT_WDT && MSM_SSBI && MMC_MSM && !MMC_MSM_SDC1_SUPPORT
+ 	depends on REGULATOR
+ 	help
+@@ -1197,11 +1197,11 @@ config Q20_SD
+ 
+ 	  SDCC1 is the eMMC with BB10 on it and must never be driven from
+ 	  Linux; the option refuses to build with MMC_MSM_SDC1_SUPPORT.
+-	  Visible only with the test initramfs built in.
++	  Hidden while the q20_defconfig initramfs is built in, like Q20_USB.
+ 
+ config Q20_FB
+ 	bool "Q20: first picture on the panel, MDP4 and DSI1 command mode"
+-	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on FB && !FB_MSM
+ 	select FB_CFB_FILLRECT
+ 	select FB_CFB_COPYAREA
+@@ -1222,7 +1222,8 @@ config Q20_FB
+ 	  It does not use the msm_fb, MDP4 or mipi_dsi drivers of this tree
+ 	  (FB_MSM has to be off), the clock framework, the RPM, the PMIC or
+ 	  I2C: the panel rails, the bias and the backlight stay as BB10 left
+-	  them.  Visible only with the test initramfs built in.
++	  them.  Hidden while the q20_defconfig initramfs is built in, like
++	  Q20_USB.
+ 
+ config Q20_TMPFS_USER_XATTR
+ 	bool "Q20: user.* extended attributes on tmpfs"
+@@ -1243,7 +1244,7 @@ config Q20_TMPFS_USER_XATTR
+ 
+ config Q20_INPUT
+ 	bool "Q20: keyboard, touch screen and trackpad as BB10 left them"
+-	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on Q20_TFT_WDT && MSM_SSBI && INPUT && I2C_QUP
+ 	help
+ 	  Three input devices on the supplies, pins and clock settings BB10
+@@ -1262,7 +1263,7 @@ config Q20_INPUT
+ 
+ 	  No PMIC regulator is written and no pin function is changed.
+ 	  pm8921-core is not used.  See arch/arm/mach-msm/board-q20-input.c.
+-	  Visible only with the test initramfs built in.
++	  Hidden while the q20_defconfig initramfs is built in, like Q20_USB.
+ 
+ config Q20_INPUT_LOG
+ 	bool "Q20: log input events (test aid)"
+@@ -1287,7 +1288,7 @@ config Q20_INPUT_LOG
+ 
+ config Q20_SMP
+ 	bool "Q20: let CPU1 out of the loader's park stub"
+-	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on SMP && HOTPLUG_CPU && ARCH_MSM8960 && !Q20_FORCE_UP
+ 	help
+ 	  Builds platsmp-q20.c in place of platsmp.c.  CPU1 is not reset and
+@@ -1300,11 +1301,11 @@ config Q20_SMP
+ 	  startable with /sys/devices/system/cpu/cpu1/online, q20_smp=boot
+ 	  starts it at boot.  CPU1 cannot be taken offline again.  See
+ 	  arch/arm/mach-msm/platsmp-q20.c.
+-	  Visible only with the test initramfs built in.
++	  Hidden while the q20_defconfig initramfs is built in, like Q20_USB.
+ 
+ config Q20_GPU
+ 	bool "Q20: Adreno 225 bring-up after the handoff"
+-	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on MACH_BB_CLASSIC && ARCH_MSM8960
+ 	help
+ 	  Builds board-q20-gpu.c.  q20_gpu=off (default) reads and writes
+@@ -1318,11 +1319,11 @@ config Q20_GPU
+ 	  With this option kgsl has no "trustzone" power scale policy (no
+ 	  SCM call).  PLL2, the RPM, TrustZone and the PMIC are not touched.
+ 	  See arch/arm/mach-msm/board-q20-gpu.c.
+-	  Visible only with the test initramfs built in.
++	  Hidden while the q20_defconfig initramfs is built in, like Q20_USB.
+ 
+ config Q20_CLK_MEASURE
+ 	bool "Q20: measure clocks with the SoC's frequency counter"
+-	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on MACH_BB_CLASSIC && ARCH_MSM8960
+ 	help
+ 	  Builds board-q20-clkmeas.c.  With q20_clkmeas=on on the command
+@@ -1334,11 +1335,15 @@ config Q20_CLK_MEASURE
+ 	  also send one kind of request to the RPM: the rate of the
+ 	  multimedia fabric clock, active set.  Without either switch
+ 	  nothing is mapped.  See arch/arm/mach-msm/board-q20-clkmeas.c.
+-	  Visible only with the test initramfs built in.
++
++	  The Android configurations build it for q20_mmfab=<kHz>: without
++	  that request the display and the GPU reach memory through a bus
++	  at 3.375 MHz.  The same switch makes /proc/q20_clk (root only).
++	  Hidden while the q20_defconfig initramfs is built in, like Q20_USB.
+ 
+ config Q20_USB_WATCH
+ 	bool "Q20: plug the USB device in again after a suspend without end"
+-	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on MACH_BB_CLASSIC && Q20_USB
+ 	help
+ 	  Builds board-q20-usbwatch.c: the device port is looked at every
+@@ -1347,11 +1352,11 @@ config Q20_USB_WATCH
+ 	  of suspend the pull-up is taken away and put back, so that the
+ 	  host enumerates the device again.  Registers are only read.
+ 	  See arch/arm/mach-msm/board-q20-usbwatch.c.
+-	  Visible only with the test initramfs built in.
++	  Hidden while the q20_defconfig initramfs is built in, like Q20_USB.
+ 
+ config Q20_BATT
+ 	bool "Q20: battery gauge, charger state, SoC temperature, heat protection"
+-	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on MACH_BB_CLASSIC && Q20_TFT_WDT && MSM_SSBI && I2C_QUP && POWER_SUPPLY
+ 	help
+ 	  Builds board-q20-batt.c.  Each part is behind a command line
+@@ -1368,12 +1373,12 @@ config Q20_BATT
+ 	  q20_chg=guard|stock  charge control within the stock limits
+ 	                       (4350 mV, 1250 mA, 6-53 C); needs adc.
+ 
+-	  See arch/arm/mach-msm/board-q20-batt.c.  Visible only with the
+-	  test initramfs built in.
++	  See arch/arm/mach-msm/board-q20-batt.c.  Hidden while the
++	  q20_defconfig initramfs is built in, like Q20_USB.
+ 
+ config Q20_VIB
+ 	bool "Q20: vibrator, PM8922 VIB_DRV through timed_output"
+-	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on MACH_BB_CLASSIC && Q20_TFT_WDT && MSM_SSBI && ANDROID_TIMED_OUTPUT
+ 	help
+ 	  Builds board-q20-vib.c: timed_output "vibrator" on PM8922
+@@ -1384,12 +1389,12 @@ config Q20_VIB
+ 	  Stops on its timer, a second look a second later, reboot,
+ 	  suspend, panic, and every restart and power off (arm_pm_restart
+ 	  and pm_power_off are wrapped; those paths issue the one arbiter
+-	  command themselves).  Visible only with the test initramfs built
+-	  in.
++	  command themselves).  Hidden while the q20_defconfig initramfs is
++	  built in, like Q20_USB.
+ 
+ config Q20_SENSORS
+ 	bool "Q20: sensor bus GSBI12, sensor chips, holster switch"
+-	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on MACH_BB_CLASSIC && I2C_QUP && INPUT
+ 	help
+ 	  Builds board-q20-sensors.c and board-q20-sensor-chips.c.  With
+@@ -1402,11 +1407,11 @@ config Q20_SENSORS
+ 	  fitted chips (q20-accel LIS3DSH, q20-gyro MPU-3050 or L3G, q20-mag
+ 	  AMI306, q20-light and q20-prox RPR-0400) with sysfs enable and
+ 	  poll_delay; a chip measures only while enabled.  Off by default.
+-	  Visible only with the test initramfs built in.
++	  Hidden while the q20_defconfig initramfs is built in, like Q20_USB.
+ 
+ config Q20_BT
+ 	bool "Q20: BCM4334 Bluetooth UART on GSBI6, BT_EN as rfkill"
+-	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on MACH_BB_CLASSIC && SERIAL_MSM_HSL=y && RFKILL=y
+ 	select Q20_TLMM
+ 	help
+@@ -1417,7 +1422,8 @@ config Q20_BT
+ 	  a Q20 part of msm_serial_hs_lite.c), BT_WAKE (TLMM 38) held at its
+ 	  asserted level, and BT_EN (TLMM 80) as the rfkill switch
+ 	  "bcm4334", blocked at boot.  State in /proc/q20_bt.  Off by
+-	  default.  Visible only with the test initramfs built in.
++	  default.  Hidden while the q20_defconfig initramfs is built in,
++	  like Q20_USB.
+ 
+ endif
+ 
+diff --git a/arch/arm/mach-msm/board-q20-batt.c b/arch/arm/mach-msm/board-q20-batt.c
+index 6c04538..c5cffce 100644
+--- a/arch/arm/mach-msm/board-q20-batt.c
++++ b/arch/arm/mach-msm/board-q20-batt.c
+@@ -140,7 +140,7 @@
+  *
+  * Nothing here writes PMIC 0x129/0x12A, IMEM, SDCC1, a boot partition or a
+  * calibration area, a regulator, the gauge, or (without q20_chg) the
+- * charger.  Visible only with the test initramfs built in.
++ * charger.  Hidden while the q20_defconfig initramfs is built in.
+  */
+ #include <linux/kernel.h>
+ #include <linux/init.h>
+diff --git a/arch/arm/mach-msm/board-q20-bt.c b/arch/arm/mach-msm/board-q20-bt.c
+index 9131e63..ac6225e 100644
+--- a/arch/arm/mach-msm/board-q20-bt.c
++++ b/arch/arm/mach-msm/board-q20-bt.c
+@@ -60,7 +60,7 @@
+  * pin other than 26-29, 38 and 80.  The GSBI6 registers themselves are read
+  * only with the GSBI6 bus clock on: at boot with HCLK on for that moment,
+  * in /proc/q20_bt only while the tty is open (the driver has the clocks on
+- * then).  Visible only with the test initramfs built in.
++ * then).  Hidden while the q20_defconfig initramfs is built in.
+  */
+ #include <linux/kernel.h>
+ #include <linux/init.h>
+diff --git a/arch/arm/mach-msm/board-q20-clkmeas.c b/arch/arm/mach-msm/board-q20-clkmeas.c
+index f368cf5..69d6c0d 100644
+--- a/arch/arm/mach-msm/board-q20-clkmeas.c
++++ b/arch/arm/mach-msm/board-q20-clkmeas.c
+@@ -2,7 +2,8 @@
+ /* Copyright The bb2droid Authors */
+ /*
+  * BlackBerry Classic (Q20): measure clocks with the SoC's own frequency
+- * counter (CONFIG_Q20_CLK_MEASURE).  For the test configuration.
++ * counter (CONFIG_Q20_CLK_MEASURE).  The Android configurations build it
++ * for the one request to the RPM below (q20_mmfab=).
+  *
+  * Why: on the device a 720x720 frame took 77 ms to reach
+  * the panel where the DSI link should carry it in 13 ms, and the Adreno 225
+diff --git a/arch/arm/mach-msm/board-q20-display.c b/arch/arm/mach-msm/board-q20-display.c
+index 0f23d96..5e97bea 100644
+--- a/arch/arm/mach-msm/board-q20-display.c
++++ b/arch/arm/mach-msm/board-q20-display.c
+@@ -2,7 +2,6 @@
+ /* Copyright The bb2droid Authors */
+ /*
+  * BlackBerry Classic (Q20): the first picture on the panel (CONFIG_Q20_FB).
+- * For the test configuration.
+  *
+  * The panel is LCD-58807-001, 720x720, on DSI1 in command mode with two data
+  * lanes; the pixels come from MDP 4.x through DMA_P; the backlight and the
+diff --git a/arch/arm/mach-msm/board-q20-gpu.c b/arch/arm/mach-msm/board-q20-gpu.c
+index 7651f66..39030f5 100644
+--- a/arch/arm/mach-msm/board-q20-gpu.c
++++ b/arch/arm/mach-msm/board-q20-gpu.c
+@@ -2,7 +2,6 @@
+ /* Copyright The bb2droid Authors */
+ /*
+  * BlackBerry Classic (Q20): Adreno 225 bring-up and the kgsl platform device.
+- * For the test configuration.
+  *
+  * What BB10 leaves (read on the device 92 s after the handoff, nothing
+  * written):
+diff --git a/arch/arm/mach-msm/board-q20-input.c b/arch/arm/mach-msm/board-q20-input.c
+index e151516..9a4d531 100644
+--- a/arch/arm/mach-msm/board-q20-input.c
++++ b/arch/arm/mach-msm/board-q20-input.c
+@@ -132,7 +132,7 @@
+  * threads run at real-time priority and would starve the one CPU.
+  *
+  * Nothing here writes a PMIC regulator, 0x129/0x12A, IMEM or SDCC1.
+- * Visible only with the test initramfs built in.
++ * Hidden while the q20_defconfig initramfs is built in.
+  */
+ #include <linux/kernel.h>
+ #include <linux/init.h>
+diff --git a/arch/arm/mach-msm/board-q20-sd.c b/arch/arm/mach-msm/board-q20-sd.c
+index fa4b58f..80ecf83 100644
+--- a/arch/arm/mach-msm/board-q20-sd.c
++++ b/arch/arm/mach-msm/board-q20-sd.c
+@@ -2,7 +2,7 @@
+ /* Copyright The bb2droid Authors */
+ /*
+  * BlackBerry Classic (Q20): the microSD slot on SDCC3, on the rails BB10
+- * left on (CONFIG_Q20_SD).  For the test configuration.
++ * left on (CONFIG_Q20_SD).
+  *
+  * BB10 powers the card only while it is used: PM8922 L6 (card supply,
+  * SSBI 0x0B8) and L7 (pad supply, 0x0BA) read 0x7d / 0x66 when idle and
+diff --git a/arch/arm/mach-msm/board-q20-sensors.c b/arch/arm/mach-msm/board-q20-sensors.c
+index 63bf338..a4d0a11 100644
+--- a/arch/arm/mach-msm/board-q20-sensors.c
++++ b/arch/arm/mach-msm/board-q20-sensors.c
+@@ -79,7 +79,7 @@
+  * /dev/i2c-12 for the new adapter, root only like the other buses; in "on"
+  * mode the bound chips' addresses are busy for it.  Nothing here writes a
+  * PMIC register, a regulator, IMEM, SDCC1, a boot or calibration area, or a
+- * TLMM configuration.  Visible only with the test initramfs built in.
++ * TLMM configuration.  Hidden while the q20_defconfig initramfs is built in.
+  */
+ #include <linux/kernel.h>
+ #include <linux/init.h>
+diff --git a/arch/arm/mach-msm/board-q20-vib.c b/arch/arm/mach-msm/board-q20-vib.c
+index 99a376a..7a38db0 100644
+--- a/arch/arm/mach-msm/board-q20-vib.c
++++ b/arch/arm/mach-msm/board-q20-vib.c
+@@ -54,7 +54,7 @@
+  * PMIC clears VIB_DRV on that reset is not known.
+  *
+  * Nothing here writes PMIC 0x129/0x12A, a regulator, IMEM, SDCC1, a boot or
+- * calibration area.  Visible only with the test initramfs built in.
++ * calibration area.  Hidden while the q20_defconfig initramfs is built in.
+  */
+ #include <linux/kernel.h>
+ #include <linux/init.h>
+diff --git a/arch/arm/mach-msm/include/mach/q20_gpu.h b/arch/arm/mach-msm/include/mach/q20_gpu.h
+index 8471b95..ee75608 100644
+--- a/arch/arm/mach-msm/include/mach/q20_gpu.h
++++ b/arch/arm/mach-msm/include/mach/q20_gpu.h
+@@ -2,7 +2,7 @@
+ /* Copyright The bb2droid Authors */
+ /*
+  * BlackBerry Classic (Q20): what board-q20-gpu.c shares with
+- * board-q20-display.c and drivers/gpu/msm.  Test configuration only.
++ * board-q20-display.c and drivers/gpu/msm.
+  */
+ #ifndef __MACH_Q20_GPU_H
+ #define __MACH_Q20_GPU_H
+diff --git a/arch/arm/mach-msm/include/mach/q20_rails.h b/arch/arm/mach-msm/include/mach/q20_rails.h
+index 388674b..80727c6 100644
+--- a/arch/arm/mach-msm/include/mach/q20_rails.h
++++ b/arch/arm/mach-msm/include/mach/q20_rails.h
+@@ -2,7 +2,7 @@
+ /* Copyright The bb2droid Authors */
+ /*
+  * BlackBerry Classic (Q20): what the rails are set to, read without writing
+- * anything.  For the test configuration: board-q20-clkmeas.c ("echo cpu" and
++ * anything.  Used by board-q20-clkmeas.c ("echo cpu" and
+  * cat of /proc/q20_clk) and board-q20-gpu.c (the q20_gpu_mhz=192 gate).
+  *
+  * 1. The RPM's message RAM at 0x00108000 (msm8960_rpm_data in devices-8960.c,

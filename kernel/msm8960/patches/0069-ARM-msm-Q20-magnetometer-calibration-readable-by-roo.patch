@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: magnetometer calibration readable by root only
+
+The cal attribute of q20-mag prints the AMI306's OTP fine offsets and
+sensitivities together with the chip's version and serial number.  The
+serial number identifies the chip, and so the phone, and the attribute
+was readable by every user.  Nothing on the Android side reads it: the
+sensors HAL uses enable, poll_delay and the read-only limits.  Make it
+0400, so that only root can read it for bring-up.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/board-q20-sensor-chips.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm/mach-msm/board-q20-sensor-chips.c b/arch/arm/mach-msm/board-q20-sensor-chips.c
+index 7722c0d..dcdfa2c 100644
+--- a/arch/arm/mach-msm/board-q20-sensor-chips.c
++++ b/arch/arm/mach-msm/board-q20-sensor-chips.c
+@@ -30,7 +30,7 @@
+  *                 each output axis is ("x y z", "-y x z", "-yx-z" ...)
+  *   raw, stats    r   last chip counts (light: DATA0 DATA1 gain; proximity:
+  *                     PS, PS less the ambient term, near), sample/error counters
+- *   cal           r   AMI306: OTP fine offsets, sensitivities, version, serial
++ *   cal           r (root)  AMI306 OTP offsets, sensitivity, version, serial
+  *   ps_thresholds rw (root)  RPR-0400 proximity: "near far" raw PS counts
+  *   lux_scale     rw (root)  RPR-0400: per mille applied to the ROHM formula
+  * Units are chosen so that the HAL multiplies by a constant: 1e-6 (accel,
+@@ -1271,7 +1271,7 @@ static DEVICE_ATTR(chip, 0444, q20s_chip_show, NULL);
+ static DEVICE_ATTR(raw, 0444, q20s_raw_show, NULL);
+ static DEVICE_ATTR(stats, 0444, q20s_stats_show, NULL);
+ static DEVICE_ATTR(axes, 0644, q20s_axes_show, q20s_axes_store);
+-static DEVICE_ATTR(cal, 0444, q20s_cal_show, NULL);
++static DEVICE_ATTR(cal, 0400, q20s_cal_show, NULL);
+ static DEVICE_ATTR(ps_thresholds, 0644, q20s_ps_th_show, q20s_ps_th_store);
+ static DEVICE_ATTR(lux_scale, 0644, q20s_lux_scale_show, q20s_lux_scale_store);
+ 

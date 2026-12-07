@@ -1,0 +1,237 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: input event log only with CONFIG_Q20_INPUT_LOG
+
+The keyboard, touch screen and trackpad code writes the first key
+transitions, keypad rows, side and special key events, touch reports and
+trackpad motion to the kernel log, and keeps the last 512 events in
+/proc/q20_input_trace.  That helped to bring the three parts up, and it
+is also a record of what was typed, a passcode included, and of where the
+screen was touched.  The kernel log is copied to the RAM console, which
+survives a reset and can be read from BB10.
+
+CONFIG_Q20_INPUT_LOG now builds those lines and the trace file.  Without
+it the counters of event lines start at 0, q20_in_trace() is empty,
+/proc/q20_input_trace is not made, and the debug words of q20_touch= and
+q20_tpad= log nothing.  Lines about the state the parts were found in and
+about faults stay.  What the input devices report does not change.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/Kconfig           | 21 +++++++++++
+ arch/arm/mach-msm/board-q20-input.c | 74 ++++++++++++++++++++++++++-----------
+ 2 files changed, 73 insertions(+), 22 deletions(-)
+
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index aba5d94..525f3a0 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1264,6 +1264,27 @@ config Q20_INPUT
+ 	  pm8921-core is not used.  See arch/arm/mach-msm/board-q20-input.c.
+ 	  Visible only with the test initramfs built in.
+ 
++config Q20_INPUT_LOG
++	bool "Q20: log input events (test aid)"
++	depends on Q20_INPUT
++	help
++	  For development.  The first key transitions, keypad rows, side
++	  and special key events, touch reports and trackpad motion go to
++	  the kernel log (a fixed number of lines of each kind), the debug
++	  words of q20_touch= and q20_tpad= log the first coordinates and
++	  motion reports, and /proc/q20_input_trace (root only) keeps the
++	  last 512 events.
++
++	  What was typed, a passcode included, and where the screen was
++	  touched can be read back from these.  The kernel log is also
++	  kept in the RAM console, which survives a reset and can be read
++	  from BB10.
++
++	  Without this option none of it is built: the keyboard, the touch
++	  screen and the trackpad work the same, the debug words have no
++	  effect and the trace file does not exist.  Say N for a kernel
++	  for daily use.
++
+ config Q20_SMP
+ 	bool "Q20: let CPU1 out of the loader's park stub"
+ 	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+diff --git a/arch/arm/mach-msm/board-q20-input.c b/arch/arm/mach-msm/board-q20-input.c
+index 26a96ff..e151516 100644
+--- a/arch/arm/mach-msm/board-q20-input.c
++++ b/arch/arm/mach-msm/board-q20-input.c
+@@ -51,12 +51,13 @@
+  *                    The blocks, bits and polarities come from pm8921.h and
+  *                    BB10's drivers, not from measurement, so in this
+  *                    mode every interrupt block of the PMIC is read in turn
+- *                    as well (one every 40 ms) and each bit that changes is
+- *                    logged and traced with its block, bit and PM GPIO
+- *                    number: hold a side key for three seconds and the log
+- *                    says where it is.
++ *                    as well (one every 40 ms) and, with CONFIG_Q20_INPUT_LOG,
++ *                    each bit that changes is logged and traced with its
++ *                    block, bit and PM GPIO number: hold a side key for
++ *                    three seconds and the log says where it is.
+  *
+- *    Two keys can be held back (they are logged and traced instead):
++ *    Two keys can be held back (not sent; with CONFIG_Q20_INPUT_LOG they
++ *    are logged and traced instead):
+  *
+  *      q20_keys=end    the End key (column 7) is reported with the action
+  *                      chosen for the special key end.
+@@ -67,8 +68,8 @@
+  *    The mode can be changed at run time:
+  *    /sys/devices/platform/q20-keypad/mode, and .../raw reads the scanner
+  *    once in the current mode, .../stats counts, .../keys is q20_keys=.
+- *    The first raw row changes, key transitions and side key transitions are
+- *    logged (a fixed number of lines each).
++ *    With CONFIG_Q20_INPUT_LOG the first raw row changes, key transitions
++ *    and side key transitions are logged (a fixed number of lines each).
+  *
+  * 2. Touch screen: Synaptics S2716 (RMI4) at 0x67 on GSBI11 (QUP
+  *    0x12460000, TLMM 40/41), attention TLMM 67 (BB10's direct-connect slot
+@@ -82,8 +83,9 @@
+  *                        slot still routes TLMM 67 to the apps processor,
+  *                        the pin is polled otherwise.
+  *      further words after a comma: poll (never use the interrupt), debug
+- *      (log the first reports), flipx, flipy, swap, reset (pulse TLMM 89
+- *      low for 20 ms when the chip does not answer or sits in reset), rawz
++ *      (log the first contacts; CONFIG_Q20_INPUT_LOG only), flipx, flipy,
++ *      swap, reset (pulse TLMM 89 low for 20 ms when the chip does not
++ *      answer or sits in reset), rawz
+  *      (pressure as the chip gives it; the default sends 1 at least for a
+  *      contact, because Android takes pressure 0 for hovering), nopressure
+  *      (the pressure axis is not declared).
+@@ -97,9 +99,10 @@
+  *      q20_tpad=wake  when found shut down, the stock power-up is run first:
+  *                     the output latches of TLMM 11 and 18 are written, then
+  *                     soft reset and shutter limit over I2C.
+- *      further words: poll, debug, and for the axes swap, invx, invy.  The
+- *      default is x = second delta, y = -(first delta): with both signs
+- *      the other way the pointer moves the wrong way on the device.
++ *      further words: poll, debug (CONFIG_Q20_INPUT_LOG only), and for the
++ *      axes swap, invx, invy.  The default is x = second delta,
++ *      y = -(first delta): with both signs the other way the pointer
++ *      moves the wrong way on the device.
+  *      swap exchanges the two deltas, invx and invy turn a
+  *      sign round; /sys/devices/platform/q20-trackpad/axes takes the same
+  *      words at run time ("none" for the default).
+@@ -117,6 +120,13 @@
+  * boot that loses its shell still leaves a record, and so that the test
+  * shell can show events without blocking on an event device.
+  *
++ * The trace and the event lines of the kernel log are built only with
++ * CONFIG_Q20_INPUT_LOG, a test aid: what was typed and where the screen was
++ * touched can be read back from them, and the kernel log also goes to the RAM
++ * console, which survives into BB10.  Without it the counters of event lines
++ * start at 0, q20_in_trace() is empty and the proc file is not made; lines
++ * about the state as found and about faults stay.
++ *
+  * An attention line that stays asserted after it was served, or fires more
+  * than 1000 times in a second, is given up for 10 ms polling: the interrupt
+  * threads run at real-time priority and would starve the one CPU.
+@@ -174,6 +184,17 @@
+ static struct workqueue_struct *q20_in_wq;
+ 
+ /*
++ * Lines of the kernel log about input events: Q20_IN_LOG(n) is the number a
++ * counter of such lines starts at, n with CONFIG_Q20_INPUT_LOG, 0 without.
++ */
++#ifdef CONFIG_Q20_INPUT_LOG
++#define Q20_IN_LOG(n)		(n)
++#else
++#define Q20_IN_LOG(n)		0
++#endif
++
++#ifdef CONFIG_Q20_INPUT_LOG
++/*
+  * The last Q20_IN_TRACE_N things seen or sent, as text: /proc/q20_input_trace.
+  * Each line: sequence number, time as in the kernel log, text.
+  */
+@@ -232,6 +253,11 @@ static const struct file_operations q20_in_trace_fops = {
+ 	.llseek = seq_lseek,
+ 	.release = single_release,
+ };
++#else
++static inline void q20_in_trace(const char *fmt, ...)
++{
++}
++#endif
+ 
+ /* "aa bb cc" of n bytes into out. */
+ static char *q20_in_hex(char *out, size_t size, const u8 *p, int n)
+@@ -437,7 +463,7 @@ static u8 q20_sp_act[Q20_SP_N] = {
+ 	Q20_SPA_CLICK, Q20_SPA_PLAYPAUSE,
+ };
+ static u8 q20_sp_down_act[Q20_SP_N];	/* the action the key went down with */
+-static unsigned int q20_sp_log = 80;	/* lines for the kernel log */
++static unsigned int q20_sp_log = Q20_IN_LOG(80);	/* lines for the kernel log */
+ static unsigned long q20_sp_events;
+ 
+ static int q20_kbd_mode = Q20_KBD_OFF;
+@@ -455,9 +481,10 @@ static u8 q20_kbd_blk_log[Q20_PM_IRQ_BLOCKS];	/* changes still to report */
+ static bool q20_kbd_blk_have[Q20_PM_IRQ_BLOCKS];
+ static unsigned int q20_kbd_blk_next;
+ /* how many more lines of each kind go to the kernel log */
+-static unsigned int q20_kbd_log_rows = 40, q20_kbd_log_keys = 24,
+-		    q20_kbd_log_held = 20, q20_kbd_log_sides = 40,
+-		    q20_kbd_log_bad = 10;
++static unsigned int q20_kbd_log_rows = Q20_IN_LOG(40),
++		    q20_kbd_log_keys = Q20_IN_LOG(24),
++		    q20_kbd_log_held = Q20_IN_LOG(20),
++		    q20_kbd_log_sides = Q20_IN_LOG(40), q20_kbd_log_bad = 10;
+ static u8 q20_kbd_seen[Q20_KBD_HW_ROWS_MAX];	/* raw rows last logged */
+ static bool q20_kbd_have_seen;
+ static DEFINE_MUTEX(q20_kbd_lock);
+@@ -472,8 +499,9 @@ static bool q20_kbd_sides_ready;
+ static unsigned long q20_kbd_polls, q20_kbd_events, q20_kbd_errors,
+ 		     q20_kbd_ghosts, q20_kbd_bogus, q20_kbd_pm_writes,
+ 		     q20_kbd_uneven, q20_kbd_unmapped;
+-static unsigned int q20_kbd_log_uneven = 10, q20_kbd_log_line = 30,
+-		    q20_kbd_log_blk = 60;
++static unsigned int q20_kbd_log_uneven = Q20_IN_LOG(10),
++		    q20_kbd_log_line = Q20_IN_LOG(30),
++		    q20_kbd_log_blk = Q20_IN_LOG(60);
+ static unsigned int q20_kbd_poll_us, q20_kbd_poll_us_max;	/* one poll */
+ static void q20_kbd_work_fn(struct work_struct *work);
+ static DECLARE_DELAYED_WORK(q20_kbd_work, q20_kbd_work_fn);
+@@ -1849,7 +1877,7 @@ static int q20_touch_irq, q20_touch_nsrc, q20_touch_fingers,
+ static unsigned int q20_touch_spurious, q20_oj_spurious;
+ static bool q20_touch_dead;
+ static unsigned long q20_touch_irqs, q20_touch_reports, q20_touch_fail_run,
+-		     q20_touch_debug_left = 30;
++		     q20_touch_debug_left = Q20_IN_LOG(30);
+ /*
+  * What the interrupts were, for "interrupts but no coordinates": how often
+  * each bit of the first interrupt status byte was set, how often the 2D
+@@ -1859,7 +1887,7 @@ static unsigned long q20_touch_irqs, q20_touch_reports, q20_touch_fail_run,
+  */
+ static unsigned long q20_touch_src[8], q20_touch_types[8], q20_touch_empty,
+ 		     q20_touch_no2d, q20_touch_f01_events;
+-static unsigned int q20_touch_log_raw = 12, q20_touch_log_f01 = 8,
++static unsigned int q20_touch_log_raw = Q20_IN_LOG(12), q20_touch_log_f01 = 8,
+ 		    q20_touch_log_other = 8;
+ /*
+  * Android (MultiTouchInputMapper) takes a contact for hovering, not touching,
+@@ -2545,9 +2573,9 @@ static int q20_oj_irq;
+ static bool q20_oj_dead;
+ static u8 q20_oj_id[2];
+ static unsigned long q20_oj_irqs, q20_oj_reports, q20_oj_dropped,
+-		     q20_oj_fail_run, q20_oj_debug_left = 30,
++		     q20_oj_fail_run, q20_oj_debug_left = Q20_IN_LOG(30),
+ 		     q20_oj_notready, q20_oj_overflow, q20_oj_reads;
+-static unsigned int q20_oj_log_raw = 16;
++static unsigned int q20_oj_log_raw = Q20_IN_LOG(16);
+ static u8 q20_oj_last[6];
+ static void q20_oj_work_fn(struct work_struct *work);
+ static DECLARE_DELAYED_WORK(q20_oj_work, q20_oj_work_fn);
+@@ -3527,8 +3555,10 @@ static int __init q20_input_init(void)
+ 		pr_err("q20: input: no workqueue\n");
+ 		return 0;
+ 	}
++#ifdef CONFIG_Q20_INPUT_LOG
+ 	if (!proc_create("q20_input_trace", S_IRUSR, NULL, &q20_in_trace_fops))
+ 		pr_err("q20: input: no /proc/q20_input_trace\n");
++#endif
+ 	q20_kbd_init();
+ 	q20_touch_init();
+ 	q20_oj_init();

@@ -1,0 +1,175 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] slimbus: msm: Q20: no BAM, no answer to the satellite
+
+On the BlackBerry Classic the SLIMbus manager is brought up after BB10
+has handed the phone over with the audio DSP still running (see
+arch/arm/mach-msm/board-q20-audio.c, CONFIG_Q20_AUDIO_PROBE).  Two
+things the controller does at start-up concern the DSP:
+
+- sps_register_bam_device() resets the SLIMbus BAM and rewrites its
+  pipe ownership, and the DSP's pipes are on that BAM.  With the option,
+  a controller device without a "slimbus_bam_physical" resource is
+  accepted: no BAM is mapped or registered and received messages are
+  read from the manager's registers (the same path as rxreg-access).
+- a satellite that reports present gets its logical address like any
+  other device, but is sent no capability message, so the satellite
+  protocol (channel requests of the DSP) does not start.  A line says
+  so.
+
+Without the option the driver is unchanged.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ drivers/slimbus/slim-msm-ctrl.c | 65 +++++++++++++++++++++++++++++++++--------
+ 1 file changed, 53 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/slimbus/slim-msm-ctrl.c b/drivers/slimbus/slim-msm-ctrl.c
+index c32c4aa..a08da7a 100644
+--- a/drivers/slimbus/slim-msm-ctrl.c
++++ b/drivers/slimbus/slim-msm-ctrl.c
+@@ -90,6 +90,26 @@
+ #define INIT_MX_RETRIES 10
+ #define DEF_RETRY_MS	10
+ 
++/*
++ * BlackBerry Classic (CONFIG_Q20_AUDIO_PROBE, arch/arm/mach-msm/board-q20-audio.c):
++ * the board brings this controller up after BB10 has handed the phone over
++ * with the audio DSP still running.  Two things the controller would
++ * otherwise do touch the DSP:
++ *  - registering the BAM: sps_register_bam_device() resets the BAM and
++ *    rewrites its pipe ownership, and the BAM's pipes are shared with the
++ *    DSP.  The board gives no "slimbus_bam_physical" resource; the
++ *    controller then reads received messages from the manager's registers.
++ *  - the satellite protocol: a satellite (the DSP) that reports present is
++ *    given its logical address like any other device, but is sent no
++ *    capability message and its requests are not served.
++ * Every device that reports present is logged with its logical address.
++ */
++#ifdef CONFIG_Q20_AUDIO_PROBE
++#define MSM_SLIM_Q20	1
++#else
++#define MSM_SLIM_Q20	0
++#endif
++
+ #define PGD_THIS_EE(r, v) ((v) ? PGD_THIS_EE_V2(r) : PGD_THIS_EE_V1(r))
+ #define PGD_PORT(r, p, v) ((v) ? PGD_PORT_V2(r, p) : PGD_PORT_V1(r, p))
+ #define CFG_PORT(r, v) ((v) ? CFG_PORT_V2(r) : CFG_PORT_V1(r))
+@@ -1211,6 +1231,11 @@ static void msm_slim_rxwq(struct msm_slim_ctrl *dev)
+ 
+ 			ret = slim_assign_laddr(&dev->ctrl, e_addr, 6, &laddr,
+ 						false);
++			if (MSM_SLIM_Q20 && !ret)
++				dev_info(dev->dev, "Q20: present: manufacturer 0x%02x%02x product 0x%02x%02x device index %u instance %u: logical address %u\n",
++					 e_addr[5], e_addr[4], e_addr[3],
++					 e_addr[2], e_addr[1], e_addr[0],
++					 laddr);
+ 			/* Is this Qualcomm ported generic device? */
+ 			if (!ret && e_addr[5] == QC_MFGID_LSB &&
+ 				e_addr[4] == QC_MFGID_MSB &&
+@@ -1221,6 +1246,11 @@ static void msm_slim_rxwq(struct msm_slim_ctrl *dev)
+ 				laddr == (QC_MSM_DEVS - 1))
+ 				pm_runtime_enable(dev->dev);
+ 
++			if (MSM_SLIM_Q20 && !ret && msm_is_sat_dev(e_addr)) {
++				dev_info(dev->dev, "Q20: logical address %u is a satellite: not answered\n",
++					 laddr);
++				return;
++			}
+ 			if (!ret && msm_is_sat_dev(e_addr)) {
+ 				struct msm_slim_sat *sat = addr_to_sat(dev,
+ 								laddr);
+@@ -1968,14 +1998,14 @@ static int __devinit msm_slim_probe(struct platform_device *pdev)
+ 
+ 	bam_mem = platform_get_resource_byname(pdev, IORESOURCE_MEM,
+ 						"slimbus_bam_physical");
+-	if (!bam_mem) {
++	if (!bam_mem && !MSM_SLIM_Q20) {
+ 		dev_err(&pdev->dev, "no slimbus BAM memory resource\n");
+ 		ret = -ENODEV;
+ 		goto err_get_res_bam_failed;
+ 	}
+-	bam_io = request_mem_region(bam_mem->start, resource_size(bam_mem),
+-					pdev->name);
+-	if (!bam_io) {
++	bam_io = bam_mem ? request_mem_region(bam_mem->start,
++				resource_size(bam_mem), pdev->name) : NULL;
++	if (bam_mem && !bam_io) {
+ 		release_mem_region(slim_mem->start, resource_size(slim_mem));
+ 		dev_err(&pdev->dev, "slimbus BAM memory already claimed\n");
+ 		ret = -EBUSY;
+@@ -1990,7 +2020,7 @@ static int __devinit msm_slim_probe(struct platform_device *pdev)
+ 	}
+ 	bam_irq = platform_get_resource_byname(pdev, IORESOURCE_IRQ,
+ 						"slimbus_bam_irq");
+-	if (!bam_irq) {
++	if (!bam_irq && bam_mem) {
+ 		dev_err(&pdev->dev, "no slimbus BAM IRQ resource\n");
+ 		ret = -ENODEV;
+ 		goto err_get_res_failed;
+@@ -2011,8 +2041,9 @@ static int __devinit msm_slim_probe(struct platform_device *pdev)
+ 		ret = -ENOMEM;
+ 		goto err_ioremap_failed;
+ 	}
+-	dev->bam.base = ioremap(bam_mem->start, resource_size(bam_mem));
+-	if (!dev->bam.base) {
++	dev->bam.base = bam_mem ? ioremap(bam_mem->start,
++					  resource_size(bam_mem)) : NULL;
++	if (bam_mem && !dev->bam.base) {
+ 		dev_err(&pdev->dev, "BAM IOremap failed\n");
+ 		ret = -ENOMEM;
+ 		goto err_ioremap_bam_failed;
+@@ -2058,7 +2089,7 @@ static int __devinit msm_slim_probe(struct platform_device *pdev)
+ 		dev->use_rx_msgqs = 1;
+ 
+ 	dev->irq = irq->start;
+-	dev->bam.irq = bam_irq->start;
++	dev->bam.irq = bam_irq ? bam_irq->start : 0;
+ 
+ 	dev->hclk = clk_get(dev->dev, "iface_clk");
+ 	if (IS_ERR(dev->hclk))
+@@ -2066,7 +2097,14 @@ static int __devinit msm_slim_probe(struct platform_device *pdev)
+ 	else
+ 		clk_prepare_enable(dev->hclk);
+ 
+-	ret = msm_slim_sps_init(dev, bam_mem);
++	if (bam_mem) {
++		ret = msm_slim_sps_init(dev, bam_mem);
++	} else {
++		/* Q20: no BAM (see MSM_SLIM_Q20 above); the RX thread only. */
++		dev->use_rx_msgqs = 0;
++		ret = msm_slim_init_rx_msgq(dev);
++		dev_info(dev->dev, "Q20: no BAM: received messages are read from the manager registers\n");
++	}
+ 	if (ret != 0) {
+ 		dev_err(dev->dev, "error SPS init\n");
+ 		goto err_sps_init_failed;
+@@ -2200,13 +2238,15 @@ err_sps_init_failed:
+ 		clk_put(dev->hclk);
+ 	}
+ err_of_init_failed:
+-	iounmap(dev->bam.base);
++	if (dev->bam.base)
++		iounmap(dev->bam.base);
+ err_ioremap_bam_failed:
+ 	iounmap(dev->base);
+ err_ioremap_failed:
+ 	kfree(dev);
+ err_get_res_failed:
+-	release_mem_region(bam_mem->start, resource_size(bam_mem));
++	if (bam_mem)
++		release_mem_region(bam_mem->start, resource_size(bam_mem));
+ err_get_res_bam_failed:
+ 	release_mem_region(slim_mem->start, resource_size(slim_mem));
+ 	return ret;
+@@ -2239,7 +2279,8 @@ static int __devexit msm_slim_remove(struct platform_device *pdev)
+ 		clk_put(dev->hclk);
+ 	msm_slim_sps_exit(dev);
+ 	kthread_stop(dev->rx_msgq_thread);
+-	iounmap(dev->bam.base);
++	if (dev->bam.base)
++		iounmap(dev->bam.base);
+ 	iounmap(dev->base);
+ 	kfree(dev);
+ 	bam_mem = platform_get_resource_byname(pdev, IORESOURCE_MEM,

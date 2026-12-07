@@ -109,6 +109,10 @@ BB2DROID_EMU_PYTHON=<python with the unicorn package> bb10/loader/hosttest/run.s
 3. `handofftest.py` — the handoff sequence under Unicorn, chained into a real payload blob.
 4. `flow.sh` — `handoff-loader.c` compiled natively against `hosttest/shim` (a stand-in for QNX and for
    the masked sections) and run through every command and failure path; also `pack-bundle.py selftest`.
+5. `bundle-test.sh` — `make-boot-bundle.sh` with made-up kernel builds and the real boot configurations:
+   which kernel and configuration it takes by default, an explicit choice, and that it stops on a
+   command line the kernel has no code for. It needs only `bb10/payload/out/payload.bin` and Python 3,
+   and can be run on its own.
 
 The tests need a C compiler, Python 3 and Unicorn (tested with 2.1.4). They say nothing about QNX
 or the phone. A copy of the output goes to `out/work/hosttest-output.txt`.
@@ -119,10 +123,16 @@ or the phone. A copy of the output goes to `out/work/hosttest-output.txt`.
 sh bb10/loader/make-boot-bundle.sh <pmem-base> [run id]
 ```
 
-Defaults: the kernel from `kernel/msm8960/out/q20_android_defconfig`, the boot configuration
+Defaults: the kernel from `kernel/msm8960/out/q20_android_defconfig` (the configuration that runs
+Android; `BB2DROID_BUNDLE_KERNEL=<build output folder>` names another, for example
+`kernel/msm8960/out/q20_android_test_defconfig`), the boot configuration
 `devices/classic/boot/default.json` (`BB2DROID_BUNDLE_CONFIG=devices/classic/boot/development.json` selects
-the development configuration, which opens a root shell on USB without authentication). A ramdisk is added with `BB2DROID_BUNDLE_RAMDISK=<file>` and the park
-page address with `BB2DROID_BUNDLE_PARK=<hex>`; see the header of the script. The bundle depends on the
+the development configuration, which opens a root shell on USB without authentication). The script
+passes the kernel's `kernel.config` to `make-atags.py`, which stops when the command line asks for
+something the kernel has no code for and names the option, for example
+`q20_sd=rw: the kernel has no CONFIG_Q20_SD`; the error lines are printed before `BUNDLE FAIL`.
+A ramdisk is added with `BB2DROID_BUNDLE_RAMDISK=<file>` and the park page address with
+`BB2DROID_BUNDLE_PARK=<hex>`; see the header of the script. The bundle depends on the
 addresses `pmem-object reserve` printed in the current boot of the phone.
 
 ## Running on a phone by hand
