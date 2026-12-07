@@ -327,8 +327,11 @@ int main(int argc, char **argv)
         perror("mkdtemp");
         return 2;
     }
-    snprintf(count_path, sizeof(count_path), "%s/bb2droid-autostart-hook.count", folder);
-    snprintf(new_path, sizeof(new_path), "%s.new", count_path);
+    if (snprintf(count_path, sizeof(count_path), "%s/bb2droid-autostart-hook.count", folder) >= (int)sizeof(count_path) ||
+        snprintf(new_path, sizeof(new_path), "%s.new", count_path) >= (int)sizeof(new_path)) {
+        fprintf(stderr, "temporary path too long\n");
+        return 2;
+    }
     selftest();
     rmdir(folder);
     printf("failsafe-test PASS=%d FAIL=%d\n", pass, fail);
