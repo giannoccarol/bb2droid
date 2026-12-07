@@ -28,6 +28,9 @@
 #                      starting a build of several hours by mistake)
 #   BB2DROID_MIN_FREE       free space in GiB required to start a target other than `nothing`
 #                      (default 120)
+#   BB2DROID_PREFLIGHT      1: only run the checks that can refuse a start (confirmation, free
+#                      space), print the result and exit; nothing is built and no log is
+#                      opened. run.sh uses it before it starts a build in the background.
 #   CCACHE_MAXSIZE     ccache limit (default 30G). run.sh sets USE_CCACHE=1, CCACHE_DIR=/ccache.
 set -o pipefail   # no -u: the functions of build/envsetup.sh read undefined variables
 
@@ -41,18 +44,11 @@ analysis_only=0
 [ "$*" = "nothing" ] && analysis_only=1
 
 cd "$ROOT" || exit 1
-mkdir -p "$LOGDIR"
-n=$(ls "$LOGDIR" 2>/dev/null | sed -n 's/^\([0-9][0-9]*\)-.*\.log$/\1/p' | sort -n | tail -1)
-n=$(printf '%02d' $(( 10#${n:-0} + 1 )))
-tag="$n-$(echo "$*" | tr ' /' '__')"
-LOG="$LOGDIR/$tag.log"
-MON="$LOGDIR/$tag.mon"
-
 free_gib() {
   local v h; v=$(df -BG --output=avail "$ROOT/out" | tail -1 | tr -dc '0-9'); h="${BB2DROID_HOST_FREE_GIB:-}"
   if [ -n "$h" ] && [ "$h" -lt "$v" ]; then echo "$h"; else echo "$v"; fi
 }
-
+# The checks that can refuse a start. Before anything is written.
 if [ $analysis_only = 0 ]; then
   if [ "${BB2DROID_BUILD_CONFIRM:-0}" != 1 ]; then
     echo "Any target other than 'nothing' starts a real compile. Run again with BB2DROID_BUILD_CONFIRM=1." >&2
@@ -60,9 +56,23 @@ if [ $analysis_only = 0 ]; then
   fi
   min="${BB2DROID_MIN_FREE:-120}"; f=$(free_gib)
   if [ "$f" -lt "$min" ]; then
-    echo "Free space ${f} GiB < ${min} GiB (the smaller of the Docker virtual disk and the Mac host). Not starting." >&2
+    echo "Free space ${f} GiB < ${min} GiB (the smaller of the Docker virtual disk and the Mac host). Not starting (BB2DROID_MIN_FREE sets the threshold)." >&2
     exit 2
   fi
+fi
+if [ "${BB2DROID_PREFLIGHT:-0}" = 1 ]; then
+  echo "build.sh: checks passed ($*)"
+  exit 0
+fi
+
+mkdir -p "$LOGDIR"
+n=$(ls "$LOGDIR" 2>/dev/null | sed -n 's/^\([0-9][0-9]*\)-.*\.log$/\1/p' | sort -n | tail -1)
+n=$(printf '%02d' $(( 10#${n:-0} + 1 )))
+tag="$n-$(echo "$*" | tr ' /' '__')"
+LOG="$LOGDIR/$tag.log"
+MON="$LOGDIR/$tag.mon"
+
+if [ $analysis_only = 0 ]; then
   JOBS="${BB2DROID_JOBS:-8}"
   export NINJA_HIGHMEM_NUM_JOBS="${BB2DROID_HIGHMEM_JOBS:-1}"
   ccache -M "${CCACHE_MAXSIZE:-30G}" >/dev/null 2>&1 || true

@@ -99,6 +99,11 @@ enable it:
    ```
 3. Build with `Q20_WITH_HWTEST=true` in the environment of the build command.
 
+`android/install-device-tree.sh` removes `vendor/blackberry/q20/hwtest/` from the source tree
+whenever it runs without `Q20_WITH_HWTEST=true`, so that a copy left from an earlier build cannot
+get into an image by accident. Pass the switch to it as well when you install the device tree
+again, or repeat steps 1 and 2 afterwards.
+
 ## Files
 
 | File | Purpose |

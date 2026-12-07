@@ -25,6 +25,9 @@
 #                      90 for the source plus a margin of 10)
 #   BB2DROID_SYNC_CONFIRM   must be 1 to start a full sync (guards against starting one by mistake)
 #   BB2DROID_MANIFEST_URL / BB2DROID_MANIFEST_BRANCH   default LineageOS-UL/android, lineage-19.1
+#   BB2DROID_PREFLIGHT      1: `sync` only runs the checks that can refuse a start (free space,
+#                      confirmation), the other commands do nothing; nothing is fetched or
+#                      written. run.sh uses it before it starts a sync in the background.
 #   BB2DROID_HOST_FREE_GIB  free space on the Mac host disk in GiB, passed in by run.sh. The
 #                      Docker virtual disk can only grow that far.
 set -euo pipefail
@@ -73,9 +76,8 @@ init() {
   plan
 }
 
-sync_all() {
-  [ -d .repo/manifests ] || init
-  cp -v "$TRIM" .repo/local_manifests/
+# The checks that can refuse a full sync.
+sync_checks() {
   local free; free=$(free_gib)
   if [ "$free" -lt "$MIN_FREE" ]; then
     echo "Free space ${free} GiB < ${MIN_FREE} GiB. Not starting (BB2DROID_SYNC_MIN_FREE sets the threshold)." >&2
@@ -86,6 +88,12 @@ sync_all() {
     plan
     exit 3
   fi
+}
+
+sync_all() {
+  [ -d .repo/manifests ] || init
+  cp -v "$TRIM" .repo/local_manifests/
+  sync_checks
   date
   # -c current branch only, --no-tags skip tags, --no-clone-bundle skip bundles,
   # --optimized-fetch do not re-query pinned revisions that are already present,
@@ -113,6 +121,12 @@ size() {
   echo "== the 20 largest projects (work tree, MiB)"
   repo list -p 2>/dev/null | xargs -r du -s -BM 2>/dev/null | sort -rn | head -20
 }
+
+if [ "${BB2DROID_PREFLIGHT:-0}" = 1 ]; then
+  [ "${1:-plan}" = sync ] && sync_checks
+  echo "sync.sh: checks passed (${1:-plan})"
+  exit 0
+fi
 
 case "${1:-plan}" in
   plan) plan ;;

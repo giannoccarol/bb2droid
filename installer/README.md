@@ -1,0 +1,122 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright The bb2droid Authors -->
+
+# Installer
+
+`installer/bb2droid` puts bb2droid on a rooted BlackBerry Classic from a release folder and
+removes it again. How to use it: [docs/install.md](../docs/install.md) and
+[docs/removal.md](../docs/removal.md).
+
+> **It has run on one phone, once, and only in part.** Run there: `status`,
+> `install --dry-run`, `install` as an update of a card that already had the layout (`dev`
+> flavour), and a second `install` that changed nothing. Not run on a device: a first
+> installation that erases a whole card, `uninstall`, `--with-autostart` on a phone without a
+> hook, `--wipe-android-data`, `--wipe-data`, an interrupted installation, the `standard`
+> flavour. Those have been exercised only against a fake phone on a computer (`hosttest/`).
+
+```sh
+installer/bb2droid --help
+installer/bb2droid status
+installer/bb2droid install --release FOLDER [--dry-run] [--wipe-android-data | --wipe-data]
+installer/bb2droid uninstall [--dry-run]
+installer/bb2droid logs
+```
+
+On a card that already has the bb2droid layout, `install` is an update: it replaces system and
+vendor and keeps the partition table, the BB10 partition and the Android user data.
+`--wipe-android-data` also zeroes the start of the user-data partition, which Android then
+formats at its next start; the BB10 partition and the table stay. `--wipe-data` writes the whole
+card anew and loses everything on it.
+
+It needs Python 3.8 or later (standard library only) and `ssh`. It does not need Docker, and it
+builds nothing.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `bb2droid` | The entry point |
+| `lib/cli.py` | Command line, exit status |
+| `lib/release.py` | `release.json` and the check of every release file against it |
+| `lib/transport.py` | The one way to the phone: `ssh` with your key, bound to the USB network, with its own `known_hosts` |
+| `lib/install.py`, `lib/uninstall.py` | The steps, in order |
+| `lib/card.py` | Writing the card through the phone |
+| `lib/b2dlog.py` | The record lines the phone-side scripts answer in, and the log |
+| `lib/profile.py` | The one supported phone and firmware build |
+| `phone/` | Scripts that run in the phone's root shell: `probe.sh` (read-only), `step.sh`, `card.sh`, with `common.sh` in front of each |
+| `sdcard/` | Card layout and write plan (`sdcard.py`), used by `lib/card.py` |
+| `hosttest/` | The fake phone and the tests |
+
+The phone-side scripts for the boot chooser and the autostart hook are with those components:
+`bb10/boot-chooser/device-install.sh`, `device-remove.sh` and `bb10/autostart-hook/device-hook.sh`.
+
+## How it works
+
+- **Every step** checks whether the phone already is as the step would leave it, acts if not,
+  verifies, and records. That is what makes a second run change nothing and lets an interrupted
+  run continue.
+- **The manifest** `/var/addons/bb2droid/manifest` on the phone records what was placed (path,
+  SHA-256, mode), what existed before, and what was found but not placed (a hook from elsewhere).
+  Removal reads it and refuses a manifest with any line or path the installer does not write.
+- **The phone-side scripts** are sent on standard input to `sh -s`, so no file needs to be
+  trusted on the phone for them. They answer in lines `B2D <step> key=value ...`.
+- **The log** is built only from such lines whose step, keys and values match the fixed lists in
+  `lib/b2dlog.py`. Anything else the phone prints is counted and dropped. No identifier can
+  reach the log, because no key accepts a value of that shape.
+- **The card** is written through the phone only. The device name is a constant in
+  `phone/card.sh`; no disk of the computer is ever named. Ranges are sent in rising order, each
+  as one stream, read back on the phone with `sha256-file -m` (which seeks; `dd skip=` is not
+  used because on BB10 it reads from the start of the card), and the partition table goes last.
+  On the one phone it was measured on, this took about a second per MiB.
+- **The chooser's app service** is started by the `finish` step, detached, the way `start.sh`
+  starts it at every start of BB10; the installer then reads the chooser's own `status` and
+  reports whether the service runs and whether the chooser accepts its run folder.
+- **Authentication** is your SSH key, passed to `ssh -i`. The installer never opens the key
+  file and never asks for the device passcode.
+
+## Tests
+
+```sh
+installer/hosttest/run.sh              # all of them
+installer/hosttest/run.sh -k Resume    # one group (unittest arguments)
+```
+
+Needs `python3`, a C compiler and a ksh. No container, no phone, no network.
+
+The fake phone is a folder plus a real ksh. `hosttest/fake-phone/ssh` takes the place of `ssh`
+through `BB2DROID_SSH`, puts every phone path under the folder, and runs the unchanged
+phone-side scripts. The card is a sparse file. `sha256-file` is the real program, built for the
+computer. A release folder with stand-in files is made by `hosttest/make_fixture_release.py`.
+
+The fake is kept to what was seen on a phone (`hosttest/fakephone.py` lists it, and the
+`Fidelity` tests hold it there):
+
+- a phone-side script finds only the commands BB10 has. There is no `rmdir`, `printf`, `head`,
+  `tr`, `uniq`, `paste`, `id`, `strings`, `xargs`, `find`, `od`, `tee`, `diff` or `seq`; `grep`
+  has no `-o` and no `-A`, no `\|` and no empty pattern; `date +%s` prints `%s`; `cksum` of
+  standard input prints three fields;
+- the battery level is in the `BatteryInfo` value of `/pps/services/BattMgr/status`;
+- the stock app that holds the autostart hook has dots in its folder name;
+- `/var/rootdata/bb2droid` does not exist before an installation;
+- the stock app installer gives no result for a package path longer than 48 characters.
+
+A test also reads every script that runs in the phone's shell (the installer's, the boot
+chooser's, the developer tools') and fails on a command or an option from that list.
+
+What the fake shows: the order of steps, what is written where, idempotence, continuing after a
+failure at each step, refusals, what removal leaves, what reaches the log.
+
+What it cannot show, and what therefore is known only as far as a run on a device has gone:
+
+- whether BB10's `ksh`, `awk`, `ls`, `df`, `dd`, `mount` and `umount` behave as the scripts
+  assume (the fake uses the computer's). The paths taken by `status`, `install --dry-run` and an
+  updating `install` have run on a phone; those of `uninstall`, of a first installation and of
+  placing the hook have not;
+- how the card's device node behaves beyond what that update did (`sha256-file -m`, `-z` and
+  `dd seek=` worked there);
+- the stock app installer, PPS, trust registration and ownership on a real file system (the fake
+  imitates them);
+- the real boot chooser (`boot-chooser.sh`), which the fake replaces with a stand-in for
+  `enable`, `disable`, `set`, `serve` and `status`; its own host test is
+  `bb10/boot-chooser/host-test.sh`;
+- the SSH connection itself (a test checks the options given to `ssh`, not a connection).

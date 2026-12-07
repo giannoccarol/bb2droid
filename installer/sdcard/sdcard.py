@@ -7,8 +7,10 @@
 #
 # This tool never writes to a card. It (1) computes and checks the MBR layout for a card
 # size, (2) makes a plan (plan.json) of which MiB ranges of the card get which bytes, and
-# (3) emits one range ("run") of the plan on standard output. The actual writing is done by
-# sdcard-write.sh, which pipes that output to its target.
+# (3) emits one range ("run") of the plan on standard output. The card in the phone is
+# written by the installer (installer/bb2droid), which imports this file for the plan and
+# streams each run to the phone-side writer installer/phone/card.sh. sdcard-write.sh applies
+# a plan to an ordinary file (tests, card image files).
 #
 # Layout (must agree with rootdir/etc/fstab.classic in the device tree)
 #   MBR
@@ -33,16 +35,17 @@
 #   Check: verify-sparse applies the plan to a target filled with garbage and runs
 #   e2fsck -fn on it (inside the build container).
 #
-# Usage (normally through sdcard-write.sh, inside the build container, because the images
-# are in a Docker volume)
+# Usage
 #   sdcard.py layout --card-bytes N | --card-mib M
 #   sdcard.py plan   --card-bytes N --system system.img --vendor vendor.img -o plan.json [--mode sparse|full]
 #   sdcard.py show   plan.json            summary of the plan, amount to send, time estimate
-#   sdcard.py runs   plan.json            lines for the writer: "<id> <dev_mib> <mib> <crc> <bytes> <sha256> <what>"
-#   sdcard.py info   plan.json            one line for the writer: "<card_bytes> <card_mib> <runs> <MiB to send> <mode>"
+#   sdcard.py runs   plan.json            one line per run: "<id> <dev_mib> <mib> <crc> <bytes> <sha256> <what>"
+#   sdcard.py info   plan.json            one line: "<card_bytes> <card_mib> <runs> <MiB to send> <mode>"
 #   sdcard.py emit   plan.json <id>       the bytes of that run on standard output (exit code 3 if the sha256 differs from the plan)
 #   sdcard.py apply  plan.json <file>     apply every run to a file (for tests and for making a card image file)
-#   sdcard.py verify-sparse plan.json     apply to a garbage-filled target, e2fsck -fn per partition, compare allocated blocks
+#   sdcard.py verify-file plan.json <file>   compare every run of the plan with the file (reading only)
+#   sdcard.py verify-sparse plan.json     apply to a garbage-filled target, e2fsck -fn per partition, compare allocated
+#                                         blocks (needs e2fsprogs)
 #   sdcard.py selftest                    self-test of the MBR, FAT32, cksum and layout checks
 import argparse
 import hashlib
@@ -409,13 +412,14 @@ def run_bytes(plan, run, files):
             yield b
 
 
-def cmd_plan(a):
+def build_plan(card_bytes, system, vendor, mode='sparse', fat_mib=256, align_mib=4, tail_reserve_mib=4, gap_mib=2,
+               run_cap_mib=256):
+    """The plan for a card of that size and the two image files, as a dictionary. Run 0 is the first MiB (the MBR)."""
     srcs = {}
-    for name, path in (('system', a.system), ('vendor', a.vendor)):
+    for name, path in (('system', system), ('vendor', vendor)):
         st = os.stat(path)
         srcs[name] = {'path': os.path.abspath(path), 'bytes': st.st_size}
-    lay = make_layout(a.card_bytes, srcs['system']['bytes'], srcs['vendor']['bytes'], a.fat_mib, a.align_mib,
-                      a.tail_reserve_mib)
+    lay = make_layout(card_bytes, srcs['system']['bytes'], srcs['vendor']['bytes'], fat_mib, align_mib, tail_reserve_mib)
     parts = {p['name']: p for p in lay['partitions']}
     runs = []
 
@@ -443,7 +447,7 @@ def cmd_plan(a):
                     nz.add(i)
                 i += 1
             src['sha256'] = h.hexdigest()
-            if a.mode == 'full':
+            if mode == 'full':
                 units, info = set(range(total)), 'whole image (--mode full)'
             else:
                 ext, info = ext4_must_units(f, src['bytes'])
@@ -454,13 +458,13 @@ def cmd_plan(a):
                     info['bitmap_or_meta_only_mib'] = len(ext - nz)
                     units = nz | ext
         notes[name] = info
-        for s, n in units_to_runs(units, a.gap_mib, a.run_cap_mib):
+        for s, n in units_to_runs(units, gap_mib, run_cap_mib):
             add(parts[name]['start_mib'] + s, n, '%s +%d MiB' % (name, s),
                 [{'kind': 'img', 'src': name, 'off': s * MIB, 'len': n * MIB}])
     add(parts['userdata']['start_mib'], 1, 'p4 userdata: zero the first MiB (formatted on first boot)',
         [{'kind': 'gen', 'name': 'zero', 'off': 0, 'len': MIB}])
-    plan = {'version': VERSION, 'created': time.strftime('%Y-%m-%d %H:%M:%S %Z'), 'mode': a.mode,
-            'gap_mib': a.gap_mib, 'run_cap_mib': a.run_cap_mib, 'layout': lay, 'sources': srcs, 'notes': notes,
+    plan = {'version': VERSION, 'created': time.strftime('%Y-%m-%d %H:%M:%S %Z'), 'mode': mode,
+            'gap_mib': gap_mib, 'run_cap_mib': run_cap_mib, 'layout': lay, 'sources': srcs, 'notes': notes,
             'runs': runs}
     files = {}
     for r in runs:
@@ -471,9 +475,17 @@ def cmd_plan(a):
         if c.n != r['mib'] * MIB:
             die('length of run %d is inconsistent' % r['id'])
         r['sha256'], r['cksum'], r['bytes'] = h.hexdigest(), c.value(), c.n
+    for f in files.values():
+        f.close()
     errs = check_plan(plan)
     if errs:
         die('plan check failed:\n  ' + '\n  '.join(errs))
+    return plan
+
+
+def cmd_plan(a):
+    plan = build_plan(a.card_bytes, a.system, a.vendor, a.mode, a.fat_mib, a.align_mib, a.tail_reserve_mib, a.gap_mib,
+                      a.run_cap_mib)
     with open(a.output, 'w') as f:
         json.dump(plan, f, indent=1, ensure_ascii=False)
         f.write('\n')
@@ -595,6 +607,29 @@ def cmd_apply(a):
                        max(r['dev_mib'] + r['mib'] for r in plan['runs']) * MIB)
     apply_plan(plan, a.target)
     print('applied: %s' % a.target)
+
+
+def cmd_verify_file(a):
+    """Compare every run of the plan with what the file holds at that place. Reading only."""
+    plan = load_plan(a.plan)
+    bad = 0
+    with open(a.target, 'rb') as f:
+        for r in plan['runs']:
+            f.seek(r['dev_mib'] * MIB)
+            h = hashlib.sha256()
+            left = r['mib'] * MIB
+            while left:
+                b = f.read(min(MIB, left))
+                if not b:
+                    break
+                h.update(b)
+                left -= len(b)
+            if left or h.hexdigest() != r['sha256']:
+                bad += 1
+                print('differs: run %d (%d MiB from MiB %d, %s)' % (r['id'], r['mib'], r['dev_mib'], r['what']))
+    print('verify-file: %d runs, %d differ' % (len(plan['runs']), bad))
+    if bad:
+        sys.exit(1)
 
 
 def cmd_verify_sparse(a):
@@ -777,6 +812,11 @@ def main():
     p.add_argument('target')
     p.add_argument('--whole-card', action='store_true', help='create a new file with the size of the card (sparse file)')
     p.set_defaults(fn=cmd_apply)
+    p = sub.add_parser('verify-file')
+    p.add_argument('plan')
+    p.add_argument('target')
+    p.set_defaults(fn=cmd_verify_file)
+
     p = sub.add_parser('verify-sparse')
     p.add_argument('plan')
     p.add_argument('--workdir', default='/tmp')

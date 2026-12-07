@@ -39,8 +39,8 @@ changing the component.
 1. **Never touch a device unless the person asks for it in this conversation.** No `ssh`, no
    `adb`, no `BB2DROID_SSH` helper, no `dd`, no `diskutil`, nothing under `/dev/`, and none of
    the scripts that do these (`tools/host-run/*`, `bb10/*/install.sh`, `bb10/loader/push*.sh`,
-   `bb10/loader/loader-stage.sh`, `installer/sdcard/sdcard-write.sh` with a `mac:` or `qnx`
-   target). Host tests and builds are safe.
+   `bb10/loader/loader-stage.sh`, `installer/bb2droid` with anything but `--help`: its
+   commands contact the phone, `--dry-run` included). Host tests and builds are safe.
 2. **Never write to the BB10 boot areas or the modem calibration data,** and never add code
    that can. Do not switch on kernel options the configuration keeps off for that reason, and
    do not loosen a refusal in the loader, the payload, `make-atags.py`, `check-image.py` or

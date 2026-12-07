@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+"""A fake phone for the installer's host tests: takes the place of ssh (BB2DROID_SSH).
+
+    ssh '<command for the phone's root shell>'      standard input and output pass through
+
+The phone is a folder (B2D_FAKE_ROOT, made by fakephone.py). The command, and a script that
+arrives on standard input for `sh -s`, run in a real ksh (B2D_FAKE_SH) after every phone path
+in their text (/var, /apps, /pps, /proc, /accounts, /tmp, /base, /dev/emmc) has been put under
+that folder; the folder name is taken out of the output again.
+
+The scripts find only what a phone has: PATH is <root>/proc/boot (stand-ins for the commands
+that need a phone or behave differently there: ls for ownership and the device node, chown,
+pathtrust, mount, umount, df, dd, sync, date, cksum, grep, pidin, sh) and <root>/bin (links to
+the few programs of the computer that BB10 also has). The PATH line every phone script starts
+with is rewritten to these two folders, and printf, which some shells have built in and BB10
+does not have at all, is made to fail. fakephone.py describes each stand-in.
+
+Like BB10, it runs a script *file* only when the file was registered with pathtrust.
+
+A command returns only when every process it started has ended, also one it detached (the
+chooser's app service is started that way), so that what the next command finds does not
+depend on how fast the computer is.
+
+Knobs, all files in <root>/.fake:
+  fail     three lines: a regular expression, a number N, a mode. The N-th command that matches
+           fails like a lost connection (exit status 255): `before` it runs, `after` it ran
+           (its answer is lost), or `half` way through its standard input.
+  noise    text printed before and after every answer, on both output streams
+  calls    (written here) one line per command
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+ROOT = os.environ['B2D_FAKE_ROOT']
+SHELL = os.environ.get('B2D_FAKE_SH', 'ksh')
+SHELL = shutil.which(SHELL) or SHELL
+# what every phone script sets, and what it becomes here
+PHONE_PATH = 'PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin:/base/bin'
+FAKE_PATH = '%s/proc/boot:%s/bin' % (ROOT, ROOT)
+# Some shells have printf built in; BB10 has none (seen on a phone: "cannot execute", status 126).
+NO_PRINTF = 'printf() { print -u2 "sh: printf: cannot execute - No such file or directory"; return 126; }\n'
+FAKE = os.path.join(ROOT, '.fake')
+PATHS = re.compile(r'(?<![\w.$}/-])/(var|apps|pps|proc|accounts|tmp|base|dev/emmc)(?=[/\s"\':;)]|$)')
+
+
+def rooted(text):
+    # The stand-in for sleep is named last: its path holds the folder name, which itself may begin with /var or /tmp
+    # (the default temporary folder of macOS and of Linux) and must not be put under the folder a second time.
+    text = text.replace(PHONE_PATH, 'PATH=\0')
+    text = PATHS.sub(lambda match: ROOT + match.group(0), text)
+    return text.replace('PATH=\0', 'PATH=' + FAKE_PATH).replace('/usr/bin/sleep', ROOT + '/fakebin/sleep')
+
+
+def wait_for_group(group):
+    """Wait until no process of the group is left (a detached child stays in the group of the shell that
+    started it). The wait ends with the last process, not after a fixed time."""
+    while True:
+        try:
+            os.killpg(group, 0)
+        except ProcessLookupError:
+            return
+        except PermissionError:      # only processes that are not ours are left: nothing this command started
+            return
+        time.sleep(0.002)
+
+
+def knob(name):
+    try:
+        with open(os.path.join(FAKE, name), 'rb') as data:
+            return data.read()
+    except OSError:
+        return None
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.stderr.write('fake phone: expected one argument\n')
+        return 2
+    command = sys.argv[1]
+    with open(os.path.join(FAKE, 'calls'), 'a') as calls:
+        calls.write(command.replace('\n', ' ')[:300] + '\n')
+
+    mode = None
+    spec = knob('fail')
+    if spec:
+        pattern, nth, wanted = spec.decode().split('\n')[:3]
+        if re.search(pattern, command):
+            count = int(knob('fail-count') or b'0') + 1
+            with open(os.path.join(FAKE, 'fail-count'), 'w') as counter:
+                counter.write(str(count))
+            if count == int(nth):
+                mode = wanted
+    if mode == 'before':
+        return 255
+
+    data = sys.stdin.buffer.read()
+    if mode == 'half':
+        data = data[:len(data) // 2]
+    environment = dict(os.environ, PATH=FAKE_PATH)
+    words = command.split()
+    if words[:2] == ['sh', '-s']:
+        # a script on standard input
+        argv = [SHELL, '-c', rooted(command)]
+        data = (NO_PRINTF + rooted(data.decode('utf-8'))).encode('utf-8')
+    elif len(words) >= 2 and words[0] == 'sh' and words[1].startswith('/'):
+        # a script file on the phone: only when registered as trusted, like BB10
+        path = rooted(words[1])
+        trusted = (knob('trusted') or b'').decode().split('\n')
+        if path not in trusted:
+            sys.stdout.write('sh: %s: cannot open - Operation not permitted\n' % words[1])
+            return 126
+        with open(path, encoding='utf-8') as script:
+            original = script.read()
+        text = rooted(original)
+        if text == original:
+            # no phone path in it (a stand-in of the test release): it runs where it is and can find its own folder
+            argv = [SHELL, path] + words[2:]
+        else:
+            copy = os.path.join(FAKE, 'staged-run.sh')
+            with open(copy, 'w', encoding='utf-8') as script:
+                script.write(NO_PRINTF + text)
+            argv = [SHELL, copy] + words[2:]
+    else:
+        argv = [SHELL, '-c', NO_PRINTF + rooted(command)]
+    process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               env=environment, cwd=ROOT, start_new_session=True)
+    output, errors = process.communicate(data)
+    wait_for_group(process.pid)
+    if mode in ('after', 'half'):
+        return 255
+    noise = knob('noise') or b''
+    sys.stdout.buffer.write(noise + output.replace(ROOT.encode(), b'') + noise)
+    sys.stderr.buffer.write(noise + errors.replace(ROOT.encode(), b''))
+    return process.returncode if process.returncode != 255 else 254
+
+
+if __name__ == '__main__':
+    sys.exit(main())

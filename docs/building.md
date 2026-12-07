@@ -32,7 +32,7 @@ environment variable; the header of each build script names it.
 | Path | What | Where it comes from | Needed for |
 |---|---|---|---|
 | `local/android-ndk-r23c/` | Android NDK r23c | [NDK downloads](https://developer.android.com/ndk/downloads), unpacked | Every BB10-side program (its clang is the compiler) |
-| `local/bb10-sysroot/` | BB10 target sysroot: `usr/include` and `armle-v7/lib` (start-up objects, `libc.so.3`) | The `qnx6` target folder of the BlackBerry 10 Native SDK. The SDK is no longer offered by its maker; use a copy you are entitled to use. The project's binaries were built against SDK 10.3.1.995 | Every BB10-side program |
+| `local/bb10-sysroot/` | BB10 target sysroot: `usr/include` (headers) and `armle-v7/lib` (`libc.so.3`, to link against) | The `qnx6` target folder of the BlackBerry 10 Native SDK. The SDK is no longer offered by its maker; use a copy you are entitled to use. The project's binaries were built against SDK 10.3.1.995 | Every BB10-side program |
 | `local/bb10-sdk-include/` | The SDK's `screen/` and `bps/` headers | The same SDK | The boot chooser app |
 | `local/dejavu/` | `DejaVuSans.ttf` and `DejaVuSans-Bold.ttf` of DejaVu Fonts 2.33 | [`dejavu-fonts-ttf-2.33.tar.bz2`](https://sourceforge.net/projects/dejavu/files/dejavu/2.33/dejavu-fonts-ttf-2.33.tar.bz2), folder `ttf/`. The build checks both files by SHA-256 and refuses another release | The boot chooser app |
 | `local/gpu-firmware/` | Adreno 225 microcode: `a225_pm4.fw`, `a225_pfp.fw`, `a225p5_pm4.fw` | The first two are in the linux-firmware repository under `qcom/`. The third is not; it comes with vendor Adreno 2xx driver packages. `fetch-blobs.sh` (see [Android](#android)) also downloads all three, with the same hashes, to `local/gpu-driver/original/etc/firmware/`; no script copies them from there to `local/gpu-firmware/`. See [`kernel/msm8960/README.md`](../kernel/msm8960/README.md), "GPU microcode" | The kernel's test configuration only |
@@ -71,6 +71,14 @@ distribution packages are not pinned by digest.
 
 The programs are QNX executables for ARMv7. The NDK's clang compiles them on the host against the
 BB10 headers; the container only links.
+
+The executables contain no code of the BB10 SDK. Their start-up code is the project's own
+(`bb10/common/start.S` and `start-libc.c`, see [`bb10/common/README.md`](../bb10/common/README.md)),
+no compiler support library is linked, and the phone's C library is loaded at run time. The
+sysroot is still needed for two things: its headers, to compile, and `libc.so.3`, which the
+linker reads to resolve the names the programs import. Every build writes a link map and
+`bb10/common/check-no-sdk-code.py` fails the build if the map shows any input from the sysroot
+other than that shared library.
 
 ```sh
 bash bb10/payload/build.sh             # out/payload.bin, out/payload-tz.bin (no Docker)
@@ -206,6 +214,26 @@ BB2DROID_ANDROID_DETACH=1 android/build/run.sh \
 `BB2DROID_ANDROID_DETACH=1` the command runs in the background; follow it with
 `docker logs -f bb2droid-android-build`. The lunch target is `lineage_classic-userdebug`.
 
+Free space. Both long steps refuse to start when there is too little, and each takes the smaller
+of two figures: the free space of the Docker virtual disk and, on macOS, the free space of the
+host disk that the virtual disk grows into.
+
+| Step | Needs | Change it with (inside the quoted command) |
+|---|---|---|
+| `sync.sh sync` | 100 GiB free: about 90 for the sources and a margin | `BB2DROID_SYNC_MIN_FREE=<GiB>` |
+| `build.sh` with any target but `nothing` | 120 GiB free | `BB2DROID_MIN_FREE=<GiB>` |
+
+`sync.sh plan` prints the figures without fetching anything. The build threshold is set for a
+first build, which writes the whole output volume and up to 30 GiB of compiler cache
+(`CCACHE_MAXSIZE`). A build that continues an earlier one writes less; lower
+`BB2DROID_MIN_FREE` for it only when you know how much it will write, because a build that runs
+out of space fails part-way.
+
+`sync` also needs `BB2DROID_SYNC_CONFIRM=1` and a build `BB2DROID_BUILD_CONFIRM=1`, as in the
+commands above. With `BB2DROID_ANDROID_DETACH=1`, `run.sh` first runs these checks in the
+foreground: a refusal is printed, nothing is started in the background, and the exit status is
+the refusal's (2 for free space, 3 for the missing confirmation).
+
 The images end up in the Docker volume `bb2droid-android-out` under `target/product/classic/`.
 
 Build switches of the device tree. `run.sh` does not pass the host's environment into the
@@ -221,7 +249,7 @@ BB2DROID_ANDROID_DETACH=1 android/build/run.sh \
 |---|---|---|
 | `Q20_WITH_BLUETOOTH=true` | off | Adds the Bluetooth HAL and, if staged, its firmware patch file |
 | `Q20_WITH_GMS=true` | off | Adds Google apps, if you staged a package ([`android/gapps/README.md`](../android/gapps/README.md)) |
-| `Q20_WITH_HWTEST=true` | off | Adds the hardware test app, if you placed a build of it ([`tools/hwtest-app/README.md`](../tools/hwtest-app/README.md)) |
+| `Q20_WITH_HWTEST=true` | off | Adds the hardware test app, if you placed a build of it ([`tools/hwtest-app/README.md`](../tools/hwtest-app/README.md)). `install-device-tree.sh` removes a placed copy from the source tree unless it is run with the same switch |
 
 ### Ramdisk
 
@@ -243,9 +271,17 @@ TODO: add that step.
 
 ### Writing a card
 
-`installer/sdcard/sdcard-write.sh` lays out a microSD card and writes `system` and `vendor` to
-it. It erases its target. Read [`installer/sdcard/README.md`](../installer/sdcard/README.md)
-first. Not verified in this tree against a real card.
+The card is written by the installer, through the phone: `installer/bb2droid install --release
+FOLDER` lays out the microSD card that is in the phone and writes `system` and `vendor` to it,
+after a typed confirmation. It erases the card. Read [install.md](install.md) first. The
+installer takes a release folder described by `release.json`
+([`installer/lib/release.py`](../installer/lib/release.py));
+[`tools/release/assemble.py`](../tools/release/README.md) makes one from the build outputs. The
+installer has run on one phone, once and in part ([install.md](install.md) says which parts).
+
+`installer/sdcard/sdcard-write.sh` only computes the layout and the write plan and can apply the
+plan to an ordinary file (a card image); it writes to no card, card reader or disk. See
+[`installer/sdcard/README.md`](../installer/sdcard/README.md).
 
 ## Host tests
 
@@ -253,6 +289,7 @@ None of these needs a phone. `<python>` is a Python 3 with the `unicorn` package
 
 ```sh
 # BB10 side
+BB2DROID_EMU_PYTHON=<python> bash bb10/common/hosttest/run.sh   # start-up code, link-map check
 BB2DROID_EMU_PYTHON=<python> bash bb10/payload/hosttest/run.sh
 BB2DROID_EMU_PYTHON=<python> bash bb10/loader/hosttest/run.sh
 bash bb10/preserved-memory/hosttest/build-and-run.sh    # last line: HOSTTEST pass=70 fail=0

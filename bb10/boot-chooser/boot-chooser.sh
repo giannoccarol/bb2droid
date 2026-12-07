@@ -9,7 +9,7 @@
 #   trusted at every boot.
 #   At boot /var/addons/bb2droid/init/start.sh starts `boot` and `serve` detached (btool context, uid 0).
 # By hand (root shell, after installation): sh /var/addons/bb2droid/data/boot-chooser.sh <command>
-#   status              settings, state, tools, bundle, card, lock, app channel (changes nothing)
+#   status              settings, state, tools, bundle, card, battery, lock, app channel (changes nothing)
 #   probe               read only: buttons, brightness, lock (both paths), battery, card, TrustZone timer, panel reset
 #                       line, reset cause codes
 #   dialog-test [s]     show only the chooser and print the answer (no handoff; settings and the failure count stay)
@@ -66,7 +66,7 @@ DLG=/pps/services/dialog/system-control
 NAVC=/pps/system/navigator/control
 NAVST=/pps/services/navigator/state
 BTN=/pps/system/buttons/status
-BATT=/pps/services/power/battery
+BATT=/pps/services/BattMgr/status
 DISP=/pps/services/backlight/display0/state
 AUTOC=/pps/services/automation/navigator/control
 AUTOO=/pps/services/automation/navigator/output
@@ -649,7 +649,15 @@ card_ok() {
 	[ "$co_sig" = A02Q ] || { CARD_WHY="not the Android SD card (disk signature is not A02Q)"; return 1; }
 	return 0
 }
-batt_pct() { bp=$(pps_get "$BATT" StateOfCharge); bp=${bp%%.*}; is_uint "$bp" && print -r - "$bp"; }
+# battery level in percent: the number after "StateOfCharge": in the JSON value of BatteryInfo in /pps/services/BattMgr/status
+#   (seen on a phone: BatteryInfo:json:{"BatteryState":"READY","BatteryStatus":{...,"StateOfCharge":100,"StateOfHealth":91}};
+#   there is no /pps/services/power/battery). Prints nothing when the object or the number cannot be read; the callers then
+#   skip the battery check and say so.
+batt_pct() {
+	[ -r "$BATT" ] || return 0
+	bp=$(awk '{ k = "\"StateOfCharge\":"; i = index($0, k); if (i) { v = substr($0, i + length(k)); n = ""; while (substr(v, 1, 1) ~ /[0-9]/) { n = n substr(v, 1, 1); v = substr(v, 2) } print n; exit } }' "$BATT" 2>/dev/null)
+	in_rng "$bp" 0 100 && print -r - "$bp"
+}
 # lock state: isDeviceLocked in /pps/services/navigator/state (the object libbps navigator_get_device_lock_state reads,
 #   with the values notLocked/screenLocked/passwordLocked; stock pps.conf makes it 0:0 0644).
 #   LOCK = notLocked | screenLocked | passwordLocked | unknown (attribute missing or another value), LOCK_RAW = the value read
@@ -1428,6 +1436,7 @@ do_boot() {
 	if [ "$FAILS" -ge "$MAX_FAILS" ]; then AUTO=0; WHY="the last ${FAILS} Android attempts were not confirmed"; fi
 	[ "$QUICK" = 1 ] && { AUTO=0; WHY="the last Android attempt came back to BB10 early"; }
 	bpct=$(batt_pct)
+	[ -n "$bpct" ] || say "battery level unreadable ($BATT): the battery check is skipped"
 	if [ -n "$bpct" ] && [ "$bpct" -lt "$MIN_BATTERY" ]; then AUTO=0; WHY="battery is at ${bpct}%"; fi
 	[ "$LOCK" = unknown ] && { AUTO=0; WHY="the lock state is unknown"; }
 	if [ "$NEXT" = bbos ]; then
@@ -1473,6 +1482,7 @@ do_go() { # $1 = app: after Start Android on the app screen (a process detached 
 		# a request from the app is honoured only when the phone is definitely unlocked (unknown is refused too)
 		[ "$LOCK" = notLocked ] || go_fail "the phone is locked or its lock state is unknown ($LOCK)"
 		bpct=$(batt_pct)
+		[ -n "$bpct" ] || say "battery level unreadable ($BATT): the battery check is skipped"
 		[ -n "$bpct" ] && [ "$bpct" -lt "$MIN_BATTERY" ] && go_fail "battery ${bpct}% is below ${MIN_BATTERY}%"
 		fl_log "Phone unlocked, battery ${bpct:-?}%"
 	fi
@@ -1523,6 +1533,8 @@ do_status() {
 	if tools_ok; then say "tools: sha256 and trust OK (handoff-loader cksum $CPUSUM)"; else say "tools: $TOOLS_WHY"; fi
 	if bundle_ok; then say "bundle: OK (sha256 $(kv "$SUMS" bundle))"; else say "bundle: $BUNDLE_WHY"; fi
 	if card_ok; then say "card: OK (A02Q)"; else say "card: $CARD_WHY"; fi
+	ds_b=$(batt_pct)
+	if [ -n "$ds_b" ]; then say "battery: ${ds_b}% (min_battery=$MIN_BATTERY)"; else say "battery: unreadable ($BATT) - the battery check is skipped"; fi
 	if mk_key; then say "card marker key: present (state/marker.key)"; else say "card marker key: missing (token markers are not accepted)"; fi
 	if rundir_safe; then say "run folder (tzwdt state): OK"; else say "run folder (tzwdt state): $SEC_WHY - as it is, the Android path stops at the export"; fi
 	MK=

@@ -44,7 +44,7 @@ fi
 wait_ssh 60 || { echo "no SSH"; exit 1; }
 echo "ssh $(date +%T)"
 nap 18
-"$RSSH" 'cd /var/rootdata/bb2droid; rm -f handoff-loader.r* pmem-object.r* tzwdt-state.r* physmem-read.r* sdcard-put.r* tzwdt-state.txt' </dev/null
+"$RSSH" 'cd /var/rootdata/bb2droid; rm -f handoff-loader.r* pmem-object.r* tzwdt-state.r* physmem-read.r* tzwdt-state.txt' </dev/null
 for s in "prep $BB2DROID_LOADER_CKSUM" info mmucycle1 dry-mmucycle "mmucycle5 force"; do
 	"$RSSH" "sh -s $s" < $D/loader-stage.sh 2>&1 | grep -E "VERDICT" | grep -v PASS | cut -c1-60
 done

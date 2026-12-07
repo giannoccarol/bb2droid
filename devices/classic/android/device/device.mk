@@ -135,8 +135,9 @@ PRODUCT_PACKAGES += \
 # runtime permissions itself). It is a build output and not in the repository, and nothing places
 # it in the source tree automatically, so the switch is off by default. To ship the app, put your
 # own build with an Android.bp in vendor/blackberry/q20/hwtest/ of the source tree and build with
-# Q20_WITH_HWTEST=true (tools/hwtest-app/README.md has the steps). Without the switch the app can
-# still be installed on a running phone with "pm install -r".
+# Q20_WITH_HWTEST=true (tools/hwtest-app/README.md has the steps). install-device-tree.sh removes
+# that folder again when it runs without the switch. Without the switch the app can still be
+# installed on a running phone with "pm install -r".
 Q20_WITH_HWTEST ?= false
 ifeq ($(Q20_WITH_HWTEST),true)
 ifneq ($(wildcard vendor/blackberry/q20/hwtest/hwtest.apk),)

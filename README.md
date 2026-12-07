@@ -87,13 +87,15 @@ Read this before you do anything to a phone.
 
 ## Getting started
 
-- Installing: [docs/install.md](docs/install.md). Installation is not automated yet and that page
-  is incomplete.
+- Installing: [docs/install.md](docs/install.md). An installer exists (`installer/bb2droid`). It
+  is tested against a fake phone; on one phone it has run once, as an update of an existing
+  card. A first installation and removal have not been run on a device yet.
 - Building from source: [docs/building.md](docs/building.md).
 
 ## Project state
 
-Pre-release. No images have been published and installation is not automated yet. The BB10-side
+Pre-release. No images have been published. The installer has run on one phone, once and in
+part ([docs/install.md](docs/install.md) says which parts). The BB10-side
 programs and the kernel build and pass their host tests. The Android build has not been re-run
 from this tree. The first release will be `v0.1.0`.
 
@@ -106,7 +108,7 @@ from this tree. The first release will be `v0.1.0`.
 | `android/` | The LineageOS 19.1 build environment, manifests, carried patches, ramdisk tool |
 | `devices/classic/` | Everything specific to the Classic: Android device tree, BB10-side profile, boot configurations, hardware tables |
 | `devices/_template/` | Skeleton for another device |
-| `installer/sdcard/` | microSD card writer |
+| `installer/` | The installer and uninstaller (`installer/bb2droid`), run on a computer; `installer/sdcard/` holds the card layout and write plan |
 | `tools/` | Developer tools. Not needed to run Android, not supported |
 | `artwork/` | The boot picture and its generators |
 | `docs/` | Documentation |

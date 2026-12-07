@@ -111,7 +111,7 @@ earlier one failed, and the job ends with a list of its steps, their results and
 |---|---|---|---|
 | `meta` | the checks of the tree listed below | always | Python 3, ShellCheck |
 | `host-tests` | the selftests and host tests of "Before you send a change" that need only Python and a C compiler | always | Python 3, a C compiler, `ksh` |
-| `bb10-host` | the payload build with its static checks and its emulator test; the loader's table and flow tests; the preserved-memory, register reader and boot chooser app host tests | when `bb10/`, a `devices/*/bb10/` folder or `kernel/msm8960/tz-proto-test.*` changed | Docker; Linux x86_64 for the NDK download, or NDK r23c in `local/android-ndk-r23c` |
+| `bb10-host` | the payload build with its static checks and its emulator test; the host test of the start-up code and of the link-map check; the loader's table and flow tests; the preserved-memory, register reader and boot chooser app host tests | when `bb10/`, a `devices/*/bb10/` folder or `kernel/msm8960/tz-proto-test.*` changed | Docker; Linux x86_64 for the NDK download, or NDK r23c in `local/android-ndk-r23c` |
 | `chooser` | `bb10/boot-chooser/host-test.sh` | when `bb10/boot-chooser/` changed | Docker, network access |
 | `kernel-series` | applies `kernel/msm8960/patches/` to the pinned base commit and compares the tree with `kernel/msm8960/series.tree` | when `kernel/` changed | git, network access for the first run (130 MB) |
 | `kernel-build` | builds `q20_defconfig` and `q20_android_defconfig`, runs `check-image.py` and `check-android-config.py` on them and the Bluetooth tool's host test | weekly and on request | Docker, network access |

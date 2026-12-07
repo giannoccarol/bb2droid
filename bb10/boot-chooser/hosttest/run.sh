@@ -181,7 +181,7 @@ EOF
 	mk_sums
 	# buttons, battery, brightness, lock
 	{ echo "@status"; echo "bid_minus::b_up"; echo "bid_plus::b_up"; } > "$T/pps/buttons"
-	{ echo "@battery"; echo "StateOfCharge::80"; } > "$T/pps/battery"
+	battery 80
 	{ echo "[n]@state"; echo "CurrentBrightness:n:10.732"; } > "$T/pps/display"
 	navst notLocked
 	: > "$T/pps/navc"
@@ -193,6 +193,10 @@ EOF
 	: > "$T/mock/req"; : > "$T/mock/plan"
 	echo boot1 > "$S/boottime"
 	echo 1765000000 > "$S/epoch"
+}
+battery() { # the battery object as it is on a phone (/pps/services/BattMgr/status): the level is inside the JSON value
+	{ echo "@status"; echo "BatteryInfo:json:{\"BatteryState\":\"READY\",\"BatteryStatus\":{\"BatteryPresent\":\"YES\",\"BatteryId\":346,\"StateOfBattery\":\"OK\",\"StateOfCharge\":$1,\"StateOfHealth\":91}}"; } > "$T/pps/battery.t"
+	mv "$T/pps/battery.t" "$T/pps/battery"
 }
 navst() { # lock state object. No argument = no attribute (unknown)
 	{ echo "@state"; echo "backlightTimeoutSeconds::30"; if [ -n "${1:-}" ]; then echo "[n]isDeviceLocked::$1"; fi; } > "$T/pps/navst.t"
@@ -975,6 +979,50 @@ for SH in $SHELLS; do
 	CMD=serve TMO=20 run_boot $SH
 	check "no chooser -> refusal notice" "$T/ch/status" "notice::There is no boot choice to make now."
 	eqv "with a chooser up, choice is written" "bbos 777.1" "$(val "$R/choice")"
+	teardown
+	fi
+	if want S48; then
+	echo "== $SH S48: battery level from the BattMgr object: shown by status, low level stops automatic start and a start from the app, unreadable is said"
+	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	CMD=status TMO=20 run_boot $SH
+	check "status shows the level" "$T/out" "battery: 80% (min_battery=15)"
+	check "status rc 0" "$T/out" "rc=0"
+	battery 100
+	CMD=status TMO=20 run_boot $SH
+	check "status shows 100" "$T/out" "battery: 100% (min_battery=15)"
+	CMD=probe TMO=20 run_boot $SH
+	check "probe shows the level" "$T/out" "battery StateOfCharge=100"
+	rm -f "$T/pps/battery"
+	CMD=status TMO=20 run_boot $SH
+	check "no object: status says the check is skipped" "$T/out" "battery: unreadable"
+	{ echo "@battery"; echo "StateOfCharge::80"; } > "$T/pps/battery"
+	CMD=status TMO=20 run_boot $SH
+	check "an object without BatteryInfo: unreadable" "$T/out" "battery: unreadable"
+	teardown
+	setup; RESP_CHOICE=bbos RESP_CHK=false RESP_WAIT=none
+	battery 10
+	run_boot $SH
+	check "low battery: no automatic start, with the reason" "$T/out" "why=battery is at 10%"
+	check_not "the level was read" "$T/out" "battery level unreadable"
+	teardown
+	setup; RESP_CHOICE=bbos RESP_CHK=false RESP_WAIT=none
+	rm -f "$T/pps/battery"
+	run_boot $SH
+	check "no object at boot: said in the log" "$T/out" "battery level unreadable"
+	teardown
+	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	battery 10
+	hb_start
+	req_arg_later 0.3 hello 5801 ""
+	req_arg_later 0.7 go 5802 ""
+	stop_serve_later 1.8
+	CMD=serve TMO=30 run_boot $SH
+	wait_flow_end "go stopped"
+	hb_stop
+	check "go from the app stopped (battery)" "$R/boot.log" "battery 10% is below 15%"
+	eqv "result fail" fail "$(st_last result)"
+	check "readiness names the battery" "$T/ch/status" "Battery is at 10%"
+	check_not "handoff-loader not called" "$S/calls" "^handoff-loader "
 	teardown
 	fi
 done

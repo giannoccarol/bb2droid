@@ -174,7 +174,9 @@ if [ "$mode" = app ] || [ "$mode" = app-remove ]; then
 	# installer stays silent for 180 s - it seems to want write permission on the BAR). So: one file, mode 0666, its sha256
 	# compared again after the copy, deleted after the installation. Remaining risk: if the parent folders are writable by
 	# anyone, the file could be swapped between the comparison and the installation - the permissions are printed below.
-	TB=/var/rootdata/bb2droid-install/boot-chooser-app.$$.bar
+	# The stock installer gives no result when the path is long: on the phone a 61-character path got no answer in 180 s,
+	# the same file under paths of 24, 37 and 48 characters was installed within 2 s. Keep this at 47 characters at most.
+	TB=/var/rootdata/bb2droid-install/bc.$$.bar
 	say "app parents of the temporary BAR file: $(perm_of /var/rootdata/bb2droid-install) / $(perm_of /var/rootdata)"
 	[ -d /var/rootdata/bb2droid-install ] || { mkdir /var/rootdata/bb2droid-install && chmod 755 /var/rootdata/bb2droid-install; } || die "could not create /var/rootdata/bb2droid-install"
 	rm -f "$TB"

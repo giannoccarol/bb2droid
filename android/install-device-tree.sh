@@ -43,6 +43,11 @@
 #      gapps/proprietary-files-gapps.txt are extracted, each checked against its sha256.
 #      gapps/Android.mk and gapps/q20-gapps.mk are placed next to them. Google apps are never
 #      part of this repository or of images published by the project.
+#   8) Hardware test app: nothing is placed. A build of it that you put into
+#      <root>/vendor/blackberry/q20/hwtest/ yourself (tools/hwtest-app/README.md) is kept only
+#      when this script runs with Q20_WITH_HWTEST=true, the switch the build takes. Otherwise
+#      the folder is removed, so that a copy left from an earlier build cannot get into an
+#      image by accident.
 #
 # The patches (patches/apply-patches.sh) are applied separately so that they are easy to undo.
 #
@@ -80,6 +85,9 @@ GAPPS_ZIP=${BB2DROID_GAPPS_ZIP:-}
 GAPPS_ZIP_SHA256=b978e61d5b7dbe3b166b540ed763493d0ccae4becd7e9835c0023ba3b45662b0
 GAPPS_DEST="$ROOT/vendor/q20-gapps"
 GAPPS_FILES="Android.mk q20-gapps.mk proprietary-files-gapps.txt"
+# Same place as in the device tree's device.mk. Placed by hand, never by this script.
+HWTEST_DEST="$ROOT/vendor/blackberry/q20/hwtest"
+WITH_HWTEST=${Q20_WITH_HWTEST:-false}
 
 if [ ! -d "$ROOT/.repo" ]; then
     echo "error: no .repo in $ROOT. Run repo init first." >&2
@@ -155,6 +163,9 @@ if [ "$MODE" = "--check" ]; then
         done < <(gapps_list)
     else
         [ ! -e "$GAPPS_DEST" ] || { echo "present although BB2DROID_GAPPS_ZIP is not set: vendor/q20-gapps"; rc=1; }
+    fi
+    if [ "$WITH_HWTEST" != true ]; then
+        [ ! -e "$HWTEST_DEST" ] || { echo "present although Q20_WITH_HWTEST is not true: vendor/blackberry/q20/hwtest"; rc=1; }
     fi
     [ $rc = 0 ] && echo "check: device tree, graphics pieces, manifests and user-supplied files in the volume match the repository"
     exit $rc
@@ -295,4 +306,19 @@ PYEOF
 else
     rm -rf "$GAPPS_DEST"
     echo "Google apps: not requested (BB2DROID_GAPPS_ZIP is not set). The system image is built without them."
+fi
+
+# Hardware test app. It is placed by hand (tools/hwtest-app/README.md); a copy is kept only when
+# the app is asked for with the build's own switch.
+if [ "$WITH_HWTEST" = true ]; then
+    if [ -f "$HWTEST_DEST/hwtest.apk" ]; then
+        echo "Hardware test app: $HWTEST_DEST kept (Q20_WITH_HWTEST=true). Build with the same switch."
+    else
+        echo "warning: Q20_WITH_HWTEST=true but $HWTEST_DEST/hwtest.apk is missing. See tools/hwtest-app/README.md." >&2
+    fi
+elif [ -e "$HWTEST_DEST" ]; then
+    rm -rf "$HWTEST_DEST"
+    echo "Hardware test app: not requested (Q20_WITH_HWTEST is not true). Removed an earlier copy: $HWTEST_DEST"
+else
+    echo "Hardware test app: not requested (Q20_WITH_HWTEST is not true)."
 fi

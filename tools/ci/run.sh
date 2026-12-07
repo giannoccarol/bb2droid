@@ -102,12 +102,14 @@ host-tests)
     step "register dump host test" tools/register-dump/host-test.sh
     step "boot picture host test" python3 artwork/boot-picture/host-draw-test.py
     step "sha256-file host test" sh bb10/boot-chooser/hosttest/sum-test.sh
+    step "installer host test" installer/hosttest/run.sh
     ;;
 bb10-host)
     step "fetch NDK r23c and the fonts" $ci/fetch-inputs.sh ndk fonts
     step "host test image" bb10_image
     step "payload build and static checks" bb10/payload/build.sh
     step "payload host tests" bb10/payload/hosttest/run.sh
+    step "start-up code and link-map check host test" bb10/common/hosttest/run.sh
     step "loader table test" tabletest
     step "loader flow test" bb10/loader/hosttest/flow.sh
     step "preserved-memory host test" bb10/preserved-memory/hosttest/build-and-run.sh

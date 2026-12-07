@@ -7,7 +7,8 @@
 # (with an off file already in the state folder), reinstalling only the scripts, a tampered stage folder, app, check.
 # Patched in the copy: the root check line (Linux has no /proc/<pid>/as) and the paths of pathtrust and the installer job
 # folder. sha256-file is a stand-in with the same output format (sha256sum); the installer service is a stand-in that appends
-# result::success to the job object and creates /apps/<dname> as 89:950.
+# result::success to the job object and creates /apps/<dname> as 89:950 - but, like the stock service on a phone, only for a
+# package_location of at most 48 characters (a 61-character path never got an answer there).
 set -u
 SH=${1:-ksh}
 W=/w
@@ -94,17 +95,19 @@ mkdir -p $STG && chmod 700 $STG; head -c 7000 /dev/urandom > $STG/boot-chooser.b
   n=0; while ! grep -q action $J 2>/dev/null && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
   cp $J /tmp/it/job.seen; ls -ln $J > /tmp/it/job.perm
   loc=$(awk -F'::' '$1 == "package_location" { print $2 }' $J); ls -ln "$loc" > /tmp/it/bar.perm; ls -lnd "$(dirname "$loc")" >> /tmp/it/bar.perm
-  mkdir -p /apps/$DN; chown 89:950 /apps/$DN; echo "result::success" >> $J ) &
+  echo "${#loc}" > /tmp/it/bar.len
+  [ "${#loc}" -le 48 ] && { mkdir -p /apps/$DN; chown 89:950 /apps/$DN; echo "result::success" >> $J; } ) &
 $SH /tmp/it/di.sh app > /tmp/it/out 2>&1; echo "rc=$?" >> /tmp/it/out
 wait
 check "app OK" /tmp/it/out "app OK"
 check "job content" /tmp/it/job.seen "^action::install$"
 [ "$(awk '{print $1 " " $3}' /tmp/it/job.perm)" = "-rw-rw-rw- 0" ] && ok "job object 666" || bad "job object $(cat /tmp/it/job.perm)"
-case $(cat /tmp/it/bar.perm) in *"/var/rootdata/bb2droid-install/boot-chooser-app."*) ok "BAR is under /var/rootdata/bb2droid-install" ;; *) bad "BAR location: $(cat /tmp/it/bar.perm)" ;; esac
+case $(cat /tmp/it/bar.perm) in *"/var/rootdata/bb2droid-install/bc."*) ok "BAR is under /var/rootdata/bb2droid-install" ;; *) bad "BAR location: $(cat /tmp/it/bar.perm)" ;; esac
 # one file directly under /var/rootdata/bb2droid-install (not in a sub-folder), owned by root
-[ "$(awk 'NR == 1 { print $1 " " $3 }' /tmp/it/bar.perm)" = "-rw-rw-rw- 0" ] && awk 'NR == 1 { exit !($NF ~ /^\/var\/rootdata\/bb2droid-install\/boot-chooser-app\.[0-9]+\.bar$/) }' /tmp/it/bar.perm && ok "BAR is one file directly under /var/rootdata/bb2droid-install, 0666 root" || bad "BAR $(cat /tmp/it/bar.perm)"
+[ "$(awk 'NR == 1 { print $1 " " $3 }' /tmp/it/bar.perm)" = "-rw-rw-rw- 0" ] && awk 'NR == 1 { exit !($NF ~ /^\/var\/rootdata\/bb2droid-install\/bc\.[0-9]+\.bar$/) }' /tmp/it/bar.perm && ok "BAR is one file directly under /var/rootdata/bb2droid-install, 0666 root" || bad "BAR $(cat /tmp/it/bar.perm)"
+[ "$(cat /tmp/it/bar.len)" -le 48 ] && ok "path of the BAR is $(cat /tmp/it/bar.len) characters (the stock installer answers up to 48)" || bad "path of the BAR is $(cat /tmp/it/bar.len) characters"
 check "state/app gid" /var/addons/bb2droid/state/app "^gid=950$"
-[ -z "$(ls -d /var/rootdata/bb2droid-install/boot-chooser-app.* 2>/dev/null)" ] && ok "temporary BAR file deleted" || bad "temporary BAR file left"
+[ -z "$(ls -d /var/rootdata/bb2droid-install/bc.* 2>/dev/null)" ] && ok "temporary BAR file deleted" || bad "temporary BAR file left"
 [ ! -f /tmp/pps/inst/job.boot-chooser.bar ] && ok "job object deleted" || bad "job object left"
 
 echo "== install-test $SH: app with an unexpected dname is refused"

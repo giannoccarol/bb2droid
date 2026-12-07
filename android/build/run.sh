@@ -36,6 +36,11 @@
 #                       `docker logs -f bb2droid-android-build`; `docker ps -f name=bb2droid-android-build`
 #                       shows whether it is still running. When it ends the container is
 #                       removed (--rm) and the results stay in the volumes.
+#                       A command that is one call of build.sh or sync.sh (optionally after
+#                       VAR=value words) first has its checks run in the foreground (free
+#                       space, confirmation variable; BB2DROID_PREFLIGHT=1, nothing is fetched
+#                       or built): a refusal is printed here and run.sh exits with its status
+#                       instead of starting a container that would vanish with the message.
 #   TZ                  time zone inside the container (default UTC)
 set -euo pipefail
 
@@ -47,6 +52,9 @@ SRC_VOLUME="${BB2DROID_ANDROID_SRC_VOLUME:-bb2droid-android-src}"
 OUT_VOLUME="${BB2DROID_ANDROID_OUT_VOLUME:-bb2droid-android-out}"
 CCACHE_VOLUME="${BB2DROID_ANDROID_CCACHE_VOLUME:-bb2droid-android-ccache}"
 
+# Docker Desktop on macOS does not always put its command-line tools on PATH.
+command -v docker >/dev/null 2>&1 || export PATH="$PATH:/Applications/Docker.app/Contents/Resources/bin"
+command -v docker >/dev/null 2>&1 || { echo "docker not found on PATH. Install Docker, or add the folder that holds the docker program to PATH." >&2; exit 1; }
 if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
   echo "Image $IMAGE does not exist. Build it first:" >&2
   echo "  docker build --platform linux/amd64 -t $IMAGE $HERE" >&2
@@ -77,7 +85,6 @@ HOST_FREE_GIB="$(df -g "$RAW_DIR" 2>/dev/null | awk 'NR==2{print $4}')"
 args=(
   --rm
   --platform linux/amd64
-  --name "$NAME"
   --hostname bb2droid-android
   --init
   --ulimit nofile=1048576:1048576
@@ -99,13 +106,38 @@ args=(
 # shellcheck disable=SC2206
 [ -n "${BB2DROID_ANDROID_EXTRA:-}" ] && args+=(${BB2DROID_ANDROID_EXTRA})
 
+# True when the command is exactly one call of build.sh or sync.sh, optionally after VAR=value
+# words: the two scripts that can refuse to start and that know BB2DROID_PREFLIGHT. Anything
+# else (several commands, quoting, substitutions, other programs) is left alone, because
+# running it a second time could do its work twice.
+has_preflight() {
+  local cmd word
+  cmd=${1//\\$'\n'/ }
+  case $cmd in *[!A-Za-z0-9_=./:,+@%\ $'\t'-]*) return 1 ;; esac
+  for word in $cmd; do
+    case $word in
+      [A-Za-z_]*=*) ;;
+      /bb2droid/android/build/build.sh | /bb2droid/android/build/sync.sh) return 0 ;;
+      *) return 1 ;;
+    esac
+  done
+  return 1
+}
+
 if [ $# -gt 0 ]; then
   if [ "${BB2DROID_ANDROID_DETACH:-0}" = 1 ]; then
-    docker run -d "${args[@]}" "$IMAGE" /bin/bash -lc "$*" >/dev/null
+    if has_preflight "$*"; then
+      docker run --name "$NAME-preflight" "${args[@]}" -e BB2DROID_PREFLIGHT=1 "$IMAGE" /bin/bash -lc "$*" || {
+        rc=$?
+        echo "Not started in the background: the command refused (exit status $rc, see above)." >&2
+        exit "$rc"
+      }
+    fi
+    docker run -d --name "$NAME" "${args[@]}" "$IMAGE" /bin/bash -lc "$*" >/dev/null
     echo "Started in the background: $NAME  (follow with: docker logs -f $NAME)"
     exit 0
   fi
   tty_flag=-i; [ -t 0 ] && tty_flag=-it
-  exec docker run "$tty_flag" "${args[@]}" "$IMAGE" /bin/bash -lc "$*"
+  exec docker run "$tty_flag" --name "$NAME" "${args[@]}" "$IMAGE" /bin/bash -lc "$*"
 fi
-exec docker run -it "${args[@]}" "$IMAGE" /bin/bash -l
+exec docker run -it --name "$NAME" "${args[@]}" "$IMAGE" /bin/bash -l
