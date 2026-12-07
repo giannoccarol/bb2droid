@@ -35,31 +35,31 @@ it is told otherwise.
 | AP, PMIC and TrustZone watchdogs serviced by Linux | working | |
 | Android boots to the launcher from the microSD card | working | About one minute; about three minutes on the first boot |
 | Starting Android from the phone (boot chooser app) | working | |
-| Automatic start at power-on | partly | Android does not write the success marker yet, so automatic start stops after two attempts <!-- issue --> |
-| Return to BB10 | working | By restarting Android. Power-off from Android is untested <!-- issue --> |
-| Display, backlight, boot picture | working | The screen must be on at the handoff; with the screen off the panel stays dark <!-- issue --> |
+| Automatic start at power-on | partly | Android does not write the success marker yet, so automatic start stops after two attempts ([#3](https://github.com/meowingwhitey/bb2droid/issues/3), [#4](https://github.com/meowingwhitey/bb2droid/issues/4)) |
+| Return to BB10 | working | By restarting Android. Power-off from Android is untested ([#9](https://github.com/meowingwhitey/bb2droid/issues/9)) |
+| Display, backlight, boot picture | working | The screen must be on at the handoff; with the screen off the panel stays dark ([#7](https://github.com/meowingwhitey/bb2droid/issues/7)) |
 | GPU (Adreno 225) | working | Needs the proprietary driver, which you fetch yourself. Software rendering without it |
 | Touch screen, keyboard, trackpad, keyboard light | working | |
 | Wi-Fi | working | Needs firmware copied from your own phone |
 | Bluetooth | partly | On/off and use observed. Off in the default build. Audio over Bluetooth untested |
 | Vibration | working | |
-| Sensors | partly | Values are reported. Orientation and proximity threshold are not calibrated; holster sensor untested <!-- issue --> |
+| Sensors | partly | Values are reported. Orientation and proximity threshold are not calibrated; holster sensor untested ([#44](https://github.com/meowingwhitey/bb2droid/issues/44)) |
 | Battery level, voltage, temperature | working | Read-out only |
-| Charging control | not working | The charger runs on the limits BB10 left in the PMIC. Linux applies no temperature limits <!-- issue --> |
-| Thermal read-out | partly | Sensor values are uncalibrated <!-- issue --> |
+| Charging control | not working | The charger runs on the limits BB10 left in the PMIC. Linux applies no temperature limits ([#24](https://github.com/meowingwhitey/bb2droid/issues/24)) |
+| Thermal read-out | partly | Sensor values are uncalibrated ([#25](https://github.com/meowingwhitey/bb2droid/issues/25)) |
 | microSD (system, vendor, user data) | working | |
 | Internal storage (eMMC) | not used | By design, not a defect. Linux never registers it |
-| USB | partly | Only the development serial shell has been observed. adb and MTP are untested <!-- issue --> |
-| Lock screen | partly | PIN and password work. Swipe lock is not available <!-- issue --> |
-| Suspend | not working | The kernel is held awake. The power key turns the screen off only <!-- issue --> |
-| Speaker, microphone, headset | not working | <!-- issue --> |
-| Calls, SMS, mobile data | not working | The modem is not started <!-- issue --> |
-| GPS | not working | <!-- issue --> |
-| Camera, flash | not working | <!-- issue --> |
-| Notification LED | not working | <!-- issue --> |
+| USB | partly | Only the development serial shell has been observed. adb and MTP are untested ([#37](https://github.com/meowingwhitey/bb2droid/issues/37), [#29](https://github.com/meowingwhitey/bb2droid/issues/29)) |
+| Lock screen | partly | PIN and password work. Swipe lock is not available ([#45](https://github.com/meowingwhitey/bb2droid/issues/45)) |
+| Suspend | not working | The kernel is held awake. The power key turns the screen off only ([#23](https://github.com/meowingwhitey/bb2droid/issues/23)) |
+| Speaker, microphone, headset | not working | ([#40](https://github.com/meowingwhitey/bb2droid/issues/40), [#41](https://github.com/meowingwhitey/bb2droid/issues/41)) |
+| Calls, SMS, mobile data | not working | The modem is not started ([#42](https://github.com/meowingwhitey/bb2droid/issues/42)) |
+| GPS | not working | ([#42](https://github.com/meowingwhitey/bb2droid/issues/42)) |
+| Camera, flash | not working | ([#43](https://github.com/meowingwhitey/bb2droid/issues/43)) |
+| Notification LED | not working | ([#26](https://github.com/meowingwhitey/bb2droid/issues/26)) |
 | NFC, FM radio, video out | untested | No support written |
-| SELinux enforcing | not working | Permissive <!-- issue --> |
-| Encryption of user data | not working | `/data` is plain ext4 on the card <!-- issue --> |
+| SELinux enforcing | not working | Permissive ([#35](https://github.com/meowingwhitey/bb2droid/issues/35)) |
+| Encryption of user data | not working | `/data` is plain ext4 on the card ([#38](https://github.com/meowingwhitey/bb2droid/issues/38)) |
 | Google apps | untested | Optional, from a package you supply. Worked in earlier builds; not rebuilt from this tree |
 
 ## Risks
