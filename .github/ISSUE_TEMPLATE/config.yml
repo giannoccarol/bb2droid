@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+blank_issues_enabled: false
+contact_links:
+  - name: Question or idea
+    url: https://github.com/meowingwhitey/bb2droid/discussions
+    about: Ask how something works, get help with a build or an installation, or float an idea. Issues are for bugs, device reports and concrete requests.
+  - name: Security vulnerability
+    url: https://github.com/meowingwhitey/bb2droid/security/policy
+    about: Do not file a public issue. Read the security policy and report privately through the form it names.

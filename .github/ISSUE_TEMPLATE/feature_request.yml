@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+name: Feature request
+description: Propose a concrete addition or change to bb2droid.
+labels: ["enhancement", "needs triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Hardware features that do not work yet (audio, the modem, the camera, and others) are already listed in the [status table](https://github.com/meowingwhitey/bb2droid/blob/main/README.md#status), each with an issue. Comment there instead of opening a new request.
+
+        Loose ideas are better started in [Discussions](https://github.com/meowingwhitey/bb2droid/discussions). Support for another phone has its own form, "Port request". Please write in English.
+  - type: dropdown
+    id: device
+    attributes:
+      label: Device
+      options:
+        - BlackBerry Classic (Q20)
+        - Not specific to a device
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: bb2droid version
+      description: The release tag or commit you looked at (`git rev-parse --short HEAD`).
+      placeholder: v0.1.0, or commit 1a2b3c4
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you want to do and cannot
+      description: The situation, not the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you propose
+      description: What should change, in which component if you know. Say what it would write on the phone or the card, and what happens if it fails half way.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+    validations:
+      required: false
+  - type: dropdown
+    id: help
+    attributes:
+      label: Can you work on it
+      options:
+        - I can send a pull request and test it on a phone
+        - I can send a pull request but cannot test on a phone
+        - I can test on a phone
+        - "No"
+    validations:
+      required: true
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Before you submit
+      options:
+        - label: Nothing I wrote or attached contains a serial number, IMEI, PIN, MAC or Bluetooth address, network name or account name.
+          required: true
+        - label: I searched the existing issues and the status table and this is not already listed.
+          required: true

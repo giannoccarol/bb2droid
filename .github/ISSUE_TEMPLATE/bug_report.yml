@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+name: Bug report
+description: Something in bb2droid does not do what its documentation says.
+labels: ["bug", "needs triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Before you write anything here, remove serial numbers, IMEI, PIN, MAC and Bluetooth addresses, Wi-Fi network names and account names from your logs. [CONTRIBUTING.md](https://github.com/meowingwhitey/bb2droid/blob/main/CONTRIBUTING.md#strip-identifiers-from-logs) says how.
+
+        Questions go to [Discussions](https://github.com/meowingwhitey/bb2droid/discussions). Security problems go through the [security policy](https://github.com/meowingwhitey/bb2droid/security/policy), not here. Please write in English.
+  - type: dropdown
+    id: device
+    attributes:
+      label: Device
+      description: Only the BlackBerry Classic is supported. For a problem that needs no phone (a build or a host test), choose the last option.
+      options:
+        - BlackBerry Classic (Q20)
+        - Another BB10 phone (name it under "Model number")
+        - No phone involved (build or host test)
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model number
+      description: As shown in BB10 under Settings > About, for example SQC100-1. Write "none" when no phone is involved. This is the model, not the serial number.
+      placeholder: SQC100-1
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: BB10 firmware version
+      description: The OS version shown in BB10 under Settings > About. Write "none" when no phone is involved.
+      placeholder: 10.3.3.3216
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: bb2droid version
+      description: The release tag and image flavour, or the commit when you built from source (`git rev-parse --short HEAD`).
+      placeholder: v0.1.0 dev, or commit 1a2b3c4
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where it goes wrong
+      options:
+        - Building from source
+        - Host tests
+        - Installation
+        - Boot chooser or its app (in BB10)
+        - Handoff (the phone hangs or resets before Linux starts)
+        - Kernel start
+        - Android start
+        - A hardware feature in Android
+        - Return to BB10
+        - Removal
+        - Documentation
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: host
+    attributes:
+      label: Host computer
+      description: Operating system and version of the computer you build or install from. macOS is the only verified host.
+      placeholder: macOS 15.2, Apple silicon, Docker Desktop 4.37
+    validations:
+      required: false
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, step by step, what you expected, and what happened instead. Say whether it happens every time.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: |
+        The complete log around the failure, not one line. Paste it or attach it as a text file. For a device problem: the output of `bb10/loader/loader-logs.sh` or the boot chooser's logs, and the serial or RAM console capture, run through `tools/host-run/filter-log.sh`. For a build problem: the build log.
+    validations:
+      required: true
+  - type: textarea
+    id: state
+    attributes:
+      label: State of the phone now
+      description: Does BB10 still start? Does Android? Did you have to force a restart or remove the card?
+    validations:
+      required: false
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Before you submit
+      options:
+        - label: I removed serial numbers, IMEI, PIN, MAC and Bluetooth addresses, network names and account names from the text and from every attached log and picture.
+          required: true
+        - label: I searched the existing issues and the status table and this is not already listed.
+          required: true

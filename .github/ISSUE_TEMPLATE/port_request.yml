@@ -1,0 +1,107 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+name: Port request
+description: Collect what is known about another BB10 phone, as a starting point for a port.
+title: "Port: "
+labels: ["port request", "needs triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Only the BlackBerry Classic is supported. The maintainer has no other phone, so a port happens only if someone who owns the device does the work or the testing. This form collects the facts a port starts from. Read the [porting checklist](https://github.com/meowingwhitey/bb2droid/blob/main/docs/porting.md) and [`devices/_template`](https://github.com/meowingwhitey/bb2droid/tree/main/devices/_template) first.
+
+        One issue per model. Do not attach firmware, files copied from a BB10 image, memory dumps or disassembly. Remove serial numbers, IMEI, PIN, MAC and Bluetooth addresses, network names and account names from everything you paste. Please write in English.
+  - type: input
+    id: device
+    attributes:
+      label: Device
+      description: Marketing name and code name if you know it.
+      placeholder: BlackBerry Passport
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model number
+      description: As printed on the phone or shown in BB10 under Settings > About. This is the model, not the serial number.
+      placeholder: SQW100-1
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: BB10 firmware version
+      description: The OS version shown in BB10 under Settings > About. Several values of a port are tied to one exact firmware build.
+      placeholder: 10.3.3.3216
+    validations:
+      required: true
+  - type: input
+    id: soc
+    attributes:
+      label: System on chip
+      description: For example MSM8960 or MSM8974, and where you learned it. The kernel series in this repository is for the MSM8960 family; another family needs a series of its own.
+    validations:
+      required: true
+  - type: dropdown
+    id: root
+    attributes:
+      label: Root access in BB10
+      description: The handoff is started by a root process in BB10. Without root on this model and firmware nothing else can be tried.
+      options:
+        - I have a root shell on this phone
+        - A public method exists for this model and firmware, I have not used it
+        - No method is known to me
+    validations:
+      required: true
+  - type: dropdown
+    id: sdcard
+    attributes:
+      label: microSD slot
+      description: Android runs from a microSD card; the internal storage is left alone.
+      options:
+        - "Yes"
+        - "No"
+    validations:
+      required: true
+  - type: dropdown
+    id: commitment
+    attributes:
+      label: What you can do
+      description: A port needs a phone that may be lost.
+      options:
+        - I own the phone, can run tests on it and accept that it may stop working
+        - I own the phone and can read values from it, but will not risk it
+        - I do not own the phone
+    validations:
+      required: true
+  - type: textarea
+    id: gathered
+    attributes:
+      label: Information gathered
+      description: |
+        What you have established so far, each item with how you found it. Useful facts, in the order a port needs them:
+        - display size and panel interface, keyboard or touch only, number of CPU cores, amount of RAM;
+        - which kernel sources exist for the SoC and for related Android phones;
+        - the values `devices/_template/README.md` asks for (TrustZone RAM, the timer and watchdog block, the preserved-memory region), as far as you have them;
+        - how the phone behaves when BB10 stops servicing its watchdogs;
+        - whether a serial console or another way to see early kernel output is available;
+        - Wi-Fi and Bluetooth chip, GPU.
+        Write "none yet" if you have nothing; the request is then a place to collect it.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: bb2droid version
+      description: The commit you compared against, if you tried anything from this repository (`git rev-parse --short HEAD`).
+    validations:
+      required: false
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Before you submit
+      options:
+        - label: I removed serial numbers, IMEI, PIN, MAC and Bluetooth addresses, network names and account names from the text and from everything attached.
+          required: true
+        - label: I attached no firmware, no files copied from a BB10 image, no memory dumps and no disassembly.
+          required: true

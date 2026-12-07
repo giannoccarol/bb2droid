@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+name: Device report
+description: Tell us what works and what does not on your phone after running bb2droid.
+title: "Device report: "
+labels: ["device report", "needs triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A report from a real phone, working or not, is useful: it shows whether results on the maintainer's phone hold on others. One report per phone and bb2droid version.
+
+        Issues are public. Remove serial numbers, IMEI, PIN, MAC and Bluetooth addresses, Wi-Fi network names and account names before you paste or attach anything. [CONTRIBUTING.md](https://github.com/meowingwhitey/bb2droid/blob/main/CONTRIBUTING.md#strip-identifiers-from-logs) says how. Please write in English.
+  - type: dropdown
+    id: device
+    attributes:
+      label: Device
+      options:
+        - BlackBerry Classic (Q20)
+        - Another BB10 phone (name it under "Model number")
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model number
+      description: As shown in BB10 under Settings > About, for example SQC100-1. This is the model, not the serial number.
+      placeholder: SQC100-1
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: BB10 firmware version
+      description: The OS version shown in BB10 under Settings > About.
+      placeholder: 10.3.3.3216
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: bb2droid version
+      description: The release tag and image flavour, or the commit when you built from source (`git rev-parse --short HEAD`).
+      placeholder: v0.1.0 dev, or commit 1a2b3c4
+    validations:
+      required: true
+  - type: dropdown
+    id: reached
+    attributes:
+      label: How far it got
+      options:
+        - Installation did not finish
+        - Installed, the handoff did not happen
+        - The phone hung or reset during the handoff
+        - The kernel started, Android did not
+        - Android started but did not reach the launcher
+        - Android reached the launcher
+    validations:
+      required: true
+  - type: dropdown
+    id: back
+    attributes:
+      label: Does BB10 still start
+      options:
+        - "Yes"
+        - "Yes, after a forced restart or after removing the card"
+        - "No"
+    validations:
+      required: true
+  - type: textarea
+    id: works
+    attributes:
+      label: What works
+      description: Go by the rows of the status table in the README (display, touch, keyboard, trackpad, Wi-Fi, Bluetooth, sensors, battery read-out, and so on). Say how you checked each.
+    validations:
+      required: true
+  - type: textarea
+    id: broken
+    attributes:
+      label: What does not work
+      description: Only what differs from the status table, or write "nothing beyond the status table". Open a separate bug report for anything that needs a fix.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: |
+        Paste or attach as text files: the output of `bb10/loader/loader-logs.sh` or the boot chooser's logs, and the serial or RAM console capture or `dmesg` from Android, run through `tools/host-run/filter-log.sh`. A log is wanted for a working phone as well: it is what later failures are compared with.
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else
+      description: The microSD card (make, size), how the phone was rooted, anything you did differently from the installation guide.
+    validations:
+      required: false
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Before you submit
+      options:
+        - label: I removed serial numbers, IMEI, PIN, MAC and Bluetooth addresses, network names and account names from the text and from every attached log and picture.
+          required: true
