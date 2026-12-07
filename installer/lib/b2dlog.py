@@ -49,7 +49,7 @@ _WHY = _words(
     # refusals and failures the installer itself states
     'release', 'autoroot', 'firmware', 'legacy', 'unmanaged', 'flow', 'battery', 'space', 'small-card',
     'not-confirmed', 'transport', 'phone-script', 'usb', 'key', 'cert', 'flavour', 'no-hook-asset',
-    'not-bb2droid-card', 'nothing-installed')
+    'not-bb2droid-card', 'nothing-installed', 'phone-locked')
 
 GRAMMAR = {
     'result': _words('ok', 'fail', 'skip', 'done', 'would-act', 'refused', 'failed'),
@@ -57,12 +57,14 @@ GRAMMAR = {
     'action': _words('none', 'kept', 'created', 'set', 'cleared', 'placed', 'removed', 'left',
                      'noted-external', 'noted-none', 'written', 'verified', 'blanked'),
     'state': _words('ok', 'missing', 'differs', 'absent', 'empty', 'managed', 'unmanaged', 'set', 'unset',
-                    'current', 'other', 'unrecorded', 'none', 'writing', 'updating', 'written', 'installing', 'installed', 'removing'),
+                    'current', 'other', 'unrecorded', 'none', 'writing', 'updating', 'written', 'installing', 'installed', 'removing',
+                    'unknown', 'locked', 'unlocked'),
     'mstate': _words('installing', 'installed', 'removing', 'none', 'bad'),
     'name': _words('bide-msm8x60', 'trustzone-msm8x60', 'sha256-file', 'boot-chooser.sh', 'start.sh',
                    'handoff-loader', 'pmem-object', 'tzwdt-state', 'physmem-read', 'boot.bundle',
                    'addon', 'channel', 'rundir', 'appdir', 'app', 'hook', 'sticky',
-                   'probe', 'tools', 'firmware', 'card', 'finish', 'begin', 'remove', 'dirs', 'final'),
+                   'probe', 'tools', 'firmware', 'card', 'finish', 'begin', 'remove', 'dirs', 'final',
+                   'wifi-fw', 'wifi-cal', 'bt-patch', 'wifi-bt'),
     'node': _words('present', 'absent'),
     'found': _words('0', '1', 'noapp', 'absent', 'file'),
     'record': _words('none', 'placing', 'placed', 'external', 'removed'),
@@ -80,6 +82,8 @@ GRAMMAR = {
     'system': lambda value: bool(_sha256.match(value)),
     'vendor': lambda value: bool(_sha256.match(value)),
     'cert': _either(lambda value: bool(_sha256.match(value)), _words('none')),
+    'header': lambda value: bool(_sha256.match(value)),
+    'area': _either(lambda value: bool(_sha256.match(value)), _words('unknown')),
     'before': lambda value: bool(_mode.match(value)),
     'pct': _either(_number(3), _words('unknown')),
     'free_kb': _either(_number(9), _words('unknown')),
@@ -121,6 +125,12 @@ STEPS = {
     'card': _COMMON + ('bytes', 'mounted'),
     'card-range': ('id', 'sha256'),
     'card-put': _COMMON + ('seek', 'mib'),
+    'card-area': _COMMON,
+    'fw-file': ('name', 'state'),
+    'fw-check': _COMMON + ('header', 'area'), 'fw-compose': _COMMON + ('header', 'area'),
+    'fw-manifest': ('state', 'header', 'area'),
+    'fw-state': _COMMON, 'fw-begin': _COMMON, 'fw-done': _COMMON, 'fw-drop': _COMMON,
+    'phone-lock': _COMMON + ('state',),
     'hook': _COMMON + ('found', 'record', 'same', 'action'),
     'finish': _COMMON,
     'chooser': _COMMON + ('serve', 'rundir'), 'chooser-check': _COMMON,

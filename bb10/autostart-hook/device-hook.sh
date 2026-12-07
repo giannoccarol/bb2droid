@@ -15,6 +15,9 @@
 #     records it (state=placed, its SHA-256, and whether the lib folder had to be created).
 #   - hook-remove deletes the file only when the manifest says this installer placed it and its SHA-256 is still the
 #     recorded one. A lib folder is removed only when the installer created it and it is empty.
+#   - The hook's start count, /var/rootdata/bb2droid-autostart-hook.count (README.md, "Boot-loop failsafe"), belongs to
+#     the hook this installer placed: hook-place deletes one left by an earlier hook (it would start the new one switched
+#     off), hook-remove deletes it with the hook. Next to a hook that is not ours it is never touched.
 # There must be exactly one folder /apps/sys.smartcardnfcdriver.*; with none or several nothing is touched.
 #
 #	hook-probe    hook result=ok found=noapp|absent|file record=<manifest state>|none same=0|1|unknown
@@ -35,6 +38,7 @@ done
 hk_lib=$hk_app/native/lib
 hk_t=$hk_lib/$hk_name
 hk_r=; [ -f "$MAN" ] && hk_r=$(man_rec hook)
+hk_count=$RD/bb2droid-autostart-hook.count
 hk_rs=$(man_field "$hk_r" state); hk_rh=$(man_field "$hk_r" sha256); hk_rl=$(man_field "$hk_r" libdir)
 
 case $STEP in
@@ -90,6 +94,7 @@ hook-place)
 	case $hk_own in "" | : | *[!0-9:]*) fail owner ;; esac
 	man_drop hook
 	man_put hook "$hk_t" state=placing "sha256=$1" "libdir=$hk_l"
+	rm -f "$hk_count" "$hk_count.new"
 	if [ ! -d "$hk_lib" ]; then
 		mkdir "$hk_lib" || fail mkdir
 		chown "$hk_own" "$hk_lib"; chmod 755 "$hk_lib"
@@ -120,7 +125,7 @@ hook-remove)
 		[ -e "$hk_t" ] && fail rm
 	fi
 	[ "$hk_rl" = created ] && rm_empty_dir "$hk_lib" 2> /dev/null
-	rm -f /accounts/1000/shared/downloads/bb2droid-autostart-hook.log
+	rm -f /accounts/1000/shared/downloads/bb2droid-autostart-hook.log "$hk_count" "$hk_count.new"
 	man_put hook "$hk_t" state=removed "sha256=$hk_rh" "libdir=$hk_rl"
 	sync
 	rec "hook result=ok action=removed"

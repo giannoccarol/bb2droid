@@ -23,6 +23,8 @@
 #	hook <path or -> state=placing|placed|external|none|removed sha256=<hash or -> libdir=created|existing|na
 #	app <dname> pkgid=<Package-Id> bar=<sha256:size>
 #	card - state=writing|written mbr=<hash> system=<hash> vendor=<hash>
+#	firmware - state=writing|written header=<hash> area=<hash>  the card's firmware area holds (or is being given) the
+#	                                                          image of that hash, made for the header of that hash
 # A record is written before the action it describes, so after an interruption the manifest lists everything that
 # may exist. `step.sh manifest-check` is the only definition of what a valid manifest is.
 #
@@ -49,6 +51,11 @@ RD=/var/rootdata
 PT=/proc/boot/pathtrust
 SUMT=$DATA/sha256-file
 CARD=/dev/emmc/sd0
+# The card's firmware area (installer/sdcard/sdcard.py): FA_MIB MiB from MiB FA_AT, outside every partition. Its image
+# is made in the stage folder by firmware.sh and written by card.sh.
+FA_AT=1
+FA_MIB=3
+FA_IMG=$STG/firmware.area
 STEP=step
 
 rec() { print -r - "B2D $*"; }

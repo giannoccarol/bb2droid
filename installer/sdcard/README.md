@@ -23,6 +23,7 @@ MBR partition table; all partitions aligned to 4 MiB. It must agree with
 
 | Partition | Type | Size | Contents |
 |---|---|---|---|
+| (none) | | MiB 1 to 3 | The firmware area: the phone's own BB10 Wi-Fi firmware, Wi-Fi calibration file and Bluetooth patch file, put there on the phone by the installer ([`installer/phone/firmware.sh`](../phone/firmware.sh), which describes the format) and read by Android at boot. Outside every partition; no run of a plan writes here, and every card of this layout has it because p1 starts at MiB 4 |
 | p1 | FAT32 (0x0C) | 256 MiB | The partition BB10 sees. It has to exist: BB10 reading the card is what keeps the card powered at the moment Android takes over |
 | p2 | Linux (0x83) | 3 GiB | `system` |
 | p3 | Linux (0x83) | 256 MiB | `vendor` |

@@ -36,6 +36,8 @@ CARD_MIB = 1536
 ERASE = 'erase card %d MiB\n' % CARD_MIB
 UPDATE = 'update card %d MiB\n' % CARD_MIB
 HOOK = fakephone.STOCK_APP + '/native/lib/libslog2.so.1'
+HOOK_COUNT = 'var/rootdata/bb2droid-autostart-hook.count'
+HOOK_SOURCE = os.path.join(INSTALLER, '..', 'bb10', 'autostart-hook')
 ADDON = 'var/addons/bb2droid'
 # Cases that are independent of each other (each has a phone folder of its own) run several at a time. That
 # changes how long the tests take and nothing else.
@@ -48,6 +50,11 @@ def setUpModule():
     tool = os.path.join(work, 'sha256-file')
     subprocess.run([os.environ.get('CC', 'cc'), '-std=c17', '-O2', '-o', tool,
                     os.path.join(INSTALLER, '..', 'bb10', 'boot-chooser', 'sha256-file.c')], check=True)
+    # the autostart hook's failsafe, built for the computer: it makes the start count on a fake phone as the hook does
+    W['failsafe'] = os.path.join(work, 'failsafe-test')
+    subprocess.run([os.environ.get('CC', 'cc'), '-std=c17', '-O2', '-D_DEFAULT_SOURCE', '-D_DARWIN_C_SOURCE', '-o',
+                    W['failsafe'], os.path.join(HOOK_SOURCE, 'hosttest', 'failsafe-test.c'),
+                    os.path.join(HOOK_SOURCE, 'failsafe.c')], check=True)
     W['release'] = os.path.join(work, 'release')
     W['release2'] = os.path.join(work, 'release2')
     make_fixture_release.make(W['release'], tool)
@@ -80,15 +87,16 @@ class Phone:
         fakephone.clone(W[source if source != 'installed' or 'installed' in W else 'fresh'], self.root)
         self.keep = keep
 
-    def run(self, *arguments, stdin=''):
+    def run(self, *arguments, stdin='', env=None):
         environment = dict(os.environ, B2D_FAKE_ROOT=self.root, B2D_FAKE_SH=SHELL, PYTHONDONTWRITEBYTECODE='1',
-                           BB2DROID_SSH=os.path.join(HERE, 'fake-phone', 'ssh'), BB2DROID_CONFIG_DIR=self.config)
+                           BB2DROID_SSH=os.path.join(HERE, 'fake-phone', 'ssh'), BB2DROID_CONFIG_DIR=self.config,
+                           **(env or {}))
         done = subprocess.run([sys.executable, os.path.join(HERE, 'driver.py')] + list(arguments),
                               input=stdin.encode(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment)
         return done.returncode, done.stdout.decode('utf-8', 'replace')
 
-    def install(self, *arguments, stdin=ERASE, release='release'):
-        return self.run('install', '--release', W[release], *arguments, stdin=stdin)
+    def install(self, *arguments, stdin=ERASE, release='release', env=None):
+        return self.run('install', '--release', W[release], *arguments, stdin=stdin, env=env)
 
     def path(self, relative):
         return os.path.join(self.root, relative)
@@ -122,6 +130,12 @@ class Phone:
 
     def calls(self):
         return fakephone.calls(self.root)
+
+    def hook_start(self, key='free'):
+        """One start of the autostart hook's failsafe against this phone's start count: (verdict, count)."""
+        done = subprocess.run([W['failsafe'], 'start', self.path(HOOK_COUNT), key], stdout=subprocess.PIPE, check=True)
+        fields = dict(word.split('=') for word in done.stdout.decode().splitlines()[-1].split()[1:])
+        return fields['verdict'], int(fields['count'])
 
     def shell(self, command, stdin=b''):
         """Run a command in the fake phone's root shell: (exit status, standard output, standard error)."""
@@ -169,9 +183,46 @@ def card_differences(root, folder, flavour='standard'):
     return wrong
 
 
+SLOTS = ('wifi-fw', 'wifi-cal', 'bt-patch')
+SLOT_PATHS = {'wifi-fw': 'lib/firmware/bcm/firmware_bcm4334.bin', 'wifi-cal': fakephone.CAL,
+              'bt-patch': 'lib/firmware/bluetooth/BCM_BCM4334_R044_Nevada.hcd'}
+
+
+def radio(*slots, cal='classicrow_7'):
+    """{slot: bytes} of the fake phone's stand-ins for those slots (wifi-cal: of that variant)."""
+    files = fakephone.radio_files()
+    return {slot: files[SLOT_PATHS[slot] % cal if slot == 'wifi-cal' else SLOT_PATHS[slot]] for slot in slots}
+
+
+def read_area(root):
+    """The card's firmware area, read the way Android reads it (the format is at the top of phone/firmware.sh), and
+    checked to have exactly that format: {slot: bytes}, or None when the area does not start with the first line."""
+    with open(os.path.join(root, 'dev/emmc/sd0'), 'rb') as card:
+        card.seek(MIB)
+        area = card.read(3 * MIB)
+    if not area.startswith(b'bb2droid-firmware-area 1\n'):
+        return None
+    text, end, rest = area[:4096].partition(b'end\n')
+    assert end and rest == bytes(len(rest)), 'zeros after the last line of the header'
+    files, offset, slots = {}, 4096, []
+    for line in text.decode('ascii').splitlines()[1:]:
+        slot, start, size, sha256 = line.split()
+        start, size = int(start), int(size)
+        assert start == offset, 'each file at the next multiple of 4096'
+        files[slot] = area[start:start + size]
+        assert hashlib.sha256(files[slot]).hexdigest() == sha256, slot
+        offset = start + (size + 4095) // 4096 * 4096
+        assert area[start + size:offset] == bytes(offset - start - size), 'zeros up to the next file'
+        slots.append(slot)
+    assert slots == [slot for slot in SLOTS if slot in files], 'files in slot order'
+    assert area[offset:] == bytes(len(area) - offset), 'zeros to the end of the area'
+    return files
+
+
 WRITES = re.compile(r'sh -s (lock|prepare|stage|pre-files|install|done-files|marker-key|sticky|card-begin|card-done|'
+                    r'compose|fw-begin|fw-done|fw-drop|'
                     r'app|app-record|disarm|finish|hook-note|hook-place|hook-remove|un-|trust-stage|unstage|unlock)'
-                    r'|cat >|card\.sh (put|unmount)')
+                    r'|cat >|card\.sh (put|unmount|area)')
 
 
 def writing_calls(calls):
@@ -402,6 +453,13 @@ FAULTS = (
     ('hook', r'^sh -s hook-probe', 1, 'before'),
     ('finish', r'^sh -s finish', 1, 'before'),
     ('finished', r'^sh -s finish', 1, 'after'),
+    ('wifi-bt-check', r'^sh -s check ', 1, 'before'),
+    ('wifi-bt-stage', r'cat > \S+/stage/card\.sh', 2, 'half'),
+    ('wifi-bt-compose', r'^sh -s compose ', 1, 'half'),
+    ('wifi-bt-begin', r'^sh -s fw-begin', 1, 'after'),
+    ('wifi-bt-write', r'card\.sh area ', 1, 'after'),
+    ('wifi-bt-done', r'^sh -s fw-done', 1, 'before'),
+    ('app-lock', r'^sh -s phone-lock', 1, 'before'),
 )
 
 
@@ -474,8 +532,15 @@ class Uninstall(Case):
         status, output = phone.run('uninstall')
         self.assertEqual(status, 0, output)
         self.assertIn('Nothing of bb2droid is left on the phone', output)
+        self.assertIn("copies of BB10's Wi-Fi and Bluetooth files on the card cleared", output)
         self.assertSame(W['fresh-state'], phone.state(card=False), 'phone after uninstall')
-        self.assertEqual(card, phone.state()['dev/emmc/sd0'], 'the card is left as it is')
+        # the card is left as it is, apart from the copies of the phone's Wi-Fi and Bluetooth files
+        self.assertNotEqual(card, phone.state()['dev/emmc/sd0'])
+        self.assertEqual(card_differences(phone.root, W['release']), [], 'the partitions are left as they are')
+        self.assertIsNone(read_area(phone.root))
+        with open(phone.path('dev/emmc/sd0'), 'rb') as data:
+            data.seek(MIB)
+            self.assertEqual(data.read(3 * MIB), bytes(3 * MIB), 'the firmware area is zeros')
         status, output = phone.run('uninstall')
         self.assertEqual(status, 0, output)
         self.assertIn('Nothing on this phone was installed by this installer', output)
@@ -495,8 +560,8 @@ class Uninstall(Case):
             self.assertEqual(status, 0, output)
             self.assertSame(W['fresh-state'], phone.state(card=False), 'phone after the second uninstall')
         # `sh -s ` with nothing after the blank is device-remove.sh
-        steps = (r'^sh -s un-begin', r'^sh -s hook-remove', r'^sh -s un-sticky', r'^sh -s $', r'^sh -s un-dirs',
-                 r'^sh -s un-final')
+        steps = (r'^sh -s un-begin', r'^sh -s hook-remove', r'^sh -s fw-state', r'card\.sh put 1 3 ', r'^sh -s fw-drop',
+                 r'^sh -s un-sticky', r'^sh -s $', r'^sh -s un-dirs', r'^sh -s un-final')
         self.each([(pattern, mode) for pattern in steps for mode in ('before', 'after')], again,
                   lambda case: '%s %s' % case)
 
@@ -547,11 +612,13 @@ class Hook(Case):
             with self.subTest(arguments=arguments):
                 phone = self.phone()
                 phone.write(HOOK, self.FOREIGN, 0o755)
+                phone.write(HOOK_COUNT, b'2\n', 0o600)     # a start count next to it is that hook's too
                 before = phone.state(card=False)
                 status, output = phone.install(*arguments)
                 self.assertEqual(status, 0, output)
                 self.assertIn('did not place is on the phone', output)
                 self.assertEqual(phone.read(HOOK), self.FOREIGN)
+                self.assertEqual(phone.read(HOOK_COUNT), b'2\n')
                 self.assertRegex(phone.manifest(), r'(?m)^hook \S+ state=external')
                 status, output = phone.run('uninstall')
                 self.assertEqual(status, 0, output)
@@ -575,11 +642,20 @@ class Hook(Case):
         status, output = phone.install(stdin='')
         self.assertEqual(status, 0, output)
         self.assertSame(installed, phone.state(), 'a run without the flag does not take the hook away')
+        # two starts of BB10 that the boot chooser did not confirm: the hook keeps its start count
+        self.assertEqual(phone.hook_start(), ('start', 1))
+        self.assertEqual(phone.hook_start(), ('start', 2))
+        counted = phone.state()
+        status, output = phone.install('--with-autostart', stdin='')
+        self.assertEqual(status, 0, output)
+        self.assertSame(counted, phone.state(), 'a run with the hook in place leaves its start count')
         status, output = phone.run('uninstall', '--keep-hook', '--dry-run')
         self.assertEqual(status, 0, output)
         status, output = phone.run('uninstall')
         self.assertEqual(status, 0, output)
         self.assertIn('autostart hook removed', output)
+        self.assertFalse(os.path.exists(phone.path(HOOK_COUNT)), 'the start count goes with the hook')
+        self.assertIn('Nothing of bb2droid is left on the phone.', output)
         self.assertSame(before, phone.state(card=False), 'phone after uninstall')
 
     def test_hook_changed_since_the_installation_is_left(self):
@@ -599,9 +675,42 @@ class Hook(Case):
         phone = self.phone()
         self.assertEqual(phone.install('--with-autostart')[0], 0)
         placed = phone.read(HOOK)
+        self.assertEqual(phone.hook_start(), ('start', 1))
         status, output = phone.run('uninstall', '--keep-hook')
         self.assertEqual(status, 0, output)
         self.assertEqual(phone.read(HOOK), placed)
+        self.assertEqual(phone.read(HOOK_COUNT), b'1\n', 'the start count stays with the hook it belongs to')
+        self.assertIn('its start count', output.split('Still on the phone:')[1])
+
+    def test_a_start_count_left_by_an_earlier_hook_is_deleted_when_placing(self):
+        phone = self.phone()
+        fresh = phone.state(card=False)
+        phone.write(HOOK_COUNT, b'3\n', 0o600)
+        self.assertEqual(phone.hook_start(), ('off', 3))
+        status, output = phone.install('--with-autostart')
+        self.assertEqual(status, 0, output)
+        self.assertFalse(os.path.exists(phone.path(HOOK_COUNT)))
+        self.assertEqual(phone.hook_start(), ('start', 1), 'the new hook does not start switched off')
+        status, output = phone.run('uninstall')
+        self.assertEqual(status, 0, output)
+        self.assertSame(fresh, phone.state(card=False), 'phone after uninstall')
+
+    def test_a_start_count_alone_is_named_as_left_over(self):
+        phone = self.phone()
+        phone.write(HOOK_COUNT, b'1\n', 0o600)
+        status, output = phone.run('uninstall')
+        self.assertEqual(status, 0, output)
+        self.assertIn('left as it is: an autostart hook (libslog2.so.1 in the stock app sys.smartcardnfcdriver) or '
+                      'its start count', output)
+        self.assertEqual(phone.read(HOOK_COUNT), b'1\n')
+
+    def test_failsafe_host_test(self):
+        """The failsafe's own host test (bb10/autostart-hook/hosttest), run here so that it runs with this suite."""
+        done = subprocess.run(['sh', os.path.join(HOOK_SOURCE, 'hosttest', 'run.sh'), os.path.join(W['work'], 'hook')],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        output = done.stdout.decode('utf-8', 'replace')
+        self.assertEqual(done.returncode, 0, output)
+        self.assertRegex(output.splitlines()[-1], r'^failsafe-test PASS=[1-9][0-9]* FAIL=0$', output)
 
     def test_interrupted_placing_is_finished(self):
         phone = self.phone('installed')
@@ -621,6 +730,347 @@ class Hook(Case):
         before = phone.state()
         self.assertRefused(phone.install('--with-autostart'), 'sys.smartcardnfcdriver')
         self.assertSame(before, phone.state(), 'refused before any change')
+
+
+class RadioFiles(Case):
+    """BB10's own Wi-Fi and Bluetooth files: checked and copied on the phone into the card's firmware area."""
+    ALL = radio(*SLOTS)
+
+    def installed(self, change=None, *arguments, env=None):
+        """A fresh phone, changed, then installed on: (phone, output)."""
+        phone = self.phone()
+        if change:
+            change(phone)
+        status, output = phone.install(*arguments, env=env)
+        self.assertEqual(status, 0, output)
+        return phone, output
+
+    @staticmethod
+    def link(phone, *variants):
+        """BB10's links in /var/wlan to calibration files: one per variant named (none: no link)."""
+        for name in os.listdir(phone.path('var/wlan')):
+            if name.startswith('bcm_cfg'):
+                os.unlink(phone.path('var/wlan/' + name))
+        for number, variant in enumerate(variants):
+            os.symlink(phone.path(fakephone.CAL % variant), phone.path('var/wlan/bcm_cfg%d.ini' % number))
+
+    def test_the_files_are_in_the_firmware_area(self):
+        self.assertEqual(read_area(W['installed']), self.ALL)
+        log = '\n'.join(FreshInstall.installed_log())
+        for slot in SLOTS:
+            self.assertIn('fw-file name=%s state=ok' % slot, log)
+        self.assertIn('step name=wifi-bt result=done', log)
+        self.assertRegex(FreshInstall.manifest_of(W['installed']),
+                         r'(?m)^firmware - state=written header=[0-9a-f]{64} area=[0-9a-f]{64}$')
+        self.assertIn("BB10's own firmware files were copied on the phone", W['installed-output'])
+        self.assertEqual(card_differences(W['installed'], W['release']), [], 'the partitions are as the plan says')
+        calls = W['installed-calls']
+        self.assertLess(calls.index(next(call for call in calls if call.startswith('sh -s card-done'))),
+                        calls.index(next(call for call in calls if call.startswith('sh -s compose'))), 'after the card')
+        self.assertLess(calls.index(next(call for call in calls if 'card.sh area' in call)),
+                        calls.index('sh -s app'), 'before the app')
+
+    def test_nothing_of_the_files_passes_through_the_computer(self):
+        phone = self.phone()
+        phone.knob('record-answers', '')
+        status, output = phone.install()
+        self.assertEqual(status, 0, output)
+        self.assertEqual(read_area(phone.root), self.ALL)
+        answers = phone.read('.fake/answers')
+        self.assertIn(b'B2D fw-file name=wifi-fw state=ok', answers, 'the phone\'s answers were recorded')
+        here = output.encode()
+        for folder, _dirs, names in os.walk(phone.config):
+            for name in names:
+                with open(os.path.join(folder, name), 'rb') as data:
+                    here += data.read()
+        for path, data in fakephone.radio_files().items():
+            middle = len(data) // 2
+            for piece in (data[:64], data[middle:middle + 64], data[-64:]):
+                self.assertNotIn(piece, answers, path)
+                self.assertNotIn(piece, here, path)
+        self.assertFalse(any('/lib/firmware' in call for call in phone.calls()), 'no command names a file of BB10')
+        self.assertFalse(os.path.exists(phone.path(ADDON + '/stage')), 'the copies on the phone are gone')
+
+    def test_missing_file(self):
+        cases = (('bt-patch', 'Bluetooth in Android runs without its patch file'),
+                 ('wifi-fw', 'Wi-Fi will not work in Android'), ('wifi-cal', 'Wi-Fi will not work in Android'))
+
+        def check(case):
+            slot, text = case
+            phone, output = self.installed(lambda phone: os.unlink(phone.path(SLOT_PATHS[slot] % 'classicrow_7'
+                                                                              if slot == 'wifi-cal' else SLOT_PATHS[slot])))
+            self.assertIn(text, output)
+            self.assertIn('is not on the phone', output)
+            self.assertEqual(read_area(phone.root), radio(*[other for other in SLOTS if other != slot]))
+            self.assertIn('fw-file name=%s state=missing' % slot, '\n'.join(phone.logs()))
+        self.each(cases, check, lambda case: case[0])
+
+    def test_file_that_differs(self):
+        def flip(phone):
+            path = phone.path(SLOT_PATHS['wifi-fw'])
+            data = bytearray(phone.read(SLOT_PATHS['wifi-fw']))
+            data[100] ^= 1
+            phone.write(SLOT_PATHS['wifi-fw'], bytes(data))
+            self.assertEqual(os.path.getsize(path), len(self.ALL['wifi-fw']), 'same size, other content')
+
+        def longer(phone):
+            phone.write(SLOT_PATHS['bt-patch'], self.ALL['bt-patch'] + b'\0')
+
+        for change, slot in ((flip, 'wifi-fw'), (longer, 'bt-patch')):
+            with self.subTest(slot=slot):
+                phone, output = self.installed(change)
+                self.assertIn('is not the one of BB10 10.3.3.3216', output)
+                self.assertEqual(read_area(phone.root), radio(*[other for other in SLOTS if other != slot]))
+                self.assertIn('fw-file name=%s state=differs' % slot, '\n'.join(phone.logs()))
+
+    def test_calibration_file_of_another_hardware_variant(self):
+        # The stock image carries the calibration file of every variant; BB10 links to the one this phone needs.
+        phone, output = self.installed(lambda phone: self.link(phone, 'classicna_7'))
+        self.assertIn('fw-file name=wifi-cal state=differs', '\n'.join(phone.logs()))
+        self.assertIn('another hardware variant', output)
+        self.assertEqual(read_area(phone.root), radio('wifi-fw', 'bt-patch'))
+        # once the installer knows that variant, its file is the one copied, not the one every phone carries
+        known = {'B2D_TEST_CAL_VARIANTS': 'classicrow_7,classicna_7'}
+        status, output = phone.install(stdin='', env=known)
+        self.assertEqual(status, 0, output)
+        self.assertIn('wifi-bt   done', output)
+        self.assertEqual(read_area(phone.root), radio(*SLOTS, cal='classicna_7'))
+        status, output = phone.install(stdin='', env=known)
+        self.assertEqual(status, 0, output)
+        self.assertIn('Nothing to do', output)
+        # with both known, a phone whose BB10 uses classicrow_7 still gets classicrow_7
+        phone, output = self.installed(env=known)
+        self.assertEqual(read_area(phone.root), self.ALL)
+
+    def test_choice_of_bb10_not_known(self):
+        for variants, state in (((), 'unknown'), (('classicrow_7', 'classicna_7'), 'unknown'),
+                                (('classicrow_7', 'classicrow_7'), 'ok')):
+            with self.subTest(links=variants):
+                phone, output = self.installed(lambda phone: self.link(phone, *variants))
+                self.assertIn('fw-file name=wifi-cal state=%s' % state, '\n'.join(phone.logs()))
+                if state == 'unknown':
+                    self.assertIn('could not be chosen', output)
+                    self.assertEqual(read_area(phone.root), radio('wifi-fw', 'bt-patch'))
+                else:
+                    self.assertEqual(read_area(phone.root), self.ALL)
+
+    def test_no_file_at_all(self):
+        phone, output = self.installed(lambda phone: shutil.rmtree(phone.path('lib/firmware')))
+        self.assertEqual(read_area(phone.root), {})
+        self.assertEqual(output.count('is not on the phone'), 3, output)
+
+    def test_an_update_leaves_the_area(self):
+        phone = self.phone('installed')
+        status, output = phone.install(release='release2', stdin=UPDATE)
+        self.assertEqual(status, 0, output)
+        self.assertIn('wifi-bt   already in place', output)
+        self.assertEqual(read_area(phone.root), self.ALL)
+        self.assertFalse(any('card.sh area' in call for call in phone.calls()[len(W['installed-calls']):]))
+
+    def test_an_installation_without_the_area_gets_it(self):
+        # an installation made before this step existed: no record in the manifest, nothing in the area
+        phone = self.phone('installed')
+        manifest = phone.read(ADDON + '/manifest').decode()
+        phone.write(ADDON + '/manifest', re.sub(r'(?m)^firmware .*\n', '', manifest).encode(), 0o600)
+        with open(phone.path('dev/emmc/sd0'), 'r+b') as card:
+            card.seek(MIB)
+            card.write(bytes(3 * MIB))
+        status, output = phone.install(stdin='')
+        self.assertEqual(status, 0, output)
+        self.assertIn('wifi-bt   done', output)
+        self.assertIn('restart BB10 before the first start of Android', output)
+        # the same as a new installation; the record is now the last line of the manifest, and the chooser, turned
+        # off for the run and on again, leaves its cancel file
+        ignored = (ADDON + '/manifest', ADDON + '/state/cancel')
+        self.assertSame({path: entry for path, entry in W['installed-state'].items() if path not in ignored},
+                        {path: entry for path, entry in phone.state().items() if path not in ignored},
+                        'the area added to an earlier installation')
+        self.assertEqual(sorted(phone.manifest().splitlines()),
+                         sorted(FreshInstall.manifest_of(W['installed']).splitlines()))
+        status, output = phone.install(stdin='')
+        self.assertIn('Nothing to do', output)
+
+    def test_changes_since_the_installation(self):
+        def gone(phone):
+            os.unlink(phone.path(SLOT_PATHS['bt-patch']))
+
+        def damaged(phone):
+            with open(phone.path('dev/emmc/sd0'), 'r+b') as card:
+                card.seek(MIB + 4096 + 10)
+                byte = card.read(1)
+                card.seek(MIB + 4096 + 10)
+                card.write(bytes([byte[0] ^ 1]))
+
+        def interrupted(phone):
+            manifest = phone.read(ADDON + '/manifest').decode()
+            phone.write(ADDON + '/manifest', manifest.replace('firmware - state=written', 'firmware - state=writing')
+                        .encode(), 0o600)
+
+        for change, expected in ((gone, radio('wifi-fw', 'wifi-cal')), (damaged, self.ALL), (interrupted, self.ALL)):
+            with self.subTest(change=change.__name__):
+                phone = self.phone('installed')
+                change(phone)
+                status, output = phone.install(stdin='')
+                self.assertEqual(status, 0, output)
+                self.assertIn('wifi-bt   done', output)
+                self.assertEqual(read_area(phone.root), expected)
+                self.assertRegex(phone.manifest(), r'(?m)^firmware - state=written ')
+
+    def test_dry_run(self):
+        phone = self.phone('installed')
+        os.unlink(phone.path(SLOT_PATHS['bt-patch']))
+        before = phone.state()
+        status, output = phone.install('--dry-run', stdin='')
+        self.assertEqual(status, 0, output)
+        self.assertIn('wifi-bt   would be done (dry run)', output)
+        self.assertIn('Bluetooth in Android runs without its patch file', output)
+        self.assertSame(before, phone.state(), 'dry run')
+
+    def test_uninstall_without_the_card_or_with_another_card(self):
+        def no_card(phone):
+            os.unlink(phone.path('dev/emmc/sd0'))
+
+        def other_card(phone):
+            with open(phone.path('dev/emmc/sd0'), 'r+b') as card:
+                card.seek(440)
+                card.write(b'\x11\x22\x33\x44')
+
+        for change, text in ((no_card, 'the card is not in the phone'),
+                             (other_card, 'the card in the phone is not a bb2droid card')):
+            with self.subTest(change=change.__name__):
+                phone = self.phone('installed')
+                change(phone)
+                status, output = phone.run('uninstall')
+                self.assertEqual(status, 0, output)
+                self.assertIn('WI-FI AND BLUETOOTH FILES LEFT ON THE CARD: ' + text, output)
+                self.assertIn('Nothing of bb2droid is left on the phone', output)
+                self.assertSame(W['fresh-state'], phone.state(card=False), 'phone after uninstall')
+                if change is other_card:
+                    self.assertEqual(read_area(phone.root), self.ALL, 'a card that is not ours is not written')
+
+    def test_the_lists_agree(self):
+        """The profile's values are those of the stock paths (stage-wifi-firmware.sh) and of the device tree."""
+        sources = Sources('text')
+        stage = sources.text('../tools/wifi-diagnostics/stage-wifi-firmware.sh')
+        script = sources.text('phone/firmware.sh')
+        for slot, entries in profile.RADIO.items():
+            self.assertIn(slot, SLOTS)
+            for variant, size, sha256 in entries:
+                path = SLOT_PATHS[slot] % variant if slot == 'wifi-cal' else SLOT_PATHS[slot]
+                self.assertIn('\n%s|%s|' % (path, sha256), stage, slot)
+                self.assertGreater(size, 0)
+            if slot != 'wifi-cal':
+                self.assertIn('"$FWD/%s"' % SLOT_PATHS[slot][len('lib/firmware/'):], script, slot)
+        self.assertEqual(profile.radio_pins(), ['%s=%s:%d' % (slot, sha256, size) for slot in SLOTS
+                                                for _variant, size, sha256 in profile.RADIO[slot]])
+        tree = os.path.join(INSTALLER, '..', 'devices', 'classic', 'android', 'device', 'wifi')
+        image = {'vendor/etc/wifi/bcmdhd_sta.bin': 'wifi-fw', 'vendor/etc/wifi/bcmdhd_apsta.bin': 'wifi-fw',
+                 'vendor/etc/wifi/nvram_net.txt': 'wifi-cal', 'vendor/firmware/BCM4334B0.hcd': 'bt-patch'}
+        checked = 0
+        if os.path.exists(os.path.join(tree, 'proprietary-files-wifi.txt')):
+            for line in sources.text(os.path.join(tree, 'proprietary-files-wifi.txt')).splitlines():
+                if '|' in line and not line.startswith('#'):
+                    path, sha256 = line.split('|')
+                    self.assertIn(sha256, [entry[2] for entry in profile.RADIO[image[path]]], path)
+                    checked += 1
+        if os.path.exists(os.path.join(tree, 'q20-firmware.txt')):
+            lines = sources.text(os.path.join(tree, 'q20-firmware.txt')).splitlines()
+            listed = sorted(line for line in lines if line and not line.startswith('#'))
+            self.assertEqual(listed, sorted('%s %s %d' % (slot, sha256, size) for slot in SLOTS
+                                            for _variant, size, sha256 in profile.RADIO[slot]))
+            checked += 1
+        self.assertGreater(checked, 0, 'the device tree lists the files')
+
+
+class PhoneLock(Case):
+    """The stock app installer answers no install job while the phone is locked; the app step asks first."""
+
+    @staticmethod
+    def lock(phone, state='passwordLocked'):
+        phone.write('pps/services/navigator/state', (fakephone.NAVIGATOR % state).encode())
+
+    def test_the_stock_installer_as_on_a_phone(self):
+        phone = self.phone()
+        self.lock(phone)
+        bar = releaselib.Release(W['release'], 'standard').data('boot-chooser.bar')
+        phone.write('var/rootdata/x.bar', bar)
+        job = 'pps/system/installer/upd/current/job.boot-chooser.bar'
+        phone.write(job, ('action::install\npackage_location::%s/var/rootdata/x.bar\nextras::\n' % phone.root).encode())
+        self.assertEqual(phone.shell('/usr/bin/sleep 1')[0], 0)
+        self.assertNotIn(b'result::', phone.read(job), 'no answer to an install while locked')
+        self.lock(phone, 'notLocked')
+        self.assertEqual(phone.shell('/usr/bin/sleep 1')[0], 0)
+        self.assertIn(b'result::success', phone.read(job))
+        self.lock(phone)
+        phone.write(job, ('action::uninstall\npackage_id::%s\n' % make_fixture_release.PACKAGE_ID).encode())
+        self.assertEqual(phone.shell('/usr/bin/sleep 1')[0], 0)
+        self.assertIn(b'result::success', phone.read(job), 'an uninstall is answered while locked')
+
+    def test_a_locked_phone_stops_before_the_app_and_continues(self):
+        phone = self.phone()
+        self.lock(phone)
+        status, output = phone.install()
+        self.assertRefused((status, output), 'The phone is locked')
+        self.assertIn('run the same command again: it continues with the app', output)
+        self.assertIn('Done so far:', output)
+        self.assertIn('restart BB10', output)
+        self.assertNotIn('sh -s app', phone.calls(), 'nothing was sent to the stock installer')
+        self.assertFalse(os.path.exists(phone.path('apps/' + make_fixture_release.DNAME)))
+        self.assertIn('\nstate=installing\n', phone.manifest())
+        self.assertTrue(os.path.exists(phone.path(ADDON + '/state/disable')), 'the chooser stays off')
+        self.assertFalse(os.path.exists(phone.path(ADDON + '/lock')), 'the installer lock is released')
+        self.assertEqual(card_differences(phone.root, W['release']), [])
+        self.assertEqual(read_area(phone.root), radio(*SLOTS))
+        self.assertIn('phone-lock result=ok state=locked', '\n'.join(phone.logs()))
+        self.assertIn('end result=refused why=phone-locked', '\n'.join(phone.logs()))
+        status, output = phone.run('status')
+        self.assertEqual(status, 0, output)
+        self.assertIn('phone lock:        LOCKED', output)
+        self.lock(phone, 'notLocked')
+        status, output = phone.install(stdin='')
+        self.assertEqual(status, 0, output)
+        self.assertIn('app       done', output)
+        self.assertSame(W['installed-state'], phone.state(), 'unlocked and run again')
+
+    def test_dry_run_on_a_locked_phone(self):
+        phone = self.phone()
+        self.lock(phone)
+        before = phone.state()
+        status, output = phone.install('--dry-run', stdin='')
+        self.assertEqual(status, 0, output)
+        self.assertIn('The phone is locked: unlock it before you install', output)
+        self.assertSame(before, phone.state(), 'dry run')
+
+    def test_a_phone_that_locks_itself_during_the_app_step(self):
+        phone = self.phone()
+        phone.knob('lock-on-install', '')
+        status, output = phone.install()
+        self.assertEqual(status, 4, output)
+        self.assertIn('locked itself while the Boot Chooser app was being installed', output)
+        phone.knob('lock-on-install')
+        self.lock(phone, 'notLocked')
+        status, output = phone.install(stdin='')
+        self.assertEqual(status, 0, output)
+        self.assertSame(W['installed-state'], phone.state(), 'unlocked and run again')
+
+    def test_lock_state_that_cannot_be_read(self):
+        phone = self.phone()
+        os.unlink(phone.path('pps/services/navigator/state'))
+        status, output = phone.install()
+        self.assertEqual(status, 0, output)
+        self.assertIn('whether the phone is locked could not be read', output)
+        expected = dict(W['installed-state'])
+        del expected['pps/services/navigator/state']
+        self.assertSame(expected, phone.state(), 'installed without the lock state')
+
+    def test_an_installed_phone_is_removed_while_locked(self):
+        phone = self.phone('installed')
+        self.lock(phone)
+        status, output = phone.run('uninstall')
+        self.assertEqual(status, 0, output)
+        self.assertIn('Nothing of bb2droid is left on the phone', output)
+        self.lock(phone, 'notLocked')
+        self.assertSame(W['fresh-state'], phone.state(card=False), 'phone after uninstall')
 
 
 class Refusals(Case):
@@ -1452,7 +1902,7 @@ def shell_code(text):
 
 class Sources(Case):
     """Checks of the text of the scripts and modules."""
-    SCRIPTS = ('phone/common.sh', 'phone/probe.sh', 'phone/step.sh', 'phone/card.sh',
+    SCRIPTS = ('phone/common.sh', 'phone/probe.sh', 'phone/step.sh', 'phone/card.sh', 'phone/firmware.sh',
                '../bb10/autostart-hook/device-hook.sh')
     # Every script that runs in the phone's shell, whoever sends it there.
     PHONE_SCRIPTS = SCRIPTS + (
@@ -1460,7 +1910,7 @@ class Sources(Case):
         '../bb10/boot-chooser/device-install.sh', '../bb10/boot-chooser/device-remove.sh',
         '../bb10/loader/loader-logs.sh', '../bb10/loader/loader-stage.sh',
         '../tools/hardening/harden.sh', '../tools/register-dump/device-regdump.sh',
-        '../tools/screen-timeout/keepon.sh')
+        '../tools/screen-timeout/keepon.sh', '../tools/modem-probe/modem-probe.sh')
     # Scripts of the computer that hand command lines to the phone's shell (the first argument of "$RSSH").
     SENDERS = ('../bb10/boot-chooser/install.sh', '../bb10/boot-chooser-app/install.sh', '../bb10/loader/push.sh',
                '../bb10/loader/push-blob.sh', '../tools/host-run/handoff.sh', '../tools/host-run/ramconsole.sh')

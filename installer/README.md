@@ -12,7 +12,9 @@ removes it again. How to use it: [docs/install.md](../docs/install.md) and
 > flavour), and a second `install` that changed nothing. Not run on a device: a first
 > installation that erases a whole card, `uninstall`, `--with-autostart` on a phone without a
 > hook, `--wipe-android-data`, `--wipe-data`, an interrupted installation, the `standard`
-> flavour. Those have been exercised only against a fake phone on a computer (`hosttest/`).
+> flavour, the `wifi-bt` step (the phone's Wi-Fi and Bluetooth files into the card's firmware
+> area) and the stop before the app on a locked phone. Those have been exercised only against a
+> fake phone on a computer (`hosttest/`).
 
 ```sh
 installer/bb2droid --help
@@ -42,8 +44,8 @@ builds nothing.
 | `lib/install.py`, `lib/uninstall.py` | The steps, in order |
 | `lib/card.py` | Writing the card through the phone |
 | `lib/b2dlog.py` | The record lines the phone-side scripts answer in, and the log |
-| `lib/profile.py` | The one supported phone and firmware build |
-| `phone/` | Scripts that run in the phone's root shell: `probe.sh` (read-only), `step.sh`, `card.sh`, with `common.sh` in front of each |
+| `lib/profile.py` | The one supported phone and firmware build, and the sizes and SHA-256 of BB10's Wi-Fi and Bluetooth files |
+| `phone/` | Scripts that run in the phone's root shell: `probe.sh` (read-only), `step.sh`, `card.sh`, `firmware.sh`, with `common.sh` in front of each |
 | `sdcard/` | Card layout and write plan (`sdcard.py`), used by `lib/card.py` |
 | `hosttest/` | The fake phone and the tests |
 
@@ -68,6 +70,17 @@ The phone-side scripts for the boot chooser and the autostart hook are with thos
   as one stream, read back on the phone with `sha256-file -m` (which seeks; `dd skip=` is not
   used because on BB10 it reads from the start of the card), and the partition table goes last.
   On the one phone it was measured on, this took about a second per MiB.
+- **BB10's Wi-Fi and Bluetooth files** (`wifi-bt` step) never pass through the computer:
+  `phone/firmware.sh` copies them into the stage folder on the phone, checks each copy against
+  `lib/profile.py` and makes the image of the card's firmware area (MiB 1 to 3, outside every
+  partition; the format is at the top of the script) from those that match. `card.sh area`
+  writes that image and reads it back. The computer gets states and hashes only. The Wi-Fi
+  calibration file is the one BB10 links to from `/var/wlan/`. Android checks every file again
+  against its own list before it uses it.
+- **A locked phone**: the stock app installer answers no install job while the phone is locked,
+  so the `app` step first reads `isDeviceLocked` of `/pps/services/navigator/state`. When it is
+  locked the run stops (exit status 3) before the app, with everything done so far kept; the
+  next run continues there.
 - **The chooser's app service** is started by the `finish` step, detached, the way `start.sh`
   starts it at every start of BB10; the installer then reads the chooser's own `status` and
   reports whether the service runs and whether the chooser accepts its run folder.
@@ -98,7 +111,12 @@ The fake is kept to what was seen on a phone (`hosttest/fakephone.py` lists it, 
 - the battery level is in the `BatteryInfo` value of `/pps/services/BattMgr/status`;
 - the stock app that holds the autostart hook has dots in its folder name;
 - `/var/rootdata/bb2droid` does not exist before an installation;
-- the stock app installer gives no result for a package path longer than 48 characters.
+- the stock app installer gives no result for a package path longer than 48 characters, and
+  none for an install while the phone is locked (`isDeviceLocked` other than `notLocked`); it
+  does answer an uninstall then;
+- BB10 keeps links in `/var/wlan/` to the Wi-Fi files it loads; the Wi-Fi and Bluetooth files
+  under `/lib/firmware/` are stand-ins with the real names, and the stock image's calibration
+  file of another hardware variant is there too.
 
 A test also reads every script that runs in the phone's shell (the installer's, the boot
 chooser's, the developer tools') and fails on a command or an option from that list.
@@ -119,4 +137,7 @@ What it cannot show, and what therefore is known only as far as a run on a devic
 - the real boot chooser (`boot-chooser.sh`), which the fake replaces with a stand-in for
   `enable`, `disable`, `set`, `serve` and `status`; its own host test is
   `bb10/boot-chooser/host-test.sh`;
-- the SSH connection itself (a test checks the options given to `ssh`, not a connection).
+- the SSH connection itself (a test checks the options given to `ssh`, not a connection);
+- how BB10's `ls -ln` shows the links in `/var/wlan/` (the script takes the last field after
+  `->` as the target), whether they are there right after a restart, and `dd` from `/dev/zero`
+  with the block sizes `firmware.sh` uses.

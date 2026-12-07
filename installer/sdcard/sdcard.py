@@ -14,6 +14,10 @@
 #
 # Layout (must agree with rootdir/etc/fstab.classic in the device tree)
 #   MBR
+#   MiB 1 to 3                      the firmware area, outside every partition: the phone's own
+#                                    Wi-Fi and Bluetooth files, put there on the phone by the
+#                                    installer (installer/phone/firmware.sh) and read by Android
+#                                    at boot. No run of a plan writes here
 #   p1  FAT32 LBA (0x0C)  256 MiB   the partition BB10 reads. BB10 reading the card at the
 #                                    moment of the handoff is what keeps the card's supply
 #                                    rails on
@@ -64,6 +68,11 @@ DISK_SIGNATURE = 0x51323041          # "A02Q". A fixed value, the same on every 
 FAT_VOLUME_ID = 0x51323001
 FAT_LABEL = b'Q20BB10    '
 MARKER_NAME = b'SDCARD   TXT'
+# The firmware area: FIRMWARE_AREA_MIB MiB from MiB FIRMWARE_AREA_START, between the first MiB (the
+# partition table) and p1. Every card of this layout has it, because p1 starts at the first 4 MiB
+# boundary; check_layout() keeps it so.
+FIRMWARE_AREA_START = 1
+FIRMWARE_AREA_MIB = 3
 
 
 def die(msg):
@@ -166,6 +175,9 @@ def check_layout(lay):
         prev_end = s + n
     if ps and ps[0]['type'] != 0x0C:
         errs.append('p1 must be FAT32 LBA (0x0C), which BB10 reads')
+    if ps and ps[0]['start_mib'] < FIRMWARE_AREA_START + FIRMWARE_AREA_MIB:
+        errs.append('p1 starts inside the firmware area (MiB %d to %d)'
+                    % (FIRMWARE_AREA_START, FIRMWARE_AREA_START + FIRMWARE_AREA_MIB - 1))
     if len(ps) == 4 and ps[3]['mib'] < 1024:
         errs.append('userdata is smaller than 1 GiB (%d MiB)' % ps[3]['mib'])
     return errs
@@ -509,6 +521,8 @@ def check_plan(plan):
                      for p in lay['partitions'])
         if not ok:
             errs.append('run %d (%d MiB from MiB %d) does not lie within one partition' % (r['id'], r['mib'], r['dev_mib']))
+        if r['dev_mib'] < FIRMWARE_AREA_START + FIRMWARE_AREA_MIB and r['dev_mib'] + r['mib'] > FIRMWARE_AREA_START:
+            errs.append('run %d overlaps the firmware area' % r['id'])
         if sum(s['len'] for s in r['segs']) != r['mib'] * MIB:
             errs.append('segment lengths of run %d do not add up' % r['id'])
     return errs
@@ -752,6 +766,10 @@ def cmd_selftest(_a):
     bad = json.loads(json.dumps(lay))
     bad['partitions'][0]['type'] = 0x83
     ok(check_layout(bad), 'wrong p1 type not caught')
+    bad = json.loads(json.dumps(lay))
+    bad['partitions'][0]['start_mib'] = 2
+    bad['partitions'][0]['start_lba'] = 2 * 2048
+    ok(any('firmware area' in e for e in check_layout(bad)), 'p1 inside the firmware area not caught')
     # 4. FAT32 structure
     p1 = lay['partitions'][0]
     meta, g = make_fat32_meta(p1['start_lba'], p1['sectors'], marker_text(lay))

@@ -19,6 +19,8 @@ Q=/w/boot-chooser.sh
 SHELLS=${SHELLS:-"ksh mksh"}
 T=/tmp/chooser-test
 R=$T/addon/state
+# the autostart hook's start count (/var/rootdata/bb2droid-autostart-hook.count on the phone)
+HC=$T/rootdata/bb2droid-autostart-hook.count
 APPDN=org.bb2droid.bootchooser.testDev_bootchooser0e27d4af
 PASS=0
 FAIL=0
@@ -58,7 +60,7 @@ mk_sums() {
 setup() {
 	CMD=; TMO=
 	rm -rf "$T"
-	mkdir -p "$T/addon/data" "$T/addon/init" "$R" "$T/rundir" "$T/pps" "$T/mock" "$T/sdmnt" "$T/bin" "$T/s" "$T/ch" "$T/apps/$APPDN"
+	mkdir -p "$T/addon/data" "$T/addon/init" "$R" "$T/rundir" "$T/pps" "$T/mock" "$T/sdmnt" "$T/bin" "$T/s" "$T/ch" "$T/apps/$APPDN" "$T/rootdata"
 	chmod 700 "$T/addon" "$T/addon/data" "$T/addon/init" "$R"
 	chmod 755 "$T/rundir"
 	chgrp 950 "$T/apps/$APPDN"
@@ -282,6 +284,7 @@ run_boot() { # shell -> $T/out
 	export BB2DROID_CHOOSER_DISP="$T/pps/display" BB2DROID_CHOOSER_SDDEV="$T/sd0" BB2DROID_CHOOSER_SDMNT="$T/sdmnt" BB2DROID_CHOOSER_PT="$T/bin/pathtrust"
 	export BB2DROID_CHOOSER_WDOG="$T/bin/watchdog" BB2DROID_CHOOSER_SLEEP="$T/bin/fsleep" BB2DROID_CHOOSER_RESETINFO="$T/reset_info"
 	export BB2DROID_CHOOSER_AUTOC="$T/pps/autoc" BB2DROID_CHOOSER_AUTOO="$T/pps/autoo" BB2DROID_CHOOSER_CH="$T/ch" BB2DROID_CHOOSER_APPS="$T/apps" BB2DROID_CHOOSER_APPOWNER=0
+	export BB2DROID_CHOOSER_HOOKC="$HC"
 	export RESP_CHOICE RESP_CHK RESP_WAIT
 	export RESP_LOCK_ON_CHOICE="${RESP_LOCK_ON_CHOICE:-0}"
 	# the phone's sh is the QNX ksh: child calls (serve -> sh boot-chooser.sh go app) must run under the shell being tested too
@@ -1024,6 +1027,68 @@ for SH in $SHELLS; do
 	check "readiness names the battery" "$T/ch/status" "Battery is at 10%"
 	check_not "handoff-loader not called" "$S/calls" "^handoff-loader "
 	teardown
+	fi
+	if want S49; then
+	echo "== $SH S49: autostart hook failsafe, hook-confirm: the start count is deleted only after BB10 ran HOOK_OK_S (virtual clock)"
+	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	echo 2 > "$HC"; echo 3 > "$HC.new"
+	CMD=hook-confirm TMO=20 run_boot $SH
+	check "rc 0" "$T/out" "rc=0"
+	eqv "the clock moved by 600 s before the deletion" 1765000600 "$(val "$S/epoch")"
+	[ ! -e "$HC" ] && [ ! -e "$HC.new" ] && ok "count and its temporary file deleted" || bad "the count is left"
+	check "said with the reason" "$T/out" "start count deleted: BB10 has run 600 s since the boot chain started"
+	check_not "no dialog for it" "$T/mock/req" "msg::show"
+	echo "== $SH S49b: no count: nothing to say"
+	CMD=hook-confirm TMO=20 run_boot $SH
+	check "rc 0" "$T/out" "rc=0"
+	check_not "nothing deleted, nothing said" "$T/out" "start count"
+	echo "== $SH S49c: a link in place of the count: the link goes, the file it points to stays"
+	echo keep > "$T/target"; ln -s "$T/target" "$HC"
+	CMD=hook-confirm TMO=20 run_boot $SH
+	[ ! -e "$HC" ] && [ ! -L "$HC" ] && ok "link deleted" || bad "link left"
+	eqv "target untouched" keep "$(val "$T/target")"
+	check "said" "$T/out" "start count deleted: BB10 has run"
+	echo "== $SH S49c2: a FIFO in place of the count is deleted without being opened (opening it would block)"
+	mkfifo "$HC"
+	CMD=hook-confirm TMO=20 run_boot $SH
+	check "rc 0 (no hang)" "$T/out" "rc=0"
+	[ ! -e "$HC" ] && ok "FIFO deleted" || bad "FIFO left"
+	echo "== $SH S49d: state folder not root-only: the security check stops it, the count stays"
+	echo 1 > "$HC"; chmod 755 "$R"
+	CMD=hook-confirm TMO=20 run_boot $SH
+	chmod 700 "$R"
+	check "security check named" "$T/out" "hook-confirm: security check failed"
+	eqv "count kept" 1 "$(val "$HC")"
+	echo "== $SH S49e: status shows the count, reset deletes it"
+	CMD=status TMO=20 run_boot $SH
+	check "status shows the count" "$T/out" "autostart hook start count: 1 (the hook starts nothing at 3"
+	CMD=reset TMO=20 run_boot $SH
+	[ ! -e "$HC" ] && ok "reset deleted the count" || bad "reset left the count"
+	check "reset says so" "$T/out" "start count deleted: reset by hand"
+	CMD=status TMO=20 run_boot $SH
+	check "status without a count" "$T/out" "autostart hook start count: none"
+	teardown
+
+	fi
+	if want S50; then
+	echo "== $SH S50: autostart hook failsafe, boot flow: the launch deletes the start count, a rehearsal does not"
+	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	echo 2 > "$HC"
+	run_boot $SH
+	check "rehearsal finished" "$T/out" "armed=0: rehearsal finished"
+	eqv "a rehearsal leaves the count (BB10 stays: hook-confirm judges this start)" 2 "$(val "$HC")"
+	teardown
+	setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	echo "armed=1" >> "$R/settings"
+	echo "pass mmucycle1 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" > "$R/steps.log"
+	echo "pass mmucycle5 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" >> "$R/steps.log"
+	echo 1 > "$HC"
+	run_boot $SH
+	check "launch" "$S/calls" "LAUNCHED"
+	[ ! -e "$HC" ] && ok "the launch deleted the count" || bad "count left after the launch"
+	order "deleted before the loader is called" "$T/out" "start count deleted: the boot chooser hands over to Android" "LAUNCH handoff-loader handoff"
+	teardown
+
 	fi
 done
 echo "== result PASS=$PASS FAIL=$FAIL"

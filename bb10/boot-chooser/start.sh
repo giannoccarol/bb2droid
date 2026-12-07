@@ -7,10 +7,16 @@
 # Run by: AutoRoot's btool, at the end of the boot chain (roughly three minutes after QNX starts; later if the phone is
 #   unlocked late), as uid 0, detached, as `/bin/sh <this file>`. Just before that it registers the files listed in
 #   data/trusted (boot-chooser.sh, sha256-file, handoff-loader, pmem-object, tzwdt-state, physmem-read) and this file as trusted.
-# What it does: checks the folder permissions (0700 root) and the off file, rotates state/boot.log, starts the two
-#   processes detached and exits at once.
-#   data/boot-chooser.sh boot   the chooser at boot
-#   data/boot-chooser.sh serve  resident loop waiting for requests from the boot chooser app (blocked in one PPS read while idle)
+# What it does: checks the folder permissions (0700 root), rotates state/boot.log, starts the processes below detached
+#   and exits at once.
+#   data/boot-chooser.sh hook-confirm   the autostart hook's failsafe: if BB10 is still running ten minutes later, this
+#                                       start was a healthy one and the hook's start count is deleted. Started also when
+#                                       the chooser is turned off, because it is about BB10 and the boot chain, not
+#                                       about Android (bb10/autostart-hook/README.md)
+#   then, unless the off file is there:
+#   data/boot-chooser.sh boot           the chooser at boot
+#   data/boot-chooser.sh serve          resident loop waiting for requests from the boot chooser app (blocked in one PPS
+#                                       read while idle)
 #   Exiting at once keeps other add-ons from being held up, should btool wait for each add-on in turn.
 # Off: /var/addons/bb2droid/state/disable (boot-chooser.sh disable). Removal: device-remove.sh.
 
@@ -21,14 +27,14 @@ umask 077
 # test hooks and path overrides are never passed on through the environment
 for v in BB2DROID_CHOOSER_TEST BB2DROID_CHOOSER_PATH BB2DROID_CHOOSER_A BB2DROID_CHOOSER_S BB2DROID_CHOOSER_RUNDIR BB2DROID_CHOOSER_DLG BB2DROID_CHOOSER_NAVC BB2DROID_CHOOSER_NAVST \
 	BB2DROID_CHOOSER_BTN BB2DROID_CHOOSER_BATT BB2DROID_CHOOSER_DISP BB2DROID_CHOOSER_AUTOC BB2DROID_CHOOSER_AUTOO BB2DROID_CHOOSER_CH BB2DROID_CHOOSER_APPS BB2DROID_CHOOSER_APPOWNER \
-	BB2DROID_CHOOSER_SDDEV BB2DROID_CHOOSER_SDMNT BB2DROID_CHOOSER_PT BB2DROID_CHOOSER_WDOG BB2DROID_CHOOSER_SLEEP BB2DROID_CHOOSER_RESETINFO BB2DROID_CHOOSER_URND BB2DROID_CHOOSER_DLGMOCK; do
+	BB2DROID_CHOOSER_SDDEV BB2DROID_CHOOSER_SDMNT BB2DROID_CHOOSER_PT BB2DROID_CHOOSER_WDOG BB2DROID_CHOOSER_SLEEP BB2DROID_CHOOSER_RESETINFO BB2DROID_CHOOSER_URND BB2DROID_CHOOSER_DLGMOCK \
+	BB2DROID_CHOOSER_HOOKC; do
 	unset $v
 done
 
 A=/var/addons/bb2droid
 S=$A/state
 
-[ -f "$S/disable" ] && exit 0
 [ -f "$A/data/boot-chooser.sh" ] || exit 0
 # root of trust: do nothing unless the add-on and state folders are root-only (drwx------)
 for d in "$A" "$A/data" "$A/init" "$S"; do
@@ -42,6 +48,8 @@ if [ -f "$S/boot.log" ]; then
 	[ "$sz" -gt 262144 ] && mv -f "$S/boot.log" "$S/boot.log.1"
 fi
 trap "" HUP
+( sh "$A/data/boot-chooser.sh" hook-confirm >> "$S/boot.log" 2>&1 < /dev/null & )
+[ -f "$S/disable" ] && exit 0
 ( sh "$A/data/boot-chooser.sh" serve >> "$S/boot.log" 2>&1 < /dev/null & )
 ( sh "$A/data/boot-chooser.sh" boot >> "$S/boot.log" 2>&1 < /dev/null & )
 exit 0

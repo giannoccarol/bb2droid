@@ -17,9 +17,11 @@
  * chooser is one of those add-ons. Without the hook that chain only runs after BlackBerry World
  * has been opened by hand.
  *
- * The hook itself runs unprivileged (as the stock app's user) and decides nothing: whether the
- * phone stays in BB10 or hands off to Android is the boot chooser's decision. A failsafe against
- * boot loops is therefore not here; it belongs to whatever installs the hook and the boot chooser.
+ * The hook itself runs unprivileged (as the stock app's user) and decides nothing about Android:
+ * whether the phone stays in BB10 or hands off is the boot chooser's decision. What it does decide
+ * is whether to start the chain at all (failsafe.c): not after three starts in a row that were not
+ * followed by a healthy one, and not while the skip key is held. A boot chain that keeps BB10 from
+ * staying up therefore runs at most three times before BB10 comes up without it.
  */
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -29,6 +31,8 @@
 #include <sys/slog2.h>
 #include <time.h>
 #include <unistd.h>
+
+#include "failsafe.h"
 
 #define REAL "/proc/boot/libslog2.so.1"
 #define LOCK "/tmp/bb2droid-autostart-hook.lock"
@@ -163,6 +167,25 @@ static void wake_appworld_service(void)
     sleep(5); /* let the navigator take the request before this helper exits */
 }
 
+/* The skip key from the stock button object: 1 held, 0 not, -1 the object cannot be read by this user. */
+static int skip_key_down(void *ctx)
+{
+    char object[2048];
+    (void)ctx;
+    int fd = open(FAILSAFE_KEYS, O_RDONLY);
+    if (fd == -1) return -1;
+    ssize_t n = read(fd, object, sizeof(object));
+    close(fd);
+    if (n < 0) return -1;
+    return failsafe_key_in(object, (size_t)n, FAILSAFE_KEY);
+}
+
+static void wait_1s(void *ctx)
+{
+    (void)ctx;
+    sleep(1);
+}
+
 __attribute__((constructor)) static void autostart_hook(void)
 {
     Dl_info self;
@@ -185,7 +208,16 @@ __attribute__((constructor)) static void autostart_hook(void)
     if (child != 0) return;
     if (fork() != 0) _exit(0);
     setsid();
-    sleep(15); /* let the navigator and launcher finish their own boot work */
-    wake_appworld_service();
+    /* The window lets the navigator and launcher finish their own boot work; the failsafe reads the skip key
+     * meanwhile and raises the start count only when it is about to start the chain. */
+    struct failsafe guard = {
+        .count_path = FAILSAFE_COUNT, .limit = FAILSAFE_LIMIT, .window_s = FAILSAFE_WINDOW_S, .uid = getuid(),
+        .key_down = skip_key_down, .wait_1s = wait_1s, .ctx = NULL,
+    };
+    unsigned count = 0;
+    char why[160];
+    enum failsafe_verdict verdict = failsafe_start(&guard, &count, why, sizeof(why));
+    note("failsafe: %s", why);
+    if (verdict == FAILSAFE_START) wake_appworld_service();
     _exit(0);
 }

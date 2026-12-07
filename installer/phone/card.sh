@@ -18,6 +18,9 @@
 #	put <mib> <count> <sha256>
 #	                          standard input -> the card at MiB <mib>, as one sequential stream; then the range is read
 #	                          back and its SHA-256 compared: card-put result=ok ... only when it equals <sha256>
+#	area <sha256>             stage/firmware.area (made on the phone by firmware.sh compose, never sent from the
+#	                          computer) -> the card's firmware area (MiB 1 to 3, outside every partition), then read
+#	                          back: card-area result=ok only when the image and the card both have <sha256>
 #
 # What it is built around
 #   - The only device is /dev/emmc/sd0, the whole card. The name is a constant; no argument can point the script at
@@ -100,6 +103,22 @@ put)
 	cd_h=$(cd_range "$1" "$2")
 	[ "$cd_h" = "$3" ] || fail readback
 	rec "card-put result=ok seek=$1 mib=$2"
+	;;
+area)
+	[ $# = 1 ] && is_hex64 "$1" || fail usage
+	cd_node || fail no-card
+	tool_ok || fail no-tool
+	[ "$(size_of "$FA_IMG")" = $((FA_MIB * MIB)) ] || fail missing
+	[ "$(sha_of "$FA_IMG")" = "$1" ] || fail staged-differs
+	set -- "$1" $(cd_size)
+	is_uint "${3:-}" || fail size
+	[ $((FA_AT + FA_MIB)) -le "$3" ] || fail beyond-card
+	# The area lies outside the BB10 partition, but it is written as everything else is: with that partition unmounted
+	# (the way writes to the card have been seen to work on a phone).
+	cd_unmount || fail mounted
+	dd if="$FA_IMG" of="$CARD" bs=$MIB seek=$FA_AT count=$FA_MIB > /dev/null 2>&1 || fail write
+	[ "$(cd_range $FA_AT $FA_MIB)" = "$1" ] || fail readback
+	rec "card-area result=ok"
 	;;
 *)
 	fail usage

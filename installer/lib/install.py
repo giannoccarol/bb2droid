@@ -19,19 +19,42 @@ in the manifest on the phone. The first step that has to act takes the lock, wri
                table, the BB10 partition and the Android user data stay (--wipe-android-data
                also zeroes the start of the user data, which Android then formats at its next
                start; --wipe-data writes the whole card anew)
-    app        the Boot Chooser app (device-install.sh app)
+    wifi-bt    BB10's own Wi-Fi firmware, Wi-Fi calibration file and Bluetooth patch file, copied
+               on the phone into the card's firmware area (MiB 1 to 3, outside every partition).
+               They are checked against the profile there and never pass through the computer;
+               one that is missing or differs is left out and said
+    app        the Boot Chooser app (device-install.sh app). Not while the phone is locked: the
+               stock app installer answers no install job then, so the run stops and says so
     hook       the autostart hook: an existing file is recorded and left alone; one is placed
-               only with --with-autostart and only where there is none
+               only with --with-autostart and only where there is none (a start count left by an
+               earlier hook is deleted then)
     finish     state=installed; the chooser is turned back on (armed=0, so the first start from
                the app is a rehearsal) and its app service is started; then the chooser's own
                status is asked whether the service runs and the run folder is accepted
 """
+import hashlib
+
 from . import card as cardlib
 from . import profile, release as releaselib, sdcard_import
 from .transport import Refusal, StepFailed
 
 STEP = ('phone/common.sh', 'phone/step.sh')
 PROBE = ('phone/common.sh', 'phone/probe.sh')
+RADIO = ('phone/common.sh', 'phone/firmware.sh')
+AREA = (sdcard_import.sdcard.FIRMWARE_AREA_START, sdcard_import.sdcard.FIRMWARE_AREA_MIB)
+AREA_ZERO_SHA256 = hashlib.sha256(bytes(AREA[1] * cardlib.MIB)).hexdigest()
+LOCKED = ('The phone is locked. Its app installer installs nothing while the phone is locked, so the installation '
+          'stopped before the Boot Chooser app; everything done so far is kept. Unlock the phone, keep it unlocked '
+          'until the installer has finished, and run the same command again: it continues with the app.')
+RESTART = ('The card was written with its BB10 partition unmounted: restart BB10 before the first start of Android. '
+           'If BB10 offers to format the card, decline.')
+# What a file that is not copied means for Android, per slot and state.
+_RADIO_FILES = {'wifi-fw': 'the Wi-Fi firmware (/lib/firmware/bcm/firmware_bcm4334.bin)',
+                'wifi-cal': 'the Wi-Fi calibration file (/lib/firmware/bcm/bcm_cfg_bcm4334_*.ini)',
+                'bt-patch': 'the Bluetooth patch file (/lib/firmware/bluetooth/BCM_BCM4334_R044_Nevada.hcd)'}
+_RADIO_STATES = {'missing': 'is not on the phone',
+                 'differs': 'on the phone is not the one of BB10 10.3.3.3216 that the installer knows',
+                 'unknown': 'could not be chosen: BB10 has no link, or links to more than one, in /var/wlan/'}
 HOOK = ('phone/common.sh', '../bb10/autostart-hook/device-hook.sh')
 DEVICE_INSTALL = '../bb10/boot-chooser/device-install.sh'
 DEV_PHRASE = 'open to anyone with a cable'
@@ -124,6 +147,8 @@ class Installer:
         self.notes = []
         self.acted = []
         self.chooser = None         # what chooser-check answered, when finish ran
+        self.radio = None           # Wi-Fi and Bluetooth files: {slot: state} as the phone answered
+        self.unmounted = False      # this run unmounted the card's BB10 partition
 
     # ---- bookkeeping ----
     def outcome(self, name, result):
@@ -175,8 +200,8 @@ class Installer:
                    % others)
         try:
             self.hook_precheck()
-            for step in (self.step_tools, self.step_firmware, self.step_sticky, self.step_card, self.step_app,
-                         self.step_hook):
+            for step in (self.step_tools, self.step_firmware, self.step_sticky, self.step_card, self.step_radio,
+                         self.step_app, self.step_hook):
                 step()
             if self.begun or self.answers['probe-addon']['mstate'] != 'installed':
                 if self.dry:
@@ -188,6 +213,13 @@ class Installer:
                     self.outcome('finish', 'done')
             else:
                 self.outcome('finish', 'skip')
+        except Refusal as problem:
+            if problem.why == 'phone-locked' and self.notes:
+                ui.say('')
+                ui.say('Done so far:')
+                for note in self.notes:
+                    ui.say('- ' + note)
+            raise
         finally:
             self.unlock()
         self.report()
@@ -346,6 +378,7 @@ class Installer:
         self.begin()
         card.stage()
         self.phone.must(STEP, 'card-begin', *(hashes + (('update',) if keep_table else ())))
+        self.unmounted = True
         card.write(plan, need, keep_table=keep_table)
         self.phone.must(STEP, 'card-done', *(hashes + (release.cert,)))
         self.phone.must(STEP, 'unstage')
@@ -353,14 +386,82 @@ class Installer:
             self.notes.append('The card has a new partition table: restart BB10 before the first start of Android. '
                               'If BB10 offers to format the card, decline.')
         else:
-            self.notes.append('The card was written with its BB10 partition unmounted: restart BB10 before the '
-                              'first start of Android. If BB10 offers to format the card, decline.')
+            self.notes.append(RESTART)
         if not keep_table or data_run in need:
             self.notes.append('The Android user data is blank: the first start of Android formats it, which makes '
                               'that start longer, and ends in the setup wizard.')
         self.outcome('card', 'done')
 
+    # ---- Wi-Fi and Bluetooth files ----
+    def step_radio(self):
+        """BB10's own Wi-Fi and Bluetooth files into the card's firmware area, copied on the phone."""
+        pins = profile.radio_pins()
+        records = self.phone.script(RADIO, 'check', *pins)
+        why = records.failure()
+        if why == 'no-tool' and self.dry:
+            return self.outcome('wifi-bt', 'would-act')
+        if why is not None:
+            raise StepFailed(why, 'The Wi-Fi and Bluetooth files could not be checked on the phone: %s.' % why)
+        self.radio = dict((fields['name'], fields['state']) for fields in records.each('fw-file'))
+        found = records.first('fw-check') or {}
+        recorded = self.phone.must(STEP, 'fw-state').first('fw-manifest') or {}
+        # The image is made only of files that match the profile, so equal headers mean equal images; the card's
+        # area read back now must still be the image written then.
+        if recorded.get('state') == 'written' and recorded.get('header') == found.get('header') \
+                and recorded.get('area') == found.get('area'):
+            return self.outcome('wifi-bt', 'skip')
+        if self.dry:
+            return self.outcome('wifi-bt', 'would-act')
+        self.begin()
+        card = cardlib.Card(self.phone, self.log, self.ui)
+        sd = sdcard_import.sdcard
+        sector = card.first_sector()
+        table = sd.parse_mbr(sector) or []
+        starts = [part['start_lba'] for part in table if part['sectors']]
+        if sector[0x1B8:0x1BC] != sd.DISK_SIGNATURE.to_bytes(4, 'little') or not starts \
+                or min(starts) < (AREA[0] + AREA[1]) * 2048:
+            raise StepFailed('not-bb2droid-card', 'The card does not have the bb2droid layout, so its firmware area '
+                                                  'was not written. Run the command again.')
+        card.stage()
+        composed = self.phone.must(RADIO, 'compose', *pins)
+        self.radio = dict((fields['name'], fields['state']) for fields in composed.each('fw-file'))
+        image = composed.first('fw-compose')
+        self.phone.must(STEP, 'fw-begin', image['header'], image['area'])
+        self.unmounted = True
+        if card.staged('area ' + image['area']).first('card-area') is None:
+            raise StepFailed('readback', 'The firmware area of the card could not be written.')
+        self.phone.must(STEP, 'fw-done', image['header'], image['area'])
+        self.phone.must(STEP, 'unstage')
+        if RESTART not in self.notes and not any('new partition table' in note for note in self.notes):
+            self.notes.append(RESTART)
+        self.outcome('wifi-bt', 'done')
+
+    def radio_notes(self, acted):
+        """What the states of the Wi-Fi and Bluetooth files mean for Android."""
+        states = self.radio or {}
+        if not states:
+            return []
+        lost = [(slot, states.get(slot, 'missing')) for slot in profile.RADIO_SLOTS if states.get(slot) != 'ok']
+        notes = []
+        if acted and not lost:
+            notes.append('Wi-Fi and Bluetooth: BB10\'s own firmware files were copied on the phone into the card\'s '
+                         'firmware area. They did not pass through this computer.')
+        for slot, state in lost:
+            effect = ('Wi-Fi will not work in Android' if slot != 'bt-patch' else
+                      'Bluetooth in Android runs without its patch file, on the chip\'s own firmware (how well that '
+                      'works is not known)')
+            text = '%s: %s %s.' % (effect, _RADIO_FILES[slot], _RADIO_STATES[state])
+            if slot == 'wifi-cal' and state == 'differs':
+                text += (' This phone may be another hardware variant, which needs a calibration file the installer '
+                         'does not know yet; please report it (docs/install.md, "Filing an issue").')
+            notes.append(text)
+        return notes
+
     # ---- app ----
+    def phone_lock(self):
+        """locked, unlocked or unknown: the phone's own lock, which the stock app installer waits for."""
+        return (self.phone.must(STEP, 'phone-lock').first('phone-lock') or {}).get('state', 'unknown')
+
     def step_app(self):
         asset = self.release.assets['boot-chooser.bar']
         identity = '%s:%d' % (asset['sha256'], asset['size'])
@@ -368,19 +469,36 @@ class Installer:
         state = records.first('app').get('state')
         if state == 'current':
             return self.outcome('app', 'skip')
-        if self.dry:
-            return self.outcome('app', 'would-act')
-        self.begin()
         phone = self.phone
         if state == 'unrecorded':
             # an earlier run installed this app and was interrupted before it wrote the record
+            if self.dry:
+                return self.outcome('app', 'would-act')
+            self.begin()
             phone.must(STEP, 'app-record')
             return self.outcome('app', 'done')
+        # The stock app installer answers no install job while the phone is locked (seen on a phone: no result in
+        # 180 s, twice; the same file installed within seconds once the phone was unlocked). Ask before anything is
+        # sent, so that a locked phone ends the run with a clear message and nothing half done.
+        lock = self.phone_lock()
+        if self.dry:
+            if lock == 'locked':
+                self.notes.append('The phone is locked: unlock it before you install, or the installation stops '
+                                  'before the app.')
+            return self.outcome('app', 'would-act')
+        if lock == 'locked':
+            raise Refusal('phone-locked', LOCKED)
+        if lock == 'unknown':
+            self.ui.say('  (whether the phone is locked could not be read; if this step fails, unlock the phone)')
+        self.begin()
         phone.must(STEP, 'stage')
         phone.upload('boot-chooser.bar', self.release.data('boot-chooser.bar'))
         phone.upload('manifest', ('boot-chooser.bar=%s\napp.dname=%s\napp.pkgid=%s\n'
                                   % (identity, asset['dname'], asset['package_id'])).encode('ascii'))
         if not phone.legacy(DEVICE_INSTALL, 'app', 'CHOOSER app OK'):
+            if self.phone_lock() == 'locked':
+                raise StepFailed('phone-locked', 'The phone locked itself while the Boot Chooser app was being '
+                                                 'installed, and its app installer gave no answer. ' + LOCKED)
             raise StepFailed('phone-script', 'Installing the Boot Chooser app failed on the phone (the stock '
                                              'installer accepts an unsigned app only on a phone rooted with '
                                              'AutoRoot). Run the command again with --show-phone-output to see '
@@ -444,8 +562,10 @@ class Installer:
         self.phone.upload('libslog2.so.1', self.release.data('autostart-hook'))
         self.phone.must(HOOK, 'hook-place', self.release.sha256('autostart-hook'))
         self.phone.must(STEP, 'unstage')
-        self.notes.append('The autostart hook was placed. It has no protection of its own against a boot loop: '
-                          'keep automatic start off (the default) until that exists.')
+        self.notes.append('The autostart hook was placed. After three starts of BB10 in a row that did not keep '
+                          'running for ten minutes, it stops starting the boot chooser; holding Volume Down while '
+                          'BB10 comes up skips it once (bb10/autostart-hook/README.md). This failsafe has not yet '
+                          'run on a phone. Leave automatic start of Android off (the default).')
         self.outcome('hook', 'done')
 
     # ---- end ----
@@ -453,13 +573,15 @@ class Installer:
         ui = self.ui
         ui.say('')
         if self.dry:
+            for note in self.radio_notes(False) + self.notes:
+                ui.say('- ' + note)
             ui.say('Dry run: nothing was changed on the phone or the card.')
             return
         if not self.acted:
             ui.say('Nothing to do: release %s (%s) is installed and unchanged.' % (self.release.id, self.release.flavour))
         else:
             ui.say('Installed release %s (%s).' % (self.release.id, self.release.flavour))
-        for note in self.notes:
+        for note in self.radio_notes('wifi-bt' in self.acted) + self.notes:
             ui.say('- ' + note)
         chooser = self.chooser or {}
         if chooser.get('rundir') == 'bad':

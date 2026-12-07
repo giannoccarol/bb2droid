@@ -30,10 +30,15 @@ differs from the computer's:
   sh         the shell under test
   sleep      (fakebin/sleep, also bin/sleep) does not wait: it plays the stock installer service,
              answering job objects under pps/system/installer/upd/current. Like the real one it
-             gives no result for a package_location longer than PATH_LIMIT characters;
-             .fake/installer-fails makes it fail
-The battery object, the stock app folder with dots in its name and the absence of
-/var/rootdata/bb2droid and of /pps/services/power/battery are as seen on a phone.
+             gives no result for a package_location longer than PATH_LIMIT characters, and none
+             for an install job while the phone is locked (isDeviceLocked of
+             pps/services/navigator/state is not notLocked; an uninstall job is answered then);
+             .fake/installer-fails makes it fail; .fake/lock-on-install locks the phone when an
+             install job arrives (the phone locking itself during the app step)
+The battery object, the navigator's state object, the stock app folder with dots in its name, the
+absence of /var/rootdata/bb2droid and of /pps/services/power/battery, and BB10's links in
+/var/wlan/ to the Wi-Fi files it loads are as seen on a phone. The Wi-Fi and Bluetooth files under
+lib/firmware are stand-ins with the real names (radio_files()).
 """
 import hashlib
 import os
@@ -54,6 +59,22 @@ PATH_LIMIT = 48
 BATTERY = ('@status\nBatteryInfo:json:{"BatteryState":"READY","BatteryStatus":{"BatteryPresent":"YES","BatteryId":346,'
            '"StateOfBattery":"OK","StateOfCharge":%d,"StateOfHealth":91}}\n')
 BOOT_TIME = 'Jan 01 00:00:00 UTC 2000'
+NAVIGATOR = '@state\nisDeviceLocked::%s\n'
+# Stand-ins for BB10's Wi-Fi and Bluetooth files: path under the phone's root -> slot (None: not one Android takes).
+# The stock image carries a calibration file per hardware variant; this phone's BB10 links to classicrow_7.
+RADIO_PATHS = {
+    'lib/firmware/bcm/firmware_bcm4334.bin': 'wifi-fw',
+    'lib/firmware/bcm/bcm_cfg_bcm4334_classicrow_7.ini': 'wifi-cal',
+    'lib/firmware/bcm/bcm_cfg_bcm4334_classicna_7.ini': None,
+    'lib/firmware/bcm/firmware-plt_bcm4334.bin': None,
+    'lib/firmware/bcm/wlan_sar_classicrow.cfg': None,
+    'lib/firmware/bluetooth/BCM_BCM4334_R044_Nevada.hcd': 'bt-patch',
+}
+CAL = 'lib/firmware/bcm/bcm_cfg_bcm4334_%s.ini'
+# BB10's links in /var/wlan (the names are made up; only where they point matters)
+WLAN_LINKS = {'bcm_cfg.ini': CAL % 'classicrow_7', 'firmware.bin': 'lib/firmware/bcm/firmware_bcm4334.bin',
+              'firmware-plt.bin': 'lib/firmware/bcm/firmware-plt_bcm4334.bin',
+              'wlan_sar.cfg': 'lib/firmware/bcm/wlan_sar_classicrow.cfg'}
 # The stand-ins are programs of the computer: they find its tools themselves, whatever PATH the phone script has.
 _HOST = 'PATH=/usr/bin:/bin:/usr/sbin:/sbin\n'
 
@@ -169,6 +190,7 @@ _SLEEP = r'''#!@PYTHON@
 import glob, os, shutil, zipfile
 R = '@ROOT@'
 LIMIT = @LIMIT@
+STATE = R + '/pps/services/navigator/state'
 for job in glob.glob(R + '/pps/system/installer/upd/current/job.*'):
     with open(job) as f:
         fields = dict(line.rstrip('\n').split('::', 1) for line in f if '::' in line)
@@ -176,6 +198,16 @@ for job in glob.glob(R + '/pps/system/installer/upd/current/job.*'):
         continue
     if len(fields.get('package_location', '').replace(R, '')) > LIMIT:
         continue        # the stock installer never answers for a long path
+    if fields.get('action') == 'install' and os.path.exists(R + '/.fake/lock-on-install'):
+        with open(STATE, 'w') as f:
+            f.write('@state\nisDeviceLocked::passwordLocked\n')
+    try:
+        with open(STATE) as f:
+            locked = 'isDeviceLocked::notLocked' not in f.read().splitlines()
+    except OSError:
+        locked = False
+    if fields.get('action') == 'install' and locked:
+        continue        # nor for an install job while the phone is locked
     result = 'success'
     if os.path.exists(R + '/.fake/installer-fails'):
         result = 'failure'
@@ -208,6 +240,27 @@ def firmware_profile():
     return {name: (len(data), hashlib.sha256(data).hexdigest()) for name, data in firmware_files().items()}
 
 
+def radio_files():
+    """Stand-ins for BB10's Wi-Fi and Bluetooth files: {path under the phone's root: bytes}. Sizes chosen so that
+    files span several 4 KiB blocks and end inside one."""
+    sizes = {'firmware_bcm4334.bin': 9001, 'bcm_cfg_bcm4334_classicrow_7.ini': 1831,
+             'bcm_cfg_bcm4334_classicna_7.ini': 1790, 'firmware-plt_bcm4334.bin': 7000, 'wlan_sar_classicrow.cfg': 300,
+             'BCM_BCM4334_R044_Nevada.hcd': 5529}
+    return {path: hashlib.shake_256(('radio ' + path).encode()).digest(sizes[os.path.basename(path)])
+            for path in RADIO_PATHS}
+
+
+def radio_profile(variants=('classicrow_7',)):
+    """The installer's profile.RADIO for the stand-ins, with the calibration files of the variants named."""
+    files = radio_files()
+
+    def entry(path, variant='-'):
+        return (variant, len(files[path]), hashlib.sha256(files[path]).hexdigest())
+    return {'wifi-fw': (entry('lib/firmware/bcm/firmware_bcm4334.bin'),),
+            'wifi-cal': tuple(entry(CAL % variant, variant) for variant in variants),
+            'bt-patch': (entry('lib/firmware/bluetooth/BCM_BCM4334_R044_Nevada.hcd'),)}
+
+
 def _write(path, text, mode=0o644):
     with open(path, 'w') as target:
         target.write(text)
@@ -218,8 +271,9 @@ def create(root, shell, card_mib=1536):
     """A rooted Classic with an empty, unpartitioned card and nothing of bb2droid on it."""
     for folder in ('.fake', 'proc/boot', 'bin', 'fakebin', 'var/addons', 'var/rootdata', 'apps',
                    STOCK_APP + '/native', 'pps/services/BattMgr', 'pps/services/power',
-                   'pps/system/installer/upd/current', 'pps/system/navigator', 'dev/emmc',
-                   'accounts/1000/shared/downloads', 'accounts/1000/removable/sdcard', 'tmp', 'base/bin'):
+                   'pps/system/installer/upd/current', 'pps/system/navigator', 'pps/services/navigator', 'dev/emmc',
+                   'accounts/1000/shared/downloads', 'accounts/1000/removable/sdcard', 'tmp', 'base/bin',
+                   'lib/firmware/bcm', 'lib/firmware/bluetooth', 'var/wlan'):
         os.makedirs(os.path.join(root, folder))
     os.chmod(os.path.join(root, 'var/rootdata'), 0o777)
     shell = shutil.which(shell) or shell
@@ -243,6 +297,13 @@ def create(root, shell, card_mib=1536):
             target.write(data)
     _write(os.path.join(root, 'var/rootdata/install.sh'), '# stand-in for the root boot chain\n')
     _write(os.path.join(root, 'pps/services/BattMgr/status'), BATTERY % 80)
+    _write(os.path.join(root, 'pps/services/navigator/state'), NAVIGATOR % 'notLocked')
+    for path, data in radio_files().items():
+        with open(os.path.join(root, path), 'wb') as target:
+            target.write(data)
+    for name, path in WLAN_LINKS.items():
+        os.symlink(os.path.join(root, path), os.path.join(root, 'var/wlan', name))
+    _write(os.path.join(root, 'var/wlan/mhs_defaults.conf'), '# stand-in\n')
     _write(os.path.join(root, '.fake/owners'), '%s 89 950\n' % os.path.join(root, STOCK_APP))
     _write(os.path.join(root, '.fake/trusted'), '')
     _write(os.path.join(root, '.fake/calls'), '')
@@ -351,8 +412,8 @@ def clone(source, target):
 # gone at the next restart of a real phone (trust registrations, mounts, /tmp, the navigator's control object), the
 # secret key (random), the stand-in chooser's call record and the text of the chooser's log.
 _IGNORED = ('.fake/calls', '.fake/trusted', '.fake/mounts', '.fake/fail', '.fake/fail-count', '.fake/noise',
-            '.fake/staged-run.sh', '.fake/owners.new', 'pps/system/navigator/control',
-            'var/addons/bb2droid/state/chooser-calls')
+            '.fake/staged-run.sh', '.fake/owners.new', '.fake/answers', '.fake/record-answers',
+            'pps/system/navigator/control', 'var/addons/bb2droid/state/chooser-calls')
 _IGNORED_FOLDERS = ('proc/boot', 'bin', 'fakebin', 'tmp')
 _CONTENT_IGNORED = ('var/addons/bb2droid/state/marker.key', 'var/addons/bb2droid/state/boot.log')
 

@@ -20,7 +20,7 @@
 #   disable | enable    turn off (state/disable, drop the privileged and physical-memory tools from the trust list,
 #                       stop serve) / turn on
 #   cancel              cancel a wait in progress (this boot stays on BB10)
-#   reset               failure count 0, clear the attempt record
+#   reset               failure count 0, clear the attempt record and the autostart hook's start count
 #   ok                  record the last Android boot as a success (failure count 0)
 #   log [lines]         tail of boot.log (60 lines by default)
 #   go                  take the Android path now, without the chooser (a rehearsal when armed=0).
@@ -28,6 +28,8 @@
 #                       trap "" HUP; ( sh .../boot-chooser.sh go >> /var/addons/bb2droid/state/boot.log 2>&1 < /dev/null & )
 #   serve-restart       restart the app channel (serve): right after installation, after enable
 #   boot | serve        (start.sh only) the boot flow / the resident loop that waits for app requests
+#   hook-confirm        (start.sh only) the autostart hook's failsafe: after HOOK_OK_S seconds of BB10 running, the hook's
+#                       start count is deleted (bb10/autostart-hook/README.md)
 #
 # Boot flow (boot): security check (root-only folders) -> settle_s pause -> verdict on the previous attempt (card markers
 #   count only with the secret token) -> lock state (navigator/state isDeviceLocked: wait while locked; never proceed
@@ -49,7 +51,8 @@
 # Writes to: /var/addons/bb2droid (installed files data/, start-up init/, state state/ - all 0700 root),
 #   /pps/services/bb2droid (app channel), /var/rootdata/bb2droid/chooser-tzwdt.txt (tzwdt-state accepts only that folder; the file
 #   is copied to state/ and deleted at once), the markers on card partition 1 (writes B2DTRY.TXT; deletes B2DOK.TXT,
-#   B2DNEXT.TXT, B2DTRY.TXT). Nothing trusted is kept under the mode-777 /var/rootdata.
+#   B2DNEXT.TXT, B2DTRY.TXT); deletes the autostart hook's start count /var/rootdata/bb2droid-autostart-hook.count.
+#   Nothing trusted is kept under the mode-777 /var/rootdata.
 #   Never writes to the boot areas, OS slots, qcnv or the eMMC. What handoff-loader, pmem-object and physmem-read do is described in
 #   their own READMEs.
 # QNX shell limits: no printf, head, tr, od, xargs, find, grep -o, sed -E, $((0x..)). sleep is /usr/bin/sleep.
@@ -83,6 +86,10 @@ WDOG=/proc/boot/watchdog
 SLEEP=/usr/bin/sleep
 RESETINFO=/tmp/reset_info.txt
 URND=/dev/urandom
+# the autostart hook's start count (written by the hook as the stock app's user, only ever deleted here) and the time
+# BB10 has to keep running after the boot chain reached this add-on for its start to count as healthy
+HOOKC=/var/rootdata/bb2droid-autostart-hook.count
+HOOK_OK_S=600
 TEST=0
 DLGMOCK=
 # Hooks for the host test (host-test.sh) only. The installed copy (called from under /var/addons/) ignores these variables.
@@ -99,7 +106,7 @@ case $0 in
 		CH=${BB2DROID_CHOOSER_CH:-$CH}; PPSW=; PPSNP=; APPS=${BB2DROID_CHOOSER_APPS:-$APPS}; APPOWNER=${BB2DROID_CHOOSER_APPOWNER:-$APPOWNER}
 		SDDEV=${BB2DROID_CHOOSER_SDDEV:-$SDDEV}; SDMNT=${BB2DROID_CHOOSER_SDMNT:-$SDMNT}
 		PT=${BB2DROID_CHOOSER_PT:-$PT}; WDOG=${BB2DROID_CHOOSER_WDOG:-$WDOG}; SLEEP=${BB2DROID_CHOOSER_SLEEP:-$SLEEP}
-		RESETINFO=${BB2DROID_CHOOSER_RESETINFO:-$RESETINFO}; URND=${BB2DROID_CHOOSER_URND:-$URND}
+		RESETINFO=${BB2DROID_CHOOSER_RESETINFO:-$RESETINFO}; URND=${BB2DROID_CHOOSER_URND:-$URND}; HOOKC=${BB2DROID_CHOOSER_HOOKC:-$HOOKC}
 		# dialog mock: sent messages are appended to $DLGMOCK/req; replies are read from $DLGMOCK/resp, which is then deleted
 		DLGMOCK=${BB2DROID_CHOOSER_DLGMOCK:-}
 	fi
@@ -1243,6 +1250,7 @@ prelaunch() {
 
 # The real launch. If it returns, the loader refused or failed (QNX is still alive); on success it never returns.
 launch() {
+	hook_ok "the boot chooser hands over to Android"
 	ATT_LAUNCH=$(epoch)
 	att_stage launch
 	result "launch bundle=$(kv "$SUMS" bundle) pmem=$PMEM_PA park=$PARK_PA"
@@ -1362,6 +1370,34 @@ android_path() {
 		*) abort_android "loader refused or failed: rc=$LRC ${LRES:-}" ;;
 		esac
 	done
+}
+
+# ---------------------------------------------------------------- autostart hook failsafe
+# The autostart hook (bb10/autostart-hook) raises HOOKC before each start of the root boot chain and starts nothing once
+# it holds 3. A start was healthy when BB10 was still running HOOK_OK_S after the chain reached this add-on
+# (hook-confirm, started by start.sh, also when the chooser is turned off), or when the chooser hands over to Android
+# (launch): then the count is deleted. The file is in the mode-777 /var/rootdata and belongs to the stock app's user:
+# here it is only deleted (rm removes a link, not what it points to) and never opened on the way, since another app could
+# put something there whose reading blocks (the launch runs with the PMIC watchdog paused). Only `status`, run by hand,
+# reads the value to show it.
+hook_count() {
+	hc_v=
+	[ -f "$HOOKC" ] && [ ! -L "$HOOKC" ] && hc_v=$(awk 'NR == 1 { print; exit }' "$HOOKC" 2>/dev/null)
+	is_uint "$hc_v" || hc_v=
+	print -r - "$hc_v"
+}
+hook_ok() { # reason
+	if [ -e "$HOOKC" ] || [ -L "$HOOKC" ] || [ -e "$HOOKC.new" ] || [ -L "$HOOKC.new" ]; then
+		rm -f "$HOOKC" "$HOOKC.new"
+		sync
+		say "autostart hook: start count deleted: $1"
+	fi
+	return 0
+}
+do_hook_confirm() {
+	base_ok || { say "hook-confirm: security check failed: $SEC_WHY - the autostart hook's start count stays"; exit 1; }
+	$SLEEP "$HOOK_OK_S"
+	hook_ok "BB10 has run ${HOOK_OK_S} s since the boot chain started"
 }
 
 # ---------------------------------------------------------------- off signal and run lock
@@ -1528,6 +1564,8 @@ do_status() {
 	say "config: default=$DEFAULT auto=$AUTO_CFG boot_dialog=$BOOT_DIALOG countdown=$COUNTDOWN skip_key=$SKIPKEY armed=$ARMED pmem=$PMEM_PA park=$PARK_PA"
 	say "config: max_fails=$MAX_FAILS quick_fail_s=$QUICK_FAIL_S selftest=$SELFTEST min_left_export=$MIN_LEFT_EXPORT launch_min_left=$LAUNCH_MIN_LEFT tz_cycles=$TZ_CYCLES settle_s=$SETTLE_S unlock_wait_s=$UNLOCK_WAIT_S countdown_update=$COUNTDOWN_UPDATE"
 	say "fails=$(get_fails) last: $(cat "$S/last" 2>/dev/null)"
+	ds_h=$(hook_count)
+	say "autostart hook start count: ${ds_h:-none} (the hook starts nothing at 3; deleted after a healthy start)"
 	[ -f "$S/attempt" ] && say "attempt (in progress or previous): $(awk 'index($0, "nonce=") != 1 { printf "%s ", $0 }' "$S/attempt")"
 	[ -f "$S/attempt.prev" ] && say "attempt.prev: $(awk 'index($0, "nonce=") != 1 { printf "%s ", $0 }' "$S/attempt.prev")"
 	if tools_ok; then say "tools: sha256 and trust OK (handoff-loader cksum $CPUSUM)"; else say "tools: $TOOLS_WHY"; fi
@@ -1624,7 +1662,7 @@ do_disable() {
 	alive "$S/serve.pid" && kill "$(pid_of "$S/serve.pid")" 2>/dev/null
 	rm -f "$S/serve.pid"
 	sync
-	say "disable: nothing runs from the next boot on. The trust list holds only boot-chooser.sh (the four tools and sha256-file are not registered at the next boot). A flow in progress is cancelled too"
+	say "disable: neither the boot flow nor the app service runs from the next boot on (only the autostart hook's ten-minute check does). The trust list holds only boot-chooser.sh (the four tools and sha256-file are not registered at the next boot). A flow in progress is cancelled too"
 }
 do_enable() {
 	rm -f "$S/disable"
@@ -1825,6 +1863,7 @@ BOOT=$(boot_of); [ -n "$BOOT" ] || BOOT=unknown
 case $cmd in
 boot) do_boot ;;
 serve) do_serve ;;
+hook-confirm) do_hook_confirm ;;
 go) do_go "$@" ;;
 status) do_status ;;
 probe) do_probe ;;
@@ -1842,7 +1881,7 @@ serve-restart)
 	( sh "$SELF" serve >> "$S/boot.log" 2>&1 < /dev/null 6<&- & )
 	say "serve restarted (look for the '==== boot-chooser serve' line in boot.log)" ;;
 cancel) : > "$S/cancel"; sync; say "cancel request left (a wait in progress sees it within 1 s)" ;;
-reset) put_fails 0; rm -f "$S/attempt"; sync; say "fails=0, attempt deleted" ;;
+reset) put_fails 0; rm -f "$S/attempt"; sync; hook_ok "reset by hand"; say "fails=0, attempt deleted" ;;
 ok) put_fails 0; rm -f "$S/attempt"; result "android-ok (manual)"; say "fails=0" ;;
 log) n=${1:-60}; is_uint "$n" || n=60; [ -f "$S/boot.log" ] && awk -v n="$n" '{ l[NR % n] = $0 } END { for (i = NR - n + 1; i <= NR; i++) if (i > 0) print l[i % n] }' "$S/boot.log" ;;
 *) say "unknown command $cmd (status probe dialog-test wait-test toast-test wake-test set disable enable serve-restart cancel reset ok log go)"; exit 1 ;;

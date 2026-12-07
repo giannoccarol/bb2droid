@@ -35,6 +35,13 @@
 #	                          on it is kept), state=updating (the partition table and the BB10 partition are kept,
 #	                          also by a run that continues; system and vendor are being replaced, and the start of
 #	                          the user data is zeroed only by a run that was asked to), state=written
+#	fw-state                  read-only: the manifest's firmware record (fw-manifest state=writing|written|none ...)
+#	fw-begin <header> <area> / fw-done <header> <area>
+#	                          the manifest's firmware record: state=writing (the card's firmware area is being given
+#	                          the image of hash <area>, made on the phone by firmware.sh for the header <header>),
+#	                          state=written (card.sh read it back)
+#	phone-lock                read-only: phone-lock state=unlocked|locked|unknown. The stock app installer answers no
+#	                          install job while the phone is locked (seen on a phone), so the app step asks first
 #	finish                    turn the chooser back on if the installer turned it off, state=installed; then start
 #	                          the chooser's app service, which otherwise starts only at the next start of BB10
 #	chooser-check             read-only, after finish: what the chooser's own `status` says about its app service
@@ -43,6 +50,8 @@
 #	manifest-check            is the manifest one this installer wrote (every line, every path)
 #	un-begin                  state=removing; cancel a running flow and turn the chooser off
 #	un-sticky                 clear the sticky bit only if the manifest says the installer set it
+#	fw-drop                   take the firmware record out of the manifest (after the area was cleared, or when the
+#	                          card is not there to clear)
 #	un-dirs                   delete the folders outside the add-on that the manifest says did not exist before
 #	un-final                  delete /var/addons/bb2droid (the manifest goes last, with it)
 #	un-empty                  remove an add-on folder that holds nothing (an interrupted run left it); never one
@@ -108,6 +117,12 @@ manifest_ok() {
 			if (NF != 6 || $2 != "-" || (s != "writing" && s != "updating" && s != "written")) ok = 0
 			for (n = 4; n <= 6; n++) { v = substr($n, index($n, "=") + 1); if (length(v) != 64 || v ~ /[^0-9a-f]/) ok = 0 }
 			if (f["mbr"] == "" || f["system"] == "" || f["vendor"] == "") ok = 0
+			next }
+		$1 == "firmware" {
+			s = f["state"]
+			if (NF != 5 || $2 != "-" || (s != "writing" && s != "written")) ok = 0
+			for (n = 4; n <= 5; n++) { v = substr($n, index($n, "=") + 1); if (length(v) != 64 || v ~ /[^0-9a-f]/) ok = 0 }
+			if (f["header"] == "" || f["area"] == "") ok = 0
 			next }
 		{ ok = 0 }
 		END { exit ok ? 0 : 1 }' "$MAN"
@@ -339,6 +354,36 @@ card-begin | card-done)
 	sync
 	rec "$STEP result=ok"
 	;;
+fw-state)
+	st_r=
+	[ -f "$MAN" ] && manifest_ok && st_r=$(man_rec firmware)
+	if [ -n "$st_r" ]; then
+		rec "fw-manifest state=$(man_field "$st_r" state) header=$(man_field "$st_r" header) area=$(man_field "$st_r" area)"
+	else
+		rec "fw-manifest state=none"
+	fi
+	;;
+fw-begin | fw-done)
+	need_manifest
+	is_hex64 "${1:-}" && is_hex64 "${2:-}" || fail usage
+	if [ "$STEP" = fw-begin ]; then st_s=writing; else st_s=written; fi
+	man_put firmware - "state=$st_s" "header=$1" "area=$2"
+	sync
+	rec "$STEP result=ok"
+	;;
+fw-drop)
+	need_manifest
+	man_drop firmware
+	sync
+	rec "fw-drop result=ok"
+	;;
+phone-lock)
+	# isDeviceLocked of the navigator's state object (seen on a phone: notLocked, passwordLocked). Nothing else of the
+	# object is read or printed.
+	st_v=$(awk '{ i = index($0, ":"); if (i == 0 || substr($0, 1, i - 1) != "isDeviceLocked") next; r = substr($0, i + 1); j = index(r, ":"); print substr(r, j + 1); exit }' /pps/services/navigator/state 2> /dev/null)
+	case $st_v in notLocked) st_s=unlocked ;; "") st_s=unknown ;; *) st_s=locked ;; esac
+	rec "phone-lock result=ok state=$st_s"
+	;;
 finish)
 	need_manifest
 	st_r=$(man_rec disable)
@@ -440,7 +485,8 @@ leftovers)
 	for st_d in /apps/org.bb2droid.bootchooser.*; do [ -e "$st_d" ] && st_n=1; done
 	rec "leftover name=app present=$st_n"
 	st_n=0
-	for st_d in /apps/sys.smartcardnfcdriver.*/native/lib/libslog2.so.1; do [ -e "$st_d" ] && st_n=1; done
+	# the hook, or the start count it keeps (bb10/autostart-hook/README.md)
+	for st_d in /apps/sys.smartcardnfcdriver.*/native/lib/libslog2.so.1 "$RD/bb2droid-autostart-hook.count"; do [ -e "$st_d" ] && st_n=1; done
 	rec "leftover name=hook present=$st_n"
 	case $(perm_of "$RD") in d????????[tT]" "*) rec "leftover name=sticky present=1" ;; *) rec "leftover name=sticky present=0" ;; esac
 	rec "leftovers result=ok"
