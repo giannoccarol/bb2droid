@@ -27,6 +27,7 @@ is for a scheduled run, not for gating a change.
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -167,16 +168,22 @@ def main():
     opener.addheaders = [('User-Agent', 'Mozilla/5.0 (compatible; link-check)')]
     for url, where in sorted(urls.items()):
         status = None
-        for method in ('HEAD', 'GET'):
+        # HEAD, then GET; a connection-level error gets one more GET after a pause (some hosts
+        # time out or refuse the hosted runners now and then). The reason is reported.
+        for method in ('HEAD', 'GET', 'GET'):
+            if method == 'GET' and status is not None and not isinstance(status, int):
+                time.sleep(5)
             try:
                 request = urllib.request.Request(url, method=method)
                 with opener.open(request, timeout=30) as response:
                     status = response.status
             except urllib.error.HTTPError as error:
                 status = error.code
-            except (urllib.error.URLError, OSError, ValueError) as error:
-                status = type(error).__name__
-            if isinstance(status, int) and status < 400:
+            except urllib.error.URLError as error:
+                status = 'URLError (%s)' % (getattr(error, 'reason', error),)
+            except (OSError, ValueError) as error:
+                status = '%s (%s)' % (type(error).__name__, error)
+            if isinstance(status, int) and (status < 400 or method == 'GET'):
                 break
         if not (isinstance(status, int) and status < 400):
             result.fail('%s: %s -> %s' % (where, url, status))
