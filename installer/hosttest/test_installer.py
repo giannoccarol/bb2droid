@@ -1487,7 +1487,10 @@ class Sources(Case):
             both = self.text(self.SCRIPTS[0]) + self.text(relative)
             done = subprocess.run([SHELL, '-n', '/dev/stdin'], input=both.encode(), stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT)
-            self.assertEqual((done.returncode, done.stdout), (0, b''), relative)
+            # ksh93 -n also prints style warnings ("... is slower than ((...))"); the Linux runner's
+            # ksh93 prints some the macOS one does not. Only errors count: the phone's shell is not ksh93.
+            errors = [line for line in done.stdout.splitlines() if b': warning: ' not in line]
+            self.assertEqual((done.returncode, errors), (0, []), relative)
 
     def absent_in(self, text, strict=False):
         """(line, what) for every use of something the phone does not have."""
