@@ -301,7 +301,7 @@ firmware-import)
 	umask 022
 	# (The first line is compared by grep, not in a command substitution: a blank area is zero bytes.)
 	if ! dd if="$disk" of="$area" bs=1048576 skip=1 count=3 2>/dev/null ||
-	   ! head -c 4096 "$area" | head -n 1 | grep -q -a -x -F "bb2droid-firmware-area 1"; then
+	   ! head -c 4096 "$area" 2>/dev/null | head -n 1 | grep -q -a -x -F "bb2droid-firmware-area 1"; then
 		say "no firmware area on the card"
 		rm -f "$area"
 	fi
@@ -329,12 +329,12 @@ firmware-import)
 		# Offsets are multiples of 4096 inside the area, sizes at least 1 byte; no leading zeros (a shell would
 		# read them as octal).
 		[ -f "$area" ] &&
-			line=$(head -c 4096 "$area" | grep -a -E "^$slot [1-9][0-9]{3,6} [1-9][0-9]{0,6} [0-9a-f]{64}\$" | head -n 1)
+			line=$(head -c 4096 "$area" 2>/dev/null | grep -a -E "^$slot [1-9][0-9]{3,6} [1-9][0-9]{0,6} [0-9a-f]{64}\$" | head -n 1)
 		if [ -n "$line" ]; then
 			set -- $line
 			state=differs
 			if [ $(($2 % 4096)) = 0 ] && [ $(($2 + $3)) -le 3145728 ]; then
-				tail -c +$(($2 + 1)) "$area" | head -c "$3" > "$part"
+				tail -c +$(($2 + 1)) "$area" 2>/dev/null | head -c "$3" > "$part"
 				sum=$(sha256sum "$part" | cut -d' ' -f1)
 				pinned "$slot" "$sum" "$3" && place "$slot" "$part" && state=ok
 			fi
