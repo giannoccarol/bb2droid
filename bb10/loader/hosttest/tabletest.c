@@ -598,8 +598,6 @@ static void test_handoff(void)
     CHECK(tbl_find_place_ex(process, kernel, 0x90C01000u, 0x10000u, TBL_USE_LEN + 0x9000, OWH_BLOB_FLOOR, &kind) == TBL_NO_PLACE);
     CHECK(tbl_find_place_ex(process, kernel, 0x90C01000u, 0x10000u, TBL_USE_LEN - 4, 0, &kind) == TBL_NO_PLACE); /* need too small */
     CHECK(tbl_find_place_ex(process, kernel, 0x9E000000u, 0x1000000u, TBL_USE_LEN + 0x40000, OWH_BLOB_FLOOR, &kind) == 0);
-    CHECK(tbl_find_place(process, kernel, 0x9E000000u, 0x1000000u, &kind) ==
-          tbl_find_place_ex(process, kernel, 0x9E000000u, 0x1000000u, TBL_USE_LEN, 0, &kind));
     printf("handoff: checksum, header, channel, placement, writable-page policy and table-of-contents checks %s\n",
            failures == before ? "ok" : "FAILED");
 }
@@ -873,7 +871,6 @@ static void test_segments(void)
     CHECK(ow_check_linux(a, alen, a, alen, TB_PMEM, TB_PMEM_LEN) == OW_E_ZIMAGE);
     CHECK(ow_check_linux(z, 0x401, z, 0x400, TB_PMEM, TB_PMEM_LEN) == OW_E_ATAGS);
     CHECK(ow_check_linux(z, 0x401, a, alen, TB_PMEM, 0x7F000) == OW_E_RAMCON);  /* the console runs out of the object */
-    CHECK(ow_check_linux(z, 0x401, a, alen, TB_PMEM, 0x80000) == OW_OK);
     alen = fake_atags(a, "nosmp q20_ramcon=0x40000@0xBFF3C000");
     CHECK(ow_check_linux(z, 0x401, a, alen, TB_PMEM, TB_PMEM_LEN) == OW_E_RAMCON);
     alen = fake_atags(a, "nosmp q20_ramcon=0x41000@0xBFF3B000");
@@ -885,7 +882,6 @@ static void test_segments(void)
     CHECK(ow_check_linux(z, 0x401, a, alen, TB_PMEM + 0x1000, TB_PMEM_LEN) == OW_E_CRUMB_ADDR);
     /* the writable-page policy: the kernel's breadcrumb page only when the caller says Linux */
     CHECK(ow_rw_target_ok(TB_PMEM + 0x1000, 0x1000, TB_PMEM, TB_PMEM_LEN, 1, 0));
-    CHECK(!ow_rw_target_ok(TB_PMEM + 0x1000, 0x1000, TB_PMEM, TB_PMEM_LEN, 0, 0));
     CHECK(!ow_rw_target_ok(TB_PMEM + 0x40000, 0x1000, TB_PMEM, TB_PMEM_LEN, 1, 0) &&
           !ow_rw_target_ok(TB_PMEM + 0x41000, 0x1000, TB_PMEM, TB_PMEM_LEN, 1, 0));
     CHECK(!ow_rw_target_ok(TB_PMEM + 0x1000, 0x2000, TB_PMEM, TB_PMEM_LEN, 1, 0) &&

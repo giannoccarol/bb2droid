@@ -929,7 +929,7 @@ def selftest():
               get(blob, D["H_SEG"] + 8) == segment_sum(zimage) and get(blob, D["H_ENTRY_R1"]) == 4960 and
               get(blob, D["H_ENTRY_R2"]) == 0x90000100, "%s/kernel: segment table and registers" % label)
         check("policy        ok" in describe(blob), "%s/kernel: policy check accepts it" % label)
-        check(segment_sum(b"\x01\x02\x03\x04\x05") == ((rol1(0x04030201) + 5) & 0xFFFFFFFF), "%s: tail padding of the segment sum" % label)
+    check(segment_sum(b"\x01\x02\x03\x04\x05") == ((rol1(0x04030201) + 5) & 0xFFFFFFFF), "tail padding of the segment sum")
 
     # ---- TrustZone pet: presets hold-tzpet and hold-tzpet-long on a version 2 template
     place = dict(pmem_base=0xBFEFB000, words_pa=0xBFEFB000, words_len=0x1000, log_pa=0xBFEFD000, log_len=0x3E000)

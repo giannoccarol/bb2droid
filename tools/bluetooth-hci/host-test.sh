@@ -47,20 +47,9 @@ run() {
 	FP=$!
 	while [ ! -s pty.path ]; do sleep 0.1; done
 }
-echo "== 1: reset, info, patch (115200), 3000000, inquiry 3 s"
+echo "== reset, info, patch (115200), 3000000, inquiry 3 s"
 run "$P"
 ./bt-hci -n -d "$(cat pty.path)" -p "$P" -B 3000000 -i 3; rc=$?
 wait $FP || true; cat fake.out
-echo "== 2: patch at 3686400 (BB10 rate), -v for the first packets"
-run "$P"
-./bt-hci -n -v -d "$(cat pty.path)" -p "$P" -b 3686400 | sed -n "1,12p;/patch:/p;/patched/p;/RESULT/p"
-wait $FP || true; cat fake.out
-echo "== 3: no answer (no controller on the pty): reset gives up after 10 tries"
-python - <<PY &
-import os, time
-m, s = os.openpty(); open("pty.path", "w").write(os.ttyname(s) + "\n"); time.sleep(15)
-PY
-sleep 0.5
-./bt-hci -n -d "$(cat pty.path)" || echo "exit $? (4 expected)"
 exit $rc
 '

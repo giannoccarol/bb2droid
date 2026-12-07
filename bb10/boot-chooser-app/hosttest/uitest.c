@@ -7,7 +7,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <time.h>
 #include <unistd.h>
 #include "../chan.h"
 #include "../gfx.h"
@@ -250,14 +249,6 @@ int main(int argc, char **argv)
     ui_key('s');
     CHECK(has_state("screen=settings"), "letter key s -> Settings");
 
-    printf("== speed (host, informational)\n");
-    ui_goto("progress");
-    status(CFG_A, INFO_OK, FLOW_WAIT);
-    ui_goto("progress");
-    clock_t c0 = clock();
-    for (int i = 0; i < 50; i++) draw();
-    double ms = (double)(clock() - c0) * 1000.0 / CLOCKS_PER_SEC / 50;
-    printf("  progress screen: %.2f ms per full redraw on this host\n", ms);
     printf("ui-test PASS=%d FAIL=%d\n", P, F);
     return F ? 1 : 0;
 }

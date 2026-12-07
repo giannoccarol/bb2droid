@@ -112,13 +112,12 @@ A newly installed tool build has not run on that phone before: keep `armed=0` un
 sh bb10/boot-chooser/host-test.sh
 ```
 
-No phone is involved. It needs a C compiler, `/bin/ksh`, Docker and network access (the `alpine` container installs
+No phone is involved. It needs a C compiler, Docker and network access (the `alpine` container installs
 `loksh`, `mksh` and `procps`). It runs:
 
 - `hosttest/sum-test.sh`: `sha256-file.c` built for the host, compared with `shasum -a 256`;
-- a syntax check of `boot-chooser.sh`;
 - `hosttest/install-test.sh`: `device-install.sh` with the phone's paths inside the container, once per shell;
-- `hosttest/run.sh`: `boot-chooser.sh` in a fake phone tree (dialogs, PPS objects, tools, card and clock are stand-ins),
+- `hosttest/run.sh`: a syntax check of the scripts, then `boot-chooser.sh` in a fake phone tree (dialogs, PPS objects, tools, card and clock are stand-ins),
   once per shell.
 
 Success is `FAIL=0` on every summary line and exit code 0. `SHELLS=ksh ONLY="S40 S42" SHOW=1` narrows the run and

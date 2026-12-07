@@ -71,7 +71,7 @@ These need more:
 |---|---|---|
 | `BB2DROID_EMU_PYTHON=<python> bb10/payload/hosttest/run.sh` | the payload under a CPU emulator | a built payload (`bb10/payload/build.sh`), Python with the `unicorn` package |
 | `BB2DROID_EMU_PYTHON=<python> bb10/loader/hosttest/run.sh` | the loader's checks, its privileged sections and the handoff sequence | a built payload and loader, Python with `unicorn` |
-| `sh bb10/boot-chooser/host-test.sh` | the boot chooser and its installer in a fake phone tree | `/bin/ksh`, Docker, network access |
+| `sh bb10/boot-chooser/host-test.sh` | the boot chooser and its installer in a fake phone tree | Docker, network access |
 | `sh bb10/boot-chooser-app/hosttest.sh` | the app's screens, input and package format | a C compiler, Python with Pillow, the DejaVu fonts in `local/dejavu` |
 | `bb10/physmem-read/hosttest/build-and-run.sh` | the register reader | Docker (`bb2droid-bb10-build` image) |
 | `bb10/preserved-memory/hosttest/build-and-run.sh` | the preserved-memory tool | Docker (`bb2droid-bb10-build` image) |
@@ -112,7 +112,7 @@ earlier one failed, and the job ends with a list of its steps, their results and
 | `meta` | the checks of the tree listed below | always | Python 3, ShellCheck |
 | `host-tests` | the selftests and host tests of "Before you send a change" that need only Python and a C compiler | always | Python 3, a C compiler, `ksh` |
 | `bb10-host` | the payload build with its static checks and its emulator test; the loader's table and flow tests; the preserved-memory, register reader and boot chooser app host tests | when `bb10/`, a `devices/*/bb10/` folder or `kernel/msm8960/tz-proto-test.*` changed | Docker; Linux x86_64 for the NDK download, or NDK r23c in `local/android-ndk-r23c` |
-| `chooser` | `bb10/boot-chooser/host-test.sh` | when `bb10/boot-chooser/` changed | Docker, network access, `/bin/ksh` |
+| `chooser` | `bb10/boot-chooser/host-test.sh` | when `bb10/boot-chooser/` changed | Docker, network access |
 | `kernel-series` | applies `kernel/msm8960/patches/` to the pinned base commit and compares the tree with `kernel/msm8960/series.tree` | when `kernel/` changed | git, network access for the first run (130 MB) |
 | `kernel-build` | builds `q20_defconfig` and `q20_android_defconfig`, runs `check-image.py` and `check-android-config.py` on them and the Bluetooth tool's host test | weekly and on request | Docker, network access |
 | `links-external` | fetches every `http(s)` link of the Markdown files | weekly and on request | network access |

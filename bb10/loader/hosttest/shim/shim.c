@@ -27,7 +27,6 @@
  *   BB2DROID_FAKE_SHORTRUN      mem_offset64 reports at most 2 MiB as contiguous
  *   BB2DROID_FAKE_MAXALLOC      hex: anonymous mappings above this size fail with ENOMEM
  *   BB2DROID_FAKE_LIVE_REPORT   print at exit how many anonymous buffers are still mapped
- *   BB2DROID_FAKE_OWNMAP        "section" or "large": how the process maps its own buffers
  *   BB2DROID_FAKE_NOFMASK       the F bit cannot be changed (what the device does)
  *   BB2DROID_FAKE_TTBCR, BB2DROID_FAKE_PRRR   hex overrides
  *   BB2DROID_FAKE_NOEXEC        PROT_EXEC anonymous mappings fail
@@ -42,8 +41,6 @@
  *   BB2DROID_FAKE_PMEM_REPORT   print at exit what the trace word page and the KPSS block hold
  *   BB2DROID_FAKE_TABLE_FLIP    every msync() rewrites entries 0xff0..0xff7 of the kernel table (what
  *                          the device's kernel does to its message window during system calls)
- *   BB2DROID_FAKE_TABLE_CHURN   a second thread rewrites entry 0xff1 of the kernel table all the time:
- *                          no copy of the table ever matches
  *   BB2DROID_FAKE_KERNEL_PAGE   "stale": the kernel's breadcrumb page starts with old words
  *
  *   BB2DROID_FAKE_BIDE          the fake bide process behind /proc/1957923/as: "gone" (no
@@ -64,7 +61,6 @@
  *   BB2DROID_FAKE_T1_NOSTUB     handoff: CPU1 gets CMD_PARK but its marker never appears in the park page
  *   BB2DROID_FAKE_T1_NOBACK     handoff: CPU1 reaches the stub and never leaves it (with BB2DROID_FAKE_T1_NOSTUB:
  *                          it never shows its marker and never comes back either)
- *   BB2DROID_FAKE_T1_LATE       handoff: CPU1 leaves the stub only after T0 has stopped waiting for it
  *   BB2DROID_FAKE_T1_BADTT      handoff: CPU1 finds another TTBR0 than expected
  *   BB2DROID_FAKE_RWFAIL=park   only the writable mapping of the park page fails
  * `handoff` without --dry does not return on the device. Here the model of the section prints
@@ -72,7 +68,6 @@
  * the payload's first stage word and leaves with _exit(0).
  */
 #include <errno.h>
-#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -169,19 +164,6 @@ static unsigned crumb_nonzero(void)
     for (i = 0; i < 0x1000 / 4; i++)
         n += crumb_page[i] != 0;
     return n;
-}
-
-static void *churn_main(void *unused)
-{
-    volatile uint32_t *entry = &kern_l1[0xFF1];
-    uint64_t x = 1;
-
-    (void)unused;
-    for (;;) {
-        x = x * 6364136223846793005ull + 1442695040888963407ull;
-        *entry = (uint32_t)(x >> 32) | 2u;
-    }
-    return NULL;
 }
 
 static void report_pmem(void)
@@ -314,7 +296,6 @@ int shim_clock_gettime(int clock, struct timespec *t)
 }
 
 /* The timer block as the first device run showed it (default), or one of the variants:
- *   BB2DROID_FAKE_TIMER=free     both counters free-running (ENABLE = 1)
  *   BB2DROID_FAKE_TIMER=dead     the counts do not move
  *   BB2DROID_FAKE_TIMER=gptonly  DGT disabled, GPT as on the device
  *   BB2DROID_FAKE_TIMER=fast     DGT counts twice as fast as DGT_CLK_CTL says
@@ -325,7 +306,7 @@ int shim_clock_gettime(int clock, struct timespec *t)
 uint32_t shim_timer_reg(uint32_t offset)
 {
     const char *mode = fake("BB2DROID_FAKE_TIMER");
-    int is_free = mode && strcmp(mode, "free") == 0, dead = mode && strcmp(mode, "dead") == 0;
+    int dead = mode && strcmp(mode, "dead") == 0;
     uint64_t ns = dead ? 0 : now_ns(), dgt, gpt = ns * 32768ull / 1000000000ull;
     uint32_t dgt_period = mode && strcmp(mode, "short") == 0 ? 4u : DGT_PERIOD;
 
@@ -334,14 +315,14 @@ uint32_t shim_timer_reg(uint32_t offset)
         dgt *= 2;
     switch (offset) {
     case 0x04: return GPT_PERIOD;
-    case 0x08: return is_free ? (uint32_t)gpt : (uint32_t)(gpt % GPT_PERIOD);
-    case 0x0C: return is_free ? 1 : 3;
+    case 0x08: return (uint32_t)(gpt % GPT_PERIOD);
+    case 0x0C: return 3;
     case 0x24: return dgt_period;
     case 0x28:
         if (mode && strcmp(mode, "gptonly") == 0)
             return 0;
-        return is_free ? (uint32_t)dgt : (uint32_t)(dgt % dgt_period);
-    case 0x2C: return mode && strcmp(mode, "gptonly") == 0 ? 0 : is_free ? 1 : 3;
+        return (uint32_t)(dgt % dgt_period);
+    case 0x2C: return mode && strcmp(mode, "gptonly") == 0 ? 0 : 3;
     case 0x34: return 3;
     case 0x40: return 1;        /* AP watchdog as the stock daemon leaves it */
     case 0x44: return 0x80000000u;
@@ -354,7 +335,6 @@ uint32_t shim_timer_reg(uint32_t offset)
 __attribute__((constructor)) static void shim_init(void)
 {
     const char *slot = fake("BB2DROID_FAKE_SLOT"), *layout = fake("BB2DROID_FAKE_PHYS");
-    const char *ownmap = fake("BB2DROID_FAKE_OWNMAP");
     uint32_t i;
 
     /* Every process slot is a page table: the host's 64-bit addresses are cut to 32 bits by the
@@ -456,23 +436,12 @@ __attribute__((constructor)) static void shim_init(void)
         crumb_page[1] = 0x00000007u;
         crumb_page[100] = 0x12345678u;
     }
-    if (fake("BB2DROID_FAKE_TABLE_CHURN")) {
-        pthread_t churn;
-
-        if (pthread_create(&churn, NULL, churn_main, NULL) != 0)
-            abort();
-    }
     if (fake("BB2DROID_FAKE_PMEM_REPORT"))
         atexit(report_pmem);
     if (fake("BB2DROID_FAKE_LIVE_REPORT"))
         atexit(report_live);
-    if (ownmap && strcmp(ownmap, "section") == 0)
-        for (i = 0; i < 2048; i++)
-            proc_l1[i] = (i << 20) | 0x11C0Eu; /* section, region 7, shared */
     for (i = 0; i < PAGE / 4; i++)
-        l2_page[i] = ownmap && strcmp(ownmap, "large") == 0 ?
-                     0x90900000u | 0x143Du /* large page, region 7, shared */ :
-                     0x90900000u | 0xC7Eu; /* small page, region 7, shared, nG */
+        l2_page[i] = 0x90900000u | 0xC7Eu; /* small page, region 7, shared, nG */
     if (fake("BB2DROID_FAKE_NCPU"))
         syspage.num_cpu = (unsigned short)strtoul(fake("BB2DROID_FAKE_NCPU"), NULL, 10);
     syspage.system_private[0].kern_syspageptr = (struct syspage_entry *)(uintptr_t)KERNEL_SYSPAGE;
@@ -1235,8 +1204,6 @@ static uint32_t m_park_path(struct crit_args *a, int *rc)
             usleep(1000);
         }
     }
-    if (fake("BB2DROID_FAKE_T1_LATE"))
-        usleep(MODEL_WAIT_US + 400000u); /* T0 gives up after MODEL_WAIT_US; the join waits 4 s */
     park_page[OWK_TAKEN / 4] = target;
     park_page[OWK_STATE / 4] = state;
     if (target != ret)

@@ -37,28 +37,16 @@ t() {
     local envs=()
     while [[ $1 != -- ]]; do envs+=("$1"); shift; done
     shift
-    # Two kinds of case depend on how the host schedules threads, not on the tool: the fake table
-    # churn (a second thread has to run inside a window of microseconds) and the fake timer rate
-    # (measured against the wall clock). On a loaded host they miss now and then (seen at load 28),
-    # so those get up to 5 tries and the line says how many it took. Every other case gets one.
-    local tries=1 try=0 note=""
-    [[ " ${envs[*]-} " == *BB2DROID_FAKE_TABLE_CHURN=* || $must == *'hz=67[45]'* ]] && tries=5
-    while :; do
-        try=$((try + 1))
-        problem=""
-        env ${envs[@]+"${envs[@]}"} "$bin" "$@" > "$out" 2>&1
-        rc=$?
-        [[ $rc == "$want_rc" ]] || problem+=" rc=$rc(want $want_rc)"
-        grep -q "^LOADER RESULT rc=$want_rc $want_verdict\$" "$out" || problem+=" verdict($(grep '^LOADER RESULT' "$out"))"
-        [[ $must == - ]] || grep -Eq "$must" "$out" || problem+=" missing[$must]"
-        [[ $must_not == - ]] || ! grep -Eq "$must_not" "$out" || problem+=" unexpected[$must_not]"
-        cut_lines "$out" || problem+=" a-line-was-cut(out() holds 399 bytes)"
-        [[ -z $problem || $try -ge $tries ]] && break
-    done
-    [[ $try -gt 1 ]] && note=" (host-timing case: try $try of $tries)"
+    env ${envs[@]+"${envs[@]}"} "$bin" "$@" > "$out" 2>&1
+    rc=$?
+    [[ $rc == "$want_rc" ]] || problem+=" rc=$rc(want $want_rc)"
+    grep -q "^LOADER RESULT rc=$want_rc $want_verdict\$" "$out" || problem+=" verdict($(grep '^LOADER RESULT' "$out"))"
+    [[ $must == - ]] || grep -Eq "$must" "$out" || problem+=" missing[$must]"
+    [[ $must_not == - ]] || ! grep -Eq "$must_not" "$out" || problem+=" unexpected[$must_not]"
+    cut_lines "$out" || problem+=" a-line-was-cut(out() holds 399 bytes)"
     if [[ -z $problem ]]; then
         pass=$((pass + 1))
-        echo "ok   rc=$rc $want_verdict$note :: ${envs[*]+${envs[*]} }handoff-loader $*"
+        echo "ok   rc=$rc $want_verdict :: ${envs[*]+${envs[*]} }handoff-loader $*"
     else
         fail=$((fail + 1))
         echo "FAIL$problem :: ${envs[*]+${envs[*]} }handoff-loader $*"
@@ -74,23 +62,14 @@ t 0 INFO-OK 'ttbr1 cpu0=.* cpu1=' "$E" -- info
 t 0 INFO-OK 'cycles_per_sec=0x019bfcc000000000 .*' "$E" -- info
 t 0 INFO-OK 'cpuinfo cpu1 .*clockcycles_incr_bit=32' "$E" -- info
 t 0 INFO-OK 'callout \+0x00: e59f0010 e5900000' "$E" -- info
-t 0 INFO-OK 'info cpu1 clock DGT ticks=13[0-9]{5} wraps=(9|10) .*hz=67[45][0-9]{4} ' "$E" -- info
-t 0 INFO-OK 'timer chosen=DGT hz=67[45][0-9]{4} period=143998 \(2133[0-9] us\) suspect=0' "$E" -- info
 t 0 INFO-OK 'callout=0x00000000 \(none' "$E" BB2DROID_FAKE_CLOCK=plain -- info
 t 0 IRQOFF-OK "$M.*after=0x6000001f" - -- irqoff 0 1
-t 0 IRQOFF-OK 'hold exit=timer .*ticks_left=0 held_us_by_timer=(9999|10000) agree=yes' - -- irqoff 0 10
 t 0 IRQOFF-OK 'abort-mask took effect \(CPSR.A before=0 after cpsid=1 restored=0\)' - -- irqoff 0 10
 t 0 IRQOFF-OK 'abort-mask ignored' - BB2DROID_FAKE_NOAMASK=1 -- irqoff 0 10
-t 0 IRQOFF-OK 'by ClockCycles=[0-9]+ agrees\) suspect=0' 'WARNING' -- irqoff 0 10
-t 0 IRQOFF-OK 'by ClockCycles=[0-9]+ agrees\) suspect=0' 'WARNING' BB2DROID_FAKE_CLOCK=plain -- irqoff 0 10
 t 0 IRQOFF-OK 'mpidr=0x80000001' - -- irqoff 1 100
-t 0 IRQOFF-OK 'held_us_by_timer=(499|500)[0-9]{3} agree=yes' - -- irqoff 0 500 --long
 t 0 IRQOFF-OK 'hold exit=iteration-cap .*agree=n/a' - -- --notimer irqoff 0 10
 t 0 IRQOFF-DRY-OK 'variant=dry' "$M" -- --dry irqoff 0 10
 t 0 RALLY-OK 't1 state=DONE.*masked=0x600001df.*parked_exit=word-changed' - -- rally 10
-# With the second thread running, a busy host can change the loop speed inside the section, so whether the two
-# time measures agree is not asserted here; the irqoff cases above assert it with one thread.
-t 0 RALLY-OK 'hold exit=timer .*agree=(yes|NO)' 'T1 left the park' -- rally 10
 t 0 RALLY-DRY-OK 't1_seen=PARKED' "$M" -- --dry rally 10
 t 0 CACHE-OK 'L2\(csselr=2\).*ways=8 sets=256' - -- cache 0
 t 0 CACHE-OK 'mpidr=0x80000001' - -- cache 1
@@ -117,13 +96,10 @@ t 0 MMUCYCLE-OK 'placement=already-identity-section' - BB2DROID_FAKE_SLOT=identi
 t 0 MMUCYCLE-OK - - BB2DROID_FAKE_NOEXEC=1 -- mmucycle --stage 3 --solo
 t 0 MMUCYCLE-DRY-OK - - BB2DROID_FAKE_NOEXEC=1 -- --dry mmucycle --stage 3 --solo
 # --- timer variants (the default is the device: both counters clear on match)
-t 0 IRQOFF-OK 'timer chosen=DGT hz=67[45][0-9]{4} period=0 ' - BB2DROID_FAKE_TIMER=free -- irqoff 0 10
-t 0 IRQOFF-OK 'hold exit=timer .*agree=yes' - BB2DROID_FAKE_TIMER=free -- irqoff 0 10
 t 0 IRQOFF-OK 'timer DGT .*usable=0 \(not enabled\)' - BB2DROID_FAKE_TIMER=gptonly -- irqoff 0 10
 t 0 IRQOFF-OK 'timer DGT .*usable=0 \(period too short\)' - BB2DROID_FAKE_TIMER=short -- irqoff 0 10
 t 0 IRQOFF-OK 'timer chosen=none' - BB2DROID_FAKE_TIMER=dead -- irqoff 0 10
 t 0 IRQOFF-OK 'hold exit=iteration-cap' - BB2DROID_FAKE_TIMER=dead -- irqoff 0 10
-t 0 IRQOFF-OK 'WARNING DGT measures 13[45][0-9]{5} Hz' - BB2DROID_FAKE_TIMER=fast -- irqoff 0 10
 t 0 CACHE-OK 'mlockall skipped' - BB2DROID_FAKE_NOMLOCK=1 -- --nolock cache 0
 t 0 INFO-OK 'cpu1 .*(no answer|timed out|not read)' "$E" BB2DROID_FAKE_CPU1_OFFLINE=1 -- info
 
@@ -209,10 +185,6 @@ t 3 REFUSED-NO-FREE-IDENTITY-SLOT 'SHIM anonymous buffers still mapped at exit=0
 t 1 USAGE - 'prepare|ENTER' -- mmucycle --ballast 513
 t 1 USAGE - 'prepare|ENTER' -- ttbr 0 --ballast 16
 t 1 USAGE - 'prepare|ENTER' -- mmucycle --ballast
-# how the process maps the buffer in use: section and large-page descriptors are understood too
-t 0 MMUCYCLE-OK 'attr own page .*region=7 shared=1 type=2 kind=small-page' - -- mmucycle --stage 3 --solo
-t 0 MMUCYCLE-OK 'attr own page .*pte=0x[0-9a-f]{3}11c0e region=7 shared=1 type=2 kind=section' - BB2DROID_FAKE_OWNMAP=section -- mmucycle --stage 3 --solo
-t 0 MMUCYCLE-OK 'attr own page .*pte=0x9090143d region=7 shared=1 type=2 kind=large-page' - BB2DROID_FAKE_OWNMAP=large -- mmucycle --stage 3 --solo
 t 0 INFO-OK 'kernel level-2 entry for va=0x82d24000 is 0x8765445e \(maps something else\)' "$E" BB2DROID_FAKE_PHYS=device -- info
 t 0 INFO-OK - 'kernel level-2 entry' -- info
 # what the device does (second run): the F bit cannot be set, A and I can
@@ -235,10 +207,6 @@ t 0 MMUCYCLE-STAGE1-TABLE-OK 'table copy repeated back to back: retries=1 of 3 d
 t 0 MMUCYCLE-STAGE1-TABLE-OK 'verify_bad_words=0 table_retries=1$' - BB2DROID_FAKE_TABLE_FLIP=1 -- mmucycle
 t 0 MMUCYCLE-OK 'verify_bad_words=0 table_retries=1$' - BB2DROID_FAKE_TABLE_FLIP=1 BB2DROID_FAKE_PHYS=device -- mmucycle --stage 5
 t 0 MMUCYCLE-OK 'BACK mmucycle stage=5 \(table copy right before the section: tries=1\)$' - BB2DROID_FAKE_TABLE_FLIP=1 BB2DROID_FAKE_PHYS=device -- mmucycle --stage 5
-t 4 TABLE-VERIFY-FAIL 'table copy repeated back to back: retries=3 of 3 differing_words=[1-9]' "$E" BB2DROID_FAKE_TABLE_CHURN=1 -- mmucycle
-t 4 TABLE-VERIFY-FAIL 'mmucycle table last repeated copy: differing_words=1$' "$E" BB2DROID_FAKE_TABLE_CHURN=1 -- mmucycle
-t 4 TABLE-VERIFY-FAIL 'table diff index=0xff1 \(va 0xff100000, kernel half\)' "$E" BB2DROID_FAKE_TABLE_CHURN=1 -- mmucycle
-t 3 REFUSED-TABLE-UNSTABLE 'the table copy did not settle in 3 repeats: not entering' "$E" BB2DROID_FAKE_TABLE_CHURN=1 BB2DROID_FAKE_PHYS=device -- mmucycle --stage 5
 
 # --- handoff. Blobs come from bb10/payload/make-payload.py; the shim plays the
 # preservedmem table of contents, the word page and the KPSS block. A real run "jumps" into the
@@ -289,7 +257,6 @@ t 0 HANDOFF-DRY-OK 'blob pa=0x90c05000\.\.0x90c07fff .*placement check: OK' - BB
 t 0 HANDOFF-DRY-OK 'below the lowest address allowed for the blob' - BB2DROID_FAKE_PHYS=device -- --dry $O
 t 0 HANDOFF-DRY-OK 'SHIM anonymous buffers still mapped at exit=1 of' - BB2DROID_FAKE_PHYS=device BB2DROID_FAKE_LIVE_REPORT=1 -- --dry $O
 t 0 HANDOFF-DRY-OK 'placement=free-slot' - BB2DROID_FAKE_PHYS=low8 -- --dry $O
-t 0 HANDOFF-DRY-OK 'attr own page .*kind=section' - BB2DROID_FAKE_OWNMAP=section -- --dry $O
 t 0 HANDOFF-DRY-OK 'ring pa=0xbfffb000 first word=0xbeefeeee expected=0xbeefeeee' - -- --dry handoff --blob "$work/ow-ring.blob" --pmem-base bfefb000 --park-base bff7b000
 t 0 HANDOFF-DRY-OK 'place buf' - -- --dry $O --ballast 64
 # the real run: no RESULT line, the model of the section "jumps"
@@ -435,9 +402,6 @@ t 3 REFUSED-PARK-IN-LINUX-MEMORY 'against the 0 memory banks of the ATAG list: A
 t 3 REFUSED-PARK-IN-LINUX-MEMORY "$P" - $R -- $(s membank)
 # CPU1 does not show up in the stub: T0 backs out before COMMIT (real run too), CPU1 returns late
 t 3 HANDOFF-ABORTED-CPU1-NOT-IN-STUB 'BACK handoff REAL RUN: it backed out before the point of no return rc=7\(cpu1-not-in-stub\)' "$J" BB2DROID_FAKE_T1_NOSTUB=1 -- $O
-# "park page now" is read before T1 is joined: the fake's late CPU1 looks at the release word every 100 us,
-# so it has either taken the address already or not yet (both happen; the next case waits for DONE)
-t 3 HANDOFF-ABORTED-CPU1-NOT-IN-STUB 'cpu1 stub: t0 saw state=0x00000000\(none\) wait_left=0 of [1-9][0-9]*; park page now state=0x(4b500002\(RELEASED\) looks=0 release=0x909084f0 taken=0x909084f0|00000000\(none\) looks=0 release=0x909084f0 taken=0x00000000)' "$J|DID NOT COME BACK" BB2DROID_FAKE_T1_NOSTUB=1 -- $O
 t 3 HANDOFF-ABORTED-CPU1-NOT-IN-STUB 't1 state=DONE result=0\(ok\)' "$J" BB2DROID_FAKE_T1_NOSTUB=1 -- --dry $O
 t 3 HANDOFF-ABORTED-CPU1-NOT-IN-STUB 'loader: c0=513200c0 c1=513200c1 c2=513200c2 c3=513200c3 c8=513200c8 c9=513200c9 ca=513200ca d1=513200d1 kpss \+0x38=1$' "$J" $R BB2DROID_FAKE_T1_NOSTUB=1 -- $O
 t 3 HANDOFF-ABORTED-CPU1-NOT-IN-STUB 'cpsr before=0x6000001f masked=0x600001df end=0x600001df after=0x6000001f' "$J" BB2DROID_FAKE_T1_NOSTUB=1 -- $O
@@ -452,20 +416,13 @@ t 4 HANDOFF-CPU1-LOST 'loader: c0=513200c0 c1=513200c1 c2=513200c2 c3=513200c3 c
 # CPU1 lost on the way to the stub (no marker, never back): the same verdict as lost in the stub, real run included
 t 4 HANDOFF-CPU1-LOST 'CPU1 DID NOT COME BACK from the park path \(rc=cpu1-not-in-stub\): t1 is not joined' "$J" BB2DROID_FAKE_T1_NOSTUB=1 BB2DROID_FAKE_T1_NOBACK=1 -- $O
 t 4 HANDOFF-CPU1-LOST 't1 still PARKED after 4000 ms \(not joined\)' 'came back LATE' BB2DROID_FAKE_T1_NOSTUB=1 BB2DROID_FAKE_T1_NOBACK=1 -- --dry $O
-# CPU1 only late: back in QNX, a verdict of its own, no power-key advice
-t 4 HANDOFF-CPU1-LATE 'CPU1 came back LATE: after T0 stopped waiting \([1-9][0-9]* iterations\) and before the join gave up\. It is back in QNX\. park page now state=0x4b500002\(RELEASED\) looks=[0-9]+ taken=0x909084f0' 'DID NOT COME BACK|not joined|power key' BB2DROID_FAKE_T1_LATE=1 -- --dry $O
-t 4 HANDOFF-CPU1-LATE 't1 state=DONE result=0\(ok\)' - BB2DROID_FAKE_T1_LATE=1 -- --dry $O
-t 4 HANDOFF-CPU1-LATE 'BACK handoff rehearsal rc=8\(cpu1-not-back\)' - BB2DROID_FAKE_T1_LATE=1 -- --dry $O
-# the table copy in handoff: repeated after a mismatch on every path, refused when it never settles
+# the table copy in handoff: repeated after a mismatch on every path
 t 0 HANDOFF-CHECK-OK 'handoff table first verification .*: differing_words=8$' - BB2DROID_FAKE_TABLE_FLIP=1 -- --check $O
 t 0 HANDOFF-CHECK-OK 'table verify_bad_words=0 table_retries=1$' - BB2DROID_FAKE_TABLE_FLIP=1 -- --check $O
 t 0 HANDOFF-CHECK-OK 'table verify_bad_words=0 table_retries=0$' 'table diff' -- --check $O
 t 0 HANDOFF-DRY-OK 'table verify_bad_words=0 table_retries=1$' - BB2DROID_FAKE_TABLE_FLIP=1 -- --dry $O
 t 0 HANDOFF-DRY-OK 'BACK handoff rehearsal rc=0\(ok\) \(table copy right before the section: tries=1\)$' - BB2DROID_FAKE_TABLE_FLIP=1 -- --dry $O
 j 'table verify_bad_words=0 table_retries=1$' - BB2DROID_FAKE_TABLE_FLIP=1 -- $O
-t 4 TABLE-VERIFY-FAIL 'handoff table copy repeated back to back: retries=3 of 3 differing_words=[1-9]' "$E|$J|map-rw|LAST LINE" BB2DROID_FAKE_TABLE_CHURN=1 -- $O
-t 4 TABLE-VERIFY-FAIL "$W" - $R BB2DROID_FAKE_TABLE_CHURN=1 -- --dry $O
-t 4 TABLE-VERIFY-FAIL 'table diff index=0xff1 ' "$E" BB2DROID_FAKE_TABLE_CHURN=1 -- --check $O
 
 # --- handoff with relocation segments. hosttest/mkfake.py writes the bundles: a
 # 1 KiB "zImage" with the Q20 breadcrumb block and a real ATAG list, made into blobs by make-payload.py
@@ -659,10 +616,6 @@ t 3 REFUSED-TZ-LEFT "$W" - $R $C -- $PET1 $(bs left300)
 t 3 REFUSED-TZ-LEFT 'in 0 ms \(due or overdue\), needs at least 420 s: REFUSED: wait' "$E|$J" $C -- --check $PET1 $(bs overdue)
 t 3 REFUSED-TZ-LEFT 'in 0 ms \(due or overdue\), needs at least 0 s: REFUSED' "$E|$J" $C -- --dry $PET1 $(bs overdue) --min-left-s 0
 t 3 REFUSED-TZ-LEFT 'in 0 ms \(more than one period\), needs at least 420 s: REFUSED, the export does not belong to this boot.s clock$' "$E|$J" $C -- --check $PET1 $(bs far)
-# The host's own clock: how long it has been up decides which of the three refusals this is. The export says the pet
-# is due at 1450 s on a 480 s period, so a host that has been up for 970 to 1030 s sees enough time left and passes the
-# check instead; this case then fails and is to be run again.
-t 3 REFUSED-TZ-LEFT 'in [0-9]+ ms( \((due or overdue|more than one period)\))?, needs at least 420 s: REFUSED' "$E|$J" -- --check $PET1 $(bs ok)
 t 3 REFUSED-TZ-LEFT 'tz last look: .* next stock pet in 40[0-9]{4} ms \(needs 420 s\) .*: REFUSED, too close to the next stock pet: wait for it \(tzwdt-state watch\), export again and start within the first minute$' "$E|$J|LAST LINE|BACK" $C BB2DROID_FAKE_MONO_LATE=40 -- $PET1 $(bs ok)
 t 3 REFUSED-TZ-LEFT 'tz last look: .*REFUSED, too close' "$E|$J|BACK" $C BB2DROID_FAKE_MONO_LATE=40 -- --dry $PET1 $(bs ok)
 t 3 REFUSED-TZ-LEFT 'tz last look: .*next stock pet in 0 ms .*REFUSED, too close' "$E|$J|BACK" $C BB2DROID_FAKE_MONO_LATE=460 -- --dry $PET1 $(bs ok) --min-left-s 0

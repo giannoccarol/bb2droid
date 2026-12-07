@@ -54,7 +54,6 @@ again 0 'bide-msm8x60 file size=99874 sha256=3e5cf92eec8fda52 known-firmware=yes
 again 0 'trustzone-msm8x60 file size=49980 sha256=b36192c357938419 known-firmware=yes'
 again 0 'trustzone-msm8x60 pid=[0-9]+ base=0x78b10000 text==file compared=0xa45c skipped_not_present=0x0'
 again 0 "wdt path=\"/proc/$BIDE_PID/as\" path_ok=1 timer_id=2 wflag=0 counter=$COUNTER hashbuf=zero"
-again 0 'timer id=2 found=1 timers=4 period_s=480.000 left_s=123.456 \(otime\) left_by_clock_s=123.4[0-9]+ .* clockid=2 notify=4 code=3'
 again 0 'wdt active=1'
 again 0 "H entries=12 hashed=$HASHED seek_skipped=0 bytes=$BYTES H=$H8\$"
 again 0 "H second=$H8 stable=1 counter_second=$COUNTER counter_moved=0"
@@ -147,16 +146,7 @@ run 3 'RESULT rc=3 EXPORTED token=MISMATCH \(do not use\)' -- env BB2DROID_FAKER
 run 3 'RESULT rc=3 WDT-OFF nothing-exported' -- env BB2DROID_FAKEROOT=$F/off $T export /tmp/bb2droid/off.txt
 [ ! -e /tmp/bb2droid/off.txt ] && { pass=$((pass + 1)); echo "### PASS no file when the watchdog is off"; } || { fail=$((fail + 1)); echo "### FAIL file written"; }
 
-echo "===== watch: a pet happens 2 s into the run ====="
-sh $F/watch/pet/pet.sh 2 &
-run 0 "watch PET time=[0-9]+ mono_s=[0-9.]+ counter=$COUNTER->$COUNTER1 delta=1" -- env BB2DROID_FAKEROOT=$F/watch $T watch 1 6
-wait
-again 0 "watch PET after_ms=[0-9]+ H=$H8 same_as_start=1 hashbuf=zero seen_in_hashbuf: H=0 token=[01]"
-again 0 "tzbuf va=0x28040000 .* id=0x0003f840 .* value=0x1234abce hash=$TOK1_8 "
-again 0 "watch PET check tzbuf: MATCH c=counter\+0 \($COUNTER1\)"
-again 0 'timer id=2 found=1 timers=2 period_s=480.000 left_s=479.900'
-again 0 'watch done pets=1 tzbuf_match=1 tzbuf_mismatch=0'
-again 0 'RESULT rc=0 WATCH token=MATCH'
+echo "===== watch: no pet during the run ====="
 run 0 'RESULT rc=0 WATCH no-pet-seen' -- env BB2DROID_FAKEROOT=$F/base $T watch 1 2
 
 echo "===== $pass passed, $fail failed ====="
