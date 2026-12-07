@@ -25,9 +25,11 @@ Details, and how each item was observed: [docs/status.md](docs/status.md).
 
 The rows marked working were observed with the kernel built from `q20_android_test_defconfig`.
 That is a development kernel: it opens a root shell on the USB port when it is started without a
-ramdisk, and it has the GPU microcode built in ([docs/security.md](docs/security.md)).
-`bb10/loader/make-boot-bundle.sh` takes another configuration, `q20_android_defconfig`, unless
-it is told otherwise.
+ramdisk, it has `/dev/mem`, and it logs the first key and touch events
+([docs/security.md](docs/security.md)). The release kernel, `q20_android_defconfig`, has the same
+drivers without those test aids and is what `bb10/loader/make-boot-bundle.sh` takes by default.
+It builds and passes its static checks, but has not been booted on a phone yet. Both have the GPU
+microcode built in.
 
 | Feature | State | Notes |
 |---|---|---|
@@ -40,8 +42,8 @@ it is told otherwise.
 | Display, backlight, boot picture | working | The screen must be on at the handoff; with the screen off the panel stays dark ([#7](https://github.com/meowingwhitey/bb2droid/issues/7)) |
 | GPU (Adreno 225) | working | Needs the proprietary driver, which you fetch yourself. Software rendering without it |
 | Touch screen, keyboard, trackpad, keyboard light | working | |
-| Wi-Fi | working | Needs firmware copied from your own phone |
-| Bluetooth | partly | On/off and use observed. Off in the default build. Audio over Bluetooth untested |
+| Wi-Fi | working | Needs firmware from your own phone, which the installer copies on the phone (this way of getting it has not run on a phone yet) |
+| Bluetooth | partly | On/off and use observed with an earlier build. Now in the default build and off until the user turns it on; not yet run on a phone in this form ([#60](https://github.com/meowingwhitey/bb2droid/issues/60)). Audio over Bluetooth untested |
 | Vibration | working | |
 | Sensors | partly | Values are reported. Orientation and proximity threshold are not calibrated; holster sensor untested ([#44](https://github.com/meowingwhitey/bb2droid/issues/44)) |
 | Battery level, voltage, temperature | working | Read-out only |
@@ -50,11 +52,11 @@ it is told otherwise.
 | microSD (system, vendor, user data) | working | |
 | Internal storage (eMMC) | not used | By design, not a defect. Linux never registers it |
 | USB | partly | Only the development serial shell has been observed. adb and MTP are untested ([#37](https://github.com/meowingwhitey/bb2droid/issues/37), [#29](https://github.com/meowingwhitey/bb2droid/issues/29)) |
-| Lock screen | partly | PIN and password work. Swipe lock is not available ([#45](https://github.com/meowingwhitey/bb2droid/issues/45)) |
+| Lock screen | partly | PIN and password work. Swipe lock is not available in `dev` images; `standard` images keep the stock lock screen, not verified on a phone ([#45](https://github.com/meowingwhitey/bb2droid/issues/45)) |
 | Suspend | not working | The kernel is held awake. The power key turns the screen off only ([#23](https://github.com/meowingwhitey/bb2droid/issues/23)) |
 | Speaker, microphone, headset | not working | ([#40](https://github.com/meowingwhitey/bb2droid/issues/40), [#41](https://github.com/meowingwhitey/bb2droid/issues/41)) |
-| Calls, SMS, mobile data | not working | The modem is not started ([#42](https://github.com/meowingwhitey/bb2droid/issues/42)) |
-| GPS | not working | ([#42](https://github.com/meowingwhitey/bb2droid/issues/42)) |
+| Calls, SMS, mobile data | not working | BB10 starts the modem and it keeps running after the handoff, but Linux does not talk to it. No telephony in the build. The test phone has no SIM card, so nothing of this has been tried ([#42](https://github.com/meowingwhitey/bb2droid/issues/42)) |
+| GPS | not working | Depends on the modem ([#42](https://github.com/meowingwhitey/bb2droid/issues/42)) |
 | Camera, flash | not working | ([#43](https://github.com/meowingwhitey/bb2droid/issues/43)) |
 | Notification LED | not working | ([#26](https://github.com/meowingwhitey/bb2droid/issues/26)) |
 | NFC, FM radio, video out | untested | No support written |
@@ -75,9 +77,10 @@ Read this before you do anything to a phone.
 - **Charging is not managed by Android.** Linux does not control the charger and applies no
   battery temperature limits. Do not leave the phone charging unattended while it runs Android.
 - **Security is weak, on both sides.** A phone rooted with AutoRoot lets any BB10 app become
-  root, and it stays that way. The Android image is a `userdebug` build signed with public test
-  keys, SELinux is permissive, and user data on the card is not encrypted. The development boot
-  configuration opens a root shell on the USB port without authentication. See
+  root, and it stays that way. The Android image is a `userdebug` build, SELinux is permissive,
+  and user data on the card is not encrypted. `dev` images are signed with the public AOSP test
+  keys; a `standard` image, signed with the builder's own keys, has not been built yet. The
+  development boot configuration opens a root shell on the USB port without authentication. See
   [docs/security.md](docs/security.md).
 - **Not reversible by this project:** rooting. Returning to an unrooted phone means reflashing
   stock firmware, which this project does not automate and has not tried. What bb2droid itself
@@ -89,15 +92,26 @@ Read this before you do anything to a phone.
 
 - Installing: [docs/install.md](docs/install.md). An installer exists (`installer/bb2droid`). It
   is tested against a fake phone; on one phone it has run once, as an update of an existing
-  card. A first installation and removal have not been run on a device yet.
+  card, followed by a handoff and an Android boot to the setup wizard, and removal
+  (`installer/bb2droid uninstall`) has run once on that phone. A first installation onto a card
+  without the layout has not been run on a device yet.
 - Building from source: [docs/building.md](docs/building.md).
 
 ## Project state
 
-Pre-release. No images have been published. The installer has run on one phone, once and in
-part ([docs/install.md](docs/install.md) says which parts). The BB10-side
-programs and the kernel build and pass their host tests. The Android build has not been re-run
-from this tree. The first release will be `v0.1.0`.
+Pre-release. The repository is public; no release has been published yet, so there are no
+images to download. On one phone, once, the installer has installed bb2droid and the phone has
+gone through the handoff and booted Android to the setup wizard
+([docs/install.md](docs/install.md) says which steps have run on a device). Uninstalling has run
+once on that phone, with an earlier version of the installer (before the firmware area and the
+hook failsafe were added). The BB10-side programs and the kernel build and pass their host tests.
+The Android images that ran in that boot were built from this tree with the documented scripts, as an
+incremental build on a source checkout made before the rename; a fresh sync and clean build has
+not been run. Built and tested on the computer only, never run on a phone: the release kernel
+configuration, the `standard` image flavour with its signing path and plain ramdisk, the
+autostart hook's boot-loop failsafe, the Wi-Fi and Bluetooth files taken from the card's firmware
+area, Bluetooth in the default build, and the test kernel's audio codec probe. The first release
+will be `v0.1.0`.
 
 ## Repository layout
 
@@ -105,11 +119,13 @@ from this tree. The first release will be `v0.1.0`.
 |---|---|
 | `bb10/` | What runs under BB10: the loader, the payload, the boot chooser and its app, the autostart hook, helper tools |
 | `kernel/msm8960/` | The Linux 3.4 kernel as a pinned base commit plus a patch series, with its build and checks |
-| `android/` | The LineageOS 19.1 build environment, manifests, carried patches, ramdisk tool |
-| `devices/classic/` | Everything specific to the Classic: Android device tree, BB10-side profile, boot configurations, hardware tables |
+| `android/` | The LineageOS 19.1 build environment, manifests, carried patches, ramdisk tool, and a host test of the flavours (`android/hosttest/`) |
+| `devices/classic/` | Everything specific to the Classic: Android device tree, BB10-side profile, boot configurations, hardware tables, and `android/flavours.json`, the definition of the `standard` and `dev` flavours that the Android build and the release assembly read |
 | `devices/_template/` | Skeleton for another device |
 | `installer/` | The installer and uninstaller (`installer/bb2droid`), run on a computer; `installer/sdcard/` holds the card layout and write plan |
-| `tools/` | Developer tools. Not needed to run Android, not supported |
+| `tools/release/` | Release assembly: checks finished build outputs and makes the folder the installer installs from |
+| `tools/perf/` | Performance measurements on a phone (boot, app launch, scrolling, memory, CPU, battery) and the computer-side summaries. Developer tool, not supported |
+| `tools/` (other folders) | Developer tools. Not needed to run Android, not supported |
 | `artwork/` | The boot picture and its generators |
 | `docs/` | Documentation |
 | `LICENSES/` | Licence texts |

@@ -10,13 +10,17 @@
 #   meta            checks of the tree itself: sign-off of the commits, identifier shapes,
 #                   licence headers, wording, tracked files, Markdown links and paths, YAML
 #                   under .github/, shell and Python lint
-#   host-tests      the host tests that need only Python, a C compiler and ksh
-#   bb10-host       the payload build and its emulator test, and the BB10-side host tests
-#                   that need no BlackBerry file (needs Docker; fetches NDK r23c and the fonts)
+#   host-tests      the host tests that need only Python, a C compiler, ksh and dash (on a
+#                   machine other than Linux the sensors HAL test runs itself in Docker)
+#   bb10-host       the payload build and its emulator test, the host tests that need the
+#                   payload (the boot bundle script's, and the release assembly's
+#                   tools/release/hosttest/run.sh), and the BB10-side host tests that need no
+#                   BlackBerry file (needs Docker; fetches NDK r23c and the fonts)
 #   chooser         the boot chooser's host test (needs Docker and the network)
 #   kernel-series   the patch series applies to the pinned base and gives the recorded tree
-#   kernel-build    builds q20_defconfig and q20_android_defconfig and runs their static checks
-#                   and the Bluetooth tool's host test (needs Docker and the network; long)
+#   kernel-build    builds q20_defconfig, and q20_android_defconfig without the GPU microcode
+#                   (no-gpu-firmware.config), runs their static checks, the second core's entry
+#                   test and the Bluetooth tool's host test (needs Docker and the network; long)
 #   links-external  http(s) links in the Markdown files (needs the network)
 #
 # Run tools/ci/setup.sh once before: it makes the Python environment tools/ci/out/venv that
@@ -70,7 +74,7 @@ tabletest() {
         bb10/loader/out/work/tabletest
 }
 zimage_hashes() {
-    for config in q20_defconfig q20_android_defconfig; do
+    for config in q20_defconfig q20_android_defconfig-no-gpu-firmware; do
         echo "$config zImage sha256 $(shasum -a 256 "kernel/msm8960/out/$config/zImage" | awk '{print $1}')"
     done
 }
@@ -100,8 +104,14 @@ host-tests)
     step "sdcard.py selftest" python3 -I installer/sdcard/sdcard.py selftest
     step "regdump-compare.py selftest" python3 -I tools/register-dump/regdump-compare.py --selftest
     step "register dump host test" tools/register-dump/host-test.sh
+    step "audio probe host test" sh tools/audio-probe/hosttest/run.sh
+    step "modem probe host test" sh tools/modem-probe/hosttest/run.sh
     step "boot picture host test" python3 artwork/boot-picture/host-draw-test.py
     step "sha256-file host test" sh bb10/boot-chooser/hosttest/sum-test.sh
+    step "autostart hook failsafe host test" bb10/autostart-hook/hosttest/run.sh
+    step "android host tests" android/hosttest/run.sh
+    step "sensors HAL host test" devices/classic/android/device/sensors/hosttest/run.sh
+    step "perf host test" python3 -I tools/perf/hosttest/test_perf.py
     step "installer host test" installer/hosttest/run.sh
     ;;
 bb10-host)
@@ -109,6 +119,8 @@ bb10-host)
     step "host test image" bb10_image
     step "payload build and static checks" bb10/payload/build.sh
     step "payload host tests" bb10/payload/hosttest/run.sh
+    step "boot bundle script host test" bb10/loader/hosttest/bundle-test.sh
+    step "release assembly host test" tools/release/hosttest/run.sh
     step "start-up code and link-map check host test" bb10/common/hosttest/run.sh
     step "loader table test" tabletest
     step "loader flow test" bb10/loader/hosttest/flow.sh
@@ -129,20 +141,28 @@ kernel-series)
     step "patch series against the recorded tree" $ci/kernel-series.sh
     ;;
 kernel-build)
+    # q20_android_defconfig names the GPU microcode, which a runner does not have: the fragment
+    # empties CONFIG_EXTRA_FIRMWARE and the build goes to its own output folder.
     step "build q20_defconfig" env JOBS="$(cpus)" kernel/msm8960/build.sh q20_defconfig
-    step "build q20_android_defconfig" env JOBS="$(cpus)" kernel/msm8960/build.sh q20_android_defconfig
+    step "build q20_android_defconfig without the GPU microcode" env JOBS="$(cpus)" \
+        CONFIG_FRAGMENT=no-gpu-firmware.config OUT_NAME=q20_android_defconfig-no-gpu-firmware \
+        kernel/msm8960/build.sh q20_android_defconfig
     step "check-image.py q20_defconfig" python3 kernel/msm8960/check-image.py q20_defconfig
-    step "check-image.py --android q20_android_defconfig" python3 kernel/msm8960/check-image.py --android q20_android_defconfig
-    step "check-android-config.py q20_android_defconfig" python3 kernel/msm8960/check-android-config.py q20_android_defconfig
+    step "check-image.py --android q20_android_defconfig" \
+        python3 kernel/msm8960/check-image.py --android q20_android_defconfig-no-gpu-firmware
+    step "check-android-config.py q20_android_defconfig" \
+        python3 kernel/msm8960/check-android-config.py q20_android_defconfig-no-gpu-firmware
+    step "second-core entry under the emulator" \
+        python3 kernel/msm8960/smp-entry-test.py kernel/msm8960/out/q20_android_defconfig-no-gpu-firmware
     step "Bluetooth tool host test" sh tools/bluetooth-hci/host-test.sh
     step "zImage hashes (for information)" zimage_hashes
-    skipped "q20_android_test_defconfig and its checks" "needs the GPU microcode"
+    skipped "q20_android_defconfig with the microcode, q20_android_test_defconfig, their checks" "need the GPU microcode"
     ;;
 links-external)
     step "external links" python3 -I $ci/check-links.py --external
     ;;
 *)
-    sed -n '5,28p' "$0" >&2
+    sed -n '5,32p' "$0" >&2
     exit 2
     ;;
 esac

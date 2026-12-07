@@ -691,9 +691,9 @@ These files remain under their original terms.
 ### D3. BusyBox 1.22.0 (static, from Ubuntu 16.04)
 
 - **Purpose here:** the shell of the small built-in initramfs of the kernel configuration
-  `q20_android_test_defconfig`, which is the configuration the phone's boot settings are
-  written for. A kernel built from `q20_android_defconfig` or `q20_defconfig` does not
-  contain it.
+  `q20_android_test_defconfig`, the configuration for development. A kernel built from
+  `q20_android_defconfig` (the kernel Android runs on) or `q20_defconfig` does not contain
+  it.
 - **Upstream:** <https://busybox.net>. The binary is `bin/busybox` of the Ubuntu package
   `busybox-static 1:1.22.0-15ubuntu1.4` for armhf
   (<http://ports.ubuntu.com/ubuntu-ports/pool/main/b/busybox/busybox-static_1.22.0-15ubuntu1.4_armhf.deb>),
@@ -710,8 +710,9 @@ These files remain under their original terms.
   A published image that contains the binary must be accompanied by its complete
   corresponding source (the source package named above) or a written offer for it.
 - **Modified by bb2droid:** no.
-- **Where it ends up:** fetched at build time; inside the kernel image of a release built
-  from that configuration.
+- **Where it ends up:** fetched at build time; inside a kernel image built from that
+  configuration, such as the kernel of a release of the `dev` flavour. A `standard` release,
+  whose kernel is built from `q20_android_defconfig`, does not contain it.
 
 It remains under its original licence.
 

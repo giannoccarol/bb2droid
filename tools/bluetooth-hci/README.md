@@ -8,7 +8,9 @@ kernel Bluetooth stack and no `hciattach`: reset, read the controller's
 version and name, download a Broadcom patchram file, change the baud rate, run
 an inquiry. It is meant for the busybox shell of the test kernel configuration
 (`q20_android_test_defconfig`), to check the UART, the `BT_EN` rfkill switch
-and the patch download before Android's own Bluetooth stack is involved. The
+and the patch download before Android's own Bluetooth stack is involved. Both
+Android configurations have the Bluetooth UART driver; only the test
+configuration has that shell. The
 device address and remote addresses are never printed.
 
 | File | What it is |

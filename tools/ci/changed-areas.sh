@@ -14,8 +14,15 @@
 # Everything is also true when the list cannot be made (first push of a branch, a rewritten
 # branch, a shallow clone) and when the change touches the checks themselves.
 #   bb10      bb10/**, devices/*/bb10/**, kernel/msm8960/tz-proto-test.*  -> job bb10-host
+#             and what the boot bundle and release assembly host tests read: tools/release/**,
+#             installer/lib/**, android/ramdisk/**, android/build/flavour.py, devices/*/boot/**,
+#             devices/*/android/flavours.json, the fstab of a device tree,
+#             kernel/msm8960/{make-atags.py,patch-crumb-addr.py,build.sh}
 #   chooser   bb10/boot-chooser/**                                        -> job chooser
 #   kernel    kernel/**                                                   -> job kernel-series
+# The host-tests job runs on every change, so its tests need no entry here (among them the
+# autostart hook's failsafe test, android/hosttest, the perf tool's test and the installer's
+# host test).
 set -eu
 event=${1:-}
 base=${2:-}
@@ -44,6 +51,10 @@ for file in $files; do
     esac
     case $file in
         bb10/* | devices/*/bb10/* | kernel/msm8960/tz-proto-test.*) bb10=true ;;
+        tools/release/* | installer/lib/* | android/ramdisk/* | devices/*/boot/*) bb10=true ;;
+        android/build/flavour.py | devices/*/android/flavours.json) bb10=true ;;
+        devices/*/android/device/rootdir/etc/fstab.*) bb10=true ;;
+        kernel/msm8960/make-atags.py | kernel/msm8960/patch-crumb-addr.py | kernel/msm8960/build.sh) bb10=true ;;
     esac
     case $file in bb10/boot-chooser/*) chooser=true ;; esac
     case $file in kernel/*) kernel=true ;; esac

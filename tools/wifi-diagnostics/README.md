@@ -14,7 +14,8 @@ SDIO chip.
 
 ## How it fits
 
-The diagnostic kernel configuration (`q20_android_test_defconfig`, see `kernel/msm8960`) has a
+The Wi-Fi driver is in both Android kernel configurations. These tools need the test
+configuration (`q20_android_test_defconfig`, see `kernel/msm8960`), because only it has a
 built-in initramfs with busybox and a shell on the USB serial port. The kernel unpacks a
 second ramdisk from the boot bundle on top of it. That second ramdisk is what
 `mk-wifi-initrd.py` builds; it adds:

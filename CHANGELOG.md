@@ -17,5 +17,106 @@ are in UTC.
   app; the MSM8960 kernel patch series with its build and check scripts; the LineageOS 19.1
   build environment, source patches and device tree for the BlackBerry Classic; the SD-card
   writer; developer tools; documentation.
+- An installer and uninstaller, `installer/bb2droid` (`install`, `uninstall`, `status`, `logs`).
+  They run on a computer and do their work through the phone over SSH: they check a release
+  folder, lay out the microSD card that is in the phone and write `system` and `vendor` to it
+  after a typed confirmation, place the BB10-side programs and the boot chooser app, and keep a
+  manifest on the phone that removal follows and from which an interrupted run continues. The
+  autostart hook is placed only on request (`--with-autostart`). `--wipe-android-data` erases
+  the Android user data and keeps the rest of the card. A host test runs both against a fake
+  phone that has only the commands and objects of a real one.
+  - Step `wifi-bt`: on the phone, copies BB10's own Wi-Fi firmware, Wi-Fi calibration file and
+    Bluetooth patch file into a firmware area of the card (MiB 1 to 3, outside every
+    partition), after checking them against pinned SHA-256 values and sizes. `uninstall`
+    overwrites the area with zeros. Not yet run on a phone.
+  - The app step stops with a message when the phone is locked; the next `install` continues
+    from there.
+  - Changes after the first run on a phone: the SSH algorithms the phone completes, the battery
+    level read from the object BB10 has, the `cksum` answer with three fields, no `rmdir` (BB10
+    has none), an app package path short enough for the stock installer, a hook folder with dots
+    in its name in the manifest, the boot chooser's run folder created, a folder of older tools
+    alone no longer taken for an older installation; `finish` starts the boot chooser's
+    service; a lock that cannot be released is reported with the option that breaks it.
+- `tools/release/assemble.py` makes the release folder the installer takes from finished build
+  outputs. It builds nothing: it checks the kernel, the ramdisk and the images against their
+  build records and the flavour's rules, makes the ramdisk and the boot bundle, writes
+  `release.json` and `release-info.txt`, and reads the folder back with the installer's own
+  module. For images with the Bluetooth HAL it requires `q20_bt=on` on the command line.
+- Two image flavours, `standard` and `dev`, defined in `devices/classic/android/flavours.json`
+  and read by the Android build (`android/build/flavour.py`) and the release assembly.
+  `standard`: the builder's own keys, the plain ramdisk, no USB root shell, no copy of logcat
+  into the kernel log, the stock lock screen and setup wizard, no hardware test app and no
+  BlackBerry files in the images. `BB2DROID_FLAVOUR` is required. No `standard` image has been
+  built yet.
+- Signing with the builder's own keys: `BB2DROID_SIGNING_KEYS` names a key folder that
+  `android/build/run.sh` mounts read-only for the build. `standard` requires one and refuses the
+  AOSP test keys; `BB2DROID_SIGNING_KEYS=aosp-test` signs a `dev` build with the public AOSP
+  test keys through the same path.
+- The build record `bb2droid-build.json` (flavour, switches, signing certificates, hash and file
+  list of each image, the certificate of every app, the state of the device tree), and
+  `android/build/export.sh`, which copies the record and its images out of the build volume and
+  checks their hashes.
+- A boot-loop failsafe in the autostart hook: after three starts in a row that did not stay up
+  ten minutes the hook stops starting the boot chain; Volume Down held at boot skips one start.
+  Host test only; not yet run on a phone.
+- `CONFIG_Q20_AUDIO_PROBE`, in the test kernel configuration only (patches 0065 to 0067): with
+  `q20_audio=state` the kernel logs the audio clocks, the codec's pins and rails; with
+  `q20_audio=probe` it also brings up the SLIMbus manager, resets the WCD9310 codec and reads
+  its ID. No sound card. `tools/audio-probe` has read-only scripts for BB10 and the Linux test
+  shell. Not yet run on a phone.
+- `tools/modem-probe`: a read-only check of the modem's shared-memory state, on BB10 and in the
+  Linux test shell, with a decoder that compares snapshots from before and after the handoff. It
+  can show crash and stop markers; it cannot show that the modem is alive.
+- `tools/perf`: performance measurements on a running phone (boot timeline, app launch,
+  scrolling, memory, CPU, battery) through the USB root shell of the development configuration,
+  and their summaries and comparisons on the computer. The phone side prints only measurement
+  records.
+- Host tests of the sensors HAL against a fake sysfs, of the Android boot helpers and the files
+  that implement the flavours (`android/hosttest`), of the boot bundle script, the start-up code,
+  the release assembly, the failsafe, the audio and modem probe scripts and the performance
+  scripts.
+- Continuous integration: `host-tests` runs the new host tests; `bb10-host` runs the boot bundle
+  script, release assembly and start-up code tests; `kernel-build` also builds
+  `q20_android_defconfig` without the GPU microcode (`kernel/msm8960/no-gpu-firmware.config`)
+  and runs `check-android-config.py` and the second core's entry test on it.
+
+### Changed
+
+- The BB10-side programs are linked with the project's own start-up code
+  (`bb10/common/start.S`, `start-libc.c`) instead of start-up objects of the BlackBerry SDK.
+  Every build checks its link map and fails when SDK code is linked in.
+- `q20_android_defconfig` is the release kernel: the Classic's drivers with the same options as
+  the test configuration, without the built-in initramfs, `/dev/mem`, the input event log (now
+  `CONFIG_Q20_INPUT_LOG`, test configuration only) and `user.*` attributes on tmpfs, and with
+  the kernel log restricted to privileged readers. `bb10/loader/make-boot-bundle.sh` takes it by
+  default and refuses a command line with a switch the kernel has no code for. Not yet booted on
+  a phone. The two boot configurations no longer have `q20_clkmeas=on` and the `debug` words of
+  `q20_touch=` and `q20_tpad=`.
+- `android/ramdisk/mk-q20-ramdisk.py` makes the plain ramdisk by default; `--debug` makes the
+  debug ramdisk of the `dev` flavour.
+- Bluetooth is in the default build (`Q20_WITH_BLUETOOTH=false` leaves it out). The radio is off
+  after a fresh installation (`def_bluetooth_on=false`). Not yet run on a phone in this form.
+- The Wi-Fi and Bluetooth files come from the card's firmware area instead of the vendor image.
+  At boot Android takes the copies whose SHA-256 and size are listed in
+  `/vendor/etc/q20-firmware.txt` and places them in a read-only tmpfs; the release kernel's
+  Wi-Fi driver looks there by default (patch 0068). `Q20_FIRMWARE_IN_IMAGE=true` still puts the
+  files into a `dev` vendor image. Not yet run on a phone.
+
+### Removed
+
+- Writing a card from the computer: the `mac:` and `qnx` targets of
+  `installer/sdcard/sdcard-write.sh`, and the scripts `sdcard-put.sh` (in `installer/sdcard`)
+  and `sd-put.sh` (in `tools/host-run`). The installer writes the card, through the phone;
+  `sdcard-write.sh` applies a plan to an ordinary file only.
+
+### Fixed
+
+- Sensors: the gyroscope feature is declared, and the magnetometer's calibration attribute
+  `cal`, which holds the chip's serial number, is readable by root only (patch 0069).
+- The boot chooser reads the battery level from the object BB10 has; an unreadable level is
+  reported and the check skipped.
+- `kernel/msm8960/build.sh` exited with status 0 when the build failed; a build with a
+  configuration fragment recorded a wrong tree state.
+- `bb10/loader/make-boot-bundle.sh` printed the command line cut short.
 
 [Unreleased]: https://github.com/meowingwhitey/bb2droid/commits/main

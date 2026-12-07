@@ -3,9 +3,12 @@
 # Serial console watchers
 
 Developer tools that watch the phone's USB CDC-ACM serial console from a Mac after the handoff.
-The test kernel configuration (`q20_android_test_defconfig`) exposes a shell on the gadget serial
-port, which macOS shows as `/dev/cu.usbmodem*`. Kernels built from the other configurations have no
-such shell, so these scripts are of no use with them.
+The console is a root shell on the gadget serial port, which macOS shows as `/dev/cu.usbmodem*`.
+Two things open it: Android in a `dev` image booted with `devices/classic/boot/development.json`
+(`androidboot.q20.usb=acm`), with either Android kernel configuration (only the test kernel has
+been used so far); and the built-in `/init` of the test kernel configuration
+(`q20_android_test_defconfig`) when no Android ramdisk is passed. A `standard` image,
+`default.json` and `q20_defconfig` open none, so these scripts are of no use there.
 
 | Script | What it does |
 |---|---|

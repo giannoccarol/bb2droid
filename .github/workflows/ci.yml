@@ -23,7 +23,7 @@ on:
   workflow_dispatch:
     inputs:
       kernel_build:
-        description: Build the kernel (q20_defconfig, q20_android_defconfig)
+        description: Build the kernel (q20_defconfig, q20_android_defconfig without the GPU microcode)
         type: boolean
         default: false
       links_external:
@@ -137,6 +137,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1    # v7.0.1
         with:
           persist-credentials: false
+      - run: tools/ci/setup.sh    # Unicorn, for the second core's entry test
       - run: tools/ci/run.sh kernel-build
 
   links-external:

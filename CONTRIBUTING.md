@@ -62,7 +62,13 @@ python3 bb10/loader/pack-bundle.py selftest
 python3 -I installer/sdcard/sdcard.py selftest
 python3 -I tools/register-dump/regdump-compare.py --selftest
 sh tools/register-dump/host-test.sh                 # also needs ksh
+sh tools/audio-probe/hosttest/run.sh                # the audio probe scripts; also needs ksh
+sh tools/modem-probe/hosttest/run.sh                # also needs ksh and dash; about two minutes
 python3 artwork/boot-picture/host-draw-test.py
+bb10/autostart-hook/hosttest/run.sh                 # the autostart hook's boot-loop failsafe
+android/hosttest/run.sh                             # flavour definition, flavour.py, ramdisk tool,
+                                                    # firmware import, Bluetooth address script
+python3 -I tools/perf/hosttest/test_perf.py         # the performance scripts against a fake phone
 ```
 
 These need more:
@@ -71,15 +77,20 @@ These need more:
 |---|---|---|
 | `BB2DROID_EMU_PYTHON=<python> bb10/payload/hosttest/run.sh` | the payload under a CPU emulator | a built payload (`bb10/payload/build.sh`), Python with the `unicorn` package |
 | `BB2DROID_EMU_PYTHON=<python> bb10/loader/hosttest/run.sh` | the loader's checks, its privileged sections and the handoff sequence | a built payload and loader, Python with `unicorn` |
+| `installer/hosttest/run.sh` | the installer and uninstaller against a fake phone: fresh install, re-run, resume after an interruption, removal, refusals, what the log may hold | Python 3, a C compiler, `ksh`; several minutes |
+| `bb10/loader/hosttest/bundle-test.sh` | the boot bundle script with made-up kernel builds and the real boot configurations: its defaults, and the refusal of a command line whose switches the kernel has no code for | a built payload (`bb10/payload/build.sh`) |
+| `tools/release/hosttest/run.sh` | release assembly with made-up inputs: both flavours, every refusal, same inputs give the same bytes | a built payload (`bb10/payload/build.sh`) |
 | `sh bb10/boot-chooser/host-test.sh` | the boot chooser and its installer in a fake phone tree | Docker, network access |
 | `sh bb10/boot-chooser-app/hosttest.sh` | the app's screens, input and package format | a C compiler, Python with Pillow, the DejaVu fonts in `local/dejavu` |
 | `bb10/physmem-read/hosttest/build-and-run.sh` | the register reader | Docker (`bb2droid-bb10-build` image) |
 | `bb10/preserved-memory/hosttest/build-and-run.sh` | the preserved-memory tool | Docker (`bb2droid-bb10-build` image) |
 | `bb10/tz-watchdog-state/hosttest/build-and-run.sh` | the TrustZone watchdog state reader | Docker; three stock files from your own phone in `local/stock/`, otherwise it is skipped with a notice |
 | `sh tools/bluetooth-hci/host-test.sh` | the Bluetooth controller tool against a fake controller | Docker (`bb2droid-kernel-build` image) |
+| `devices/classic/android/device/sensors/hosttest/run.sh` | the sensors HAL against a fake sysfs and event FIFOs | Linux and a C compiler; elsewhere Docker (`bb2droid-kernel-build` image) |
+| `sh tools/modem-probe/hosttest/run.sh --busybox` | the modem probe script under the test kernel's own busybox | Docker, `bb2droid-kernel-build` image and the kernel volume after a test-configuration kernel build |
 | `python3 kernel/msm8960/check-image.py [--android [--test]] [out name]` | static safety check of a built kernel | a kernel build |
-| `python3 kernel/msm8960/check-android-config.py [out name]` | a built kernel configuration against what Android needs | a kernel build |
-| `python3 kernel/msm8960/smp-entry-test.py [out dir]` | the second core's entry code | a test-configuration kernel build, Python with `unicorn` |
+| `python3 kernel/msm8960/check-android-config.py [--test] [out name]` | a built kernel configuration against what Android and the Classic's hardware need, and that the test aids are off (`--test` lists them instead) | a kernel build |
+| `python3 kernel/msm8960/smp-entry-test.py [out dir]` | the second core's entry code | a build of either Android configuration (default `out/q20_android_defconfig`), Python with `unicorn` |
 
 The builds of the loader and the payload run static checks of their own and fail when one does
 not pass. Do not weaken or remove a check to make a build pass; if a check is wrong, change it
@@ -110,12 +121,18 @@ earlier one failed, and the job ends with a list of its steps, their results and
 | Job | What it runs | Runs | Needs on your machine |
 |---|---|---|---|
 | `meta` | the checks of the tree listed below | always | Python 3, ShellCheck |
-| `host-tests` | the selftests and host tests of "Before you send a change" that need only Python and a C compiler | always | Python 3, a C compiler, `ksh` |
-| `bb10-host` | the payload build with its static checks and its emulator test; the host test of the start-up code and of the link-map check; the loader's table and flow tests; the preserved-memory, register reader and boot chooser app host tests | when `bb10/`, a `devices/*/bb10/` folder or `kernel/msm8960/tz-proto-test.*` changed | Docker; Linux x86_64 for the NDK download, or NDK r23c in `local/android-ndk-r23c` |
+| `host-tests` | the selftests and host tests of "Before you send a change" that need only Python and a C compiler (among them the autostart hook's failsafe test, `android/hosttest`, the `tools/perf` test and the audio and modem probe tests), the sensors HAL host test and the installer host test | always | Python 3, a C compiler, `ksh`; `dash` (without it the modem probe test skips its `dash` cases); on a machine other than Linux, Docker for the sensors HAL test |
+| `bb10-host` | the payload build with its static checks and its emulator test; the boot bundle script's host test; the release assembly host test; the host test of the start-up code and of the link-map check; the loader's table and flow tests; the preserved-memory, register reader and boot chooser app host tests | when `bb10/`, a `devices/*/bb10/` folder or `kernel/msm8960/tz-proto-test.*` changed, or a file the boot bundle or release assembly tests read (`tools/release/`, `installer/lib/`, `android/ramdisk/`, `android/build/flavour.py`, `devices/*/boot/`, a device's `android/flavours.json`, a device tree's `fstab`, the kernel's `make-atags.py`, `patch-crumb-addr.py` or `build.sh`) | Docker; Linux x86_64 for the NDK download, or NDK r23c in `local/android-ndk-r23c` |
 | `chooser` | `bb10/boot-chooser/host-test.sh` | when `bb10/boot-chooser/` changed | Docker, network access |
 | `kernel-series` | applies `kernel/msm8960/patches/` to the pinned base commit and compares the tree with `kernel/msm8960/series.tree` | when `kernel/` changed | git, network access for the first run (130 MB) |
-| `kernel-build` | builds `q20_defconfig` and `q20_android_defconfig`, runs `check-image.py` and `check-android-config.py` on them and the Bluetooth tool's host test | weekly and on request | Docker, network access |
+| `kernel-build` | builds `q20_defconfig`, and `q20_android_defconfig` without the GPU microcode (the fragment `kernel/msm8960/no-gpu-firmware.config`, output folder `q20_android_defconfig-no-gpu-firmware`); runs `check-image.py` and `check-android-config.py` on them, the second core's entry test under the emulator and the Bluetooth tool's host test | weekly and on request | Docker, network access |
 | `links-external` | fetches every `http(s)` link of the Markdown files | weekly and on request | network access |
+
+On the hosted runners `meta` takes about one minute, `host-tests` four to five minutes (most of
+it the installer host test; measured before the audio probe, modem probe and sensors HAL tests
+were added, of which the modem probe test alone takes about two minutes), `bb10-host` six to ten,
+`chooser` seven to nine and `kernel-series` under one. `kernel-build` and `links-external` have
+not run there yet.
 
 The three path-dependent jobs also run when `.github/workflows/` or `tools/ci/` changed, on
 the weekly run, and when the workflow is started by hand. `bb10-host` downloads two inputs
@@ -144,8 +161,9 @@ message names and say why in the commit message. Do not raise a count to make ro
 
 What the hosted runners cannot do, and the maintainer does by hand before a merge: build the
 BB10 executables and run the loader's emulator tests (they need the BB10 NDK sysroot, which
-cannot be redistributed), build `q20_android_test_defconfig` and run its checks (GPU
-microcode), build Android, and anything on a phone. A pull request that touches
+cannot be redistributed), build the two Android kernel configurations with the GPU microcode
+(`q20_android_defconfig`, `q20_android_test_defconfig`) and run their checks, build Android,
+and anything on a phone. A pull request that touches
 `bb10/loader/loader-crit*` or a `build.sh` is always rebuilt and tested locally by the
 maintainer. A pull request from a fork starts its run only after the maintainer has approved
 it.

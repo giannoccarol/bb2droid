@@ -22,12 +22,15 @@ card. A wrong change can leave a phone that does not start.
 | `bb10/autostart-hook`, `bb10/preserved-memory`, `bb10/tz-watchdog-state`, `bb10/physmem-read` | BB10-side helpers of the handoff |
 | `bb10/common` | Shared header, symbol check, build image for the BB10 side |
 | `kernel/msm8960` | Kernel recipe: pinned base commit, `patches/` series, build and check scripts |
-| `android/` | LineageOS build environment, manifests, source patches, ramdisk tool |
+| `android/` | LineageOS build environment, manifests, source patches, ramdisk tool; `android/hosttest` checks the flavour definition and the files that implement it, the firmware import and the Bluetooth address script |
 | `devices/classic/` | Everything specific to the Classic: BB10-side profile, boot configurations, hardware tables, Android device tree |
+| `devices/classic/android/flavours.json` | The definition of the `standard` and `dev` flavours, read by the Android build and the release assembly |
 | `devices/_template/` | Skeleton for another device |
-| `installer/sdcard` | Card layout and writer |
+| `installer/` | The installer and uninstaller (`installer/bb2droid`), run on a computer; they contact the phone. `installer/sdcard` holds the card layout and write plan |
 | `artwork/boot-picture` | Boot picture and its generator |
-| `tools/` | Developer tools, unsupported |
+| `tools/release` | Release assembly: checks finished build outputs and makes the folder the installer takes. Contacts no phone |
+| `tools/perf` | Performance measurements on a running phone (through the USB root shell of the development configuration) and their summaries on the computer. Developer tool, unsupported |
+| `tools/` (other folders) | Developer tools, unsupported |
 | `docs/` | Documentation: `architecture.md` (with the glossary), `building.md`, `install.md`, `removal.md`, `status.md`, `security.md`, `porting.md` |
 | `local/` | Git-ignored. Build inputs that cannot be redistributed. Never add it to a commit |
 
@@ -85,9 +88,13 @@ bb10/loader/build.sh
 bash bb10/boot-chooser/build.sh
 bash bb10/boot-chooser-app/build.sh
 kernel/msm8960/build.sh q20_defconfig
-kernel/msm8960/build.sh q20_android_defconfig
+kernel/msm8960/build.sh q20_android_defconfig        # needs local/gpu-firmware
 kernel/msm8960/build.sh q20_android_test_defconfig   # needs local/gpu-firmware
 ```
+
+Without `local/gpu-firmware`, `q20_android_defconfig` builds only as a check
+(`CONFIG_FRAGMENT=no-gpu-firmware.config OUT_NAME=q20_android_defconfig-no-gpu-firmware`); such a
+kernel cannot start the GPU and is not for a phone.
 
 The other `bb10/*` tools each have a `build.sh` of the same kind. The Android build takes
 hours and about 200 GB; do not start it unless asked (`android/README.md`).
@@ -108,7 +115,21 @@ python3 bb10/loader/pack-bundle.py selftest
 python3 -I installer/sdcard/sdcard.py selftest
 python3 -I tools/register-dump/regdump-compare.py --selftest
 sh tools/register-dump/host-test.sh                 # also needs ksh
+sh tools/audio-probe/hosttest/run.sh                # also needs ksh
+sh tools/modem-probe/hosttest/run.sh                # also needs ksh and dash; about two minutes
 python3 artwork/boot-picture/host-draw-test.py
+bb10/autostart-hook/hosttest/run.sh                 # also needs a C compiler
+android/hosttest/run.sh                             # also the firmware import and the Bluetooth address script
+devices/classic/android/device/sensors/hosttest/run.sh   # Linux and a C compiler; elsewhere Docker
+python3 -I tools/perf/hosttest/test_perf.py         # runs the phone scripts under sh, ksh, dash if found
+installer/hosttest/run.sh                           # also needs ksh and a C compiler; takes minutes
+```
+
+With a built payload (`bb10/payload/build.sh`):
+
+```sh
+bb10/loader/hosttest/bundle-test.sh
+tools/release/hosttest/run.sh
 ```
 
 With a built payload and loader and a Python that has the `unicorn` package:
@@ -132,13 +153,14 @@ bb10/physmem-read/hosttest/build-and-run.sh
 bb10/preserved-memory/hosttest/build-and-run.sh
 bb10/tz-watchdog-state/hosttest/build-and-run.sh
 sh tools/bluetooth-hci/host-test.sh
+sh tools/modem-probe/hosttest/run.sh --busybox      # after a test-configuration kernel build
 ```
 
 With a kernel build:
 
 ```sh
 python3 kernel/msm8960/check-image.py [--android [--test]] [out name]
-python3 kernel/msm8960/check-android-config.py [out name]
+python3 kernel/msm8960/check-android-config.py [--test] [out name]
 python3 kernel/msm8960/smp-entry-test.py [out dir]
 ```
 

@@ -23,7 +23,8 @@ keys.
 The kernel does not read the PNG. A patch of the series in
 `kernel/msm8960/patches` adds `arch/arm/mach-msm/board-q20-display-logo.h`,
 which is the output of `gen-logo-header.py`, and the display code that
-unpacks it (`q20_fb_step_logo()` in `board-q20-display.c`, built only by
+unpacks it (`q20_fb_step_logo()` in `board-q20-display.c`, built by both
+Android configurations, `q20_android_defconfig` and
 `q20_android_test_defconfig`). To change the picture:
 
     python3 mklogo.py                      # or edit q20_logo.png by other means

@@ -17,15 +17,20 @@ To report a vulnerability, see [Reporting a vulnerability](#reporting-a-vulnerab
 | Area | State |
 |---|---|
 | Android build type | `userdebug` |
-| Image signing | Public AOSP test keys |
+| Image signing | `dev`: public AOSP test keys. `standard`: the builder's own keys, required by the build (no `standard` image has been built yet) |
 | SELinux | Permissive; neverallow checks ignored at build time |
 | Verified boot | None. Boot state reported as `orange` |
 | User data | Unencrypted ext4 on a removable card |
 | Key storage, lock-screen credential check | Software only, no hardware backing |
-| adb | Unauthenticated with the default (debug) ramdisk |
-| USB root shell | Open with `development.json`; open with the test kernel when no ramdisk is passed |
-| Kernel | Linux 3.4.113 with 2014-era GPU, ION and Wi-Fi drivers; `/dev/mem` enabled |
+| adb | Unauthenticated with the debug ramdisk of the `dev` flavour. The plain ramdisk, the default, keeps stock adb authorisation (not verified on a phone) |
+| USB root shell | Only a `dev` image opens it, with `development.json`. The test kernel opens one when no ramdisk is passed |
+| Kernel | Linux 3.4.113 with 2014-era GPU, ION and Wi-Fi drivers. `/dev/mem` in the test configuration; the release configuration has none (not booted on a phone yet) |
+| Bluetooth | In every image by default, off until the user turns it on; once on, a remote attack surface ([Wi-Fi and Bluetooth](#wi-fi-and-bluetooth)) |
 | BB10 side | Stays rooted; any BB10 app can become root |
+
+Every boot of a phone so far used a `dev` image, the debug ramdisk, the test kernel and the command
+line of `development.json`. What this page says about the `standard` flavour, the plain ramdisk and
+the release kernel is read from the source and checked by host tests only.
 
 ## Android side
 
@@ -33,9 +38,15 @@ To report a vulnerability, see [Reporting a vulnerability](#reporting-a-vulnerab
 
 - The only build target is `lineage_classic-userdebug`. A `userdebug` build contains the `su`
   SELinux domain and honours `androidboot.selinux=permissive`.
-- Images are signed with the **public AOSP test keys**. Anyone can sign an app or an update with
-  them. An app signed with the platform test key can share the system user id and obtain
-  signature-level permissions.
+- Images of the `dev` flavour are signed with the **public AOSP test keys** unless the builder
+  gives a key folder. Anyone can sign an app or an update with them. An app signed with the
+  platform test key can share the system user id and obtain signature-level permissions.
+- `standard` images are signed with a key folder of the builder's own
+  ([`android/README.md`](../android/README.md), "Signing keys"); the build refuses the AOSP test
+  keys and two equal certificates for them, and `tools/release/assemble.py` refuses a `standard`
+  release whose images or build record show a test key. Apps whose source folder carries a
+  certificate of its own stay signed with that public key; `release-info.txt` lists them. Such
+  an image reports `ro.build.tags=dev-keys`. No `standard` image has been built yet.
 - The base is LineageOS-UL's fork set for Android 12L on old kernels. The build merges the
   official LineageOS `frameworks/base` up to a pinned commit to pick up later security
   backports; the other forks are as their upstream left them. The base manifest is not pinned.
@@ -53,34 +64,41 @@ To report a vulnerability, see [Reporting a vulnerability](#reporting-a-vulnerab
   boot chooser recognises the card only by a fixed disk signature, which is not a secret.
 - Both boot configurations pass `androidboot.verifiedbootstate=orange`. With it, init accepts
   the debug properties of a debug ramdisk.
-- `android/ramdisk/mk-q20-ramdisk.py` makes a **debug ramdisk by default**: `ro.adb.secure=0`
-  (adb without host authorisation), `persist.sys.usb.config=adb`, `ro.debuggable=1`, and core
-  services marked non-fatal so that a crashing service does not reboot the phone. `--no-debug`
-  adds none of this. A phone has only been booted with the debug ramdisk.
+- `android/ramdisk/mk-q20-ramdisk.py` makes a plain ramdisk by default (the build's, repacked)
+  and a **debug ramdisk** with `--debug`, for the `dev` flavour only: `ro.adb.secure=0` (adb
+  without host authorisation), `persist.sys.usb.config=adb`, `ro.debuggable=1`, and core
+  services marked non-fatal so that a crashing service does not reboot the phone. The plain
+  ramdisk adds none of this. A phone has only been booted with the debug ramdisk.
 
 ### The two boot configurations and the USB port
 
 | Configuration | USB |
 |---|---|
 | `devices/classic/boot/default.json` | No USB serial shell switch. The port follows Android's own USB rules. **This configuration has never been run on a phone**; whether Android boots with it and what the port then does is not verified |
-| `devices/classic/boot/development.json` | Adds `androidboot.q20.usb=acm`. Init turns the port into a serial port and runs a **root shell on it without authentication**, restarted whenever it exits. It is available to whoever connects a cable, before `/data` is mounted and while the screen is locked |
+| `devices/classic/boot/development.json` | Adds `androidboot.q20.usb=acm`. In a `dev` image, init turns the port into a serial port and runs a **root shell on it without authentication**, restarted whenever it exits. It is available to whoever connects a cable, before `/data` is mounted and while the screen is locked. A `standard` image never starts that shell, whatever the command line says (not verified on a phone) |
 
 Two things `default.json` does not close:
 
-- With the default debug ramdisk, adb is unauthenticated.
-- The test kernel configuration (`q20_android_test_defconfig`), the only one that boots Android
-  today, has a built-in ramdisk whose `/init` opens a root shell on the USB serial port **when no
-  Android ramdisk is passed**. It does not read `androidboot.q20.usb`. Only `q20init.usb=off` on
-  the command line turns it off, and neither configuration sets that.
+- With the debug ramdisk of the `dev` flavour, adb is unauthenticated.
+- The test kernel configuration (`q20_android_test_defconfig`), the only one that has booted
+  Android so far, has a built-in ramdisk whose `/init` opens a root shell on the USB serial port
+  **when no Android ramdisk is passed**. It does not read `androidboot.q20.usb`. Only
+  `q20init.usb=off` on the command line turns it off, and neither configuration sets that. The
+  release configuration `q20_android_defconfig` has no built-in ramdisk, and the boot bundle
+  script refuses to make a bundle for it without an Android ramdisk.
 
-Both configurations also log the first key presses and touch coordinates after boot to the
-kernel log (`q20_kbd=full`, `q20_touch=on,debug`, `q20_tpad=on,debug`), copy selected logcat
-lines into the kernel log (`androidboot.q20.logkmsg=1`) and set `ignore_loglevel`. The kernel log
-is kept in preserved memory and can be read from BB10 after a reset, so a passcode typed right
-after boot can end up readable there.
+With the test kernel, the first key presses and touch reports after boot go to the kernel log
+(`CONFIG_Q20_INPUT_LOG`; `q20_kbd=full`, `q20_touch=on`, `q20_tpad=on`). The release kernel has
+no such log, and `make-atags.py` refuses the `debug` words of `q20_touch=` and `q20_tpad=` for
+it. Both configurations also ask for selected logcat lines to be copied into the kernel log
+(`androidboot.q20.logkmsg=1`), which only a `dev` image does, and set `ignore_loglevel`. The
+kernel log is kept in preserved memory and can be read from BB10 after a reset, so with the test
+kernel a passcode typed right after boot can end up readable there. The release kernel lets only
+privileged readers see the kernel log (`CONFIG_SECURITY_DMESG_RESTRICT`).
 
 Both set `q20_wdt_max=0`: a hung Android whose kernel still runs is never reset by the AP
-watchdog.
+watchdog. `tools/release/assemble.py` refuses that, the USB shell switch, `logkmsg=1` and the
+`debug` words for a `standard` release, so neither file can be used for one as it is.
 
 ### User data
 
@@ -89,7 +107,8 @@ watchdog.
 - The card's first partition is writable from BB10 apps and from Android.
 - KeyMint and Gatekeeper are the AOSP software implementations. Keys and the lock-screen
   credential verifier are not protected by hardware.
-- A device overlay disables the lock screen for users who have not set a screen lock.
+- In `dev` images a device overlay disables the lock screen for users who have not set a screen
+  lock. `standard` images keep the stock lock screen (not verified on a phone).
 
 ### The key-mapping app and its root helper
 
@@ -110,7 +129,7 @@ watchdog.
 
 Other init services in the device tree also run as root in the `su` domain: the boot helper
 `q20-boot.sh` in several roles, the USB shell and its guard, the log copier, a GPU test started
-only by a boot switch. The sensors service is given the `input` group, so it can read every
+only by a boot switch; the last four start only in a `dev` image. The sensors service is given the `input` group, so it can read every
 input device, keyboard and touch screen included.
 
 ### App signature spoofing
@@ -124,23 +143,42 @@ do the same.
 bb2droid does not need it. `android/patches/series.txt` applies that change **in reverse**, as a
 `recommended` step that `apply-patches.sh` runs by default, so an image built as documented does
 not have the permission. The patch file is in the repository only for that purpose. Not
-verified: an image built from this tree (the Android build has not been re-run), and a build
-from the alternative manifest for the official LineageOS base, which was never built.
+verified: that the permission is absent from an image built from this tree, and a build from the
+alternative manifest for the official LineageOS base, which was never built.
 
 ### Kernel
 
 - Linux 3.4.113, long out of support, with the kgsl GPU driver, ION and the bcmdhd Wi-Fi driver
   of that period. The GPU user-space driver is a closed binary built for Android 4.4.
-- The test configuration enables `/dev/mem`.
+- The test configuration enables `/dev/mem`, logs the first input events and leaves the kernel
+  log readable without privileges. The release configuration has none of these; it has not been
+  booted on a phone yet.
 - `/dev/kgsl-3d0` is mode `0666`; `/dev/ion` is `0664`. Per-process GPU page tables are switched
   on by the boot configurations (`kgsl.perprocess=1`).
 - The display and GPU IOMMUs are switched off.
-- debugfs is mounted.
+- debugfs is mounted in `dev` images; `standard` images do not mount it.
 - The series adds root-writable `/proc/q20_*` control files with large effects (clock requests
   to the power manager, watchdog control). Some world-readable ones print physical addresses.
 - The kernel holds the TrustZone watchdog token material in memory for as long as it runs.
+- The magnetometer's `cal` attribute (AMI306 serial number) is 0400 (root only) since kernel
+  patch 0069 (not verified on a phone).
 - Wi-Fi uses a fixed, locally administered address per phone; there is no per-network address
   randomisation. Regulatory transmit power limits are not configured.
+
+### Wi-Fi and Bluetooth
+
+- Bluetooth: the stack is in every image by default and off until the user turns it on
+  (`def_bluetooth_on=false`); once on, it is a remote attack surface like on any phone (the
+  LineageOS 19.1 stack, with BB10's BCM4334 patch or the chip's ROM firmware). The address is a
+  random locally administered one kept in `/data`; it is printed to logcat by the HAL and libbt
+  at every switch-on (not collected by any tool of the project). Not verified on a phone in this
+  form.
+- Wi-Fi and Bluetooth firmware: the files live in MiB 1 to 3 of the card, outside every
+  partition; only root (BB10 or Android) can write there (on BB10, that the card's device node is
+  root-only has not been checked on a phone). Android takes a file only when its SHA-256 and
+  size are in the vendor image's list, and keeps the copies in a read-only tmpfs. The import runs
+  in the `su` domain (userdebug); an enforcing policy needs a domain of its own with read access
+  to the whole card (`root_block_device`). Not verified on a phone.
 
 ### Google apps
 
@@ -215,39 +253,55 @@ app's headless process at every boot, and the process then loads the hook **inst
 system logging library**. The hook passes logging calls through to the real library and sends
 one invocation that starts BlackBerry World's service. No stock file is replaced, but code from
 this project runs inside a stock process, with that process's (unprivileged) identity, at every
-boot. The hook has no failsafe of its own; staying on BB10 is the boot chooser's job.
+boot.
+
+The hook has a boot-loop failsafe ([`bb10/autostart-hook/README.md`](../bb10/autostart-hook/README.md)):
+it counts its starts in `/var/rootdata/bb2droid-autostart-hook.count`, stops starting the root
+boot chain after three starts in a row that did not stay up ten minutes, and skips a start while
+Volume Down is held. Only the root side deletes the count, and it never opens it. The folder is
+world-writable; with its sticky bit (set by the installer) only the hook's user and root can
+delete or replace the file. Another app could still switch the hook off by putting a file of its
+own under that name, and with the sticky bit cleared it could delete the count and keep the
+failsafe from stopping a fault. The failsafe is tested on the computer only, and the installer
+places the hook only on request.
 
 ### Preserved memory
 
 Reserving the project's objects takes space in a region that stock components also use for crash
 records. A stock component that reserves later than usual may not fit.
 
-## Minimum bar proposed for a standard image
+## Minimum bar for a standard image
 
-**Open. Nothing in this section is met today, and nothing here has been decided.** These are
-candidate requirements for an image meant for people other than developers. The maintainer
-decides which of them a standard image must meet; whatever stays below the bar remains on this
-page.
+A `standard` image, the flavour meant for people other than developers, must meet items 1, 2, 3,
+4, 5, 11, 13 and 15 below. Items 6 to 9 and 14 stay below the bar: they remain weaknesses
+documented on this page. The `standard` flavour also applies part of item 12 (debugfs not
+mounted) and keeps the stock lock screen, the setup wizard and the screen timeout.
 
-| # | Candidate requirement | Today |
+"Tooling" means the Android build or `tools/release/assemble.py` enforces the item, checked by
+host tests. **No item has been verified on a phone, and no `standard` image or release has been
+made yet.**
+
+| # | Requirement | State |
 |---|---|---|
-| 1 | Signed with the project's own release keys, kept outside the repository | Public test keys |
-| 2 | No USB root shell: `default.json`, verified on a phone | Never run on a phone |
-| 3 | Non-debug ramdisk by default; adb requires host authorisation | Debug ramdisk by default |
-| 4 | A kernel configuration without `/dev/mem`, without the built-in shell and without input logging | Only the test configuration boots Android |
-| 5 | No key or touch events in the kernel log; logcat not copied to the kernel log | Logged by both configurations |
-| 6 | A property context for `persist.q20.key.*`; the key helper in its own SELinux domain | Default label; `su` domain |
-| 7 | The key-mapping app without the system user id | Runs as system |
-| 8 | SELinux enforcing | Permissive; no policy written |
-| 9 | A `user` build | `userdebug` only |
-| 10 | A stated position on unencrypted user data: an encryption option, or a prominent warning | Unencrypted, documented here |
-| 11 | A finite watchdog deadline so that a hung Android returns to BB10 | `q20_wdt_max=0` |
-| 12 | Root-only modes and input limits on the `/proc/q20_*` control files; debugfs not mounted | As listed above |
-| 13 | Tool hashes pinned by the release, checked by the installer | No such check |
-| 14 | The app package not world-writable during installation, or the window closed | Mode `0666` |
-| 15 | The hardware test app and the Wi-Fi debug settings absent from the standard image | Test app is off by default; the Wi-Fi debug settings were not re-checked for this page |
+| 1 | Signed with the project's own release keys, kept outside the repository | Required. Tooling: the build refuses a `standard` image without a key folder, with the AOSP test keys or with two equal certificates; `assemble.py` refuses a test-key platform signer, `ro.build.tags=test-keys`, and a build record without own keys or with an app signed from the AOSP test folder. Apps whose source folder carries its own certificate are listed, not refused |
+| 2 | No USB root shell: `default.json`, verified on a phone | Required. Image: a `standard` image never starts the shell. Tooling: `assemble.py` refuses `androidboot.q20.usb=` on the command line. `default.json` has never been booted |
+| 3 | Non-debug ramdisk by default; adb requires host authorisation | Required. The ramdisk tool makes the plain ramdisk by default; `assemble.py` makes the plain one for `standard` and refuses a debug ramdisk. adb as in stock LineageOS `userdebug`. Never booted with it |
+| 4 | A kernel configuration without `/dev/mem`, without the built-in shell and without input logging | Required. `q20_android_defconfig`; `assemble.py` checks the kernel's configuration. Never booted |
+| 5 | No key or touch events in the kernel log; logcat not copied to the kernel log | Required. The release kernel has no input event log and restricts the kernel log; a `standard` image never starts the logcat copy; `assemble.py` refuses `androidboot.q20.logkmsg=1` and the `debug` words of `q20_touch=`/`q20_tpad=`. Both boot configurations still carry `logkmsg=1` |
+| 6 | A property context for `persist.q20.key.*`; the key helper in its own SELinux domain | Documented weakness. Default label; `su` domain |
+| 7 | The key-mapping app without the system user id | Documented weakness. Runs as system |
+| 8 | SELinux enforcing | Documented weakness. Permissive; no policy written |
+| 9 | A `user` build | Documented weakness. `userdebug` only |
+| 10 | A stated position on unencrypted user data: an encryption option, or a prominent warning | Unencrypted, documented here. Whether the installer must state it is open |
+| 11 | A finite watchdog deadline so that a hung Android returns to BB10 | Required. Tooling: `assemble.py` refuses `q20_wdt_max=0`. No value has been chosen; both boot configurations have `0` |
+| 12 | Root-only modes and input limits on the `/proc/q20_*` control files; debugfs not mounted | debugfs: a `standard` image does not mount it. The `/proc/q20_*` modes are a documented weakness |
+| 13 | Tool hashes pinned by the release, checked by the installer | Required. `release.json` lists every file of a release with its SHA-256, and the installer checks them |
+| 14 | The app package not world-writable during installation, or the window closed | Documented weakness. Mode `0666` |
+| 15 | The hardware test app and the Wi-Fi debug settings absent from the standard image | Required. Tooling: the build refuses `Q20_WITH_HWTEST=true` for `standard`, and `assemble.py` refuses the app as a file, inside an image or in the build record's file lists. The device tree sets no Wi-Fi debug options; that the kernel's Wi-Fi driver is a debug build ([status.md](status.md)) is not covered here |
 
-Items 8 and 9 depend on each other and on item 6, and are the largest pieces of work.
+Items 8 and 9 depend on each other and on item 6, and are the largest pieces of work. Also
+stated on [status.md](status.md) and not part of the bar: no verified boot, software key storage,
+the age of the kernel and the GPU driver, and the rooted BB10 side.
 
 ## Reporting a vulnerability
 

@@ -10,9 +10,14 @@
 > `install --dry-run`, `install` as an update of a card that already had the bb2droid layout, a
 > second `install` that changed nothing, a rehearsal, a real start with the handoff, and an
 > Android boot to the setup wizard with the user data on the card.
-> **Not yet run on a device:** a first installation that erases a whole card, `uninstall`,
+> Also on that phone, once: `uninstall` ([removal.md](removal.md)), then an `install` that placed
+> the tools and stopped at the app because the phone was locked (the lock check now stops it
+> before the app step instead).
+> **Not yet run on a device:** a first installation that erases a whole card,
 > starting Android from the app's button, `--with-autostart` on a phone without a hook,
-> `--wipe-android-data`, `--wipe-data`, an interrupted installation, and the `standard` flavour.
+> `--wipe-android-data`, `--wipe-data`, an interrupted installation, the `standard` flavour,
+> copying the phone's Wi-Fi and Bluetooth files to the card, and stopping before the app on a
+> locked phone.
 > Each step below says which of the two it is. The output blocks come from the fake phone.
 > There is also no published release yet: the files the installer takes have to come from your
 > own build ([building.md](building.md)).
@@ -235,9 +240,14 @@ free space:        500000 KiB
 installation:      none
 autostart hook:    none
 /var/rootdata:     sticky bit unset
+Wi-Fi/BT files:    not copied
+phone lock:        unlocked
 on the phone:      nothing of bb2droid
 other add-ons:     0
 ```
+
+`phone lock` is whether the phone's own lock screen is up. The stock app installer installs
+nothing while the phone is locked, so `install` needs it unlocked when it gets to the app.
 
 ### Step 4: Dry run
 
@@ -275,7 +285,8 @@ phone it changes nothing, and after an interruption it continues.
 | firmware | Compares the SHA-256 of the two stock programs with build 10.3.3.3216 |
 | sticky | Sets the sticky bit on `/var/rootdata` if it is not set |
 | card | Partitions the card and writes `system` and `vendor`, after you typed the phrase it shows. A card that already has the layout is updated instead: see [Updating](#options-and-special-cases) |
-| app | Installs the Boot Chooser app through the stock installer |
+| wifi-bt | Copies BB10's own Wi-Fi firmware, Wi-Fi calibration file and Bluetooth patch file into the card's firmware area, on the phone: see [Wi-Fi and Bluetooth files](#wi-fi-and-bluetooth-files) |
+| app | Installs the Boot Chooser app through the stock installer. If the phone is locked at that moment, the run stops here and says so; unlock the phone and run the command again |
 | hook | Records whether an autostart hook is on the phone; places one only with `--with-autostart` |
 | finish | Turns the chooser on, in rehearsal mode, starts the service the app talks to, and asks the chooser whether that service runs and whether it accepts its run folder |
 
@@ -300,7 +311,8 @@ The card is written through the phone, and that is slow: expect about 1 MiB per 
 writing and reading back together (measured once: 1143 MiB in about 19 minutes, an update
 that replaced both images). A first installation writes a few MiB more than that; it has not
 been timed. Each range is read back on the phone and compared by SHA-256, and the partition
-table is written last. Keep the phone connected and awake.
+table is written last. Keep the phone connected, awake and unlocked: the app step needs the
+phone unlocked (see `phone lock` above), and comes after the card.
 
 The run ends with a summary and the path of its log. Exit status: 0 done, 3 refused, 4 a step
 failed.
@@ -313,7 +325,8 @@ does not write the partition table.*
 BB10 has to read the new partition table. Restart the phone. If BB10 offers to format the card,
 decline. After the restart, unlock the phone (and open BlackBerry World once if you have no
 autostart hook). After an update the installer asks for a restart as well, because it writes
-the card with the card's BB10 partition unmounted.
+the card with the card's BB10 partition unmounted; the same holds when it only wrote the
+card's firmware area.
 
 ### Step 7: Rehearse, then arm
 
@@ -369,8 +382,11 @@ up to about 8 minutes. It is not a hang.
   after BlackBerry World has been opened once after each restart of the phone. With
   `--with-autostart` the installer places the hook, but only on a phone that has none: a hook
   file that is already there is recorded as not ours and never replaced or removed. The hook has
-  no protection of its own against a boot loop; see
-  [`bb10/autostart-hook/README.md`](../bb10/autostart-hook/README.md).
+  a failsafe against a boot loop: after three starts of BB10 in a row that did not keep running
+  for ten minutes it stops starting the boot chooser, and holding Volume Down while BB10 comes up
+  skips it once ([`bb10/autostart-hook/README.md`](../bb10/autostart-hook/README.md)). *The
+  failsafe has run only in host tests, not yet on a device;* that is why the hook is still not
+  placed by default.
 - **The dev flavour** (`--flavour dev`). *Run on a device; the `standard` flavour has not.* It
   installs the development boot bundle and images: Android
   then starts with a root shell on the USB port, a debug ramdisk and input logging. The phone is
@@ -380,10 +396,47 @@ up to about 8 minutes. It is not a hang.
   up instead, `installer/bb2droid uninstall` removes what was placed.
 - **Battery or free space cannot be read.** `--skip-check battery` or `--skip-check space`
   continues without that check.
-- **Wi-Fi and Bluetooth firmware** are not handled by the installer. They are part of the images
-  you built.
+- **A locked phone.** *Not yet run on a device; what it guards against was seen on one:* the
+  stock app installer gave no answer for three minutes to an install while the phone was
+  locked, twice, and installed the same file within seconds once it was unlocked. Right before
+  the app step the installer reads whether the phone is locked. If it is, the run stops with a
+  message, keeps everything done so far, and the next `install` continues with the app. If the
+  phone locks itself during the app step, the run fails with the same advice. Removing the app
+  (`uninstall`) works on a locked phone.
 - `--show-phone-output` prints what the phone-side scripts answer. That output is never written
   to the log.
+
+## Wi-Fi and Bluetooth files
+
+*Not yet run on a device.* The paths and hashes of the files were read on a phone running BB10
+10.3.3.3216.
+
+Android needs three files that come with BB10: the Wi-Fi firmware of the BCM4334 chip, the Wi-Fi
+calibration (NVRAM) file of the phone's hardware variant, and the Bluetooth patch file. They are
+BlackBerry's and Broadcom's and may not be passed on, so no bb2droid image or release holds them.
+The installer's `wifi-bt` step takes them from your own phone:
+
+- A script on the phone reads them where BB10 keeps them (`/lib/firmware/bcm/`,
+  `/lib/firmware/bluetooth/`), copies them into the installer's private folder on the phone and
+  compares each copy with the size and SHA-256 of the file of BB10 10.3.3.3216
+  ([`installer/lib/profile.py`](../installer/lib/profile.py)). The calibration file is the one
+  BB10 itself uses: the one its links in `/var/wlan/` point to. Nothing that identifies the phone
+  is read to choose it.
+- The files that match are written into the card's **firmware area**: MiB 1 to 3 of the card,
+  between the partition table and the BB10 partition, outside every partition, where BB10's apps
+  cannot reach them. The area is read back and compared. Only states and hashes come back to the
+  computer; the files never pass through it.
+- Android reads the area at every boot, checks each file against its own list of SHA-256 values,
+  and uses only files that match.
+
+A file that is missing on the phone or is not the known one is left out, and the installer says
+so. Android then runs without Wi-Fi when a Wi-Fi file is left out, and Bluetooth runs on the
+chip's own firmware without the patch (how well that works is not known). If the installer says
+your phone's calibration file is not one it knows, your phone may be another hardware variant:
+please report it ([Filing an issue](#filing-an-issue)).
+
+An update leaves the area alone when the files are unchanged. `uninstall` overwrites the area
+with zeros ([removal.md](removal.md)).
 
 ## Logs
 
@@ -431,6 +484,9 @@ If Android hangs: hold the power key for about 15 seconds. The phone resets and 
   `sh /var/addons/bb2droid/data/boot-chooser.sh disable`. This turns the boot chooser off until
   `enable` is given.
 - During the chooser's countdown, holding Volume Down keeps BB10.
+- With the autostart hook: holding Volume Down for about half a minute from when the lock screen
+  or home screen appears keeps the boot chooser from starting at all, this once. *Not yet run on
+  a device.*
 
 ## Google apps (optional)
 
@@ -454,6 +510,8 @@ stock firmware, which bb2droid does not do.
 
 - **The installer refuses.** It says why, and it has changed nothing, or nothing more. Fix the
   cause and run it again.
+- **The installer stops before the app because the phone is locked.** Unlock the phone, keep it
+  unlocked, and run the same command again; it continues with the app.
 - **The installer fails in a step.** Run it again; it continues. `--show-phone-output` shows what
   the phone said.
 - **The phone hangs or shows nothing.** Hold the power key for about 15 seconds.
@@ -461,6 +519,12 @@ stock firmware, which bb2droid does not do.
   success marker the boot chooser stops starting Android by itself and only asks. Holding Volume
   Down during the countdown keeps BB10. From a root shell, `boot-chooser.sh disable` turns it
   off.
+- **BB10 does not stay up after each start, or is unusable (with the autostart hook).** Restart
+  the phone (hold the power key for about 15 seconds) before it has been up ten minutes. After the
+  third such start in a row the hook stops starting the boot chain, and BB10 comes up as on a
+  rooted phone without the hook; or hold Volume Down while BB10 comes up to skip it once. Opening
+  BlackBerry World then starts the chain by hand, and if BB10 keeps running ten minutes after that,
+  the hook is active again from the next boot. *Not yet run on a device.*
 - **The Boot Chooser app reports a failed step.** It shows the cause and what to do. The boot
   chooser's logs are under `/var/addons/bb2droid/state/` (`boot.log`, `steps.log`,
   `handoff.log`); `installer/bb2droid logs --collect` copies them.
