@@ -78,8 +78,13 @@ elif grep -q 'DejaVu Fonts 2.33' "$W/font.err" && [ ! -e "$W/font_other.c" ]; th
 else
 	bad "make-font.py failed without naming the expected release: $(cat "$W/font.err")"
 fi
+# GCC's -Wformat-truncation reports every snprintf whose text may be cut to the size of its buffer. ui.c cuts long
+# status lines that way on purpose, and the compiler the app is built with (clang) does not report it. Only GCC gets
+# the option, so the set of diagnostics under clang stays what it was.
+NOTRUNC=""
+case $(cc --version 2> /dev/null) in *"Free Software Foundation"*) NOTRUNC=-Wno-format-truncation ;; esac
 if python3 -I "$HERE/make-font.py" "$FONTS" "$W/font_data.c" > /dev/null &&
-	cc -std=c17 -O2 -Wall -Wextra -Werror -I"$HERE" -o "$W/uitest" "$HERE/hosttest/uitest.c" "$HERE/ui.c" "$HERE/gfx.c" "$HERE/chan.c" "$W/font_data.c"; then
+	cc -std=c17 -O2 -Wall -Wextra -Werror $NOTRUNC -I"$HERE" -o "$W/uitest" "$HERE/hosttest/uitest.c" "$HERE/ui.c" "$HERE/gfx.c" "$HERE/chan.c" "$W/font_data.c"; then
 	ok "host build (-Wall -Wextra -Werror)"
 	SH=$W/shots
 	mkdir -p "$SH" "$W/ch"

@@ -12,7 +12,7 @@ the watcher sends the file's content once and removes it.
 
 The status command reads only sysfs and dmesg.  It never touches /dev/mem.
 """
-import argparse, glob, os, select, sys, termios, time
+import argparse, os, select, sys, termios, time
 
 STATUS = ("echo ==ST $(cut -d' ' -f1 /proc/uptime); "
           "cat /sys/devices/platform/q20-tz-wdt/stats 2>&1; "

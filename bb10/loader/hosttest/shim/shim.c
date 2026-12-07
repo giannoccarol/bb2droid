@@ -230,27 +230,42 @@ static __thread uint32_t tl_cpsr = 0x60000010u; /* USR */
 static __thread uint32_t tl_cpu;
 static __thread uint32_t tl_csselr = 1;
 
-/* Stand-ins for the code symbols. The trampoline bytes only need to be copyable. */
-__asm__(".section __DATA,__data\n"
+/* Stand-ins for the code symbols. The trampoline bytes only need to be copyable.
+ * Mach-O (macOS) names the data section differently from ELF (Linux) and puts an underscore
+ * before every C symbol; the text below is otherwise the same for both. With ELF the
+ * assembler is handed this text in the middle of the compiler's own, so the section it was in
+ * is restored at the end. */
+#ifdef __APPLE__
+#define SHIM_DATA ".section __DATA,__data\n"
+#define SHIM_DATA_END ""
+#define SHIM_SYM(name) "_" #name
+#else
+#define SHIM_DATA ".pushsection .data\n"
+#define SHIM_DATA_END ".popsection\n"
+#define SHIM_SYM(name) #name
+#endif
+#define SHIM_LABEL(name) ".globl " SHIM_SYM(name) "\n" SHIM_SYM(name) ":\n"
+__asm__(SHIM_DATA
         ".p2align 6\n"
-        ".globl ___crit_begin\n___crit_begin:\n .space 128\n"
-        ".globl _crit_tramp_real\n_crit_tramp_real:\n .long 0xe3888c02\n .long 0xe5848080\n .space 280\n"
-        ".globl _crit_tramp_end_real\n_crit_tramp_end_real:\n"
+        SHIM_LABEL(__crit_begin) " .space 128\n"
+        SHIM_LABEL(crit_tramp_real) " .long 0xe3888c02\n .long 0xe5848080\n .space 280\n"
+        SHIM_LABEL(crit_tramp_end_real)
         ".p2align 6\n"
-        ".globl _crit_tramp2_real\n_crit_tramp2_real:\n .long 0xe3888c02\n .long 0xe5848080\n .space 248\n"
-        ".globl _crit_tramp2_end_real\n_crit_tramp2_end_real:\n"
+        SHIM_LABEL(crit_tramp2_real) " .long 0xe3888c02\n .long 0xe5848080\n .space 248\n"
+        SHIM_LABEL(crit_tramp2_end_real)
         ".p2align 6\n"
-        ".globl _crit_tramp3_real\n_crit_tramp3_real:\n .long 0xe3888002\n .long 0xe5848160\n .space 232\n"
-        ".globl _crit_tramp3_ret_real\n_crit_tramp3_ret_real:\n .long 0xee015f10\n .space 28\n"
-        ".globl _crit_tramp3_end_real\n_crit_tramp3_end_real:\n"
+        SHIM_LABEL(crit_tramp3_real) " .long 0xe3888002\n .long 0xe5848160\n .space 232\n"
+        SHIM_LABEL(crit_tramp3_ret_real) " .long 0xee015f10\n .space 28\n"
+        SHIM_LABEL(crit_tramp3_end_real)
         ".p2align 6\n"
-        ".globl _crit_park_real\n_crit_park_real:\n .long 0xee110f10\n .long 0xe5870218\n .space 204\n"
-        ".globl _crit_park_end_real\n_crit_park_end_real:\n"
-        ".globl ___crit_end\n___crit_end:\n .space 64\n"
-        ".globl ___dry_begin\n___dry_begin:\n .space 128\n"
-        ".globl _crit_tramp_dry\n_crit_tramp_dry:\n .long 0xe3888c02\n .long 0xe5848080\n .space 280\n"
-        ".globl _crit_tramp_end_dry\n_crit_tramp_end_dry:\n"
-        ".globl ___dry_end\n___dry_end:\n .space 64\n");
+        SHIM_LABEL(crit_park_real) " .long 0xee110f10\n .long 0xe5870218\n .space 204\n"
+        SHIM_LABEL(crit_park_end_real)
+        SHIM_LABEL(__crit_end) " .space 64\n"
+        SHIM_LABEL(__dry_begin) " .space 128\n"
+        SHIM_LABEL(crit_tramp_dry) " .long 0xe3888c02\n .long 0xe5848080\n .space 280\n"
+        SHIM_LABEL(crit_tramp_end_dry)
+        SHIM_LABEL(__dry_end) " .space 64\n"
+        SHIM_DATA_END);
 
 static uint64_t now_ns(void)
 {

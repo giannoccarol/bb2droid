@@ -35,7 +35,6 @@ from __future__ import print_function
 
 import argparse
 import io
-import os
 import struct
 import sys
 import zlib

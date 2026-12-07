@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright The bb2droid Authors
+# shellcheck shell=sh
 #
 # Shared settings for the host-side scripts in this folder. Source it, do not run it.
 #

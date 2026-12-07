@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# Allow-list of tools/ci/check-spdx.py, check-wording.py and check-links.py.
+#
+#   <path or glob> <key> <count>
+#
+# A file may hold up to <count> findings of that key. In a glob, "*" also matches "/".
+#   no-header      the file has no licence header (check-spdx.py)
+#   no-copyright   the file has an SPDX line but not the project's copyright line
+#   hangul, word:* wording (check-wording.py)
+#   missing-path   a path in backticks that is not in this repository (check-links.py)
+
+# --- no licence header -------------------------------------------------------------------
+# Data without a comment syntax.
+*.json no-header 1
+*.csv no-header 1
+*.tsv no-header 1
+*.sha256 no-header 1
+kernel/msm8960/series.tree no-header 1
+devices/classic/android/device/lineage.dependencies no-header 1
+# Binary files. List each one, so that a new one is noticed.
+artwork/boot-picture/q20_logo.png no-header 1
+# Patch files carry the licence of the project they change.
+kernel/msm8960/patches/*.patch no-header 1
+android/patches/*.patch no-header 1
+# Licence texts, notices and texts taken over whole.
+LICENSE no-header 1
+NOTICE no-header 1
+LICENSES/*.txt no-header 1
+LICENSES/*.qcom no-header 1
+bb10/boot-chooser-app/FONT-LICENSE.txt no-header 1
+CODE_OF_CONDUCT.md no-header 1
+# GitHub copies this file into every new pull request.
+.github/PULL_REQUEST_TEMPLATE.md no-header 1
+# Adapted from Android Open Source Project code; the original notice is kept whole.
+devices/classic/android/device/bluetooth/audio_policy_configuration_bt.xml no-header 1
+devices/classic/android/device/overlay/packages/apps/Trebuchet/res/xml/device_profiles.xml no-header 1
+devices/classic/android/device/gralloc/framebuffer.cpp no-header 1
+devices/classic/android/device/gralloc/gr.h no-header 1
+devices/classic/android/device/gralloc/gralloc.cpp no-header 1
+devices/classic/android/device/gralloc/gralloc_priv.h no-header 1
+devices/classic/android/device/gralloc/mapper.cpp no-header 1
+devices/classic/android/device/gralloc-ion/framebuffer.cpp no-header 1
+devices/classic/android/device/gralloc-ion/gralloc.cpp no-header 1
+devices/classic/android/device/gralloc-ion/gralloc_priv.h no-header 1
+# Kernel interface definitions; the SPDX line is followed by a note on their origin.
+devices/classic/android/device/gralloc-ion/q20_ion.h no-copyright 1
+
+# --- wording -----------------------------------------------------------------------------
+# "session leader", the process-group term.
+kernel/msm8960/initramfs/test/init word:session 1
+
+# --- paths ---------------------------------------------------------------------------------
+# A file of the linux-firmware repository.
+THIRD-PARTY-NOTICES.md missing-path 1

@@ -24,7 +24,7 @@ import sys
 import tempfile
 
 from unicorn import (UC_ARCH_ARM, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MEM_READ,
-                     UC_MEM_WRITE, UC_MODE_ARM, UC_PROT_ALL, Uc, UcError)
+                     UC_MODE_ARM, UC_PROT_ALL, Uc, UcError)
 from unicorn.arm_const import (UC_ARM_REG_CP_REG, UC_ARM_REG_CPSR, UC_ARM_REG_LR, UC_ARM_REG_PC,
                                UC_ARM_REG_R0, UC_ARM_REG_R4, UC_ARM_REG_SP, UC_CPU_ARM_CORTEX_A15)
 
@@ -817,7 +817,6 @@ def test_mmucycle(elf, defs, dry, tablegen):
         check(sequence[:len(head)] == head and sequence[-len(tail):] == tail,
               "%s switch order: TTBR0 before TTBCR, restore TTBCR before TTBR0 (%s ... %s)"
               % (label, sequence[:len(head)][-4:], sequence[-4:]))
-        values = dict((i, v) for i, (n, v) in enumerate(cpu.mcr))
         check(cpu.mcr[len(head) - 4] == ("TTBR0", table_pa | TTBR_FLAGS) and cpu.mcr[len(head) - 3] == ("TTBCR", 0)
               and cpu.mcr[-4] == ("TTBCR", 1) and cpu.mcr[-3] == ("TTBR0", orig), label + " values written")
         if stage == 2:

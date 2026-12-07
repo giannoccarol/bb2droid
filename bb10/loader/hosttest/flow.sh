@@ -354,7 +354,9 @@ t 3 REFUSED-BLOB-HEADER 'header check: CHECKSUM' "prepare|$E|map-r" -- handoff -
 t 3 REFUSED-BLOB-HEADER "$W" - $R -- handoff --blob "$work/ow-flipped.blob" --pmem-base bfefb000 --park-base bff7b000
 t 3 REFUSED-BLOB-HEADER 'header check: LENGTH' "prepare|$E" -- handoff --blob "$work/ow-short.blob" --pmem-base bfefb000 --park-base bff7b000
 t 3 REFUSED-BLOB-HEADER 'header check: CHECKSUM' "prepare|$E" -- handoff --blob "$root/bb10/payload/out/payload.bin" --pmem-base bfefb000 --park-base bff7b000
-t 3 REFUSED-BLOB-HEADER 'header check: (MAGIC|LENGTH)' "prepare|$E" -- handoff --blob "$bin" --pmem-base bfefb000 --park-base bff7b000
+# A file that is no blob at all: the start of this test's own executable (the whole of it can be larger than a blob may be).
+head -c 4096 "$bin" > "$work/not-a-blob.bin"
+t 3 REFUSED-BLOB-HEADER 'header check: (MAGIC|LENGTH)' "prepare|$E" -- handoff --blob "$work/not-a-blob.bin" --pmem-base bfefb000 --park-base bff7b000
 t 3 REFUSED-PMEM-NOT-RESERVED 'has no "bb2droid_trace" entry in this boot: run `pmem-object reserve bb2droid_trace 80000`' "prepare|$E|map-rw" BB2DROID_FAKE_PMEM=none -- $O
 t 3 REFUSED-PMEM-NOT-RESERVED 'has a damaged "bb2droid_trace" entry' "prepare|$E|map-rw" BB2DROID_FAKE_PMEM=badsum -- $O
 t 3 REFUSED-PMEM-MOVED 'pa=0xbfdfb000 size=0x80000 .*--pmem-base=0xbfefb000' "prepare|$E|map-rw" BB2DROID_FAKE_PMEM=moved -- $O
@@ -655,7 +657,10 @@ t 3 REFUSED-TZ-LEFT "$W" - $R $C -- $PET1 $(bs left300)
 t 3 REFUSED-TZ-LEFT 'in 0 ms \(due or overdue\), needs at least 420 s: REFUSED: wait' "$E|$J" $C -- --check $PET1 $(bs overdue)
 t 3 REFUSED-TZ-LEFT 'in 0 ms \(due or overdue\), needs at least 0 s: REFUSED' "$E|$J" $C -- --dry $PET1 $(bs overdue) --min-left-s 0
 t 3 REFUSED-TZ-LEFT 'in 0 ms \(more than one period\), needs at least 420 s: REFUSED, the export does not belong to this boot.s clock$' "$E|$J" $C -- --check $PET1 $(bs far)
-t 3 REFUSED-TZ-LEFT '\((due or overdue|more than one period)\), needs at least 420 s: REFUSED' "$E|$J" -- --check $PET1 $(bs ok) # the host's own clock
+# The host's own clock: how long it has been up decides which of the three refusals this is. The export says the pet
+# is due at 1450 s on a 480 s period, so a host that has been up for 970 to 1030 s sees enough time left and passes the
+# check instead; this case then fails and is to be run again.
+t 3 REFUSED-TZ-LEFT 'in [0-9]+ ms( \((due or overdue|more than one period)\))?, needs at least 420 s: REFUSED' "$E|$J" -- --check $PET1 $(bs ok)
 t 3 REFUSED-TZ-LEFT 'tz last look: .* next stock pet in 40[0-9]{4} ms \(needs 420 s\) .*: REFUSED, too close to the next stock pet: wait for it \(tzwdt-state watch\), export again and start within the first minute$' "$E|$J|LAST LINE|BACK" $C BB2DROID_FAKE_MONO_LATE=40 -- $PET1 $(bs ok)
 t 3 REFUSED-TZ-LEFT 'tz last look: .*REFUSED, too close' "$E|$J|BACK" $C BB2DROID_FAKE_MONO_LATE=40 -- --dry $PET1 $(bs ok)
 t 3 REFUSED-TZ-LEFT 'tz last look: .*next stock pet in 0 ms .*REFUSED, too close' "$E|$J|BACK" $C BB2DROID_FAKE_MONO_LATE=460 -- --dry $PET1 $(bs ok) --min-left-s 0

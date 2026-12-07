@@ -1,0 +1,151 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# Continuous integration. Every job only calls tools/ci/run.sh, which runs the same way on a
+# contributor's machine; "Continuous integration" in CONTRIBUTING.md describes the jobs.
+#
+# Rules this file keeps (tools/ci/check-yaml.py enforces them):
+#   - GitHub-hosted runners only; no secrets and no variables;
+#   - read-only token; `pull_request`, never `pull_request_target`;
+#   - actions pinned to a full commit id; the token is not left in the checkout.
+# It is one workflow on purpose: a job skipped by its own `if:` counts as passed for a
+# required check, while a workflow skipped by a `paths:` filter would leave it waiting.
+#
+# Pinned actions (tag -> commit, read from the tags of each repository):
+#   actions/checkout  v7.0.1  3d3c42e5aac5ba805825da76410c181273ba90b1
+#   actions/cache     v6.1.0  55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      kernel_build:
+        description: Build the kernel (q20_defconfig, q20_android_defconfig)
+        type: boolean
+        default: false
+      links_external:
+        description: Check the external links of the documentation
+        type: boolean
+        default: false
+  schedule:
+    - cron: '17 3 * * 1'    # Mondays 03:17 UTC: every job, with the kernel build and the links
+
+permissions:
+  contents: read
+
+# A newer run of the same kind on the same branch or pull request replaces the older one. The
+# weekly run and a run started by hand are kinds of their own, so a push does not stop them.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  meta:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      bb10: ${{ steps.areas.outputs.bb10 }}
+      chooser: ${{ steps.areas.outputs.chooser }}
+      kernel: ${{ steps.areas.outputs.kernel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1    # v7.0.1
+        with:
+          fetch-depth: 0    # the sign-off check and the list of changed files read history
+          persist-credentials: false
+      - name: Which path-dependent jobs this change needs
+        id: areas
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: tools/ci/changed-areas.sh "$EVENT" "$BASE" "$HEAD" >> "$GITHUB_OUTPUT"
+      - name: Tools
+        run: tools/ci/setup.sh
+      - name: Checks of the tree
+        env:
+          BB2DROID_CI_BASE: ${{ github.event.pull_request.base.sha }}
+          BB2DROID_CI_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: tools/ci/run.sh meta
+
+  host-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1    # v7.0.1
+        with:
+          persist-credentials: false
+      - run: tools/ci/setup.sh
+      - run: tools/ci/run.sh host-tests
+
+  bb10-host:
+    needs: meta
+    # Runs although a check of meta failed (a missing licence header should not hide a test
+    # result), unless the run was cancelled or meta could not say what changed.
+    if: ${{ !cancelled() && needs.meta.outputs.bb10 == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1    # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9       # v6.1.0
+        with:
+          path: |
+            local/android-ndk-r23c
+            local/dejavu
+          key: inputs-${{ runner.os }}-${{ hashFiles('tools/ci/fetch-inputs.sh', 'bb10/boot-chooser-app/dejavu-2.33.sha256') }}
+      - run: tools/ci/setup.sh
+      - run: tools/ci/run.sh bb10-host
+
+  chooser:
+    needs: meta
+    if: ${{ !cancelled() && needs.meta.outputs.chooser == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1    # v7.0.1
+        with:
+          persist-credentials: false
+      - run: tools/ci/setup.sh
+      - run: tools/ci/run.sh chooser
+
+  kernel-series:
+    needs: meta
+    if: ${{ !cancelled() && needs.meta.outputs.kernel == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1    # v7.0.1
+        with:
+          persist-credentials: false
+      - run: tools/ci/run.sh kernel-series
+
+  kernel-build:
+    # By hand and weekly. Once the repository is public and minutes are free, this may also run
+    # on pull requests that touch kernel/** (add `needs: meta` and test its `kernel` output).
+    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.kernel_build) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1    # v7.0.1
+        with:
+          persist-credentials: false
+      - run: tools/ci/run.sh kernel-build
+
+  links-external:
+    # Never a required check: a dead link may be the far end's fault.
+    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.links_external) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1    # v7.0.1
+        with:
+          persist-credentials: false
+      - run: tools/ci/run.sh links-external

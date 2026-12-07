@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# Allow-list of tools/ci/check-identifiers.py.
+#
+#   <path or glob> <shape> <count>
+#
+# A file may hold up to <count> strings of that shape (imei, mac, bb-pin, home-path, email,
+# serial; the script's header describes them). This file holds paths, shapes and counts and
+# never a value. Add or raise an entry only after reading the lines the check names, and
+# say in the commit message what the strings are.
+
+# User and home folder of the build container.
+android/build/Dockerfile home-path 1
+# Placeholder address in the fallback of the Bluetooth address script.
+devices/classic/android/device/bluetooth/q20-bt-addr.sh mac 1
+# The fixed placeholder serial number the boot configurations pass to Android.
+devices/classic/android/device/BoardConfig.mk serial 1
+devices/classic/boot/README.md serial 2
+devices/classic/boot/default.json serial 1
+devices/classic/boot/development.json serial 1
+# "@" in a repository@branch reference and in a service name with a version pattern.
+devices/classic/android/device/BoardConfig.mk email 1
+devices/classic/android/device/bluetooth/sepolicy/file_contexts email 1
+# Authors and reviewers named in the headers of upstream patches.
+android/patches/frameworks_base-0f3ec8472a09-sqlitetokenizer-bracket-check.patch email 1
+android/patches/frameworks_base-31b4f34647-app-signature-spoofing.patch email 2
+android/patches/frameworks_base-78a960148b74-no-patterned-ripple.patch email 2
+android/patches/frameworks_base-c64137a25d5f-no-stretch-effect.patch email 2
+android/patches/kernel_sony_msm8x60-413b7c456f89-kbuild-create-build-dir.patch email 4
+# Contact addresses inside third-party licence texts and notices.
+LICENSES/NOTICE.qcom email 21
+THIRD-PARTY-NOTICES.md email 4
