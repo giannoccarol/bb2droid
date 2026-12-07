@@ -14,6 +14,10 @@
  * limitations under the License.
  */
 
+/*
+ * Changed for the BlackBerry Classic (Q20): the declaration of mapFrameBufferLocked() is removed.
+ */
+
 #ifndef GR_H_
 #define GR_H_
 

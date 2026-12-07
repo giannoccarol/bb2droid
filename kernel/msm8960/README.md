@@ -112,10 +112,14 @@ a hash differs. The other two configurations do not use the folder.
 | `a225_pfp.fw` | The linux-firmware repository, `qcom/a225_pfp.fw`. Same remarks. |
 | `a225p5_pm4.fw` | **Not in linux-firmware.** It comes with vendor Adreno 2xx graphics driver packages for Android (as `etc/firmware/a225p5_pm4.fw`). Take it from a device or driver package you are entitled to use; it must match `gpu-fw.sha256`. |
 
-A kernel image of this configuration has the three files built in. Do not
-publish such an image without the texts of `LICENSES/LICENSE.qcom` and
-`LICENSES/NOTICE.qcom`, and do not publish it at all while `a225p5_pm4.fw`
-is inside: no licence that allows redistributing that file is known.
+A kernel image of this configuration has the three files built in. The
+repository never contains the files or such an image. Release images of the
+project will contain the microcode, a risk the maintainer has accepted. Any
+image with `a225_pm4.fw` and `a225_pfp.fw` inside is accompanied by the texts
+of `LICENSES/LICENSE.qcom` and `LICENSES/NOTICE.qcom`. No licence that allows
+redistributing `a225p5_pm4.fw` is known, and whether a release kernel can do
+without that file is still to be tested. Until that is settled, do not
+publish an image of your own that contains it.
 
 ## Boot parameters
 
@@ -142,11 +146,16 @@ None of these needs the phone.
 |---|---|
 | `python3 make-atags.py selftest` | the built-in RAM map against `devices/classic/hardware/memory-map.csv`, encode/decode round trips, and that bad lists are refused |
 | `python3 patch-crumb-addr.py selftest` | finding and rewriting the address block on synthetic images, and every refusal |
-| `python3 check-android-config.py [out name]` | a built `kernel.config`/`System.map` has what Android 12L requires, and the parts that must stay off (eMMC host, PMIC core and charger, download-mode cookie, …) are off. Written for `q20_android_defconfig` (the default); the test configuration deliberately differs in two items (`/dev/mem`, the SDCC data mover for the microSD) and is reported as such |
+| `python3 check-android-config.py [out name]` | a built `kernel.config`/`System.map` has what Android 12L requires, and the parts that must stay off (eMMC host, PMIC core and charger, download-mode cookie, …) are off. Written for `q20_android_defconfig` (the default); run against the test configuration, one required item fails (the SDCC data mover, which the microSD needs) and one recommended item is not met (`/dev/mem`), both deliberate |
 | `python3 check-image.py [--android [--test]] [out name]` | static safety check of a built kernel before it goes on a phone: forbidden symbols and addresses are unreferenced, the breadcrumb and RAM-console addresses stay inside their window, the breadcrumb machine code writes nowhere else (emulated), and every sensitive call reachable from the board code is on a reviewed list. No option for `q20_defconfig`, `--android` for `q20_android_defconfig`, `--android --test` for `q20_android_test_defconfig` |
 | `python3 tz-proto-test.py` | the data formats of the TrustZone watchdog pet driver agree with the payload and the loader (`bb10/payload`, `bb10/loader`); needs a host C compiler |
 | `python3 smp-entry-test.py [out dir]` | the second core's entry code of a built test-configuration kernel, run under the Unicorn emulator (needs the `unicorn` Python package) |
+| `tools/ci/kernel-series.sh` (from the repository root) | the series applies to the base commit and gives the tree recorded in `series.tree`; needs git and, the first time, the network |
 | `initramfs/test/sim-init.py` | the `/init` of the test initramfs, run with the real busybox inside the build image against fake sysfs files; the command is at the top of the file |
+
+`series.tree` holds the git tree id of the base commit with the whole series applied. When
+the series changes, refresh it in the same commit:
+`tools/ci/kernel-series.sh --print > kernel/msm8960/series.tree`.
 
 `tz-proto-test.py` and `smp-entry-test.py` read kernel files that exist only
 in the series; `series_files.py` rebuilds them from `patches/` into
@@ -158,6 +167,7 @@ in the series; `series_files.py` rebuilds them from `patches/` into
 |---|---|
 | `build.sh`, `container-build.sh`, `Dockerfile` | the build (host side, in-container side, image) |
 | `patches/` | the series |
+| `series.tree` | git tree id the series gives on the base commit |
 | `initramfs/q20-init.c`, `initramfs/initramfs.list.in` | first-stage `/init` of `q20_defconfig` (no libc) and its file list |
 | `initramfs/test/` | `/init` of the test configuration, its file list, the busybox pin, the simulation |
 | `gpu-fw.sha256`, `check-gpu-fw.sh` | microcode hashes and the verifier |

@@ -28,9 +28,15 @@ with their checksums, and the board flags for the build.
   same GPU.
 - **That repository states no licence terms.** It has no licence file and declares no
   licence for the binaries.
-- **The files are proprietary to their vendors.** This project does not own them, does not redistribute
-  them and cannot grant any right to them. Whether you may download and use them is for you
-  to decide. If you do not want to, build without them (see "Building without the driver").
+- **The files are proprietary to their vendors.** This project does not own them and cannot
+  grant any right to them. This repository contains none of them; the scripts here download
+  them to the git-ignored `local/` folder. Release images published by the project will
+  contain the driver and the microcode; the maintainer has accepted the licensing risk of
+  doing so, and [THIRD-PARTY-NOTICES.md](../../../../THIRD-PARTY-NOTICES.md) lists each file
+  with its source. No licence that allows redistributing `a225p5_pm4.fw` is known, and
+  whether a release kernel can do without that file is still to be tested. Whether you may
+  download and use the files is for you to decide. If you do not want to, build without them
+  (see "Building without the driver").
 - **One library is modified.** `patch-blobs.sh` overwrites one string in
   `vendor/lib/egl/eglsubAndroid.so`: in the list of EGL extensions that the library
   advertises, the name `EGL_KHR_gl_colorspace` is replaced by the same-length dummy name

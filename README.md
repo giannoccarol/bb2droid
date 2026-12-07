@@ -1,0 +1,225 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright The bb2droid Authors -->
+
+# bb2droid
+
+bb2droid runs Android 12L (LineageOS 19.1, 32-bit ARM) natively on the BlackBerry Classic. The
+phone still boots BlackBerry 10 from its internal storage. A loader running under BB10 then stops
+QNX and hands the CPU to a Linux 3.4 kernel, and Android starts from a microSD card. This is called
+the handoff. Nothing is flashed: the boot chain, the firmware and BB10 itself stay as they are, and
+a restart, or a forced reset if Android hangs, brings BB10 back.
+
+How it works: [docs/architecture.md](docs/architecture.md).
+
+## Supported devices
+
+| Device | Firmware | State |
+|---|---|---|
+| BlackBerry Classic (Q20), model SQC100-1 | BB10 10.3.3.3216 | Supported. The only device this has run on |
+| Other Classic models, other firmware versions | | Not supported, not tested. Several values are tied to this exact firmware build |
+| Other BB10 phones (Q10, Z10, Z30, Passport, …) | | Not supported. The repository layout is prepared for more devices: see the [porting checklist](docs/porting.md) |
+
+## Status
+
+Details, and how each item was observed: [docs/status.md](docs/status.md).
+
+The rows marked working were observed with the kernel built from `q20_android_test_defconfig`.
+That is a development kernel: it opens a root shell on the USB port when it is started without a
+ramdisk, and it has the GPU microcode built in ([docs/security.md](docs/security.md)).
+`bb10/loader/make-boot-bundle.sh` takes another configuration, `q20_android_defconfig`, unless
+it is told otherwise.
+
+| Feature | State | Notes |
+|---|---|---|
+| Handoff from BB10 to Linux, both CPU cores | working | |
+| AP, PMIC and TrustZone watchdogs serviced by Linux | working | |
+| Android boots to the launcher from the microSD card | working | About one minute; about three minutes on the first boot |
+| Starting Android from the phone (boot chooser app) | working | |
+| Automatic start at power-on | partly | Android does not write the success marker yet, so automatic start stops after two attempts <!-- issue --> |
+| Return to BB10 | working | By restarting Android. Power-off from Android is untested <!-- issue --> |
+| Display, backlight, boot picture | working | The screen must be on at the handoff; with the screen off the panel stays dark <!-- issue --> |
+| GPU (Adreno 225) | working | Needs the proprietary driver, which you fetch yourself. Software rendering without it |
+| Touch screen, keyboard, trackpad, keyboard light | working | |
+| Wi-Fi | working | Needs firmware copied from your own phone |
+| Bluetooth | partly | On/off and use observed. Off in the default build. Audio over Bluetooth untested |
+| Vibration | working | |
+| Sensors | partly | Values are reported. Orientation and proximity threshold are not calibrated; holster sensor untested <!-- issue --> |
+| Battery level, voltage, temperature | working | Read-out only |
+| Charging control | not working | The charger runs on the limits BB10 left in the PMIC. Linux applies no temperature limits <!-- issue --> |
+| Thermal read-out | partly | Sensor values are uncalibrated <!-- issue --> |
+| microSD (system, vendor, user data) | working | |
+| Internal storage (eMMC) | not used | By design, not a defect. Linux never registers it |
+| USB | partly | Only the development serial shell has been observed. adb and MTP are untested <!-- issue --> |
+| Lock screen | partly | PIN and password work. Swipe lock is not available <!-- issue --> |
+| Suspend | not working | The kernel is held awake. The power key turns the screen off only <!-- issue --> |
+| Speaker, microphone, headset | not working | <!-- issue --> |
+| Calls, SMS, mobile data | not working | The modem is not started <!-- issue --> |
+| GPS | not working | <!-- issue --> |
+| Camera, flash | not working | <!-- issue --> |
+| Notification LED | not working | <!-- issue --> |
+| NFC, FM radio, video out | untested | No support written |
+| SELinux enforcing | not working | Permissive <!-- issue --> |
+| Encryption of user data | not working | `/data` is plain ext4 on the card <!-- issue --> |
+| Google apps | untested | Optional, from a package you supply. Worked in earlier builds; not rebuilt from this tree |
+
+## Risks
+
+Read this before you do anything to a phone.
+
+- **You can lose the phone.** The handoff runs privileged code on hardware it was not made for.
+  The project writes nothing to the boot areas, the OS partitions or the modem calibration data.
+  It has run on one phone only, which is no guarantee for yours. Rooting the phone, which this
+  project requires and does not do for you, reflashes the OS image and carries its own risk.
+- **You will lose data.** Rooting with AutoRoot wipes the phone. The microSD card is erased and
+  repartitioned. BB10 can no longer use the card for its own files while it holds Android.
+- **Charging is not managed by Android.** Linux does not control the charger and applies no
+  battery temperature limits. Do not leave the phone charging unattended while it runs Android.
+- **Security is weak, on both sides.** A phone rooted with AutoRoot lets any BB10 app become
+  root, and it stays that way. The Android image is a `userdebug` build signed with public test
+  keys, SELinux is permissive, and user data on the card is not encrypted. The development boot
+  configuration opens a root shell on the USB port without authentication. See
+  [docs/security.md](docs/security.md).
+- **Not reversible by this project:** rooting. Returning to an unrooted phone means reflashing
+  stock firmware, which this project does not automate and has not tried. What bb2droid itself
+  places on the phone can be removed again: [docs/removal.md](docs/removal.md).
+- **No calls.** While Android runs, the phone cannot make or receive calls, emergency calls
+  included.
+
+## Getting started
+
+- Installing: [docs/install.md](docs/install.md). Installation is not automated yet and that page
+  is incomplete.
+- Building from source: [docs/building.md](docs/building.md).
+
+## Project state
+
+Pre-release. No images have been published and installation is not automated yet. The BB10-side
+programs and the kernel build and pass their host tests. The Android build has not been re-run
+from this tree. The first release will be `v0.1.0`.
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `bb10/` | What runs under BB10: the loader, the payload, the boot chooser and its app, the autostart hook, helper tools |
+| `kernel/msm8960/` | The Linux 3.4 kernel as a pinned base commit plus a patch series, with its build and checks |
+| `android/` | The LineageOS 19.1 build environment, manifests, carried patches, ramdisk tool |
+| `devices/classic/` | Everything specific to the Classic: Android device tree, BB10-side profile, boot configurations, hardware tables |
+| `devices/_template/` | Skeleton for another device |
+| `installer/sdcard/` | microSD card writer |
+| `tools/` | Developer tools. Not needed to run Android, not supported |
+| `artwork/` | The boot picture and its generators |
+| `docs/` | Documentation |
+| `LICENSES/` | Licence texts |
+
+Build inputs that cannot be redistributed live in a git-ignored `local/` folder that you fill
+yourself; [docs/building.md](docs/building.md) lists them.
+
+## Licence
+
+- The project's own code, scripts and documentation, and the Android device tree: Apache-2.0.
+- The kernel patch series in `kernel/msm8960/patches/`: GPL-2.0-only.
+- A patch against another project (`android/patches/`) is under that project's licence.
+- Files adapted from other work keep their original notices.
+
+Every source file carries an SPDX identifier or the notice of the work it was adapted from. See
+[LICENSE](LICENSE), [LICENSES/](LICENSES/), [NOTICE](NOTICE) and
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). The repository contains no BlackBerry firmware,
+no GPU driver, no Wi-Fi or Bluetooth firmware and no Google apps.
+
+## Unofficial project
+
+bb2droid is an independent, unofficial project. It is not affiliated with, endorsed by or
+supported by BlackBerry Limited, the LineageOS project, Google LLC or Qualcomm. It comes with no
+warranty; you use it at your own risk.
+
+BlackBerry and BlackBerry Classic are trademarks of BlackBerry Limited. Android is a trademark of
+Google LLC. LineageOS is a trademark of LineageOS LLC. Qualcomm and Adreno are trademarks of
+Qualcomm Incorporated. Linux is a trademark of Linus Torvalds. QNX is a trademark of BlackBerry
+Limited. All other names belong to their owners and are used here only to identify the hardware
+and software involved.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems as described in
+[SECURITY.md](SECURITY.md), not in public issues.
+
+## Credits & Acknowledgements
+
+bb2droid stands on the work of many others. Thank you to:
+
+**Foundations**
+
+- **The Android Open Source Project** – the operating system, and the gralloc module the
+  Classic's graphics buffer modules are adapted from.
+- **LineageOS** – LineageOS 19.1, and the kernel base tree
+  [`LineageOS/android_kernel_sony_msm8x60`](https://github.com/LineageOS/android_kernel_sony_msm8x60).
+- **LineageOS-UL** – the forks that keep Android 12L running on a 3.4 kernel without eBPF, and
+  the base manifest this build syncs from.
+- **The Linux kernel community, Qualcomm / Code Aurora Forum and Sony** – Linux 3.4 and the
+  MSM8960 platform, PMIC, display, kgsl and bcmdhd drivers the Classic board support builds on.
+- **followmsi** – the MSM8960 display, audio and media HALs for LineageOS 19.1 used by this build,
+  and the Nexus 7 (flo) trees that served as the reference for a 3.4-kernel device on 12L.
+
+**Authors of carried Android patches**
+
+- **Roman Stratiienko** – the two `frameworks/base` changes that turn off the stretch overscroll
+  and the patterned ripple, effects an Adreno 225 cannot afford.
+- **Masahiro Yamada** – the kbuild change that creates the kernel output directory, without
+  which the Android build cannot build a 3.4 kernel.
+- **Duy Truong** – bracket checking in `SQLiteTokenizer`, needed by current LineageOS providers.
+- **Danny Lin** – the app signature spoofing change (forward-ported from work by gudenau). It is
+  carried here only so that the build can take it out again.
+
+**BlackBerry 10 groundwork**
+
+- **AutoRoot ([bb10.root.sx](https://bb10.root.sx))** – root access on BB10, which everything
+  here starts from, and its add-on start mechanism that the boot chooser uses.
+- **[`bb10mt`](https://github.com/bb10root/bb10mt)** – the flashing tool used to root the phone.
+- **Preservers of the BlackBerry 10 Native SDK** – the SDK is no longer offered by its maker; the
+  BB10-side programs are built against its headers and libraries.
+
+**Binaries and assets** (none are in this repository)
+
+- **Qualcomm** – the Adreno 225 user-space driver and microcode.
+- **AdrianDC** – the public Sony vendor repository from which the driver is fetched at pinned
+  commits.
+- **linux-firmware** – two of the three Adreno 225 microcode files, with redistribution terms.
+- **MindTheGapps** – the optional Google apps package.
+- **The DejaVu fonts project, Bitstream and Tavmjong Bah** – the typeface the boot chooser app's
+  bitmap font is rendered from.
+- **Google** – the Android robot in the boot picture and the app icon. The Android robot is
+  reproduced or modified from work created and shared by Google and used according to terms
+  described in the Creative Commons 3.0 Attribution License.
+
+**Tools**
+
+- **iw (Johannes Berg and contributors), libnl, wpa_supplicant (Jouni Malinen and
+  contributors)** – the Wi-Fi diagnostics ramdisk.
+- **BusyBox** – the shell of the test kernel's built-in ramdisk.
+- **The Android NDK (LLVM/clang), GNU binutils and GCC 4.9** – the toolchains: clang compiles the
+  BB10-side programs, binutils links them, GCC builds the kernel.
+- **Unicorn** – the CPU emulator that runs the loader's and the payload's machine code in the
+  host tests. **Pillow** – font and picture generation.
+
+**Knowledge**
+
+- **stanw47, *Blackberry-Classic-Research*** – public notes on the Classic's hardware and BB10
+  internals.
+- **BBAndroids, balika011 and Guizmox** – LineageOS on the BlackBerry Passport: proof that BB10
+  hardware can run Android natively.
+- **xerpi (vita-baremetal-loader), fail0verflow (ps4-kexec), linux-3ds, linux-wiiu, the
+  kexec-hardboot authors, Open Surface RT and mainline4lumia** – prior art in leaving a vendor
+  operating system for Linux. No code was taken.
+- **aimindseye (SableOS for the Zinwa Q25)** – the idea of scroll keys in the key character map,
+  re-implemented here.
+- **Solder Party** – the BBQ20KBD schematics, a reference for the keyboard module.
+- **Maintainers of 3.4-kernel device trees on Android 12L** (Samsung klte and jf, HTC and Sony
+  MSM8960 devices, Exynos 4412 devices) and **phhusson** – configuration choices for old kernels.
+- **postmarketOS and the mainline MSM8960 and freedreno developers** – the state of mainline
+  support for this SoC and GPU.
+- **CrackBerry and XDA forum members** – threads on BB10 firmware and failure modes that shaped
+  this project's safety rules.
+
+Licences and required notices of third-party components are in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

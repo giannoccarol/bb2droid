@@ -1,0 +1,258 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright The bb2droid Authors -->
+
+# Security status
+
+bb2droid in its present state is a development system. It is not hardened, and a phone running
+it should not hold data you need to keep private. This page lists what is weak, specifically, on
+both the Android side and the BB10 side.
+
+Statements here are read from the source in this repository unless marked otherwise. "Not
+verified" means the behaviour has not been observed on a phone.
+
+To report a vulnerability, see [Reporting a vulnerability](#reporting-a-vulnerability).
+
+## Summary
+
+| Area | State |
+|---|---|
+| Android build type | `userdebug` |
+| Image signing | Public AOSP test keys |
+| SELinux | Permissive; neverallow checks ignored at build time |
+| Verified boot | None. Boot state reported as `orange` |
+| User data | Unencrypted ext4 on a removable card |
+| Key storage, lock-screen credential check | Software only, no hardware backing |
+| adb | Unauthenticated with the default (debug) ramdisk |
+| USB root shell | Open with `development.json`; open with the test kernel when no ramdisk is passed |
+| Kernel | Linux 3.4.113 with 2014-era GPU, ION and Wi-Fi drivers; `/dev/mem` enabled |
+| BB10 side | Stays rooted; any BB10 app can become root |
+
+## Android side
+
+### Build and signing
+
+- The only build target is `lineage_classic-userdebug`. A `userdebug` build contains the `su`
+  SELinux domain and honours `androidboot.selinux=permissive`.
+- Images are signed with the **public AOSP test keys**. Anyone can sign an app or an update with
+  them. An app signed with the platform test key can share the system user id and obtain
+  signature-level permissions.
+- The base is LineageOS-UL's fork set for Android 12L on old kernels. The build merges the
+  official LineageOS `frameworks/base` up to a pinned commit to pick up later security
+  backports; the other forks are as their upstream left them. The base manifest is not pinned.
+
+### SELinux
+
+- Both boot configurations pass `androidboot.selinux=permissive`. Nothing is enforced.
+- `BoardConfig.mk` sets `SELINUX_IGNORE_NEVERALLOWS := true`.
+- An enforcing policy has not been written. Under permissive mode, the SELinux labels mentioned
+  below restrict nothing.
+
+### Verified boot and the ramdisk
+
+- There is no verified boot, no dm-verity and no AVB. Nothing checks the images on the card. The
+  boot chooser recognises the card only by a fixed disk signature, which is not a secret.
+- Both boot configurations pass `androidboot.verifiedbootstate=orange`. With it, init accepts
+  the debug properties of a debug ramdisk.
+- `android/ramdisk/mk-q20-ramdisk.py` makes a **debug ramdisk by default**: `ro.adb.secure=0`
+  (adb without host authorisation), `persist.sys.usb.config=adb`, `ro.debuggable=1`, and core
+  services marked non-fatal so that a crashing service does not reboot the phone. `--no-debug`
+  adds none of this. A phone has only been booted with the debug ramdisk.
+
+### The two boot configurations and the USB port
+
+| Configuration | USB |
+|---|---|
+| `devices/classic/boot/default.json` | No USB serial shell switch. The port follows Android's own USB rules. **This configuration has never been run on a phone**; whether Android boots with it and what the port then does is not verified |
+| `devices/classic/boot/development.json` | Adds `androidboot.q20.usb=acm`. Init turns the port into a serial port and runs a **root shell on it without authentication**, restarted whenever it exits. It is available to whoever connects a cable, before `/data` is mounted and while the screen is locked |
+
+Two things `default.json` does not close:
+
+- With the default debug ramdisk, adb is unauthenticated.
+- The test kernel configuration (`q20_android_test_defconfig`), the only one that boots Android
+  today, has a built-in ramdisk whose `/init` opens a root shell on the USB serial port **when no
+  Android ramdisk is passed**. It does not read `androidboot.q20.usb`. Only `q20init.usb=off` on
+  the command line turns it off, and neither configuration sets that.
+
+Both configurations also log the first key presses and touch coordinates after boot to the
+kernel log (`q20_kbd=full`, `q20_touch=on,debug`, `q20_tpad=on,debug`), copy selected logcat
+lines into the kernel log (`androidboot.q20.logkmsg=1`) and set `ignore_loglevel`. The kernel log
+is kept in preserved memory and can be read from BB10 after a reset, so a passcode typed right
+after boot can end up readable there.
+
+Both set `q20_wdt_max=0`: a hung Android whose kernel still runs is never reset by the AP
+watchdog.
+
+### User data
+
+- `/data` is plain ext4 on partition 4 of the microSD card. The `fstab` has no encryption flag
+  and the 3.4 kernel has no file-based encryption. Whoever holds the card can read everything.
+- The card's first partition is writable from BB10 apps and from Android.
+- KeyMint and Gatekeeper are the AOSP software implementations. Keys and the lock-screen
+  credential verifier are not protected by hardware.
+- A device overlay disables the lock screen for users who have not set a screen lock.
+
+### The key-mapping app and its root helper
+
+- The app `Q20Keys` (`devices/classic/android/device/keysapp`) is signed with the platform key
+  and runs as the **system user** (`android.uid.system`), so that it can set the properties
+  `persist.q20.key.*`.
+- Changing any of those properties starts `/vendor/bin/q20-keys.sh`, an init service that runs as
+  **root with `seclabel u:r:su:s0`**. A resident instance of the same script reads key events
+  and acts on them: it sends key codes, starts the launcher activity of a named package, closes
+  the focused task, or toggles the ringer mode.
+- **`persist.q20.key.*` has no entry in the device's `property_contexts`.** The properties take
+  the default label, and with SELinux permissive any process allowed to set properties can write
+  them. The helper validates each value against a fixed list (16 action words, a key code, or
+  `app:` plus a package name), which limits the result to "send a key" or "open an installed
+  app".
+- A root shell script in the `su` domain as a permanent service can exist only in a `userdebug`
+  build.
+
+Other init services in the device tree also run as root in the `su` domain: the boot helper
+`q20-boot.sh` in several roles, the USB shell and its guard, the log copier, a GPU test started
+only by a boot switch. The sensors service is given the `input` group, so it can read every
+input device, keyboard and touch screen included.
+
+### App signature spoofing
+
+LineageOS-UL's `frameworks/base` carries an "app signature spoofing" change. It adds the
+permission `android.permission.FAKE_PACKAGE_SIGNATURE`, with protection level `dangerous`: once
+a user grants it, an app can present another app's signature to the system, which is how a
+free reimplementation of Google's services passes as the original. It also lets a malicious app
+do the same.
+
+bb2droid does not need it. `android/patches/series.txt` applies that change **in reverse**, as a
+`recommended` step that `apply-patches.sh` runs by default, so an image built as documented does
+not have the permission. The patch file is in the repository only for that purpose. Not
+verified: an image built from this tree (the Android build has not been re-run), and a build
+from the alternative manifest for the official LineageOS base, which was never built.
+
+### Kernel
+
+- Linux 3.4.113, long out of support, with the kgsl GPU driver, ION and the bcmdhd Wi-Fi driver
+  of that period. The GPU user-space driver is a closed binary built for Android 4.4.
+- The test configuration enables `/dev/mem`.
+- `/dev/kgsl-3d0` is mode `0666`; `/dev/ion` is `0664`. Per-process GPU page tables are switched
+  on by the boot configurations (`kgsl.perprocess=1`).
+- The display and GPU IOMMUs are switched off.
+- debugfs is mounted.
+- The series adds root-writable `/proc/q20_*` control files with large effects (clock requests
+  to the power manager, watchdog control). Some world-readable ones print physical addresses.
+- The kernel holds the TrustZone watchdog token material in memory for as long as it runs.
+- Wi-Fi uses a fixed, locally administered address per phone; there is no per-network address
+  randomisation. Regulatory transmit power limits are not configured.
+
+### Google apps
+
+Not in any image by default. If you add them at build time, Google's services are installed as
+privileged apps, as on any Android device with them.
+
+## BB10 side
+
+### The phone stays rooted
+
+bb2droid requires a phone rooted with AutoRoot and does not undo that. What follows was observed
+on the phone this project was developed on and is a property of the rooting method, not of
+bb2droid:
+
+- helper programs installed by the rooting tool let **any app become root**;
+- a root SSH server listens on the phone;
+- the system accepts unsigned apps;
+- the root boot chain registers the add-ons' files as trusted for execution at each boot.
+
+`tools/hardening` holds an optional, unsupported script that tightens one of these points.
+
+### What the boot chooser adds
+
+- A root service at every boot (`/var/addons/bb2droid`), and a resident root process that waits
+  for requests from the app.
+- The loader, which can stop the operating system, and `physmem-read`, which reads physical
+  memory, are registered as trusted at every boot while the boot chooser is enabled.
+  `boot-chooser.sh disable` reduces the trust list to the script alone.
+- The app is unprivileged and unsigned. It can only write requests to one PPS object that is
+  writable by the app's group; the boot chooser checks every request against allow-lists. With
+  `go_confirm=app`, the default, a real start is confirmed only on the app's own screen;
+  `go_confirm=system` adds a system dialog that an app cannot imitate.
+- The add-on's folders must be owned by root with mode `0700`; the start script does nothing
+  otherwise. Expected hashes of the tools and the bundle are kept there and are checked before
+  each use.
+- **There is no check of the tools against known-good hashes held by the project.** The hash
+  list on the phone is computed by the installer from whatever was built. A tool build that is
+  new to the phone has never run there. Do the first start by hand and as a rehearsal
+  (`armed=0`, the state after installation), and enable automatic start only after a real start
+  has succeeded.
+- `/var/rootdata` is world-writable without the sticky bit on a stock phone. The boot chooser
+  refuses to export the watchdog state unless the folder is protected (`chmod +t`), because
+  another process could otherwise swap its run folder.
+- **During app installation the app package is a file with mode `0666`** directly under
+  `/var/rootdata/bb2droid-install`, and the installer job object is created with mode `666`. The
+  stock installer did not respond to stricter modes. The file is world-writable by its mode;
+  the SHA-256 of the copy is compared before it is handed to the installer, and the file is
+  deleted afterwards. The window between that comparison and the installer reading the file is
+  not closed.
+- The card markers are protected by a keyed hash. The key (`state/marker.key`) is a secret of
+  that phone. A marker without a valid token is ignored, except the one that can only keep the
+  phone on BB10.
+
+### TrustZone watchdog state
+
+To keep the phone alive after QNX stops, bb2droid has to send the watchdog pets the stock
+software would have sent. `tzwdt-state` reads the stock daemon's counter and recomputes its hash,
+read-only, and exports the state to a root-only file that is copied and deleted at once. The
+loader passes it to the kernel, which wipes the hash from the hand-over block after reading it
+and never prints it. The token material is specific to one boot.
+
+### PMIC watchdog
+
+The boot chooser pauses the PMIC watchdog with the stock command just before the launch. Linux
+arms it again. If a launch is aborted the chooser turns it back on, and the removal script does
+the same.
+
+### What the autostart hook does to a stock process
+
+The hook is a library placed in the private library folder of one stock app. BB10 starts that
+app's headless process at every boot, and the process then loads the hook **instead of the
+system logging library**. The hook passes logging calls through to the real library and sends
+one invocation that starts BlackBerry World's service. No stock file is replaced, but code from
+this project runs inside a stock process, with that process's (unprivileged) identity, at every
+boot. The hook has no failsafe of its own; staying on BB10 is the boot chooser's job.
+
+### Preserved memory
+
+Reserving the project's objects takes space in a region that stock components also use for crash
+records. A stock component that reserves later than usual may not fit.
+
+## Minimum bar proposed for a standard image
+
+**Open. Nothing in this section is met today, and nothing here has been decided.** These are
+candidate requirements for an image meant for people other than developers. The maintainer
+decides which of them a standard image must meet; whatever stays below the bar remains on this
+page.
+
+| # | Candidate requirement | Today |
+|---|---|---|
+| 1 | Signed with the project's own release keys, kept outside the repository | Public test keys |
+| 2 | No USB root shell: `default.json`, verified on a phone | Never run on a phone |
+| 3 | Non-debug ramdisk by default; adb requires host authorisation | Debug ramdisk by default |
+| 4 | A kernel configuration without `/dev/mem`, without the built-in shell and without input logging | Only the test configuration boots Android |
+| 5 | No key or touch events in the kernel log; logcat not copied to the kernel log | Logged by both configurations |
+| 6 | A property context for `persist.q20.key.*`; the key helper in its own SELinux domain | Default label; `su` domain |
+| 7 | The key-mapping app without the system user id | Runs as system |
+| 8 | SELinux enforcing | Permissive; no policy written |
+| 9 | A `user` build | `userdebug` only |
+| 10 | A stated position on unencrypted user data: an encryption option, or a prominent warning | Unencrypted, documented here |
+| 11 | A finite watchdog deadline so that a hung Android returns to BB10 | `q20_wdt_max=0` |
+| 12 | Root-only modes and input limits on the `/proc/q20_*` control files; debugfs not mounted | As listed above |
+| 13 | Tool hashes pinned by the release, checked by the installer | No such check |
+| 14 | The app package not world-writable during installation, or the window closed | Mode `0666` |
+| 15 | The hardware test app and the Wi-Fi debug settings absent from the standard image | Test app is off by default; the Wi-Fi debug settings were not re-checked for this page |
+
+Items 8 and 9 depend on each other and on item 6, and are the largest pieces of work.
+
+## Reporting a vulnerability
+
+Do not open a public issue for a security problem. Follow [SECURITY.md](../SECURITY.md), which
+points to GitHub's private vulnerability reporting for this repository.
+
+The weaknesses listed on this page are known and do not need a private report. Improvements to
+them are welcome as ordinary issues and pull requests.
