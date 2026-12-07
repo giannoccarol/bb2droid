@@ -42,6 +42,16 @@
 #                       or built): a refusal is printed here and run.sh exits with its status
 #                       instead of starting a container that would vanish with the message.
 #   TZ                  time zone inside the container (default UTC)
+#   BB2DROID_SIGNING_KEYS   a folder of this computer holding your signing keys (releasekey,
+#                       platform, shared, media, networkstack, testkey; .x509.pem and .pk8 each).
+#                       It is mounted read-only at /lineage/vendor/bb2droid-keys and the container
+#                       gets BB2DROID_SIGNING_KEYS=vendor/bb2droid-keys, which build.sh checks and
+#                       passes to the build (the build system only takes a key folder inside the
+#                       source tree). The mount point stays behind in the source volume as an empty
+#                       folder. On macOS the folder must be in a place Docker Desktop shares
+#                       (/Users, /Volumes, /private, /tmp by default). The word aosp-test is passed
+#                       on unchanged (dev builds only; see build.sh). Nothing of the folder is read
+#                       or copied on this side.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -51,6 +61,15 @@ NAME="${BB2DROID_ANDROID_NAME:-bb2droid-android-build}"
 SRC_VOLUME="${BB2DROID_ANDROID_SRC_VOLUME:-bb2droid-android-src}"
 OUT_VOLUME="${BB2DROID_ANDROID_OUT_VOLUME:-bb2droid-android-out}"
 CCACHE_VOLUME="${BB2DROID_ANDROID_CCACHE_VOLUME:-bb2droid-android-ccache}"
+KEYS_HOST="${BB2DROID_SIGNING_KEYS:-}"
+# signing.folder_in_source_tree of devices/classic/android/flavours.json (android/hosttest checks
+# that the two agree).
+KEYS_IN_TREE=vendor/bb2droid-keys
+case $KEYS_HOST in
+  "" | aosp-test) ;;
+  /*) [ -d "$KEYS_HOST" ] || { echo "BB2DROID_SIGNING_KEYS: $KEYS_HOST is not a folder." >&2; exit 1; } ;;
+  *) echo "BB2DROID_SIGNING_KEYS must be the absolute path of a folder on this computer, or aosp-test." >&2; exit 1 ;;
+esac
 
 # Docker Desktop on macOS does not always put its command-line tools on PATH.
 command -v docker >/dev/null 2>&1 || export PATH="$PATH:/Applications/Docker.app/Contents/Resources/bin"
@@ -67,6 +86,10 @@ done
 
 # If the container is already running, attach to it (a second shell during a build).
 if [ -n "$(docker ps -q -f "name=^${NAME}$")" ]; then
+  if [ -n "$KEYS_HOST" ]; then
+    echo "$NAME is already running; a key folder cannot be added to it. Wait for it to end." >&2
+    exit 1
+  fi
   if [ $# -gt 0 ]; then
     exec docker exec -i "$NAME" /bin/bash -lc "$*"
   fi
@@ -102,6 +125,12 @@ args=(
 )
 # User-supplied inputs. Nothing under local/ is repository content.
 [ -d "$REPO/local" ] && args+=(-v "$REPO/local":/bb2droid/local:ro)
+# Signing keys: read-only, inside the source tree, for this container only.
+case $KEYS_HOST in
+  "") ;;
+  aosp-test) args+=(-e BB2DROID_SIGNING_KEYS=aosp-test) ;;
+  *) args+=(-v "$KEYS_HOST":/lineage/$KEYS_IN_TREE:ro -e BB2DROID_SIGNING_KEYS=$KEYS_IN_TREE) ;;
+esac
 [ -n "${BB2DROID_ANDROID_MEMORY:-}" ] && args+=(--memory "$BB2DROID_ANDROID_MEMORY" --memory-swap -1)
 # shellcheck disable=SC2206
 [ -n "${BB2DROID_ANDROID_EXTRA:-}" ] && args+=(${BB2DROID_ANDROID_EXTRA})

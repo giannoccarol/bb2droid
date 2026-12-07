@@ -9,7 +9,7 @@
 LOCAL_PATH := device/blackberry/classic
 
 # There is no generated vendor makefile (vendor/blackberry/classic). Blobs reach the build through
-# install-device-tree.sh instead (see Q20_WIFI_BLOBS below and Q20_GFX_BLOBS in gfx-sw.mk).
+# install-device-tree.sh instead (see Q20_FIRMWARE_IN_IMAGE below and Q20_GFX_BLOBS in gfx-sw.mk).
 
 # ---------------------------------------------------------------------------
 # Basics
@@ -61,6 +61,44 @@ PRODUCT_ENFORCE_RRO_TARGETS := framework-res
 PRODUCT_SOONG_NAMESPACES += $(LOCAL_PATH)
 
 # ---------------------------------------------------------------------------
+# Flavour: standard or dev
+# ---------------------------------------------------------------------------
+# devices/classic/android/flavours.json in the repository defines both. android/build/build.sh
+# checks the switches and the signing keys against it and passes the name in BB2DROID_FLAVOUR.
+# A build started without it (a plain `m` in the source tree) is dev.
+#   - ro.vendor.q20.flavour in /vendor/build.prop (flavour/<name>.prop, added by BoardConfig.mk).
+#     init.classic.rc and init.classic.usb.rc take their defaults from it (stay awake, setup
+#     wizard, debugfs, and whether the USB root shell, the logcat copy into the kernel log and the
+#     GL test may start at all), and tools/release/assemble.py reads it back from the image.
+#   - overlay-dev/ (dev only): the lock screen is off by default.
+#   - standard refuses Q20_WITH_HWTEST=true (below) and a build without own signing keys.
+ifeq ($(BB2DROID_FLAVOUR),)
+BB2DROID_FLAVOUR := dev
+$(warning Q20: BB2DROID_FLAVOUR is not set; building the dev flavour)
+endif
+ifeq ($(filter standard dev,$(BB2DROID_FLAVOUR)),)
+$(error Q20: BB2DROID_FLAVOUR must be standard or dev, not '$(BB2DROID_FLAVOUR)')
+endif
+ifeq ($(BB2DROID_FLAVOUR),dev)
+DEVICE_PACKAGE_OVERLAYS += $(LOCAL_PATH)/overlay-dev
+endif
+
+# Signing. BB2DROID_SIGNING_KEYS names a key folder relative to the source tree root, holding
+# releasekey, platform, shared, media, networkstack and testkey (.x509.pem and .pk8 each, as
+# development/tools/make_key writes them). Apps signed with the build's own key set take their key
+# from there, and the SELinux policy (mac_permissions.xml) names its platform certificate. The
+# folder must be inside the source tree: Soong refuses a path outside it. android/build/run.sh
+# mounts a folder of the computer read-only at vendor/bb2droid-keys for this.
+# Without it the build signs with the public AOSP test keys of build/make/target/product/security,
+# which the standard flavour refuses. ro.build.tags reads dev-keys with a key folder (the build
+# system's word for any keys other than the AOSP test keys), test-keys without.
+ifneq ($(BB2DROID_SIGNING_KEYS),)
+PRODUCT_DEFAULT_DEV_CERTIFICATE := $(BB2DROID_SIGNING_KEYS)/releasekey
+else ifeq ($(BB2DROID_FLAVOUR),standard)
+$(error Q20: the standard flavour is signed with your own keys; set BB2DROID_SIGNING_KEYS (android/README.md))
+endif
+
+# ---------------------------------------------------------------------------
 # Ramdisk and init
 # ---------------------------------------------------------------------------
 # The fstab is installed in several places [flo]:
@@ -77,8 +115,8 @@ PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/rootdir/etc/init.classic.usb.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/hw/init.classic.usb.rc \
     $(LOCAL_PATH)/rootdir/etc/ueventd.classic.rc:$(TARGET_COPY_OUT_VENDOR)/etc/ueventd.rc
 
-# Boot helper script (the q20-stayon, q20-suw-skip, q20-wdt-guard services and the data-prep,
-# data-check and wifi-mac steps of init.classic.rc).
+# Boot helper script (the q20-stayon, q20-suw-skip, q20-wdt-guard services and the firmware-import,
+# data-prep, data-check and wifi-mac steps of init.classic.rc).
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/rootdir/bin/q20-boot.sh:$(TARGET_COPY_OUT_VENDOR)/bin/q20-boot.sh
 
@@ -137,9 +175,12 @@ PRODUCT_PACKAGES += \
 # own build with an Android.bp in vendor/blackberry/q20/hwtest/ of the source tree and build with
 # Q20_WITH_HWTEST=true (tools/hwtest-app/README.md has the steps). install-device-tree.sh removes
 # that folder again when it runs without the switch. Without the switch the app can still be
-# installed on a running phone with "pm install -r".
+# installed on a running phone with "pm install -r". Never in the standard flavour.
 Q20_WITH_HWTEST ?= false
 ifeq ($(Q20_WITH_HWTEST),true)
+ifeq ($(BB2DROID_FLAVOUR),standard)
+$(error Q20: the standard flavour does not include the hardware test app (Q20_WITH_HWTEST=true))
+endif
 ifneq ($(wildcard vendor/blackberry/q20/hwtest/hwtest.apk),)
 PRODUCT_PACKAGES += \
     Q20HwTest
@@ -156,12 +197,10 @@ PRODUCT_COPY_FILES += \
     frameworks/native/data/etc/android.hardware.touchscreen.multitouch.jazzhand.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.touchscreen.multitouch.jazzhand.xml \
     frameworks/native/data/etc/android.hardware.wifi.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.wifi.xml \
     frameworks/native/data/etc/android.hardware.usb.accessory.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.usb.accessory.xml
+# Bluetooth (with Q20_WITH_BLUETOOTH) and the sensors (with Q20_WITH_SENSORS) add their own below.
 # Add these only once the hardware works (declared early, apps try to use a feature that is absent):
-#   android.hardware.bluetooth.xml, android.hardware.bluetooth_le.xml   (with Q20_WITH_BLUETOOTH, below)
 #   android.hardware.wifi.direct.xml
 #   android.hardware.usb.host.xml                                       (after OTG is confirmed)
-#   android.hardware.sensor.gyroscope.xml (after the gyroscope chip is confirmed; the other sensor
-#                                          features come with Q20_WITH_SENSORS, "Sensors" below)
 #   android.hardware.telephony.gsm.xml, android.hardware.location.gps.xml, camera.*, nfc.* (not supported yet)
 
 # ---------------------------------------------------------------------------
@@ -220,41 +259,66 @@ PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/wifi/wpa_supplicant_overlay.conf:$(TARGET_COPY_OUT_VENDOR)/etc/wifi/wpa_supplicant_overlay.conf \
     $(LOCAL_PATH)/wifi/p2p_supplicant_overlay.conf:$(TARGET_COPY_OUT_VENDOR)/etc/wifi/p2p_supplicant_overlay.conf
 
-# Wi-Fi firmware and calibration (NVRAM) file. They are taken from the user's own phone, cannot be
-# redistributed and are never in the repository. install-device-tree.sh checks them against the
-# list wifi/proprietary-files-wifi.txt and puts them under $(Q20_WIFI_BLOBS) in the source tree.
-# When the files are absent no copy rule is made: the image still builds and only Wi-Fi stays off
-# (the kernel logs "dongle image file download failed").
+# Wi-Fi firmware, Wi-Fi calibration (NVRAM) file and Bluetooth patch file. They are BB10's own
+# files, cannot be redistributed and are in no image by default: the installer copies them on the
+# phone into the card's firmware area, and "q20-boot.sh firmware-import" puts them into
+# /mnt/vendor/q20-firmware at boot after checking each against this list. A file that is missing or
+# differs is not put there: Wi-Fi then stays off and Bluetooth runs the chip on its ROM firmware.
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/wifi/q20-firmware.txt:$(TARGET_COPY_OUT_VENDOR)/etc/q20-firmware.txt
+# Q20_FIRMWARE_IN_IMAGE=true (dev only; the standard flavour fixes it to false) also puts copies
+# into the vendor image, for bring-up without the installer: install-device-tree.sh checks them
+# against wifi/proprietary-files-wifi.txt and puts them under $(Q20_WIFI_BLOBS) in the source tree,
+# and firmware-import takes them for a slot the card does not provide, after the same check.
 #   $(Q20_WIFI_BLOBS)/vendor/etc/wifi/bcmdhd_sta.bin     firmware, station mode
 #   $(Q20_WIFI_BLOBS)/vendor/etc/wifi/bcmdhd_apsta.bin   firmware, access-point mode
 #   $(Q20_WIFI_BLOBS)/vendor/etc/wifi/nvram_net.txt      calibration (NVRAM) text
+#   $(Q20_WIFI_BLOBS)/vendor/firmware/BCM4334B0.hcd      Bluetooth patch file (with Q20_WITH_BLUETOOTH)
+Q20_FIRMWARE_IN_IMAGE ?= false
 Q20_WIFI_BLOBS ?= vendor/blackberry/q20/proprietary-wifi
+ifeq ($(Q20_FIRMWARE_IN_IMAGE),true)
+ifeq ($(BB2DROID_FLAVOUR),standard)
+$(error Q20: the standard flavour carries no BlackBerry Wi-Fi or Bluetooth file (Q20_FIRMWARE_IN_IMAGE=true))
+endif
 ifneq ($(wildcard $(Q20_WIFI_BLOBS)/vendor/etc/wifi/bcmdhd_sta.bin),)
 PRODUCT_COPY_FILES += \
     $(Q20_WIFI_BLOBS)/vendor/etc/wifi/bcmdhd_sta.bin:$(TARGET_COPY_OUT_VENDOR)/etc/wifi/bcmdhd_sta.bin \
     $(Q20_WIFI_BLOBS)/vendor/etc/wifi/bcmdhd_apsta.bin:$(TARGET_COPY_OUT_VENDOR)/etc/wifi/bcmdhd_apsta.bin \
     $(Q20_WIFI_BLOBS)/vendor/etc/wifi/nvram_net.txt:$(TARGET_COPY_OUT_VENDOR)/etc/wifi/nvram_net.txt
 else
-$(warning Q20: no Wi-Fi firmware in $(Q20_WIFI_BLOBS). Run install-device-tree.sh first)
+$(warning Q20: Q20_FIRMWARE_IN_IMAGE=true but no Wi-Fi firmware in $(Q20_WIFI_BLOBS). Run install-device-tree.sh with the same switch first)
+endif
 endif
 
 # ---------------------------------------------------------------------------
-# Bluetooth: BCM4334 HCI UART, hardware/broadcom/libbt. Optional.
+# Bluetooth: BCM4334 HCI UART, hardware/broadcom/libbt. On by default; Q20_WITH_BLUETOOTH=false
+# leaves it out.
 # ---------------------------------------------------------------------------
+# The radio is off after a fresh installation (def_bluetooth_on=false, overlay/ of SettingsProvider);
+# the user turns it on. What has to hold for the stack not to restart in a loop:
+#   - the kernel registers the UART and the rfkill switch: q20_bt=on on the command line (both boot
+#     configurations have it; tools/release/assemble.py refuses a release whose images have this
+#     HAL, ro.vendor.q20.bluetooth=1, and whose command line lacks it). Without it the HAL finds no
+#     UART, the stack aborts and the framework gives up after six restarts per switch-on;
+#   - only a checked patch file is offered: "q20-boot.sh firmware-import" places the phone's own
+#     file only when its sha256 and size are those of wifi/q20-firmware.txt. Without a file libbt
+#     logs "vendor lib preload failed to open", runs the chip on its ROM firmware and reports
+#     success (hardware.c); it does not stop the stack.
 # What the switch brings in:
 #   HAL      android.hardware.bluetooth@1.0-service(-impl) dlopens libbt-vendor. libbt is configured
 #            by bluetooth/vnd_classic.txt (build time) and bluetooth/bt_vendor.conf (run time).
 #            UART /dev/ttyHSL1, 3 Mbaud, low-power mode off
 #   Access   bluetooth/init.q20.bluetooth.rc (chown of the UART and rfkill, address file),
 #            bluetooth/sepolicy/ (added by BoardConfig.mk)
-#   Address  bluetooth/q20-bt-addr.sh: the value of androidboot.btmacaddr when present (the HAL
-#            reads ro.boot.btmacaddr), otherwise a locally administered address made once on this
-#            phone. Properties: bluetooth/bluetooth.prop (added by BoardConfig.mk)
+#   Address  bluetooth/q20-bt-addr.sh: a locally administered address made once on this phone and
+#            kept in /data (the default), or the value of androidboot.btmacaddr when the command
+#            line has one (the HAL reads ro.boot.btmacaddr). Properties: bluetooth/bluetooth.prop
+#            (added by BoardConfig.mk)
 #   A2DP     Bluetooth audio HAL 2.1 + audio.bluetooth.default (software SBC). Policy file: see the
 #            audio section below
 #   VINTF    manifest_bluetooth.xml (IBluetoothHci 1.0, IBluetoothAudioProvidersFactory 2.1), added
 #            by BoardConfig.mk
-Q20_WITH_BLUETOOTH ?= false
+Q20_WITH_BLUETOOTH ?= true
 ifeq ($(Q20_WITH_BLUETOOTH),true)
 PRODUCT_PACKAGES += \
     android.hardware.bluetooth@1.0-impl \
@@ -266,15 +330,17 @@ PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/bluetooth/bt_vendor.conf:$(TARGET_COPY_OUT_VENDOR)/etc/bluetooth/bt_vendor.conf \
     $(LOCAL_PATH)/bluetooth/init.q20.bluetooth.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.q20.bluetooth.rc \
     $(LOCAL_PATH)/bluetooth/q20-bt-addr.sh:$(TARGET_COPY_OUT_VENDOR)/bin/q20-bt-addr.sh
-# Bluetooth firmware patch file (.hcd) of the BCM4334, from the user's own phone like the Wi-Fi
-# files: same location, same check against wifi/proprietary-files-wifi.txt. Without it libbt brings
-# the chip up on its ROM firmware, unpatched ("vendor lib preload failed to open", hardware.c).
-#   $(Q20_WIFI_BLOBS)/vendor/firmware/BCM4334B0.hcd
+# Bluetooth firmware patch file (.hcd) of the BCM4334: like the Wi-Fi files, the phone's own file,
+# placed in /mnt/vendor/q20-firmware at boot (FW_PATCHFILE_LOCATION of bluetooth/vnd_classic.txt).
+# Without it libbt brings the chip up on its ROM firmware, unpatched ("vendor lib preload failed to
+# open", hardware.c). A copy in the image only with Q20_FIRMWARE_IN_IMAGE=true:
+ifeq ($(Q20_FIRMWARE_IN_IMAGE),true)
 ifneq ($(wildcard $(Q20_WIFI_BLOBS)/vendor/firmware/BCM4334B0.hcd),)
 PRODUCT_COPY_FILES += \
     $(Q20_WIFI_BLOBS)/vendor/firmware/BCM4334B0.hcd:$(TARGET_COPY_OUT_VENDOR)/firmware/BCM4334B0.hcd
 else
-$(warning Q20: no Bluetooth patch file at $(Q20_WIFI_BLOBS)/vendor/firmware/BCM4334B0.hcd. Run install-device-tree.sh first)
+$(warning Q20: Q20_FIRMWARE_IN_IMAGE=true but no Bluetooth patch file at $(Q20_WIFI_BLOBS)/vendor/firmware/BCM4334B0.hcd)
+endif
 endif
 # Time limit for HCI start-up (power, patch download, address write). Past the default 2900 ms the
 # Bluetooth process aborts (system/bt hci/src/hci_layer.cc). 8 seconds also covers trials at a low
@@ -291,8 +357,8 @@ PRODUCT_PACKAGES += \
     android.hardware.bluetooth.audio@2.1-impl \
     audio.bluetooth.default
 else
-# Without the HAL, remove the feature declaration so that BluetoothService does not start (see the
-# head of configs/q20-no-bluetooth.xml). handheld_core_hardware.xml declares
+# Q20_WITH_BLUETOOTH=false: without the HAL, remove the feature declaration so that
+# BluetoothService does not start (see the head of configs/q20-no-bluetooth.xml). handheld_core_hardware.xml declares
 # android.hardware.bluetooth, so leaving the feature file out is not enough.
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/configs/q20-no-bluetooth.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/q20-no-bluetooth.xml
@@ -454,8 +520,8 @@ endif
 # same for both implementations) under the same switch.
 endif
 
-# Sensors (GSBI12 I2C: LIS3DSH accelerometer, AMI306 magnetometer, RPR-0400 light and proximity;
-# the gyroscope chip is not identified).
+# Sensors (GSBI12 I2C: LIS3DSH accelerometer, MPU-3050 gyroscope, AMI306 magnetometer, RPR-0400
+# light and proximity).
 #   The input devices (q20-accel, q20-gyro, q20-mag, q20-light, q20-prox) exist only with
 #   q20_sensors=on on the kernel command line. Without it the HAL opens with an empty list and the
 #   service runs (there are just no sensors). The holster switch q20-hall is not a sensor: it is the
@@ -471,9 +537,10 @@ endif
 #     evdev nodes (see the head of that file).
 #   overlay-sensors/: rotation, automatic brightness, sleep in the holster. It must come before
 #     overlay/ to win (earlier entries of the list take priority; see the head of its config.xml).
-#   Feature declarations: add android.hardware.sensor.gyroscope.xml once the gyroscope chip is
-#     confirmed (the chip at 0x69 is believed to be an MPU-3050 that BB10 left asleep, so WHO_AM_I
-#     read 0; the dmesg of a q20_sensors=on boot settles it).
+#   Feature declarations: one per sensor the kernel provides, the gyroscope included (the chip at
+#     0x69 is an MPU-3050 that BB10 leaves asleep; the kernel wakes it before identifying it). Apps
+#     that require a feature are hidden from or refused on a phone that does not declare it.
+#   sensors/hosttest/: host test of sensors.q20 against a fake sysfs and event pipes.
 #   BoardConfig.mk adds the VINTF fragment manifest_sensors.xml and the property file sensors.prop
 #   (ro.hardware.sensors=q20) under the same switch.
 Q20_WITH_SENSORS ?= true
@@ -486,6 +553,7 @@ PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/rootdir/etc/init.q20-sensors.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.q20-sensors.rc \
     frameworks/native/data/etc/android.hardware.sensor.accelerometer.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.sensor.accelerometer.xml \
     frameworks/native/data/etc/android.hardware.sensor.compass.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.sensor.compass.xml \
+    frameworks/native/data/etc/android.hardware.sensor.gyroscope.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.sensor.gyroscope.xml \
     frameworks/native/data/etc/android.hardware.sensor.light.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.sensor.light.xml \
     frameworks/native/data/etc/android.hardware.sensor.proximity.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.sensor.proximity.xml
 DEVICE_PACKAGE_OVERLAYS := $(LOCAL_PATH)/overlay-sensors $(DEVICE_PACKAGE_OVERLAYS)

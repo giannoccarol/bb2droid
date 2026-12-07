@@ -2,16 +2,20 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright The bb2droid Authors
 #
-# Make a debug ramdisk for the BlackBerry Classic from the ramdisk the Android build
-# produced. Standard library only; runs on the host.
+# Make the ramdisk for the boot bundle of the BlackBerry Classic from the ramdisk the Android
+# build produced. Standard library only; runs on the host.
+#
+# By default the output is the build's ramdisk repacked unchanged (same names, modes and contents;
+# file times set to 0 so that the same input gives the same bytes): a PLAIN ramdisk, the one the
+# standard flavour uses. With --debug it is a DEBUG ramdisk, for the dev flavour only
+# (devices/classic/android/flavours.json says which flavour uses which).
 #
 # ============================================================================
-# WHAT THIS WEAKENS
+# WHAT --debug WEAKENS
 #
-# The output of this tool is a DEBUG ramdisk. Booting with it lowers the
-# security of the running system in the following ways. Booting with the
-# unmodified ramdisk.img of the build has none of these effects; the system and
-# vendor images are not touched.
+# Booting with a debug ramdisk lowers the security of the running system in the following ways.
+# The plain ramdisk has none of these effects; the system and vendor images are not touched
+# either way.
 #
 #   ro.adb.secure=0
 #       adb accepts any USB host without the RSA key confirmation. Whoever can
@@ -44,11 +48,11 @@
 #   --headless adds ro.zygote.disable_gl_preload=true
 #       zygote does not preload the EGL driver.
 #
-# Use a ramdisk made by this tool only on a phone you are developing on. Do not
-# put it into anything that is handed to other people.
+# Use a debug ramdisk only on a phone you are developing on. Do not put it into anything that is
+# handed to other people.
 # ============================================================================
 #
-# How it works: two files are added to the build's ramdisk.img (a gzip-compressed newc cpio
+# How --debug works: two files are added to the build's ramdisk.img (a gzip-compressed newc cpio
 # holding /init, /fstab.classic and empty mount points).
 #
 #   /force_debuggable   empty. When first-stage init sees it, it copies /adb_debug.prop to
@@ -59,19 +63,26 @@
 #
 # Why it exists: a LineageOS userdebug build comes up with persist.sys.usb.config=none and
 # ro.adb.secure=1, i.e. with adb off. During bring-up, before the display and the input
-# devices work, there is no way to switch adb on or to confirm the RSA prompt.
+# devices work, there is no way to switch adb on or to confirm the RSA prompt. Nothing in these
+# properties is needed for a normal boot: the plain ramdisk boots the same images, with adb off
+# until the user turns it on and then asking for each computer's key.
 #
 # /userdebug_plat_sepolicy.cil is deliberately not added. With it, init compiles the policy
 # on the device with secilc instead of using the precompiled one, which is slow and adds
 # ways to fail. (SELinux is set to permissive separately, on the kernel command line.)
 #
 # Usage
-#   mk-q20-ramdisk.py <ramdisk.img> -o <output.img> [--headless] [--prop k=v ...] [--no-debug] [--list]
-#     --headless   add the properties for booting without a display
-#     --no-debug   add nothing, only repack (to check the input)
+#   mk-q20-ramdisk.py <ramdisk.img> -o <output.img> [--debug [--headless] [--prop k=v ...]]
+#   mk-q20-ramdisk.py <ramdisk.img> --list
+#     --debug      make a debug ramdisk (dev flavour only; see above)
+#     --headless   with --debug: add the properties for booting without a display
+#     --prop k=v   with --debug: add or replace a property in /adb_debug.prop
+#     --no-debug   the default (a plain ramdisk); accepted for older command lines
 #     --list       print the contents of the input and stop
 #     --expect-fstab FILE   fail unless /fstab.classic in the ramdisk equals FILE
-#   A listing with the properties and sha256 values is written to <output>.txt.
+#   A plain ramdisk is refused when the input already holds a debug file (/force_debuggable,
+#   /adb_debug.prop, /userdebug_plat_sepolicy.cil).
+#   A listing with the mode, the properties and sha256 values is written to <output>.txt.
 import argparse
 import gzip
 import hashlib
@@ -106,6 +117,9 @@ DIAG_PROPS = [
     # They remain in logcat (-b all).
     ('ro.logd.auditd.dmesg', 'false'),
 ]
+# Files that make a ramdisk a debug ramdisk (first_stage_init.cpp reads the first; the third
+# makes init compile the userdebug policy).
+DEBUG_FILES = ('force_debuggable', 'adb_debug.prop', 'userdebug_plat_sepolicy.cil')
 HEADLESS_PROPS = [
     # zygote does not preload the EGL driver (no display, no KGSL).
     ('ro.zygote.disable_gl_preload', 'true'),
@@ -160,16 +174,22 @@ def write_cpio(entries):
 
 def main():
     ap = argparse.ArgumentParser(
-        description='Make a debug ramdisk (unauthenticated adb and more; see the comment block '
-                    'at the top of this file for what it weakens).')
+        description='Make the ramdisk for the boot bundle: the build\'s ramdisk repacked (default) or, with '
+                    '--debug, a debug ramdisk (unauthenticated adb and more; see the comment block at the top of '
+                    'this file for what it weakens).')
     ap.add_argument('ramdisk')
     ap.add_argument('-o', '--output')
-    ap.add_argument('--headless', action='store_true')
-    ap.add_argument('--prop', action='append', default=[], metavar='k=v')
-    ap.add_argument('--no-debug', action='store_true')
+    ap.add_argument('--debug', action='store_true', help='make a debug ramdisk (dev flavour only)')
+    ap.add_argument('--headless', action='store_true', help='with --debug: properties for booting without a display')
+    ap.add_argument('--prop', action='append', default=[], metavar='k=v', help='with --debug: add a property')
+    ap.add_argument('--no-debug', action='store_true', help='the default; accepted for older command lines')
     ap.add_argument('--list', action='store_true', help='only print the contents of the input')
     ap.add_argument('--expect-fstab', help='/fstab.classic in the ramdisk must equal this file')
     a = ap.parse_args()
+    if a.debug and a.no_debug:
+        die('--debug and --no-debug contradict each other')
+    if not a.debug and (a.headless or a.prop):
+        die('--headless and --prop only apply to a debug ramdisk (--debug)')
     raw = open(a.ramdisk, 'rb').read()
     if raw[:2] != b'\x1f\x8b':
         die('%s is not gzip (the kernel configuration enables only RD_GZIP and RD_LZ4, and this tool '
@@ -188,11 +208,11 @@ def main():
     fstab = [e for e in entries if e[0] == 'fstab.classic'][0][8]
     if a.expect_fstab and open(a.expect_fstab, 'rb').read() != fstab:
         die('/fstab.classic in the ramdisk differs from %s (rebuild the ramdisk)' % a.expect_fstab)
+    for n in DEBUG_FILES:
+        if n in names:
+            die('the input already has /%s (a debug file); give the ramdisk.img the build made' % n)
     props = []
-    if not a.no_debug:
-        for n in ('force_debuggable', 'adb_debug.prop', 'userdebug_plat_sepolicy.cil'):
-            if n in names:
-                die('the input already has /%s' % n)
+    if a.debug:
         props = list(BASE_PROPS) + DIAG_PROPS
         if a.headless:
             props += HEADLESS_PROPS
@@ -202,7 +222,7 @@ def main():
             k, v = kv.split('=', 1)
             props = [p for p in props if p[0] != k] + [(k, v)]
         # The property file is kept ASCII.
-        text = '# Debug overrides added by mk-q20-ramdisk.py. They weaken security; not for general use.\n'
+        text = '# Debug overrides added by mk-q20-ramdisk.py --debug. They weaken security; not for general use.\n'
         text += ''.join('%s=%s\n' % kv for kv in props)
         entries.append(('force_debuggable', 0o100644, 0, 0, 1, 0, 0, 0, b''))
         entries.append(('adb_debug.prop', 0o100644, 0, 0, 1, 0, 0, 0, text.encode()))
@@ -219,12 +239,16 @@ def main():
     back = read_cpio(gzip.decompress(out))
     if [(e[0], e[1], e[8]) for e in back] != [(e[0], e[1], e[8]) for e in entries]:
         die('round-trip check failed')
+    if not a.debug and any(e[0] in DEBUG_FILES for e in back):
+        die('internal error: a debug file in a plain ramdisk')
     if len(out) > INITRD_LIMIT:
         die('the output of %d bytes exceeds the initrd limit of %d' % (len(out), INITRD_LIMIT))
     with open(a.output, 'wb') as f:
         f.write(out)
     sha = hashlib.sha256(out).hexdigest()
+    mode = 'debug' if a.debug else 'plain'
     with open(a.output + '.txt', 'w') as f:
+        f.write('mode   %s\n' % mode)
         f.write('input  %s  %d bytes  sha256 %s\n' % (os.path.basename(a.ramdisk), len(raw), hashlib.sha256(raw).hexdigest()))
         f.write('output %s  %d bytes  sha256 %s\n' % (os.path.basename(a.output), len(out), sha))
         f.write('cpio   %d bytes (uncompressed), initrd limit check %d\n' % (len(cpio), INITRD_LIMIT))
@@ -235,9 +259,11 @@ def main():
             f.write('\n/adb_debug.prop:\n' + ''.join('  %s=%s\n' % kv for kv in props))
     print('%s  %d bytes  sha256 %s' % (a.output, len(out), sha))
     print('  %d bytes uncompressed, %.0f%% of the limit of %d bytes' % (len(cpio), 100.0 * len(out) / INITRD_LIMIT, INITRD_LIMIT))
-    if props:
+    if a.debug:
         print('  DEBUG ramdisk: unauthenticated adb, debuggable system, no reboot on critical service '
-              'crashes. Do not distribute.')
+              'crashes. dev flavour only; do not distribute.')
+    else:
+        print('  plain ramdisk: the build\'s ramdisk without debug additions.')
 
 
 if __name__ == '__main__':

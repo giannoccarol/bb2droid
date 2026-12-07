@@ -26,9 +26,10 @@ BLUETOOTH_UART_DEVICE_PORT = "/dev/ttyHSL1"
 UART_TARGET_BAUD_RATE = 3000000
 #
 # --- Patch file (.hcd) ------------------------------------------------------------------------------
-# Where it is looked for. The name is fixed by FwPatchFileName of bt_vendor.conf (not relying on the name the chip reports).
+# Where it is looked for: the tmpfs "q20-boot.sh firmware-import" fills at boot with the phone's own, checked file (no
+# image carries it). The name is fixed by FwPatchFileName of bt_vendor.conf (not relying on the name the chip reports).
 # Without the conf, a .hcd that starts with the chip's HCI local name is looked for in this directory (hardware.c).
-FW_PATCHFILE_LOCATION = "/vendor/firmware/"
+FW_PATCHFILE_LOCATION = "/mnt/vendor/q20-firmware/"
 # Run-time configuration file. The default /etc/bluetooth/bt_vendor.conf is on the system side, so it is moved to vendor (bt_vendor_brcm.h).
 # Read at libbt init (bt_vendor_brcm.c). Accepted keys: UartPort FwPatchFilePath FwPatchFileName
 # FwPrePatchFileName UartForceUse2StopBits (conf.c).

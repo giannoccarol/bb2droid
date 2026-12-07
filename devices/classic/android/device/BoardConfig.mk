@@ -181,6 +181,8 @@ DEVICE_MATRIX_FILE := $(DEVICE_PATH)/compatibility_matrix.xml
 # Per-HAL fragments follow the switches of device.mk (Q20_WITH_*). Their defaults are in device.mk
 # (the product configuration is evaluated before the board configuration, so the values are already
 # set here).
+# Bluetooth is shipped by default (the same default as device.mk).
+Q20_WITH_BLUETOOTH ?= true
 ifeq ($(Q20_WITH_BLUETOOTH),true)
 DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/manifest_bluetooth.xml
 endif
@@ -209,6 +211,10 @@ endif
 # ---------------------------------------------------------------------------
 TARGET_SYSTEM_PROP += $(DEVICE_PATH)/system.prop
 TARGET_VENDOR_PROP += $(DEVICE_PATH)/vendor.prop
+# The flavour (device.mk, "Flavour"): ro.vendor.q20.flavour in /vendor/build.prop. A property file
+# rather than PRODUCT_VENDOR_PROPERTIES, which this non-Treble build (no property split) writes to
+# /system/build.prop instead.
+TARGET_VENDOR_PROP += $(DEVICE_PATH)/flavour/$(or $(BB2DROID_FLAVOUR),dev).prop
 
 # ---------------------------------------------------------------------------
 # Display
@@ -278,13 +284,16 @@ WIFI_HIDL_UNIFIED_SUPPLICANT_SERVICE_RC_ENTRY := true
 # the built-in module is "bcmdhd" (not "dhd" as in the Samsung tree). If this path is wrong,
 # wifi_change_fw_path() of the HAL fails and Wi-Fi does not turn on (same file).
 WIFI_DRIVER_FW_PATH_PARAM := "/sys/module/bcmdhd/parameters/firmware_path"
-WIFI_DRIVER_FW_PATH_STA := "/vendor/etc/wifi/bcmdhd_sta.bin"
-WIFI_DRIVER_FW_PATH_AP := "/vendor/etc/wifi/bcmdhd_apsta.bin"
-# The phone has a single Wi-Fi firmware image and no access-point-only image, so the same file is
-# installed under both names (wifi/proprietary-files-wifi.txt). bcmdhd initialises in host AP mode
-# when the path contains "_apsta" (dhd_linux.c). Tethering is out of scope and untested.
-# The NVRAM path defaults to the kernel configuration (CONFIG_BCMDHD_NVRAM_PATH); "q20-boot.sh
-# wifi-mac" redirects it to a per-phone copy.
+WIFI_DRIVER_FW_PATH_STA := "/mnt/vendor/q20-firmware/bcmdhd_sta.bin"
+WIFI_DRIVER_FW_PATH_AP := "/mnt/vendor/q20-firmware/bcmdhd_apsta.bin"
+# The firmware is the phone's own BB10 file, which no image carries: "q20-boot.sh firmware-import"
+# puts it into that tmpfs at boot after checking it (wifi/q20-firmware.txt). The phone has a single
+# Wi-Fi firmware image and no access-point-only image, so the same file is placed under both names.
+# bcmdhd initialises in host AP mode when the path contains "_apsta" (dhd_linux.c). Tethering is out
+# of scope and untested.
+# The NVRAM path: firmware-import points nvram_path at the checked calibration file in the same
+# tmpfs (the kernel default of the release configuration names it too), and "q20-boot.sh wifi-mac"
+# then redirects it to a per-phone copy.
 # This driver restores the firmware's address at the next "up" even if the address of the downed
 # interface was changed (dhd_open). Turn AP address randomisation off.
 WIFI_HIDL_FEATURE_DISABLE_AP_MAC_RANDOMIZATION := true
@@ -300,7 +309,8 @@ BOARD_CUSTOM_BT_CONFIG := $(DEVICE_PATH)/bluetooth/vnd_classic.txt
 # the policy and properties of the build do not change):
 #   bluetooth/sepolicy/       labels for the UART and rfkill, patch-file read access for the HAL,
 #                             the domain q20_bt_addr of the address script
-#   bluetooth/bluetooth.prop  ro.bt.bdaddr_path, persist.bluetooth.bluetooth_audio_hal.disabled=false (/vendor/build.prop)
+#   bluetooth/bluetooth.prop  ro.bt.bdaddr_path, persist.bluetooth.bluetooth_audio_hal.disabled=false,
+#                             ro.vendor.q20.bluetooth=1 (/vendor/build.prop)
 ifeq ($(Q20_WITH_BLUETOOTH),true)
 BOARD_VENDOR_SEPOLICY_DIRS += $(DEVICE_PATH)/bluetooth/sepolicy
 TARGET_VENDOR_PROP += $(DEVICE_PATH)/bluetooth/bluetooth.prop

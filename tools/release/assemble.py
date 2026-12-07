@@ -4,14 +4,16 @@
 """Assembles a release folder for the installer (installer/bb2droid) from finished build outputs.
 
     tools/release/assemble.py --flavour dev|standard --version ID --out FOLDER \\
-        --kernel DIR --ramdisk FILE --system FILE --vendor FILE \\
+        --kernel DIR --ramdisk FILE --system FILE --vendor FILE [--build-record FILE] \\
         [--boot-config JSON] [--input ROLE=PATH ...] [--without-autostart-hook] \\
         [--platform-cert FILE] [--xz] [--work FOLDER] [--accept-stale-builtin-init]
 
 It builds no program and no image. It takes what the builds left, checks it, makes the two things
 that exist only per release (the ramdisk for the boot bundle, and the boot bundle), and writes a
 folder with every file the installer places plus the release.json that installer/lib/release.py
-reads. The finished folder is read back with that module before it gets its name; a folder that
+reads. What each flavour is (boot configuration, ramdisk, signing, forbidden files and command-line
+switches) comes from devices/classic/android/flavours.json, the same definition the Android build
+uses (android/build/flavour.py). The finished folder is read back with that module before it gets its name; a folder that
 the installer would refuse is never left behind. Runs on the computer; nothing here contacts a
 phone. Python 3.8 or later, standard library only; the bundle is made by
 bb10/loader/make-boot-bundle.sh (sh, python3, shasum, cksum).
@@ -21,8 +23,11 @@ Inputs
   --ramdisk FILE     ramdisk.img of the Android build (not yet passed through mk-q20-ramdisk.py)
   --system FILE      system.img of the Android build (raw ext4, not sparse)
   --vendor FILE      vendor.img of the Android build (raw ext4, not sparse)
-  --boot-config JSON boot configuration (default: devices/classic/boot/development.json for dev,
-                     default.json for standard)
+  --build-record FILE  bb2droid-build.json that android/build/build.sh wrote next to the images
+                     (android/build/export.sh copies both out of the build volume). Required for
+                     standard; for dev it is checked when given
+  --boot-config JSON boot configuration (default: boot_config of the flavour in flavours.json:
+                     devices/classic/boot/development.json for dev, default.json for standard)
   --input ROLE=PATH  another file for one of the roles below (default in brackets, from the
                      repository this script is in)
         sha256-file       [bb10/boot-chooser/out/sha256-file]
@@ -71,21 +76,41 @@ What is checked. Any failure refuses the whole release (exit status 3) and leave
     - the finished bundle, read back: the kernel segment differs from the built zImage in at
       most the two breadcrumb address words, the command line carries the addresses of
       settings.example, the ramdisk segment is the ramdisk made here
-    - the images: the platform certificate can be determined
+    - the images: the platform certificate can be determined; the flavour property of the images
+      (ro.vendor.q20.flavour in /vendor/build.prop), when present, names this flavour
+    - images with the Bluetooth HAL (ro.vendor.q20.bluetooth=1 in /vendor/build.prop, or the HAL
+      service in the build record's file lists) come with q20_bt=on as the last q20_bt= word of
+      the command line in the bundle: without it the kernel registers no Bluetooth UART, and the
+      stack restarts at every switch-on until the framework gives up
+    - with a build record: it is for this flavour; it names system.img, vendor.img and the input
+      ramdisk with the SHA-256 they have; its platform certificate is the images'; the switches
+      the flavour fixes have those values; files the flavour forbids are not in its file lists
     - the folder is accepted by installer/lib/release.py for its flavour
   standard only
-    - the command line in the bundle has no androidboot.q20.usb= switch (the development boot
-      configuration opens a root shell on the USB port)
+    - no word of the command line in the bundle matches a forbidden_command_line pattern of the
+      flavour (root shell on the USB port, logcat or touch positions in the kernel log, no
+      watchdog deadline)
     - the ramdisk in the bundle is not a debug ramdisk (no /force_debuggable, /adb_debug.prop,
       /userdebug_plat_sepolicy.cil)
     - no hardware test app: neither as a file nor inside system.img or vendor.img (the name of
-      its module, Q20HwTest, does not occur in the image bytes; needs raw ext4 images)
-    - the platform certificate is not the public AOSP test certificate
-    - the kernel has no /dev/mem (CONFIG_DEVMEM), no built-in ramdisk (CONFIG_INITRAMFS_SOURCE)
-      and was built without a configuration fragment
-  not checked here (nothing to check it against yet): whether the Android images were built from
-  this repository and with which switches, the build type (it is recorded when found), the other
-  weakening switches of the command line, the licence of the GPU microcode inside the kernel.
+      its module, Q20HwTest, does not occur in the image bytes; needs raw ext4 images), nor in the
+      file lists of the build record
+    - the images say they are the standard flavour, and ro.build.tags is not test-keys
+    - the platform certificate is none of the public AOSP test certificates
+    - a build record is given; it says the images were signed from a key folder that holds none of
+      the AOSP test certificates; no app is signed with a key of the AOSP test folder; the device
+      tree it was built from is the one of this repository
+    - no BlackBerry Wi-Fi or Bluetooth file: the build record says Q20_FIRMWARE_IN_IMAGE=false (a
+      fixed switch) and its file lists name none of the four (forbidden_files); an installed phone
+      gets them from its own BB10, copied by the installer into the card's firmware area
+    - the kernel configuration meets the flavour's kernel_config rules (no /dev/mem, no built-in
+      ramdisk, no input event log, no tmpfs user attributes, restricted dmesg) and was built
+      without a configuration fragment
+  recorded, not refused: files that must not be published (BlackBerry Wi-Fi and Bluetooth
+  firmware in a dev build made with Q20_FIRMWARE_IN_IMAGE=true, Google apps; not_for_publication
+  in flavours.json), apps signed with keys of their own source folder rather than the key folder,
+  the build type, the licence of the GPU microcode inside the kernel, whether the images have the
+  Bluetooth HAL.
 """
 import argparse
 import gzip
@@ -107,10 +132,13 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(ROOT, 'installer'))
+sys.path.insert(0, os.path.join(ROOT, 'android', 'build'))
 from lib import release as releaselib  # noqa: E402
 from lib.transport import Refusal  # noqa: E402
+import flavour as flavourlib  # noqa: E402
 
-FLAVOURS = ('dev', 'standard')
+# Another definition than devices/classic/android/flavours.json of the repository (host test only).
+DEFINITION_PATH = None
 TOOLS = ('sha256-file', 'handoff-loader', 'pmem-object', 'tzwdt-state', 'physmem-read')
 DEFAULTS = {
     'sha256-file': 'bb10/boot-chooser/out/sha256-file',
@@ -127,17 +155,20 @@ DEFAULTS = {
 }
 # The name each role gets in the release folder.
 NAMES = {'autostart-hook': 'libslog2.so.1', 'hwtest-app': 'hwtest.apk'}
-BOOT_CONFIG = {'dev': 'development.json', 'standard': 'default.json'}
 VERSION = re.compile(r'[0-9]{1,4}(\.[0-9]{1,4}){1,2}(-[a-z][a-z0-9]{0,11})?\Z')
 PACKAGE_ID = re.compile(r'testDev_[A-Za-z0-9_]{1,40}\Z')
 KERNEL_AT, ATAGS_AT = 0x92000000, 0x90000100
 DEBUG_RAMDISK_FILES = ('force_debuggable', 'adb_debug.prop', 'userdebug_plat_sepolicy.cil')
 HWTEST_MODULE = b'Q20HwTest'
-# SHA-256 of the platform certificate in build/make/target/product/security of AOSP. Its private
-# key is public, so images signed with it must not be released as the standard flavour.
-AOSP_TEST_PLATFORM_CERT = 'c8a2e9bccf597c2fb6dc66bee293fc13f2fc47ec77bc6b2b0d52c11f51192ab8'
 SIGNER = re.compile(rb'<signer signature="([0-9a-f]{200,8000})"\s*>\s*<seinfo value="platform"')
-BUILD_TYPE = re.compile(rb'\nro\.build\.type=([a-z]{1,12})\n')
+# Properties read from the image bytes (build.prop files are plain text in a raw ext4 image). The
+# flavour properties of flavours.json are added at run time.
+PROPERTY_VALUE = rb'=([A-Za-z0-9._-]{1,64})\n'
+# The vendor image's mark that it has the Bluetooth HAL (bluetooth/bluetooth.prop of the device tree),
+# and the HAL service as the build record lists it. Either means: the command line needs q20_bt=on.
+BLUETOOTH_PROPERTY = 'ro.vendor.q20.bluetooth'
+BLUETOOTH_HAL_FILES = ('/vendor/bin/hw/android.hardware.bluetooth@1.0-service',)
+READ_PROPERTIES = ('ro.build.type', 'ro.build.tags', BLUETOOTH_PROPERTY)
 BLOCK = 1 << 24
 OVERLAP = 1 << 15
 
@@ -263,7 +294,9 @@ def builtin_ramdisk_differences(info, root):
     return differences
 
 
-def check_kernel(folder, flavour, root, accept_stale_init=False):
+def check_kernel(folder, rules, root, accept_stale_init=False):
+    """The kernel build output, against the flavour's release_kernel and kernel_config rules."""
+    release_kernel = rules['release_kernel']
     zimage = read(os.path.join(folder, 'zImage'), 'the kernel image')
     info = key_values(read(os.path.join(folder, 'build-info.txt'), 'the kernel build record').decode('utf-8', 'replace'))
     config = key_values(read(os.path.join(folder, 'kernel.config'), 'the kernel configuration').decode('utf-8', 'replace'))
@@ -289,18 +322,17 @@ def check_kernel(folder, flavour, root, accept_stale_init=False):
         'sha256': sha256_bytes(zimage),
         'zimage': zimage,
     }
-    if facts['builtin_differs'] and not (accept_stale_init and flavour == 'dev' and facts['builtin_differs'] == ['/init']):
+    if facts['builtin_differs'] and not (accept_stale_init and not release_kernel and facts['builtin_differs'] == ['/init']):
         raise Refused('the built-in test ramdisk of the kernel was made from another %s than this repository has: build '
                       'the kernel again (a dev release may take it with --accept-stale-builtin-init when only /init '
                       'differs)' % ' and '.join(facts['builtin_differs']))
-    if flavour == 'standard':
-        if facts['devmem']:
-            raise Refused('standard: the kernel has /dev/mem (CONFIG_DEVMEM=y)')
-        if facts['initramfs']:
-            raise Refused('standard: the kernel has a built-in ramdisk (CONFIG_INITRAMFS_SOURCE), whose /init opens '
-                          'a root shell on the USB port when no Android ramdisk arrives')
-        if facts['fragment']:
-            raise Refused('standard: the kernel was built with a configuration fragment (%s)' % facts['fragment'])
+    for rule in rules['kernel_config']:
+        value = config.get(rule['option'], '')
+        if (value not in ('', 'n') if rule['want'] == 'off' else value != rule['want']):
+            raise Refused('%s: the kernel has %s=%s, wanted %s (%s)'
+                          % (rules['name'], rule['option'], value or 'off', rule['want'], rule['why']))
+    if release_kernel and facts['fragment']:
+        raise Refused('%s: the kernel was built with a configuration fragment (%s)' % (rules['name'], facts['fragment']))
     return facts
 
 
@@ -338,13 +370,14 @@ def run(arguments, log, what, environment=None):
     return text
 
 
-def make_ramdisk(source, flavour, work, root):
+def make_ramdisk(source, mode, work, root):
+    """The ramdisk for the bundle: plain (the build's, repacked) or debug (mk-q20-ramdisk.py --debug)."""
     target = os.path.join(work, 'ramdisk.img')
     arguments = [sys.executable, '-I', os.path.join(root, 'android', 'ramdisk', 'mk-q20-ramdisk.py'), source,
                  '-o', target, '--expect-fstab',
                  os.path.join(root, 'devices', 'classic', 'android', 'device', 'rootdir', 'etc', 'fstab.classic')]
-    if flavour == 'standard':
-        arguments.append('--no-debug')
+    if mode == 'debug':
+        arguments.append('--debug')
     run(arguments, os.path.join(work, 'mk-q20-ramdisk.txt'), 'mk-q20-ramdisk.py')
     return target
 
@@ -364,7 +397,27 @@ def make_bundle(kernel, boot_config, ramdisk, pmem, park, identity, work, root):
     return os.path.join(work, 'bundle', 'boot.bundle')
 
 
-def check_bundle(data, kernel, ramdisk, pmem, park, flavour, root):
+def check_command_line(words, rules, where):
+    """The flavour's forbidden_command_line patterns against the words of a command line."""
+    for rule in rules['forbidden_command_line']:
+        hits = [word for word in words if re.fullmatch(rule['pattern'], word)]
+        if hits:
+            raise Refused('%s: %s has %s (%s)' % (rules['name'], where, hits[0], rule['why']))
+
+
+def check_bluetooth(command_line, has_hal):
+    """Images with the Bluetooth HAL need the kernel's Bluetooth UART: the last q20_bt= word is on or on,<options>
+    (the kernel takes the last one). Returns that value, or 'off' when there is none."""
+    values = [word.split('=', 1)[1] for word in command_line.split() if word.startswith('q20_bt=')]
+    value = values[-1] if values else 'off'
+    if has_hal and not (value == 'on' or value.startswith('on,')):
+        raise Refused('the images have the Bluetooth HAL, but the command line in the bundle has %s instead of q20_bt=on: '
+                      'the kernel would register no Bluetooth UART, and the stack would restart at every switch-on '
+                      'until the framework gives up' % ('q20_bt=' + value if values else 'no q20_bt='))
+    return value
+
+
+def check_bundle(data, kernel, ramdisk, pmem, park, rules, root):
     """Read the finished bundle back, the way the loader will, and apply the rules to what is in it."""
     pack = load_module(os.path.join(root, 'bb10', 'loader', 'pack-bundle.py'), 'pack_bundle')
     try:
@@ -396,12 +449,9 @@ def check_bundle(data, kernel, ramdisk, pmem, park, flavour, root):
     names = cpio_names(ramdisk)
     debug = sorted(name for name in names if name in DEBUG_RAMDISK_FILES)
     usb = sorted(word for word in words if word.startswith('androidboot.q20.usb='))
-    if flavour == 'standard':
-        if usb:
-            raise Refused('standard: the command line has %s (the development boot configuration: a root shell on '
-                          'the USB port without authentication)' % usb[0])
-        if debug:
-            raise Refused('standard: the ramdisk is a debug ramdisk (/%s)' % debug[0])
+    check_command_line(words, rules, 'the command line in the bundle')
+    if rules['ramdisk'] == 'plain' and debug:
+        raise Refused('%s: the ramdisk is a debug ramdisk (/%s)' % (rules['name'], debug[0]))
     return {'command_line': command_line, 'usb_shell': bool(usb), 'debug_ramdisk': bool(debug)}
 
 
@@ -419,14 +469,15 @@ def certificate_sha256(path):
     return sha256_bytes(data)
 
 
-def place_image(source, target, packed):
+def place_image(source, target, packed, properties=READ_PROPERTIES):
     """Put an image into the folder and look through its bytes once.
 
     Returns the asset fields and what was seen: ext4 or not, the hardware test app's module name,
-    the platform signer(s) of the SELinux policy file, ro.build.type values."""
+    the platform signer(s) of the SELinux policy file, the values of the properties named."""
     if not os.path.isfile(source):
         raise Refused('the image is missing: %s' % source)
-    seen = {'ext4': False, 'hwtest': False, 'signers': set(), 'build_types': set()}
+    seen = {'ext4': False, 'hwtest': False, 'signers': set(), 'properties': dict((key, set()) for key in properties)}
+    patterns = [(key, re.compile(b'\n' + re.escape(key.encode()) + PROPERTY_VALUE)) for key in properties]
     digest, size, tail = hashlib.sha256(), 0, b''
     packer = lzma.LZMACompressor(format=lzma.FORMAT_XZ, check=lzma.CHECK_CRC64, preset=6) if packed else None
     packed_digest, packed_size = hashlib.sha256(), 0
@@ -445,7 +496,8 @@ def place_image(source, target, packed):
             seen['hwtest'] = seen['hwtest'] or HWTEST_MODULE in window
             seen['signers'].update(sha256_bytes(bytes.fromhex(found.group(1).decode()))
                                    for found in SIGNER.finditer(window) if len(found.group(1)) % 2 == 0)
-            seen['build_types'].update(found.group(1).decode() for found in BUILD_TYPE.finditer(window))
+            for key, pattern in patterns:
+                seen['properties'][key].update(found.group(1).decode() for found in pattern.finditer(window))
             tail = window[-OVERLAP:]
             if packer:
                 piece = packer.compress(block)
@@ -479,8 +531,91 @@ def clone(source, target):
 
 # ---------------------------------------------------------------- the release
 
+def record_files(record):
+    """Every path of the build record's file lists (images whose list is missing add nothing)."""
+    files = []
+    for role in ('system.img', 'vendor.img', 'ramdisk.img'):
+        files += record['images'].get(role, {}).get('files') or []
+    return files
+
+
+def listed(paths, rule_path):
+    """Entries of a file list that a rule path names: the file itself, or everything below a path ending in /."""
+    if rule_path.endswith('/'):
+        return [path for path in paths if path.startswith(rule_path)]
+    return [path for path in paths if path == rule_path]
+
+
+def check_record(record, rules, definition, images, ramdisk_source, certificate, root):
+    """The build record against the images given and the flavour's rules. Returns facts for release-info."""
+    name = rules['name']
+    own_keys, strict = rules['signing'] == 'own-keys', rules['build_record'] == 'required'
+    if record['flavour'] != name:
+        raise Refused('the build record is for the %s flavour, not %s' % (record['flavour'], name))
+    built = record['images']
+    for role in ('system.img', 'vendor.img'):
+        if role not in built:
+            raise Refused('the build record names no %s: that build did not make it' % role)
+        if built[role]['sha256'] != images[role]['sha256']:
+            raise Refused('%s is not the image the build record names (another build?)' % role)
+    if 'ramdisk.img' not in built or built['ramdisk.img']['sha256'] != sha256_bytes(ramdisk_source):
+        raise Refused('the ramdisk given is not the ramdisk.img the build record names')
+    signing = record['signing']
+    if signing.get('platform_cert_sha256') != certificate:
+        raise Refused('the build record says the platform certificate is %s; the images name %s'
+                      % (signing.get('platform_cert_sha256'), certificate))
+    for key, value in sorted(rules['fixed_switches'].items()):
+        if record.get('switches', {}).get(key, value) != value:
+            raise Refused('%s: the build record says %s=%s' % (name, key, record['switches'][key]))
+    for key, value in sorted(rules['image_properties'].items()):
+        if record.get('properties', {}).get(key) != value:
+            raise Refused('%s: the build record says %s=%s' % (name, key, record.get('properties', {}).get(key)))
+    files = []
+    for role in ('system.img', 'vendor.img', 'ramdisk.img'):
+        if built.get(role, {}).get('files') is not None:
+            files += built[role]['files']
+        elif strict:
+            raise Refused('%s: the build record has no file list for %s' % (name, role))
+    for rule in rules['forbidden_files']:
+        hits = listed(files, rule['path'])
+        if hits:
+            raise Refused('%s: the image holds %s (%s)' % (name, hits[0], rule['why']))
+    unpublishable = sorted(set(rule['why'] for rule in definition['not_for_publication'] if listed(files, rule['path'])))
+    installed = set(os.path.basename(path) for path in files if path.endswith('.apk'))
+    apps = dict((app, cert) for app, cert in (record.get('apk_certificates') or {}).items() if app in installed)
+    test_folder = definition['signing']['aosp_test_folder'].rstrip('/') + '/'
+    own_folder = signing.get('folder', '').rstrip('/') + '/'
+    on_test_keys = sorted(app for app, cert in apps.items() if cert.startswith(test_folder))
+    elsewhere = sorted(app for app, cert in apps.items()
+                       if cert and cert not in ('PRESIGNED', 'EXTERNAL') and not cert.startswith(own_folder)
+                       and not cert.startswith(test_folder))
+    repository_tree = flavourlib.tree_state(flavourlib.repository_tree_entries(root))
+    tree_matches = record.get('device_tree_sha256') == repository_tree
+    if own_keys:
+        if signing.get('aosp_test') or signing.get('kind') != 'folder':
+            raise Refused('%s: the build record says the images were signed with the AOSP test keys (%s)'
+                          % (name, signing.get('kind')))
+        if not apps:
+            raise Refused('%s: the build record has no list of app certificates' % name)
+        if on_test_keys:
+            raise Refused('%s: %d app(s) are signed with a key of %s, e.g. %s'
+                          % (name, len(on_test_keys), test_folder, on_test_keys[0]))
+    if strict:
+        if not tree_matches:
+            raise Refused('%s: the images were built from another device tree than devices/classic/android of this '
+                          'repository (build record %s, repository %s)'
+                          % (name, record.get('device_tree_sha256'), repository_tree))
+    return {'kind': signing.get('kind'), 'folder': signing.get('folder'), 'tree_matches': tree_matches,
+            'unpublishable': unpublishable, 'apps': len(apps), 'apps_elsewhere': elsewhere,
+            'apps_on_test_keys': on_test_keys, 'switches': record.get('switches', {})}
+
+
 def assemble(options, root=ROOT):
+    definition = flavourlib.load(DEFINITION_PATH or os.path.join(root, flavourlib.DEFINITION))
     flavour, version = options.flavour, options.version
+    rules = dict(flavourlib.flavour(definition, flavour), name=flavour)
+    own_keys, strict = rules['signing'] == 'own-keys', rules['build_record'] == 'required'
+    aosp_certificates = set(definition['signing']['aosp_test_certificates'].values())
     if not VERSION.match(version):
         raise Refused('the version %r does not have the form release.json allows (digits and dots, optional '
                       '-word suffix of lower-case letters and digits, e.g. 0.1.0 or 0.0.0-dev1)' % version)
@@ -495,14 +630,29 @@ def assemble(options, root=ROOT):
         inputs[role] = os.path.abspath(path)
     if options.without_autostart_hook:
         inputs['autostart-hook'] = None
-    if inputs['hwtest-app'] and flavour == 'standard':
-        raise Refused('standard: the hardware test app is not part of a standard release')
+    if inputs['hwtest-app'] and not rules['hwtest_app']:
+        raise Refused('%s: the hardware test app is not part of a %s release' % (flavour, flavour))
+    if options.accept_stale_builtin_init and rules['release_kernel']:
+        raise Refused('%s: --accept-stale-builtin-init is only for flavours without a release kernel' % flavour)
     boot_config = os.path.abspath(options.boot_config) if options.boot_config else \
-        os.path.join(root, 'devices', 'classic', 'boot', BOOT_CONFIG[flavour])
-    read(boot_config, 'the boot configuration')
+        os.path.join(root, rules['boot_config'])
+    try:
+        command_line = json.loads(read(boot_config, 'the boot configuration').decode('utf-8'))['cmdline']
+    except (ValueError, KeyError, TypeError, UnicodeDecodeError):
+        raise Refused('%s is not a boot configuration (JSON with a cmdline)' % boot_config)
+    check_command_line(str(command_line).split(), rules, os.path.basename(boot_config))
     for path in (options.ramdisk, options.system, options.vendor):
         if not os.path.isfile(path):
             raise Refused('an input is missing: %s' % path)
+    record = None
+    if options.build_record:
+        try:
+            record = flavourlib.read_record(os.path.abspath(options.build_record))
+        except flavourlib.Refused as problem:
+            raise Refused(str(problem))
+    elif strict:
+        raise Refused('%s: give the build record of the images (--build-record; android/build/export.sh copies it '
+                      'out with them)' % flavour)
 
     # 1. the small inputs
     say('Checking the BB10 programs, the scripts and the app package ...')
@@ -528,20 +678,20 @@ def assemble(options, root=ROOT):
 
     # 2. kernel, ramdisk, bundle
     say('Checking the kernel build ...')
-    kernel = check_kernel(os.path.abspath(options.kernel), flavour, root, options.accept_stale_builtin_init)
+    kernel = check_kernel(os.path.abspath(options.kernel), rules, root, options.accept_stale_builtin_init)
     work = os.path.abspath(options.work) if options.work else \
         os.path.join(root, 'tools', 'release', 'out', 'work', '%s-%s' % (version, flavour))
     if os.path.isdir(work):
         shutil.rmtree(work)
     os.makedirs(work)
-    say('Making the ramdisk (%s) ...' % ('debug' if flavour == 'dev' else 'no debug additions'))
+    say('Making the ramdisk (%s) ...' % rules['ramdisk'])
     ramdisk_source = read(options.ramdisk, 'the ramdisk')
-    ramdisk = read(make_ramdisk(os.path.abspath(options.ramdisk), flavour, work, root), 'the ramdisk made')
+    ramdisk = read(make_ramdisk(os.path.abspath(options.ramdisk), rules['ramdisk'], work, root), 'the ramdisk made')
     say('Making the boot bundle (%s) ...' % os.path.basename(boot_config))
     identity = run_id(version, flavour)
     files['boot.bundle'] = read(make_bundle(os.path.abspath(options.kernel), boot_config, os.path.join(work, 'ramdisk.img'),
                                             pmem, park, identity, work, root), 'the boot bundle')
-    bundle = check_bundle(files['boot.bundle'], kernel, ramdisk, pmem, park, flavour, root)
+    bundle = check_bundle(files['boot.bundle'], kernel, ramdisk, pmem, park, rules, root)
 
     # 3. the folder
     part = out + '.part'
@@ -561,10 +711,12 @@ def assemble(options, root=ROOT):
             entry.update(extra.get(role, {}))
             assets.append(entry)
         images = {}
+        properties = tuple(READ_PROPERTIES) + tuple(sorted(rules['image_properties']))
         for role, source in (('system.img', options.system), ('vendor.img', options.vendor)):
             say('Placing %s%s ...' % (role, ' (xz)' if options.xz else ''))
             name = role + ('.xz' if options.xz else '')
-            fields, seen, raw_sha256 = place_image(os.path.abspath(source), os.path.join(part, name), options.xz)
+            fields, seen, raw_sha256 = place_image(os.path.abspath(source), os.path.join(part, name), options.xz,
+                                                   properties)
             entry = {'file': name, 'role': role, 'flavours': [flavour]}
             entry.update(fields)
             assets.append(entry)
@@ -581,16 +733,35 @@ def assemble(options, root=ROOT):
         certificate = certificate or (sorted(signers)[0] if signers else None)
         if not certificate:
             raise Refused('the platform certificate could not be read from system.img; give it with --platform-cert')
+        found = dict((key, set()) for key in properties)
+        for role in images:
+            for key, values in images[role]['properties'].items():
+                found[key].update(values)
+        for key, value in sorted(rules['image_properties'].items()):
+            if found[key] and found[key] != {value}:
+                raise Refused('the images say %s=%s, not %s: they were built as another flavour'
+                              % (key, ','.join(sorted(found[key])), value))
+            if not found[key] and strict:
+                raise Refused('%s: the images do not say %s=%s (built before flavours existed, or not as %s)'
+                              % (flavour, key, value, flavour))
         hwtest = sorted(role for role in images if images[role]['hwtest'])
-        if flavour == 'standard':
-            if certificate == AOSP_TEST_PLATFORM_CERT:
-                raise Refused('standard: the images are signed with the public AOSP test certificate')
+        if own_keys:
+            if certificate in aosp_certificates:
+                raise Refused('%s: the images are signed with the public AOSP test certificate' % flavour)
+            if 'test-keys' in found['ro.build.tags']:
+                raise Refused('%s: the images say ro.build.tags=test-keys' % flavour)
+        if not rules['hwtest_app']:
             for role in sorted(images):
                 if not images[role]['ext4']:
-                    raise Refused('standard: %s is not a raw ext4 image, so it cannot be searched for the hardware '
-                                  'test app' % role)
+                    raise Refused('%s: %s is not a raw ext4 image, so it cannot be searched for the hardware '
+                                  'test app' % (flavour, role))
             if hwtest:
-                raise Refused('standard: %s contains the hardware test app (Q20HwTest)' % hwtest[0])
+                raise Refused('%s: %s contains the hardware test app (Q20HwTest)' % (flavour, hwtest[0]))
+        checked_record = check_record(record, rules, definition, images, ramdisk_source, certificate, root) \
+            if record else None
+        bluetooth_hal = '1' in found[BLUETOOTH_PROPERTY] or \
+            any(listed(record_files(record), path) for path in BLUETOOTH_HAL_FILES if record)
+        bluetooth_switch = check_bluetooth(bundle['command_line'], bluetooth_hal)
 
         description = {'schema': 1, 'release': version, 'device': 'classic',
                        'platform_cert_sha256': {flavour: certificate}, 'assets': assets}
@@ -607,6 +778,9 @@ def assemble(options, root=ROOT):
         if epoch is not None and not re.match(r'[0-9]{1,12}\Z', epoch):
             raise Refused('SOURCE_DATE_EPOCH is not a number of seconds')
         info = kernel['info']
+
+        def value(key):
+            return ','.join(sorted(found[key])) or 'not found'
         lines = [
             'release=%s' % version, 'flavour=%s' % flavour, 'device=classic',
             'source_date_epoch=%s' % (epoch if epoch is not None else 'not set'),
@@ -631,12 +805,31 @@ def assemble(options, root=ROOT):
             'system_sha256=%s' % images['system.img']['sha256'],
             'vendor_sha256=%s' % images['vendor.img']['sha256'],
             'images_raw_ext4=%d' % all(images[role]['ext4'] for role in images),
-            'android_build_type=%s' % (','.join(sorted(images['system.img']['build_types'])) or 'not found'),
+            'android_build_type=%s' % value('ro.build.type'),
+            'android_build_tags=%s' % value('ro.build.tags'),
+        ]
+        lines += ['image_%s=%s' % (key, value(key)) for key in sorted(rules['image_properties'])]
+        lines += [
             'platform_cert_sha256=%s' % certificate,
-            'platform_cert_is_aosp_test=%d' % (certificate == AOSP_TEST_PLATFORM_CERT),
+            'platform_cert_is_aosp_test=%d' % (certificate in aosp_certificates),
             'hwtest_app_in_images=%d' % bool(hwtest),
             'hwtest_app_file=%d' % ('hwtest-app' in files),
+            'bluetooth_hal=%d' % bluetooth_hal,
+            'command_line_q20_bt=%s' % bluetooth_switch,
         ]
+        if checked_record:
+            lines += [
+                'build_record_sha256=%s' % releaselib.file_hash(os.path.abspath(options.build_record))[0],
+                'build_record_signing=%s %s' % (checked_record['kind'], checked_record['folder']),
+                'build_record_switches=%s' % ' '.join('%s=%s' % kv for kv in sorted(checked_record['switches'].items())),
+                'device_tree_matches_repository=%d' % checked_record['tree_matches'],
+                'apps=%d' % checked_record['apps'],
+                'apps_signed_with_aosp_test_keys=%d' % len(checked_record['apps_on_test_keys']),
+                'apps_signed_with_keys_of_their_own_source=%s' % (','.join(checked_record['apps_elsewhere']) or 'none'),
+                'not_for_publication=%s' % ('; '.join(checked_record['unpublishable']) or 'none'),
+            ]
+        else:
+            lines.append('build_record=none')
         with open(os.path.join(part, 'release-info.txt'), 'w', encoding='ascii') as target:
             target.write('\n'.join(lines) + '\n')
 
@@ -667,8 +860,19 @@ def assemble(options, root=ROOT):
     if kernel['builtin_differs']:
         say('NOTE: the kernel was built with another built-in /init than kernel/msm8960/initramfs/test/init is now '
             '(accepted on the command line).')
-    if certificate == AOSP_TEST_PLATFORM_CERT:
+    if certificate in aosp_certificates:
         say('NOTE: the images are signed with the public AOSP test certificate.')
+    if not checked_record:
+        say('NOTE: no build record: which flavour, switches and keys built the images was not checked.')
+    else:
+        if not checked_record['tree_matches']:
+            say('NOTE: the images were built from another device tree than the one in this repository.')
+        if checked_record['apps_elsewhere']:
+            say('NOTE: %d app(s) are signed with keys kept in their own source folder rather than the key folder '
+                '(release-info.txt lists them).' % len(checked_record['apps_elsewhere']))
+        if checked_record['unpublishable']:
+            say('NOTE: the images hold files that must not be published (%s). Do not publish this folder.'
+                % '; '.join(checked_record['unpublishable']))
     if 'a225p5_pm4.fw' in kernel['firmware'].split():
         say('NOTE: the kernel holds a225p5_pm4.fw, for which no licence to redistribute is known '
             '(kernel/msm8960/README.md). Do not publish this folder.')
@@ -677,15 +881,21 @@ def assemble(options, root=ROOT):
 
 
 def main(arguments=None):
+    try:
+        names = sorted(flavourlib.load(DEFINITION_PATH)['flavours'])
+    except flavourlib.Refused as problem:
+        sys.stderr.write('REFUSED: %s\n' % problem)
+        return 3
     parser = argparse.ArgumentParser(description='Assemble a release folder for installer/bb2droid from build outputs.',
                                      epilog='The checks and the roles of --input are listed at the top of this file.')
-    parser.add_argument('--flavour', required=True, choices=FLAVOURS)
+    parser.add_argument('--flavour', required=True, choices=names)
     parser.add_argument('--version', required=True, help='release id, e.g. 0.1.0 or 0.0.0-dev1')
     parser.add_argument('--out', required=True, help='the folder to make; must not exist')
     parser.add_argument('--kernel', required=True, help='kernel build output folder (zImage, build-info.txt, kernel.config)')
     parser.add_argument('--ramdisk', required=True, help='ramdisk.img of the Android build')
     parser.add_argument('--system', required=True, help='system.img of the Android build (raw ext4)')
     parser.add_argument('--vendor', required=True, help='vendor.img of the Android build (raw ext4)')
+    parser.add_argument('--build-record', help='bb2droid-build.json of the Android build (required for standard)')
     parser.add_argument('--boot-config', help='boot configuration JSON (default by flavour)')
     parser.add_argument('--input', action='append', default=[], metavar='ROLE=PATH')
     parser.add_argument('--without-autostart-hook', action='store_true')
@@ -696,7 +906,7 @@ def main(arguments=None):
     options = parser.parse_args(arguments)
     try:
         assemble(options)
-    except Refused as problem:
+    except (Refused, flavourlib.Refused) as problem:
         sys.stderr.write('REFUSED: %s\n' % problem)
         return 3
     return 0

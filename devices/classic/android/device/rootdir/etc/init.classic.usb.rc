@@ -68,7 +68,8 @@ on property:sys.usb.config=mtp,adb && property:sys.usb.configfs=0
 # rndis (tethering), ptp and midi are out of scope. When needed, take them from the same file of flo.
 
 # ---------------------------------------------------------------------------------------------------
-# ACM serial root shell. Only with androidboot.q20.usb=acm on the command line.
+# ACM serial root shell. Only with androidboot.q20.usb=acm on the command line, and only in the dev
+# flavour (ro.vendor.q20.flavour=dev, see init.classic.rc). A standard image never opens it.
 # ---------------------------------------------------------------------------------------------------
 # Instead of adb, one CDC ACM port is offered with a root shell on it. The gadget configuration is
 # the one of the kernel test initramfs (kernel/msm8960/initramfs in the repository), for which
@@ -81,8 +82,8 @@ on property:sys.usb.config=mtp,adb && property:sys.usb.configfs=0
 # (=0: android_usb, =1: configfs) to sleep. Otherwise "setprop sys.usb.config
 # ${persist.sys.usb.config}" of the boot trigger would switch the gadget to adb and cut the shell.
 # In this mode adbd does not start and no other USB configuration such as MTP works. For testing only.
-# Security weakening (only when switched on from the command line; userdebug only): an
-# unauthenticated root shell is open on USB.
+# Security weakening (only when switched on from the command line in a dev image; userdebug only):
+# an unauthenticated root shell is open on USB.
 service q20-acm-shell /system/bin/sh
     console ttyGS0
     disabled
@@ -91,7 +92,7 @@ service q20-acm-shell /system/bin/sh
     seclabel u:r:su:s0
     setenv HOSTNAME q20
 
-on init && property:ro.boot.q20.usb=acm
+on init && property:ro.boot.q20.usb=acm && property:ro.vendor.q20.flavour=dev
     setprop sys.usb.configfs 2
     write /sys/class/android_usb/android0/enable 0
     write /sys/class/android_usb/android0/idVendor 0525
@@ -119,5 +120,5 @@ on property:sys.usb.config=* && property:sys.usb.configfs=2
 # (2) When the shell ends (a USB re-enumeration hangs the tty up and sh exits), init starts it again
 #     (the default for a service that is not oneshot, at 5-second intervals). A shell stopped with
 #     "stop q20-acm-shell" is not covered by that, so it is started again here.
-on property:init.svc.q20-acm-shell=stopped && property:ro.boot.q20.usb=acm
+on property:init.svc.q20-acm-shell=stopped && property:ro.boot.q20.usb=acm && property:ro.vendor.q20.flavour=dev
     start q20-acm-shell

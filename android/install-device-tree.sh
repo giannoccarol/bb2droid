@@ -28,14 +28,16 @@
 #      If the source folder is missing the script stops. To build an image that can only
 #      render in software, say so explicitly with BB2DROID_WITHOUT_GPU_DRIVER=1; such an image
 #      must be booted with androidboot.q20.gfx=sw.
-#   6) Wi-Fi and Bluetooth firmware -> <root>/vendor/blackberry/q20/proprietary-wifi/
+#   6) Wi-Fi and Bluetooth firmware, only with Q20_FIRMWARE_IN_IMAGE=true (dev builds for
+#      bring-up; the standard flavour fixes it to false) -> <root>/vendor/blackberry/q20/proprietary-wifi/
 #      Source: $BB2DROID_WIFI_BLOBS_SRC (default <repository>/local/firmware/android, the output
 #      of tools/wifi-diagnostics/stage-wifi-firmware.sh). These files
 #      come from the phone's stock BB10 image; they are supplied by the user and are never
 #      repository content. Only the files named in the device tree's
-#      wifi/proprietary-files-wifi.txt are copied, each checked against its sha256. If the
-#      folder is missing this step is skipped with a warning: the image builds, Wi-Fi and
-#      Bluetooth do not come up.
+#      wifi/proprietary-files-wifi.txt are copied, each checked against its sha256. Without the
+#      switch the folder is removed: an installed phone gets the files from its own BB10 through
+#      the installer (installer/phone/firmware.sh), and no copy left from an earlier build can
+#      get into an image by accident.
 #   7) Google apps, only on request -> <root>/vendor/q20-gapps/
 #      Off by default. Set $BB2DROID_GAPPS_ZIP to a MindTheGapps 12.1.0 arm package that you
 #      obtained yourself (for example /bb2droid/local/gapps/<file>.zip) to include them. The zip
@@ -88,6 +90,7 @@ GAPPS_FILES="Android.mk q20-gapps.mk proprietary-files-gapps.txt"
 # Same place as in the device tree's device.mk. Placed by hand, never by this script.
 HWTEST_DEST="$ROOT/vendor/blackberry/q20/hwtest"
 WITH_HWTEST=${Q20_WITH_HWTEST:-false}
+FIRMWARE_IN_IMAGE=${Q20_FIRMWARE_IN_IMAGE:-false}
 
 if [ ! -d "$ROOT/.repo" ]; then
     echo "error: no .repo in $ROOT. Run repo init first." >&2
@@ -147,11 +150,15 @@ if [ "$MODE" = "--check" ]; then
             [ "$got" = "$sum" ] || { echo "GPU driver file differs or is missing: vendor/blackberry/q20/proprietary/$path"; rc=1; }
         done < <(gfx_blob_list)
     fi
-    while IFS='|' read -r path sum; do
-        [ -n "$path" ] || continue
-        got=$(sha256sum "$WIFI_BLOBS_DEST/$path" 2>/dev/null | cut -d' ' -f1)
-        [ "$got" = "$sum" ] || { echo "Wi-Fi firmware file differs or is missing: vendor/blackberry/q20/proprietary-wifi/$path"; rc=1; }
-    done < <(wifi_blob_list)
+    if [ "$FIRMWARE_IN_IMAGE" = true ]; then
+        while IFS='|' read -r path sum; do
+            [ -n "$path" ] || continue
+            got=$(sha256sum "$WIFI_BLOBS_DEST/$path" 2>/dev/null | cut -d' ' -f1)
+            [ "$got" = "$sum" ] || { echo "Wi-Fi firmware file differs or is missing: vendor/blackberry/q20/proprietary-wifi/$path"; rc=1; }
+        done < <(wifi_blob_list)
+    else
+        [ ! -e "$WIFI_BLOBS_DEST" ] || { echo "present although Q20_FIRMWARE_IN_IMAGE is not true: vendor/blackberry/q20/proprietary-wifi"; rc=1; }
+    fi
     if [ -n "$GAPPS_ZIP" ]; then
         for f in $GAPPS_FILES; do
             cmp -s "$GAPPS_SRC/$f" "$GAPPS_DEST/$f" || { echo "differs or is missing: vendor/q20-gapps/$f"; rc=1; }
@@ -246,9 +253,12 @@ else
     echo "GPU driver: left out on request (BB2DROID_WITHOUT_GPU_DRIVER=1). The image renders in software only; boot it with androidboot.q20.gfx=sw."
 fi
 
-# Wi-Fi and Bluetooth firmware. Same place as Q20_WIFI_BLOBS in the device tree (default
-# vendor/blackberry/q20/proprietary-wifi).
-if [ -d "$WIFI_BLOBS_SRC" ]; then
+# Wi-Fi and Bluetooth firmware, only with Q20_FIRMWARE_IN_IMAGE=true. Same place as Q20_WIFI_BLOBS
+# in the device tree (default vendor/blackberry/q20/proprietary-wifi).
+if [ "$FIRMWARE_IN_IMAGE" != true ]; then
+    rm -rf "$WIFI_BLOBS_DEST"
+    echo "Wi-Fi and Bluetooth firmware: not in the image (Q20_FIRMWARE_IN_IMAGE is not true); the installer copies them from the phone to the card."
+elif [ -d "$WIFI_BLOBS_SRC" ]; then
     n=0
     rm -rf "$WIFI_BLOBS_DEST"
     while IFS='|' read -r path sum; do
@@ -264,7 +274,7 @@ if [ -d "$WIFI_BLOBS_SRC" ]; then
     done < <(wifi_blob_list)
     echo "Wi-Fi firmware: $n files -> $WIFI_BLOBS_DEST (sha256 verified)"
 else
-    echo "warning: no Wi-Fi firmware folder $WIFI_BLOBS_SRC. The vendor image will lack the firmware and calibration files (Wi-Fi and Bluetooth will not come up)." >&2
+    echo "warning: Q20_FIRMWARE_IN_IMAGE=true but no Wi-Fi firmware folder $WIFI_BLOBS_SRC. The vendor image will lack the files; a phone gets them from the card's firmware area only." >&2
 fi
 
 # Google apps, only when BB2DROID_GAPPS_ZIP names a package. The device tree inherits

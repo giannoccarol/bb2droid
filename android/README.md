@@ -13,12 +13,39 @@ The device tree itself is in `devices/classic/android/device`, the kernel in
 
 | Folder | Contents |
 |---|---|
-| `build/` | `Dockerfile` (Ubuntu 20.04 build image), `run.sh` (enter the container), `sync.sh` (source sync), `build.sh` (lunch and `m`, with logs) |
+| `build/` | `Dockerfile` (Ubuntu 20.04 build image), `run.sh` (enter the container), `sync.sh` (source sync), `build.sh` (lunch and `m`, with logs and a build record), `flavour.py` (reads the flavour definition, checks switches and signing keys, writes the build record), `export.sh` (copies the images and the build record out of the volume) |
 | `manifests/` | `q20.xml` (local manifest for the LineageOS-UL base), `q20-for-upstream-lineage.xml` (the same for the official LineageOS manifest; never built), `q20-trim.xml` (drops projects this build does not need) |
 | `patches/` | `series.txt` (what is applied, in order), the patch files, `apply-patches.sh` |
 | `install-device-tree.sh` | Copies the manifest, the device tree and the user-supplied binaries into the source tree |
-| `ramdisk/` | `mk-q20-ramdisk.py`: ramdisk for booting, with or without debug access |
+| `ramdisk/` | `mk-q20-ramdisk.py`: ramdisk for booting; plain by default, a debug ramdisk with `--debug` |
 | `gapps/` | Optional Google apps from a package you supply yourself; off by default. See `gapps/README.md` |
+| `hosttest/` | Host test of the flavour definition, `flavour.py` and `mk-q20-ramdisk.py` |
+
+## Flavours
+
+Every image is built as one of two flavours. The definition is
+[`devices/classic/android/flavours.json`](../devices/classic/android/flavours.json); `build/build.sh` and
+[`tools/release/assemble.py`](../tools/release/README.md) both read it.
+
+| | `standard` | `dev` |
+|---|---|---|
+| For | people who use the phone | developing on your own phone |
+| Signing | your own keys, required; the AOSP test keys are refused | any; the public AOSP test keys by default |
+| Ramdisk in the boot bundle | plain (the build's, repacked) | debug (`mk-q20-ramdisk.py --debug`: adb without authorisation, debuggable system) |
+| Boot configuration | `devices/classic/boot/default.json` | `devices/classic/boot/development.json` |
+| USB root shell (`androidboot.q20.usb=acm`) | never starts, whatever the command line says | starts when the command line asks |
+| Logcat copied into the kernel log, GL test at boot | never | when the command line asks |
+| debugfs | not mounted | mounted |
+| Lock screen | stock (shown) | off by default (`overlay-dev/`) |
+| Setup wizard, screen timeout | stock (wizard shown, timeout left alone) | wizard skipped, screen kept on while powered; `androidboot.q20.suw` and `.stayon` change both |
+| Hardware test app (`Q20_WITH_HWTEST=true`) | refused | allowed, if you supply the app |
+| BB10's Wi-Fi and Bluetooth files in the vendor image (`Q20_FIRMWARE_IN_IMAGE=true`) | refused: the installer copies them from the phone to the card | allowed, for bring-up without the installer |
+| Release assembly | needs the build record, a release kernel configuration and a command line without the debug switches | no extra rules |
+
+The image carries its flavour as `ro.vendor.q20.flavour` in `/vendor/build.prop`; the init scripts take
+their defaults from it, so a standard image keeps those guarantees even when booted with a development
+command line. What `standard` still does not have (SELinux enforcing, a `user` build, encrypted user
+data, verified boot, hardware-backed keys) is listed in [`docs/security.md`](../docs/security.md).
 
 ## What you need
 
@@ -31,7 +58,7 @@ The device tree itself is in `devices/classic/android/device`, the kernel in
   | Path | What | Needed |
   |---|---|---|
   | `local/gpu-driver/patched/` | Adreno 225 user-space driver, made by `devices/classic/android/graphics/fetch-blobs.sh` and `patch-blobs.sh`. Proprietary; read `devices/classic/android/graphics/README.md` first | Yes, unless you set `BB2DROID_WITHOUT_GPU_DRIVER=1` (software rendering only) |
-  | `local/firmware/android/` | Wi-Fi and Bluetooth firmware taken from your own phone's stock BB10 image, staged by `tools/wifi-diagnostics/stage-wifi-firmware.sh`; the file list is in the device tree's `wifi/proprietary-files-wifi.txt` | No. Without it the image builds and Wi-Fi and Bluetooth do not work |
+  | `local/firmware/android/` | Wi-Fi and Bluetooth firmware taken from your own phone's stock BB10 image, staged by `tools/wifi-diagnostics/stage-wifi-firmware.sh`; the file list is in the device tree's `wifi/proprietary-files-wifi.txt` | No; `dev` only, with `Q20_FIRMWARE_IN_IMAGE=true`, to put the files into the vendor image as well. An installed phone gets them from its own BB10: the installer copies them into the card's firmware area, and Android checks them at boot (`q20-boot.sh firmware-import`) |
   | `local/gapps/<file>.zip` | A MindTheGapps package you downloaded yourself | No. Used only when `BB2DROID_GAPPS_ZIP` names it |
 
   Every file copied from `local/` is checked against a sha256 recorded in this repository.
@@ -55,9 +82,16 @@ BB2DROID_ANDROID_DETACH=1 android/build/run.sh 'BB2DROID_SYNC_CONFIRM=1 /bb2droi
 android/build/run.sh '/bb2droid/android/patches/apply-patches.sh /lineage'
 android/build/run.sh '/bb2droid/android/install-device-tree.sh /lineage --tree-only'
 
-# 3. Build
+# 3. Build (dev flavour, AOSP test keys)
 BB2DROID_ANDROID_DETACH=1 android/build/run.sh \
-    'BB2DROID_BUILD_CONFIRM=1 /bb2droid/android/build/build.sh systemimage vendorimage ramdisk'
+    'BB2DROID_FLAVOUR=dev BB2DROID_BUILD_CONFIRM=1 /bb2droid/android/build/build.sh systemimage vendorimage ramdisk'
+
+# 3. Build (standard flavour, your own keys; see "Signing keys")
+BB2DROID_SIGNING_KEYS=/Volumes/bb2droid-keys/keys BB2DROID_ANDROID_DETACH=1 android/build/run.sh \
+    'BB2DROID_FLAVOUR=standard BB2DROID_BUILD_CONFIRM=1 /bb2droid/android/build/build.sh systemimage vendorimage ramdisk'
+
+# 4. Copy the images and the build record out of the volume
+android/build/export.sh <new folder>
 ```
 
 Variables for the scripts inside the container go inside the quoted command, as above;
@@ -65,18 +99,67 @@ for example `'BB2DROID_WITHOUT_GPU_DRIVER=1 /bb2droid/android/install-device-tre
 Each script documents its variables in the comment at its top and prints that comment when
 called without arguments.
 
-The images end up in the `bb2droid-android-out` volume under `target/product/classic/`.
-`installer/sdcard` writes them to a microSD card. The ramdisk for booting is made from the
-built one:
+`BB2DROID_FLAVOUR` is required. `build.sh` checks the flavour's fixed switches and the signing keys
+before it starts, so a refusal comes before hours of building.
+
+The images end up in the `bb2droid-android-out` volume under `target/product/classic/`, next to
+`bb2droid-build.json`, the build record: flavour, switches, the signing certificates, the SHA-256 and
+file list of each image built, the certificate of every app and the state of the device tree.
+`export.sh` copies the images the record names and the record itself to a new folder and checks them
+against each other; [`tools/release/assemble.py`](../tools/release/README.md) takes them from there and
+makes the boot ramdisk itself. By hand, the ramdisk for booting is made from the built one:
 
 ```sh
-android/build/run.sh 'python3 -I /bb2droid/android/ramdisk/mk-q20-ramdisk.py \
-    /lineage/out/target/product/classic/ramdisk.img -o /lineage/out/q20-ramdisk.img'
+python3 -I android/ramdisk/mk-q20-ramdisk.py <folder>/ramdisk.img -o <folder>/boot-ramdisk.img
 ```
 
-This default is a **debug ramdisk**: adb without authorisation, a debuggable system, and
-several core services made non-fatal. The comment at the top of `mk-q20-ramdisk.py` lists
-exactly what it weakens. `--no-debug` repacks the ramdisk without any of that.
+By default this is the **plain ramdisk**: the build's ramdisk repacked, nothing added. `--debug` makes
+a **debug ramdisk** for the dev flavour: adb without authorisation, a debuggable system, and several
+core services made non-fatal. The comment at the top of `mk-q20-ramdisk.py` lists exactly what it
+weakens. `--list` prints what a ramdisk holds.
+
+## Signing keys
+
+Images are signed while they are built. Without keys the build uses the public AOSP test keys
+of `<source tree>/build/make/target/product/security`, with which anyone can sign an app the phone
+treats as a system app; only the `dev` flavour accepts that. A `standard` image is signed with a key folder of your own:
+`releasekey`, `platform`, `shared`, `media`, `networkstack` and `testkey`, each as `<name>.x509.pem` and
+`<name>.pk8`, as the AOSP tool `development/tools/make_key` writes them. Every certificate must differ
+from the others and from the AOSP test certificates; `build.sh` refuses otherwise.
+
+The build system only takes a key folder inside the source tree. `run.sh` therefore mounts the folder
+that `BB2DROID_SIGNING_KEYS` names on the computer read-only at `vendor/bb2droid-keys` of the source
+volume (an empty mount point stays behind) and passes that place to `build.sh`, which hands it to the
+device tree (`PRODUCT_DEFAULT_DEV_CERTIFICATE`). Only the certificates of the folder are read by the
+checks; the private keys are read by the build's signing steps only. `ro.build.tags` of such an image
+reads `dev-keys`.
+
+Make the keys once, for a private build as for a release, and keep them off the repository and every
+Docker volume. One way on macOS, with the keys in an encrypted disk image:
+
+```sh
+mkdir -p ~/.bb2droid-private && chmod 700 ~/.bb2droid-private
+hdiutil create -size 64m -fs APFS -encryption AES-256 -volname bb2droid-keys \
+    ~/.bb2droid-private/bb2droid-keys.dmg            # asks for a passphrase
+hdiutil attach ~/.bb2droid-private/bb2droid-keys.dmg
+mkdir /Volumes/bb2droid-keys/keys
+docker run --rm -it --platform linux/amd64 -v /Volumes/bb2droid-keys/keys:/keys \
+    -v bb2droid-android-src:/lineage:ro bb2droid-android-build bash -c '
+  for k in releasekey platform shared media networkstack testkey; do
+    /lineage/development/tools/make_key /keys/$k "/CN=bb2droid/O=bb2droid"
+  done'                                             # press Enter at each password prompt
+python3 android/build/flavour.py check-keys standard keys --root /Volumes/bb2droid-keys
+hdiutil detach /Volumes/bb2droid-keys
+```
+
+The last command but one checks the folder as the build will and prints the platform certificate's
+SHA-256, which `release.json` carries. For a build, attach the image read-only
+(`hdiutil attach -readonly …`) and detach it after the build container has ended. Keep two copies of
+the disk image on separate offline media.
+
+**Losing or replacing the keys means every phone that runs images signed with them must erase its
+Android user data to install an image signed with other keys.** The same holds for the first change
+from the AOSP test keys to your own. Say so in the release notes.
 
 The repository is the master copy of the device tree. After editing it, run
 `install-device-tree.sh /lineage --tree-only` again; `--check` reports differences between
@@ -101,6 +184,14 @@ syncs at different times can give different sources.
 
 ## Tests
 
-Nothing here can be tested without the sources. What can be checked on the host:
-`bash -n` on the scripts, `apply-patches.sh --dry-run` against a synced tree, and
+```sh
+android/hosttest/run.sh
+```
+
+checks the flavour definition, `build/flavour.py` (switches, key folders made of stand-in certificate
+files, the build record, the device tree state), `mk-q20-ramdisk.py` (plain and debug output, refusals,
+same bytes for the same input), and that the init scripts, `device.mk`, the overlays and `run.sh` do what
+the definition says. No container, source tree, network or key is needed.
+
+The rest needs the sources: `apply-patches.sh --dry-run` against a synced tree, and
 `install-device-tree.sh /lineage --check`.

@@ -27,6 +27,8 @@
 #               only with androidboot.q20.usb=acm on the command line).
 #   wifi-mac    fix the Wi-Fi address to a locally administered one that differs per phone (the
 #               NVRAM file carries the same placeholder address on every phone).
+#   firmware-import  check BB10's Wi-Fi and Bluetooth files in the card's firmware area against the
+#               vendor image's list and put those that match into /mnt/vendor/q20-firmware.
 
 case "$1" in
 stayon)
@@ -208,15 +210,16 @@ wifi-mac)
 	# The first byte gets the locally administered bit (0x02) set and the group bit (0x01) cleared.
 	# Not done when: androidboot.q20.wifimac=fw; androidboot.wifimacaddr= is on the kernel command
 	# line (the kernel writes that value to the chip); firmware or driver are absent. On failure
-	# nvram_path is left alone (the kernel default path = the placeholder address).
-	src=/vendor/etc/wifi/nvram_net.txt
+	# nvram_path is left alone: it names the checked file of firmware-import (the placeholder
+	# address).
+	src=/mnt/vendor/q20-firmware/nvram_net.txt
 	dir=/data/vendor/wifi
 	dst=$dir/q20-nvram_net.txt
 	par=/sys/module/bcmdhd/parameters/nvram_path
 	say() { echo "q20-wifi-mac: $*" > /dev/kmsg; }
 	[ "$(getprop ro.boot.q20.wifimac)" = fw ] && { say "androidboot.q20.wifimac=fw, firmware address kept"; exit 0; }
 	[ -n "$(getprop ro.boot.wifimacaddr)" ] && { say "androidboot.wifimacaddr is set, the kernel applies it"; exit 0; }
-	[ -f "$src" ] || { say "no $src (image built without the Wi-Fi blobs)"; exit 0; }
+	[ -f "$src" ] || { say "no $src (no checked Wi-Fi calibration file: see firmware-import)"; exit 0; }
 	[ -e "$par" ] || { say "no $par (kernel without bcmdhd)"; exit 0; }
 	[ -d "$dir" ] || { say "no $dir"; exit 1; }
 	[ "$(grep -c '^macaddr=' "$src")" = 1 ] || { say "$src has no single macaddr= line, left alone"; exit 1; }
@@ -250,8 +253,8 @@ wifi-mac)
 		mac=$(printf '%02x:%s:%s:%s:%s:%s' "$b0" "$(echo "$h" | cut -c3-4)" "$(echo "$h" | cut -c5-6)" \
 			"$(echo "$h" | cut -c7-8)" "$(echo "$h" | cut -c9-10)" "$(echo "$h" | cut -c11-12)")
 	fi
-	# The copy is made again from the vendor NVRAM file on every boot (it follows a changed vendor
-	# image). Only the address line differs.
+	# The copy is made again from the checked NVRAM file on every boot (it follows a changed file
+	# on the card). Only the address line differs.
 	# A CR at the end of the line (the source file may have CRLF line ends) stays: only the hex
 	# digits and ':' of the value are replaced.
 	umask 077
@@ -270,8 +273,96 @@ wifi-mac)
 	echo "$dst" > "$par" || { say "could not write $par"; exit 1; }
 	say "nvram_path -> $dst (locally administered address, $how)"
 	;;
+firmware-import)
+	# BB10's own Wi-Fi firmware, Wi-Fi calibration (NVRAM) file and Bluetooth patch file. No image carries them: they
+	# are BlackBerry's and Broadcom's and may not be passed on. The installer copies them on the phone into the
+	# firmware area of the card, MiB 1 to 3, outside every partition (installer/phone/firmware.sh describes the
+	# format). Here each file named there is checked against $pins of the vendor image, and only a file whose sha256
+	# and size are a line there is put into $dst (a tmpfs that init.classic.rc makes read-only after this step). A
+	# development image may carry the files itself (Q20_FIRMWARE_IN_IMAGE): for a slot the card does not provide,
+	# that copy is taken after the same check. A file that is absent or differs is not put there:
+	#   Wi-Fi      the driver finds no firmware when wlan0 is brought up, and the Wi-Fi switch turns off again
+	#   Bluetooth  libbt finds no patch file and runs the chip on its ROM firmware (hardware.c)
+	# bcmdhd's firmware_path and nvram_path are pointed into $dst whatever the result, so that the driver never
+	# reads an unchecked file (the test kernel's defaults name /vendor/etc/wifi); "wifi-mac" later points
+	# nvram_path at its per-phone copy of the checked file.
+	# Runs once per boot and retries nothing. Result per slot: vendor.q20.firmware.<slot> = ok, absent or differs,
+	# and one kernel log line.
+	disk=/dev/block/mmcblk0
+	pins=/vendor/etc/q20-firmware.txt
+	dst=/mnt/vendor/q20-firmware
+	par=/sys/module/bcmdhd/parameters
+	say() { echo "q20-firmware: $*" > /dev/kmsg; }
+	[ -d "$dst" ] || { say "no $dst"; exit 1; }
+	[ -f "$pins" ] || { say "no $pins"; exit 1; }
+	area=$dst/.area
+	part=$dst/.part
+	rm -f "$area" "$part"
+	umask 022
+	# (The first line is compared by grep, not in a command substitution: a blank area is zero bytes.)
+	if ! dd if="$disk" of="$area" bs=1048576 skip=1 count=3 2>/dev/null ||
+	   ! head -c 4096 "$area" | head -n 1 | grep -q -a -x -F "bb2droid-firmware-area 1"; then
+		say "no firmware area on the card"
+		rm -f "$area"
+	fi
+	# <slot> <sha256> <size> is a line of $pins
+	pinned() { grep -q -x -F "$1 $2 $3" "$pins"; }
+	# the name(s) a slot's file has in $dst
+	names() {
+		case $1 in
+		wifi-fw) echo bcmdhd_sta.bin bcmdhd_apsta.bin ;;
+		wifi-cal) echo nvram_net.txt ;;
+		bt-patch) echo BCM4334B0.hcd ;;
+		esac
+	}
+	# a checked file -> all names of its slot; when one copy fails, none of them is left
+	place() {
+		for n in $(names "$1"); do
+			cp "$2" "$dst/$n" && continue
+			for n in $(names "$1"); do rm -f "$dst/$n"; done
+			return 1
+		done
+	}
+	for slot in wifi-fw wifi-cal bt-patch; do
+		state=absent
+		line=
+		# Offsets are multiples of 4096 inside the area, sizes at least 1 byte; no leading zeros (a shell would
+		# read them as octal).
+		[ -f "$area" ] &&
+			line=$(head -c 4096 "$area" | grep -a -E "^$slot [1-9][0-9]{3,6} [1-9][0-9]{0,6} [0-9a-f]{64}\$" | head -n 1)
+		if [ -n "$line" ]; then
+			set -- $line
+			state=differs
+			if [ $(($2 % 4096)) = 0 ] && [ $(($2 + $3)) -le 3145728 ]; then
+				tail -c +$(($2 + 1)) "$area" | head -c "$3" > "$part"
+				sum=$(sha256sum "$part" | cut -d' ' -f1)
+				pinned "$slot" "$sum" "$3" && place "$slot" "$part" && state=ok
+			fi
+		fi
+		if [ "$state" != ok ]; then
+			case $slot in
+			wifi-fw) src=/vendor/etc/wifi/bcmdhd_sta.bin ;;
+			wifi-cal) src=/vendor/etc/wifi/nvram_net.txt ;;
+			bt-patch) src=/vendor/firmware/BCM4334B0.hcd ;;
+			esac
+			if [ -f "$src" ]; then
+				sum=$(sha256sum "$src" | cut -d' ' -f1)
+				size=$(wc -c < "$src")
+				if pinned "$slot" "$sum" $size && place "$slot" "$src"; then state=ok; else state=differs; fi
+			fi
+		fi
+		rm -f "$part"
+		setprop "vendor.q20.firmware.${slot%-*}_${slot#*-}" "$state"
+		say "$slot $state"
+	done
+	rm -f "$area"
+	for f in "$dst"/*; do [ -f "$f" ] && chmod 0444 "$f"; done
+	[ -e "$par/firmware_path" ] && echo "$dst/bcmdhd_sta.bin" > "$par/firmware_path"
+	[ -e "$par/nvram_path" ] && echo "$dst/nvram_net.txt" > "$par/nvram_path"
+	exit 0
+	;;
 *)
-	echo "usage: q20-boot.sh stayon|stayon-off|suw-skip|wdt-guard|data-prep|data-check|acm-guard|wifi-mac|gsf-id" >&2
+	echo "usage: q20-boot.sh stayon|stayon-off|suw-skip|wdt-guard|data-prep|data-check|acm-guard|wifi-mac|firmware-import|gsf-id" >&2
 	exit 64
 	;;
 esac

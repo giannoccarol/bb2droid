@@ -1,0 +1,107 @@
+{
+  "schema": 1,
+  "flavours": {
+    "standard": {
+      "summary": "For people who use the phone rather than develop on it. Signed with your own keys, no root shell on the USB port, no debug ramdisk, no hardware test app, lock screen and setup wizard as in stock LineageOS.",
+      "boot_config": "devices/classic/boot/default.json",
+      "ramdisk": "plain",
+      "signing": "own-keys",
+      "release_kernel": true,
+      "hwtest_app": false,
+      "build_record": "required",
+      "fixed_switches": {
+        "Q20_WITH_HWTEST": "false",
+        "Q20_FIRMWARE_IN_IMAGE": "false"
+      },
+      "image_properties": {
+        "ro.vendor.q20.flavour": "standard"
+      },
+      "init_defaults": {
+        "vendor.q20.stayon": "keep",
+        "vendor.q20.suw": "run"
+      },
+      "on_the_phone": {
+        "lock_screen": "on unless the user turns it off (stock default)",
+        "setup_wizard": "shown on the first boot (androidboot.q20.suw default run)",
+        "screen_timeout": "left as the user sets it (androidboot.q20.stayon default keep)",
+        "usb_root_shell": "never, whatever the command line says",
+        "logcat_to_kernel_log": "never, whatever the command line says",
+        "debugfs": "not mounted",
+        "gl_test_at_boot": "never"
+      },
+      "forbidden_files": [
+        {"path": "/vendor/app/Q20HwTest/", "why": "the hardware test app is not part of the standard image"},
+        {"path": "/vendor/etc/wifi/bcmdhd_sta.bin", "why": "BB10's Wi-Fi firmware: the installer copies it from the phone to the card"},
+        {"path": "/vendor/etc/wifi/bcmdhd_apsta.bin", "why": "BB10's Wi-Fi firmware: the installer copies it from the phone to the card"},
+        {"path": "/vendor/etc/wifi/nvram_net.txt", "why": "BB10's Wi-Fi calibration file: the installer copies it from the phone to the card"},
+        {"path": "/vendor/firmware/BCM4334B0.hcd", "why": "BB10's Bluetooth patch file: the installer copies it from the phone to the card"}
+      ],
+      "kernel_config": [
+        {"option": "CONFIG_DEVMEM", "want": "off", "why": "/dev/mem gives root all of physical memory"},
+        {"option": "CONFIG_INITRAMFS_SOURCE", "want": "off", "why": "the built-in test ramdisk opens a root shell on the USB port when no Android ramdisk arrives"},
+        {"option": "CONFIG_Q20_INPUT_LOG", "want": "off", "why": "key, touch and trackpad events in the kernel log"},
+        {"option": "CONFIG_Q20_TMPFS_USER_XATTR", "want": "off", "why": "unbounded kernel memory, only for keeping /data in RAM on test boots"},
+        {"option": "CONFIG_SECURITY_DMESG_RESTRICT", "want": "y", "why": "the kernel log readable without privileges"},
+        {"option": "CONFIG_Q20_AUDIO_PROBE", "want": "off", "why": "codec probe over SLIMbus, a test aid"}
+      ],
+      "forbidden_command_line": [
+        {"pattern": "androidboot\\.q20\\.usb=.*", "why": "a root shell on the USB port without authentication"},
+        {"pattern": "androidboot\\.q20\\.logkmsg=1", "why": "logcat copied into the kernel log, which BB10 can read after a reset"},
+        {"pattern": "q20_(touch|tpad)=.*debug.*", "why": "touch and trackpad positions written to the kernel log"},
+        {"pattern": "q20_wdt_max=0", "why": "no watchdog deadline: a hung Android never returns to BB10 by itself"}
+      ]
+    },
+    "dev": {
+      "summary": "For developing on your own phone. Everything standard has, plus what bring-up needs: a root shell on the USB port when the command line asks for it, a debug ramdisk, the hardware test app if you supply it. Open to anyone with a USB cable.",
+      "boot_config": "devices/classic/boot/development.json",
+      "ramdisk": "debug",
+      "signing": "any",
+      "release_kernel": false,
+      "hwtest_app": true,
+      "build_record": "optional",
+      "fixed_switches": {},
+      "image_properties": {
+        "ro.vendor.q20.flavour": "dev"
+      },
+      "init_defaults": {
+        "vendor.q20.stayon": "1",
+        "vendor.q20.suw": "skip"
+      },
+      "on_the_phone": {
+        "lock_screen": "off by default (config_disableLockscreenByDefault in overlay-dev)",
+        "setup_wizard": "skipped after boot unless androidboot.q20.suw=run",
+        "screen_timeout": "kept on while powered unless androidboot.q20.stayon=0 or keep",
+        "usb_root_shell": "with androidboot.q20.usb=acm",
+        "logcat_to_kernel_log": "with androidboot.q20.logkmsg=1",
+        "debugfs": "mounted at /sys/kernel/debug",
+        "gl_test_at_boot": "with androidboot.q20.gltest=1"
+      },
+      "forbidden_files": [],
+      "kernel_config": [],
+      "forbidden_command_line": []
+    }
+  },
+  "signing": {
+    "key_names": ["releasekey", "platform", "shared", "media", "networkstack", "testkey"],
+    "default_key": "releasekey",
+    "folder_in_source_tree": "vendor/bb2droid-keys",
+    "aosp_test_folder": "build/make/target/product/security",
+    "aosp_test_link_folder": "vendor/bb2droid-aosp-test-keys",
+    "aosp_test_certificates": {
+      "testkey": "a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc",
+      "platform": "c8a2e9bccf597c2fb6dc66bee293fc13f2fc47ec77bc6b2b0d52c11f51192ab8",
+      "shared": "28bbfe4a7b97e74681dc55c2fbb6ccb8d6c74963733f6af6ae74d8c3a6e879fd",
+      "media": "465983f7791f2abeb43ea2cbdc7f21a8260b72bc08a55c839fc1a43bc741a81e",
+      "networkstack": "e1dbadce60dc080d15b58a014b0dcf9400e24de23fa00b287a5a982bfebda2ee"
+    }
+  },
+  "not_for_publication": [
+    {"path": "/vendor/etc/wifi/bcmdhd_sta.bin", "why": "Wi-Fi firmware taken from a BB10 image"},
+    {"path": "/vendor/etc/wifi/bcmdhd_apsta.bin", "why": "Wi-Fi firmware taken from a BB10 image"},
+    {"path": "/vendor/etc/wifi/nvram_net.txt", "why": "Wi-Fi calibration file taken from a BB10 image"},
+    {"path": "/vendor/firmware/BCM4334B0.hcd", "why": "Bluetooth firmware patch taken from a BB10 image"},
+    {"path": "/system/product/priv-app/GmsCore/", "why": "Google apps"},
+    {"path": "/system/product/priv-app/Phonesky/", "why": "Google apps"},
+    {"path": "/system/system_ext/priv-app/GoogleServicesFramework/", "why": "Google apps"}
+  ]
+}

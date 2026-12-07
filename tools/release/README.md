@@ -10,9 +10,11 @@ release, and reads the finished folder back with the installer's own module. It 
 phone. Python 3.8 or later, standard library only.
 
 ```sh
-tools/release/assemble.py --flavour dev --version 0.0.0-dev1 --out <new folder> \
-    --kernel kernel/msm8960/out/<name> \
-    --ramdisk <ramdisk.img> --system <system.img> --vendor <vendor.img>
+android/build/export.sh <images>          # system.img, vendor.img, ramdisk.img, bb2droid-build.json
+tools/release/assemble.py --flavour standard --version 0.1.0 --out <new folder> \
+    --kernel kernel/msm8960/out/q20_android_defconfig \
+    --ramdisk <images>/ramdisk.img --system <images>/system.img --vendor <images>/vendor.img \
+    --build-record <images>/bb2droid-build.json
 ```
 
 The BB10 programs, the boot chooser scripts and the app package come from the `out/` folders of this repository
@@ -20,24 +22,32 @@ unless `--input ROLE=PATH` names another file. The head of `assemble.py` lists e
 
 ## Flavours
 
-One folder holds one flavour.
+One folder holds one flavour. What each flavour is comes from
+[`devices/classic/android/flavours.json`](../../devices/classic/android/flavours.json), the definition the Android
+build uses as well ([`android/README.md`](../../android/README.md), "Flavours").
 
 | | `dev` | `standard` |
 |---|---|---|
 | Boot configuration (default) | `devices/classic/boot/development.json`: root shell on the USB port | `devices/classic/boot/default.json` |
-| Ramdisk | debug ramdisk (`android/ramdisk/mk-q20-ramdisk.py`) | repacked without debug additions |
-| Refused | nothing beyond the common checks | a USB shell switch on the command line, a debug ramdisk, the hardware test app (as a file or inside an image), images signed with the public AOSP test certificate, a kernel with `/dev/mem`, a built-in ramdisk or a configuration fragment |
+| Ramdisk | debug ramdisk (`android/ramdisk/mk-q20-ramdisk.py --debug`) | plain: the build's, repacked |
+| Build record (`--build-record`) | checked when given | required |
+| Refused | nothing beyond the common checks | a command line with the USB root shell, logcat or touch positions in the kernel log, or no watchdog deadline (`forbidden_command_line`); a debug ramdisk; the hardware test app (as a file, inside an image or in the record's file lists); images that do not say they are `standard` or say `ro.build.tags=test-keys`; images signed with a public AOSP test certificate; a build record that names the AOSP test keys, an app signed with a key of the AOSP test folder, or another device tree than this repository's; BlackBerry Wi-Fi or Bluetooth files in the images (`Q20_FIRMWARE_IN_IMAGE` other than `false`, or one of the four paths in the record's file lists: the installer copies them from the phone to the card instead); a kernel that fails `kernel_config` (`/dev/mem`, built-in ramdisk, input event log, tmpfs user attributes, unrestricted `dmesg`, the audio codec probe) or was built with a configuration fragment |
 
 Common checks: every input is there and equals the `.sha256` record of its build; the BB10 programs are ARM
 programs; `settings.example` has `armed=0`; the kernel was built from the pinned base commit and from the patch
 series as it is in this repository; the bundle, read back, holds that kernel, the release's ramdisk and the
-preserved-memory addresses of `settings.example`.
+preserved-memory addresses of `settings.example`; the images' flavour property, when present, names the flavour;
+a build record given names the images with the hashes they have, the platform certificate they carry and the
+flavour's fixed switches; images with the Bluetooth HAL (`ro.vendor.q20.bluetooth=1`, or the HAL service in the
+record's file lists) come with `q20_bt=on` on the command line, since without it the kernel registers no
+Bluetooth UART and the stack would restart at every switch-on.
 
-A `standard` release cannot be made yet: there is no kernel configuration with the phone's drivers but without
-`/dev/mem` and the built-in shell, and no signing with keys of the project.
+Recorded in `release-info.txt` without refusing: files that must not be published (BlackBerry Wi-Fi and Bluetooth
+firmware in a `dev` build made with `Q20_FIRMWARE_IN_IMAGE=true`, Google apps), apps signed with a key kept in their
+own source folder instead of the key folder, the build type and tags, whether the images have the Bluetooth HAL.
 
-A release made with `development.json`, with a debug ramdisk or with a kernel that holds `a225p5_pm4.fw` is for your
-own phone. Do not publish it.
+A release made with `development.json`, with a debug ramdisk, with images that hold BlackBerry firmware or Google
+apps, or with a kernel that holds `a225p5_pm4.fw` is for your own phone. Do not publish it; the run prints a NOTE.
 
 ## Output
 

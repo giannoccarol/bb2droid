@@ -13,6 +13,12 @@
 # administered address made on this phone is written. Context exported_bluetooth_prop.
 ro.bt.bdaddr_path=/data/vendor/bluetooth/bdaddr
 
+# This image has the Bluetooth HAL. tools/release/assemble.py reads this line from the vendor image
+# and refuses a release whose boot command line lacks q20_bt=on (without it the kernel registers no
+# UART and no rfkill switch, and the stack restarts until the framework gives up). Context
+# vendor_default_prop.
+ro.vendor.q20.bluetooth=1
+
 # A2DP goes through Bluetooth audio HAL 2.1 (android.hardware.bluetooth.audio@2.1-impl, inside the
 # audio HAL service) and audio.bluetooth.default.
 # With true the stack does not use this HAL and takes the old UIPC path (audio.a2dp.default)

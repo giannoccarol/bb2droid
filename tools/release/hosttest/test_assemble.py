@@ -6,8 +6,9 @@
 Nothing here is a real build output and nothing runs on a phone. The inputs are a few kilobytes
 each: ELF headers for the BB10 programs, a zip for the app package, a 4 KiB "zImage" that has
 only the header words the bundle tools read, a kernel build record that names the patch series
-of this repository, a small cpio ramdisk, and 64 KiB "ext4 images" that hold the ext4 magic
-number and the lines of the SELinux policy file that name the platform signer.
+of this repository, a small cpio ramdisk, 64 KiB "ext4 images" that hold the ext4 magic number,
+a few build.prop lines and the lines of the SELinux policy file that name the platform signer,
+and Android build records (bb2droid-build.json) that describe those images.
 
 The bundle is made by the real bb10/loader/make-boot-bundle.sh, which needs the payload template
 (bb10/payload/out/payload.bin, from bb10/payload/build.sh). Without it the test stops with a
@@ -33,12 +34,18 @@ RELEASE = os.path.dirname(HERE)
 ROOT = os.path.dirname(os.path.dirname(RELEASE))
 sys.dont_write_bytecode = True
 sys.path.insert(0, RELEASE)
-import assemble  # noqa: E402  (puts installer/ on the path)
+import assemble  # noqa: E402  (puts installer/ and android/build on the path)
+import flavour  # noqa: E402
 from lib import release as releaselib  # noqa: E402
 from lib.transport import Refusal  # noqa: E402
 
 PACKAGE_ID = 'testDev_bootchooserfixture0'
 OWN_CERT = b'\x30\x82\x01\x00' + hashlib.shake_256(b'a certificate of our own').digest(256)
+OWN_CERT_SHA256 = hashlib.sha256(OWN_CERT).hexdigest()
+FILES = {'system.img': ['/system/app/OsuLogin/OsuLogin.apk', '/system/app/Prebuilt/Prebuilt.apk',
+                        '/system/app/Settings/Settings.apk', '/system/app/Shell/Shell.apk', '/system/bin/sh'],
+         'vendor.img': ['/vendor/bin/q20-boot.sh', '/vendor/etc/init/hw/init.classic.rc'],
+         'ramdisk.img': ['/ramdisk/fstab.classic', '/ramdisk/init']}
 W = {}
 
 
@@ -102,6 +109,15 @@ def kernel(folder, devmem=True, state=None, sha256=None, defconfig='q20_android_
     write(os.path.join(folder, 'kernel.config'), '\n'.join([
         'CONFIG_PHYS_OFFSET=0x90000000', 'CONFIG_Q20_RAM_CONSOLE_PHYS=0xBFF3B000', 'CONFIG_Q20_RAM_CONSOLE_SIZE=0x40000',
         'CONFIG_Q20_BREADCRUMB=y', 'CONFIG_Q20_BREADCRUMB_PHYS=0xBFEFC000', 'CONFIG_Q20_TZ_WDT=y',
+        # the options the switches of devices/classic/boot/*.json need (make-atags.py --kernel-config)
+        ] + ['CONFIG_%s=y' % o for o in (
+            'Q20_USB', 'Q20_STAY_AWAKE', 'Q20_TFT_WDT', 'Q20_WIFI', 'Q20_SD', 'Q20_FB', 'Q20_INPUT', 'Q20_SMP', 'Q20_GPU',
+            'MSM_KGSL', 'KGSL_PER_PROCESS_PAGE_TABLE', 'Q20_CLK_MEASURE', 'Q20_USB_WATCH', 'Q20_BATT', 'Q20_VIB',
+            'Q20_SENSORS', 'Q20_BT')] + [
+        # the test aids of the test configuration, and what the release configuration has instead
+        'CONFIG_Q20_INPUT_LOG=y' if devmem else '# CONFIG_Q20_INPUT_LOG is not set',
+        'CONFIG_Q20_TMPFS_USER_XATTR=y' if devmem else '# CONFIG_Q20_TMPFS_USER_XATTR is not set',
+        '# CONFIG_SECURITY_DMESG_RESTRICT is not set' if devmem else 'CONFIG_SECURITY_DMESG_RESTRICT=y',
         'CONFIG_DEVMEM=y' if devmem else '# CONFIG_DEVMEM is not set',
         'CONFIG_INITRAMFS_SOURCE="%s"' % ('/src/initramfs.list' if devmem else ''),
         'CONFIG_EXTRA_FIRMWARE="%s"' % ('a225_pm4.fw a225_pfp.fw' if devmem else ''), '']).encode())
@@ -127,10 +143,10 @@ def ramdisk(path, more=()):
     return write(path, packed.getvalue())
 
 
-def image(path, label, certificate=None, hwtest=False):
+def image(path, label, certificate=None, hwtest=False, properties=()):
     data = bytearray(noise(label, 1 << 16))
     data[0x438:0x43A] = b'\x53\xef'
-    text = b'\nro.build.type=userdebug\n'
+    text = b'\nro.build.type=userdebug\n' + b''.join(b'%s\n' % line.encode() for line in properties)
     if certificate:
         text += b'<policy>\n    <signer signature="' + certificate.hex().encode() + \
                 b'" >\n      <seinfo value="platform" />\n    </signer>\n</policy>\n'
@@ -138,6 +154,57 @@ def image(path, label, certificate=None, hwtest=False):
         text += b'\0Q20HwTest\0'
     data[0x2000:0x2000 + len(text)] = text
     return write(path, bytes(data))
+
+
+def standard_boot_config(path, extra=()):
+    """default.json with the switches the standard flavour refuses taken out (as a release configuration would)."""
+    with open(os.path.join(ROOT, 'devices', 'classic', 'boot', 'default.json'), encoding='utf-8') as source:
+        data = json.load(source)
+    words = []
+    for word in data['cmdline'].split():
+        if word == 'androidboot.q20.logkmsg=1':
+            continue
+        if word.startswith('q20_touch=') or word.startswith('q20_tpad='):
+            word = word.split('=')[0] + '=on'
+        words.append('q20_wdt_max=7200' if word == 'q20_wdt_max=0' else word)
+    data['cmdline'] = ' '.join(words + list(extra))
+    return write(path, json.dumps(data, indent=2).encode())
+
+
+def dev_boot_config(path, change):
+    """development.json with its command line words passed through change(words) -> words."""
+    with open(os.path.join(ROOT, 'devices', 'classic', 'boot', 'development.json'), encoding='utf-8') as source:
+        data = json.load(source)
+    data['cmdline'] = ' '.join(change(data['cmdline'].split()))
+    return write(path, json.dumps(data, indent=2).encode())
+
+
+def build_record(path, flavour_name='standard', system='system-std.img', vendor='vendor-std.img',
+                 ramdisk_name='ramdisk.img', change=None):
+    """A bb2droid-build.json for the named fixture images, as android/build/build.sh writes it."""
+    images = {}
+    for role, name in (('system.img', system), ('vendor.img', vendor), ('ramdisk.img', ramdisk_name)):
+        with open(os.path.join(W['in'], name), 'rb') as source:
+            data = source.read()
+        images[role] = {'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data), 'files': list(FILES[role])}
+    keys = 'vendor/bb2droid-keys'
+    record = {
+        'schema': 1, 'flavour': flavour_name, 'lunch': 'lineage_classic-userdebug',
+        'targets': ['systemimage', 'vendorimage', 'ramdisk'],
+        'switches': {'BB2DROID_FLAVOUR': flavour_name, 'BB2DROID_SIGNING_KEYS': keys, 'Q20_WITH_HWTEST': 'false'},
+        'signing': {'kind': 'folder', 'folder': keys, 'certificates': {'platform': OWN_CERT_SHA256},
+                    'platform_cert_sha256': OWN_CERT_SHA256, 'aosp_test': False},
+        'properties': {'ro.build.type': 'userdebug', 'ro.build.tags': 'dev-keys', 'ro.vendor.q20.flavour': flavour_name},
+        'device_tree_sha256': flavour.tree_state(flavour.repository_tree_entries(ROOT)),
+        'images': images,
+        'apk_certificates': {'Settings.apk': keys + '/platform.x509.pem', 'Shell.apk': keys + '/releasekey.x509.pem',
+                             'OsuLogin.apk': 'packages/modules/Wifi/OsuLogin/certs/com.android.hotspot2.osulogin.x509.pem',
+                             'Prebuilt.apk': 'PRESIGNED',
+                             'CtsNotInstalled.apk': 'build/make/target/product/security/testkey.x509.pem'},
+    }
+    if change:
+        change(record)
+    return write(path, json.dumps(record, indent=1).encode())
 
 
 def setUpModule():
@@ -160,24 +227,48 @@ def setUpModule():
     image(os.path.join(inputs, 'system.img'), 'system', certificate=OWN_CERT)
     image(os.path.join(inputs, 'system-nocert.img'), 'system')
     image(os.path.join(inputs, 'vendor.img'), 'vendor')
-    image(os.path.join(inputs, 'vendor-hwtest.img'), 'vendor', hwtest=True)
+    image(os.path.join(inputs, 'vendor-hwtest.img'), 'vendor', hwtest=True,
+          properties=['ro.vendor.q20.flavour=standard'])
+    image(os.path.join(inputs, 'system-std.img'), 'system-std', certificate=OWN_CERT, properties=['ro.build.tags=dev-keys'])
+    image(os.path.join(inputs, 'system-test-keys.img'), 'system-std', certificate=OWN_CERT,
+          properties=['ro.build.tags=test-keys'])
+    image(os.path.join(inputs, 'vendor-std.img'), 'vendor-std', properties=['ro.vendor.q20.flavour=standard'])
+    image(os.path.join(inputs, 'vendor-dev.img'), 'vendor-dev', properties=['ro.vendor.q20.flavour=dev'])
+    image(os.path.join(inputs, 'vendor-bt.img'), 'vendor-bt', properties=['ro.vendor.q20.bluetooth=1'])
+    dev_boot_config(os.path.join(inputs, 'dev-no-bt.json'), lambda words: [w for w in words if not w.startswith('q20_bt=')])
+    dev_boot_config(os.path.join(inputs, 'dev-bt-off-last.json'), lambda words: words + ['q20_bt=off'])
+    dev_boot_config(os.path.join(inputs, 'dev-bt-options.json'),
+                    lambda words: [w for w in words if not w.startswith('q20_bt=')] + ['q20_bt=on,wake=high'])
     write(os.path.join(inputs, 'own.der'), OWN_CERT)
     write(os.path.join(inputs, 'other.der'), b'\x30\x82\x01\x00' + noise('another certificate', 256))
     W['in'] = inputs
     W['count'] = 0
+    standard_boot_config(os.path.join(inputs, 'standard-boot.json'))
+    build_record(os.path.join(inputs, 'record-standard.json'))
 
 
 def tearDownModule():
     shutil.rmtree(W['work'], ignore_errors=True)
 
 
-def run(flavour, version='0.1.0-test', out=None, replace=None, more=(), environment=None, program=None):
-    """Runs assemble.py. Returns (exit status, output, folder)."""
+def run(flavour, version='0.1.0-test', out=None, replace=None, more=(), environment=None, program=None,
+        record='default', boot='default'):
+    """Runs assemble.py. Returns (exit status, output, folder).
+
+    A standard run gets the standard fixtures (images, boot configuration, build record) unless
+    record or boot say otherwise (None leaves the option out)."""
     inputs = W['in']
     W['count'] += 1
     out = out or os.path.join(W['work'], 'out-%d' % W['count'])
-    values = {'kernel': 'kernel-test' if flavour == 'dev' else 'kernel-plain', 'ramdisk': 'ramdisk.img',
-              'system': 'system.img', 'vendor': 'vendor.img'}
+    standard = flavour == 'standard'
+    values = {'kernel': 'kernel-plain' if standard else 'kernel-test', 'ramdisk': 'ramdisk.img',
+              'system': 'system-std.img' if standard else 'system.img',
+              'vendor': 'vendor-std.img' if standard else 'vendor.img'}
+    if record == 'default':
+        record = os.path.join(inputs, 'record-standard.json') if standard else None
+    if boot == 'default':
+        boot = os.path.join(inputs, 'standard-boot.json') if standard else None
+    more = list(more) + (['--build-record', record] if record else []) + (['--boot-config', boot] if boot else [])
     roles = {'sha256-file': 'sha256-file', 'handoff-loader': 'handoff-loader', 'pmem-object': 'pmem-object',
              'tzwdt-state': 'tzwdt-state', 'physmem-read': 'physmem-read', 'boot-chooser.bar': 'boot-chooser.bar',
              'autostart-hook': 'libslog2.so.1', 'boot-chooser.sh': 'boot-chooser.sh', 'start.sh': 'start.sh',
@@ -216,8 +307,10 @@ class Accepted(unittest.TestCase):
             releaselib.Release(out, 'standard')
         info = folder_bytes(out)['release-info.txt'].decode()
         for line in ('usb_root_shell=1', 'ramdisk_debug=1', 'kernel_devmem=1', 'android_build_type=userdebug',
-                     'platform_cert_is_aosp_test=0', 'source_date_epoch=not set'):
+                     'platform_cert_is_aosp_test=0', 'source_date_epoch=not set', 'build_record=none',
+                     'image_ro.vendor.q20.flavour=not found', 'bluetooth_hal=0', 'command_line_q20_bt=on'):
             self.assertIn(line + '\n', info)
+        self.assertIn('NOTE: no build record', output)
         self.assertNotIn(W['work'], info)
         self.assertNotIn(W['work'].encode(), folder_bytes(out)['release.json'])
         self.assertIn('LICENSE.qcom', os.listdir(out))
@@ -230,9 +323,44 @@ class Accepted(unittest.TestCase):
         with self.assertRaises(Refusal):
             releaselib.Release(out, 'dev')
         info = folder_bytes(out)['release-info.txt'].decode()
-        for line in ('usb_root_shell=0', 'ramdisk_debug=0', 'kernel_devmem=0', 'hwtest_app_in_images=0'):
+        for line in ('usb_root_shell=0', 'ramdisk_debug=0', 'kernel_devmem=0', 'hwtest_app_in_images=0',
+                     'image_ro.vendor.q20.flavour=standard', 'android_build_tags=dev-keys',
+                     'build_record_signing=folder vendor/bb2droid-keys', 'device_tree_matches_repository=1',
+                     'apps=4', 'apps_signed_with_aosp_test_keys=0',
+                     'apps_signed_with_keys_of_their_own_source=OsuLogin.apk', 'not_for_publication=none'):
             self.assertIn(line + '\n', info)
         self.assertNotIn('LICENSE.qcom', os.listdir(out))
+        self.assertIn('NOTE: 1 app(s) are signed with keys kept in their own source folder', output)
+        # The bundle carries the ramdisk unchanged apart from file times: no debug file.
+        with open(os.path.join(W['in'], 'ramdisk.img'), 'rb') as source:
+            self.assertEqual(sorted(assemble.cpio_names(source.read())),
+                             sorted(assemble.cpio_names(open(os.path.join(W['work'], 'work-%d' % W['count'],
+                                                                        'ramdisk.img'), 'rb').read())))
+
+    def test_dev_with_a_build_record(self):
+        record = build_record(os.path.join(W['in'], 'record-dev.json'), 'dev', system='system.img', vendor='vendor-dev.img',
+                              change=lambda r: (r['signing'].update(kind='aosp-test', aosp_test=True,
+                                                                    folder='vendor/bb2droid-aosp-test-keys'),
+                                                r['images']['vendor.img']['files'].append('/vendor/etc/wifi/nvram_net.txt')))
+        status, output, out = run('dev', replace={'vendor': 'vendor-dev.img'}, record=record)
+        self.assertEqual(status, 0, output)
+        info = folder_bytes(out)['release-info.txt'].decode()
+        for line in ('image_ro.vendor.q20.flavour=dev', 'build_record_signing=aosp-test vendor/bb2droid-aosp-test-keys',
+                     'not_for_publication=Wi-Fi calibration file taken from a BB10 image'):
+            self.assertIn(line + '\n', info)
+        self.assertIn('must not be published', output)
+
+    def test_bluetooth_hal_with_its_kernel_switch(self):
+        for boot, switch in ((None, 'on'), (os.path.join(W['in'], 'dev-bt-options.json'), 'on,wake=high')):
+            status, output, out = run('dev', replace={'vendor': 'vendor-bt.img'}, boot=boot)
+            self.assertEqual(status, 0, output)
+            info = folder_bytes(out)['release-info.txt'].decode()
+            for line in ('bluetooth_hal=1', 'command_line_q20_bt=' + switch):
+                self.assertIn(line + '\n', info)
+        # Without the HAL the switch is not required.
+        status, output, out = run('dev', boot=os.path.join(W['in'], 'dev-no-bt.json'))
+        self.assertEqual(status, 0, output)
+        self.assertIn('command_line_q20_bt=off\n', folder_bytes(out)['release-info.txt'].decode())
 
     def test_same_inputs_same_bytes(self):
         first = run('dev', environment={'SOURCE_DATE_EPOCH': '1700000000'})
@@ -277,13 +405,96 @@ class Refused(unittest.TestCase):
     # ---- rules of the standard flavour
     def test_standard_development_boot_configuration(self):
         self.refused('androidboot.q20.usb=acm', 'standard',
-                     more=['--boot-config', os.path.join(ROOT, 'devices', 'classic', 'boot', 'development.json')])
+                     boot=os.path.join(ROOT, 'devices', 'classic', 'boot', 'development.json'))
+
+    def test_standard_command_line_rules(self):
+        self.refused('androidboot.q20.logkmsg=1', 'standard',
+                     boot=os.path.join(ROOT, 'devices', 'classic', 'boot', 'default.json'))
+        for word, why in (('q20_touch=on,debug', 'touch and trackpad'), ('q20_wdt_max=0', 'watchdog deadline'),
+                          ('androidboot.q20.logkmsg=1', 'kernel log'), ('androidboot.q20.usb=acm', 'USB port')):
+            boot = standard_boot_config(os.path.join(W['in'], 'boot', word.replace('=', '-') + '.json'), [word])
+            self.refused(why, 'standard', boot=boot)
 
     def test_standard_debug_ramdisk(self):
-        self.refused('debug ramdisk', 'standard', replace={'ramdisk': 'ramdisk-debug.img'})
+        self.refused('a debug file', 'standard', replace={'ramdisk': 'ramdisk-debug.img'})
 
     def test_standard_hardware_test_app_in_an_image(self):
         self.refused('contains the hardware test app', 'standard', replace={'vendor': 'vendor-hwtest.img'})
+
+    def test_standard_images_of_another_flavour(self):
+        self.refused('do not say ro.vendor.q20.flavour=standard', 'standard', replace={'vendor': 'vendor.img'})
+        self.refused('built as another flavour', 'standard', replace={'vendor': 'vendor-dev.img'})
+        self.refused('built as another flavour', 'dev', replace={'vendor': 'vendor-std.img'})
+
+    def test_standard_test_keys_tag(self):
+        self.refused('ro.build.tags=test-keys', 'standard', replace={'system': 'system-test-keys.img'})
+
+    def test_standard_stale_init_waiver(self):
+        self.refused('only for flavours without a release kernel', 'standard', more=['--accept-stale-builtin-init'])
+
+    # ---- both flavours
+    def test_bluetooth_hal_without_its_kernel_switch(self):
+        self.refused('has no q20_bt= instead of q20_bt=on', 'dev', replace={'vendor': 'vendor-bt.img'},
+                     boot=os.path.join(W['in'], 'dev-no-bt.json'))
+        self.refused('has q20_bt=off instead of q20_bt=on', 'dev', replace={'vendor': 'vendor-bt.img'},
+                     boot=os.path.join(W['in'], 'dev-bt-off-last.json'))
+        # The build record's file list alone is enough to know that the HAL is there.
+        record = self.record('dev-bt', flavour_name='dev', system='system.img', vendor='vendor.img',
+                             change=lambda r: r['images']['vendor.img']['files'].append(assemble.BLUETOOTH_HAL_FILES[0]))
+        self.refused('the images have the Bluetooth HAL', 'dev', record=record,
+                     boot=os.path.join(W['in'], 'dev-no-bt.json'))
+        self.refused('the images have the Bluetooth HAL', 'standard', boot=standard_boot_config(
+            os.path.join(W['in'], 'boot', 'std-bt-off.json'), ['q20_bt=off']), record=self.record(
+            'std-bt', change=lambda r: r['images']['vendor.img']['files'].append(assemble.BLUETOOTH_HAL_FILES[0])))
+
+    # ---- the build record
+    def record(self, name, change=None, **arguments):
+        return build_record(os.path.join(W['in'], 'records', name + '.json'), change=change, **arguments)
+
+    def test_standard_needs_a_build_record(self):
+        self.refused('give the build record', 'standard', record=None)
+
+    def test_build_record_of_another_flavour(self):
+        self.refused('is for the dev flavour', 'standard', record=self.record('dev', flavour_name='dev'))
+
+    def test_build_record_of_other_images(self):
+        self.refused('vendor.img is not the image the build record names', 'standard',
+                     record=self.record('other-vendor', vendor='vendor-hwtest.img'))
+        self.refused('the ramdisk given is not', 'standard', record=self.record('other-ramdisk', ramdisk_name='ramdisk-debug.img'))
+        self.refused('names no system.img', 'standard',
+                     record=self.record('no-system', change=lambda r: r['images'].pop('system.img')))
+
+    def test_build_record_with_test_keys(self):
+        self.refused('signed with the AOSP test keys', 'standard', record=self.record(
+            'aosp-test', change=lambda r: r['signing'].update(kind='aosp-test', aosp_test=True)))
+        self.refused('signed with a key of build/make/target/product/security/', 'standard', record=self.record(
+            'app-on-test-key', change=lambda r: r['apk_certificates'].update(
+                {'Shell.apk': 'build/make/target/product/security/testkey.x509.pem'})))
+
+    def test_build_record_with_another_certificate(self):
+        self.refused('the build record says the platform certificate', 'standard', record=self.record(
+            'cert', change=lambda r: r['signing'].update(platform_cert_sha256='0' * 64)))
+
+    def test_build_record_with_another_device_tree(self):
+        self.refused('another device tree', 'standard', record=self.record(
+            'tree', change=lambda r: r.update(device_tree_sha256='1' * 64)))
+
+    def test_build_record_with_a_forbidden_file_or_switch(self):
+        self.refused('/vendor/app/Q20HwTest/Q20HwTest.apk', 'standard', record=self.record(
+            'hwtest', change=lambda r: r['images']['vendor.img']['files'].append('/vendor/app/Q20HwTest/Q20HwTest.apk')))
+        self.refused('Q20_WITH_HWTEST=true', 'standard', record=self.record(
+            'switch', change=lambda r: r['switches'].update(Q20_WITH_HWTEST='true')))
+        for path in ('/vendor/etc/wifi/bcmdhd_sta.bin', '/vendor/etc/wifi/bcmdhd_apsta.bin',
+                     '/vendor/etc/wifi/nvram_net.txt', '/vendor/firmware/BCM4334B0.hcd'):
+            self.refused(path, 'standard', record=self.record(
+                'radio-%s' % os.path.basename(path), change=lambda r, path=path: r['images']['vendor.img']['files'].append(path)))
+        self.refused('Q20_FIRMWARE_IN_IMAGE=true', 'standard', record=self.record(
+            'radio-switch', change=lambda r: r['switches'].update(Q20_FIRMWARE_IN_IMAGE='true')))
+        self.refused('no file list', 'standard', record=self.record(
+            'nolist', change=lambda r: r['images']['vendor.img'].update(files=None)))
+
+    def test_malformed_build_record(self):
+        self.refused('is not a build record', 'standard', record=write(os.path.join(W['in'], 'records', 'bad.json'), b'{}'))
 
     def test_standard_hardware_test_app_as_a_file(self):
         self.refused('hardware test app', 'standard',
@@ -292,11 +503,30 @@ class Refused(unittest.TestCase):
     def test_standard_test_kernel(self):
         self.refused('/dev/mem', 'standard', replace={'kernel': 'kernel-test'})
 
+    def test_standard_kernel_configuration_rules(self):
+        for line, why in (('CONFIG_Q20_INPUT_LOG=y', 'CONFIG_Q20_INPUT_LOG=y'),
+                          ('CONFIG_Q20_TMPFS_USER_XATTR=y', 'CONFIG_Q20_TMPFS_USER_XATTR=y'),
+                          ('CONFIG_Q20_AUDIO_PROBE=y', 'CONFIG_Q20_AUDIO_PROBE=y'),
+                          ('# CONFIG_SECURITY_DMESG_RESTRICT is not set', 'CONFIG_SECURITY_DMESG_RESTRICT=off')):
+            folder = kernel(os.path.join(W['in'], 'kernel-rule-%d' % len(why)), devmem=False,
+                            defconfig='q20_android_defconfig')
+            path = os.path.join(folder, 'kernel.config')
+            with open(path) as config:
+                text = config.read()
+            if 'DMESG' in line:
+                text = text.replace('CONFIG_SECURITY_DMESG_RESTRICT=y\n', '')
+            with open(path, 'w') as config:
+                config.write(text + line + '\n')
+            self.refused(why, 'standard', replace={'kernel': os.path.basename(folder)})
+
     def test_standard_public_test_certificate(self):
-        # The public certificate itself is not in this repository: the rule is tried with the constant replaced.
+        # The public certificate itself is not in this repository: the rule is tried with a definition
+        # that lists the fixture's certificate as an AOSP test certificate.
+        definition = flavour.load()
+        definition['signing']['aosp_test_certificates']['platform'] = OWN_CERT_SHA256
+        path = write(os.path.join(W['in'], 'definition-own-cert-public.json'), json.dumps(definition).encode())
         code = ('import sys; sys.argv[0] = "assemble.py"; sys.path.insert(0, %r); import assemble; '
-                'assemble.AOSP_TEST_PLATFORM_CERT = %r; sys.exit(assemble.main())'
-                % (RELEASE, hashlib.sha256(OWN_CERT).hexdigest()))
+                'assemble.DEFINITION_PATH = %r; sys.exit(assemble.main())' % (RELEASE, path))
         self.refused('public AOSP test certificate', 'standard', program=['-c', code])
 
     # ---- rules of both flavours

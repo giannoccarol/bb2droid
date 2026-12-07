@@ -40,12 +40,8 @@
     <bool name="config_voice_capable">false</bool>
     <bool name="config_sms_capable">false</bool>
 
-    <!-- Do not show the lock screen by default. This concerns only users who have not set a screen lock
-         (LockPatternUtils.isLockScreenDisabled: with isSecure this value is ignored).
-         With the default (false), after a reboot that follows the skipped setup wizard, or after the screen has
-         turned off, the swipe-to-unlock screen covers the launcher. It dates from when no input device worked and the
-         lock screen could not be dismissed; remove this item once the lock screen is wanted. -->
-    <bool name="config_disableLockscreenByDefault">true</bool>
+    <!-- config_disableLockscreenByDefault is not set here: the stock default (the lock screen is shown) holds
+         for the standard flavour. The dev flavour turns it off in overlay-dev/. -->
 
     <!-- Which physical keys wake the phone while the screen is off is set by the WAKE flag of the key layouts. -->
 

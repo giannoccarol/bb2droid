@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright The bb2droid Authors
+
+  BlackBerry Classic (Q20): framework resource overlay of the dev flavour only (device.mk adds this folder when
+  BB2DROID_FLAVOUR is dev). The standard flavour keeps the stock values.
+-->
+<resources>
+
+    <!-- Do not show the lock screen by default. This concerns only users who have not set a screen lock
+         (LockPatternUtils.isLockScreenDisabled: with isSecure this value is ignored).
+         With the default (false), after a reboot that follows the skipped setup wizard, or after the screen has
+         turned off, the swipe-to-unlock screen covers the launcher. It dates from when no input device worked and the
+         lock screen could not be dismissed. Kept for development only. -->
+    <bool name="config_disableLockscreenByDefault">true</bool>
+
+</resources>
