@@ -85,6 +85,8 @@ variable in brackets):
 Output: `out/handoff-loader` and `out/handoff-loader.sha256`. Intermediates, listings and the summary of the static checks
 (`handoff-loader.checks.txt`) go to `out/work/` (`BB2DROID_LOADER_WORK`).
 
+The executable is linked with the project's own start-up code ([`bb10/common`](../common/README.md)), and the build fails if its link map shows anything taken from the BB10 SDK other than the reference to `libc.so.3`.
+
 The build fails unless the static checks of `build.sh` and `static-checks.py` pass. They read the disassembly of the linked image and
 check, among other things: the import list against an allow list; that privileged writes exist
 only inside the masked sections, and that those sections make no calls, hold no literal words and

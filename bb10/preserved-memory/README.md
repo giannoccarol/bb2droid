@@ -81,6 +81,9 @@ privileged or coprocessor instruction anywhere, exactly two `mmap64` call sites 
 protection constants, exactly one `devctl` call site, and no devctl command word other than the two
 above.
 
+The executable is linked with the project's own start-up code ([`bb10/common`](../common/README.md)), and the build
+fails if its link map shows anything taken from the BB10 SDK other than the reference to `libc.so.3`.
+
 ## The daemon as this tool understands it
 
 Request and reply share one 0x98-byte payload:

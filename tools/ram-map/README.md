@@ -21,7 +21,9 @@ layout given to Linux in the boot parameters (`devices/classic/hardware/memory-m
 
 Inputs are the same as for the tools under `bb10/`: the Android NDK r23c in
 `local/android-ndk-r23c`, the BB10 NDK target sysroot in `local/bb10-sysroot`, and the Docker
-image `bb2droid-bb10-build` for the linker. Output: `out/ram-map`.
+image `bb2droid-bb10-build` for the linker. Like them it is linked with the project's own start-up
+code (`bb10/common`), and the build fails if anything from the BB10 SDK other than the reference
+to `libc.so.3` appears in the link map. Output: `out/ram-map`.
 
 ## Run
 

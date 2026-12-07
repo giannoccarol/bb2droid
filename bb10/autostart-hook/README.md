@@ -43,7 +43,12 @@ It appends one or two lines per boot to `/accounts/1000/shared/downloads/bb2droi
   reboot. The stock process then loads the system library again. Deleting
   `/tmp/bb2droid-autostart-hook.lock` is not needed; it disappears at reboot.
 
-Installing needs root on the phone. This folder contains no installer.
+Installing needs root on the phone. `device-hook.sh` in this folder is the phone-side script the
+installer (`installer/bb2droid install --with-autostart`, `installer/bb2droid uninstall`) uses to
+look for, place and remove the hook. It never replaces a hook file that is already there, records
+one it did not place as not its own, and removes only a file it placed whose SHA-256 is still the
+recorded one. Placing and removing a hook with it have run against the installer's fake phone
+only, not on a device.
 
 ## Boot-loop failsafe
 

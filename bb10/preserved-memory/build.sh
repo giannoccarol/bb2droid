@@ -3,8 +3,9 @@
 # Copyright The bb2droid Authors
 #
 # Builds pmem-object (QNX armle-v7 PIE executable): NDK r23c clang against the BB10 headers, the
-# Docker image's ARM ld against the BB10 sysroot's crt objects and libc.so.3 only. Then checks the
-# linked image (imports, privileged instructions, mapping and devctl call sites).
+# Docker image's ARM ld links it with the project's own start-up code (bb10/common) against the BB10
+# sysroot's libc.so.3, which is referred to and not copied. Then checks the linked image
+# (imports, privileged instructions, mapping and devctl call sites).
 #
 #   bb10/preserved-memory/build.sh        (no arguments)
 #
@@ -30,7 +31,7 @@ device_libc=${BB2DROID_STOCK_LIBC:-$root/local/stock/libc.so.3}
 work=${BB2DROID_PMEM_WORK:-$src/out/work}
 profile=$root/devices/${DEVICE:-classic}/bb10
 command -v docker >/dev/null 2>&1 || PATH=$PATH:/Applications/Docker.app/Contents/Resources/bin
-for path in "$qnx/usr/include/sys/neutrino.h" "$qnx/armle-v7/lib/crt1S.o" "$qnx/armle-v7/lib/libc.so.3" "$ndk/clang" "$profile/device-profile.h"; do
+for path in "$qnx/usr/include/sys/neutrino.h" "$qnx/armle-v7/lib/libc.so.3" "$ndk/clang" "$profile/device-profile.h"; do
     [[ -e $path ]] || { echo "missing: $path" >&2; exit 1; }
 done
 qnx=$(cd "$qnx" && pwd); ndk=$(cd "$ndk" && pwd)
@@ -41,15 +42,19 @@ work=$(cd "$work" && pwd)
     -U__linux__ -U__linux -D__QNXNTO__ -D__ARM__ -D__LITTLEENDIAN__ -D_QNX_SOURCE -D_C99 \
     -std=gnu17 -O2 -Wall -Wextra -Wno-unused-function -fPIE -nostdlibinc -isystem "$qnx/usr/include" \
     -I "$profile" -c "$src/$name.c" -o "$work/$name.o"
+"$root/bb10/common/build-start.sh" "$ndk" "$work"
 docker run --rm --network none --entrypoint /bin/sh -v "$work:/build" \
     -v "$qnx/armle-v7/lib:/sdk:ro" "$image" -euc "
     cd /build
     arm-linux-gnueabi-ld.bfd -pie --no-undefined --hash-style=both --build-id=sha1 \
         -z relro -z now -z noexecstack -z max-page-size=4096 --dynamic-linker=/usr/lib/ldqnx.so.2 \
-        -o $name /sdk/crt1S.o /sdk/crti.o $name.o /sdk/libc.so.3 /sdk/crtn.o
+        -Map $name.map -o $name bb2droid-start.o bb2droid-start-libc.o $name.o /sdk/libc.so.3
     arm-linux-gnueabi-objdump -d $name > $name.objdump-bfd.txt"
 cp "$work/$name" "$src/out/$name"
 chmod 755 "$src/out/$name"
+# Nothing from the BB10 SDK may be inside the output: the link map must name only objects built here
+# and, from the SDK, the shared library the executable refers to.
+python3 -I "$root/bb10/common/check-no-sdk-code.py" "$work/$name.map" /sdk "$qnx/armle-v7/lib"
 
 "$ndk/llvm-readelf" -h -l -d "$src/out/$name" > "$work/$name.readelf.txt"
 "$ndk/llvm-readelf" --dyn-syms "$src/out/$name" > "$work/$name.dynsyms.txt"
@@ -58,8 +63,8 @@ awk '$7 == "UND" && $8 != "" { print $8 }' "$work/$name.dynsyms.txt" | sort > "$
 
 # Check 1: imports. Nothing that changes protections, raises privilege, maps device memory by
 # another route, loads code or sends a vectored devctl is on the list.
-allowed="__get_errno_ptr __sigjmp_prolog _exit _fini_array _init_array _init_libc _preinit_array
- _setjmp close devctl errno exit getpid getuid geteuid lseek memcpy memset mmap64 msync
+allowed="__get_errno_ptr __sigjmp_prolog _exit _init_libc
+ _setjmp atexit close devctl errno exit getpid getuid geteuid lseek memcpy memset mmap64 msync
  munmap open read sigaction sigemptyset siglongjmp snprintf strchr strcmp strerror strlen strncmp
  strstr strtoull time vsnprintf write"
 allowed=" $(echo $allowed) "

@@ -3,8 +3,9 @@
 # Copyright The bb2droid Authors
 #
 # Builds the boot chooser app: QNX executable + icon -> unsigned development-mode BAR.
-# Compile and link: NDK r23c clang with the BB10 (qnx6) headers, then the ARM ld of the Docker image links only
-# crt + libc.so.3 (libscreen and libbps are loaded with dlopen at run time, so only their declarations are used).
+# Compile and link: NDK r23c clang with the BB10 (qnx6) headers, then the ARM ld of the Docker image links the objects
+# with the project's own start-up code (bb10/common) against libc.so.3 only, which is referred to and not copied
+# (libscreen and libbps are loaded with dlopen at run time, so only their declarations are used).
 # Sources: main.c (window, input, channel thread), ui.c (screens), gfx.c (drawing), chan.c (PPS) and font_data.c,
 # which make-font.py generates from DejaVu Sans 2.33 (it compares the two font files with dejavu-2.33.sha256 and stops
 # when they differ); the font licence FONT-LICENSE.txt is packed into the BAR.
@@ -34,7 +35,7 @@ bbinc=${BB2DROID_BB10_SDK_INCLUDE:-$root/local/bb10-sdk-include}
 fonts=${BB2DROID_FONT_DIR:-$root/local/dejavu}
 work=$src/out/work
 PATH="/Applications/Docker.app/Contents/Resources/bin:$PATH"
-for path in "$qnx/usr/include/dlfcn.h" "$qnx/armle-v7/lib/crt1S.o" "$qnx/armle-v7/lib/libc.so.3" "$ndk/clang" \
+for path in "$qnx/usr/include/dlfcn.h" "$qnx/armle-v7/lib/libc.so.3" "$ndk/clang" \
     "$bbinc/screen/screen.h" "$bbinc/bps/navigator.h" "$fonts/DejaVuSans.ttf" "$fonts/DejaVuSans-Bold.ttf"; do
     [[ -e $path ]] || { echo "missing: $path" >&2; exit 1; }
 done
@@ -50,13 +51,17 @@ for unit in main ui gfx chan font_data; do
         -std=gnu17 -O2 -Wall -Wextra -fPIE -nostdlibinc -I "$src" -isystem "$bbinc" -isystem "$qnx/usr/include" \
         -c "$file" -o "$work/$unit.o"
 done
+"$root/bb10/common/build-start.sh" "$ndk" "$work"
 docker run --rm --network none --entrypoint /bin/sh -v "$work:/build" \
     -v "$qnx/armle-v7/lib:/sdk:ro" "$image" -euc '
     cd /build
     arm-linux-gnueabi-ld.bfd -pie --no-undefined --hash-style=both --build-id=none \
         -z relro -z now -z noexecstack -z max-page-size=4096 --dynamic-linker=/usr/lib/ldqnx.so.2 \
-        -o stage/boot-chooser-app /sdk/crt1S.o /sdk/crti.o main.o ui.o gfx.o chan.o font_data.o /sdk/libc.so.3 /sdk/crtn.o'
+        -Map boot-chooser-app.map -o stage/boot-chooser-app bb2droid-start.o bb2droid-start-libc.o main.o ui.o gfx.o chan.o font_data.o /sdk/libc.so.3'
 chmod 755 "$work/stage/boot-chooser-app"
+# Nothing from the BB10 SDK may be inside the output: the link map must name only objects built here
+# and, from the SDK, the shared library the executable refers to.
+python3 -I "$root/bb10/common/check-no-sdk-code.py" "$work/boot-chooser-app.map" /sdk "$qnx/armle-v7/lib"
 
 "$ndk/llvm-readelf" -h -l -d --dyn-syms "$work/stage/boot-chooser-app" > "$work/boot-chooser-app.readelf.txt"
 "$ndk/llvm-objdump" -d --no-show-raw-insn "$work/stage/boot-chooser-app" > "$work/boot-chooser-app.objdump.txt"

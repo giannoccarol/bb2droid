@@ -3,8 +3,9 @@
 # Copyright The bb2droid Authors
 #
 # Builds handoff-loader, the handoff loader (a QNX armle-v7 PIE executable): NDK r23c clang against the
-# BB10 qnx6 headers, the docker image's ARM ld against the BB10 sysroot's crt objects and libc.so.3
-# only. Then runs the static checks on the linked image.
+# BB10 qnx6 headers; the docker image's ARM ld links the objects with the project's own start-up
+# code (bb10/common) against the BB10 sysroot's libc.so.3, which is referred to and not copied.
+# Then runs the static checks on the linked image.
 #
 #   bb10/loader/build.sh        (no arguments, from anywhere)
 #
@@ -36,7 +37,7 @@ if ! command -v docker > /dev/null 2>&1; then
         { echo "docker not found (PATH or /Applications/Docker.app)" >&2; exit 1; }
     PATH=/Applications/Docker.app/Contents/Resources/bin:$PATH
 fi
-for path in "$qnx/usr/include/sys/neutrino.h" "$qnx/armle-v7/lib/crt1S.o" "$qnx/armle-v7/lib/libc.so.3" "$ndk/clang" "$profile/device-profile.h"; do
+for path in "$qnx/usr/include/sys/neutrino.h" "$qnx/armle-v7/lib/libc.so.3" "$ndk/clang" "$profile/device-profile.h"; do
     [[ -e $path ]] || { echo "missing: $path" >&2; exit 1; }
 done
 qnx=$(cd "$qnx" && pwd); ndk=$(cd "$ndk" && pwd)
@@ -50,12 +51,13 @@ flags=(--target=armv7-none-linux-gnueabi -march=armv7-a -marm -mfloat-abi=soft
 "$ndk/clang" -x c "${flags[@]}" -std=gnu17 -O2 -Wall -Wextra -fPIE -fno-builtin -nostdlibinc \
     -isystem "$qnx/usr/include" -I "$profile" -c "$src/$name.c" -o "$work/$name.o"
 "$ndk/clang" -x assembler-with-cpp "${flags[@]}" -I "$src" -c "$src/loader-crit.S" -o "$work/loader-crit.o"
+"$root/bb10/common/build-start.sh" "$ndk" "$work"
 docker run --rm --network none --entrypoint /bin/sh -v "$work:/build" \
     -v "$qnx/armle-v7/lib:/sdk:ro" "$image" -euc "
     cd /build
     arm-linux-gnueabi-ld.bfd -pie --no-undefined --hash-style=both --build-id=sha1 \
         -z relro -z now -z noexecstack -z max-page-size=4096 --dynamic-linker=/usr/lib/ldqnx.so.2 \
-        -o $name /sdk/crt1S.o /sdk/crti.o $name.o loader-crit.o /sdk/libc.so.3 /sdk/crtn.o
+        -Map $name.map -o $name bb2droid-start.o bb2droid-start-libc.o $name.o loader-crit.o /sdk/libc.so.3
     arm-linux-gnueabi-objdump -d $name > $name.objdump-bfd.txt
     arm-linux-gnueabi-nm -n -S $name > $name.nm.txt"
 cp "$work/$name" "$src/out/$name"
@@ -75,7 +77,7 @@ fail() { echo "FAIL $*" | tee -a "$checks" >&2; exit 1; }
 # `handoff`; fsync flushes the last line of `handoff` before the point of no return. lseek64 has one
 # use: the four bytes of the TrustZone watchdog counter in /proc/<pid>/as, opened read-only (check "other-process-read").
 allowed="ClockCycles ThreadCtl __aeabi_uldivmod __get_errno_ptr __sigjmp_prolog _exit
- _fini_array _init_array _init_libc _preinit_array _setjmp _syspage_ptr clock_gettime close errno
+ _init_libc _setjmp _syspage_ptr atexit clock_gettime close errno
  exit fsync getpid getuid geteuid lseek64 mem_offset64 memset mlockall mmap64 msync munmap nanosleep open
  pthread_create pthread_join read sched_yield sigaction sigemptyset siglongjmp snprintf strcmp strerror
  strtoull time vsnprintf write"
@@ -84,6 +86,11 @@ while read -r symbol; do
     [[ $allowed == *" $symbol "* ]] || fail "check: imports: import not on the allow list: $symbol"
 done < "$work/$name.imports.txt"
 pass "check: imports: $(wc -l < "$work/$name.imports.txt" | tr -d ' ') symbols, all on the allow list"
+
+# Check "no-sdk-code". Nothing from the BB10 SDK may be inside the output: the link map must name only
+# objects built here and, from the SDK, the shared library the executable refers to.
+python3 -I "$root/bb10/common/check-no-sdk-code.py" "$work/$name.map" /sdk "$qnx/armle-v7/lib" | tee -a "$checks"
+[[ ${PIPESTATUS[0]} == 0 ]] || { echo "the link took something from the BB10 SDK (see above)" >&2; exit 1; }
 
 # The checks of static-checks.py read the bfd disassembly of the linked image: python3 does the address arithmetic.
 python3 -I "$src/static-checks.py" "$dis" "$work/$name.nm.txt" "$work" "$name" | tee -a "$checks"

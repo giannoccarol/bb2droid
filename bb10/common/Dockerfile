@@ -7,8 +7,9 @@
 #
 # The BB10 executables are compiled on the host by the Android NDK's clang; the container supplies
 # only what the NDK has not got:
-#   binutils-arm-linux-gnueabi   ld.bfd links against the BB10 sysroot's crt objects and libc.so.3;
-#                                objdump and nm write the listings the static checks read
+#   binutils-arm-linux-gnueabi   ld.bfd links the objects with the project's own start-up code
+#                                against the BB10 sysroot's libc.so.3; objdump and nm write the
+#                                listings the static checks read
 #   gcc, libc6-dev               the host tests compile the tools natively against their shims
 #   python3                      for scripts run inside the container
 # The build scripts use the image named by BB2DROID_BB10_IMAGE (default bb2droid-bb10-build) and

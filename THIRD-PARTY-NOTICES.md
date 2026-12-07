@@ -23,10 +23,9 @@ The entries are grouped by the furthest place a component reaches:
 - [E. Build and test tools, not distributed](#e-build-and-test-tools-not-distributed)
 - [F. Not distributed: taken from your own phone, or installed by you](#f-not-distributed-taken-from-your-own-phone-or-installed-by-you)
 
-Four entries have **no licence that permits redistribution, or none that could be found**.
+Three entries have **no licence that permits redistribution, or none that could be found**.
 Their headings say **no redistribution licence**: the Adreno user-space driver
-(D1), the microcode file `a225p5_pm4.fw` (D2), the BlackBerry start-up objects linked into
-the BB10 executables (D5), and AutoRoot (F3).
+(D1), the microcode file `a225p5_pm4.fw` (D2), and AutoRoot (F3).
 
 ## The rest of a LineageOS image
 
@@ -750,32 +749,6 @@ It remains under its original licence.
 
 It remains under its original licence.
 
-### D5. BlackBerry 10 Native SDK start-up objects (no redistribution licence found)
-
-- **Purpose here:** every BB10 executable of this project (the loader and its helper
-  programs, the boot chooser's checksum tool, the boot chooser app) is linked with the
-  start-up objects `crt1S.o`, `crti.o` and `crtn.o` of the BlackBerry 10 Native SDK, so a
-  small amount of BlackBerry object code is inside each of those executables. The SDK's
-  C library is referenced, not included; its headers are used for compiling only.
-- **Upstream:** BlackBerry 10 Native SDK 10.3.1.995 (BlackBerry Limited; QNX Software
-  Systems). The SDK is no longer offered by its vendor.
-- **Licence:** proprietary. **No licence file accompanies the SDK copy the executables are
-  built with.** The BlackBerry SDK License Agreement published by BlackBerry (effective
-  24 January 2014; archived at
-  <https://web.archive.org/web/20160316085223/http://us.blackberry.com/legal/blackberry-sdk-license-agreement.html>)
-  permits distributing "Distributable Code" as part of an application, in executable form,
-  with the notice below, and defines that code by a list file that the SDK copy does not
-  contain. Whether these three objects are on that list could not be established.
-- **Required notice** (as that agreement words it):
-
-  > Portions copyright (c) 2002-Present BlackBerry. All rights reserved.
-
-- **Modified by bb2droid:** no.
-- **Where it ends up:** the SDK is a build input (`local/bb10-sysroot`, not distributed);
-  the three objects are inside the BB10 executables of a release.
-
-This code remains under its original terms.
-
 ---
 
 ## E. Build and test tools, not distributed
@@ -786,7 +759,7 @@ where an entry in group D says so.
 | Tool | Used for | Upstream | Licence |
 |---|---|---|---|
 | Android NDK r23c (23.2.8568313): `clang`, `llvm-readelf`, `llvm-objdump` | compiling the BB10 programs | <https://developer.android.com/ndk/downloads> | the download is offered under the Android Software Development Kit License Agreement; the tools used are LLVM, `Apache-2.0 WITH LLVM-exception` (`NOTICE`, `NOTICE.toolchain` in the NDK) |
-| BlackBerry 10 Native SDK 10.3.1.995: target headers and libraries | compiling and linking the BB10 programs | BlackBerry Limited (no longer offered) | proprietary; see D5. Headers carry QNX Software Systems and BlackBerry Limited notices |
+| BlackBerry 10 Native SDK 10.3.1.995: target headers and the shared library `libc.so.3` | compiling the BB10 programs against the headers; resolving their references to the phone's C library when linking. Nothing of the SDK is copied into an executable: the start-up code is the project's own (`bb10/common/start.S`, `start-libc.c`), every build checks its link map for SDK input (`bb10/common/check-no-sdk-code.py`), and the C library is loaded from the phone at run time. | BlackBerry Limited (no longer offered) | proprietary; no licence file accompanies the SDK copy used. Headers carry QNX Software Systems and BlackBerry Limited notices |
 | GNU Binutils (`binutils-arm-linux-gnueabi`, Debian 12) | linking the BB10 programs; listings for the build checks | <https://www.gnu.org/software/binutils/> | `GPL-3.0-or-later` |
 | GCC 4.9.3 cross compiler (`gcc-4.9-arm-linux-gnueabi`, Ubuntu 16.04) | building the kernel | <https://gcc.gnu.org> | `GPL-3.0-or-later WITH GCC-exception-3.1` |
 | GCC cross compiler for armhf (`gcc-arm-linux-gnueabihf`, `libc6-dev-armhf-cross`, Ubuntu 16.04) | building the Wi-Fi and Bluetooth diagnostic tools | <https://gcc.gnu.org>, <https://www.gnu.org/software/libc/> | `GPL-3.0-or-later WITH GCC-exception-3.1`; `LGPL-2.1-or-later` |

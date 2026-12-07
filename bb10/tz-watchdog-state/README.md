@@ -70,7 +70,7 @@ bb10/tz-watchdog-state/build.sh
 
 Inputs, under `local/` at the repository root (each can be overridden, see the header of `build.sh`): the Android NDK r23c (`local/android-ndk-r23c`), the BB10 NDK target sysroot (`local/bb10-sysroot`), and the Docker image `bb2droid-bb10-build` for the ARM linker. If the phone's stock `libc.so.3` is in `local/stock/`, the build also checks that every imported symbol exists in it.
 
-Output: `out/tzwdt-state`. The build fails unless the linked image passes these checks: imports on an allow list (no `mmap`, no signals, no message passing, no `ioctl`); no privileged or coprocessor instruction; two `open` call sites (one with constant read-only flags, one for the output files) and one `devctl` call site that lets only three query commands through; no `/dev/` path among the strings.
+Output: `out/tzwdt-state`. The executable is linked with the project's own start-up code ([`bb10/common`](../common/README.md)), and the build fails if its link map shows anything taken from the BB10 SDK other than the reference to `libc.so.3`. The build also fails unless the linked image passes these checks: imports on an allow list (no `mmap`, no signals, no message passing, no `ioctl`); no privileged or coprocessor instruction; two `open` call sites (one with constant read-only flags, one for the output files) and one `devctl` call site that lets only three query commands through; no `/dev/` path among the strings.
 
 ## Test
 

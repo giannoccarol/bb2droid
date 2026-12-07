@@ -31,7 +31,9 @@ and what to do), settings, details, how it works, boot choice. All text is Engli
 Window and input: `libscreen.so.1` is loaded with `dlopen`, the app creates a full-screen RGBX8888
 window with two buffers and draws in software. Input is touch, keyboard (arrows, Enter, Esc, letter
 shortcuts) and the trackpad. `libbps.so.3` is loaded with `dlopen` for navigator events (exit, back,
-window state); without it the app uses screen events only. The executable links only `libc.so.3`.
+window state); without it the app uses screen events only. The executable links only `libc.so.3`;
+its start-up code is the project's own ([`bb10/common`](../common/README.md)), and the build fails
+if the link map shows anything else taken from the BB10 SDK.
 The app logs to `logs/boot-chooser-app.log` in its sandbox.
 
 ## Files
