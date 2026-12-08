@@ -593,8 +593,8 @@ SDCC_SPAN = 0x3000
 SDCC4_OK = re.compile(r'^q20_sdc4_resources$')
 # Android profiles: SDCC3, which board-q20-sd.c registers when the rails are on.
 SDCC3_OK = re.compile(r'^q20_sdc3_resources$')
-# Fork (giannoccarol/bb2droid): SDCC1, which board-q20-emmc.c registers behind its write fence (CONFIG_Q20_EMMC, test
-# configuration). Accepted only in the Android profiles and only when the fence is in the image: the request filter
+# Fork (giannoccarol/bb2droid): SDCC1, which board-q20-emmc.c registers behind its write fence (CONFIG_Q20_EMMC, in the
+# test configuration since patch 0082 and in q20_android_defconfig since 0084). Accepted only in the Android profiles and only when the fence is in the image: the request filter
 # (q20_emmc_request) and the hook that installs it before the card is looked at (q20_emmc_translate_vdd).
 SDCC1_OK = re.compile(r'^q20_sdc1_resources$')
 SDCC1_FENCE = ('q20_emmc_request', 'q20_emmc_translate_vdd')
