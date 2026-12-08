@@ -13,7 +13,8 @@ configurations and the installer are the same as upstream's.
 > in about 1.5 hours on 22 cores; the system image holds 938 MB of files, vendor 37 MB. Started
 > from the internal storage the same day with the test kernel, it reached `sys.boot_completed=1`
 > and the launcher about 2.5 minutes after the handoff on the first boot. The microSD path has not been tried
-> with this build.
+> with this build. Later the same day it was started through the boot chooser with the normal kernel;
+> what answered then is in [docs/android11-emmc-test.md](../../docs/android11-emmc-test.md).
 
 | What | Where |
 |---|---|
