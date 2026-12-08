@@ -56,8 +56,9 @@ enumerates:
 | macOS | `/dev/cu.usbmodem<serial><n>` | the serial string changes (`Q20TEST` in the test kernel's `/init`, `Q20LINEAGE` in Android) |
 | Windows | `USB Serial Device (COM<n>)` | Windows keeps one COM number per device instance: VID, PID, serial string (and interface for a composite device). Another VID:PID gets another number |
 
-The serial shell had only been watched from macOS before the first eMMC boots, which were driven
-from a Linux computer. On macOS the name depends on the serial string only, and Android writes the
+As far as the repository's history shows, the serial shell had been watched from macOS only (the
+tools in `tools/serial` and `tools/host-run` were written there) until the first eMMC boots, which
+were driven from a Linux computer. On macOS the name depends on the serial string only, and Android writes the
 same one at every enumeration. On Linux both the by-id name (item 3 above) and the `ttyACM` number (a
 terminal or `tools/host-run/watch.sh` keeping the old node open) change with any second enumeration.
 **Guess:** that, and not the internal storage, is why the name changed; which re-enumeration happened
