@@ -89,6 +89,9 @@ Test profile (--android --test, default target q20_android_test_defconfig)
     CONFIG_Q20_INPUT_LOG=y (with the /proc/q20_input_trace symbols), CONFIG_Q20_TMPFS_USER_XATTR=y
   - The busybox and init sha256 of the initramfs recorded in build-info.txt must match
     initramfs/test/busybox.source and initramfs/test/init
+  - CONFIG_Q20_IDLE=y (patch 0092, board-q20-idle.c): its functions are roots of item 7, the SAW2 and TLMM
+    addresses they hold are reviewed in item 8 (read only), and the hlt counter of the idle loop is changed
+    only by the reviewed functions (item 7d). q20_android_defconfig must not have it
   - Giving only --android for a test configuration kernel, or --test for a q20_android_defconfig kernel,
     fails in items 1 and 4
 
@@ -497,6 +500,15 @@ def check_config(cfg):
             extra.append(('Q20_AUDIO_PROBE', 'n', 'finding the codec over SLIMbus belongs to the test configuration only'))
             extra.append(('SLIMBUS', 'n', 'SLIMbus is used by the test configuration only (CONFIG_Q20_AUDIO_PROBE)'))
             extra.append(('WCD9310_CODEC', 'n', 'the codec core driver is used by the test configuration only (CONFIG_Q20_AUDIO_PROBE)'))
+        # Patch 0092: WFI in the idle loop after the SPM check (board-q20-idle.c). Test configuration only until it was
+        # tested on the phone; Q20_NO_WFI stays y in both (the idle loop spins unless q20_idle=wfi passes its check).
+        if TEST:
+            extra.append(('Q20_IDLE', 'y', 'test (patch 0092): board-q20-idle.c. Default q20_idle=spin (nothing read). survey reads the SAW2 registers '
+                                           'of CPU0, CPU1 and L2 and the TLMM registers of GPIO 104 and the direct-connect slots; wfi also lowers the hlt '
+                                           'counter (1 -> 0) when every SPM that could act on a WFI is off or starts at 03 0F and the L2 SPM is off. '
+                                           'No SAW2, TLMM or PMIC write. Retention and power collapse are marked unsupported in pm-data.c'))
+        else:
+            extra.append(('Q20_IDLE', 'n', 'WFI in the idle loop after the SPM check (patch 0092) belongs to the test configuration until it was tested on the phone'))
         if TEST:
             over['INITRAMFS_SOURCE'] = (('re', '^"%s"$' % re.escape(TEST_INITRAMFS)),
                                         'test initramfs (busybox + initramfs/test/init)')
@@ -635,6 +647,9 @@ GPU_FW_SYMBOLS = ['_fw_a225_pm4_fw_bin', '_fw_a225_pfp_fw_bin']
 GPU_FW_NEVER = ['_fw_a225p5_pm4_fw_bin']
 # Test aids that only the test configuration builds (patch 0061: CONFIG_Q20_INPUT_LOG).
 PRESENT_TEST_AIDS = ['q20_in_trace_show', 'q20_in_trace_open']
+# Test aid of the test configuration (patch 0092, CONFIG_Q20_IDLE): WFI in the idle loop after the SPM check.
+PRESENT_IDLE = ['q20_idle_setup', 'q20_idle_early', 'q20_idle_late', 'q20_idle_saw_base', 'q20_idle_read_saw', 'q20_idle_judge',
+                'q20_idle_set', 'q20_idle_wfi_off', 'q20_idle_timer_fn', 'q20_idle_proc_show', 'q20_idle_proc_write']
 # Test aid of the test configuration (patches 0065-0067: CONFIG_Q20_AUDIO_PROBE): the codec probe over SLIMbus.
 PRESENT_AUDIO_PROBE = ['q20_au_init', 'q20_au_setup', 'q20_au_slim_clk_enable', 'q20_au_pm_write', 'msm_slim_probe',
                        'wcd9xxx_slim_probe']
@@ -938,7 +953,7 @@ def check_vmlinux(elf, cfg):
         else:
             row('WARN', 'GPU microcode', 'none built in (CONFIG_EXTRA_FIRMWARE is empty): the GPU cannot start. A build check, not a kernel for a phone')
         if TEST:
-            for nm in PRESENT_TEST_AIDS + PRESENT_AUDIO_PROBE + PRESENT_AUDIO_PLAY:
+            for nm in PRESENT_TEST_AIDS + PRESENT_AUDIO_PROBE + PRESENT_AUDIO_PLAY + PRESENT_IDLE:
                 row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else 'missing (not the test configuration)')
             found = [nm for nm in ABSENT_AUDIO_PLAY if nm in names]
             row('OK' if not found else 'FAIL', 'no voice, no DSP NMI, no smd.c APR transport, no DSP loader, no lpass-8960.c, no ADSP RPC, no codec devices',
@@ -949,6 +964,9 @@ def check_vmlinux(elf, cfg):
                 'none' if not found else ', '.join(found) + ': a test aid of the test configuration is present (check with --android --test)')
             found = sorted(n for n in names if re.match(ABSENT_NO_AUDIO_PROBE, n))
             row('OK' if not found else 'FAIL', 'codec probe over SLIMbus (board-q20-audio.c, SLIMbus, wcd9xxx)',
+                'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
+            found = sorted(n for n in names if n.startswith('q20_idle_'))
+            row('OK' if not found else 'FAIL', 'WFI after the SPM check (board-q20-idle.c, patch 0092)',
                 'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
     else:
         found = [nm for nm in ABSENT_MINIMAL + ABSENT_NO_DRIVERS if nm in names]
@@ -1340,9 +1358,49 @@ def check_callgraph(elf):
         row('OK' if callers and all(re.match(r'^(q20_apr_.*|apr_tal_write)$', c) for c in callers) else 'FAIL', 'IPC interrupt to the DSP',
             'q20_apr_kick (APCS IPC bit 15 only) is called by %s (must be apr_tal_q20.c alone)' % (', '.join(callers) or 'nothing'))
     check_smc(elf, funcs, func_at, start, edges, prev)
+    check_hlt(start, edges)
     if ANDROID:
         check_initcalls(start, edges, initcalls)
     return set(prev), func_at, start
+
+
+# ---------------------------------------------------------------- 7d. who changes the hlt counter of the idle loop
+
+# The idle loop executes WFI only while the hlt counter (arch/arm/kernel/process.c) is 0; CONFIG_Q20_NO_WFI makes it 1 in
+# q20_init_early(). caller -> reason. "hlt" on the command line sets it at parse time (hlt_setup, no call).
+HLT_CALLERS_OK = {
+    'disable_hlt': {
+        'q20_init_early': 'CONFIG_Q20_NO_WFI: the idle loop spins (board-q20.c)',
+        'set_nohalt': 'debugfs file nohlt (mach-msm/nohlt.c, CONFIG_DEBUG_FS, root only, debugfs must be mounted): writing 1',
+    },
+    'enable_hlt': {
+        'set_nohalt': 'debugfs file nohlt (mach-msm/nohlt.c): writing 0 lets the idle loop execute WFI without any check of the SPMs',
+    },
+}
+# Test profile only (patch 0092, board-q20-idle.c): q20_idle_wfi_on() is inlined into q20_idle_set().
+HLT_CALLERS_OK_TEST = {
+    'disable_hlt': {'q20_idle_wfi_off': 'test (patch 0092): echo spin, or a CPU that missed an IPI round; only after this file lowered it'},
+    'enable_hlt': {'q20_idle_set': 'test (patch 0092): only after q20_idle_judge() passed on SAW2 values read just before, and only from 1 to 0',
+                   'q20_idle_wfi_on': 'test (patch 0092): called by q20_idle_set() alone, after q20_idle_judge() passed; only from 1 to 0'},
+}
+
+
+def check_hlt(start, edges):
+    section('7d. Callers of enable_hlt() and disable_hlt() (vmlinux)')
+    for callee in ('disable_hlt', 'enable_hlt'):
+        tgt = [f for f, nm in start.items() if nm == callee]
+        if not tgt:
+            row('FAIL', callee, 'not found (the detection does not work)')
+            continue
+        ok = dict(HLT_CALLERS_OK[callee])
+        if TEST:
+            ok.update(HLT_CALLERS_OK_TEST[callee])
+        callers = sorted(start[f] for f, ts in edges.items() if any(t in ts for t in tgt))
+        for c in callers:
+            why = ok.get(c.split('.')[0])
+            row('note' if why else 'FAIL', '%s <- %s' % (callee, c), why or 'caller not reviewed')
+        if not callers:
+            row('note', callee, 'no caller')
 
 
 # ---------------------------------------------------------------- 7c. initcalls that need what the board does not register
@@ -2513,6 +2571,39 @@ AUDIO_IOMAP_OK = [
 ]
 
 
+# Test profile only (patch 0092, CONFIG_Q20_IDLE): the proc file, the IPI round timer, the IPI handler and the GPIO sampler of
+# board-q20-idle.c are called through function pointers; they are made roots by name so that items 7 and 8 see what they reach.
+IDLE_ROOTS = r'|q20_idle_.*'
+IDLE_IOMAP_OK = [
+    ('SAW0', r'^q20_idle_saw_base$', 'test (patch 0092), only with q20_idle=survey or wfi: returns the static mapping of the SAW2 of CPU0 (0x02089000). '
+                                     'q20_idle_read_saw() loads ID to PMIC_DATA_1 (+0x04-+0x2C, SPM_CTL at +0x20) and the 32 words of sequence memory '
+                                     '(+0x80-+0xFC). No store: the SPM is left as BB10 left it'),
+    ('SAW1', r'^q20_idle_saw_base$', 'test (patch 0092): the same for the SAW2 of CPU1 (0x02099000), read only'),
+    ('SAW_L2', r'^q20_idle_saw_base$', 'test (patch 0092): the same for the SAW2 of the L2 (0x02012000), read only. Linux reads this block for the '
+                                       'first time on this board here, at early_initcall with q20_idle=survey or wfi (an abort is a panic at boot and a '
+                                       'watchdog restart into BB10)'),
+    ('TLMM', r'^q20_idle_.*$', 'test (patch 0092), only with q20_idle=survey or wfi, read only: GPIO_CFG, GPIO_IN_OUT, GPIO_INTR_CFG, GPIO_INTR_STATUS '
+                               'and GPIO_INTR_CFG_SU of GPIO 104 (or the GPIO given to "echo gpio n", GPIO_IN_OUT and GPIO_INTR_STATUS only) and the ten '
+                               'DIR_CONN_INTR_CFG_SU slots (+0x700-+0x724)'),
+]
+# The reasons of item 7 that say the idle path is never taken: in the test profile it is taken after q20_idle=wfi or echo wfi.
+_IDLE_PC_WHY = (' [test (patch 0092): with q20_idle=wfi the idle path runs. board-q20-idle.c marks retention and both power collapse modes '
+                'unsupported (idle_supported = suspend_supported = 0) for every CPU at early_initcall, so msm_pm_idle_prepare() never allows them]')
+
+
+def apply_idle_notes():
+    """Test profile: roots and I/O map entries of board-q20-idle.c."""
+    global CG_ROOTS_ANDROID
+    assert CG_ROOTS_ANDROID.pattern.endswith(')$')
+    CG_ROOTS_ANDROID = re.compile(CG_ROOTS_ANDROID.pattern[:-2] + IDLE_ROOTS + ')$')
+    IOMAP_OK_ANDROID.extend(IDLE_IOMAP_OK)
+    for key in (('msm_pm_power_collapse', 'msm_pm_idle_enter'), ('msm_pm_spm_power_collapse', 'msm_pm_idle_enter'),
+                ('msm_pm_retention', 'msm_pm_idle_enter')):
+        if key not in CALL_OK:
+            raise SystemExit('IDLE: no such entry %r' % (key,))
+        CALL_OK[key] += _IDLE_PC_WHY
+
+
 def apply_audio_notes():
     """Test profile: roots, reviewed calls and I/O map entries of the codec probe over SLIMbus."""
     global CG_ROOTS_ANDROID
@@ -2575,6 +2666,7 @@ def main():
         apply_driver_notes()
     if TEST:
         apply_audio_notes()
+        apply_idle_notes()
     arg = args[0] if args else ('q20_android_test_defconfig' if TEST else
                                 'q20_android_defconfig' if ANDROID else 'q20_defconfig')
     if arg in ('-h', '--help'):

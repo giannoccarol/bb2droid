@@ -184,9 +184,28 @@ the HAL in the build record) while the last `q20_bt=` word of the command line i
 `development.json` carries `q20_audio=play,pll4vote,rebootbus,adoptsat q20_audio_amp=pm:18`, so a `dev`
 image's test kernel brings up the speaker at boot; `default.json` has no audio switch, and the release
 kernel has none of these options. On the phone, with those words, the speaker plays at 16 and 48 kHz
-without a pop (44.1 kHz still underruns); Android has no audio HAL for the card yet (issue #40).
+without a pop (44.1 kHz still underruns). `dev` images carry the CAF audio HAL for this card
+(`Q20_AUDIO_HAL=caf`, `devices/classic/android/device/audio/`), which opens it at 48 kHz only;
+`standard` images keep the stub HAL (issue #63).
 [`kernel/msm8960/README.md`](../../../kernel/msm8960/README.md),
 "Finding the audio codec", says what the kernel reads and writes.
+
+### CPU idle (test kernel only, not run on a phone yet)
+
+Neither file carries these words. Without them the idle loop spins as before. They need
+`CONFIG_Q20_IDLE` (test configuration); `make-atags.py` refuses `survey` and `wfi` for another kernel.
+
+| Switch | What it does |
+|---|---|
+| `q20_idle=spin` | The default: nothing is read and the idle loop spins (both cores stay busy at the clock BB10 left) |
+| `q20_idle=survey` | Early in the boot, reads and logs the power controllers (SAW2: SPM state and sequence memory) of both cores and the L2, and the TLMM registers of GPIO 104 and of the direct-connect slots. Reads only; the idle loop keeps spinning. Creates `/proc/q20_idle` |
+| `q20_idle=wfi` | The same, then lets the idle loop wait for interrupts (WFI). It refuses, and the loop keeps spinning, unless each core's SPM is off or starts at the clock-gating sequence and the L2's SPM is off |
+
+`/proc/q20_idle` (root) shows WFI entries per CPU, the AP watchdog's pet count and the registers;
+`echo wfi`, `echo spin` switch at run time and `echo gpio` samples GPIO 104 for 10 s. A finite
+`q20_wdt_max` is advised for the first runs. `hlt` on the command line still turns WFI on without
+any check. [`kernel/msm8960/README.md`](../../../kernel/msm8960/README.md), "WFI in the idle loop",
+says what the kernel reads and writes.
 
 ### Input, sensors, power
 

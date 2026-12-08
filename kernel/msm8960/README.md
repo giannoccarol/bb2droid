@@ -39,6 +39,7 @@ configuration adds what helps bring hardware up and must not be in a kernel for 
 | `CONFIG_SECURITY_DMESG_RESTRICT` | on | off |
 | `CONFIG_Q20_AUDIO_PROBE` (with `CONFIG_SLIMBUS`, `CONFIG_SLIMBUS_MSM_CTRL`, `CONFIG_WCD9310_CODEC`) | off | finding the WCD9310 codec over SLIMbus, see below |
 | `CONFIG_Q20_AUDIO_PLAY` (with `CONFIG_SND_SOC`, `CONFIG_SND_SOC_Q20_CLASSIC`) | off | speaker playback through the audio DSP BB10 left running, see below |
+| `CONFIG_Q20_IDLE` | off | WFI in the idle loop after a check of the SPMs (`q20_idle=`), see below. Not run on a phone yet |
 | `CONFIG_BCMDHD_FW_PATH`, `CONFIG_BCMDHD_NVRAM_PATH` | `/mnt/vendor/q20-firmware/…`: the tmpfs Android fills at boot with the checked Wi-Fi files from the card's firmware area | `/vendor/etc/wifi/…`, where the Wi-Fi diagnostics ramdisk (`tools/wifi-diagnostics`) puts them |
 
 ### Finding the audio codec (test configuration)
@@ -80,6 +81,31 @@ goes off by itself, `echo off` at once. Its pin is not known yet, so it is a par
 `tools/audio-probe`. Without it the switch refuses. It also refuses until one stream has run
 through the codec since boot (the digital path ran with the amplifier off) and unless the pin
 is a GPIO output as BB10 left it; it writes only the pin's output value.
+
+### WFI in the idle loop (test configuration, not run on a phone yet)
+
+Every configuration has `CONFIG_Q20_NO_WFI`: the idle loop spins, so both cores stay busy at the
+clock BB10 left. On this SoC a WFI also starts whatever sequence the core's power controller
+(the SPM in its SAW2 block) is programmed for, and the L2's SPM may start its own; nothing in
+Linux programs them, so they are as BB10 left them. `CONFIG_Q20_IDLE`
+(`arch/arm/mach-msm/board-q20-idle.c`, patch 0092) reads them before it lets the loop execute WFI:
+
+| `q20_idle=` | What happens |
+|---|---|
+| `spin` (default) | nothing is read; the loop spins |
+| `survey` | read only, early in the boot (before CPU1 is released and before the GPIO chip is set up): SAW2 of CPU0 (`0x02089000`), CPU1 (`0x02099000`) and the L2 (`0x02012000`), registers +0x04-+0x2C (SPM_CTL at +0x20) and the sequence memory +0x80-+0xFC; TLMM GPIO 104 (the PMIC interrupt line of the reference design) and the ten direct-connect slots; logged as `q20: idle:` lines. The loop keeps spinning |
+| `wfi` | `survey`, then WFI through the stock cpuidle path of `pm-8x60.c` (`msm_arch_idle`), but only if the SPM of each possible core is off or starts at the clock-gating sequence `03 0F` and the L2's SPM is off. Otherwise it refuses with the three dumps in the log and the loop keeps spinning |
+
+Nothing is written to a SAW2, the TLMM or the PMIC: only the hlt counter of the idle loop
+changes, from 1 to 0 and back (so `hlt` on the command line and the debugfs file `nohlt`, which
+both turn WFI on without any check, are left alone). With the option built in, retention and both
+power collapse modes are marked unsupported in the sleep-mode table at every boot.
+
+`/proc/q20_idle` (root only; with `survey` or `wfi`) shows WFI entries and time per CPU
+(cpuidle state 0), the AP watchdog's pet count and the registers as found at boot and now;
+`echo wfi` checks again and switches WFI on, `echo spin` switches it off, `echo gpio [n]` samples a
+GPIO (default 104) every 20 ms for 10 s. While WFI is on, each other CPU gets an IPI every 10 s; a
+CPU that misses a round is logged and WFI goes off again.
 
 A defconfig of the base tree (for example `blue_mint_defconfig`) builds the
 unpatched base commit, which is useful for checking the toolchain.
