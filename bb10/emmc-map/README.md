@@ -77,6 +77,8 @@ crc32 85f78a8c
 
 ## Why it does not write to a device
 
+- Every `open()` carries `O_LARGEFILE`: without it QNX refuses files past 2 GiB (`prepare` of a
+  6 GiB file failed with EFBIG on the phone).
 - The only `open()` with write access is in `prepare`, with `O_CREAT|O_EXCL`: it creates a new
   file and cannot open anything that exists, a device node included. `prepare` writes no data
   either; the size comes from `DCMD_FSYS_PREGROW_FILE`.
@@ -85,7 +87,7 @@ crc32 85f78a8c
 
 `build.sh` re-checks this on the linked image at every build: an allow list of imported symbols, no
 privileged or coprocessor instruction anywhere, the flags of every `open()` call site (only
-`O_RDONLY`, the log's and `prepare`'s create, each writable value once), `write()` called only by
+`O_RDONLY|O_LARGEFILE`, the log's and `prepare`'s create, each writable value once), `write()` called only by
 toolio's output, `unlink()` only after a failed `prepare`, and exactly six `devctl()` call sites.
 
 The executable is linked with the project's own start-up code ([`bb10/common`](../common/README.md)),

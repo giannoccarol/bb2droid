@@ -46,6 +46,8 @@
 #define MAX_FILES 8
 #define CHUNK (1024u * 1024u)
 #define REQUIRED_NODE "/dev/emmc/user0"
+/* O_LARGEFILE: without it QNX refuses files and offsets past 2 GiB (EFBIG; seen on the phone). */
+#define RD_FLAGS (O_RDONLY | O_LARGEFILE)
 #define WHOLE_NODE "/dev/emmc/uda0"
 
 struct extent {
@@ -138,7 +140,7 @@ static int geometry(void)
 
     if (part_size)
         return 0;
-    dev = open(node, O_RDONLY);
+    dev = open(node, RD_FLAGS);
     if (dev < 0) {
         out("EMMCMAP open %s failed errno=%d(%s)\n", node, errno, strerror(errno));
         return 2;
@@ -182,7 +184,7 @@ static int map_file(struct file_map *map)
     uint64_t logical = 0;
     int fd, rc;
 
-    fd = open(map->path, O_RDONLY);
+    fd = open(map->path, RD_FLAGS);
     if (fd < 0) {
         out("EMMCMAP open %s failed errno=%d(%s)\n", map->path, errno, strerror(errno));
         return 2;
@@ -316,9 +318,9 @@ static int verify_file(const struct file_map *map, uint8_t *a, uint8_t *b, uint8
     uint64_t compared = 0, differing = 0, differing_whole = 0;
     int fd, dev, whole, e, rc = 0;
 
-    fd = open(map->path, O_RDONLY);
-    dev = open(node, O_RDONLY);
-    whole = open(WHOLE_NODE, O_RDONLY);
+    fd = open(map->path, RD_FLAGS);
+    dev = open(node, RD_FLAGS);
+    whole = open(WHOLE_NODE, RD_FLAGS);
     if (fd < 0 || dev < 0 || whole < 0) {
         out("EMMCMAP verify open failed errno=%d(%s)\n", errno, strerror(errno));
         if (fd >= 0)
@@ -380,7 +382,7 @@ __attribute__((noinline)) static int prepare_failed(int fd, const char *path, in
     return rc;
 }
 
-/* The only open() with write access in the program: O_CREAT|O_EXCL, so it can only create a new
+/* The only open() with write access in the program: O_CREAT|O_EXCL (and O_LARGEFILE), so it can only create a new
  * file and never opens anything that exists, a device node included. build.sh checks that the
  * flags constant appears here and nowhere else. */
 __attribute__((noinline)) static int cmd_prepare(const char *path, const char *bytes_text)
@@ -396,7 +398,7 @@ __attribute__((noinline)) static int cmd_prepare(const char *path, const char *b
         out("EMMCMAP refused: size %s is not a positive multiple of %u\n", bytes_text, SECTOR);
         return 1;
     }
-    fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_LARGEFILE, 0600);
     if (fd < 0) {
         out("EMMCMAP create %s failed errno=%d(%s)\n", path, errno, strerror(errno));
         return 2;

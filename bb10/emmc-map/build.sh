@@ -90,13 +90,13 @@ bad=$(callers write | grep -Ev '^<(tio_put|out)>:$' || true)
 # unlink: only after a failed "prepare".
 [[ $(callers unlink) == "<prepare_failed>:" ]] || { echo "unlink called outside prepare_failed: $(callers unlink)" >&2; exit 1; }
 # open: the flags of every call site are set just before it, and only three values are allowed:
-# 0 (O_RDONLY), 297 (0x129, toolio's log: O_WRONLY|O_CREAT|O_APPEND|O_SYNC, a regular file, see
-# main) and 1281 (0x501, O_WRONLY|O_CREAT|O_EXCL in cmd_prepare: creates a new file and opens
-# nothing that exists). Each writable value appears once in the image.
+# 32768 (0x8000, O_RDONLY|O_LARGEFILE), 297 (0x129, toolio's log: O_WRONLY|O_CREAT|O_APPEND|O_SYNC,
+# a regular file, see main) and 34049 (0x8501, O_WRONLY|O_CREAT|O_EXCL|O_LARGEFILE in cmd_prepare:
+# creates a new file and opens nothing that exists). Each writable value appears once in the image.
 python3 -I - "$dis" <<'PY' || exit 1
 import re, sys
 lines = open(sys.argv[1]).read().splitlines()
-allowed = {"#0": None, "#297": "<tio_begin>:", "#1281": "<cmd_prepare>:"}
+allowed = {"#32768": None, "#297": "<tio_begin>:", "#34049": "<cmd_prepare>:"}
 function, sites, bad = "", 0, []
 for number, line in enumerate(lines):
     head = re.match(r"^[0-9a-f]+ (<.*>:)$", line)
@@ -117,7 +117,7 @@ for number, line in enumerate(lines):
         bad.append("%s %s: flags %s" % (function, line.split(":")[0].strip(), flags))
     elif allowed[flags] and allowed[flags] != function and not (flags == "#297" and function == "<main>:"):
         bad.append("%s: flags %s outside %s" % (function, flags, allowed[flags]))
-for value in ("#297", "#1281"):
+for value in ("#297", "#34049"):
     if sum(1 for line in lines if re.search(r"\tmovw?\tr1, %s\b" % value, line)) != 1:
         bad.append("flags %s set more than once" % value)
 if bad:
