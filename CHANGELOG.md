@@ -38,6 +38,12 @@ are in UTC.
   `android/emmc-init` (a first step in the ramdisk that checks the map, seals the kernel's allow
   table and builds the device-mapper devices) and the device tree's `Q20_STORAGE=emmc`. Not yet
   part of the installer or the boot chooser.
+- Fork: `tools/release/assemble.py` makes releases of the Android 11 tree (`--device-tree
+  android-11`) and adds the files of the installation on the internal storage (`--emmc-ramdisk`,
+  `--emmc-vendor`, `--emmc-build-record`): `emmc-map`, `boot-emmc.bundle` (the eMMC ramdisk with
+  `android/emmc-init` and the empty map slot, checked to take a map through `installer/lib/emmc.py`)
+  and `vendor-emmc.img`. A release without these options is unchanged. Host-tested; no release made
+  this way has been installed on a phone yet.
 - Fork: `tools/host-run/handoff.sh` stops before the handoff when the screen is off, because the
   kernel then finds no panel and Android's graphics restart in a loop.
 - Fork: the eMMC on SDCC1 behind a write fence in the test kernel (patches 0081, 0082,

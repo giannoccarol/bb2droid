@@ -79,7 +79,7 @@ These need more:
 | `BB2DROID_EMU_PYTHON=<python> bb10/loader/hosttest/run.sh` | the loader's checks, its privileged sections and the handoff sequence | a built payload and loader, Python with `unicorn` |
 | `installer/hosttest/run.sh` | the installer and uninstaller against a fake phone: fresh install, re-run, resume after an interruption, removal, refusals, what the log may hold | Python 3, a C compiler, `ksh`; several minutes |
 | `bb10/loader/hosttest/bundle-test.sh` | the boot bundle script with made-up kernel builds and the real boot configurations: its defaults, and the refusal of a command line whose switches the kernel has no code for | a built payload (`bb10/payload/build.sh`) |
-| `tools/release/hosttest/run.sh` | release assembly with made-up inputs: both flavours, every refusal, same inputs give the same bytes | a built payload (`bb10/payload/build.sh`) |
+| `tools/release/hosttest/run.sh` | release assembly with made-up inputs: both flavours, with and without the files of the internal storage, every refusal, same inputs give the same bytes | a built payload (`bb10/payload/build.sh`) |
 | `sh bb10/boot-chooser/host-test.sh` | the boot chooser and its installer in a fake phone tree | Docker, network access |
 | `sh bb10/boot-chooser-app/hosttest.sh` | the app's screens, input and package format | a C compiler, Python with Pillow, the DejaVu fonts in `local/dejavu` |
 | `bb10/physmem-read/hosttest/build-and-run.sh` | the register reader | Docker (`bb2droid-bb10-build` image) |
