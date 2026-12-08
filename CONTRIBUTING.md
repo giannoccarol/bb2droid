@@ -66,6 +66,7 @@ sh tools/register-dump/host-test.sh                 # also needs ksh
 sh tools/audio-probe/hosttest/run.sh                # the audio probe scripts; also needs ksh
 sh tools/modem-probe/hosttest/run.sh                # also needs ksh and dash; about two minutes
 sh tools/charge-probe/hosttest/run.sh               # the charge probe scripts
+sh tools/gnss-probe/hosttest/run.sh                 # the GNSS reports; about one minute
 python3 artwork/boot-picture/host-draw-test.py
 bb10/autostart-hook/hosttest/run.sh                 # the autostart hook's boot-loop failsafe
 android/hosttest/run.sh                             # flavour definition, flavour.py, ramdisk tool,
@@ -123,7 +124,7 @@ earlier one failed, and the job ends with a list of its steps, their results and
 | Job | What it runs | Runs | Needs on your machine |
 |---|---|---|---|
 | `meta` | the checks of the tree listed below | always | Python 3, ShellCheck |
-| `host-tests` | the selftests and host tests of "Before you send a change" that need only Python and a C compiler (among them the autostart hook's failsafe test, `android/hosttest`, the `tools/perf` test and the audio and modem probe tests), the sensors HAL host test and the installer host test | always | Python 3, a C compiler, `ksh`; `dash` (without it the modem probe test skips its `dash` cases); on a machine other than Linux, Docker for the sensors HAL test |
+| `host-tests` | the selftests and host tests of "Before you send a change" that need only Python and a C compiler (among them the autostart hook's failsafe test, `android/hosttest`, the `tools/perf` test, the audio and modem probe tests and the GNSS report test), the sensors HAL host test and the installer host test | always | Python 3, a C compiler, `ksh`; `dash` (without it the modem probe test skips its `dash` cases); on a machine other than Linux, Docker for the sensors HAL test |
 | `bb10-host` | the payload build with its static checks and its emulator test; the boot bundle script's host test; the release assembly host test; the host test of the start-up code and of the link-map check; the loader's table and flow tests; the preserved-memory, register reader and boot chooser app host tests | when `bb10/`, a `devices/*/bb10/` folder or `kernel/msm8960/tz-proto-test.*` changed, or a file the boot bundle or release assembly tests read (`tools/release/`, `installer/lib/`, `android/ramdisk/`, `android/build/flavour.py`, `devices/*/boot/`, a device's `android/flavours.json`, a device tree's `fstab`, the kernel's `make-atags.py`, `patch-crumb-addr.py` or `build.sh`) | Docker; Linux x86_64 for the NDK download, or NDK r23c in `local/android-ndk-r23c` |
 | `chooser` | `bb10/boot-chooser/host-test.sh` | when `bb10/boot-chooser/` changed | Docker, network access |
 | `kernel-series` | applies `kernel/msm8960/patches/` to the pinned base commit and compares the tree with `kernel/msm8960/series.tree` | when `kernel/` changed | git, network access for the first run (130 MB) |

@@ -120,6 +120,7 @@ sh tools/register-dump/host-test.sh                 # also needs ksh
 sh tools/audio-probe/hosttest/run.sh                # also needs ksh
 sh tools/modem-probe/hosttest/run.sh                # also needs ksh and dash; about two minutes
 sh tools/charge-probe/hosttest/run.sh               # ksh used when present
+sh tools/gnss-probe/hosttest/run.sh                 # the GNSS reports; about one minute
 python3 artwork/boot-picture/host-draw-test.py
 bb10/autostart-hook/hosttest/run.sh                 # also needs a C compiler
 android/hosttest/run.sh                             # also the firmware import and the Bluetooth address script
