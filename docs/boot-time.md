@@ -1,0 +1,72 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright The bb2droid Authors -->
+
+# From switching on to Android: where the time goes
+
+Fork notes ([FORK.md](../FORK.md)), measured on a Classic SQC100-1 with BB10 10.3.3.3216 and the
+installation on the internal storage ([emmc-install.md](emmc-install.md)), 2026-12-08.
+
+## The steps, as measured
+
+| Step | Time | Fixed by what |
+|---|---|---|
+| BB10 starts, then AutoRoot's chain starts the boot chooser | 3 min 19 s from BB10's boot time to the chooser's first line | the locked boot chain: only BB10 can start the phone, and BB10 also starts the modem |
+| `settle_s` pause | 25 s (setting) | a window to turn the chooser off over SSH |
+| Lock screen, preflight with the map check, dialog | 33 s, of which the map check about 10 s | the phone was locked for 6 s; `auto=0` waits for a choice |
+| Loader check, preserved memory | about 25 s | |
+| **Wait for the TrustZone watchdog's pet** | 0 to 480 s; 2 min 15 s plus a lost period of 8 min in the first real start | see below |
+| Export, dry run, map check, screen, PMIC watchdog, switch | about 30 s | three map checks of about 10 s each |
+| Android 11 to `sys.boot_completed` | 99 s | |
+
+With the export at the pet (below) and `settle_s=10`, the next runs on the same phone: a rehearsal
+took 2 min 9 s from `go` to its end (74 s of it the wait, the export at the first try, 3 s after the
+pet); a real start took 2 min 24 s from `go` to the switch, and Android was at
+`sys.boot_completed` 100 s later, with the launcher on the screen.
+
+## The watchdog wait
+
+BB10's daemon `bide-msm8x60` pets the TrustZone watchdog every 480 s. The loader takes the state
+the next pets need from an export of `tzwdt-state`, and accepts it only when its token check says
+`MATCH` (`loader-handoff.h`, "MATCH only"). That check compares the token computed from H and the
+counter with the one in the buffer the daemon shares with TrustZone, and it can be made only right
+after a pet: the next TrustZone command of anyone reuses the buffer (`check tzbuf: UNAVAILABLE`).
+So the switch always happens within about a minute after a stock pet, and the chooser waits for the
+next one: on average 4 minutes.
+
+### Done: export at the pet
+
+The chooser used to wait until 2 s after the pet, ask `status`, and export only then. In the first
+real start the status came 3 s after the pet, found the buffer reused (`token=UNVERIFIED`), and the
+chooser waited a whole period more. It now exports at the pet itself and again every second for a
+few seconds (`PET_TRIES`), and goes back to the status only when none of those found `MATCH`
+(`bb10/boot-chooser/boot-chooser.sh`, `tz_ready`; host test cases S68 and S68b). The manual
+procedure (`tools/host-run/handoff.sh`), which exports at once after seeing the pet, has always had
+`MATCH`.
+
+### Proposed, not done: a switch at any time
+
+The kernel computes the tokens itself from H and pets at once when it starts, then every 240 s
+(`board-q20-tzwdt.c` of the kernel series; TrustZone's deadline is longer than 540 s). The 420 s that the loader wants
+left until the next stock pet (`--min-left-s`, `launch_min_left`) are therefore a generous margin;
+the kernel's first pet comes a few seconds after the switch. What binds the switch to the pet is the
+`MATCH` check. H is a hash over the daemon's read-only memory and does not change while BB10 runs.
+A design that keeps the check and removes the wait:
+
+1. verify H once per boot of BB10, at the first pet the chooser sees (`MATCH`), and keep it in a
+   root-only file;
+2. at any later moment export with the counter read from the daemon, and accept the export when H
+   is the verified one, instead of requiring the buffer;
+3. lower `launch_min_left` to a value measured on a phone (the time from the switch to the
+   kernel's first accepted pet, plus a margin).
+
+That changes the loader's contract and the margins upstream chose, so it needs upstream's view and
+tests on a phone, where a failure means a TrustZone reset back to BB10. It would save the 0 to 8
+minutes of the wait, 4 on average.
+
+## Settings that shorten a start
+
+- `settle_s`: 10 instead of 25 keeps a window to turn the chooser off over SSH.
+- `auto=1` with a short `countdown` starts the default without a tap. On the internal storage
+  Android does not yet tell the chooser that a start succeeded (there is no card for the marker), so
+  the failure count is not reset by itself and the automatic start stops after `max_fails` starts;
+  see the open points in [emmc-install.md](emmc-install.md).

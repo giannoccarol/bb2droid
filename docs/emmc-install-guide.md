@@ -16,9 +16,10 @@ that run. How the internal storage works is in [emmc-install.md](emmc-install.md
 > the first real start through the boot chooser (`armed=1`) handed over to the normal kernel
 > (`q20_android_defconfig`), which set up all four files (`dm-0` to `dm-3`) and reached
 > `sys.boot_completed` 99 seconds after the handoff. The release used was a test release (dev
-> flavour) put together by hand; its vendor image predated the change that reads the Wi-Fi files
-> from `dm-3`, so Wi-Fi stayed off in that start, and Android showed its notice about system and
-> vendor coming from different builds.
+> flavour) put together by hand; its first vendor image predated the change that reads the Wi-Fi
+> files from `dm-3`. After an update of system and vendor (the installer rewrote what had changed),
+> the next start found all four of BB10's files in `dm-3` (`vendor.q20.firmware.*=ok`), Wi-Fi came
+> up and scanned, and Android started straight to the launcher.
 
 ## Before you start
 

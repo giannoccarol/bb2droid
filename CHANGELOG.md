@@ -23,6 +23,10 @@ are in UTC.
   (`login_user`, `root_helper` in the file `config`), for phones rooted with Development Mode and
   a helper such as `/base/bin/__root` instead of a root SSH key. `status` has run on a phone
   this way; an installation has not.
+- Fork: the boot chooser exports the TrustZone watchdog state at the pet itself, tried again each
+  second for a few seconds, instead of after a status call: on a phone a late check had cost a
+  whole period of 480 s. From `go` to the switch now takes about two and a half minutes there
+  ([docs/boot-time.md](docs/boot-time.md)).
 - Fork: the installation on the internal storage through the installer: `install --storage emmc
   [--userdata-gib N]` (`installer/phone/emmc.sh`, `installer/lib/emmc.py`), the boot chooser's
   `storage=emmc` with the map re-checked before every start, the desktop installer's choice, kernel
