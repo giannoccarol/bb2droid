@@ -209,6 +209,9 @@ endif
 # ---------------------------------------------------------------------------
 # Properties
 # ---------------------------------------------------------------------------
+# Fork (Android 11): without this the build ignores TARGET_VENDOR_PROP, and vendor.prop, the
+# flavour, graphics and sensor property files never reach /vendor/build.prop (Android 12 always splits).
+BOARD_PROPERTY_OVERRIDES_SPLIT_ENABLED := true
 TARGET_SYSTEM_PROP += $(DEVICE_PATH)/system.prop
 TARGET_VENDOR_PROP += $(DEVICE_PATH)/vendor.prop
 # The flavour (device.mk, "Flavour"): ro.vendor.q20.flavour in /vendor/build.prop. A property file
