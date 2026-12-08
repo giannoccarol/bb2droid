@@ -11,6 +11,11 @@ generated or read. The ramdisks are small cpio archives made here.
 Also checks that the files that implement the flavours agree with devices/classic/android/flavours.json:
 the init scripts, device.mk, the overlays and android/build/run.sh.
 
+Checks the USB gadget rules of both device trees (init.classic.usb.rc, docs/hardware/usb.md): product IDs
+and function lists, the serial port first in the acm-first mode, no storage or modem function, only dev
+images leaving the normal mode, the descriptor strings set once before the first enable, no public volume on
+the card or the eMMC, and no file that turns adb authorisation off.
+
 Checks the hardware test app as the build takes it (tools/hwtest-app): its module, its manifest, that device.mk
 adds it outside any condition, and that its source has no logging, file, process or network calls.
 
@@ -526,6 +531,139 @@ class Implementation(unittest.TestCase):
         for name in ('build.sh', 'run.sh', 'export.sh', 'sync.sh'):
             done = subprocess.run(['bash', '-n', os.path.join(ANDROID, 'build', name)], stderr=subprocess.PIPE)
             self.assertEqual(done.returncode, 0, (name, done.stderr))
+
+
+class Usb(unittest.TestCase):
+    """init.classic.usb.rc of both device trees: the gadget compositions (docs/hardware/usb.md)."""
+    trees = (DEVICE, os.path.join(ROOT, 'devices', 'classic', 'android-11', 'device'))
+    gadget = '/sys/class/android_usb/android0/'
+    # sys.usb.config -> (idProduct, function list) of the normal mode (sys.usb.configfs=0, vendor 18D1).
+    # none, adb, accessory and audio_source are AOSP's own rules (init.usb.rc).
+    normal = {'mtp': ('4EE1', 'mtp'), 'mtp,adb': ('4EE2', 'mtp,adb'), 'ptp': ('4EE5', 'ptp'),
+              'ptp,adb': ('4EE6', 'ptp,adb'), 'midi': ('4EE8', 'midi'), 'midi,adb': ('4EE9', 'midi,adb')}
+    # Functions that hand a block device to the computer or reach the modem over SMD.
+    forbidden = re.compile(r'(^|,)(mass_storage|cdrom|diag|diag_mdm|serial|rmnet\w*|mbim|qdss|ccid|rndis_qc|'
+                           r'ecm_qc|ncm|uasp|dtf)(,|$)')
+
+    def blocks(self, tree):
+        return rc_blocks(os.path.join(tree, 'rootdir', 'etc', 'init.classic.usb.rc'))
+
+    def writes(self, commands):
+        """{sysfs node under android0: value} of the write commands of a block."""
+        found = {}
+        for command in commands:
+            if command.startswith('write ' + self.gadget):
+                node, _, value = command[len('write ' + self.gadget):].partition(' ')
+                found[node] = value
+        return found
+
+    def test_normal_mode(self):
+        for tree in self.trees:
+            blocks = self.blocks(tree)
+            for config, (product, functions) in self.normal.items():
+                commands = blocks['on property:sys.usb.config=%s && property:sys.usb.configfs=0' % config]
+                written = self.writes(commands)
+                self.assertEqual((written['idVendor'], written['idProduct'], written['functions']),
+                                 ('18D1', product, functions), (tree, config))
+                self.assertEqual((written['bDeviceClass'], written['bDeviceSubClass'], written['bDeviceProtocol']),
+                                 ('0', '0', '0'), (tree, config))
+                self.assertEqual(commands[-1], 'setprop sys.usb.state ${sys.usb.config}', (tree, config))
+                self.assertIn('start adbd' if 'adb' in config.split(',') else 'stop adbd', commands, (tree, config))
+            for trigger in blocks:
+                if trigger.startswith('on property:sys.usb.config=') and trigger.endswith('configfs=0'):
+                    config = trigger.split('=', 1)[1].split(' ')[0]
+                    self.assertIn(config, self.normal, (tree, 'none and adb are AOSP rules'))
+
+    def test_acm_first_mode(self):
+        for tree in self.trees:
+            blocks = self.blocks(tree)
+            start = blocks['on init && property:ro.boot.q20.usb=acm-first && property:ro.vendor.q20.flavour=dev']
+            self.assertIn('setprop sys.usb.configfs 3', start)
+            written = self.writes(start)
+            self.assertEqual([written[node] for node in ('idVendor', 'idProduct', 'bDeviceClass', 'bDeviceSubClass',
+                                                          'bDeviceProtocol', 'functions')],
+                             ['1D6B', '0104', '239', '2', '1', 'acm'], tree)
+            seen = set()
+            for trigger, commands in blocks.items():
+                if not (trigger.startswith('on property:sys.usb.config=') and trigger.endswith('configfs=3')):
+                    continue
+                config = trigger.split('=', 1)[1].split(' ')[0]
+                seen.add(config)
+                written = self.writes(commands)
+                self.assertEqual(commands[-1], 'setprop sys.usb.state ${sys.usb.config}', (tree, config))
+                if config == 'none':
+                    self.assertEqual(written, {}, tree)
+                    self.assertIn('stop adbd', commands, tree)
+                    continue
+                # The same identity for every composition, ACM always first.
+                self.assertEqual(sorted(written), ['enable', 'functions'], (tree, config))
+                self.assertEqual(written['functions'], 'acm,' + config, (tree, config))
+                self.assertIn('start adbd' if 'adb' in config.split(',') else 'stop adbd', commands, (tree, config))
+            self.assertEqual(seen, set(self.normal) | {'none', 'adb'}, tree)
+
+    def test_acm_mode_unchanged(self):
+        for tree in self.trees:
+            start = self.blocks(tree)['on init && property:ro.boot.q20.usb=acm && property:ro.vendor.q20.flavour=dev']
+            self.assertIn('setprop sys.usb.configfs 2', start)
+            written = self.writes(start)
+            self.assertEqual([written[node] for node in ('idVendor', 'idProduct', 'bDeviceClass', 'functions')],
+                             ['0525', 'a4a7', '2', 'acm'], tree)
+
+    def test_only_dev_leaves_the_normal_mode(self):
+        for tree in self.trees:
+            for name in ('init.classic.rc', 'init.classic.usb.rc'):
+                for trigger, commands in rc_blocks(os.path.join(tree, 'rootdir', 'etc', name)).items():
+                    if any(command.startswith('setprop sys.usb.configfs') for command in commands):
+                        self.assertIn('property:ro.vendor.q20.flavour=dev', trigger, (tree, name))
+
+    def test_strings_before_the_first_enable(self):
+        for tree in self.trees:
+            blocks = self.blocks(tree)
+            first = self.writes(blocks['on init'])
+            self.assertEqual((first['iManufacturer'], first['iProduct'], first['iSerial']),
+                             ('${ro.product.manufacturer}', '${ro.product.model}', '${ro.serialno:-Q20LINEAGE}'), tree)
+            self.assertNotIn('enable', first, tree)
+            for trigger, commands in blocks.items():
+                if trigger != 'on init':
+                    self.assertFalse({'iManufacturer', 'iProduct', 'iSerial'} & set(self.writes(commands)),
+                                     (tree, trigger))
+
+    def test_no_storage_or_modem_functions(self):
+        for tree in self.trees:
+            for top, _, names in os.walk(os.path.join(tree, 'rootdir')):
+                for name in names:
+                    if not name.endswith('.rc'):
+                        continue
+                    for trigger, commands in rc_blocks(os.path.join(top, name)).items():
+                        for node, value in self.writes(commands).items():
+                            self.assertFalse(node.startswith('f_mass_storage'), (tree, name, trigger))
+                            if node == 'functions':
+                                self.assertIsNone(self.forbidden.search(value), (tree, name, trigger, value))
+
+    def test_no_card_or_internal_storage_as_a_public_volume(self):
+        # MTP shows what vold mounts. Only the emulated storage on /data, never a partition of the card or the
+        # eMMC (BB10's partitions are on the eMMC).
+        for tree in self.trees:
+            folder = os.path.join(tree, 'rootdir', 'etc')
+            for name in os.listdir(folder):
+                if name.startswith('fstab.'):
+                    with open(os.path.join(folder, name), encoding='utf-8') as source:
+                        for line in source:
+                            if 'voldmanaged' in line and not line.lstrip().startswith('#'):
+                                self.assertNotRegex(line, r'mmc|sdcc|sdhci', (tree, name))
+
+    def test_adb_authorisation_is_not_weakened(self):
+        # ro.adb.secure=1 comes from vendor/lineage/config/common.mk for userdebug; only the debug ramdisk of the
+        # dev flavour (mk-q20-ramdisk.py) turns it off.
+        pattern = re.compile(r'ro\.adb\.secure|WITH_ADB_INSECURE|persist\.sys\.usb\.config\s*[=:]|ro\.debuggable')
+        for tree in self.trees:
+            for top, _, names in os.walk(tree):
+                for name in names:
+                    if name.endswith(('.mk', '.prop', '.rc')):
+                        with open(os.path.join(top, name), encoding='utf-8', errors='replace') as source:
+                            for line in source:
+                                if not line.lstrip().startswith('#'):
+                                    self.assertIsNone(pattern.search(line), (os.path.join(top, name), line))
 
 
 
