@@ -1,0 +1,187 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH 102/114] ARM: msm: Q20: SLIMbus wake-up with the framer
+ interrupts off
+
+board-q20-audio.c (probe and play):
+- before the controller's probe, FRM_INT_EN = 0 and INTF_INT_EN = 0 and
+  both interrupt status registers cleared: interrupts BB10 left enabled
+  that the controller driver does not service;
+- the wake-up is done with the manager's interrupt disabled: FRM_WAKEUP,
+  5 ms, the manager's words, the framer and interface interrupts cleared
+  again, then the interrupt on again and counted for 50 ms;
+- if that step fails or the driver reports an interrupt storm, it stops
+  there (and again after the wait for the codec), so the boot goes on;
+- q20_au_slim_write() also allows the two interrupt-enable registers
+  (value 0 only) and the two clear registers; it still refuses the rest;
+- the manager line also shows INTF_INT_EN.
+---
+ arch/arm/mach-msm/board-q20-audio.c | 94 ++++++++++++++++++++++++++---
+ 1 file changed, 84 insertions(+), 10 deletions(-)
+
+diff --git a/arch/arm/mach-msm/board-q20-audio.c b/arch/arm/mach-msm/board-q20-audio.c
+index 74780cb9..0587eb3d 100644
+--- a/arch/arm/mach-msm/board-q20-audio.c
++++ b/arch/arm/mach-msm/board-q20-audio.c
+@@ -58,11 +58,14 @@
+  *   - global clock controller 0x009034C0 (BB_PLL_ENA_SC0) bit 4, the
+  *     applications vote for PLL4, only when PLL4 was found not running;
+  *   - the SLIMbus manager (the controller driver's register setup); then,
+- *     through q20_au_slim_write() alone, FRM_WAKEUP = 1 (the framer out of
+- *     clock pause, as msm_clk_pause_wakeup() does; not with the word nowake)
+- *     and, with the word rebootbus only, COMP_CFG = 0 before the
+- *     controller's probe (the framer then boots the bus anew and every
+- *     device enumerates again);
++ *     through q20_au_slim_write() alone, FRM_INT_EN = 0 and INTF_INT_EN = 0
++ *     and their clear registers (before the controller's probe and around
++ *     the wake-up: interrupts BB10 left enabled that the driver does not
++ *     service), FRM_WAKEUP = 1 with the manager's interrupt held off (the
++ *     framer out of clock pause, as msm_clk_pause_wakeup() does; not with
++ *     the word nowake) and, with the word rebootbus only, COMP_CFG = 0
++ *     before the controller's probe (the framer then boots the bus anew and
++ *     every device enumerates again);
+  *   - PMIC SSBI 0x171 (PM GPIO 34): bank selects, and bank 1 with the output
+  *     value 0 then 1.  q20_au_pm_write() refuses every other address and
+  *     every other bank, so PM GPIO 18 (0x161) is never written;
+@@ -224,7 +227,8 @@ static const struct {
+ 	{ 0x210, "MGR_INT_EN" }, { 0x214, "MGR_INT_STAT" },
+ 	{ 0x400, "FRM_CFG" }, { 0x404, "FRM_STAT" }, { 0x410, "FRM_INT_EN" },
+ 	{ 0x414, "FRM_INT_STAT" }, { 0x420, "FRM_CLKCTL_DONE" },
+-	{ 0x600, "INTF_CFG" }, { 0x604, "INTF_STAT" }, { 0x614, "INTF_INT_STAT" },
++	{ 0x600, "INTF_CFG" }, { 0x604, "INTF_STAT" }, { 0x610, "INTF_INT_EN" },
++	{ 0x614, "INTF_INT_STAT" },
+ };
+ /*
+  * The only manager registers this file writes (q20_au_slim_write()), besides
+@@ -237,8 +241,17 @@ static const struct {
+  *   COMP_CFG = 0 (word rebootbus only): switches the component off before
+  *     the controller's probe switches it on again, so that the framer boots
+  *     the bus afresh and every device (codec, DSP satellite) enumerates anew.
++ *   FRM_INT_EN = 0, INTF_INT_EN = 0, and all ones to FRM_INT_CLR and
++ *     INTF_INT_CLR, before the controller's probe and around the wake-up:
++ *     BB10 leaves framer interrupts enabled (0x0b seen) that the controller
++ *     driver never services or clears; on a level-triggered line one of
++ *     them, raised by the wake-up, stormed and hung the boot.
+  */
+ #define Q20_SLIM_COMP_CFG	0x000
++#define Q20_SLIM_FRM_INT_EN	0x410
++#define Q20_SLIM_FRM_INT_CLR	0x418
++#define Q20_SLIM_INTF_INT_EN	0x610
++#define Q20_SLIM_INTF_INT_CLR	0x618
+ #define Q20_SLIM_FRM_WAKEUP	0x41C
+ #define Q20_SLIM_MGR_INT_STAT	0x214
+ #define Q20_SLIM_MGR_RX_MSG	0x270		/* 10 words of the received message (slim-msm-ctrl.c) */
+@@ -586,13 +599,22 @@ static void q20_au_log_rx(const char *when)
+ 		when, st, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9]);
+ }
+ 
+-/* The only manager write of this file: FRM_WAKEUP = 1, or COMP_CFG = 0 with rebootbus. */
++/* Framer and interface interrupts off and cleared (see q20_au_slim_regs). */
++static int q20_au_slim_quiet(void);
++
++/*
++ * The only manager write of this file: FRM_WAKEUP = 1; COMP_CFG = 0 with
++ * rebootbus; FRM_INT_EN = 0 and INTF_INT_EN = 0; anything to the two
++ * interrupt clear registers (write one to clear).
++ */
+ static noinline int q20_au_slim_write(u32 off, u32 v)
+ {
+ 	void __iomem *b;
+ 
+ 	if (!((off == Q20_SLIM_FRM_WAKEUP && v == 1) ||
+-	      (off == Q20_SLIM_COMP_CFG && v == 0 && q20_au_rebootbus))) {
++	      (off == Q20_SLIM_COMP_CFG && v == 0 && q20_au_rebootbus) ||
++	      ((off == Q20_SLIM_FRM_INT_EN || off == Q20_SLIM_INTF_INT_EN) && v == 0) ||
++	      off == Q20_SLIM_FRM_INT_CLR || off == Q20_SLIM_INTF_INT_CLR)) {
+ 		pr_err("q20: audio: SLIMbus manager write 0x%x to 0x%03x refused\n", v, off);
+ 		return -EPERM;
+ 	}
+@@ -609,6 +631,19 @@ static noinline int q20_au_slim_write(u32 off, u32 v)
+ 	return 0;
+ }
+ 
++static int q20_au_slim_quiet(void)
++{
++	int rc = q20_au_slim_write(Q20_SLIM_FRM_INT_EN, 0);
++
++	if (!rc)
++		rc = q20_au_slim_write(Q20_SLIM_INTF_INT_EN, 0);
++	if (!rc)
++		rc = q20_au_slim_write(Q20_SLIM_FRM_INT_CLR, 0xFFFFFFFF);
++	if (!rc)
++		rc = q20_au_slim_write(Q20_SLIM_INTF_INT_CLR, 0xFFFFFFFF);
++	return rc;
++}
++
+ /* ---- SLIMbus core clock ---------------------------------------------------- */
+ 
+ static bool q20_au_clk_writes;		/* q20_audio=probe */
+@@ -1347,6 +1382,16 @@ static int __init q20_au_init(void)
+ 		return 0;
+ 	q20_au_log_clocks("after the clock step");
+ 
++	/*
++	 * Before the controller's probe: the framer and interface interrupts BB10
++	 * left enabled are switched off and cleared, so that nothing the driver
++	 * does not service can hold the level-triggered line (an interrupt storm).
++	 */
++	q20_au_log_manager("before the controller probe");
++	rc = q20_au_slim_quiet();
++	pr_info("q20: audio: SLIMbus framer and interface interrupts switched off and cleared (%d)\n", rc);
++	if (rc)
++		return 0;
+ 	if (q20_au_rebootbus) {
+ 		q20_au_log_manager("before switching the component off (rebootbus)");
+ 		rc = q20_au_slim_write(Q20_SLIM_COMP_CFG, 0);
+@@ -1374,12 +1419,37 @@ static int __init q20_au_init(void)
+ 	if (q20_au_nowake) {
+ 		pr_info("q20: audio: framer wake-up: skipped (nowake)\n");
+ 	} else {
++		unsigned int n0, n1;
++
++		/*
++		 * The manager's interrupt stays off while the framer wakes; whatever
++		 * the wake-up raised is read, the framer and interface ones are
++		 * cleared, and only then is the interrupt switched on again.  The
++		 * driver's handler masks anything it does not service and disables
++		 * the interrupt after 1000 idle runs in a row; that ends this step.
++		 */
++		disable_irq(SLIMBUS0_CORE_EE1_IRQ);
+ 		rc = q20_au_slim_write(Q20_SLIM_FRM_WAKEUP, 1);
+ 		/* msm_clk_pause_wakeup(): 20 superframes (250 us each at gear 10) for lost-sync reports. */
+ 		msleep(5);
+-		pr_info("q20: audio: framer wake-up: FRM_WAKEUP written (%d)\n", rc);
+-		q20_au_log_manager("after the framer wake-up");
++		pr_info("q20: audio: framer wake-up: FRM_WAKEUP written (%d), manager interrupt held off\n", rc);
++		q20_au_log_manager("after the framer wake-up, interrupt still off");
+ 		q20_au_log_rx("after the framer wake-up");
++		if (!rc)
++			rc = q20_au_slim_quiet();
++		n0 = kstat_irqs(SLIMBUS0_CORE_EE1_IRQ);
++		enable_irq(SLIMBUS0_CORE_EE1_IRQ);
++		msleep(50);
++		n1 = kstat_irqs(SLIMBUS0_CORE_EE1_IRQ);
++		pr_info("q20: audio: framer wake-up: interrupt %d on again: %u times in 50 ms%s\n",
++			SLIMBUS0_CORE_EE1_IRQ, n1 - n0,
++			msm_slim_q20_irq_storm ? "; a STORM: the driver disabled it" : "");
++		q20_au_log_manager("50 ms after the framer wake-up");
++		if (rc || msm_slim_q20_irq_storm) {
++			pr_err("q20: audio: stop after the framer wake-up (%d%s); nothing more is done, the boot goes on\n",
++			       rc, msm_slim_q20_irq_storm ? ", interrupt storm" : "");
++			return 0;
++		}
+ 	}
+ 
+ 	if (q20_au_codec_reset())
+@@ -1387,6 +1457,10 @@ static int __init q20_au_init(void)
+ 	sb = q20_au_codec_wait(ctrl);
+ 	if (!sb)
+ 		q20_au_log_rx("after waiting for the codec");
++	if (msm_slim_q20_irq_storm) {
++		pr_err("q20: audio: the manager's interrupt stormed and was disabled: stop; nothing more is done, the boot goes on\n");
++		return 0;
++	}
+ 	if (sb) {
+ 		slim_register_board_info(sb == &q20_au_tabla2x ? &q20_au_board2x : &q20_au_board1x, 1);
+ 		q20_au_codec_result(sb);

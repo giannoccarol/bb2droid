@@ -1,0 +1,124 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH 099/114] ARM: msm: Q20: q20_audio=dsp judges the DSP by its
+ version reply
+
+On the phone the DSP answered the version query within 4 ms (build id
+0xbb000111, ten services), and the board still stopped with "no answer
+to the version query within 1 s (-1157627631)".  core_get_adsp_version()
+returns the build id or -ENODEV in the same u32; the board read a value
+with the top bit set as an error, and -1157627631 is 0xbb000111 printed
+as a signed number.
+
+q6core.c (with CONFIG_Q20_AUDIO_PLAY) now counts the version replies its
+callback receives and keeps the last build id and service count;
+q20_core_version_reply() gives them.  board-q20-audio.c compares the
+count before and after the query, prints the build id and the number of
+services, and prints the function's return value in hexadecimal.  Both
+q20_audio=dsp and q20_audio=play go through this step.
+---
+ arch/arm/mach-msm/board-q20-audio.c | 19 ++++++++++++++-----
+ arch/arm/mach-msm/qdsp6v2/q6core.c  | 27 +++++++++++++++++++++++++++
+ arch/arm/mach-msm/qdsp6v2/q6core.h  |  5 +++++
+ 3 files changed, 46 insertions(+), 5 deletions(-)
+
+diff --git a/arch/arm/mach-msm/board-q20-audio.c b/arch/arm/mach-msm/board-q20-audio.c
+index fdcd109a..2da3fa4b 100644
+--- a/arch/arm/mach-msm/board-q20-audio.c
++++ b/arch/arm/mach-msm/board-q20-audio.c
+@@ -952,7 +952,7 @@ static void __init q20_au_codec_result(struct slim_device *sb)
+ /* Adopt the DSP's channel and ask its core service for its version (q20_audio=dsp and play). */
+ static int __init q20_au_dsp(void)
+ {
+-	u32 ver;
++	u32 ret, before, after, build = 0, svcs = 0;
+ 	int rc;
+ 
+ 	pr_info("q20: audio: DSP: adopting the shared-memory channel BB10 left open\n");
+@@ -961,13 +961,22 @@ static int __init q20_au_dsp(void)
+ 		pr_err("q20: audio: DSP: channel not adopted (%d): stop\n", rc);
+ 		return rc;
+ 	}
+-	ver = core_get_adsp_version();
++	/*
++	 * Judged by the reply itself (counted by the core service's callback),
++	 * not by the value core_get_adsp_version() returns: that is the build id
++	 * or -ENODEV in one u32, and a build id with the top bit set looks like
++	 * an error.
++	 */
++	before = q20_core_version_reply(NULL, NULL);
++	ret = core_get_adsp_version();
++	after = q20_core_version_reply(&build, &svcs);
+ 	q20_apr_status("after the version query");
+-	if ((int)ver < 0 || !ver) {
+-		pr_err("q20: audio: DSP: no answer to the version query within 1 s (%d): stop\n", (int)ver);
++	if (after == before) {
++		pr_err("q20: audio: DSP: no version reply within 1 s (core_get_adsp_version 0x%08x): stop\n", ret);
+ 		return -ETIMEDOUT;
+ 	}
+-	pr_info("q20: audio: DSP: answered: build id 0x%08x\n", ver);
++	pr_info("q20: audio: DSP: answered: build id 0x%08x, %u services (version reply %u, core_get_adsp_version 0x%08x)\n",
++		build, svcs, after, ret);
+ 	return 0;
+ }
+ 
+diff --git a/arch/arm/mach-msm/qdsp6v2/q6core.c b/arch/arm/mach-msm/qdsp6v2/q6core.c
+index 99b322b9..b3e23b9c 100644
+--- a/arch/arm/mach-msm/qdsp6v2/q6core.c
++++ b/arch/arm/mach-msm/qdsp6v2/q6core.c
+@@ -41,6 +41,26 @@ static uint32_t adsp_version;
+ static wait_queue_head_t bus_bw_req_wait;
+ static u32 bus_bw_resp_received;
+ 
++#ifdef CONFIG_Q20_AUDIO_PLAY
++/*
++ * BlackBerry Classic: what the last ADSP_GET_VERSION_RSP said, and how many
++ * arrived.  core_get_adsp_version() returns the build id or -ENODEV in the
++ * same u32, so a build id with the top bit set (the Classic's DSP answers
++ * 0xbb000111) cannot be told from a timeout by its value; the board looks
++ * at the count instead (q20_core_version_reply()).
++ */
++static u32 q20_ver_replies, q20_ver_build, q20_ver_svcs;
++
++u32 q20_core_version_reply(u32 *build_id, u32 *svc_cnt)
++{
++	if (build_id)
++		*build_id = q20_ver_build;
++	if (svc_cnt)
++		*svc_cnt = q20_ver_svcs;
++	return q20_ver_replies;
++}
++#endif
++
+ #ifdef CONFIG_DEBUG_FS
+ static struct dentry *dentry;
+ #endif /* CONFIG_DEBUG_FS */
+@@ -91,6 +111,13 @@ static int32_t aprv2_core_fn_q(struct apr_client_data *data, void *priv)
+ 	case ADSP_GET_VERSION_RSP:{
+ 		if (data->payload_size) {
+ 			payload = data->payload;
++#ifdef CONFIG_Q20_AUDIO_PLAY
++			if (data->payload_size >= sizeof(*payload)) {
++				q20_ver_build = payload->build_id;
++				q20_ver_svcs = payload->svc_cnt;
++				q20_ver_replies++;
++			}
++#endif
+ 			if (query_adsp_ver == 1) {
+ 				query_adsp_ver = 0;
+ 				adsp_version  = payload->build_id;
+diff --git a/arch/arm/mach-msm/qdsp6v2/q6core.h b/arch/arm/mach-msm/qdsp6v2/q6core.h
+index 1bd21c7e..51a42fe8 100644
+--- a/arch/arm/mach-msm/qdsp6v2/q6core.h
++++ b/arch/arm/mach-msm/qdsp6v2/q6core.h
+@@ -49,4 +49,9 @@ int core_req_bus_bandwith(u16 bus_id, u32 ab_bps, u32 ib_bps);
+ 
+ uint32_t core_get_adsp_version(void);
+ 
++#ifdef CONFIG_Q20_AUDIO_PLAY
++/* Number of version replies received so far; the last one's build id and service count. */
++u32 q20_core_version_reply(u32 *build_id, u32 *svc_cnt);
++#endif
++
+ #endif /* __Q6CORE_H__ */

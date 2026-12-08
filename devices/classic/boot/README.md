@@ -176,9 +176,19 @@ the HAL in the build record) while the last `q20_bt=` word of the command line i
 | Switch | What it does |
 |---|---|
 | `q20_audio=state` | Logs the audio clocks, the codec's pins and rails and PM GPIO 18 and 34, and the SLIMbus manager's registers while its clock runs. Reads only. Needs `CONFIG_Q20_AUDIO_PROBE` (test configuration) |
-| `q20_audio=probe` | The same, then brings up the SLIMbus manager, resets the codec through PM GPIO 34 (`,noreset` leaves it) and lets the codec core driver read the WCD9310's ID. No sound card. Not in `default.json` or `development.json` |
+| `q20_audio=probe` | The same, then brings up the SLIMbus manager, resets the codec through PM GPIO 34 (`,noreset` leaves it) and lets the codec core driver read the WCD9310's ID. No sound card |
+| `q20_audio=play` | Speaker playback through the audio DSP BB10 left running: adopts its shared-memory channel, wakes the SLIMbus, resets and binds the codec and registers the sound card `q20-classic-snd` with every gain at its lowest. Needs `CONFIG_Q20_AUDIO_PLAY` (test configuration) |
+| `,pll4vote` | With `play`: holds the applications processor's vote for PLL4, the SLIMbus clock's source. Without it the bus stops when the DSP goes idle and codec access times out |
+| `,rebootbus` | With `play`: switches the SLIMbus component off before the controller's probe, so the framer boots the bus anew and the codec enumerates again |
+| `,adoptsat` | With `play`: serves the DSP's SLIMbus satellite at the logical address BB10 gave it (it never reports present again); without it the DSP cannot start its output port |
+| `,slimlog` | With `play`: logs every SLIMbus manager message and the PLL4 state. For debugging only |
+| `q20_audio_amp=pm:18` | The speaker amplifier's enable, PM8921 GPIO 18 (active high). The card switches it with the speaker path (on after the line-out amplifiers, off before them); `/sys/kernel/q20_audio/amp` switches it by hand for tests. Without it nothing switches the amplifier and the speaker stays silent |
 
-Neither has run on a phone yet. [`kernel/msm8960/README.md`](../../../kernel/msm8960/README.md),
+`development.json` carries `q20_audio=play,pll4vote,rebootbus,adoptsat q20_audio_amp=pm:18`, so a `dev`
+image's test kernel brings up the speaker at boot; `default.json` has no audio switch, and the release
+kernel has none of these options. On the phone, with those words, the speaker plays at 16 and 48 kHz
+without a pop (44.1 kHz still underruns); Android has no audio HAL for the card yet (issue #40).
+[`kernel/msm8960/README.md`](../../../kernel/msm8960/README.md),
 "Finding the audio codec", says what the kernel reads and writes.
 
 ### Camera (test kernel only, not run on a phone yet)
@@ -188,6 +198,32 @@ Neither has run on a phone yet. [`kernel/msm8960/README.md`](../../../kernel/msm
 | `q20_camera=state` | Logs what BB10 left of the cameras and the flash: their pins, the GSBI4 and GSBI8 clocks, the camera, CSI and VFE clocks, the RPM words and PMIC control bytes of L11, L12, L16, LVS4 and LVS5, and the PMIC flash sinks; `/proc/q20_camera` (root) reads them again. Reads only. Needs `CONFIG_Q20_CAMERA_PROBE` (test configuration); not in `default.json` or `development.json` |
 
 [`docs/hardware/camera.md`](../../../docs/hardware/camera.md) has the camera study and the phone test.
+`development.json` carries `q20_audio=play,pll4vote,rebootbus,adoptsat q20_audio_amp=pm:18`, so a `dev`
+image's test kernel brings up the speaker at boot; `default.json` has no audio switch, and the release
+kernel has none of these options. On the phone, with those words, the speaker plays at 16 and 48 kHz
+without a pop (44.1 kHz still underruns). `dev` images carry the CAF audio HAL for this card
+(`Q20_AUDIO_HAL=caf`; in the fork's Android 11 tree `devices/classic/android-11/device/audio/`,
+upstream's 12L files are not merged into the fork yet), which opens it at 48 kHz only; `standard`
+images keep the stub HAL (issue #63). `development-emmc.json` carries the same words.
+[`kernel/msm8960/README.md`](../../../kernel/msm8960/README.md),
+"Finding the audio codec", says what the kernel reads and writes.
+
+### CPU idle (test kernel only, not run on a phone yet)
+
+Neither file carries these words. Without them the idle loop spins as before. They need
+`CONFIG_Q20_IDLE` (test configuration); `make-atags.py` refuses `survey` and `wfi` for another kernel.
+
+| Switch | What it does |
+|---|---|
+| `q20_idle=spin` | The default: nothing is read and the idle loop spins (both cores stay busy at the clock BB10 left) |
+| `q20_idle=survey` | Early in the boot, reads and logs the power controllers (SAW2: SPM state and sequence memory) of both cores and the L2, and the TLMM registers of GPIO 104 and of the direct-connect slots. Reads only; the idle loop keeps spinning. Creates `/proc/q20_idle` |
+| `q20_idle=wfi` | The same, then lets the idle loop wait for interrupts (WFI). It refuses, and the loop keeps spinning, unless each core's SPM is off or starts at the clock-gating sequence and the L2's SPM is off |
+
+`/proc/q20_idle` (root) shows WFI entries per CPU, the AP watchdog's pet count and the registers;
+`echo wfi`, `echo spin` switch at run time and `echo gpio` samples GPIO 104 for 10 s. A finite
+`q20_wdt_max` is advised for the first runs. `hlt` on the command line still turns WFI on without
+any check. [`kernel/msm8960/README.md`](../../../kernel/msm8960/README.md), "WFI in the idle loop",
+says what the kernel reads and writes.
 
 ### Input, sensors, power
 

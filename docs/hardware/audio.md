@@ -11,6 +11,12 @@ phone by the fork; what ran on a phone ran upstream, as noted.
 
 ## Most of it comes from upstream
 
+> **Merged into the fork** (2026-12-08): upstream's 0081-0095 are 0099-0113 of the fork's series
+> (with upstream's WFI idle check, 0092-0093, which came in the same upstream commit as the
+> microphones), and the capture copy fix of step 3 below is 0114. The tables below keep upstream's
+> numbers.
+
+
 Upstream ([meowingwhitey/bb2droid](https://github.com/meowingwhitey/bb2droid)) has moved past
 the fork's series on audio, and ran it on a phone with Android 12L. The fork should take that work
 by merging upstream, not by rewriting it. What the fork has today and what upstream adds:

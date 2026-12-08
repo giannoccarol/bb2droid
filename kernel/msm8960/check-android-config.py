@@ -30,7 +30,7 @@ It checks three things.
      drivers below it stay forbidden.
   C. Are the test aids of q20_android_test_defconfig off: the built-in initramfs (its /init opens a
      root shell on the USB serial port), /dev/mem, the input event log, user.* attributes on tmpfs, the
-     codec probe over SLIMbus; and
+     codec probe over SLIMbus, WFI after the SPM check (q20_idle=); and
      is the kernel log restricted. With --test these items are only listed, as the differences the
      test configuration has on purpose.
 
@@ -278,6 +278,8 @@ TEST_AIDS = [
     ('PM_DEBUG', 'n', 'y', '/sys/power/pm_test (a suspend that stops after the devices, platform, processors or core step) and pr_debug in kernel/power'),
     ('Q20_CAMERA_PROBE', 'n', 'y', 'read-only report of the camera and flash pins, clocks, RPM words and PMIC rails BB10 left '
                                    '(q20_camera=state, board-q20-camera.c); /proc/q20_camera'),
+    ('Q20_IDLE', 'n', 'y', 'WFI in the idle loop after the SPM check (q20_idle=, board-q20-idle.c, patch 0092): survey reads SAW2 of both cores and '
+                           'the L2 and TLMM GPIO 104; wfi lowers the hlt counter only when the SPMs are off or in clock gating. Not run on a phone yet'),
     ('BCMDHD_FW_PATH', '"/mnt/vendor/q20-firmware/bcmdhd_sta.bin"', '"/vendor/etc/wifi/bcmdhd_sta.bin"',
      'default Wi-Fi firmware path, the same as WIFI_DRIVER_FW_PATH_STA in the device tree: the tmpfs that '
      '"q20-boot.sh firmware-import" fills with the checked files from the card. The test configuration keeps the '

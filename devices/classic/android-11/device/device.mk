@@ -389,7 +389,7 @@ endif
 #        Build switches in BoardConfig.mk ("Audio"); the voice-call switch comes from a patch of
 #        android/lineage-18.1/series.txt (apply it first). Host test: audio/hosttest/.
 #        The files are copies of upstream's 12L ones (commits c141f21, c236e73). Needs a test kernel
-#        with upstream's audio patches (upstream 0081-0091, 0094, 0095, not yet in the fork's series)
+#        with upstream's audio patches (upstream 0081-0091, 0094, 0095; 0099-0109, 0112, 0113 of the fork's series)
 #        and a command line with q20_audio=play,pll4vote,rebootbus,adoptsat q20_audio_amp=pm:18
 #        (docs/hardware/audio.md); without the sound card the HAL waits about 40 s for it and the
 #        policy has no primary output.

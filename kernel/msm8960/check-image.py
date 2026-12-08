@@ -90,6 +90,9 @@ Test profile (--android --test, default target q20_android_test_defconfig)
     CONFIG_Q20_INPUT_LOG=y (with the /proc/q20_input_trace symbols), CONFIG_Q20_TMPFS_USER_XATTR=y
   - The busybox and init sha256 of the initramfs recorded in build-info.txt must match
     initramfs/test/busybox.source and initramfs/test/init
+  - CONFIG_Q20_IDLE=y (patch 0092, board-q20-idle.c): its functions are roots of item 7, the SAW2 and TLMM
+    addresses they hold are reviewed in item 8 (read only), and the hlt counter of the idle loop is changed
+    only by the reviewed functions (item 7d). q20_android_defconfig must not have it
   - Giving only --android for a test configuration kernel, or --test for a q20_android_defconfig kernel,
     fails in items 1 and 4
 
@@ -473,9 +476,11 @@ def check_config(cfg):
             extra.append(('Q20_AUDIO_PLAY', 'y', 'test (patches 0073-0077): q20_audio=dsp adopts the shared-memory channel apr_audio_svc BB10 left open '
                                                  '(apr_tal_q20.c: no smd.c set-up, no SMSM, no other channel) and asks the DSP for its version; '
                                                  'q20_audio=play adds codec recognition with the satellite answered and the sound card. Amplifier: '
-                                                 'separate switch, off, refuses until its pin is given'))
+                                                 'off at boot, nothing switched until q20_audio_amp= gives its pin; then the card switches it '
+                                                 'with the speaker path (patch 0089) and a test switch exists'))
             extra.append(('SND_SOC_Q20_CLASSIC', 'y', 'test (patch 0075): the speaker card (MultiMedia1 -> SLIMBUS_0_RX -> tabla_rx1), every gain at its '
-                                                      'lowest when the card completes, no amplifier event, no voice'))
+                                                      'lowest when the card completes, no voice; the speaker widgets switch the amplifier '
+                                                      'while a stream runs (patch 0089)'))
         else:
             extra.append(('SND_SOC', 'n', 'no ASoC sound card in the release configuration: sound through the codec is a test aid (CONFIG_Q20_AUDIO_PLAY)'))
             extra.append(('Q20_AUDIO_PLAY', 'n', 'playback through the audio DSP belongs to the test configuration only'))
@@ -487,7 +492,8 @@ def check_config(cfg):
         extra.append(('MSM_LPASS_8960', 'n', 'lpass-8960.c restarts the SoC when the audio DSP reports a fault. The DSP BB10 left running is not managed by Linux'))
         if TEST:
             extra.append(('Q20_AUDIO_PROBE', 'y', 'test (patches 0065-0067): board-q20-audio.c. Default q20_audio=off (no read, no write). state reads only; '
-                                                  'probe writes the SLIMbus core clock (only when found off), the PLL4 vote (only when PLL4 is found stopped), '
+                                                  'probe writes the SLIMbus core clock (only when found off), the PLL4 vote (only when PLL4 is found stopped, '
+                                                  'or with the word pll4vote also when it runs on another processor\'s vote, patch 0087), '
                                                   'the SLIMbus manager and PM GPIO 34 (0x171, bank select and bank 1 only)'))
             extra.append(('SLIMBUS', 'y', 'test: the SLIMbus core, for CONFIG_Q20_AUDIO_PROBE'))
             extra.append(('SLIMBUS_MSM_CTRL', 'y', 'test: the MSM SLIMbus manager driver. board-q20-audio.c registers its device only with q20_audio=probe (no BAM resource)'))
@@ -496,6 +502,15 @@ def check_config(cfg):
             extra.append(('Q20_AUDIO_PROBE', 'n', 'finding the codec over SLIMbus belongs to the test configuration only'))
             extra.append(('SLIMBUS', 'n', 'SLIMbus is used by the test configuration only (CONFIG_Q20_AUDIO_PROBE)'))
             extra.append(('WCD9310_CODEC', 'n', 'the codec core driver is used by the test configuration only (CONFIG_Q20_AUDIO_PROBE)'))
+        # Patch 0092: WFI in the idle loop after the SPM check (board-q20-idle.c). Test configuration only until it was
+        # tested on the phone; Q20_NO_WFI stays y in both (the idle loop spins unless q20_idle=wfi passes its check).
+        if TEST:
+            extra.append(('Q20_IDLE', 'y', 'test (patch 0092): board-q20-idle.c. Default q20_idle=spin (nothing read). survey reads the SAW2 registers '
+                                           'of CPU0, CPU1 and L2 and the TLMM registers of GPIO 104 and the direct-connect slots; wfi also lowers the hlt '
+                                           'counter (1 -> 0) when every SPM that could act on a WFI is off or starts at 03 0F and the L2 SPM is off. '
+                                           'No SAW2, TLMM or PMIC write. Retention and power collapse are marked unsupported in pm-data.c'))
+        else:
+            extra.append(('Q20_IDLE', 'n', 'WFI in the idle loop after the SPM check (patch 0092) belongs to the test configuration until it was tested on the phone'))
         if TEST:
             over['INITRAMFS_SOURCE'] = (('re', '^"%s"$' % re.escape(TEST_INITRAMFS)),
                                         'test initramfs (busybox + initramfs/test/init)')
@@ -643,6 +658,10 @@ GPU_FW_NEVER = ['_fw_a225p5_pm4_fw_bin']
 PRESENT_TEST_AIDS = ['q20_in_trace_show', 'q20_in_trace_open']
 # Test aid of the test configuration (fork, CONFIG_Q20_SUSPEND_TEST): the bounded test suspend of board-q20-sleep-test.c.
 PRESENT_TEST_SUSPEND = ['q20_slp_init', 'q20_slp_enter', 'q20_slp_wake']
+
+# Test aid of the test configuration (patch 0092, CONFIG_Q20_IDLE): WFI in the idle loop after the SPM check.
+PRESENT_IDLE = ['q20_idle_setup', 'q20_idle_early', 'q20_idle_late', 'q20_idle_saw_base', 'q20_idle_read_saw', 'q20_idle_judge',
+                'q20_idle_set', 'q20_idle_wfi_off', 'q20_idle_timer_fn', 'q20_idle_proc_show', 'q20_idle_proc_write']
 # Test aid of the test configuration (patches 0065-0067: CONFIG_Q20_AUDIO_PROBE): the codec probe over SLIMbus.
 PRESENT_AUDIO_PROBE = ['q20_au_init', 'q20_au_setup', 'q20_au_slim_clk_enable', 'q20_au_pm_write', 'msm_slim_probe',
                        'wcd9xxx_slim_probe']
@@ -652,7 +671,7 @@ ABSENT_NO_AUDIO_PROBE = r'^(q20_au_.*|msm_slim_(?!ctrl$).*|slim_add_numbered_con
 # Test aid of the test configuration (patches 0073-0077: CONFIG_Q20_AUDIO_PLAY): playback through the DSP BB10 left running.
 PRESENT_AUDIO_PLAY = ['q20_apr_attach', 'q20_apr_kick', 'q20_apr_fifo_put', 'apr_tal_open', 'apr_tal_write', 'q20_snd_probe',
                       'q20_snd_gains_down', 'q20_au_osr_enable', 'q20_au_amp_drive', 'q20_au_amp_store', 'core_get_adsp_version',
-                      'q20_asm_buf_get']
+                      'q20_asm_buf_get', 'q20_core_version_reply', 'q20_au_slim_write', 'q20_au_log_rx']
 # Never in the test configuration either: q6voice.c (voice), dsp_debug.c (writes the DSP's NMI), apr_tal.c (sets up smd.c channels),
 # the PIL loaders of the DSP and lpass-8960.c (restarts the SoC on a DSP fault).
 ABSENT_AUDIO_PLAY = ['voc_start_voice_call', 'voice_apr_register', 'dsp_open', 'dsp_write', 'apr_smd_probe', 'apr_tal_notify',
@@ -958,7 +977,7 @@ def check_vmlinux(elf, cfg):
         else:
             row('WARN', 'GPU microcode', 'none built in (CONFIG_EXTRA_FIRMWARE is empty): the GPU cannot start. A build check, not a kernel for a phone')
         if TEST:
-            for nm in PRESENT_TEST_AIDS + PRESENT_AUDIO_PROBE + PRESENT_AUDIO_PLAY + PRESENT_TEST_SUSPEND:
+            for nm in PRESENT_TEST_AIDS + PRESENT_AUDIO_PROBE + PRESENT_AUDIO_PLAY + PRESENT_TEST_SUSPEND + PRESENT_IDLE:
                 row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else 'missing (not the test configuration)')
             found = [nm for nm in ABSENT_AUDIO_PLAY if nm in names]
             row('OK' if not found else 'FAIL', 'no voice, no DSP NMI, no smd.c APR transport, no DSP loader, no lpass-8960.c, no ADSP RPC, no codec devices',
@@ -972,6 +991,9 @@ def check_vmlinux(elf, cfg):
                 'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
             found = sorted(n for n in names if re.match(ABSENT_NO_AUDIO_PROBE, n))
             row('OK' if not found else 'FAIL', 'codec probe over SLIMbus (board-q20-audio.c, SLIMbus, wcd9xxx)',
+                'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
+            found = sorted(n for n in names if n.startswith('q20_idle_'))
+            row('OK' if not found else 'FAIL', 'WFI after the SPM check (board-q20-idle.c, patch 0092)',
                 'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
     else:
         found = [nm for nm in ABSENT_MINIMAL + ABSENT_NO_DRIVERS if nm in names]
@@ -1311,14 +1333,101 @@ def check_callgraph(elf):
         row('OK' if callers == ['q20_apr_fifo_put'] else 'FAIL', 'FIFO writes of apr_tal_q20.c',
             'memcpy_toio is called by %s (must be q20_apr_fifo_put alone: our half of the apr_audio_svc FIFO, between our head and the DSP\'s tail)'
             % (', '.join(callers) or 'nothing'))
+        # q20_audio=dsp/play judge the DSP by the counted version reply (patch 0081), not by the u32 core_get_adsp_version()
+        # returns (the build id or -ENODEV in one value; the Classic's DSP answers 0xbb000111, which looks negative).
+        rep_fn = [f for f, nm in start.items() if nm == 'q20_core_version_reply']
+        users = sorted(start[f] for f, ts in edges.items() if any(x in ts for x in rep_fn))
+        board = [u for u in users if u.startswith('q20_au_')]
+        row('OK' if board else 'FAIL', 'DSP answer judged by its version reply',
+            'q20_core_version_reply is called by %s (must include the board step of q20_audio=dsp/play)' % (', '.join(users) or 'nothing'))
+        # board-q20-audio.c writes the SLIMbus manager itself through one function (patches 0082, 0084): FRM_WAKEUP = 1, COMP_CFG = 0 with
+        # rebootbus, FRM_INT_EN = 0 and INTF_INT_EN = 0, and the two interrupt clear registers; it refuses the rest.
+        def callers_of(name):
+            fs = [f for f, nm in start.items() if nm == name]
+            return fs, sorted(start[f] for f, ts in edges.items() if any(x in ts for x in fs))
+        sw, users = callers_of('q20_au_slim_write')
+        _q, quiet_users = callers_of('q20_au_slim_quiet')
+        ok_users = bool(sw) and bool(users) and all(re.match(r'^q20_au_(init|slim_quiet)$', u.split('.')[0]) for u in users) \
+            and all(u.split('.')[0] == 'q20_au_init' for u in quiet_users)
+        row('OK' if ok_users else 'FAIL', 'SLIMbus manager writes of board-q20-audio.c',
+            'q20_au_slim_write (FRM_WAKEUP = 1, COMP_CFG = 0 with rebootbus, FRM_INT_EN/INTF_INT_EN = 0, the interrupt clear registers; '
+            'refuses the rest) is called by %s; q20_au_slim_quiet by %s (must be q20_au_init and q20_au_slim_quiet, and q20_au_init)'
+            % (', '.join(users) or 'nothing', ', '.join(quiet_users) or 'nothing'))
+        # slim-msm-ctrl.c (patch 0083): the storm guard of the interrupt handler.
+        row('OK' if 'msm_slim_q20_irq_storm' in elf.by_name else 'FAIL',
+            'SLIMbus interrupt storm guard', 'msm_slim_q20_irq_storm present (the handler masks what it does not service and disables a storming interrupt)')
+        # slim-msm-ctrl.c and board-q20-audio.c (patch 0086): the message log of the word slimlog, read only and rate limited.
+        row('OK' if all(s in elf.by_name for s in ('msm_slim_q20_log', 'msm_slim_q20_clk_state', 'q20_au_clk_read')) else 'FAIL',
+            'SLIMbus message log (slimlog)', 'msm_slim_q20_log, msm_slim_q20_clk_state and q20_au_clk_read present (q20_audio word slimlog: '
+            'every manager message, the timeout dump and the clock state; reads only)')
+        # slim-msm-ctrl.c and board-q20-audio.c (patch 0088): the DSP's satellite served at the address it kept (words adoptsat, satcap).
+        row('OK' if all(s in elf.by_name for s in ('msm_slim_q20_adopt_sat', 'msm_slim_q20_sat_cap')) else 'FAIL',
+            'SLIMbus satellite adoption (adoptsat)', 'msm_slim_q20_adopt_sat and msm_slim_q20_sat_cap present (q20_audio=play words adoptsat, satcap: '
+            'one satellite served at the logical address of its first request; SLIMbus messages only)')
+        # board-q20-audio.c and q20-classic.c (patch 0089): the speaker amplifier pin is written by q20_au_amp_drive alone (output
+        # value only, TLMM row of item 8 or q20_au_pm_write for a PM GPIO), which only q20_au_amp_set calls; the switching
+        # functions are the board's amplifier functions, and the card's hold (q20_audio_amp_dapm) comes from the card alone.
+        _d, drive_users = callers_of('q20_au_amp_drive')
+        _s, set_users = callers_of('q20_au_amp_set')
+        _h, hold_users = callers_of('q20_audio_amp_dapm')
+        ok_amp = [u.split('.')[0] for u in drive_users] == ['q20_au_amp_set'] and bool(set_users) \
+            and all(re.match(r'^(q20_au_amp_[a-z_]+|q20_audio_amp_dapm|q20_au_init)$', u.split('.')[0]) for u in set_users) \
+            and bool(hold_users) and all(u.split('.')[0].startswith('q20_snd_') for u in hold_users)
+        row('OK' if ok_amp else 'FAIL', 'speaker amplifier switching',
+            'q20_au_amp_drive is called by %s (must be q20_au_amp_set alone), q20_au_amp_set by %s (the amplifier functions; q20_au_init holds the inlined q20_au_amp_init, which switches off a pin found on), '
+            'q20_audio_amp_dapm by %s (the card: speaker widget event, back-end prepare/shutdown, removal)'
+            % (', '.join(drive_users) or 'nothing', ', '.join(set_users) or 'nothing', ', '.join(hold_users) or 'nothing'))
+        # msm-pcm-q6.c (patch 0090): the playback copy that takes every frame and the pointer that counts what was played.
+        row('OK' if 'q20_pcm_playback_copy' in elf.by_name else 'FAIL', 'playback copy of the speaker card',
+            'q20_pcm_playback_copy present (every frame copied, buffer lengths kept, the pointer moved by what the DSP played)')
         kick = [f for f, nm in start.items() if nm == 'q20_apr_kick']
         callers = sorted(start[f] for f, ts in edges.items() if any(x in ts for x in kick))
         row('OK' if callers and all(re.match(r'^(q20_apr_.*|apr_tal_write)$', c) for c in callers) else 'FAIL', 'IPC interrupt to the DSP',
             'q20_apr_kick (APCS IPC bit 15 only) is called by %s (must be apr_tal_q20.c alone)' % (', '.join(callers) or 'nothing'))
     check_smc(elf, funcs, func_at, start, edges, prev)
+    check_hlt(start, edges)
     if ANDROID:
         check_initcalls(start, edges, initcalls)
     return set(prev), func_at, start
+
+
+# ---------------------------------------------------------------- 7d. who changes the hlt counter of the idle loop
+
+# The idle loop executes WFI only while the hlt counter (arch/arm/kernel/process.c) is 0; CONFIG_Q20_NO_WFI makes it 1 in
+# q20_init_early(). caller -> reason. "hlt" on the command line sets it at parse time (hlt_setup, no call).
+HLT_CALLERS_OK = {
+    'disable_hlt': {
+        'q20_init_early': 'CONFIG_Q20_NO_WFI: the idle loop spins (board-q20.c)',
+        'set_nohalt': 'debugfs file nohlt (mach-msm/nohlt.c, CONFIG_DEBUG_FS, root only, debugfs must be mounted): writing 1',
+    },
+    'enable_hlt': {
+        'set_nohalt': 'debugfs file nohlt (mach-msm/nohlt.c): writing 0 lets the idle loop execute WFI without any check of the SPMs',
+    },
+}
+# Test profile only (patch 0092, board-q20-idle.c): q20_idle_wfi_on() is inlined into q20_idle_set().
+HLT_CALLERS_OK_TEST = {
+    'disable_hlt': {'q20_idle_wfi_off': 'test (patch 0092): echo spin, or a CPU that missed an IPI round; only after this file lowered it'},
+    'enable_hlt': {'q20_idle_set': 'test (patch 0092): only after q20_idle_judge() passed on SAW2 values read just before, and only from 1 to 0',
+                   'q20_idle_wfi_on': 'test (patch 0092): called by q20_idle_set() alone, after q20_idle_judge() passed; only from 1 to 0'},
+}
+
+
+def check_hlt(start, edges):
+    section('7d. Callers of enable_hlt() and disable_hlt() (vmlinux)')
+    for callee in ('disable_hlt', 'enable_hlt'):
+        tgt = [f for f, nm in start.items() if nm == callee]
+        if not tgt:
+            row('FAIL', callee, 'not found (the detection does not work)')
+            continue
+        ok = dict(HLT_CALLERS_OK[callee])
+        if TEST:
+            ok.update(HLT_CALLERS_OK_TEST[callee])
+        callers = sorted(start[f] for f, ts in edges.items() if any(t in ts for t in tgt))
+        for c in callers:
+            why = ok.get(c.split('.')[0])
+            row('note' if why else 'FAIL', '%s <- %s' % (callee, c), why or 'caller not reviewed')
+        if not callers:
+            row('note', callee, 'no caller')
 
 
 # ---------------------------------------------------------------- 7c. initcalls that need what the board does not register
@@ -2429,8 +2538,13 @@ AUDIO_CALL_OK = {
     ('__arm_ioremap', 'msm_slim_probe'): ('8 KiB of the SLIMbus manager 0x28080000 (slimbus_physical of q20_au_slim_resources, line 2038). The BAM '
                                           'ioremap (line 2044) and the slew register ioremap of the inlined msm_slim_prg_slew (line 1964) are not '
                                           'reached: the board gives neither resource'),
-    ('__arm_ioremap', 'q20_au_log_manager'): ('4 KiB of the SLIMbus manager 0x28080000, read only (nine configuration and status words), only while '
-                                              'LCC_SLIMBUS_STATUS bit 0 shows the core clock running, unmapped at once'),
+    ('__arm_ioremap', 'q20_au_log_manager'): ('4 KiB of the SLIMbus manager 0x28080000, read only (configuration, status and interrupt status words), '
+                                              'only while LCC_SLIMBUS_STATUS bit 0 shows the core clock running, unmapped at once'),
+    ('__arm_ioremap', 'q20_au_log_rx'): ('(patch 0082) 4 KiB of the SLIMbus manager 0x28080000, read only: MGR_INT_STAT and, when it shows a received '
+                                         'message waiting, the ten MGR_RX_MSG words (reading does not consume it). Only while the core clock runs'),
+    ('__arm_ioremap', 'q20_au_slim_write'): ('(patch 0082) 4 KiB of the SLIMbus manager 0x28080000 for one write: FRM_WAKEUP (0x41C) = 1 (the framer out of '
+                                             'clock pause, as msm_clk_pause_wakeup), or COMP_CFG (0x000) = 0 with the word rebootbus only; every other '
+                                             'register or value is refused. Only with q20_audio=probe or play and while the core clock runs'),
     ('gpio_request', 'wcd9xxx_reset'): _AU_RESET_WHY,
     ('gpio_direction_output', 'wcd9xxx_reset'): _AU_RESET_WHY,
     ('regulator_set_voltage', 'wcd9xxx_enable_supplies'): _AU_SUPPLY_WHY,
@@ -2477,10 +2591,18 @@ AUDIO_IOMAP_OK = [
      'test (patch 0066): BB_PLL_ENA_SC0 bit 4 (the applications vote for PLL4), set only when PLL4 was found not running and its L/M/N give its '
      'plan, cleared again if PLL4 does not start. Nothing else of the global clock controller is written'),
     ('TLMM', r'^q20_au_(log_pins|init)$', 'test (patch 0066), read only: GPIO_CFG and GPIO_IN_OUT of TLMM 59-62 and the SLIMbus pad slew register (0x207C)'),
+    ('LPASS_CLK_CTL', r'^q20_au_(log_rx|slim_write)$', 'test (patch 0082), read only: LCC_SLIMBUS_STATUS (is the core clock running before the manager is touched)'),
     # Patches 0073-0077
     ('CLK_CTL', r'^q20_au_pll4_on$',
      'test (patch 0076): BB_PLL_ENA_SC0 bit 4 (the applications vote for PLL4), set only when PLL4 was found not running and its L/M/N give its '
-     'plan, cleared again if PLL4 does not start (the code of patch 0066, moved). Nothing else of the global clock controller is written'),
+     'plan, cleared again if PLL4 does not start (the code of patch 0066, moved); with the q20_audio word pll4vote (patch 0087) also set when '
+     'PLL4 was found running on another processor\'s vote, and then read back. Never cleared after PLL4 ran. Nothing else of the global clock '
+     'controller is written'),
+    # Patch 0086
+    ('LPASS_CLK_CTL', r'^q20_au_clk_read$',
+     'test (patch 0086), q20_audio word slimlog only (called through msm_slim_q20_clk_state by slim-msm-ctrl.c), read only: PLL4 MODE and '
+     'STATUS, the SLIMbus core clock NS and STATUS'),
+    ('CLK_CTL', r'^q20_au_clk_read$', 'test (patch 0086), q20_audio word slimlog only, read only: BB_PLL_ENA_SC0 (the applications vote for PLL4)'),
     ('LPASS_CLK_CTL', r'^q20_au_pll4_on$', 'test (patch 0076), read only: PLL4 L, M, N and STATUS'),
     ('LPASS_CLK_CTL', r'^q20_au_osr_enable$',
      'test (patch 0076), q20_audio=play: reads the codec speaker clock NS, MD, STATUS and PLL4 L; writes only LCC_CODEC_I2S_SPKR_NS bit 21 (the OSR '
@@ -2514,6 +2636,39 @@ CAMERA_IOMAP_OK = [
 def apply_camera_notes():
     """Test profile: I/O map entries of the read-only camera state."""
     IOMAP_OK_ANDROID.extend(CAMERA_IOMAP_OK)
+
+
+# Test profile only (patch 0092, CONFIG_Q20_IDLE): the proc file, the IPI round timer, the IPI handler and the GPIO sampler of
+# board-q20-idle.c are called through function pointers; they are made roots by name so that items 7 and 8 see what they reach.
+IDLE_ROOTS = r'|q20_idle_.*'
+IDLE_IOMAP_OK = [
+    ('SAW0', r'^q20_idle_saw_base$', 'test (patch 0092), only with q20_idle=survey or wfi: returns the static mapping of the SAW2 of CPU0 (0x02089000). '
+                                     'q20_idle_read_saw() loads ID to PMIC_DATA_1 (+0x04-+0x2C, SPM_CTL at +0x20) and the 32 words of sequence memory '
+                                     '(+0x80-+0xFC). No store: the SPM is left as BB10 left it'),
+    ('SAW1', r'^q20_idle_saw_base$', 'test (patch 0092): the same for the SAW2 of CPU1 (0x02099000), read only'),
+    ('SAW_L2', r'^q20_idle_saw_base$', 'test (patch 0092): the same for the SAW2 of the L2 (0x02012000), read only. Linux reads this block for the '
+                                       'first time on this board here, at early_initcall with q20_idle=survey or wfi (an abort is a panic at boot and a '
+                                       'watchdog restart into BB10)'),
+    ('TLMM', r'^q20_idle_.*$', 'test (patch 0092), only with q20_idle=survey or wfi, read only: GPIO_CFG, GPIO_IN_OUT, GPIO_INTR_CFG, GPIO_INTR_STATUS '
+                               'and GPIO_INTR_CFG_SU of GPIO 104 (or the GPIO given to "echo gpio n", GPIO_IN_OUT and GPIO_INTR_STATUS only) and the ten '
+                               'DIR_CONN_INTR_CFG_SU slots (+0x700-+0x724)'),
+]
+# The reasons of item 7 that say the idle path is never taken: in the test profile it is taken after q20_idle=wfi or echo wfi.
+_IDLE_PC_WHY = (' [test (patch 0092): with q20_idle=wfi the idle path runs. board-q20-idle.c marks retention and both power collapse modes '
+                'unsupported (idle_supported = suspend_supported = 0) for every CPU at early_initcall, so msm_pm_idle_prepare() never allows them]')
+
+
+def apply_idle_notes():
+    """Test profile: roots and I/O map entries of board-q20-idle.c."""
+    global CG_ROOTS_ANDROID
+    assert CG_ROOTS_ANDROID.pattern.endswith(')$')
+    CG_ROOTS_ANDROID = re.compile(CG_ROOTS_ANDROID.pattern[:-2] + IDLE_ROOTS + ')$')
+    IOMAP_OK_ANDROID.extend(IDLE_IOMAP_OK)
+    for key in (('msm_pm_power_collapse', 'msm_pm_idle_enter'), ('msm_pm_spm_power_collapse', 'msm_pm_idle_enter'),
+                ('msm_pm_retention', 'msm_pm_idle_enter')):
+        if key not in CALL_OK:
+            raise SystemExit('IDLE: no such entry %r' % (key,))
+        CALL_OK[key] += _IDLE_PC_WHY
 
 
 def apply_audio_notes():
@@ -2579,6 +2734,7 @@ def main():
     if TEST:
         apply_audio_notes()
         apply_camera_notes()
+        apply_idle_notes()
     arg = args[0] if args else ('q20_android_test_defconfig' if TEST else
                                 'q20_android_defconfig' if ANDROID else 'q20_defconfig')
     if arg in ('-h', '--help'):
