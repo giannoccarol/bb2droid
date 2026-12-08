@@ -18,3 +18,8 @@
 # it applies unchanged to the 18.1 project (checked with git apply --check). Needed only for
 # images built with Q20_AUDIO_HAL=caf. To undo: git -C hardware/qcom-caf/msm8960/audio reset --hard q20-base
 required | hardware/qcom-caf/msm8960/audio | patch | (own) | hardware_qcom-caf_msm8960_audio-q20-voice-call-switch.patch | hal: msm8960: build switch that leaves voice calls out
+# SystemUI. The Classic has no navigation bar, so nothing creates the assist manager at startup,
+# and its first user was a background task of the status bar: its Handler found no Looper there
+# and SystemUI stopped whenever a Quick Settings tile opened an activity (seen on a phone,
+# 2026-12-08). The patch creates it on the main thread in StatusBar.start().
+required | frameworks/base | patch | (own) | frameworks_base-q20-assist-manager-on-the-main-thread.patch | SystemUI: create the assist manager on the main thread
