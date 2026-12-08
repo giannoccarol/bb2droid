@@ -9,7 +9,8 @@ PM8922) and the keypad backlight block. Run once with the LED dark and once whil
 or blinks it, the registers that change with the LED are its controls. That confirms, or rules
 out, the registers the kernel's `q20_led=` switch (`CONFIG_Q20_LED`,
 [`kernel/msm8960`](../../kernel/msm8960/README.md)) writes, before anything is written. Nothing
-in the handoff or in Android depends on it.
+in the handoff or in Android depends on it. [docs/hardware/notification-led.md](../../docs/hardware/notification-led.md)
+has the evidence and the whole test on the phone.
 
 | File | Purpose |
 |---|---|

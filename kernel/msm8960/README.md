@@ -94,6 +94,9 @@ unless the command line asks for it, and the boot configurations do not:
 | `probe` | read only: the PMIC model, `0x12D`, `0x12E` and the LPG registers (`0x130`-`0x147`, only the bank BB10 left selected) are logged as `q20: led:` lines; `/sys/devices/platform/q20-led/regs` (root) reads them again |
 | `on[,cntl1\|,cntl2]` | `probe`, then LED class devices `red`, `green` and `blue` and the `lock`, `grpfreq`, `grppwm` and `blink` attributes `lights.msm8960` writes. The only PMIC writes are bits 2:0 of `0x12D` and `0x12E` (`cntl1` or `cntl2`: only that one); colours are on or off, blinking is done in software |
 
+[docs/hardware/notification-led.md](../../docs/hardware/notification-led.md) has the evidence,
+the read-only probe for BB10 and the test steps on the phone.
+
 A defconfig of the base tree (for example `blue_mint_defconfig`) builds the
 unpatched base commit, which is useful for checking the toolchain.
 
