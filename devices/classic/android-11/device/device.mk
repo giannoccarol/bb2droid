@@ -463,9 +463,10 @@ PRODUCT_COPY_FILES += \
     frameworks/av/media/libstagefright/data/media_codecs_google_audio.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_codecs_google_audio.xml \
     frameworks/av/media/libstagefright/data/media_codecs_google_video_le.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_codecs_google_video_le.xml \
     $(LOCAL_PATH)/configs/media_codecs.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_codecs.xml
+# The OMX service itself is declared in manifest.xml even with no vendor OMX codec: on Android 11
+#   MediaCodecList fails as a whole when IOmxStore is missing.
 # To enable hardware codecs ([flo][htc]): libOmxVdec libOmxVenc libOmxCore libstagefrighthw
-#   libc2dcolorconvert, the android.hardware.media.omx manifest entry, debug.stagefright.ccodec=0
-#   and the VIDC firmware in /vendor/firmware.
+#   libc2dcolorconvert, debug.stagefright.ccodec=0 and the VIDC firmware in /vendor/firmware.
 # Reference trees needed extra seccomp policy on 3.4: [flo] seccomp_policy/mediaextractor.policy,
 #   [klte] seccomp/mediacodec.policy. Take them if a media process dies with SIGSYS.
 

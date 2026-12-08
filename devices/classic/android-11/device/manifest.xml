@@ -33,6 +33,25 @@
             <instance>default</instance>
         </interface>
     </hal>
+    <!-- media.omx: base_vendor.mk always includes android.hardware.media.omx@1.0-service, which installs no
+         fragment either. Without a declaration IOmxStore::getService() returns null at once (the manifest is
+         enforced), and on Android 11 one failed builder fails the whole MediaCodecList: every app that asked
+         for the codec list stopped in JavaMediaCodecListWrapper (the stock browser through WebView). No vendor
+         OMX codec is installed: the store lists no nodes and the Codec2 software codecs of the swcodec APEX
+         carry the list. -->
+    <hal format="hidl">
+        <name>android.hardware.media.omx</name>
+        <transport>hwbinder</transport>
+        <version>1.0</version>
+        <interface>
+            <name>IOmx</name>
+            <instance>default</instance>
+        </interface>
+        <interface>
+            <name>IOmxStore</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
     <hal format="hidl">
         <name>android.hardware.audio</name>
         <transport>hwbinder</transport>
