@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
 Date: Tue, 8 Dec 2026 19:38:50 +0100
-Subject: [PATCH] usb: gadget: f_mtp: real interface numbers in the compatible
- ID descriptor
+Subject: [PATCH 93/98] usb: gadget: f_mtp: real interface numbers in the
+ compatible ID descriptor
 
 The Microsoft extended compatible ID descriptor that f_mtp returns
 lists one section per function and gives the n-th function interface n,

@@ -266,8 +266,7 @@ a reset in any of them brings BB10 back.
 
 ## 7. What this branch implemented
 
-- Kernel patches 0085 and 0086 (to be renumbered when merged after other branches that also
-  start at 0085): `CONFIG_Q20_CAMERA_PROBE`, `arch/arm/mach-msm/board-q20-camera.c`, in
+- Kernel patches 0097 and 0098: `CONFIG_Q20_CAMERA_PROBE`, `arch/arm/mach-msm/board-q20-camera.c`, in
   `q20_android_test_defconfig` only. With `q20_camera=state` on the command line it logs,
   once at boot and on every read of `/proc/q20_camera` (root only):
   - TLMM 1, 3, 4, 5, 20, 21, 22, 25, 36, 37, 78 and 91: function, pull, drive, output enable,

@@ -20,7 +20,7 @@
 # What "state" prints, each item as one line "THERMALPROBE <what> ...":
 #   - the q20_thermal=, q20_tsens_cal= and q20_batt= words of the command line;
 #   - the kernel's "q20: thermal" lines (TSENS as found, the QFPROM bytes, the check's verdict);
-#   - /sys/devices/platform/q20-batt/tsens_calibration (patch 0085): fuse, cmdline or estimate;
+#   - /sys/devices/platform/q20-batt/tsens_calibration (patch 0089): fuse, cmdline or estimate;
 #   - the tsens, thermal and tsens-cal lines of /proc/q20_batt (root);
 #   - every thermal zone: type and temp (degrees C on this kernel, as msm8960_tsens.c reports).
 #
@@ -54,7 +54,7 @@ state() {
     if [ -r "$CAL" ]; then
         say "calibration $(cat "$CAL")"
     else
-        say "calibration unknown: no $CAL (q20_thermal off, or a kernel without patch 0085)"
+        say "calibration unknown: no $CAL (q20_thermal off, or a kernel without patch 0089)"
     fi
     if [ -r $P/q20_batt ]; then
         grep -E '^(tsens|thermal:|tsens-cal:|tsens-fuse-now:)' $P/q20_batt | sed 's/^/THERMALPROBE proc /'

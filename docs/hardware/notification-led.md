@@ -73,7 +73,7 @@ to rule it out.
 
 | Part | Where |
 |---|---|
-| Kernel driver, `q20_led=off\|probe\|on[,cntl1\|,cntl2]` | patch 0085 (`arch/arm/mach-msm/board-q20-led.c`), `CONFIG_Q20_LED` in both Android configurations: patch 0086. The numbers change when the branch is merged |
+| Kernel driver, `q20_led=off\|probe\|on[,cntl1\|,cntl2]` | patch 0094 (`arch/arm/mach-msm/board-q20-led.c`), `CONFIG_Q20_LED` in both Android configurations: patch 0095 |
 | Switch known to `make-atags.py`, option recommended by `check-android-config.py`, the file's functions made call-graph roots in `check-image.py` | `kernel/msm8960/` |
 | Read-only BB10 probe and its host test | [tools/led-probe](../../tools/led-probe/README.md) |
 | `init.classic.rc`: the four blink attributes to the system user; SELinux label `sysfs_leds` for `/sys/devices/platform/q20-led`; `config_deviceLightCapabilities` 9 | both device trees (`devices/classic/android-11/device`, `devices/classic/android/device`) |

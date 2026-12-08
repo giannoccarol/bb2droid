@@ -143,10 +143,10 @@ port has another name (`tools/serial` expects `cu.usbmodemQ20TEST1`).
 - **adbd holds the gadget.** While adb is in the function list the kernel keeps the whole gadget
   disconnected until adbd has written its descriptors, and disconnects it when adbd stops. In mode 3
   the serial shell goes with it. Mode 2 is unchanged for bring-up where adbd may not run.
-- **Patch 0085 changes generic code** (`android.c`): adbd's descriptor write now fails with `ENODEV`
+- **Patch 0092 changes generic code** (`android.c`): adbd's descriptor write now fails with `ENODEV`
   while adb is not in the list. adbd retries every second (`usb_ffs.cpp`), which is the intended path;
   a different adbd that gave up would stay without USB.
-- **Patch 0086** changes the MTP compatible ID descriptor only when a function before MTP has other
+- **Patch 0093** changes the MTP compatible ID descriptor only when a function before MTP has other
   than one interface, which none of the mode 0 compositions has. Windows caches MS OS descriptor
   support per VID:PID:bcdDevice; a computer that saw the old descriptor under `1D6B:0104` may need the
   device removed in Device Manager (guess).
@@ -159,8 +159,8 @@ port has another name (`tools/serial` expects `cu.usbmodemQ20TEST1`).
 
 ## What this branch implemented
 
-- Kernel patch 0085: the FunctionFS callbacks of the android gadget without a device (item 4).
-- Kernel patch 0086: real interface numbers in `f_mtp`'s compatible ID descriptor (item 5).
+- Kernel patch 0092: the FunctionFS callbacks of the android gadget without a device (item 4).
+- Kernel patch 0093: real interface numbers in `f_mtp`'s compatible ID descriptor (item 5).
 - `init.classic.usb.rc` (both trees): the strings in `on init`; rules for ptp, ptp,adb, midi and
   midi,adb; the device class in every mode 0 rule; mode 3 (`androidboot.q20.usb=acm-first`) with the
   shell restarted when it ends. Mode 2 is unchanged apart from the strings.
@@ -171,7 +171,7 @@ port has another name (`tools/serial` expects `cu.usbmodemQ20TEST1`).
 ## Phone test
 
 Needed: a `dev` Android 11 image for the internal storage built from this branch, the
-`q20_android_test_defconfig` kernel with patches up to 0086 (the kernel of the eMMC boots so far), the
+`q20_android_test_defconfig` kernel with patches up to 0093, the
 eMMC ramdisk made with `android/ramdisk/mk-q20-ramdisk.py` (`--emmc-init`, `--emmc-map`), and the boot
 started with `tools/host-run/handoff.sh` as on 2026-12-08. A Linux computer with `adb`, `lsusb`,
 `screen`, `udevadm` and `mtp-detect` (libmtp); for the Windows part, Windows 10 or 11 with the Android
@@ -227,7 +227,7 @@ outside the repository:
 6. Developer options, switch USB debugging off. Success: the phone does not restart, `functions` is
    `acm,mtp` (No data transfer with adb off is MTP with the data locked) and `adb devices` is empty.
    Switch it on again: `adb devices` shows the phone within a few seconds. A restart into BB10 here
-   means patch 0085 is missing or not enough: read the RAM console.
+   means patch 0092 is missing or not enough: read the RAM console.
 7. Restart Android from the power menu.
 
 ### C. Normal mode with authorisation (Linux), the case of a `standard` image
@@ -265,7 +265,7 @@ Repeat C (plain ramdisk, `default-emmc.json`) with the phone on the Windows comp
    Device (COM<n>)"; PuTTY, Serial, `COM<n>`, 115200, gives the root shell. Note `n`, restart, boot
    again: success is the same `n`.
 4. Mode 3 (the `acm-first` copy): another COM number, the same after each change in the USB settings;
-   with File transfer, "Classic" also shows under Portable Devices (this needs patch 0086). adb in
+   with File transfer, "Classic" also shows under Portable Devices (this needs patch 0093). adb in
    mode 3 needs a driver chosen by hand on Windows and is not part of the test.
 
 Report for each step: success or failure, the lines that differ from the expected ones (no serial

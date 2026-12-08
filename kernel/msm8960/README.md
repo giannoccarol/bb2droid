@@ -140,7 +140,7 @@ has the analysis and the phone test.
 
 ### Notification LED (both Android configurations)
 
-`CONFIG_Q20_LED` (`arch/arm/mach-msm/board-q20-led.c`, fork, patches 0085 and 0086) drives the
+`CONFIG_Q20_LED` (`arch/arm/mach-msm/board-q20-led.c`, fork, patches 0094 and 0095) drives the
 RGB notification LED through the PM8922's RGB driver. The register addresses and bits are
 taken from `leds-pm8xxx.c` and are **not yet confirmed on a phone**, so the file does nothing
 unless the command line asks for it, and the boot configurations do not:
@@ -156,7 +156,7 @@ the read-only probe for BB10 and the test steps on the phone.
 
 ### Camera and flash state (test configuration, not run on a phone yet)
 
-`CONFIG_Q20_CAMERA_PROBE` (`arch/arm/mach-msm/board-q20-camera.c`, patches 0085-0086) is the first
+`CONFIG_Q20_CAMERA_PROBE` (`arch/arm/mach-msm/board-q20-camera.c`, patches 0097-0098) is the first
 step of issue #43 on the Linux side: it shows what BB10 left of the two cameras and the flash at
 the handoff. It registers no camera, I2C bus or regulator and writes nothing.
 
@@ -334,7 +334,7 @@ None of these needs the phone.
 | `python3 patch-crumb-addr.py selftest` | finding and rewriting the address block on synthetic images, and every refusal |
 | `python3 check-android-config.py [--test] [out name]` | a built `kernel.config`/`System.map` has what Android 12L and the Classic's hardware require, the parts that must stay off (eMMC host, PMIC core and charger, download-mode cookie, …) are off, and the test aids are off. Written for `q20_android_defconfig` (the default); `--test` (default `q20_android_test_defconfig`) lists the test aids instead of failing on them |
 | `python3 check-image.py [--android [--test]] [out name]` | static safety check of a built kernel before it goes on a phone: forbidden symbols and addresses are unreferenced, the breadcrumb and RAM-console addresses stay inside their window, the breadcrumb machine code writes nowhere else (emulated), and every sensitive call reachable from the board code is on a reviewed list. No option for `q20_defconfig`, `--android` for `q20_android_defconfig`, `--android --test` for `q20_android_test_defconfig` |
-| `python3 tsens-cal-test.py` | the TSENS calibration arithmetic and check of patch 0085 (`board-q20-tsens-cal.c`, compiled with the host's cc), the SoC thresholds it must keep reachable, and that the QFPROM read only reads; needs a host C compiler |
+| `python3 tsens-cal-test.py` | the TSENS calibration arithmetic and check of patch 0089 (`board-q20-tsens-cal.c`, compiled with the host's cc), the SoC thresholds it must keep reachable, and that the QFPROM read only reads; needs a host C compiler |
 | `python3 tz-proto-test.py` | the data formats of the TrustZone watchdog pet driver agree with the payload and the loader (`bb10/payload`, `bb10/loader`); needs a host C compiler |
 | `python3 chg-policy-test.py` | the decisions of `q20_chg=limit` (`mach/q20_chg_policy.h`, taken from the series): its limits against `devices/classic/hardware/charge-limits.tsv`, the register encodings, the write gate, the bands with their hysteresis, the stops on failed reads, and 300000 made-up polls in which charging is never allowed above what BB10 left or outside 6-53 C; also that `board-q20-batt.c` routes the writes through the gate. Needs a host C compiler |
 | `python3 smp-entry-test.py [out dir]` | the second core's entry code of a built Android-configuration kernel (default `out/q20_android_defconfig`), run under the Unicorn emulator (needs the `unicorn` Python package) |

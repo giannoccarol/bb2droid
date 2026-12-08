@@ -42,7 +42,7 @@ lists the exact steps.
 | Kernel, configuration | `CONFIG_MSM_SMD=y` with the default-on clients `MSM_SMD_PKT` (`/dev/smdcntlN` on `DATAn_CNTL`), `MSM_SMD_TTY`, `MSM_SMD_QMI`, `MSM_SMD_NMEA`, `MSM_RMNET` (rmnet over SMD) and `DIAG_CHAR`. Off: the IPC router (`MSM_IPC_ROUTER`), `MSM_BAM_DMUX`, subsystem restart (`MSM_SUBSYSTEM_RESTART`), the modem loader (`MSM_PIL_MODEM`), `MSM_MODEM_8960`, `MSM_RPM_SMD` | `kernel.config` of the three Q20 configurations; `check-image.py` keeps restart and loader off |
 | Kernel, board | `smd.c` is compiled but never set up: the board registers no `msm_smd` device. Setting it up would run `smsm_init()`, which writes 0 into the applications processor's SMSM state word (the word the modem watches), then allocate every channel of every edge. So every SMD client above stays unbound and fails its open | `arch/arm/mach-msm/board-q20.c`, `smd.c` (`msm_smd_probe`, `smsm_init`) |
 | Kernel, one adopted channel | Patch 0074 (`qdsp6v2/apr_tal_q20.c`) adopts one channel BB10 left open, `apr_audio_svc` to the audio DSP: it finds it in the channel table, checks that both halves are `OPENED`, drops what the DSP wrote for QNX, and then writes only that channel's FIFO, the indexes and flags `smd.c` writes for an open channel, and one interrupt bit. It never writes SMSM or the SMEM heap. This is the model for any modem channel | `apr_tal_q20.c`, [kernel/msm8960/README.md](../../kernel/msm8960/README.md) |
-| Kernel, this branch | Patch 0085 switches off `CONFIG_MSM_RESET_MODEM` (`/dev/reset_modem`, a modem reset from user space through SMSM or proc_comm; inert today, live as soon as SMSM is set up) | [below](#what-this-branch-implemented) |
+| Kernel, this branch | Patch 0096 switches off `CONFIG_MSM_RESET_MODEM` (`/dev/reset_modem`, a modem reset from user space through SMSM or proc_comm; inert today, live as soon as SMSM is set up) | [below](#what-this-branch-implemented) |
 | Read-only probe | [tools/modem-probe](../../tools/modem-probe/README.md) reads SMEM, the SMSM words, the SMD channel table and both half-channel headers on BB10 and after the handoff, and gives a verdict (alive, crashed, stopped, silent). On BB10 without a SIM no watched value changed in 36 minutes ([docs/status.md](../status.md)); the decoded files of that run are not in the repository, so the channel list it saw is not known here. This branch adds `--headers` and `decode.py inventory` | upstream commit 8ad123c |
 | Upstream, not merged into the fork yet | tools/modem-sim (upstream ce4a40c): `bb10-sim-status.sh` reads BB10's radio status objects (SIM, registration, signal, data), identifiers masked; `qmi-query channels` lists the state of BB10's QMUX channels read-only; `qmi-query query` sends six fixed status questions on a QMUX channel (a write; only with the maintainer's approval), against a simulated modem in its host test | [upstream tree](https://github.com/meowingwhitey/bb2droid/tree/main/tools/modem-sim) |
 | GPS branch (`hw/gps`) | tools/gnss-probe reads tools/modem-probe snapshots taken with BB10's location on and off to find the location channel; docs/hardware/gps.md is the GPS study. GPS needs the modem link this study describes | branch `hw/gps` |
@@ -112,7 +112,7 @@ reasoning; no measurement after the handoff yet).**
   due, and none must be started: the restart handshake is a write of `SMSM_RESET` into the
   applications word (`smsm_irq_handler`, `smsm_reset_modem` in `smd.c`).
 - Restart paths in the kernel are off and must stay off: subsystem restart, the modem loader
-  (PIL), `modem-8960.c`, and since patch 0085 `/dev/reset_modem`. `smd.c` must stay unset-up:
+  (PIL), `modem-8960.c`, and since patch 0096 `/dev/reset_modem`. `smd.c` must stay unset-up:
   `smsm_init()` alone clears the applications word, which a modem watching it could take for a
   crash of the applications processor (guess; Qualcomm's modem-side handling is not public).
 - Consequences while Linux runs (inferred):
@@ -241,7 +241,7 @@ These bind every tool and patch for this item:
 1. Never write NV items or the EFS, and never anything that persists in the modem (calibration,
    IMEI, profiles, preferences).
 2. Never reset, restart, reload or shut down the modem: no SMSM reset, no subsystem restart, no
-   PIL, no `/dev/reset_modem` (patch 0085), no `MSS_RESET` write.
+   PIL, no `/dev/reset_modem` (patch 0096), no `MSS_RESET` write.
 3. Until a step is approved for writing, nothing is sent to the modem; in this branch, nothing at
    all: read-only probes only.
 4. `smd.c` stays unset-up and SMSM unwritten; a channel is adopted the way patch 0074 adopts one,
@@ -268,7 +268,7 @@ These bind every tool and patch for this item:
   name, its states, which side wrote or read on BB10, across the handoff and after it, the
   channels QNX left open, bytes waiting unread, and a summary of the framing evidence. It reads
   the same JSON files as `compare`; the GNSS probe of the GPS branch reads them too, unchanged.
-- **Patch 0085**: `CONFIG_MSM_RESET_MODEM` off in the three configurations, kept off by
+- **Patch 0096**: `CONFIG_MSM_RESET_MODEM` off in the three configurations, kept off by
   `check-image.py` and `check-android-config.py`.
 
 Host tests: the modem-probe host test gains QMUX and IPC router packets that wrap around the end

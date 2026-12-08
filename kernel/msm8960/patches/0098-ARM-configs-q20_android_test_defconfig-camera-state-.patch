@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
 Date: Tue, 8 Dec 2026 19:38:37 +0100
-Subject: [PATCH] ARM: configs: q20_android_test_defconfig: camera state
+Subject: [PATCH 98/98] ARM: configs: q20_android_test_defconfig: camera state
  read-out
 
 Q20_CAMERA_PROBE in the test configuration only.  It reads nothing
@@ -11,12 +11,13 @@ without q20_camera=state on the command line and never writes.
  1 file changed, 1 insertion(+)
 
 diff --git a/arch/arm/configs/q20_android_test_defconfig b/arch/arm/configs/q20_android_test_defconfig
-index 82bc7a9c..9f31166e 100644
+index dbae6e51..f2224e59 100644
 --- a/arch/arm/configs/q20_android_test_defconfig
 +++ b/arch/arm/configs/q20_android_test_defconfig
-@@ -447,4 +447,5 @@ CONFIG_SLIMBUS_MSM_CTRL=y
+@@ -451,5 +451,6 @@ CONFIG_SLIMBUS_MSM_CTRL=y
  CONFIG_WCD9310_CODEC=y
  CONFIG_Q20_AUDIO_PROBE=y
  CONFIG_Q20_AUDIO_PLAY=y
 +CONFIG_Q20_CAMERA_PROBE=y
  CONFIG_SND_SOC_Q20_CLASSIC=y
+ CONFIG_Q20_CHG_SIM=y

@@ -23,6 +23,15 @@ are in UTC.
   (`login_user`, `root_helper` in the file `config`), for phones rooted with Development Mode and
   a helper such as `/base/bin/__root` instead of a root SSH key. `status` has run on a phone
   this way; an installation has not.
+- Fork: groundwork for the roadmap items of FORK.md, one study per item in `docs/hardware/` and
+  what could be written without a phone: charge control `q20_chg=limit` and `chg=stop` (kernel
+  0085-0088), a checked TSENS calibration (0089) and an optional Thermal HAL, a bounded test
+  suspend in the test configuration (0090-0091), USB fixes for adb and MTP (0092-0093), the
+  notification LED driver, off unless `q20_led=` (0094-0095), no `/dev/reset_modem` (0096), a
+  read-only camera and flash state report in the test configuration (0097-0098), swipe lock in
+  dev images, and read-only probes (`tools/charge-probe`, `thermal-probe`, `led-probe`,
+  `gnss-probe`, `audio-probe`, `modem-probe`). Built and host-tested; none of it has run on a
+  phone yet.
 - Fork: the boot chooser exports the TrustZone watchdog state at the pet itself, tried again each
   second for a few seconds, instead of after a status call: on a phone a late check had cost a
   whole period of 480 s. From `go` to the switch now takes about two and a half minutes there

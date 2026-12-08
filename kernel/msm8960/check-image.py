@@ -346,7 +346,7 @@ CONFIG_RULES = [
     ('FB', 'n', 'MDP and the panel are left alone'),
     ('MSM_SUBSYSTEM_RESTART', 'n', 'modem and LPASS restart'),
     ('MSM_PIL_MODEM', 'n', ''),
-    ('MSM_RESET_MODEM', 'n', '/dev/reset_modem: a modem reset from user space (patch 0085)'),
+    ('MSM_RESET_MODEM', 'n', '/dev/reset_modem: a modem reset from user space (patch 0096)'),
     ('MSM_PIL_QDSP6V4', 'n', ''),
     ('MSM_PIL_RIVA', 'n', ''),
     ('MSM_RPM_SMD', 'n', ''),
@@ -617,7 +617,7 @@ PRESENT_DRIVERS = ['q20_secondary_entry', 'q20_smp_boot', 'q20_smp_release', 'q2
                    # patch 0050: gauge, charger state, TSENS, thermal protection
                    'q20b_init', 'q20b_setup', 'q20t_setup', 'q20c_setup', 'q20b_work_fn', 'q20t_work_fn', 'q20t_read', 'q20g_read',
                    'q20b_pm_wr', 'q20c_masked_write', 'q20a_convert', 'q20b_gsbi3_resources', 'q20_pmic_irq_blk_lock',
-                   # patch 0085: TSENS calibration check (global, so not renamed by a clone)
+                   # patch 0089: TSENS calibration check (global, so not renamed by a clone)
                    'q20_tsens_cal_check',
                    # patch 0051: SDC3 BAM
                    'q20_sd_late', 'q20_sps_device', 'q20_sdc3_pio_device',
@@ -678,7 +678,7 @@ ABSENT_NO_DRIVERS = ['q20_secondary_entry', 'q20_smp_boot', 'q20_smp_release',
                      'q20_gpu_rate_decide', 'q20_gpu_mhz_setup',
                      'q20b_init', 'q20b_setup', 'q20t_setup', 'q20c_setup', 'q20b_work_fn', 'q20t_work_fn', 'q20t_read', 'q20g_read',
                      'q20b_pm_wr', 'q20c_masked_write', 'q20a_convert', 'q20b_gsbi3_resources', 'q20_pmic_irq_blk_lock',
-                     # patch 0085
+                     # patch 0089
                      'q20_tsens_cal_check', 'q20t_fuse_read',
                 # patch 0051: SDC3 BAM
                 'q20_sd_late', 'q20_sps_device', 'q20_sdc3_pio_device',
@@ -2362,7 +2362,7 @@ DRIVER_ROOTS_BATT = r'|q20b_.*|q20t_.*|q20g_.*|q20p_.*|q20a_.*|q20c_.*'
 # Patches 0054, 0055: board-q20-vib.c and board-q20-sensors.c. timed_output, hrtimer, work, notifiers, the
 # arm_pm_restart and pm_power_off wrappers, proc and the clock operations are called through function pointers. Made roots by name.
 DRIVER_ROOTS_VIB_SENSORS = r'|q20v_.*|q20s_.*'
-# Fork, patch 0085 (renumbered at merge): board-q20-led.c. LED class callbacks, work items, sysfs and the reboot notifier
+# Fork, patch 0094: board-q20-led.c. LED class callbacks, work items, sysfs and the reboot notifier
 # are called through function pointers. Made roots by name so that item 7 sees any sensitive call below them (it has none).
 DRIVER_ROOTS_LED = r'|q20led_.*'
 # Patch 0057: board-q20-bt.c (rfkill set_block, clock operations, proc) and msm_serial_hs_lite (probe, the tty
@@ -2495,18 +2495,18 @@ AUDIO_IOMAP_OK = [
      'value) of that pin. GPIO_CFG is never written'),
 ]
 
-# Test profile only (patches 0085-0086, CONFIG_Q20_CAMERA_PROBE): the camera and flash state as BB10 left it. Every access is
+# Test profile only (patches 0097-0098, CONFIG_Q20_CAMERA_PROBE): the camera and flash state as BB10 left it. Every access is
 # a readl_relaxed() through the static I/O map; the file has no writel and no msm_ssbi_write (its PMIC reads are msm_ssbi_read).
 _CAM_FN = r'^q20_cam_(show|show_pins|show_gcc|show_mmcc|show_rpm|show_pmic|proc_show|init)$'
 CAMERA_IOMAP_OK = [
-    ('TLMM', _CAM_FN, 'test (patch 0085), only with q20_camera=state, read only: GPIO_CFG and GPIO_IN_OUT of TLMM 1, 3, 4, 5, 20, 21, 22, 25, '
+    ('TLMM', _CAM_FN, 'test (patch 0097), only with q20_camera=state, read only: GPIO_CFG and GPIO_IN_OUT of TLMM 1, 3, 4, 5, 20, 21, 22, 25, '
                       '36, 37, 78 and 91 (camera resets, master clocks, camera switches, GSBI4 and GSBI8 I2C pins, flash line candidates)'),
-    ('CLK_CTL', _CAM_FN, 'test (patch 0085), only with q20_camera=state, read only: GSBIn_HCLK_CTL, GSBIn_QUP_APPS_MD/NS and GSBIn_RESET of '
+    ('CLK_CTL', _CAM_FN, 'test (patch 0097), only with q20_camera=state, read only: GSBIn_HCLK_CTL, GSBIn_QUP_APPS_MD/NS and GSBIn_RESET of '
                          'GSBI4 and GSBI8, CLK_HALT_CFPB_STATEB, BB_PLL_ENA_SC0, BB_PLL8_STATUS'),
-    ('MMSS_CLK_CTL', _CAM_FN, 'test (patch 0085), only with q20_camera=state, read only: AHB_EN, MAXI_EN, MISC_CC, CC/MD/NS of CAMCLK0-2, CSI0-2, '
+    ('MMSS_CLK_CTL', _CAM_FN, 'test (patch 0097), only with q20_camera=state, read only: AHB_EN, MAXI_EN, MISC_CC, CC/MD/NS of CAMCLK0-2, CSI0-2, '
                               'CSIPHYTIMER and VFE, VFE_GFS_CTL, SW_RESET_CORE/AHB/AXI, DBG_BUS_VEC_B/E/F/I. The controller is always clocked; '
                               'no camera block (CSIPHY, CSID, ISPIF, VFE, SMMU) is read'),
-    ('RPM', _CAM_FN, 'test (patch 0085), only with q20_camera=state, read only: request page (+0x600) and acknowledge page (+0xA00) words of '
+    ('RPM', _CAM_FN, 'test (patch 0097), only with q20_camera=state, read only: request page (+0x600) and acknowledge page (+0xA00) words of '
                      'PM8921 L11, L12, L16 (ids 153-156, 163-164), LVS4 and LVS5 (ids 198, 199). No request is written and the IPC register is not touched'),
 ]
 

@@ -6,8 +6,8 @@
 #
 # Modelled on: followmsi/android_device_asus_flo@309119c1 rootdir/etc/init.flo.usb.rc
 # Assumes: CONFIG_USB_G_ANDROID, FunctionFS inside the android gadget (f_fs, v1 descriptors), the
-# gadget controller ci13xxx_msm (msm_hsusb). Kernel patches 0085 (adbd starting or stopping while adb
-# is not in the function list) and 0086 (MTP descriptor with ACM in front) of kernel/msm8960.
+# gadget controller ci13xxx_msm (msm_hsusb). Kernel patches 0092 (adbd starting or stopping while adb
+# is not in the function list) and 0093 (MTP descriptor with ACM in front) of kernel/msm8960.
 # adbd: daemon/usb_legacy.cpp of the adb sources (system/core/adb in Android 11,
 # packages/modules/adb in 12L) is the old FunctionFS path, and usb_ffs.cpp falls back to v1
 # descriptors. With ro.adb.nonblocking_ffs=0, usb_init() takes that path.

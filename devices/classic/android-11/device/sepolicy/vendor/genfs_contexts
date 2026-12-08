@@ -25,7 +25,7 @@
 #   Reading /dev/input/event* (input_device) is already in AOSP system/sepolicy/vendor/hal_sensors_default.te.
 #   The label of the service executable (hal_sensors_default_exec) is in AOSP vendor/file_contexts as well.
 
-# SoC temperature calibration word of the kernel (patch 0085, board-q20-batt.c, 0444; present while q20_thermal is not
+# SoC temperature calibration word of the kernel (patch 0089, board-q20-batt.c, 0444; present while q20_thermal is not
 # off), read by the Thermal HAL. The zones themselves are labelled sysfs_thermal by device/qcom/sepolicy-legacy
 # (/devices/virtual/thermal).
 genfscon sysfs /devices/platform/q20-batt/tsens_calibration          u:object_r:sysfs_thermal:s0

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
 Date: Tue, 8 Dec 2026 19:48:28 +0100
-Subject: [PATCH] ARM: configs: q20_android_test_defconfig: bounded test
+Subject: [PATCH 91/98] ARM: configs: q20_android_test_defconfig: bounded test
  suspend, pm_test
 
 Q20_SUSPEND_TEST (q20_suspend=test) and PM_DEBUG, which adds
@@ -13,7 +13,7 @@ Test configuration only.
  1 file changed, 2 insertions(+)
 
 diff --git a/arch/arm/configs/q20_android_test_defconfig b/arch/arm/configs/q20_android_test_defconfig
-index 82bc7a9c..d0b06a6b 100644
+index 2d01bf91..292930db 100644
 --- a/arch/arm/configs/q20_android_test_defconfig
 +++ b/arch/arm/configs/q20_android_test_defconfig
 @@ -82,6 +82,7 @@ CONFIG_PM_WAKELOCKS=y

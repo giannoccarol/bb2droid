@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
 Date: Tue, 8 Dec 2026 19:41:07 +0100
-Subject: [PATCH] ARM: msm: Q20: notification LED on the PM8922's RGB driver,
- off by default
+Subject: [PATCH 94/98] ARM: msm: Q20: notification LED on the PM8922's RGB
+ driver, off by default
 
 The Classic has an RGB notification LED and Linux had no way to light
 it.  BB10 drives it with a driver named pmic8921_led whose configuration
@@ -41,12 +41,12 @@ the LPG, 0x129/0x12A or a regulator.
  create mode 100644 arch/arm/mach-msm/board-q20-led.c
 
 diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
-index 04aeed53..a0ad7630 100644
+index 8c66ce7d..4410a89f 100644
 --- a/arch/arm/mach-msm/Kconfig
 +++ b/arch/arm/mach-msm/Kconfig
-@@ -1411,6 +1411,22 @@ config Q20_VIB
- 	  command themselves).  Hidden while the q20_defconfig initramfs is
- 	  built in, like Q20_USB.
+@@ -1438,6 +1438,22 @@ config Q20_CHG_SIM
+ 	  shutdown.  chg_sim=off ends it.  For q20_android_test_defconfig
+ 	  only.
  
 +config Q20_LED
 +	bool "Q20: notification LED, PM8922 RGB driver over SSBI"
@@ -68,12 +68,12 @@ index 04aeed53..a0ad7630 100644
  	bool "Q20: sensor bus GSBI12, sensor chips, holster switch"
  	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
 diff --git a/arch/arm/mach-msm/Makefile b/arch/arm/mach-msm/Makefile
-index f26bf388..2185334c 100644
+index b8c3dce5..c164b79a 100644
 --- a/arch/arm/mach-msm/Makefile
 +++ b/arch/arm/mach-msm/Makefile
-@@ -355,6 +355,7 @@ obj-$(CONFIG_Q20_INPUT) += board-q20-input.o
+@@ -356,6 +356,7 @@ obj-$(CONFIG_Q20_INPUT) += board-q20-input.o
  obj-$(CONFIG_Q20_USB_WATCH) += board-q20-usbwatch.o
- obj-$(CONFIG_Q20_BATT) += board-q20-batt.o
+ obj-$(CONFIG_Q20_BATT) += board-q20-batt.o board-q20-tsens-cal.o
  obj-$(CONFIG_Q20_VIB) += board-q20-vib.o
 +obj-$(CONFIG_Q20_LED) += board-q20-led.o
  obj-$(CONFIG_Q20_SENSORS) += board-q20-sensors.o board-q20-sensor-chips.o

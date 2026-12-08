@@ -6,7 +6,7 @@ Developer tools for the SoC temperature read-out, published as they are. Two rea
 one for stock BB10, one for a root shell on Linux after the handoff. They give the numbers the
 calibration of the TSENS sensors depends on: the calibration bytes in the fuses as BB10 and as
 the kernel read them, the sensor codes on both sides at the same load, and what the kernel's
-battery and thermal board code made of them (`q20_thermal=`, patches 0050 and 0085,
+battery and thermal board code made of them (`q20_thermal=`, patches 0050 and 0089,
 [`kernel/msm8960`](../../kernel/msm8960/README.md)). The test plan that uses them is in
 [docs/hardware/thermal.md](../../docs/hardware/thermal.md). Nothing in the handoff or in Android
 depends on them.
@@ -25,7 +25,7 @@ depends on them.
   [`bb10/physmem-read`](../../bb10/physmem-read/README.md), at
   `/var/rootdata/bb2droid/physmem-read` on the phone), at the addresses listed at its top; the
   Linux script calls `devmem` with an address and a width only. Its one write is the word `fuse`
-  into `/proc/q20_batt`, which makes the kernel read QFPROM (patch 0085).
+  into `/proc/q20_batt`, which makes the kernel read QFPROM (patch 0089).
 - `physmem-read` is executed only when its checksum equals `BB2DROID_THERMAL_PROBE_CKSUM` and
   PathTrust reports it as trusted. The script does not register it; the `trust` stage of
   [`tools/register-dump/device-regdump.sh`](../register-dump/README.md) does.

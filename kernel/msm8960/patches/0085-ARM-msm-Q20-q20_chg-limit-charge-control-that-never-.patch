@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
 Date: Tue, 8 Dec 2026 19:33:59 +0100
-Subject: [PATCH] ARM: msm: Q20: q20_chg=limit, charge control that never
+Subject: [PATCH 85/98] ARM: msm: Q20: q20_chg=limit, charge control that never
  raises a limit
 
 q20_chg=stock writes the stock band values (1075 mA / 4350 mV, 425 mA /

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # Copyright The bb2droid Authors
-"""Host check of the TSENS calibration code of the heat protection (CONFIG_Q20_BATT, patch 0085).
+"""Host check of the TSENS calibration code of the heat protection (CONFIG_Q20_BATT, patch 0089).
 
     tsens-cal-test.py            run every item; exit status 1 if one fails
     tsens-cal-test.py -v         also print the items that pass

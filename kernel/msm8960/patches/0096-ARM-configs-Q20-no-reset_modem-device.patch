@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
 Date: Tue, 8 Dec 2026 19:50:25 +0100
-Subject: [PATCH] ARM: configs: Q20: no reset_modem device
+Subject: [PATCH 96/98] ARM: configs: Q20: no reset_modem device
 
 reset_modem.c (CONFIG_MSM_RESET_MODEM, default m, built in as y) gives
 user space /dev/reset_modem, whose commands put the modem into reset or
@@ -19,7 +19,7 @@ else uses the driver.
  3 files changed, 3 insertions(+)
 
 diff --git a/arch/arm/configs/q20_android_defconfig b/arch/arm/configs/q20_android_defconfig
-index c9566960..4191aea4 100644
+index f7baf7e0..97d42e32 100644
 --- a/arch/arm/configs/q20_android_defconfig
 +++ b/arch/arm/configs/q20_android_defconfig
 @@ -46,6 +46,7 @@ CONFIG_MSM_KRAIT_TBB_ABORT_HANDLER=y
@@ -31,7 +31,7 @@ index c9566960..4191aea4 100644
  # CONFIG_MSM_DMA_TEST is not set
  CONFIG_MSM_EVENT_TIMER=y
 diff --git a/arch/arm/configs/q20_android_test_defconfig b/arch/arm/configs/q20_android_test_defconfig
-index 82bc7a9c..6e65d761 100644
+index 8f3eae48..dbae6e51 100644
 --- a/arch/arm/configs/q20_android_test_defconfig
 +++ b/arch/arm/configs/q20_android_test_defconfig
 @@ -46,6 +46,7 @@ CONFIG_MSM_KRAIT_TBB_ABORT_HANDLER=y

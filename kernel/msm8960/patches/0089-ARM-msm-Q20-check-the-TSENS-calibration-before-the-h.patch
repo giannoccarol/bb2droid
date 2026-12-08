@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
 Date: Tue, 8 Dec 2026 19:35:15 +0100
-Subject: [PATCH] ARM: msm: Q20: check the TSENS calibration before the heat
- policy uses it
+Subject: [PATCH 89/98] ARM: msm: Q20: check the TSENS calibration before the
+ heat policy uses it
 
 The SoC temperature of board-q20-batt.c takes one calibration byte per
 TSENS sensor, the code at 30 C, from q20_tsens_cal= or from the QFPROM
@@ -57,7 +57,7 @@ index f26bf388..cbe85445 100644
  obj-$(CONFIG_Q20_SENSORS) += board-q20-sensors.o board-q20-sensor-chips.o
  obj-$(CONFIG_Q20_BT) += board-q20-bt.o
 diff --git a/arch/arm/mach-msm/board-q20-batt.c b/arch/arm/mach-msm/board-q20-batt.c
-index c5cffce5..e6e00c7c 100644
+index 9bc3f7bb..e8373bb4 100644
 --- a/arch/arm/mach-msm/board-q20-batt.c
 +++ b/arch/arm/mach-msm/board-q20-batt.c
 @@ -75,6 +75,16 @@
@@ -77,7 +77,7 @@ index c5cffce5..e6e00c7c 100644
   *    Without either the temperature is an estimate: 40 C at the first valid
   *    reading of each sensor plus the change of the code since, every
   *    threshold below is applied 10 C lower, and the SoC never goes past
-@@ -170,6 +180,7 @@
+@@ -188,6 +198,7 @@
  #include <linux/kmod.h>
  #include <linux/syscalls.h>
  #include <linux/sizes.h>
@@ -85,7 +85,7 @@ index c5cffce5..e6e00c7c 100644
  #ifdef CONFIG_THERMAL
  #include <linux/thermal.h>
  #endif
-@@ -1165,9 +1176,8 @@ static bool q20a_id_classic(void)
+@@ -1184,9 +1195,8 @@ static bool q20a_id_classic(void)
  #define Q20T_SW_RST		BIT(1)
  #define Q20T_SENSOR0_EN_SHIFT	3
  #define Q20T_TRDY		BIT(7)
@@ -97,7 +97,7 @@ index c5cffce5..e6e00c7c 100644
  #define Q20T_QFPROM_PHYS	0x00700000
  #define Q20T_QFPROM_CAL		0x404
  #define Q20T_QFPROM_SPARE	0x414
-@@ -1179,6 +1189,14 @@ static struct q20t_state {
+@@ -1198,6 +1208,14 @@ static struct q20t_state {
  	int cal[Q20T_N];
  	enum { Q20T_CAL_NONE, Q20T_CAL_CMDLINE, Q20T_CAL_FUSE } cal_src;
  	u8 fuse_main[Q20T_N], fuse_spare[Q20T_N];
@@ -112,7 +112,7 @@ index c5cffce5..e6e00c7c 100644
  	int boot_code[Q20T_N];	/* first valid code (the estimate's 40 C) */
  	bool boot_ok[Q20T_N];
  	int code[Q20T_N];
-@@ -1196,8 +1214,8 @@ static struct q20t_state {
+@@ -1215,8 +1233,8 @@ static struct q20t_state {
  static int q20t_code_to_mdeg(int i, int code)
  {
  	if (q20t.cal_src == Q20T_CAL_NONE)
@@ -123,7 +123,7 @@ index c5cffce5..e6e00c7c 100644
  }
  
  static void q20t_read(void)
-@@ -1244,34 +1262,56 @@ static void q20t_read(void)
+@@ -1263,34 +1281,56 @@ static void q20t_read(void)
  	q20t.max_mdeg = max;
  }
  
@@ -198,7 +198,7 @@ index c5cffce5..e6e00c7c 100644
  /* ======================================================================== */
  /* power_supply                                                              */
  /* ======================================================================== */
-@@ -2131,6 +2171,69 @@ static void q20t_work_fn(struct work_struct *w)
+@@ -2272,6 +2312,69 @@ static void q20t_work_fn(struct work_struct *w)
  /* /proc/q20_batt                                                            */
  /* ======================================================================== */
  
@@ -268,18 +268,18 @@ index c5cffce5..e6e00c7c 100644
  static void q20b_show_rt(struct seq_file *m)
  {
  	struct q20p_state *p = &q20p;
-@@ -2252,6 +2355,7 @@ static int q20b_proc_show(struct seq_file *m, void *v)
+@@ -2393,6 +2496,7 @@ static int q20b_proc_show(struct seq_file *m, void *v)
  			   q20t_lvl_names[q20t_bat.level], q20t_bat.changes,
  			   q20b_shutdown_asked,
  			   q20b_shutdown_why ? q20b_shutdown_why : "");
 +		q20t_show_cal(m);
  	}
  	if (q20c_mode != Q20C_LEAVE || q20c.stops || q20c.starts)
- 		seq_printf(m, "chg: mode=%s band=%d dis_by_us=%d eoc_done=%d hv_latch=%d stops=%lu starts=%lu band_changes=%lu eocs=%lu last_stop=%s\n",
-@@ -2287,6 +2391,12 @@ static ssize_t q20b_proc_write(struct file *file, const char __user *ubuf,
- 			cancel_delayed_work(&q20b_work);
+ 		seq_printf(m, "chg: mode=%s band=%d dis_by_us=%d eoc_done=%d hv_latch=%d held=%d stops=%lu starts=%lu band_changes=%lu eocs=%lu last_stop=%s\n",
+@@ -2488,6 +2592,12 @@ static ssize_t q20b_proc_write(struct file *file, const char __user *ubuf,
  			queue_delayed_work(q20b_wq, &q20b_work, 0);
  		}
+ #endif
 +	} else if (!strcmp(s, "fuse")) {
 +		if (q20t_mode == Q20T_OFF)
 +			return -ENODEV;
@@ -289,7 +289,7 @@ index c5cffce5..e6e00c7c 100644
  	} else if (!strcmp(s, "chg=leave")) {
  		mutex_lock(&q20b_lock);
  		if (q20c_mode != Q20C_LEAVE)
-@@ -2369,12 +2479,41 @@ static void __init q20t_tz_register(void)
+@@ -2570,12 +2680,41 @@ static void __init q20t_tz_register(void)
  }
  #endif
  
@@ -331,7 +331,7 @@ index c5cffce5..e6e00c7c 100644
  	q20t.cntl = readl_relaxed(Q20T_CNTL);
  	q20t.thr = readl_relaxed(Q20T_THRESHOLD);
  	q20t.intst = readl_relaxed(Q20T_INT_STATUS);
-@@ -2390,22 +2529,64 @@ static void __init q20t_init(void)
+@@ -2591,22 +2730,64 @@ static void __init q20t_init(void)
  	if (!q20t.usable)
  		pr_err("q20: thermal: TSENS is not running as BB10 should have left it (enable, sensors, TRDY): no SoC temperature; this driver does not switch TSENS on\n");
  
@@ -405,7 +405,7 @@ index c5cffce5..e6e00c7c 100644
  	}
  	if (q20t.cal_src == Q20T_CAL_NONE)
  		pr_warn("q20: thermal: no TSENS calibration (q20_tsens_cal= or q20_thermal=...,fuse): temperatures are estimates (40 C at boot) and the thresholds are applied 10 C lower\n");
-@@ -2583,8 +2764,12 @@ static int __init q20b_init(void)
+@@ -2784,8 +2965,12 @@ static int __init q20b_init(void)
  	mutex_unlock(&q20b_lock);
  	if (q20b_on)
  		q20b_psy_register();

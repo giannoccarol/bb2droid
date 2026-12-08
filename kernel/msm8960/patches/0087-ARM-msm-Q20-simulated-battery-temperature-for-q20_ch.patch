@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
 Date: Tue, 8 Dec 2026 19:44:30 +0100
-Subject: [PATCH] ARM: msm: Q20: simulated battery temperature for
+Subject: [PATCH 87/98] ARM: msm: Q20: simulated battery temperature for
  q20_chg=limit
 
 The issue asks for a phone test in which charging stops when the

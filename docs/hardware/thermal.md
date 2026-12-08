@@ -40,7 +40,7 @@ the BB10 probe below does.
   existing `,fuse` word. Nothing new is guessed about their layout: the addresses, the spare
   rule, the slope and the 30 C point are those of `tsens_calib_sensors8960()` and `board-8960.c`.
   What is open is only whether a read from Linux works and returns the real bytes.
-- **Check before use** (patch 0085, `board-q20-tsens-cal.c`): the five bytes are refused when a
+- **Check before use** (patch 0089, `board-q20-tsens-cal.c`): the five bytes are refused when a
   byte is 0 or 0xFF, when the emergency threshold (110 C) would need a code above 254, when a
   sensor would read below -30 C or above 125 C, when the sensors would be more than 25 C apart,
   or when the hottest would be more than 15 C below or 75 C above the battery temperature BB10
@@ -70,7 +70,7 @@ the BB10 probe below does.
 - `q20_chg=guard` stops charging when the SoC level is "hot" or above: 85 C with accepted bytes,
   75 C on the estimate (patch 0050, unchanged).
 - Upstream's patch 0103 (not in the fork's series; it touches `board-q20-batt.c`, and applies on top
-  of 0085) polls TSENS every 10 s instead of 2 s while the screen is blanked, with
+  of 0089) polls TSENS every 10 s instead of 2 s while the screen is blanked, with
   `q20_screenoff=on` in its test configuration. Then a level is entered 20 s after it is reached
   instead of 4 s, and a real rise of more than 10 C between two polls is taken only on the poll
   after. Upstream's 0102 (Krait clock switch, test aid, manual `echo 384`) lowers the heat but is
@@ -95,7 +95,7 @@ the BB10 probe below does.
 
 | Change | Where |
 |---|---|
-| Calibration check, run-time fuse read, `tsens_calibration` attribute | patch 0085 (`board-q20-tsens-cal.c`, `board-q20-batt.c`) |
+| Calibration check, run-time fuse read, `tsens_calibration` attribute | patch 0089 (`board-q20-tsens-cal.c`, `board-q20-batt.c`) |
 | Host test of the check and of the threshold reachability | `kernel/msm8960/tsens-cal-test.py` |
 | `ioremap` of `q20t_fuse_read()` reviewed; `q20_tsens_cal_check` must be in the Android images | `kernel/msm8960/check-image.py` |
 | Read-only probes for BB10 and the Linux shell, with a host test | [`tools/thermal-probe`](../../tools/thermal-probe/README.md) |
@@ -110,7 +110,7 @@ are **chosen** values.
 
 ## What the charging work (item 1) may rely on
 
-- Patch 0085 does not touch the battery temperature path: `q20a` (thermistor, `adc`), the 3 C jump
+- Patch 0089 does not touch the battery temperature path: `q20a` (thermistor, `adc`), the 3 C jump
   filter, `q20a_temp_known()` (an accepted reading younger than 60 s) and the `q20_battery` zone are
   as patch 0050 left them.
 - Without `adc` the power_supply temperature is the gauge's copy of BB10's last write

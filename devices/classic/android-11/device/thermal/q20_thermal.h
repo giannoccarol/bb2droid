@@ -5,7 +5,7 @@
  * BlackBerry Classic (Q20): the sysfs side of the Thermal HAL (q20_thermal.c). Plain C, no
  * Android header, so that hosttest/ builds it for the computer.
  *
- * Kernel contract (board-q20-batt.c, patches 0050 and 0085):
+ * Kernel contract (board-q20-batt.c, patches 0050 and 0089):
  *   /sys/class/thermal/thermal_zoneN/type   tsens_tz_sensor0..4 (SoC) and q20_battery (only with
  *                                           q20_batt=on,...,adc)
  *   /sys/class/thermal/thermal_zoneN/temp   whole degrees C (as msm8960_tsens.c); read fails with

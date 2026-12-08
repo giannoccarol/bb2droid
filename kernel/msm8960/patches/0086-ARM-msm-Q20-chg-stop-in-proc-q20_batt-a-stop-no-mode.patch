@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
 Date: Tue, 8 Dec 2026 19:34:36 +0100
-Subject: [PATCH] ARM: msm: Q20: chg=stop in /proc/q20_batt, a stop no mode
- undoes
+Subject: [PATCH 86/98] ARM: msm: Q20: chg=stop in /proc/q20_batt, a stop no
+ mode undoes
 
 A supervised charging test needs a way to stop the charger at once from
 the root shell without pulling the cable.  Writing "chg=stop" to

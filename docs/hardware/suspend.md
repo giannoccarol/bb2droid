@@ -63,7 +63,7 @@ Upstream issue [#23](https://github.com/meowingwhitey/bb2droid/issues/23). State
 | Level | What it needs | State |
 |---|---|---|
 | A. Screen off, cores in WFI, slower polls | WFI with the SPMs known to be off or at clock gating; fewer timer wake-ups while blanked | Upstream bb2droid has it in the test configuration, see below. Not in the fork yet |
-| B. Kernel suspend path with a bounded sleep that uses no sleep state | CPU1 offline; the watchdogs serviced from the sleep loop; TrustZone deadline as the bound | This branch: patches 0085, 0086 (test configuration) |
+| B. Kernel suspend path with a bounded sleep that uses no sleep state | CPU1 offline; the watchdogs serviced from the sleep loop; TrustZone deadline as the bound | This branch: patches 0090, 0091 (test configuration) |
 | C. B with WFI in the sleep loop | A wake timer the loop programs itself (the clock event device is shut down during suspend) | Not written. Needs A verified first |
 | D. Full suspend to RAM (power collapse, XO off) | SPM programs, RPM sleep set, MPM, TrustZone warm boot address, a power-key wake | Not feasible without taking over hardware BB10 owns; the watchdog deadline of TrustZone stays in any case |
 
@@ -86,13 +86,13 @@ Upstream bb2droid (`meowingwhitey/bb2droid`, main at `c236e73`) has, in its test
   (`q20_screenoff=on`), the polls that would keep WFI cores awake.
 
 Level A should come from merging those, not from this branch. Their numbers clash with the fork's
-own 0081-0084 (eMMC) and with the 0085 and 0086 of this branch, so the merge renumbers.
+own 0081-0084 (eMMC) and with this work, which the merge renumbered to 0090 and 0091.
 
 ## What this branch implemented
 
-Kernel (fork numbering, renumbered at the merge):
+Kernel (fork numbering, as merged):
 
-- **0085** `ARM: msm: Q20: bounded test suspend (q20_suspend=test)`:
+- **0090** `ARM: msm: Q20: bounded test suspend (q20_suspend=test)`:
   `board-q20-sleep-test.c`, `CONFIG_Q20_SUSPEND_TEST`, and `q20_suspend=test[,<s>][,auto]` in
   `board-q20-awake.c`. It replaces `msm_pm_enter()` at `late_initcall_sync`. After
   `echo mem > /sys/power/state` the kernel freezes user space and suspends every driver; then
@@ -111,7 +111,7 @@ Kernel (fork numbering, renumbered at the merge):
   stays refused until the test path is installed. Nothing is written to a SAW2, the RPM, the MPM,
   the TLMM or the PMIC (apart from the existing 0x2B1 kick); the TrustZone data formats are
   unchanged. The CPU spins, so this saves no power: it is the frame for level C.
-- **0086** `ARM: configs: q20_android_test_defconfig: bounded test suspend, pm_test`:
+- **0091** `ARM: configs: q20_android_test_defconfig: bounded test suspend, pm_test`:
   `CONFIG_Q20_SUSPEND_TEST` and `CONFIG_PM_DEBUG` (`/sys/power/pm_test`) in the test configuration
   only. `q20_android_defconfig` is unchanged.
 
