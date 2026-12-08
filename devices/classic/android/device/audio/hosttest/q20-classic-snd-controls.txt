@@ -3,10 +3,13 @@
 #
 # Mixer controls of the sound card q20-classic-snd (card 0): the test kernel configuration
 # (CONFIG_Q20_AUDIO_PLAY) booted with the development boot configuration
-# (q20_audio=play,pll4vote,rebootbus,adoptsat q20_audio_amp=pm:18), 440 controls, all of
+# (q20_audio=play,pll4vote,rebootbus,adoptsat q20_audio_amp=pm:18), 441 controls, all of
 # interface MIXER and index 0. Read on a phone with tools/audio-tone ("audio-tone ctl list") and
 # converted with "python3 -I test_audio.py --controls-from <that output>". Make it again when a
 # kernel patch adds, removes or renames a control.
+# The first 440 lines are the list of the speaker kernel (patches up to 0091). Kernel patch 0095
+# (capture from the microphones) added the card control "SLIM_0_TX Channels" (numid 441, items
+# One and Two, One at boot), read on the phone with "audio-tone ctl get"; it is the last line.
 #
 # One control per line, fields separated by one tab:
 #   BOOLEAN     <name> <count>
@@ -452,3 +455,4 @@ INTEGER	SRS TruMedia	1	0	-1
 INTEGER	SRS TruMedia HDMI	1	0	-1
 INTEGER	SRS TruMedia I2S	1	0	-1
 ENUMERATED	EC_REF_RX	1	SLIM_RX|I2S_RX|PROXY_RX|NONE
+ENUMERATED	SLIM_0_TX Channels	1	One|Two

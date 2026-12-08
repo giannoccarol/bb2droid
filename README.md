@@ -54,10 +54,10 @@ microcode built in.
 | USB | partly | Only the development serial shell has been observed. adb and MTP are untested ([#37](https://github.com/meowingwhitey/bb2droid/issues/37), [#29](https://github.com/meowingwhitey/bb2droid/issues/29)) |
 | Lock screen | partly | PIN and password work. Swipe lock is not available in `dev` images; `standard` images keep the stock lock screen, not verified on a phone ([#45](https://github.com/meowingwhitey/bb2droid/issues/45)) |
 | Suspend | not working | The kernel is held awake. The power key turns the screen off only ([#23](https://github.com/meowingwhitey/bb2droid/issues/23)) |
-| Speaker, microphone, headset | not working | `dev` images carry an audio HAL for the speaker (test kernel only), not yet run on a phone; no microphone or headset ([#40](https://github.com/meowingwhitey/bb2droid/issues/40), [#41](https://github.com/meowingwhitey/bb2droid/issues/41), [#63](https://github.com/meowingwhitey/bb2droid/issues/63)) |
+| Speaker, microphone, headset | not working | `dev` images carry an audio HAL for the speaker and the handset microphone (test kernel only); the speaker has played on a phone, the microphone has not run through the HAL yet; no headset ([#40](https://github.com/meowingwhitey/bb2droid/issues/40), [#41](https://github.com/meowingwhitey/bb2droid/issues/41), [#63](https://github.com/meowingwhitey/bb2droid/issues/63)) |
 | Calls, SMS, mobile data | not working | BB10 starts the modem and it keeps running after the handoff, but Linux does not talk to it. No telephony in the build. The test phone has no SIM card, so nothing of this has been tried ([#42](https://github.com/meowingwhitey/bb2droid/issues/42)) |
 | GPS | not working | Depends on the modem ([#42](https://github.com/meowingwhitey/bb2droid/issues/42)) |
-| Camera, flash | not working | ([#43](https://github.com/meowingwhitey/bb2droid/issues/43)) |
+| Camera, flash | not working | `dev` images switch the torch from Quick Settings (test kernel only), not yet run on a phone; no camera ([#43](https://github.com/meowingwhitey/bb2droid/issues/43)) |
 | Notification LED | not working | ([#26](https://github.com/meowingwhitey/bb2droid/issues/26)) |
 | NFC, FM radio, video out | untested | No support written |
 | SELinux enforcing | not working | Permissive ([#35](https://github.com/meowingwhitey/bb2droid/issues/35)) |

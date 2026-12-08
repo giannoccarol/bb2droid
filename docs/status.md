@@ -152,9 +152,11 @@ data) has been tried.
 | Feature | State | Observed | Notes |
 |---|---|---|---|
 | Speaker | untested | not verified | `dev` images: the CAF audio HAL plays to the speaker at 48 kHz through the test kernel's sound card (development boot configuration, `q20_audio=play`); not yet run on a phone. The kernel side has played test tones on a phone at 16 and 48 kHz. Fixed codec gains; Android's volume is applied in software. `standard` images: a stub HAL, no sound (the release kernel has no sound card) |
-| Earpiece, microphone | not working | | No paths in the audio HAL yet |
+| Microphone | untested | not verified | `dev` images: the CAF audio HAL records from the handset microphone, mono at 48 kHz, with a fixed gain (+10 dB digital); not yet run on a phone. The kernel side (patches 0094/0095) has recorded speech and taps on a phone. No second microphone, no echo or noise processing of its own (apps bring theirs) |
+| Earpiece | not working | | No paths in the audio HAL yet |
 | Headset jack and detection | not working | | |
-| Camera, flash | not working | | |
+| Torch (flashlight tile) | untested | not verified | `dev` images with a test kernel booted with `q20_torch=on` (in `development.json`): the flashlight tile of Quick Settings switches the torch through a torch-only camera HAL; not yet run on a phone. The kernel side has lit the torch on a phone at BB10's level; it switches it off by itself after at most 300 s. `standard` images: no torch |
+| Camera | not working | | No image capture. `dev` images list one back camera that cannot be opened (it carries the torch); camera apps show an error |
 
 ## Android system
 

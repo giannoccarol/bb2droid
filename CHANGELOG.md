@@ -77,16 +77,30 @@ are in UTC.
   `q20_audio=probe` it also brings up the SLIMbus manager, resets the WCD9310 codec and reads
   its ID. No sound card. `tools/audio-probe` has read-only scripts for BB10 and the Linux test
   shell. Not yet run on a phone.
-- Speaker playback in `dev` images (issue #63): the CAF audio HAL `audio.primary.msm8960`
-  (`hardware/qcom-caf/msm8960/audio`) for the test kernel's sound card, with the Classic's mixer
-  settings, platform table and policy module in `devices/classic/android/device/audio/`. Speaker
-  only, 16-bit stereo at 48 kHz, fixed codec gains below the caps BB10 uses, Android's volume in
-  software; no microphone, earpiece or headset yet. Built without voice calls (a patch in
+- Speaker playback and microphone capture in `dev` images (issues #63, #40): the CAF audio HAL
+  `audio.primary.msm8960` (`hardware/qcom-caf/msm8960/audio`) for the test kernel's sound card,
+  with the Classic's mixer settings, platform table and policy module in
+  `devices/classic/android/device/audio/`. Speaker: 16-bit stereo at 48 kHz, fixed codec gains
+  below the caps BB10 uses, Android's volume in software. Handset microphone: 16-bit mono at
+  48 kHz, BB10's analog gain and +10 dB digital gain (capped at +20 dB); every input the HAL may
+  pick records from it. No earpiece, headset or second microphone yet. Built without voice calls (a patch in
   `android/patches` adds the switch) and without calibration libraries. `standard` images keep the
   stub HAL, because the release kernel has no sound card: the flavour fixes `Q20_AUDIO_HAL=stub`.
   The release assembly refuses images with the CAF HAL whose command line lacks `q20_audio=play`
-  or `q20_audio_amp=`. A host test checks the mixer settings against the card's control list. Not
-  yet run on a phone.
+  or `q20_audio_amp=`. A host test checks the mixer settings against the card's control list. The
+  speaker has played on a phone; the microphone has recorded on a phone with the same settings
+  set by hand, but not yet through the HAL.
+- The torch from the flashlight tile of Quick Settings in `dev` images (issue #43): `camera.q20`,
+  a camera HAL module for the torch only (`devices/classic/android/device/camera/`), loaded by the
+  AOSP camera provider 2.4. It offers one back camera with a flash unit when the test kernel
+  offers the torch (`q20_torch=on`), switches it through `/sys/class/leds/torch/brightness`, waits
+  for the kernel to confirm, and tells the tile when the kernel switches it off by itself. The
+  camera cannot be opened: there is no image capture, and only `android.hardware.camera.flash`
+  is declared. `standard` images have no camera HAL (`Q20_CAMERA_HAL=none` is fixed). A host
+  test checks the configuration and runs the torch logic against a fake kernel. Not yet run on a
+  phone.
+- `development.json` switches on WFI in the idle loop (`q20_idle=wfi`, which has run on a phone)
+  and the torch (`q20_torch=on`) for test kernels.
 - `audio-tone record` (`tools/audio-tone`): captures from a PCM capture device and prints the
   peak, RMS, DC offset and clipped samples per channel and per 100 ms block; with `-o` it also
   writes a WAV file. One `HW_PARAMS` per open and one period per read, as the DSP's capture
@@ -160,5 +174,6 @@ are in UTC.
 - `kernel/msm8960/build.sh` exited with status 0 when the build failed; a build with a
   configuration fragment recorded a wrong tree state.
 - `bb10/loader/make-boot-bundle.sh` printed the command line cut short.
+- The serial watcher reopens a port that stops answering; `serial-cmd.sh` says why none came.
 
 [Unreleased]: https://github.com/meowingwhitey/bb2droid/commits/main

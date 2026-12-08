@@ -126,6 +126,7 @@ bb10/autostart-hook/hosttest/run.sh                 # also needs a C compiler
 android/hosttest/run.sh                             # also the firmware import and the Bluetooth address script
 devices/classic/android/device/sensors/hosttest/run.sh   # Linux and a C compiler; elsewhere Docker
 sh devices/classic/android/device/audio/hosttest/run.sh  # mixer settings against the sound card's controls
+sh devices/classic/android/device/camera/hosttest/run.sh # torch-only camera HAL; Linux and a C compiler, elsewhere Docker
 python3 -I tools/perf/hosttest/test_perf.py         # runs the phone scripts under sh, ksh, dash if found
 installer/hosttest/run.sh                           # also needs ksh and a C compiler; takes minutes
 tools/release/hosttest/package-test.sh              # release zip and launcher; also needs ksh and a C compiler

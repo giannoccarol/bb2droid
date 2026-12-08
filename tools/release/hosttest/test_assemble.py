@@ -123,6 +123,13 @@ def kernel(folder, devmem=True, state=None, sha256=None, defconfig='q20_android_
         # the speaker card of the test configuration (q20_audio= and q20_audio_amp= of development.json)
         'CONFIG_Q20_AUDIO_PROBE=y' if devmem else '# CONFIG_Q20_AUDIO_PROBE is not set',
         'CONFIG_Q20_AUDIO_PLAY=y' if devmem else '# CONFIG_Q20_AUDIO_PLAY is not set',
+        # the other test aids development.json switches on (q20_idle=, q20_torch=, q20_cam=, q20_cpufreq=,
+        # q20_screenoff=)
+        'CONFIG_Q20_IDLE=y' if devmem else '# CONFIG_Q20_IDLE is not set',
+        'CONFIG_Q20_TORCH=y' if devmem else '# CONFIG_Q20_TORCH is not set',
+        'CONFIG_Q20_CAMERA_PROBE=y' if devmem else '# CONFIG_Q20_CAMERA_PROBE is not set',
+        'CONFIG_Q20_CPUFREQ_MUX=y' if devmem else '# CONFIG_Q20_CPUFREQ_MUX is not set',
+        'CONFIG_Q20_SCREENOFF=y' if devmem else '# CONFIG_Q20_SCREENOFF is not set',
         'CONFIG_INITRAMFS_SOURCE="%s"' % ('/src/initramfs.list' if devmem else ''),
         # the GPU microcode both Android configurations build in
         'CONFIG_EXTRA_FIRMWARE="%s"' % firmware, '']).encode())
