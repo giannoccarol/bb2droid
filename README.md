@@ -6,7 +6,34 @@
 > **This is a fork** of [meowingwhitey/bb2droid](https://github.com/meowingwhitey/bb2droid),
 > maintained by giannoccarol. It adds installation on the internal storage (eMMC) and a
 > desktop installer with a BB10-style interface for Linux and Windows: see [FORK.md](FORK.md).
-> Everything else below is upstream's work and upstream's text, credits included.
+> Everything below the fork's status table is upstream's work and upstream's text, credits
+> included.
+
+## Status in this fork
+
+Android 11 (LineageOS 18.1) from the internal storage, as run on one Classic SQC100-1 with BB10
+10.3.3.3216 on 2026-12-08: installed with the desktop installer, started by the boot chooser, with
+the release kernel `q20_android_defconfig` and a `dev` test release. How each row was observed:
+[docs/emmc-install-guide.md](docs/emmc-install-guide.md),
+[docs/android11-emmc-test.md](docs/android11-emmc-test.md), [docs/boot-time.md](docs/boot-time.md).
+Rows not listed here are as in upstream's table below, which is for Android 12L on the microSD card.
+
+| Feature | State | Notes |
+|---|---|---|
+| Installation on the internal storage (installer and desktop installer) | working | Android's images are files in BB10's own data partition; BB10 is not changed. A second run changes nothing. On a phone whose app installer does not take the unsigned Boot Chooser app, `--without-app` |
+| Android 11 boots to the launcher from the internal storage | working | 100 s from the handoff. From `go` to the switch 2 min 24 s, of which the wait for the TrustZone watchdog's pet takes 0 to 8 minutes, depending on when it comes |
+| Release kernel `q20_android_defconfig` | working | Booted on a phone with the eMMC behind its write fence (patch 0084) |
+| Starting Android through the boot chooser | working | With its own dialog at BB10's start or `boot-chooser.sh go`; the map of the image files is checked before the start and right before the switch |
+| Automatic start at power-on | partly | On the internal storage Android does not tell the chooser yet that a start succeeded, so the automatic start stops after two attempts, as on the card |
+| Wi-Fi | working | Driver up and scanning, with BB10's own firmware files copied by the installer; joining a network not yet tried with Android 11 |
+| Bluetooth | partly | Switched on with its checked patch file; pairing not tried |
+| Hardware keys | working | Every key tried by hand |
+| Display, GPU | working | Adreno 225 at 60 Hz. The boot chooser lights the screen itself before the switch |
+| Speaker, microphone, headset | not working | The release kernel has no sound card yet |
+| microSD with Android 11 | untested | |
+
+The work towards the remaining items is in [FORK.md](FORK.md), "Roadmap", and `docs/hardware/`:
+built and host-tested, not yet run on a phone.
 
 bb2droid runs Android 12L (LineageOS 19.1, 32-bit ARM) natively on the BlackBerry Classic. The
 phone still boots BlackBerry 10 from its internal storage. A loader running under BB10 then stops
@@ -26,7 +53,8 @@ How it works: [docs/architecture.md](docs/architecture.md).
 
 ## Status
 
-Details, and how each item was observed: [docs/status.md](docs/status.md).
+Upstream's table, for Android 12L on the microSD card (the fork's own is above). Details, and how
+each item was observed: [docs/status.md](docs/status.md).
 
 The rows marked working were observed with the kernel built from `q20_android_test_defconfig`.
 That is a development kernel: it opens a root shell on the USB port when it is started without a
