@@ -8,10 +8,11 @@ lighter on 2 GB of RAM and an Adreno 225, and it needs neither the LineageOS-UL 
 work-arounds that 12L needs on a 3.4 kernel. The kernel (`kernel/msm8960`), the BB10 side, the boot
 configurations and the installer are the same as upstream's.
 
-> **Built, not yet started on a phone.** On 2026-12-08 `m systemimage vendorimage ramdisk` built
-> LineageOS 18.1 (`lineage_classic-userdebug`, `dev` flavour, the Adreno driver included) in about
-> 1.5 hours on 22 cores. The system image holds 938 MB of files in its 3 GiB, vendor 37 MB in its
-> 256 MiB.
+> **Started on a phone, not yet to the home screen.** On 2026-12-08 `m systemimage vendorimage
+> ramdisk` built LineageOS 18.1 (`lineage_classic-userdebug`, `dev` flavour, the Adreno driver
+> included) in about 1.5 hours on 22 cores; the system image holds 938 MB of files, vendor 37 MB.
+> Started from the internal storage the same day, it mounted its partitions, drew the boot
+> animation with the Adreno driver and reached zygote's Java start.
 
 | What | Where |
 |---|---|
@@ -26,6 +27,8 @@ configurations and the installer are the same as upstream's.
 | `android.hardware.security.keymint-service` | `android.hardware.keymaster@4.1-service` | Android 11 has no KeyMint; AOSP's software Keymaster 4.1, which installs its own VINTF fragment |
 | `android.hardware.bluetooth.audio@2.1-impl` | `android.hardware.bluetooth.audio@2.0-impl` (and 2.0 in `manifest_bluetooth.xml`) | 2.1 is Android 12 |
 | `android.hardware.drm@1.4-service.clearkey` | `android.hardware.drm@1.3-service.clearkey` | 1.4 is Android 12 |
+| (Android 12 always splits the property files) | `BOARD_PROPERTY_OVERRIDES_SPLIT_ENABLED := true` | without it the build ignores `TARGET_VENDOR_PROP`: `vendor.prop` and the flavour, graphics and sensor properties never reach `/vendor/build.prop` |
+| `dalvik.vm.extra-opts -Xjitzygotepthreadpriority:<nice>` (`androidboot.q20.zvnice`) | not set | the ART of Android 11 has no such option: zygote exits with "Unknown argument" before it loads a class |
 
 Everything else (legacy gralloc, composer 2.1, SwiftShader, health 2.1, audio 6.0, the
 LineageOS Wi-Fi, USB and vibrator services) exists in LineageOS 18.1 under the same names.
@@ -58,6 +61,13 @@ devices/classic/android/graphics/patch-blobs.sh
 android/lineage-18.1/run.sh 'BB2DROID_DEVICE_TREE=/bb2droid/devices/classic/android-11/device /bb2droid/android/install-device-tree.sh /lineage --tree-only'
 android/lineage-18.1/run.sh 'source build/envsetup.sh && export BB2DROID_FLAVOUR=dev && lunch lineage_classic-userdebug && m systemimage vendorimage ramdisk'
 ```
+
+For the internal storage ([docs/emmc-install.md](../../docs/emmc-install.md)) add
+`Q20_STORAGE=emmc` to the `export`: the vendor image then carries `fstab.classic.emmc`, which
+mounts the device-mapper devices dm-0, dm-1 and dm-2 that `android/emmc-init` creates. The
+Android 11 tree builds the system image at 1.2 GiB and vendor at 128 MiB for both storages
+(12L: 3 GiB and 256 MiB), so the eMMC files take less of BB10's space. The ramdisk is the same for both storages; `android/ramdisk/mk-q20-ramdisk.py
+--emmc-init --emmc-map` adds the eMMC first step and the map to it.
 
 The images are in `$BB2DROID_LOS18_TREE/out/target/product/classic/`. The boot bundle and the
 release are made from them as for 19.1 (`android/ramdisk`, `bb10/loader/make-boot-bundle.sh`,

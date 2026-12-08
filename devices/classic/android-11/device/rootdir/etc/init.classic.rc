@@ -46,10 +46,6 @@ import /vendor/etc/init/hw/init.classic.usb.rc
 #   androidboot.q20.fps=<10..60>    vsync rate given to SurfaceFlinger and apps (debug.q20.fb.fps).
 #                                   Default 15 (gfx-sw.prop), 60 with androidboot.q20.gfx=adreno
 #                                   ("Per-frame refresh" below)
-#   androidboot.q20.zvnice=<nice>   nice value of zygote's JIT pool thread
-#                                   (-Xjitzygotepthreadpriority). Default 0; the AOSP value is 19.
-#                                   zygote forks system_server only after this thread has verified
-#                                   the classes of the mainline modules
 #   androidboot.q20.anim=1          leave the window, transition and animator scales alone. By
 #                                   default all three are set to 0 after boot
 #   androidboot.q20.density=<dpi>   display density. Default 240 (ro.sf.lcd_density in vendor.prop);
@@ -116,14 +112,9 @@ on early-init
     # below and q20-acm-guard.
     setprop vendor.q20.suspend ${ro.boot.q20.suspend:-never}
     setprop vendor.q20.acmguard ${ro.boot.q20.acmguard:-1}
-    # Priority of zygote's JIT pool thread. AOSP runs it at nice 19 (art/runtime/jit/jit.h,
-    # kJitZygotePoolThreadPthreadDefaultPriority). zygote's PreZygoteFork (jit.cc Jit::PreZygoteFork
-    # → the join in ThreadPool::DeleteThreads) waits until the ZygoteVerificationTask of that thread
-    # has verified every boot class path class outside the boot image (the mainline APEX jars).
-    # On one core, nice 19 loses to the other boot work and the system_server fork is minutes late
-    # (measured: 43 s → 343 s).
-    # AndroidRuntime passes dalvik.vm.extra-opts on as runtime options (AndroidRuntime.cpp).
-    setprop dalvik.vm.extra-opts -Xjitzygotepthreadpriority:${ro.boot.q20.zvnice:-0}
+    # No dalvik.vm.extra-opts here. The 12L tree sets -Xjitzygotepthreadpriority (zygote's JIT pool
+    # thread priority); the ART of Android 11 has no such option and zygote then exits with
+    # "Unknown argument" before it loads a class.
 
     # A microSD card is not a rotating medium. The scheduler is deadline, which puts reads ahead of
     # writes: noop queues an app's reads (page faults) behind the large writes of dex2oat and Play

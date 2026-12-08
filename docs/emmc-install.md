@@ -4,8 +4,9 @@
 # Installation on the internal storage (eMMC)
 
 A fork-only feature (see [FORK.md](../FORK.md)): Android runs from the Classic's internal
-eMMC instead of a microSD card. Nothing of it has run on a phone yet. This page is the
-design, the order in which it is built and tested, and the risks.
+eMMC instead of a microSD card. The parts up to Android's own init have run on a phone (see
+"Order of work"). This page is the design, the order in which it is built and tested, and the
+risks.
 
 ## Constraints
 
@@ -122,8 +123,8 @@ gets its space back.
 | 1. `bb10/emmc-map`: extents and read-back proof, read-only on the eMMC | yes, for its first run | run on a phone with a 32 MiB test file: map verified through user0 and uda0, unchanged after a restart; files in `/var` are stored unencrypted ([bb10/emmc-map/README.md](../bb10/emmc-map/README.md)) |
 | 2. Kernel: SDCC1 registered behind the fence, reading user0 | yes | done in the test configuration (patches 0081, 0082, `q20_emmc=on|rw`): the whole user area reads as mmcblk0, a test file's sectors read back equal to the file |
 | 3. Kernel: write fence | yes (on the phone) | done, run on a phone: writes refused before the table is sealed and outside it, RPMB unreachable, 16 MiB written inside a sealed entry and read back from BB10 through its file system; the map unchanged |
-| 4. Ramdisk first step: map, allow table, dm-linear devices | no (host test), yes | to do |
-| 5. Android flavour `emmc`: fstab on the device-mapper devices | build only | to do |
+| 4. Ramdisk first step: map, allow table, dm-linear devices | no (host test), yes | done, run on a phone ([android/emmc-init](../android/emmc-init/README.md)): the map of the three images accepted, the userdata extents sealed into the table, dm-0, dm-1 and dm-2 created |
+| 5. Android flavour `emmc`: fstab on the device-mapper devices | build only | done for Android 11 (`Q20_STORAGE=emmc`), run on a phone: `/system` and `/vendor` mounted read-only, `/data` formatted by Android and mounted; the boot animation drawn by the Adreno driver |
 | 6. Installer and boot chooser: create files, copy images, map, re-check at each launch | yes | to do |
 
 Steps 1 and 2 only read the eMMC. The first write happens in step 3, and only to the files
@@ -141,7 +142,16 @@ of step 1.
   was refused by the fence (`CMD6 0x03b30b01`), so the reads failed and nothing reached RPMB.
 - A write refused by the fence leaves the page cache with an error that the next `fsync` on the
   device reports; user space has to keep its writes inside the table from the start, as the
-  ramdisk step will.
+  ramdisk step does.
+- BB10 stores a 3 GiB image in pieces of about 124 MiB: the three images make 69 extents (53
+  for a 6.5 GiB userdata). Partitions on the kernel command line (patch 0083) cannot hold that
+  many, so the ramdisk builds the devices with dm-linear instead.
+- BB10's own `dd` with `skip=` reads from the start of the device, so it cannot check an extent
+  quickly; `emmc-map verify --sample` reads the start and end of each extent instead.
+- The kernel takes the panel over as BB10 left it. When BB10's screen timeout has switched the
+  screen off during the wait for the watchdog, there is no `/dev/graphics/fb0` and Android's
+  composer and SurfaceFlinger restart in a loop. `tools/host-run/handoff.sh` now waits for a key
+  press and stops before anything is started if the screen stays off.
 
 ## Risks
 
