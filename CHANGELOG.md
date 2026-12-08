@@ -23,6 +23,9 @@ are in UTC.
   (`login_user`, `root_helper` in the file `config`), for phones rooted with Development Mode and
   a helper such as `/base/bin/__root` instead of a root SSH key. `status` has run on a phone
   this way; an installation has not.
+- Fork: the eMMC on SDCC1 behind a write fence in the test kernel (patches 0081, 0082,
+  `q20_emmc=on|rw`, `/proc/q20_emmc`). Run on a phone: reads, refusals, and a write inside the
+  sealed allow table read back from BB10.
 - Fork: `bb10/emmc-map`, the first piece of the installation on the internal storage
   ([docs/emmc-install.md](docs/emmc-install.md)): it creates the image files in BB10's data
   partition, prints where they lie on the eMMC and proves it by reading the sectors back. It

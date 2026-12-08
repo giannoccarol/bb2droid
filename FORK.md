@@ -29,6 +29,9 @@ root helper `/base/bin/__root`, reached through Development Mode from a Linux co
   `libc.so.3` exports.
 - `bb2droid status` through the root helper.
 - `bb10/emmc-map` with a test file (see the table above).
+- The fork's eMMC kernel (patches 0081, 0082): Linux read the eMMC, the write fence refused every
+  write outside a sealed allow table and every switch to RPMB, and 16 MiB written by Linux inside
+  the table were read back by BB10 through its own file system, with the file's map unchanged.
 - A handoff with upstream's loader, payload and the `q20_android_test_defconfig` kernel
   (`tools/host-run/handoff.sh`, `development.json`): loader self-tests and the dry run passed; Linux
   started both cores, took over the PMIC watchdog and the TrustZone watchdog (first pet 28 s after
