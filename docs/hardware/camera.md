@@ -1,0 +1,374 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright The bb2droid Authors -->
+
+# Camera and flash: feasibility study
+
+State on 2026-12-08: the Classic has no camera and no torch under Linux or Android. This page
+collects what is known about the hardware, what open and closed paths exist to a working
+camera on the kernel base and Android 11 (LineageOS 18.1) of this fork, what each would cost
+and risk, and what has to happen first. It also describes the small, read-only kernel step
+this branch adds and how to run it on a phone. Upstream tracks the item as
+[meowingwhitey/bb2droid#43](https://github.com/meowingwhitey/bb2droid/issues/43).
+
+Nothing on this page has been run on a phone by this fork. Statements carry one of these
+labels:
+
+| Label | Meaning |
+|---|---|
+| **verified** | read on the phone, or in source code of this repository or the LineageOS 18.1 tree |
+| **reported** | read on the phone by upstream and reported in issue #43 or upstream's commit messages; not repeated here |
+| **inferred** | follows from verified or reported facts, not observed directly |
+| **unknown** | nobody has looked, or the evidence disagrees |
+| **guess** | a value or plan that rests on an assumption; it must not be written to hardware unchecked |
+
+## Summary
+
+- **Parts.** Rear camera: an 8 MP autofocus sensor that BB10 knows as either a Samsung
+  S5K3H7 or an OmniVision OV8835 (two-source part; which one this phone carries is
+  **unknown**), with a voice-coil actuator at 7-bit address 0x0E (part **unknown**). Front
+  camera: a 2 MP sensor BB10 calls "A2030" (vendor and output format **unknown**). Flash and
+  torch: a Maxim MAX77387 flash driver on the GSBI8 I2C bus at 0x4A (**reported**, high
+  confidence).
+- **Torch.** It is the only part of this item within reach soon. Upstream has written a torch
+  driver for the MAX77387 (test kernel, not yet run on a phone); this fork should take it
+  when it next merges upstream rather than write a second one. Android 11 cannot show the
+  quick-settings flashlight without a camera HAL (**verified** in the LineageOS 18.1 source):
+  the torch needs either a small device-specific tile or a torch-only camera provider.
+- **Camera.** The kernel base carries Qualcomm's `msm_camera` stack for the MSM8960 (VFE 3.2,
+  CSID, CSIPHY, ISPIF, sensor and actuator frameworks) but none of the Classic's sensors, and
+  the board files of the series register none of what that stack needs (clock table,
+  regulators, bus scaling, camera memory, camera GPIOs). Drivers for both rear candidates exist in
+  other 3.4 trees of the same framework. On the Android side the only path with full image
+  quality is Qualcomm's HAL1 with `mm-camera` binaries and tuning taken from another MSM8960
+  phone, which this repository can never ship. A fully open path (raw frames through the VFE,
+  processing in software or on the GPU) is possible in principle but large.
+- **Recommendation.** Torch first (upstream's driver, then an Android tile); then the
+  read-only state check of this branch; then a guarded sensor identification that powers the
+  rear camera for a moment with BB10's own rail requests; only then decide between the
+  binary HAL1 path (local builds only) and the open raw path. A photo from either camera is
+  weeks to months of work away, and the steps after the identification cannot be planned
+  in detail before it has run.
+
+## 1. The hardware
+
+### 1.1 Parts
+
+| Part | What is known | Evidence | Confidence |
+|---|---|---|---|
+| Rear sensor | 8 MP, autofocus, BSI, f/2.2. BB10's camera stack carries support for a Samsung S5K3H7 and an OmniVision OV8835; the phone run of issue #43 found the sensor at 7-bit 0x10 on the GSBI4 bus but could not tell which part it is | Issue #43 (BB10 camera finder run and static analysis of the stock libraries); [hardware-inventory.md](../research/hardware-inventory.md) names an OV8835 from a BB10 log line; published specifications ([PhoneArena](https://www.phonearena.com/phones/BlackBerry-Classic_id8501)) | one of the two: high. Which one on a given phone: **unknown** (a two-source design may fit either) |
+| Rear actuator | voice-coil motor driver at 7-bit 0x0E on the GSBI4 bus | issue #43 | address **reported**, part **unknown** |
+| Front sensor | 2 MP, 720p video. BB10 names it "A2030" | issue #43, specifications | name **reported**; vendor, register map, raw or YUV output **unknown**. A web search found no part of that name |
+| Flash and torch LED driver | Maxim MAX77387, I2C, chip ID register 0x00 reads 0x91 per its datasheet. BB10 drives the torch over I2C only, at about 100 mA (register 0x06 = 0xB2), with the chip's torch timer off | issue #43 and the commit message of upstream's torch driver (upstream commit 5aaf200f7): `libmax77387.so` writes `/dev/i2c8` at 400 kHz; the BB10 finder saw no pin or PMIC output follow the torch | **reported**, high |
+| PMIC flash current sinks | the PM8921 family has two (`FLASH_DRV0/1`, SSBI 0x049 and 0x0FB) | `drivers/leds/leds-pm8xxx.c` of the kernel base; the BB10 finder saw them not move with the torch | not used by BB10's torch: **reported** |
+
+The [BlackBerry Classic hardware tables](../../devices/classic/hardware/README.md) record the
+same parts in `i2c-devices.csv` and `gsbi.csv`. No public teardown of the Classic names the
+sensors or the flash chip; the closest is iFixit's teardown of the BlackBerry Z10, a
+different phone.
+
+The older inventory decoded BB10's per-board I2C table as "front camera 0x07, rear camera
+0x36" on bus 4, while the phone run of issue #43 reports the rear sensor at 0x10 and the front
+sensor at 0x36. The phone run is the newer and more direct evidence; the identification step
+below settles it.
+
+### 1.2 Connections
+
+All **reported** from the BB10 camera finder run of issue #43 unless marked.
+
+| Signal | Rear camera | Front camera |
+|---|---|---|
+| Common 1.8 V switch | TLMM 22 (`CAM_1V8_EN`, **verified** name in BB10's GPIO table) | the same |
+| Camera power enable | TLMM 78 (`CAM_PWR_EN`, name **verified** in BB10's GPIO table; which rail it switches is **unknown**) | the same (**inferred**) |
+| Reset, active low | TLMM 25 | TLMM 1 |
+| Master clock, 16 MHz | TLMM 4, CAMCLK1 | TLMM 5, CAMCLK0 |
+| Rails | L12 1.25 V (core), L16 2.825 V (analogue) | L16 only |
+| MIPI CSI | port 0, 4 lanes | port 1, 1 lane |
+| Control bus | GSBI4 I2C (TLMM 20, 21), sensor 0x10, actuator 0x0E | GSBI4 I2C, sensor 0x36 |
+| Flash | MAX77387 on GSBI8 I2C (TLMM 36, 37) at 0x4A, supply LVS4 | none |
+
+16 MHz is a row of the camera clock table of `clock-8960.c` (PLL8 / 4 x 1/6). Upstream's
+torch driver also names TLMM 3 (`FLASHEN`) and TLMM 91 as lines it leaves alone; their role
+is a **guess**.
+
+## 2. What BB10 leaves at the handoff
+
+What is expected, from the BB10 readings reported in issue #43 and upstream's camera finder
+notes, with the camera app closed: L12 and L16 off (control bytes 0x54 and 0x7A, enable bit
+clear), TLMM 22 and 78 outputs driven low, LVS4 on (it also feeds the NFC controller), the
+camera clocks off. BB10 powers the cameras only while its camera service runs, and a handoff
+normally starts with the Camera app closed (a **guess**: nothing checks it), so the
+**inferred** state at the handoff is: nothing of either camera is powered or clocked; LVS4 and the GSBI8 bus are as the
+NFC stack left them.
+
+What Linux does with it: the board files of the series register no clock table, no RPM
+regulator driver and no PMIC core (`board-q20.c`), so nothing is switched off as "unused" and
+nothing is switched on either. Whatever BB10 left stays as it was. This branch's
+`q20_camera=state` (section 7) reads exactly these items after the handoff, so the inference
+can be checked on the phone without writing anything.
+
+Resources the camera path would share with blocks that already run under Linux:
+
+| Resource | Also used by | What it means for a camera driver |
+|---|---|---|
+| Multimedia clock controller (`0x04000000`) | display (MDP, DSI), GPU | camera clocks have their own registers; writing them does not touch the display's, but a mistake in an offset could |
+| PLL8 (384 MHz) | GPU core clock in the fork's configuration, GSBI QUP clocks, SDCC | the camera, CSI, CSIPHY timer and VFE clocks all have PLL8 rows; staying on PLL8 needs no new PLL |
+| PLL2 (MM_PLL1, 800 MHz) | nothing: the GPU bring-up found it off | the faster VFE and CSI rows need it; starting a PLL BB10 left off is a step to avoid at first |
+| VDD_DIG voltage corner | everything on the SoC | `clock-8960.c` allows VFE up to 110 MHz and CSI up to 86 MHz at the LOW corner (PLL8 rows 109.71 MHz and 85.33 MHz exist), enough for preview sizes; higher rates need NOMINAL, which Linux cannot request yet |
+| Multimedia fabric bandwidth | display, GPU | the fork asks the RPM for 76.8 MHz at boot (`q20_mmfab=76800`); full-size frames need more |
+| L12, L16 | **unknown**: the RPM adds up every master's votes, the modem's included | their consumers on this board are not known beyond the cameras; enabling them means sending RPM requests, which the series has only done for the multimedia fabric clock |
+| LVS4 | NFC controller | on at the handoff; never switched by a camera or torch driver |
+| GSBI8 I2C | NFC controller (no Linux driver) | the torch driver registers the bus only when it finds it as BB10 left it |
+| GSBI4 I2C | nothing else known | BB10's board table lists only the camera parts on it |
+
+## 3. Open paths
+
+### 3.1 Kernel
+
+**In the kernel base** (**verified**, `drivers/media/video/msm` and `arch/arm/mach-msm` of
+the series tree):
+
+- `CONFIG_MSM_CAMERA_V4L2`: the V4L2-based `msm_camera` stack with the MSM8960's VFE 3.2
+  (`vfe/msm_vfe32.c`), CSIPHY, CSID and ISPIF drivers (`csi/`), the generic sensor framework
+  (`sensors/msm_sensor.c`), the generic actuator driver (`actuators/msm_actuator.c`), the
+  camera server node the user-space daemon talks to (`server/`), VPE and the Gemini JPEG
+  encoder.
+- Sensor drivers for Sony, OmniVision and Aptina parts of 2012-2013 phones (among them
+  OV8825, a relative of the OV8835, and MT9M114, a YUV sensor) and Sony's own
+  `sony_camera_v4l2.c`. No S5K3H7, OV8835 or A2030 driver.
+- Board examples: `board-8960-camera.c` (Qualcomm reference board) and Sony's
+  `board-blue_*-camera.c` and `board-viskan_huashan-camera.c`.
+- No MAX77387 driver. The I2C flash drivers present (`flash.c`, `flash_lm3559.c`, SC628A,
+  TPS61310) are for other chips.
+
+**Elsewhere, same framework and kernel generation** (found by code search; licence headers
+GPL-2.0, Code Aurora Forum):
+
+- OV8835: `drivers/media/video/msm/sensors/ov8835_v4l2.c` in
+  [CyanogenMod/android_kernel_motorola_ghost](https://github.com/CyanogenMod/android_kernel_motorola_ghost)
+  (Motorola MSM8960DT phones, branch cm-12.1): 4-lane raw, ID register 0x3D00 (OTP) as the
+  driver uses it, register tables tuned for Motorola's module.
+- S5K3H7: `drivers/media/video/msm/sensors/s5k3h7.c` in
+  [MiCode/mi2_kernel](https://github.com/MiCode/mi2_kernel) (Xiaomi MI 2 and MI 2A, APQ8064
+  and MSM8960 Pro, `CONFIG_S5K3H7` "Samsung 8M 4 lanes"): 4-lane raw, registered at 8-bit
+  address 0x6E (the sensor has two selectable addresses; the Classic's is 0x10, 8-bit 0x20).
+- MAX77387: NVIDIA's Tegra kernels carry a GPL driver (`drivers/media/platform/tegra/max77387.c`),
+  and upstream bb2droid has its own torch driver (`board-q20-torch.c`, upstream patches
+  0096-0098).
+
+**What a camera driver needs from the board, and the series does not provide**:
+
+| Need | In the reference board | On the Classic today |
+|---|---|---|
+| clocks: `cam_clk`, `csi_src_clk`, `csi_clk`, `csi_phy_clk`, `csiphy_timer_*`, `vfe_clk`, `csi_vfe_clk`, `vfe_pclk`, `vfe_axi_clk`, `csi_pclk`, `csi_pix_clk`, `csi_rdi_clk` | `clock-8960.c` table | no clock table; each block of the series supplies its own clock objects (`board-q20-gpu.c`, `board-q20-audio.c` show the pattern) |
+| VFE power domain (footswitch `VFE_GFS_CTL`) | `footswitch-8x60.c` | not registered |
+| regulators `cam_vdig` (L12), `cam_vana`/`cam_vaf` (L16), `cam_vio` | RPM regulator driver | not registered; no rail of the series is switched by Linux |
+| multimedia fabric bandwidth | `msm_bus` tables | one fixed RPM request at boot (`q20_mmfab=`) |
+| camera memory | ION camera heap or the camera IOMMU domain | the fork runs with the display and GPU IOMMUs off; a contiguous carve-out would be needed |
+| GSBI4 I2C adapter | `devices-8960.c` | not registered |
+| GPIOs 1, 4, 5, 22, 25, 78 | gpiomux tables | not configured |
+| interrupts of VFE, CSID, CSIPHY, ISPIF | `devices-8960.c` | not registered |
+
+Every row is a write to hardware BB10 owned, done for the first time. That is the bulk of the
+kernel work, more than the sensor driver itself.
+
+### 3.2 Android 11 camera HAL
+
+| Option | What it is | Can it work here | Cost | Confidence |
+|---|---|---|---|---|
+| A. QCOM HAL1 with `mm-camera` binaries from another MSM8960 phone | Qualcomm's camera HAL (`camera.<board>.so`), the `mm-qcamera-daemon` user-space ISP control and 3A, `libmmcamera_*` sensor and `libchromatix_*` tuning libraries of a donor phone with the same sensor | LineageOS 18.1 still builds HAL1 support: `TARGET_HAS_LEGACY_CAMERA_HAL1` (`vendor/lineage/config/BoardConfigSoong.mk`), the HAL1 device in `frameworks/av/services/camera/libcameraservice/device1` and `hardware/interfaces/camera/device/1.0` (**verified**). The official LineageOS 18.1 tree of the Sony Xperia SP (huashan, MSM8960T, Linux 3.4) ships exactly this: a wrapped HAL1 binary, `mm-camera` libraries and `android.hardware.camera.provider@2.4-impl` ([LineageOS/android_device_sony_huashan](https://github.com/LineageOS/android_device_sony_huashan), branch lineage-18.1). Donor candidates for the sensors: Xiaomi MI 2A (S5K3H7), Motorola MSM8960DT phones (OV8835) | hard requirements: the daemon must speak the exact `msm_camera` ioctl layout of this kernel (`include/media/msm_camera.h` here is, **inferred** from its Sony options, a Sony variant of the 2012-2013 Code Aurora version), the donor's sensor library must match the fitted sensor, and the tuning belongs to the donor's lens and module (colour, shading and focus will be off) | high: weeks of shims and ABI matching after the kernel works | that it can produce a picture: medium. That it gives good pictures: low |
+| B. Open raw path | CSIPHY, CSID, ISPIF and the VFE's raw dump interface (RDI, the `csi_rdi_clk` path) write raw Bayer frames to memory; demosaic, white balance and exposure in our own code (CPU or GLES on the Adreno 225); a small HAL3 of our own on top; focus through `msm_actuator` | no closed code; nothing in the repository that cannot be published. The VFE's pixel pipeline is not documented publicly, so it would stay unused | very high: months; slow previews, basic image quality | that it can work: medium (RDI capture exists in the base driver). Quality: low |
+| C. YUV-only path | if the front "A2030" is a sensor with its own image processor that outputs YUV, the VFE only passes frames through and a simple HAL can show them | depends on the A2030's output format: **unknown**. The rear sensors are raw sensors, so this covers the front camera at best | medium, after the same kernel bring-up | **unknown** until the part is identified |
+| D. AOSP's V4L2 camera HAL (external camera provider) | `hardware/interfaces/camera/device/3.4/default/ExternalCameraDevice.cpp` | no: it takes MJPEG (and Z16 depth) from UVC-like V4L2 capture nodes and always reports no flash (**verified** in the LineageOS 18.1 source). `msm_camera` is not such a node | | high (that it does not fit) |
+
+**What "no blobs in this repository" means for option A.** AGENTS.md rule 3 keeps binary
+blobs out of every commit, and no licence allows passing on another vendor's camera
+libraries. Option A could therefore only ever be a local build input, like the Adreno user-space
+driver today (`devices/classic/android/graphics`): the person building supplies the files
+under `local/`, the build picks them up when present, and no published image carries them. A
+release of this project would still have no camera. Option B is the only path to a camera in
+images that can be shared.
+
+### 3.3 The torch on Android 11
+
+**Verified** in the LineageOS 18.1 source:
+
+- The quick-settings flashlight (`FlashlightTile`, `FlashlightControllerImpl` of SystemUI)
+  looks for a back-facing camera with `FLASH_INFO_AVAILABLE` through `CameraManager` and
+  switches it with `setTorchMode()`. With no camera there is no camera id, the controller
+  reports the torch unavailable and the tile is not offered.
+- `cameraserver` switches the torch through the camera provider HAL
+  (`CameraFlashlight.cpp`: `ProviderFlashControl` for current HALs,
+  `CameraHardwareInterfaceFlashControl` for HAL1).
+
+So the framework cannot use an LED class device by itself. Two ways to the stock tile, or
+around it:
+
+| Way | What | Cost | Remarks |
+|---|---|---|---|
+| Device tile | a `TileService` in a small privileged app of the device tree (or in the existing key-mapping app) that writes `/sys/class/leds/torch/brightness`; an init rule hands the node to the app's user | small | not the stock tile, but the same place in quick settings; works without any camera HAL; LineageOS's other torch shortcuts (power-button torch) still need a camera and stay unavailable (**guess**: not checked in LineageParts) |
+| Torch-only camera provider | a camera provider HAL that lists one back camera with a flash, implements `setTorchMode()` on the LED class device and refuses to open the camera | medium (C++, HIDL, SELinux) | the stock tile and every torch shortcut work; but apps see a camera that cannot be opened, which some apps handle badly; it has to be replaced once a real camera HAL exists |
+
+Neither is in this branch: the fork has no torch kernel driver yet (upstream's is not
+merged), and an untested Android change for a device node that does not exist would only add
+risk.
+
+## 4. Recommended path
+
+| Step | What | Writes to hardware | Blocked on | Effort (rough) |
+|---|---|---|---|---|
+| 0 | Merge upstream into the fork: the BB10 camera finder (upstream commit a3c58854f) and the torch driver (upstream commit 5aaf200f7, patches 0096-0098, renumbered after the fork's own patches) | torch only, behind `q20_torch=on` | the next upstream merge | a day of merging plus one phone run of the torch test |
+| 1 | `q20_camera=state` on the phone after a handoff (section 7) | none | a test kernel built from this branch | one phone run |
+| 2 | Android torch: the device tile of section 3.3, in the dev flavour first | none beyond step 0 | step 0 run on a phone | a few days, one phone run |
+| 3 | Sensor identification, behind a switch that defaults to off: register GSBI4 as an I2C adapter only when found as BB10 left it (as upstream's torch driver does for GSBI8); copy BB10's RPM request words for L16, then L12 (read with the BB10 finder's RPM pages, step 0); drive TLMM 22 and 78 to the levels BB10 drives while its viewfinder runs; CAMCLK1 at 16 MHz from PLL8; release TLMM 25; read the ID registers at 0x10 (OV8835: 0x300A/0x300B, **guess** from the sensor family; S5K3H7: 0x0000-0x0001, **guess**), and 0x36 for the front sensor; then everything off again in reverse order, also on a timer | RPM requests for L12 and L16, two TLMM outputs, one clock, one reset line, I2C reads | steps 0 and 1; BB10's viewfinder readings of the finder (the exact RPM words and pin levels) | one to two weeks, several phone runs |
+| 4 | Kernel bring-up of the rear camera: board camera file with its own clock objects, the VFE footswitch, a contiguous memory carve-out, the GSBI4 bus, the rails of step 3, interrupts; port the matching sensor driver (from the Motorola or the Xiaomi tree above); generic actuator; first raw frames through RDI at a LOW-corner clock | many registers of the multimedia clock controller and the VFE block | step 3 | weeks to months |
+| 5 | Choose the HAL: option A as a local build input (never in a release) or option B (open, publishable) | none | step 4 shows frames | A: weeks; B: months |
+| 6 | Front camera, once "A2030" is identified; flash for photos (the flash current registers stay unwritten until then) | as step 4 | steps 3 and 4 | weeks |
+
+Effort is a guess for one developer with the phone at hand; every step after step 1 has
+unknowns that can change it by a factor of two or more.
+
+## 5. Risks
+
+- **Rails.** L12 and L16 are switched through the RPM, which arbitrates between the
+  applications processor and the modem. A wrong voltage on the 2.825 V analogue rail or the
+  1.25 V core rail can damage a sensor. Only BB10's own request words may be sent, after they
+  have been read on BB10, and the identification switches them off again by itself.
+- **Clocks.** The multimedia clock controller also clocks the display and the GPU; a wrong
+  offset can blank the screen or stop the GPU. Starting PLL2 or asking for the NOMINAL voltage
+  corner is avoided by staying on PLL8 rows at the LOW corner.
+- **Bus stalls.** Reading the CSIPHY, CSID, ISPIF or VFE blocks, the camera SMMU or a QUP
+  while its clock is off stalls the bus; the AP watchdog then returns the phone to BB10. That
+  is recoverable, but every new read needs its clock checked first. This branch reads none of
+  them.
+- **The VFE power domain.** Switching its footswitch on runs a reset sequence; done wrongly it
+  can leave the multimedia fabric hung until the next reset.
+- **Shared buses and rails.** GSBI8 and LVS4 are shared with the NFC controller. A torch or
+  camera driver must not change them; upstream's torch driver only uses the bus as found.
+- **Flash heat and battery.** The MAX77387 can drive far more current than the torch needs.
+  Upstream's driver writes only BB10's torch value, never the flash current registers, sets
+  the chip's own timer as a hard limit and refuses on a low battery or a warm SoC.
+- **Memory.** A camera carve-out comes out of the 1.75 GiB Linux has.
+- **Blobs (option A).** Licences and redistribution; images built with them must stay private.
+
+None of these steps touches the eMMC, the BB10 boot areas or the modem calibration data, and
+a reset in any of them brings BB10 back.
+
+## 6. What is blocked on what
+
+| Item | Blocked on |
+|---|---|
+| Torch under Linux in the fork | merging upstream's torch driver; then one phone run |
+| Torch in Android's quick settings | the torch under Linux; then the device tile (or a torch-only provider) |
+| Knowing the state after the handoff | one phone run of this branch's test kernel |
+| Which rear sensor, front sensor part | the identification of step 3, which needs BB10's viewfinder readings (step 0) |
+| Any camera picture | steps 3 and 4: rails, clocks, bus, memory, sensor driver |
+| A camera in released images | an open HAL (option B); option A can never ship |
+
+## 7. What this branch implemented
+
+- Kernel patches 0085 and 0086 (to be renumbered when merged after other branches that also
+  start at 0085): `CONFIG_Q20_CAMERA_PROBE`, `arch/arm/mach-msm/board-q20-camera.c`, in
+  `q20_android_test_defconfig` only. With `q20_camera=state` on the command line it logs,
+  once at boot and on every read of `/proc/q20_camera` (root only):
+  - TLMM 1, 3, 4, 5, 20, 21, 22, 25, 36, 37, 78 and 91: function, pull, drive, output enable,
+    input and output level;
+  - the GSBI4 and GSBI8 bus and QUP clock words with their halt bits, the PLL8 vote and status;
+  - the multimedia clock controller's camera AHB and AXI gates, CAMCLK0-2, CSI0-2 and the
+    CSIPHY timer (with the rate the settings give), the VFE clock, `MISC_CC`, the VFE
+    footswitch, the reset words and the halt bits of every camera branch;
+  - the RPM request and acknowledge words of L11, L12, L16, LVS4 and LVS5;
+  - over SSBI, read requests only: the PMIC model, the control bytes of those five rails and
+    the two flash current sinks.
+  It writes nothing, reads no block whose clock may be off and addresses no I2C device.
+  `make-atags.py` knows the switch, `check-android-config.py` lists the option as a test
+  aid, and [the kernel README](../../kernel/msm8960/README.md) and
+  [the boot configuration README](../../devices/classic/boot/README.md) describe it.
+- `kernel/msm8960/check-image.py`: reviewed entries for the four static I/O regions the file
+  reads (TLMM, global and multimedia clock controllers, RPM message RAM), test profile only.
+- This page.
+- Nothing on the Android side, for the reasons in section 3.3.
+
+**Known check result.** On a build of this branch, `check-image.py --android` passes and
+`check-image.py --android --test` fails one row: `SDCC1 address 0x12400edc` at
+`kernel_config_data+0xd54 (.rodata)`. It is not a reference to the eMMC controller.
+`kernel_config_data` is the in-kernel configuration (`CONFIG_IKCONFIG`): the marker
+`IKCFG_ST`, a gzip stream of the configuration text, the marker `IKCFG_ED`, 19468 bytes in
+that build. Offset 0xd54 lies inside the gzip stream, and the stream decompresses to the
+configuration with `CONFIG_Q20_CAMERA_PROBE=y`. Adding one line to the test defconfig changed
+the compressed bytes, and four of them happen to read as a word in the SDCC1 range.
+`check-image.py` already treats `kernel_config_data` as noise for its RAM-top check
+(`RAMTOP_NOISE`) and initramfs data as noise for this SDCC1 check, but not
+`kernel_config_data` here. Changing that rule is left to the maintainer: this branch does not
+touch it. Any later change to the test configuration can make the row appear or go away again.
+
+## 8. Testing on the phone
+
+What it shows: the state of section 2 as Linux finds it. It writes nothing, so it cannot
+change the phone; the risk is that of any test-kernel handoff.
+
+1. Build the test kernel from this branch on the computer:
+   `kernel/msm8960/build.sh q20_android_test_defconfig` (needs `local/gpu-firmware`). Then
+   `python3 kernel/msm8960/check-image.py --android --test` must end without a failure.
+2. Make a boot configuration outside the repository from the one the phone already boots
+   with, with the switch added at the end of the command line, for example for the eMMC
+   installation:
+
+   ```sh
+   python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); c["cmdline"]+=" q20_camera=state"; json.dump(c,open(sys.argv[2],"w"),indent=2)' \
+       devices/classic/boot/development-emmc.json /tmp/camera-state.json
+   ```
+
+   (`development.json` for a microSD installation.) `make-atags.py` refuses the word for a
+   kernel without `CONFIG_Q20_CAMERA_PROBE`, so a bundle made with the wrong kernel stops here.
+3. On BB10, close the Camera app and leave the torch off. Hand over as usual for a
+   development boot, with the kernel of step 1 and the file of step 2, for example
+   `KOUT=kernel/msm8960/out/q20_android_test_defconfig ANDROID=1 tools/host-run/handoff.sh <Np> <Nb> <Nh> /tmp/camera-state.json <work> <id> <log> <ramdisk>`
+   ([tools/host-run/README.md](../../tools/host-run/README.md)).
+4. In the USB serial root shell of the development boot, once Android is up:
+
+   ```sh
+   dmesg | grep 'q20: camera'
+   cat /proc/q20_camera
+   cat /proc/q20_camera
+   ```
+
+5. Success: a line `q20: camera: state (read only; nothing is written)`, then twelve `TLMM`
+   lines, two `GSBI` lines, a `PLL8` line, the clock lines, five `rpm` lines and six `pmic`
+   lines with `rc 0` and `model ... 0x0a`; `/proc/q20_camera` prints the same set, and the two
+   reads agree (nothing moves while the cameras are off). Expected values (a **guess** from
+   section 2): `pmic L12` and `pmic L16` with `enable 0`, `pmic LVS4` with `enable 1`, TLMM 22
+   and 78 in function 0 with `out 0`, every camera branch `branch 0` and `halted ... 1`, the
+   VFE footswitch `enable 0`. Any other value is a finding, not a failure: report it.
+6. Failure, and what it means:
+   - `q20: camera: off (q20_camera=state ...)`: the switch did not reach the kernel; check the
+     bundle's command line.
+   - no `q20: camera` line at all: the kernel was not built from this branch or not from the
+     test configuration.
+   - `pmic: no SSBI bus`: the PMIC bus of the TFT watchdog code is not registered
+     (`q20_tft=none`); the other lines still count.
+   - the phone resets into BB10 during the boot: should not happen (every block read is always
+     clocked); read the RAM console with `tools/host-run/ramconsole.sh` and report the last
+     `q20: camera` line.
+7. Back to BB10: `reboot` in the root shell (a restart is a watchdog reset into BB10), or wait
+   for the watchdog if the shell is gone.
+8. Report the `q20: camera` lines (they hold register values only; pass the capture through
+   `tools/host-run/filter-log.sh` and read it before sharing, as for any log).
+
+## Sources and credits
+
+- meowingwhitey and the bb2droid authors upstream: the BB10 camera finder, its phone run and
+  the static analysis of the stock camera and flash libraries reported in
+  [issue #43](https://github.com/meowingwhitey/bb2droid/issues/43), and the MAX77387 torch
+  driver (upstream commits a3c58854f and 5aaf200f7). The connection table of section 1.2 and
+  the flash findings are theirs.
+- [docs/research/hardware-inventory.md](../research/hardware-inventory.md) (research brought
+  into the fork from giannoccarol/blackberry-classic-android): BB10's GPIO names and I2C table.
+- Code Aurora Forum `msm_camera` drivers in the kernel base, and the OV8835 and S5K3H7 drivers
+  of [CyanogenMod/android_kernel_motorola_ghost](https://github.com/CyanogenMod/android_kernel_motorola_ghost)
+  and [MiCode/mi2_kernel](https://github.com/MiCode/mi2_kernel), read for this study, not copied.
+- The LineageOS project: the LineageOS 18.1 source tree and the
+  [huashan device tree](https://github.com/LineageOS/android_device_sony_huashan) as the
+  precedent for HAL1 on an MSM8960 phone under Android 11.
+- Published specifications of the Classic: [PhoneArena](https://www.phonearena.com/phones/BlackBerry-Classic_id8501).
+  iFixit's [BlackBerry Z10 teardown](https://www.ifixit.com/Teardown/BlackBerry+Z10+Teardown/13445)
+  was checked and does not cover the Classic.

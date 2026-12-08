@@ -433,6 +433,7 @@ SWITCH_OPTIONS = {
     'q20_bt': (('Q20_BT',), ('off',)),
     'q20_audio': (('Q20_AUDIO_PROBE',), ('off',)),
     'q20_audio_amp': (('Q20_AUDIO_PLAY',), ()),
+    'q20_camera': (('Q20_CAMERA_PROBE',), ('off',)),
     'kgsl.perprocess': (('KGSL_PER_PROCESS_PAGE_TABLE',), ('0',)),
 }
 # Switches named by a prefix (module parameters): prefix -> options.
@@ -1350,6 +1351,10 @@ def cmd_selftest(_args):
     ok(len(e) == 1 and 'CONFIG_Q20_SUSPEND_TEST' in e[0], 'q20_suspend=test without CONFIG_Q20_SUSPEND_TEST: %r' % (e,))
     ok(errs_of(b, 'q20_suspend=test,30,auto', kernel_cfg=kc('Q20_STAY_AWAKE', 'Q20_SUSPEND_TEST')) == [] and
        errs_of(b, 'q20_suspend=never', kernel_cfg=kc('Q20_STAY_AWAKE')) == [], 'q20_suspend=test with the option, never without it')
+    e = errs_of(b, 'q20_camera=state', kernel_cfg=kc())
+    ok(len(e) == 1 and 'CONFIG_Q20_CAMERA_PROBE' in e[0], 'q20_camera=state without CONFIG_Q20_CAMERA_PROBE: %r' % (e,))
+    ok(errs_of(b, 'q20_camera=state', kernel_cfg=kc('Q20_CAMERA_PROBE')) == [] and
+       errs_of(b, 'q20_camera=off', kernel_cfg=kc()) == [], 'q20_camera=state with the option, q20_camera=off without it')
     ok(errs_of(b, 'board_q20_display.flip=4', kernel_cfg=kc()) and errs_of(b, 'kgsl.mmutype=gpummu', kernel_cfg=kc()),
        'module parameters without their driver')
     ok(errs_of(b, 'androidboot.q20.data=ram', kernel_cfg=kc()) and errs_of(b, 'androidboot.q20.data=sd', kernel_cfg=kc()) == [],
