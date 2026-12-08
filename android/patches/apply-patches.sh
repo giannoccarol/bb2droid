@@ -16,6 +16,9 @@
 # run any number of times.
 #
 # Environment: BB2DROID_APPLY_HELD=1 also applies lines of grade "held".
+#              BB2DROID_PATCH_SERIES names another series file in the same format (for example
+#              android/lineage-18.1/series.txt for the Android 11 tree); its patch files are taken
+#              from this folder too. Default: patches/series.txt.
 set -euo pipefail
 
 if [ $# -lt 1 ]; then
@@ -27,7 +30,8 @@ fi
 ROOT=$(cd "$1" && pwd)
 DRY=${2:-}
 HERE=$(cd "$(dirname "$0")" && pwd)
-SERIES="$HERE/series.txt"
+SERIES="${BB2DROID_PATCH_SERIES:-$HERE/series.txt}"
+[ -f "$SERIES" ] || { echo "no series file: $SERIES" >&2; exit 2; }
 
 # Committer of the local commits (git am keeps each patch's own author). A generic
 # identity, so that the commits do not refer to a person or a machine.

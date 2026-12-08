@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# Changes put on top of the LineageOS 18.1 source tree (the fork's Android 11 build), in the
+# format of android/patches/series.txt, which describes the fields. The patch files are in
+# android/patches. Applied with:
+#   BB2DROID_PATCH_SERIES=/bb2droid/android/lineage-18.1/series.txt /bb2droid/android/patches/apply-patches.sh /lineage
+# The 19.1 series (android/patches/series.txt) is not for this tree: its fixes are for
+# LineageOS-UL 19.1 projects.
+
+# Audio. The CAF audio HAL (audio.primary.msm8960, hardware/qcom-caf/msm8960/audio) has no
+# switch for its own voice-call code: it starts a voice call when the framework sets the call
+# mode, writes the voice mixer controls (commands for the voice processor of the audio DSP)
+# and loads libcsd-client when ro.baseband is "mdm". The phone has no telephony, and nothing
+# may talk to the modem. The patch adds AUDIO_FEATURE_DISABLED_VOICE_CALL, which BoardConfig.mk
+# sets: voice_start_call() refuses, the CSD client is never loaded and the voice controls are
+# never written. Without the switch the HAL is unchanged. Written upstream for the 19.1 tree;
+# it applies unchanged to the 18.1 project (checked with git apply --check). Needed only for
+# images built with Q20_AUDIO_HAL=caf. To undo: git -C hardware/qcom-caf/msm8960/audio reset --hard q20-base
+required | hardware/qcom-caf/msm8960/audio | patch | (own) | hardware_qcom-caf_msm8960_audio-q20-voice-call-switch.patch | hal: msm8960: build switch that leaves voice calls out
