@@ -119,7 +119,7 @@ gets its space back.
 
 | Step | Needs a phone | State |
 |---|---|---|
-| 1. `bb10/emmc-map`: extents and read-back proof, read-only on the eMMC | yes, for its first run | built and host-tested; first run on a phone to do |
+| 1. `bb10/emmc-map`: extents and read-back proof, read-only on the eMMC | yes, for its first run | run on a phone with a 32 MiB test file: map verified through user0 and uda0, unchanged after a restart; files in `/var` are stored unencrypted ([bb10/emmc-map/README.md](../bb10/emmc-map/README.md)) |
 | 2. Kernel: SDCC1 registered read-only (`bb2droid.storage=emmc-ro`), reading user0 | yes | to do |
 | 3. Kernel: write fence with its host test of the decision logic | no (host test), yes (on the phone) | to do |
 | 4. Ramdisk first step: map, allow table, dm-linear devices | no (host test), yes | to do |

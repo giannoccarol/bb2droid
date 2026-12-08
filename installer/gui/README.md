@@ -10,9 +10,10 @@ toggles, sheets that slide up, and the overflow menu on the right. The window op
 (1280 × 720), with the lists of each page in two columns; below 900 pixels of width they stand
 in one.
 
-> **Not yet run with a phone.** The window has run against the installer's fake phone only
+> **The window has not yet run with a phone.** It has run against the installer's fake phone only
 > (`hosttest/`): status, a whole installation with the typed phrase, a second installation that
-> changes nothing, a dry-run removal and a removal. Everything `installer/README.md` says about
+> changes nothing, a dry-run removal and a removal. The command line under it has run `status` on
+> a phone through the Development Mode way in (below). Everything `installer/README.md` says about
 > what has and has not run on a device holds here too, because the window runs the same code.
 
 ## What it is
@@ -60,8 +61,10 @@ Development Mode turned on (it turns itself off at every restart) and `blackberr
 BlackBerry Native SDK running, which authorises your key for `devuser`. The installer puts the
 command on the first line and the data after it, and reads the command's exit status from a line
 it adds at the end. **It has run only against the fake phone.** It relies on the phone's shell
-reading its commands one byte at a time, as POSIX asks of a shell reading from a pipe; that is
-still to be seen on a phone (`installer/hosttest`, class `RootHelper`).
+reading its commands one byte at a time, as POSIX asks of a shell reading from a pipe. On one
+phone (2026-12-08, `/base/bin/__root`) `bb2droid status` ran this way, the command found the data
+that followed it (files of tens of MiB passed through unchanged), and the exit status came back.
+An installation has not run this way: that phone had no microSD card.
 
 ## Download
 

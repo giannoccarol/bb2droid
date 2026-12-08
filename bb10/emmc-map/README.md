@@ -118,4 +118,20 @@ sectors of `user0` are stored unencrypted; the first `verify` on the phone answe
 
 ## Status
 
-Built and host-tested. Not yet run on a phone.
+Run on one phone (Classic SQC100-1, BB10 10.3.3.3216), 2026-12-08, through Development Mode and the
+root helper, with a 32 MiB test file in `/var`:
+
+- `space /var` and `space /`: the same file system, 14281588736 bytes, 11459440640 free.
+- `prepare`: the file at full size with in-place mode set; 32 MiB of random data written into it
+  from the computer with `dd conv=notrunc`, checksum equal on both sides.
+- `verify` without `--offset` refused: the driver reports user0's first sector as **0**
+  (`DCMD_BLK_PARTENTRY`; the partition table is RIM's own format). With `--offset 2883584`, the
+  start measured in [docs/research/emmc.md](../../docs/research/emmc.md): one extent, at eMMC sector
+  29668256, 65536 sectors; `differing=0` through `/dev/emmc/user0` and `differing_whole=0` through
+  `/dev/emmc/uda0`. That proves user0's start and that files in `/var` (crypto domain 0) are stored
+  **unencrypted** on the eMMC.
+- After a restart of the phone (a handoff to Linux and back), `verify` again: the same map line for
+  line, the same CRC, the file's checksum unchanged.
+
+What was not run on a phone: a file of several GiB (more extents), and the boot chooser's re-check
+at each launch. Until emmc-map reads RIM's partition table itself, the caller passes `--offset`.

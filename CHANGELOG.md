@@ -21,12 +21,13 @@ are in UTC.
   run with a phone.
 - Fork: the installer reaches the root shell also as `devuser` through a root helper
   (`login_user`, `root_helper` in the file `config`), for phones rooted with Development Mode and
-  a helper such as `/base/bin/__root` instead of a root SSH key. Tested against the fake phone
-  only.
+  a helper such as `/base/bin/__root` instead of a root SSH key. `status` has run on a phone
+  this way; an installation has not.
 - Fork: `bb10/emmc-map`, the first piece of the installation on the internal storage
   ([docs/emmc-install.md](docs/emmc-install.md)): it creates the image files in BB10's data
   partition, prints where they lie on the eMMC and proves it by reading the sectors back. It
-  never writes to a device. Built and host-tested; not yet run on a phone.
+  never writes to a device. Run on a phone with a test file: the map is verified, and files in
+  `/var` turn out to be stored unencrypted on the eMMC.
 - Initial import of the project: the BB10-side loader, payload, boot chooser and boot chooser
   app; the MSM8960 kernel patch series with its build and check scripts; the LineageOS 19.1
   build environment, source patches and device tree for the BlackBerry Classic; the SD-card

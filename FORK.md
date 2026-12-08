@@ -13,10 +13,30 @@ not replace it; the credits in [README.md](README.md) are theirs and stay as the
 
 | Goal | Why | State |
 |---|---|---|
-| **Installation on the internal storage (eMMC)**, no microSD card needed | A Classic without a card, faster storage than the card written through the phone, and a phone that keeps everything in one place | Designed: [docs/emmc-install.md](docs/emmc-install.md). Step 1, [bb10/emmc-map](bb10/emmc-map/README.md), is built and host-tested. Nothing of it has run on a phone yet |
+| **Installation on the internal storage (eMMC)**, no microSD card needed | A Classic without a card, faster storage than the card written through the phone, and a phone that keeps everything in one place | Designed: [docs/emmc-install.md](docs/emmc-install.md). Step 1, [bb10/emmc-map](bb10/emmc-map/README.md), has run on a phone: the map of a test file in `/var` is verified and stays the same after a restart, and the files are stored unencrypted, so Linux can read them as plain sectors |
 | **A desktop installer with a BB10-style interface**, for Linux and Windows | One window that walks through the checks, the installation and the removal, for people who do not use a terminal | Built: [installer/gui/README.md](installer/gui/README.md). Runs the installer of upstream unchanged in its steps; tested against the installer's fake phone, not yet with a phone |
-| **A second way into the phone**: Development Mode and a root helper | Phones rooted with a helper such as `/base/bin/__root` and no root SSH key | In the installer's transport (`login_user`, `root_helper`); tested against the fake phone only |
+| **A second way into the phone**: Development Mode and a root helper | Phones rooted with a helper such as `/base/bin/__root` and no root SSH key | In the installer's transport (`login_user`, `root_helper`) and in `tools/host-run/devmode-root.py`. On a phone: `bb2droid status`, and a whole handoff driven from Linux (below). An installation has not run this way yet |
 | **Android 11 (LineageOS 18.1)** in place of Android 12L | Lighter on 2 GB of RAM and an Adreno 225, and Android 11 does not need the eBPF support that 12L needs on a 3.4 kernel; the kernel base was made for LineageOS 18.1 in the first place | In progress: [android/lineage-18.1/README.md](android/lineage-18.1/README.md), device tree in `devices/classic/android-11/device`. The product configuration is read by Android 11; first full build running. The kernel and everything on the BB10 side stay shared with upstream |
+
+## Run on a phone in this fork
+
+On one BlackBerry Classic SQC100-1 with BB10 10.3.3.3216, rooted with AutoRoot's `btool` and the
+root helper `/base/bin/__root`, reached through Development Mode from a Linux computer, on
+2026-12-08:
+
+- The two stock programs the installer checks (`bide-msm8x60`, `trustzone-msm8x60`) are byte for
+  byte the ones upstream's profile names; every BB10-side tool imports only symbols the phone's
+  `libc.so.3` exports.
+- `bb2droid status` through the root helper.
+- `bb10/emmc-map` with a test file (see the table above).
+- A handoff with upstream's loader, payload and the `q20_android_test_defconfig` kernel
+  (`tools/host-run/handoff.sh`, `development.json`): loader self-tests and the dry run passed; Linux
+  started both cores, took over the PMIC watchdog and the TrustZone watchdog (first pet 28 s after
+  BB10's last), drew the boot picture on the panel, reached its first-stage init with the USB serial
+  shell, and after 20 s restarted the phone into BB10 through the AP watchdog, as designed. The RAM
+  console read back afterwards showed no error.
+
+Not run on that phone: an installation (no microSD card in it), Android.
 
 Upstream keeps the eMMC out on purpose: it is not write-protected apart from the boot areas,
 and it holds BB10 itself and the modem calibration data. The eMMC installation here keeps

@@ -39,7 +39,7 @@ source `common.sh`, change to the repository root, and take relative paths from 
 | `serial-push.sh` | Copy a file to the phone over the serial shell (about 1 KB/s, md5 checked) |
 | `ramconsole.sh` | After Linux has stopped and BB10 is back, read and decode the Linux RAM console from preserved memory |
 | `filter-log.sh` | Apply the log filter to a file or to standard input |
-| `devmode-root.py` | (fork) A `BB2DROID_SSH` program for a phone reached through Development Mode and rooted with a root helper such as `/base/bin/__root`: `ssh devuser@phone /base/bin/__root`, the command on the first line of standard input, its exit status read back from a marker line. Tested against a stand-in shell only |
+| `devmode-root.py` | (fork) A `BB2DROID_SSH` program for a phone reached through Development Mode and rooted with a root helper such as `/base/bin/__root`: `ssh devuser@phone /base/bin/__root`, the command on the first line of standard input, its exit status read back from a marker line. Used on 2026-12-08 for a whole `handoff.sh` run (the q20_android_test_defconfig kernel, `development.json`) and `ramconsole.sh` on a Classic from a Linux computer |
 
 ## Captured logs are filtered
 

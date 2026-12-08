@@ -70,9 +70,10 @@ Inside os0/os1 and radio0 the driver shows sub-partitions by type (`os0t179`, `r
 `radio0t179`): type 179 is a 500 MiB window at offset 24576 sectors in each OS slot, type
 178/179 are two 127 MiB windows in radio0 (inferred: two radio images, A/B).
 
-`fsencrypt` puts `/`, `/accounts/1000/shared` and `/var` on user0 in crypto domain 0. We take
-domain 0 as unencrypted (inferred, to be verified by reading a known file's sectors from
-uda0), which would let a Linux kernel read image files stored there as plain sectors.
+`fsencrypt` puts `/`, `/accounts/1000/shared` and `/var` on user0 in crypto domain 0. We took
+domain 0 as unencrypted; **verified on 2026-12-08** in the fork (`bb10/emmc-map`): a file in `/var`
+read through the file system and its sectors read from uda0 at the absolute offset are byte for
+byte equal, so a Linux kernel can read image files stored there as plain sectors.
 
 ## How the probe stays read-only (verified in the driver)
 
