@@ -13,6 +13,20 @@ are in UTC.
 
 ### Added
 
+- Fork giannoccarol/bb2droid ([FORK.md](FORK.md)): a desktop installer, `installer/gui`, that
+  runs `installer/bb2droid` in a window with the look of BlackBerry 10 on Linux, Windows and
+  macOS (`bb2droid-desktop.pyw`), with the same checks, steps, log and typed confirmations, and a
+  reproducible zip for download (`installer/gui/package.py`). Its server listens on 127.0.0.1
+  only and needs the token of its start. Host-tested against the installer's fake phone; not yet
+  run with a phone.
+- Fork: the installer reaches the root shell also as `devuser` through a root helper
+  (`login_user`, `root_helper` in the file `config`), for phones rooted with Development Mode and
+  a helper such as `/base/bin/__root` instead of a root SSH key. Tested against the fake phone
+  only.
+- Fork: `bb10/emmc-map`, the first piece of the installation on the internal storage
+  ([docs/emmc-install.md](docs/emmc-install.md)): it creates the image files in BB10's data
+  partition, prints where they lie on the eMMC and proves it by reading the sectors back. It
+  never writes to a device. Built and host-tested; not yet run on a phone.
 - Initial import of the project: the BB10-side loader, payload, boot chooser and boot chooser
   app; the MSM8960 kernel patch series with its build and check scripts; the LineageOS 19.1
   build environment, source patches and device tree for the BlackBerry Classic; the SD-card

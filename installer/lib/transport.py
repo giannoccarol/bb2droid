@@ -9,6 +9,18 @@ host key in a known_hosts file of its own (every Classic answers at the same lin
 address, so the user's own file would collide), and binds the connection to the address the
 computer has on the phone's USB network.
 
+Two ways into the root shell, chosen in the configuration file:
+  - root SSH (the default): `ssh root@phone <command>`, with the key AutoRoot's image accepts
+    for root;
+  - Development Mode with a root helper (login_user=devuser, root_helper=/base/bin/__root):
+    `ssh devuser@phone /base/bin/__root`, the key authorised for devuser by the Development
+    Mode connection, and a helper that starts a root shell reading its commands from standard
+    input. The command goes first on standard input, as one line, and the data follows it: a
+    POSIX shell reading commands from a pipe reads them one byte at a time, so the command
+    finds the rest of standard input untouched. The line ends by printing the command's exit
+    status, which is taken out of the output again: whether the helper passes the status of its
+    shell on is not known.
+
 BB2DROID_SSH replaces all of that: when it is set, its value is a program that is called with
 one argument, a command for the phone's root shell, and passes standard input and output
 through. The host tests use it to put a fake phone in place of the real one.
@@ -38,16 +50,23 @@ class StepFailed(Exception):
 
 
 _ARGUMENT = re.compile(r'[A-Za-z0-9._=:-]+\Z')
+_LOGIN = re.compile(r'[a-z_][a-z0-9_-]{0,31}\Z')
+_HELPER = re.compile(r'/[A-Za-z0-9._/-]{1,200}\Z')
 STAGE = '/var/addons/bb2droid/stage'
+# No console window for every ssh started by the desktop installer on Windows (CREATE_NO_WINDOW).
+_QUIET = {'creationflags': 0x08000000} if os.name == 'nt' else {}
+_EXIT = re.compile(rb'BB2DROID-ROOT-EXIT ([0-9]{1,3})\r?\n?\Z')
 
 
 def read_config(folder):
-    """key=value lines of <folder>/config. Keys: ssh_key, ssh_option (may repeat), phone_address, host_address."""
+    """key=value lines of <folder>/config. Keys: ssh_key, ssh_option (may repeat), phone_address, host_address,
+    login_user, root_helper."""
     values = {'ssh_option': []}
     path = os.path.join(folder, 'config')
     if not os.path.exists(path):
         return values
-    if os.stat(path).st_mode & 0o022:
+    # Windows keeps access rights in ACLs, which st_mode does not show (a file reads as 0o666 there).
+    if os.name != 'nt' and os.stat(path).st_mode & 0o022:
         raise Refusal('key', 'The configuration file must not be writable by others: chmod 600 the file `config` '
                              'in the configuration folder.')
     with open(path, encoding='utf-8') as config:
@@ -58,9 +77,27 @@ def read_config(folder):
             key, value = (part.strip() for part in line.split('=', 1))
             if key == 'ssh_option':
                 values['ssh_option'].append(value)
-            elif key in ('ssh_key', 'phone_address', 'host_address'):
+            elif key in ('ssh_key', 'phone_address', 'host_address', 'login_user', 'root_helper'):
                 values[key] = value
     return values
+
+
+def _ssh_path(path):
+    """A path as the value of an ssh -o option: ssh splits option values at spaces unless they are quoted."""
+    return '"%s"' % path if ' ' in path else path
+
+
+def root_helper(config_dir):
+    """The root helper of the Development Mode way in, or None for root SSH (and for BB2DROID_SSH)."""
+    if os.environ.get('BB2DROID_SSH'):
+        return None
+    helper = read_config(config_dir).get('root_helper')
+    if not helper:
+        return None
+    if not _HELPER.match(helper):
+        raise Refusal('key', 'root_helper in the file `config` must be an absolute path on the phone, such as '
+                             '/base/bin/__root.')
+    return helper
 
 
 def ssh_command(config_dir, key=None):
@@ -84,6 +121,9 @@ def ssh_command(config_dir, key=None):
         raise Refusal('key', 'The SSH key file given does not exist.')
     phone = config.get('phone_address', profile.PHONE_ADDRESS)
     host = config.get('host_address', profile.HOST_ADDRESS)
+    login = config.get('login_user', 'root')
+    if not _LOGIN.match(login):
+        raise Refusal('key', 'login_user in the file `config` is not a user name.')
     probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         probe.bind((host, 0))
@@ -99,8 +139,8 @@ def ssh_command(config_dir, key=None):
             '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes',
             '-o', 'BindAddress=' + host,
             '-o', 'HostKeyAlias=bb2droid-phone',
-            '-o', 'UserKnownHostsFile=' + os.path.join(config_dir, 'known_hosts'),
-            '-o', 'GlobalKnownHostsFile=/dev/null',
+            '-o', 'UserKnownHostsFile=' + _ssh_path(os.path.join(config_dir, 'known_hosts')),
+            '-o', 'GlobalKnownHostsFile=' + os.devnull,
             '-o', 'StrictHostKeyChecking=accept-new',
             '-o', 'LogLevel=ERROR', '-o', 'ConnectTimeout=20', '-o', 'ServerAliveInterval=15',
             # The phone's sshd is from 2015. It offers only an ssh-rsa host key, and it closes the
@@ -111,7 +151,7 @@ def ssh_command(config_dir, key=None):
             '-o', 'Ciphers=aes128-ctr', '-o', 'MACs=hmac-sha1']
     for option in config['ssh_option']:
         argv += ['-o', option]
-    return argv + ['root@' + phone], 'ok'
+    return argv + ['%s@%s' % (login, phone)], 'ok'
 
 
 class Records:
@@ -139,45 +179,69 @@ class Records:
 
 
 class Phone:
-    def __init__(self, argv, log, here, show=False):
+    def __init__(self, argv, log, here, show=False, helper=None):
         self.argv = argv
         self.log = log
         self.here = here            # the installer folder: phone/ and ../bb10 are found from it
         self.show = show            # print what the phone answers on the terminal (never into the log)
+        self.helper = helper        # the root helper of the Development Mode way in, or None
         self._texts = {}
+
+    def _remote(self, command):
+        """The ssh arguments and what goes in front of standard input, for one command."""
+        if self.helper is None:
+            return self.argv + [command], b''
+        if '\n' in command:
+            raise ValueError('a command for the root helper is one line')
+        return self.argv + [self.helper], ('%s; echo "BB2DROID-ROOT-EXIT $?"\n' % command).encode()
+
+    def _status(self, status, output):
+        """The command's exit status and output: through the helper, the status is the last line of the output."""
+        if self.helper is None or status == 255:
+            return status, output
+        found = _EXIT.search(output)
+        if not found:
+            return 255, output
+        return int(found.group(1)), output[:found.start()]
 
     # ---- plain commands ----
     def run(self, command, data=None):
         """Run a command in the phone's root shell. Returns (exit status, standard output)."""
+        argv, head = self._remote(command)
         try:
-            done = subprocess.run(self.argv + [command], input=data if data is not None else b'',
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            done = subprocess.run(argv, input=head + (data if data is not None else b''),
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, **_QUIET)
         except OSError:
             raise StepFailed('transport', 'Could not run ssh.')
+        returncode, stdout = self._status(done.returncode, done.stdout)
         if self.show:
-            self._echo(done.stdout)
+            self._echo(stdout)
             self._echo(done.stderr)
-        if done.returncode == 255:
+        if returncode == 255:
             raise StepFailed('transport', 'The connection to the phone failed. Is it connected, started and unlocked? '
                                           'After a restart the phone answers only once it has been unlocked (and, '
                                           'without an autostart hook, once BlackBerry World has been opened).')
-        return done.returncode, done.stdout
+        return returncode, stdout
 
     def stream(self, command, chunks):
         """Run a command and feed it the chunks on standard input. Returns (exit status, standard output)."""
+        argv, head = self._remote(command)
         try:
-            process = subprocess.Popen(self.argv + [command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                       stderr=subprocess.DEVNULL)
+            process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                       stderr=subprocess.DEVNULL, **_QUIET)
         except OSError:
             raise StepFailed('transport', 'Could not run ssh.')
         try:
+            if head:
+                process.stdin.write(head)
             for chunk in chunks:
                 process.stdin.write(chunk)
             process.stdin.close()
         except (BrokenPipeError, OSError):
             pass
         output = process.stdout.read()
-        status = process.wait()
+        process.stdout.close()
+        status, output = self._status(process.wait(), output)
         if self.show:
             self._echo(output)
         if status == 255:

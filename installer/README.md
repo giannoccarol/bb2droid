@@ -40,7 +40,7 @@ builds nothing.
 | `bb2droid` | The entry point |
 | `lib/cli.py` | Command line, exit status |
 | `lib/release.py` | `release.json` and the check of every release file against it |
-| `lib/transport.py` | The one way to the phone: `ssh` with your key, bound to the USB network, with its own `known_hosts` |
+| `lib/transport.py` | The one way to the phone: `ssh` with your key, bound to the USB network, with its own `known_hosts`; as root, or as `devuser` through a root helper (Development Mode) |
 | `lib/install.py`, `lib/uninstall.py` | The steps, in order |
 | `lib/card.py` | Writing the card through the phone |
 | `lib/b2dlog.py` | The record lines the phone-side scripts answer in, and the log |
@@ -48,6 +48,7 @@ builds nothing.
 | `phone/` | Scripts that run in the phone's root shell: `probe.sh` (read-only), `step.sh`, `card.sh`, `firmware.sh`, with `common.sh` in front of each |
 | `sdcard/` | Card layout and write plan (`sdcard.py`), used by `lib/card.py` |
 | `hosttest/` | The fake phone and the tests |
+| `gui/` | The desktop installer: this installer in a window with the look of BlackBerry 10, for Linux, Windows and macOS ([gui/README.md](gui/README.md)) |
 
 The phone-side scripts for the boot chooser and the autostart hook are with those components:
 `bb10/boot-chooser/device-install.sh`, `device-remove.sh` and `bb10/autostart-hook/device-hook.sh`.
@@ -89,6 +90,12 @@ The phone-side scripts for the boot chooser and the autostart hook are with thos
   reports whether the service runs and whether the chooser accepts its run folder.
 - **Authentication** is your SSH key, passed to `ssh -i`. The installer never opens the key
   file and never asks for the device passcode.
+- **Two ways into the root shell.** By default `ssh root@phone <command>`. With `login_user` and
+  `root_helper` in the file `config` (for example `devuser` and `/base/bin/__root`), ssh logs in
+  as that user with Development Mode on and starts the helper, which gives a root shell reading
+  its commands from standard input: the installer sends the command as the first line, the data
+  after it, and takes the command's exit status from a line it adds at the end. That way has run
+  only against the fake phone (test class `RootHelper`).
 
 ## Tests
 

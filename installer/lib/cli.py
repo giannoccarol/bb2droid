@@ -51,6 +51,15 @@ Options
   --show-phone-output   print what the phone answers on the terminal (it is never written to the log)
   --version, --help
 
+Configuration file (`config` in the configuration folder, key=value lines)
+  ssh_key=PATH          as --ssh-key
+  phone_address, host_address
+                        the phone's and this computer's address on the USB network (169.254.0.1, 169.254.0.2)
+  login_user=NAME, root_helper=PATH
+                        the Development Mode way in: ssh as NAME (devuser) and start the root shell with the
+                        helper PATH on the phone (/base/bin/__root); without them, ssh logs in as root
+  ssh_option=OPTION     one more ssh -o option (may be given several times)
+
 Environment
   BB2DROID_CONFIG_DIR   configuration folder (default ~/.config/bb2droid): config, known_hosts, logs/, cache/
   BB2DROID_SSH          a program used in place of ssh: called with one argument, a command for the phone's
@@ -121,7 +130,7 @@ def _logs(config_dir, options, ui, here):
     names = sorted(name for name in (os.listdir(folder) if os.path.isdir(folder) else []) if name.endswith('.log'))
     if options.collect:
         argv, _kind = transport.ssh_command(config_dir, options.ssh_key)
-        phone = transport.Phone(argv, b2dlog.Log(None, 'logs'), here)
+        phone = transport.Phone(argv, b2dlog.Log(None, 'logs'), here, helper=transport.root_helper(config_dir))
         parts = []
         for name in ('boot.log', 'steps.log', 'handoff.log'):
             _status, output = phone.run('cat /var/addons/bb2droid/state/%s 2>/dev/null' % name)
@@ -144,7 +153,8 @@ def _logs(config_dir, options, ui, here):
     return 0
 
 
-def main(arguments=None):
+def main(arguments=None, ui=None):
+    """The command line. `ui` (say and ask, as Ui) lets the desktop installer show the same run in its window."""
     parser = _parser()
     try:
         options = parser.parse_args(arguments)
@@ -162,7 +172,7 @@ def main(arguments=None):
         return 2
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     config_dir = os.environ.get('BB2DROID_CONFIG_DIR') or os.path.join(os.path.expanduser('~'), '.config', 'bb2droid')
-    ui = Ui()
+    ui = ui or Ui()
     if options.command == 'logs':
         try:
             return _logs(config_dir, options, ui, here)
@@ -186,7 +196,7 @@ def main(arguments=None):
             log.record('release', result='ok', release=chosen.id, flavour=chosen.flavour, assets=count)
         argv, kind = transport.ssh_command(config_dir, options.ssh_key)
         log.record('transport', usb=kind)
-        phone = transport.Phone(argv, log, here, options.show_phone_output)
+        phone = transport.Phone(argv, log, here, options.show_phone_output, transport.root_helper(config_dir))
         if options.command == 'install':
             install.Installer(phone, log, ui, chosen, options, os.path.join(config_dir, 'cache')).run()
         elif options.command == 'uninstall':

@@ -149,7 +149,8 @@ the tool's own help and add them here once checked.
 
 - **A computer** with Python 3.8 or later and OpenSSH (`ssh`). Nothing else: the installer uses
   the Python standard library only and needs no Docker. It was written and tested on macOS;
-  Linux should work and is not tested.
+  Linux should work and is not tested. The same installer also runs in a window, on Linux,
+  Windows and macOS: [installer/gui/README.md](../installer/gui/README.md).
 - **A release folder**: the files to install and a `release.json` that lists each with its size
   and SHA-256. See [Step 1](#step-1-get-a-release-folder).
 - **A microSD card.** The layout takes 256 MiB for BB10, the size of the `system` and `vendor`

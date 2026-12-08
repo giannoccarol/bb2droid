@@ -89,8 +89,8 @@ class Phone:
 
     def run(self, *arguments, stdin='', env=None):
         environment = dict(os.environ, B2D_FAKE_ROOT=self.root, B2D_FAKE_SH=SHELL, PYTHONDONTWRITEBYTECODE='1',
-                           BB2DROID_SSH=os.path.join(HERE, 'fake-phone', 'ssh'), BB2DROID_CONFIG_DIR=self.config,
-                           **(env or {}))
+                           BB2DROID_SSH=os.path.join(HERE, 'fake-phone', 'ssh'), BB2DROID_CONFIG_DIR=self.config)
+        environment.update(env or {})
         done = subprocess.run([sys.executable, os.path.join(HERE, 'driver.py')] + list(arguments),
                               input=stdin.encode(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment)
         return done.returncode, done.stdout.decode('utf-8', 'replace')
@@ -378,6 +378,91 @@ class SecondRun(Case):
         self.assertEqual(status, 0, output)
         self.assertNotIn('would be done', output)
         self.assertSame(W['installed-state'], phone.state(), 'dry run')
+
+
+# ssh as the Development Mode way in looks to the installer: checks the login and the helper, takes the command from
+# the first line of standard input as the helper's root shell does (one byte at a time, so the rest stays for the
+# command), runs it on the fake phone, and prints the status line the installer asked for. Its own exit status is
+# always 0: whether the real helper passes its shell's status on is not known.
+HELPER_SSH = """#!%s
+import os, subprocess, sys
+if sys.argv[-2:] != ['devuser@127.0.0.1', '/base/bin/__root']:
+    sys.exit(97)
+line = b''
+while True:
+    byte = os.read(0, 1)
+    if not byte or byte == b'\\n':
+        break
+    line += byte
+tail = b'; echo "BB2DROID-ROOT-EXIT $?"'
+if not line.endswith(tail):
+    sys.exit(98)
+done = subprocess.run([%r, line[:-len(tail)].decode()])
+sys.stdout.buffer.write(b'BB2DROID-ROOT-EXIT %%d\\n' %% done.returncode)
+"""
+
+
+class RootHelper(Case):
+    """The Development Mode way in: ssh as devuser, the root shell from a helper, the command on standard input."""
+
+    def helper_phone(self, source='fresh', **config):
+        phone = self.phone(source)
+        folder = os.path.join(phone.root + '-bin')
+        os.makedirs(folder)
+        self.addCleanup(shutil.rmtree, folder, True)
+        with open(os.path.join(folder, 'ssh'), 'w') as ssh:
+            ssh.write(HELPER_SSH % (sys.executable, os.path.join(HERE, 'fake-phone', 'ssh')))
+        os.chmod(os.path.join(folder, 'ssh'), 0o755)
+        key = os.path.join(folder, 'key')
+        with open(key, 'w') as data:
+            data.write('not read by the installer\n')
+        values = dict(ssh_key=key, phone_address='127.0.0.1', host_address='127.0.0.1', login_user='devuser',
+                      root_helper='/base/bin/__root')
+        values.update(config)
+        os.makedirs(phone.config, mode=0o700, exist_ok=True)
+        with open(os.path.join(phone.config, 'config'), 'w') as text:
+            text.write(''.join('%s=%s\n' % item for item in values.items()))
+        os.chmod(os.path.join(phone.config, 'config'), 0o600)
+        phone.env = {'BB2DROID_SSH': '', 'PATH': folder + os.pathsep + os.environ.get('PATH', '')}
+        return phone
+
+    def test_status_through_the_helper(self):
+        phone = self.helper_phone('installed')
+        status, output = phone.run('status', env=phone.env)
+        self.assertEqual(status, 0, output)
+        self.assertIn('root shell:        yes', output)
+        self.assertNotIn('BB2DROID-ROOT-EXIT', output)
+
+    def test_installation_through_the_helper_is_the_same(self):
+        phone = self.helper_phone()
+        status, output = phone.install(env=phone.env)
+        self.assertEqual(status, 0, output)
+        self.assertEqual(card_differences(phone.root, W['release']), [])
+        self.assertSame(W['installed-state'], phone.state(), 'installation through the helper')
+
+    def test_a_lost_connection_is_seen_through_the_helper(self):
+        phone = self.helper_phone()
+        phone.fail(r'sh -s prepare', 1, 'before')
+        status, output = phone.install(env=phone.env)
+        self.assertEqual(status, 4, output)
+        self.assertIn('The connection to the phone failed', output)
+
+    def test_login_and_helper_must_have_their_shape(self):
+        for config in ({'login_user': 'dev user'}, {'root_helper': 'base/bin/__root'}, {'root_helper': '/a b'}):
+            with self.subTest(config=config):
+                phone = self.helper_phone('installed', **config)
+                self.assertRefused(phone.run('status', env=phone.env))
+
+    def test_a_shell_reads_a_piped_command_one_byte_at_a_time(self):
+        # What the way in relies on, shown for the shell the tests use; on a phone it is still to be seen.
+        target = os.path.join(W['work'], 'bytewise-%d' % os.getpid())
+        data = bytes(range(256)) * 64
+        done = subprocess.run([SHELL], input=('cat > %s; echo "BB2DROID-ROOT-EXIT $?"\n' % target).encode() + data,
+                              stdout=subprocess.PIPE, check=True)
+        self.assertEqual(done.stdout, b'BB2DROID-ROOT-EXIT 0\n')
+        with open(target, 'rb') as written:
+            self.assertEqual(written.read(), data)
+        os.remove(target)
 
 
 class Service(Case):

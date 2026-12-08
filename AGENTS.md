@@ -20,13 +20,14 @@ card. A wrong change can leave a phone that does not start.
 | `bb10/payload` | The payload: bare-metal code that runs after QNX stops and jumps to the kernel |
 | `bb10/boot-chooser`, `bb10/boot-chooser-app` | The BB10-side service that chooses BB10 or Android at boot, and its app |
 | `bb10/autostart-hook`, `bb10/preserved-memory`, `bb10/tz-watchdog-state`, `bb10/physmem-read` | BB10-side helpers of the handoff |
+| `bb10/emmc-map` | Fork: extent map of the image files for the installation on the internal storage (`docs/emmc-install.md`); never writes to a device |
 | `bb10/common` | Shared header, symbol check, build image for the BB10 side |
 | `kernel/msm8960` | Kernel recipe: pinned base commit, `patches/` series, build and check scripts |
 | `android/` | LineageOS build environment, manifests, source patches, ramdisk tool; `android/hosttest` checks the flavour definition and the files that implement it, the firmware import and the Bluetooth address script |
 | `devices/classic/` | Everything specific to the Classic: BB10-side profile, boot configurations, hardware tables, Android device tree |
 | `devices/classic/android/flavours.json` | The definition of the `standard` and `dev` flavours, read by the Android build and the release assembly |
 | `devices/_template/` | Skeleton for another device |
-| `installer/` | The installer and uninstaller (`installer/bb2droid`), run on a computer; they contact the phone. `installer/sdcard` holds the card layout and write plan |
+| `installer/` | The installer and uninstaller (`installer/bb2droid`), run on a computer; they contact the phone. `installer/sdcard` holds the card layout and write plan; `installer/gui` runs the same installer in a window (fork) |
 | `artwork/boot-picture` | Boot picture and its generator |
 | `tools/release` | Release assembly: checks finished build outputs and makes the folder the installer takes. Contacts no phone |
 | `tools/perf` | Performance measurements on a running phone (through the USB root shell of the development configuration) and their summaries on the computer. Developer tool, unsupported |
@@ -123,6 +124,7 @@ android/hosttest/run.sh                             # also the firmware import a
 devices/classic/android/device/sensors/hosttest/run.sh   # Linux and a C compiler; elsewhere Docker
 python3 -I tools/perf/hosttest/test_perf.py         # runs the phone scripts under sh, ksh, dash if found
 installer/hosttest/run.sh                           # also needs ksh and a C compiler; takes minutes
+installer/gui/hosttest/run.sh                       # the desktop installer's server; same needs
 ```
 
 With a built payload (`bb10/payload/build.sh`):
@@ -150,6 +152,7 @@ With Docker:
 ```sh
 sh bb10/boot-chooser/host-test.sh
 bb10/physmem-read/hosttest/build-and-run.sh
+bb10/emmc-map/hosttest/build-and-run.sh
 bb10/preserved-memory/hosttest/build-and-run.sh
 bb10/tz-watchdog-state/hosttest/build-and-run.sh
 sh tools/bluetooth-hci/host-test.sh

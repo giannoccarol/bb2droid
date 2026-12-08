@@ -13,8 +13,9 @@ not replace it; the credits in [README.md](README.md) are theirs and stay as the
 
 | Goal | Why | State |
 |---|---|---|
-| **Installation on the internal storage (eMMC)**, no microSD card needed | A Classic without a card, faster storage than the card written through the phone, and a phone that keeps everything in one place | Designed: [docs/emmc-install.md](docs/emmc-install.md). Nothing of it has run on a phone yet |
-| **A desktop installer with a BB10-style interface**, for Linux and Windows | One window that walks through the checks, the installation and the removal, for people who do not use a terminal | In progress: [installer/gui/README.md](installer/gui/README.md) |
+| **Installation on the internal storage (eMMC)**, no microSD card needed | A Classic without a card, faster storage than the card written through the phone, and a phone that keeps everything in one place | Designed: [docs/emmc-install.md](docs/emmc-install.md). Step 1, [bb10/emmc-map](bb10/emmc-map/README.md), is built and host-tested. Nothing of it has run on a phone yet |
+| **A desktop installer with a BB10-style interface**, for Linux and Windows | One window that walks through the checks, the installation and the removal, for people who do not use a terminal | Built: [installer/gui/README.md](installer/gui/README.md). Runs the installer of upstream unchanged in its steps; tested against the installer's fake phone, not yet with a phone |
+| **A second way into the phone**: Development Mode and a root helper | Phones rooted with a helper such as `/base/bin/__root` and no root SSH key | In the installer's transport (`login_user`, `root_helper`); tested against the fake phone only |
 | **Android 11 (LineageOS 18.1)** in place of Android 12L | Lighter on 2 GB of RAM and an Adreno 225, and Android 11 does not need the eBPF support that 12L needs on a 3.4 kernel; the kernel base was made for LineageOS 18.1 in the first place | Planned. The kernel and everything on the BB10 side stay shared with upstream; only the Android part differs |
 
 Upstream keeps the eMMC out on purpose: it is not write-protected apart from the boot areas,

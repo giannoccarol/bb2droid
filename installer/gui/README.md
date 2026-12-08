@@ -1,11 +1,91 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Copyright The bb2droid Authors -->
 
-# Desktop installer (BB10 style)
+# Desktop installer
 
-A fork-only addition (see [FORK.md](../../FORK.md)): a window, styled after BlackBerry 10,
-around the existing command-line installer (`installer/bb2droid`, `installer/lib`). It runs on
-Linux and Windows with Python 3.8 or later and its standard library (Tkinter included), and
-OpenSSH, which Windows 10 and later ship.
+The installer of [`installer/bb2droid`](../README.md) in a window, for Linux, Windows and macOS,
+with the look of BlackBerry 10: a title bar on top, an action bar at the bottom with the tabs
+**Phone**, **Install**, **Remove** and **Logs** and the main action in the middle, list headers,
+toggles, sheets that slide up, and the overflow menu on the right.
 
-Work in progress; this page grows with it.
+> **Not yet run with a phone.** The window has run against the installer's fake phone only
+> (`hosttest/`): status, a whole installation with the typed phrase, a second installation that
+> changes nothing, a dry-run removal and a removal. Everything `installer/README.md` says about
+> what has and has not run on a device holds here too, because the window runs the same code.
+
+## What it is
+
+- The window is a page served by a small web server of the Python standard library on
+  `127.0.0.1`. It opens as an app window of Edge or Chrome when one is installed (its own
+  profile under the configuration folder), otherwise in the default browser.
+- Every run is `cli.main(arguments, ui)` of `installer/lib`, exactly as on the command line: the
+  release check, the read-only look at the phone, the steps, the log, the exit status. The page
+  shows the lines the command line prints, and when the installer asks for the typed phrase
+  before it erases the card, the page asks you to type it. Nothing in the window can skip it.
+- Settings go to the same `config` file in the same configuration folder as the command line
+  (`~/.config/bb2droid`, or `BB2DROID_CONFIG_DIR`).
+
+Who can talk to the server: it listens on `127.0.0.1` only; every request needs the random token
+of this start, which is in the address the window opens; the `Host` header must be `127.0.0.1` or
+`localhost` at its port (against DNS rebinding); POST bodies must be JSON (a page of another site
+cannot send those without a CORS preflight, which the server never answers); the page has a
+Content Security Policy that allows only its own files.
+
+## Use
+
+```sh
+installer/gui/bb2droid-desktop.pyw              # Linux, macOS; on Windows: double click
+installer/gui/bb2droid-desktop.pyw --no-browser # only print the address
+```
+
+Needs Python 3.8 or later (standard library only) and OpenSSH (`ssh`), like the command line.
+On Windows, Python from python.org; OpenSSH is part of Windows 10 and 11 ("OpenSSH Client" in
+Settings, Apps, Optional features). The window stops when its app window is closed, from
+**Quit** in the overflow menu, or, in a normal browser tab, a while after the tab is closed.
+
+### Ways into the phone
+
+**Settings** (overflow menu) chooses how the installer reaches the phone's root shell:
+
+| Way | What runs | Configuration |
+|---|---|---|
+| Root SSH (default) | `ssh root@169.254.0.1 <command>` with the key the rooted image accepts for root | `ssh_key` |
+| Development Mode and a root helper | `ssh devuser@169.254.0.1 /base/bin/__root`, the command on the first line of standard input | `ssh_key`, `login_user=devuser`, `root_helper=/base/bin/__root` |
+
+The second way is for a phone whose root comes from a helper such as `/base/bin/__root` (a root
+shell that reads its commands from standard input) rather than from a root SSH key. It needs
+Development Mode turned on (it turns itself off at every restart) and `blackberry-connect` of the
+BlackBerry Native SDK running, which authorises your key for `devuser`. The installer puts the
+command on the first line and the data after it, and reads the command's exit status from a line
+it adds at the end. **It has run only against the fake phone.** It relies on the phone's shell
+reading its commands one byte at a time, as POSIX asks of a shell reading from a pipe; that is
+still to be seen on a phone (`installer/hosttest`, class `RootHelper`).
+
+## Download
+
+`installer/gui/package.py` writes `out/bb2droid-desktop-<version>.zip`: the installer, the window,
+the phone-side scripts it sends, the licence texts, and two starters at the top
+(`bb2droid-desktop.pyw`, `bb2droid`). The zip is reproducible. It holds no release; the files to
+install come from a release folder as before.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `bb2droid-desktop.pyw` | Starts the server and opens the window |
+| `server.py` | The server: guards, the JSON interface, the runs, the settings file, the file chooser |
+| `static/index.html`, `style.css`, `app.js` | The page: no framework, no file from the network |
+| `package.py` | The zip for download |
+| `hosttest/` | Tests of the server against the installer's fake phone, and `fake-desktop.py` to click through the window without a phone |
+
+## Tests
+
+```sh
+installer/gui/hosttest/run.sh                   # needs python3, a C compiler and a ksh
+installer/gui/hosttest/fake-desktop.py          # the window against a fake phone, to look at
+```
+
+The tests cover the guards (token, `Host`, JSON), the command lines the page can ask for and the
+ones it cannot, the settings file (other lines kept, mode 0600, bad values refused), the file
+chooser, and whole runs through the server. The page itself is checked by hand with
+`fake-desktop.py`.
