@@ -1,0 +1,618 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 19:35:15 +0100
+Subject: [PATCH] ARM: msm: Q20: check the TSENS calibration before the heat
+ policy uses it
+
+The SoC temperature of board-q20-batt.c takes one calibration byte per
+TSENS sensor, the code at 30 C, from q20_tsens_cal= or from the QFPROM
+bytes msm8960_tsens.c reads (0x700404 + n, spare 0x700414 + n).  Either
+was used as given: a byte that is not blown, a typing error on the
+command line or a read that returned something else gives temperatures
+tens of degrees off, and with them a shutdown that comes too late or at
+once, with an emergency restart that does not sync.
+
+board-q20-tsens-cal.c holds the code to degree arithmetic and a check of
+the five bytes against the codes read at boot: refused when a byte is 0
+or 0xFF, when the emergency threshold would need a code above 254, when
+a sensor would read below -30 C or above 125 C, when the sensors would
+disagree by more than 25 C, or when the hottest one would be more than
+15 C below or 75 C above the battery temperature BB10 last wrote into the
+gauge.  Refused bytes are logged and kept for /proc/q20_batt; the
+temperatures then stay the estimate, as without calibration.  With the
+estimate, a sensor whose 8-bit code cannot reach the critical threshold
+is reported.  The file reads no register; tsens-cal-test.py in the
+repository runs it on the computer.
+
+"echo fuse > /proc/q20_batt" reads the ten QFPROM bytes in kernel mode
+at run time and shows them with the verdict and the temperatures they
+would give; they are never used.  It is the way to make the first QFPROM
+read from Linux in the test shell, where an abort kills the shell, not
+the boot.  /sys/devices/platform/q20-batt/tsens_calibration (0444) says
+which calibration the temperatures use (fuse, cmdline, estimate) and the
+verdict, for the Thermal HAL.
+
+No register is written; the QFPROM page is mapped only to read ten
+bytes, as before.  Nothing changes while q20_thermal is off.
+---
+ arch/arm/mach-msm/Makefile              |   2 +-
+ arch/arm/mach-msm/board-q20-batt.c      | 251 ++++++++++++++++++++----
+ arch/arm/mach-msm/board-q20-tsens-cal.c | 107 ++++++++++
+ arch/arm/mach-msm/board-q20-tsens-cal.h |  78 ++++++++
+ 4 files changed, 404 insertions(+), 34 deletions(-)
+ create mode 100644 arch/arm/mach-msm/board-q20-tsens-cal.c
+ create mode 100644 arch/arm/mach-msm/board-q20-tsens-cal.h
+
+diff --git a/arch/arm/mach-msm/Makefile b/arch/arm/mach-msm/Makefile
+index f26bf388..cbe85445 100644
+--- a/arch/arm/mach-msm/Makefile
++++ b/arch/arm/mach-msm/Makefile
+@@ -353,7 +353,7 @@ obj-$(CONFIG_Q20_GPU) += board-q20-gpu.o
+ obj-$(CONFIG_Q20_CLK_MEASURE) += board-q20-clkmeas.o
+ obj-$(CONFIG_Q20_INPUT) += board-q20-input.o
+ obj-$(CONFIG_Q20_USB_WATCH) += board-q20-usbwatch.o
+-obj-$(CONFIG_Q20_BATT) += board-q20-batt.o
++obj-$(CONFIG_Q20_BATT) += board-q20-batt.o board-q20-tsens-cal.o
+ obj-$(CONFIG_Q20_VIB) += board-q20-vib.o
+ obj-$(CONFIG_Q20_SENSORS) += board-q20-sensors.o board-q20-sensor-chips.o
+ obj-$(CONFIG_Q20_BT) += board-q20-bt.o
+diff --git a/arch/arm/mach-msm/board-q20-batt.c b/arch/arm/mach-msm/board-q20-batt.c
+index c5cffce5..e6e00c7c 100644
+--- a/arch/arm/mach-msm/board-q20-batt.c
++++ b/arch/arm/mach-msm/board-q20-batt.c
+@@ -75,6 +75,16 @@
+  *                                     QFPROM read of this driver: an abort
+  *                                     is a panic, so read them under BB10
+  *                                     first)
++ *    Either set of bytes is checked first (board-q20-tsens-cal.c): bytes
++ *    that would give a sensor below -30 C or above 125 C now, sensors that
++ *    disagree by more than 25 C, a hottest sensor far from the battery
++ *    temperature the gauge holds, or a top threshold the 8-bit code cannot
++ *    reach are refused, logged, and the estimate below is used instead.
++ *    "echo fuse > /proc/q20_batt" reads the fuses at run time and shows
++ *    what they would give, without using them.
++ *    /sys/devices/platform/q20-batt/tsens_calibration (read by anyone)
++ *    says which calibration the temperatures use: fuse, cmdline or
++ *    estimate, then the check's verdict.
+  *    Without either the temperature is an estimate: 40 C at the first valid
+  *    reading of each sensor plus the change of the code since, every
+  *    threshold below is applied 10 C lower, and the SoC never goes past
+@@ -170,6 +180,7 @@
+ #include <linux/kmod.h>
+ #include <linux/syscalls.h>
+ #include <linux/sizes.h>
++#include "board-q20-tsens-cal.h"
+ #ifdef CONFIG_THERMAL
+ #include <linux/thermal.h>
+ #endif
+@@ -1165,9 +1176,8 @@ static bool q20a_id_classic(void)
+ #define Q20T_SW_RST		BIT(1)
+ #define Q20T_SENSOR0_EN_SHIFT	3
+ #define Q20T_TRDY		BIT(7)
+-#define Q20T_N			5
+-#define Q20T_SLOPE		910	/* millidegrees per code, board-8960.c */
+-#define Q20T_CAL_DEGC		30
++#define Q20T_N			Q20_TSENS_N
++#define Q20T_EST_MDEG		40000	/* the estimate: first valid reading */
+ #define Q20T_QFPROM_PHYS	0x00700000
+ #define Q20T_QFPROM_CAL		0x404
+ #define Q20T_QFPROM_SPARE	0x414
+@@ -1179,6 +1189,14 @@ static struct q20t_state {
+ 	int cal[Q20T_N];
+ 	enum { Q20T_CAL_NONE, Q20T_CAL_CMDLINE, Q20T_CAL_FUSE } cal_src;
+ 	u8 fuse_main[Q20T_N], fuse_spare[Q20T_N];
++	struct q20_tsens_check chk;	/* of the bytes given at boot */
++	int rej_src;			/* their source when refused, else NONE */
++	int rej_cal[Q20T_N];
++	int ref_mdeg;			/* battery temperature at the check */
++	bool rt_fuse;			/* echo fuse: read at run time */
++	u8 rt_main[Q20T_N], rt_spare[Q20T_N];
++	int rt_mdeg[Q20T_N];
++	struct q20_tsens_check rt_chk;
+ 	int boot_code[Q20T_N];	/* first valid code (the estimate's 40 C) */
+ 	bool boot_ok[Q20T_N];
+ 	int code[Q20T_N];
+@@ -1196,8 +1214,8 @@ static struct q20t_state {
+ static int q20t_code_to_mdeg(int i, int code)
+ {
+ 	if (q20t.cal_src == Q20T_CAL_NONE)
+-		return 40000 + (code - q20t.boot_code[i]) * Q20T_SLOPE;
+-	return Q20T_CAL_DEGC * 1000 + (code - q20t.cal[i]) * Q20T_SLOPE;
++		return q20_tsens_mdeg_from(q20t.boot_code[i], Q20T_EST_MDEG, code);
++	return q20_tsens_mdeg_from(q20t.cal[i], Q20_TSENS_CAL_MDEG, code);
+ }
+ 
+ static void q20t_read(void)
+@@ -1244,34 +1262,56 @@ static void q20t_read(void)
+ 	q20t.max_mdeg = max;
+ }
+ 
+-static void __init q20t_fuse_read(void)
++/*
++ * The ten calibration bytes from QFPROM, read only (the reads of
++ * tsens_calib_sensors8960()).  noinline: check-image.py reviews the
++ * ioremap by this function's name.  Called at boot with q20_thermal=...,fuse
++ * and by "echo fuse > /proc/q20_batt".
++ */
++static noinline int q20t_fuse_read(u8 *fmain, u8 *fspare)
+ {
+ 	void __iomem *q = ioremap(Q20T_QFPROM_PHYS, SZ_4K);
+ 	int i;
+ 
+-	if (!q) {
+-		pr_err("q20: thermal: cannot map QFPROM: no calibration from the fuses\n");
+-		return;
+-	}
++	if (!q)
++		return -ENOMEM;
+ 	for (i = 0; i < Q20T_N; i++) {
+-		q20t.fuse_main[i] = readb_relaxed(q + Q20T_QFPROM_CAL + i);
+-		q20t.fuse_spare[i] = readb_relaxed(q + Q20T_QFPROM_SPARE + i);
++		fmain[i] = readb_relaxed(q + Q20T_QFPROM_CAL + i);
++		fspare[i] = readb_relaxed(q + Q20T_QFPROM_SPARE + i);
+ 	}
+ 	iounmap(q);
+-	for (i = 0; i < Q20T_N; i++) {
+-		int c = q20t.fuse_spare[i] ? q20t.fuse_spare[i] :
+-			q20t.fuse_main[i];
++	return 0;
++}
+ 
+-		if (!c || c == 0xFF) {
+-			pr_err("q20: thermal: QFPROM calibration byte of sensor %d is 0x%02x: no calibration from the fuses\n",
+-			       i, c);
+-			return;
+-		}
+-		q20t.cal[i] = c;
+-	}
+-	q20t.cal_src = Q20T_CAL_FUSE;
++/* The stock choice: the spare byte when it is not 0, else the main one. */
++static void q20t_fuse_pick(const u8 *fmain, const u8 *fspare, int *cal)
++{
++	int i;
++
++	for (i = 0; i < Q20T_N; i++)
++		cal[i] = fspare[i] ? fspare[i] : fmain[i];
+ }
+ 
++/*
++ * The battery temperature to check the SoC against: the gauge's copy of
++ * what BB10 wrote (its last write is at most a minute old at the handoff),
++ * when the gauge was read, is in the BB10 state (otherwise nobody wrote the
++ * register) and the value is believable.
++ */
++static int q20t_ref_mdeg(void)
++{
++	int t;
++
++	if (!q20b_on || !q20g.ever_ok || !q20g.bb10)
++		return Q20_TSENS_NO_REF;
++	t = (s16)q20g.r.temp * 1000 / 256;
++	if (t < -20000 || t > 70000)
++		return Q20_TSENS_NO_REF;
++	return t;
++}
++
++static const char *const q20t_csrc[] = { "none", "cmdline", "fuse" };
++
+ /* ======================================================================== */
+ /* power_supply                                                              */
+ /* ======================================================================== */
+@@ -2131,6 +2171,69 @@ static void q20t_work_fn(struct work_struct *w)
+ /* /proc/q20_batt                                                            */
+ /* ======================================================================== */
+ 
++/*
++ * echo fuse > /proc/q20_batt: the calibration bytes read from QFPROM now,
++ * in kernel mode, checked against the codes of the last reading and shown
++ * with the temperatures they would give.  They are never used: only
++ * q20_thermal=...,fuse at boot makes the thresholds rely on the fuses.
++ * The first read of QFPROM from Linux on a phone: an abort is an oops of
++ * the writing process (a panic where panic_on_oops is set, as under
++ * Android).
++ */
++static void q20t_rt_fuse(void)
++{
++	int cal[Q20T_N], i;
++
++	if (q20t_fuse_read(q20t.rt_main, q20t.rt_spare)) {
++		pr_err("q20: thermal: cannot map QFPROM\n");
++		return;
++	}
++	q20t.rt_fuse = true;
++	q20t_fuse_pick(q20t.rt_main, q20t.rt_spare, cal);
++	q20_tsens_cal_check(cal, q20t.code, q20t.valid, Q20T_N,
++			    q20t_ref_mdeg(), q20t_soc_thr[Q20T_LVL_EMERG],
++			    &q20t.rt_chk);
++	for (i = 0; i < Q20T_N; i++)
++		q20t.rt_mdeg[i] = q20_tsens_mdeg_from(cal[i], Q20_TSENS_CAL_MDEG,
++						      q20t.code[i]);
++	pr_info("q20: thermal: QFPROM read at run time: 0x700404: %02x %02x %02x %02x %02x, spare 0x700414: %02x %02x %02x %02x %02x; check %s (sensor %d, %d); not used\n",
++		q20t.rt_main[0], q20t.rt_main[1], q20t.rt_main[2],
++		q20t.rt_main[3], q20t.rt_main[4], q20t.rt_spare[0],
++		q20t.rt_spare[1], q20t.rt_spare[2], q20t.rt_spare[3],
++		q20t.rt_spare[4], q20_tsens_verdict_name(q20t.rt_chk.verdict),
++		q20t.rt_chk.sensor, q20t.rt_chk.value);
++}
++
++static void q20t_show_cal(struct seq_file *m)
++{
++	int i;
++
++	seq_printf(m, "tsens-cal: used=%s check=%s sensor=%d value=%d min=%d max=%d battery_ref=%d refused=%s",
++		   q20t.cal_src == Q20T_CAL_NONE ? "estimate" : q20t_csrc[q20t.cal_src],
++		   q20t.rej_src != Q20T_CAL_NONE || q20t.cal_src != Q20T_CAL_NONE ?
++		   q20_tsens_verdict_name(q20t.chk.verdict) : "-",
++		   q20t.chk.sensor, q20t.chk.value,
++		   q20t.chk.min_mdeg == INT_MAX ? 0 : q20t.chk.min_mdeg,
++		   q20t.chk.max_mdeg == INT_MIN ? 0 : q20t.chk.max_mdeg,
++		   q20t.ref_mdeg == Q20_TSENS_NO_REF ? 0 : q20t.ref_mdeg,
++		   q20t.rej_src == Q20T_CAL_NONE ? "-" : q20t_csrc[q20t.rej_src]);
++	if (q20t.rej_src != Q20T_CAL_NONE)
++		for (i = 0; i < Q20T_N; i++)
++			seq_printf(m, " %d", q20t.rej_cal[i]);
++	seq_puts(m, "\n");
++	if (!q20t.rt_fuse)
++		return;
++	seq_printf(m, "tsens-fuse-now: main=%02x,%02x,%02x,%02x,%02x spare=%02x,%02x,%02x,%02x,%02x check=%s sensor=%d value=%d would_read_mC=",
++		   q20t.rt_main[0], q20t.rt_main[1], q20t.rt_main[2],
++		   q20t.rt_main[3], q20t.rt_main[4], q20t.rt_spare[0],
++		   q20t.rt_spare[1], q20t.rt_spare[2], q20t.rt_spare[3],
++		   q20t.rt_spare[4], q20_tsens_verdict_name(q20t.rt_chk.verdict),
++		   q20t.rt_chk.sensor, q20t.rt_chk.value);
++	for (i = 0; i < Q20T_N; i++)
++		seq_printf(m, "%s%d", i ? "," : "", q20t.rt_mdeg[i]);
++	seq_puts(m, " (not used)\n");
++}
++
+ static void q20b_show_rt(struct seq_file *m)
+ {
+ 	struct q20p_state *p = &q20p;
+@@ -2252,6 +2355,7 @@ static int q20b_proc_show(struct seq_file *m, void *v)
+ 			   q20t_lvl_names[q20t_bat.level], q20t_bat.changes,
+ 			   q20b_shutdown_asked,
+ 			   q20b_shutdown_why ? q20b_shutdown_why : "");
++		q20t_show_cal(m);
+ 	}
+ 	if (q20c_mode != Q20C_LEAVE || q20c.stops || q20c.starts)
+ 		seq_printf(m, "chg: mode=%s band=%d dis_by_us=%d eoc_done=%d hv_latch=%d stops=%lu starts=%lu band_changes=%lu eocs=%lu last_stop=%s\n",
+@@ -2287,6 +2391,12 @@ static ssize_t q20b_proc_write(struct file *file, const char __user *ubuf,
+ 			cancel_delayed_work(&q20b_work);
+ 			queue_delayed_work(q20b_wq, &q20b_work, 0);
+ 		}
++	} else if (!strcmp(s, "fuse")) {
++		if (q20t_mode == Q20T_OFF)
++			return -ENODEV;
++		mutex_lock(&q20b_lock);
++		q20t_rt_fuse();
++		mutex_unlock(&q20b_lock);
+ 	} else if (!strcmp(s, "chg=leave")) {
+ 		mutex_lock(&q20b_lock);
+ 		if (q20c_mode != Q20C_LEAVE)
+@@ -2369,12 +2479,41 @@ static void __init q20t_tz_register(void)
+ }
+ #endif
+ 
++/*
++ * /sys/devices/platform/q20-batt/tsens_calibration, read by anyone (the
++ * Thermal HAL of the Android device tree): the calibration the SoC
++ * temperatures use, "fuse", "cmdline" or "estimate", then the check's
++ * verdict ("refused-<source>:<verdict>" when bytes were given and refused).
++ */
++static ssize_t q20t_cal_show(struct device *dev, struct device_attribute *attr,
++			     char *buf)
++{
++	ssize_t n;
++
++	mutex_lock(&q20b_lock);
++	if (q20t.cal_src != Q20T_CAL_NONE)
++		n = scnprintf(buf, PAGE_SIZE, "%s %s\n", q20t_csrc[q20t.cal_src],
++			      q20_tsens_verdict_name(q20t.chk.verdict));
++	else if (q20t.rej_src != Q20T_CAL_NONE)
++		n = scnprintf(buf, PAGE_SIZE, "estimate refused-%s:%s\n",
++			      q20t_csrc[q20t.rej_src],
++			      q20_tsens_verdict_name(q20t.chk.verdict));
++	else
++		n = scnprintf(buf, PAGE_SIZE, "estimate none\n");
++	mutex_unlock(&q20b_lock);
++	return n;
++}
++static DEVICE_ATTR(tsens_calibration, S_IRUGO, q20t_cal_show, NULL);
++
+ /* ======================================================================== */
+ /* Init                                                                      */
+ /* ======================================================================== */
+ 
+ static void __init q20t_init(void)
+ {
++	bool fuse_ok = false;
++	int i;
++
+ 	q20t.cntl = readl_relaxed(Q20T_CNTL);
+ 	q20t.thr = readl_relaxed(Q20T_THRESHOLD);
+ 	q20t.intst = readl_relaxed(Q20T_INT_STATUS);
+@@ -2390,22 +2529,64 @@ static void __init q20t_init(void)
+ 	if (!q20t.usable)
+ 		pr_err("q20: thermal: TSENS is not running as BB10 should have left it (enable, sensors, TRDY): no SoC temperature; this driver does not switch TSENS on\n");
+ 
+-	if (q20t_have_cmd_cal) {
+-		memcpy(q20t.cal, q20t_cmd_cal, sizeof(q20t.cal));
+-		q20t.cal_src = Q20T_CAL_CMDLINE;
+-	}
+ 	if (q20t_fuse) {
+-		q20t_fuse_read();
++		if (q20t_fuse_read(q20t.fuse_main, q20t.fuse_spare))
++			pr_err("q20: thermal: cannot map QFPROM: no calibration from the fuses\n");
++		else
++			fuse_ok = true;
+ 		pr_info("q20: thermal: QFPROM 0x700404: %02x %02x %02x %02x %02x, spare 0x700414: %02x %02x %02x %02x %02x%s\n",
+ 			q20t.fuse_main[0], q20t.fuse_main[1], q20t.fuse_main[2],
+ 			q20t.fuse_main[3], q20t.fuse_main[4], q20t.fuse_spare[0],
+ 			q20t.fuse_spare[1], q20t.fuse_spare[2], q20t.fuse_spare[3],
+ 			q20t.fuse_spare[4],
+ 			q20t_have_cmd_cal ? " (q20_tsens_cal= is used instead)" : "");
+-		if (q20t_have_cmd_cal) {
+-			memcpy(q20t.cal, q20t_cmd_cal, sizeof(q20t.cal));
+-			q20t.cal_src = Q20T_CAL_CMDLINE;
+-		}
++	}
++	if (q20t_have_cmd_cal) {
++		memcpy(q20t.cal, q20t_cmd_cal, sizeof(q20t.cal));
++		q20t.cal_src = Q20T_CAL_CMDLINE;
++	} else if (fuse_ok) {
++		q20t_fuse_pick(q20t.fuse_main, q20t.fuse_spare, q20t.cal);
++		q20t.cal_src = Q20T_CAL_FUSE;
++	}
++	/*
++	 * Bytes from either source are checked against the codes just read
++	 * before a threshold relies on them; refused ones are kept for
++	 * /proc/q20_batt and the estimate is used.
++	 */
++	q20t.ref_mdeg = q20t_ref_mdeg();
++	if (q20t.cal_src != Q20T_CAL_NONE &&
++	    q20_tsens_cal_check(q20t.cal, q20t.code, q20t.valid, Q20T_N,
++				q20t.ref_mdeg, q20t_soc_thr[Q20T_LVL_EMERG],
++				&q20t.chk)) {
++		pr_err("q20: thermal: %s calibration %d %d %d %d %d refused (%s, sensor %d, %d): temperatures are estimates\n",
++		       q20t_csrc[q20t.cal_src], q20t.cal[0], q20t.cal[1],
++		       q20t.cal[2], q20t.cal[3], q20t.cal[4],
++		       q20_tsens_verdict_name(q20t.chk.verdict),
++		       q20t.chk.sensor, q20t.chk.value);
++		q20t.rej_src = q20t.cal_src;
++		memcpy(q20t.rej_cal, q20t.cal, sizeof(q20t.rej_cal));
++		q20t.cal_src = Q20T_CAL_NONE;
++	} else if (q20t.cal_src != Q20T_CAL_NONE) {
++		pr_info("q20: thermal: %s calibration %d %d %d %d %d checked (%s): sensors %d..%d mC now, battery %d mC%s\n",
++			q20t_csrc[q20t.cal_src], q20t.cal[0], q20t.cal[1],
++			q20t.cal[2], q20t.cal[3], q20t.cal[4],
++			q20_tsens_verdict_name(q20t.chk.verdict),
++			q20t.chk.min_mdeg, q20t.chk.max_mdeg,
++			q20t.ref_mdeg == Q20_TSENS_NO_REF ? 0 : q20t.ref_mdeg,
++			q20t.ref_mdeg == Q20_TSENS_NO_REF ? " (unknown: not compared)" : "");
++	}
++	/*
++	 * The estimate acts at most up to "critical", 10 C lower: say so when
++	 * a sensor's 8-bit code cannot get there from where it started.
++	 */
++	for (i = 0; q20t.cal_src == Q20T_CAL_NONE && i < Q20T_N; i++) {
++		int need = q20_tsens_code_for(q20t.boot_code[i], Q20T_EST_MDEG,
++					      q20t_soc_thr[Q20T_LVL_CRIT] -
++					      Q20T_EST_MARGIN);
++
++		if (q20t.boot_ok[i] && need > Q20_TSENS_CODE_MAX)
++			pr_warn("q20: thermal: sensor %d cannot reach the estimated critical threshold (code %d needed, 254 at most)\n",
++				i, need);
+ 	}
+ 	if (q20t.cal_src == Q20T_CAL_NONE)
+ 		pr_warn("q20: thermal: no TSENS calibration (q20_tsens_cal= or q20_thermal=...,fuse): temperatures are estimates (40 C at boot) and the thresholds are applied 10 C lower\n");
+@@ -2583,8 +2764,12 @@ static int __init q20b_init(void)
+ 	mutex_unlock(&q20b_lock);
+ 	if (q20b_on)
+ 		q20b_psy_register();
+-	if (q20t_mode != Q20T_OFF)
++	if (q20t_mode != Q20T_OFF) {
+ 		q20t_tz_register();
++		if (device_create_file(&q20b_device.dev,
++				       &dev_attr_tsens_calibration))
++			pr_err("q20: thermal: no tsens_calibration attribute\n");
++	}
+ 	if (!proc_create("q20_batt", S_IRUSR | S_IWUSR, NULL, &q20b_proc_fops))
+ 		pr_err("q20: batt: no /proc/q20_batt\n");
+ 	if (q20b_on)
+diff --git a/arch/arm/mach-msm/board-q20-tsens-cal.c b/arch/arm/mach-msm/board-q20-tsens-cal.c
+new file mode 100644
+index 00000000..3cab6035
+--- /dev/null
++++ b/arch/arm/mach-msm/board-q20-tsens-cal.c
+@@ -0,0 +1,107 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): TSENS calibration arithmetic and its check
++ * (CONFIG_Q20_BATT, used by board-q20-batt.c).
++ *
++ * The MSM8960 keeps one calibration byte per TSENS sensor in its fuses
++ * (QFPROM 0x00700404 + n, spare 0x00700414 + n): the code the sensor gave
++ * at 30 C.  msm8960_tsens.c turns a code into degrees with
++ *
++ *	t = 30 C + (code - cal) * 0.910 C
++ *
++ * (tsens_calib_sensors8960(), tsens_tz_code_to_degC(), slope 910 and
++ * factor 1000 from board-8960.c).  This file does the same in millidegrees
++ * and checks a set of bytes before the heat thresholds rely on it: a byte
++ * that is not blown, a wrong byte typed on the command line or a read that
++ * returned something else than the fuses gives temperatures that are off
++ * by tens of degrees, and with them a shutdown that comes too late or at
++ * once.  The limits are in board-q20-tsens-cal.h.
++ *
++ * No register access: kernel/msm8960/tsens-cal-test.py builds this file
++ * for the computer and runs it on test values.
++ */
++#include <linux/errno.h>
++
++#include "board-q20-tsens-cal.h"
++
++int q20_tsens_mdeg_from(int ref_code, int ref_mdeg, int code)
++{
++	return ref_mdeg + (code - ref_code) * Q20_TSENS_SLOPE;
++}
++
++int q20_tsens_code_for(int ref_code, int ref_mdeg, int mdeg)
++{
++	int d = mdeg - ref_mdeg;
++
++	if (d >= 0)
++		return ref_code + (d + Q20_TSENS_SLOPE - 1) / Q20_TSENS_SLOPE;
++	return ref_code - (-d) / Q20_TSENS_SLOPE;
++}
++
++static int q20_tsens_fail(struct q20_tsens_check *res, int verdict,
++			  int sensor, int value)
++{
++	res->verdict = verdict;
++	res->sensor = sensor;
++	res->value = value;
++	return -EINVAL;
++}
++
++int q20_tsens_cal_check(const int *cal, const int *code, const bool *valid,
++			int n, int ref_mdeg, int top_mdeg,
++			struct q20_tsens_check *res)
++{
++	int i, t, nvalid = 0, hot = -1;
++
++	res->verdict = Q20_TSENS_CAL_OK;
++	res->sensor = -1;
++	res->value = 0;
++	res->min_mdeg = INT_MAX;
++	res->max_mdeg = INT_MIN;
++	for (i = 0; i < n; i++) {
++		if (cal[i] < Q20_TSENS_CODE_MIN || cal[i] > Q20_TSENS_CODE_MAX)
++			return q20_tsens_fail(res, Q20_TSENS_CAL_BYTE, i, cal[i]);
++		t = q20_tsens_code_for(cal[i], Q20_TSENS_CAL_MDEG, top_mdeg);
++		if (t > Q20_TSENS_CODE_MAX)
++			return q20_tsens_fail(res, Q20_TSENS_CAL_TOP, i, t);
++	}
++	for (i = 0; i < n; i++) {
++		if (!valid[i])
++			continue;
++		nvalid++;
++		t = q20_tsens_mdeg_from(cal[i], Q20_TSENS_CAL_MDEG, code[i]);
++		if (t < Q20_TSENS_PLAUS_MIN || t > Q20_TSENS_PLAUS_MAX)
++			return q20_tsens_fail(res, Q20_TSENS_CAL_RANGE, i, t);
++		if (t < res->min_mdeg)
++			res->min_mdeg = t;
++		if (t > res->max_mdeg) {
++			res->max_mdeg = t;
++			hot = i;
++		}
++	}
++	if (!nvalid) {
++		res->verdict = Q20_TSENS_CAL_UNCHECKED;
++		return 0;
++	}
++	if (res->max_mdeg - res->min_mdeg > Q20_TSENS_SPREAD_MAX)
++		return q20_tsens_fail(res, Q20_TSENS_CAL_SPREAD, hot,
++				      res->max_mdeg - res->min_mdeg);
++	if (ref_mdeg != Q20_TSENS_NO_REF &&
++	    (res->max_mdeg < ref_mdeg - Q20_TSENS_REF_BELOW ||
++	     res->max_mdeg > ref_mdeg + Q20_TSENS_REF_ABOVE))
++		return q20_tsens_fail(res, Q20_TSENS_CAL_REF, hot,
++				      res->max_mdeg);
++	return 0;
++}
++
++const char *q20_tsens_verdict_name(int verdict)
++{
++	static const char *const names[Q20_TSENS_CAL_NVERDICT] = {
++		"ok", "unchecked", "byte", "top", "range", "spread", "battery"
++	};
++
++	if (verdict < 0 || verdict >= Q20_TSENS_CAL_NVERDICT)
++		return "?";
++	return names[verdict];
++}
+diff --git a/arch/arm/mach-msm/board-q20-tsens-cal.h b/arch/arm/mach-msm/board-q20-tsens-cal.h
+new file mode 100644
+index 00000000..8a5822b7
+--- /dev/null
++++ b/arch/arm/mach-msm/board-q20-tsens-cal.h
+@@ -0,0 +1,78 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): TSENS code and temperature arithmetic of the
++ * MSM8960, and the check of a set of calibration bytes before the heat
++ * protection of board-q20-batt.c uses them (board-q20-tsens-cal.c).
++ *
++ * Nothing here reads or writes a register: the callers pass the codes and
++ * the calibration bytes they read.
++ */
++#ifndef __ARCH_ARM_MACH_MSM_BOARD_Q20_TSENS_CAL_H
++#define __ARCH_ARM_MACH_MSM_BOARD_Q20_TSENS_CAL_H
++
++#include <linux/kernel.h>
++#include <linux/types.h>
++
++#define Q20_TSENS_N		5
++/* millidegrees per code: tsens_pdata.slope of board-8960.c (910 for each sensor) */
++#define Q20_TSENS_SLOPE		910
++/* The fused byte is the code a sensor gave at 30 C (TSENS_CAL_DEGC of msm8960_tsens.c). */
++#define Q20_TSENS_CAL_MDEG	30000
++/* Codes board-q20-batt.c takes as a reading: 0 and 0xFF are not. */
++#define Q20_TSENS_CODE_MIN	1
++#define Q20_TSENS_CODE_MAX	254
++/* No battery temperature to compare with. */
++#define Q20_TSENS_NO_REF	INT_MIN
++
++/*
++ * Limits of the check.  A die that reads below -30 C or above 125 C has a
++ * wrong calibration: the phone was running BB10 seconds ago, and the PMIC
++ * switches the phone off long before 125 C.  Five sensors on one die
++ * disagree by a few degrees at rest and by some 10 C under load, so a
++ * spread above 25 C points at a wrong byte.  The battery is next to the
++ * SoC: the hottest sensor is not 15 C colder than the battery, nor 75 C
++ * hotter.  All of these are chosen, not measured values.
++ */
++#define Q20_TSENS_PLAUS_MIN	(-30000)
++#define Q20_TSENS_PLAUS_MAX	125000
++#define Q20_TSENS_SPREAD_MAX	25000
++#define Q20_TSENS_REF_BELOW	15000
++#define Q20_TSENS_REF_ABOVE	75000
++
++enum {
++	Q20_TSENS_CAL_OK,		/* usable */
++	Q20_TSENS_CAL_UNCHECKED,	/* usable, but no sensor gave a code to check against */
++	Q20_TSENS_CAL_BYTE,		/* a byte is 0 (not blown) or 0xFF */
++	Q20_TSENS_CAL_TOP,		/* the top threshold needs a code above 254 */
++	Q20_TSENS_CAL_RANGE,		/* a sensor would read below -30 C or above 125 C */
++	Q20_TSENS_CAL_SPREAD,		/* the sensors would disagree by more than 25 C */
++	Q20_TSENS_CAL_REF,		/* the hottest sensor would be far from the battery */
++	Q20_TSENS_CAL_NVERDICT
++};
++
++struct q20_tsens_check {
++	int verdict;
++	int sensor;	/* the sensor the verdict is about, -1 for none */
++	int value;	/* BYTE: the byte, TOP: the code needed, others: millidegrees */
++	int min_mdeg;	/* coolest and hottest valid sensor with these bytes */
++	int max_mdeg;
++};
++
++/* Temperature of a sensor whose code was ref_code at ref_mdeg. */
++int q20_tsens_mdeg_from(int ref_code, int ref_mdeg, int code);
++/* The lowest code at which that sensor reads mdeg or more. */
++int q20_tsens_code_for(int ref_code, int ref_mdeg, int mdeg);
++/*
++ * Checks n calibration bytes (the code at 30 C of each sensor) against the
++ * codes read now.  ref_mdeg is the battery temperature or
++ * Q20_TSENS_NO_REF; top_mdeg is the highest threshold the policy acts on,
++ * which every sensor must be able to reach below code 255.  Returns 0 when
++ * the bytes are usable, -EINVAL when not; res says why.
++ */
++int q20_tsens_cal_check(const int *cal, const int *code, const bool *valid,
++			int n, int ref_mdeg, int top_mdeg,
++			struct q20_tsens_check *res);
++const char *q20_tsens_verdict_name(int verdict);
++
++#endif

@@ -559,6 +559,19 @@ PRODUCT_COPY_FILES += \
 DEVICE_PACKAGE_OVERLAYS := $(LOCAL_PATH)/overlay-sensors $(DEVICE_PACKAGE_OVERLAYS)
 endif
 
+# Thermal HAL: android.hardware.thermal@2.0-service.classic (thermal/), our own HIDL 2.0 service on
+#   the kernel's zones tsens_tz_sensor0..4 ("soc", type CPU) and q20_battery ("battery", only with
+#   q20_batt=on,...,adc), thresholds below the kernel's own (q20_thermal.c), 10 C lower while the
+#   kernel says its SoC temperatures are an estimate (tsens_calibration). The service code is that
+#   of hardware/interfaces/thermal/2.0/default. Off by default: it has passed its host test
+#   (thermal/hosttest/) but has not been built by an Android build or run on a phone yet. The
+#   module installs its own rc and VINTF fragment; the labels are in sepolicy/vendor.
+Q20_WITH_THERMAL_HAL ?= false
+ifeq ($(Q20_WITH_THERMAL_HAL),true)
+PRODUCT_PACKAGES += \
+    android.hardware.thermal@2.0-service.classic
+endif
+
 # Lineage Health (charging control): there is no vendor.lineage.health HAL, so the feature
 #   declaration org.lineageos.health is removed. With the declaration but no service, LineageParts
 #   crashes with "Unable to get HealthInterfaceService". Details at the head of that file.
@@ -568,7 +581,10 @@ PRODUCT_COPY_FILES += \
 # Power HAL: [flo][htc][klte] use android.hardware.power-service-qti +
 #   android.hardware.power.stats@1.0-service.mock. Not included. The cpufreq governor and the input
 #   boost are left at fixed values in init.classic.rc.
-# Thermal: the kernel's msm_thermal and tsens do the protecting. No Thermal HAL.
+# Thermal: the kernel's battery and thermal board code (q20_thermal=, board-q20-batt.c) does the
+#   protecting: it reads TSENS itself (msm_thermal and msm8960_tsens are not built) and shuts down
+#   at its critical levels. The Thermal HAL below only shows the temperatures to Android and lets
+#   it shut down in order a little earlier (docs/hardware/thermal.md).
 # Memtrack: memtrack.msm8960, with the Adreno graphics fragment (graphics/).
 
 # ---------------------------------------------------------------------------

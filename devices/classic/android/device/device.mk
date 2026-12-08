@@ -556,7 +556,10 @@ PRODUCT_COPY_FILES += \
 # Power HAL: [flo][htc][klte] use android.hardware.power-service-qti +
 #   android.hardware.power.stats@1.0-service.mock. Not included. The cpufreq governor and the input
 #   boost are left at fixed values in init.classic.rc.
-# Thermal: the kernel's msm_thermal and tsens do the protecting. No Thermal HAL.
+# Thermal: the kernel's battery and thermal board code (q20_thermal=, board-q20-batt.c) does the
+#   protecting: it reads TSENS itself (msm_thermal and msm8960_tsens are not built) and shuts down
+#   at its critical levels. No Thermal HAL in this tree (the Android 11 tree has one, off by
+#   default; docs/hardware/thermal.md).
 # Memtrack: memtrack.msm8960, with the Adreno graphics fragment (graphics/).
 
 # ---------------------------------------------------------------------------

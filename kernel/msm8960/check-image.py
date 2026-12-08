@@ -616,6 +616,8 @@ PRESENT_DRIVERS = ['q20_secondary_entry', 'q20_smp_boot', 'q20_smp_release', 'q2
                    # patch 0050: gauge, charger state, TSENS, thermal protection
                    'q20b_init', 'q20b_setup', 'q20t_setup', 'q20c_setup', 'q20b_work_fn', 'q20t_work_fn', 'q20t_read', 'q20g_read',
                    'q20b_pm_wr', 'q20c_masked_write', 'q20a_convert', 'q20b_gsbi3_resources', 'q20_pmic_irq_blk_lock',
+                   # patch 0085: TSENS calibration check (global, so not renamed by a clone)
+                   'q20_tsens_cal_check',
                    # patch 0051: SDC3 BAM
                    'q20_sd_late', 'q20_sps_device', 'q20_sdc3_pio_device',
                    # patches 0054, 0055: vibrator, sensor bus, chip detection, holster switch
@@ -673,6 +675,8 @@ ABSENT_NO_DRIVERS = ['q20_secondary_entry', 'q20_smp_boot', 'q20_smp_release',
                      'q20_gpu_rate_decide', 'q20_gpu_mhz_setup',
                      'q20b_init', 'q20b_setup', 'q20t_setup', 'q20c_setup', 'q20b_work_fn', 'q20t_work_fn', 'q20t_read', 'q20g_read',
                      'q20b_pm_wr', 'q20c_masked_write', 'q20a_convert', 'q20b_gsbi3_resources', 'q20_pmic_irq_blk_lock',
+                     # patch 0085
+                     'q20_tsens_cal_check', 'q20t_fuse_read',
                 # patch 0051: SDC3 BAM
                 'q20_sd_late', 'q20_sps_device', 'q20_sdc3_pio_device',
                 # patches 0054, 0055: vibrator, sensor bus, chip detection, holster switch
@@ -2216,6 +2220,11 @@ DRIVER_CALL_OK = {
                                      'after seeing the pins on function 1 and the AHB branch running, and unmaps at once (no write). Only with q20_thermal=...,fuse '
                                      'q20t_fuse_read() maps one page of QFPROM 0x00700000, reads ten bytes at 0x404-0x408 and 0x414-0x418 and unmaps at once. '
                                      'Linux reads the fuses for the first time on this board there, so an abort is a panic during boot (hence the default is q20_tsens_cal= on the command line)'),
+    ('__arm_ioremap', 'q20t_fuse_read'): ('(patch 0085): maps one page of QFPROM 0x00700000, reads the ten TSENS calibration bytes at 0x404-0x408 and '
+                                         '0x414-0x418 with readb_relaxed and unmaps at once; no write call in the function (tsens-cal-test.py checks that). '
+                                         'Reached at boot only with q20_thermal=...,fuse, and at run time by "echo fuse > /proc/q20_batt" (root). '
+                                         'QFPROM is the SoC\'s fuse array: not storage, not a BB10 boot area, not the modem calibration data, and a fuse '
+                                         'is blown only through the QFPROM blow sequence (blow timer and a programming supply), which nothing in the series does'),
     ('emergency_restart', 'q20t_act'): ('(patch 0050): only with q20_thermal=on and after two consecutive readings of the SoC at 110 C or more (100 C estimated without calibration) or the battery at 75 C or more. '
                                        'arm_pm_restart = q20_restart -> watchdog bite (back to BB10)'),
     ('__arm_ioremap', 'q20_clk_init'): ('clock measurement: only with q20_clkmeas=on on the command line. GCC 0x00900000 (0x4000), MMCC 0x04000000 (0x1000), '

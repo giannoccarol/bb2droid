@@ -100,12 +100,14 @@ host-tests)
     step "patch-crumb-addr.py selftest" python3 kernel/msm8960/patch-crumb-addr.py selftest
     step "tz-proto-test.py" python3 kernel/msm8960/tz-proto-test.py
     step "chg-policy-test.py" python3 kernel/msm8960/chg-policy-test.py
+    step "tsens-cal-test.py" python3 kernel/msm8960/tsens-cal-test.py
     step "make-payload.py selftest" python3 bb10/payload/make-payload.py --selftest
     step "pack-bundle.py selftest" python3 bb10/loader/pack-bundle.py selftest
     step "sdcard.py selftest" python3 -I installer/sdcard/sdcard.py selftest
     step "regdump-compare.py selftest" python3 -I tools/register-dump/regdump-compare.py --selftest
     step "register dump host test" tools/register-dump/host-test.sh
     step "audio probe host test" sh tools/audio-probe/hosttest/run.sh
+    step "thermal probe host test" sh tools/thermal-probe/hosttest/run.sh
     step "modem probe host test" sh tools/modem-probe/hosttest/run.sh
     step "charge probe host test" sh tools/charge-probe/hosttest/run.sh
     step "boot picture host test" python3 artwork/boot-picture/host-draw-test.py
@@ -114,6 +116,7 @@ host-tests)
     step "android host tests" android/hosttest/run.sh
     step "emmc-init map reader host test" sh android/emmc-init/hosttest/run.sh
     step "sensors HAL host test" devices/classic/android/device/sensors/hosttest/run.sh
+    step "thermal HAL host test" devices/classic/android-11/device/thermal/hosttest/run.sh
     step "perf host test" python3 -I tools/perf/hosttest/test_perf.py
     step "installer host test" installer/hosttest/run.sh
     step "desktop installer host test" installer/gui/hosttest/run.sh

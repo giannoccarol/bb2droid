@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): Thermal HAL 2.0 (the same service entry as the AOSP default 2.0 HAL).
+service vendor.thermal-hal-2-0-classic /vendor/bin/hw/android.hardware.thermal@2.0-service.classic
+    interface android.hardware.thermal@1.0::IThermal default
+    interface android.hardware.thermal@2.0::IThermal default
+    class hal
+    user system
+    group system

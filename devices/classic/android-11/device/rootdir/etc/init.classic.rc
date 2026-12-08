@@ -718,8 +718,8 @@ on boot
 # - Battery and temperature (kernel switches q20_batt= and q20_thermal=): nothing belongs here.
 #   /sys/class/power_supply is read by the Health HAL (android.hardware.health@2.1-service,
 #   device.mk) and all its nodes are read-only (0444). Android reads thermal zones only through a
-#   Thermal HAL, which is not included yet. On a kernel with the switches off the nodes are simply
-#   absent and this file behaves the same.
+#   Thermal HAL: thermal/ (Q20_WITH_THERMAL_HAL, device.mk, off by default) starts from its own rc.
+#   On a kernel with the switches off the nodes are simply absent and this file behaves the same.
 # - Power off and reboot → back to BB10: whether the restart path of Linux (PS_HOLD, restart reason)
 #   leads to a normal BB10 boot is a kernel matter. If a hook on the init side becomes necessary it
 #   goes here.
