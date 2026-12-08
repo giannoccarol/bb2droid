@@ -186,7 +186,6 @@ def build():
 
 class Runner:
     def __init__(self, exe):
-        self.lines = []
         self.exe = exe
 
     def run(self, cmds):
