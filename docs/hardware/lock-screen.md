@@ -19,7 +19,7 @@ LineageOS 18.1 sources; the test steps at the end are what decides.
 | Framework overlay (no lock screen value in it) | `overlay/frameworks/base/core/res/res/values/config.xml` |
 | Wake keys of LineageOS (this branch) | `overlay-lineage/lineage-sdk/lineage/res/res/values/config.xml`, `config_deviceHardwareWakeKeys` |
 | Which keys may wake (`WAKE`) | `keylayout/PM8922_keypad.kl` (top-row keys, trackpad click), `keylayout/pmic8xxx_pwrkey.kl` and `pmic8xxx_pwrkey.sleep.kl` (power key) |
-| What the special keys send | `rootdir/bin/q20-keys.sh` and the Q20 keys app (`keysapp`); defaults: call=dial, BlackBerry=recents, end=close, back=back, click=click, mute=ringer |
+| What the special keys send | `rootdir/bin/q20-keys.sh` and the Q20 keys app (`keysapp`); defaults: call=dial, BlackBerry=recents, end=home (Android 11 tree; close in the 12L tree), back=back, click=click, mute=ringer |
 | Host test of the rules | `android/hosttest/test_android.py`, `Implementation.test_device_makefile` and `test_lock_screen_defaults` |
 
 `tools/release/assemble.py` has no lock screen rule: it checks the flavour property, the

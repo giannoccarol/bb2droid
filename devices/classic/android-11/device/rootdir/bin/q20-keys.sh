@@ -19,7 +19,9 @@
 #                   actions the kernel produces itself. They leave as keys of the PM8922_keypad
 #                   device and PM8922_keypad.kl turns them into Android keys
 #                   (mute = the media mute key VOLUME_MUTE, playpause = play/pause)
-# Defaults (property unset): call=dial bb=recents end=close back=back click=click mute=ringer
+# Defaults (property unset): call=dial bb=recents end=home back=back click=click mute=ringer
+# end=home as on BB10, where the end key puts the app away (it keeps running) and shows the home
+# screen; close is still offered for those who want the app closed.
 # On-screen choice: the key-settings app in the launcher (/vendor/app/Q20Keys). From a shell:
 # setprop persist.q20.key.<key> <value> (an empty value = the default).
 #
@@ -73,7 +75,7 @@ key_default() {
 	case $1 in
 	call) DEF=dial ;;
 	bb) DEF=recents ;;
-	end) DEF=close ;;
+	end) DEF=home ;;
 	back) DEF=back ;;
 	click) DEF=click ;;
 	mute) DEF=ringer ;;

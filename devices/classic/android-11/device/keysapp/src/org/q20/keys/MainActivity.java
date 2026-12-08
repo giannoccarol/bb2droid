@@ -28,7 +28,7 @@ import java.util.List;
 public class MainActivity extends Activity {
     static final String PREFIX = "persist.q20.key.";
     static final String[] KEYS = {"call", "bb", "end", "back", "click", "mute"};
-    static final String[] DEFAULTS = {"dial", "recents", "close", "back", "click", "ringer"};
+    static final String[] DEFAULTS = {"dial", "recents", "home", "back", "click", "ringer"};
     static final String[] ACTIONS = {
         "dial", "close", "recents", "home", "back", "menu", "click", "notifications", "assist",
         "callkey", "contacts", "search", "ringer", "mute", "playpause", "none"};
