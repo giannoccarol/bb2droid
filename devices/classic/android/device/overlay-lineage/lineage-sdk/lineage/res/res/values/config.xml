@@ -22,7 +22,11 @@
     <!-- Keys that can wake the phone. 0 until the wakeup configuration on the kernel side has been checked. -->
     <integer name="config_deviceHardwareWakeKeys">0</integer>
 
-    <!-- LED: 1 RGB notification, 2 RGB battery, 8 blinking. Takes effect only with the lights HAL. -->
-    <integer name="config_deviceLightCapabilities">11</integer>
+    <!-- LED: 1 RGB notification, 8 blinking (2 would be an RGB battery light). Takes effect only with the lights HAL.
+         lights.msm8960 offers the backlight, notification and attention lights and no battery light
+         (open_lights refuses LIGHT_ID_BATTERY), so the battery light settings would do nothing: 9, not 11.
+         The kernel shows each colour on or off (board-q20-led.c); the brightness scaling lineage-sdk applies to
+         RGB values keeps the hue. -->
+    <integer name="config_deviceLightCapabilities">9</integer>
 
 </resources>
