@@ -45,6 +45,19 @@ partition; the kernel is only allowed to write the sectors of those files, and r
 boot areas, the calibration data and every other partition in code, before any table says
 otherwise. [docs/emmc-install.md](docs/emmc-install.md) explains the design and its risks.
 
+## Ideas for later
+
+- **Android as the default system, chosen from either side.** BB10 still boots first (the boot
+  areas are permanently write-protected), but when Android is the default the boot chooser starts it
+  by itself as soon as BB10 is up, with no question asked. An app on BB10 (upstream's Boot Chooser
+  app, extended) and an app on Android show the same choice: which system starts next, once or as
+  the default. Linux cannot write BB10's QNX6 file system, so the choice lives in a small file of its
+  own in `/var`, mapped with `bb10/emmc-map` like the images and listed in the kernel's write fence:
+  Android writes it as raw sectors, BB10's boot chooser reads it through the file system at every
+  boot. Open questions: the wait for the TrustZone watchdog's window before each handoff (up to
+  about 8 minutes) and how to skip the automatic start when BB10 is needed (a key held at boot, as
+  upstream's chooser already allows).
+
 ## How this fork works with upstream
 
 - `main` follows `upstream/main` through merges; nothing of upstream is rewritten.
