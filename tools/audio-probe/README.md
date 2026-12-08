@@ -6,7 +6,8 @@ Developer tools for bringing up audio, published as they are. Two read-only scri
 the state of the audio hardware of a BlackBerry Classic: one for stock BB10, one for the root
 shell of the test kernel after the handoff. A third read-only BB10 script, the amplifier finder,
 samples every pin and PMIC control that could switch the speaker amplifier, and a host tool
-compares its runs. Together with the kernel's `q20_audio=` switch
+compares its runs. A fourth read-only script, for the Linux shell, reads the headset chip and
+watches its jack status. Together with the kernel's `q20_audio=` switch
 (`CONFIG_Q20_AUDIO_PROBE`, [`kernel/msm8960`](../../kernel/msm8960/README.md)) they answer the
 questions the first audio step depends on: does the SLIMbus clock run at the handoff, which
 PM GPIO drives the speaker amplifier and with which polarity, and does the WCD9310 codec
@@ -17,9 +18,11 @@ them.
 |---|---|
 | `bb10-audio-state.sh` | Runs on BB10 as root, fed on standard input. Samples the audio clocks, TLMM 59-62, the codec rails and PM GPIO 18 and 34 through `physmem-read` |
 | `linux-audio-state.sh` | Runs in the root shell of the test kernel. The kernel's `q20: audio` lines, the same clocks and pins through `devmem`, the SLIMbus manager registers while its clock runs, and register 0x0B of the headset chip |
+| `linux-headset-state.sh` | Runs in the root shell of a test kernel or a development boot. Reads the headset chip on I2C bus 9 (address 0x40) with `i2cget`: its vendor ID, its configuration and block enables, and on request its jack status, once or once a second while a headset goes in and out |
 | `bb10-amp-finder.sh` | Runs on BB10 as root, fed on standard input. Samples every TLMM pin, every PM GPIO and MPP, the codec and supply rails and RPM status words 0-31 through `physmem-read`, so that runs taken while quiet, while playing and after can be compared |
 | `amp-finder-diff.py` | Host side, Python 3 standard library. Compares the saved finder runs and lists what follows playback, what is noisy, and the candidates for the amplifier enable |
 | `hosttest/run.sh` | Host test of all of them with fake readers |
+| `hosttest/headset-test.sh` | The part of the host test for the headset script; `run.sh` reads it in, and it also runs alone |
 | `hosttest/amp-finder-test.sh` | The part of the host test for the finder and the diff; `run.sh` reads it in, and it also runs alone |
 | `hosttest/fake-physmem-read.py` | Fake `physmem-read` for the host test. Never copied to a phone |
 
@@ -40,6 +43,9 @@ them.
   kernel logs the PMIC state itself (`q20_audio=state` or `probe`).
 - Of the headset chip only register 0x0B is read (a vendor ID on the Maxim part); its status
   registers clear when read.
+- `linux-headset-state.sh` reads the headset chip only, one register at a time, and nothing but
+  register 0x0B until that register shows the Maxim vendor ID. Its status registers are read only
+  with `status` or `watch` (reading them clears their event bits, see below).
 - `physmem-read` is executed only when its checksum equals `BB2DROID_AUDIO_PROBE_CKSUM` and
   PathTrust reports it as trusted. The BB10 scripts do not register it; the `trust` stage of
   [`tools/register-dump/device-regdump.sh`](../register-dump/README.md) does.
@@ -147,6 +153,32 @@ Input lines it does not recognise (for example an ssh banner saved into the file
 with the file and line number and exit code 2; a failed or cut-short run is reported as a
 warning and its incomplete sample left out. `--json` writes the same result as JSON.
 
+## The headset chip
+
+The Classic's headset jack goes through a chip of its own on I2C bus 9 at address 0x40 (BB10
+names its pins `SPARK_INT_N`, GPIO 43; `SPARK_RST_N`, GPIO 2; `SPARK_CLOCK`, GPIO 52). Register
+0x0B reads 0x9x on a Maxim MAX97236, an audio amplifier with jack detection: the codec feeds its
+headphone amplifier, it biases and amplifies the headset microphone, and it detects the plug, its
+wiring and the buttons. That the Classic carries this part is a guess from the address and the
+vendor ID; the decoding follows the MAX97236 datasheet (Maxim 19-5810, register map and register
+descriptions). So headset detection on the Classic is this chip's job, not the codec's MBHC
+([docs/hardware/audio.md](../../docs/hardware/audio.md)).
+
+```sh
+sh linux-headset-state.sh            # vendor ID, interrupt masks, volume, microphone, enables
+sh linux-headset-state.sh status     # the same, then the jack status once
+sh linux-headset-state.sh watch 30   # status once a second for 30 s; plug a headset in and out
+```
+
+Needs `i2cget` (busybox or toybox) and `/dev/i2c-9`, which exists when the command line has
+`q20_bl=on` (the backlight driver on the same bus registers it). Output lines are
+`HEADSET <what> key=value ...`; `enable` shows whether BB10 left the chip on (`shdn=1`) and in
+automatic mode, `status` and `change` lines show `kind=none|switch_only|headphones|headset` and
+the raw bits (`jkin`, `jacksw`, `mic_in`, `hp_l`, `hp_r`, `line_l`, `line_r`, `common`). The run
+ends in `HEADSET VERDICT done` or `HEADSET VERDICT stopped`. Reading the status registers clears
+their event bits (detection done, volume slew, button presses) and releases the chip's interrupt
+line, which nothing services after the handoff; the jack state bits stay.
+
 ## Testing
 
 ```sh
@@ -161,7 +193,10 @@ it also checks the exact read list (11 `physmem-read` runs per sample, only the 
 registers), the decoding of planted values, and runs the diff end to end on quiet, playing and
 after runs with planted followers (a TLMM pin driving 0, 1, 0, a PM GPIO in bank 1, an MPP, a
 rail enable, an RPM word) and planted noise: the diff must list exactly those.
-`sh tools/audio-probe/hosttest/amp-finder-test.sh` runs that part alone. The host's
+`sh tools/audio-probe/hosttest/amp-finder-test.sh` runs that part alone. The headset script is
+run against a fake `i2cget` with planted registers: the read order (0x0B first, no status register
+without `status`), the decoding, a chip that is not Maxim, a jack inserted during `watch`, and
+the refusals; `sh tools/audio-probe/hosttest/headset-test.sh` runs that part alone. The host's
 shells and `awk` are not the phone's QNX `sh` and `awk` or the busybox of the test kernel.
 `BB2DROID_AUDIO_SH` names another shell for the Linux script; note that a busybox built with
 its applets preferred runs its own `devmem` and `dmesg` instead of the fakes. Test output goes
