@@ -77,6 +77,10 @@ are in UTC.
   `q20_audio=probe` it also brings up the SLIMbus manager, resets the WCD9310 codec and reads
   its ID. No sound card. `tools/audio-probe` has read-only scripts for BB10 and the Linux test
   shell. Not yet run on a phone.
+- `tools/camera-probe`: a read-only flash and camera finder for stock BB10 (issue #43). It
+  samples the pins, PMIC rails and flash current sinks, camera clocks and RPM request words in
+  guided phases (quiet, torch on and off, rear and front viewfinder, camera closed), and a
+  host tool names what follows the torch and each camera. Not yet run on a phone.
 - `tools/modem-probe`: a read-only check of the modem's shared-memory state, on BB10 and in the
   Linux test shell, with a decoder that compares snapshots from before and after the handoff. It
   can show crash and stop markers; it cannot show that the modem is alive.
@@ -86,8 +90,8 @@ are in UTC.
   records.
 - Host tests of the sensors HAL against a fake sysfs, of the Android boot helpers and the files
   that implement the flavours (`android/hosttest`), of the boot bundle script, the start-up code,
-  the release assembly, the failsafe, the audio and modem probe scripts and the performance
-  scripts.
+  the release assembly, the failsafe, the audio, camera and modem probe scripts and the
+  performance scripts.
 - Continuous integration: `host-tests` runs the new host tests; `bb10-host` runs the boot bundle
   script, release assembly and start-up code tests; `kernel-build` also builds
   `q20_android_defconfig` without the GPU microcode (`kernel/msm8960/no-gpu-firmware.config`)
