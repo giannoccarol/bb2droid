@@ -7,8 +7,9 @@
 
 The phone is a folder (B2D_FAKE_ROOT, made by fakephone.py). The command, and a script that
 arrives on standard input for `sh -s`, run in a real ksh (B2D_FAKE_SH) after every phone path
-in their text (/var, /apps, /pps, /proc, /accounts, /tmp, /base, /dev/emmc, /lib/firmware) has
-been put under that folder; the folder name is taken out of the output again.
+in their text (/var, /apps, /pps, /proc, /accounts, /tmp, /base, /dev/emmc, /lib/firmware,
+/usr/lib/graphics) has been put under that folder; the folder name is taken out of the output
+again.
 
 The scripts find only what a phone has: PATH is <root>/proc/boot (stand-ins for the commands
 that need a phone or behave differently there: ls for ownership and the device node, chown,
@@ -48,7 +49,8 @@ FAKE_PATH = '%s/proc/boot:%s/bin' % (ROOT, ROOT)
 # Some shells have printf built in; BB10 has none (seen on a phone: "cannot execute", status 126).
 NO_PRINTF = 'printf() { print -u2 "sh: printf: cannot execute - No such file or directory"; return 126; }\n'
 FAKE = os.path.join(ROOT, '.fake')
-PATHS = re.compile(r'(?<![\w.$}/-])/(var|apps|pps|proc|accounts|tmp|base|dev/emmc|lib/firmware)(?=[/\s"\':;)]|$)')
+PATHS = re.compile(r'(?<![\w.$}/-])/(var|apps|pps|proc|accounts|tmp|base|dev/emmc|lib/firmware|usr/lib/graphics)'
+                   r'(?=[/\s"\':;)]|$)')
 
 
 def rooted(text):

@@ -100,17 +100,21 @@ What is checked. Any failure refuses the whole release (exit status 3) and leave
     - a build record is given; it says the images were signed from a key folder that holds none of
       the AOSP test certificates; no app is signed with a key of the AOSP test folder; the device
       tree it was built from is the one of this repository
-    - no BlackBerry Wi-Fi or Bluetooth file: the build record says Q20_FIRMWARE_IN_IMAGE=false (a
-      fixed switch) and its file lists name none of the four (forbidden_files); an installed phone
-      gets them from its own BB10, copied by the installer into the card's firmware area
+    - no BlackBerry Wi-Fi or Bluetooth file and no GPU microcode a225p5_pm4.fw: the build record says
+      Q20_FIRMWARE_IN_IMAGE=false (a fixed switch) and its file lists name none of the five
+      (forbidden_files); an installed phone gets them from its own BB10, copied by the installer
+      into the card's firmware area
     - the kernel configuration meets the flavour's kernel_config rules (no /dev/mem, no built-in
-      ramdisk, no input event log, no tmpfs user attributes, restricted dmesg) and was built
-      without a configuration fragment
+      ramdisk, no input event log, no tmpfs user attributes, restricted dmesg, no codec probe, and
+      as GPU microcode exactly a225_pm4.fw and a225_pfp.fw built in: not a225p5_pm4.fw, which no
+      licence lets anyone pass on and which the phone has itself) and was built without a
+      configuration fragment
   recorded, not refused: files that must not be published (BlackBerry Wi-Fi and Bluetooth
-  firmware in a dev build made with Q20_FIRMWARE_IN_IMAGE=true, Google apps; not_for_publication
+  firmware and the GPU microcode a225p5_pm4.fw in a dev build made with
+  Q20_FIRMWARE_IN_IMAGE=true, Google apps; not_for_publication
   in flavours.json), apps signed with keys of their own source folder rather than the key folder,
-  the build type, the licence of the GPU microcode inside the kernel, whether the images have the
-  Bluetooth HAL.
+  the build type, the licence of the GPU microcode inside the kernel (a dev kernel that holds
+  a225p5_pm4.fw gets a NOTE: do not publish), whether the images have the Bluetooth HAL.
 """
 import argparse
 import gzip
@@ -874,8 +878,8 @@ def assemble(options, root=ROOT):
             say('NOTE: the images hold files that must not be published (%s). Do not publish this folder.'
                 % '; '.join(checked_record['unpublishable']))
     if 'a225p5_pm4.fw' in kernel['firmware'].split():
-        say('NOTE: the kernel holds a225p5_pm4.fw, for which no licence to redistribute is known '
-            '(kernel/msm8960/README.md). Do not publish this folder.')
+        say('NOTE: the kernel holds a225p5_pm4.fw, for which no licence to redistribute is known; the kernels of '
+            'this series do not build it in (kernel/msm8960/README.md, "GPU microcode"). Do not publish this folder.')
     say('Folder: %s' % out)
     return out
 

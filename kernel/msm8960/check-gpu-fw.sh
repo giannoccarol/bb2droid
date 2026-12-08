@@ -3,7 +3,7 @@
 # Copyright The bb2droid Authors
 #
 # Verify the Adreno 225 microcode the user has placed in local/gpu-firmware
-# against gpu-fw.sha256.  q20_android_test_defconfig builds these files into
+# against gpu-fw.sha256.  Both Android configurations build these files into
 # the kernel (CONFIG_EXTRA_FIRMWARE); they are not part of the repository.
 # README.md ("GPU microcode") says where each file can be obtained.
 #

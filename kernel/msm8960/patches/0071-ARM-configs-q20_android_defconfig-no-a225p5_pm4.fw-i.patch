@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: configs: q20_android_defconfig: no a225p5_pm4.fw in the
+ kernel
+
+The Classic is an MSM8960 v3.  Its GPU reads patch level 5, and the
+board code gives kgsl chip id 2.2.0.6 instead (board_q20_gpu.chipid, as
+msm8960_gfx_init() of board-8960.c does for a v3), for which kgsl asks
+for a225_pm4.fw and a225_pfp.fw.  a225p5_pm4.fw is the PM4 microcode for
+patch level 5 (MSM8960 v2) and was built in only in case.  It is not in
+linux-firmware and no licence that allows passing it on is known, so a
+kernel image that holds it cannot be published.
+
+Build in only the two linux-firmware files.  With board_q20_gpu.chipid
+set to patch level 5, kgsl asks the file system for a225p5_pm4.fw; on
+Android it is there when the installer has copied the phone's own BB10
+file into the card's firmware area.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/configs/q20_android_defconfig | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/arch/arm/configs/q20_android_defconfig b/arch/arm/configs/q20_android_defconfig
+index e6769ea..f59f49d 100644
+--- a/arch/arm/configs/q20_android_defconfig
++++ b/arch/arm/configs/q20_android_defconfig
+@@ -425,7 +425,7 @@ CONFIG_Q20_SMP=y
+ CONFIG_Q20_GPU=y
+ CONFIG_MSM_KGSL=y
+ # CONFIG_MSM_KGSL_2D is not set
+-CONFIG_EXTRA_FIRMWARE="a225_pm4.fw a225_pfp.fw a225p5_pm4.fw"
++CONFIG_EXTRA_FIRMWARE="a225_pm4.fw a225_pfp.fw"
+ CONFIG_EXTRA_FIRMWARE_DIR="/src/q20-gpu-fw"
+ CONFIG_KGSL_PER_PROCESS_PAGE_TABLE=y
+ CONFIG_MSM_KGSL_PAGE_TABLE_COUNT=24

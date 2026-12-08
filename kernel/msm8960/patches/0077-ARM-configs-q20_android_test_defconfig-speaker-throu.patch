@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: configs: q20_android_test_defconfig: speaker through the
+ audio DSP
+
+CONFIG_SND_SOC, CONFIG_Q20_AUDIO_PLAY and CONFIG_SND_SOC_Q20_CLASSIC
+(q20_audio=dsp and play, off by default).  q20_android_defconfig is not
+changed.
+---
+ arch/arm/configs/q20_android_test_defconfig | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm/configs/q20_android_test_defconfig b/arch/arm/configs/q20_android_test_defconfig
+index f68af1d..f42809e 100644
+--- a/arch/arm/configs/q20_android_test_defconfig
++++ b/arch/arm/configs/q20_android_test_defconfig
+@@ -376,7 +376,7 @@ CONFIG_POWER_SUPPLY=y
+ # CONFIG_MSM_ROTATOR is not set
+ # CONFIG_CPU_FREQ_MSM is not set
+ CONFIG_USB=y
+-# CONFIG_SND_SOC is not set
++CONFIG_SND_SOC=y
+ # CONFIG_RT_GROUP_SCHED is not set
+ CONFIG_Q20_USB=y
+ CONFIG_Q20_STAY_AWAKE=y
+@@ -445,3 +445,5 @@ CONFIG_SLIMBUS=y
+ CONFIG_SLIMBUS_MSM_CTRL=y
+ CONFIG_WCD9310_CODEC=y
+ CONFIG_Q20_AUDIO_PROBE=y
++CONFIG_Q20_AUDIO_PLAY=y
++CONFIG_SND_SOC_Q20_CLASSIC=y

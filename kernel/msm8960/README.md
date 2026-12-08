@@ -38,25 +38,48 @@ configuration adds what helps bring hardware up and must not be in a kernel for 
 | `CONFIG_Q20_TMPFS_USER_XATTR` | off | `user.*` attributes on tmpfs, for `/data` on tmpfs (`androidboot.q20.data=ram`) |
 | `CONFIG_SECURITY_DMESG_RESTRICT` | on | off |
 | `CONFIG_Q20_AUDIO_PROBE` (with `CONFIG_SLIMBUS`, `CONFIG_SLIMBUS_MSM_CTRL`, `CONFIG_WCD9310_CODEC`) | off | finding the WCD9310 codec over SLIMbus, see below |
+| `CONFIG_Q20_AUDIO_PLAY` (with `CONFIG_SND_SOC`, `CONFIG_SND_SOC_Q20_CLASSIC`) | off | speaker playback through the audio DSP BB10 left running, see below |
 | `CONFIG_BCMDHD_FW_PATH`, `CONFIG_BCMDHD_NVRAM_PATH` | `/mnt/vendor/q20-firmware/…`: the tmpfs Android fills at boot with the checked Wi-Fi files from the card's firmware area | `/vendor/etc/wifi/…`, where the Wi-Fi diagnostics ramdisk (`tools/wifi-diagnostics`) puts them |
 
 ### Finding the audio codec (test configuration)
 
 `CONFIG_Q20_AUDIO_PROBE` (`arch/arm/mach-msm/board-q20-audio.c`) is the first step towards
-sound: it only finds the WCD9310 codec over SLIMbus and reads its identification. It
-registers no sound card (it needs `CONFIG_SND_SOC` off, which both Android configurations
-keep), never writes the speaker amplifier GPIO and does not address the audio DSP (no shared
-memory, RPM request or firmware). It is off unless the command line says so:
+sound: it only finds the WCD9310 codec over SLIMbus and reads its identification. By itself it
+registers no sound card, never writes a speaker amplifier pin and does not address the audio
+DSP (no shared memory, RPM request or firmware). It is off unless the command line says so:
 
 | `q20_audio=` | What happens |
 |---|---|
 | `off` (default) | nothing is read or written |
 | `state` | read only: the audio clocks, TLMM 59-62, the codec rails and PM GPIO 18 and 34 as found, and the SLIMbus manager's registers while its clock runs; logged as `q20: audio:` lines |
-| `probe[,noreset]` | `state`, then: the SLIMbus core clock (left alone when it runs at 24.576 MHz, otherwise switched on), the SLIMbus manager (without its BAM, without answering the DSP's satellite protocol), a 20 ms codec reset through PM GPIO 34 (not with `noreset`), and the codec core driver reads the codec's ID and version |
+| `probe[,noreset]` | `state`, then: the SLIMbus core clock (left alone when it runs at 24.576 MHz; switched on when it is off, or set up but with its branch off as BB10 leaves it when quiet), the SLIMbus manager (without its BAM, without answering the DSP's satellite protocol), a 20 ms codec reset through PM GPIO 34 (not with `noreset`), and the codec core driver reads the codec's ID and version |
 
 The register values the file relies on and which of them are assumptions are listed at its
 top. `tools/audio-probe` has the read-only scripts that go with it, for BB10 and for the
 Linux test shell.
+
+### Speaker playback through the audio DSP (test configuration)
+
+`CONFIG_Q20_AUDIO_PLAY` adds two `q20_audio=` values. BB10 loads the audio DSP and leaves it
+running through the handoff; nothing here loads, stops or restarts it, and nothing is sent to
+the modem.
+
+| `q20_audio=` | What happens |
+|---|---|
+| `dsp` | `state`, then `arch/arm/mach-msm/qdsp6v2/apr_tal_q20.c` adopts the shared-memory channel `apr_audio_svc` that BB10 left open to the DSP (it writes only that channel's FIFO, the head, tail and flag fields `smd.c` writes for an open channel, and bit 15 of the APCS IPC register; `smd.c` is not set up and SMSM is not written), drops what the DSP had written for QNX, and asks the DSP's core service for its version. Nothing else |
+| `play[,noreset]` | `dsp`, then `probe` with the SLIMbus manager answering the DSP's satellite protocol, then the sound card (`sound/soc/msm/q20-classic.c`): PCM device 0 (MultiMedia1) through the DSP to SLIMBUS_0_RX and the codec's `tabla_rx1`; every gain control is set to its lowest value when the card completes |
+
+Only packets for the DSP's CORE, AFE, ASM and ADM services leave the transport; voice services
+and the modem are refused, and `q6voice.c` is not built. The codec master clock (12.288 MHz)
+is switched on only while a stream runs, and only when BB10 left it set up for that rate.
+
+The speaker amplifier is not switched by the card. `/sys/kernel/q20_audio/amp` (root only)
+switches it: `echo on` for `amp_ms` milliseconds (default 1000, at most 10000), after which it
+goes off by itself, `echo off` at once. Its pin is not known yet, so it is a parameter:
+`q20_audio_amp=tlmm:<n>[,low]` or `q20_audio_amp=pm:<n>[,low]`, from the amplifier finder of
+`tools/audio-probe`. Without it the switch refuses. It also refuses until one stream has run
+through the codec since boot (the digital path ran with the amplifier off) and unless the pin
+is a GPIO output as BB10 left it; it writes only the pin's output value.
 
 A defconfig of the base tree (for example `blue_mint_defconfig`) builds the
 unpatched base commit, which is useful for checking the toolchain.
@@ -125,8 +148,15 @@ sha256 of the `zImage`, and the symbol addresses the loader side uses.
 
 ### GPU microcode
 
-Both Android configurations name three microcode files in
-`CONFIG_EXTRA_FIRMWARE`. They are not part of this repository. Put them in
+The GPU's driver (kgsl) loads two microcode files into the Adreno 225 at the
+first open of `/dev/kgsl-3d0`, with `request_firmware()`, under the names the
+chip id selects. The Classic is an MSM8960 v3: its GPU reads patch level 5,
+and the board code gives kgsl chip id 2.2.0.6 instead
+(`board_q20_gpu.chipid`), for which kgsl asks for `a225_pm4.fw` and
+`a225_pfp.fw`.
+
+Both Android configurations build these two files into the kernel
+(`CONFIG_EXTRA_FIRMWARE`). They are not part of this repository. Put them in
 `local/gpu-firmware` at the repository root (or point `GPU_FW_DIR` at another
 folder) and check them:
 
@@ -136,6 +166,31 @@ The script only compares the files with `gpu-fw.sha256`; it copies and
 downloads nothing. A build of that configuration stops with an error that
 names the folder when the folder is missing, when a file is missing, or when
 a hash differs. `q20_defconfig` does not use the folder.
+
+| File | Where to get it |
+|---|---|
+| `a225_pm4.fw` | The linux-firmware repository, `qcom/a225_pm4.fw`. That file has the sha256 listed in `gpu-fw.sha256`. Redistributable under linux-firmware's Qualcomm licence; this repository carries the texts as `LICENSES/LICENSE.qcom` and `LICENSES/NOTICE.qcom`. |
+| `a225_pfp.fw` | The linux-firmware repository, `qcom/a225_pfp.fw`. Same remarks. |
+
+A third file, `a225p5_pm4.fw`, is the PM4 microcode for chips of patch level 5
+(MSM8960 v2). No licence that allows passing it on is known, so no kernel of
+this series builds it in, and `check-image.py` and `check-android-config.py`
+fail a kernel that has it. Nothing distributes it: when the chip id says patch
+level 5 (`board_q20_gpu.chipid=0x02020005` on the command line, a test aid;
+`0` makes kgsl read the chip's own value, which is patch level 5 on the
+Classic), kgsl asks the file system for it. Under Android, ueventd serves it
+from `/mnt/vendor/q20-firmware` (`firmware_directories` in the device tree's
+`ueventd.classic.rc`), where `q20-boot.sh firmware-import` puts the phone's own
+BB10 copy (`/usr/lib/graphics/msm8960/pm4_microcode_a225_v2.fw`, the same
+bytes) after the installer has copied it into the card's firmware area and
+Android has checked it against `/vendor/etc/q20-firmware.txt`.
+
+A microcode file that cannot be had fails that open of `/dev/kgsl-3d0` with
+the loader's error, not the kernel (patch 0070; upstream kgsl calls `BUG()`,
+a panic under Android). The kernel log then shows
+`Reading pm4 microcode failed <name>` and `no GPU microcode: the open fails`;
+a successful read shows one `microcode: pm4 ... pfp ...` line with the names,
+sizes and versions.
 
 For a build check on a machine without the files, the configuration fragment
 `no-gpu-firmware.config` empties `CONFIG_EXTRA_FIRMWARE`:
@@ -147,20 +202,12 @@ The GPU code is compiled as usual, but such a kernel cannot start the GPU;
 `check-image.py --android` reports that as a warning. It is not a kernel for a
 phone.
 
-| File | Where to get it |
-|---|---|
-| `a225_pm4.fw` | The linux-firmware repository, `qcom/a225_pm4.fw`. That file has the sha256 listed in `gpu-fw.sha256`. Redistributable under linux-firmware's Qualcomm licence; this repository carries the texts as `LICENSES/LICENSE.qcom` and `LICENSES/NOTICE.qcom`. |
-| `a225_pfp.fw` | The linux-firmware repository, `qcom/a225_pfp.fw`. Same remarks. |
-| `a225p5_pm4.fw` | **Not in linux-firmware.** It comes with vendor Adreno 2xx graphics driver packages for Android (as `etc/firmware/a225p5_pm4.fw`). Take it from a device or driver package you are entitled to use; it must match `gpu-fw.sha256`. |
-
-A kernel image of either Android configuration has the three files built in. The
-repository never contains the files or such an image. Release images of the
-project will contain the microcode, a risk the maintainer has accepted. Any
-image with `a225_pm4.fw` and `a225_pfp.fw` inside is accompanied by the texts
-of `LICENSES/LICENSE.qcom` and `LICENSES/NOTICE.qcom`. No licence that allows
-redistributing `a225p5_pm4.fw` is known, and whether a release kernel can do
-without that file is still to be tested. Until that is settled, do not
-publish an image of your own that contains it.
+A kernel image of either Android configuration has `a225_pm4.fw` and
+`a225_pfp.fw` built in. The repository never contains the files or such an
+image. Release kernels contain these two files, and any image with them inside
+is accompanied by the texts of `LICENSES/LICENSE.qcom` and
+`LICENSES/NOTICE.qcom` (`tools/release/assemble.py` puts both into the release
+folder).
 
 ## Boot parameters
 

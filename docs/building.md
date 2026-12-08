@@ -36,11 +36,11 @@ environment variable; the header of each build script names it.
 | `local/bb10-sysroot/` | BB10 target sysroot: `usr/include` (headers) and `armle-v7/lib` (`libc.so.3`, to link against) | The `qnx6` target folder of the BlackBerry 10 Native SDK. The SDK is no longer offered by its maker; use a copy you are entitled to use. The project's binaries were built against SDK 10.3.1.995 | Every BB10-side program |
 | `local/bb10-sdk-include/` | The SDK's `screen/` and `bps/` headers | The same SDK | The boot chooser app |
 | `local/dejavu/` | `DejaVuSans.ttf` and `DejaVuSans-Bold.ttf` of DejaVu Fonts 2.33 | [`dejavu-fonts-ttf-2.33.tar.bz2`](https://sourceforge.net/projects/dejavu/files/dejavu/2.33/dejavu-fonts-ttf-2.33.tar.bz2), folder `ttf/`. The build checks both files by SHA-256 and refuses another release | The boot chooser app |
-| `local/gpu-firmware/` | Adreno 225 microcode: `a225_pm4.fw`, `a225_pfp.fw`, `a225p5_pm4.fw` | The first two are in the linux-firmware repository under `qcom/`. The third is not; it comes with vendor Adreno 2xx driver packages. `fetch-blobs.sh` (see [Android](#android)) also downloads all three, with the same hashes, to `local/gpu-driver/original/etc/firmware/`; no script copies them from there to `local/gpu-firmware/`. See [`kernel/msm8960/README.md`](../kernel/msm8960/README.md), "GPU microcode" | Both Android kernel configurations |
+| `local/gpu-firmware/` | Adreno 225 microcode: `a225_pm4.fw`, `a225_pfp.fw` | The linux-firmware repository, under `qcom/`. `fetch-blobs.sh` (see [Android](#android)) also downloads both, with the same hashes, to `local/gpu-driver/original/etc/firmware/`; no script copies them from there to `local/gpu-firmware/`. A third file of the driver packages, `a225p5_pm4.fw`, is not needed: no kernel builds it in, and an installed phone takes its own copy from its BB10. See [`kernel/msm8960/README.md`](../kernel/msm8960/README.md), "GPU microcode" | Both Android kernel configurations |
 | `local/stock/libc.so.3` | The phone's own `libc.so.3` | `/proc/boot` of your own phone | Optional. When present, builds check that every imported symbol exists in it; when absent, that check is skipped with a notice |
 | `local/stock/` (two more files) | The stock `bide-msm8x60` and `trustzone-msm8x60` | `/proc/boot` of your own phone | Optional. Only the host test of `tzwdt-state` uses them |
 | `local/gpu-driver/patched/` | Adreno 225 user-space driver | Made by two scripts, see [Android](#android) | The Android image, unless you build for software rendering |
-| `local/firmware/android/` | Wi-Fi and Bluetooth firmware and the Wi-Fi calibration file | Your own phone's stock BB10 file system, staged by `tools/wifi-diagnostics/stage-wifi-firmware.sh` | Optional, `dev` only, with `Q20_FIRMWARE_IN_IMAGE=true`: puts BB10's Wi-Fi and Bluetooth files into the vendor image as well. An installed phone gets them from its own BB10: the installer copies them into the card's firmware area and Android checks them at boot (`q20-boot.sh firmware-import`). Without the switch `install-device-tree.sh` removes a staged copy from the source tree |
+| `local/firmware/android/` | Wi-Fi and Bluetooth firmware and the Wi-Fi calibration file | Your own phone's stock BB10 file system, staged by `tools/wifi-diagnostics/stage-wifi-firmware.sh` | Optional, `dev` only, with `Q20_FIRMWARE_IN_IMAGE=true`: puts BB10's Wi-Fi and Bluetooth files into the vendor image as well, and the GPU microcode `a225p5_pm4.fw` from `local/gpu-driver/patched/`. An installed phone gets them from its own BB10: the installer copies them into the card's firmware area and Android checks them at boot (`q20-boot.sh firmware-import`). Without the switch `install-device-tree.sh` removes a staged copy from the source tree |
 | `local/gapps/` | A MindTheGapps package | Downloaded by you | Optional, see [`android/gapps/README.md`](../android/gapps/README.md) |
 
 How to obtain an extracted copy of your phone's stock file system for the firmware staging script
@@ -124,7 +124,7 @@ Docker volume (`bb2droid-kernel-src`), applies `patches/*.patch`, builds, and co
 [`kernel/msm8960/README.md`](../kernel/msm8960/README.md), "Configurations", lists the test aids
 option by option.
 
-Both Android configurations stop with an error unless `local/gpu-firmware/` holds the three
+Both Android configurations stop with an error unless `local/gpu-firmware/` holds the two
 microcode files with the expected hashes. Check them first:
 
 ```sh
@@ -143,11 +143,12 @@ Such a kernel cannot start the GPU and is not for a phone; the continuous integr
 this way.
 
 The repository never contains a kernel image built from either Android configuration, because
-the image holds the GPU microcode. Project releases will include such an image; the maintainer
-has accepted that risk. An image with `a225_pm4.fw` and `a225_pfp.fw` inside is accompanied by
-`LICENSES/LICENSE.qcom` and `LICENSES/NOTICE.qcom`. No licence that allows redistributing
-`a225p5_pm4.fw` is known, and whether a release kernel can do without that file is still to be
-tested; see [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md), D2.
+the image holds the GPU microcode `a225_pm4.fw` and `a225_pfp.fw`. Project releases include such
+an image, accompanied by `LICENSES/LICENSE.qcom` and `LICENSES/NOTICE.qcom`. No kernel of the
+series builds in `a225p5_pm4.fw`, the microcode for chips of patch level 5, for which no licence
+that allows redistributing it is known: the Classic's GPU does not use it, and when its chip id
+is set to patch level 5 the kernel loads the phone's own copy from the file system; see
+[THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md), D2 and F5.
 
 ## Boot bundle
 
@@ -341,8 +342,8 @@ tools/release/assemble.py --flavour dev --version <version> --out <new folder> \
 
 The BB10-side programs and the app package come from the `out/` folders above, the boot
 chooser's scripts from `bb10/boot-chooser/`; `--input ROLE=PATH` names another file. A `dev`
-folder has the development boot configuration, a debug ramdisk and a kernel that holds
-`a225p5_pm4.fw`: use it on your own phone and do not publish it.
+folder has the development boot configuration and a debug ramdisk: use it on your own phone and
+do not publish it.
 
 A `standard` folder takes the release kernel (`--kernel kernel/msm8960/out/q20_android_defconfig`),
 images built with `BB2DROID_FLAVOUR=standard` and their build record (`--build-record`), and a

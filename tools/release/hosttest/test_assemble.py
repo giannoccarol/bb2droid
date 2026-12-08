@@ -98,7 +98,8 @@ def zimage():
     return bytes(image)
 
 
-def kernel(folder, devmem=True, state=None, sha256=None, defconfig='q20_android_test_defconfig', more=()):
+def kernel(folder, devmem=True, state=None, sha256=None, defconfig='q20_android_test_defconfig', more=(),
+           firmware='a225_pm4.fw a225_pfp.fw'):
     image = zimage()
     write(os.path.join(folder, 'zImage'), image)
     write(os.path.join(folder, 'build-info.txt'), '\n'.join([
@@ -120,7 +121,8 @@ def kernel(folder, devmem=True, state=None, sha256=None, defconfig='q20_android_
         '# CONFIG_SECURITY_DMESG_RESTRICT is not set' if devmem else 'CONFIG_SECURITY_DMESG_RESTRICT=y',
         'CONFIG_DEVMEM=y' if devmem else '# CONFIG_DEVMEM is not set',
         'CONFIG_INITRAMFS_SOURCE="%s"' % ('/src/initramfs.list' if devmem else ''),
-        'CONFIG_EXTRA_FIRMWARE="%s"' % ('a225_pm4.fw a225_pfp.fw' if devmem else ''), '']).encode())
+        # the GPU microcode both Android configurations build in
+        'CONFIG_EXTRA_FIRMWARE="%s"' % firmware, '']).encode())
     return folder
 
 
@@ -327,9 +329,13 @@ class Accepted(unittest.TestCase):
                      'image_ro.vendor.q20.flavour=standard', 'android_build_tags=dev-keys',
                      'build_record_signing=folder vendor/bb2droid-keys', 'device_tree_matches_repository=1',
                      'apps=4', 'apps_signed_with_aosp_test_keys=0',
-                     'apps_signed_with_keys_of_their_own_source=OsuLogin.apk', 'not_for_publication=none'):
+                     'apps_signed_with_keys_of_their_own_source=OsuLogin.apk', 'not_for_publication=none',
+                     'kernel_builtin_firmware=a225_pm4.fw a225_pfp.fw'):
             self.assertIn(line + '\n', info)
-        self.assertNotIn('LICENSE.qcom', os.listdir(out))
+        # The release kernel has the two linux-firmware microcode files built in: their licence texts go along.
+        self.assertIn('LICENSE.qcom', os.listdir(out))
+        self.assertIn('NOTICE.qcom', os.listdir(out))
+        self.assertNotIn('a225p5_pm4.fw', output)
         self.assertIn('NOTE: 1 app(s) are signed with keys kept in their own source folder', output)
         # The bundle carries the ramdisk unchanged apart from file times: no debug file.
         with open(os.path.join(W['in'], 'ramdisk.img'), 'rb') as source:
@@ -349,6 +355,24 @@ class Accepted(unittest.TestCase):
                      'not_for_publication=Wi-Fi calibration file taken from a BB10 image'):
             self.assertIn(line + '\n', info)
         self.assertIn('must not be published', output)
+
+    def test_dev_kernel_microcode(self):
+        """A dev kernel built with a fragment may hold a225p5_pm4.fw (a NOTE: not for publication) or no microcode
+        (then no licence texts go along)."""
+        kernel(os.path.join(W['in'], 'kernel-p5'), firmware='a225_pm4.fw a225_pfp.fw a225p5_pm4.fw')
+        status, output, out = run('dev', replace={'kernel': 'kernel-p5'})
+        self.assertEqual(status, 0, output)
+        self.assertIn('NOTE: the kernel holds a225p5_pm4.fw', output)
+        self.assertIn('Do not publish this folder', output)
+        self.assertIn('kernel_builtin_firmware=a225_pm4.fw a225_pfp.fw a225p5_pm4.fw\n',
+                      folder_bytes(out)['release-info.txt'].decode())
+        kernel(os.path.join(W['in'], 'kernel-no-fw'), firmware='')
+        status, output, out = run('dev', replace={'kernel': 'kernel-no-fw'})
+        self.assertEqual(status, 0, output)
+        self.assertNotIn('LICENSE.qcom', os.listdir(out))
+        self.assertNotIn('NOTICE.qcom', os.listdir(out))
+        self.assertIn('kernel_builtin_firmware=none\n', folder_bytes(out)['release-info.txt'].decode())
+        self.assertNotIn('a225p5_pm4.fw', output)
 
     def test_bluetooth_hal_with_its_kernel_switch(self):
         for boot, switch in ((None, 'on'), (os.path.join(W['in'], 'dev-bt-options.json'), 'on,wake=high')):
@@ -485,7 +509,8 @@ class Refused(unittest.TestCase):
         self.refused('Q20_WITH_HWTEST=true', 'standard', record=self.record(
             'switch', change=lambda r: r['switches'].update(Q20_WITH_HWTEST='true')))
         for path in ('/vendor/etc/wifi/bcmdhd_sta.bin', '/vendor/etc/wifi/bcmdhd_apsta.bin',
-                     '/vendor/etc/wifi/nvram_net.txt', '/vendor/firmware/BCM4334B0.hcd'):
+                     '/vendor/etc/wifi/nvram_net.txt', '/vendor/firmware/BCM4334B0.hcd',
+                     '/vendor/firmware/a225p5_pm4.fw'):
             self.refused(path, 'standard', record=self.record(
                 'radio-%s' % os.path.basename(path), change=lambda r, path=path: r['images']['vendor.img']['files'].append(path)))
         self.refused('Q20_FIRMWARE_IN_IMAGE=true', 'standard', record=self.record(
@@ -518,6 +543,15 @@ class Refused(unittest.TestCase):
             with open(path, 'w') as config:
                 config.write(text + line + '\n')
             self.refused(why, 'standard', replace={'kernel': os.path.basename(folder)})
+
+    def test_standard_kernel_gpu_microcode(self):
+        """Exactly the two linux-firmware files: not a225p5_pm4.fw as well, and not none."""
+        for name, firmware in (('p5', 'a225_pm4.fw a225_pfp.fw a225p5_pm4.fw'), ('none', ''),
+                               ('p5-only', 'a225p5_pm4.fw a225_pfp.fw')):
+            folder = kernel(os.path.join(W['in'], 'kernel-fw-%s' % name), devmem=False, defconfig='q20_android_defconfig',
+                            firmware=firmware)
+            self.refused('CONFIG_EXTRA_FIRMWARE=%s, wanted a225_pm4.fw a225_pfp.fw' % (firmware or 'off'), 'standard',
+                         replace={'kernel': os.path.basename(folder)})
 
     def test_standard_public_test_certificate(self):
         # The public certificate itself is not in this repository: the rule is tried with a definition

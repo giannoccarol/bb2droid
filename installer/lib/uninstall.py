@@ -9,8 +9,8 @@ one that has a line this installer does not write, nothing is removed. In order:
     hook      removed only when the manifest says the installer placed it and the file still has
               the recorded SHA-256, together with its start count; any other hook is left and named
               in the output
-    wifi-bt   the copies of BB10's Wi-Fi and Bluetooth files in the card's firmware area (MiB 1 to
-              3, outside every partition) are overwritten with zeros, when the manifest says they
+    wifi-bt   the copies of BB10's Wi-Fi, Bluetooth and GPU files in the card's firmware area (MiB 1
+              to 3, outside every partition) are overwritten with zeros, when the manifest says they
               were written and the card in the phone is a bb2droid card. Without the boot chooser
               Android on the card cannot start, and an installation writes them again
     card      kept as it is, unless --blank-card: then, after a typed confirmation, the partition
@@ -90,7 +90,8 @@ class Uninstaller:
                 ui.say('Would leave: the autostart hook (not placed by this installer, changed, or --keep-hook).')
             radio = (phone.must(STEP, 'fw-state').first('fw-manifest') or {}).get('state', 'none') != 'none'
             if radio:
-                ui.say('Would clear: the copies of BB10\'s Wi-Fi and Bluetooth files in the card\'s firmware area.')
+                ui.say('Would clear: the copies of BB10\'s Wi-Fi, Bluetooth and GPU files in the card\'s firmware '
+                       'area.')
             ui.say('The card would be %s.' % ('blanked (after a typed confirmation)' if self.options.blank_card
                                               else 'left as it is' + (' otherwise' if radio else '')))
             ui.say('Dry run: nothing was changed on the phone or the card.')
@@ -153,7 +154,7 @@ class Uninstaller:
     def radio(self):
         recorded = (self.phone.must(STEP, 'fw-state').first('fw-manifest') or {}).get('state', 'none')
         if recorded == 'none':
-            return self.outcome('wifi-bt', 'skip', 'no Wi-Fi or Bluetooth files were copied to the card')
+            return self.outcome('wifi-bt', 'skip', 'no Wi-Fi, Bluetooth or GPU files were copied to the card')
         card = cardlib.Card(self.phone, self.log, self.ui)
         left = None
         try:
@@ -169,15 +170,16 @@ class Uninstaller:
                 left = 'the card in the phone is not a bb2droid card'
         if left is not None:
             self.phone.must(STEP, 'fw-drop')
-            return self.outcome('wifi-bt', 'skip', 'WI-FI AND BLUETOOTH FILES LEFT ON THE CARD: %s. They are copies of '
-                                                   'this phone\'s own BB10 files in MiB 1 to 3 of the card, outside its '
-                                                   'partitions; docs/removal.md says how to clear them.' % left)
+            return self.outcome('wifi-bt', 'skip', 'WI-FI, BLUETOOTH AND GPU FILES LEFT ON THE CARD: %s. They are '
+                                                   'copies of this phone\'s own BB10 files in MiB 1 to 3 of the card, '
+                                                   'outside its partitions; docs/removal.md says how to clear them.'
+                                                   % left)
         card.stage()
         start, count = install.AREA
         card.put(start, count, install.AREA_ZERO_SHA256, [bytes(cardlib.MIB)] * count)
         self.phone.must(STEP, 'fw-drop')
         self.phone.must(STEP, 'unstage')
-        self.outcome('wifi-bt', 'done', 'copies of BB10\'s Wi-Fi and Bluetooth files on the card cleared')
+        self.outcome('wifi-bt', 'done', 'copies of BB10\'s Wi-Fi, Bluetooth and GPU files on the card cleared')
 
     def card(self):
         ui = self.ui

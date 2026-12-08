@@ -72,7 +72,7 @@ docker volume create "$VOLUME" >/dev/null
 # Adreno 225 microcode.  It is not part of the repository: the user places the
 # files in local/gpu-firmware (see README.md; check them with check-gpu-fw.sh).
 # Only configurations whose CONFIG_EXTRA_FIRMWARE names the files need it
-# (q20_android_test_defconfig).  The folder is mounted read-only when present;
+# (both Android configurations).  The folder is mounted read-only when present;
 # container-build.sh stops the build when such a configuration finds it missing.
 ROOT=$(cd "$HERE/../.." && pwd)
 GPUFW=${GPU_FW_DIR:-$ROOT/local/gpu-firmware}

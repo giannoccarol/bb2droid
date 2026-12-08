@@ -1,0 +1,138 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ASoC: msm: qdsp6: Q20: stream buffers from coherent DMA
+ memory, not ION
+
+q6asm.c takes stream buffers from ION (CONFIG_MSM_MULTIMEDIA_USE_ION) or
+else from the contiguous memory pools of memory_alloc.  The BlackBerry
+Classic has neither for audio: its ION device comes late (from the
+delayed chain of board-q20-gpu.c, not at all with the GPU off) and has
+no audio heap, and there is no pool.
+
+With CONFIG_Q20_AUDIO_PLAY both allocation functions take the buffers
+from dma_alloc_coherent() (physically contiguous, uncached, inside the
+Linux banks) and the free functions give them back; the DSP gets the
+physical address through the usual ASM memory-map command, as before.
+Without the option the file is unchanged.
+---
+ sound/soc/msm/qdsp6/q6asm.c | 63 ++++++++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 56 insertions(+), 7 deletions(-)
+
+diff --git a/sound/soc/msm/qdsp6/q6asm.c b/sound/soc/msm/qdsp6/q6asm.c
+index 83c565e..d0825fb 100644
+--- a/sound/soc/msm/qdsp6/q6asm.c
++++ b/sound/soc/msm/qdsp6/q6asm.c
+@@ -42,6 +42,39 @@
+ #include <sound/apr_audio.h>
+ #include <sound/q6asm.h>
+ 
++#ifdef CONFIG_Q20_AUDIO_PLAY
++/*
++ * BlackBerry Classic (q20_audio=play): the board's ION device comes late
++ * (board-q20-gpu.c registers it from a delayed chain, and not at all with
++ * the GPU off) and has no audio heap, and there is no contiguous memory
++ * pool (allocate_contiguous_ebi_nomap() gives 0).  Stream
++ * buffers come from coherent DMA memory: physically contiguous, uncached,
++ * inside the Linux banks; the DSP gets their physical address through the
++ * usual ASM memory-map command.
++ */
++static void *q20_asm_buf_get(unsigned int size, dma_addr_t *phys)
++{
++	void *p = dma_alloc_coherent(NULL, PAGE_ALIGN(size), phys, GFP_KERNEL);
++
++	if (p)
++		memset(p, 0, PAGE_ALIGN(size));
++	else
++		pr_err("%s: no coherent memory for %u bytes\n", __func__, size);
++	return p;
++}
++
++static void q20_asm_buf_put(void *data, dma_addr_t phys, unsigned int size)
++{
++	if (data)
++		dma_free_coherent(NULL, PAGE_ALIGN(size), data, phys);
++}
++#define Q20_ASM_ION	0
++#elif defined(CONFIG_MSM_MULTIMEDIA_USE_ION)
++#define Q20_ASM_ION	1
++#else
++#define Q20_ASM_ION	0
++#endif
++
+ 
+ #define TRUE        0x01
+ #define FALSE       0x00
+@@ -251,7 +284,11 @@ int q6asm_audio_client_buf_free(unsigned int dir,
+ 
+ 		while (cnt >= 0) {
+ 			if (port->buf[cnt].data) {
+-#ifdef CONFIG_MSM_MULTIMEDIA_USE_ION
++#ifdef CONFIG_Q20_AUDIO_PLAY
++				q20_asm_buf_put(port->buf[cnt].data,
++						port->buf[cnt].phys,
++						port->buf[cnt].size);
++#elif defined(CONFIG_MSM_MULTIMEDIA_USE_ION)
+ 				ion_unmap_kernel(port->buf[cnt].client,
+ 						port->buf[cnt].handle);
+ 				ion_free(port->buf[cnt].client,
+@@ -313,7 +350,10 @@ int q6asm_audio_client_buf_free_contiguous(unsigned int dir,
+ 	}
+ 
+ 	if (port->buf[0].data) {
+-#ifdef CONFIG_MSM_MULTIMEDIA_USE_ION
++#ifdef CONFIG_Q20_AUDIO_PLAY
++		q20_asm_buf_put(port->buf[0].data, port->buf[0].phys,
++				port->buf[0].size * port->max_buf_cnt);
++#elif defined(CONFIG_MSM_MULTIMEDIA_USE_ION)
+ 		ion_unmap_kernel(port->buf[0].client, port->buf[0].handle);
+ 		ion_free(port->buf[0].client, port->buf[0].handle);
+ 		ion_client_destroy(port->buf[0].client);
+@@ -502,7 +542,7 @@ int q6asm_audio_client_buf_alloc(unsigned int dir,
+ 	int cnt = 0;
+ 	int rc = 0;
+ 	struct audio_buffer *buf;
+-#ifdef CONFIG_MSM_MULTIMEDIA_USE_ION
++#if Q20_ASM_ION
+ 	int len;
+ 	unsigned int bufsz_4k_aligned;
+ #endif
+@@ -538,7 +578,14 @@ int q6asm_audio_client_buf_alloc(unsigned int dir,
+ 		while (cnt < bufcnt) {
+ 			if (bufsz > 0) {
+ 				if (!buf[cnt].data) {
+-#ifdef CONFIG_MSM_MULTIMEDIA_USE_ION
++#ifdef CONFIG_Q20_AUDIO_PLAY
++					buf[cnt].data = q20_asm_buf_get(bufsz,
++							&buf[cnt].phys);
++					if (!buf[cnt].data) {
++						mutex_unlock(&ac->cmd_lock);
++						goto fail;
++					}
++#elif defined(CONFIG_MSM_MULTIMEDIA_USE_ION)
+ 					buf[cnt].client = msm_ion_client_create
+ 						(UINT_MAX, "audio_client");
+ 					if (IS_ERR_OR_NULL((void *)
+@@ -654,9 +701,9 @@ int q6asm_audio_client_buf_alloc_contiguous(unsigned int dir,
+ 	int cnt = 0;
+ 	int rc = 0;
+ 	struct audio_buffer *buf;
+-#ifdef CONFIG_MSM_MULTIMEDIA_USE_ION
++#if Q20_ASM_ION
+ 	int len;
+-#else
++#elif !defined(CONFIG_Q20_AUDIO_PLAY)
+ 	int flags = 0;
+ #endif
+ 	if (!(ac) || ((dir != IN) && (dir != OUT)))
+@@ -684,7 +731,9 @@ int q6asm_audio_client_buf_alloc_contiguous(unsigned int dir,
+ 
+ 	ac->port[dir].buf = buf;
+ 
+-#ifdef CONFIG_MSM_MULTIMEDIA_USE_ION
++#ifdef CONFIG_Q20_AUDIO_PLAY
++	buf[0].data = q20_asm_buf_get(bufsz * bufcnt, &buf[0].phys);
++#elif defined(CONFIG_MSM_MULTIMEDIA_USE_ION)
+ 	buf[0].client = msm_ion_client_create(UINT_MAX, "audio_client");
+ 	if (IS_ERR_OR_NULL((void *)buf[0].client)) {
+ 		pr_err("%s: ION create client for AUDIO failed\n", __func__);

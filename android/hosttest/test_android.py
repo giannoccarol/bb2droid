@@ -530,12 +530,12 @@ for _name in ('sh', 'dash', 'ksh', 'mksh', 'bash'):
         SHELLS.append(_path)
 BOOT_SH = os.path.join(DEVICE, 'rootdir', 'bin', 'q20-boot.sh')
 BT_ADDR_SH = os.path.join(DEVICE, 'bluetooth', 'q20-bt-addr.sh')
-SLOTS = ('wifi-fw', 'wifi-cal', 'bt-patch')
+SLOTS = ('wifi-fw', 'wifi-cal', 'bt-patch', 'gpu-pm4p5')
 SLOT_NAMES = {'wifi-fw': ('bcmdhd_sta.bin', 'bcmdhd_apsta.bin'), 'wifi-cal': ('nvram_net.txt',),
-              'bt-patch': ('BCM4334B0.hcd',)}
+              'bt-patch': ('BCM4334B0.hcd',), 'gpu-pm4p5': ('a225p5_pm4.fw',)}
 # Where a development image keeps its own copy (Q20_FIRMWARE_IN_IMAGE=true), relative to /vendor.
 IMAGE_COPY = {'wifi-fw': 'etc/wifi/bcmdhd_sta.bin', 'wifi-cal': 'etc/wifi/nvram_net.txt',
-              'bt-patch': 'firmware/BCM4334B0.hcd'}
+              'bt-patch': 'firmware/BCM4334B0.hcd', 'gpu-pm4p5': 'firmware/a225p5_pm4.fw'}
 TMPFS = '/mnt/vendor/q20-firmware'
 
 
@@ -545,7 +545,8 @@ def sha256(data):
 
 def stand_in(slot, variant=''):
     """Made-up bytes in place of BB10's file of a slot (sizes of the order of the real ones)."""
-    return noise('stand-in %s%s' % (slot, variant), {'wifi-fw': 40000, 'wifi-cal': 1831, 'bt-patch': 5529}[slot])
+    return noise('stand-in %s%s' % (slot, variant),
+                 {'wifi-fw': 40000, 'wifi-cal': 1831, 'bt-patch': 5529, 'gpu-pm4p5': 9220}[slot])
 
 
 def firmware_area(files, lines=None, first='bb2droid-firmware-area 1'):
@@ -653,29 +654,38 @@ class FirmwareImport(unittest.TestCase):
         self.assertTrue(SHELLS, 'no POSIX shell found')
 
     def test_good_area(self):
-        kmsg = self.expect(self.phone(firmware_area(self.all_files())), ('ok', 'ok', 'ok'))
+        kmsg = self.expect(self.phone(firmware_area(self.all_files())), ('ok', 'ok', 'ok', 'ok'))
         self.assertNotIn('no firmware area', kmsg)
 
     def test_a_changed_byte(self):
         files = self.all_files()
         files['bt-patch'] = files['bt-patch'][:100] + bytes([files['bt-patch'][100] ^ 1]) + files['bt-patch'][101:]
-        self.expect(self.phone(firmware_area(files)), ('ok', 'ok', 'differs'))
+        self.expect(self.phone(firmware_area(files)), ('ok', 'ok', 'differs', 'ok'))
+
+    def test_gpu_microcode_alone_differs_or_is_absent(self):
+        """The GPU slot is the last of the area: a changed byte in it, or no line for it, touches no other slot."""
+        files = self.all_files()
+        data = files['gpu-pm4p5']
+        files['gpu-pm4p5'] = data[:9000] + bytes([data[9000] ^ 0x80]) + data[9001:]
+        self.expect(self.phone(firmware_area(files)), ('ok', 'ok', 'ok', 'differs'))
+        del files['gpu-pm4p5']
+        self.expect(self.phone(firmware_area(files)), ('ok', 'ok', 'ok', 'absent'))
 
     def test_another_file_of_the_right_size_or_a_longer_one(self):
         files = self.all_files()
         files['wifi-cal'] = stand_in('wifi-cal', ' other variant')
         files['wifi-fw'] = files['wifi-fw'] + b'\0'
-        self.expect(self.phone(firmware_area(files)), ('differs', 'differs', 'ok'))
+        self.expect(self.phone(firmware_area(files)), ('differs', 'differs', 'ok', 'ok'))
 
     def test_no_area(self):
         for card in (bytes(3 << 20), firmware_area(self.all_files(), first='bb2droid-firmware-area 2'), None):
-            kmsg = self.expect(self.phone(card), ('absent', 'absent', 'absent'))
+            kmsg = self.expect(self.phone(card), ('absent', 'absent', 'absent', 'absent'))
             self.assertIn('no firmware area on the card', kmsg)
 
     def test_slot_not_in_the_header(self):
         files = self.all_files()
         del files['wifi-cal']
-        self.expect(self.phone(firmware_area(files)), ('ok', 'absent', 'ok'))
+        self.expect(self.phone(firmware_area(files)), ('ok', 'absent', 'ok', 'ok'))
 
     def test_bad_header_lines(self):
         data = stand_in('bt-patch')
@@ -689,24 +699,25 @@ class FirmwareImport(unittest.TestCase):
                             (good.replace('bt-patch', 'bt-patch2'), 'absent')):
             card = bytearray(firmware_area({}, lines=[line]))
             card[4096:4096 + len(data)] = data
-            self.expect(self.phone(bytes(card)), ('absent', 'absent', state))
+            self.expect(self.phone(bytes(card)), ('absent', 'absent', state, 'absent'))
         card = bytearray(firmware_area({}, lines=[good]))
         card[4096:4096 + len(data)] = data
-        self.expect(self.phone(bytes(card)), ('absent', 'absent', 'ok'))
+        self.expect(self.phone(bytes(card)), ('absent', 'absent', 'ok', 'absent'))
 
     def test_copies_of_a_development_image(self):
         files = self.all_files()
-        self.expect(self.phone(bytes(3 << 20), image=files), ('ok', 'ok', 'ok'))
+        self.expect(self.phone(bytes(3 << 20), image=files), ('ok', 'ok', 'ok', 'ok'))
         # The card wins over the image; an image copy that differs is not taken.
-        image = dict(files, **{'wifi-cal': stand_in('wifi-cal', ' changed')})
-        self.expect(self.phone(firmware_area({'wifi-fw': files['wifi-fw']}), image=image), ('ok', 'differs', 'ok'))
+        image = dict(files, **{'wifi-cal': stand_in('wifi-cal', ' changed'), 'gpu-pm4p5': stand_in('gpu-pm4p5', ' changed')})
+        self.expect(self.phone(firmware_area({'wifi-fw': files['wifi-fw']}), image=image),
+                    ('ok', 'differs', 'ok', 'differs'))
 
     def test_a_second_pinned_variant(self):
         other = stand_in('wifi-cal', ' second variant')
         pins = ''.join('%s %s %d\n' % (slot, sha256(stand_in(slot)), len(stand_in(slot))) for slot in SLOTS)
         pins += 'wifi-cal %s %d\n' % (sha256(other), len(other))
         files = dict(self.all_files(), **{'wifi-cal': other})
-        self.expect(self.phone(firmware_area(files), pins=pins), ('ok', 'ok', 'ok'), files)
+        self.expect(self.phone(firmware_area(files), pins=pins), ('ok', 'ok', 'ok', 'ok'), files)
 
     def test_a_copy_that_fails_leaves_no_name_of_its_slot(self):
         root = self.phone(firmware_area(self.all_files()))
@@ -719,7 +730,7 @@ class FirmwareImport(unittest.TestCase):
             status, output, props, kmsg, placed = self.run_import(root, shell)
             self.assertEqual(status, 0, (shell, output))
             self.assertEqual(props['vendor.q20.firmware.wifi_fw'], 'differs', shell)
-            self.assertEqual(sorted(placed), ['BCM4334B0.hcd', 'nvram_net.txt'], shell)
+            self.assertEqual(sorted(placed), ['BCM4334B0.hcd', 'a225p5_pm4.fw', 'nvram_net.txt'], shell)
             self.assertFalse(os.path.lexists(os.path.join(root, 'tmpfs', 'bcmdhd_apsta.bin')), shell)
 
     def test_missing_pieces(self):
@@ -732,16 +743,27 @@ class FirmwareImport(unittest.TestCase):
                 self.assertIn(why % root, kmsg, shell)
 
     def test_the_lists_of_the_device_tree(self):
-        """wifi/q20-firmware.txt: one known file per slot, the same hashes as wifi/proprietary-files-wifi.txt."""
+        """wifi/q20-firmware.txt: one known file per slot, the same hashes as the lists of the files a development
+        image may carry (wifi/proprietary-files-wifi.txt; for the GPU microcode graphics/proprietary-files-graphics.txt,
+        and kernel/msm8960/gpu-fw.sha256 does not list it: it is never built into the kernel)."""
         with open(os.path.join(DEVICE, 'wifi', 'q20-firmware.txt'), encoding='utf-8') as source:
             pins = [line.split() for line in source if line.strip() and not line.startswith('#')]
-        with open(os.path.join(DEVICE, 'wifi', 'proprietary-files-wifi.txt'), encoding='utf-8') as source:
-            image = dict(line.strip().split('|') for line in source if '|' in line and not line.startswith('#'))
+        image = {}
+        for path in (os.path.join(DEVICE, 'wifi', 'proprietary-files-wifi.txt'),
+                     os.path.join(os.path.dirname(DEVICE), 'graphics', 'proprietary-files-graphics.txt')):
+            with open(path, encoding='utf-8') as source:
+                image.update(line.strip().split('|') for line in source if '|' in line and not line.startswith('#'))
         self.assertEqual(sorted(set(slot for slot, _, _ in pins)), sorted(SLOTS))
         for slot, digest, size in pins:
             self.assertRegex(digest, r'\A[0-9a-f]{64}\Z')
             self.assertRegex(size, r'\A[1-9][0-9]{0,6}\Z')
-            self.assertEqual(image['vendor/' + IMAGE_COPY[slot]], digest, slot)
+            listed = 'etc/firmware/a225p5_pm4.fw' if slot == 'gpu-pm4p5' else 'vendor/' + IMAGE_COPY[slot]
+            self.assertEqual(image[listed], digest, slot)
+        with open(os.path.join(ROOT, 'kernel', 'msm8960', 'gpu-fw.sha256'), encoding='utf-8') as source:
+            built_in = source.read()
+        self.assertIn('  a225_pm4.fw\n', built_in)
+        self.assertNotIn('a225p5_pm4.fw', built_in)
+        self.assertNotIn(dict((slot, digest) for slot, digest, _ in pins)['gpu-pm4p5'], built_in)
 
 
 def made_up(first, rest='11'):
@@ -904,6 +926,29 @@ class DeviceTree(unittest.TestCase):
                 self.assertTrue(any(depth), line)
                 inside += 1
         self.assertEqual(inside, 4)
+
+    def test_gpu_microcode_from_the_firmware_area(self):
+        """ueventd serves the tmpfs to the kernel; a225p5_pm4.fw reaches an image only with the switch, and the
+        standard flavour refuses it."""
+        ueventd = self.text('rootdir', 'etc', 'ueventd.classic.rc')
+        self.assertEqual(re.findall(r'(?m)^firmware_directories .*$', ueventd), ['firmware_directories %s/' % TMPFS])
+        graphics = self.text('gfx-sw.mk')
+        depth, inside = [], 0
+        for line in graphics.splitlines():
+            if line.startswith('ifeq') or line.startswith('ifneq'):
+                depth.append('Q20_FIRMWARE_IN_IMAGE),true)' in line)
+            elif line.startswith('endif'):
+                depth.pop()
+            elif '.fw:$(TARGET_COPY_OUT_VENDOR)' in line:
+                self.assertTrue(any(depth), line)
+                self.assertIn('/etc/firmware/a225p5_pm4.fw:$(TARGET_COPY_OUT_VENDOR)/firmware/a225p5_pm4.fw', line)
+                inside += 1
+        self.assertEqual(inside, 1)
+        data = flavour.load()
+        path = '/vendor/firmware/a225p5_pm4.fw'
+        self.assertIn(path, [entry['path'] for entry in data['flavours']['standard']['forbidden_files']])
+        self.assertIn(path, [entry['path'] for entry in data['not_for_publication']])
+        self.assertEqual(data['flavours']['standard']['fixed_switches']['Q20_FIRMWARE_IN_IMAGE'], 'false')
 
     def test_bluetooth_on_by_default_radio_off(self):
         for name in ('device.mk', 'BoardConfig.mk'):

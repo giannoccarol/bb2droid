@@ -15,7 +15,7 @@
 # Layout (must agree with rootdir/etc/fstab.classic in the device tree)
 #   MBR
 #   MiB 1 to 3                      the firmware area, outside every partition: the phone's own
-#                                    Wi-Fi and Bluetooth files, put there on the phone by the
+#                                    Wi-Fi, Bluetooth and GPU files, put there on the phone by the
 #                                    installer (installer/phone/firmware.sh) and read by Android
 #                                    at boot. No run of a plan writes here
 #   p1  FAT32 LBA (0x0C)  256 MiB   the partition BB10 reads. BB10 reading the card at the

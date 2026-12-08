@@ -27,8 +27,8 @@
 #               only with androidboot.q20.usb=acm on the command line).
 #   wifi-mac    fix the Wi-Fi address to a locally administered one that differs per phone (the
 #               NVRAM file carries the same placeholder address on every phone).
-#   firmware-import  check BB10's Wi-Fi and Bluetooth files in the card's firmware area against the
-#               vendor image's list and put those that match into /mnt/vendor/q20-firmware.
+#   firmware-import  check BB10's Wi-Fi, Bluetooth and GPU files in the card's firmware area against
+#               the vendor image's list and put those that match into /mnt/vendor/q20-firmware.
 
 case "$1" in
 stayon)
@@ -274,15 +274,19 @@ wifi-mac)
 	say "nvram_path -> $dst (locally administered address, $how)"
 	;;
 firmware-import)
-	# BB10's own Wi-Fi firmware, Wi-Fi calibration (NVRAM) file and Bluetooth patch file. No image carries them: they
-	# are BlackBerry's and Broadcom's and may not be passed on. The installer copies them on the phone into the
-	# firmware area of the card, MiB 1 to 3, outside every partition (installer/phone/firmware.sh describes the
-	# format). Here each file named there is checked against $pins of the vendor image, and only a file whose sha256
-	# and size are a line there is put into $dst (a tmpfs that init.classic.rc makes read-only after this step). A
-	# development image may carry the files itself (Q20_FIRMWARE_IN_IMAGE): for a slot the card does not provide,
-	# that copy is taken after the same check. A file that is absent or differs is not put there:
+	# BB10's own Wi-Fi firmware, Wi-Fi calibration (NVRAM) file, Bluetooth patch file, and GPU microcode for chips of
+	# patch level 5. No image carries them: they are BlackBerry's, Broadcom's and Qualcomm's and may not be passed on.
+	# The installer copies them on the phone into the firmware area of the card, MiB 1 to 3, outside every partition
+	# (installer/phone/firmware.sh describes the format). Here each file named there is checked against $pins of the
+	# vendor image, and only a file whose sha256 and size are a line there is put into $dst (a tmpfs that
+	# init.classic.rc makes read-only after this step). A development image may carry the files itself
+	# (Q20_FIRMWARE_IN_IMAGE): for a slot the card does not provide, that copy is taken after the same check. A file
+	# that is absent or differs is not put there:
 	#   Wi-Fi      the driver finds no firmware when wlan0 is brought up, and the Wi-Fi switch turns off again
 	#   Bluetooth  libbt finds no patch file and runs the chip on its ROM firmware (hardware.c)
+	#   GPU        no effect on a normal boot: the kernel has the microcode of the Classic's chip id (2.2.0.6) built
+	#              in. With board_q20_gpu.chipid set to patch level 5, kgsl asks ueventd for a225p5_pm4.fw
+	#              (firmware_directories in ueventd.classic.rc), gets none, and the open of /dev/kgsl-3d0 fails
 	# bcmdhd's firmware_path and nvram_path are pointed into $dst whatever the result, so that the driver never
 	# reads an unchecked file (the test kernel's defaults name /vendor/etc/wifi); "wifi-mac" later points
 	# nvram_path at its per-phone copy of the checked file.
@@ -313,6 +317,7 @@ firmware-import)
 		wifi-fw) echo bcmdhd_sta.bin bcmdhd_apsta.bin ;;
 		wifi-cal) echo nvram_net.txt ;;
 		bt-patch) echo BCM4334B0.hcd ;;
+		gpu-pm4p5) echo a225p5_pm4.fw ;;
 		esac
 	}
 	# a checked file -> all names of its slot; when one copy fails, none of them is left
@@ -323,7 +328,7 @@ firmware-import)
 			return 1
 		done
 	}
-	for slot in wifi-fw wifi-cal bt-patch; do
+	for slot in wifi-fw wifi-cal bt-patch gpu-pm4p5; do
 		state=absent
 		line=
 		# Offsets are multiples of 4096 inside the area, sizes at least 1 byte; no leading zeros (a shell would
@@ -344,6 +349,7 @@ firmware-import)
 			wifi-fw) src=/vendor/etc/wifi/bcmdhd_sta.bin ;;
 			wifi-cal) src=/vendor/etc/wifi/nvram_net.txt ;;
 			bt-patch) src=/vendor/firmware/BCM4334B0.hcd ;;
+			gpu-pm4p5) src=/vendor/firmware/a225p5_pm4.fw ;;
 			esac
 			if [ -f "$src" ]; then
 				sum=$(sha256sum "$src" | cut -d' ' -f1)

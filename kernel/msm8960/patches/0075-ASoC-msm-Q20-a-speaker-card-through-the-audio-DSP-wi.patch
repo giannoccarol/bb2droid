@@ -1,0 +1,510 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ASoC: msm: Q20: a speaker card through the audio DSP, without
+ voice
+
+CONFIG_SND_SOC_Q20_CLASSIC (depends on CONFIG_Q20_AUDIO_PLAY, test
+configuration): q20-classic.c binds to the device "q20-classic-snd"
+that the board registers for q20_audio=play.  Two links as in
+msm8960.c: MultiMedia1 (msm-pcm-dsp, PCM device 0) and the back end
+SLIMBUS_0_RX (msm-dai-q6.16384) on the codec's tabla_rx1, mono, 48 kHz.
+"Ext Spk Pos/Neg" hang on LINEOUT2/LINEOUT4 (an assumption, the
+reference differential wiring) and have no event: the amplifier is not
+switched by the card.  The codec master clock is "osr_clk" of
+msm-dai-q6.16384 through the DAPM supply "MCLK".  When the card is
+complete every control named "...Volume" or "...Gain" is set to its
+lowest value and logged.
+
+q20-voice-off.c answers the q6voice.c calls of msm-pcm-routing.c with
+-EPERM; q6voice.c is not built.
+
+wcd9310.c: with the option, a codec without an interrupt base (the
+board gives it none) skips the interrupt requests (headset detection,
+over-current and SLIMbus port interrupts) instead of failing its probe.
+---
+ sound/soc/codecs/wcd9310.c    |  18 +++
+ sound/soc/msm/Kconfig         |  14 ++
+ sound/soc/msm/Makefile        |   3 +
+ sound/soc/msm/q20-classic.c   | 313 ++++++++++++++++++++++++++++++++++++++++++
+ sound/soc/msm/q20-voice-off.c |  76 ++++++++++
+ 5 files changed, 424 insertions(+)
+ create mode 100644 sound/soc/msm/q20-classic.c
+ create mode 100644 sound/soc/msm/q20-voice-off.c
+
+diff --git a/sound/soc/codecs/wcd9310.c b/sound/soc/codecs/wcd9310.c
+index 0f1c537..9026b19 100644
+--- a/sound/soc/codecs/wcd9310.c
++++ b/sound/soc/codecs/wcd9310.c
+@@ -8913,6 +8913,21 @@ static int tabla_codec_probe(struct snd_soc_codec *codec)
+ 
+ 	snd_soc_dapm_sync(dapm);
+ 
++#ifdef CONFIG_SND_SOC_Q20_CLASSIC
++	/*
++	 * BlackBerry Classic (q20_audio=play): the board gives the codec no
++	 * interrupt (TLMM 62 is not configured), so the core has no interrupt
++	 * base and every request below would fail.  Without them there is no
++	 * headset detection (the Classic's headset chip does that), no
++	 * headphone over-current interrupt and no SLIMbus port error
++	 * interrupt (the port interrupt enables are not written either).
++	 */
++	if (!control->irq_base) {
++		pr_info("%s: no codec interrupt: no headset detection, no over-current or SLIMbus port interrupts\n",
++			__func__);
++		goto q20_no_irq;
++	}
++#endif
+ 	ret = wcd9xxx_request_irq(codec->control_data, TABLA_IRQ_MBHC_INSERTION,
+ 		tabla_hs_insert_irq, "Headset insert detect", tabla);
+ 	if (ret) {
+@@ -8978,6 +8993,9 @@ static int tabla_codec_probe(struct snd_soc_codec *codec)
+ 	}
+ 	wcd9xxx_disable_irq(codec->control_data, TABLA_IRQ_HPH_PA_OCPR_FAULT);
+ 
++#ifdef CONFIG_SND_SOC_Q20_CLASSIC
++q20_no_irq:
++#endif
+ 	/*
+ 	 * Register suspend lock and notifier to resend edge triggered
+ 	 * gpio IRQs
+diff --git a/sound/soc/msm/Kconfig b/sound/soc/msm/Kconfig
+index e3723b6..ff67a83 100644
+--- a/sound/soc/msm/Kconfig
++++ b/sound/soc/msm/Kconfig
+@@ -138,6 +138,20 @@ config SND_SOC_QDSP6V2
+ 	 audio drivers. This includes q6asm, q6adm,
+ 	 q6afe interfaces to DSP using apr.
+ 
++config SND_SOC_Q20_CLASSIC
++	bool "BlackBerry Classic: speaker card through the audio DSP (test aid)"
++	depends on Q20_AUDIO_PLAY && SND_SOC
++	select SND_SOC_QDSP6
++	select SND_SOC_WCD9310
++	help
++	  The sound card of q20_audio=play (arch/arm/mach-msm/board-q20-audio.c):
++	  one playback stream (MultiMedia1) through the audio DSP BB10 left
++	  running, to the WCD9310 codec's SLIMbus RX port and its LINEOUT2/4
++	  outputs.  Every gain starts at its lowest value; the speaker
++	  amplifier is not switched by the card.  No voice: q6voice.c is not
++	  built (q20-voice-off.c answers msm-pcm-routing.c instead).
++	  Bound only when the board registers its device.
++
+ config SND_SOC_MSM8960
+ 	tristate "SoC Machine driver for MSM8960 and APQ8064 boards"
+ 	depends on ARCH_MSM8960 || ARCH_APQ8064
+diff --git a/sound/soc/msm/Makefile b/sound/soc/msm/Makefile
+index 1c889c2..fb46146 100644
+--- a/sound/soc/msm/Makefile
++++ b/sound/soc/msm/Makefile
+@@ -78,6 +78,9 @@ endif
+ 
+ obj-$(CONFIG_SND_SOC_MSM8960) += snd-soc-msm8960.o
+ 
++# BlackBerry Classic speaker card (test configuration)
++obj-$(CONFIG_SND_SOC_Q20_CLASSIC) += q20-classic.o q20-voice-off.o
++
+ # Generic MSM drivers
+ snd-soc-hostless-pcm-objs := msm-pcm-hostless.o
+ obj-$(CONFIG_SND_SOC_MSM_HOSTLESS_PCM) += snd-soc-hostless-pcm.o
+diff --git a/sound/soc/msm/q20-classic.c b/sound/soc/msm/q20-classic.c
+new file mode 100644
+index 0000000..6963a74
+--- /dev/null
++++ b/sound/soc/msm/q20-classic.c
+@@ -0,0 +1,313 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): a sound card for the speaker path through the
++ * audio DSP (CONFIG_SND_SOC_Q20_CLASSIC, test configuration only).
++ *
++ * Bound only when arch/arm/mach-msm/board-q20-audio.c registers the device
++ * "q20-classic-snd" (q20_audio=play), after it has adopted the DSP's
++ * shared-memory channel and found the WCD9310 codec over SLIMbus.  The
++ * platform data is the name of the codec device the wcd9xxx core created
++ * ("tabla_codec" for a WCD9310 2.x, "tabla1x_codec" for 1.x).
++ *
++ * Two links, the way msm8960.c joins the DSP and the codec:
++ *   MultiMedia1 (front end, PCM device 0): msm-pcm-dsp, an ASM stream in
++ *     the DSP; routed to the back end by the routing mixer control
++ *     "SLIMBUS_0_RX Audio Mixer MultiMedia1" (off at boot);
++ *   SLIMBUS_0_RX (back end): the DSP's AFE port 0x4000, msm-dai-q6.16384, on
++ *     the codec's tabla_rx1, mono, 48 kHz.
++ *
++ * The speaker [assumed]: codec LINEOUT2 and LINEOUT4 drive the external
++ * amplifier differentially, LINEOUT4 being RX5 inverted through the RX6 DSM
++ * mux (the research's reading of the stock codec sequence; the reference
++ * board-8960 wiring "Ext Spk Top Pos/Neg" of the Sony msm8960.c).  So the
++ * widgets "Ext Spk Pos" <- LINEOUT2 and "Ext Spk Neg" <- LINEOUT4.  They
++ * have no event: the amplifier is NOT switched by this card.  It has its own
++ * switch in board-q20-audio.c, off at boot, which refuses until its pin is
++ * known.
++ *
++ * Gains: when the card is complete, every control whose name holds
++ * "Volume" or "Gain" is set to the lowest value it accepts, and each one is
++ * logged with its value.  Nothing raises a gain but a write from user space.
++ *
++ * Codec master clock: "osr_clk" of msm-dai-q6.16384, the LPASS codec speaker
++ * OSR clock at 12.288 MHz, a clock object of board-q20-audio.c, switched on
++ * by the DAPM supply "MCLK" (as msm8960.c does) and off again after the
++ * stream.
++ *
++ * Not here: headset detection (the headset chip does it), microphones, the
++ * earpiece, voice (q20-voice-off.c), the PMIC, any GPIO.
++ */
++#define pr_fmt(fmt) "q20: snd: " fmt
++
++#include <linux/kernel.h>
++#include <linux/module.h>
++#include <linux/init.h>
++#include <linux/err.h>
++#include <linux/clk.h>
++#include <linux/mutex.h>
++#include <linux/slab.h>
++#include <linux/string.h>
++#include <linux/platform_device.h>
++#include <sound/core.h>
++#include <sound/control.h>
++#include <sound/soc.h>
++#include <sound/soc-dapm.h>
++#include <sound/pcm.h>
++#include <sound/pcm_params.h>
++#include <linux/mfd/wcd9xxx/core.h>
++#include <linux/mfd/wcd9xxx/wcd9xxx-slimslave.h>
++#include "msm-pcm-routing.h"
++#include "../codecs/wcd9310.h"
++
++#define Q20_SND_RX_CH		1	/* mono speaker */
++#define Q20_SND_MCLK_HZ		12288000	/* TABLA_EXT_CLK_RATE of msm8960.c */
++
++static struct clk *q20_snd_mclk;
++static DEFINE_MUTEX(q20_snd_mclk_lock);
++static int q20_snd_mclk_users;
++
++static int q20_snd_mclk_set(struct snd_soc_codec *codec, int on)
++{
++	int rc = 0;
++
++	mutex_lock(&q20_snd_mclk_lock);
++	if (on) {
++		if (q20_snd_mclk_users++ == 0) {
++			if (IS_ERR_OR_NULL(q20_snd_mclk)) {
++				pr_err("no codec master clock (osr_clk of msm-dai-q6.16384)\n");
++				q20_snd_mclk_users--;
++				rc = -ENODEV;
++				goto out;
++			}
++			rc = clk_set_rate(q20_snd_mclk, Q20_SND_MCLK_HZ);
++			if (!rc)
++				rc = clk_prepare_enable(q20_snd_mclk);
++			if (rc) {
++				pr_err("codec master clock: %d\n", rc);
++				q20_snd_mclk_users--;
++				goto out;
++			}
++			tabla_mclk_enable(codec, 1, true);
++			pr_info("codec master clock on (12.288 MHz)\n");
++		}
++	} else if (q20_snd_mclk_users > 0 && --q20_snd_mclk_users == 0) {
++		tabla_mclk_enable(codec, 0, true);
++		clk_disable_unprepare(q20_snd_mclk);
++		pr_info("codec master clock off\n");
++	}
++out:
++	mutex_unlock(&q20_snd_mclk_lock);
++	return rc;
++}
++
++static int q20_snd_mclk_event(struct snd_soc_dapm_widget *w,
++			      struct snd_kcontrol *kcontrol, int event)
++{
++	switch (event) {
++	case SND_SOC_DAPM_PRE_PMU:
++		return q20_snd_mclk_set(w->codec, 1);
++	case SND_SOC_DAPM_POST_PMD:
++		return q20_snd_mclk_set(w->codec, 0);
++	}
++	return 0;
++}
++
++static const struct snd_soc_dapm_widget q20_snd_widgets[] = {
++	SND_SOC_DAPM_SUPPLY("MCLK", SND_SOC_NOPM, 0, 0, q20_snd_mclk_event,
++			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
++	/* [assumed] the amplifier's inputs; no event: the amplifier is switched elsewhere */
++	SND_SOC_DAPM_SPK("Ext Spk Pos", NULL),
++	SND_SOC_DAPM_SPK("Ext Spk Neg", NULL),
++};
++
++static const struct snd_soc_dapm_route q20_snd_routes[] = {
++	{"RX_BIAS", NULL, "MCLK"},
++	{"LDO_H", NULL, "MCLK"},
++	{"Ext Spk Pos", NULL, "LINEOUT2"},	/* [assumed] */
++	{"Ext Spk Neg", NULL, "LINEOUT4"},	/* [assumed] */
++};
++
++static int q20_snd_rx_init(struct snd_soc_pcm_runtime *rtd)
++{
++	struct snd_soc_codec *codec = rtd->codec;
++	struct snd_soc_dapm_context *dapm = &codec->dapm;
++
++	snd_soc_dapm_new_controls(dapm, q20_snd_widgets, ARRAY_SIZE(q20_snd_widgets));
++	snd_soc_dapm_add_routes(dapm, q20_snd_routes, ARRAY_SIZE(q20_snd_routes));
++	snd_soc_dapm_enable_pin(dapm, "Ext Spk Pos");
++	snd_soc_dapm_enable_pin(dapm, "Ext Spk Neg");
++	snd_soc_dapm_sync(dapm);
++	q20_snd_mclk = clk_get(rtd->cpu_dai->dev, "osr_clk");
++	if (IS_ERR(q20_snd_mclk))
++		pr_err("osr_clk of %s: %ld\n", dev_name(rtd->cpu_dai->dev), PTR_ERR(q20_snd_mclk));
++	return 0;
++}
++
++static int q20_snd_rx_fixup(struct snd_soc_pcm_runtime *rtd, struct snd_pcm_hw_params *params)
++{
++	struct snd_interval *rate = hw_param_interval(params, SNDRV_PCM_HW_PARAM_RATE);
++	struct snd_interval *channels = hw_param_interval(params, SNDRV_PCM_HW_PARAM_CHANNELS);
++
++	rate->min = rate->max = 48000;
++	channels->min = channels->max = Q20_SND_RX_CH;
++	return 0;
++}
++
++/* The SLIMbus channel numbers: the codec's, given to the DSP's AFE port too (msm8960_hw_params). */
++static int q20_snd_rx_hw_params(struct snd_pcm_substream *substream, struct snd_pcm_hw_params *params)
++{
++	struct snd_soc_pcm_runtime *rtd = substream->private_data;
++	unsigned int rx_ch[SLIM_MAX_RX_PORTS], tx_ch[SLIM_MAX_TX_PORTS];
++	unsigned int rx_ch_cnt = 0, tx_ch_cnt = 0;
++	int rc;
++
++	if (substream->stream != SNDRV_PCM_STREAM_PLAYBACK)
++		return -EINVAL;
++	rc = snd_soc_dai_get_channel_map(rtd->codec_dai, &tx_ch_cnt, tx_ch, &rx_ch_cnt, rx_ch);
++	if (!rc)
++		rc = snd_soc_dai_set_channel_map(rtd->cpu_dai, 0, 0, Q20_SND_RX_CH, rx_ch);
++	if (!rc)
++		rc = snd_soc_dai_set_channel_map(rtd->codec_dai, 0, 0, Q20_SND_RX_CH, rx_ch);
++	pr_info("SLIMBUS_0_RX: %u channel(s), SLIMbus channel %u: %d\n", Q20_SND_RX_CH,
++		rx_ch_cnt ? rx_ch[0] : 0, rc);
++	return rc;
++}
++
++static struct snd_soc_ops q20_snd_rx_ops = {
++	.hw_params = q20_snd_rx_hw_params,
++};
++
++static struct snd_soc_dai_link q20_snd_links[] = {
++	{
++		.name = "Q20 Media1",
++		.stream_name = "MultiMedia1",
++		.cpu_dai_name = "MultiMedia1",
++		.platform_name = "msm-pcm-dsp",
++		.dynamic = 1,
++		.codec_dai_name = "snd-soc-dummy-dai",
++		.codec_name = "snd-soc-dummy",
++		.trigger = {SND_SOC_DPCM_TRIGGER_POST, SND_SOC_DPCM_TRIGGER_POST},
++		.ignore_suspend = 1,
++		.ignore_pmdown_time = 1,
++		.be_id = MSM_FRONTEND_DAI_MULTIMEDIA1,
++	},
++	{
++		.name = LPASS_BE_SLIMBUS_0_RX,
++		.stream_name = "Slimbus Playback",
++		.cpu_dai_name = "msm-dai-q6.16384",
++		.platform_name = "msm-pcm-routing",
++		.codec_name = "tabla_codec",		/* replaced by the platform data */
++		.codec_dai_name = "tabla_rx1",
++		.no_pcm = 1,
++		.be_id = MSM_BACKEND_DAI_SLIMBUS_0_RX,
++		.init = q20_snd_rx_init,
++		.be_hw_params_fixup = q20_snd_rx_fixup,
++		.ops = &q20_snd_rx_ops,
++		.ignore_pmdown_time = 1,
++	},
++};
++
++static bool q20_snd_is_gain(const char *name)
++{
++	return strstr(name, "Volume") || strstr(name, "Gain");
++}
++
++/* Every gain control at its lowest value; called once the card is complete. */
++static int q20_snd_gains_down(struct snd_soc_card *card)
++{
++	struct snd_card *sc = card->snd_card;
++	struct snd_ctl_elem_value *v;
++	struct snd_ctl_elem_info *info;
++	struct snd_kcontrol *k;
++	int n = 0, fail = 0, i, rc;
++
++	v = kzalloc(sizeof(*v), GFP_KERNEL);
++	info = kzalloc(sizeof(*info), GFP_KERNEL);
++	if (!v || !info) {
++		kfree(v);
++		kfree(info);
++		return -ENOMEM;
++	}
++	down_read(&sc->controls_rwsem);
++	list_for_each_entry(k, &sc->controls, list) {
++		if (!q20_snd_is_gain(k->id.name) || !k->info || !k->put)
++			continue;
++		memset(info, 0, sizeof(*info));
++		info->id = k->id;
++		rc = k->info(k, info);
++		if (rc || info->type != SNDRV_CTL_ELEM_TYPE_INTEGER) {
++			pr_info("gain control '%s' left alone (type %d, %d)\n", k->id.name, info->type, rc);
++			continue;
++		}
++		memset(v, 0, sizeof(*v));
++		v->id = k->id;
++		for (i = 0; i < info->count && i < ARRAY_SIZE(v->value.integer.value); i++)
++			v->value.integer.value[i] = info->value.integer.min;
++		rc = k->put(k, v);
++		if (rc < 0) {
++			fail++;
++			pr_err("gain control '%s': setting %ld failed %d\n", k->id.name,
++			       info->value.integer.min, rc);
++		} else {
++			n++;
++			pr_info("gain control '%s' = %ld (lowest of %ld..%ld)\n", k->id.name,
++				info->value.integer.min, info->value.integer.min,
++				info->value.integer.max);
++		}
++	}
++	up_read(&sc->controls_rwsem);
++	kfree(v);
++	kfree(info);
++	pr_info("%d gain control(s) at their lowest value, %d failed; the amplifier is not switched by the card\n",
++		n, fail);
++	return 0;
++}
++
++static struct snd_soc_card q20_snd_card = {
++	.name = "q20-classic-snd",
++	.dai_link = q20_snd_links,
++	.num_links = ARRAY_SIZE(q20_snd_links),
++	.late_probe = q20_snd_gains_down,
++};
++
++static int __devinit q20_snd_probe(struct platform_device *pdev)
++{
++	const char *codec = pdev->dev.platform_data;
++	int rc;
++
++	if (!codec || (strcmp(codec, "tabla_codec") && strcmp(codec, "tabla1x_codec"))) {
++		dev_err(&pdev->dev, "no WCD9310 codec name given\n");
++		return -EINVAL;
++	}
++	q20_snd_links[1].codec_name = codec;
++	q20_snd_card.dev = &pdev->dev;
++	rc = snd_soc_register_card(&q20_snd_card);
++	dev_info(&pdev->dev, "card registered for %s: %d (it completes when the codec, the DSP's DAIs and the PCM platforms are there)\n",
++		 codec, rc);
++	return rc;
++}
++
++static int __devexit q20_snd_remove(struct platform_device *pdev)
++{
++	snd_soc_unregister_card(&q20_snd_card);
++	return 0;
++}
++
++static struct platform_driver q20_snd_driver = {
++	.probe = q20_snd_probe,
++	.remove = __devexit_p(q20_snd_remove),
++	.driver = {
++		.name = "q20-classic-snd",
++		.owner = THIS_MODULE,
++	},
++};
++
++static int __init q20_snd_init(void)
++{
++	return platform_driver_register(&q20_snd_driver);
++}
++module_init(q20_snd_init);
++
++MODULE_DESCRIPTION("BlackBerry Classic speaker card through the audio DSP (test)");
++MODULE_LICENSE("GPL v2");
+diff --git a/sound/soc/msm/q20-voice-off.c b/sound/soc/msm/q20-voice-off.c
+new file mode 100644
+index 0000000..bfcb1e9
+--- /dev/null
++++ b/sound/soc/msm/q20-voice-off.c
+@@ -0,0 +1,76 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20, CONFIG_SND_SOC_Q20_CLASSIC): no voice.
++ *
++ * msm-pcm-routing.c calls these q6voice.c functions when a voice route is
++ * set.  On this board q6voice.c is not built: voice paths through the audio
++ * DSP and the modem are not part of what may run, so every call here
++ * refuses and does nothing.  (The APR transport refuses voice services as
++ * well, see arch/arm/mach-msm/qdsp6v2/apr_tal_q20.c.)
++ */
++#include <linux/kernel.h>
++#include <linux/errno.h>
++#include <linux/ratelimit.h>
++#include <linux/kthread.h>
++#include <linux/wait.h>
++#include <linux/mutex.h>
++#include "qdsp6/q6voice.h"
++
++static void q20_voice_refused(const char *what)
++{
++	pr_err_ratelimited("q20: audio: %s refused: no voice on this board\n", what);
++}
++
++int voc_set_rxtx_port(uint16_t session_id, uint32_t dev_port_id, uint32_t dev_type)
++{
++	q20_voice_refused("voice port");
++	return -EPERM;
++}
++
++int voc_disable_cvp(uint16_t session_id)
++{
++	return -EPERM;
++}
++
++int voc_enable_cvp(uint16_t session_id)
++{
++	q20_voice_refused("voice processing");
++	return -EPERM;
++}
++
++int voc_set_route_flag(uint16_t session_id, uint8_t path_dir, uint8_t set)
++{
++	if (set)
++		q20_voice_refused("voice route");
++	return -EPERM;
++}
++
++uint8_t voc_get_route_flag(uint16_t session_id, uint8_t path_dir)
++{
++	return 0;
++}
++
++uint16_t voc_get_session_id(char *name)
++{
++	return 0;
++}
++
++int voc_start_playback(uint32_t set)
++{
++	if (set)
++		q20_voice_refused("in-call playback");
++	return -EPERM;
++}
++
++int voc_start_record(uint32_t port_id, uint32_t set)
++{
++	if (set)
++		q20_voice_refused("in-call recording");
++	return -EPERM;
++}
++
++int voc_set_ext_ec_ref(uint16_t port_id, bool state)
++{
++	return -EPERM;
++}

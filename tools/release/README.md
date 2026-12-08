@@ -31,7 +31,7 @@ build uses as well ([`android/README.md`](../../android/README.md), "Flavours").
 | Boot configuration (default) | `devices/classic/boot/development.json`: root shell on the USB port | `devices/classic/boot/default.json` |
 | Ramdisk | debug ramdisk (`android/ramdisk/mk-q20-ramdisk.py --debug`) | plain: the build's, repacked |
 | Build record (`--build-record`) | checked when given | required |
-| Refused | nothing beyond the common checks | a command line with the USB root shell, logcat or touch positions in the kernel log, or no watchdog deadline (`forbidden_command_line`); a debug ramdisk; the hardware test app (as a file, inside an image or in the record's file lists); images that do not say they are `standard` or say `ro.build.tags=test-keys`; images signed with a public AOSP test certificate; a build record that names the AOSP test keys, an app signed with a key of the AOSP test folder, or another device tree than this repository's; BlackBerry Wi-Fi or Bluetooth files in the images (`Q20_FIRMWARE_IN_IMAGE` other than `false`, or one of the four paths in the record's file lists: the installer copies them from the phone to the card instead); a kernel that fails `kernel_config` (`/dev/mem`, built-in ramdisk, input event log, tmpfs user attributes, unrestricted `dmesg`, the audio codec probe) or was built with a configuration fragment |
+| Refused | nothing beyond the common checks | a command line with the USB root shell, logcat or touch positions in the kernel log, or no watchdog deadline (`forbidden_command_line`); a debug ramdisk; the hardware test app (as a file, inside an image or in the record's file lists); images that do not say they are `standard` or say `ro.build.tags=test-keys`; images signed with a public AOSP test certificate; a build record that names the AOSP test keys, an app signed with a key of the AOSP test folder, or another device tree than this repository's; BlackBerry Wi-Fi or Bluetooth files or the GPU microcode `a225p5_pm4.fw` in the images (`Q20_FIRMWARE_IN_IMAGE` other than `false`, or one of the five paths in the record's file lists: the installer copies them from the phone to the card instead); a kernel that fails `kernel_config` (`/dev/mem`, built-in ramdisk, input event log, tmpfs user attributes, unrestricted `dmesg`, the audio codec probe, GPU microcode other than exactly `a225_pm4.fw a225_pfp.fw`: `a225p5_pm4.fw` has no licence that lets anyone pass it on, and the phone takes its own copy from the card) or was built with a configuration fragment |
 
 Common checks: every input is there and equals the `.sha256` record of its build; the BB10 programs are ARM
 programs; `settings.example` has `armed=0`; the kernel was built from the pinned base commit and from the patch
@@ -43,11 +43,12 @@ record's file lists) come with `q20_bt=on` on the command line, since without it
 Bluetooth UART and the stack would restart at every switch-on.
 
 Recorded in `release-info.txt` without refusing: files that must not be published (BlackBerry Wi-Fi and Bluetooth
-firmware in a `dev` build made with `Q20_FIRMWARE_IN_IMAGE=true`, Google apps), apps signed with a key kept in their
+firmware and the GPU microcode `a225p5_pm4.fw` in a `dev` build made with `Q20_FIRMWARE_IN_IMAGE=true`, Google apps), apps signed with a key kept in their
 own source folder instead of the key folder, the build type and tags, whether the images have the Bluetooth HAL.
 
-A release made with `development.json`, with a debug ramdisk, with images that hold BlackBerry firmware or Google
-apps, or with a kernel that holds `a225p5_pm4.fw` is for your own phone. Do not publish it; the run prints a NOTE.
+A release made with `development.json`, with a debug ramdisk, with images that hold BlackBerry firmware, the GPU
+microcode `a225p5_pm4.fw` or Google apps, or with a kernel that holds `a225p5_pm4.fw` (only a kernel built with a
+configuration fragment can) is for your own phone. Do not publish it; the run prints a NOTE.
 
 ## Output
 

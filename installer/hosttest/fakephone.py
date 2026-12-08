@@ -38,7 +38,8 @@ differs from the computer's:
 The battery object, the navigator's state object, the stock app folder with dots in its name, the
 absence of /var/rootdata/bb2droid and of /pps/services/power/battery, and BB10's links in
 /var/wlan/ to the Wi-Fi files it loads are as seen on a phone. The Wi-Fi and Bluetooth files under
-lib/firmware are stand-ins with the real names (radio_files()).
+lib/firmware and the GPU microcode files under usr/lib/graphics/msm8960 are stand-ins with the real
+names (radio_files()).
 """
 import hashlib
 import os
@@ -60,8 +61,10 @@ BATTERY = ('@status\nBatteryInfo:json:{"BatteryState":"READY","BatteryStatus":{"
            '"StateOfBattery":"OK","StateOfCharge":%d,"StateOfHealth":91}}\n')
 BOOT_TIME = 'Jan 01 00:00:00 UTC 2000'
 NAVIGATOR = '@state\n[n]isDeviceLocked::%s\n'  # with the qualifier the phone shows
-# Stand-ins for BB10's Wi-Fi and Bluetooth files: path under the phone's root -> slot (None: not one Android takes).
-# The stock image carries a calibration file per hardware variant; this phone's BB10 links to classicrow_7.
+# Stand-ins for BB10's Wi-Fi, Bluetooth and GPU files: path under the phone's root -> slot (None: not one Android
+# takes). The stock image carries a calibration file per hardware variant; this phone's BB10 links to classicrow_7.
+# Next to the GPU microcode Android takes are other microcode files of the same GPU, with names close to its name.
+GPU = 'usr/lib/graphics/msm8960/'
 RADIO_PATHS = {
     'lib/firmware/bcm/firmware_bcm4334.bin': 'wifi-fw',
     'lib/firmware/bcm/bcm_cfg_bcm4334_classicrow_7.ini': 'wifi-cal',
@@ -69,6 +72,11 @@ RADIO_PATHS = {
     'lib/firmware/bcm/firmware-plt_bcm4334.bin': None,
     'lib/firmware/bcm/wlan_sar_classicrow.cfg': None,
     'lib/firmware/bluetooth/BCM_BCM4334_R044_Nevada.hcd': 'bt-patch',
+    GPU + 'pm4_microcode_a225_v2.fw': 'gpu-pm4p5',
+    GPU + 'pm4_microcode_a225.fw': None,
+    GPU + 'pm4_microcode_a225_hd.fw': None,
+    GPU + 'pm4_microcode_a225_v2_hd.fw': None,
+    GPU + 'pfp_microcode_nrt_a225.fw': None,
 }
 CAL = 'lib/firmware/bcm/bcm_cfg_bcm4334_%s.ini'
 # BB10's links in /var/wlan (the names are made up; only where they point matters)
@@ -241,11 +249,13 @@ def firmware_profile():
 
 
 def radio_files():
-    """Stand-ins for BB10's Wi-Fi and Bluetooth files: {path under the phone's root: bytes}. Sizes chosen so that
-    files span several 4 KiB blocks and end inside one."""
+    """Stand-ins for BB10's Wi-Fi, Bluetooth and GPU files: {path under the phone's root: bytes}. Sizes chosen so that
+    files span several 4 KiB blocks and end inside one; the GPU microcode files all have the same size, so that only
+    the name tells the one Android takes from the others."""
     sizes = {'firmware_bcm4334.bin': 9001, 'bcm_cfg_bcm4334_classicrow_7.ini': 1831,
              'bcm_cfg_bcm4334_classicna_7.ini': 1790, 'firmware-plt_bcm4334.bin': 7000, 'wlan_sar_classicrow.cfg': 300,
-             'BCM_BCM4334_R044_Nevada.hcd': 5529}
+             'BCM_BCM4334_R044_Nevada.hcd': 5529, 'pm4_microcode_a225_v2.fw': 9220, 'pm4_microcode_a225.fw': 9220,
+             'pm4_microcode_a225_hd.fw': 9220, 'pm4_microcode_a225_v2_hd.fw': 9220, 'pfp_microcode_nrt_a225.fw': 9220}
     return {path: hashlib.shake_256(('radio ' + path).encode()).digest(sizes[os.path.basename(path)])
             for path in RADIO_PATHS}
 
@@ -258,7 +268,8 @@ def radio_profile(variants=('classicrow_7',)):
         return (variant, len(files[path]), hashlib.sha256(files[path]).hexdigest())
     return {'wifi-fw': (entry('lib/firmware/bcm/firmware_bcm4334.bin'),),
             'wifi-cal': tuple(entry(CAL % variant, variant) for variant in variants),
-            'bt-patch': (entry('lib/firmware/bluetooth/BCM_BCM4334_R044_Nevada.hcd'),)}
+            'bt-patch': (entry('lib/firmware/bluetooth/BCM_BCM4334_R044_Nevada.hcd'),),
+            'gpu-pm4p5': (entry(GPU + 'pm4_microcode_a225_v2.fw'),)}
 
 
 def _write(path, text, mode=0o644):
@@ -273,7 +284,7 @@ def create(root, shell, card_mib=1536):
                    STOCK_APP + '/native', 'pps/services/BattMgr', 'pps/services/power',
                    'pps/system/installer/upd/current', 'pps/system/navigator', 'pps/services/navigator', 'dev/emmc',
                    'accounts/1000/shared/downloads', 'accounts/1000/removable/sdcard', 'tmp', 'base/bin',
-                   'lib/firmware/bcm', 'lib/firmware/bluetooth', 'var/wlan'):
+                   'lib/firmware/bcm', 'lib/firmware/bluetooth', 'var/wlan', GPU):
         os.makedirs(os.path.join(root, folder))
     os.chmod(os.path.join(root, 'var/rootdata'), 0o777)
     shell = shutil.which(shell) or shell

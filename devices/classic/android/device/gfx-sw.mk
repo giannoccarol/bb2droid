@@ -52,7 +52,7 @@ PRODUCT_PACKAGES += \
 # install-device-tree.sh checks the sha256 and puts them in $(Q20_GFX_BLOBS); they are copied from
 # there. When they are absent no rule is made (the image builds and only the adreno path is missing).
 # Not included: libC2D2 and libc2d2_z180 (the z180 2D core is not in the kernel; there is no copybit either),
-#               a225_*.fw (the microcode is built into the kernel: kernel/msm8960/gpu-fw.sha256 in the repository).
+#               the microcode (a225_pm4.fw and a225_pfp.fw are built into the kernel; a225p5_pm4.fw see below).
 # The location cannot change: the blobs open /vendor/lib/egl/eglsubAndroid.so,
 # /vendor/lib/egl/libGLESv2_adreno.so and /vendor/lib/libsc-a2xx.so by absolute path.
 Q20_GFX_BLOBS ?= vendor/blackberry/q20/proprietary
@@ -70,4 +70,21 @@ PRODUCT_COPY_FILES += \
     $(Q20_GFX_BLOBS)/vendor/lib/libstlport.so:$(TARGET_COPY_OUT_VENDOR)/lib/libstlport.so
 else
 $(warning Q20: no Adreno blobs in $(Q20_GFX_BLOBS). Run install-device-tree.sh first (androidboot.q20.gfx=adreno will not work))
+endif
+
+# GPU microcode. a225_pm4.fw and a225_pfp.fw, which the Classic's chip id (2.2.0.6) selects, are built into
+# the kernel (kernel/msm8960/gpu-fw.sha256 in the repository). a225p5_pm4.fw, for a chip id of patch level 5,
+# has no licence that allows passing it on and is in no image by default: an installed phone has its own BB10
+# copy in the card's firmware area, which "q20-boot.sh firmware-import" checks and puts into
+# /mnt/vendor/q20-firmware, where ueventd finds it (ueventd.classic.rc). Q20_FIRMWARE_IN_IMAGE=true (dev only;
+# device.mk refuses it for the standard flavour) also puts the copy that comes with the driver files, checked
+# by install-device-tree.sh against graphics/proprietary-files-graphics.txt, into /vendor/firmware, which
+# ueventd searches first.
+ifeq ($(Q20_FIRMWARE_IN_IMAGE),true)
+ifneq ($(wildcard $(Q20_GFX_BLOBS)/etc/firmware/a225p5_pm4.fw),)
+PRODUCT_COPY_FILES += \
+    $(Q20_GFX_BLOBS)/etc/firmware/a225p5_pm4.fw:$(TARGET_COPY_OUT_VENDOR)/firmware/a225p5_pm4.fw
+else
+$(warning Q20: Q20_FIRMWARE_IN_IMAGE=true but no GPU microcode at $(Q20_GFX_BLOBS)/etc/firmware/a225p5_pm4.fw)
+endif
 endif

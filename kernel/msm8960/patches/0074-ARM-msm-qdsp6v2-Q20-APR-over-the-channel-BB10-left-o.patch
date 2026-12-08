@@ -1,0 +1,726 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: qdsp6v2: Q20: APR over the channel BB10 left open
+ to the DSP
+
+BB10 loads the audio DSP and leaves it running through the handoff,
+with the shared-memory channel "apr_audio_svc" (applications-LPASS
+edge) OPENED on both sides.  CONFIG_Q20_AUDIO_PLAY (test aid, depends on
+CONFIG_Q20_AUDIO_PROBE) builds the APR stack of qdsp6v2 with a transport
+of its own, apr_tal_q20.c, in place of apr_tal.c:
+
+- smd.c is not set up (that writes the applications SMSM state word the
+  modem watches and allocates every channel of every edge).  The
+  transport finds the one channel in SMEM through smem_get_entry() and
+  adopts it as it is: the state words are not written; it writes only
+  the fields smd.c writes for an open channel (our head and flags, the
+  DSP's tail and the flags it has seen), our FIFO half, and bit 15 of the
+  APCS IPC register; it takes LPASS_SCSS_GP_HIGH_IRQ.  Packets the DSP
+  wrote for QNX are dropped when attaching.
+- Only the DSP's audio client is opened, and only packets for its CORE,
+  AFE, ASM and ADM services are sent; voice services, the test client
+  and the modem are refused.
+- Nothing happens until the board calls q20_apr_attach(); apr.c never
+  loads a DSP image (pil_get) with the option, the transport marks the
+  DSP loaded once it has adopted the channel.
+- dsp_debug.c is left out: its device can write the DSP's NMI register.
+- q6core.c: the version query sets its flag before sending, as the answer
+  can come before apr_send_pkt() returns.
+
+CONFIG_Q20_AUDIO_PROBE no longer requires SND_SOC off; the configuration
+checks keep the release configuration without it.
+---
+ arch/arm/mach-msm/Kconfig                  |  20 +-
+ arch/arm/mach-msm/Makefile                 |   1 +
+ arch/arm/mach-msm/include/mach/q20_audio.h |   7 +
+ arch/arm/mach-msm/qdsp6v2/Makefile         |   6 +
+ arch/arm/mach-msm/qdsp6v2/apr.c            |  11 +
+ arch/arm/mach-msm/qdsp6v2/apr_tal_q20.c    | 545 +++++++++++++++++++++++++++++
+ arch/arm/mach-msm/qdsp6v2/q6core.c         |   6 +
+ 7 files changed, 595 insertions(+), 1 deletion(-)
+ create mode 100644 arch/arm/mach-msm/qdsp6v2/apr_tal_q20.c
+
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index a1f47b4..2e9a579 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1429,7 +1429,7 @@ config Q20_AUDIO_PROBE
+ 	bool "Q20: find the WCD9310 codec over SLIMbus (test aid)"
+ 	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on MACH_BB_CLASSIC && Q20_TFT_WDT && MSM_SSBI
+-	depends on SLIMBUS_MSM_CTRL=y && WCD9310_CODEC=y && !SND_SOC
++	depends on SLIMBUS_MSM_CTRL=y && WCD9310_CODEC=y
+ 	help
+ 	  Builds board-q20-audio.c.  q20_audio=state on the command line
+ 	  reads the audio clocks, the codec's pins, rails and PMIC GPIOs and
+@@ -1447,6 +1447,24 @@ config Q20_AUDIO_PROBE
+ 	  visible only with the test initramfs built in.
+ 	  See arch/arm/mach-msm/board-q20-audio.c.
+ 
++config Q20_AUDIO_PLAY
++	bool "Q20: speaker playback through the audio DSP BB10 left running (test aid)"
++	depends on Q20_AUDIO_PROBE && MSM_QDSP6_APR && MSM_SMD
++	depends on !MSM_LPASS_8960 && !MSM_PIL_QDSP6V4
++	help
++	  Adds two switch values to board-q20-audio.c.  q20_audio=dsp adopts
++	  the shared-memory channel "apr_audio_svc" that BB10 left open to the
++	  audio DSP (arch/arm/mach-msm/qdsp6v2/apr_tal_q20.c) and asks the
++	  DSP's core service for its version: nothing else.  q20_audio=play
++	  does that, recognises the codec as q20_audio=probe does (with the
++	  SLIMbus manager answering the DSP's satellite protocol), and
++	  registers the sound card of SND_SOC_Q20_CLASSIC with every gain at
++	  its lowest.  The speaker amplifier has a separate switch, off at
++	  boot, that refuses until its pin is given.  The DSP is never loaded,
++	  stopped or restarted; nothing is sent to the modem; no voice.
++	  Without one of these switch values nothing of this is touched.
++	  See arch/arm/mach-msm/board-q20-audio.c.
++
+ endif
+ 
+ config MSM_STACKED_MEMORY
+diff --git a/arch/arm/mach-msm/Makefile b/arch/arm/mach-msm/Makefile
+index 44e4633..afd78b5 100644
+--- a/arch/arm/mach-msm/Makefile
++++ b/arch/arm/mach-msm/Makefile
+@@ -168,6 +168,7 @@ obj-$(CONFIG_MSM_RPCSERVER_HANDSET) += rpc_server_handset.o
+ obj-$(CONFIG_MSM8X60_AUDIO) += qdsp6v2/
+ obj-$(CONFIG_MSM_AUDIO_QDSP6) += qdsp6v2/
+ obj-$(CONFIG_MSM_AUDIO_QDSP6V2) += qdsp6v2/
++obj-$(CONFIG_Q20_AUDIO_PLAY) += qdsp6v2/
+ obj-$(CONFIG_MSM_HW3D) += hw3d.o
+ obj-$(CONFIG_PM) += pm-boot.o
+ obj-$(CONFIG_MSM_PM8X60) += pm-8x60.o pm-data.o
+diff --git a/arch/arm/mach-msm/include/mach/q20_audio.h b/arch/arm/mach-msm/include/mach/q20_audio.h
+index 50b7df9..1d1de7a 100644
+--- a/arch/arm/mach-msm/include/mach/q20_audio.h
++++ b/arch/arm/mach-msm/include/mach/q20_audio.h
+@@ -16,4 +16,11 @@
+  */
+ extern bool msm_slim_q20_answer_sat;
+ 
++/*
++ * apr_tal_q20.c (CONFIG_Q20_AUDIO_PLAY): adopt the shared-memory channel
++ * "apr_audio_svc" that BB10 left open to the audio DSP, and log its state.
++ */
++int q20_apr_attach(void);
++void q20_apr_status(const char *when);
++
+ #endif
+diff --git a/arch/arm/mach-msm/qdsp6v2/Makefile b/arch/arm/mach-msm/qdsp6v2/Makefile
+index b555271..c945697 100644
+--- a/arch/arm/mach-msm/qdsp6v2/Makefile
++++ b/arch/arm/mach-msm/qdsp6v2/Makefile
+@@ -10,7 +10,13 @@ obj-y += snddev_hdmi.o
+ obj-y += audio_mvs.o
+ obj-$(CONFIG_FB_MSM_HDMI_MSM_PANEL) += lpa_if_hdmi.o
+ endif
++ifdef CONFIG_Q20_AUDIO_PLAY
++# BlackBerry Classic: the transport adopts the one channel BB10 left open
++# (apr_tal_q20.c); dsp_debug.o is left out (its device writes the DSP's NMI).
++obj-$(CONFIG_MSM_QDSP6_APR) += apr.o apr_v1.o apr_tal_q20.o q6core.o
++else
+ obj-$(CONFIG_MSM_QDSP6_APR) += apr.o apr_v1.o apr_tal.o q6core.o dsp_debug.o
++endif
+ obj-$(CONFIG_MSM_QDSP6_APRV2) += apr.o apr_v2.o apr_tal.o q6core.o dsp_debug.o
+ obj-y += audio_acdb.o
+ ifdef CONFIG_ARCH_MSM9615
+diff --git a/arch/arm/mach-msm/qdsp6v2/apr.c b/arch/arm/mach-msm/qdsp6v2/apr.c
+index c4ff06a..68274c4 100644
+--- a/arch/arm/mach-msm/qdsp6v2/apr.c
++++ b/arch/arm/mach-msm/qdsp6v2/apr.c
+@@ -223,6 +223,16 @@ int apr_load_adsp_image(void)
+ 	int rc = 0;
+ 	mutex_lock(&q6.lock);
+ 	if (apr_get_q6_state() == APR_SUBSYS_UP) {
++#ifdef CONFIG_Q20_AUDIO_PLAY
++		/*
++		 * BlackBerry Classic: the DSP is the one BB10 loaded and left
++		 * running.  No image is ever loaded here; q20_apr_attach()
++		 * (apr_tal_q20.c) marks the DSP loaded when it has adopted the
++		 * shared-memory channel.  Until then APR has no DSP.
++		 */
++		rc = -ENODEV;
++		pr_err("APR: no DSP attached (q20_audio=dsp or play); this board never loads a DSP image\n");
++#else
+ 		q6.pil = pil_get("q6");
+ 		if (IS_ERR(q6.pil)) {
+ 			rc = PTR_ERR(q6.pil);
+@@ -231,6 +241,7 @@ int apr_load_adsp_image(void)
+ 			apr_set_q6_state(APR_SUBSYS_LOADED);
+ 			pr_debug("APR: Image is loaded, stated\n");
+ 		}
++#endif
+ 	} else
+ 		pr_debug("APR: cannot load state %d\n", apr_get_q6_state());
+ 	mutex_unlock(&q6.lock);
+diff --git a/arch/arm/mach-msm/qdsp6v2/apr_tal_q20.c b/arch/arm/mach-msm/qdsp6v2/apr_tal_q20.c
+new file mode 100644
+index 0000000..6c4a9bc
+--- /dev/null
++++ b/arch/arm/mach-msm/qdsp6v2/apr_tal_q20.c
+@@ -0,0 +1,545 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): the APR transport to the audio DSP over the one
++ * shared-memory channel BB10 left open (CONFIG_Q20_AUDIO_PLAY, test
++ * configuration only).  It takes the place of apr_tal.c, which goes through
++ * smd.c; on this board smd.c is compiled but never set up, because setting
++ * it up writes the applications processor's SMSM state word (which the
++ * modem watches) and allocates every channel of every edge, the modem's
++ * included.
++ *
++ * What it touches.  Nothing at all until board-q20-audio.c calls
++ * q20_apr_attach() (q20_audio=dsp or play).  Then:
++ *   read   SMEM item 13 (channel table), the two half-channel headers of the
++ *          channel named "apr_audio_svc" on the applications-LPASS edge
++ *          (item 14 + cid) and its FIFO item (338 + cid), through
++ *          smem_get_entry() (no lock: smd.c's remote spinlocks are never
++ *          initialised on this board, so smem_get_entry() takes none);
++ *   write  in those two headers and that FIFO only:
++ *            our half (ch0):     head (after a packet is written), fHEAD and
++ *                                fTAIL (set when we wrote or read),
++ *            the DSP's half (ch1): tail (after we read), and fHEAD, fTAIL,
++ *                                fSTATE cleared when we have seen them,
++ *          exactly the fields smd.c writes for a channel in the OPENED state
++ *          (ch_write_done, ch_read_done, handle_smd_irq).  The state words
++ *          are never written: the channel stays OPENED on both sides, as BB10
++ *          left it ("adopted"), with the indices as they are;
++ *          the FIFO of our half, between head and the DSP's tail;
++ *   write  bit 15 of the APCS IPC register (MSM_APCS_GCC_BASE + 0x8), the
++ *          applications-to-LPASS SMD interrupt of devices-8960.c, after a
++ *          write or a read (q20_apr_kick() is the only writer);
++ *   irq    LPASS_SCSS_GP_HIGH_IRQ (SPI 90, INT_ADSP_A11), the LPASS-to-
++ *          applications SMD interrupt, rising edge as in devices-8960.c.
++ * Not touched: SMSM (no state word, no SMSM interrupt), any other channel or
++ * edge, the modem, the SMEM allocator, the SFPB hardware mutexes, PIL.
++ *
++ * Only packets for the DSP's audio services go out: the APR header must name
++ * the ADSP domain and one of the services CORE, AFE, ASM or ADM.  Voice
++ * services (MVM, CVS, CVP, VSM, VPM), the test client and the modem are
++ * refused here, whatever a caller asks; apr_tal_open() refuses the voice
++ * client and the modem destination.
++ *
++ * Packets the DSP wrote for QNX and nobody read are read and dropped when
++ * attaching (before any APR service exists), and counted in the log.
++ *
++ * If the channel is not found, is not OPENED on both sides, or a received
++ * header makes no sense (length 0 or larger than a FIFO half), nothing more
++ * is read or written until the next boot.
++ */
++#define pr_fmt(fmt) "q20: apr: " fmt
++
++#include <linux/kernel.h>
++#include <linux/module.h>
++#include <linux/types.h>
++#include <linux/string.h>
++#include <linux/spinlock.h>
++#include <linux/mutex.h>
++#include <linux/wait.h>
++#include <linux/delay.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/ratelimit.h>
++#include <mach/msm_iomap.h>
++#include <mach/msm_smd.h>
++#include <mach/msm_smsm.h>
++#include <mach/irqs.h>
++#include <mach/qdsp6v2/apr.h>
++#include <mach/qdsp6v2/apr_tal.h>
++#include <mach/qdsp6v2/dsp_debug.h>
++#include <mach/q20_audio.h>
++
++#include "../smd_private.h"
++
++#define Q20_APR_NAME		"apr_audio_svc"
++#define Q20_APR_IPC		(MSM_APCS_GCC_BASE + 0x8)	/* devices-8960.c smd_config_list, SMD_Q6 */
++#define Q20_APR_IPC_BIT		(1 << 15)
++#define Q20_APR_IRQ		INT_ADSP_A11			/* LPASS_SCSS_GP_HIGH_IRQ, SPI 90 */
++#define Q20_APR_HDR_WORDS	5				/* SMD_HEADER_SIZE / 4 */
++
++/* The two half-channel headers of one channel (smd.c struct smd_shared_v2). */
++struct q20_apr_shared {
++	struct smd_half_channel ch0;	/* ours: we write head, the DSP writes tail */
++	struct smd_half_channel ch1;	/* the DSP's: it writes head, we write tail */
++};
++
++/*
++ * Two locks, as apr_tal.c has (lock for reading, w_lock for writing): an APR
++ * callback, called while a packet is being read, may send a packet itself
++ * (msm-pcm-q6.c queues the next buffer from its write-done event).
++ */
++static struct {
++	spinlock_t rx_lock;		/* reading: rx_*, the DSP's tail, the flags we clear */
++	spinlock_t tx_lock;		/* writing: our head and fHEAD */
++	bool attached;			/* the channel was found and adopted */
++	bool broken;			/* stop: nothing is read or written any more */
++	bool draining;			/* attaching: received packets are dropped */
++	bool irq_requested;
++	unsigned cid;
++	struct q20_apr_shared __iomem *sh;
++	u8 __iomem *tx_fifo;		/* our half of the FIFO item */
++	u8 __iomem *rx_fifo;		/* the DSP's half */
++	u32 fifo_size;			/* bytes per half, a power of two */
++	u32 rx_left;			/* bytes of the current received packet not yet read */
++	u32 rx_len;			/* its length */
++	unsigned long tx_pkts, rx_pkts, rx_dropped, refused;
++} q20apr = {
++	.rx_lock = __SPIN_LOCK_UNLOCKED(q20apr.rx_lock),
++	.tx_lock = __SPIN_LOCK_UNLOCKED(q20apr.tx_lock),
++};
++
++static struct apr_svc_ch_dev q20_apr_ch;	/* the one channel: SMD link, ADSP, audio client */
++
++/* ---- the only writes: half-channel fields, FIFO bytes, the IPC bit ---------- */
++
++static u32 q20_apr_rd(const unsigned __iomem *field)
++{
++	return __raw_readl(field);
++}
++
++static void q20_apr_wr(unsigned __iomem *field, u32 v)
++{
++	__raw_writel(v, field);
++}
++
++static u8 q20_apr_rdflag(const unsigned char __iomem *flag)
++{
++	return __raw_readb(flag);
++}
++
++static void q20_apr_wrflag(unsigned char __iomem *flag, u8 v)
++{
++	__raw_writeb(v, flag);
++}
++
++/* The applications-to-LPASS SMD interrupt (smd.c notify_dsp_smd). */
++static noinline void q20_apr_kick(void)
++{
++	mb();
++	__raw_writel(Q20_APR_IPC_BIT, Q20_APR_IPC);
++	mb();
++}
++
++/* Copy n bytes into our FIFO half at offset off, wrapping (n < fifo_size). */
++static noinline void q20_apr_fifo_put(u32 off, const void *src, u32 n)
++{
++	u32 first = min(n, q20apr.fifo_size - off);
++
++	memcpy_toio(q20apr.tx_fifo + off, src, first);
++	if (n > first)
++		memcpy_toio(q20apr.tx_fifo, (const u8 *)src + first, n - first);
++}
++
++static void q20_apr_fifo_get(u32 off, void *dst, u32 n)
++{
++	u32 first = min(n, q20apr.fifo_size - off);
++
++	memcpy_fromio(dst, q20apr.rx_fifo + off, first);
++	if (n > first)
++		memcpy_fromio((u8 *)dst + first, q20apr.rx_fifo, n - first);
++}
++
++/* ---- state ----------------------------------------------------------------- */
++
++static bool q20_apr_open(void)
++{
++	return q20_apr_rd(&q20apr.sh->ch0.state) == SMD_SS_OPENED &&
++	       (q20_apr_rd(&q20apr.sh->ch1.state) == SMD_SS_OPENED ||
++		q20_apr_rd(&q20apr.sh->ch1.state) == SMD_SS_FLUSHING);
++}
++
++static void q20_apr_log(const char *when)
++{
++	struct q20_apr_shared __iomem *s = q20apr.sh;
++
++	pr_info("%s: cid %u, FIFO %u bytes each way; ours state %u head %u tail %u flags DSR %u CTS %u CD %u HEAD %u TAIL %u STATE %u BLOCKREADINTR %u; DSP's state %u head %u tail %u flags HEAD %u TAIL %u STATE %u BLOCKREADINTR %u; packets out %lu in %lu dropped %lu refused %lu\n",
++		when, q20apr.cid, q20apr.fifo_size,
++		q20_apr_rd(&s->ch0.state), q20_apr_rd(&s->ch0.head), q20_apr_rd(&s->ch0.tail),
++		q20_apr_rdflag(&s->ch0.fDSR), q20_apr_rdflag(&s->ch0.fCTS), q20_apr_rdflag(&s->ch0.fCD),
++		q20_apr_rdflag(&s->ch0.fHEAD), q20_apr_rdflag(&s->ch0.fTAIL), q20_apr_rdflag(&s->ch0.fSTATE),
++		q20_apr_rdflag(&s->ch0.fBLOCKREADINTR),
++		q20_apr_rd(&s->ch1.state), q20_apr_rd(&s->ch1.head), q20_apr_rd(&s->ch1.tail),
++		q20_apr_rdflag(&s->ch1.fHEAD), q20_apr_rdflag(&s->ch1.fTAIL), q20_apr_rdflag(&s->ch1.fSTATE),
++		q20_apr_rdflag(&s->ch1.fBLOCKREADINTR),
++		q20apr.tx_pkts, q20apr.rx_pkts, q20apr.rx_dropped, q20apr.refused);
++}
++
++static void q20_apr_stop(const char *why)
++{
++	q20apr.broken = true;
++	pr_err("%s: the channel is no longer read or written until the next boot\n", why);
++}
++
++/* ---- receiving (interrupt context, with rx_lock) ---------------------------- */
++
++static u32 q20_apr_rx_avail(void)
++{
++	return (q20_apr_rd(&q20apr.sh->ch1.head) - q20_apr_rd(&q20apr.sh->ch1.tail)) &
++		(q20apr.fifo_size - 1);
++}
++
++/* Read n available bytes (dst NULL: discard) and advance the DSP's tail. */
++static void q20_apr_rx_take(void *dst, u32 n)
++{
++	u32 tail = q20_apr_rd(&q20apr.sh->ch1.tail);
++
++	if (dst)
++		q20_apr_fifo_get(tail, dst, n);
++	rmb();
++	q20_apr_wr(&q20apr.sh->ch1.tail, (tail + n) & (q20apr.fifo_size - 1));
++	wmb();
++	q20_apr_wrflag(&q20apr.sh->ch0.fTAIL, 1);
++}
++
++/* Read every complete packet; return the number read. */
++static int q20_apr_rx(void)
++{
++	struct apr_svc_ch_dev *ch = &q20_apr_ch;
++	u32 hdr[Q20_APR_HDR_WORDS];
++	int n = 0;
++
++	if (q20apr.broken)
++		return 0;
++	if (!q20_apr_open()) {
++		q20_apr_log("channel no longer OPENED on both sides");
++		q20_apr_stop("closed by the DSP");
++		return 0;
++	}
++	/* What handle_smd_irq does with the DSP's flags of an open channel. */
++	if (q20_apr_rdflag(&q20apr.sh->ch1.fHEAD))
++		q20_apr_wrflag(&q20apr.sh->ch1.fHEAD, 0);
++	if (q20_apr_rdflag(&q20apr.sh->ch1.fTAIL))
++		q20_apr_wrflag(&q20apr.sh->ch1.fTAIL, 0);
++	if (q20_apr_rdflag(&q20apr.sh->ch1.fSTATE))
++		q20_apr_wrflag(&q20apr.sh->ch1.fSTATE, 0);
++
++	for (;;) {
++		if (!q20apr.rx_left) {
++			if (q20_apr_rx_avail() < sizeof(hdr))
++				break;
++			q20_apr_rx_take(hdr, sizeof(hdr));
++			if (!hdr[0] || hdr[0] > APR_MAX_BUF || hdr[0] >= q20apr.fifo_size) {
++				pr_err("received a packet header with length %u\n", hdr[0]);
++				q20_apr_stop("framing lost");
++				break;
++			}
++			q20apr.rx_left = q20apr.rx_len = hdr[0];
++		}
++		/* APR packets are read whole, as apr_tal.c does (smd_read_avail = the whole packet). */
++		if (q20_apr_rx_avail() < q20apr.rx_left)
++			break;
++		q20_apr_rx_take(q20apr.draining ? NULL : ch->data, q20apr.rx_left);
++		q20apr.rx_left = 0;
++		n++;
++		if (q20apr.draining) {
++			q20apr.rx_dropped++;
++			continue;
++		}
++		q20apr.rx_pkts++;
++		if (ch->func)
++			ch->func(ch->data, q20apr.rx_len, ch->priv);
++	}
++	if (n && !q20_apr_rdflag(&q20apr.sh->ch1.fBLOCKREADINTR))
++		q20_apr_kick();
++	return n;
++}
++
++static irqreturn_t q20_apr_irq(int irq, void *data)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&q20apr.rx_lock, flags);
++	if (q20apr.attached)
++		q20_apr_rx();
++	spin_unlock_irqrestore(&q20apr.rx_lock, flags);
++	return IRQ_HANDLED;
++}
++
++/* ---- sending ------------------------------------------------------------------ */
++
++static bool q20_apr_allowed(const struct apr_hdr *h)
++{
++	if (h->dest_domain != APR_DOMAIN_ADSP)
++		return false;
++	switch (h->dest_svc) {
++	case APR_SVC_ADSP_CORE:
++	case APR_SVC_AFE:
++	case APR_SVC_ASM:
++	case APR_SVC_ADM:
++		return true;
++	default:
++		return false;
++	}
++}
++
++static int q20_apr_tx(const void *data, int len)
++{
++	u32 hdr[Q20_APR_HDR_WORDS] = { len, 0, 0, 0, 0 };
++	u32 head, tail, used;
++	unsigned long flags;
++	int rc = len;
++
++	spin_lock_irqsave(&q20apr.tx_lock, flags);
++	if (!q20apr.attached || q20apr.broken) {
++		rc = -ENETRESET;
++		goto out;
++	}
++	if (!q20_apr_open()) {
++		q20_apr_log("channel no longer OPENED on both sides");
++		q20_apr_stop("closed by the DSP");
++		rc = -ENETRESET;
++		goto out;
++	}
++	head = q20_apr_rd(&q20apr.sh->ch0.head);
++	tail = q20_apr_rd(&q20apr.sh->ch0.tail);
++	if (head >= q20apr.fifo_size || tail >= q20apr.fifo_size) {
++		q20_apr_log("index outside the FIFO");
++		q20_apr_stop("indices damaged");
++		rc = -ENETRESET;
++		goto out;
++	}
++	used = (head - tail) & (q20apr.fifo_size - 1);
++	if (q20apr.fifo_size - 1 - used < sizeof(hdr) + len) {
++		rc = -EAGAIN;
++		goto out;
++	}
++	q20_apr_fifo_put(head, hdr, sizeof(hdr));
++	q20_apr_fifo_put((head + sizeof(hdr)) & (q20apr.fifo_size - 1), data, len);
++	wmb();
++	/* One head update for header and data: the DSP sees whole packets only. */
++	q20_apr_wr(&q20apr.sh->ch0.head, (head + sizeof(hdr) + len) & (q20apr.fifo_size - 1));
++	wmb();
++	q20_apr_wrflag(&q20apr.sh->ch0.fHEAD, 1);
++	q20apr.tx_pkts++;
++	q20_apr_kick();
++out:
++	spin_unlock_irqrestore(&q20apr.tx_lock, flags);
++	return rc;
++}
++
++int apr_tal_write(struct apr_svc_ch_dev *apr_ch, void *data, int len)
++{
++	const struct apr_hdr *h = data;
++	int rc, tries = 0;
++
++	if (apr_ch != &q20_apr_ch || !data || len < (int)sizeof(*h) || len > APR_MAX_BUF)
++		return -EINVAL;
++	if (!q20_apr_allowed(h)) {
++		q20apr.refused++;
++		pr_err_ratelimited("refused a packet for domain %u service %u opcode 0x%08x: only the DSP's CORE, AFE, ASM and ADM services\n",
++				   h->dest_domain, h->dest_svc, h->opcode);
++		return -EPERM;
++	}
++	do {
++		rc = q20_apr_tx(data, len);
++		if (rc == -EAGAIN)
++			udelay(50);
++	} while (rc == -EAGAIN && tries++ < 300);
++	if (rc == -EAGAIN)
++		pr_err("no room in the FIFO for %d bytes after 15 ms\n", len);
++	return rc;
++}
++
++struct apr_svc_ch_dev *apr_tal_open(uint32_t svc, uint32_t dest,
++				    uint32_t dl, apr_svc_cb_fn func, void *priv)
++{
++	struct apr_svc_ch_dev *ch = &q20_apr_ch;
++	unsigned long flags;
++
++	if (svc != APR_CLIENT_AUDIO || dest != APR_DEST_QDSP6 || dl != APR_DL_SMD) {
++		pr_err("refused to open client %u destination %u: only the audio client of the DSP\n",
++		       svc, dest);
++		return NULL;
++	}
++	if (!q20apr.attached || q20apr.broken) {
++		pr_err("not attached to the DSP's channel (q20_audio=dsp or play)\n");
++		return NULL;
++	}
++	mutex_lock(&ch->m_lock);
++	spin_lock_irqsave(&q20apr.rx_lock, flags);
++	ch->func = func;
++	ch->priv = priv;
++	ch->ch = (struct smd_channel *)&q20apr;	/* not an smd.c channel: only marks it open */
++	spin_unlock_irqrestore(&q20apr.rx_lock, flags);
++	mutex_unlock(&ch->m_lock);
++	pr_info("audio client opened on the adopted channel\n");
++	return ch;
++}
++
++/* Closing forgets the callback; the shared channel itself stays OPENED for the DSP. */
++int apr_tal_close(struct apr_svc_ch_dev *apr_ch)
++{
++	unsigned long flags;
++
++	if (apr_ch != &q20_apr_ch || !apr_ch->ch)
++		return -EINVAL;
++	mutex_lock(&apr_ch->m_lock);
++	spin_lock_irqsave(&q20apr.rx_lock, flags);
++	apr_ch->func = NULL;
++	apr_ch->priv = NULL;
++	apr_ch->ch = NULL;
++	spin_unlock_irqrestore(&q20apr.rx_lock, flags);
++	mutex_unlock(&apr_ch->m_lock);
++	return 0;
++}
++
++/* ---- attaching ----------------------------------------------------------------- */
++
++static int __init q20_apr_find(void)
++{
++	struct smd_alloc_elm __iomem *tbl;
++	struct smd_alloc_elm e;
++	unsigned size = 0, i, n;
++	void __iomem *p;
++
++	tbl = (struct smd_alloc_elm __iomem *)smem_get_entry(SMEM_CHANNEL_ALLOC_TBL, &size);
++	if (!tbl || size < sizeof(e)) {
++		pr_err("no channel table in shared memory (item %d, %u bytes)\n",
++		       SMEM_CHANNEL_ALLOC_TBL, size);
++		return -ENODEV;
++	}
++	n = min_t(unsigned, size / sizeof(e), SMD_CHANNELS);
++	for (i = 0; i < n; i++) {
++		memcpy_fromio(&e, &tbl[i], sizeof(e));
++		if (!e.ref_count || strncmp(e.name, Q20_APR_NAME, SMD_MAX_CH_NAME_LEN) ||
++		    SMD_CHANNEL_TYPE(e.type) != SMD_APPS_QDSP)
++			continue;
++		pr_info("channel %s found: entry %u, cid %u, type 0x%08x (edge %u, transfer type %u), ref_count %u\n",
++			Q20_APR_NAME, i, e.cid, e.type, SMD_CHANNEL_TYPE(e.type),
++			SMD_XFER_TYPE(e.type), e.ref_count);
++		/* smd_is_packet(): transfer type 2 is packet; type 0 is packet for cid 1 or > 4. */
++		if (SMD_XFER_TYPE(e.type) == 1 ||
++		    (SMD_XFER_TYPE(e.type) == 0 && !(e.cid > 4 || e.cid == 1))) {
++			pr_err("it is a stream channel, not a packet channel\n");
++			return -EPROTO;
++		}
++		if (e.cid >= SMD_CHANNELS)
++			return -EINVAL;
++		q20apr.cid = e.cid;
++		p = (void __iomem *)smem_get_entry(SMEM_SMD_BASE_ID + e.cid, &size);
++		if (!p || size != ALIGN(sizeof(struct q20_apr_shared), 8)) {
++			pr_err("half-channel item %u: %s, %u bytes\n", SMEM_SMD_BASE_ID + e.cid,
++			       p ? "wrong size" : "absent", size);
++			return -ENODEV;
++		}
++		q20apr.sh = p;
++		p = (void __iomem *)smem_get_entry(SMEM_SMD_FIFO_BASE_ID + e.cid, &size);
++		if (!p || size < 64 || (size & (size - 1))) {
++			pr_err("FIFO item %u: %s, %u bytes\n", SMEM_SMD_FIFO_BASE_ID + e.cid,
++			       p ? "size not a power of two" : "absent", size);
++			return -ENODEV;
++		}
++		q20apr.fifo_size = size / 2;
++		q20apr.tx_fifo = p;
++		q20apr.rx_fifo = (u8 __iomem *)p + size / 2;
++		return 0;
++	}
++	pr_err("no channel %s on the applications-LPASS edge in the table (%u entries)\n",
++	       Q20_APR_NAME, n);
++	return -ENODEV;
++}
++
++/*
++ * Called by board-q20-audio.c (q20_audio=dsp or play), once.  Adopts the
++ * channel as BB10 left it, drops what the DSP wrote for QNX, and tells APR
++ * the DSP is loaded (it was, by BB10: nothing is loaded here).
++ */
++int __init q20_apr_attach(void)
++{
++	struct q20_apr_shared __iomem *s;
++	unsigned long flags;
++	int rc, dropped;
++
++	mutex_init(&q20_apr_ch.m_lock);
++	spin_lock_init(&q20_apr_ch.lock);
++	spin_lock_init(&q20_apr_ch.w_lock);
++	init_waitqueue_head(&q20_apr_ch.wait);
++	init_waitqueue_head(&q20_apr_ch.dest);
++
++	rc = q20_apr_find();
++	if (rc)
++		return rc;
++	s = q20apr.sh;
++	q20_apr_log("as found");
++	if (!q20_apr_open()) {
++		pr_err("the channel is not OPENED on both sides: not adopted, nothing written\n");
++		q20apr.broken = true;
++		return -ENOTCONN;
++	}
++	if (q20_apr_rd(&s->ch0.head) >= q20apr.fifo_size || q20_apr_rd(&s->ch0.tail) >= q20apr.fifo_size ||
++	    q20_apr_rd(&s->ch1.head) >= q20apr.fifo_size || q20_apr_rd(&s->ch1.tail) >= q20apr.fifo_size) {
++		pr_err("an index lies outside the FIFO: not adopted, nothing written\n");
++		q20apr.broken = true;
++		return -EINVAL;
++	}
++
++	spin_lock_irqsave(&q20apr.rx_lock, flags);
++	q20apr.attached = true;
++	q20apr.draining = true;
++	dropped = q20_apr_rx();
++	q20apr.draining = false;
++	spin_unlock_irqrestore(&q20apr.rx_lock, flags);
++	if (q20apr.rx_left)
++		pr_info("a packet of %u bytes from the DSP is incomplete; it will be delivered when complete\n",
++			q20apr.rx_len);
++	if (q20apr.broken)
++		return -EPROTO;
++
++	rc = request_irq(Q20_APR_IRQ, q20_apr_irq, IRQF_TRIGGER_RISING, "q20_apr", &q20apr);
++	if (rc) {
++		pr_err("interrupt %d: %d\n", Q20_APR_IRQ, rc);
++		q20apr.broken = true;
++		return rc;
++	}
++	q20apr.irq_requested = true;
++	apr_set_q6_state(APR_SUBSYS_LOADED);
++	q20_apr_log("adopted");
++	pr_info("adopted: %d stale packet(s) from the DSP dropped; APR may now talk to the DSP's CORE, AFE, ASM and ADM services\n",
++		dropped);
++	return 0;
++}
++
++void q20_apr_status(const char *when)
++{
++	unsigned long flags;
++
++	if (!q20apr.sh)
++		return;
++	spin_lock_irqsave(&q20apr.rx_lock, flags);
++	q20_apr_log(when);
++	spin_unlock_irqrestore(&q20apr.rx_lock, flags);
++}
++
++/*
++ * dsp_debug.c is not built on this board (its device can write the DSP's NMI
++ * register); apr.c and q6core.c still call these two.
++ */
++int dsp_debug_register(dsp_state_cb ptr)
++{
++	return 0;
++}
++
++void q6audio_dsp_not_responding(void)
++{
++	pr_err("the DSP does not answer; this board does not restart it\n");
++}
+diff --git a/arch/arm/mach-msm/qdsp6v2/q6core.c b/arch/arm/mach-msm/qdsp6v2/q6core.c
+index 8be8a9f..99b322b 100644
+--- a/arch/arm/mach-msm/qdsp6v2/q6core.c
++++ b/arch/arm/mach-msm/qdsp6v2/q6core.c
+@@ -228,8 +228,14 @@ uint32_t core_get_adsp_version(void)
+ 		hdr->token = 0;
+ 		hdr->opcode = ADSP_GET_VERSION;
+ 
++#ifdef CONFIG_Q20_AUDIO_PLAY
++		/* Set before sending: the answer can come before apr_send_pkt() returns. */
++		query_adsp_ver = 1;
++		apr_send_pkt(core_handle_q, (uint32_t *)l_buf);
++#else
+ 		apr_send_pkt(core_handle_q, (uint32_t *)l_buf);
+ 		query_adsp_ver = 1;
++#endif
+ 		pr_info("Write_q\n");
+ 		ret = wait_event_timeout(adsp_version_wait,
+ 					(query_adsp_ver == 0),

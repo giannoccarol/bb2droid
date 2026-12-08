@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: no ADSP RPC and no QDSP6 codec devices with
+ the speaker card
+
+The first speaker test kernel stopped 0.78 s into the boot on the phone:
+a NULL dereference in ion_client_create() called by
+fastrpc_device_init() (drivers/char/adsprpc.c).  CONFIG_SND_SOC made
+ARCH_MSM8960 select MSM_AUDIO_QDSP6, which makes MSM_ADSPRPC available
+with "default m", and without module support that is built in.  Its
+initcall creates an ION client at every boot, and during the initcalls
+this board has no ION device (board-q20-gpu.c registers "ion-msm" only
+later, from its delayed chain, and not at all with the GPU off).
+
+- ARCH_MSM8960 no longer selects MSM_AUDIO_QDSP6 on MACH_BB_CLASSIC.
+  Nothing the speaker card needs depends on it (SND_SOC_QDSP6 selects
+  SND_SOC_MSM_QDSP6_INTF itself); ADSP RPC then cannot be enabled.
+- With CONFIG_Q20_AUDIO_PLAY, qdsp6v2/ builds rtac.o (q6adm.c and q6asm.c
+  call it) but not the hardware codec devices (/dev/msm_aac_in,
+  /dev/msm_mp3 and the rest), which take their buffers from ION.
+
+The release configuration has SND_SOC off and is not changed.
+---
+ arch/arm/mach-msm/Kconfig          | 2 +-
+ arch/arm/mach-msm/qdsp6v2/Makefile | 7 +++++++
+ 2 files changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index f12b569..b01209d 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -151,7 +151,7 @@ config ARCH_MSM8960
+ 	select MSM_QDSP6_APR
+ 	select MSM_QDSP6_CODECS
+ 	select MSM_PIL
+-	select MSM_AUDIO_QDSP6 if SND_SOC
++	select MSM_AUDIO_QDSP6 if SND_SOC && !MACH_BB_CLASSIC
+ 	select CPU_HAS_L2_PMU
+ 	select MSM_SPM_V2
+ 	select MSM_L2_SPM
+diff --git a/arch/arm/mach-msm/qdsp6v2/Makefile b/arch/arm/mach-msm/qdsp6v2/Makefile
+index c945697..62ca39f 100644
+--- a/arch/arm/mach-msm/qdsp6v2/Makefile
++++ b/arch/arm/mach-msm/qdsp6v2/Makefile
+@@ -22,10 +22,17 @@ obj-y += audio_acdb.o
+ ifdef CONFIG_ARCH_MSM9615
+ obj-y += rtac.o
+ endif
++ifdef CONFIG_Q20_AUDIO_PLAY
++# BlackBerry Classic: rtac.o only (q6adm.c and q6asm.c call it).  The
++# hardware codec devices (/dev/msm_aac_in, /dev/msm_mp3, ...) are left out:
++# they take their buffers from ION, which this board does not have.
++obj-$(CONFIG_MSM_QDSP6_CODECS) += rtac.o
++else
+ obj-$(CONFIG_MSM_QDSP6_CODECS) += aac_in.o qcelp_in.o evrc_in.o amrnb_in.o audio_utils.o
+ obj-$(CONFIG_MSM_QDSP6_CODECS) += audio_wma.o audio_wmapro.o audio_aac.o audio_multi_aac.o audio_utils_aio.o
+ obj-$(CONFIG_MSM_QDSP6_CODECS) += rtac.o q6audio_v1.o q6audio_v1_aio.o
+ obj-$(CONFIG_MSM_QDSP6_CODECS) += audio_mp3.o audio_amrnb.o audio_amrwb.o audio_amrwbplus.o audio_evrc.o audio_qcelp.o amrwb_in.o
++endif
+ obj-$(CONFIG_MSM_QDSP6V2_CODECS) += aac_in.o qcelp_in.o evrc_in.o amrnb_in.o audio_utils.o
+ obj-$(CONFIG_MSM_QDSP6V2_CODECS) += audio_wma.o audio_wmapro.o audio_aac.o audio_multi_aac.o audio_utils_aio.o
+ obj-$(CONFIG_MSM_QDSP6V2_CODECS) += rtac_v2.o q6audio_v2.o q6audio_v2_aio.o

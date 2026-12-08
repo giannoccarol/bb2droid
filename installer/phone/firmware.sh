@@ -2,9 +2,10 @@
 # Copyright The bb2droid Authors
 # shellcheck shell=ksh
 #
-# BB10's own Wi-Fi and Bluetooth files, for Android. Sent after common.sh to a BB10 root shell:
+# BB10's own Wi-Fi, Bluetooth and GPU files, for Android. Sent after common.sh to a BB10 root shell:
 #	sh -s <operation> <slot>=<sha256>:<size> ...
-# The files are BlackBerry's and Broadcom's and may not be passed on, so they never leave the phone: this script reads
+# The files may not be passed on (the Wi-Fi and Bluetooth files are BlackBerry's and Broadcom's; the GPU microcode has
+# no licence that allows it), so they never leave the phone: this script reads
 # them where BB10 keeps them, checks each against the SHA-256 and size the installer gives (installer/lib/profile.py;
 # a slot may be given more than once, one per known variant) and makes the image of the card's firmware area from
 # those that match, in the stage folder. The card writer (card.sh area) puts that image on the card. What comes back
@@ -17,6 +18,11 @@
 #	           /var/wlan/ (seen on a phone: BB10 keeps links there to the files its Wi-Fi driver loads). Nothing that
 #	           identifies the phone is read to choose it
 #	bt-patch   /lib/firmware/bluetooth/BCM_BCM4334_R044_Nevada.hcd    Bluetooth patch file of the same chip
+#	gpu-pm4p5  /usr/lib/graphics/msm8960/pm4_microcode_a225_v2.fw     Adreno 225 PM4 microcode for MSM8960 chips of
+#	           patch level 5; Android's kernel asks for it as a225p5_pm4.fw, and only when the GPU chip id it is given
+#	           says patch level 5 (the switch board_q20_gpu.chipid; its default, 2.2.0.6, takes the microcode built
+#	           into the kernel). BB10's other microcode files in that folder are not taken
+# The slots are in the order of the area; a new slot goes at the end, so that the files before it keep their offsets.
 #
 # Operations
 #	check      read-only. For each slot: fw-file name=<slot> state=ok|missing|differs|unknown
@@ -40,14 +46,15 @@
 # Android trusts none of it: it checks every file it takes against its own list of values.
 
 FWD=/lib/firmware
-SLOTS="wifi-fw wifi-cal bt-patch"
+GFX=/usr/lib/graphics/msm8960
+SLOTS="wifi-fw wifi-cal bt-patch gpu-pm4p5"
 HEAD_BYTES=4096
 FW_PINS=
 
 # the arguments: <slot>=<sha256>:<size> ...
 fw_pins() {
 	for fp_a in "$@"; do
-		case ${fp_a%%=*} in wifi-fw | wifi-cal | bt-patch) ;; *) fail usage ;; esac
+		case ${fp_a%%=*} in wifi-fw | wifi-cal | bt-patch | gpu-pm4p5) ;; *) fail usage ;; esac
 		fp_v=${fp_a#*=}
 		is_hex64 "${fp_v%%:*}" && is_uint "${fp_v#*:}" || fail usage
 		FW_PINS="$FW_PINS $fp_a "
@@ -75,6 +82,7 @@ fw_source() {
 	case $1 in
 	wifi-fw) print -r - "$FWD/bcm/firmware_bcm4334.bin" ;;
 	bt-patch) print -r - "$FWD/bluetooth/BCM_BCM4334_R044_Nevada.hcd" ;;
+	gpu-pm4p5) print -r - "$GFX/pm4_microcode_a225_v2.fw" ;;
 	wifi-cal) fs_n=$(fw_cal_name); [ -n "$fs_n" ] && print -r - "$FWD/bcm/$fs_n" ;;
 	esac
 }

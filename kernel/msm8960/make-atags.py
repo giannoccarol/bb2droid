@@ -430,6 +430,7 @@ SWITCH_OPTIONS = {
     'q20_sensors': (('Q20_SENSORS',), ('off',)),
     'q20_bt': (('Q20_BT',), ('off',)),
     'q20_audio': (('Q20_AUDIO_PROBE',), ('off',)),
+    'q20_audio_amp': (('Q20_AUDIO_PLAY',), ()),
     'kgsl.perprocess': (('KGSL_PER_PROCESS_PAGE_TABLE',), ('0',)),
 }
 # Switches named by a prefix (module parameters): prefix -> options.
@@ -443,6 +444,8 @@ SWITCH_VALUE_OPTIONS = [
     ('q20_tpad', 'debug', 'Q20_INPUT_LOG', 'the input event log of the test configuration'),
     ('androidboot.q20.data', 'ram', 'Q20_TMPFS_USER_XATTR', 'user.* attributes on tmpfs, without which Android cannot keep /data on tmpfs'),
     ('androidboot.q20.gfx', 'adreno', 'MSM_KGSL', 'the kgsl device the Adreno driver opens'),
+    ('q20_audio', 'dsp', 'Q20_AUDIO_PLAY', 'playback through the audio DSP of the test configuration (adopting its channel)'),
+    ('q20_audio', 'play', 'Q20_AUDIO_PLAY', 'playback through the audio DSP of the test configuration (the speaker card)'),
 ]
 
 
@@ -1325,6 +1328,10 @@ def cmd_selftest(_args):
     ok(len(e) == 1 and 'CONFIG_Q20_AUDIO_PROBE' in e[0], 'q20_audio=probe without CONFIG_Q20_AUDIO_PROBE: %r' % (e,))
     ok(errs_of(b, 'q20_audio=probe,noreset', kernel_cfg=kc('Q20_AUDIO_PROBE')) == [] and
        errs_of(b, 'q20_audio=off', kernel_cfg=kc()) == [], 'q20_audio=probe with the option, q20_audio=off without it')
+    e = errs_of(b, 'q20_audio=play q20_audio_amp=tlmm:57', kernel_cfg=kc('Q20_AUDIO_PROBE'))
+    ok(len(e) == 2 and all('CONFIG_Q20_AUDIO_PLAY' in x for x in e), 'q20_audio=play and q20_audio_amp= without CONFIG_Q20_AUDIO_PLAY: %r' % (e,))
+    ok(errs_of(b, 'q20_audio=dsp q20_audio_amp=pm:18,low', kernel_cfg=kc('Q20_AUDIO_PROBE', 'Q20_AUDIO_PLAY')) == [],
+       'q20_audio=dsp and q20_audio_amp= with CONFIG_Q20_AUDIO_PLAY')
     ok(errs_of(b, 'board_q20_display.flip=4', kernel_cfg=kc()) and errs_of(b, 'kgsl.mmutype=gpummu', kernel_cfg=kc()),
        'module parameters without their driver')
     ok(errs_of(b, 'androidboot.q20.data=ram', kernel_cfg=kc()) and errs_of(b, 'androidboot.q20.data=sd', kernel_cfg=kc()) == [],

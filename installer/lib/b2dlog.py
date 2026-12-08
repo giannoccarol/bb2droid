@@ -64,7 +64,7 @@ GRAMMAR = {
                    'handoff-loader', 'pmem-object', 'tzwdt-state', 'physmem-read', 'boot.bundle',
                    'addon', 'channel', 'rundir', 'appdir', 'app', 'hook', 'sticky',
                    'probe', 'tools', 'firmware', 'card', 'finish', 'begin', 'remove', 'dirs', 'final',
-                   'wifi-fw', 'wifi-cal', 'bt-patch', 'wifi-bt'),
+                   'wifi-fw', 'wifi-cal', 'bt-patch', 'gpu-pm4p5', 'wifi-bt'),
     'node': _words('present', 'absent'),
     'found': _words('0', '1', 'noapp', 'absent', 'file'),
     'record': _words('none', 'placing', 'placed', 'external', 'removed'),

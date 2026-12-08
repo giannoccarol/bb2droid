@@ -12,7 +12,7 @@ removes it again. How to use it: [docs/install.md](../docs/install.md) and
 > flavour), and a second `install` that changed nothing. Not run on a device: a first
 > installation that erases a whole card, `uninstall`, `--with-autostart` on a phone without a
 > hook, `--wipe-android-data`, `--wipe-data`, an interrupted installation, the `standard`
-> flavour, the `wifi-bt` step (the phone's Wi-Fi and Bluetooth files into the card's firmware
+> flavour, the `wifi-bt` step (the phone's Wi-Fi, Bluetooth and GPU files into the card's firmware
 > area) and the stop before the app on a locked phone. Those have been exercised only against a
 > fake phone on a computer (`hosttest/`).
 
@@ -44,7 +44,7 @@ builds nothing.
 | `lib/install.py`, `lib/uninstall.py` | The steps, in order |
 | `lib/card.py` | Writing the card through the phone |
 | `lib/b2dlog.py` | The record lines the phone-side scripts answer in, and the log |
-| `lib/profile.py` | The one supported phone and firmware build, and the sizes and SHA-256 of BB10's Wi-Fi and Bluetooth files |
+| `lib/profile.py` | The one supported phone and firmware build, and the sizes and SHA-256 of BB10's Wi-Fi, Bluetooth and GPU files |
 | `phone/` | Scripts that run in the phone's root shell: `probe.sh` (read-only), `step.sh`, `card.sh`, `firmware.sh`, with `common.sh` in front of each |
 | `sdcard/` | Card layout and write plan (`sdcard.py`), used by `lib/card.py` |
 | `hosttest/` | The fake phone and the tests |
@@ -70,13 +70,16 @@ The phone-side scripts for the boot chooser and the autostart hook are with thos
   as one stream, read back on the phone with `sha256-file -m` (which seeks; `dd skip=` is not
   used because on BB10 it reads from the start of the card), and the partition table goes last.
   On the one phone it was measured on, this took about a second per MiB.
-- **BB10's Wi-Fi and Bluetooth files** (`wifi-bt` step) never pass through the computer:
+- **BB10's Wi-Fi, Bluetooth and GPU files** (`wifi-bt` step) never pass through the computer:
   `phone/firmware.sh` copies them into the stage folder on the phone, checks each copy against
   `lib/profile.py` and makes the image of the card's firmware area (MiB 1 to 3, outside every
   partition; the format is at the top of the script) from those that match. `card.sh area`
   writes that image and reads it back. The computer gets states and hashes only. The Wi-Fi
-  calibration file is the one BB10 links to from `/var/wlan/`. Android checks every file again
-  against its own list before it uses it.
+  calibration file is the one BB10 links to from `/var/wlan/`. The GPU file is the Adreno 225
+  microcode for chips of patch level 5 (`/usr/lib/graphics/msm8960/pm4_microcode_a225_v2.fw`),
+  which the kernel uses only when `board_q20_gpu.chipid` names patch level 5; without it a
+  normal boot is the same. Android checks every file again against its own list before it uses
+  it.
 - **A locked phone**: the stock app installer answers no install job while the phone is locked,
   so the `app` step first reads `isDeviceLocked` of `/pps/services/navigator/state`. When it is
   locked the run stops (exit status 3) before the app, with everything done so far kept; the
@@ -116,7 +119,10 @@ The fake is kept to what was seen on a phone (`hosttest/fakephone.py` lists it, 
   does answer an uninstall then;
 - BB10 keeps links in `/var/wlan/` to the Wi-Fi files it loads; the Wi-Fi and Bluetooth files
   under `/lib/firmware/` are stand-ins with the real names, and the stock image's calibration
-  file of another hardware variant is there too.
+  file of another hardware variant is there too;
+- the GPU microcode under `/usr/lib/graphics/msm8960/` is a stand-in with the real name, next to
+  four other microcode files of the same GPU, which are not taken (the stand-ins all have the
+  same size, so only the name tells them apart).
 
 A test also reads every script that runs in the phone's shell (the installer's, the boot
 chooser's, the developer tools') and fails on a command or an option from that list.

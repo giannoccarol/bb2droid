@@ -42,7 +42,7 @@ the installer placed, `--blank-card`.*
 |---|---|
 | begin | Cancels a start of Android that is in progress and turns the boot chooser off |
 | hook | Removes the autostart hook only if the manifest says the installer placed it and the file still has the recorded SHA-256, together with its log and its start count. Any other hook file is left in place and named in the output |
-| wifi-bt | Overwrites the card's firmware area (MiB 1 to 3, outside every partition), which holds the copies of the phone's own Wi-Fi and Bluetooth files, with zeros: when the manifest says the installer wrote it and the card in the phone is a bb2droid card. If the card is not in the phone, the copies stay on it and the output says so ([below](#clearing-the-cards-firmware-area-by-hand)) |
+| wifi-bt | Overwrites the card's firmware area (MiB 1 to 3, outside every partition), which holds the copies of the phone's own Wi-Fi, Bluetooth and GPU files, with zeros: when the manifest says the installer wrote it and the card in the phone is a bb2droid card. If the card is not in the phone, the copies stay on it and the output says so ([below](#clearing-the-cards-firmware-area-by-hand)) |
 | card | Otherwise left as it is, unless you gave `--blank-card` |
 | sticky | Clears the sticky bit on `/var/rootdata` only if the installer set it |
 | remove | Removes the Boot Chooser app through the stock installer, the app channel, and the boot chooser with its tools (`bb10/boot-chooser/device-remove.sh`) |
@@ -55,7 +55,7 @@ At the end it lists anything of bb2droid that is still on the phone. Output from
 Looking at the phone (read-only) ...
 begin     the chooser is turned off
 hook      no autostart hook was placed by this installer
-wifi-bt   copies of BB10's Wi-Fi and Bluetooth files on the card cleared
+wifi-bt   copies of BB10's Wi-Fi, Bluetooth and GPU files on the card cleared
 card      card otherwise left as it is (Android stays on it; --blank-card clears it)
 sticky    sticky bit on /var/rootdata cleared
 remove    boot chooser, tools and app removed
@@ -107,7 +107,7 @@ or the modem calibration data.
 | `/var/rootdata/bb2droid-autostart-hook.count` | The autostart hook's start count (its boot-loop failsafe); written by the hook, deleted by the boot chooser after a healthy start | together with the hook |
 | Sticky bit on `/var/rootdata` | A stock phone has this folder world-writable without it; the boot chooser requires it | only if the installer set it |
 | microSD card | Repartitioned: a small FAT partition for BB10, then system, vendor and user data | only with `--blank-card` |
-| MiB 1 to 3 of the microSD card, outside its partitions | The firmware area: copies of the phone's own BB10 Wi-Fi firmware, Wi-Fi calibration file and Bluetooth patch file, made on the phone for Android | yes (overwritten with zeros) when the card is in the phone |
+| MiB 1 to 3 of the microSD card, outside its partitions | The firmware area: copies of the phone's own BB10 Wi-Fi firmware, Wi-Fi calibration file, Bluetooth patch file and GPU microcode for chips of patch level 5 ([install.md](install.md#the-gpu-microcode)), made on the phone for Android | yes (overwritten with zeros) when the card is in the phone |
 | The chooser's app service | A root process (`boot-chooser.sh serve`) that waits for requests of the app; started at every start of BB10 and at the end of an installation | yes: stopped during removal |
 
 Developer tools from `tools/` leave their own traces if you used them. `uninstall` does not
@@ -174,8 +174,8 @@ BlackBerry World's service has been started.
 *Not yet run on a device.*
 
 When `uninstall` ran without the card in the phone, the card's firmware area still holds the
-copies of the phone's Wi-Fi and Bluetooth files. Formatting the card does not remove them, because
-they lie outside every partition. With the card back in the phone, as root on the phone:
+copies of the phone's Wi-Fi, Bluetooth and GPU files. Formatting the card does not remove them,
+because they lie outside every partition. With the card back in the phone, as root on the phone:
 
 ```sh
 dd if=/dev/zero of=/dev/emmc/sd0 bs=1048576 seek=1 count=3

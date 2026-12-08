@@ -41,8 +41,12 @@ vendor/lib/libC2D2.so|71a8f0e398fd77ef86477a2a764f116dc166f9801420d8c120c876fc6d
 vendor/lib/libc2d2_z180.so|746fefabf7a22c36ce0ddab952358718fd8c260d33deced8218d9c025a4a52e0
 
 # GPU microcode. The kernel's kgsl driver asks for it with request_firmware (the A225
-# entry of adreno_gpulist). The kernel build of this project embeds these files in the
-# kernel image; the Android images do not carry them.
+# entries of adreno_gpulist, chosen by chip id). The kernel build of this project embeds
+# a225_pm4.fw and a225_pfp.fw in the kernel image (its own copies, local/gpu-firmware).
+# a225p5_pm4.fw has no licence that allows passing it on and is never built in: the phone's
+# own BB10 copy comes from the card's firmware area. A dev image built with
+# Q20_FIRMWARE_IN_IMAGE=true carries this copy in /vendor/firmware (gfx-sw.mk); no other
+# image carries microcode.
 etc/firmware/a225_pm4.fw|b35674bf10c0e4235b8642e4bf995aa05758b349872c174123dab6ad0635c4c7
 etc/firmware/a225_pfp.fw|a3f169a7c873c8895d4bf0d4cc0ef3f3a83e33bd1b5a0e26eed67cde187f491c
 etc/firmware/a225p5_pm4.fw|096a8abaf484e74a4f084d3cdd396cc2809d7f89cee3f25645a629a845ea37cf

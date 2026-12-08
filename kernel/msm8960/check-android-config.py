@@ -17,8 +17,9 @@ It checks three things.
      Features that have no configuration symbol (system call backports and the like) are checked
      through their symbols in System.map.
   B. Are the forbidden items off: eMMC (SDCC1), code that writes to IMEM (download mode cookie, dump
-     table), the PM8921 charger, PMIC core and regulators, and what enabling USB could drag in (host
-     mode, the CXO vote that calls the RPM).
+     table), the PM8921 charger, PMIC core and regulators, what enabling USB could drag in (host
+     mode, the CXO vote that calls the RPM), and the GPU microcode a225p5_pm4.fw built in (no licence
+     allows passing it on).
      The MMC core and the SDCC host driver themselves are not forbidden (Wi-Fi uses SDCC4, the microSD
      slot SDCC3). Only SDCC1 is forbidden: CONFIG_MMC_MSM_SDC1_SUPPORT must be off, and the only SD
      controller devices must be the board's q20_sdc4_device and q20_sdc3_device. That no resource
@@ -246,8 +247,9 @@ FORBIDDEN_CFG = [
     ('USB_MSM_ACA', ''),
     ('USB_OTG', 'OTG role switching'),
     ('KEXEC', ''),
-    ('SND_SOC', 'no ASoC sound card: making sound through the codec is not approved yet (the test configuration only finds the codec, '
-                'CONFIG_Q20_AUDIO_PROBE)'),
+    ('SND_SOC_VOICE', 'q6voice.c: voice paths through the audio DSP and the modem'),
+    ('SND_SOC_MSM8960', 'the Sony machine driver (PMIC GPIO amplifiers, headset detection, AUX PCM GPIOs) does not fit the Classic'),
+    ('MSM_PIL_QDSP6V4', 'loading audio DSP firmware: the DSP is the one BB10 loaded'),
 ]
 # ---------------------------------------------------------------- C. Test aids
 # (name, value in q20_android_defconfig, value in q20_android_test_defconfig, reason)
@@ -262,6 +264,11 @@ TEST_AIDS = [
                                   'SLIMbus core clock, the PLL4 vote, the SLIMbus manager and PM GPIO 34'),
     ('SLIMBUS', 'n', 'y', 'the SLIMbus core, for CONFIG_Q20_AUDIO_PROBE only'),
     ('WCD9310_CODEC', 'n', 'y', 'the wcd9xxx codec core driver, for CONFIG_Q20_AUDIO_PROBE only'),
+    ('SND_SOC', 'n', 'y', 'ASoC, for the speaker card of CONFIG_Q20_AUDIO_PLAY only (no ASoC sound card in the release configuration)'),
+    ('Q20_AUDIO_PLAY', 'n', 'y', 'playback through the audio DSP BB10 left running (q20_audio=dsp or play): writes the shared-memory channel '
+                                 'apr_audio_svc and the APCS IPC bit 15, the codec OSR clock branch, the codec through the sound card; '
+                                 'the speaker amplifier only through its own switch, which refuses until its pin is given'),
+    ('SND_SOC_Q20_CLASSIC', 'n', 'y', 'the speaker card of CONFIG_Q20_AUDIO_PLAY'),
     ('BCMDHD_FW_PATH', '"/mnt/vendor/q20-firmware/bcmdhd_sta.bin"', '"/vendor/etc/wifi/bcmdhd_sta.bin"',
      'default Wi-Fi firmware path, the same as WIFI_DRIVER_FW_PATH_STA in the device tree: the tmpfs that '
      '"q20-boot.sh firmware-import" fills with the checked files from the card. The test configuration keeps the '
@@ -279,6 +286,10 @@ FORBIDDEN_SYM = [
      r'|pm8xxx_vreg_.*|pm8xxx_irq_.*|pm8xxx_debug_.*)$', 'PM8921 charger, PMIC core, regulators, GPIO'),
     (r'^(bcmsdh_enable_hw_oob_intr)$', 'bcmdhd hardware OOB path (-DHW_OOB)'),
     (r'^(ehci_msm_.*|msm_hsic_.*)$', 'USB host drivers'),
+    (r'^_fw_a225p5_pm4_fw_bin$', 'a225p5_pm4.fw built in: no licence allows passing it on (kgsl asks the file system for it '
+                                 'when the chip id says patch level 5)'),
+    (r'^(voc_start_voice_call|voice_apr_register|dsp_open|dsp_write|apr_smd_probe|apr_tal_notify)$',
+     'q6voice.c (voice), dsp_debug.c (writes the DSP\'s NMI) or apr_tal.c (sets up smd.c channels, the modem\'s included)'),
 ]
 
 

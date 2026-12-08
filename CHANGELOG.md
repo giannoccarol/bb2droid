@@ -25,9 +25,10 @@ are in UTC.
   autostart hook is placed only on request (`--with-autostart`). `--wipe-android-data` erases
   the Android user data and keeps the rest of the card. A host test runs both against a fake
   phone that has only the commands and objects of a real one.
-  - Step `wifi-bt`: on the phone, copies BB10's own Wi-Fi firmware, Wi-Fi calibration file and
-    Bluetooth patch file into a firmware area of the card (MiB 1 to 3, outside every
-    partition), after checking them against pinned SHA-256 values and sizes. `uninstall`
+  - Step `wifi-bt`: on the phone, copies BB10's own Wi-Fi firmware, Wi-Fi calibration file,
+    Bluetooth patch file and GPU microcode for chips of patch level 5 into a firmware area of
+    the card (MiB 1 to 3, outside every partition), after checking them against pinned SHA-256
+    values and sizes. `uninstall`
     overwrites the area with zeros. Not yet run on a phone.
   - The app step stops with a message when the phone is locked; the next `install` continues
     from there.
@@ -101,6 +102,17 @@ are in UTC.
   `/vendor/etc/q20-firmware.txt` and places them in a read-only tmpfs; the release kernel's
   Wi-Fi driver looks there by default (patch 0068). `Q20_FIRMWARE_IN_IMAGE=true` still puts the
   files into a `dev` vendor image. Not yet run on a phone.
+- No kernel builds in the GPU microcode `a225p5_pm4.fw` any more, for which no licence to
+  redistribute is known (patches 0071, 0072). The Classic's GPU, given chip id 2.2.0.6, runs
+  `a225_pm4.fw` and `a225_pfp.fw`, which stay built in. With the chip id set to patch level 5
+  the kernel asks the file system for `a225p5_pm4.fw`: the installer copies BB10's own copy into
+  the card's firmware area, Android checks it and ueventd serves it from
+  `/mnt/vendor/q20-firmware`. `check-image.py`, `check-android-config.py` and the `standard`
+  flavour refuse a kernel that has it; `standard` images must not carry it. Not yet run on a
+  phone.
+- A GPU microcode file that cannot be read fails the open of `/dev/kgsl-3d0` instead of
+  stopping the kernel (patch 0070), and a successful read logs the names, sizes and versions of
+  the microcode. Not yet run on a phone.
 
 ### Removed
 

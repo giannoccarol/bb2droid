@@ -353,12 +353,19 @@ on post-fs && property:ro.boot.q20.pwrkey=sleep
     mount none /vendor/etc/q20/pmic8xxx_pwrkey.sleep.kl /vendor/usr/keylayout/pmic8xxx_pwrkey.kl bind
 
 on post-fs
-    # Wi-Fi and Bluetooth firmware of the user's own phone. No image carries the files: the installer
-    # copies them on the phone into the card's firmware area (MiB 1 to 3, outside every partition).
-    # "q20-boot.sh firmware-import" checks each against /vendor/etc/q20-firmware.txt and puts only
-    # those that match into this tmpfs, which is then made read-only. Nothing of them is kept in /data.
-    # Before /data and before any HAL starts. A missing or wrong file leaves Wi-Fi off and Bluetooth on
-    # the chip's ROM firmware; vendor.q20.firmware.* say which. userdebug only (su domain).
+    # Wi-Fi and Bluetooth firmware, and GPU microcode, of the user's own phone. No image carries the
+    # files: the installer copies them on the phone into the card's firmware area (MiB 1 to 3, outside
+    # every partition). "q20-boot.sh firmware-import" checks each against /vendor/etc/q20-firmware.txt
+    # and puts only those that match into this tmpfs, which is then made read-only. Nothing of them is
+    # kept in /data. Before /data and before any HAL starts. A missing or wrong file leaves Wi-Fi off
+    # and Bluetooth on the chip's ROM firmware; vendor.q20.firmware.* say which. userdebug only (su
+    # domain).
+    # GPU: ueventd serves this folder to the kernel (firmware_directories in ueventd.classic.rc). kgsl
+    # asks for microcode at the first open of /dev/kgsl-3d0, and every opener starts after this action
+    # has finished (exec waits): q20-gltest at early-boot, the composer, allocator and surfaceflinger at
+    # boot, zygote's driver preload after zygote-start; /dev/kgsl-3d0 itself appears only about 8 s
+    # after the kernel started (board_q20_gpu.delay_ms). The files the Classic's chip id selects are
+    # built into the kernel; only a225p5_pm4.fw (chip id of patch level 5) can come from here.
     mkdir /mnt/vendor/q20-firmware 0755 root root
     mount tmpfs tmpfs /mnt/vendor/q20-firmware nosuid nodev noexec mode=0755,uid=0,gid=0,size=8m,context=u:object_r:firmware_file:s0
     exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh firmware-import

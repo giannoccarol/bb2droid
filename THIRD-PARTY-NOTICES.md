@@ -25,7 +25,7 @@ The entries are grouped by the furthest place a component reaches:
 
 Three entries have **no licence that permits redistribution, or none that could be found**.
 Their headings say **no redistribution licence**: the Adreno user-space driver
-(D1), the microcode file `a225p5_pm4.fw` (D2), and AutoRoot (F3).
+(D1), AutoRoot (F3), and the microcode file `a225p5_pm4.fw` (F5).
 
 ## The rest of a LineageOS image
 
@@ -656,19 +656,19 @@ there, not because the LineageOS build does. None of them is committed to this r
 
 These files remain the property of their vendors. bb2droid grants no right to them.
 
-### D2. Adreno 225 GPU microcode (one file with no redistribution licence)
+### D2. Adreno 225 GPU microcode
 
-- **Purpose here:** loaded into the GPU by the kernel's graphics driver. The kernel
-  configuration used for the phone builds the three files into the kernel image.
+- **Purpose here:** loaded into the GPU by the kernel's graphics driver (kgsl) at the first
+  open of `/dev/kgsl-3d0`. The Classic's chip id (2.2.0.6) selects these two files; both
+  Android kernel configurations build them into the kernel image.
 - **Upstream and licence, per file:**
 
   | File | sha256 | Source | Licence |
   |---|---|---|---|
   | `a225_pm4.fw` | `b35674bf10c0e4235b8642e4bf995aa05758b349872c174123dab6ad0635c4c7` | identical to `qcom/a225_pm4.fw` of linux-firmware (<https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git>) | `LicenseRef-LICENSE.qcom` (`WHENCE`: "Licence: Redistributable. See LICENSE.qcom and NOTICE.qcom for details") |
   | `a225_pfp.fw` | `a3f169a7c873c8895d4bf0d4cc0ef3f3a83e33bd1b5a0e26eed67cde187f491c` | identical to `qcom/a225_pfp.fw` of linux-firmware | the same |
-  | `a225p5_pm4.fw` | `096a8abaf484e74a4f084d3cdd396cc2809d7f89cee3f25645a629a845ea37cf` | **not in linux-firmware**; it comes with the driver package in D1 | **none found; no licence that permits redistribution is known** |
 
-- **Required notice:** for the first two files, the complete texts of
+- **Required notice:** the complete texts of
   [`LICENSES/LICENSE.qcom`](LICENSES/LICENSE.qcom) and
   [`LICENSES/NOTICE.qcom`](LICENSES/NOTICE.qcom), which must accompany the binaries. From
   `LICENSE.qcom`, clause 1.2:
@@ -684,7 +684,9 @@ These files remain the property of their vendors. bb2droid grants no right to th
 
 - **Modified by bb2droid:** no.
 - **Where it ends up:** supplied to the build from `local/gpu-firmware`; inside the kernel
-  image of a release.
+  image of a release, which `tools/release/assemble.py` accompanies with both licence texts.
+  A third microcode file, `a225p5_pm4.fw`, which has no licence that permits redistribution,
+  is not built into any kernel and is in no release: see F5.
 
 These files remain under their original terms.
 
@@ -827,3 +829,28 @@ that are already on the user's own phone.
 ### F4. Google apps
 
 See C5. Never distributed by bb2droid.
+
+### F5. Adreno 225 GPU microcode for patch level 5 (no redistribution licence)
+
+| File on the phone (BlackBerry 10 OS 10.3.3) | Used as | What it is |
+|---|---|---|
+| `/usr/lib/graphics/msm8960/pm4_microcode_a225_v2.fw` | `a225p5_pm4.fw`, in `/mnt/vendor/q20-firmware` | PM4 microcode of the Adreno 225 for chips of patch level 5 (MSM8960 v2) |
+
+- **Purpose here:** the kernel's GPU driver asks for `a225p5_pm4.fw` instead of
+  `a225_pm4.fw` (D2) when the chip id it is given says patch level 5. The Classic's kernel
+  gives it 2.2.0.6, so a normal boot does not use this file; it is there for a chip id set
+  to patch level 5 (`board_q20_gpu.chipid`, a test aid).
+- **Upstream:** the same bytes (sha256
+  `096a8abaf484e74a4f084d3cdd396cc2809d7f89cee3f25645a629a845ea37cf`, 9220 bytes) as the
+  `etc/firmware/a225p5_pm4.fw` of vendor Adreno 2xx driver packages, among them the one of
+  D1; not in linux-firmware.
+- **Rights holder:** Qualcomm. **Licence:** none found; no licence that permits
+  redistribution is known.
+- **Modified by bb2droid:** no.
+- **Where it ends up:** not distributed; taken from the user's device. The installer copies
+  BB10's own file, on the phone, into the card's firmware area; Android checks it against
+  `/vendor/etc/q20-firmware.txt` at boot and puts it into a read-only tmpfs that ueventd
+  serves to the kernel. The repository holds only its name, size and sha256
+  (`devices/classic/android/device/wifi/q20-firmware.txt`). A `dev` image built with
+  `Q20_FIRMWARE_IN_IMAGE=true` carries the copy from D1's package in `/vendor/firmware`; such
+  an image must not be published, and the `standard` flavour refuses it.

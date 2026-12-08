@@ -199,6 +199,13 @@ if grep -q '^CONFIG_EXTRA_FIRMWARE_DIR="/src/q20-gpu-fw"$' "$O/.config"; then
         exit 1
     fi
     mkdir -p "$F"
+    # A file left there by an earlier build that gpu-fw.sha256 no longer lists (a225p5_pm4.fw)
+    # is removed: a configuration that names it then fails to build instead of taking an
+    # unchecked copy.
+    for f in "$F"/*; do
+        [ -f "$f" ] || continue
+        grep -q "^[0-9a-f]\{64\}  ${f##*/}\$" /tool/gpu-fw.sha256 || rm -f "$f"
+    done
     while read -r sum name; do
         if [ ! -f "/gpufw/$name" ]; then
             echo "!! $DEFCONFIG needs $name, which is not in $GPUFW_SHOWN (see README.md, \"GPU microcode\")." >&2

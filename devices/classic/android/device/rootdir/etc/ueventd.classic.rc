@@ -18,6 +18,20 @@
 # not have yet.
 #
 
+# Firmware the kernel asks for (request_firmware) and does not have built in. ueventd tries the folders
+# of /system/etc/ueventd.rc first (/etc/firmware/, /odm/firmware/, /vendor/firmware/, /firmware/image/),
+# then this one: the lines of an imported file are added after those of the file that imports it
+# (system/core/init/import_parser.cpp, ueventd_parser.cpp). The folder name must end in "/"
+# (firmware_handler.cpp joins folder and file name as they are).
+# /mnt/vendor/q20-firmware is the read-only tmpfs that "q20-boot.sh firmware-import" fills at post-fs
+# with the files of the card's firmware area that match /vendor/etc/q20-firmware.txt. Of the GPU
+# microcode only a225p5_pm4.fw comes from here, when the GPU's chip id says patch level 5
+# (board_q20_gpu.chipid); a225_pm4.fw and a225_pfp.fw are built into the kernel. kgsl asks at the
+# first open of /dev/kgsl-3d0, after post-fs (early-boot or later). While /dev/.booting exists (until
+# init's firmware_mounts_complete, after zygote-start) ueventd retries a missing file every 100 ms;
+# after that it answers at once that there is none, and that open fails.
+firmware_directories /mnt/vendor/q20-firmware/
+
 # Graphics
 /dev/kgsl-3d0             0666   system     system
 /dev/kgsl-2d0             0666   root       root

@@ -183,9 +183,13 @@ def card_differences(root, folder, flavour='standard'):
     return wrong
 
 
-SLOTS = ('wifi-fw', 'wifi-cal', 'bt-patch')
+SLOTS = ('wifi-fw', 'wifi-cal', 'bt-patch', 'gpu-pm4p5')
 SLOT_PATHS = {'wifi-fw': 'lib/firmware/bcm/firmware_bcm4334.bin', 'wifi-cal': fakephone.CAL,
-              'bt-patch': 'lib/firmware/bluetooth/BCM_BCM4334_R044_Nevada.hcd'}
+              'bt-patch': 'lib/firmware/bluetooth/BCM_BCM4334_R044_Nevada.hcd',
+              'gpu-pm4p5': fakephone.GPU + 'pm4_microcode_a225_v2.fw'}
+# the note when the GPU microcode is not copied, after "<what> <state>, so it was not copied."
+GPU_NOTE = ('This has no effect on this phone\'s GPU unless the kernel switch board_q20_gpu.chipid is changed from '
+            'its default to give patch level 5.')
 
 
 def radio(*slots, cal='classicrow_7'):
@@ -532,9 +536,9 @@ class Uninstall(Case):
         status, output = phone.run('uninstall')
         self.assertEqual(status, 0, output)
         self.assertIn('Nothing of bb2droid is left on the phone', output)
-        self.assertIn("copies of BB10's Wi-Fi and Bluetooth files on the card cleared", output)
+        self.assertIn("copies of BB10's Wi-Fi, Bluetooth and GPU files on the card cleared", output)
         self.assertSame(W['fresh-state'], phone.state(card=False), 'phone after uninstall')
-        # the card is left as it is, apart from the copies of the phone's Wi-Fi and Bluetooth files
+        # the card is left as it is, apart from the copies of the phone's Wi-Fi, Bluetooth and GPU files
         self.assertNotEqual(card, phone.state()['dev/emmc/sd0'])
         self.assertEqual(card_differences(phone.root, W['release']), [], 'the partitions are left as they are')
         self.assertIsNone(read_area(phone.root))
@@ -733,7 +737,7 @@ class Hook(Case):
 
 
 class RadioFiles(Case):
-    """BB10's own Wi-Fi and Bluetooth files: checked and copied on the phone into the card's firmware area."""
+    """BB10's own Wi-Fi, Bluetooth and GPU files: checked and copied on the phone into the card's firmware area."""
     ALL = radio(*SLOTS)
 
     def installed(self, change=None, *arguments, env=None):
@@ -788,12 +792,14 @@ class RadioFiles(Case):
             for piece in (data[:64], data[middle:middle + 64], data[-64:]):
                 self.assertNotIn(piece, answers, path)
                 self.assertNotIn(piece, here, path)
-        self.assertFalse(any('/lib/firmware' in call for call in phone.calls()), 'no command names a file of BB10')
+        self.assertFalse(any('/lib/firmware' in call or '/usr/lib/graphics' in call for call in phone.calls()),
+                         'no command names a file of BB10')
         self.assertFalse(os.path.exists(phone.path(ADDON + '/stage')), 'the copies on the phone are gone')
 
     def test_missing_file(self):
         cases = (('bt-patch', 'Bluetooth in Android runs without its patch file'),
-                 ('wifi-fw', 'Wi-Fi will not work in Android'), ('wifi-cal', 'Wi-Fi will not work in Android'))
+                 ('wifi-fw', 'Wi-Fi will not work in Android'), ('wifi-cal', 'Wi-Fi will not work in Android'),
+                 ('gpu-pm4p5', GPU_NOTE))
 
         def check(case):
             slot, text = case
@@ -828,7 +834,7 @@ class RadioFiles(Case):
         phone, output = self.installed(lambda phone: self.link(phone, 'classicna_7'))
         self.assertIn('fw-file name=wifi-cal state=differs', '\n'.join(phone.logs()))
         self.assertIn('another hardware variant', output)
-        self.assertEqual(read_area(phone.root), radio('wifi-fw', 'bt-patch'))
+        self.assertEqual(read_area(phone.root), radio('wifi-fw', 'bt-patch', 'gpu-pm4p5'))
         # once the installer knows that variant, its file is the one copied, not the one every phone carries
         known = {'B2D_TEST_CAL_VARIANTS': 'classicrow_7,classicna_7'}
         status, output = phone.install(stdin='', env=known)
@@ -850,14 +856,108 @@ class RadioFiles(Case):
                 self.assertIn('fw-file name=wifi-cal state=%s' % state, '\n'.join(phone.logs()))
                 if state == 'unknown':
                     self.assertIn('could not be chosen', output)
-                    self.assertEqual(read_area(phone.root), radio('wifi-fw', 'bt-patch'))
+                    self.assertEqual(read_area(phone.root), radio('wifi-fw', 'bt-patch', 'gpu-pm4p5'))
                 else:
                     self.assertEqual(read_area(phone.root), self.ALL)
 
     def test_no_file_at_all(self):
-        phone, output = self.installed(lambda phone: shutil.rmtree(phone.path('lib/firmware')))
+        def none(phone):
+            shutil.rmtree(phone.path('lib/firmware'))
+            shutil.rmtree(phone.path(fakephone.GPU))
+        phone, output = self.installed(none)
         self.assertEqual(read_area(phone.root), {})
-        self.assertEqual(output.count('is not on the phone'), 3, output)
+        self.assertEqual(output.count('is not on the phone'), 4, output)
+
+    def test_the_gpu_microcode_is_the_fourth_file(self):
+        # A slot added at the end: the three files before it keep their offsets, and the file taken is the one of
+        # its path, not one of the other microcode files of the same size next to it.
+        with open(os.path.join(W['installed'], 'dev/emmc/sd0'), 'rb') as card:
+            card.seek(MIB)
+            header = card.read(4096).partition(b'end\n')[0].decode('ascii').splitlines()
+        self.assertEqual(header[0], 'bb2droid-firmware-area 1')
+        offset, lines = 4096, []
+        for slot in SLOTS:
+            data = self.ALL[slot]
+            lines.append('%s %d %d %s' % (slot, offset, len(data), hashlib.sha256(data).hexdigest()))
+            offset += (len(data) + 4095) // 4096 * 4096
+        self.assertEqual(header[1:], lines)
+        self.assertEqual(header[4].split()[0], 'gpu-pm4p5', 'the fourth file')
+        files = fakephone.radio_files()
+        gpu = read_area(W['installed'])['gpu-pm4p5']
+        self.assertEqual(gpu, files[SLOT_PATHS['gpu-pm4p5']])
+        others = [path for path, slot in fakephone.RADIO_PATHS.items() if path.startswith(fakephone.GPU) and not slot]
+        self.assertEqual(len(others), 4)
+        for path in others:
+            self.assertEqual(len(files[path]), len(gpu), path)
+            self.assertNotEqual(files[path], gpu, path)
+
+    def test_gpu_microcode_missing_or_different(self):
+        def gone(phone):
+            os.unlink(phone.path(SLOT_PATHS['gpu-pm4p5']))
+
+        def flip(phone):
+            data = bytearray(phone.read(SLOT_PATHS['gpu-pm4p5']))
+            data[4000] ^= 1
+            phone.write(SLOT_PATHS['gpu-pm4p5'], bytes(data))
+
+        def other(phone):
+            # another microcode file of the same GPU in its place
+            phone.write(SLOT_PATHS['gpu-pm4p5'], phone.read(fakephone.GPU + 'pm4_microcode_a225.fw'))
+
+        cases = ((gone, 'missing', 'is not on the phone'),
+                 (flip, 'differs', 'on the phone is not the one of BB10 10.3.3.3216 that the installer knows'),
+                 (other, 'differs', 'on the phone is not the one of BB10 10.3.3.3216 that the installer knows'))
+
+        def check(case):
+            change, state, said = case
+            phone, output = self.installed(change)
+            note = ('- The GPU microcode for Adreno 225 chips of patch level 5 '
+                    '(/usr/lib/graphics/msm8960/pm4_microcode_a225_v2.fw) %s, so it was not copied. %s'
+                    % (said, GPU_NOTE))
+            self.assertIn(note + '\n', output)
+            self.assertEqual(output.count('GPU microcode'), 1, output)
+            self.assertNotIn('Wi-Fi will not work', output)
+            self.assertNotIn('Bluetooth in Android runs without', output)
+            self.assertNotIn("BB10's own firmware files were copied", output, 'not all of them were')
+            self.assertIn('wifi-bt   done', output)
+            log = '\n'.join(phone.logs())
+            self.assertIn('fw-file name=gpu-pm4p5 state=%s' % state, log)
+            for slot in SLOTS[:3]:
+                self.assertIn('fw-file name=%s state=ok' % slot, log)
+            self.assertIn('step name=wifi-bt result=done', log)
+            self.assertEqual(read_area(phone.root), radio(*SLOTS[:3]), 'the other three are written')
+            headers = []
+            for root in (phone.root, W['installed']):
+                with open(os.path.join(root, 'dev/emmc/sd0'), 'rb') as card:
+                    card.seek(MIB)
+                    headers.append(card.read(4096).rstrip(b'\0').decode('ascii').splitlines())
+            self.assertEqual(headers[0], headers[1][:4] + ['end'],
+                             'the other three in the places they have with all four')
+            self.assertRegex(phone.manifest(), r'(?m)^firmware - state=written ')
+            # a second run with the file still not right changes nothing and says so again
+            status, again = phone.install(stdin='')
+            self.assertEqual(status, 0, again)
+            self.assertIn('Nothing to do', again)
+            self.assertIn(note + '\n', again)
+        self.each(cases, check, lambda case: case[0].__name__)
+
+    def test_pins_of_unknown_slots_are_refused(self):
+        # firmware.sh takes pins for its four slots only; anything else ends the script before it reads a file
+        phone = self.phone('installed')
+        script = Sources('text').text('phone/common.sh') + Sources('text').text('phone/firmware.sh')
+        good = ['%s=%s:%d' % (slot, sha256, size) for slot, entries in fakephone.radio_profile().items()
+                for _variant, size, sha256 in entries]
+        status, output, _errors = phone.shell('sh -s check ' + ' '.join(good), script.encode())
+        self.assertEqual(status, 0, output)
+        for slot in SLOTS:
+            self.assertIn('B2D fw-file name=%s state=ok\n' % slot, output)
+        self.assertIn('B2D fw-check result=ok ', output)
+        pin = good[-1].partition('=')[2]
+        for wrong in ('gpu-pm4p6=' + pin, 'gpu=' + pin, 'gpu-pm4p5x=' + pin, 'GPU-PM4P5=' + pin, 'pm4p5=' + pin,
+                      'gpu-pm4p5=' + pin[:-1] + 'x', 'gpu-pm4p5=' + pin.partition(':')[0]):
+            for pins in ([wrong], good + [wrong]):
+                status, output, _errors = phone.shell('sh -s check ' + ' '.join(pins), script.encode())
+                self.assertEqual((status, output), (1, 'B2D fw-check result=fail why=usage\n'), wrong)
 
     def test_an_update_leaves_the_area(self):
         phone = self.phone('installed')
@@ -906,7 +1006,8 @@ class RadioFiles(Case):
             phone.write(ADDON + '/manifest', manifest.replace('firmware - state=written', 'firmware - state=writing')
                         .encode(), 0o600)
 
-        for change, expected in ((gone, radio('wifi-fw', 'wifi-cal')), (damaged, self.ALL), (interrupted, self.ALL)):
+        for change, expected in ((gone, radio('wifi-fw', 'wifi-cal', 'gpu-pm4p5')), (damaged, self.ALL),
+                                 (interrupted, self.ALL)):
             with self.subTest(change=change.__name__):
                 phone = self.phone('installed')
                 change(phone)
@@ -942,24 +1043,33 @@ class RadioFiles(Case):
                 change(phone)
                 status, output = phone.run('uninstall')
                 self.assertEqual(status, 0, output)
-                self.assertIn('WI-FI AND BLUETOOTH FILES LEFT ON THE CARD: ' + text, output)
+                self.assertIn('WI-FI, BLUETOOTH AND GPU FILES LEFT ON THE CARD: ' + text, output)
                 self.assertIn('Nothing of bb2droid is left on the phone', output)
                 self.assertSame(W['fresh-state'], phone.state(card=False), 'phone after uninstall')
                 if change is other_card:
                     self.assertEqual(read_area(phone.root), self.ALL, 'a card that is not ours is not written')
 
     def test_the_lists_agree(self):
-        """The profile's values are those of the stock paths (stage-wifi-firmware.sh) and of the device tree."""
+        """The profile's values are those of the stock paths (stage-wifi-firmware.sh, which knows the Wi-Fi and
+        Bluetooth files) and of the device tree (all of them)."""
         sources = Sources('text')
         stage = sources.text('../tools/wifi-diagnostics/stage-wifi-firmware.sh')
         script = sources.text('phone/firmware.sh')
+        self.assertEqual(tuple(profile.RADIO), SLOTS)
+        self.assertEqual(profile.RADIO_SLOTS, SLOTS)
+        self.assertIn('\nSLOTS="%s"\n' % ' '.join(SLOTS), script)
         for slot, entries in profile.RADIO.items():
             self.assertIn(slot, SLOTS)
             for variant, size, sha256 in entries:
                 path = SLOT_PATHS[slot] % variant if slot == 'wifi-cal' else SLOT_PATHS[slot]
-                self.assertIn('\n%s|%s|' % (path, sha256), stage, slot)
+                if slot != 'gpu-pm4p5':
+                    self.assertIn('\n%s|%s|' % (path, sha256), stage, slot)
                 self.assertGreater(size, 0)
-            if slot != 'wifi-cal':
+            if slot == 'gpu-pm4p5':
+                self.assertIn('\nGFX=/%s\n' % fakephone.GPU.rstrip('/'), script)
+                self.assertIn('"$GFX/%s"' % SLOT_PATHS[slot][len(fakephone.GPU):], script, slot)
+                self.assertEqual([entry[0] for entry in entries], ['-'], 'one variant')
+            elif slot != 'wifi-cal':
                 self.assertIn('"$FWD/%s"' % SLOT_PATHS[slot][len('lib/firmware/'):], script, slot)
         self.assertEqual(profile.radio_pins(), ['%s=%s:%d' % (slot, sha256, size) for slot in SLOTS
                                                 for _variant, size, sha256 in profile.RADIO[slot]])

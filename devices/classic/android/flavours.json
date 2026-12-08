@@ -34,7 +34,8 @@
         {"path": "/vendor/etc/wifi/bcmdhd_sta.bin", "why": "BB10's Wi-Fi firmware: the installer copies it from the phone to the card"},
         {"path": "/vendor/etc/wifi/bcmdhd_apsta.bin", "why": "BB10's Wi-Fi firmware: the installer copies it from the phone to the card"},
         {"path": "/vendor/etc/wifi/nvram_net.txt", "why": "BB10's Wi-Fi calibration file: the installer copies it from the phone to the card"},
-        {"path": "/vendor/firmware/BCM4334B0.hcd", "why": "BB10's Bluetooth patch file: the installer copies it from the phone to the card"}
+        {"path": "/vendor/firmware/BCM4334B0.hcd", "why": "BB10's Bluetooth patch file: the installer copies it from the phone to the card"},
+        {"path": "/vendor/firmware/a225p5_pm4.fw", "why": "GPU microcode that no licence lets anyone pass on: the installer copies the phone's own copy to the card"}
       ],
       "kernel_config": [
         {"option": "CONFIG_DEVMEM", "want": "off", "why": "/dev/mem gives root all of physical memory"},
@@ -42,7 +43,8 @@
         {"option": "CONFIG_Q20_INPUT_LOG", "want": "off", "why": "key, touch and trackpad events in the kernel log"},
         {"option": "CONFIG_Q20_TMPFS_USER_XATTR", "want": "off", "why": "unbounded kernel memory, only for keeping /data in RAM on test boots"},
         {"option": "CONFIG_SECURITY_DMESG_RESTRICT", "want": "y", "why": "the kernel log readable without privileges"},
-        {"option": "CONFIG_Q20_AUDIO_PROBE", "want": "off", "why": "codec probe over SLIMbus, a test aid"}
+        {"option": "CONFIG_Q20_AUDIO_PROBE", "want": "off", "why": "codec probe over SLIMbus, a test aid"},
+        {"option": "CONFIG_EXTRA_FIRMWARE", "want": "a225_pm4.fw a225_pfp.fw", "why": "the GPU microcode built in is the two files of linux-firmware, which may be passed on with LICENSE.qcom; a225p5_pm4.fw has no such licence and comes from the phone's own BB10"}
       ],
       "forbidden_command_line": [
         {"pattern": "androidboot\\.q20\\.usb=.*", "why": "a root shell on the USB port without authentication"},
@@ -100,6 +102,7 @@
     {"path": "/vendor/etc/wifi/bcmdhd_apsta.bin", "why": "Wi-Fi firmware taken from a BB10 image"},
     {"path": "/vendor/etc/wifi/nvram_net.txt", "why": "Wi-Fi calibration file taken from a BB10 image"},
     {"path": "/vendor/firmware/BCM4334B0.hcd", "why": "Bluetooth firmware patch taken from a BB10 image"},
+    {"path": "/vendor/firmware/a225p5_pm4.fw", "why": "GPU microcode with no licence to pass it on (from the GPU driver files)"},
     {"path": "/system/product/priv-app/GmsCore/", "why": "Google apps"},
     {"path": "/system/product/priv-app/Phonesky/", "why": "Google apps"},
     {"path": "/system/system_ext/priv-app/GoogleServicesFramework/", "why": "Google apps"}

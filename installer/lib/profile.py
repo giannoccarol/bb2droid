@@ -17,26 +17,39 @@ FIRMWARE = {
     'trustzone-msm8x60': (49980, 'b36192c3579384192b99585d362df4ed02bacc86080d486a6eaf8b5f62b8db4e'),
 }
 
-# BB10's own Wi-Fi and Bluetooth files that Android needs, as they are in BB10 10.3.3.3216. They are
-# BlackBerry's and Broadcom's and may not be passed on, so no release carries them: the installer
-# has the phone copy them into the card's firmware area (installer/phone/firmware.sh), and they
-# never pass through the computer. Android reads them from there at boot and checks them against
-# the same values (the vendor image's list).
-#   slot -> ((variant, size in bytes, SHA-256), ...)
+# BB10's own Wi-Fi, Bluetooth and GPU files that Android takes, as they are in BB10 10.3.3.3216.
+# None of them may be passed on (the Wi-Fi and Bluetooth files are BlackBerry's and Broadcom's; the
+# GPU file has no licence that allows it), so no release carries them: the installer has the phone
+# copy them into the card's firmware area (installer/phone/firmware.sh), and they never pass
+# through the computer. Android reads them from there at boot and checks them against the same
+# values (the vendor image's list).
+#   slot -> ((variant, size in bytes, SHA-256), ...), in the order of the firmware area
 #   wifi-fw    /lib/firmware/bcm/firmware_bcm4334.bin
 #   wifi-cal   /lib/firmware/bcm/bcm_cfg_bcm4334_<variant>.ini: the Wi-Fi calibration (NVRAM) text.
 #              The stock image carries one per hardware variant and BB10 links the one the phone
 #              needs into /var/wlan/; a variant is listed here once it is known to work
 #   bt-patch   /lib/firmware/bluetooth/BCM_BCM4334_R044_Nevada.hcd
+#   gpu-pm4p5  /usr/lib/graphics/msm8960/pm4_microcode_a225_v2.fw: the Adreno 225 PM4 microcode
+#              for MSM8960 chips of patch level 5, which the kernel's GPU driver (kgsl) asks for
+#              as a225p5_pm4.fw. The kernel image does not hold it, so this copy (the same
+#              bytes) is its only source. kgsl asks for it only when the chip id it is given
+#              says patch level 5; the Classic's kernel gives 2.2.0.6 by default, which takes
+#              a225_pm4.fw and a225_pfp.fw, built into the kernel. So it is used only when the
+#              kernel switch board_q20_gpu.chipid is changed to give patch level 5 (a test aid:
+#              0x02020005, or 0, which makes kgsl read the chip's own value)
 # A file that is missing or matches no entry is not copied: Android then runs without Wi-Fi, or
-# with Bluetooth on the chip's own firmware. tools/wifi-diagnostics/stage-wifi-firmware.sh and the
-# device tree's list hold the same values (a host test compares them).
+# with Bluetooth on the chip's own firmware; without gpu-pm4p5 nothing changes unless that
+# switch is changed. tools/wifi-diagnostics/stage-wifi-firmware.sh (the Wi-Fi and Bluetooth
+# files) and the device tree's list (all of them) hold the same values (a host test compares
+# them).
+# A slot is added at the end only, so that the files before it keep their places in the area.
 RADIO = {
     'wifi-fw': (('-', 402240, '88b544951be2bbea9c50177ef8cb86480235301d1015e1e63ac14ddd4360b48a'),),
     'wifi-cal': (('classicrow_7', 1831, '87f76029ea4899fdf42819d473dad524ba968a509c17cff8f040a30c1c942225'),),
     'bt-patch': (('-', 55295, '99856a92be72df50df6bf67a675073ed1a7eb950de1f2b5ef33fd6635db5d460'),),
+    'gpu-pm4p5': (('-', 9220, '096a8abaf484e74a4f084d3cdd396cc2809d7f89cee3f25645a629a845ea37cf'),),
 }
-RADIO_SLOTS = ('wifi-fw', 'wifi-cal', 'bt-patch')
+RADIO_SLOTS = ('wifi-fw', 'wifi-cal', 'bt-patch', 'gpu-pm4p5')
 
 
 def radio_pins():

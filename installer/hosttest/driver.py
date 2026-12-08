@@ -4,7 +4,7 @@
 """Runs the installer for the host tests with the firmware profile of the fake phone.
 
 The real profile (installer/lib/profile.py) names the SHA-256 of two stock programs and of
-BB10's Wi-Fi and Bluetooth files, which a fake phone cannot hold. This driver replaces those
+BB10's Wi-Fi, Bluetooth and GPU files, which a fake phone cannot hold. This driver replaces those
 values with the ones of the fake's stand-in files and then calls the installer's command line
 unchanged. B2D_TEST_CAL_VARIANTS (comma-separated, default classicrow_7) names the Wi-Fi
 calibration variants the profile knows. installer/bb2droid itself has no way to change the

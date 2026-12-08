@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ion: msm: Q20: no ION client without an ION device
+
+msm_ion_client_create() hands the ION device to ion_client_create(),
+which dereferences it.  The BlackBerry Classic registers its ION device
+only from the delayed chain of board-q20-gpu.c, seconds after the
+initcalls, and not at all with the GPU off; until then any caller
+dereferences NULL.  With CONFIG_Q20_AUDIO_PLAY (test configuration) it
+now returns ERR_PTR(-ENODEV) while there is no device; the callers check
+IS_ERR_OR_NULL().  The test is written into the existing line: no line
+above EXPORT_COMPAT() moves (it names its symbol after __LINE__), so the
+release kernel stays the same byte for byte.  This covers the calls that remain
+reachable from user space in the speaker test kernel (the calibration
+device's AUDIO_REGISTER_PMEM).
+
+Without the option the function is unchanged.
+---
+ drivers/gpu/ion/msm/msm_ion.c | 14 +++++++++++++-
+ 1 file changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/ion/msm/msm_ion.c b/drivers/gpu/ion/msm/msm_ion.c
+index 99e39a7..d943c22 100644
+--- a/drivers/gpu/ion/msm/msm_ion.c
++++ b/drivers/gpu/ion/msm/msm_ion.c
+@@ -106,7 +106,7 @@ static struct ion_heap_desc ion_heap_meta[] = {
+ struct ion_client *msm_ion_client_create(unsigned int heap_mask,
+ 					const char *name)
+ {
+-	return ion_client_create(idev, heap_mask, name);
++	return (IS_ENABLED(CONFIG_Q20_AUDIO_PLAY) && !idev) ? ERR_PTR(-ENODEV) : ion_client_create(idev, heap_mask, name);
+ }
+ EXPORT_SYMBOL(msm_ion_client_create);
+ 
+@@ -742,3 +742,15 @@ static void __exit msm_ion_exit(void)
+ subsys_initcall(msm_ion_init);
+ module_exit(msm_ion_exit);
+ 
++/*
++ * BlackBerry Classic (CONFIG_Q20_AUDIO_PLAY, test configuration):
++ * msm_ion_client_create() refuses with -ENODEV while no ION device is
++ * registered (idev NULL) instead of letting ion_client_create()
++ * dereference NULL.  This board registers "ion-msm" only from the delayed
++ * chain of board-q20-gpu.c, seconds after the initcalls, and not at all
++ * when the GPU is off.  Every caller checks
++ * IS_ERR_OR_NULL().  The test is written into the existing line so that
++ * no line above moves: EXPORT_COMPAT() names its symbol after __LINE__,
++ * and the release kernel, which does not have the option, stays the same
++ * byte for byte.
++ */

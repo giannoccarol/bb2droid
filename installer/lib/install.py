@@ -19,10 +19,11 @@ in the manifest on the phone. The first step that has to act takes the lock, wri
                table, the BB10 partition and the Android user data stay (--wipe-android-data
                also zeroes the start of the user data, which Android then formats at its next
                start; --wipe-data writes the whole card anew)
-    wifi-bt    BB10's own Wi-Fi firmware, Wi-Fi calibration file and Bluetooth patch file, copied
-               on the phone into the card's firmware area (MiB 1 to 3, outside every partition).
-               They are checked against the profile there and never pass through the computer;
-               one that is missing or differs is left out and said
+    wifi-bt    BB10's own Wi-Fi firmware, Wi-Fi calibration file, Bluetooth patch file and GPU
+               microcode for chips of patch level 5, copied on the phone into the card's firmware
+               area (MiB 1 to 3, outside every partition). They are checked against the profile
+               there and never pass through the computer; one that is missing or differs is left
+               out and said
     app        the Boot Chooser app (device-install.sh app). Not while the phone is locked: the
                stock app installer answers no install job then, so the run stops and says so
     hook       the autostart hook: an existing file is recorded and left alone; one is placed
@@ -51,7 +52,9 @@ RESTART = ('The card was written with its BB10 partition unmounted: restart BB10
 # What a file that is not copied means for Android, per slot and state.
 _RADIO_FILES = {'wifi-fw': 'the Wi-Fi firmware (/lib/firmware/bcm/firmware_bcm4334.bin)',
                 'wifi-cal': 'the Wi-Fi calibration file (/lib/firmware/bcm/bcm_cfg_bcm4334_*.ini)',
-                'bt-patch': 'the Bluetooth patch file (/lib/firmware/bluetooth/BCM_BCM4334_R044_Nevada.hcd)'}
+                'bt-patch': 'the Bluetooth patch file (/lib/firmware/bluetooth/BCM_BCM4334_R044_Nevada.hcd)',
+                'gpu-pm4p5': 'the GPU microcode for Adreno 225 chips of patch level 5 '
+                             '(/usr/lib/graphics/msm8960/pm4_microcode_a225_v2.fw)'}
 _RADIO_STATES = {'missing': 'is not on the phone',
                  'differs': 'on the phone is not the one of BB10 10.3.3.3216 that the installer knows',
                  'unknown': 'could not be chosen: BB10 has no link, or links to more than one, in /var/wlan/'}
@@ -147,7 +150,7 @@ class Installer:
         self.notes = []
         self.acted = []
         self.chooser = None         # what chooser-check answered, when finish ran
-        self.radio = None           # Wi-Fi and Bluetooth files: {slot: state} as the phone answered
+        self.radio = None           # Wi-Fi, Bluetooth and GPU files: {slot: state} as the phone answered
         self.unmounted = False      # this run unmounted the card's BB10 partition
 
     # ---- bookkeeping ----
@@ -392,16 +395,16 @@ class Installer:
                               'that start longer, and ends in the setup wizard.')
         self.outcome('card', 'done')
 
-    # ---- Wi-Fi and Bluetooth files ----
+    # ---- Wi-Fi, Bluetooth and GPU files ----
     def step_radio(self):
-        """BB10's own Wi-Fi and Bluetooth files into the card's firmware area, copied on the phone."""
+        """BB10's own Wi-Fi, Bluetooth and GPU files into the card's firmware area, copied on the phone."""
         pins = profile.radio_pins()
         records = self.phone.script(RADIO, 'check', *pins)
         why = records.failure()
         if why == 'no-tool' and self.dry:
             return self.outcome('wifi-bt', 'would-act')
         if why is not None:
-            raise StepFailed(why, 'The Wi-Fi and Bluetooth files could not be checked on the phone: %s.' % why)
+            raise StepFailed(why, 'The Wi-Fi, Bluetooth and GPU files could not be checked on the phone: %s.' % why)
         self.radio = dict((fields['name'], fields['state']) for fields in records.each('fw-file'))
         found = records.first('fw-check') or {}
         recorded = self.phone.must(STEP, 'fw-state').first('fw-manifest') or {}
@@ -437,16 +440,22 @@ class Installer:
         self.outcome('wifi-bt', 'done')
 
     def radio_notes(self, acted):
-        """What the states of the Wi-Fi and Bluetooth files mean for Android."""
+        """What the states of the Wi-Fi, Bluetooth and GPU files mean for Android."""
         states = self.radio or {}
         if not states:
             return []
         lost = [(slot, states.get(slot, 'missing')) for slot in profile.RADIO_SLOTS if states.get(slot) != 'ok']
         notes = []
         if acted and not lost:
-            notes.append('Wi-Fi and Bluetooth: BB10\'s own firmware files were copied on the phone into the card\'s '
-                         'firmware area. They did not pass through this computer.')
+            notes.append('Wi-Fi, Bluetooth and GPU: BB10\'s own firmware files were copied on the phone into the '
+                         'card\'s firmware area. They did not pass through this computer.')
         for slot, state in lost:
+            if slot == 'gpu-pm4p5':
+                # used only with a chip id of patch level 5 (a test aid), never with the Classic's default
+                text = '%s %s, so it was not copied.' % (_RADIO_FILES[slot], _RADIO_STATES[state])
+                notes.append(text[0].upper() + text[1:] + ' This has no effect on this phone\'s GPU unless the '
+                             'kernel switch board_q20_gpu.chipid is changed from its default to give patch level 5.')
+                continue
             effect = ('Wi-Fi will not work in Android' if slot != 'bt-patch' else
                       'Bluetooth in Android runs without its patch file, on the chip\'s own firmware (how well that '
                       'works is not known)')

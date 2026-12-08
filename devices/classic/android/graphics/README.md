@@ -31,11 +31,12 @@ with their checksums, and the board flags for the build.
 - **The files are proprietary to their vendors.** This project does not own them and cannot
   grant any right to them. This repository contains none of them; the scripts here download
   them to the git-ignored `local/` folder. Release images published by the project will
-  contain the driver and the microcode; the maintainer has accepted the licensing risk of
-  doing so, and [THIRD-PARTY-NOTICES.md](../../../../THIRD-PARTY-NOTICES.md) lists each file
-  with its source. No licence that allows redistributing `a225p5_pm4.fw` is known, and
-  whether a release kernel can do without that file is still to be tested. Whether you may
-  download and use the files is for you to decide. If you do not want to, build without them
+  contain the driver, and their kernels the microcode `a225_pm4.fw` and `a225_pfp.fw`; the
+  maintainer has accepted the licensing risk of doing so, and [THIRD-PARTY-NOTICES.md](../../../../THIRD-PARTY-NOTICES.md) lists each file
+  with its source. No licence that allows redistributing `a225p5_pm4.fw` is known: no kernel
+  builds it in and no release image carries it (a phone takes its own copy from its BB10;
+  THIRD-PARTY-NOTICES.md, F5). Whether you may download and use the files is for you to
+  decide. If you do not want to, build without them
   (see "Building without the driver").
 - **One library is modified.** `patch-blobs.sh` overwrites one string in
   `vendor/lib/egl/eglsubAndroid.so`: in the list of EGL extensions that the library
@@ -84,10 +85,13 @@ device tree installs ten libraries into the vendor image. They cannot be install
 elsewhere: the libraries open `/vendor/lib/egl/eglsubAndroid.so`,
 `/vendor/lib/egl/libGLESv2_adreno.so` and `/vendor/lib/libsc-a2xx.so` by absolute path.
 
-Of the 23 fetched files, the Android image uses ten libraries. Three microcode files
-(`a225_pm4.fw`, `a225_pfp.fw`, `a225p5_pm4.fw`) are used by the kernel build (see
-`kernel/msm8960`). The two C2D libraries are verified but not installed. The remaining
-eight (Adreno 3xx compilers and microcode for other chips) are not used.
+Of the 23 fetched files, the Android image uses ten libraries. Two microcode files
+(`a225_pm4.fw`, `a225_pfp.fw`, the same bytes as in linux-firmware) are what the kernel
+build takes from `local/gpu-firmware` (see `kernel/msm8960`). The third, `a225p5_pm4.fw`, goes
+into the vendor image only of a `dev` build with `Q20_FIRMWARE_IN_IMAGE=true` (`gfx-sw.mk`);
+otherwise a phone gets the same bytes from its own BB10 through the card's firmware area. The
+two C2D libraries are verified but not installed. The remaining eight (Adreno 3xx compilers
+and microcode for other chips) are not used.
 
 The renderer is chosen when the phone boots, with the kernel command-line switch
 `androidboot.q20.gfx=sw|sw-ion|adreno` (see `devices/classic/boot/README.md`). With

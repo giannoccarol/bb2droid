@@ -1,0 +1,822 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: q20_audio=dsp and play, and a separate
+ amplifier switch
+
+CONFIG_Q20_AUDIO_PLAY adds two values to q20_audio=:
+
+  dsp   adopt the DSP's channel (q20_apr_attach()) and ask the DSP's
+        core service for its version.  Nothing else.
+  play  dsp, then codec recognition as for probe with the manager
+        answering the DSP's satellite, then the devices of the sound
+        card (msm-pcm-dsp, msm-pcm-routing, msm-dai-fe,
+        msm-dai-q6.16384, q20-classic-snd).
+
+The codec master clock is a clock object for "osr_clk" of
+msm-dai-q6.16384: the LPASS speaker OSR branch, switched only when BB10
+left the clock set up for 12.288 MHz with its root on.
+
+The SLIMbus core clock as BB10 leaves it when quiet (set up for
+24.576 MHz, root on, branch off, PLL4 not voted for) no longer stops the
+probe: PLL4 is voted for and the branch switched on.  A clock set up for
+another rate still stops it.
+
+The speaker amplifier has its own switch, /sys/kernel/q20_audio/amp,
+off at boot.  Its pin is a parameter until it is known
+(q20_audio_amp=tlmm:<n>[,low] or pm:<n>[,low]); without it the switch
+refuses.  It also refuses until one stream has run through the codec
+(the digital path ran with the amplifier off) and unless the pin is a
+GPIO output as found.  It writes only the pin's output value
+(q20_au_amp_drive(); PM GPIOs through q20_au_pm_write(), which now also
+allows that PM GPIO's bank select and bank 1) and switches back off by
+itself after amp_ms (default 1000 ms, at most 10000).
+
+No RPM request is made.
+---
+ arch/arm/mach-msm/Kconfig           |   9 +-
+ arch/arm/mach-msm/board-q20-audio.c | 606 ++++++++++++++++++++++++++++++++----
+ 2 files changed, 555 insertions(+), 60 deletions(-)
+
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index 2e9a579..f12b569 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1441,10 +1441,11 @@ config Q20_AUDIO_PROBE
+ 	  wcd9xxx core driver read the codec's ID and version.  Off by
+ 	  default.
+ 
+-	  It registers no sound card (it needs SND_SOC off), never writes
+-	  the speaker amplifier GPIO and does not address the audio DSP
+-	  (no shared memory, RPM or firmware).  For bringing up audio only:
+-	  visible only with the test initramfs built in.
++	  By itself it registers no sound card, never writes a speaker
++	  amplifier pin and does not address the audio DSP (no shared
++	  memory, RPM or firmware); Q20_AUDIO_PLAY adds that, behind its own
++	  switch values.  For bringing up audio only: visible only with the
++	  test initramfs built in.
+ 	  See arch/arm/mach-msm/board-q20-audio.c.
+ 
+ config Q20_AUDIO_PLAY
+diff --git a/arch/arm/mach-msm/board-q20-audio.c b/arch/arm/mach-msm/board-q20-audio.c
+index e94db20..fdcd109 100644
+--- a/arch/arm/mach-msm/board-q20-audio.c
++++ b/arch/arm/mach-msm/board-q20-audio.c
+@@ -79,6 +79,54 @@
+  *     data (function 1), 62 the codec interrupt (seen so while BB10 idles);
+  *   - PLL4 runs at 491.52 MHz when its L value is 0x12 and at 393.216 MHz
+  *     otherwise (clock-8960.c), from the 27 MHz PXO.
++ *
++ * The SLIMbus core clock as BB10 leaves it when quiet: root on, set up for
++ * 24.576 MHz, branch off, PLL4 not voted for.  That counts as "off" (step 2
++ * votes for PLL4 and switches the branch on); only a clock set up for
++ * another rate stops the probe.
++ *
++ * Playback through the audio DSP (CONFIG_Q20_AUDIO_PLAY), two more values:
++ *
++ *   q20_audio=dsp      the state lines, then q20_apr_attach()
++ *                      (qdsp6v2/apr_tal_q20.c) adopts the shared-memory
++ *                      channel "apr_audio_svc" BB10 left open to the DSP,
++ *                      and the DSP's core service is asked for its version
++ *                      (ADSP_GET_VERSION, q6core.c).  Nothing else: no
++ *                      SLIMbus, no codec, no sound card.
++ *   q20_audio=play[,noreset]
++ *                      q20_audio=dsp, then the probe steps above with the
++ *                      SLIMbus manager answering the DSP's satellite
++ *                      protocol (msm_slim_q20_answer_sat), then the devices
++ *                      of the sound card (SND_SOC_Q20_CLASSIC): msm-pcm-dsp,
++ *                      msm-pcm-routing, msm-dai-fe, msm-dai-q6.16384 (AFE
++ *                      port SLIMBUS_0_RX) and q20-classic-snd.  The card sets
++ *                      every gain to its lowest value.
++ *
++ * What play writes besides probe and the DSP channel:
++ *   - LPASS clock controller: the codec speaker OSR branch (NS 0x6C bit 21),
++ *     the codec's 12.288 MHz master clock, on while a stream runs and off
++ *     after it; only when BB10 left it set up for 12.288 MHz (else the
++ *     clock refuses and nothing is written);
++ *   - the PLL4 vote (as for the SLIMbus clock);
++ *   - the codec's registers, by the codec driver, for the path user space
++ *     selects with mixer controls.
++ *
++ * The speaker amplifier: /sys/kernel/q20_audio/amp, off at boot.  Its pin
++ * is not known yet [parameter]: q20_audio_amp=tlmm:<n>[,low] or
++ * q20_audio_amp=pm:<n>[,low] on the command line names it; without it the
++ * switch refuses.  "echo on" drives the pin to "on" for amp_ms (default
++ * 1000, at most 10000) milliseconds and then back to "off" by itself;
++ * "echo off" at once.  It refuses unless the card has run one stream
++ * through the codec since boot (the codec master clock was switched on and
++ * off once: the digital path ran with the amplifier off), and unless the pin
++ * is, as found, a GPIO output (TLMM function 0 with output enable; PM GPIO
++ * bank 1 mode out or in/out).  Only the output value is written: the TLMM
++ * GPIO_IN_OUT bit 1 of that pin (q20_au_amp_drive()), or bank 1 of that PM
++ * GPIO through q20_au_pm_write().  With the pin given, play drives it to
++ * "off" at start if it was found "on".
++ *
++ * No RPM request is made: the base tree's audio drivers make none, and the
++ * one RPM clock under PLL4 (PXO) runs whenever the CPU does.
+  */
+ #include <linux/kernel.h>
+ #include <linux/init.h>
+@@ -95,6 +143,10 @@
+ #include <linux/slimbus/slimbus.h>
+ #include <linux/mfd/wcd9xxx/core.h>
+ #include <linux/mfd/wcd9xxx/pdata.h>
++#include <linux/kobject.h>
++#include <linux/sysfs.h>
++#include <linux/workqueue.h>
++#include <linux/mutex.h>
+ 
+ #include <asm/div64.h>
+ #include <asm/mach-types.h>
+@@ -102,8 +154,13 @@
+ #include <mach/irqs.h>
+ #include <mach/msm_iomap.h>
+ #include <mach/q20_rails.h>
++#include <mach/q20_audio.h>
+ 
+ #include "clock-local.h"
++#ifdef CONFIG_Q20_AUDIO_PLAY
++#include "devices.h"
++#include "qdsp6v2/q6core.h"
++#endif
+ 
+ /* ---- registers ------------------------------------------------------------ */
+ 
+@@ -116,6 +173,12 @@
+ #define Q20_LCC_PLL4_STATUS	Q20_LCC(0x018)
+ #define Q20_LCC_MIC_NS		Q20_LCC(0x060)	/* CODEC_I2S_MIC */
+ #define Q20_LCC_SPKR_NS		Q20_LCC(0x06C)	/* CODEC_I2S_SPKR */
++#define Q20_LCC_SPKR_MD		Q20_LCC(0x070)
++#define Q20_LCC_SPKR_STATUS	Q20_LCC(0x074)
++/* codec_i2s_spkr_osr_clk (CLK_AIF_OSR_DIV): NS b21 branch, b9 root; status b1 runs. */
++#define Q20_OSR_BRANCH		BIT(21)
++#define Q20_OSR_RUNS		BIT(1)
++#define Q20_OSR_HZ		12288000	/* TABLA_EXT_CLK_RATE */
+ #define Q20_LCC_SLIM_NS		Q20_LCC(0x0CC)
+ #define Q20_LCC_SLIM_MD		Q20_LCC(0x0D0)
+ #define Q20_LCC_SLIM_STATUS	Q20_LCC(0x0D4)
+@@ -159,7 +222,7 @@ static const struct {
+ #define Q20_AU_PM_L25		0x0DE		/* NLDO1200 control [assumed: codec 1.2 V] */
+ #define Q20_AU_PM_S4		0x1E8		/* SMPS control [assumed: codec 1.8 V] */
+ #define Q20_AU_PM_GPIO(n)	(0x150 + (n) - 1)	/* PM GPIO n, counted from 1 */
+-#define Q20_AU_GPIO_AMP		18		/* [assumed] speaker amplifier enable */
++#define Q20_AU_GPIO_AMP		18		/* [doubtful] speaker amplifier enable: not seen to follow BB10 playback */
+ #define Q20_AU_GPIO_RESET	34		/* [assumed] codec reset, active low */
+ #define Q20_AU_GPIO_WRITE	0x80
+ #define Q20_AU_GPIO_BANK(v)	(((v) >> 4) & 7)
+@@ -168,7 +231,7 @@ static const struct {
+ 
+ /* ---- command line ---------------------------------------------------------- */
+ 
+-enum { Q20_AU_OFF, Q20_AU_STATE, Q20_AU_PROBE };
++enum { Q20_AU_OFF, Q20_AU_STATE, Q20_AU_PROBE, Q20_AU_DSP, Q20_AU_PLAY };
+ static int q20_au_mode;
+ static bool q20_au_noreset;
+ 
+@@ -187,8 +250,15 @@ static int __init q20_au_setup(char *p)
+ 		q20_au_mode = Q20_AU_STATE;
+ 	else if (!strcmp(w, "probe"))
+ 		q20_au_mode = Q20_AU_PROBE;
++#ifdef CONFIG_Q20_AUDIO_PLAY
++	else if (!strcmp(w, "dsp"))
++		q20_au_mode = Q20_AU_DSP;
++	else if (!strcmp(w, "play"))
++		q20_au_mode = Q20_AU_PLAY;
++#endif
+ 	else
+-		pr_warn("q20: audio: q20_audio=%s ignored: off, state or probe[,noreset]\n", p);
++		pr_warn("q20: audio: q20_audio=%s ignored: off, state, probe[,noreset]%s\n", p,
++			IS_ENABLED(CONFIG_Q20_AUDIO_PLAY) ? ", dsp or play[,noreset]" : "");
+ 	while ((w = strsep(&s, ",")) != NULL) {
+ 		if (!strcmp(w, "noreset"))
+ 			q20_au_noreset = true;
+@@ -199,6 +269,43 @@ static int __init q20_au_setup(char *p)
+ }
+ early_param("q20_audio", q20_au_setup);
+ 
++/* ---- the speaker amplifier's pin: a parameter until it is known ------------- */
++
++enum { Q20_AMP_UNSET, Q20_AMP_TLMM, Q20_AMP_PM };
++static struct {
++	int type;		/* Q20_AMP_* */
++	int pin;		/* TLMM 0-151, or PM GPIO 1-44 */
++	bool low;		/* active low */
++} q20_au_amp_pin;
++
++/* q20_audio_amp=tlmm:<n>[,low] or pm:<n>[,low]: the pin the finder showed following playback. */
++static int __init q20_au_amp_setup(char *p)
++{
++	char buf[24], *s, *w;
++	unsigned long n;
++	int type = Q20_AMP_UNSET;
++
++	if (!p)
++		return -EINVAL;
++	strlcpy(buf, p, sizeof(buf));
++	s = buf;
++	w = strsep(&s, ",");
++	if (!strncmp(w, "tlmm:", 5) && !kstrtoul(w + 5, 10, &n) && n <= 151)
++		type = Q20_AMP_TLMM;
++	else if (!strncmp(w, "pm:", 3) && !kstrtoul(w + 3, 10, &n) && n >= 1 && n <= 44 &&
++		 n != Q20_AU_GPIO_RESET)
++		type = Q20_AMP_PM;
++	if (type == Q20_AMP_UNSET || (s && strcmp(s, "low"))) {
++		pr_warn("q20: audio: q20_audio_amp=%s ignored: tlmm:<0-151>[,low] or pm:<1-44>[,low] (not 34)\n", p);
++		return 0;
++	}
++	q20_au_amp_pin.type = type;
++	q20_au_amp_pin.pin = n;
++	q20_au_amp_pin.low = s != NULL;
++	return 0;
++}
++early_param("q20_audio_amp", q20_au_amp_setup);
++
+ /* ---- PMIC ----------------------------------------------------------------- */
+ 
+ static struct device *q20_au_ssbi;
+@@ -210,12 +317,16 @@ static int q20_au_pm_read(u16 addr, u8 *v)
+ }
+ 
+ /*
+- * The only PMIC write of this file: PM GPIO 34 (the codec reset), and only a
+- * bank select (bit 7 clear) or a write of bank 1 (mode, buffer, value).
++ * The only PMIC write of this file: PM GPIO 34 (the codec reset), or the PM
++ * GPIO named by q20_audio_amp=pm:<n> (the amplifier), and only a bank select
++ * (bit 7 clear) or a write of bank 1 (mode, buffer, value).
+  */
+ static int q20_au_pm_write(u16 addr, u8 v)
+ {
+-	if (addr != Q20_AU_PM_GPIO(Q20_AU_GPIO_RESET) ||
++	bool amp = q20_au_amp_pin.type == Q20_AMP_PM &&
++		   addr == Q20_AU_PM_GPIO(q20_au_amp_pin.pin);
++
++	if ((addr != Q20_AU_PM_GPIO(Q20_AU_GPIO_RESET) && !amp) ||
+ 	    ((v & Q20_AU_GPIO_WRITE) && Q20_AU_GPIO_BANK(v) != 1)) {
+ 		pr_err("q20: audio: PMIC write 0x%02x to 0x%03x refused\n", v, addr);
+ 		return -EPERM;
+@@ -440,78 +551,99 @@ static unsigned long q20_au_pll4_lmn_khz(void)
+ 	return 27000 * l + (unsigned long)frac;
+ }
+ 
++/*
++ * PLL4, the source of the SLIMbus and codec clocks: running, or voted for by
++ * the applications processor (BB_PLL_ENA_SC0 bit 4) when its L, M and N give
++ * its plan.  The vote is never taken back once PLL4 runs (BB10 does not take
++ * its back for 10 s after a sound either).  Interrupts off (clk_enable).
++ */
++static int q20_au_pll4_on(const char **how)
++{
++	unsigned long lmn;
++	u32 ena;
++	int n;
++
++	if (readl_relaxed(Q20_LCC_PLL4_STATUS) & Q20_PLL4_ACTIVE)
++		return 0;
++	lmn = q20_au_pll4_lmn_khz();
++	if (lmn < q20_au_pll4_khz() - 1000 || lmn > q20_au_pll4_khz() + 1000) {
++		*how = "PLL4 neither runs nor is set up for its plan: nothing written";
++		return -ENODEV;
++	}
++	ena = readl_relaxed(Q20_GCC_PLL_ENA_SC0);
++	if (!(ena & Q20_PLL4_VOTE)) {
++		writel_relaxed(ena | Q20_PLL4_VOTE, Q20_GCC_PLL_ENA_SC0);
++		mb();
++	}
++	for (n = 0; n < 1000; n++) {
++		if (readl_relaxed(Q20_LCC_PLL4_STATUS) & Q20_PLL4_ACTIVE)
++			return 1;
++		udelay(1);
++	}
++	if (!(ena & Q20_PLL4_VOTE)) {
++		writel_relaxed(ena, Q20_GCC_PLL_ENA_SC0);
++		mb();
++	}
++	*how = "PLL4 did not start after the vote (vote taken back)";
++	return -ETIMEDOUT;
++}
++
+ /* Called with interrupts off (clk_enable). */
+ static int q20_au_slim_clk_enable(struct clk *c)
+ {
+ 	u32 ns = readl_relaxed(Q20_LCC_SLIM_NS), md = readl_relaxed(Q20_LCC_SLIM_MD);
+-	u32 want_ns, want_md, ena = 0;
+-	unsigned long lmn;
+-	bool voted = false;
+-	int n;
++	u32 want_ns, want_md;
++	bool set_up;
++	int n, pll;
+ 
+ 	q20_au_slim_want(&want_ns, &want_md);
++	set_up = (ns & Q20_SLIM_NS_MASK) == (want_ns & Q20_SLIM_NS_MASK) && md == want_md;
+ 	if (q20_au_slim_clk_runs() && (ns & (Q20_SLIM_ROOT | Q20_SLIM_BRANCH)) ==
+-	    (Q20_SLIM_ROOT | Q20_SLIM_BRANCH) && (ns & Q20_SLIM_NS_MASK) ==
+-	    (want_ns & Q20_SLIM_NS_MASK) && md == want_md) {
++	    (Q20_SLIM_ROOT | Q20_SLIM_BRANCH) && set_up) {
+ 		q20_au_clk_how = "found running at 24.576 MHz, not written";
+ 		return 0;
+ 	}
+-	if (ns & (Q20_SLIM_ROOT | Q20_SLIM_BRANCH)) {
+-		q20_au_clk_how = "found switched on, but not running at 24.576 MHz as expected: not changed";
++	if ((ns & (Q20_SLIM_ROOT | Q20_SLIM_BRANCH)) && !set_up) {
++		q20_au_clk_how = "found switched on, but set up for another rate than 24.576 MHz: not changed";
+ 		return -EBUSY;
+ 	}
+ 	if (!q20_au_clk_writes) {
+ 		q20_au_clk_how = "found off (q20_audio=state writes nothing)";
+ 		return -EPERM;
+ 	}
+-	if (!(readl_relaxed(Q20_LCC_PLL4_STATUS) & Q20_PLL4_ACTIVE)) {
+-		lmn = q20_au_pll4_lmn_khz();
+-		if (lmn < q20_au_pll4_khz() - 1000 || lmn > q20_au_pll4_khz() + 1000) {
+-			q20_au_clk_how = "found off, and PLL4 neither runs nor is set up for its plan: nothing written";
+-			return -ENODEV;
+-		}
+-		ena = readl_relaxed(Q20_GCC_PLL_ENA_SC0);
+-		if (!(ena & Q20_PLL4_VOTE)) {
+-			writel_relaxed(ena | Q20_PLL4_VOTE, Q20_GCC_PLL_ENA_SC0);
+-			mb();
+-			voted = true;
+-		}
+-		for (n = 0; n < 1000; n++) {
+-			if (readl_relaxed(Q20_LCC_PLL4_STATUS) & Q20_PLL4_ACTIVE)
+-				break;
+-			udelay(1);
+-		}
+-		if (n == 1000) {
+-			if (voted) {
+-				writel_relaxed(ena, Q20_GCC_PLL_ENA_SC0);
+-				mb();
+-			}
+-			q20_au_clk_how = "found off; PLL4 did not start after the vote (vote taken back)";
+-			return -ETIMEDOUT;
+-		}
++	pll = q20_au_pll4_on(&q20_au_clk_how);
++	if (pll < 0)
++		return pll;
++	if (set_up && (ns & Q20_SLIM_ROOT)) {
++		/* As BB10 leaves it when quiet: set up, root on; only the branch. */
++		ns |= Q20_SLIM_BRANCH;
++		writel_relaxed(ns, Q20_LCC_SLIM_NS);
++	} else {
++		/* set_rate_mnd() and __rcg_clk_enable_reg() of clock-local.c, in their order. */
++		writel_relaxed(ns | Q20_SLIM_MND_RESET, Q20_LCC_SLIM_NS);
++		writel_relaxed(want_md, Q20_LCC_SLIM_MD);
++		writel_relaxed(ns & ~Q20_SLIM_MND_RESET, Q20_LCC_SLIM_NS);
++		ns = (ns & ~(Q20_SLIM_NS_MASK | Q20_SLIM_MND_RESET)) | (want_ns & Q20_SLIM_NS_MASK);
++		writel_relaxed(ns, Q20_LCC_SLIM_NS);
++		ns |= Q20_SLIM_MND_EN;
++		writel_relaxed(ns, Q20_LCC_SLIM_NS);
++		ns |= Q20_SLIM_ROOT;
++		writel_relaxed(ns, Q20_LCC_SLIM_NS);
++		ns |= Q20_SLIM_BRANCH;
++		writel_relaxed(ns, Q20_LCC_SLIM_NS);
+ 	}
+-	/* set_rate_mnd() and __rcg_clk_enable_reg() of clock-local.c, in their order. */
+-	writel_relaxed(ns | Q20_SLIM_MND_RESET, Q20_LCC_SLIM_NS);
+-	writel_relaxed(want_md, Q20_LCC_SLIM_MD);
+-	writel_relaxed(ns & ~Q20_SLIM_MND_RESET, Q20_LCC_SLIM_NS);
+-	ns = (ns & ~(Q20_SLIM_NS_MASK | Q20_SLIM_MND_RESET)) | (want_ns & Q20_SLIM_NS_MASK);
+-	writel_relaxed(ns, Q20_LCC_SLIM_NS);
+-	ns |= Q20_SLIM_MND_EN;
+-	writel_relaxed(ns, Q20_LCC_SLIM_NS);
+-	ns |= Q20_SLIM_ROOT;
+-	writel_relaxed(ns, Q20_LCC_SLIM_NS);
+-	ns |= Q20_SLIM_BRANCH;
+-	writel_relaxed(ns, Q20_LCC_SLIM_NS);
+ 	mb();
+ 	for (n = 0; n < 200; n++) {
+ 		if (q20_au_slim_clk_runs()) {
+-			q20_au_clk_how = voted ? "found off: PLL4 voted for, clock programmed and switched on" :
++			q20_au_clk_how = set_up && pll ? "found set up but off: PLL4 voted for, branch switched on" :
++					 set_up ? "found set up but off: branch switched on" :
++					 pll ? "found off: PLL4 voted for, clock programmed and switched on" :
+ 					 "found off: clock programmed and switched on";
+ 			return 0;
+ 		}
+ 		udelay(1);
+ 	}
+-	q20_au_clk_how = "found off: programmed and switched on, but its status does not show it running";
++	q20_au_clk_how = "switched on, but its status does not show it running";
+ 	return -ETIMEDOUT;
+ }
+ 
+@@ -543,6 +675,89 @@ static struct clk_lookup q20_au_clocks[] = {
+ 	CLK_LOOKUP("core_clk", q20_au_slim_clk, "msm_slim_ctrl.1"),
+ };
+ 
++#ifdef CONFIG_Q20_AUDIO_PLAY
++/*
++ * The codec's master clock: codec_i2s_spkr_osr_clk of clock-8960.c,
++ * 12.288 MHz from PLL4 (F_AIF_OSR(12288000, pll4, 4, 1, 8 or 10)), out on
++ * TLMM 59.  Only the branch is switched, and only when BB10 left the clock
++ * set up for 12.288 MHz with its root on (as today's BB10 samples show);
++ * otherwise the clock refuses and nothing is written.  Counts how often a
++ * stream switched it on and off (the amplifier switch needs one).
++ */
++static int q20_au_osr_on, q20_au_osr_cycles;
++
++static int q20_au_osr_enable(struct clk *c)
++{
++	u32 ns = readl_relaxed(Q20_LCC_SPKR_NS), md = readl_relaxed(Q20_LCC_SPKR_MD);
++	int d = readl_relaxed(Q20_LCC_PLL4_L) == Q20_PLL4_L_491 ? 10 : 8;
++	u32 want_ns = NS(31, 24, d, 1, 5, 4, 3, 4, 2, 0, 2), want_md = MD8(8, 1, 0, d);
++	const char *how = "";
++	int n, pll;
++
++	if ((ns & Q20_SLIM_NS_MASK) != (want_ns & Q20_SLIM_NS_MASK) || md != want_md ||
++	    !(ns & Q20_SLIM_ROOT)) {
++		pr_err("q20: audio: codec master clock: NS 0x%08x MD 0x%08x not set up for 12.288 MHz with the root on (as BB10 leaves it): not switched on\n",
++		       ns, md);
++		return -EBUSY;
++	}
++	pll = q20_au_pll4_on(&how);
++	if (pll < 0) {
++		pr_err("q20: audio: codec master clock: %s\n", how);
++		return pll;
++	}
++	writel_relaxed(ns | Q20_OSR_BRANCH, Q20_LCC_SPKR_NS);
++	mb();
++	for (n = 0; n < 200; n++) {
++		if (readl_relaxed(Q20_LCC_SPKR_STATUS) & Q20_OSR_RUNS) {
++			q20_au_osr_on = 1;
++			return 0;
++		}
++		udelay(1);
++	}
++	writel_relaxed(ns & ~Q20_OSR_BRANCH, Q20_LCC_SPKR_NS);
++	mb();
++	pr_err("q20: audio: codec master clock: branch on, but its status does not show it running (switched off again)\n");
++	return -ETIMEDOUT;
++}
++
++static void q20_au_osr_disable(struct clk *c)
++{
++	writel_relaxed(readl_relaxed(Q20_LCC_SPKR_NS) & ~Q20_OSR_BRANCH, Q20_LCC_SPKR_NS);
++	mb();
++	if (q20_au_osr_on)
++		q20_au_osr_cycles++;
++	q20_au_osr_on = 0;
++}
++
++static int q20_au_osr_set_rate(struct clk *c, unsigned long rate)
++{
++	return rate == Q20_OSR_HZ ? 0 : -EINVAL;
++}
++
++static unsigned long q20_au_osr_get_rate(struct clk *c)
++{
++	return Q20_OSR_HZ;
++}
++
++static struct clk_ops q20_au_osr_clk_ops = {
++	.enable = q20_au_osr_enable,
++	.disable = q20_au_osr_disable,
++	.set_rate = q20_au_osr_set_rate,
++	.get_rate = q20_au_osr_get_rate,
++};
++
++static struct clk q20_au_osr_clk = {
++	.dbg_name = "q20_au_osr_clk",
++	.ops = &q20_au_osr_clk_ops,
++	.rate = Q20_OSR_HZ,
++	CLK_INIT(q20_au_osr_clk),
++};
++
++static struct clk_lookup q20_au_play_clocks[] = {
++	CLK_LOOKUP("osr_clk", q20_au_osr_clk, "msm-dai-q6.16384"),
++};
++#endif
++
+ /* ---- devices ---------------------------------------------------------------- */
+ 
+ /* devices-8960.c msm_slim_ctrl, without the BAM and the slew register. */
+@@ -585,6 +800,17 @@ static struct platform_device q20_au_slim_device = {
+ 	.irq = -1,							\
+ 	.num_irqs = TABLA_NUM_IRQS,					\
+ 	.reset_gpio = 0,						\
++	.micbias = {	/* board-8960.c; checked by the codec driver */	\
++		.ldoh_v = TABLA_LDOH_2P85_V,				\
++		.cfilt1_mv = 1800,					\
++		.cfilt2_mv = 2700,					\
++		.cfilt3_mv = 1800,					\
++		.bias1_cfilt_sel = TABLA_CFILT1_SEL,			\
++		.bias2_cfilt_sel = TABLA_CFILT2_SEL,			\
++		.bias3_cfilt_sel = TABLA_CFILT3_SEL,			\
++		.bias4_cfilt_sel = TABLA_CFILT3_SEL,			\
++		.bias2_ext_cap = 1,					\
++	},								\
+ }
+ 
+ static struct wcd9xxx_pdata q20_au_tabla1x_pdata = Q20_AU_TABLA_PDATA(0x10);
+@@ -720,6 +946,250 @@ static void __init q20_au_codec_result(struct slim_device *sb)
+ 		w->idbyte[0], w->idbyte[1], w->idbyte[2], w->idbyte[3], w->version);
+ }
+ 
++#ifdef CONFIG_Q20_AUDIO_PLAY
++/* ---- the audio DSP --------------------------------------------------------------- */
++
++/* Adopt the DSP's channel and ask its core service for its version (q20_audio=dsp and play). */
++static int __init q20_au_dsp(void)
++{
++	u32 ver;
++	int rc;
++
++	pr_info("q20: audio: DSP: adopting the shared-memory channel BB10 left open\n");
++	rc = q20_apr_attach();
++	if (rc) {
++		pr_err("q20: audio: DSP: channel not adopted (%d): stop\n", rc);
++		return rc;
++	}
++	ver = core_get_adsp_version();
++	q20_apr_status("after the version query");
++	if ((int)ver < 0 || !ver) {
++		pr_err("q20: audio: DSP: no answer to the version query within 1 s (%d): stop\n", (int)ver);
++		return -ETIMEDOUT;
++	}
++	pr_info("q20: audio: DSP: answered: build id 0x%08x\n", ver);
++	return 0;
++}
++
++/* ---- the speaker amplifier switch --------------------------------------------------- */
++
++static DEFINE_MUTEX(q20_au_amp_lock);
++static bool q20_au_amp_on;
++static bool q20_au_card;		/* the card's devices are registered */
++static unsigned int q20_au_amp_ms = 1000;
++static int q20_au_amp_count;
++static void q20_au_amp_timeout(struct work_struct *w);
++static DECLARE_DELAYED_WORK(q20_au_amp_work, q20_au_amp_timeout);
++
++static const char *q20_au_amp_name(char *buf, size_t n)
++{
++	if (q20_au_amp_pin.type == Q20_AMP_UNSET)
++		return "unset";
++	snprintf(buf, n, "%s:%d%s", q20_au_amp_pin.type == Q20_AMP_TLMM ? "tlmm" : "pm",
++		 q20_au_amp_pin.pin, q20_au_amp_pin.low ? ",low" : "");
++	return buf;
++}
++
++/*
++ * The pin as found: must be a GPIO output.  *level is the output value now.
++ * A PM GPIO's bank 1 is read through a bank select (a write of that PM
++ * GPIO's register, allowed by q20_au_pm_write() for the amplifier only).
++ */
++static int q20_au_amp_check(int *level)
++{
++	u32 cfg;
++	u8 b1;
++	int rc;
++
++	if (q20_au_amp_pin.type == Q20_AMP_TLMM) {
++		cfg = readl_relaxed(Q20_TLMM_CFG(q20_au_amp_pin.pin));
++		if (Q20_TLMM_FUNC(cfg) != 0 || !(cfg & BIT(9))) {
++			pr_err("q20: audio: amplifier: TLMM %d cfg 0x%03x is not a GPIO output (function 0, output enable): not changed here\n",
++			       q20_au_amp_pin.pin, cfg);
++			return -EINVAL;
++		}
++		*level = !!(readl_relaxed(Q20_TLMM_INOUT(q20_au_amp_pin.pin)) & 2);
++		return 0;
++	}
++	rc = q20_au_gpio_bank(q20_au_amp_pin.pin, 1, &b1);
++	if (rc)
++		return rc;
++	if (Q20_AU_GPIO_MODE(b1) != 1 && Q20_AU_GPIO_MODE(b1) != 2) {
++		pr_err("q20: audio: amplifier: PM GPIO %d bank 1 0x%02x is not an output: not changed here\n",
++		       q20_au_amp_pin.pin, b1);
++		return -EINVAL;
++	}
++	*level = b1 & Q20_AU_GPIO_OUT;
++	return 0;
++}
++
++/* The only write of the amplifier pin: its output value, nothing else. */
++static noinline int q20_au_amp_drive(int on)
++{
++	int level = q20_au_amp_pin.low ? !on : on;
++	u32 io;
++	u8 b1;
++	int rc;
++
++	if (q20_au_amp_pin.type == Q20_AMP_TLMM) {
++		io = readl_relaxed(Q20_TLMM_INOUT(q20_au_amp_pin.pin));
++		writel_relaxed(level ? (io | 2) : (io & ~2), Q20_TLMM_INOUT(q20_au_amp_pin.pin));
++		mb();
++		return 0;
++	}
++	rc = q20_au_gpio_bank(q20_au_amp_pin.pin, 1, &b1);
++	if (rc)
++		return rc;
++	b1 = Q20_AU_GPIO_WRITE | (1 << 4) | (b1 & 0x0E) | (level ? Q20_AU_GPIO_OUT : 0);
++	return q20_au_pm_write(Q20_AU_PM_GPIO(q20_au_amp_pin.pin), b1);
++}
++
++static void q20_au_amp_set(int on, const char *why)
++{
++	char buf[24];
++	int rc = q20_au_amp_drive(on);
++
++	q20_au_amp_on = on && !rc;
++	pr_info("q20: audio: amplifier %s (%s) %s: %d\n", q20_au_amp_name(buf, sizeof(buf)),
++		on ? "on" : "off", why, rc);
++}
++
++static void q20_au_amp_timeout(struct work_struct *w)
++{
++	mutex_lock(&q20_au_amp_lock);
++	if (q20_au_amp_on)
++		q20_au_amp_set(0, "after amp_ms");
++	mutex_unlock(&q20_au_amp_lock);
++}
++
++static ssize_t q20_au_amp_show(struct kobject *k, struct kobj_attribute *a, char *b)
++{
++	char buf[24];
++
++	return scnprintf(b, PAGE_SIZE, "%s pin=%s amp_ms=%u switched_on=%d codec_clock_cycles=%d card=%d\n",
++			 q20_au_amp_on ? "on" : "off", q20_au_amp_name(buf, sizeof(buf)),
++			 q20_au_amp_ms, q20_au_amp_count, q20_au_osr_cycles, q20_au_card);
++}
++
++static ssize_t q20_au_amp_store(struct kobject *k, struct kobj_attribute *a, const char *b, size_t n)
++{
++	int level, rc = 0;
++
++	mutex_lock(&q20_au_amp_lock);
++	if (sysfs_streq(b, "off") || sysfs_streq(b, "0")) {
++		cancel_delayed_work(&q20_au_amp_work);
++		if (q20_au_amp_pin.type != Q20_AMP_UNSET)
++			q20_au_amp_set(0, "by request");
++		goto out;
++	}
++	if (!sysfs_streq(b, "on") && !sysfs_streq(b, "1")) {
++		rc = -EINVAL;
++		goto out;
++	}
++	if (q20_au_amp_pin.type == Q20_AMP_UNSET) {
++		pr_err("q20: audio: amplifier: refused: its pin is not known (q20_audio_amp=tlmm:<n> or pm:<n>)\n");
++		rc = -ENODEV;
++		goto out;
++	}
++	if (!q20_au_card || !q20_au_osr_cycles) {
++		pr_err("q20: audio: amplifier: refused: no stream has run through the codec yet (play a tone with the amplifier off first)\n");
++		rc = -EPERM;
++		goto out;
++	}
++	rc = q20_au_amp_check(&level);
++	if (rc)
++		goto out;
++	q20_au_amp_count++;
++	q20_au_amp_set(1, "by request");
++	if (q20_au_amp_on)
++		schedule_delayed_work(&q20_au_amp_work, msecs_to_jiffies(q20_au_amp_ms));
++	else
++		rc = -EIO;
++out:
++	mutex_unlock(&q20_au_amp_lock);
++	return rc ? rc : n;
++}
++
++static ssize_t q20_au_amp_ms_show(struct kobject *k, struct kobj_attribute *a, char *b)
++{
++	return scnprintf(b, PAGE_SIZE, "%u\n", q20_au_amp_ms);
++}
++
++static ssize_t q20_au_amp_ms_store(struct kobject *k, struct kobj_attribute *a, const char *b, size_t n)
++{
++	unsigned int ms;
++
++	if (kstrtouint(b, 10, &ms) || ms < 50 || ms > 10000)
++		return -EINVAL;
++	q20_au_amp_ms = ms;
++	return n;
++}
++
++static struct kobj_attribute q20_au_amp_attr = __ATTR(amp, 0600, q20_au_amp_show, q20_au_amp_store);
++static struct kobj_attribute q20_au_amp_ms_attr = __ATTR(amp_ms, 0600, q20_au_amp_ms_show, q20_au_amp_ms_store);
++static struct attribute *q20_au_attrs[] = { &q20_au_amp_attr.attr, &q20_au_amp_ms_attr.attr, NULL };
++static struct attribute_group q20_au_attr_group = { .attrs = q20_au_attrs };
++
++/* With the pin given: found "on" is driven "off" before anything else (off at boot). */
++static void __init q20_au_amp_init(void)
++{
++	struct kobject *kobj = kobject_create_and_add("q20_audio", kernel_kobj);
++	char buf[24];
++	int level;
++
++	if (!kobj || sysfs_create_group(kobj, &q20_au_attr_group))
++		pr_err("q20: audio: /sys/kernel/q20_audio not created: no amplifier switch\n");
++	if (q20_au_amp_pin.type == Q20_AMP_UNSET) {
++		pr_info("q20: audio: amplifier pin unset [parameter q20_audio_amp=]: the switch refuses\n");
++		return;
++	}
++	mutex_lock(&q20_au_amp_lock);
++	if (!q20_au_amp_check(&level)) {
++		pr_info("q20: audio: amplifier %s found %s\n", q20_au_amp_name(buf, sizeof(buf)),
++			level != q20_au_amp_pin.low ? "on" : "off");
++		if (level != q20_au_amp_pin.low)
++			q20_au_amp_set(0, "at start");
++	}
++	mutex_unlock(&q20_au_amp_lock);
++}
++
++/* ---- the sound card's devices ------------------------------------------------------ */
++
++static struct platform_device q20_au_card_device = {
++	.name = "q20-classic-snd",
++	.id = -1,
++};
++
++static void __init q20_au_play_devices(struct slim_device *sb)
++{
++	struct wcd9xxx *w = slim_get_devicedata(sb);
++	static struct platform_device *devs[] __initdata = {
++		&msm_pcm, &msm_pcm_routing, &msm_cpu_fe, &msm_cpudai0,
++	};
++	int i, rc;
++
++	if (!sb->dev.driver || !w) {
++		pr_err("q20: audio: play: codec not bound: no sound card\n");
++		return;
++	}
++	clkdev_add_table(q20_au_play_clocks, ARRAY_SIZE(q20_au_play_clocks));
++	for (i = 0; i < ARRAY_SIZE(devs); i++) {
++		rc = platform_device_register(devs[i]);
++		if (rc) {
++			pr_err("q20: audio: play: %s.%d: %d: stop\n", devs[i]->name, devs[i]->id, rc);
++			return;
++		}
++	}
++	q20_au_card_device.dev.platform_data = (void *)(w->idbyte[0] == 1 ? "tabla1x_codec" : "tabla_codec");
++	rc = platform_device_register(&q20_au_card_device);
++	q20_au_card = !rc;
++	pr_info("q20: audio: play: card devices registered for %s (%d); gains go to their lowest when the card completes\n",
++		(char *)q20_au_card_device.dev.platform_data, rc);
++}
++#else
++static inline int q20_au_dsp(void) { return -ENODEV; }
++#endif
++
+ /* late_initcall: after the SSBI bus of board-q20-tft.c, the SLIMbus controller and codec drivers. */
+ static int __init q20_au_init(void)
+ {
+@@ -731,7 +1201,8 @@ static int __init q20_au_init(void)
+ 	if (!machine_is_bb_classic())
+ 		return 0;
+ 	if (q20_au_mode == Q20_AU_OFF) {
+-		pr_info("q20: audio: off (q20_audio=state or probe)\n");
++		pr_info("q20: audio: off (q20_audio=state or probe%s)\n",
++			IS_ENABLED(CONFIG_Q20_AUDIO_PLAY) ? ", dsp or play" : "");
+ 		return 0;
+ 	}
+ 	q20_au_ssbi = q20_rails_ssbi_get();
+@@ -739,9 +1210,23 @@ static int __init q20_au_init(void)
+ 	q20_au_log_pins();
+ 	q20_au_log_pmic();
+ 	q20_au_log_manager("as found");
+-	if (q20_au_mode != Q20_AU_PROBE)
++	if (q20_au_mode == Q20_AU_STATE)
+ 		return 0;
+ 
++#ifdef CONFIG_Q20_AUDIO_PLAY
++	if (q20_au_mode == Q20_AU_DSP || q20_au_mode == Q20_AU_PLAY) {
++		if (q20_au_mode == Q20_AU_PLAY)
++			q20_au_amp_init();
++		if (q20_au_dsp())
++			return 0;
++		if (q20_au_mode == Q20_AU_DSP) {
++			pr_info("q20: audio: done (q20_audio=dsp): channel adopted and the DSP answered; no SLIMbus, no codec, no card\n");
++			return 0;
++		}
++		msm_slim_q20_answer_sat = true;
++	}
++#endif
++
+ 	if (q20_au_pm_read(Q20_PM_MODEL, &model) || model != Q20_PM_MODEL_PM8922) {
+ 		pr_err("q20: audio: probe: no SSBI bus or not a PM8922 (model 0x%02x): stop\n", model);
+ 		return 0;
+@@ -763,7 +1248,8 @@ static int __init q20_au_init(void)
+ 		return 0;
+ 	q20_au_log_clocks("after the clock step");
+ 
+-	pr_info("q20: audio: registering the SLIMbus controller (manager set-up follows)\n");
++	pr_info("q20: audio: registering the SLIMbus controller (manager set-up follows)%s\n",
++		msm_slim_q20_answer_sat ? "; the DSP's satellite protocol is answered" : "");
+ 	rc = platform_device_register(&q20_au_slim_device);
+ 	if (rc || !q20_au_slim_device.dev.driver) {
+ 		pr_err("q20: audio: SLIMbus controller: register %d, %s: stop\n",
+@@ -785,6 +1271,14 @@ static int __init q20_au_init(void)
+ 		q20_au_codec_result(sb);
+ 	}
+ 	q20_au_log_manager("at the end");
++#ifdef CONFIG_Q20_AUDIO_PLAY
++	if (q20_au_mode == Q20_AU_PLAY) {
++		if (sb)
++			q20_au_play_devices(sb);
++		pr_info("q20: audio: done (q20_audio=play): the amplifier stays off until /sys/kernel/q20_audio/amp is written\n");
++		return 0;
++	}
++#endif
+ 	pr_info("q20: audio: done. No sound card, no amplifier, no DSP: recognition only\n");
+ 	return 0;
+ }

@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] msm: kgsl: Q20: without its microcode the GPU's open fails,
+ not the kernel
+
+kgsl reads the Adreno microcode with request_firmware() at the first
+open of /dev/kgsl-3d0 (adreno_init()) and calls BUG() when a file cannot
+be read.  Android sets panic_on_oops, so that is a panic and a restart.
+While every file the chip asks for is built into the kernel this cannot
+happen.  a225p5_pm4.fw, which a chip id of patch level 5 selects, is no
+longer built in: it comes from the file system (on Android, ueventd
+serves it from /mnt/vendor/q20-firmware), and a phone may not have it.
+
+Behind CONFIG_Q20_GPU, a microcode file that is missing or has the wrong
+size now ends that open with the loader's error, after the "Reading ...
+microcode failed" line and one more line that says the open fails.  The
+GPU is powered down again, and the next open asks again for what is
+still missing.  A successful read logs one line with the names, sizes
+and versions of both files, so a kernel log tells which microcode the
+GPU runs.
+
+The comment of the board file says where the microcode comes from.
+
+Signed-off-by: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+---
+ arch/arm/mach-msm/board-q20-gpu.c | 10 ++++++++--
+ drivers/gpu/msm/adreno.c          | 38 ++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 46 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm/mach-msm/board-q20-gpu.c b/arch/arm/mach-msm/board-q20-gpu.c
+index 39030f5..841518a 100644
+--- a/arch/arm/mach-msm/board-q20-gpu.c
++++ b/arch/arm/mach-msm/board-q20-gpu.c
+@@ -98,8 +98,14 @@
+  *   chip id     board_q20_gpu.chipid, default 2.2.0.6: the MSM8960 v3 reads
+  *               patch level 5 but is 6 (msm8960_gfx_init() of board-8960.c),
+  *               and this phone is a v3 (MSM8960_V3.2.1.1).  0: kgsl reads it.
+- *   firmware    a225_pm4.fw, a225_pfp.fw (and a225p5_pm4.fw) are built in
+- *               (CONFIG_EXTRA_FIRMWARE).
++ *   firmware    kgsl asks for the microcode at the first open of
++ *               /dev/kgsl-3d0, by the names the chip id selects: a225_pm4.fw
++ *               and a225_pfp.fw for 2.2.0.6, both built in
++ *               (CONFIG_EXTRA_FIRMWARE); a225p5_pm4.fw instead of
++ *               a225_pm4.fw for patch level 5, which is not built in (no
++ *               licence allows passing it on) and comes from the file
++ *               system.  A file that cannot be had fails that open, not the
++ *               kernel.
+  *   ION         kgsl_device_platform_probe() creates an ION client and
+  *               oopses without an ION device, so one is registered with the
+  *               system (vmalloc) heap and nothing else.
+diff --git a/drivers/gpu/msm/adreno.c b/drivers/gpu/msm/adreno.c
+index 3f09c09..fe152b5 100644
+--- a/drivers/gpu/msm/adreno.c
++++ b/drivers/gpu/msm/adreno.c
+@@ -1572,6 +1572,43 @@ static int adreno_init(struct kgsl_device *device)
+ 	/* Identify the specific GPU */
+ 	adreno_identify_gpu(adreno_dev);
+ 
++#ifdef CONFIG_Q20_GPU
++	/*
++	 * Microcode that is not built into the kernel comes from the file
++	 * system through the firmware loader (on Android: ueventd).  When it
++	 * is missing or has the wrong size, fail this open, and every later
++	 * one until it is there, instead of the kernel: BUG() here is a panic
++	 * under Android, which sets panic_on_oops.  What was read is kept, so
++	 * a later open asks only for what is still missing.
++	 */
++	{
++		int ret = adreno_ringbuffer_read_pm4_ucode(device);
++
++		if (ret)
++			KGSL_DRV_ERR(device, "Reading pm4 microcode failed %s\n",
++				adreno_dev->pm4_fwfile);
++		else {
++			ret = adreno_ringbuffer_read_pfp_ucode(device);
++			if (ret)
++				KGSL_DRV_ERR(device,
++					"Reading pfp microcode failed %s\n",
++					adreno_dev->pfp_fwfile);
++		}
++		if (ret) {
++			KGSL_DRV_ERR(device,
++				"no GPU microcode: the open fails (%d)\n", ret);
++			kgsl_pwrctrl_disable(device);
++			return ret;
++		}
++		dev_info(device->dev,
++			"microcode: pm4 %s %zu bytes version 0x%x, pfp %s %zu bytes version 0x%x\n",
++			adreno_dev->pm4_fwfile,
++			adreno_dev->pm4_fw_size * sizeof(uint32_t),
++			adreno_dev->pm4_fw_version, adreno_dev->pfp_fwfile,
++			adreno_dev->pfp_fw_size * sizeof(uint32_t),
++			adreno_dev->pfp_fw_version);
++	}
++#else
+ 	if (adreno_ringbuffer_read_pm4_ucode(device)) {
+ 		KGSL_DRV_ERR(device, "Reading pm4 microcode failed %s\n",
+ 			adreno_dev->pm4_fwfile);
+@@ -1583,6 +1620,7 @@ static int adreno_init(struct kgsl_device *device)
+ 			adreno_dev->pfp_fwfile);
+ 		BUG_ON(1);
+ 	}
++#endif
+ 
+ 	if (adreno_dev->gpurev == ADRENO_REV_UNKNOWN) {
+ 		KGSL_DRV_ERR(device, "Unknown chip ID %x\n",

@@ -202,7 +202,7 @@ bb2droid stands on the work of many others. Thank you to:
 - **Qualcomm** – the Adreno 225 user-space driver and microcode.
 - **AdrianDC** – the public Sony vendor repository from which the driver is fetched at pinned
   commits.
-- **linux-firmware** – two of the three Adreno 225 microcode files, with redistribution terms.
+- **linux-firmware** – the two Adreno 225 microcode files built into the kernel, with redistribution terms.
 - **MindTheGapps** – the optional Google apps package.
 - **The DejaVu fonts project, Bitstream and Tavmjong Bah** – the typeface the boot chooser app's
   bitmap font is rendered from.

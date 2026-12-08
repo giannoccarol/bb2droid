@@ -274,6 +274,7 @@ PRODUCT_COPY_FILES += \
 #   $(Q20_WIFI_BLOBS)/vendor/etc/wifi/bcmdhd_apsta.bin   firmware, access-point mode
 #   $(Q20_WIFI_BLOBS)/vendor/etc/wifi/nvram_net.txt      calibration (NVRAM) text
 #   $(Q20_WIFI_BLOBS)/vendor/firmware/BCM4334B0.hcd      Bluetooth patch file (with Q20_WITH_BLUETOOTH)
+# and, from the GPU driver files, the GPU microcode a225p5_pm4.fw (gfx-sw.mk).
 Q20_FIRMWARE_IN_IMAGE ?= false
 Q20_WIFI_BLOBS ?= vendor/blackberry/q20/proprietary-wifi
 ifeq ($(Q20_FIRMWARE_IN_IMAGE),true)

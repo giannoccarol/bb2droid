@@ -16,7 +16,7 @@
 > **Not yet run on a device:** a first installation that erases a whole card,
 > starting Android from the app's button, `--with-autostart` on a phone without a hook,
 > `--wipe-android-data`, `--wipe-data`, an interrupted installation, the `standard` flavour,
-> copying the phone's Wi-Fi and Bluetooth files to the card, and stopping before the app on a
+> copying the phone's Wi-Fi, Bluetooth and GPU files to the card, and stopping before the app on a
 > locked phone.
 > Each step below says which of the two it is. The output blocks come from the fake phone.
 > There is also no published release yet: the files the installer takes have to come from your
@@ -285,7 +285,7 @@ phone it changes nothing, and after an interruption it continues.
 | firmware | Compares the SHA-256 of the two stock programs with build 10.3.3.3216 |
 | sticky | Sets the sticky bit on `/var/rootdata` if it is not set |
 | card | Partitions the card and writes `system` and `vendor`, after you typed the phrase it shows. A card that already has the layout is updated instead: see [Updating](#options-and-special-cases) |
-| wifi-bt | Copies BB10's own Wi-Fi firmware, Wi-Fi calibration file and Bluetooth patch file into the card's firmware area, on the phone: see [Wi-Fi and Bluetooth files](#wi-fi-and-bluetooth-files) |
+| wifi-bt | Copies BB10's own Wi-Fi firmware, Wi-Fi calibration file, Bluetooth patch file and GPU microcode into the card's firmware area, on the phone: see [Wi-Fi and Bluetooth files](#wi-fi-and-bluetooth-files) |
 | app | Installs the Boot Chooser app through the stock installer. If the phone is locked at that moment, the run stops here and says so; unlock the phone and run the command again |
 | hook | Records whether an autostart hook is on the phone; places one only with `--with-autostart` |
 | finish | Turns the chooser on, in rehearsal mode, starts the service the app talks to, and asks the chooser whether that service runs and whether it accepts its run folder |
@@ -414,11 +414,13 @@ up to about 8 minutes. It is not a hang.
 Android needs three files that come with BB10: the Wi-Fi firmware of the BCM4334 chip, the Wi-Fi
 calibration (NVRAM) file of the phone's hardware variant, and the Bluetooth patch file. They are
 BlackBerry's and Broadcom's and may not be passed on, so no bb2droid image or release holds them.
+A fourth file is copied the same way: the GPU microcode described [below](#the-gpu-microcode).
 The installer's `wifi-bt` step takes them from your own phone:
 
 - A script on the phone reads them where BB10 keeps them (`/lib/firmware/bcm/`,
-  `/lib/firmware/bluetooth/`), copies them into the installer's private folder on the phone and
-  compares each copy with the size and SHA-256 of the file of BB10 10.3.3.3216
+  `/lib/firmware/bluetooth/`, `/usr/lib/graphics/msm8960/`), copies them into the installer's
+  private folder on the phone and compares each copy with the size and SHA-256 of the file of
+  BB10 10.3.3.3216
   ([`installer/lib/profile.py`](../installer/lib/profile.py)). The calibration file is the one
   BB10 itself uses: the one its links in `/var/wlan/` point to. Nothing that identifies the phone
   is read to choose it.
@@ -433,10 +435,28 @@ A file that is missing on the phone or is not the known one is left out, and the
 so. Android then runs without Wi-Fi when a Wi-Fi file is left out, and Bluetooth runs on the
 chip's own firmware without the patch (how well that works is not known). If the installer says
 your phone's calibration file is not one it knows, your phone may be another hardware variant:
-please report it ([Filing an issue](#filing-an-issue)).
+please report it ([Filing an issue](#filing-an-issue)). For the GPU microcode, see below.
 
 An update leaves the area alone when the files are unchanged. `uninstall` overwrites the area
 with zeros ([removal.md](removal.md)).
+
+### The GPU microcode
+
+The fourth file is `/usr/lib/graphics/msm8960/pm4_microcode_a225_v2.fw`, the microcode of the
+Adreno 225 GPU for MSM8960 chips of patch level 5. Android's kernel asks for it as
+`a225p5_pm4.fw`, and only when the chip id it gives the GPU driver says patch level 5. By
+default the Classic's kernel gives the id 2.2.0.6 (an MSM8960 v3), which uses two other
+microcode files that are built into the kernel. No licence allows anyone to pass
+`a225p5_pm4.fw` on, so no kernel image or release holds it, and the phone's own BB10 copy (the
+same bytes) is its only source. It is copied for the case that someone changes the kernel
+switch `board_q20_gpu.chipid` to give patch level 5 (`0x02020005`, or `0`, which makes the
+driver read the chip's own value), a test aid; see
+[`kernel/msm8960/README.md`](../kernel/msm8960/README.md). Like the other three files, it is
+copied and checked on the phone and does not pass through the computer.
+
+If it is missing or not the known file, the installer says that it was not copied. That has no
+effect on a normal boot: the GPU works as before unless `board_q20_gpu.chipid` is changed in
+that way.
 
 ## Logs
 
