@@ -64,9 +64,12 @@ changing the component.
 7. **Kernel changes go through the patch series.** Do not edit files in
    `kernel/msm8960/patches/` by hand; follow "Kernel changes" in `CONTRIBUTING.md` and add
    patches at the end.
-8. **Do not add `Signed-off-by` for a person.** The sign-off is a legal statement by the human
-   author, who adds it with `git commit -s`. Do not pass `-s` yourself and do not write the
-   line into a message.
+8. **The sign-off belongs to a person.** `Signed-off-by` is the human author's DCO statement.
+   A contributor's agent does not add it: the contributor adds it with `git commit -s`. The
+   maintainer has chosen to let their own agent commit with `-s` under the maintainer's name for
+   work the maintainer directs; that does not extend to anyone else's agent. Patch files in
+   `kernel/msm8960/patches/` and `android/patches/` carry no `Signed-off-by` line; the commit
+   that adds them carries the sign-off.
 9. **No "generated with" line** in pull request descriptions, issue text or documentation. A
    `Co-Authored-By` commit trailer naming the tool is the place to show its part, and the only
    place a tool is named.
@@ -122,6 +125,7 @@ python3 artwork/boot-picture/host-draw-test.py
 bb10/autostart-hook/hosttest/run.sh                 # also needs a C compiler
 android/hosttest/run.sh                             # also the firmware import and the Bluetooth address script
 devices/classic/android/device/sensors/hosttest/run.sh   # Linux and a C compiler; elsewhere Docker
+sh devices/classic/android/device/audio/hosttest/run.sh  # mixer settings against the sound card's controls
 python3 -I tools/perf/hosttest/test_perf.py         # runs the phone scripts under sh, ksh, dash if found
 installer/hosttest/run.sh                           # also needs ksh and a C compiler; takes minutes
 tools/release/hosttest/package-test.sh              # release zip and launcher; also needs ksh and a C compiler

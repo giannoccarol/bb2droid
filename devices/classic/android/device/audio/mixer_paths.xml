@@ -1,0 +1,180 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright The bb2droid Authors
+
+  BlackBerry Classic (Q20): mixer settings of the sound card "q20-classic-snd" for the CAF audio
+  HAL (audio.primary.msm8960, Q20_AUDIO_HAL=caf). Installed as /vendor/etc/mixer_paths.xml; the
+  HAL reads it through libaudioroute.
+
+  The card: front end MultiMedia1 (PCM device 0) -> audio DSP -> back end SLIMBUS_0_RX ->
+  WCD9310 codec, SLIMbus receive port RX1 -> RX5 mixer -> LINEOUT2, and its inverse
+  (RX6 DSM MUX = DSM_INV) -> LINEOUT4; the speaker amplifier sits across LINEOUT2/LINEOUT4.
+  The kernel switches the amplifier through DAPM while the speaker widgets are powered and a
+  stream runs, so no control here touches it.
+
+  The top-level values are applied once when the HAL starts and are what every path returns to
+  when it is reset: nothing selected, every codec gain at its lowest. Only the controls below
+  are written; the rest of the card (voice, Bluetooth, FM, HDMI, the other DSP ports) is never
+  touched by this file.
+
+  Paths the HAL uses (hal/audio_hw.c, hal/msm8960/platform.c):
+    "speaker"               the sound device; applied first
+    "deep-buffer-playback"  the use case of the primary output (no back-end suffix for the
+                            speaker); connects MultiMedia1 to SLIMBUS_0_RX
+  No other path exists: the HAL plays to the speaker only (audio_platform_info.xml maps the
+  other output devices of the codec onto "speaker"). Headset, earpiece and microphones come
+  later.
+
+  Speaker gains (fixed; Android's volume is applied in software before the HAL):
+    RX5 Digital Volume  74 of 0..124 (84 = 0 dB, 1 dB steps, so 74 = -10 dB); cap 84
+    LINEOUT2 Volume      6 of 0..12  (BB10 leaves 8); cap 8
+    LINEOUT4 Volume      6 of 0..12  (the other half of the speaker; keep it equal to LINEOUT2); cap 8
+  devices/classic/android/device/audio/hosttest/ checks every name and value of this file against
+  the card's control list and refuses gains above the caps.
+-->
+<mixer>
+    <!-- Front end to back end (audio DSP): not connected. -->
+    <ctl name="SLIMBUS_0_RX Audio Mixer MultiMedia1" value="0" />
+
+    <!-- Codec receive mixers and DSM muxes: nothing selected. -->
+    <ctl name="RX1 MIX1 INP1" value="ZERO" />
+    <ctl name="RX1 MIX1 INP2" value="ZERO" />
+    <ctl name="RX1 MIX1 INP3" value="ZERO" />
+    <ctl name="RX2 MIX1 INP1" value="ZERO" />
+    <ctl name="RX2 MIX1 INP2" value="ZERO" />
+    <ctl name="RX3 MIX1 INP1" value="ZERO" />
+    <ctl name="RX3 MIX1 INP2" value="ZERO" />
+    <ctl name="RX4 MIX1 INP1" value="ZERO" />
+    <ctl name="RX4 MIX1 INP2" value="ZERO" />
+    <ctl name="RX5 MIX1 INP1" value="ZERO" />
+    <ctl name="RX5 MIX1 INP2" value="ZERO" />
+    <ctl name="RX6 MIX1 INP1" value="ZERO" />
+    <ctl name="RX6 MIX1 INP2" value="ZERO" />
+    <ctl name="RX7 MIX1 INP1" value="ZERO" />
+    <ctl name="RX7 MIX1 INP2" value="ZERO" />
+    <ctl name="RX1 MIX2 INP1" value="ZERO" />
+    <ctl name="RX1 MIX2 INP2" value="ZERO" />
+    <ctl name="RX2 MIX2 INP1" value="ZERO" />
+    <ctl name="RX2 MIX2 INP2" value="ZERO" />
+    <ctl name="RX3 MIX2 INP1" value="ZERO" />
+    <ctl name="RX3 MIX2 INP2" value="ZERO" />
+    <ctl name="RX4 DSM MUX" value="CIC_OUT" />
+    <ctl name="RX6 DSM MUX" value="CIC_OUT" />
+
+    <!-- Codec output stages: no analog input mixed in, earpiece and headphone DACs off. -->
+    <ctl name="EAR_PA_MIXER AUX_PGA_L Switch" value="0" />
+    <ctl name="EAR_PA_MIXER AUX_PGA_R Switch" value="0" />
+    <ctl name="EAR_PA_MIXER AUX_PGA_L_INV Switch" value="0" />
+    <ctl name="EAR_PA_MIXER AUX_PGA_R_INV Switch" value="0" />
+    <ctl name="LINEOUT1_PA_MIXER AUX_PGA_L Switch" value="0" />
+    <ctl name="LINEOUT1_PA_MIXER AUX_PGA_R Switch" value="0" />
+    <ctl name="LINEOUT1_PA_MIXER AUX_PGA_L_INV Switch" value="0" />
+    <ctl name="LINEOUT1_PA_MIXER AUX_PGA_R_INV Switch" value="0" />
+    <ctl name="LINEOUT2_PA_MIXER AUX_PGA_L Switch" value="0" />
+    <ctl name="LINEOUT2_PA_MIXER AUX_PGA_R Switch" value="0" />
+    <ctl name="LINEOUT2_PA_MIXER AUX_PGA_L_INV Switch" value="0" />
+    <ctl name="LINEOUT2_PA_MIXER AUX_PGA_R_INV Switch" value="0" />
+    <ctl name="LINEOUT3_PA_MIXER AUX_PGA_L Switch" value="0" />
+    <ctl name="LINEOUT3_PA_MIXER AUX_PGA_R Switch" value="0" />
+    <ctl name="LINEOUT3_PA_MIXER AUX_PGA_L_INV Switch" value="0" />
+    <ctl name="LINEOUT3_PA_MIXER AUX_PGA_R_INV Switch" value="0" />
+    <ctl name="LINEOUT4_PA_MIXER AUX_PGA_L Switch" value="0" />
+    <ctl name="LINEOUT4_PA_MIXER AUX_PGA_R Switch" value="0" />
+    <ctl name="LINEOUT4_PA_MIXER AUX_PGA_L_INV Switch" value="0" />
+    <ctl name="LINEOUT4_PA_MIXER AUX_PGA_R_INV Switch" value="0" />
+    <ctl name="LINEOUT5_PA_MIXER AUX_PGA_L Switch" value="0" />
+    <ctl name="LINEOUT5_PA_MIXER AUX_PGA_R Switch" value="0" />
+    <ctl name="LINEOUT5_PA_MIXER AUX_PGA_L_INV Switch" value="0" />
+    <ctl name="LINEOUT5_PA_MIXER AUX_PGA_R_INV Switch" value="0" />
+    <ctl name="HPHL_PA_MIXER AUX_PGA_L Switch" value="0" />
+    <ctl name="HPHL_PA_MIXER AUX_PGA_R Switch" value="0" />
+    <ctl name="HPHL_PA_MIXER AUX_PGA_L_INV Switch" value="0" />
+    <ctl name="HPHL_PA_MIXER AUX_PGA_R_INV Switch" value="0" />
+    <ctl name="HPHR_PA_MIXER AUX_PGA_L Switch" value="0" />
+    <ctl name="HPHR_PA_MIXER AUX_PGA_R Switch" value="0" />
+    <ctl name="HPHR_PA_MIXER AUX_PGA_L_INV Switch" value="0" />
+    <ctl name="HPHR_PA_MIXER AUX_PGA_R_INV Switch" value="0" />
+    <ctl name="DAC1 Switch" value="0" />
+    <ctl name="HPHL DAC Switch" value="0" />
+
+    <!-- Gains: every codec gain at its lowest (the kernel's card sets the same at boot). -->
+    <ctl name="LINEOUT1 Volume" value="0" />
+    <ctl name="LINEOUT2 Volume" value="0" />
+    <ctl name="LINEOUT3 Volume" value="0" />
+    <ctl name="LINEOUT4 Volume" value="0" />
+    <ctl name="LINEOUT5 Volume" value="0" />
+    <ctl name="HPHL Volume" value="0" />
+    <ctl name="HPHR Volume" value="0" />
+    <ctl name="RX1 Digital Volume" value="0" />
+    <ctl name="RX2 Digital Volume" value="0" />
+    <ctl name="RX3 Digital Volume" value="0" />
+    <ctl name="RX4 Digital Volume" value="0" />
+    <ctl name="RX5 Digital Volume" value="0" />
+    <ctl name="RX6 Digital Volume" value="0" />
+    <ctl name="RX7 Digital Volume" value="0" />
+    <ctl name="DEC1 Volume" value="0" />
+    <ctl name="DEC2 Volume" value="0" />
+    <ctl name="DEC3 Volume" value="0" />
+    <ctl name="DEC4 Volume" value="0" />
+    <ctl name="DEC5 Volume" value="0" />
+    <ctl name="DEC6 Volume" value="0" />
+    <ctl name="DEC7 Volume" value="0" />
+    <ctl name="DEC8 Volume" value="0" />
+    <ctl name="DEC9 Volume" value="0" />
+    <ctl name="DEC10 Volume" value="0" />
+    <ctl name="IIR1 INP1 Volume" value="0" />
+    <ctl name="IIR1 INP2 Volume" value="0" />
+    <ctl name="IIR1 INP3 Volume" value="0" />
+    <ctl name="IIR1 INP4 Volume" value="0" />
+    <ctl name="ADC1 Volume" value="0" />
+    <ctl name="ADC2 Volume" value="0" />
+    <ctl name="ADC3 Volume" value="0" />
+    <ctl name="ADC4 Volume" value="0" />
+    <ctl name="ADC5 Volume" value="0" />
+    <ctl name="ADC6 Volume" value="0" />
+    <ctl name="AUX_PGA_LEFT Volume" value="0" />
+    <ctl name="AUX_PGA_RIGHT Volume" value="0" />
+
+    <!-- Codec transmit side (microphones come later): nothing selected. -->
+    <ctl name="SLIM TX1 MUX" value="ZERO" />
+    <ctl name="SLIM TX2 MUX" value="ZERO" />
+    <ctl name="SLIM TX3 MUX" value="ZERO" />
+    <ctl name="SLIM TX4 MUX" value="ZERO" />
+    <ctl name="SLIM TX5 MUX" value="ZERO" />
+    <ctl name="SLIM TX6 MUX" value="ZERO" />
+    <ctl name="SLIM TX7 MUX" value="ZERO" />
+    <ctl name="SLIM TX8 MUX" value="ZERO" />
+    <ctl name="SLIM TX9 MUX" value="ZERO" />
+    <ctl name="SLIM TX10 MUX" value="ZERO" />
+    <ctl name="DEC1 MUX" value="ZERO" />
+    <ctl name="DEC2 MUX" value="ZERO" />
+    <ctl name="DEC3 MUX" value="ZERO" />
+    <ctl name="DEC4 MUX" value="ZERO" />
+    <ctl name="DEC5 MUX" value="ZERO" />
+    <ctl name="DEC6 MUX" value="ZERO" />
+    <ctl name="DEC7 MUX" value="ZERO" />
+    <ctl name="DEC8 MUX" value="ZERO" />
+    <ctl name="DEC9 MUX" value="ZERO" />
+    <ctl name="DEC10 MUX" value="ZERO" />
+    <ctl name="ANC1 MUX" value="ZERO" />
+    <ctl name="ANC2 MUX" value="ZERO" />
+    <ctl name="ANC1 FB MUX" value="ZERO" />
+    <ctl name="IIR1 INP1 MUX" value="ZERO" />
+    <ctl name="IIR2 INP1 MUX" value="ZERO" />
+
+    <!-- Use case of the primary output: MultiMedia1 to the codec's SLIMbus port. -->
+    <path name="deep-buffer-playback">
+        <ctl name="SLIMBUS_0_RX Audio Mixer MultiMedia1" value="1" />
+    </path>
+
+    <!-- Speaker: RX1 -> RX5 -> LINEOUT2, inverted -> LINEOUT4. Gains after the muxes; when the
+         path is reset libaudioroute walks it backwards, so the gains go down first. -->
+    <path name="speaker">
+        <ctl name="RX5 MIX1 INP1" value="RX1" />
+        <ctl name="RX6 DSM MUX" value="DSM_INV" />
+        <ctl name="RX5 Digital Volume" value="74" />
+        <ctl name="LINEOUT2 Volume" value="6" />
+        <ctl name="LINEOUT4 Volume" value="6" />
+    </path>
+</mixer>

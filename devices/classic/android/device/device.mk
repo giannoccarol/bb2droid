@@ -355,12 +355,33 @@ endif
 # ---------------------------------------------------------------------------
 # Audio
 # ---------------------------------------------------------------------------
+# Q20_AUDIO_HAL picks the primary audio HAL:
+# caf  : audio.primary.msm8960, the CAF HAL of hardware/qcom-caf/msm8960/audio (hal/ with the
+#        msm8960 platform), for the kernel's sound card q20-classic-snd. Speaker only, 48 kHz,
+#        fixed codec gains; no voice calls, no calibration library. Files in audio/:
+#          mixer_paths.xml                      codec and DSP settings of the "speaker" path
+#          audio_platform_info.xml              only the primary output may open the card
+#          primary_audio_policy_configuration.xml  the policy's primary module (speaker only)
+#        Build switches in BoardConfig.mk ("Audio"); the voice-call switch comes from a patch of
+#        android/patches/series.txt. Host test: audio/hosttest/.
+#        Default of the dev flavour: its boot configuration (devices/classic/boot/development.json,
+#        q20_audio= and q20_audio_amp=) and the test kernel configuration bring up the card.
 # stub : AOSP's audio.primary.default (no sound). Enough for audioserver and the system UI to come
-#        up. Default.
-# caf  : audio.primary.msm8960 from hardware/qcom-caf/msm8960/audio + ACDB blobs [flo][htc].
-#        Needs kernel ASoC first (msm8960 machine driver + WCD9310 + LPASS loading) and a
-#        mixer_paths.xml. Not working yet.
+#        up. Default of the standard flavour: the release kernel and default.json have no sound
+#        card, and without a card the CAF HAL does not open (it waits about 40 s for one, then the
+#        audio policy has no primary output).
+# audio.primary.default is in /vendor/lib/hw with either choice (build/make/target/product/
+# handheld_vendor.mk adds it). libhardware takes audio.primary.msm8960 before it when that file
+# exists: ro.hardware (classic) and ro.product.board (MSM8960) name no module, ro.board.platform
+# (msm8960) does.
+ifeq ($(BB2DROID_FLAVOUR),dev)
+Q20_AUDIO_HAL ?= caf
+else
 Q20_AUDIO_HAL ?= stub
+endif
+ifeq ($(filter caf stub,$(Q20_AUDIO_HAL)),)
+$(error Q20: Q20_AUDIO_HAL must be caf or stub, not '$(Q20_AUDIO_HAL)')
+endif
 
 PRODUCT_PACKAGES += \
     android.hardware.audio@6.0-impl \
@@ -373,24 +394,28 @@ PRODUCT_PACKAGES += \
 ifeq ($(Q20_AUDIO_HAL),caf)
 PRODUCT_PACKAGES += \
     audio.primary.msm8960
-# TODO: audio/mixer_paths.xml, audio/audio_platform_info.xml, audio/audio_policy_configuration.xml.
-#   To combine with Q20_WITH_BLUETOOTH=true, that policy file must also xi:include
-#   bluetooth_audio_policy_configuration.xml.
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/audio/mixer_paths.xml:$(TARGET_COPY_OUT_VENDOR)/etc/mixer_paths.xml \
+    $(LOCAL_PATH)/audio/audio_platform_info.xml:$(TARGET_COPY_OUT_VENDOR)/etc/audio_platform_info.xml \
+    $(LOCAL_PATH)/audio/primary_audio_policy_configuration.xml:$(TARGET_COPY_OUT_VENDOR)/etc/primary_audio_policy_configuration.xml
 else
 PRODUCT_PACKAGES += \
     audio.primary.default
+PRODUCT_COPY_FILES += \
+    frameworks/av/services/audiopolicy/config/primary_audio_policy_configuration.xml:$(TARGET_COPY_OUT_VENDOR)/etc/primary_audio_policy_configuration.xml
+endif
+
+# Top-level policy, the same for both HALs: it includes primary_audio_policy_configuration.xml
+# (above) and the remote submix module.
 ifeq ($(Q20_WITH_BLUETOOTH),true)
-# Top-level policy with the Bluetooth audio module "bluetooth" (audio.bluetooth.default: A2DP)
-# added. It differs from the generic file by one xi:include line.
+# With the Bluetooth audio module "bluetooth" (audio.bluetooth.default: A2DP) added. It differs
+# from the generic file by one xi:include line.
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/bluetooth/audio_policy_configuration_bt.xml:$(TARGET_COPY_OUT_VENDOR)/etc/audio_policy_configuration.xml \
     frameworks/av/services/audiopolicy/config/bluetooth_audio_policy_configuration.xml:$(TARGET_COPY_OUT_VENDOR)/etc/bluetooth_audio_policy_configuration.xml
 else
 PRODUCT_COPY_FILES += \
     frameworks/av/services/audiopolicy/config/audio_policy_configuration_generic.xml:$(TARGET_COPY_OUT_VENDOR)/etc/audio_policy_configuration.xml
-endif
-PRODUCT_COPY_FILES += \
-    frameworks/av/services/audiopolicy/config/primary_audio_policy_configuration.xml:$(TARGET_COPY_OUT_VENDOR)/etc/primary_audio_policy_configuration.xml
 endif
 
 # surround_sound_configuration_5_0.xml is xi:included by audio_policy_configuration_generic.xml.

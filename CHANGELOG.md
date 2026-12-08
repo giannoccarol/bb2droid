@@ -77,6 +77,20 @@ are in UTC.
   `q20_audio=probe` it also brings up the SLIMbus manager, resets the WCD9310 codec and reads
   its ID. No sound card. `tools/audio-probe` has read-only scripts for BB10 and the Linux test
   shell. Not yet run on a phone.
+- Speaker playback in `dev` images (issue #63): the CAF audio HAL `audio.primary.msm8960`
+  (`hardware/qcom-caf/msm8960/audio`) for the test kernel's sound card, with the Classic's mixer
+  settings, platform table and policy module in `devices/classic/android/device/audio/`. Speaker
+  only, 16-bit stereo at 48 kHz, fixed codec gains below the caps BB10 uses, Android's volume in
+  software; no microphone, earpiece or headset yet. Built without voice calls (a patch in
+  `android/patches` adds the switch) and without calibration libraries. `standard` images keep the
+  stub HAL, because the release kernel has no sound card: the flavour fixes `Q20_AUDIO_HAL=stub`.
+  The release assembly refuses images with the CAF HAL whose command line lacks `q20_audio=play`
+  or `q20_audio_amp=`. A host test checks the mixer settings against the card's control list. Not
+  yet run on a phone.
+- `audio-tone record` (`tools/audio-tone`): captures from a PCM capture device and prints the
+  peak, RMS, DC offset and clipped samples per channel and per 100 ms block; with `-o` it also
+  writes a WAV file. One `HW_PARAMS` per open and one period per read, as the DSP's capture
+  driver needs. Host test only; not yet run on a phone.
 - `tools/camera-probe`: a read-only flash and camera finder for stock BB10 (issue #43). It
   samples the pins, PMIC rails and flash current sinks, camera clocks and RPM request words in
   guided phases (quiet, torch on and off, rear and front viewfinder, camera closed), and a

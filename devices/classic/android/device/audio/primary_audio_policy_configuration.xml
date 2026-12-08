@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright The bb2droid Authors
+
+  BlackBerry Classic (Q20): the "primary" module of the audio policy for the CAF audio HAL
+  (audio.primary.msm8960, Q20_AUDIO_HAL=caf). Installed as
+  /vendor/etc/primary_audio_policy_configuration.xml, which the top-level
+  /vendor/etc/audio_policy_configuration.xml includes; that file is the same for both HALs
+  (audio section of device.mk) and adds the remote submix module and, with Bluetooth, the
+  Bluetooth module.
+
+  - Speaker only. No earpiece, headset, microphone, Bluetooth SCO or telephony device: those
+    come later, and the HAL is built without voice calls.
+  - One output, the primary one: 16-bit stereo at 48 kHz only. The HAL opens PCM device 0
+    (front end MultiMedia1) with two periods of 1920 frames; AudioFlinger resamples everything
+    else to 48 kHz (44.1 kHz does not play on this card). No fast, deep-buffer, offload or
+    direct output: the card has no second front end, and a deep-buffer output would use the
+    same PCM device as the primary one.
+  - halVersion 2.0: the HAL implements audio device API 2.0, so AudioFlinger selects the
+    device with a "routing" parameter on the stream.
+-->
+<module name="primary" halVersion="2.0">
+    <attachedDevices>
+        <item>Speaker</item>
+    </attachedDevices>
+    <defaultOutputDevice>Speaker</defaultOutputDevice>
+    <mixPorts>
+        <mixPort name="primary output" role="source" flags="AUDIO_OUTPUT_FLAG_PRIMARY">
+            <profile name="" format="AUDIO_FORMAT_PCM_16_BIT"
+                     samplingRates="48000" channelMasks="AUDIO_CHANNEL_OUT_STEREO"/>
+        </mixPort>
+    </mixPorts>
+    <devicePorts>
+        <devicePort tagName="Speaker" type="AUDIO_DEVICE_OUT_SPEAKER" role="sink">
+        </devicePort>
+    </devicePorts>
+    <routes>
+        <route type="mix" sink="Speaker" sources="primary output"/>
+    </routes>
+</module>
