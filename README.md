@@ -3,6 +3,11 @@
 
 # bb2droid
 
+> **This is a fork** of [meowingwhitey/bb2droid](https://github.com/meowingwhitey/bb2droid),
+> maintained by giannoccarol. It adds installation on the internal storage (eMMC) and a
+> desktop installer with a BB10-style interface for Linux and Windows: see [FORK.md](FORK.md).
+> Everything else below is upstream's work and upstream's text, credits included.
+
 bb2droid runs Android 12L (LineageOS 19.1, 32-bit ARM) natively on the BlackBerry Classic. The
 phone still boots BlackBerry 10 from its internal storage. A loader running under BB10 then stops
 QNX and hands the CPU to a Linux 3.4 kernel, and Android starts from a microSD card. This is called

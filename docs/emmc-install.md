@@ -1,0 +1,144 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright The bb2droid Authors -->
+
+# Installation on the internal storage (eMMC)
+
+A fork-only feature (see [FORK.md](../FORK.md)): Android runs from the Classic's internal
+eMMC instead of a microSD card. Nothing of it has run on a phone yet. This page is the
+design, the order in which it is built and tested, and the risks.
+
+## Constraints
+
+From the eMMC map in [research/emmc.md](research/emmc.md) (Classic SQC100-1, BB10
+10.3.3.3216):
+
+| Region | LBA | Size | May Linux write it? |
+|---|---|---|---|
+| Boot areas boot0, boot1 | separate hardware partitions | 4 MiB each | No. Permanently write-protected by the chip anyway |
+| RIM partition table | 0-127 | 64 KiB | No |
+| nvram0 | 128 | 3.9 MiB | No: per-phone data |
+| cal_work0 | 8192 | 36 MiB | No: modem calibration, unique to the phone |
+| Unnamed region | 81920 | 56 MiB | No: holds two copies of a per-phone record |
+| dmi0, os0, os1, radio0 | 196608 | 1.3 GiB | No: BB10 itself and the modem firmware |
+| user0 | 2883584 | 13.6 GiB | Only the sectors of bb2droid's own files inside it |
+| RPMB | separate hardware partition | 512 KiB | No |
+
+So BB10 stays on the phone untouched, and Android lives in **files** inside user0, BB10's own
+data partition. The handoff and everything up to the kernel are bb2droid's as they are.
+
+## Design
+
+### Image files in user0
+
+The installer creates, under `/var/bb2droid/emmc/` on the phone (user0, crypto domain 0):
+
+| File | Size | Contents |
+|---|---|---|
+| `system.img` | as built (3 GiB today) | the `system` image |
+| `vendor.img` | as built (256 MiB today) | the `vendor` image |
+| `userdata.img` | chosen at install, at least 1 GiB, at most what user0 can spare with 1 GiB left for BB10 | zero at the start; Android formats it on the first boot |
+
+Each file is grown to its full size first (`DCMD_FSYS_PREGROW_FILE`), then written once, then
+never written by BB10 again. Its extended mode must say neither compressed nor encrypted.
+
+### The extent map
+
+A BB10-side tool, `bb10/emmc-map` (C, built like the other BB10 tools), asks the file system
+where each file lies: `DCMD_FSYS_MAP_OFFSET` with `FS_BMAP_DEVICE` gives, for a file offset, the
+byte offset on the device and how many bytes are contiguous from there. Walking each file gives
+a list of extents; adding user0's start gives absolute eMMC sectors.
+
+The tool then **proves** the map before anything uses it: it reads every extent back through
+the raw eMMC node and compares the bytes with the file read through the file system. This
+checks the mapping and that the sectors are plain, not encrypted, in one pass. A file whose
+extents do not read back identical is refused.
+
+The tool also reads every extent at its absolute sector through `/dev/emmc/uda0`, the whole user
+area, because the partition's start comes from RIM's own partition table and is proved, not
+assumed.
+
+The map is a small text file: a version line, a `device` line (the node, user0's first sector
+and its size), a `file` line per image, one `extent <name> <file sector> <eMMC sector> <sectors>`
+line per extent, and a CRC-32 line. The format is described in
+[bb10/emmc-map/README.md](../bb10/emmc-map/README.md).
+
+### Every launch re-checks the map
+
+QNX6 could in principle move a file (it is a copy-on-write file system). The files are never
+written by BB10 after the installation, so their blocks should stay where they are, but the
+boot chooser does not rely on that: before every launch it runs `bb10/emmc-map map` again (the
+full read-back runs at installation and whenever the map changed), and refuses to start Android
+if the map differs from the one in the boot bundle's ramdisk, or rebuilds that small part of the ramdisk if the installation asked
+for automatic rebuilding.
+
+### Passing the map to Linux
+
+The map goes into the ramdisk as one more file, `/emmc.map`, appended as a second cpio archive
+(the kernel unpacks concatenated archives). The kernel command line only says
+`bb2droid.storage=emmc`.
+
+### The kernel: SDCC1 with a write fence
+
+A new patch series step registers SDCC1 (the eMMC controller, 8-bit, used by BB10 at 52 MHz)
+the way the microSD patch registers SDCC3: on the supply rails BB10 left on (the eMMC is BB10's
+system disk, so they are on at every handoff), with the board providing only clocks and the
+pad register, and nothing written to the PMIC. It is off unless `bb2droid.storage=emmc`.
+
+The write fence lives in the MMC block driver and decides on every request, data writes,
+erases, discards and secure erases alike:
+
+1. **Hard-coded refusals**, before anything else and with no way to switch them off at run
+   time: every sector below user0's first sector (partition table, nvram0, cal_work0, the
+   unnamed region, dmi0, os0, os1, radio0), the boot areas and RPMB (their block devices are not
+   registered at all), and raw commands from user space (`MMC_IOC_CMD` returns `-EPERM`).
+2. **Default deny**: until the allow table is loaded, every write is refused.
+3. **Allow table**: loaded once from user space through a sysfs file by the ramdisk's first
+   step, then sealed; a second load is refused. It holds only the extents of the three files,
+   and each must lie inside user0.
+
+A refused request fails with `-EPERM` and is logged once per range.
+
+### The ramdisk: dm-linear devices
+
+A first step in the ramdisk, before Android's first-stage init, reads `/emmc.map`, checks its
+checksum and that every extent lies inside user0, loads the allow table into the kernel and
+seals it, and creates three `dm-linear` devices from the extents (`CONFIG_BLK_DEV_DM` is
+already on). `system` and `vendor` are checked for the ext4 magic before they are used.
+Android's fstab for the eMMC flavour then names the device-mapper devices instead of the
+card's partitions.
+
+### Installer
+
+The desktop installer ([installer/gui](../installer/gui/README.md)) gets a choice between the
+microSD card and the internal storage. For the internal storage it checks the free space on
+user0, creates the files through the phone, copies the images, runs `bb10/emmc-map`, and puts
+the map into the boot bundle's ramdisk. Removal deletes the three files and the map; BB10
+gets its space back.
+
+## Order of work
+
+| Step | Needs a phone | State |
+|---|---|---|
+| 1. `bb10/emmc-map`: extents and read-back proof, read-only on the eMMC | yes, for its first run | built and host-tested; first run on a phone to do |
+| 2. Kernel: SDCC1 registered read-only (`bb2droid.storage=emmc-ro`), reading user0 | yes | to do |
+| 3. Kernel: write fence with its host test of the decision logic | no (host test), yes (on the phone) | to do |
+| 4. Ramdisk first step: map, allow table, dm-linear devices | no (host test), yes | to do |
+| 5. Android flavour `emmc`: fstab on the device-mapper devices | build only | to do |
+| 6. Installer and boot chooser: create files, copy images, map, re-check at each launch | yes | to do |
+
+Steps 1 and 2 only read the eMMC. The first write happens in step 3, and only to the files
+of step 1.
+
+## Risks
+
+- **A wrong extent overwrites BB10 data.** That is why the map is proved by reading it back,
+  re-checked at every launch, and why the kernel accepts writes only inside user0 and only to
+  sectors of a table loaded once. The worst case left is BB10's own user data, recoverable by
+  BB10's own reset; the boot areas, BB10's OS and the calibration data are out of reach of
+  this code.
+- **BB10 moving or reusing a file's blocks** after the map was made: covered by the check at
+  every launch. Deleting the files from BB10 by hand while their map is installed would make the
+  next launch refuse.
+- **An eMMC command interrupted by the handoff:** the same exposure upstream already has, a
+  QNX file system that sees a power-loss-like stop; QNX6 is built for that.
+- **Space:** user0 is BB10's data partition; the installer leaves at least 1 GiB free.
