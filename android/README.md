@@ -33,7 +33,7 @@ Every image is built as one of two flavours. The definition is
 | Signing | your own keys, required; the AOSP test keys are refused | any; the public AOSP test keys by default |
 | Ramdisk in the boot bundle | plain (the build's, repacked) | debug (`mk-q20-ramdisk.py --debug`: adb without authorisation, debuggable system) |
 | Boot configuration | `devices/classic/boot/default.json` | `devices/classic/boot/development.json` |
-| USB root shell (`androidboot.q20.usb=acm`) | never starts, whatever the command line says | starts when the command line asks |
+| USB root shell (`androidboot.q20.usb=acm` or `acm-first`) | never starts, whatever the command line says | starts when the command line asks |
 | Logcat copied into the kernel log, GL test at boot | never | when the command line asks |
 | debugfs | not mounted | mounted |
 | Lock screen | stock (shown) | off by default (`overlay-dev/`) |
@@ -192,8 +192,11 @@ checks the flavour definition, `build/flavour.py` (switches, key folders made of
 files, the build record, the device tree state), `mk-q20-ramdisk.py` (plain and debug output, refusals,
 same bytes for the same input), that the init scripts, `device.mk`, the overlays and `run.sh` do what
 the definition says, and that the hardware test app is in every image as an ordinary app (manifest,
-module definition, no logging or file calls in its source). No container, source tree, network or key is
-needed.
+module definition, no logging or file calls in its source). It also checks the USB gadget rules of both
+device trees (`init.classic.usb.rc`): the product IDs and function list of each composition, the serial
+port first in the `acm-first` mode, no storage or modem function, only `dev` images leaving the normal
+mode, and nothing that turns adb authorisation off ([docs/hardware/usb.md](../docs/hardware/usb.md)).
+No container, source tree, network or key is needed.
 
 The rest needs the sources: `apply-patches.sh --dry-run` against a synced tree, and
 `install-device-tree.sh /lineage --check`.

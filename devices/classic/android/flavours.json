@@ -69,7 +69,7 @@
         "lock_screen": "off by default (config_disableLockscreenByDefault in overlay-dev)",
         "setup_wizard": "skipped after boot unless androidboot.q20.suw=run",
         "screen_timeout": "kept on while powered unless androidboot.q20.stayon=0 or keep",
-        "usb_root_shell": "with androidboot.q20.usb=acm",
+        "usb_root_shell": "with androidboot.q20.usb=acm (serial port only) or acm-first (serial port first, then the functions of the USB settings)",
         "logcat_to_kernel_log": "with androidboot.q20.logkmsg=1",
         "debugfs": "mounted at /sys/kernel/debug",
         "gl_test_at_boot": "with androidboot.q20.gltest=1"
