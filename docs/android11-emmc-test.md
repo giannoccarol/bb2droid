@@ -11,8 +11,8 @@ flavour's USB serial root shell, read-only apart from switching Wi-Fi and Blueto
 vibration. Serial numbers, addresses and network names were filtered out and are not here.
 
 The hardware test app (`tools/hwtest-app`) needs a person at the phone: it keeps no log and writes
-no report, by design. Keys, trackpad, touch, the picture on the panel and what the vibration motor
-does are therefore not checked here.
+no report, by design. Trackpad, touch, the picture on the panel and what the vibration motor does
+are therefore not checked here; the hardware keys were tried by hand and all worked.
 
 | Area | What answered | Notes |
 |---|---|---|
@@ -22,7 +22,7 @@ does are therefore not checked here.
 | Wi-Fi | driver up (`wlan.driver.status=ok`), switched on, a scan found networks | no network joined |
 | Bluetooth | switched on: `state: ON`, its patch file checked (`vendor.q20.firmware.bt_patch=ok`) | no device paired |
 | Sensors | accelerometer, gyroscope, magnetometer, light, proximity, and the framework's composite sensors | values need the test app |
-| Input devices | keypad, side keys, hot keys, power key, touch screen, trackpad, Hall sensor | events need a person |
+| Input devices | keypad, side keys, hot keys, power key, touch screen, trackpad, Hall sensor | the owner of the phone found every hardware key working |
 | Battery | level 100 %, full, health good, 4.28 V, 23.0 °C, USB powered | charging control: roadmap 1 |
 | Thermal | five TSENS zones at 40-42 | uncalibrated: roadmap 2 |
 | Vibrator | `cmd vibrator vibrate 300` accepted | not felt |
