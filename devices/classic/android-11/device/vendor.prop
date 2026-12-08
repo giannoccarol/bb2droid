@@ -59,3 +59,13 @@ audio.offload.disable=1
 
 # --- Media ---------------------------------------------------------------------------------------
 # Codec2 software codecs. When VIDC OMX is enabled, switch to debug.stagefright.ccodec=0 as [flo][htc] do.
+
+# --- Media: Codec2 linear buffers from the BLOB allocator ---------------------------------------
+# The default pool mask (ION | BUFFERQUEUE) takes linear buffers from ION. The 3.4 kernel's msm ION
+# refused them: every Codec2 software decoder stopped at start with "cannot allocate memory at all"
+# (CCodecBufferChannel.cpp), so nothing decoded reached audioserver (ringtones, notification sounds,
+# media). With the BLOB bit set, GetPreferredLinearAllocatorId() (codec2/vndk/C2Store.cpp) picks
+# C2AllocatorBlob, shared memory that does not use ION. 851968 = 1 << ION (16) | 1 << BUFFERQUEUE (18)
+# | 1 << BLOB (19). Tried on the phone with setprop on 2026-12-08: the ringtone played through the
+# speaker path.
+debug.stagefright.c2-poolmask=851968
