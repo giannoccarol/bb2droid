@@ -25,7 +25,8 @@ in the manifest on the phone. The first step that has to act takes the lock, wri
                there and never pass through the computer; one that is missing or differs is left
                out and said
     app        the Boot Chooser app (device-install.sh app). Not while the phone is locked: the
-               stock app installer answers no install job then, so the run stops and says so
+               stock app installer answers no install job then, so the run stops and says so.
+               --without-app leaves it out (a phone whose app installer does not take it)
     hook       the autostart hook: an existing file is recorded and left alone; one is placed
                only with --with-autostart and only where there is none (a start count left by an
                earlier hook is deleted then)
@@ -721,6 +722,11 @@ class Installer:
         return (self.phone.must(STEP, 'phone-lock').first('phone-lock') or {}).get('state', 'unknown')
 
     def step_app(self):
+        if getattr(self.options, 'without_app', False):
+            # An app installed before is left as it is; nothing is sent to the phone's app installer.
+            self.log.record('step', name='app', result='skip')
+            self.ui.say('%-9s %s' % ('app', 'left out (--without-app)'))
+            return
         asset = self.release.assets['boot-chooser.bar']
         identity = '%s:%d' % (asset['sha256'], asset['size'])
         records = self.phone.must(STEP, 'app-check', identity)
@@ -850,13 +856,20 @@ class Installer:
             ui.say('- The boot chooser was turned off before this run and was left off; the Boot Chooser app cannot '
                    'reach it. To turn it on, as root on the phone, then restart the phone:')
             ui.say('    sh /var/addons/bb2droid/data/boot-chooser.sh enable')
-        elif chooser.get('serve') == 'stopped':
+        elif chooser.get('serve') == 'stopped' and not getattr(self.options, 'without_app', False):
             ui.say('- The service the Boot Chooser app talks to did not start now. It starts at every start of BB10: '
                    'restart the phone before you use the app.')
-        ui.say('- Start Android from the Boot Chooser app on the BB10 home screen%s. A new installation is in '
-               'rehearsal mode (armed=0): the first start does everything except the handoff and undoes it. When '
-               'the rehearsal passed, arm it as root on the phone:'
-               % (' (its service is running)' if chooser.get('serve') == 'running' else ''))
+        if getattr(self.options, 'without_app', False):
+            ui.say('- The Boot Chooser app was left out. At every start of BB10 the chooser asks with its own dialog '
+                   '(boot_dialog=1 in its settings); from a root shell on the phone Android is started with:')
+            ui.say('    sh /var/addons/bb2droid/data/boot-chooser.sh go')
+            ui.say('- A new installation is in rehearsal mode (armed=0): the first start does everything except the '
+                   'handoff and undoes it. When the rehearsal passed, arm it as root on the phone:')
+        else:
+            ui.say('- Start Android from the Boot Chooser app on the BB10 home screen%s. A new installation is in '
+                   'rehearsal mode (armed=0): the first start does everything except the handoff and undoes it. '
+                   'When the rehearsal passed, arm it as root on the phone:'
+                   % (' (its service is running)' if chooser.get('serve') == 'running' else ''))
         ui.say('    sh /var/addons/bb2droid/data/boot-chooser.sh set armed 1')
         ui.say('- To keep the phone on BB10: sh /var/addons/bb2droid/data/boot-chooser.sh disable')
         ui.say('- To remove everything: bb2droid uninstall')

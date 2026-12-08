@@ -160,13 +160,17 @@ def arguments_for(command, options):
             raise ValueError('unknown wipe choice')
         if storage == 'emmc':
             argv += ['--storage', 'emmc']
-            size = options.get('userdata_gib', emmclib.DEFAULT_USERDATA_GIB)
+            # 0 or none: no size given, the installer keeps what is there (or makes the default size)
+            size = options.get('userdata_gib') or 0
             if isinstance(size, bool) or not isinstance(size, int) or \
-                    not emmclib.MIN_USERDATA_GIB <= size <= emmclib.MAX_USERDATA_GIB:
+                    (size and not emmclib.MIN_USERDATA_GIB <= size <= emmclib.MAX_USERDATA_GIB):
                 raise ValueError('the user data size is out of range')
-            argv += ['--userdata-gib', str(size)]
+            if size:
+                argv += ['--userdata-gib', str(size)]
         if flag('with_autostart'):
             argv.append('--with-autostart')
+        if flag('without_app'):
+            argv.append('--without-app')
         for check in ('battery', 'space'):
             if flag('skip_' + check):
                 argv += ['--skip-check', check]

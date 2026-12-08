@@ -1782,6 +1782,9 @@ class Fidelity(Case):
             self.assertEqual((status, output), (2, ''), command)
         self.assertEqual(phone.shell('grep -c t /tmp/text')[:2], (0, '2\n'))
         self.assertEqual(phone.shell('date +%s')[:2], (0, '%s\n'))
+        # /tmp is /dev/shmem on BB10: files, but no folders
+        self.assertNotEqual(phone.shell('mkdir /tmp/folder')[0], 0)
+        self.assertEqual(phone.shell(': > /tmp/file && echo ok')[:2], (0, 'ok\n'))
         self.assertRegex(phone.shell('date -t')[1], r'\A[0-9]{9,10}\n\Z')
         status, output, _errors = phone.shell('cksum < /tmp/text')
         self.assertEqual(status, 0)
@@ -2240,6 +2243,18 @@ class Emmc(Case):
         self.assertFalse(os.path.exists(phone.path('var/bb2droid')))
         self.assertFalse(os.path.exists(phone.path(ADDON)))
         self.assertIn('Nothing of bb2droid is left on the phone.', output)
+
+    def test_without_the_app(self):
+        phone = self.emmc_phone()
+        status, output = self.emmc_install(phone, '--userdata-gib', '1', '--without-app')
+        self.assertEqual(status, 0, output)
+        self.assertInstalled(phone)
+        self.assertIn('app       left out (--without-app)', output)
+        self.assertIn('boot-chooser.sh go', output)
+        self.assertFalse(os.path.exists(phone.path('apps/' + make_fixture_release.DNAME)), 'no app')
+        self.assertNotIn('job.boot-chooser.bar', '\n'.join(phone.calls()))
+        self.assertIn('\nstate=installed\n', phone.manifest())
+        self.assertFalse(os.path.exists(phone.path(ADDON + '/state/disable')), 'the chooser is on')
 
     def test_status_names_the_internal_storage(self):
         phone = self.emmc_phone()

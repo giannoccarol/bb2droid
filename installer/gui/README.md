@@ -49,8 +49,10 @@ Settings, Apps, Optional features). The window stops when its app window is clos
 **Android goes to** offers the microSD card or the internal storage (fork,
 [docs/emmc-install.md](../../docs/emmc-install.md)). The internal storage needs a release with its
 files (the release line says "internal storage too"), asks how much room Android's user data gets
-(2, 4 or 8 GiB of BB10's free space) and has no card to erase; it runs `install --storage emmc
---userdata-gib N`.
+(the size it has, which is 4 GiB for a new installation, or 2, 4 or 8 GiB of BB10's free space) and
+has no card to erase; it runs `install --storage emmc [--userdata-gib N]`. A real run on a phone, with
+screenshots: [docs/emmc-install-guide.md](../../docs/emmc-install-guide.md). **Leave the Boot Chooser
+app out** (`--without-app`) is for a phone whose app installer does not take the unsigned app.
 
 ### Ways into the phone
 

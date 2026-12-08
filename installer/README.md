@@ -130,8 +130,13 @@ and leaves the boot bundle for later), `firmware` and `sticky`:
 space back. `status` says where Android is. `--wipe-android-data` (and `--wipe-data`) zero the start
 of userdata. A file of another size than the release needs is refused: `uninstall`, then install
 again. The fake phone runs it with a stand-in for `emmc-map` (`hosttest/make_fixture_release.py`,
-class `Emmc` of the tests). Not yet run on a phone through the installer: the steps were run by
-hand there first ([docs/emmc-install.md](../docs/emmc-install.md)).
+class `Emmc` of the tests). The steps were first run by hand on a phone
+([docs/emmc-install.md](../docs/emmc-install.md)), then through the installer: run on a phone on
+2026-12-08 through the desktop installer
+([docs/emmc-install-guide.md](../docs/emmc-install-guide.md)): every step placed, the map proved
+on the phone, and two repeated runs that changed nothing. That phone's app installer did not take
+the unsigned app, hence `--without-app`; and BB10's `/tmp` (`/dev/shmem`) holds no folders, which
+the quick map check had assumed.
 
 ## Tests
 

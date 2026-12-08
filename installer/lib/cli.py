@@ -12,7 +12,7 @@ from .transport import Refusal, StepFailed
 
 USAGE = """\
 bb2droid install   --release FOLDER [--flavour standard|dev] [--with-autostart] [--dry-run]
-                   [--wipe-android-data | --wipe-data] [--storage sd|emmc] [--userdata-gib N]
+                   [--wipe-android-data | --wipe-data] [--storage sd|emmc] [--userdata-gib N] [--without-app]
 bb2droid uninstall [--keep-hook] [--blank-card] [--dry-run]
 bb2droid status
 bb2droid logs      [--collect]
@@ -46,6 +46,9 @@ Options
                         emmc, --wipe-android-data and --wipe-data both erase only Android's user data
   --userdata-gib N      internal storage: GiB for Android's user data (1 to 12, default 4), taken from
                         BB10's free space; fixed once made
+  --without-app         leave the Boot Chooser app out: for a phone whose app installer does not take the
+                        unsigned app. The chooser then asks with its own dialog at every start of BB10 and
+                        is started from a root shell (boot-chooser.sh go)
   --keep-hook           uninstall: leave an autostart hook the installer placed
   --blank-card          uninstall: overwrite the partition table of the card (typed confirmation)
   --dry-run             look and report what would be done; change nothing
@@ -120,6 +123,7 @@ def _parser():
     parser.add_argument('--wipe-android-data', action='store_true')
     parser.add_argument('--storage', choices=('sd', 'emmc'), default='sd')
     parser.add_argument('--userdata-gib', type=int)
+    parser.add_argument('--without-app', action='store_true')
     parser.add_argument('--keep-hook', action='store_true')
     parser.add_argument('--blank-card', action='store_true')
     parser.add_argument('--dry-run', action='store_true')

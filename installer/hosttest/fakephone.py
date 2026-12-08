@@ -28,6 +28,8 @@ differs from the computer's:
              pattern, as on BB10
   pidin      `pidin info` with the BootTime of .fake/boot
   sh         the shell under test
+  mkdir      refuses a folder under /tmp: on BB10 /tmp is a link to /dev/shmem, which holds files but no folders
+             (seen on a phone)
   sleep      (fakebin/sleep, also bin/sleep) does not wait: it plays the stock installer service,
              answering job objects under pps/system/installer/upd/current. Like the real one it
              gives no result for a package_location longer than PATH_LIMIT characters, and none
@@ -159,6 +161,13 @@ for a in "$@"; do
 done
 if [ $rd$sk = 11 ]; then echo "fake dd: skip= on the card" >&2; exit 1; fi
 exec /bin/dd "$@" $extra
+''',
+    'mkdir': r'''#!/bin/sh
+@HOST@R='@ROOT@'
+for a in "$@"; do
+	case $a in "$R"/tmp/*) echo "mkdir: $a: No such file or directory" >&2; exit 1 ;; esac
+done
+exec /bin/mkdir "$@"
 ''',
     'sync': '#!/bin/sh\nexit 0\n',
     'date': r'''#!/bin/sh

@@ -82,11 +82,12 @@
       <div class="group" id="userdata-group" hidden>
         <div class="header">Space for Android's user data</div>
         <div class="radio" data-group="userdata">
+          <label class="option"><input type="radio" name="userdata" value="0" checked><span class="text"><span class="t">Keep the size it has</span><span class="d">4 GiB for a new installation</span></span><span class="dot"></span></label>
           <label class="option"><input type="radio" name="userdata" value="2"><span class="text"><span class="t">2 GiB</span><span class="d">Leaves the most room to BB10</span></span><span class="dot"></span></label>
-          <label class="option"><input type="radio" name="userdata" value="4" checked><span class="text"><span class="t">4 GiB</span><span class="d">The default</span></span><span class="dot"></span></label>
+          <label class="option"><input type="radio" name="userdata" value="4"><span class="text"><span class="t">4 GiB</span><span class="d">For a new installation</span></span><span class="dot"></span></label>
           <label class="option"><input type="radio" name="userdata" value="8"><span class="text"><span class="t">8 GiB</span><span class="d">For many apps. Taken from BB10's free space</span></span><span class="dot"></span></label>
         </div>
-        <p class="note">Taken from BB10's free space, with 1 GiB left for BB10. It cannot be changed later without removing Android's user data.</p>
+        <p class="note">Taken from BB10's free space, with 1 GiB left for BB10. It is fixed once made: another size needs Android's user data removed first.</p>
       </div>
 
       <div class="group">
@@ -113,6 +114,7 @@
       <div class="group">
         <div class="header">Options</div>
         <label class="item toggle-item"><div class="text"><div class="t">Place the autostart hook</div><div class="d">Only on a phone that has none. It starts the boot chooser after BB10 boots</div></div><input type="checkbox" class="toggle" id="opt-autostart"></label>
+        <label class="item toggle-item"><div class="text"><div class="t">Leave the Boot Chooser app out</div><div class="d">For a phone that does not take the unsigned app. The chooser then asks with its own dialog when BB10 starts</div></div><input type="checkbox" class="toggle" id="opt-noapp"></label>
         <label class="item toggle-item"><div class="text"><div class="t">Dry run</div><div class="d">Look and report what would be done. Change nothing</div></div><input type="checkbox" class="toggle" id="opt-dry"></label>
         <label class="item toggle-item"><div class="text"><div class="t">Continue on low battery</div><div class="d">When the battery level is low or cannot be read</div></div><input type="checkbox" class="toggle" id="opt-battery"></label>
         <label class="item toggle-item"><div class="text"><div class="t">Continue on little free space</div><div class="d">When the free space on the phone is low or cannot be read</div></div><input type="checkbox" class="toggle" id="opt-space"></label>

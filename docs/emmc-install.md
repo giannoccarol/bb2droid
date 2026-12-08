@@ -4,8 +4,9 @@
 # Installation on the internal storage (eMMC)
 
 A fork-only feature (see [FORK.md](../FORK.md)): Android runs from the Classic's internal
-eMMC instead of a microSD card. Android 11 has started this way on a phone, to the launcher;
-the installer and boot chooser steps are still to do (see "Order of work"). This page is the design, the order in which it is built and tested, and the
+eMMC instead of a microSD card. Android 11 has started this way on a phone, to the launcher, and
+the installer has placed everything on a phone ([walkthrough with screenshots](emmc-install-guide.md));
+a start through the boot chooser of that installation is still to try (see "Order of work"). This page is the design, the order in which it is built and tested, and the
 risks.
 
 ## Constraints

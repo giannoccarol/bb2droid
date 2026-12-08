@@ -33,8 +33,9 @@
 #	                          emmc-map map of the four files. The map is written to stage/emmc.map and goes back as
 #	                          records: emmc-device offset= size=, emmc-mfile name= bytes= inplace=, emmc-extent name=
 #	                          first= sector= sectors=, and emmc-map result=ok crc32= sha256=<of the map> extents=
-#	quickmap                  the same without the read-back, and without the stage folder (its files go to a folder
-#	                          of its own in /tmp, deleted at once): the installer compares it with the recorded map
+#	quickmap                  the same without the read-back, and without the stage folder (its two files go to /tmp,
+#	                          deleted at once; on BB10 /tmp is /dev/shmem, which holds files but no folders): the
+#	                          installer compares it with the recorded map
 #	remove                    delete the four files and the two folders (the uninstaller)
 #
 # Sizes in bytes reach past what the phone's shell can count (32 bits): they are compared as text and handed to
@@ -48,8 +49,9 @@ EMAP=$DATA/emmc-map
 # the whole user area as well
 EOFFSET=2883584
 EFILES="system vendor userdata firmware"
-# where emmc-map's output and the extracted map go: the stage folder, or for quickmap a folder in /tmp
-EW=$STG
+# emmc-map's output and the extracted map: in the stage folder, or for quickmap two files in /tmp
+EOUT=$STG/emmc-map.out
+EMAPF=$STG/emmc.map
 
 em_path() { case $1 in system | vendor | userdata | firmware) print -r - "$ED/$1.img" ;; *) return 1 ;; esac; }
 # the first character of ls -ln: - for a regular file
@@ -72,14 +74,14 @@ em_range() {
 }
 # run emmc-map with the partition's offset; its output goes to $EMAP_OUT, its verdict line is checked
 em_run() {
-	"$EMAP" --offset $EOFFSET "$@" > "$EW/emmc-map.out" 2>&1 < /dev/null
+	"$EMAP" --offset $EOFFSET "$@" > "$EOUT" 2>&1 < /dev/null
 	em_rc=$?
-	[ $em_rc = 0 ] && awk 'END { exit ($1 == "EMMCMAP" && $2 == "RESULT" && $3 == "rc=0") ? 0 : 1 }' "$EW/emmc-map.out"
+	[ $em_rc = 0 ] && awk 'END { exit ($1 == "EMMCMAP" && $2 == "RESULT" && $3 == "rc=0") ? 0 : 1 }' "$EOUT"
 }
-# the map lines between MAP BEGIN and MAP END of emmc-map's output -> $EW/emmc.map, and the records
+# the map lines between MAP BEGIN and MAP END of emmc-map's output -> $EMAPF, and the records
 em_map_records() {
-	awk 'p && $0 == "MAP END" { exit } p { print } $0 == "MAP BEGIN" { p = 1 }' "$EW/emmc-map.out" > "$EW/emmc.map" || return 1
-	chmod 600 "$EW/emmc.map"
+	awk 'p && $0 == "MAP END" { exit } p { print } $0 == "MAP BEGIN" { p = 1 }' "$EOUT" > "$EMAPF" || return 1
+	chmod 600 "$EMAPF"
 	# Each line is checked here for the one form it may have; anything else stops the map from being used. (The
 	# partition node is compared in two pieces: the host tests' fake phone moves every /dev/emmc path written in a
 	# script under its own folder, and this one is text in the map, not a file.)
@@ -98,7 +100,7 @@ em_map_records() {
 			n++; print "B2D emmc-extent name=" f " first=" $3 " sector=" $4 " sectors=" $5; next }
 		$1 == "crc32" && NF == 2 && length($2) == 8 && $2 !~ /[^0-9a-f]/ { crc = $2; next }
 		{ ok = 0 }
-		END { if (!ok || crc == "") exit 1; print "B2D emmc-map-crc crc32=" crc " extents=" n }' "$EW/emmc.map"
+		END { if (!ok || crc == "") exit 1; print "B2D emmc-map-crc crc32=" crc " extents=" n }' "$EMAPF"
 }
 
 main() {
@@ -203,15 +205,14 @@ map | quickmap)
 		em_run verify "$ED/system.img" "$ED/vendor.img" "$ED/firmware.img" || fail map
 		em_run --sample $MIB verify "$ED/userdata.img" || fail map
 	else
-		EW=/tmp/bb2droid-emmc-map.$$
-		rm -rf "$EW"
-		mkdir "$EW" || fail mkdir
-		chmod 700 "$EW"
+		EOUT=/tmp/bb2droid-emmc-map.$$.out
+		EMAPF=/tmp/bb2droid-emmc-map.$$.map
+		rm -f "$EOUT" "$EMAPF"
 	fi
 	em_q=ok
 	em_run map "$ED/system.img" "$ED/vendor.img" "$ED/userdata.img" "$ED/firmware.img" && em_map_records || em_q=map
-	em_h=$(sha_of "$EW/emmc.map")
-	[ $em_op = quickmap ] && rm -rf "$EW"
+	em_h=$(sha_of "$EMAPF")
+	[ $em_op = quickmap ] && rm -f "$EOUT" "$EMAPF"
 	[ $em_q = ok ] || fail map
 	rec "emmc-map result=ok sha256=$em_h"
 	;;

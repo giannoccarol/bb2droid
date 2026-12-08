@@ -169,7 +169,8 @@
   }
 
   // installer/lib/install.py prints a step as '%-9s %s' with one of these texts
-  const STEP_TEXTS = { 'already in place': 'skip', done: 'done', 'would be done (dry run)': 'would', 'is the supported build': 'skip' };
+  const STEP_TEXTS = { 'already in place': 'skip', done: 'done', 'would be done (dry run)': 'would', 'is the supported build': 'skip',
+    'left out (--without-app)': 'skip' };
 
   function stepOf(line) {
     const name = line.slice(0, 9);
@@ -279,9 +280,11 @@
       release: state.release,
       flavour: state.flavour,
       storage: storageChoice(),
-      userdata_gib: Number((document.querySelector('input[name="userdata"]:checked') || {}).value || 4),
+      // 0: no size given, the installer keeps the size of user data that is there (4 GiB for a new installation)
+      userdata_gib: Number((document.querySelector('input[name="userdata"]:checked') || {}).value || 0),
       wipe: (document.querySelector('input[name="wipe"]:checked') || {}).value || 'keep',
       with_autostart: $('opt-autostart').checked,
+      without_app: $('opt-noapp').checked,
       dry_run: $('opt-dry').checked,
       skip_battery: $('opt-battery').checked,
       skip_space: $('opt-space').checked,
@@ -320,12 +323,16 @@
     const body = [
       'Release folder: ' + options.release,
       'Flavour: ' + options.flavour + '.   Android goes to: ' + (emmc
-        ? 'the internal storage, ' + options.userdata_gib + ' GiB for its user data (BB10 stays as it is).'
+        ? 'the internal storage, ' + (options.userdata_gib ? options.userdata_gib + ' GiB'
+          : 'the size it has (4 GiB when new)') + ' for its user data (BB10 stays as it is).'
         : 'the microSD card.'),
       wipe,
       options.with_autostart ? 'The autostart hook is placed if the phone has none.' : '',
+      options.without_app ? 'The Boot Chooser app is left out.' : '',
       options.dry_run ? 'Dry run: the installer only looks and reports.'
-        : 'Keep the phone connected and unlocked until the end. Writing the card takes about a second per MiB.',
+        : 'Keep the phone connected and unlocked until the end. ' + (emmc
+          ? 'Writing the image files and reading every sector back takes several minutes.'
+          : 'Writing the card takes about a second per MiB.'),
     ].filter(Boolean).join('\n');
     const yes = await dialog({ title: options.dry_run ? 'Look at what would be done?' : 'Install bb2droid?', body,
       ok: options.dry_run ? 'Dry run' : 'Install', danger: options.wipe === 'card' });

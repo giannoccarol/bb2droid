@@ -21,6 +21,15 @@ kernel/msm8960/series.tree no-header 1
 devices/classic/android/device/lineage.dependencies no-header 1
 # Binary files. List each one, so that a new one is noticed.
 artwork/boot-picture/q20_logo.png no-header 1
+# Fork: screenshots of the desktop installer in docs/emmc-install-guide.md (covered by the repository licence).
+docs/images/emmc-guide/1-phone.png no-header 1
+docs/images/emmc-guide/2-install.png no-header 1
+docs/images/emmc-guide/3-userdata.png no-header 1
+docs/images/emmc-guide/4-confirm.png no-header 1
+docs/images/emmc-guide/5-dev-phrase.png no-header 1
+docs/images/emmc-guide/6-running.png no-header 1
+docs/images/emmc-guide/7-done.png no-header 1
+docs/images/emmc-guide/8-status.png no-header 1
 # Patch files carry the licence of the project they change.
 kernel/msm8960/patches/*.patch no-header 1
 android/patches/*.patch no-header 1

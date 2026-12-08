@@ -28,7 +28,8 @@ are in UTC.
   `storage=emmc` with the map re-checked before every start, the desktop installer's choice, kernel
   eMMC support in `q20_android_defconfig` (patch 0084), BB10's Wi-Fi, Bluetooth and GPU files in a
   mapped `firmware.img` (dm-3), and the map slot of a release ramdisk (`--emmc-map-slot`).
-  Host-tested; not yet run on a phone through the installer.
+  Run on a phone through the desktop installer (docs/emmc-install-guide.md, with screenshots), with
+  `--without-app` for a phone whose app installer does not take the unsigned app.
 - Fork: Android 11 (LineageOS 18.1) started from the internal storage, to the launcher:
   `android/emmc-init` (a first step in the ramdisk that checks the map, seals the kernel's allow
   table and builds the device-mapper devices) and the device tree's `Q20_STORAGE=emmc`. Not yet
