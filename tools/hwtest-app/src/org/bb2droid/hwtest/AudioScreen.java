@@ -391,7 +391,7 @@ final class AudioScreen extends Screen {
             case AudioDeviceInfo.TYPE_TELEPHONY: return "telephony";
             case AudioDeviceInfo.TYPE_USB_DEVICE: return "usb";
             case AudioDeviceInfo.TYPE_USB_HEADSET: return "usb-headset";
-            case AudioDeviceInfo.TYPE_REMOTE_SUBMIX: return "remote-submix";
+            case 25: return "remote-submix";   // AudioDeviceInfo.TYPE_REMOTE_SUBMIX, which Android 11 does not name
             case AudioDeviceInfo.TYPE_FM_TUNER: return "fm";
             default: return "type " + t;
         }

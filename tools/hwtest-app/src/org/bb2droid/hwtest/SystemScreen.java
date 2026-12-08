@@ -167,7 +167,7 @@ final class SystemScreen extends Screen {
     private String system() {
         StringBuilder b = new StringBuilder();
         b.append("model      ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append(" (").append(Build.DEVICE).append(')');
-        b.append("\nsoc        ").append(Build.SOC_MANUFACTURER).append(' ').append(Build.SOC_MODEL).append(" · board ").append(Build.BOARD);
+        b.append("\nsoc        ").append(buildField("SOC_MANUFACTURER")).append(' ').append(buildField("SOC_MODEL")).append(" · board ").append(Build.BOARD);
         b.append("\nandroid    ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append(") · patch ")
                 .append(Build.VERSION.SECURITY_PATCH);
         b.append("\nbuild      ").append(Build.DISPLAY);
@@ -284,4 +284,14 @@ final class SystemScreen extends Screen {
             default: return "standard ?";
         }
     }
+
+    /** Build.SOC_MANUFACTURER and Build.SOC_MODEL exist from Android 12; on Android 11 (the fork's build) Build.HARDWARE stands in. */
+    private static String buildField(String name) {
+        try {
+            return String.valueOf(Build.class.getField(name).get(null));
+        } catch (ReflectiveOperationException e) {
+            return name.equals("SOC_MODEL") ? Build.HARDWARE : "-";
+        }
+    }
+
 }

@@ -74,7 +74,7 @@ if [ "${1:-}" = "--inside" ]; then
   echo "== d8"
   mkdir "$W/dex"
   find "$W/classes" -name '*.class' | sort > "$W/classes.txt"
-  java -cp /lineage/prebuilts/r8/r8.jar com.android.tools.r8.D8 --release --min-api 31 --lib "$AJAR" \
+  java -cp /lineage/prebuilts/r8/r8.jar com.android.tools.r8.D8 --release --min-api 30 --lib "$AJAR" \
        --output "$W/dex" $(cat "$W/classes.txt")
   ls -l "$W/dex/classes.dex"
 

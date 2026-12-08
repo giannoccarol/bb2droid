@@ -13,7 +13,7 @@
     android:versionCode="1"
     android:versionName="1.0">
 
-    <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="32" />
+    <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="32" />
 
     <!-- Vibration screen. Normal permission. -->
     <uses-permission android:name="android.permission.VIBRATE" />

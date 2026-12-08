@@ -8,8 +8,10 @@ lighter on 2 GB of RAM and an Adreno 225, and it needs neither the LineageOS-UL 
 work-arounds that 12L needs on a 3.4 kernel. The kernel (`kernel/msm8960`), the BB10 side, the boot
 configurations and the installer are the same as upstream's.
 
-> **Not yet started on a phone.** The product configuration is read by Android 11 (`lunch`,
-> `m nothing`); the state of the full build is in [FORK.md](../../FORK.md).
+> **Built, not yet started on a phone.** On 2026-12-08 `m systemimage vendorimage ramdisk` built
+> LineageOS 18.1 (`lineage_classic-userdebug`, `dev` flavour, the Adreno driver included) in about
+> 1.5 hours on 22 cores. The system image holds 938 MB of files in its 3 GiB, vendor 37 MB in its
+> 256 MiB.
 
 | What | Where |
 |---|---|
@@ -27,6 +29,11 @@ configurations and the installer are the same as upstream's.
 
 Everything else (legacy gralloc, composer 2.1, SwiftShader, health 2.1, audio 6.0, the
 LineageOS Wi-Fi, USB and vibrator services) exists in LineageOS 18.1 under the same names.
+
+The hardware test app (`tools/hwtest-app`) is shared with the 12L build. It now builds against
+API 30 as well: the default vibrator comes from `getSystemService(Vibrator.class)`, the vibrator
+ids and `Build.SOC_*` are read through reflection where Android 12 has them, and
+`TYPE_REMOTE_SUBMIX` is its number; the minimum SDK is 30.
 
 ## Source tree
 

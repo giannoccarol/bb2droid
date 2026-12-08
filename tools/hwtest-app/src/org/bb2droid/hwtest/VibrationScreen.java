@@ -5,7 +5,6 @@ package org.bb2droid.hwtest;
 
 import android.os.VibrationEffect;
 import android.os.Vibrator;
-import android.os.VibratorManager;
 import android.view.KeyEvent;
 import android.view.View;
 import android.widget.LinearLayout;
@@ -21,15 +20,17 @@ final class VibrationScreen extends Screen {
         "Strength 75 %", "Strength 100 %", "Click effect", "Heavy click", "Stop",
     };
 
-    private final VibratorManager vm;
     private final Vibrator vib;
+    private final android.content.Context ctx;
     private TextView status;
     private View first;
 
     VibrationScreen(MainActivity a) {
         super(a);
-        vm = a.getSystemService(VibratorManager.class);
-        vib = vm != null ? vm.getDefaultVibrator() : null;
+        // The default vibrator, the same one VibratorManager.getDefaultVibrator() returns on Android 12;
+        // VibratorManager itself does not exist on Android 11 (the fork's build), so it is not named here.
+        vib = a.getSystemService(Vibrator.class);
+        ctx = a;
     }
 
     @Override
@@ -72,11 +73,22 @@ final class VibrationScreen extends Screen {
         return first;
     }
 
+    /** VibratorManager.getVibratorIds() on Android 12 and later, through reflection: Android 11 has no VibratorManager. */
+    private String vibratorIds() {
+        if (android.os.Build.VERSION.SDK_INT < 31) return "(Android 12 and later)";
+        try {
+            Object vm = ctx.getSystemService(Class.forName("android.os.VibratorManager"));
+            return Arrays.toString((int[]) vm.getClass().getMethod("getVibratorIds").invoke(vm));
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return "? (" + e.getClass().getSimpleName() + ")";
+        }
+    }
+
     private String describe() {
         if (vib == null || !vib.hasVibrator()) return "No vibrator: hasVibrator() is false. Check the vibrator HAL.";
         StringBuilder b = new StringBuilder();
         b.append("vibrator yes · amplitude control ").append(Ui.yes(vib.hasAmplitudeControl()));
-        b.append("\nvibrator ids ").append(Arrays.toString(vm.getVibratorIds()));
+        b.append("\nvibrator ids ").append(vibratorIds());
         int[] fx = vib.areEffectsSupported(VibrationEffect.EFFECT_CLICK, VibrationEffect.EFFECT_HEAVY_CLICK,
                 VibrationEffect.EFFECT_TICK, VibrationEffect.EFFECT_DOUBLE_CLICK);
         b.append("\neffects: click ").append(sup(fx[0])).append(", heavy ").append(sup(fx[1]))
