@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 19:38:50 +0100
+Subject: [PATCH] usb: gadget: f_mtp: real interface numbers in the compatible
+ ID descriptor
+
+The Microsoft extended compatible ID descriptor that f_mtp returns
+lists one section per function and gives the n-th function interface n,
+as if every function had exactly one interface.  That holds for "mtp"
+and "mtp,adb", the compositions Android uses on its own.  It does not
+when a function with more than one interface comes first: with
+"acm,mtp,adb" ACM has interfaces 0 and 1 behind an interface
+association, MTP is interface 2, and the descriptor tells Windows that
+interface 1, the ACM data interface, is the MTP one.
+
+Each section now carries the first interface number of its function in
+the configuration and the number of interfaces it has, read from the
+configuration's interface table; a function without interfaces gets no
+section.  For "mtp", "ptp", "mtp,adb" and "ptp,adb" the descriptor is
+the same as before.
+---
+ drivers/usb/gadget/f_mtp.c | 32 ++++++++++++++++++++++++++++++--
+ 1 file changed, 30 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/usb/gadget/f_mtp.c b/drivers/usb/gadget/f_mtp.c
+index 8fffd325..96bcb271 100644
+--- a/drivers/usb/gadget/f_mtp.c
++++ b/drivers/usb/gadget/f_mtp.c
+@@ -1041,6 +1041,28 @@ static struct miscdevice mtp_device = {
+ 	.fops = &mtp_fops,
+ };
+ 
++/*
++ * Number of the first interface of @f in @c, or -1 if it has none, and in
++ * *@count how many it has.  ACM, for one, has two behind an interface
++ * association, so counting functions does not give interface numbers.
++ */
++static int mtp_function_interfaces(struct usb_configuration *c,
++				   struct usb_function *f, int *count)
++{
++	int i, first = -1;
++
++	*count = 0;
++	for (i = 0; i < c->next_interface_id && i < MAX_CONFIG_INTERFACES;
++	     i++) {
++		if (c->interface[i] != f)
++			continue;
++		if (first < 0)
++			first = i;
++		(*count)++;
++	}
++	return first;
++}
++
+ static int mtp_ctrlrequest(struct usb_composite_dev *cdev,
+ 				const struct usb_ctrlrequest *ctrl)
+ {
+@@ -1080,6 +1102,7 @@ static int mtp_ctrlrequest(struct usb_composite_dev *cdev,
+ 			struct mtp_ext_config_desc_function *func;
+ 			struct usb_configuration        *cfg;
+ 			struct usb_function *f;
++			int first, count;
+ 
+ 			head = (struct mtp_ext_config_desc_header *)
+ 				cdev->req->buf;
+@@ -1095,9 +1118,14 @@ static int mtp_ctrlrequest(struct usb_composite_dev *cdev,
+ 					if (!f)
+ 						break;
+ 
++					first = mtp_function_interfaces(cfg, f,
++									&count);
++					if (first < 0)
++						continue;
++
+ 					interface_num++;
+-					func->bFirstInterfaceNumber = func_num;
+-					func->bInterfaceCount = 1;
++					func->bFirstInterfaceNumber = first;
++					func->bInterfaceCount = count;
+ 					if (!strncmp(f->name, "mtp", 3)) {
+ 						memcpy(func->compatibleID,
+ 							"MTP", 3);
