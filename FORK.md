@@ -53,6 +53,27 @@ partition; the kernel is only allowed to write the sectors of those files, and r
 boot areas, the calibration data and every other partition in code, before any table says
 otherwise. [docs/emmc-install.md](docs/emmc-install.md) explains the design and its risks.
 
+## Roadmap
+
+What still does not work, in the order the fork means to take it on. The state and the issue
+numbers are those of upstream's hardware table and tracker (meowingwhitey/bb2droid); the fork
+works on them in Android 11 and offers what it finds back upstream.
+
+| Order | Area | State today | What is missing | Upstream issues |
+|---|---|---|---|---|
+| 1 | Charging control | not working | the charger runs on the limits BB10 left in the PMIC; Linux applies no temperature limits | [#24](https://github.com/meowingwhitey/bb2droid/issues/24) |
+| 2 | Thermal read-out | partly | the sensor values are uncalibrated | [#25](https://github.com/meowingwhitey/bb2droid/issues/25) |
+| 3 | Suspend | not working | the kernel is held awake; the power key only turns the screen off | [#23](https://github.com/meowingwhitey/bb2droid/issues/23) |
+| 4 | USB | partly | only the development serial shell has been seen; adb and MTP are untested (on the internal storage the serial port changes its name when Android sets USB up) | [#37](https://github.com/meowingwhitey/bb2droid/issues/37), [#29](https://github.com/meowingwhitey/bb2droid/issues/29) |
+| 5 | Speaker, microphone, headset | not working | the dev images carry an audio HAL for the speaker (test kernel only), not yet run on a phone; no microphone or headset | [#40](https://github.com/meowingwhitey/bb2droid/issues/40), [#41](https://github.com/meowingwhitey/bb2droid/issues/41), [#63](https://github.com/meowingwhitey/bb2droid/issues/63) |
+| 6 | Lock screen | partly | PIN and password work; swipe lock is missing in dev images; the stock lock screen of standard images is not verified on a phone | [#45](https://github.com/meowingwhitey/bb2droid/issues/45) |
+| 7 | Notification LED | not working | no driver | [#26](https://github.com/meowingwhitey/bb2droid/issues/26) |
+| 8 | Calls, SMS, mobile data | not working | BB10 starts the modem and it keeps running after the handoff, but Linux does not talk to it; no telephony in the build; never tried with a SIM card | [#42](https://github.com/meowingwhitey/bb2droid/issues/42) |
+| 9 | GPS | not working | depends on the modem | [#42](https://github.com/meowingwhitey/bb2droid/issues/42) |
+| 10 | Camera, flash | not working | no support | [#43](https://github.com/meowingwhitey/bb2droid/issues/43) |
+| 11 | NFC, FM radio, video out | untested | no support written | |
+| | Internal storage (eMMC) | fork: Android 11 starts from it | upstream leaves it out by design. In the fork the kernel reaches it behind a write fence; the installer and boot chooser integration is under way ([docs/emmc-install.md](docs/emmc-install.md)) | |
+
 ## Ideas for later
 
 - **Android as the default system, chosen from either side.** BB10 still boots first (the boot
