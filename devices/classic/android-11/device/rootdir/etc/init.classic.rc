@@ -39,6 +39,9 @@ import /vendor/etc/init/hw/init.classic.usb.rc
 #                                   Android 11 bring-up), to /dev/kmsg (→ ram_console). dev only
 #   androidboot.q20.usb=acm         a root shell on a CDC ACM serial port instead of adb
 #                                   (init.classic.usb.rc). dev only
+#   androidboot.q20.usb=acm-first   the same root shell on the first USB function, followed by the
+#                                   functions Android's USB settings choose (MTP, PTP, MIDI, adb).
+#                                   dev only
 #   androidboot.q20.bootanim=1      turn the boot animation on. Off by default
 #                                   (debug.sf.nobootanimation=1 in gfx-sw.prop): drawn by
 #                                   SwiftShader on a single core (nosmp) it used the whole core and
@@ -529,7 +532,7 @@ service q20-wdt-guard /system/bin/sh /vendor/bin/q20-boot.sh wdt-guard
 on post-fs-data && property:vendor.q20.data=sd && property:vendor.q20.wdtguard=1
     start q20-wdt-guard
 
-# ACM gadget watcher (only with usb=acm, dev flavour only). When the gadget configuration stops being acm or is
+# ACM gadget watcher (only with usb=acm, not acm-first; dev flavour only). When the gadget configuration stops being acm or is
 # disabled, it is restored ("q20-boot.sh acm-guard", at most five times).
 # The shell process itself is restarted by init (q20-acm-shell is not oneshot).
 # userdebug only (seclabel su).

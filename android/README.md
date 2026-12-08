@@ -33,7 +33,7 @@ Every image is built as one of two flavours. The definition is
 | Signing | your own keys, required; the AOSP test keys are refused | any; the public AOSP test keys by default |
 | Ramdisk in the boot bundle | plain (the build's, repacked) | debug (`mk-q20-ramdisk.py --debug`: adb without authorisation, debuggable system) |
 | Boot configuration | `devices/classic/boot/default.json` | `devices/classic/boot/development.json` |
-| USB root shell (`androidboot.q20.usb=acm`) | never starts, whatever the command line says | starts when the command line asks |
+| USB root shell (`androidboot.q20.usb=acm` or `acm-first`) | never starts, whatever the command line says | starts when the command line asks |
 | Logcat copied into the kernel log, GL test at boot | never | when the command line asks |
 | debugfs | not mounted | mounted |
 | Lock screen | stock (shown) | off by default (`overlay-dev/`) |

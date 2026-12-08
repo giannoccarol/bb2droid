@@ -75,7 +75,7 @@ the release kernel is read from the source and checked by host tests only.
 | Configuration | USB |
 |---|---|
 | `devices/classic/boot/default.json` | No USB serial shell switch. The port follows Android's own USB rules. **This configuration has never been run on a phone**; whether Android boots with it and what the port then does is not verified |
-| `devices/classic/boot/development.json` | Adds `androidboot.q20.usb=acm`. In a `dev` image, init turns the port into a serial port and runs a **root shell on it without authentication**, restarted whenever it exits. It is available to whoever connects a cable, before `/data` is mounted and while the screen is locked. A `standard` image never starts that shell, whatever the command line says (not verified on a phone) |
+| `devices/classic/boot/development.json` | Adds `androidboot.q20.usb=acm`. In a `dev` image, init turns the port into a serial port and runs a **root shell on it without authentication**, restarted whenever it exits. It is available to whoever connects a cable, before `/data` is mounted and while the screen is locked. A `standard` image never starts that shell, whatever the command line says (not verified on a phone). `androidboot.q20.usb=acm-first` (in no shipped file, for USB tests) opens the same shell with Android's USB functions behind it ([docs/hardware/usb.md](hardware/usb.md)) |
 
 Two things `default.json` does not close:
 

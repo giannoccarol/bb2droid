@@ -67,8 +67,8 @@ names another. The serial tools (`tools/serial`, and `watch.sh`, `serial-cmd.sh`
 from `development.json` and a `dev` image.
 
 What `default.json` does on the USB port: the action in `init.classic.usb.rc` that sets up
-the serial gadget and starts the shell is tied to `androidboot.q20.usb=acm` and does not
-run; the shell service stays disabled and its watcher is not started. The port is then
+the serial gadget and starts the shell is tied to `androidboot.q20.usb=acm` (or `acm-first`)
+and does not run; the shell service stays disabled and its watcher is not started. The port is then
 handled by the ordinary Android USB rules (adb or MTP as the system's USB setting says).
 
 What `default.json` does not do:
@@ -86,7 +86,7 @@ What `default.json` does not do:
   shell on the USB serial port by itself unless the command line has `q20init.usb=off`.
 
 The image decides part of what a switch may do. A `standard` image
-(`devices/classic/android/flavours.json`) ignores `androidboot.q20.usb=acm` and
+(`devices/classic/android/flavours.json`) ignores `androidboot.q20.usb` and
 `androidboot.q20.logkmsg=1`: the USB root shell and the logcat copy start only in a `dev`
 image. `tools/release/assemble.py` refuses a `standard` release whose command line has either
 of them, a `debug` word in `q20_touch=` or `q20_tpad=`, or `q20_wdt_max=0`. `default.json` still
@@ -112,6 +112,7 @@ is acted on by init (`devices/classic/android/device/rootdir/etc/init.classic*.r
 | Switch | What it does | What it weakens |
 |---|---|---|
 | `androidboot.q20.usb=acm` (only in `development.json`) | The USB port becomes a serial port (CDC ACM) instead of adb/MTP, and init runs a shell on it as root, restarted whenever it exits. `dev` images only; a `standard` image ignores the switch | **Root shell without any authentication** for whoever connects a USB cable, also before `/data` is mounted and while the screen is locked |
+| `androidboot.q20.usb=acm-first` (in no file; for USB tests, [docs/hardware/usb.md](../../../docs/hardware/usb.md)) | The same root shell on a serial port that stays the first USB function, followed by what Android's USB settings choose (MTP, PTP, MIDI, adb). `dev` images only; a `standard` image ignores the switch | The same as `acm` |
 | `androidboot.selinux=permissive` | SELinux logs denials and blocks nothing (honoured on userdebug builds) | Mandatory access control is off |
 | `androidboot.verifiedbootstate=orange` | Reports the device as unlocked. Nothing verifies the images on this phone. Init then also accepts the debug properties of a debug ramdisk (`android/ramdisk/mk-q20-ramdisk.py`) | No verified boot; enables the debug ramdisk's weakenings |
 | `androidboot.q20.data=sd` | `/data` is partition 4 of the microSD card (formatted on first use when its first 4 KiB are zero). `ram` would use a tmpfs | User data is **not encrypted**, on a removable card |
