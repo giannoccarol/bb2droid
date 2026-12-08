@@ -471,9 +471,11 @@ def check_config(cfg):
             extra.append(('Q20_AUDIO_PLAY', 'y', 'test (patches 0073-0077): q20_audio=dsp adopts the shared-memory channel apr_audio_svc BB10 left open '
                                                  '(apr_tal_q20.c: no smd.c set-up, no SMSM, no other channel) and asks the DSP for its version; '
                                                  'q20_audio=play adds codec recognition with the satellite answered and the sound card. Amplifier: '
-                                                 'separate switch, off, refuses until its pin is given'))
+                                                 'off at boot, nothing switched until q20_audio_amp= gives its pin; then the card switches it '
+                                                 'with the speaker path (patch 0089) and a test switch exists'))
             extra.append(('SND_SOC_Q20_CLASSIC', 'y', 'test (patch 0075): the speaker card (MultiMedia1 -> SLIMBUS_0_RX -> tabla_rx1), every gain at its '
-                                                      'lowest when the card completes, no amplifier event, no voice'))
+                                                      'lowest when the card completes, no voice; the speaker widgets switch the amplifier '
+                                                      'while a stream runs (patch 0089)'))
         else:
             extra.append(('SND_SOC', 'n', 'no ASoC sound card in the release configuration: sound through the codec is a test aid (CONFIG_Q20_AUDIO_PLAY)'))
             extra.append(('Q20_AUDIO_PLAY', 'n', 'playback through the audio DSP belongs to the test configuration only'))
@@ -1317,6 +1319,22 @@ def check_callgraph(elf):
         row('OK' if all(s in elf.by_name for s in ('msm_slim_q20_adopt_sat', 'msm_slim_q20_sat_cap')) else 'FAIL',
             'SLIMbus satellite adoption (adoptsat)', 'msm_slim_q20_adopt_sat and msm_slim_q20_sat_cap present (q20_audio=play words adoptsat, satcap: '
             'one satellite served at the logical address of its first request; SLIMbus messages only)')
+        # board-q20-audio.c and q20-classic.c (patch 0089): the speaker amplifier pin is written by q20_au_amp_drive alone (output
+        # value only, TLMM row of item 8 or q20_au_pm_write for a PM GPIO), which only q20_au_amp_set calls; the switching
+        # functions are the board's amplifier functions, and the card's hold (q20_audio_amp_dapm) comes from the card alone.
+        _d, drive_users = callers_of('q20_au_amp_drive')
+        _s, set_users = callers_of('q20_au_amp_set')
+        _h, hold_users = callers_of('q20_audio_amp_dapm')
+        ok_amp = [u.split('.')[0] for u in drive_users] == ['q20_au_amp_set'] and bool(set_users) \
+            and all(re.match(r'^(q20_au_amp_[a-z_]+|q20_audio_amp_dapm|q20_au_init)$', u.split('.')[0]) for u in set_users) \
+            and bool(hold_users) and all(u.split('.')[0].startswith('q20_snd_') for u in hold_users)
+        row('OK' if ok_amp else 'FAIL', 'speaker amplifier switching',
+            'q20_au_amp_drive is called by %s (must be q20_au_amp_set alone), q20_au_amp_set by %s (the amplifier functions; q20_au_init holds the inlined q20_au_amp_init, which switches off a pin found on), '
+            'q20_audio_amp_dapm by %s (the card: speaker widget event, back-end prepare/shutdown, removal)'
+            % (', '.join(drive_users) or 'nothing', ', '.join(set_users) or 'nothing', ', '.join(hold_users) or 'nothing'))
+        # msm-pcm-q6.c (patch 0090): the playback copy that takes every frame and the pointer that counts what was played.
+        row('OK' if 'q20_pcm_playback_copy' in elf.by_name else 'FAIL', 'playback copy of the speaker card',
+            'q20_pcm_playback_copy present (every frame copied, buffer lengths kept, the pointer moved by what the DSP played)')
         kick = [f for f, nm in start.items() if nm == 'q20_apr_kick']
         callers = sorted(start[f] for f, ts in edges.items() if any(x in ts for x in kick))
         row('OK' if callers and all(re.match(r'^(q20_apr_.*|apr_tal_write)$', c) for c in callers) else 'FAIL', 'IPC interrupt to the DSP',
