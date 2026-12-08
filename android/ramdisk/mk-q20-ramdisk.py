@@ -185,6 +185,9 @@ def main():
     ap.add_argument('--no-debug', action='store_true', help='the default; accepted for older command lines')
     ap.add_argument('--list', action='store_true', help='only print the contents of the input')
     ap.add_argument('--expect-fstab', help='/fstab.classic in the ramdisk must equal this file')
+    ap.add_argument('--emmc-init', help='(fork) installation on the internal storage: this executable becomes /init and the '
+                    "build's init /init.android (android/emmc-init)")
+    ap.add_argument('--emmc-map', help='(fork) with --emmc-init: the verified extent map of bb10/emmc-map, as /emmc.map')
     a = ap.parse_args()
     if a.debug and a.no_debug:
         die('--debug and --no-debug contradict each other')
@@ -211,6 +214,23 @@ def main():
     for n in DEBUG_FILES:
         if n in names:
             die('the input already has /%s (a debug file); give the ramdisk.img the build made' % n)
+    if bool(a.emmc_init) != bool(a.emmc_map):
+        die('--emmc-init and --emmc-map go together')
+    if a.emmc_init:
+        # Fork: the first step of the ramdisk for the eMMC runs as /init and then runs the build's init.
+        if 'init.android' in names or 'emmc.map' in names:
+            die('the input already has /init.android or /emmc.map')
+        if b'/dev/block/dm-0' not in fstab:
+            die('/fstab.classic is not the eMMC fstab (build with Q20_STORAGE=emmc)')
+        exe = open(a.emmc_init, 'rb').read()
+        if exe[:4] != b'\x7fELF':
+            die('%s is not an executable' % a.emmc_init)
+        text = open(a.emmc_map, 'rb').read()
+        if not text.startswith(b'BB2DROID-EMMC-MAP 1\n') or b'\ncrc32 ' not in text:
+            die('%s is not an extent map of bb10/emmc-map (only the lines between MAP BEGIN and MAP END)' % a.emmc_map)
+        entries = [(('init.android',) + e[1:]) if e[0] == 'init' else e for e in entries]
+        entries.append(('init', 0o100750, 0, 0, 1, 0, 0, 0, exe))
+        entries.append(('emmc.map', 0o100640, 0, 0, 1, 0, 0, 0, text))
     props = []
     if a.debug:
         props = list(BASE_PROPS) + DIAG_PROPS

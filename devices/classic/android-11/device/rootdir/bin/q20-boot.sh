@@ -89,7 +89,9 @@ data-prep)
 	# The commands of the formattable path of fs_mgr (fs_mgr_format.cpp), plus -E nodiscard.
 	# By default mke2fs issues BLKDISCARD over the whole device (mke2fs.c). SD erase has never been
 	# exercised on this board.
-	dev=/dev/block/mmcblk0p4
+	# The device of /data in the fstab: mmcblk0p4 on the microSD card, dm-2 on the eMMC (fork).
+	dev=$(awk '$2 == "/data" { print $1; exit }' /vendor/etc/fstab.classic)
+	[ -n "$dev" ] || dev=/dev/block/mmcblk0p4
 	[ -b "$dev" ] || exit 0
 	# Format only when the first 4096 bytes are all zero. partition_wiped() of fs_mgr (libcutils
 	# partition_utils.cpp) also counts all-0xff as blank. That case is skipped here and left to the
@@ -109,7 +111,9 @@ data-check)
 	# Runs right after mount_all in "on late-fs && property:vendor.q20.data=sd" of init.classic.rc.
 	# sd when card p4 is mounted read-write on /data. Otherwise the same tmpfs as data=ram is
 	# mounted (the data of that boot is lost at reboot).
-	dev=/dev/block/mmcblk0p4
+	# The device of /data in the fstab: mmcblk0p4 on the microSD card, dm-2 on the eMMC (fork).
+	dev=$(awk '$2 == "/data" { print $1; exit }' /vendor/etc/fstab.classic)
+	[ -n "$dev" ] || dev=/dev/block/mmcblk0p4
 	say() { echo "q20-data-check: $*" > /dev/kmsg; }
 	# The fourth field of /proc/mounts holds the options. The line must start with rw there.
 	line=$(grep " /data " /proc/mounts | tail -n 1)
