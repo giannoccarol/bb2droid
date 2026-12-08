@@ -11,7 +11,8 @@
 #   ?wait, status = a file), /apps/<dname> (gid 950), handoff-loader/pmem-object/tzwdt-state/physmem-read (canned output), sha256-file (the same
 #   output via busybox sha256sum - the real sha256-file.c is compared with shasum by hosttest/sum-test.sh on the host),
 #   pathtrust, watchdog (-e never returns), the card (a sparse file with A02Q at offset 440), date -t, pidin, the clock
-#   (a virtual clock: sleep advances date -t).
+#   (a virtual clock: sleep advances date -t). For storage=emmc (emmc_setup): small image files in a folder that stands in
+#   for /var/bb2droid/emmc, and emmc-map (prints a canned map, the "layout now", or fails).
 # Not faked (visible only on a phone): how the real dialog server and PPS server react, permissions of chowned PPS
 #   objects, trust registration, the masked sections, TrustZone, the panel, the installer service.
 set -u
@@ -53,6 +54,9 @@ mk_sums() {
 		echo "sha256-file=$(cksum < "$T/addon/data/sha256-file" | awk '{print $1 ":" $2}')"
 		for t in handoff-loader pmem-object tzwdt-state physmem-read; do echo "$t=$(sha "$T/addon/data/$t"):$(wc -c < "$T/addon/data/$t" | awk '{print $1}')"; done
 		echo "bundle=$(sha "$R/boot.bundle"):$(wc -c < "$R/boot.bundle" | awk '{print $1}')"
+		# storage=emmc (emmc_setup): the map tool and the installed map
+		[ -f "$T/addon/data/emmc-map" ] && echo "emmc-map=$(sha "$T/addon/data/emmc-map"):$(wc -c < "$T/addon/data/emmc-map" | awk '{print $1}')"
+		[ -f "$R/emmc.map" ] && echo "emmc.map=$(sha "$R/emmc.map"):$(wc -c < "$R/emmc.map" | awk '{print $1}')"
 	} > "$T/addon/data/sums"
 	chmod 600 "$T/addon/data/sums"
 }
@@ -87,7 +91,8 @@ EOF
 	cat > "$T/bin/pathtrust" <<'EOF'
 #!/bin/sh
 echo "pathtrust $*" >> /tmp/chooser-test/s/calls
-[ "${1:-}" = -t ] && { [ -f /tmp/chooser-test/s/untrusted ] && exit 1; exit 0; }
+# untrusted: nothing is trusted; untrusted.paths: the paths listed (one per line) are not
+[ "${1:-}" = -t ] && { [ -f /tmp/chooser-test/s/untrusted ] && exit 1; grep -qx -- "${2:-}" /tmp/chooser-test/s/untrusted.paths 2>/dev/null && exit 1; exit 0; }
 exit 0
 EOF
 	cat > "$T/bin/watchdog" <<'EOF'
@@ -204,6 +209,52 @@ navst() { # lock state object. No argument = no attribute (unknown)
 	{ echo "@state"; echo "backlightTimeoutSeconds::30"; if [ -n "${1:-}" ]; then echo "[n]isDeviceLocked::$1"; fi; } > "$T/pps/navst.t"
 	mv "$T/pps/navst.t" "$T/pps/navst"
 }
+# storage=emmc. The map lines as emmc-map prints them between MAP BEGIN and MAP END (the format of bb10/emmc-map/README.md;
+# the boot chooser compares bytes, so the crc32 value is not computed here). $1 = eMMC sector of vendor.img's extent (line 8)
+emmc_map_text() {
+	echo "BB2DROID-EMMC-MAP 1"
+	echo "device /dev/emmc/user0 offset 2883584 size 27893760"
+	for f in system vendor userdata firmware; do echo "file $f.img bytes 4096 inplace 1"; done
+	echo "extent system.img 0 19398656 8"
+	echo "extent vendor.img 0 $1 8"
+	echo "extent userdata.img 0 19660800 8"
+	echo "extent firmware.img 0 19791872 8"
+	echo "crc32 85f78a8c"
+}
+# The phone as the installer leaves it for storage=emmc: the four image files, data/emmc-map, state/emmc.map (0600) and both in
+# data/sums, storage=emmc in the settings, and no card at all (so any use of the card fails the test).
+# The emmc-map stand-in prints $S/emmc_now as the map (the layout now). $S/emmc_rc: fails with that code. $S/emmc_nomap: success
+# without a map. $S/emmc_later from call number $S/emmc_change_at on: the layout changed during a flow.
+emmc_setup() {
+	mkdir -p "$T/emmc"
+	for f in system vendor userdata firmware; do head -c 4096 /dev/urandom > "$T/emmc/$f.img"; done
+	cat > "$T/addon/data/emmc-map" <<'EOF'
+#!/bin/sh
+S=/tmp/chooser-test/s
+echo "emmc-map $*" >> $S/calls
+n=$(( $(cat $S/emmc_n 2>/dev/null || echo 0) + 1 )); echo $n > $S/emmc_n
+echo "EMMCMAP begin v1 cmd=map"
+for a in "$@"; do case $a in /*) [ -f "$a" ] || { echo "EMMCMAP open file=$a errno=2"; echo "EMMCMAP RESULT rc=2 no map"; exit 2; } ;; esac; done
+rc=$(cat $S/emmc_rc 2>/dev/null || echo 0)
+[ "$rc" = 0 ] || { echo "EMMCMAP devctl DCMD_FSYS_MAP_OFFSET errno=5"; echo "EMMCMAP RESULT rc=$rc no map"; exit $rc; }
+m=$S/emmc_now
+[ -f $S/emmc_later ] && [ "$n" -ge "$(cat $S/emmc_change_at)" ] && m=$S/emmc_later
+echo "EMMCMAP device /dev/emmc/user0 offset 2883584"
+if [ ! -f $S/emmc_nomap ]; then echo "MAP BEGIN"; cat $m; echo "MAP END"; fi
+echo "EMMCMAP RESULT rc=0 map"
+EOF
+	chmod 755 "$T/addon/data/emmc-map"
+	emmc_map_text 19529728 > "$S/emmc_now"
+	cp "$S/emmc_now" "$R/emmc.map"; chmod 600 "$R/emmc.map"
+	echo "storage=emmc" >> "$R/settings"
+	rm -f "$T/sd0"
+	mk_sums
+}
+EMMC_CMD="emmc-map --offset 2883584 map $T/emmc/system.img $T/emmc/vendor.img $T/emmc/userdata.img $T/emmc/firmware.img"
+# line number of the last line with the first string comes after the first line with the second one
+last_after() { # description file last-of first-of
+	if awk -v a="$3" -v b="$4" 'index($0, a) { la = NR } index($0, b) && !lb { lb = NR } END { exit !(la && lb && la > lb) }' "$2"; then ok "$1"; else bad "$1 (last $3 not after $4)"; fi
+}
 teardown() {
 	if [ -s "$T/mock/req" ]; then
 		na=$(tr -d '\000-\177' < "$T/mock/req" | wc -c | awk '{print $1}')
@@ -284,7 +335,7 @@ run_boot() { # shell -> $T/out
 	export BB2DROID_CHOOSER_DISP="$T/pps/display" BB2DROID_CHOOSER_SDDEV="$T/sd0" BB2DROID_CHOOSER_SDMNT="$T/sdmnt" BB2DROID_CHOOSER_PT="$T/bin/pathtrust"
 	export BB2DROID_CHOOSER_WDOG="$T/bin/watchdog" BB2DROID_CHOOSER_SLEEP="$T/bin/fsleep" BB2DROID_CHOOSER_RESETINFO="$T/reset_info"
 	export BB2DROID_CHOOSER_AUTOC="$T/pps/autoc" BB2DROID_CHOOSER_AUTOO="$T/pps/autoo" BB2DROID_CHOOSER_CH="$T/ch" BB2DROID_CHOOSER_APPS="$T/apps" BB2DROID_CHOOSER_APPOWNER=0
-	export BB2DROID_CHOOSER_HOOKC="$HC"
+	export BB2DROID_CHOOSER_HOOKC="$HC" BB2DROID_CHOOSER_EMMC="$T/emmc"
 	export RESP_CHOICE RESP_CHK RESP_WAIT
 	export RESP_LOCK_ON_CHOICE="${RESP_LOCK_ON_CHOICE:-0}"
 	# the phone's sh is the QNX ksh: child calls (serve -> sh boot-chooser.sh go app) must run under the shell being tested too
@@ -1087,6 +1138,250 @@ for SH in $SHELLS; do
 	check "launch" "$S/calls" "LAUNCHED"
 	[ ! -e "$HC" ] && ok "the launch deleted the count" || bad "count left after the launch"
 	order "deleted before the loader is called" "$T/out" "start count deleted: the boot chooser hands over to Android" "LAUNCH handoff-loader handoff"
+	teardown
+
+	fi
+	if want S60; then
+	echo "== $SH S60: storage=emmc, timeout -> Android: full rehearsal without a card; the map is made and compared in the preflight and at every recheck"
+	setup; emmc_setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	echo "bbos" > "$T/sdmnt/B2DNEXT.TXT"
+	run_boot $SH
+	check "rehearsal finished" "$T/out" "armed=0: rehearsal finished"
+	check "storage in the config line" "$T/out" "storage=emmc"
+	check "emmc-map called with the offset and the four files in order" "$S/calls" "^$EMMC_CMD$"
+	eqv "map made 4 times (preflight, check, dry run, rehearsal launch)" 4 "$(grep -c '^emmc-map ' "$S/calls")"
+	order "map compared before the first handoff-loader step" "$S/calls" "^emmc-map " "^handoff-loader "
+	last_after "map compared again after the dry run" "$S/calls" "emmc-map " "handoff-loader --dry handoff"
+	check "recheck names the map" "$T/out" "recheck OK(rehearsal-launch): bundle and handoff-loader sha256, emmc-map and emmc.map sha256, map of the image files unchanged"
+	check "card markers not used" "$T/out" "card markers not used (storage=emmc: no card)"
+	[ -f "$T/sdmnt/B2DNEXT.TXT" ] && ok "B2DNEXT.TXT on the card neither read nor deleted" || bad "B2DNEXT.TXT was taken"
+	check_not "no card reason" "$T/out" "SD card"
+	check "verdict recorded for the app" "$R/emmc.check" "^ok sum=$(awk -F= '$1 == "emmc.map" { print $2 }' "$T/addon/data/sums") "
+	[ ! -f "$R/emmc.map.now" ] && ok "no emmc.map.now after a match" || bad "emmc.map.now left"
+	eqv "fails restored (0)" 0 "$(val "$R/fails")"
+	check "flow log names the map" "$T/ch/status" "Tools, kernel bundle and the map of the internal storage verified"
+	teardown
+
+	echo "== $SH S60b: storage=emmc, armed=1 -> launch: the map is compared after the watchdog pause, right before the loader; nothing on the card"
+	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	echo "armed=1" >> "$R/settings"
+	echo "pass mmucycle1 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" > "$R/steps.log"
+	echo "pass mmucycle5 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" >> "$R/steps.log"
+	run_boot $SH
+	check "launch" "$S/calls" "LAUNCHED"
+	check "recheck just before the launch" "$T/out" "recheck OK(launch): bundle and handoff-loader sha256, emmc-map and emmc.map sha256"
+	last_after "last map after watchdog -d 4" "$S/calls" "emmc-map " "watchdog -d 4"
+	awk '/^emmc-map / { l = NR } /^LAUNCHED/ { c = NR } END { exit !(l && c && l < c) }' "$S/calls" && ok "map compared before the loader is called" || bad "no map before the launch"
+	[ ! -f "$T/sdmnt/B2DTRY.TXT" ] && ok "no B2DTRY.TXT written" || bad "B2DTRY.TXT written"
+	check "launch result names the map" "$R/last" "storage=emmc map=$(awk -F= '$1 == "emmc.map" { print $2 }' "$T/addon/data/sums")"
+	check "attempt stage=launch" "$R/attempt" "^stage=launch"
+	eqv "fails=1 (raised before the launch)" 1 "$(val "$R/fails")"
+	N60=$(awk -F= '$1 == "nonce" { print $2 }' "$R/attempt")
+	echo "== $SH S60c: next boot with storage=emmc: a valid B2DOK.TXT on a card is not used; the attempt record still counts (quick failure)"
+	echo "b2dok v1 n=$N60 t=$(token ok "$N60")" > "$T/sdmnt/B2DOK.TXT"
+	RESP_CHOICE=none; : > "$S/calls"; : > "$T/mock/req"
+	run_boot $SH
+	check "quick failure verdict" "$T/out" "quick-fail"
+	check_not "no success from the card" "$T/out" "android-ok"
+	[ -f "$T/sdmnt/B2DOK.TXT" ] && ok "B2DOK.TXT not touched" || bad "B2DOK.TXT deleted"
+	eqv "fails kept (1)" 1 "$(val "$R/fails")"
+	check "question timeout -> bbos" "$T/out" "choice: bbos (how=timeout"
+	teardown
+
+	fi
+	if want S61; then
+	echo "== $SH S61: storage=emmc, one extent line differs -> refused in the preflight, nothing changed"
+	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	emmc_map_text 19529736 > "$S/emmc_now"
+	run_boot $SH
+	check "reason in last" "$R/last" "bbos: not ready: internal storage changed: the map from emmc-map differs from state/emmc.map from line 8 on"
+	check "notice: cause" "$T/mock/req" "The map of Android's files on the internal storage changed."
+	check "notice: what to do" "$T/mock/req" "Run the installer again from the computer."
+	check "notice dialog" "$T/mock/req" "id::chooser_info"
+	check_not "no chooser" "$T/mock/req" "chooser_choice"
+	check_not "handoff-loader not called" "$S/calls" "^handoff-loader "
+	check_not "watchdog not touched" "$S/calls" "watchdog "
+	f61=$(val "$R/fails"); eqv "fails not raised (0)" 0 "${f61:-0}"
+	[ ! -f "$R/attempt" ] && ok "no attempt record" || bad "attempt record written"
+	check "verdict changed recorded" "$R/emmc.check" "^changed sum="
+	eqv "the new map kept in emmc.map.now" "$(cat "$S/emmc_now")" "$(cat "$R/emmc.map.now" 2>/dev/null)"
+	check "the tool output is in the log" "$T/out" "    MAP BEGIN"
+	echo "== $SH S61b: the same with go (by hand)"
+	: > "$S/calls"
+	CMD=go run_boot $SH
+	check "go stopped" "$T/out" "go stopped: internal storage changed"
+	check_not "handoff-loader not called" "$S/calls" "^handoff-loader "
+	teardown
+
+	echo "== $SH S61c: storage=emmc, armed=1, the layout changes after the dry run -> refused by the recheck right before the launch"
+	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	echo "armed=1" >> "$R/settings"
+	echo "pass mmucycle1 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" > "$R/steps.log"
+	echo "pass mmucycle5 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" >> "$R/steps.log"
+	emmc_map_text 20000000 > "$S/emmc_later"; echo 4 > "$S/emmc_change_at"
+	run_boot $SH
+	check "stopped before the launch" "$T/out" "ANDROID-ABORT: internal storage changed"
+	check "the dry run had passed" "$S/calls" "handoff-loader --dry handoff"
+	check_not "no launch" "$S/calls" "LAUNCHED"
+	check "watchdog restored" "$S/calls" "watchdog -e 4"
+	eqv "fails restored" 0 "$(val "$R/fails")"
+	[ ! -f "$R/attempt" ] && ok "attempt deleted" || bad "attempt left"
+	check "notice: cause" "$T/mock/req" "The map of Android's files on the internal storage changed."
+	teardown
+
+	fi
+	if want S62; then
+	echo "== $SH S62: storage=emmc, emmc-map fails (rc 2) / succeeds without a map -> refused"
+	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	echo 2 > "$S/emmc_rc"
+	run_boot $SH
+	check "reason" "$R/last" "not ready: internal storage: emmc-map map failed (exit 2, last line: EMMCMAP RESULT rc=2 no map)"
+	check "notice: cause" "$T/mock/req" "Android's files on the internal storage failed their check."
+	check "notice: what to do" "$T/mock/req" "Run the installer again from the computer."
+	check_not "no chooser" "$T/mock/req" "chooser_choice"
+	check_not "handoff-loader not called" "$S/calls" "^handoff-loader "
+	check "verdict failed recorded" "$R/emmc.check" "^failed sum="
+	teardown
+	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	: > "$S/emmc_nomap"
+	run_boot $SH
+	check "no map" "$R/last" "internal storage: emmc-map printed no map"
+	check_not "handoff-loader not called" "$S/calls" "^handoff-loader "
+	teardown
+
+	fi
+	if want S63; then
+	echo "== $SH S63: storage=emmc, an image file missing -> refused before emmc-map runs"
+	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	rm -f "$T/emmc/userdata.img"
+	run_boot $SH
+	check "reason" "$R/last" "internal storage: image file $T/emmc/userdata.img is missing"
+	check "notice: cause" "$T/mock/req" "Android's files on the internal storage failed their check."
+	check_not "emmc-map not run" "$S/calls" "^emmc-map "
+	check_not "no chooser" "$T/mock/req" "chooser_choice"
+	teardown
+
+	fi
+	if want S64; then
+	echo "== $SH S64: storage=emmc, emmc-map or emmc.map not matching data/sums, emmc-map not trusted -> refused, emmc-map not run"
+	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	echo "# x" >> "$T/addon/data/emmc-map"
+	run_boot $SH
+	check "emmc-map sha256" "$R/last" "internal storage: tool check failed: emmc-map sha256"
+	check "notice: cause" "$T/mock/req" "Android's files on the internal storage failed their check."
+	check_not "emmc-map not run" "$S/calls" "^emmc-map "
+	teardown
+	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	echo "extent system.img 8 19398664 8" >> "$R/emmc.map"
+	run_boot $SH
+	check "emmc.map sha256" "$R/last" "internal storage: installed map check failed: emmc.map sha256"
+	check_not "emmc-map not run" "$S/calls" "^emmc-map "
+	teardown
+	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	sed -i '/^emmc\.map=/d' "$T/addon/data/sums"
+	run_boot $SH
+	check "no emmc.map line in sums" "$R/last" "internal storage: installed map check failed: emmc.map has no sha256 in sums"
+	teardown
+	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	echo "$T/addon/data/emmc-map" > "$S/untrusted.paths"
+	run_boot $SH
+	check "not trusted" "$R/last" "internal storage: tool emmc-map is not trusted"
+	check_not "emmc-map not run" "$S/calls" "^emmc-map "
+	teardown
+
+	fi
+	if want S65; then
+	echo "== $SH S65: storage=sd written out -> the card flow as without the line (markers, card read), no emmc-map"
+	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	echo "storage=sd" >> "$R/settings"
+	run_boot $SH
+	check "rehearsal finished" "$T/out" "armed=0: rehearsal finished"
+	check "recheck as before" "$T/out" "recheck OK(rehearsal-launch): bundle and handoff-loader sha256$"
+	check "card marker read" "$T/out" "card marker B2DNEXT.TXT:"
+	check "flow log: card reading" "$T/ch/status" "Screen on, watchdog paused, SD card reading"
+	check_not "no emmc-map" "$S/calls" "emmc-map"
+	[ ! -f "$R/emmc.check" ] && ok "no emmc.check" || bad "emmc.check written"
+	teardown
+	setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	echo "storage=sd" >> "$R/settings"; rm -f "$T/sd0"
+	run_boot $SH
+	check "no card: the card reason as before" "$R/last" "SD card not found"
+	check "toast as before" "$T/mock/req" "The Android SD card was not found. Staying on BB10."
+	teardown
+
+	fi
+	if want S66; then
+	echo "== $SH S66: an unknown storage value -> refused in the preflight (boot and go), the card is not touched"
+	setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	echo "storage=usb" >> "$R/settings"
+	echo "bbos" > "$T/sdmnt/B2DNEXT.TXT"
+	run_boot $SH
+	check "reason" "$R/last" "bbos: not ready: storage setting is not sd or emmc (storage=usb)"
+	check "notice: cause" "$T/mock/req" "The storage setting is not valid."
+	check "notice: what to do" "$T/mock/req" "Run the installer again from the computer."
+	check_not "no chooser" "$T/mock/req" "chooser_choice"
+	check_not "handoff-loader not called" "$S/calls" "^handoff-loader "
+	[ -f "$T/sdmnt/B2DNEXT.TXT" ] && ok "card marker not taken" || bad "card marker taken"
+	: > "$S/calls"
+	CMD=go run_boot $SH
+	check "go stopped" "$T/out" "go stopped: storage setting is not sd or emmc (storage=usb)"
+	check_not "handoff-loader not called (go)" "$S/calls" "^handoff-loader "
+	CMD=status TMO=20 run_boot $SH
+	check "status names it" "$T/out" "storage: storage setting is not sd or emmc (storage=usb)"
+	teardown
+
+	fi
+	if want S67; then
+	echo "== $SH S67: storage=emmc in status and in the app's info line (card=none, storage and map added; not ready when the map changed or a file is missing)"
+	setup; emmc_setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	CMD=status TMO=20 run_boot $SH
+	check "status: storage" "$T/out" "storage: emmc (Android's image files in $T/emmc, installed map state/emmc.map; no card, no card markers)"
+	check "status: map OK" "$T/out" "map: OK, unchanged (emmc.map sha256 "
+	check "status: no card line" "$T/out" "card marker key: not used (storage=emmc)"
+	check_not "status: the card is not checked" "$T/out" "card: "
+	check "status rc 0" "$T/out" "rc=0"
+	: > "$T/ch/status"
+	req_arg_later 0.3 hello 6701 ""
+	stop_serve_later 1.2
+	CMD=serve TMO=20 run_boot $SH
+	check "info after a passed check" "$T/ch/status" "info::fails=0;maxf=2;card=none;bundle=present;tools=present;folder=ok;lock=unlocked;batt=80;ready=1;storage=emmc;map=ok"
+	eqv "serve does not run emmc-map" 1 "$(grep -c '^emmc-map ' "$S/calls")"
+	rm -f "$R/disable"
+	emmc_map_text 19529736 > "$S/emmc_now"
+	CMD=status TMO=20 run_boot $SH
+	check "status: map changed" "$T/out" "map: internal storage changed: the map from emmc-map differs from state/emmc.map from line 8 on"
+	: > "$T/ch/status"
+	req_arg_later 0.3 hello 6702 ""
+	stop_serve_later 1.2
+	CMD=serve TMO=20 run_boot $SH
+	check "info: not ready, map changed" "$T/ch/status" "card=none;bundle=present;tools=present;folder=ok;lock=unlocked;batt=80;ready=0;storage=emmc;map=changed"
+	check "readywhy" "$T/ch/status" "readywhy::The map of Android's files on the internal storage changed. Run the installer again from the computer."
+	rm -f "$R/disable"
+	# the installer ran again: a new installed map (another sums value), so the old verdict does not count any more
+	cp "$S/emmc_now" "$R/emmc.map"; mk_sums
+	: > "$T/ch/status"
+	req_arg_later 0.3 hello 6703 ""
+	stop_serve_later 1.2
+	CMD=serve TMO=20 run_boot $SH
+	check "info: ready, map not checked yet" "$T/ch/status" "ready=1;storage=emmc;map=unchecked"
+	rm -f "$R/disable"
+	rm -f "$T/emmc/firmware.img"
+	: > "$T/ch/status"
+	req_arg_later 0.3 hello 6704 ""
+	stop_serve_later 1.2
+	CMD=serve TMO=20 run_boot $SH
+	check "info: not ready, file missing" "$T/ch/status" "ready=0;storage=emmc;map=missing"
+	check "readywhy: missing" "$T/ch/status" "readywhy::Android's files on the internal storage are missing. Run the installer again from the computer."
+	na=$(LC_ALL=C tr -d '\000-\177' < "$T/ch/status" | wc -c | awk '{print $1}')
+	eqv "status is ASCII" 0 "$na"
+	teardown
+	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	echo "storage=usb" >> "$R/settings"
+	req_arg_later 0.3 hello 6705 ""
+	stop_serve_later 1.2
+	CMD=serve TMO=20 run_boot $SH
+	check "info: unknown storage, not ready" "$T/ch/status" "card=none;bundle=present;tools=present;folder=ok;lock=unlocked;batt=80;ready=0;storage=unknown"
+	check "readywhy: storage setting" "$T/ch/status" "readywhy::The storage setting is not valid. Run the installer again from the computer."
 	teardown
 
 	fi

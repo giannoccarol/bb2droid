@@ -278,12 +278,30 @@
     return {
       release: state.release,
       flavour: state.flavour,
+      storage: storageChoice(),
+      userdata_gib: Number((document.querySelector('input[name="userdata"]:checked') || {}).value || 4),
       wipe: (document.querySelector('input[name="wipe"]:checked') || {}).value || 'keep',
       with_autostart: $('opt-autostart').checked,
       dry_run: $('opt-dry').checked,
       skip_battery: $('opt-battery').checked,
       skip_space: $('opt-space').checked,
     };
+  }
+
+  function storageChoice() {
+    return (document.querySelector('input[name="storage"]:checked') || {}).value || 'sd';
+  }
+
+  // The internal storage has no card to erase, and asks how much room Android's user data gets.
+  function showStorage() {
+    const emmc = storageChoice() === 'emmc';
+    $('userdata-group').hidden = !emmc;
+    $('wipe-card').hidden = emmc;
+    $('wipe-note').hidden = emmc;
+    $('wipe-header').textContent = emmc ? 'If the phone already has bb2droid' : 'If the card already has bb2droid';
+    if (emmc && $('wipe-card').querySelector('input').checked) {
+      document.querySelector('input[name="wipe"][value="keep"]').checked = true;
+    }
   }
 
   async function confirmInstall() {
@@ -293,11 +311,17 @@
       return;
     }
     const options = installOptions();
-    const wipe = { keep: 'An installed card is updated: system and vendor are replaced, the user data stays.',
-      android: 'The Android user data on the card is erased.', card: 'THE WHOLE CARD is erased and written anew.' }[options.wipe];
+    const emmc = options.storage === 'emmc';
+    const wipe = emmc
+      ? { keep: 'An installation on the internal storage is updated: system and vendor are replaced, the user data stays.',
+        android: 'The Android user data on the internal storage is erased.' }[options.wipe]
+      : { keep: 'An installed card is updated: system and vendor are replaced, the user data stays.',
+        android: 'The Android user data on the card is erased.', card: 'THE WHOLE CARD is erased and written anew.' }[options.wipe];
     const body = [
       'Release folder: ' + options.release,
-      'Flavour: ' + options.flavour + '.   Android goes to: the microSD card.',
+      'Flavour: ' + options.flavour + '.   Android goes to: ' + (emmc
+        ? 'the internal storage, ' + options.userdata_gib + ' GiB for its user data (BB10 stays as it is).'
+        : 'the microSD card.'),
       wipe,
       options.with_autostart ? 'The autostart hook is placed if the phone has none.' : '',
       options.dry_run ? 'Dry run: the installer only looks and reports.'
@@ -346,6 +370,7 @@
       row.appendChild(element('span', 'k', flavour === 'standard' ? 'Standard' : 'Dev'));
       const value = element('span', 'v', entry.ok
         ? 'release ' + entry.release + ', ' + entry.assets + ' files, ' + (entry.bytes / 1048576).toFixed(0) + ' MiB'
+          + (entry.emmc ? ', internal storage too' : ', microSD only')
         : entry.why);
       if (!entry.ok) value.classList.add('bad');
       row.appendChild(value);
@@ -568,6 +593,8 @@
     $('run-close').addEventListener('click', () => { if (!run.active) $('run').hidden = true; });
     $('settings-save').addEventListener('click', saveSettings);
     all('input[name="access"]').forEach((input) => input.addEventListener('change', showAccess));
+    all('input[name="storage"]').forEach((input) => input.addEventListener('change', showStorage));
+    showStorage();
     $('chooser-accept').addEventListener('click', chooseFolder);
     $('chooser-up').addEventListener('click', () => { if (chooser.parent !== null) browseTo(chooser.parent, false); });
     $('chooser-home').addEventListener('click', () => browseTo(chooser.home, false));

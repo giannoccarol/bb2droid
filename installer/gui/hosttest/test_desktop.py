@@ -125,11 +125,24 @@ class Arguments(unittest.TestCase):
         self.assertEqual(argv, ['install', '--release', W['release'], '--flavour', 'dev', '--wipe-android-data',
                                 '--with-autostart', '--skip-check', 'battery', '--dry-run'])
         self.assertIn('--wipe-data', server.arguments_for('install', {'release': W['release'], 'wipe': 'card'}))
+        # the internal storage: its user data size, and no card to erase
+        argv = server.arguments_for('install', {'release': W['release'], 'storage': 'emmc', 'userdata_gib': 8,
+                                                'wipe': 'android'})
+        self.assertEqual(argv, ['install', '--release', W['release'], '--flavour', 'standard', '--wipe-android-data',
+                                '--storage', 'emmc', '--userdata-gib', '8'])
+        self.assertEqual(server.arguments_for('install', {'release': W['release'], 'storage': 'emmc'})[-2:],
+                         ['--userdata-gib', '4'])
 
     def test_what_the_page_cannot_ask_for(self):
         for command, options in (('install', {}), ('install', {'release': '/nonexistent'}),
                                  ('install', {'release': W['release'], 'flavour': 'other'}),
                                  ('install', {'release': W['release'], 'wipe': 'everything'}),
+                                 ('install', {'release': W['release'], 'storage': 'nand'}),
+                                 ('install', {'release': W['release'], 'storage': 'emmc', 'wipe': 'card'}),
+                                 ('install', {'release': W['release'], 'storage': 'emmc', 'userdata_gib': 0}),
+                                 ('install', {'release': W['release'], 'storage': 'emmc', 'userdata_gib': 99}),
+                                 ('install', {'release': W['release'], 'storage': 'emmc', 'userdata_gib': '4'}),
+                                 ('install', {'release': W['release'], 'storage': 'emmc', 'userdata_gib': True}),
                                  ('logs', {}), ('rm', {}), (None, {})):
             with self.subTest(command=command, options=options):
                 with self.assertRaises(ValueError):

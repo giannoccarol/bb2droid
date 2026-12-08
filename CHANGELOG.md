@@ -23,6 +23,12 @@ are in UTC.
   (`login_user`, `root_helper` in the file `config`), for phones rooted with Development Mode and
   a helper such as `/base/bin/__root` instead of a root SSH key. `status` has run on a phone
   this way; an installation has not.
+- Fork: the installation on the internal storage through the installer: `install --storage emmc
+  [--userdata-gib N]` (`installer/phone/emmc.sh`, `installer/lib/emmc.py`), the boot chooser's
+  `storage=emmc` with the map re-checked before every start, the desktop installer's choice, kernel
+  eMMC support in `q20_android_defconfig` (patch 0084), BB10's Wi-Fi, Bluetooth and GPU files in a
+  mapped `firmware.img` (dm-3), and the map slot of a release ramdisk (`--emmc-map-slot`).
+  Host-tested; not yet run on a phone through the installer.
 - Fork: Android 11 (LineageOS 18.1) started from the internal storage, to the launcher:
   `android/emmc-init` (a first step in the ramdisk that checks the map, seals the kernel's allow
   table and builds the device-mapper devices) and the device tree's `Q20_STORAGE=emmc`. Not yet

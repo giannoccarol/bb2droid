@@ -75,8 +75,18 @@
         <div class="header">Android goes to</div>
         <div class="radio" data-group="storage">
           <label class="option"><input type="radio" name="storage" value="sd" checked><svg class="icon"><use href="#i-sd"/></svg><span class="text"><span class="t">microSD card in the phone</span><span class="d">Partitioned and written through the phone. The card stays in it.</span></span><span class="dot"></span></label>
-          <label class="option disabled"><input type="radio" name="storage" value="emmc" disabled><svg class="icon"><use href="#i-chip"/></svg><span class="text"><span class="t">Internal storage (eMMC)</span><span class="d">In development (docs/emmc-install.md). Not offered yet.</span></span><span class="dot"></span></label>
+          <label class="option"><input type="radio" name="storage" value="emmc"><svg class="icon"><use href="#i-chip"/></svg><span class="text"><span class="t">Internal storage (eMMC)</span><span class="d">Files in BB10's own data partition. No card needed; BB10 and its data stay as they are. Needs a release with the eMMC files</span></span><span class="dot"></span></label>
         </div>
+      </div>
+
+      <div class="group" id="userdata-group" hidden>
+        <div class="header">Space for Android's user data</div>
+        <div class="radio" data-group="userdata">
+          <label class="option"><input type="radio" name="userdata" value="2"><span class="text"><span class="t">2 GiB</span><span class="d">Leaves the most room to BB10</span></span><span class="dot"></span></label>
+          <label class="option"><input type="radio" name="userdata" value="4" checked><span class="text"><span class="t">4 GiB</span><span class="d">The default</span></span><span class="dot"></span></label>
+          <label class="option"><input type="radio" name="userdata" value="8"><span class="text"><span class="t">8 GiB</span><span class="d">For many apps. Taken from BB10's free space</span></span><span class="dot"></span></label>
+        </div>
+        <p class="note">Taken from BB10's free space, with 1 GiB left for BB10. It cannot be changed later without removing Android's user data.</p>
       </div>
 
       <div class="group">
@@ -91,13 +101,13 @@
       </div>
 
       <div class="group">
-        <div class="header">If the card already has bb2droid</div>
+        <div class="header" id="wipe-header">If the card already has bb2droid</div>
         <div class="radio" data-group="wipe">
           <label class="option"><input type="radio" name="wipe" value="keep" checked><span class="text"><span class="t">Update</span><span class="d">Replace system and vendor. Keep the Android user data and the BB10 partition</span></span><span class="dot"></span></label>
           <label class="option"><input type="radio" name="wipe" value="android"><span class="text"><span class="t">Erase the Android user data</span><span class="d">Apps, accounts and settings of Android. The BB10 partition stays</span></span><span class="dot"></span></label>
-          <label class="option danger"><input type="radio" name="wipe" value="card"><span class="text"><span class="t">Erase the whole card</span><span class="d">Write it anew. Everything on it is lost</span></span><span class="dot"></span></label>
+          <label class="option danger" id="wipe-card"><input type="radio" name="wipe" value="card"><span class="text"><span class="t">Erase the whole card</span><span class="d">Write it anew. Everything on it is lost</span></span><span class="dot"></span></label>
         </div>
-        <p class="note">A card without the bb2droid layout is always erased whole. The installer says so and asks you to type a phrase first.</p>
+        <p class="note" id="wipe-note">A card without the bb2droid layout is always erased whole. The installer says so and asks you to type a phrase first.</p>
       </div>
 
       <div class="group">

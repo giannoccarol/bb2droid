@@ -48,6 +48,9 @@ import stat
 import sys
 
 MIB = 1 << 20
+# the image files of the internal storage (installer/phone/emmc.sh): large and mostly empty, so copied and hashed
+# sparse like the card
+EMMC_FILES = 'var/bb2droid/emmc'
 # the folder name of a stock app has dots after the package name
 STOCK_APP = 'apps/sys.smartcardnfcdriver.testDev_card.nfc.driver_fake0'
 # The programs of the computer a phone-side script may run: the ones BB10 has among those the scripts use.
@@ -393,7 +396,7 @@ def clone(source, target):
             old, new = os.path.join(folder, name), os.path.join(here, name)
             if os.path.islink(old):
                 os.symlink(os.readlink(old).replace(source, target), new)
-            elif relative == os.path.join('dev', 'emmc'):
+            elif relative in (os.path.join('dev', 'emmc'), EMMC_FILES):
                 sparse_copy(old, new)
             else:
                 shutil.copy2(old, new)
@@ -407,6 +410,8 @@ def clone(source, target):
                     data.write(content.replace(source.encode(), target.encode()))
     # manifests and trust lists hold absolute paths of the phone
     for folder, _dirs, files in os.walk(os.path.join(target, 'var')):
+        if os.path.relpath(folder, target) == EMMC_FILES:
+            continue
         for name in files:
             path = os.path.join(folder, name)
             with open(path, 'rb') as data:
@@ -448,6 +453,8 @@ def snapshot(root, card=True):
             if path.startswith('dev/emmc/'):
                 if card:
                     state[path] = ('card', mode, sparse_hash(full))
+            elif path.startswith(EMMC_FILES + '/'):
+                state[path] = ('emmc', mode, sparse_hash(full))
             elif path in _CONTENT_IGNORED:
                 state[path] = ('file', mode, 'not compared')
             else:

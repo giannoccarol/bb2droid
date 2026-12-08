@@ -46,6 +46,12 @@ On Windows, Python from python.org; OpenSSH is part of Windows 10 and 11 ("OpenS
 Settings, Apps, Optional features). The window stops when its app window is closed, from
 **Quit** in the overflow menu, or, in a normal browser tab, a while after the tab is closed.
 
+**Android goes to** offers the microSD card or the internal storage (fork,
+[docs/emmc-install.md](../../docs/emmc-install.md)). The internal storage needs a release with its
+files (the release line says "internal storage too"), asks how much room Android's user data gets
+(2, 4 or 8 GiB of BB10's free space) and has no card to erase; it runs `install --storage emmc
+--userdata-gib N`.
+
 ### Ways into the phone
 
 **Settings** (overflow menu) chooses how the installer reaches the phone's root shell:

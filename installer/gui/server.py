@@ -37,7 +37,7 @@ INSTALLER = os.path.dirname(HERE)
 STATIC = os.path.join(HERE, 'static')
 if INSTALLER not in sys.path:
     sys.path.insert(0, INSTALLER)
-from lib import VERSION, cli, profile, release as releaselib, transport  # noqa: E402
+from lib import VERSION, cli, emmc as emmclib, profile, release as releaselib, transport  # noqa: E402
 
 TYPES = {'.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
          '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml'}
@@ -148,13 +148,23 @@ def arguments_for(command, options):
         if flavour not in releaselib.FLAVOURS:
             raise ValueError('unknown flavour')
         argv = ['install', '--release', folder, '--flavour', flavour]
+        storage = options.get('storage', 'sd')
+        if storage not in ('sd', 'emmc'):
+            raise ValueError('unknown storage')
         wipe = options.get('wipe', 'keep')
         if wipe == 'android':
             argv.append('--wipe-android-data')
-        elif wipe == 'card':
+        elif wipe == 'card' and storage == 'sd':
             argv.append('--wipe-data')
         elif wipe != 'keep':
             raise ValueError('unknown wipe choice')
+        if storage == 'emmc':
+            argv += ['--storage', 'emmc']
+            size = options.get('userdata_gib', emmclib.DEFAULT_USERDATA_GIB)
+            if isinstance(size, bool) or not isinstance(size, int) or \
+                    not emmclib.MIN_USERDATA_GIB <= size <= emmclib.MAX_USERDATA_GIB:
+                raise ValueError('the user data size is out of range')
+            argv += ['--userdata-gib', str(size)]
         if flag('with_autostart'):
             argv.append('--with-autostart')
         for check in ('battery', 'space'):
@@ -306,7 +316,8 @@ def describe_release(folder):
                 size += os.path.getsize(chosen.path(role))
             except OSError:
                 pass
-        found[flavour] = {'ok': True, 'release': chosen.id, 'assets': len(chosen.assets), 'bytes': size}
+        found[flavour] = {'ok': True, 'release': chosen.id, 'assets': len(chosen.assets), 'bytes': size,
+                          'emmc': chosen.has_emmc()}
     return found
 
 

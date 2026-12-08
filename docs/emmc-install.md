@@ -110,11 +110,14 @@ card's partitions.
 
 ### Installer
 
-The desktop installer ([installer/gui](../installer/gui/README.md)) gets a choice between the
-microSD card and the internal storage. For the internal storage it checks the free space on
-user0, creates the files through the phone, copies the images, runs `bb10/emmc-map`, and puts
-the map into the boot bundle's ramdisk. Removal deletes the three files and the map; BB10
-gets its space back.
+`installer/bb2droid install --storage emmc` ([installer/README.md](../installer/README.md), "The
+internal storage") and the desktop installer's choice "Internal storage (eMMC)": the installer
+checks the free space of user0, creates the four files through the phone (`installer/phone/emmc.sh`
+with `emmc-map prepare`), writes system and vendor in runs that are read back, puts BB10's Wi-Fi,
+Bluetooth and GPU files into `firmware.img`, proves the map with `emmc-map verify`, writes the map
+into the slot of the release's eMMC boot bundle and places both; the chooser gets `storage=emmc`
+and re-checks the map before every start of Android (`bb10/boot-chooser`). Removal deletes the files;
+BB10 gets its space back.
 
 ## Order of work
 
@@ -125,7 +128,7 @@ gets its space back.
 | 3. Kernel: write fence | yes (on the phone) | done, run on a phone: writes refused before the table is sealed and outside it, RPMB unreachable, 16 MiB written inside a sealed entry and read back from BB10 through its file system; the map unchanged |
 | 4. Ramdisk first step: map, allow table, dm-linear devices | no (host test), yes | done, run on a phone ([android/emmc-init](../android/emmc-init/README.md)): the map of the three images accepted, the userdata extents sealed into the table, dm-0, dm-1 and dm-2 created |
 | 5. Android flavour `emmc`: fstab on the device-mapper devices | build only | done for Android 11 (`Q20_STORAGE=emmc`), run on a phone: `/system` and `/vendor` mounted read-only, `/data` formatted by Android and mounted; the launcher reached (`sys.boot_completed=1`) with the Adreno driver |
-| 6. Installer and boot chooser: create files, copy images, map, re-check at each launch | yes | to do |
+| 6. Installer and boot chooser: create files, copy images, map, re-check at each launch | yes | written and host-tested, not yet run on a phone: `install --storage emmc` (class `Emmc` of the installer tests), the chooser's `storage=emmc` (cases S60-S67 of its host test), the desktop installer's choice. Kernel eMMC support is in `q20_android_defconfig` (patch 0084) |
 
 Steps 1 and 2 only read the eMMC. The first write happens in step 3, and only to the files
 of step 1.
@@ -152,6 +155,19 @@ of step 1.
   screen off during the wait for the watchdog, there is no `/dev/graphics/fb0` and Android's
   composer and SurfaceFlinger restart in a loop. `tools/host-run/handoff.sh` now waits for a key
   press and stops before anything is started if the screen stays off.
+
+Open points of step 6:
+
+- On the internal storage there is no card for the markers, so Android does not yet tell the
+  chooser that a start succeeded: the failure count is reset only from the app (Reset) or with
+  `boot-chooser.sh ok`. A small mapped file in `/var`, written by Android like userdata, would do it
+  (the same mechanism as the "default system" idea in [FORK.md](../FORK.md)).
+- The Boot Chooser app shows "SD card: not found" in this mode; the chooser's info line says
+  `storage=emmc` and the map state, which the app does not show yet.
+- The installer needs AutoRoot (`/var/addons` and its `btool`), as for the card: on a phone rooted
+  only through Development Mode the chooser does not start at boot.
+- The release assembler (`tools/release/assemble.py`) does not make the eMMC files yet (eMMC ramdisk
+  with the map slot, eMMC bundle, `vendor-emmc.img`).
 
 ## Risks
 
