@@ -18,6 +18,12 @@
 /dev/block/mmcblk0p3      u:object_r:system_block_device:s0
 /dev/block/mmcblk0p4      u:object_r:userdata_block_device:s0
 
+# Thermal HAL (thermal/, installed with Q20_WITH_THERMAL_HAL=true). The AOSP vendor/file_contexts labels only the 1.0 and
+# 1.1 services; hal_thermal_default (system/sepolicy/vendor/hal_thermal_default.te) is the domain of all of them. It
+# reads the thermal zones (sysfs_thermal, readable by every domain in device/qcom/sepolicy-legacy common/domain.te) and
+# the kernel's tsens_calibration (labelled sysfs_thermal in genfs_contexts).
+/(vendor|system/vendor)/bin/hw/android\.hardware\.thermal@2\.0-service\.classic  u:object_r:hal_thermal_default_exec:s0
+
 # Still to be added (each needs its type defined first):
 #   Wi-Fi/Bluetooth  /vendor/etc/wifi/bcmdhd_.*\.bin, nvram_net\.txt, /vendor/firmware/BCM4334B0\.hcd
 #         /sys/module/bcmdhd/parameters/(firmware|nvram)_path  → genfs_contexts

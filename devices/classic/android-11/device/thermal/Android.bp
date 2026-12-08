@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright The bb2droid Authors
+// BlackBerry Classic (Q20) — Thermal HAL 2.0 on the kernel's thermal zones (q20_thermal.c) with
+// the service code of hardware/interfaces/thermal/2.0/default. Installed only with
+// Q20_WITH_THERMAL_HAL := true (device.mk). Log tag android.hardware.thermal@2.0-service.classic.
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+cc_binary {
+    name: "android.hardware.thermal@2.0-service.classic",
+    defaults: ["hidl_defaults"],
+    vendor: true,
+    relative_install_path: "hw",
+    init_rc: ["android.hardware.thermal@2.0-service.classic.rc"],
+    vintf_fragments: ["android.hardware.thermal@2.0-service.classic.xml"],
+    srcs: [
+        "q20_thermal.c",
+        "service.cpp",
+        "Thermal.cpp",
+    ],
+    shared_libs: [
+        "libbase",
+        "libhidlbase",
+        "libutils",
+        "android.hardware.thermal@1.0",
+        "android.hardware.thermal@2.0",
+    ],
+    // -Wall -Werror come from hidl_defaults.
+}
