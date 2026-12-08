@@ -269,6 +269,8 @@ TEST_AIDS = [
                                  'apr_audio_svc and the APCS IPC bit 15, the codec OSR clock branch, the codec through the sound card; '
                                  'the speaker amplifier only through its own switch, which refuses until its pin is given'),
     ('SND_SOC_Q20_CLASSIC', 'n', 'y', 'the speaker card of CONFIG_Q20_AUDIO_PLAY'),
+    ('Q20_CHG_SIM', 'n', 'y', 'a simulated battery temperature for q20_chg=limit through /proc/q20_batt (chg_sim=); it can only stop '
+                              'or reduce charging, but it is a test of the charge control, not for daily use'),
     ('BCMDHD_FW_PATH', '"/mnt/vendor/q20-firmware/bcmdhd_sta.bin"', '"/vendor/etc/wifi/bcmdhd_sta.bin"',
      'default Wi-Fi firmware path, the same as WIFI_DRIVER_FW_PATH_STA in the device tree: the tmpfs that '
      '"q20-boot.sh firmware-import" fills with the checked files from the card. The test configuration keeps the '

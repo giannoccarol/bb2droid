@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 19:34:36 +0100
+Subject: [PATCH] ARM: msm: Q20: chg=stop in /proc/q20_batt, a stop no mode
+ undoes
+
+A supervised charging test needs a way to stop the charger at once from
+the root shell without pulling the cable.  Writing "chg=stop" to
+/proc/q20_batt sets CHG_CNTRL bit 1 (CHARGE_DIS) through the same gate
+as every other charge-control write, reads the register back and fails
+with EIO when the bit is not set.  From then on no mode clears the bit
+until the next boot.  It is refused (EPERM) when q20_chg was leave at
+boot, where this file writes no charger register at all.  Not run on a
+phone.
+---
+ arch/arm/mach-msm/board-q20-batt.c | 33 ++++++++++++++++++++++++------
+ 1 file changed, 27 insertions(+), 6 deletions(-)
+
+diff --git a/arch/arm/mach-msm/board-q20-batt.c b/arch/arm/mach-msm/board-q20-batt.c
+index 20ec1131..0f088d85 100644
+--- a/arch/arm/mach-msm/board-q20-batt.c
++++ b/arch/arm/mach-msm/board-q20-batt.c
+@@ -144,7 +144,9 @@
+  *                     The decisions are in mach/q20_chg_policy.h.
+  *
+  * Run time: /proc/q20_batt (root) shows everything; writing "poll" reads
+- * now, "chg=leave" stops charge control (registers stay as they are).
++ * now, "chg=leave" stops charge control (registers stay as they are),
++ * "chg=stop" (only when q20_chg was not leave at boot) sets CHG_CNTRL
++ * bit 1 at once and no mode clears it again until the next boot.
+  * /sys/class/power_supply/{battery,usb}, and with CONFIG_THERMAL
+  * /sys/class/thermal/thermal_zoneN of type tsens_tz_sensor0..4 and
+  * q20_battery (degrees C, as msm8960_tsens.c).
+@@ -1526,6 +1528,7 @@ static struct q20c_state {
+ 	bool dis_by_us;
+ 	bool eoc_done;
+ 	bool hv_latch;		/* stopped above 4360 mV: until below 4290 mV */
++	bool held;		/* "chg=stop": never started again */
+ 	int eoc_count;
+ 	int band;
+ 	const char *why;	/* last reason to stop */
+@@ -1618,8 +1621,8 @@ static void q20c_start(const char *why)
+ {
+ 	u8 v;
+ 
+-	if (!q20c.dis_by_us)
+-		return;		/* never undo what BB10 set */
++	if (!q20c.dis_by_us || q20c.held)
++		return;		/* never undo what BB10 set, or a chg=stop */
+ 	if (q20b_pm_rd(Q20B_CHG_CNTRL, &v))
+ 		return;
+ 	if (!(v & Q20C_DIS) ||
+@@ -2366,10 +2369,11 @@ static int q20b_proc_show(struct seq_file *m, void *v)
+ 			   q20b_shutdown_why ? q20b_shutdown_why : "");
+ 	}
+ 	if (q20c_mode != Q20C_LEAVE || q20c.stops || q20c.starts)
+-		seq_printf(m, "chg: mode=%s band=%d dis_by_us=%d eoc_done=%d hv_latch=%d stops=%lu starts=%lu band_changes=%lu eocs=%lu last_stop=%s\n",
++		seq_printf(m, "chg: mode=%s band=%d dis_by_us=%d eoc_done=%d hv_latch=%d held=%d stops=%lu starts=%lu band_changes=%lu eocs=%lu last_stop=%s\n",
+ 			   q20c_names[q20c_mode], q20c.band, q20c.dis_by_us,
+-			   q20c.eoc_done, q20c.hv_latch, q20c.stops, q20c.starts,
+-			   q20c.band_changes, q20c.eocs, q20c.why ? q20c.why : "-");
++			   q20c.eoc_done, q20c.hv_latch, q20c.held, q20c.stops,
++			   q20c.starts, q20c.band_changes, q20c.eocs,
++			   q20c.why ? q20c.why : "-");
+ 	if (q20c_mode == Q20C_LIMIT && !q20c.refused)
+ 		seq_printf(m, "chg-limit: ceiling_ma=%d ceiling_mv=%d band=%s hv_latch=%d eoc_done=%d eoc_count=%d vdd_steps=%lu\n",
+ 			   q20l.ceil_ma, q20l.ceil_mv,
+@@ -2405,6 +2409,23 @@ static ssize_t q20b_proc_write(struct file *file, const char __user *ubuf,
+ 			cancel_delayed_work(&q20b_work);
+ 			queue_delayed_work(q20b_wq, &q20b_work, 0);
+ 		}
++	} else if (!strcmp(s, "chg=stop")) {
++		u8 v = 0;
++		int rc;
++
++		mutex_lock(&q20b_lock);
++		if (q20c_mode == Q20C_LEAVE && !q20c.stops && !q20c.starts) {
++			mutex_unlock(&q20b_lock);
++			return -EPERM;	/* q20_chg=leave: no charger write, ever */
++		}
++		q20c.held = true;
++		q20c_stop("chg=stop through /proc/q20_batt");
++		rc = q20b_pm_rd(Q20B_CHG_CNTRL, &v);
++		pr_info("q20: chg: chg=stop: CHG_CNTRL 0x%02x (charge_dis %d), held until the next boot\n",
++			v, !!(v & Q20C_DIS));
++		mutex_unlock(&q20b_lock);
++		if (rc || !(v & Q20C_DIS))
++			return -EIO;
+ 	} else if (!strcmp(s, "chg=leave")) {
+ 		mutex_lock(&q20b_lock);
+ 		if (q20c_mode != Q20C_LEAVE)

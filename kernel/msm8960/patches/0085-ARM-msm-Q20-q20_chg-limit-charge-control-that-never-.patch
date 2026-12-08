@@ -1,0 +1,620 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 19:33:59 +0100
+Subject: [PATCH] ARM: msm: Q20: q20_chg=limit, charge control that never
+ raises a limit
+
+q20_chg=stock writes the stock band values (1075 mA / 4350 mV, 425 mA /
+4000 mV) whatever BB10 left in the charger, so it can raise IBAT_MAX or
+VDD_MAX above BB10's setting, and guard can only stop.  limit is a
+fourth value, off unless given on the command line:
+
+- the ceiling is taken once from IBAT_MAX and VDD_MAX as found, and is
+  never above the table (1075 mA, 4350 mV); every write of IBAT_MAX and
+  VDD_MAX in this mode goes through a gate that refuses a value above it;
+- the stock temperature bands (below 6 C none, 6-18 C 425 mA, 18-42 C
+  1075 mA, 42-53 C 425 mA / 4000 mV, 53 C and above none), each cut to
+  the ceiling; a tighter band is taken at once, a looser one only 3 C
+  inside it;
+- charging stops (CHG_CNTRL bit 1) when the charger registers, the
+  charger status, the battery temperature or the gauge could not be read
+  on a poll, above 4360 mV, with a foreign battery ID, a hot SoC or
+  CHGFAIL, and at the software end of charge;
+- VDD_MAX moves in the 20 mV steps of pm8921-charger.c, read back after
+  each write; a stop BB10 left is never cleared.
+
+It needs q20_batt=on,rt,adc and falls back to guard when VDD_SAFE or
+IBAT_SAFE as found are above the stock values.  The decisions are plain
+arithmetic in mach/q20_chg_policy.h, so that the host test of the
+repository compiles the same text.  Not run on a phone.
+---
+ arch/arm/mach-msm/board-q20-batt.c            | 132 ++++++-
+ .../mach-msm/include/mach/q20_chg_policy.h    | 365 ++++++++++++++++++
+ 2 files changed, 491 insertions(+), 6 deletions(-)
+ create mode 100644 arch/arm/mach-msm/include/mach/q20_chg_policy.h
+
+diff --git a/arch/arm/mach-msm/board-q20-batt.c b/arch/arm/mach-msm/board-q20-batt.c
+index c5cffce5..20ec1131 100644
+--- a/arch/arm/mach-msm/board-q20-batt.c
++++ b/arch/arm/mach-msm/board-q20-batt.c
+@@ -131,6 +131,17 @@
+  *    0x220 (0xB7 = 4350 mV, 0x26 = 4000 mV); everything is refused
+  *    otherwise.  No input current, VDD_SAFE, IBAT_SAFE, timer or trim
+  *    register is touched.
++ *      q20_chg=limit  only lowers or stops, never above what BB10 left:
++ *                     the stock temperature bands as in stock, each
++ *                     current and voltage cut to the ceiling taken from
++ *                     IBAT_MAX and VDD_MAX as found (and never above
++ *                     1075 mA / 4350 mV); charging stops when any read it
++ *                     needs fails on a poll; a stop BB10 left is never
++ *                     cleared.  Needs rt; refused (guard instead) when
++ *                     VDD_SAFE reads above 4360 mV or IBAT_SAFE above
++ *                     1250 mA.  Writes 0x204 bit 1, 0x205 bits 5:0 and
++ *                     0x220, the last two only at or below the ceiling.
++ *                     The decisions are in mach/q20_chg_policy.h.
+  *
+  * Run time: /proc/q20_batt (root) shows everything; writing "poll" reads
+  * now, "chg=leave" stops charge control (registers stay as they are).
+@@ -182,6 +193,7 @@
+ #include <mach/irqs.h>
+ #include <mach/msm_iomap.h>
+ #include <mach/clk-provider.h>
++#include <mach/q20_chg_policy.h>
+ 
+ #include "clock-local.h"
+ 
+@@ -200,9 +212,9 @@ static bool q20t_fuse;
+ static int q20t_cmd_cal[5];
+ static bool q20t_have_cmd_cal;
+ 
+-enum { Q20C_LEAVE, Q20C_GUARD, Q20C_STOCK };
++enum { Q20C_LEAVE, Q20C_GUARD, Q20C_STOCK, Q20C_LIMIT };
+ static int q20c_mode = Q20C_LEAVE;
+-static const char *const q20c_names[] = { "leave", "guard", "stock" };
++static const char *const q20c_names[] = { "leave", "guard", "stock", "limit" };
+ 
+ static int __init q20b_setup(char *p)
+ {
+@@ -306,7 +318,7 @@ static int __init q20c_setup(char *p)
+ 			return 0;
+ 		}
+ 	}
+-	pr_warn("q20: chg: q20_chg=%s ignored: leave, guard or stock\n", p ? p : "");
++	pr_warn("q20: chg: q20_chg=%s ignored: leave, guard, stock or limit\n", p ? p : "");
+ 	return 0;
+ }
+ early_param("q20_chg", q20c_setup);
+@@ -1520,6 +1532,10 @@ static struct q20c_state {
+ 	unsigned long stops, starts, band_changes, eocs;
+ } q20c = { .band = -1 };
+ 
++/* q20_chg=limit: ceilings, band and latches (mach/q20_chg_policy.h) */
++static struct q20c_pol_state q20l = { .band = -1 };
++static unsigned long q20l_vdd_steps;
++
+ #ifdef CONFIG_HAS_WAKELOCK
+ /* q20_chg=guard|stock: no suspend while this file is in charge of charging */
+ static struct wake_lock q20c_wake;
+@@ -1545,8 +1561,19 @@ static int q20c_masked_write(u16 reg, u8 mask, u8 val)
+ 	u8 old, now;
+ 	int rc;
+ 
+-	/* The only changes this file makes to the charger. */
+-	if (!((reg == Q20B_CHG_CNTRL && mask == Q20C_DIS) ||
++	/*
++	 * The only changes this file makes to the charger.  In q20_chg=limit
++	 * IBAT_MAX and VDD_MAX only at or below the ceiling taken at the start.
++	 */
++	if (q20c_mode == Q20C_LIMIT && !q20c.refused) {
++		if (!(reg == Q20B_CHG_CNTRL && mask == Q20C_DIS) &&
++		    !q20c_pol_write_ok(&q20l, reg, mask, val)) {
++			q20b_pm_refused++;
++			pr_err("q20: chg: limit: refused: 0x%03x mask 0x%02x value 0x%02x (ceiling %d mA / %d mV)\n",
++			       reg, mask, val, q20l.ceil_ma, q20l.ceil_mv);
++			return -EPERM;
++		}
++	} else if (!((reg == Q20B_CHG_CNTRL && mask == Q20C_DIS) ||
+ 	      (reg == Q20B_CHG_IBAT_MAX && mask == 0x3F &&
+ 	       (val == Q20C_IBAT_425 || val == Q20C_IBAT_1075)) ||
+ 	      (reg == Q20B_CHG_VDD_MAX && mask == 0xFF &&
+@@ -1653,6 +1680,69 @@ static bool q20c_eoc(int vdd_mv, int vcell, int avg_ma)
+ 	return false;
+ }
+ 
++/*
++ * q20_chg=limit: VDD_MAX to target in the 20 mV steps of pm8921-charger.c,
++ * each through the gate.  The register is read back after every write.
++ */
++static int q20c_vdd_walk(u8 target)
++{
++	u8 cur, next;
++	int n, rc;
++
++	rc = q20b_pm_rd(Q20B_CHG_VDD_MAX, &cur);
++	for (n = 0; !rc && cur != target && n < 130; n++) {
++		next = q20c_pol_vdd_next(&q20l, cur, target);
++		rc = q20c_masked_write(Q20B_CHG_VDD_MAX, 0xFF, next);
++		if (!rc)
++			rc = q20b_pm_rd(Q20B_CHG_VDD_MAX, &cur);
++		q20l_vdd_steps++;
++	}
++	if (!rc && cur != target)
++		rc = -EIO;
++	return rc;
++}
++
++static void q20c_limit_step(void)
++{
++	struct q20g_regs *r = &q20g.r;
++	struct q20c_pol_in in;
++	struct q20c_pol_out out;
++	int prev_band = q20l.band;
++
++	memset(&in, 0, sizeof(in));
++	in.regs_ok = q20p.regs_ok;
++	in.rt_ok = q20p.rt_ok;
++	in.temp_ok = q20a_temp_known();
++	in.temp_dc = q20a.acc_dc;
++	in.gauge_ok = q20g.ok;
++	in.vcell_mv = q20g_mv(r->vcell);
++	in.avg_ma = q20g_ua(r->avgcur) / 1000;
++	in.online = q20v.online;
++	in.id_ok = q20a_id_classic();
++	in.soc_hot = q20t_level >= Q20T_LVL_HOT;
++	in.chgfail = q20p.rt_ok && Q20P_CHGFAIL(&q20p);
++	q20c_pol_decide(&in, &q20l, &out);
++	if (q20l.band != prev_band) {
++		pr_info("q20: chg: limit: band %s -> %s at %d.%d C\n",
++			prev_band >= 0 ? q20c_pol_bands[prev_band].name : "none",
++			q20c_pol_bands[q20l.band].name, in.temp_dc / 10,
++			q20b_iabs(in.temp_dc % 10));
++		q20c.band = q20l.band;
++		q20c.band_changes++;
++	}
++	if (out.stop) {
++		q20c_stop(out.why);
++		return;
++	}
++	/* lower (or set back up to the ceiling) first, then allow charging */
++	if (q20c_masked_write(Q20B_CHG_IBAT_MAX, Q20CP_IBAT_MASK, out.ibat_code) ||
++	    q20c_vdd_walk(out.vdd_code)) {
++		q20c_stop("limit: IBAT_MAX/VDD_MAX not set");
++		return;
++	}
++	q20c_start("limit: inside the band, at or below what BB10 left");
++}
++
+ static void q20c_step(void)
+ {
+ 	struct q20g_regs *r = &q20g.r;
+@@ -1662,6 +1752,10 @@ static void q20c_step(void)
+ 
+ 	if (q20c_mode == Q20C_LEAVE)
+ 		return;
++	if (q20c_mode == Q20C_LIMIT && !q20c.refused) {
++		q20c_limit_step();
++		return;
++	}
+ 	if (q20c.hv_latch && q20g.ok && vcell < 4290)
+ 		q20c.hv_latch = false;
+ 	if (!q20a_temp_known())
+@@ -1757,6 +1851,24 @@ static void __init q20c_check(void)
+ 		pr_err("q20: chg: q20_chg=stock needs q20_batt=on,rt (charger status bits): guard only\n");
+ 		q20c.refused = true;
+ 	}
++	if (q20c_mode == Q20C_LIMIT && !q20b_rt) {
++		pr_err("q20: chg: q20_chg=limit needs q20_batt=on,rt (charger status bits): guard only\n");
++		q20c.refused = true;
++	} else if (q20c_mode == Q20C_LIMIT) {
++		const char *why = NULL;
++
++		if (q20c_pol_init(&q20l, Q20P_R(0x205), Q20P_R(0x220),
++				  Q20P_R(0x221), Q20P_R(0x210), &why)) {
++			pr_err("q20: chg: limit refused, guard only: %s\n", why);
++			q20c.refused = true;
++		} else {
++			pr_info("q20: chg: limit: ceiling %d mA / %d mV (IBAT_MAX %d mA, VDD_MAX %d mV as found; never above 1075 mA / 4350 mV)%s\n",
++				q20l.ceil_ma, q20l.ceil_mv,
++				q20p_ibat_ma(Q20P_R(0x205)), q20p_vdd_mv(Q20P_R(0x220)),
++				(Q20P_R(0x204) & Q20C_DIS) ?
++				"; charging was stopped as found and stays stopped" : "");
++		}
++	}
+ 	if (q20c_mode == Q20C_STOCK && (vsafe > 4360 || isafe > 1250)) {
+ 		pr_err("q20: chg: VDD_SAFE %d mV or IBAT_SAFE %d mA above the stock 4360 mV / 1250 mA: stock refused, guard only\n",
+ 		       vsafe, isafe);
+@@ -2258,6 +2370,12 @@ static int q20b_proc_show(struct seq_file *m, void *v)
+ 			   q20c_names[q20c_mode], q20c.band, q20c.dis_by_us,
+ 			   q20c.eoc_done, q20c.hv_latch, q20c.stops, q20c.starts,
+ 			   q20c.band_changes, q20c.eocs, q20c.why ? q20c.why : "-");
++	if (q20c_mode == Q20C_LIMIT && !q20c.refused)
++		seq_printf(m, "chg-limit: ceiling_ma=%d ceiling_mv=%d band=%s hv_latch=%d eoc_done=%d eoc_count=%d vdd_steps=%lu\n",
++			   q20l.ceil_ma, q20l.ceil_mv,
++			   q20l.band >= 0 ? q20c_pol_bands[q20l.band].name : "none",
++			   q20l.hv_latch, q20l.eoc_done, q20l.eoc_count,
++			   q20l_vdd_steps);
+ 	seq_printf(m, "pmic: ssbi reads=%lu errors=%lu refused=%lu writes:",
+ 		   q20b_ssbi_reads, q20b_ssbi_errors, q20b_pm_refused);
+ 	for (i = 0; i < ARRAY_SIZE(q20b_pm_writable); i++)
+@@ -2599,7 +2717,9 @@ static int __init q20b_init(void)
+ 		q20c_names[q20c_mode], q20b_rt ? "0x1C0 " : "",
+ 		q20b_adc ? "0x197-0x19B " : "",
+ 		q20c_mode == Q20C_LEAVE ? "(no charger register)" :
+-		q20c_mode == Q20C_GUARD ? "0x204 bit 1" : "0x204 bit 1, 0x205, 0x220");
++		q20c_mode == Q20C_GUARD || q20c.refused ? "0x204 bit 1" :
++		q20c_mode == Q20C_LIMIT ? "0x204 bit 1, 0x205 and 0x220 at or below the ceiling" :
++		"0x204 bit 1, 0x205, 0x220");
+ 	return 0;
+ }
+ late_initcall(q20b_init);
+diff --git a/arch/arm/mach-msm/include/mach/q20_chg_policy.h b/arch/arm/mach-msm/include/mach/q20_chg_policy.h
+new file mode 100644
+index 00000000..739a3e05
+--- /dev/null
++++ b/arch/arm/mach-msm/include/mach/q20_chg_policy.h
+@@ -0,0 +1,365 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): the decisions of q20_chg=limit, as plain
++ * arithmetic.
++ *
++ * There is no kernel interface in here, so that the same text is compiled
++ * into board-q20-batt.c and into the host test (kernel/msm8960/
++ * chg-policy-test.py of the repository), which runs it through thousands
++ * of made-up polls.  The includer provides u8, u16 and NULL.
++ *
++ * What q20_chg=limit does on every poll, in this order:
++ *
++ *  1. Stop charging (CHG_CNTRL bit 1, CHARGE_DIS) when anything it needs
++ *     could not be read on this poll: the charger registers, the charger's
++ *     status bits, the battery temperature (an accepted thermistor reading
++ *     younger than 60 s), the gauge.  Also when the cell is above 4360 mV
++ *     (held until it is below 4290 mV), the battery ID is not the
++ *     Classic's pack, the SoC is hot, or the charger reports CHGFAIL.
++ *  2. Pick the temperature band (devices/classic/hardware/charge-limits.tsv):
++ *       below 6 C           no charging
++ *       6 to 18 C           425 mA, 4350 mV   (cool)
++ *       18 to 42 C          1075 mA, 4350 mV  (normal)
++ *       42 to 53 C          425 mA, 4000 mV   (warm)
++ *       53 C and above      no charging
++ *     A band that allows no more current and no higher voltage than the
++ *     present one is taken at once; a band that allows more is taken only
++ *     when the temperature is 3 C inside it (hysteresis_temp).
++ *  3. The band's current and voltage, each lowered to the ceiling: what
++ *     BB10 left in IBAT_MAX and VDD_MAX at the handoff, and never more
++ *     than the table (1075 mA, 4350 mV).  The register codes are rounded
++ *     down.  When the result cannot be set (below 225 mA or 3400 mV),
++ *     charging stops.
++ *  4. End of charge as BB10's battmgr does it (the PM8922's own is off):
++ *     10 mA < AvgCurrent < 125 mA within 50 mV of VDD_MAX on two polls in
++ *     a row stops charging, and so does a cell 50 mV or more above the
++ *     band's VDD_MAX (a band change from normal to warm with a full cell).
++ *     Charging resumes when the cell is 60 mV below VDD_MAX.
++ *
++ * Nothing here raises a limit above the ceiling: q20c_pol_write_ok() is
++ * the gate every IBAT_MAX and VDD_MAX write of the limit mode goes through,
++ * and q20c_pol_vdd_next() walks VDD_MAX in the 20 mV steps of
++ * pm8921-charger.c without passing the ceiling on the way.  Whether
++ * charging may start again after a stop is the caller's business: it
++ * clears CHARGE_DIS only when it set the bit itself.
++ *
++ * Register encodings are those of pm8921-charger.c (PM8921 and PM8922):
++ *   IBAT_MAX 0x205 bits 5:0: 225 mA + 50 mA per step
++ *   VDD_MAX  0x220 bits 6:0: 3240 mV + 20 mV per step, bit 7: +10 mV
++ */
++#ifndef __MACH_Q20_CHG_POLICY_H
++#define __MACH_Q20_CHG_POLICY_H
++
++#define Q20CP_REG_IBAT_MAX	0x205
++#define Q20CP_REG_VDD_MAX	0x220
++#define Q20CP_IBAT_MIN_MA	225
++#define Q20CP_IBAT_STEP_MA	50
++#define Q20CP_IBAT_MASK		0x3F
++#define Q20CP_VDD_MIN_MV	3240
++#define Q20CP_VDD_STEP_MV	20
++#define Q20CP_VDD_MASK		0x7F
++#define Q20CP_VDD_HALF		0x80	/* +10 mV */
++#define Q20CP_VDD_LOWEST_MV	3400	/* PM8921_CHG_VDDMAX_MIN */
++
++/* devices/classic/hardware/charge-limits.tsv */
++#define Q20CP_TAB_IBAT_MA	1075	/* max_bat_chg_current */
++#define Q20CP_TAB_VDD_MV	4350	/* max_voltage */
++#define Q20CP_SAFE_VDD_MV	4360	/* the stock VDD_SAFE */
++#define Q20CP_SAFE_IBAT_MA	1250	/* safe_current_ma */
++#define Q20CP_HV_MV		4360	/* cell above this: stop ... */
++#define Q20CP_HV_CLEAR_MV	4290	/* ... until below this */
++#define Q20CP_RESUME_MV		60	/* resume_voltage_delta */
++#define Q20CP_HYST_DC		30	/* hysteresis_temp, decidegrees C */
++#define Q20CP_EOC_NEAR_MV	50
++#define Q20CP_EOC_MIN_MA	10
++#define Q20CP_EOC_MAX_MA	125
++#define Q20CP_OVER_MV		50
++
++struct q20c_pol_band {
++	int lo, hi;		/* decidegrees C: lo <= T < hi */
++	int ma, mv;		/* 0 mA: no charging */
++	const char *name;
++};
++
++#define Q20CP_NBANDS	5
++static const struct q20c_pol_band q20c_pol_bands[Q20CP_NBANDS] = {
++	{ -100000, 60, 0, 0, "cold" },
++	{ 60, 180, 425, 4350, "cool" },
++	{ 180, 420, 1075, 4350, "normal" },
++	{ 420, 530, 425, 4000, "warm" },
++	{ 530, 100000, 0, 0, "hot" },
++};
++
++/* What one poll read.  Every flag is 0 when its read failed on this poll. */
++struct q20c_pol_in {
++	int regs_ok;		/* charger registers */
++	int rt_ok;		/* charger status blocks */
++	int temp_ok;		/* accepted battery temperature, younger than 60 s */
++	int temp_dc;		/* decidegrees C */
++	int gauge_ok;
++	int vcell_mv;
++	int avg_ma;		/* positive: into the cell */
++	int online;		/* USB input valid */
++	int id_ok;		/* battery ID of the Classic's pack */
++	int soc_hot;
++	int chgfail;
++};
++
++struct q20c_pol_state {
++	int ceil_ma, ceil_mv;	/* fixed when the mode starts */
++	int band;		/* -1 before the first temperature */
++	int hv_latch;
++	int eoc_count;
++	int eoc_done;
++};
++
++struct q20c_pol_out {
++	int stop;		/* 1: CHARGE_DIS must be set */
++	const char *why;	/* when stop */
++	int ibat_code, vdd_code;	/* when !stop: what IBAT_MAX 5:0 and VDD_MAX must hold */
++	int ma, mv;		/* the same in mA and mV */
++};
++
++static inline int q20c_pol_min(int a, int b)
++{
++	return a < b ? a : b;
++}
++
++static inline int q20c_pol_ibat_ma(u8 v)
++{
++	return (v & Q20CP_IBAT_MASK) * Q20CP_IBAT_STEP_MA + Q20CP_IBAT_MIN_MA;
++}
++
++static inline int q20c_pol_vdd_mv(u8 v)
++{
++	return (v & Q20CP_VDD_MASK) * Q20CP_VDD_STEP_MV + Q20CP_VDD_MIN_MV +
++		((v & Q20CP_VDD_HALF) ? 10 : 0);
++}
++
++/* The highest code at or below ma; -1 when ma is below the lowest step. */
++static inline int q20c_pol_ibat_code(int ma)
++{
++	int c;
++
++	if (ma < Q20CP_IBAT_MIN_MA)
++		return -1;
++	c = (ma - Q20CP_IBAT_MIN_MA) / Q20CP_IBAT_STEP_MA;
++	return c > Q20CP_IBAT_MASK ? Q20CP_IBAT_MASK : c;
++}
++
++/* The highest code at or below mv; -1 when mv is below the lowest step. */
++static inline int q20c_pol_vdd_code(int mv)
++{
++	int steps, rest;
++
++	if (mv < Q20CP_VDD_MIN_MV)
++		return -1;
++	steps = (mv - Q20CP_VDD_MIN_MV) / Q20CP_VDD_STEP_MV;
++	rest = (mv - Q20CP_VDD_MIN_MV) % Q20CP_VDD_STEP_MV;
++	if (steps > Q20CP_VDD_MASK)
++		return Q20CP_VDD_MASK | Q20CP_VDD_HALF;
++	return steps | (rest >= 10 ? Q20CP_VDD_HALF : 0);
++}
++
++/*
++ * Ceilings from the charger registers as found at the start.  Returns 0, or
++ * -1 with why set when the limit mode must not run: VDD_SAFE or IBAT_SAFE
++ * above the stock values (then BB10 did not leave the charger as this file
++ * expects).
++ */
++static inline int q20c_pol_init(struct q20c_pol_state *st, u8 ibat_found,
++				u8 vdd_found, u8 vsafe_found, u8 isafe_found,
++				const char **why)
++{
++	st->band = -1;
++	st->hv_latch = 0;
++	st->eoc_count = 0;
++	st->eoc_done = 0;
++	st->ceil_ma = q20c_pol_min(q20c_pol_ibat_ma(ibat_found), Q20CP_TAB_IBAT_MA);
++	st->ceil_mv = q20c_pol_min(q20c_pol_vdd_mv(vdd_found), Q20CP_TAB_VDD_MV);
++	/* VDD_SAFE has no 10 mV bit (pm8921-charger.c) */
++	if ((vsafe_found & Q20CP_VDD_MASK) * Q20CP_VDD_STEP_MV + Q20CP_VDD_MIN_MV >
++	    Q20CP_SAFE_VDD_MV) {
++		*why = "VDD_SAFE as found is above the stock 4360 mV";
++		return -1;
++	}
++	if (q20c_pol_ibat_ma(isafe_found) > Q20CP_SAFE_IBAT_MA) {
++		*why = "IBAT_SAFE as found is above the stock 1250 mA";
++		return -1;
++	}
++	return 0;
++}
++
++/* The band that holds t (decidegrees C). */
++static inline int q20c_pol_band_raw(int t)
++{
++	int i;
++
++	for (i = 0; i < Q20CP_NBANDS; i++)
++		if (t >= q20c_pol_bands[i].lo && t < q20c_pol_bands[i].hi)
++			return i;
++	return t < 0 ? 0 : Q20CP_NBANDS - 1;
++}
++
++/* Band a allows no more current and no higher voltage than band b. */
++static inline int q20c_pol_tighter(int a, int b)
++{
++	return q20c_pol_bands[a].ma <= q20c_pol_bands[b].ma &&
++		(q20c_pol_bands[a].ma == 0 ||
++		 q20c_pol_bands[a].mv <= q20c_pol_bands[b].mv);
++}
++
++/* The band for t, coming from band cur (-1: none yet). */
++static inline int q20c_pol_band(int t, int cur)
++{
++	int raw = q20c_pol_band_raw(t);
++
++	if (cur < 0 || cur >= Q20CP_NBANDS || raw == cur ||
++	    q20c_pol_tighter(raw, cur))
++		return raw;
++	if (q20c_pol_band_raw(t - Q20CP_HYST_DC) == raw &&
++	    q20c_pol_band_raw(t + Q20CP_HYST_DC) == raw)
++		return raw;
++	return cur;
++}
++
++static inline void q20c_pol_stop(struct q20c_pol_state *st,
++				 struct q20c_pol_out *out, const char *why)
++{
++	out->stop = 1;
++	out->why = why;
++	out->ibat_code = -1;
++	out->vdd_code = -1;
++	out->ma = 0;
++	out->mv = 0;
++	st->eoc_count = 0;
++}
++
++static inline void q20c_pol_decide(const struct q20c_pol_in *in,
++				   struct q20c_pol_state *st,
++				   struct q20c_pol_out *out)
++{
++	const struct q20c_pol_band *b;
++	int ma, mv;
++
++	if (in->gauge_ok && st->hv_latch && in->vcell_mv < Q20CP_HV_CLEAR_MV)
++		st->hv_latch = 0;
++	if (!in->regs_ok) {
++		q20c_pol_stop(st, out, "charger registers not read");
++		return;
++	}
++	if (!in->rt_ok) {
++		q20c_pol_stop(st, out, "charger status not read");
++		return;
++	}
++	if (!in->temp_ok) {
++		q20c_pol_stop(st, out, "battery temperature unknown");
++		return;
++	}
++	st->band = q20c_pol_band(in->temp_dc, st->band);
++	if (!in->gauge_ok) {
++		q20c_pol_stop(st, out, "gauge not answering");
++		return;
++	}
++	if (in->vcell_mv > Q20CP_HV_MV || st->hv_latch) {
++		st->hv_latch = 1;
++		q20c_pol_stop(st, out, "cell above 4360 mV; held until below 4290 mV");
++		return;
++	}
++	if (!in->id_ok) {
++		q20c_pol_stop(st, out, "battery ID outside 127.5-172.5 kOhm");
++		return;
++	}
++	if (in->soc_hot) {
++		q20c_pol_stop(st, out, "SoC hot");
++		return;
++	}
++	if (in->chgfail) {
++		q20c_pol_stop(st, out, "charger reports CHGFAIL");
++		return;
++	}
++	b = &q20c_pol_bands[st->band];
++	if (!b->ma) {
++		q20c_pol_stop(st, out, "battery temperature outside 6-53 C");
++		return;
++	}
++	ma = q20c_pol_min(b->ma, st->ceil_ma);
++	mv = q20c_pol_min(b->mv, st->ceil_mv);
++	out->ibat_code = q20c_pol_ibat_code(ma);
++	out->vdd_code = q20c_pol_vdd_code(mv);
++	if (out->ibat_code < 0 || out->vdd_code < 0 ||
++	    q20c_pol_vdd_mv(out->vdd_code) < Q20CP_VDD_LOWEST_MV) {
++		q20c_pol_stop(st, out, "the limit is below what the charger can be set to");
++		return;
++	}
++	ma = q20c_pol_ibat_ma(out->ibat_code);
++	mv = q20c_pol_vdd_mv(out->vdd_code);
++	if (st->eoc_done) {
++		if (in->vcell_mv >= mv - Q20CP_RESUME_MV) {
++			q20c_pol_stop(st, out, "end of charge; until the cell is 60 mV below VDD_MAX");
++			return;
++		}
++		st->eoc_done = 0;
++	}
++	if (in->vcell_mv >= mv + Q20CP_OVER_MV) {
++		st->eoc_done = 1;
++		q20c_pol_stop(st, out, "cell above the band's VDD_MAX");
++		return;
++	}
++	if (in->online && in->vcell_mv >= mv - Q20CP_EOC_NEAR_MV &&
++	    in->avg_ma > Q20CP_EOC_MIN_MA && in->avg_ma < Q20CP_EOC_MAX_MA) {
++		if (++st->eoc_count >= 2) {
++			st->eoc_done = 1;
++			q20c_pol_stop(st, out, "end of charge (10 mA < AvgCurrent < 125 mA near VDD_MAX)");
++			return;
++		}
++	} else {
++		st->eoc_count = 0;
++	}
++	out->stop = 0;
++	out->why = NULL;
++	out->ma = ma;
++	out->mv = mv;
++}
++
++/*
++ * The gate of the limit mode: IBAT_MAX (mask 0x3F) and VDD_MAX (mask 0xFF)
++ * only at or below the ceiling.  Every other register and mask is refused
++ * here; CHG_CNTRL bit 1 is checked by the caller.
++ */
++static inline int q20c_pol_write_ok(const struct q20c_pol_state *st, u16 reg,
++				    u8 mask, u8 val)
++{
++	if (reg == Q20CP_REG_IBAT_MAX && mask == Q20CP_IBAT_MASK)
++		return q20c_pol_ibat_ma(val) <= st->ceil_ma;
++	if (reg == Q20CP_REG_VDD_MAX && mask == 0xFF)
++		return q20c_pol_vdd_mv(val) <= st->ceil_mv &&
++			q20c_pol_vdd_mv(val) >= Q20CP_VDD_LOWEST_MV;
++	return 0;
++}
++
++/*
++ * The next VDD_MAX value on the way from cur to target (both register
++ * values), one 20 mV step at a time as pm8921-charger.c does while USB is
++ * present.  A value above the ceiling is left for the ceiling (or the
++ * target, when lower) at once.  Returns target when it is one step away or
++ * less.
++ */
++static inline u8 q20c_pol_vdd_next(const struct q20c_pol_state *st, u8 cur,
++				   u8 target)
++{
++	int c = q20c_pol_vdd_mv(cur), t = q20c_pol_vdd_mv(target), n;
++
++	if (c > st->ceil_mv) {
++		n = q20c_pol_vdd_code(q20c_pol_min(st->ceil_mv, c - Q20CP_VDD_STEP_MV));
++		return n < 0 || t >= q20c_pol_vdd_mv((u8)n) ? target : (u8)n;
++	}
++	if (c - t > Q20CP_VDD_STEP_MV)
++		return (u8)q20c_pol_vdd_code(c - Q20CP_VDD_STEP_MV);
++	if (t - c > Q20CP_VDD_STEP_MV)
++		return (u8)q20c_pol_vdd_code(c + Q20CP_VDD_STEP_MV);
++	return target;
++}
++
++#endif

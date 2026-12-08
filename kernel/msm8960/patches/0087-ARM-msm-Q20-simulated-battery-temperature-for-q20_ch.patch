@@ -1,0 +1,181 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 19:44:30 +0100
+Subject: [PATCH] ARM: msm: Q20: simulated battery temperature for
+ q20_chg=limit
+
+The issue asks for a phone test in which charging stops when the
+temperature limit is reached, and heating or cooling a lithium cell to
+53 C or 6 C is not a test to run at a desk.  CONFIG_Q20_CHG_SIM, a test
+aid: writing chg_sim=<C x10> to /proc/q20_batt makes q20_chg=limit decide
+a second time with that temperature (its own band and latches, the same
+ceiling), and q20c_pol_tighter_of() applies the tighter of the two
+decisions, so a simulation can stop or reduce charging but never allow
+more than the real reading does.  Android, the thermal zone and the
+thermal shutdown keep the real reading.  chg_sim=off ends it; it is
+refused unless limit is running.  Not run on a phone.
+---
+ arch/arm/mach-msm/Kconfig                     | 12 ++++
+ arch/arm/mach-msm/board-q20-batt.c            | 62 +++++++++++++++++++
+ .../mach-msm/include/mach/q20_chg_policy.h    | 24 +++++++
+ 3 files changed, 98 insertions(+)
+
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index 04aeed53..e06b9cd8 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1411,6 +1411,18 @@ config Q20_VIB
+ 	  command themselves).  Hidden while the q20_defconfig initramfs is
+ 	  built in, like Q20_USB.
+ 
++config Q20_CHG_SIM
++	bool "Q20: simulated battery temperature for q20_chg=limit (test aid)"
++	depends on Q20_BATT
++	help
++	  Test aid for the supervised charging test: writing chg_sim=<C x10>
++	  to /proc/q20_batt makes q20_chg=limit decide a second time with
++	  that temperature, and the tighter of the two decisions is applied,
++	  so a simulation can stop or reduce charging but never allow more.
++	  The real reading still goes to Android and to the thermal
++	  shutdown.  chg_sim=off ends it.  For q20_android_test_defconfig
++	  only.
++
+ config Q20_SENSORS
+ 	bool "Q20: sensor bus GSBI12, sensor chips, holster switch"
+ 	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+diff --git a/arch/arm/mach-msm/board-q20-batt.c b/arch/arm/mach-msm/board-q20-batt.c
+index 0f088d85..9bc3f7bb 100644
+--- a/arch/arm/mach-msm/board-q20-batt.c
++++ b/arch/arm/mach-msm/board-q20-batt.c
+@@ -143,6 +143,11 @@
+  *                     0x220, the last two only at or below the ceiling.
+  *                     The decisions are in mach/q20_chg_policy.h.
+  *
++ * CONFIG_Q20_CHG_SIM (test configuration only): "chg_sim=<C x10>" makes
++ * q20_chg=limit also decide with that battery temperature and apply the
++ * tighter of the two decisions; "chg_sim=off" ends it.  Android and the
++ * thermal shutdown keep the real reading.
++ *
+  * Run time: /proc/q20_batt (root) shows everything; writing "poll" reads
+  * now, "chg=leave" stops charge control (registers stay as they are),
+  * "chg=stop" (only when q20_chg was not leave at boot) sets CHG_CNTRL
+@@ -1538,6 +1543,12 @@ static struct q20c_state {
+ /* q20_chg=limit: ceilings, band and latches (mach/q20_chg_policy.h) */
+ static struct q20c_pol_state q20l = { .band = -1 };
+ static unsigned long q20l_vdd_steps;
++#ifdef CONFIG_Q20_CHG_SIM
++/* test aid: a second decision with a simulated temperature */
++static bool q20l_sim_on;
++static int q20l_sim_dc;
++static struct q20c_pol_state q20l_sim;
++#endif
+ 
+ #ifdef CONFIG_HAS_WAKELOCK
+ /* q20_chg=guard|stock: no suspend while this file is in charge of charging */
+@@ -1725,6 +1736,21 @@ static void q20c_limit_step(void)
+ 	in.soc_hot = q20t_level >= Q20T_LVL_HOT;
+ 	in.chgfail = q20p.rt_ok && Q20P_CHGFAIL(&q20p);
+ 	q20c_pol_decide(&in, &q20l, &out);
++#ifdef CONFIG_Q20_CHG_SIM
++	if (q20l_sim_on) {
++		struct q20c_pol_out o2;
++		int sim_prev = q20l_sim.band;
++
++		in.temp_dc = q20l_sim_dc;
++		q20c_pol_decide(&in, &q20l_sim, &o2);
++		if (q20l_sim.band != sim_prev && q20l_sim.band >= 0)
++			pr_info("q20: chg: limit: simulated %d.%d C: band %s\n",
++				q20l_sim_dc / 10, q20b_iabs(q20l_sim_dc % 10),
++				q20c_pol_bands[q20l_sim.band].name);
++		q20c_pol_tighter_of(&out, &o2);
++		in.temp_dc = q20a.acc_dc;
++	}
++#endif
+ 	if (q20l.band != prev_band) {
+ 		pr_info("q20: chg: limit: band %s -> %s at %d.%d C\n",
+ 			prev_band >= 0 ? q20c_pol_bands[prev_band].name : "none",
+@@ -2380,6 +2406,13 @@ static int q20b_proc_show(struct seq_file *m, void *v)
+ 			   q20l.band >= 0 ? q20c_pol_bands[q20l.band].name : "none",
+ 			   q20l.hv_latch, q20l.eoc_done, q20l.eoc_count,
+ 			   q20l_vdd_steps);
++#ifdef CONFIG_Q20_CHG_SIM
++	if (q20l_sim_on)
++		seq_printf(m, "chg-sim: temp_dc=%d band=%s eoc_done=%d (test aid: the tighter of real and simulated is applied)\n",
++			   q20l_sim_dc,
++			   q20l_sim.band >= 0 ? q20c_pol_bands[q20l_sim.band].name : "none",
++			   q20l_sim.eoc_done);
++#endif
+ 	seq_printf(m, "pmic: ssbi reads=%lu errors=%lu refused=%lu writes:",
+ 		   q20b_ssbi_reads, q20b_ssbi_errors, q20b_pm_refused);
+ 	for (i = 0; i < ARRAY_SIZE(q20b_pm_writable); i++)
+@@ -2426,6 +2459,35 @@ static ssize_t q20b_proc_write(struct file *file, const char __user *ubuf,
+ 		mutex_unlock(&q20b_lock);
+ 		if (rc || !(v & Q20C_DIS))
+ 			return -EIO;
++#ifdef CONFIG_Q20_CHG_SIM
++	} else if (!strncmp(s, "chg_sim=", 8)) {
++		int dc;
++
++		mutex_lock(&q20b_lock);
++		if (q20c_mode != Q20C_LIMIT || q20c.refused) {
++			mutex_unlock(&q20b_lock);
++			return -EPERM;	/* only for q20_chg=limit */
++		}
++		if (!strcmp(s + 8, "off")) {
++			q20l_sim_on = false;
++			pr_info("q20: chg: limit: simulated temperature off\n");
++		} else if (!kstrtoint(s + 8, 10, &dc) && dc >= -200 && dc <= 800) {
++			if (!q20l_sim_on)
++				q20l_sim = q20l;	/* same ceilings and latches */
++			q20l_sim_dc = dc;
++			q20l_sim_on = true;
++			pr_info("q20: chg: limit: simulated temperature %d.%d C (tighter of real and simulated)\n",
++				dc / 10, q20b_iabs(dc % 10));
++		} else {
++			mutex_unlock(&q20b_lock);
++			return -EINVAL;
++		}
++		mutex_unlock(&q20b_lock);
++		if (q20b_on) {
++			cancel_delayed_work(&q20b_work);
++			queue_delayed_work(q20b_wq, &q20b_work, 0);
++		}
++#endif
+ 	} else if (!strcmp(s, "chg=leave")) {
+ 		mutex_lock(&q20b_lock);
+ 		if (q20c_mode != Q20C_LEAVE)
+diff --git a/arch/arm/mach-msm/include/mach/q20_chg_policy.h b/arch/arm/mach-msm/include/mach/q20_chg_policy.h
+index 739a3e05..acea6acc 100644
+--- a/arch/arm/mach-msm/include/mach/q20_chg_policy.h
++++ b/arch/arm/mach-msm/include/mach/q20_chg_policy.h
+@@ -323,6 +323,30 @@ static inline void q20c_pol_decide(const struct q20c_pol_in *in,
+ 	out->mv = mv;
+ }
+ 
++/*
++ * The tighter of two decisions (the real one in *out, a second one in *o2,
++ * for example with a simulated temperature): a stop in either stops, else
++ * the lower current and the lower voltage.  Never looser than either.
++ */
++static inline void q20c_pol_tighter_of(struct q20c_pol_out *out,
++				       const struct q20c_pol_out *o2)
++{
++	if (out->stop)
++		return;
++	if (o2->stop) {
++		*out = *o2;
++		return;
++	}
++	if (o2->ma < out->ma) {
++		out->ma = o2->ma;
++		out->ibat_code = o2->ibat_code;
++	}
++	if (o2->mv < out->mv) {
++		out->mv = o2->mv;
++		out->vdd_code = o2->vdd_code;
++	}
++}
++
+ /*
+  * The gate of the limit mode: IBAT_MAX (mask 0x3F) and VDD_MAX (mask 0xFF)
+  * only at or below the ceiling.  Every other register and mask is refused

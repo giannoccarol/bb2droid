@@ -39,6 +39,7 @@ configuration adds what helps bring hardware up and must not be in a kernel for 
 | `CONFIG_SECURITY_DMESG_RESTRICT` | on | off |
 | `CONFIG_Q20_AUDIO_PROBE` (with `CONFIG_SLIMBUS`, `CONFIG_SLIMBUS_MSM_CTRL`, `CONFIG_WCD9310_CODEC`) | off | finding the WCD9310 codec over SLIMbus, see below |
 | `CONFIG_Q20_AUDIO_PLAY` (with `CONFIG_SND_SOC`, `CONFIG_SND_SOC_Q20_CLASSIC`) | off | speaker playback through the audio DSP BB10 left running, see below |
+| `CONFIG_Q20_CHG_SIM` | off | `chg_sim=<C x10>` in `/proc/q20_batt`: `q20_chg=limit` also decides with that battery temperature and applies the tighter of the two decisions, see "Charge control" below |
 | `CONFIG_BCMDHD_FW_PATH`, `CONFIG_BCMDHD_NVRAM_PATH` | `/mnt/vendor/q20-firmware/…`: the tmpfs Android fills at boot with the checked Wi-Fi files from the card's firmware area | `/vendor/etc/wifi/…`, where the Wi-Fi diagnostics ramdisk (`tools/wifi-diagnostics`) puts them |
 
 ### Finding the audio codec (test configuration)
@@ -80,6 +81,30 @@ goes off by itself, `echo off` at once. Its pin is not known yet, so it is a par
 `tools/audio-probe`. Without it the switch refuses. It also refuses until one stream has run
 through the codec since boot (the digital path ran with the amplifier off) and unless the pin
 is a GPIO output as BB10 left it; it writes only the pin's output value.
+
+### Charge control (both Android configurations)
+
+`CONFIG_Q20_BATT` (`arch/arm/mach-msm/board-q20-batt.c`) reads the battery gauge and the
+charger and is in both Android configurations. Whether it writes the charger is decided by
+`q20_chg=` on the command line; the boot configurations in `devices/classic/boot` do not set it,
+so the charger keeps running on what BB10 left.
+
+| `q20_chg=` | What happens |
+|---|---|
+| `leave` (default) | no charger register is written |
+| `guard` | only stops charging (CHG_CNTRL bit 1) outside 6-53 C, above 4360 mV, with a foreign battery, a hot SoC, an unknown temperature, or at the end of charge |
+| `stock` | `guard` plus the stock temperature bands written to IBAT_MAX and VDD_MAX (425 or 1075 mA, 4000 or 4350 mV), whatever BB10 left |
+| `limit` (patch 0085) | the stock bands, each cut to what BB10 left in IBAT_MAX and VDD_MAX at the handoff and never above 1075 mA / 4350 mV; stops on any failed read; never clears a stop BB10 left. The decisions are in `mach/q20_chg_policy.h`, which `chg-policy-test.py` runs on the host |
+
+Every mode other than `leave` needs `q20_batt=on,...,adc` (the battery thermistor), `stock` and
+`limit` also `rt`; `make-atags.py` refuses a command line without them. Writing `chg=stop` to
+`/proc/q20_batt` (patch 0086) stops charging at once and keeps it stopped until the next boot;
+it is refused when `q20_chg` was `leave` at boot. The approach, the risks and the phone test are in
+[docs/hardware/charging.md](../../docs/hardware/charging.md). In the test configuration
+(`CONFIG_Q20_CHG_SIM`, patches 0087 and 0088) writing `chg_sim=<C x10>` there makes `limit`
+decide a second time with that battery temperature and apply the tighter of the two decisions,
+so the bands and the stops at 6 and 53 C can be tried without heating or cooling the cell;
+`chg_sim=off` ends it. Android and the thermal shutdown keep the real reading.
 
 A defconfig of the base tree (for example `blue_mint_defconfig`) builds the
 unpatched base commit, which is useful for checking the toolchain.
@@ -244,6 +269,7 @@ None of these needs the phone.
 | `python3 check-android-config.py [--test] [out name]` | a built `kernel.config`/`System.map` has what Android 12L and the Classic's hardware require, the parts that must stay off (eMMC host, PMIC core and charger, download-mode cookie, …) are off, and the test aids are off. Written for `q20_android_defconfig` (the default); `--test` (default `q20_android_test_defconfig`) lists the test aids instead of failing on them |
 | `python3 check-image.py [--android [--test]] [out name]` | static safety check of a built kernel before it goes on a phone: forbidden symbols and addresses are unreferenced, the breadcrumb and RAM-console addresses stay inside their window, the breadcrumb machine code writes nowhere else (emulated), and every sensitive call reachable from the board code is on a reviewed list. No option for `q20_defconfig`, `--android` for `q20_android_defconfig`, `--android --test` for `q20_android_test_defconfig` |
 | `python3 tz-proto-test.py` | the data formats of the TrustZone watchdog pet driver agree with the payload and the loader (`bb10/payload`, `bb10/loader`); needs a host C compiler |
+| `python3 chg-policy-test.py` | the decisions of `q20_chg=limit` (`mach/q20_chg_policy.h`, taken from the series): its limits against `devices/classic/hardware/charge-limits.tsv`, the register encodings, the write gate, the bands with their hysteresis, the stops on failed reads, and 300000 made-up polls in which charging is never allowed above what BB10 left or outside 6-53 C; also that `board-q20-batt.c` routes the writes through the gate. Needs a host C compiler |
 | `python3 smp-entry-test.py [out dir]` | the second core's entry code of a built Android-configuration kernel (default `out/q20_android_defconfig`), run under the Unicorn emulator (needs the `unicorn` Python package) |
 | `tools/ci/kernel-series.sh` (from the repository root) | the series applies to the base commit and gives the tree recorded in `series.tree`; needs git and, the first time, the network |
 | `initramfs/test/sim-init.py` | the `/init` of the test initramfs, run with the real busybox inside the build image against fake sysfs files; the command is at the top of the file |
@@ -252,7 +278,7 @@ None of these needs the phone.
 the series changes, refresh it in the same commit:
 `tools/ci/kernel-series.sh --print > kernel/msm8960/series.tree`.
 
-`tz-proto-test.py` and `smp-entry-test.py` read kernel files that exist only
+`tz-proto-test.py`, `chg-policy-test.py` and `smp-entry-test.py` read kernel files that exist only
 in the series; `series_files.py` rebuilds them from `patches/` into
 `out/work/`.
 
@@ -268,4 +294,4 @@ in the series; `series_files.py` rebuilds them from `patches/` into
 | `gpu-fw.sha256`, `check-gpu-fw.sh` | microcode hashes and the verifier |
 | `make-atags.py`, `patch-crumb-addr.py` | boot parameter list; breadcrumb address in a built image |
 | `no-gpu-firmware.config` | configuration fragment for a build check without the GPU microcode |
-| `check-*.py`, `*-test.py`, `tz-proto-test.c`, `series_files.py` | the checks above |
+| `check-*.py`, `*-test.py`, `tz-proto-test.c`, `chg-policy-test.c`, `series_files.py` | the checks above |

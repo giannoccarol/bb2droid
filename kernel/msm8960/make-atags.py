@@ -590,7 +590,7 @@ def check(blob, opt):
         if w.startswith('q20_gpu_mhz=') and w.split('=', 1)[1] not in ('128', '192'):
             errs.append('q20_gpu_mhz must be 128 or 192 (200 and 266, which need PLL2, are not accepted): %s' % w)
         # board-q20-batt.c. The charge limits (4350 mV, 1250 mA, 6-53 degrees C) are kernel constants;
-        # nothing on the command line changes them. When q20_chg is guard or stock, adc is required
+        # nothing on the command line changes them. When q20_chg is guard, stock or limit, adc is required
         # below (after the loop).
         if w.startswith('q20_batt='):
             _v = w.split('=', 1)[1].split(',')
@@ -611,8 +611,8 @@ def check(blob, opt):
                 _ok = False
             if not _ok:
                 errs.append('q20_tsens_cal must be five bytes of 1..254 joined with commas: %s' % w)
-        if w.startswith('q20_chg=') and w.split('=', 1)[1] not in ('leave', 'guard', 'stock'):
-            errs.append('q20_chg must be one of leave, guard, stock: %s' % w)
+        if w.startswith('q20_chg=') and w.split('=', 1)[1] not in ('leave', 'guard', 'stock', 'limit'):
+            errs.append('q20_chg must be one of leave, guard, stock, limit: %s' % w)
         # board-q20-vib.c. Only voltages in the BB10 range (2.5-3.0 V).
         if w.startswith('q20_vib='):
             _v = w.split('=', 1)[1].split(',')
@@ -660,14 +660,16 @@ def check(blob, opt):
     # stops it before a boot bundle is made.
     _chg = [w.split('=', 1)[1] for w in words if w.startswith('q20_chg=')]
     _batt = [w.split('=', 1)[1].split(',') for w in words if w.startswith('q20_batt=')]
-    if _chg and _chg[-1] in ('guard', 'stock'):
+    if _chg and _chg[-1] in ('guard', 'stock', 'limit'):
         if not _batt or _batt[-1][0] != 'on' or 'adc' not in _batt[-1]:
             errs.append('q20_chg=%s needs q20_batt=on,...,adc (no charge control without the battery temperature)' % _chg[-1])
-        elif _chg[-1] == 'stock' and 'rt' not in _batt[-1]:
-            errs.append('q20_chg=stock needs q20_batt=on,rt,adc (no stock charge control without the charger status bits)')
+        elif _chg[-1] in ('stock', 'limit') and 'rt' not in _batt[-1]:
+            errs.append('q20_chg=%s needs q20_batt=on,rt,adc (no %s charge control without the charger status bits)'
+                        % (_chg[-1], _chg[-1]))
         else:
             warns.append('q20_chg=%s: writes charger registers (0x204 bit 1%s). Use it only after the read-only values have been checked on the device'
-                         % (_chg[-1], ', 0x205, 0x220' if _chg[-1] == 'stock' else ''))
+                         % (_chg[-1], {'stock': ', 0x205, 0x220',
+                                       'limit': ', 0x205 and 0x220 at or below what BB10 left'}.get(_chg[-1], '')))
     if opt.get('kernel_cfg') is not None:
         e, w = switch_option_check(words, opt['kernel_cfg'])
         errs.extend(e)
@@ -1273,12 +1275,17 @@ def cmd_selftest(_args):
     ok(errs_of(b, 'nosmp q20_tsens_cal=1,2,3,4') and errs_of(b, 'nosmp q20_tsens_cal=0,1,2,3,4')
        and errs_of(b, 'nosmp q20_tsens_cal=0xff,1,2,3,4') and errs_of(b, 'nosmp q20_tsens_cal=a,b,c,d,e'), 'bad q20_tsens_cal')
     ok(errs_of(b, 'nosmp q20_chg=leave') == [] and errs_of(b, 'nosmp q20_batt=on,rt,adc q20_chg=guard') == []
-       and errs_of(b, 'nosmp q20_batt=on,rt,adc q20_chg=stock') == [], 'good q20_chg')
+       and errs_of(b, 'nosmp q20_batt=on,rt,adc q20_chg=stock') == []
+       and errs_of(b, 'nosmp q20_batt=on,rt,adc q20_chg=limit') == [], 'good q20_chg')
     ok(errs_of(b, 'nosmp q20_chg=guard') and errs_of(b, 'nosmp q20_batt=on,rt q20_chg=stock')
        and errs_of(b, 'nosmp q20_batt=on,adc q20_chg=stock')
+       and errs_of(b, 'nosmp q20_chg=limit') and errs_of(b, 'nosmp q20_batt=on,rt q20_chg=limit')
+       and errs_of(b, 'nosmp q20_batt=on,adc q20_chg=limit') and errs_of(b, 'nosmp q20_batt=on,rt,adc q20_chg=lim')
        and errs_of(b, 'nosmp q20_batt=on,adc q20_batt=off q20_chg=guard') and errs_of(b, 'nosmp q20_chg=on'),
        'q20_chg without adc, or bad q20_chg')
     ok(any('q20_chg' in w for w in check(encode(b, 'nosmp q20_batt=on,adc q20_chg=guard'), base)[1]), 'q20_chg leaves a warning')
+    ok(any('q20_chg=limit' in w and 'at or below what BB10 left' in w
+           for w in check(encode(b, 'nosmp q20_batt=on,rt,adc q20_chg=limit'), base)[1]), 'q20_chg=limit leaves a warning that names its writes')
     ok(errs_of(b, 'nosmp q20_vib=on') == [] and errs_of(b, 'nosmp q20_vib=on,mv=2500') == []
        and errs_of(b, 'nosmp q20_vib=on,mv=3000') == [] and errs_of(b, 'nosmp q20_vib=off') == [], 'good q20_vib')
     ok(errs_of(b, 'nosmp q20_vib=on,mv=3100') and errs_of(b, 'nosmp q20_vib=on,mv=2400') and errs_of(b, 'nosmp q20_vib=yes')

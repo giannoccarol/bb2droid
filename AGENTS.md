@@ -111,6 +111,7 @@ No test needs a phone. Without Docker or extra packages:
 python3 kernel/msm8960/make-atags.py selftest
 python3 kernel/msm8960/patch-crumb-addr.py selftest
 python3 kernel/msm8960/tz-proto-test.py
+python3 kernel/msm8960/chg-policy-test.py           # also needs a C compiler
 python3 bb10/payload/make-payload.py --selftest
 python3 bb10/loader/pack-bundle.py selftest
 python3 -I installer/sdcard/sdcard.py selftest
@@ -118,6 +119,7 @@ python3 -I tools/register-dump/regdump-compare.py --selftest
 sh tools/register-dump/host-test.sh                 # also needs ksh
 sh tools/audio-probe/hosttest/run.sh                # also needs ksh
 sh tools/modem-probe/hosttest/run.sh                # also needs ksh and dash; about two minutes
+sh tools/charge-probe/hosttest/run.sh               # ksh used when present
 python3 artwork/boot-picture/host-draw-test.py
 bb10/autostart-hook/hosttest/run.sh                 # also needs a C compiler
 android/hosttest/run.sh                             # also the firmware import and the Bluetooth address script

@@ -99,6 +99,7 @@ host-tests)
     step "make-atags.py selftest" python3 kernel/msm8960/make-atags.py selftest
     step "patch-crumb-addr.py selftest" python3 kernel/msm8960/patch-crumb-addr.py selftest
     step "tz-proto-test.py" python3 kernel/msm8960/tz-proto-test.py
+    step "chg-policy-test.py" python3 kernel/msm8960/chg-policy-test.py
     step "make-payload.py selftest" python3 bb10/payload/make-payload.py --selftest
     step "pack-bundle.py selftest" python3 bb10/loader/pack-bundle.py selftest
     step "sdcard.py selftest" python3 -I installer/sdcard/sdcard.py selftest
@@ -106,6 +107,7 @@ host-tests)
     step "register dump host test" tools/register-dump/host-test.sh
     step "audio probe host test" sh tools/audio-probe/hosttest/run.sh
     step "modem probe host test" sh tools/modem-probe/hosttest/run.sh
+    step "charge probe host test" sh tools/charge-probe/hosttest/run.sh
     step "boot picture host test" python3 artwork/boot-picture/host-draw-test.py
     step "sha256-file host test" sh bb10/boot-chooser/hosttest/sum-test.sh
     step "autostart hook failsafe host test" bb10/autostart-hook/hosttest/run.sh
