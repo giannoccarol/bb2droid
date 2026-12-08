@@ -485,7 +485,8 @@ def check_config(cfg):
         extra.append(('MSM_LPASS_8960', 'n', 'lpass-8960.c restarts the SoC when the audio DSP reports a fault. The DSP BB10 left running is not managed by Linux'))
         if TEST:
             extra.append(('Q20_AUDIO_PROBE', 'y', 'test (patches 0065-0067): board-q20-audio.c. Default q20_audio=off (no read, no write). state reads only; '
-                                                  'probe writes the SLIMbus core clock (only when found off), the PLL4 vote (only when PLL4 is found stopped), '
+                                                  'probe writes the SLIMbus core clock (only when found off), the PLL4 vote (only when PLL4 is found stopped, '
+                                                  'or with the word pll4vote also when it runs on another processor\'s vote, patch 0087), '
                                                   'the SLIMbus manager and PM GPIO 34 (0x171, bank select and bank 1 only)'))
             extra.append(('SLIMBUS', 'y', 'test: the SLIMbus core, for CONFIG_Q20_AUDIO_PROBE'))
             extra.append(('SLIMBUS_MSM_CTRL', 'y', 'test: the MSM SLIMbus manager driver. board-q20-audio.c registers its device only with q20_audio=probe (no BAM resource)'))
@@ -1308,6 +1309,14 @@ def check_callgraph(elf):
         # slim-msm-ctrl.c (patch 0083): the storm guard of the interrupt handler.
         row('OK' if 'msm_slim_q20_irq_storm' in elf.by_name else 'FAIL',
             'SLIMbus interrupt storm guard', 'msm_slim_q20_irq_storm present (the handler masks what it does not service and disables a storming interrupt)')
+        # slim-msm-ctrl.c and board-q20-audio.c (patch 0086): the message log of the word slimlog, read only and rate limited.
+        row('OK' if all(s in elf.by_name for s in ('msm_slim_q20_log', 'msm_slim_q20_clk_state', 'q20_au_clk_read')) else 'FAIL',
+            'SLIMbus message log (slimlog)', 'msm_slim_q20_log, msm_slim_q20_clk_state and q20_au_clk_read present (q20_audio word slimlog: '
+            'every manager message, the timeout dump and the clock state; reads only)')
+        # slim-msm-ctrl.c and board-q20-audio.c (patch 0088): the DSP's satellite served at the address it kept (words adoptsat, satcap).
+        row('OK' if all(s in elf.by_name for s in ('msm_slim_q20_adopt_sat', 'msm_slim_q20_sat_cap')) else 'FAIL',
+            'SLIMbus satellite adoption (adoptsat)', 'msm_slim_q20_adopt_sat and msm_slim_q20_sat_cap present (q20_audio=play words adoptsat, satcap: '
+            'one satellite served at the logical address of its first request; SLIMbus messages only)')
         kick = [f for f, nm in start.items() if nm == 'q20_apr_kick']
         callers = sorted(start[f] for f, ts in edges.items() if any(x in ts for x in kick))
         row('OK' if callers and all(re.match(r'^(q20_apr_.*|apr_tal_write)$', c) for c in callers) else 'FAIL', 'IPC interrupt to the DSP',
@@ -2463,7 +2472,14 @@ AUDIO_IOMAP_OK = [
     # Patches 0073-0077
     ('CLK_CTL', r'^q20_au_pll4_on$',
      'test (patch 0076): BB_PLL_ENA_SC0 bit 4 (the applications vote for PLL4), set only when PLL4 was found not running and its L/M/N give its '
-     'plan, cleared again if PLL4 does not start (the code of patch 0066, moved). Nothing else of the global clock controller is written'),
+     'plan, cleared again if PLL4 does not start (the code of patch 0066, moved); with the q20_audio word pll4vote (patch 0087) also set when '
+     'PLL4 was found running on another processor\'s vote, and then read back. Never cleared after PLL4 ran. Nothing else of the global clock '
+     'controller is written'),
+    # Patch 0086
+    ('LPASS_CLK_CTL', r'^q20_au_clk_read$',
+     'test (patch 0086), q20_audio word slimlog only (called through msm_slim_q20_clk_state by slim-msm-ctrl.c), read only: PLL4 MODE and '
+     'STATUS, the SLIMbus core clock NS and STATUS'),
+    ('CLK_CTL', r'^q20_au_clk_read$', 'test (patch 0086), q20_audio word slimlog only, read only: BB_PLL_ENA_SC0 (the applications vote for PLL4)'),
     ('LPASS_CLK_CTL', r'^q20_au_pll4_on$', 'test (patch 0076), read only: PLL4 L, M, N and STATUS'),
     ('LPASS_CLK_CTL', r'^q20_au_osr_enable$',
      'test (patch 0076), q20_audio=play: reads the codec speaker clock NS, MD, STATUS and PLL4 L; writes only LCC_CODEC_I2S_SPKR_NS bit 21 (the OSR '
