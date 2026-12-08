@@ -24,10 +24,16 @@
 # the kernel's tsens_calibration (labelled sysfs_thermal in genfs_contexts).
 /(vendor|system/vendor)/bin/hw/android\.hardware\.thermal@2\.0-service\.classic  u:object_r:hal_thermal_default_exec:s0
 
+# Notification LED (kernel q20_led=on, board-q20-led.c). The LED class devices red, green and blue and the attributes
+# lights.msm8960 writes (lock, grpfreq, grppwm, blink) are all below the platform device q20-led
+# (/sys/class/leds/red is a link into it). ueventd runs restorecon on /sys/devices at coldboot. sysfs_leds is the
+# AOSP type the lights HAL may already read and write (system/sepolicy public/hal_light.te).
+/sys/devices/platform/q20-led(/.*)?    u:object_r:sysfs_leds:s0
+
 # Still to be added (each needs its type defined first):
 #   Wi-Fi/Bluetooth  /vendor/etc/wifi/bcmdhd_.*\.bin, nvram_net\.txt, /vendor/firmware/BCM4334B0\.hcd
 #         /sys/module/bcmdhd/parameters/(firmware|nvram)_path  → genfs_contexts
-#   LEDs  /sys/class/leds/(red|green|blue|lcd-backlight)/…  → sysfs_leds (genfs_contexts)
+#   LEDs  /sys/class/leds/lcd-backlight/…                    → sysfs_leds (genfs_contexts)
 #         /sys/class/timed_output/vibrator/enable           → sysfs_vibrator (nothing to add: private/genfs_contexts of
 #           device/lineage/sepolicy/common already labels all of /sys/devices/virtual/timed_output/vibrator, and its
 #           vendor/file_contexts labels vibrator@1.0-service.lineage as hal_vibrator_default_exec)
