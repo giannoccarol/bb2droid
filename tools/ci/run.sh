@@ -110,6 +110,7 @@ host-tests)
     step "sha256-file host test" sh bb10/boot-chooser/hosttest/sum-test.sh
     step "autostart hook failsafe host test" bb10/autostart-hook/hosttest/run.sh
     step "android host tests" android/hosttest/run.sh
+    step "emmc-init map reader host test" sh android/emmc-init/hosttest/run.sh
     step "sensors HAL host test" devices/classic/android/device/sensors/hosttest/run.sh
     step "perf host test" python3 -I tools/perf/hosttest/test_perf.py
     step "installer host test" installer/hosttest/run.sh

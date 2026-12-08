@@ -281,7 +281,9 @@ firmware-import)
 	# BB10's own Wi-Fi firmware, Wi-Fi calibration (NVRAM) file, Bluetooth patch file, and GPU microcode for chips of
 	# patch level 5. No image carries them: they are BlackBerry's, Broadcom's and Qualcomm's and may not be passed on.
 	# The installer copies them on the phone into the firmware area of the card, MiB 1 to 3, outside every partition
-	# (installer/phone/firmware.sh describes the format). Here each file named there is checked against $pins of the
+	# (installer/phone/firmware.sh describes the format). Fork, installation on the internal storage: the area is the
+	# file firmware.img in BB10's /var, which q20-emmc-init maps read-only as dm-3, from its first byte; the eMMC fstab
+	# (/data on dm-2) tells the two apart. Here each file named there is checked against $pins of the
 	# vendor image, and only a file whose sha256 and size are a line there is put into $dst (a tmpfs that
 	# init.classic.rc makes read-only after this step). A development image may carry the files itself
 	# (Q20_FIRMWARE_IN_IMAGE): for a slot the card does not provide, that copy is taken after the same check. A file
@@ -297,6 +299,13 @@ firmware-import)
 	# Runs once per boot and retries nothing. Result per slot: vendor.q20.firmware.<slot> = ok, absent or differs,
 	# and one kernel log line.
 	disk=/dev/block/mmcblk0
+	skip=1
+	where="on the card"
+	if [ "$(awk '$2 == "/data" { print $1; exit }' /vendor/etc/fstab.classic 2>/dev/null)" = /dev/block/dm-2 ]; then
+		disk=/dev/block/dm-3
+		skip=0
+		where="in the eMMC file (dm-3)"
+	fi
 	pins=/vendor/etc/q20-firmware.txt
 	dst=/mnt/vendor/q20-firmware
 	par=/sys/module/bcmdhd/parameters
@@ -308,9 +317,9 @@ firmware-import)
 	rm -f "$area" "$part"
 	umask 022
 	# (The first line is compared by grep, not in a command substitution: a blank area is zero bytes.)
-	if ! dd if="$disk" of="$area" bs=1048576 skip=1 count=3 2>/dev/null ||
+	if ! dd if="$disk" of="$area" bs=1048576 skip=$skip count=3 2>/dev/null ||
 	   ! head -c 4096 "$area" 2>/dev/null | head -n 1 | grep -q -a -x -F "bb2droid-firmware-area 1"; then
-		say "no firmware area on the card"
+		say "no firmware area $where"
 		rm -f "$area"
 	fi
 	# <slot> <sha256> <size> is a line of $pins

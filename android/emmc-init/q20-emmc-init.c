@@ -8,14 +8,15 @@
  *      (/dev/kmsg, /dev/mmcblk0, /dev/mapper/control);
  *   2. waits for mmcblk0 and checks it is the eMMC (type MMC, the size of this phone's user area);
  *   3. reads /emmc.map, the map bb10/emmc-map printed and verified on BB10, and checks it: the
- *      format and its CRC-32, user0 where it is, the three files system, vendor and userdata, each
+ *      format and its CRC-32, user0 where it is, the three files system, vendor and userdata, and
+ *      optionally firmware (the 3 MiB firmware area: BB10's Wi-Fi, Bluetooth and GPU files), each
  *      covered by its extents from the first sector to the last, every extent inside user0, no two
- *      extents overlapping;
+ *      extents overlapping. A map slot the installer never filled is named as such;
  *   4. puts the extents of userdata, and nothing else, into the kernel's write fence
  *      (/proc/q20_emmc, CONFIG_Q20_EMMC with q20_emmc=rw) and seals it;
- *   5. creates three device-mapper devices from the extents, in this order so that they are dm-0,
- *      dm-1 and dm-2: system and vendor read-only, userdata writable; and checks that system and
- *      vendor start with an ext4 superblock;
+ *   5. creates the device-mapper devices from the extents, in this order so that they are dm-0,
+ *      dm-1, dm-2 and dm-3: system and vendor read-only, userdata writable, firmware read-only;
+ *      and checks that system and vendor start with an ext4 superblock;
  *   6. undoes its mounts and runs Android's init as process 1.
  * When a check fails it says so in the kernel log ("q20-emmc-init: ...") and creates nothing; it
  * still runs Android's init, which then cannot mount /system and stops, and the watchdog restarts
@@ -39,10 +40,19 @@
 #define USER0_SECTORS 27893760u
 #define EMMC_SECTORS 30777344u      /* the whole user area: /sys/block/mmcblk0/size */
 #define MAX_EXTENTS 256
-#define MAP_PATH "/emmc.map"
+#ifndef MAP_PATH
+#define MAP_PATH "/emmc.map"       /* hosttest/ gives its own */
+#endif
 #define ANDROID_INIT "/init.android"
+/* The first line of the map slot of a release's eMMC ramdisk (android/ramdisk/mk-q20-ramdisk.py
+ * --emmc-map-slot), before the installer has put the phone's map in its place. */
+#define MAP_SLOT_LINE "BB2DROID-EMMC-MAP-SLOT 1"
+#define FIRMWARE_BYTES 3145728ull   /* the firmware area, as installer/phone/firmware.sh makes it */
 
-static const char *const FILES[3] = {"system", "vendor", "userdata"};
+/* system, vendor and userdata are required; firmware is not (Wi-Fi then stays off). */
+#define N_FILES 4
+#define N_REQUIRED 3
+static const char *const FILES[N_FILES] = {"system", "vendor", "userdata", "firmware"};
 
 struct extent {
     int file;
@@ -51,7 +61,7 @@ struct extent {
 
 static struct extent extents[MAX_EXTENTS];
 static int n_extents;
-static uint64_t file_bytes[3];
+static uint64_t file_bytes[N_FILES];
 static int kmsg = -1;
 
 static void say(const char *format, ...)
@@ -90,7 +100,7 @@ static int file_index(const char *name)
 {
     int i;
 
-    for (i = 0; i < 3; i++)
+    for (i = 0; i < N_FILES; i++)
         if (!strcmp(name, FILES[i]) || (!strncmp(name, FILES[i], strlen(FILES[i])) &&
                                          !strcmp(name + strlen(FILES[i]), ".img")))
             return i;
@@ -103,7 +113,7 @@ static int read_map(void)
     char *line, *next;
     uint32_t crc = 0, want_crc = 0;
     int fd, len, header = 0, device = 0, have_crc = 0, i, j;
-    int seen_file[3] = {0, 0, 0};
+    int seen_file[N_FILES] = {0, 0, 0, 0};
 
     fd = open(MAP_PATH, O_RDONLY);
     if (fd < 0) {
@@ -141,6 +151,10 @@ static int read_map(void)
         crc = crc32_update(crc, line, line_len - 1);
         crc = crc32_update(crc, "\n", 1);
         if (!header) {
+            if (!strcmp(line, MAP_SLOT_LINE)) {
+                say("the boot bundle holds an empty map slot: the installer puts this phone's map there");
+                return -1;
+            }
             if (strcmp(line, "BB2DROID-EMMC-MAP 1")) {
                 say("not a map: %.40s", line);
                 return -1;
@@ -154,7 +168,7 @@ static int read_map(void)
             device = 1;
         } else if (sscanf(line, "file %31s bytes %llu", name, &a) == 2) {
             i = file_index(name);
-            if (i < 0 || seen_file[i] || !a || a % 512) {
+            if (i < 0 || seen_file[i] || !a || a % 512 || (i == 3 && a != FIRMWARE_BYTES)) {
                 say("file line refused: %.60s", line);
                 return -1;
             }
@@ -182,10 +196,12 @@ static int read_map(void)
         say("map incomplete or crc32 wrong (%08x, the map says %08x)", crc, want_crc);
         return -1;
     }
-    for (i = 0; i < 3; i++) {
+    for (i = 0; i < N_FILES; i++) {
         uint64_t next_sector = 0;
 
         if (!seen_file[i]) {
+            if (i >= N_REQUIRED)
+                continue;
             say("the map has no %s", FILES[i]);
             return -1;
         }
@@ -215,9 +231,9 @@ static int read_map(void)
                 return -1;
             }
         }
-    say("map ok: %d extents, system %llu, vendor %llu, userdata %llu bytes, crc32 %08x", n_extents,
-        (unsigned long long)file_bytes[0], (unsigned long long)file_bytes[1],
-        (unsigned long long)file_bytes[2], crc);
+    say("map ok: %d extents, system %llu, vendor %llu, userdata %llu, firmware %llu bytes, crc32 %08x",
+        n_extents, (unsigned long long)file_bytes[0], (unsigned long long)file_bytes[1],
+        (unsigned long long)file_bytes[2], (unsigned long long)file_bytes[3], crc);
     return 0;
 }
 
@@ -396,7 +412,8 @@ static int setup(void)
         say("no /dev/mapper/control (errno %d)", errno);
         return -1;
     }
-    if (dm_create(control, 0, 1) || dm_create(control, 1, 1) || dm_create(control, 2, 0)) {
+    if (dm_create(control, 0, 1) || dm_create(control, 1, 1) || dm_create(control, 2, 0) ||
+        (file_bytes[3] && dm_create(control, 3, 1))) {
         close(control);
         return -1;
     }
@@ -422,7 +439,8 @@ int main(int argc, char **argv)
     if (setup())
         say("FAILED: nothing set up; Android's init will not find /system");
     else
-        say("system, vendor, userdata ready as dm-0, dm-1, dm-2");
+        say("system, vendor, userdata ready as dm-0, dm-1, dm-2%s",
+            file_bytes[3] ? ", firmware as dm-3" : "; no firmware area (Wi-Fi stays off)");
 
     if (kmsg >= 0)
         close(kmsg);

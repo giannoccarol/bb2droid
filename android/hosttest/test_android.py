@@ -537,6 +537,8 @@ for _name in ('sh', 'dash', 'ksh', 'mksh', 'bash'):
     if _path and os.path.realpath(_path) not in [os.path.realpath(other) for other in SHELLS]:
         SHELLS.append(_path)
 BOOT_SH = os.path.join(DEVICE, 'rootdir', 'bin', 'q20-boot.sh')
+# Fork: the Android 11 tree's copy, which also reads the firmware area from the eMMC file (dm-3).
+BOOT_SH_11 = os.path.join(ROOT, 'devices', 'classic', 'android-11', 'device', 'rootdir', 'bin', 'q20-boot.sh')
 BT_ADDR_SH = os.path.join(DEVICE, 'bluetooth', 'q20-bt-addr.sh')
 SLOTS = ('wifi-fw', 'wifi-cal', 'bt-patch', 'gpu-pm4p5')
 SLOT_NAMES = {'wifi-fw': ('bcmdhd_sta.bin', 'bcmdhd_apsta.bin'), 'wifi-cal': ('nvram_net.txt',),
@@ -586,11 +588,18 @@ def tool(folder, name, body):
 
 class FirmwareImport(unittest.TestCase):
     """q20-boot.sh firmware-import: what lands in the tmpfs, the properties, the driver paths."""
+    SCRIPT = BOOT_SH
+    NO_AREA = 'no firmware area on the card'
+
+    def devices(self, root):
+        """Where the firmware area is read from: MiB 1 to 3 of the card."""
+        return {'/dev/block/mmcblk0': root + '/card.img'}, bytes(1 << 20)
 
     def phone(self, card=None, image=None, pins=None, tmpfs=True):
         root = scratch('fw-%s-%d' % (self.id().rsplit('.', 1)[-1], len(os.listdir(W['work']))))
+        devices, before = self.devices(root)
         if card is not None:
-            write(os.path.join(root, 'card.img'), bytes(1 << 20) + card)
+            write(os.path.join(root, 'card.img'), before + card)
         if pins is None:
             pins = ''.join('%s %s %d\n' % (slot, sha256(stand_in(slot)), len(stand_in(slot))) for slot in SLOTS)
         if pins is not False:
@@ -604,12 +613,12 @@ class FirmwareImport(unittest.TestCase):
         tool(os.path.join(root, 'bin'), 'setprop', 'echo "$1=$2" >> %s/props\n' % root)
         if not shutil.which('sha256sum'):
             tool(os.path.join(root, 'bin'), 'sha256sum', 'shasum -a 256 "$@"\n')
-        local_copy(BOOT_SH, root, {
+        local_copy(self.SCRIPT, root, dict(devices, **{
             # each write to /dev/kmsg is a record of its own; to a file it has to append
-            '/dev/block/mmcblk0': root + '/card.img', '> /dev/kmsg': '>> ' + root + '/kmsg',
+            '> /dev/kmsg': '>> ' + root + '/kmsg',
             '/vendor/etc/q20-firmware.txt': root + '/vendor/etc/q20-firmware.txt', TMPFS: root + '/tmpfs',
             '/vendor/etc/wifi/': root + '/vendor/etc/wifi/', '/vendor/firmware/': root + '/vendor/firmware/',
-            '/sys/module/bcmdhd/parameters': root + '/sys'}, os.path.join(root, 'q20-boot.sh'))
+            '/sys/module/bcmdhd/parameters': root + '/sys'}), os.path.join(root, 'q20-boot.sh'))
         return root
 
     def run_import(self, root, shell):
@@ -688,7 +697,7 @@ class FirmwareImport(unittest.TestCase):
     def test_no_area(self):
         for card in (bytes(3 << 20), firmware_area(self.all_files(), first='bb2droid-firmware-area 2'), None):
             kmsg = self.expect(self.phone(card), ('absent', 'absent', 'absent', 'absent'))
-            self.assertIn('no firmware area on the card', kmsg)
+            self.assertIn(self.NO_AREA, kmsg)
 
     def test_slot_not_in_the_header(self):
         files = self.all_files()
@@ -777,6 +786,21 @@ class FirmwareImport(unittest.TestCase):
 def made_up(first, rest='11'):
     """A made-up address of six pairs (put together here, so that the file holds no address-shaped text)."""
     return ':'.join([first] + [rest] * 5)
+
+
+class FirmwareImportEmmc(FirmwareImport):
+    """Fork, installation on the internal storage: the Android 11 copy of q20-boot.sh reads the same area from the
+    file firmware.img, which q20-emmc-init maps read-only as dm-3, from its first byte; the eMMC fstab says so (/data
+    on dm-2). Every case of FirmwareImport runs again this way."""
+    SCRIPT = BOOT_SH_11
+    NO_AREA = 'no firmware area in the eMMC file (dm-3)'
+
+    def devices(self, root):
+        fstab = write(os.path.join(root, 'fstab.classic'), '/dev/block/dm-0 /system ext4 ro wait,first_stage_mount\n'
+                      '/dev/block/dm-2 /data ext4 noatime wait\n')
+        return {'/dev/block/dm-3': root + '/card.img', '/vendor/etc/fstab.classic': fstab,
+                # never read on this path: an unchanged path would name the computer's own device
+                '/dev/block/mmcblk0': root + '/not-the-card'}, b''
 
 
 class BluetoothAddress(unittest.TestCase):
