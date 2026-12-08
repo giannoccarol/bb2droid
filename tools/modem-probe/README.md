@@ -22,9 +22,9 @@ It also gathers evidence for the telephony study
 shared-memory channels over a series of snapshots (what each is for, which side used it, which
 ones QNX left open), and with `--headers` the probe reads, without consuming anything, the framing
 of the packets the modem wrote and nobody read: QMUX, IPC router or something else, and which QMI
-services and messages they carry. Upstream's `tools/modem-sim` (upstream commit ce4a40c, not yet
+services and messages they carry. Upstream's tools/modem-sim (upstream commit ce4a40c, not yet
 merged into this fork) has `qmi-query channels`, the state of BB10's QMUX channels, and a query
-client that writes to a channel; the GNSS probe of the `hw/gps` branch (`tools/gnss-probe`) reads
+client that writes to a channel; the GNSS probe of the `hw/gps` branch (tools/gnss-probe) reads
 these snapshots to find the location channel.
 
 | File | Purpose |
