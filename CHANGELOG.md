@@ -179,6 +179,16 @@ are in UTC.
 - Fork, Android 11: SystemUI stopped whenever a Quick Settings tile opened an activity; the
   assist manager is now created on the main thread
   (`android/patches/frameworks_base-q20-assist-manager-on-the-main-thread.patch`).
+- Fork, Android 11: nothing decoded was heard (ringtones, notification sounds, media). The Codec2
+  software decoders could not allocate buffers from the 3.4 kernel's ION and stopped at start;
+  `vendor.prop` sets `debug.stagefright.c2-poolmask` so that linear buffers come from shared
+  memory (the BLOB allocator). With the test kernel's sound card the speaker plays.
+- Fork, Android 11: the end key goes to the home screen by default, as on BB10 (`end=home` in
+  `q20-keys.sh` and the keys app; `close` is still offered).
+- Fork, kernel 0115: in `q20_kbl=auto` a touch on the screen lights the keyboard as a key does,
+  at most twice a second, so the keys are lit before typing; `q20_kbl_touch=off` leaves touch
+  out.
+- Fork: `tools/host-run/serial-push.sh` checks the copy with `md5sum` where `md5` is missing.
 - Fork, Android 11: the stock browser, and every app that asked for the codec list, stopped at
   once. The OMX service was not declared in the VINTF manifest, and on Android 11 a missing
   `IOmxStore` fails the whole `MediaCodecList`; the device manifest declares it now.

@@ -35,9 +35,9 @@ for 12L/card [docs/status.md](docs/status.md).
 | Return to BB10 | working | 11/eMMC, 12L/card | By restarting Android. Power-off from Android is untested ([#9](https://github.com/meowingwhitey/bb2droid/issues/9)) |
 | Display, backlight, boot picture | working | 11/eMMC, 12L/card | The screen must be on at the handoff ([#7](https://github.com/meowingwhitey/bb2droid/issues/7)); the boot chooser lights it itself before the switch |
 | GPU (Adreno 225) | working | 11/eMMC, 12L/card | 60 Hz. Needs the proprietary driver, which you fetch yourself. Software rendering without it |
-| Touch screen, keyboard, trackpad, keyboard light | working | 11/eMMC, 12L/card | Every hardware key tried by hand with Android 11 |
-| Quick Settings tiles that open an app | fixed, not yet tried | 11/eMMC | System UI stopped on every such tap. A SystemUI patch creates the assist manager on the main thread (`android/patches/frameworks_base-q20-assist-manager-on-the-main-thread.patch`) |
-| Media codecs (stock browser, WebView, players) | fixed, not yet tried | 11/eMMC | The browser stopped at start: the codec list was empty because the OMX service was not declared in the VINTF manifest. `manifest.xml` declares it now |
+| Touch screen, keyboard, trackpad, keyboard light | working | 11/eMMC, 12L/card | Every hardware key tried by hand with Android 11. The end key goes to the home screen, as on BB10 (the default since 2026-12-09). A touch on the screen lights the keyboard as a key does (patch 0115, not yet tried on a phone) |
+| Quick Settings tiles that open an app | working | 11/eMMC | System UI used to stop on every such tap; a SystemUI patch creates the assist manager on the main thread (`android/patches/frameworks_base-q20-assist-manager-on-the-main-thread.patch`) |
+| Media codecs (stock browser, WebView, players) | working | 11/eMMC | The codec list was empty because the OMX service was not declared in the VINTF manifest (`manifest.xml` declares it now), and the Codec2 software decoders could not allocate buffers from the 3.4 kernel's ION (`vendor.prop` takes them from shared memory instead) |
 | Wi-Fi | working | 11/eMMC, 12L/card | Needs firmware from your own phone, which the installer copies. With Android 11 the driver is up and scanning; joining a network not yet tried there |
 | Bluetooth | working | 11/eMMC, 12L/card | On, off and pairing tried by hand with Android 11. Audio over Bluetooth untested ([#60](https://github.com/meowingwhitey/bb2droid/issues/60)) |
 | Vibration | working | 12L/card | |
@@ -47,9 +47,11 @@ for 12L/card [docs/status.md](docs/status.md).
 | Thermal read-out | partly | 12L/card | Sensor values are uncalibrated ([#25](https://github.com/meowingwhitey/bb2droid/issues/25)) |
 | microSD with Android 11 | untested | | |
 | USB | partly | 11/eMMC, 12L/card | The development serial shell works. Turning on USB debugging (adb) in Android 11's developer options restarted the phone into BB10, not yet looked into. MTP untested ([#37](https://github.com/meowingwhitey/bb2droid/issues/37), [#29](https://github.com/meowingwhitey/bb2droid/issues/29)) |
-| Lock screen | partly | 12L/card | PIN and password work. Swipe lock is not available in `dev` images; `standard` images keep the stock lock screen, not verified on a phone ([#45](https://github.com/meowingwhitey/bb2droid/issues/45)) |
+| Lock screen | working | 11/eMMC, 12L/card | Swipe lock tried with Android 11. PIN and password observed on 12L ([#45](https://github.com/meowingwhitey/bb2droid/issues/45)) |
 | Suspend | not working | 12L/card | The kernel is held awake. The power key turns the screen off only ([#23](https://github.com/meowingwhitey/bb2droid/issues/23)) |
-| Speaker, microphone, headset | not working | 11/eMMC, 12L/card | The release kernel has no sound card. The fork's test kernel carries upstream's audio patches, with the CAF audio HAL in the Android 11 build; first test on a phone pending ([#40](https://github.com/meowingwhitey/bb2droid/issues/40), [#41](https://github.com/meowingwhitey/bb2droid/issues/41)) |
+| Speaker | working | 11/eMMC | Ringtones and media heard from the speaker, with the test kernel `q20_android_test_defconfig` (upstream's audio patches 0099-0113 and the capture fix 0114) and the CAF audio HAL of a `dev` build. The release kernel has no sound card yet ([#40](https://github.com/meowingwhitey/bb2droid/issues/40)) |
+| Microphone | untested | 11/eMMC | The capture path is in the same test kernel and HAL; not yet tried through Android ([#41](https://github.com/meowingwhitey/bb2droid/issues/41)) |
+| Earpiece, headset | not working | 11/eMMC, 12L/card | No path for the earpiece yet; the headset chip is only read ([docs/hardware/audio.md](docs/hardware/audio.md)) |
 | Calls, SMS, mobile data | not working | 12L/card | BB10 starts the modem and it keeps running after the handoff, but Linux does not talk to it. No telephony in the build ([#42](https://github.com/meowingwhitey/bb2droid/issues/42)) |
 | GPS | not working | 12L/card | Depends on the modem ([#42](https://github.com/meowingwhitey/bb2droid/issues/42)) |
 | Camera, flash | not working | 12L/card | ([#43](https://github.com/meowingwhitey/bb2droid/issues/43)) |
