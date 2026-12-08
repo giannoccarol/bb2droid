@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): genfs_contexts.
+# sysfs paths are to be filled in from `ls -lZ` and the audit log on the phone.
+# Examples (3.4 CAF paths, not confirmed):
+#genfscon sysfs /devices/platform/msm_sdcc.3/mmc_host                 u:object_r:sysfs_mmc_host:s0
+#genfscon sysfs /module/dhd/parameters                                 u:object_r:sysfs_wifi:s0
+
+# Sensors (kernel q20_sensors=on; commented out, to be enabled with an enforcing policy):
+#   sensors.q20 writes enable and poll_delay in the inputN directory of each sensor's I2C client and reads
+#   name, min_delay_us, max_delay_us, range, resolution, power_ua and chip (following the /sys/class/input/inputN link).
+#   The real path on the phone is /sys/devices/i2c-12/12-00XX/input/inputN (see rootdir/etc/ueventd.classic.rc);
+#   the line below still has the platform/qup_i2c.12 form and must be corrected before it is enabled.
+#   A label on the whole bus would open the other attributes of the I2C chips as well, so narrow the range with
+#   `ls -lZ` on the phone at that point.
+#   The type q20_sysfs_sensors must first be enabled in file.te.
+#genfscon sysfs /devices/platform/qup_i2c.12/i2c-12                   u:object_r:q20_sysfs_sensors:s0
+# Allow rules needed (to go into a new vendor/hal_sensors_default.te at the same time):
+#   allow hal_sensors_default q20_sysfs_sensors:dir r_dir_perms;
+#   allow hal_sensors_default q20_sysfs_sensors:file rw_file_perms;
+#   allow hal_sensors_default sysfs:dir r_dir_perms;                  # walking /sys/class/input
+#   allow hal_sensors_default q20_sensors_data_file:dir create_dir_perms;
+#   allow hal_sensors_default q20_sensors_data_file:file create_file_perms;
+#   Reading /dev/input/event* (input_device) is already in AOSP system/sepolicy/vendor/hal_sensors_default.te.
+#   The label of the service executable (hal_sensors_default_exec) is in AOSP vendor/file_contexts as well.

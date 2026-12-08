@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright The bb2droid Authors
+// BlackBerry Classic (Q20) — Q20Keys: settings app that chooses what the six special keys do (/vendor/app/Q20Keys,
+// launcher entry "Q20 keys").
+// It writes the properties persist.q20.key.<key> itself. For that it is signed with the platform key and runs as
+// android.uid.system (an ordinary app cannot write persist properties). An init property trigger carries the value
+// to the kernel with /vendor/bin/q20-keys.sh apply.
+// RingerReceiver performs the action "ringer" (sound → vibrate → silent) on behalf of q20-keys.sh: 12L has no shell
+// command that changes the ringer mode (cmd audio arrived in 13).
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+android_app {
+    name: "Q20Keys",
+    vendor: true,
+    certificate: "platform",
+    sdk_version: "current",
+    srcs: ["src/**/*.java"],
+    resource_dirs: ["res"],
+    optimize: {
+        enabled: false,
+    },
+    dex_preopt: {
+        enabled: false,
+    },
+}

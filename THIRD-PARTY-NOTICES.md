@@ -23,6 +23,12 @@ The entries are grouped by the furthest place a component reaches:
 - [E. Build and test tools, not distributed](#e-build-and-test-tools-not-distributed)
 - [F. Not distributed: taken from your own phone, or installed by you](#f-not-distributed-taken-from-your-own-phone-or-installed-by-you)
 
+**Fork:** `devices/classic/android-11/device` is a copy of `devices/classic/android/device` for
+Android 11 (LineageOS 18.1). Every entry below that names a file of
+`devices/classic/android/device` covers the file of the same name in that copy as well, under the
+same terms. The Android 11 build takes the AOSP and LineageOS projects of the `lineage-18.1`
+branches in place of the 19.1 ones named below; their licences are the same.
+
 Three entries have **no licence that permits redistribution, or none that could be found**.
 Their headings say **no redistribution licence**: the Adreno user-space driver
 (D1), AutoRoot (F3), and the microcode file `a225p5_pm4.fw` (F5).

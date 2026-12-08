@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright The bb2droid Authors
+
+  BlackBerry Classic (Q20): removes the Bluetooth feature declarations in a configuration without the Bluetooth HAL
+  (Q20_WITH_BLUETOOTH != true).
+  Installed as /vendor/etc/permissions/q20-no-bluetooth.xml ("Bluetooth" in device.mk).
+
+  Why: handheld_core_hardware.xml declares android.hardware.bluetooth. system_server then starts BluetoothService
+  (SystemServer.java), and com.android.bluetooth looks for the HIDL android.hardware.bluetooth@1.0::IBluetoothHci,
+  does not find it and aborts (hci_layer_android.cc "Check failed: btHci != nullptr", repeating about every ten seconds).
+  <unavailable-feature> removes the feature after the declarations of all partitions have been read
+  (SystemConfig.java, mUnavailableFeatures).
+  Without the feature, SystemServer logs "No Bluetooth Service (Bluetooth Hardware Not Present)" and does not create
+  the service. BluetoothAdapter.getDefaultAdapter() returns null (the state of an emulator without Bluetooth).
+
+  When the HAL is included (Q20_WITH_BLUETOOTH=true) this file is not installed.
+-->
+<permissions>
+    <unavailable-feature name="android.hardware.bluetooth" />
+    <unavailable-feature name="android.hardware.bluetooth_le" />
+</permissions>

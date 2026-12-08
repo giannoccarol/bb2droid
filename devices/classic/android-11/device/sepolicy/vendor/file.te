@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): file types. New types are defined with the q20_ prefix
+# (so that they do not clash with names of the legacy qcom policy or the AOSP policy).
+# Example:
+#type q20_wifi_firmware_file, vendor_file_type, file_type;
+
+# Wi-Fi and Bluetooth firmware and GPU microcode of the user's phone: /mnt/vendor/q20-firmware, a tmpfs mounted with
+# context=u:object_r:firmware_file:s0 (init.classic.rc), so it needs no file_contexts line. What an
+# enforcing policy will need (not yet checked against avc denials on the phone):
+#   allow vendor_init firmware_file:filesystem { mount remount relabelto };
+#   allow vendor_init mnt_vendor_file:dir mounton;
+#   allow { hal_wifi_default hal_bluetooth_default } mnt_vendor_file:dir search;
+#   r_dir_file(hal_wifi_default, firmware_file)       bcmdhd reads the files as the process bringing wlan0 up
+#   allow ueventd mnt_vendor_file:dir search;          ueventd hands the GPU microcode a225p5_pm4.fw to the kernel
+#                                                      (firmware_directories in ueventd.classic.rc); reading
+#                                                      firmware_file itself is in the AOSP policy of ueventd
+#   the import itself runs in su (userdebug); its own domain would need read of root_block_device
+#   (/dev/block/mmcblk0, the whole card), write of firmware_file and of the bcmdhd parameters
+#   (sysfs), set of vendor_default_prop
+
+# Sensors (commented out; to be enabled with an enforcing policy. Their users are in the sensor notes of
+# genfs_contexts and file_contexts):
+#type q20_sysfs_sensors, sysfs_type, fs_type;
+#type q20_sensors_data_file, file_type, data_file_type;

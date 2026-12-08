@@ -60,3 +60,18 @@ docs/research/bb10-boot.md missing-path 6
 docs/research/display.md missing-path 2
 docs/research/hardware-inventory.md missing-path 3
 docs/research/own-loader-attempt.md missing-path 5
+
+# The fork's Android 11 copy of the device tree: the same files as in the 12L tree above.
+devices/classic/android-11/device/lineage.dependencies no-header 1
+devices/classic/android-11/device/bluetooth/audio_policy_configuration_bt.xml no-header 1
+devices/classic/android-11/device/overlay/packages/apps/Trebuchet/res/xml/device_profiles.xml no-header 1
+devices/classic/android-11/device/gralloc/framebuffer.cpp no-header 1
+devices/classic/android-11/device/gralloc/gr.h no-header 1
+devices/classic/android-11/device/gralloc/gralloc.cpp no-header 1
+devices/classic/android-11/device/gralloc/gralloc_priv.h no-header 1
+devices/classic/android-11/device/gralloc/mapper.cpp no-header 1
+devices/classic/android-11/device/gralloc-ion/framebuffer.cpp no-header 1
+devices/classic/android-11/device/gralloc-ion/gralloc.cpp no-header 1
+devices/classic/android-11/device/gralloc-ion/gralloc_priv.h no-header 1
+devices/classic/android-11/device/gralloc-ion/q20_ion.h no-copyright 1
+android/lineage-18.1/README.md missing-path 1

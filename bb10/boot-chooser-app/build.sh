@@ -52,7 +52,9 @@ for unit in main ui gfx chan font_data; do
         -c "$file" -o "$work/$unit.o"
 done
 "$root/bb10/common/build-start.sh" "$ndk" "$work"
-docker run --rm --network none --entrypoint /bin/sh -v "$work:/build" \
+# As the user running the build, so that the linked file belongs to them on a Linux host as well
+# (Docker on Linux would otherwise make it root's, and the chmod below would fail).
+docker run --rm --network none --user "$(id -u):$(id -g)" --entrypoint /bin/sh -v "$work:/build" \
     -v "$qnx/armle-v7/lib:/sdk:ro" "$image" -euc '
     cd /build
     arm-linux-gnueabi-ld.bfd -pie --no-undefined --hash-style=both --build-id=none \

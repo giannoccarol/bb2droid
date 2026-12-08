@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright The bb2droid Authors -->
+<resources>
+    <string name="app_name">Q20 keys</string>
+    <string name="default_suffix">%1$s (default)</string>
+    <string name="pick_app">Choose an app</string>
+    <string name="set_failed">Could not save the setting</string>
+    <string name="ringer_normal">Ringer: sound</string>
+    <string name="ringer_vibrate">Ringer: vibrate</string>
+    <string name="ringer_silent">Ringer: silent</string>
+    <!-- same order as MainActivity.KEYS -->
+    <string-array name="key_names">
+        <item>Call key</item>
+        <item>BlackBerry (menu) key</item>
+        <item>End key</item>
+        <item>Back key</item>
+        <item>Trackpad click</item>
+        <item>Side middle key</item>
+    </string-array>
+    <!-- same order as MainActivity.ACTIONS, then "open an app", then "default" -->
+    <string-array name="action_names">
+        <item>Dialer (contacts if there is none)</item>
+        <item>Close the app and go home</item>
+        <item>Recent apps</item>
+        <item>Home</item>
+        <item>Back</item>
+        <item>Menu</item>
+        <item>Select (click)</item>
+        <item>Notifications</item>
+        <item>Assistant</item>
+        <item>Call key</item>
+        <item>Contacts</item>
+        <item>Search</item>
+        <item>Ringer: sound / vibrate / silent</item>
+        <item>Mute media volume</item>
+        <item>Play / pause</item>
+        <item>Nothing</item>
+        <item>Open an app…</item>
+        <item>Back to default</item>
+    </string-array>
+</resources>

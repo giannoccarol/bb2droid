@@ -1,0 +1,30 @@
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright The bb2droid Authors
+
+  Added with Q20_WITH_BLUETOOTH := true. Modelled on: Khalvat-M/device_samsung_msm8974-common@8c8985f3 manifest.xml (hwbinder 1.0)
+-->
+<manifest version="1.0" type="device">
+    <hal format="hidl">
+        <name>android.hardware.bluetooth</name>
+        <transport>hwbinder</transport>
+        <version>1.0</version>
+        <interface>
+            <name>IBluetoothHci</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+    <!-- A2DP (software SBC). The audio HAL service (android.hardware.audio.service) loads
+         android.hardware.bluetooth.audio@2.0-impl as a passthrough implementation and registers it. The stack uses that
+         HAL only when this entry is in the manifest (system/bt audio_hal_interface/hal_version_manager.h). Without it
+         the stack falls back to the old UIPC path, whose audio.a2dp.default is not shipped. -->
+    <hal format="hidl">
+        <name>android.hardware.bluetooth.audio</name>
+        <transport>hwbinder</transport>
+        <version>2.0</version>
+        <interface>
+            <name>IBluetoothAudioProvidersFactory</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+</manifest>

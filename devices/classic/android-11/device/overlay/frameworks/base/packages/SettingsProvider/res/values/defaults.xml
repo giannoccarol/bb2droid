@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright The bb2droid Authors
+
+  BlackBerry Classic (Q20) static overlay: defaults of the settings database.
+  Target: frameworks/base/packages/SettingsProvider/res/values/defaults.xml (built into SettingsProvider).
+  A static overlay: system must be rebuilt, and it goes in whatever happens to RROs (PRODUCT_ENFORCE_RRO_TARGETS is
+  framework-res only). The values are read once, when the settings database is created (a fresh installation or
+  erased user data); a phone that already has a database keeps its settings.
+-->
+<resources>
+
+    <!-- Bluetooth is off after a fresh installation (the AOSP default is on): nothing of it starts on the first boot
+         until the user turns it on. Should the chip then not come up (no q20_bt=on on the command line, a silent
+         chip), the framework gives up after six restarts of the stack and leaves the adapter off ("Bluetooth" in
+         device.mk). -->
+    <bool name="def_bluetooth_on">false</bool>
+
+</resources>

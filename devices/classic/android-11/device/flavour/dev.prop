@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): the image flavour, in /vendor/build.prop. BoardConfig.mk adds the file
+# of the flavour that BB2DROID_FLAVOUR names (devices/classic/android/flavours.json defines both).
+# It sits in the vendor image beside what depends on it: init.classic.rc and init.classic.usb.rc
+# take their defaults from it, and the dev overlay is part of the same vendor image.
+# tools/release/assemble.py reads it back from the image.
+ro.vendor.q20.flavour=dev

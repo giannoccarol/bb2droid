@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): Android fstab. Every partition is on the microSD card (SDCC3).
+# The eMMC (SDCC1) is kept off under Linux, so the microSD card is the only mmc block device (mmcblk0).
+#
+# Card layout (must match the SD card tool, installer/sdcard/q20-sd.py in the repository): an **MBR**
+# partition table
+#   p1  FAT32 (type 0x0C)  small partition that BB10 reads. It must exist so that QNX's read of the
+#                          card keeps the card's supply rail on at the moment of the handoff. Not
+#                          used by Android
+#   p2  system    3 GiB    ext4 (type 0x83)
+#   p3  vendor    256 MiB  ext4
+#   p4  userdata  the rest ext4. Formatted on first boot when its first 4 KiB are zero (formattable)
+#
+# Why device paths are written as /dev/block/mmcblk0pN and not by-name: an MBR has no partition
+# names, so the block uevents carry no PARTNAME. First-stage init matches the basename of the fstab
+# path (mmcblk0p2) against the last element of the uevent path and creates /dev/block/mmcblk0p2
+# (system/core/init/first_stage_mount.cpp, block_dev_initializer.cpp HandleUevent).
+# androidboot.boot_devices is not needed. Kernel requirements: CONFIG_MSDOS_PARTITION=y,
+# CONFIG_MMC_BLOCK=y (MINORS 8 → up to p7).
+# The mmcblk number is the order in which block devices were found (drivers/mmc/card/block.c
+# name_idx). SDIO (Wi-Fi, SDCC4) is not a block device and takes no number.
+#
+# Modelled on: followmsi/android_device_asus_flo@309119c1 rootdir/etc/fstab.flo (3.4.113, 19.1, first_stage_mount)
+#
+# Encryption: none (no encryptable/fileencryption flag, no metadata partition). Security weakening:
+# with the card pulled out, the data can be read.
+# dm-verity/AVB: none (no avb or verify flag → first-stage init does not look for vbmeta).
+# errors=remount-ro on userdata: flo has errors=panic. While the SD driver is not proven on the
+# phone, staying up read-only after an ext4 error, where the cause can be examined over adb or the
+# serial shell, was preferred to a panic (→ reboot into BB10). Go back to panic once the driver is
+# proven.
+#
+# This file is installed in two places: /fstab.classic in the ramdisk (first stage) and
+# /vendor/etc/fstab.classic (second-stage mount_all, vold).
+# For the test configuration with userdata in RAM (tmpfs), see vendor.q20.data=ram in
+# init.classic.rc and fstab.classic.ram.
+#
+#<src>                  <mnt_point>  <type>  <mnt_flags and options>                                                         <fs_mgr_flags>
+/dev/block/mmcblk0p2    /system      ext4    ro,barrier=1                                                                    wait,first_stage_mount
+/dev/block/mmcblk0p3    /vendor      ext4    ro,barrier=1                                                                    wait,first_stage_mount
+/dev/block/mmcblk0p4    /data        ext4    noatime,nosuid,nodev,barrier=1,data=ordered,noauto_da_alloc,errors=remount-ro   latemount,wait,check,formattable
+# For a switch to f2fs (after measuring random writes on SD). Kept together with the ext4 line
+# above, fs_mgr tries them in turn [flo].
+#/dev/block/mmcblk0p4   /data        f2fs    rw,nosuid,nodev,noatime,inline_xattr                                            latemount,wait,check,formattable
+
+# ZRAM. The size is provisional (512 MiB) until measured. Needs CONFIG_ZRAM and LZ4 in the kernel.
+/dev/block/zram0        none         swap    defaults                                                                        zramsize=536870912
+
+# USB OTG storage. To be opened once host mode is confirmed.
+#/devices/platform/msm_hsusb_host/usb*   auto   auto   defaults   voldmanaged=usb:auto

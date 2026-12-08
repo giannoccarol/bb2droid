@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): property contexts.
+# ro.kernel.ebpf.supported is a property read by LineageOS-UL patches. It has no context of its own and is read with
+# the default one (default_prop). If an enforcing policy shows read denials from bpfloader or netd, give it a context here.

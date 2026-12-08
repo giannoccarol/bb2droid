@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright The bb2droid Authors
+
+  BlackBerry Classic (Q20) static overlay: lowers the collapsing header of the settings sub-screens.
+  Target: frameworks/base/packages/SettingsLib/CollapsingToolbarBaseActivity/res/values-v31/dimens.xml
+  (the Android library SettingsLibCollapsingToolbarBaseActivity; it is built into Settings, LineageParts and the other
+  apps that use the library).
+  A static overlay: system must be rebuilt, and it goes in whatever happens to RROs (PRODUCT_ENFORCE_RRO_TARGETS is
+  framework-res only).
+
+  The original 179 dp are 39 % of the 456 dp of height at density 240 (no navigation bar). Before scrolling, the list
+  shows only in the lower 60 % of the screen.
+  136 dp hold, below the fixed toolbar (?attr/actionBarSize 56 dp), one line of expanded title (36 dp text,
+  CollapsingToolbarTitle.Expanded) and the default bottom margin of CollapsingToolbarLayout, 32 dp. For titles of two
+  or more lines, extraMultilineHeightEnabled="true" of the layout adds height. The scrim trigger keeps the original
+  ratio (137/179).
+  SableOS for the Zinwa Q25 solved the same problem through the row and header sizes of SettingsLib (a frameworks/base
+  patch for Android 16, which does not fit here as is).
+  To undo: delete this file and rebuild system.
+-->
+<resources>
+    <dimen name="settingslib_toolbar_layout_height">136dp</dimen>
+    <dimen name="settingslib_scrim_visible_height_trigger">104dp</dimen>
+</resources>

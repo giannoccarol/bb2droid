@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright The bb2droid Authors
+// BlackBerry Classic (Q20) — sensors.q20: evdev-based libhardware sensors HAL. /vendor/lib/hw/sensors.q20.so
+// android.hardware.sensors@1.0-impl opens it with hw_get_module("sensors") (ro.hardware.sensors=q20, sensors.prop).
+// Kernel contract, threads and time base: top of sensors.c. Magnetometer calibration: top of magcal.h.
+// Log tag sensors.q20 (logcat -s sensors.q20).
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+cc_library_shared {
+    name: "sensors.q20",
+    vendor: true,
+    relative_install_path: "hw",
+    srcs: [
+        "magcal.c",
+        "sensors.c",
+    ],
+    header_libs: ["libhardware_headers"],
+    shared_libs: ["liblog"],
+    cflags: [
+        "-DLOG_TAG=\"sensors.q20\"",
+        "-Wall",
+        "-Werror",
+        "-Wextra",
+        "-Wno-unused-parameter",
+    ],
+}

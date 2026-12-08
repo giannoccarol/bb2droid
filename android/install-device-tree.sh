@@ -70,7 +70,9 @@ ROOT=$(cd "$1" && pwd)
 MODE=${2:-all}
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/.." && pwd)
-TREE_SRC="$REPO/devices/classic/android/device"
+# BB2DROID_DEVICE_TREE names another device tree of the repository (the fork's Android 11 tree:
+# devices/classic/android-11/device, see android/lineage-18.1/README.md).
+TREE_SRC=${BB2DROID_DEVICE_TREE:-$REPO/devices/classic/android/device}
 GFX_SRC="$REPO/devices/classic/android/graphics"
 MANIFESTS="$HERE/manifests"
 GAPPS_SRC="$HERE/gapps"

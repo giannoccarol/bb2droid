@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): graphics properties of the 60 Hz configuration. They go to /vendor/build.prop
+# (BoardConfig.mk adds this file to TARGET_VENDOR_PROP after gfx-sw.prop). They also apply to the sw
+# and sw-ion paths (it only costs one more buffer, 2 MiB).
+
+# A queue of three buffers for the client target (the buffer SurfaceFlinger composes with the GPU
+# and hands to fb_post). The default is 2.
+# FramebufferSurface holds this value - 1 buffers (FramebufferSurface.cpp), one is on its way to the
+# panel (Q20FB_IOC_FLIP returns only after the previous frame has gone out completely) and the next
+# frame is drawn into one.
+# board_q20_display.flip on the kernel command line is set one higher, to 4 (when it is too low,
+# only that buffer takes the copy path).
+ro.surface_flinger.max_frame_buffer_acquired_buffers=3
+
+# vsync phase. By default both apps and SF are at 1 ms (VsyncConfiguration.cpp), so a frame drawn by
+# an app is composed in the next period.
+# This phone has no panel vsync (command mode, no TE pulse) and a frame is transmitted for 13 ms as
+# soon as SF hands it over.
+# With SF late in the period, an app frame drawn in a period is composed in the same period and the
+# latency drops by almost one period.
+# Shipped values: untouched. The two lines below are experimental and must be uncommented and built
+# in (ro. properties).
+#   apps 1 ms, SF 9 ms: 8 ms for the app; the SF composition (about 6 ms) ends 1.7 ms before the end of the period.
+#ro.surface_flinger.vsync_event_phase_offset_ns=1000000
+#ro.surface_flinger.vsync_sf_event_phase_offset_ns=9000000

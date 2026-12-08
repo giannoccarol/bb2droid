@@ -1,0 +1,21 @@
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright The bb2droid Authors
+
+  Added with Q20_WITH_SENSORS := true (BoardConfig.mk). android.hardware.sensors@1.0-service does not install a VINTF
+  fragment of its own (hardware/interfaces/sensors/1.0/default/Android.bp has no vintf_fragments). Without a declaration
+  hwservicemanager refuses the registration (the same case as configstore in manifest.xml).
+  The framework matrices 3, 4, 5, 6 and current all accept sensors 1.0 (optional; hardware/interfaces/compatibility_matrices/).
+  SensorService looks for 2.1 → 2.0 → 1.0 in that order (frameworks/native/services/sensorservice/SensorDevice.cpp).
+-->
+<manifest version="1.0" type="device">
+    <hal format="hidl">
+        <name>android.hardware.sensors</name>
+        <transport>hwbinder</transport>
+        <version>1.0</version>
+        <interface>
+            <name>ISensors</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+</manifest>

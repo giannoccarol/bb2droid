@@ -31,3 +31,9 @@ android/patches/kernel_sony_msm8x60-413b7c456f89-kbuild-create-build-dir.patch e
 # Contact addresses inside third-party licence texts and notices.
 LICENSES/NOTICE.qcom email 21
 THIRD-PARTY-NOTICES.md email 4
+
+# The fork's Android 11 copy of the device tree carries the same strings as the 12L tree above.
+devices/classic/android-11/device/bluetooth/q20-bt-addr.sh mac 1
+devices/classic/android-11/device/BoardConfig.mk serial 1
+devices/classic/android-11/device/BoardConfig.mk email 1
+devices/classic/android-11/device/bluetooth/sepolicy/file_contexts email 1
