@@ -641,7 +641,7 @@ ABSENT_NO_AUDIO_PROBE = r'^(q20_au_.*|msm_slim_(?!ctrl$).*|slim_add_numbered_con
 # Test aid of the test configuration (patches 0073-0077: CONFIG_Q20_AUDIO_PLAY): playback through the DSP BB10 left running.
 PRESENT_AUDIO_PLAY = ['q20_apr_attach', 'q20_apr_kick', 'q20_apr_fifo_put', 'apr_tal_open', 'apr_tal_write', 'q20_snd_probe',
                       'q20_snd_gains_down', 'q20_au_osr_enable', 'q20_au_amp_drive', 'q20_au_amp_store', 'core_get_adsp_version',
-                      'q20_asm_buf_get']
+                      'q20_asm_buf_get', 'q20_core_version_reply', 'q20_au_slim_write', 'q20_au_log_rx']
 # Never in the test configuration either: q6voice.c (voice), dsp_debug.c (writes the DSP's NMI), apr_tal.c (sets up smd.c channels),
 # the PIL loaders of the DSP and lpass-8960.c (restarts the SoC on a DSP fault).
 ABSENT_AUDIO_PLAY = ['voc_start_voice_call', 'voice_apr_register', 'dsp_open', 'dsp_write', 'apr_smd_probe', 'apr_tal_notify',
@@ -1285,6 +1285,29 @@ def check_callgraph(elf):
         row('OK' if callers == ['q20_apr_fifo_put'] else 'FAIL', 'FIFO writes of apr_tal_q20.c',
             'memcpy_toio is called by %s (must be q20_apr_fifo_put alone: our half of the apr_audio_svc FIFO, between our head and the DSP\'s tail)'
             % (', '.join(callers) or 'nothing'))
+        # q20_audio=dsp/play judge the DSP by the counted version reply (patch 0081), not by the u32 core_get_adsp_version()
+        # returns (the build id or -ENODEV in one value; the Classic's DSP answers 0xbb000111, which looks negative).
+        rep_fn = [f for f, nm in start.items() if nm == 'q20_core_version_reply']
+        users = sorted(start[f] for f, ts in edges.items() if any(x in ts for x in rep_fn))
+        board = [u for u in users if u.startswith('q20_au_')]
+        row('OK' if board else 'FAIL', 'DSP answer judged by its version reply',
+            'q20_core_version_reply is called by %s (must include the board step of q20_audio=dsp/play)' % (', '.join(users) or 'nothing'))
+        # board-q20-audio.c writes the SLIMbus manager itself through one function (patches 0082, 0084): FRM_WAKEUP = 1, COMP_CFG = 0 with
+        # rebootbus, FRM_INT_EN = 0 and INTF_INT_EN = 0, and the two interrupt clear registers; it refuses the rest.
+        def callers_of(name):
+            fs = [f for f, nm in start.items() if nm == name]
+            return fs, sorted(start[f] for f, ts in edges.items() if any(x in ts for x in fs))
+        sw, users = callers_of('q20_au_slim_write')
+        _q, quiet_users = callers_of('q20_au_slim_quiet')
+        ok_users = bool(sw) and bool(users) and all(re.match(r'^q20_au_(init|slim_quiet)$', u.split('.')[0]) for u in users) \
+            and all(u.split('.')[0] == 'q20_au_init' for u in quiet_users)
+        row('OK' if ok_users else 'FAIL', 'SLIMbus manager writes of board-q20-audio.c',
+            'q20_au_slim_write (FRM_WAKEUP = 1, COMP_CFG = 0 with rebootbus, FRM_INT_EN/INTF_INT_EN = 0, the interrupt clear registers; '
+            'refuses the rest) is called by %s; q20_au_slim_quiet by %s (must be q20_au_init and q20_au_slim_quiet, and q20_au_init)'
+            % (', '.join(users) or 'nothing', ', '.join(quiet_users) or 'nothing'))
+        # slim-msm-ctrl.c (patch 0083): the storm guard of the interrupt handler.
+        row('OK' if 'msm_slim_q20_irq_storm' in elf.by_name else 'FAIL',
+            'SLIMbus interrupt storm guard', 'msm_slim_q20_irq_storm present (the handler masks what it does not service and disables a storming interrupt)')
         kick = [f for f, nm in start.items() if nm == 'q20_apr_kick']
         callers = sorted(start[f] for f, ts in edges.items() if any(x in ts for x in kick))
         row('OK' if callers and all(re.match(r'^(q20_apr_.*|apr_tal_write)$', c) for c in callers) else 'FAIL', 'IPC interrupt to the DSP',
@@ -2383,8 +2406,13 @@ AUDIO_CALL_OK = {
     ('__arm_ioremap', 'msm_slim_probe'): ('8 KiB of the SLIMbus manager 0x28080000 (slimbus_physical of q20_au_slim_resources, line 2038). The BAM '
                                           'ioremap (line 2044) and the slew register ioremap of the inlined msm_slim_prg_slew (line 1964) are not '
                                           'reached: the board gives neither resource'),
-    ('__arm_ioremap', 'q20_au_log_manager'): ('4 KiB of the SLIMbus manager 0x28080000, read only (nine configuration and status words), only while '
-                                              'LCC_SLIMBUS_STATUS bit 0 shows the core clock running, unmapped at once'),
+    ('__arm_ioremap', 'q20_au_log_manager'): ('4 KiB of the SLIMbus manager 0x28080000, read only (configuration, status and interrupt status words), '
+                                              'only while LCC_SLIMBUS_STATUS bit 0 shows the core clock running, unmapped at once'),
+    ('__arm_ioremap', 'q20_au_log_rx'): ('(patch 0082) 4 KiB of the SLIMbus manager 0x28080000, read only: MGR_INT_STAT and, when it shows a received '
+                                         'message waiting, the ten MGR_RX_MSG words (reading does not consume it). Only while the core clock runs'),
+    ('__arm_ioremap', 'q20_au_slim_write'): ('(patch 0082) 4 KiB of the SLIMbus manager 0x28080000 for one write: FRM_WAKEUP (0x41C) = 1 (the framer out of '
+                                             'clock pause, as msm_clk_pause_wakeup), or COMP_CFG (0x000) = 0 with the word rebootbus only; every other '
+                                             'register or value is refused. Only with q20_audio=probe or play and while the core clock runs'),
     ('gpio_request', 'wcd9xxx_reset'): _AU_RESET_WHY,
     ('gpio_direction_output', 'wcd9xxx_reset'): _AU_RESET_WHY,
     ('regulator_set_voltage', 'wcd9xxx_enable_supplies'): _AU_SUPPLY_WHY,
@@ -2431,6 +2459,7 @@ AUDIO_IOMAP_OK = [
      'test (patch 0066): BB_PLL_ENA_SC0 bit 4 (the applications vote for PLL4), set only when PLL4 was found not running and its L/M/N give its '
      'plan, cleared again if PLL4 does not start. Nothing else of the global clock controller is written'),
     ('TLMM', r'^q20_au_(log_pins|init)$', 'test (patch 0066), read only: GPIO_CFG and GPIO_IN_OUT of TLMM 59-62 and the SLIMbus pad slew register (0x207C)'),
+    ('LPASS_CLK_CTL', r'^q20_au_(log_rx|slim_write)$', 'test (patch 0082), read only: LCC_SLIMBUS_STATUS (is the core clock running before the manager is touched)'),
     # Patches 0073-0077
     ('CLK_CTL', r'^q20_au_pll4_on$',
      'test (patch 0076): BB_PLL_ENA_SC0 bit 4 (the applications vote for PLL4), set only when PLL4 was found not running and its L/M/N give its '

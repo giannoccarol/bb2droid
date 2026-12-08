@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ASoC: wcd9310: Q20: skip unnamed regulator entries in the
+ platform data
+
+The BlackBerry Classic board gives the codec no regulators: BB10 leaves
+the codec supplies on, and the core (wcd9xxx_init_supplies) already
+skips entries without a name.  tabla_handle_pdata() compared the name
+of every entry with strncmp() and so dereferenced NULL at the first
+one.  With q20_audio=play the boot stopped there: an Oops in strncmp
+called from tabla_codec_probe, then a panic in init and a restart.
+
+Entries without a name are skipped now.  With no CDC_VDDA_RX entry,
+TABLA_A_BIAS_REF_CTL is not written and keeps its power-on value 0x1C
+(the board resets the codec just before), which is the value the
+driver writes for a 1.8 V supply.
+---
+ sound/soc/codecs/wcd9310.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/sound/soc/codecs/wcd9310.c b/sound/soc/codecs/wcd9310.c
+index 9026b19..b2b5ce6 100644
+--- a/sound/soc/codecs/wcd9310.c
++++ b/sound/soc/codecs/wcd9310.c
+@@ -8428,6 +8428,8 @@ static int tabla_handle_pdata(struct tabla_priv *tabla)
+ 	}
+ 
+ 	for (i = 0; i < ARRAY_SIZE(pdata->regulator); i++) {
++		if (!pdata->regulator[i].name)
++			continue;
+ 		if (!strncmp(pdata->regulator[i].name, "CDC_VDDA_RX", 11)) {
+ 			if (pdata->regulator[i].min_uV == 1800000 &&
+ 			    pdata->regulator[i].max_uV == 1800000) {

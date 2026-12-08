@@ -1,0 +1,263 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: wake the SLIMbus framer BB10 left in clock
+ pause
+
+On the phone (q20_audio=play) the controller came up, the core clock
+ran, the manager's words after the probe were those the probe writes,
+and in 2 s nothing on the bus reported: no codec, no satellite, no
+message at all.  BB10 leaves the bus in clock pause when it is quiet (its
+SLIMbus core clock is off then).  The controller's probe rewrites the
+manager and framer configuration with the values BB10 had, which does
+not restart anything, and it never writes FRM_WAKEUP: the bus stays
+without a clock, and a codec coming out of reset cannot report present.
+
+probe and play (board-q20-audio.c):
+- after the controller's probe, FRM_WAKEUP = 1 and 5 ms (what
+  msm_clk_pause_wakeup() does), then the manager's words again; the
+  word nowake leaves it out;
+- with the word rebootbus, COMP_CFG = 0 before the controller's probe,
+  which then switches the component on again, so that the framer boots
+  the bus and every device enumerates anew;
+- both writes go through q20_au_slim_write(), which refuses any other;
+- the manager line also shows MGR_RX_MSGQ_CFG, MGR_INT_STAT,
+  FRM_INT_EN, FRM_INT_STAT, FRM_CLKCTL_DONE, INTF_INT_STAT and how often
+  the manager's interrupt was taken; when MGR_INT_STAT says a received
+  message waits, its ten words are logged (read only);
+- the wait for the codec is 1 s by the clock (msleep(10) slept 20 ms
+  each time, so it was 2 s) and logs the time it took.
+---
+ arch/arm/mach-msm/board-q20-audio.c | 138 ++++++++++++++++++++++++++++++++----
+ 1 file changed, 125 insertions(+), 13 deletions(-)
+
+diff --git a/arch/arm/mach-msm/board-q20-audio.c b/arch/arm/mach-msm/board-q20-audio.c
+index 2da3fa4..74780cb 100644
+--- a/arch/arm/mach-msm/board-q20-audio.c
++++ b/arch/arm/mach-msm/board-q20-audio.c
+@@ -57,7 +57,12 @@
+  *     MD 0xD0) only when it was found off;
+  *   - global clock controller 0x009034C0 (BB_PLL_ENA_SC0) bit 4, the
+  *     applications vote for PLL4, only when PLL4 was found not running;
+- *   - the SLIMbus manager (the controller driver's register setup);
++ *   - the SLIMbus manager (the controller driver's register setup); then,
++ *     through q20_au_slim_write() alone, FRM_WAKEUP = 1 (the framer out of
++ *     clock pause, as msm_clk_pause_wakeup() does; not with the word nowake)
++ *     and, with the word rebootbus only, COMP_CFG = 0 before the
++ *     controller's probe (the framer then boots the bus anew and every
++ *     device enumerates again);
+  *   - PMIC SSBI 0x171 (PM GPIO 34): bank selects, and bank 1 with the output
+  *     value 0 then 1.  q20_au_pm_write() refuses every other address and
+  *     every other bank, so PM GPIO 18 (0x161) is never written;
+@@ -147,6 +152,8 @@
+ #include <linux/sysfs.h>
+ #include <linux/workqueue.h>
+ #include <linux/mutex.h>
++#include <linux/jiffies.h>
++#include <linux/kernel_stat.h>
+ 
+ #include <asm/div64.h>
+ #include <asm/mach-types.h>
+@@ -213,10 +220,29 @@ static const struct {
+ 	const char *name;
+ } q20_au_slim_regs[] = {
+ 	{ 0x000, "COMP_CFG" }, { 0x014, "COMP_TRUST_CFG" },
+-	{ 0x200, "MGR_CFG" }, { 0x204, "MGR_STATUS" }, { 0x210, "MGR_INT_EN" },
+-	{ 0x400, "FRM_CFG" }, { 0x404, "FRM_STAT" },
+-	{ 0x600, "INTF_CFG" }, { 0x604, "INTF_STAT" },
++	{ 0x200, "MGR_CFG" }, { 0x204, "MGR_STATUS" }, { 0x208, "MGR_RX_MSGQ_CFG" },
++	{ 0x210, "MGR_INT_EN" }, { 0x214, "MGR_INT_STAT" },
++	{ 0x400, "FRM_CFG" }, { 0x404, "FRM_STAT" }, { 0x410, "FRM_INT_EN" },
++	{ 0x414, "FRM_INT_STAT" }, { 0x420, "FRM_CLKCTL_DONE" },
++	{ 0x600, "INTF_CFG" }, { 0x604, "INTF_STAT" }, { 0x614, "INTF_INT_STAT" },
+ };
++/*
++ * The only manager registers this file writes (q20_au_slim_write()), besides
++ * what the controller driver writes itself:
++ *   FRM_WAKEUP = 1: brings the framer out of clock pause, as the driver's
++ *     msm_clk_pause_wakeup() does.  BB10 leaves the bus paused when quiet
++ *     (SLIMbus core clock off); the driver's probe rewrites the configuration
++ *     registers with the values BB10 had but never wakes the framer, so the
++ *     bus stays without a clock and nothing on it can report.
++ *   COMP_CFG = 0 (word rebootbus only): switches the component off before
++ *     the controller's probe switches it on again, so that the framer boots
++ *     the bus afresh and every device (codec, DSP satellite) enumerates anew.
++ */
++#define Q20_SLIM_COMP_CFG	0x000
++#define Q20_SLIM_FRM_WAKEUP	0x41C
++#define Q20_SLIM_MGR_INT_STAT	0x214
++#define Q20_SLIM_MGR_RX_MSG	0x270		/* 10 words of the received message (slim-msm-ctrl.c) */
++#define Q20_SLIM_RX_RCVD	BIT(30)		/* MGR_INT_RX_MSG_RCVD */
+ 
+ /* PMIC (pm8921-core.c regulator_data, pm8xxx-gpio.c), over the SSBI bus of board-q20-tft.c. */
+ #define Q20_AU_PM_L25		0x0DE		/* NLDO1200 control [assumed: codec 1.2 V] */
+@@ -234,6 +260,8 @@ static const struct {
+ enum { Q20_AU_OFF, Q20_AU_STATE, Q20_AU_PROBE, Q20_AU_DSP, Q20_AU_PLAY };
+ static int q20_au_mode;
+ static bool q20_au_noreset;
++static bool q20_au_nowake;		/* probe/play: do not wake the framer */
++static bool q20_au_rebootbus;		/* probe/play: component off before the probe */
+ 
+ static int __init q20_au_setup(char *p)
+ {
+@@ -257,11 +285,15 @@ static int __init q20_au_setup(char *p)
+ 		q20_au_mode = Q20_AU_PLAY;
+ #endif
+ 	else
+-		pr_warn("q20: audio: q20_audio=%s ignored: off, state, probe[,noreset]%s\n", p,
+-			IS_ENABLED(CONFIG_Q20_AUDIO_PLAY) ? ", dsp or play[,noreset]" : "");
++		pr_warn("q20: audio: q20_audio=%s ignored: off, state, probe%s; words noreset, nowake, rebootbus\n", p,
++			IS_ENABLED(CONFIG_Q20_AUDIO_PLAY) ? ", dsp or play" : "");
+ 	while ((w = strsep(&s, ",")) != NULL) {
+ 		if (!strcmp(w, "noreset"))
+ 			q20_au_noreset = true;
++		else if (!strcmp(w, "nowake"))
++			q20_au_nowake = true;
++		else if (!strcmp(w, "rebootbus"))
++			q20_au_rebootbus = true;
+ 		else
+ 			pr_warn("q20: audio: q20_audio word %s ignored\n", w);
+ 	}
+@@ -503,7 +535,7 @@ static bool q20_au_slim_clk_runs(void)
+ static void q20_au_log_manager(const char *when)
+ {
+ 	void __iomem *b;
+-	char line[256];
++	char line[400];
+ 	int i, len = 0;
+ 
+ 	if (!q20_au_slim_clk_runs()) {
+@@ -520,7 +552,61 @@ static void q20_au_log_manager(const char *when)
+ 				 q20_au_slim_regs[i].name,
+ 				 readl_relaxed(b + q20_au_slim_regs[i].off));
+ 	iounmap(b);
+-	pr_info("q20: audio: SLIMbus manager %s:%s\n", when, line);
++	pr_info("q20: audio: SLIMbus manager %s:%s; interrupt %d taken %u times\n", when, line,
++		SLIMBUS0_CORE_EE1_IRQ, kstat_irqs(SLIMBUS0_CORE_EE1_IRQ));
++}
++
++/*
++ * The received-message words, read only, when the manager says a message
++ * waits (MGR_INT_STAT bit 30) but the driver has not taken it: shows whether
++ * messages arrive while the interrupt does not.  Reading does not consume a
++ * message (the driver releases it by writing MGR_INT_CLR).
++ */
++static void q20_au_log_rx(const char *when)
++{
++	void __iomem *b;
++	u32 st, w[10];
++	int i;
++
++	if (!q20_au_slim_clk_runs())
++		return;
++	b = ioremap(Q20_SLIM_PHYS, SZ_4K);
++	if (!b)
++		return;
++	st = readl_relaxed(b + Q20_SLIM_MGR_INT_STAT);
++	if (st & Q20_SLIM_RX_RCVD)
++		for (i = 0; i < ARRAY_SIZE(w); i++)
++			w[i] = readl_relaxed(b + Q20_SLIM_MGR_RX_MSG + 4 * i);
++	iounmap(b);
++	if (!(st & Q20_SLIM_RX_RCVD)) {
++		pr_info("q20: audio: SLIMbus %s: MGR_INT_STAT 0x%08x: no received message waiting\n", when, st);
++		return;
++	}
++	pr_info("q20: audio: SLIMbus %s: MGR_INT_STAT 0x%08x: a received message waits: %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x\n",
++		when, st, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9]);
++}
++
++/* The only manager write of this file: FRM_WAKEUP = 1, or COMP_CFG = 0 with rebootbus. */
++static noinline int q20_au_slim_write(u32 off, u32 v)
++{
++	void __iomem *b;
++
++	if (!((off == Q20_SLIM_FRM_WAKEUP && v == 1) ||
++	      (off == Q20_SLIM_COMP_CFG && v == 0 && q20_au_rebootbus))) {
++		pr_err("q20: audio: SLIMbus manager write 0x%x to 0x%03x refused\n", v, off);
++		return -EPERM;
++	}
++	if (!q20_au_slim_clk_runs()) {
++		pr_err("q20: audio: SLIMbus manager write 0x%x to 0x%03x: core clock not running, not written\n", v, off);
++		return -EIO;
++	}
++	b = ioremap(Q20_SLIM_PHYS, SZ_4K);
++	if (!b)
++		return -ENOMEM;
++	writel_relaxed(v, b + off);
++	mb();
++	iounmap(b);
++	return 0;
+ }
+ 
+ /* ---- SLIMbus core clock ---------------------------------------------------- */
+@@ -915,21 +1001,25 @@ static struct slim_device q20_au_query __initdata;
+ static struct slim_device *__init q20_au_codec_wait(struct slim_controller *ctrl)
+ {
+ 	struct slim_device *dev[2] = { &q20_au_tabla1x, &q20_au_tabla2x };
++	unsigned long t0 = jiffies, end = t0 + msecs_to_jiffies(1000);
+ 	u8 la;
+-	int ms, i;
++	int i;
+ 
+ 	q20_au_query.ctrl = ctrl;
+-	for (ms = 0; ms <= 1000; ms += 10) {
++	for (;;) {
+ 		for (i = 0; i < 2; i++) {
+ 			if (!slim_get_logical_addr(&q20_au_query, dev[i]->e_addr, 6, &la)) {
+-				pr_info("q20: audio: %s reported present after %d ms: logical address %u\n",
+-					dev[i]->name, ms, la);
++				pr_info("q20: audio: %s reported present after %u ms: logical address %u\n",
++					dev[i]->name, jiffies_to_msecs(jiffies - t0), la);
+ 				return dev[i];
+ 			}
+ 		}
++		if (time_after(jiffies, end))
++			break;
+ 		msleep(10);
+ 	}
+-	pr_err("q20: audio: no WCD9310 (1.x or 2.x) reported present within 1 s\n");
++	pr_err("q20: audio: no WCD9310 (1.x or 2.x) reported present within %u ms\n",
++	       jiffies_to_msecs(jiffies - t0));
+ 	return NULL;
+ }
+ 
+@@ -1257,6 +1347,14 @@ static int __init q20_au_init(void)
+ 		return 0;
+ 	q20_au_log_clocks("after the clock step");
+ 
++	if (q20_au_rebootbus) {
++		q20_au_log_manager("before switching the component off (rebootbus)");
++		rc = q20_au_slim_write(Q20_SLIM_COMP_CFG, 0);
++		udelay(100);
++		pr_info("q20: audio: SLIMbus component switched off (%d); the controller's probe switches it on and the framer boots the bus anew\n", rc);
++		if (rc)
++			return 0;
++	}
+ 	pr_info("q20: audio: registering the SLIMbus controller (manager set-up follows)%s\n",
+ 		msm_slim_q20_answer_sat ? "; the DSP's satellite protocol is answered" : "");
+ 	rc = platform_device_register(&q20_au_slim_device);
+@@ -1271,10 +1369,24 @@ static int __init q20_au_init(void)
+ 		return 0;
+ 	}
+ 	q20_au_log_manager("after the controller probe");
++	q20_au_log_rx("after the controller probe");
++
++	if (q20_au_nowake) {
++		pr_info("q20: audio: framer wake-up: skipped (nowake)\n");
++	} else {
++		rc = q20_au_slim_write(Q20_SLIM_FRM_WAKEUP, 1);
++		/* msm_clk_pause_wakeup(): 20 superframes (250 us each at gear 10) for lost-sync reports. */
++		msleep(5);
++		pr_info("q20: audio: framer wake-up: FRM_WAKEUP written (%d)\n", rc);
++		q20_au_log_manager("after the framer wake-up");
++		q20_au_log_rx("after the framer wake-up");
++	}
+ 
+ 	if (q20_au_codec_reset())
+ 		return 0;
+ 	sb = q20_au_codec_wait(ctrl);
++	if (!sb)
++		q20_au_log_rx("after waiting for the codec");
+ 	if (sb) {
+ 		slim_register_board_info(sb == &q20_au_tabla2x ? &q20_au_board2x : &q20_au_board1x, 1);
+ 		q20_au_codec_result(sb);

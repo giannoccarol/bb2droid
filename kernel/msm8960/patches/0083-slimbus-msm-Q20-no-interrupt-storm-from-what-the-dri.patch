@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 00:00:00 +0000
+Subject: [PATCH] slimbus: msm: Q20: no interrupt storm from what the driver
+ does not service
+
+On the phone, right after the board woke the framer (q20_audio=probe),
+the boot hung in an interrupt storm until the soft-lockup detector
+restarted the phone 28 s later.  BB10 leaves framer interrupts 0, 1 and
+3 enabled (FRM_INT_EN 0x0b); this driver never services or clears framer
+or interface interrupts, its handler reads only the manager and port
+status and always says "handled", and the line is level triggered.  The
+wake-up raised one of the framer interrupts, and the handler ran for
+ever.
+
+With CONFIG_Q20_AUDIO_PROBE the handler now masks the framer and
+interface interrupt sources it finds raised and enabled and clears them,
+clears manager status bits it does not know, logs that (rate limited),
+and after 1000 runs in a row that serviced nothing disables the
+interrupt and sets msm_slim_q20_irq_storm (mach/q20_audio.h), so that a
+storm ends instead of hanging the CPU.  Without the option the driver is
+unchanged.
+---
+ arch/arm/mach-msm/include/mach/q20_audio.h |  6 ++++
+ drivers/slimbus/slim-msm-ctrl.c            | 51 ++++++++++++++++++++++++++++++
+ 2 files changed, 57 insertions(+)
+
+diff --git a/arch/arm/mach-msm/include/mach/q20_audio.h b/arch/arm/mach-msm/include/mach/q20_audio.h
+index 1d1de7a..98d119a 100644
+--- a/arch/arm/mach-msm/include/mach/q20_audio.h
++++ b/arch/arm/mach-msm/include/mach/q20_audio.h
+@@ -17,6 +17,12 @@
+ extern bool msm_slim_q20_answer_sat;
+ 
+ /*
++ * Set by slim-msm-ctrl.c when its interrupt ran 1000 times in a row with
++ * nothing to service and was disabled (an interrupt storm).
++ */
++extern bool msm_slim_q20_irq_storm;
++
++/*
+  * apr_tal_q20.c (CONFIG_Q20_AUDIO_PLAY): adopt the shared-memory channel
+  * "apr_audio_svc" that BB10 left open to the audio DSP, and log its state.
+  */
+diff --git a/drivers/slimbus/slim-msm-ctrl.c b/drivers/slimbus/slim-msm-ctrl.c
+index c0cf677..193de01 100644
+--- a/drivers/slimbus/slim-msm-ctrl.c
++++ b/drivers/slimbus/slim-msm-ctrl.c
+@@ -112,11 +112,26 @@
+ #include <mach/q20_audio.h>
+ #define MSM_SLIM_Q20	1
+ bool msm_slim_q20_answer_sat;
++bool msm_slim_q20_irq_storm;
+ #else
+ #define MSM_SLIM_Q20	0
+ #define msm_slim_q20_answer_sat	true
+ #endif
+ 
++/*
++ * Q20: interrupts this driver does not service.  The interrupt line is level
++ * triggered and the handler below only clears the manager bits it knows and
++ * the port interrupts; anything else that is enabled stays asserted, and the
++ * handler, which always says "handled", runs again at once: a storm that
++ * keeps the CPU from doing anything else (seen on the phone: BB10 leaves the
++ * framer interrupts 0, 1 and 3 enabled, and after FRM_WAKEUP the framer
++ * raised one of them).  With MSM_SLIM_Q20 the handler masks such framer and
++ * interface interrupt sources and clears them and unknown manager bits, and
++ * after 1000 runs in a row that serviced nothing it disables the interrupt
++ * and says so (msm_slim_q20_irq_storm).
++ */
++#define MSM_SLIM_Q20_STORM	1000
++
+ #define PGD_THIS_EE(r, v) ((v) ? PGD_THIS_EE_V2(r) : PGD_THIS_EE_V1(r))
+ #define PGD_PORT(r, p, v) ((v) ? PGD_PORT_V2(r, p) : PGD_PORT_V1(r, p))
+ #define CFG_PORT(r, v) ((v) ? CFG_PORT_V2(r) : CFG_PORT_V1(r))
+@@ -654,6 +669,42 @@ static irqreturn_t msm_slim_interrupt(int irq, void *d)
+ 		 */
+ 		mb();
+ 	}
++#if MSM_SLIM_Q20
++	{
++		static unsigned int idle_runs;
++		u32 other = stat & ~(MGR_INT_TX_MSG_SENT | MGR_INT_TX_NACKED_2 |
++				     MGR_INT_RX_MSG_RCVD | MGR_INT_RECFG_DONE);
++		u32 fen = readl_relaxed(dev->base + FRM_INT_EN);
++		u32 fst = readl_relaxed(dev->base + FRM_INT_STAT) & fen;
++		u32 ien = readl_relaxed(dev->base + INTF_INT_EN);
++		u32 ist = readl_relaxed(dev->base + INTF_INT_STAT) & ien;
++
++		if (other)
++			writel_relaxed(other, dev->base + MGR_INT_CLR);
++		if (fst) {
++			writel_relaxed(fen & ~fst, dev->base + FRM_INT_EN);
++			writel_relaxed(fst, dev->base + FRM_INT_CLR);
++		}
++		if (ist) {
++			writel_relaxed(ien & ~ist, dev->base + INTF_INT_EN);
++			writel_relaxed(ist, dev->base + INTF_INT_CLR);
++		}
++		if (other || fst || ist) {
++			mb();
++			if (printk_ratelimit())
++				dev_err(dev->dev, "Q20: interrupt not serviced by this driver: manager 0x%08x cleared, framer 0x%08x and interface 0x%08x masked and cleared\n",
++					other, fst, ist);
++		}
++		if ((stat & ~other) || pstat) {
++			idle_runs = 0;
++		} else if (++idle_runs >= MSM_SLIM_Q20_STORM) {
++			disable_irq_nosync(irq);
++			msm_slim_q20_irq_storm = true;
++			dev_err(dev->dev, "Q20: %u interrupts in a row with nothing to service: interrupt %d disabled\n",
++				idle_runs, irq);
++		}
++	}
++#endif
+ 
+ 	return IRQ_HANDLED;
+ }
