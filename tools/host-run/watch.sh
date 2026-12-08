@@ -17,6 +17,6 @@ LOG=$1; T=${2:-10900}
 [ -n "$LOG" ] || { sed -n '5,14p' "$SELF"; exit 2; }
 RAW=$(raw_for "$LOG")
 rm -f "$HOST/cmd.txt"
-nohup sh -c 'i=0; while [ $i -lt 3600 ]; do P=$(ls /dev/cu.usbmodem* 2>/dev/null | head -n 1); [ -n "$P" ] && break; i=$((i+1)); python3 -c "import time; time.sleep(1)"; done; python3 '"'$REPO/$S'"' --port "$P" -o '"'$RAW'"' -c '"'$HOST'"'/cmd.txt -t '"$T"' -p 300; '"$(finish_capture "$RAW" "$LOG")" > "$HOST/watch.out" 2>&1 &
-nohup sh -c 'i=0; while [ $i -lt '"$((T / 20))"' ]; do ls /dev/cu.usbmodem* >/dev/null 2>&1 && { [ -e '"'$HOST'"'/cmd.txt ] || echo ":" > '"'$HOST'"'/cmd.txt; }; python3 -c "import time; time.sleep(20)"; i=$((i+1)); done' >/dev/null 2>&1 &
+nohup sh -c 'i=0; while [ $i -lt 3600 ]; do P=$(ls /dev/cu.usbmodem* /dev/ttyACM* 2>/dev/null | head -n 1); [ -n "$P" ] && break; i=$((i+1)); python3 -c "import time; time.sleep(1)"; done; python3 '"'$REPO/$S'"' --port "$P" -o '"'$RAW'"' -c '"'$HOST'"'/cmd.txt -t '"$T"' -p 300; '"$(finish_capture "$RAW" "$LOG")" > "$HOST/watch.out" 2>&1 &
+nohup sh -c 'i=0; while [ $i -lt '"$((T / 20))"' ]; do ls /dev/cu.usbmodem* /dev/ttyACM* 2>/dev/null | grep -q . && { [ -e '"'$HOST'"'/cmd.txt ] || echo ":" > '"'$HOST'"'/cmd.txt; }; python3 -c "import time; time.sleep(20)"; i=$((i+1)); done' >/dev/null 2>&1 &
 echo "watcher: $HOST/watch.out, log $LOG (written when the watcher ends)"

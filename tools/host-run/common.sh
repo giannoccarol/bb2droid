@@ -32,6 +32,8 @@ RSSH=${BB2DROID_SSH:-}
 K=kernel/msm8960
 D=bb10/loader
 S=tools/serial/usb-long-watch.py
+# The serial port of the Linux side's USB gadget: macOS names it /dev/cu.usbmodemQ20TEST1 (the
+# default); on a Linux host it is usually /dev/ttyACM0 (fork: BB2DROID_SERIAL_PORT).
 HOST=${BB2DROID_HOST_DIR:-$REPO/tools/host-run/out/state}
 mkdir -p "$HOST"
 

@@ -88,7 +88,7 @@ if [ -n "$ANDROID" ]; then
 	sh "$HERE/watch.sh" "$LOG" "${WATCH_T:-420}"
 else
 	RAW=$(raw_for "$LOG")
-	nohup sh -c "python3 '$REPO/$S' -o '$RAW' -c '$HOST/cmd.txt' -t '${WATCH_T:-420}' -p 120; $(finish_capture "$RAW" "$LOG")" > "$HOST/watch.out" 2>&1 &
+	nohup sh -c "python3 '$REPO/$S' --port '${BB2DROID_SERIAL_PORT:-/dev/cu.usbmodemQ20TEST1}' -o '$RAW' -c '$HOST/cmd.txt' -t '${WATCH_T:-420}' -p 120; $(finish_capture "$RAW" "$LOG")" > "$HOST/watch.out" 2>&1 &
 fi
 nap 2
 R=$("$RSSH" "sh -s handoff $SUM bfefb000 bff7b000 wfe bide:tzwdt-state.txt" < $D/loader-stage.sh 2>&1 | grep -E "VERDICT|REFUSED|ABORT" | cut -c1-60)
