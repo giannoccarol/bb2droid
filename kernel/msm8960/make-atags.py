@@ -428,6 +428,7 @@ SWITCH_OPTIONS = {
     'q20_tsens_cal': (('Q20_BATT',), ()),
     'q20_chg': (('Q20_BATT',), ('leave',)),
     'q20_vib': (('Q20_VIB',), ('off',)),
+    'q20_led': (('Q20_LED',), ('off',)),
     'q20_sensors': (('Q20_SENSORS',), ('off',)),
     'q20_bt': (('Q20_BT',), ('off',)),
     'q20_audio': (('Q20_AUDIO_PROBE',), ('off',)),

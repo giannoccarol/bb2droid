@@ -2347,6 +2347,9 @@ DRIVER_ROOTS_BATT = r'|q20b_.*|q20t_.*|q20g_.*|q20p_.*|q20a_.*|q20c_.*'
 # Patches 0054, 0055: board-q20-vib.c and board-q20-sensors.c. timed_output, hrtimer, work, notifiers, the
 # arm_pm_restart and pm_power_off wrappers, proc and the clock operations are called through function pointers. Made roots by name.
 DRIVER_ROOTS_VIB_SENSORS = r'|q20v_.*|q20s_.*'
+# Fork, patch 0085 (renumbered at merge): board-q20-led.c. LED class callbacks, work items, sysfs and the reboot notifier
+# are called through function pointers. Made roots by name so that item 7 sees any sensitive call below them (it has none).
+DRIVER_ROOTS_LED = r'|q20led_.*'
 # Patch 0057: board-q20-bt.c (rfkill set_block, clock operations, proc) and msm_serial_hs_lite (probe, the tty
 # operations and runtime PM are called through function pointers). Made roots by name to see the clock, GPIO and ioremap calls and the register accesses below them.
 DRIVER_ROOTS_BT = r'|q20bt_.*|msm_hsl_.*|msm_serial_hsl_.*'
@@ -2489,7 +2492,7 @@ def apply_driver_notes():
     global CG_ROOTS_ANDROID
     assert CG_ROOTS_ANDROID.pattern.endswith(')$')
     CG_ROOTS_ANDROID = re.compile(CG_ROOTS_ANDROID.pattern[:-2] + DRIVER_ROOTS_SMP + DRIVER_ROOTS_PERF + DRIVER_ROOTS_BATT
-                                  + DRIVER_ROOTS_VIB_SENSORS + DRIVER_ROOTS_BT + ')$')
+                                  + DRIVER_ROOTS_VIB_SENSORS + DRIVER_ROOTS_LED + DRIVER_ROOTS_BT + ')$')
     for key, why in DRIVER_CALL_OVERRIDE.items():
         if key not in CALL_OK:
             raise SystemExit('DRIVER_CALL_OVERRIDE: no such entry %r' % (key,))

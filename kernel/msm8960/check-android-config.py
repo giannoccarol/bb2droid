@@ -212,6 +212,7 @@ REQUIRED = [
     (REC, 'cfg', 'Q20_CLK_MEASURE', 'y', 'q20_mmfab=: the multimedia fabric clock the display and the GPU need'),
     (REC, 'cfg', 'Q20_BATT', 'y', 'battery gauge, charger state, thermal shutdown (board-q20-batt.c)'),
     (REC, 'cfg', 'Q20_VIB', 'y', 'vibrator (board-q20-vib.c)'),
+    (REC, 'cfg', 'Q20_LED', 'y', 'notification LED (board-q20-led.c, q20_led=probe or on)'),
     (REC, 'cfg', 'Q20_SENSORS', 'y', 'accelerometer, gyroscope, magnetometer, light, proximity, holster (board-q20-sensors.c)'),
     (REC, 'cfg', 'Q20_BT', 'y', 'Bluetooth UART and BT_EN rfkill (board-q20-bt.c)'),
     (REC, 'cfg', 'Q20_USB_WATCH', 'y', 'plugs the USB device in again after a bus suspend without end (board-q20-usbwatch.c)'),

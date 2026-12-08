@@ -24,7 +24,7 @@ from a boot configuration (`devices/classic/boot/default.json`, or `development.
 | defconfig | What it is for |
 |---|---|
 | `q20_defconfig` | The minimal configuration. Only what is needed to prove a handoff: the board, the watchdogs, the RAM console and breadcrumbs, and a built-in first-stage `/init` (`initramfs/q20-init.c`) that logs that user space was reached and then restarts into BB10. No USB, storage, display or radio. |
-| `q20_android_defconfig` | The kernel Android runs on. The board, what Android 12L needs from the kernel, and every Classic driver of the series: USB gadget, PMIC and TrustZone watchdogs, Wi-Fi, microSD, display, keyboard, touch screen and trackpad, second core, GPU, battery and thermal, vibrator, sensors, Bluetooth UART. No built-in initramfs: the Android ramdisk comes from the boot bundle as `ATAG_INITRD2`. No test aids (below), and the kernel log is for readers with `CAP_SYSLOG` only. The boot configurations in `devices/classic/boot` are written for it, and `bb10/loader/make-boot-bundle.sh` takes it by default. It builds the Adreno 225 microcode into the kernel (see "GPU microcode"). |
+| `q20_android_defconfig` | The kernel Android runs on. The board, what Android 12L needs from the kernel, and every Classic driver of the series: USB gadget, PMIC and TrustZone watchdogs, Wi-Fi, microSD, display, keyboard, touch screen and trackpad, second core, GPU, battery and thermal, vibrator, notification LED (off unless `q20_led=` says so, see below), sensors, Bluetooth UART. No built-in initramfs: the Android ramdisk comes from the boot bundle as `ATAG_INITRD2`. No test aids (below), and the kernel log is for readers with `CAP_SYSLOG` only. The boot configurations in `devices/classic/boot` are written for it, and `bb10/loader/make-boot-bundle.sh` takes it by default. It builds the Adreno 225 microcode into the kernel (see "GPU microcode"). |
 | `q20_android_test_defconfig` | For development: `q20_android_defconfig` plus the test aids below. A ramdisk passed by the loader is unpacked over the built-in one. |
 
 The two Android configurations have the same driver options with the same values (apart from the default Wi-Fi file paths below). The test
@@ -80,6 +80,19 @@ goes off by itself, `echo off` at once. Its pin is not known yet, so it is a par
 `tools/audio-probe`. Without it the switch refuses. It also refuses until one stream has run
 through the codec since boot (the digital path ran with the amplifier off) and unless the pin
 is a GPIO output as BB10 left it; it writes only the pin's output value.
+
+### Notification LED (both Android configurations)
+
+`CONFIG_Q20_LED` (`arch/arm/mach-msm/board-q20-led.c`, fork, patches 0085 and 0086) drives the
+RGB notification LED through the PM8922's RGB driver. The register addresses and bits are
+taken from `leds-pm8xxx.c` and are **not yet confirmed on a phone**, so the file does nothing
+unless the command line asks for it, and the boot configurations do not:
+
+| `q20_led=` | What happens |
+|---|---|
+| `off` (default) | nothing is read or written |
+| `probe` | read only: the PMIC model, `0x12D`, `0x12E` and the LPG registers (`0x130`-`0x147`, only the bank BB10 left selected) are logged as `q20: led:` lines; `/sys/devices/platform/q20-led/regs` (root) reads them again |
+| `on[,cntl1\|,cntl2]` | `probe`, then LED class devices `red`, `green` and `blue` and the `lock`, `grpfreq`, `grppwm` and `blink` attributes `lights.msm8960` writes. The only PMIC writes are bits 2:0 of `0x12D` and `0x12E` (`cntl1` or `cntl2`: only that one); colours are on or off, blinking is done in software |
 
 A defconfig of the base tree (for example `blue_mint_defconfig`) builds the
 unpatched base commit, which is useful for checking the toolchain.
