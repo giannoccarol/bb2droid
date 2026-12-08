@@ -432,6 +432,7 @@ SWITCH_OPTIONS = {
     'q20_audio': (('Q20_AUDIO_PROBE',), ('off',)),
     'q20_audio_amp': (('Q20_AUDIO_PLAY',), ()),
     'q20_idle': (('Q20_IDLE',), ('spin',)),
+    'q20_torch': (('Q20_TORCH',), ('off',)),
     'kgsl.perprocess': (('KGSL_PER_PROCESS_PAGE_TABLE',), ('0',)),
 }
 # Switches named by a prefix (module parameters): prefix -> options.
@@ -1337,6 +1338,10 @@ def cmd_selftest(_args):
     ok(len(e) == 1 and 'CONFIG_Q20_IDLE' in e[0], 'q20_idle=wfi without CONFIG_Q20_IDLE: %r' % (e,))
     ok(errs_of(b, 'q20_idle=survey', kernel_cfg=kc('Q20_IDLE')) == [] and errs_of(b, 'q20_idle=spin', kernel_cfg=kc()) == [],
        'q20_idle=survey with the option, q20_idle=spin without it')
+    e = errs_of(b, 'q20_torch=on', kernel_cfg=kc())
+    ok(len(e) == 1 and 'CONFIG_Q20_TORCH' in e[0], 'q20_torch=on without CONFIG_Q20_TORCH: %r' % (e,))
+    ok(errs_of(b, 'q20_torch=on', kernel_cfg=kc('Q20_TORCH')) == [] and errs_of(b, 'q20_torch=off', kernel_cfg=kc()) == [],
+       'q20_torch=on with the option, q20_torch=off without it')
     ok(errs_of(b, 'board_q20_display.flip=4', kernel_cfg=kc()) and errs_of(b, 'kgsl.mmutype=gpummu', kernel_cfg=kc()),
        'module parameters without their driver')
     ok(errs_of(b, 'androidboot.q20.data=ram', kernel_cfg=kc()) and errs_of(b, 'androidboot.q20.data=sd', kernel_cfg=kc()) == [],

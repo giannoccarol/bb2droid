@@ -30,7 +30,7 @@ It checks three things.
      drivers below it stay forbidden.
   C. Are the test aids of q20_android_test_defconfig off: the built-in initramfs (its /init opens a
      root shell on the USB serial port), /dev/mem, the input event log, user.* attributes on tmpfs, the
-     codec probe over SLIMbus, WFI after the SPM check (q20_idle=); and
+     codec probe over SLIMbus, WFI after the SPM check (q20_idle=), the torch on GSBI8 (q20_torch=); and
      is the kernel log restricted. With --test these items are only listed, as the differences the
      test configuration has on purpose.
 
@@ -271,6 +271,11 @@ TEST_AIDS = [
     ('SND_SOC_Q20_CLASSIC', 'n', 'y', 'the speaker card of CONFIG_Q20_AUDIO_PLAY'),
     ('Q20_IDLE', 'n', 'y', 'WFI in the idle loop after the SPM check (q20_idle=, board-q20-idle.c, patch 0092): survey reads SAW2 of both cores and '
                            'the L2 and TLMM GPIO 104; wfi lowers the hlt counter only when the SPMs are off or in clock gating. Not run on a phone yet'),
+    ('Q20_TORCH', 'n', 'y', 'the torch (q20_torch=, board-q20-torch.c, patches 0097, 0098): with q20_torch=on, LED class device "torch" for the '
+                            'MAX77387 at 0x4A on GSBI8, written with BB10\'s values only (101.6 mA) plus its one-shot torch timer (0x0E = 0x7C, 22.5 s, '
+                            're-triggered while lit); LVS4 read over SSBI. Not run on a phone yet'),
+    ('Q20_GSBI8_I2C', 'n', 'y', 'the GSBI8 I2C bus (board-q20-gsbi8.c, patch 0096), selected by Q20_TORCH: registered only for the torch, after its '
+                                'pins, clock and GSBI8_CTRL were found as BB10 left them. The NFC controller on that bus gets no driver'),
     ('BCMDHD_FW_PATH', '"/mnt/vendor/q20-firmware/bcmdhd_sta.bin"', '"/vendor/etc/wifi/bcmdhd_sta.bin"',
      'default Wi-Fi firmware path, the same as WIFI_DRIVER_FW_PATH_STA in the device tree: the tmpfs that '
      '"q20-boot.sh firmware-import" fills with the checked files from the card. The test configuration keeps the '

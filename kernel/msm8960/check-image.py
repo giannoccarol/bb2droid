@@ -92,6 +92,12 @@ Test profile (--android --test, default target q20_android_test_defconfig)
   - CONFIG_Q20_IDLE=y (patch 0092, board-q20-idle.c): its functions are roots of item 7, the SAW2 and TLMM
     addresses they hold are reviewed in item 8 (read only), and the hlt counter of the idle loop is changed
     only by the reviewed functions (item 7d). q20_android_defconfig must not have it
+  - CONFIG_Q20_TORCH=y and CONFIG_Q20_GSBI8_I2C=y (patches 0096-0098, board-q20-gsbi8.c and board-q20-torch.c): their
+    functions are roots of item 7, the GSBI8 clock and TLMM 36/37 accesses are reviewed in item 8, and items 7 and 8b
+    check the chip side: i2c_transfer is called by q20_torch_rd() and q20_torch_wr() alone, no SSBI write, the 0x4A client and the two
+    functions are static to board-q20-torch.c, and the write table of q20_torch_wr() and the set-up sequence hold exactly the
+    reviewed (register, value) pairs (BB10's values and 0x0E = 0x7C; never 0x04/0x05, never a FLASH_MODE bit of 0x08).
+    q20_android_defconfig must not have them
   - Giving only --android for a test configuration kernel, or --test for a q20_android_defconfig kernel,
     fails in items 1 and 4
 
@@ -509,6 +515,17 @@ def check_config(cfg):
                                            'No SAW2, TLMM or PMIC write. Retention and power collapse are marked unsupported in pm-data.c'))
         else:
             extra.append(('Q20_IDLE', 'n', 'WFI in the idle loop after the SPM check (patch 0092) belongs to the test configuration until it was tested on the phone'))
+        # Patches 0096-0098: the torch (MAX77387 at 0x4A on GSBI8). Test configuration only until it was tested on the phone.
+        if TEST:
+            extra.append(('Q20_TORCH', 'y', 'test (patches 0097, 0098): board-q20-torch.c. Default q20_torch=off (no read, no write). on: LVS4 read over SSBI, '
+                                            'GSBI8 registered after the checks of board-q20-gsbi8.c, chip registers read at boot; the chip is written only '
+                                            'with BB10\'s values and 0x0E = 0x7C, at a switch-on, an off and every 15 s while lit (item 8b). No TLMM, PMIC, '
+                                            'regulator or RPM write'))
+            extra.append(('Q20_GSBI8_I2C', 'y', 'test (patch 0096): board-q20-gsbi8.c, selected by Q20_TORCH. Adapter 8 only after the pins, the QUP MD/NS '
+                                                '(24 MHz), PLL8 and GSBI8_CTRL were found as expected. GSBI8_CTRL is never written (shared mode); no PLL8 vote'))
+        else:
+            extra.append(('Q20_TORCH', 'n', 'the torch (patches 0096-0098) belongs to the test configuration until it was tested on the phone'))
+            extra.append(('Q20_GSBI8_I2C', 'n', 'the GSBI8 bus (patch 0096) is used by the torch of the test configuration only'))
         if TEST:
             over['INITRAMFS_SOURCE'] = (('re', '^"%s"$' % re.escape(TEST_INITRAMFS)),
                                         'test initramfs (busybox + initramfs/test/init)')
@@ -650,6 +667,12 @@ PRESENT_TEST_AIDS = ['q20_in_trace_show', 'q20_in_trace_open']
 # Test aid of the test configuration (patch 0092, CONFIG_Q20_IDLE): WFI in the idle loop after the SPM check.
 PRESENT_IDLE = ['q20_idle_setup', 'q20_idle_early', 'q20_idle_late', 'q20_idle_saw_base', 'q20_idle_read_saw', 'q20_idle_judge',
                 'q20_idle_set', 'q20_idle_wfi_off', 'q20_idle_timer_fn', 'q20_idle_proc_show', 'q20_idle_proc_write']
+# Test aid of the test configuration (patches 0096-0098, CONFIG_Q20_TORCH): the torch on GSBI8.
+PRESENT_TORCH = ['q20_gsbi8_i2c_up', 'q20_gsbi8_pll8_enable', 'q20_gsbi8_config_gpio', 'q20_gsbi8_resources', 'q20_torch_setup',
+                 'q20_torch_init', 'q20_torch_find', 'q20_torch_rd', 'q20_torch_wr', 'q20_torch_dark', 'q20_torch_work_fn',
+                 'q20_torch_watch_fn', 'q20_torch_timer_fn', 'q20_torch_pm_event', 'q20_torch_reboot_event', 'q20_torch_panic_event',
+                 'q20_torch_allowed', 'q20_torch_setup_seq', 'q20_thermal_soc_level']
+ABSENT_NO_TORCH = r'^(q20_torch_.*|q20_gsbi8_.*|q20_thermal_soc_level)$'
 # Test aid of the test configuration (patches 0065-0067: CONFIG_Q20_AUDIO_PROBE): the codec probe over SLIMbus.
 PRESENT_AUDIO_PROBE = ['q20_au_init', 'q20_au_setup', 'q20_au_slim_clk_enable', 'q20_au_pm_write', 'msm_slim_probe',
                        'wcd9xxx_slim_probe']
@@ -953,7 +976,7 @@ def check_vmlinux(elf, cfg):
         else:
             row('WARN', 'GPU microcode', 'none built in (CONFIG_EXTRA_FIRMWARE is empty): the GPU cannot start. A build check, not a kernel for a phone')
         if TEST:
-            for nm in PRESENT_TEST_AIDS + PRESENT_AUDIO_PROBE + PRESENT_AUDIO_PLAY + PRESENT_IDLE:
+            for nm in PRESENT_TEST_AIDS + PRESENT_AUDIO_PROBE + PRESENT_AUDIO_PLAY + PRESENT_IDLE + PRESENT_TORCH:
                 row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else 'missing (not the test configuration)')
             found = [nm for nm in ABSENT_AUDIO_PLAY if nm in names]
             row('OK' if not found else 'FAIL', 'no voice, no DSP NMI, no smd.c APR transport, no DSP loader, no lpass-8960.c, no ADSP RPC, no codec devices',
@@ -967,6 +990,9 @@ def check_vmlinux(elf, cfg):
                 'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
             found = sorted(n for n in names if n.startswith('q20_idle_'))
             row('OK' if not found else 'FAIL', 'WFI after the SPM check (board-q20-idle.c, patch 0092)',
+                'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
+            found = sorted(n for n in names if re.match(ABSENT_NO_TORCH, n))
+            row('OK' if not found else 'FAIL', 'torch on GSBI8 (board-q20-gsbi8.c, board-q20-torch.c, patches 0096-0098)',
                 'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
     else:
         found = [nm for nm in ABSENT_MINIMAL + ABSENT_NO_DRIVERS if nm in names]
@@ -1357,6 +1383,19 @@ def check_callgraph(elf):
         callers = sorted(start[f] for f, ts in edges.items() if any(x in ts for x in kick))
         row('OK' if callers and all(re.match(r'^(q20_apr_.*|apr_tal_write)$', c) for c in callers) else 'FAIL', 'IPC interrupt to the DSP',
             'q20_apr_kick (APCS IPC bit 15 only) is called by %s (must be apr_tal_q20.c alone)' % (', '.join(callers) or 'nothing'))
+    if TEST:
+        # board-q20-torch.c (patch 0097) reads and writes the MAX77387 through two functions; q20_torch_wr() refuses every
+        # (register, value) pair that is not in q20_torch_allowed, whose content item 8b checks.
+        it = [f for f, nm in start.items() if nm == 'i2c_transfer']
+        callers = sorted(start[f].split('.')[0] for f, ts in edges.items() if any(x in ts for x in it)
+                         and re.match(r'^q20_(torch|gsbi8)_', start[f]))
+        row('OK' if callers == ['q20_torch_rd', 'q20_torch_wr'] else 'FAIL', 'I2C transfers of board-q20-torch.c',
+            'i2c_transfer is called by %s (must be q20_torch_rd and q20_torch_wr alone: one register read, one checked register write)'
+            % (', '.join(callers) or 'nothing'))
+        w = [f for f, nm in start.items() if nm == 'msm_ssbi_write']
+        callers = sorted(start[f] for f, ts in edges.items() if any(x in ts for x in w) and re.match(r'^q20_(torch|gsbi8)_', start[f]))
+        row('OK' if not callers else 'FAIL', 'PMIC writes of the torch',
+            'none (LVS4 is read with msm_ssbi_read only)' if not callers else 'msm_ssbi_write is called by %s' % ', '.join(callers))
     check_smc(elf, funcs, func_at, start, edges, prev)
     check_hlt(start, edges)
     if ANDROID:
@@ -2604,6 +2643,90 @@ def apply_idle_notes():
         CALL_OK[key] += _IDLE_PC_WHY
 
 
+# Patches 0096-0098 (test profile): board-q20-gsbi8.c and board-q20-torch.c. The LED class callbacks, the work items, the
+# hrtimer, the notifiers, proc and the clock operations are called through function pointers; made roots by name.
+TORCH_ROOTS = r'|q20_torch_.*|q20_gsbi8_.*'
+TORCH_IOMAP_OK = [
+    ('CLK_CTL', r'^q20_gsbi8_i2c_up$', 'test (patch 0096), only with q20_torch=on and LVS4 on: reads GSBI8 HCLK_CTL (0x2AA0), QUP MD/NS (0x2AA8, 0x2AAC), '
+     'RESET (0x2ABC), CLK_HALT_CFPB_STATEB, BB_PLL_ENA_SC0 and BB_PLL8_STATUS; switches HCLK_CTL bit 4 on briefly and restores the value it found '
+     '(in order to read GSBI8_CTRL)'),
+    ('CLK_CTL', r'^q20_gsbi8_pll8_enable$', 'test (patch 0096): reads BB_PLL8_STATUS (and BB_PLL_ENA_SC0 for its log line). No write: unlike the other '
+     'buses this parent clock does not set the PLL8 vote, it refuses to start when PLL8 does not run'),
+    ('TLMM', r'^q20_gsbi8_i2c_up$', 'test (patch 0096), only with q20_torch=on and LVS4 on: GPIO_CFG and GPIO_IN_OUT of TLMM 36 and 37 (GSBI8 SDA, SCL), '
+     'read only. TLMM 3 (FLASHEN) and 91 are not accessed'),
+]
+TORCH_CALL_OK = {
+    ('__arm_ioremap', 'q20_gsbi8_i2c_up'): ('test (patch 0096): with q20_torch=on and LVS4 on, 4 bytes (GSBI8_CTRL) of GSBI8 0x1A000000 are read once, after seeing '
+                                            'the pins on function 1, the QUP MD/NS at the 24 MHz values, PLL8 running and the AHB branch running, and unmapped '
+                                            'at once. Nothing writes GSBI8_CTRL: i2c-qup runs in shared mode'),
+}
+_TORCH_CLK_NOTE = (' [test, patch 0096: qup_i2c.8 (torch) gets q20_gsbi8_qup_clk (GSBI8 QUP MD/NS 0x2AA8, 0x2AAC, RESET 0x2ABC) and q20_gsbi8_p_clk '
+                   '(HCLK_CTL 0x2AA0 bit 4) of board-q20-gsbi8.c. The same single-row 24 MHz table; its parent q20_gsbi8_pll8_clk writes nothing (it only '
+                   'checks that PLL8 runs). Registered only with q20_torch=on, LVS4 on and after q20_gsbi8_i2c_up() saw MD/NS hold the 24 MHz values]')
+_TORCH_GPIO_NOTE = (' [test, patch 0096: qup_i2c.8 gets no IORESOURCE_IO either, and its msm_i2c_config_gpio is q20_gsbi8_config_gpio (does nothing)]')
+# What q20_torch_wr() may write: (register, value). BB10's libmax77387.so values (flashLed_open, enable, disable) without 0x04/0x05,
+# and 0x0E = 0x7C (one-shot torch timer, 22536 ms; BB10 writes 0x80, timer disabled; MAX77387 datasheet 19-6282 Rev 0, Table 16).
+TORCH_WRITES = [(0x08, 0xC0), (0x08, 0xF8), (0x06, 0x00), (0x06, 0xB2), (0x07, 0x00), (0x0A, 0x00), (0x0B, 0x00), (0x0C, 0x00),
+                (0x10, 0x5F), (0x11, 0x01), (0x09, 0xC6), (0x0D, 0xCF), (0x0E, 0x7C)]
+# BB10's flashLed_open order without 0x04/0x05, with 0x0E = 0x7C.
+TORCH_SETUP = [(0x08, 0xC0), (0x06, 0x00), (0x07, 0x00), (0x0A, 0x00), (0x0B, 0x00), (0x0C, 0x00), (0x10, 0x5F), (0x11, 0x01),
+               (0x09, 0xC6), (0x0D, 0xCF), (0x0E, 0x7C)]
+
+
+def apply_torch_notes():
+    """Test profile: roots, reviewed calls and I/O map entries of board-q20-gsbi8.c and board-q20-torch.c."""
+    global CG_ROOTS_ANDROID
+    assert CG_ROOTS_ANDROID.pattern.endswith(')$')
+    CG_ROOTS_ANDROID = re.compile(CG_ROOTS_ANDROID.pattern[:-2] + TORCH_ROOTS + ')$')
+    IOMAP_OK_ANDROID.extend(TORCH_IOMAP_OK)
+    for key, why in TORCH_CALL_OK.items():
+        if key in CALL_OK_ANDROID:
+            raise SystemExit('TORCH_CALL_OK: entry exists already %r' % (key,))
+        CALL_OK_ANDROID[key] = why
+    for key, why in list(CALL_OK_ANDROID.items()):
+        if why is _IN_CLK_WHY:
+            CALL_OK_ANDROID[key] = why + _TORCH_CLK_NOTE
+        elif why is _IN_GPIO_WHY:
+            CALL_OK_ANDROID[key] = why + _TORCH_GPIO_NOTE
+        elif key[1] == 'rcg_clk_set_rate':
+            CALL_OK_ANDROID[key] = why + (' [test, patch 0096: q20_gsbi8_qup_clk of board-q20-gsbi8.c is an rcg too. Its table has 24 MHz alone and the '
+                                          'only source is q20_gsbi8_pll8_clk, so there is no source to change]')
+    key = ('__arm_ioremap', 'qup_i2c_probe')
+    if key not in CALL_OK_ANDROID:
+        raise SystemExit('TORCH: no such entry %r' % (key,))
+    CALL_OK_ANDROID[key] += (' [test, patch 0096: q20_gsbi8_resources = 0x1000 bytes of QUP 0x1A080000 and no GSBI resource (use_gsbi_shared_mode: '
+                             'GSBI8_CTRL is neither mapped nor written by i2c-qup). Only with q20_torch=on and after q20_gsbi8_i2c_up() passed its check]')
+
+
+def check_torch(elf):
+    """Test profile: the MAX77387 side of board-q20-torch.c, from the tables in vmlinux."""
+    section('8b. Torch: what board-q20-torch.c may write to the MAX77387 at 0x4A (vmlinux, test profile)')
+
+    def pairs(name):
+        if name not in elf.by_name:
+            return None
+        a, sz, _nm, _t = elf.by_name[name][0]
+        sec = elf.section_of(a)
+        if sec is None or sec['type'] == 8 or sz % 2:
+            return None
+        b = elf.data[a - sec['addr'] + sec['off']:a - sec['addr'] + sec['off'] + sz]
+        return [(b[i], b[i + 1]) for i in range(0, sz, 2)]
+
+    def fmt(ps):
+        return ', '.join('%02x=%02x' % p for p in ps)
+
+    w = pairs('q20_torch_allowed')
+    bad = [p for p in (w or []) if p[0] in (0x04, 0x05) or (p[0] == 0x08 and p[1] & 0x07)]
+    row('OK' if w is not None and sorted(w) == sorted(TORCH_WRITES) and not bad else 'FAIL', 'q20_torch_allowed (the writes q20_torch_wr lets through)',
+        ('%s: BB10\'s values and 0x0E = 0x7C (one-shot torch timer, 22.5 s)' % fmt(w)) if w is not None and sorted(w) == sorted(TORCH_WRITES) and not bad
+        else 'not found' if w is None else '%s, reviewed: %s%s' % (fmt(w), fmt(TORCH_WRITES),
+                                                                  ('; FORBIDDEN: ' + fmt(bad)) if bad else ''))
+    seq = pairs('q20_torch_setup_seq')
+    row('OK' if seq == TORCH_SETUP else 'FAIL', 'q20_torch_setup_seq (set-up before the first switch-on)',
+        ('%s: BB10\'s flashLed_open order without 0x04/0x05' % fmt(seq)) if seq == TORCH_SETUP
+        else 'not found' if seq is None else '%s, reviewed: %s' % (fmt(seq), fmt(TORCH_SETUP)))
+
+
 def apply_audio_notes():
     """Test profile: roots, reviewed calls and I/O map entries of the codec probe over SLIMbus."""
     global CG_ROOTS_ANDROID
@@ -2667,6 +2790,7 @@ def main():
     if TEST:
         apply_audio_notes()
         apply_idle_notes()
+        apply_torch_notes()
     arg = args[0] if args else ('q20_android_test_defconfig' if TEST else
                                 'q20_android_defconfig' if ANDROID else 'q20_defconfig')
     if arg in ('-h', '--help'):
@@ -2690,6 +2814,8 @@ def main():
     img = check_vmlinux(elf, cfg)
     reach, func_at, start = check_callgraph(elf)
     check_iomap(img, elf, reach, func_at, start)
+    if TEST:
+        check_torch(elf)
     po, _kend, bc = check_addresses(cfg, info, ma)
     check_ramtop(img, elf, cfg, ma)
     check_zimage(os.path.join(out, 'zImage'), info, cfg, elf, po, bc, ma)

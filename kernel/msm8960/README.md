@@ -40,6 +40,7 @@ configuration adds what helps bring hardware up and must not be in a kernel for 
 | `CONFIG_Q20_AUDIO_PROBE` (with `CONFIG_SLIMBUS`, `CONFIG_SLIMBUS_MSM_CTRL`, `CONFIG_WCD9310_CODEC`) | off | finding the WCD9310 codec over SLIMbus, see below |
 | `CONFIG_Q20_AUDIO_PLAY` (with `CONFIG_SND_SOC`, `CONFIG_SND_SOC_Q20_CLASSIC`) | off | speaker playback through the audio DSP BB10 left running, see below |
 | `CONFIG_Q20_IDLE` | off | WFI in the idle loop after a check of the SPMs (`q20_idle=`), see below. Not run on a phone yet |
+| `CONFIG_Q20_TORCH` (with `CONFIG_Q20_GSBI8_I2C`) | off | the torch through the MAX77387 on GSBI8 (`q20_torch=`), see below. Not run on a phone yet |
 | `CONFIG_BCMDHD_FW_PATH`, `CONFIG_BCMDHD_NVRAM_PATH` | `/mnt/vendor/q20-firmware/…`: the tmpfs Android fills at boot with the checked Wi-Fi files from the card's firmware area | `/vendor/etc/wifi/…`, where the Wi-Fi diagnostics ramdisk (`tools/wifi-diagnostics`) puts them |
 
 ### Finding the audio codec (test configuration)
@@ -106,6 +107,36 @@ power collapse modes are marked unsupported in the sleep-mode table at every boo
 `echo wfi` checks again and switches WFI on, `echo spin` switches it off, `echo gpio [n]` samples a
 GPIO (default 104) every 20 ms for 10 s. While WFI is on, each other CPU gets an IPI every 10 s; a
 CPU that misses a round is logged and WFI goes off again.
+
+### Torch through the MAX77387 (test configuration, not run on a phone yet)
+
+The Classic's flash and torch LED driver is a Maxim MAX77387 at 0x4A on the I2C bus of GSBI8,
+which also carries the NFC controller. BB10 switches its torch over I2C only.
+`CONFIG_Q20_TORCH` (`arch/arm/mach-msm/board-q20-torch.c`, patches 0096-0098; the bus is
+`board-q20-gsbi8.c`) is off unless the command line says so:
+
+| `q20_torch=` | What happens |
+|---|---|
+| `off` (default) | nothing is read or written |
+| `on` | at boot: LVS4 (PMIC 0x066, the chip's supply) read over SSBI; GSBI8 registered as I2C adapter 8 at 400 kHz once TLMM 36/37 are on function 1, its QUP clock holds the 24 MHz BB10 programs, PLL8 runs and GSBI8_CTRL carries I2C (GSBI8_CTRL is never written and PLL8 is not voted for); the chip's registers 0x00-0x0E, 0x10 and 0x11 read and logged. Then the LED class device `torch`. Nothing is written to the chip before the first switch-on, except 0x08 = `C0` when a trigger was left set at the handoff |
+
+The chip is written through one function that lets through BB10's values only: 0x08 `C0`/`F8`,
+0x06 `00`/`B2` (code 25, 101.6 mA, BB10's 100 mA; every brightness above 0 gives this level),
+0x07 and 0x0A-0x0C `00`, 0x10 `5F`, 0x11 `01`, 0x09 `C6`, 0x0D `CF`, plus one value BB10 does not
+use: 0x0E `7C`, the chip's one-shot torch timer at 22.5 s (BB10 writes `80`, timer off; 22.5 s is
+the longest the chip offers). The flash current registers 0x04/0x05 and the flash trigger bits of
+0x08 are never written; no pin, PMIC register, regulator or RPM request is touched. While lit the
+torch is re-triggered every 15 s (0x08 `C0`, then `F8`), so the chip ends it within 22.5 s when
+Linux stops (a panic or a hang, where I2C cannot be used).
+
+Switching on is refused with LVS4 off, the battery at 5 % or less, overheating or at 45 C or more,
+the SoC at the warm level, CHIP_ID1 not 0x91, a flash current register not 0, a chip fault, or
+without the readings of `q20_batt=on` and `q20_thermal=ro|on`. The torch goes off after `limit_s`
+seconds (`/sys/class/leds/torch/limit_s`, 1-300, default 300; a lower value acts at once), on
+suspend, reboot and power off, and on a fault or a failed check while lit. `/proc/q20_torch`
+(root only) shows the state, the bus and chip registers and the counters; `echo read` reads the
+registers again, `echo chiptimer` lights the torch once without re-triggers so that the chip's
+timer must end it.
 
 A defconfig of the base tree (for example `blue_mint_defconfig`) builds the
 unpatched base commit, which is useful for checking the toolchain.
