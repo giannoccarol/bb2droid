@@ -3,7 +3,8 @@
 
 # gnss-probe: how does BB10 reach the modem's GNSS engine?
 
-A developer tool, published as is and unsupported. It belongs to the GPS study and answers one question from evidence instead
+A developer tool, published as is and unsupported. It belongs to the GPS study in
+[docs/hardware/gps.md](../../docs/hardware/gps.md) and answers one question from evidence instead
 of guesses: over which shared-memory channel, and so with which protocol, does BB10 talk to the
 GNSS engine inside the modem? NMEA sentences on the `GPSNMEA` channel, QMI (Qualcomm's location
 service QMI LOC among others) over the IPC router channel `IPCRTR`, QMI control ports, or a
