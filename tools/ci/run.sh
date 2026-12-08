@@ -106,6 +106,7 @@ host-tests)
     step "regdump-compare.py selftest" python3 -I tools/register-dump/regdump-compare.py --selftest
     step "register dump host test" tools/register-dump/host-test.sh
     step "audio probe host test" sh tools/audio-probe/hosttest/run.sh
+    step "thermal probe host test" sh tools/thermal-probe/hosttest/run.sh
     step "modem probe host test" sh tools/modem-probe/hosttest/run.sh
     step "boot picture host test" python3 artwork/boot-picture/host-draw-test.py
     step "sha256-file host test" sh bb10/boot-chooser/hosttest/sum-test.sh
