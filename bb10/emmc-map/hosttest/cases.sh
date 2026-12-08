@@ -126,6 +126,12 @@ run 3 'does not match' -- env BB2DROID_FAKE_NOPARTENTRY=1 $T --offset 2883600 ve
 run 0 'map verified' -- env BB2DROID_FAKE_PARTOFFSET=7 $T --offset 2883584 verify $V/system.img
 also 'differs from the driver.s 7, using --offset'
 
+echo "===== sample ====="
+run 0 'RESULT rc=0 map sampled' -- env BB2DROID_FAKE_FRAGMENT=1 BB2DROID_FAKE_CHUNK=8192 $T --sample 512 verify $V/system.img
+also 'extents=512 compared=524288 differing=0 differing_whole=0'
+run 3 'does not match' -- env BB2DROID_FAKE_FRAGMENT=1 BB2DROID_FAKE_CHUNK=4096 BB2DROID_FAKE_CORRUPT=1 $T --sample 1024 verify $V/system.img
+run 1 'usage: --sample' -- $T --sample 100 verify $V/system.img
+
 echo "===== fragmentation ====="
 run 0 'map verified' -- env BB2DROID_FAKE_FRAGMENT=1 BB2DROID_FAKE_CHUNK=4096 $T verify $V/system.img
 count '^extent system.img ' 1024

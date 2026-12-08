@@ -35,7 +35,8 @@ import /vendor/etc/init/hw/init.classic.usb.rc
 #                                   /dev/graphics/fb0 to exist, or the composer service keeps dying
 #   androidboot.q20.fb_ms=<ms>      period at which q20fb pushes frames to the panel (kernel default
 #                                   100, minimum 20). Untouched when absent
-#   androidboot.q20.logkmsg=1       copy selected logcat tags to /dev/kmsg (→ ram_console). dev only
+#   androidboot.q20.logkmsg=1       copy selected logcat tags, and every warning and error (fork, for the
+#                                   Android 11 bring-up), to /dev/kmsg (→ ram_console). dev only
 #   androidboot.q20.usb=acm         a root shell on a CDC ACM serial port instead of adb
 #                                   (init.classic.usb.rc). dev only
 #   androidboot.q20.bootanim=1      turn the boot animation on. Off by default
@@ -645,7 +646,7 @@ on property:q20.keys.stop=1
 # of zygote (begin/end preload are D) and system_server, fatal errors.
 # userdebug only (seclabel su). Security weakening: log lines are copied into the kernel log (only
 # when switched on from the command line, and only in the dev flavour).
-service q20-logkmsg /system/bin/logcat -b main,system,crash,events -v brief -f /dev/kmsg Zygote:D SystemServer:I SystemServiceManager:I AndroidRuntime:E boot_progress_start:I boot_progress_preload_start:I boot_progress_preload_end:I boot_progress_system_run:I boot_progress_pms_start:I boot_progress_ams_ready:I boot_progress_enable_screen:I *:F
+service q20-logkmsg /system/bin/logcat -b main,system,crash,events -v brief -f /dev/kmsg Zygote:D SystemServer:I SystemServiceManager:I AndroidRuntime:E boot_progress_start:I boot_progress_preload_start:I boot_progress_preload_end:I boot_progress_system_run:I boot_progress_pms_start:I boot_progress_ams_ready:I boot_progress_enable_screen:I *:W
     disabled
     user root
     group root log

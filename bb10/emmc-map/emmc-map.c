@@ -11,6 +11,8 @@
  *                                                  area at the absolute sector, and compare both
  *                                                  with the file
  *   emmc-map [-l logfile] space <folder>           free bytes of the file system
+ *   --sample <bytes> before "verify" compares only the first and the last <bytes> of every extent
+ *   (the position of each extent, without reading all of it); the verdict is then "map sampled".
  *   --offset <sectors> before the command gives the partition's first sector when the driver
  *   does not report it; "verify" proves it like everything else.
  *
@@ -69,6 +71,7 @@ static struct file_map maps[MAX_FILES];
 static char node[256];
 static uint64_t part_offset, part_size; /* sectors */
 static uint64_t offset_given;          /* sectors, from --offset; 0: ask the driver */
+static uint64_t sample_bytes;          /* from --sample: verify only the first and last bytes of each extent */
 
 /* CRC-32 (IEEE 802.3, as zlib.crc32), bitwise: small and enough for a few kilobytes. */
 static uint32_t crc_update(uint32_t crc, const char *text)
@@ -336,7 +339,14 @@ static int verify_file(const struct file_map *map, uint8_t *a, uint8_t *b, uint8
         uint64_t done = 0;
 
         while (done < map->ext[e].len) {
-            size_t size = map->ext[e].len - done > CHUNK ? CHUNK : (size_t)(map->ext[e].len - done);
+            size_t size;
+
+            /* --sample: the first and the last sample_bytes of the extent, nothing between */
+            if (sample_bytes && done == sample_bytes && map->ext[e].len > 2 * sample_bytes)
+                done = map->ext[e].len - sample_bytes;
+            size = map->ext[e].len - done > CHUNK ? CHUNK : (size_t)(map->ext[e].len - done);
+            if (sample_bytes && done < sample_bytes && size > sample_bytes - done)
+                size = (size_t)(sample_bytes - done);
 
             if (read_full(fd, a, size, map->ext[e].file_off + done) ||
                 read_full(dev, b, size, map->ext[e].dev_off + done) ||
@@ -463,12 +473,19 @@ int main(int argc, char **argv)
     }
     index = tio_begin("EMMCMAP", argc, argv);
 
-    if (index + 1 < argc && strcmp(argv[index], "--offset") == 0) {
+    while (index + 1 < argc && (strcmp(argv[index], "--offset") == 0 || strcmp(argv[index], "--sample") == 0)) {
         char *end = NULL;
+        unsigned long long value = strtoull(argv[index + 1], &end, 0);
 
-        offset_given = strtoull(argv[index + 1], &end, 0);
-        if (!end || *end || offset_given == 0)
-            return tio_end(1, "usage: --offset <first sector of the partition, not 0>");
+        if (strcmp(argv[index], "--offset") == 0) {
+            offset_given = value;
+            if (!end || *end || offset_given == 0)
+                return tio_end(1, "usage: --offset <first sector of the partition, not 0>");
+        } else {
+            sample_bytes = value;
+            if (!end || *end || sample_bytes == 0 || sample_bytes % SECTOR)
+                return tio_end(1, "usage: --sample <bytes, a multiple of 512>");
+        }
         index += 2;
     }
     if (index >= argc)
@@ -515,5 +532,5 @@ int main(int argc, char **argv)
             return tio_end(rc, rc == 3 ? "map does not match the eMMC" : "verify failed");
     }
     print_map(files);
-    return tio_end(0, strcmp(cmd, "verify") == 0 ? "map verified" : "map");
+    return tio_end(0, strcmp(cmd, "verify") != 0 ? "map" : sample_bytes ? "map sampled" : "map verified");
 }

@@ -24,7 +24,9 @@ for l in open(sys.argv[1], errors='replace'):
 start, size = struct.unpack('<II', b[4:12])
 d = b[12:]
 t = (d[start:size] + d[:start]) if size >= len(d) - 16 else d[:size]
-open(sys.argv[2], 'w').write(t.decode('latin1'))
+# Bytes that are not printable text (a line cut by the restart, a corrupted header) are shown as '?',
+# so that the line filter does not take the whole file for binary data and drop it (fork).
+open(sys.argv[2], 'w').write(''.join(ch if ch in '\n\t' or 32 <= ord(ch) < 127 else '?' for ch in t.decode('latin1')))
 print('ram console', start, size)
 PY
 filter_log "$HOST/rc.txt" > "$OUT"
