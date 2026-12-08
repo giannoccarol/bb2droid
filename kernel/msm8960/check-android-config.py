@@ -250,6 +250,7 @@ FORBIDDEN_CFG = [
     ('SND_SOC_VOICE', 'q6voice.c: voice paths through the audio DSP and the modem'),
     ('SND_SOC_MSM8960', 'the Sony machine driver (PMIC GPIO amplifiers, headset detection, AUX PCM GPIOs) does not fit the Classic'),
     ('MSM_PIL_QDSP6V4', 'loading audio DSP firmware: the DSP is the one BB10 loaded'),
+    ('MSM_RESET_MODEM', '/dev/reset_modem resets the modem through SMSM or proc_comm: BB10 owns the modem (patch 0085)'),
 ]
 # ---------------------------------------------------------------- C. Test aids
 # (name, value in q20_android_defconfig, value in q20_android_test_defconfig, reason)

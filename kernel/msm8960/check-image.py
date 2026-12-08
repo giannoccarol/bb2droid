@@ -346,6 +346,7 @@ CONFIG_RULES = [
     ('FB', 'n', 'MDP and the panel are left alone'),
     ('MSM_SUBSYSTEM_RESTART', 'n', 'modem and LPASS restart'),
     ('MSM_PIL_MODEM', 'n', ''),
+    ('MSM_RESET_MODEM', 'n', '/dev/reset_modem: a modem reset from user space (patch 0085)'),
     ('MSM_PIL_QDSP6V4', 'n', ''),
     ('MSM_PIL_RIVA', 'n', ''),
     ('MSM_RPM_SMD', 'n', ''),
