@@ -12,10 +12,13 @@ that run. How the internal storage works is in [emmc-install.md](emmc-install.md
 > files in BB10's data partition, the Wi-Fi, Bluetooth and GPU files, the verified map and the boot
 > bundle that carries it, and the boot chooser. A second and a third run changed nothing. The same
 > images had started Android 11 from the internal storage to the launcher earlier that day, through
-> the developer tools. A rehearsal of the boot chooser (`armed=0`) then passed on the phone: every
-> step up to the switch, with the map of the image files checked three times. A real start through
-> the boot chooser has not been tried yet. The release used was a test release (dev flavour) put
-> together by hand.
+> the developer tools. A rehearsal of the boot chooser (`armed=0`) then passed on the phone, and
+> the first real start through the boot chooser (`armed=1`) handed over to the normal kernel
+> (`q20_android_defconfig`), which set up all four files (`dm-0` to `dm-3`) and reached
+> `sys.boot_completed` 99 seconds after the handoff. The release used was a test release (dev
+> flavour) put together by hand; its vendor image predated the change that reads the Wi-Fi files
+> from `dm-3`, so Wi-Fi stayed off in that start, and Android showed its notice about system and
+> vendor coming from different builds.
 
 ## Before you start
 
