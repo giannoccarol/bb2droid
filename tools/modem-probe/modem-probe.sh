@@ -13,7 +13,7 @@
 #     "$BB2DROID_SSH" "BB2DROID_PHYSMEM_CKSUM=<sum> sh -s read" < tools/modem-probe/modem-probe.sh \
 #         | python3 -I tools/modem-probe/decode.py --label bb10 -o tools/modem-probe/out/bb10.json
 #   Linux test shell (kernel q20_android_test_defconfig, no Android ramdisk): serial-run.py copies
-#     this file to /tmp (RAM) and runs   sh /tmp/modem-probe.sh read [--at <s>] [--locks]
+#     this file to /tmp (RAM) and runs   sh /tmp/modem-probe.sh read [--at <s>] [--locks] [--headers]
 #
 # BB2DROID_PHYSMEM_CKSUM is the checksum of the physmem-read binary you built and copied to
 # /var/rootdata/bb2droid/physmem-read, as printed by
@@ -25,9 +25,11 @@
 #   check                 what is there (reader, checksum, trust state); reads no hardware
 #   trust                 BB10 only: registers physmem-read with PathTrust (once per boot,
 #                         before its first execution)
-#   read [--at S] [--locks]
+#   read [--at S] [--locks] [--headers]
 #                         the snapshot. --at S (Linux only) first waits until the uptime is S
-#                         seconds. --locks also reads the SFPB hardware mutex words (below)
+#                         seconds. --locks also reads the SFPB hardware mutex words (below).
+#                         --headers also reads the start of the packets the modem wrote and
+#                         nobody read (below)
 #
 # What is read. Layout of the msm-3.4 kernel: smd_private.h (struct smem_shared, smd_alloc_elm,
 # smd_half_channel), msm_smsm.h (item numbers, SMSM bits), smd.c, smem_log.c.
@@ -51,14 +53,21 @@
 #   --locks: SFPB hardware mutex words 0x01200604-0x01200620 (0 = free, else the owner). The
 #     SFPB is a peripheral bus with its own clock; reading it with the clock off could stall the
 #     bus, so it is not read by default. On BB10 it is in use all the time.
+#   --headers: in channels of the applications-modem edges (edge 0 and 10) whose modem half has
+#     unread bytes, at most 16 channels: of a packet channel, the first 80 bytes of each of the
+#     first four unread packets (the SMD packet header and the start of the message, for its
+#     framing), walking from the modem half's read index by the packet lengths; of a stream
+#     channel, the first 64 unread bytes. Only bytes between the modem half's read and write
+#     indexes (whole words around them) are read, from the modem-to-applications half of the
+#     channel's FIFO item. Off by default: the default read never reads a FIFO.
 #   Every address is checked against this list before it is read; anything else is refused.
 # What it never does: write any memory or register (physmem-read is read-only by construction;
-#   devmem is always called with an address and a width only), read a FIFO, an item outside
-#   the list above or the data words of a log entry, send anything to the modem, or create a
-#   file. Raw words go to standard output only.
+#   devmem is always called with an address and a width only), read a FIFO (except the unread
+#   bytes above, with --headers), an item outside the list above or the data words of a log
+#   entry, send anything to the modem, or create a file. Raw words go to standard output only.
 #
 # Output (read by decode.py; other lines are ignored)
-#   MODEMPROBE begin version=1 platform=<bb10|linux> reader=<physmem-read|devmem> uptime=<s|-> locks=<0|1>
+#   MODEMPROBE begin version=1 platform=<bb10|linux> reader=<physmem-read|devmem> uptime=<s|-> locks=<0|1> headers=<0|1>
 #   MODEMPROBE w <address> <word> [<word> ...]   up to eight consecutive 32-bit words
 #   MODEMPROBE fail <address>                    a read that failed
 #   MODEMPROBE note <text>                       a refusal or a skipped item
@@ -137,6 +146,63 @@ function plan2() {
 	if (item(78)) req(IOFF, 1)
 	if (item(405)) req(IOFF, 1)
 }
+function pow2(v) { while (v > 1 && v % 2 == 0) v = v / 2; return v == 1 }
+# --headers: bytes of the FIFO half at SMEM offset FB, FS bytes long, at byte pos (wrapping).
+function fbyte(pos,   o, w) {
+	o = FB + pos % FS
+	w = word(o - o % 4)
+	if (w == "") return -1
+	return hexval(substr(w, 7 - 2 * (o % 4), 2))
+}
+function le32(pos,   b0, b1, b2, b3) {
+	b0 = fbyte(pos); b1 = fbyte(pos + 1); b2 = fbyte(pos + 2); b3 = fbyte(pos + 3)
+	if (b0 < 0 || b1 < 0 || b2 < 0 || b3 < 0) return -1
+	return b0 + 256 * b1 + 65536 * b2 + 16777216 * b3
+}
+function have(pos, n,   k) {
+	for (k = pos - pos % 4; k < pos + n; k += 4) if (word(FB + k % FS) == "") return 0
+	return 1
+}
+function winreq(pos, n,   k, a, start, cnt, prev) {
+	start = -1
+	for (k = pos - pos % 4; k < pos + n; k += 4) {
+		a = k % FS
+		if (start >= 0 && a == prev + 4 && cnt < 512) cnt++
+		else { if (start >= 0) req(FB + start, cnt); start = a; cnt = 1 }
+		prev = a
+	}
+	if (start >= 0) req(FB + start, cnt)
+}
+function planpk(   t, nent, n, base, w0, w5, w6, w7, edge, x, cnum, io, hd, tl, u, nch, pkt, pos, k, s, nb, len) {
+	if (hdrs != 1 || word(HEAPINIT) != "00000001" || !item(13)) return
+	t = IOFF; nent = int(minv(ISZ, 2048) / 32); nch = 0
+	for (n = 0; n < nent; n++) {
+		base = t + 32 * n
+		w0 = word(base); w5 = word(base + 20); w6 = word(base + 24); w7 = word(base + 28)
+		if (w0 == "" || w5 == "" || w6 == "" || w7 == "" || substr(w0, 7, 2) == "00" || w7 == "00000000") continue
+		edge = hexval(substr(w6, 7, 2)); x = hexval(substr(w6, 6, 1)); cnum = hexval(w5)
+		if (edge != 0 && edge != 10) continue
+		if (!item(338 + n) || !pow2(ISZ) || ISZ < 128) continue
+		FS = ISZ / 2; FB = IOFF + FS
+		if (!item(14 + n) || ISZ != 40) continue
+		io = IOFF
+		hd = hexval(word(io + 36)); tl = hexval(word(io + 32))
+		if (hd < 0 || tl < 0 || hd >= FS || tl >= FS) continue
+		u = (hd - tl + FS) % FS
+		if (u == 0) continue
+		if (++nch > 16) break
+		pkt = (x == 2 || (x == 0 && (cnum == 1 || cnum > 4)))
+		if (!pkt) { nb = minv(64, u); if (!have(tl, nb)) winreq(tl, nb); continue }
+		pos = 0
+		for (k = 0; k < 4 && pos + 20 <= u; k++) {
+			s = (tl + pos) % FS; nb = minv(80, u - pos)
+			if (!have(s, nb)) { winreq(s, nb); break }
+			len = le32(s)
+			if (len < 1 || 20 + len > u - pos) break
+			pos += 20 + len
+		}
+	}
+}
 function logreq(ii, ei,   idx, num, k, eoff) {
 	if (!item(ii)) return
 	idx = hexval(word(IOFF))
@@ -206,7 +272,7 @@ BEGIN {
 	if (mode == "plan1") plan1()
 	if (mode == "selftest") selftest()
 }
-mode == "plan2" || mode == "plan3" { if ($1 == "W" && NF == 3) W[$2] = $3; next }
+mode == "plan2" || mode == "plan3" || mode == "planpk" { if ($1 == "W" && NF == 3) W[$2] = $3; next }
 mode == "guard" { guard(); next }
 mode == "expand" { if ($1 == "R") for (i = 0; i < $3; i++) print hex8(hexval($2) + 4 * i); next }
 mode == "norm_pm" { norm_pm(); next }
@@ -215,11 +281,12 @@ mode == "compact" { compact(); next }
 END {
 	if (mode == "plan2") plan2()
 	if (mode == "plan3") plan3()
+	if (mode == "planpk") planpk()
 	if (mode == "compact") flush()
 }
 '
 
-awk_run() { awk -v mode="$1" -v locks="$LOCKS" "$AWKPROG"; }
+awk_run() { awk -v mode="$1" -v locks="$LOCKS" -v hdrs="$HDRS" "$AWKPROG"; }
 
 awk_selftest() {
 	t=$(awk_run selftest < /dev/null)
@@ -353,6 +420,7 @@ wait_uptime() {
 st_read() {
 	AT=
 	LOCKS=0
+	HDRS=0
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--at)
@@ -362,6 +430,10 @@ st_read() {
 			;;
 		--locks)
 			LOCKS=1
+			shift
+			;;
+		--headers)
+			HDRS=1
 			shift
 			;;
 		*)
@@ -397,11 +469,17 @@ st_read() {
 		return 1
 		;;
 	esac
-	say "MODEMPROBE begin version=1 platform=$PLATFORM reader=$READER uptime=$UP locks=$LOCKS"
+	say "MODEMPROBE begin version=1 platform=$PLATFORM reader=$READER uptime=$UP locks=$LOCKS headers=$HDRS"
 	ACC=
 	round "$(awk_run plan1 < /dev/null)"
 	round "$(say "$ACC" | awk_run plan2)"
 	round "$(say "$ACC" | awk_run plan3)"
+	# One round per packet: each round plans the next packet of every channel from what was read.
+	i=0
+	while [ "$HDRS" = 1 ] && [ $i -lt 4 ]; do
+		round "$(say "$ACC" | awk_run planpk)"
+		i=$((i + 1))
+	done
 	rc=0
 	say "$ACC" | awk '$1 == "F" { f = 1 } END { exit f }' || rc=2
 	say "MODEMPROBE end rc=$rc"
@@ -409,13 +487,14 @@ st_read() {
 }
 
 usage() {
-	say "usage: sh -s check | trust | read [--at <uptime s>] [--locks]"
+	say "usage: sh -s check | trust | read [--at <uptime s>] [--locks] [--headers]"
 }
 
 main() {
 	PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin:/base/bin:$PATH
 	export PATH
 	LOCKS=0
+	HDRS=0
 	stage=${1:-}
 	[ $# -gt 0 ] && shift
 	case $stage in

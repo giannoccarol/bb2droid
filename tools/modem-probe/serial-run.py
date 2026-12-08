@@ -5,14 +5,15 @@
 in memory and passing only the MODEMPROBE lines to standard output, for decode.py.
 
     python3 -I tools/modem-probe/serial-run.py [--port DEV] [--at 10,300,1800] [--locks-first]
-        [--wait-port S] [--then-reboot] | python3 -I tools/modem-probe/decode.py --label linux -o FILE.json
+        [--headers] [--wait-port S] [--then-reboot] | python3 -I tools/modem-probe/decode.py --label linux -o FILE.json
 
 The test shell is the root shell that the test initramfs (kernel q20_android_test_defconfig,
 booted without an Android ramdisk) opens on the USB serial gadget. This script waits for the
 port, copies modem-probe.sh into /tmp on the phone (RAM; checked with md5sum), and runs
 "sh /tmp/modem-probe.sh read --at <s>" once for every value of --at, in order: each read waits
 on the phone until the Linux uptime has reached that many seconds, or starts at once when it
-has passed. --locks-first adds --locks to the first read only. --then-reboot sends "reboot -f"
+has passed. --locks-first adds --locks to the first read only. --headers adds --headers to every
+read (the framing of the packets the modem wrote and nobody read; see README.md). --then-reboot sends "reboot -f"
 at the end, which restarts the phone into BB10 through a watchdog bite.
 
 Nothing is written to a file: the raw words exist only in this process and in the pipe to
@@ -122,10 +123,11 @@ def upload(port, script):
     raise RuntimeError('md5sum gave no answer')
 
 
-def run_read(port, at, locks):
-    command = 'sh %s read --at %d%s\n' % (REMOTE, at, ' --locks' if locks else '')
+def run_read(port, at, locks, headers=False):
+    options = (' --locks' if locks else '') + (' --headers' if headers else '')
+    command = 'sh %s read --at %d%s\n' % (REMOTE, at, options)
     port.send(command)
-    say('read --at %d%s sent' % (at, ' --locks' if locks else ''))
+    say('read --at %d%s sent' % (at, options))
     inside = False
     count = 0
     for line in port.lines(at + 900):
@@ -152,6 +154,8 @@ def main():
                     help='uptimes in seconds at which to read, comma-separated, ascending')
     ap.add_argument('--locks-first', action='store_true',
                     help='also read the SFPB mutex words in the first read')
+    ap.add_argument('--headers', action='store_true',
+                    help='also read the framing of unread packets from the modem in every read')
     ap.add_argument('--wait-port', type=int, default=600, help='seconds to wait for the port')
     ap.add_argument('--then-reboot', action='store_true', help='send "reboot -f" at the end')
     args = ap.parse_args()
@@ -175,7 +179,7 @@ def main():
         upload(port, script)
         say('modem-probe.sh copied to %s, md5 checked' % REMOTE)
         for index, at in enumerate(times):
-            run_read(port, at, args.locks_first and index == 0)
+            run_read(port, at, args.locks_first and index == 0, args.headers)
         if args.then_reboot:
             port.send('reboot -f\n')
             say('reboot -f sent')

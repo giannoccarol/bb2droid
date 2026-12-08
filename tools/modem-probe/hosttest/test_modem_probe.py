@@ -35,7 +35,7 @@ import synth   # noqa: E402
 KSH = shutil.which('ksh')
 DASH = shutil.which('dash')
 VOLATILE = {'label', 'host_time', 'words', 'notes', 'dropped_words', 'uptime_s', 'platform',
-            'reader', 'locks_read', 'rc', 'complete', 'failed_reads'}
+            'reader', 'locks_read', 'rc', 'complete', 'failed_reads', 'headers_read'}
 LISTED_ITEMS = {6, 13, 85, 405, 407, 408, 419, 421, 423} | set(range(13, 80)) | set(range(338, 402))
 
 
@@ -233,9 +233,114 @@ class CompareTest(unittest.TestCase):
         self.assertTrue(any('SFPB lock 3' in w for w in r['warnings']))
 
 
+class HeaderTest(unittest.TestCase):
+    """--headers: the framing of the packets the modem wrote and nobody read."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.img = synth.talking()
+        cls.d = decode_lines(cls.img.dump_lines(headers=True))[0]
+        cls.by_n = {c['n']: c for c in cls.d['channels']}
+
+    def test_qmux_packets_across_the_end_of_the_fifo(self):
+        peek = self.by_n[2]['peek']
+        self.assertEqual(peek['kind'], 'packet')
+        self.assertEqual(peek['stop'], 'end of the unread bytes')
+        got = [(p['format'], p['service_name'], p['type'], p['message'], p['client'], p['consistent'])
+               for p in peek['packets']]
+        self.assertEqual(got, [('qmux', 'NAS', 'indication', '0x0024', 2, True),
+                               ('qmux', 'CTL', 'response', '0x0022', 1, True),
+                               ('qmux', 'WMS', 'response', '0x0001', 3, True)])
+        self.assertTrue(all(p['smd_header_zero'] for p in peek['packets']))
+
+    def test_ipc_router_packets_and_the_packet_limit(self):
+        peek = self.by_n[3]['peek']
+        self.assertEqual(peek['stop'], 'packet limit')
+        first, data, v2, hello = peek['packets']
+        self.assertEqual((first['format'], first['type'], first['service_name'], first['service'],
+                          first['instance'], first['consistent']),
+                         ('router-v1', 'NEW_SERVER', 'RMTFS', 0x0E, 0x0101, True))
+        self.assertEqual(data['qmi'], {'type': 'indication', 'message': '0x0021', 'consistent': True})
+        self.assertEqual((v2['format'], v2['qmi']['type']), ('router-v2', 'response'))
+        self.assertEqual(hello['type'], 'HELLO')
+        self.assertNotIn('port', json.dumps(peek))
+
+    def test_stream_text_shows_only_listed_result_codes(self):
+        peek = self.by_n[0]['peek']
+        self.assertEqual((peek['kind'], peek['format'], peek['at_tokens']), ('stream', 'text', ['+CREG', 'OK']))
+
+    def test_unknown_framing(self):
+        self.assertEqual([p['format'] for p in self.by_n[11]['peek']['packets']], ['unknown'])
+
+    def test_no_planted_value_in_the_output(self):
+        text = output_of(self.d)
+        inv = decode.inventory([self.d])
+        text += decode.render_inventory(inv) + json.dumps(inv, sort_keys=True)
+        self.assertEqual(leaks(text), [])
+        self.assertEqual(decode.guarded(text), text)
+
+    def test_nothing_peeked_without_the_switch(self):
+        d = decode_lines(self.img.dump_lines(headers=False))[0]
+        self.assertFalse(any('peek' in c for c in d['channels']))
+
+    def test_reader_stopped_inside_a_packet(self):
+        img = synth.talking()
+        off, size = img.items[14 + 2]
+        tail = img.r32(off + 32)
+        img.set_half(2, 1, tail=(tail + 24) % 1024)
+        d = decode_lines(img.dump_lines(headers=True))[0]
+        peek = [c for c in d['channels'] if c['n'] == 2][0]['peek']
+        self.assertEqual(peek['packets'], [])
+        self.assertTrue(peek['stop'].startswith('no packet header here'))
+
+    def test_words_not_read_stop_the_walk(self):
+        lines = [line for line in self.img.dump_lines(headers=True)
+                 if not line.startswith('MODEMPROBE w 80%06x' % (self.img.items[338 + 3][0] + 8192 + 64 & ~31))]
+        d = decode_lines(lines)[0]
+        peek = [c for c in d['channels'] if c['n'] == 3][0]['peek']
+        self.assertEqual(peek['stop'], 'not read')
+
+
+class InventoryTest(unittest.TestCase):
+    def snapshots(self):
+        bb10 = [variant(platform='bb10'), variant(platform='bb10', heads=[(2, 1, 720), (2, 0, 9)])]
+        linux = [variant(), variant(heads=[(0, 1, 500)])]
+        return bb10 + linux
+
+    def test_findings(self):
+        inv = decode.inventory(self.snapshots())
+        by_n = {c['n']: c for c in inv['channels']}
+        self.assertIn('used on BB10 between the snapshots', by_n[2]['findings'])
+        self.assertTrue(any('left OPENED by QNX' in f for f in by_n[0]['findings']))
+        self.assertTrue(any('kept writing after the handoff (260 -> 460' in f for f in by_n[0]['findings']))
+        self.assertTrue(any('modem wrote' in a and 'on BB10' in a for a in by_n[2]['activity']))
+        self.assertTrue(any('apps wrote' in a for a in by_n[2]['activity']))
+        self.assertEqual(by_n[2]['role'], 'qmi-control')
+        self.assertEqual(by_n[3]['role'], 'ipc-router')
+        self.assertIsNone(by_n[5]['role'])
+        self.assertTrue(any(s.startswith('no framing evidence') for s in inv['summary']))
+        self.assertEqual(leaks(decode.render_inventory(inv) + json.dumps(inv)), [])
+
+    def test_cli(self):
+        os.makedirs(WORK, exist_ok=True)
+        snaps = self.snapshots() + [decode_lines(synth.talking().dump_lines(headers=True), label='peek')[0]]
+        path = os.path.join(WORK, 'inventory-in.json')
+        decode.write_json(path, snaps)
+        target = os.path.join(WORK, 'inventory.json')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = decode.main(['inventory', '-o', target, path])
+        self.assertEqual(rc, 0)
+        text = out.getvalue()
+        self.assertIn('QMUX framing in channel(s) 2', text)
+        self.assertIn('QMI services seen: CTL, NAS, RMTFS, WMS', text)
+        with open(target) as handle:
+            self.assertEqual(leaks(text + handle.read()), [])
+
+
 # ---------- the phone-side script ----------
 
-def allowed_reads(img, locks):
+def allowed_reads(img, locks, headers=False):
     """Every address modem-probe.sh may read from this image."""
     base = synth.SMEM_BASE
     ok = {base + off for off in range(0x40, 0xD0, 4)}
@@ -264,7 +369,31 @@ def allowed_reads(img, locks):
            0x02000108, 0x02000208, 0x02000C10}
     if locks:
         ok |= {0x01200604 + 4 * n for n in range(8)}
+    if headers:
+        ok |= unread_words(img)
     return ok
+
+
+def unread_words(img):
+    """With --headers: the words that hold bytes between the read and write index of the modem
+    half of an applications-modem channel, in the modem-to-applications half of its FIFO."""
+    words = set()
+    table = img.items[13][0]
+    for n in range(64):
+        entry = table + 32 * n
+        edge = img.r32(entry + 24) & 0xFF
+        if (img.mem[entry] == 0 or img.r32(entry + 28) == 0 or edge not in (0, 10)
+                or 338 + n not in img.items or img.items.get(14 + n, (0, 0))[1] != 40):
+            continue
+        off, size = img.items[338 + n]
+        fifo = size // 2
+        info = img.items[14 + n][0]
+        tail, head = img.r32(info + 32), img.r32(info + 36)
+        if size & (size - 1) or size < 128 or tail >= fifo or head >= fifo:
+            continue
+        unread = (head - tail) % fifo
+        words |= {synth.SMEM_BASE + off + fifo + k % fifo for k in range(tail - tail % 4, tail + unread, 4)}
+    return words
 
 
 def make_copy(path, platform, phone_dir, pathtrust, uptime, devmem='devmem'):
@@ -358,6 +487,7 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(phone.lines('violation'), [])
         self.assertIn('MODEMPROBE end rc=0', out)
+        self.assertEqual(phone.accessed() & unread_words(self.img), set(), 'a FIFO read without --headers')
         extra = phone.accessed() - allowed_reads(self.img, locks)
         self.assertEqual(sorted('%08x' % a for a in extra), [], 'read outside the list')
         d = decode_lines(out.splitlines())[0]
@@ -423,6 +553,34 @@ class ScriptTest(unittest.TestCase):
         rc, out = phone.run_file(DASH, ['read', '--at', '50', '--locks'])
         self.assertIn('uptime=100.25', out)
         self.check_read(phone, rc, out, locks=True)
+
+    def check_headers(self, phone, rc, out):
+        img = synth.talking()
+        self.assertEqual(rc, 0, out)
+        self.assertIn('headers=1', out)
+        self.assertEqual(phone.lines('violation'), [])
+        got = phone.accessed()
+        extra = got - allowed_reads(img, False, headers=True)
+        self.assertEqual(sorted('%08x' % a for a in extra), [], 'read outside the list or the unread bytes')
+        self.assertTrue(got & unread_words(img), 'no unread byte was read')
+        d = decode_lines(out.splitlines())[0]
+        self.assertEqual(stable(dict(d, sfpb_locks=None)),
+                         stable(dict(decode_lines(img.dump_lines(headers=True))[0], sfpb_locks=None)))
+        self.assertEqual(leaks(output_of(d)), [])
+
+    @unittest.skipUnless(DASH, 'needs dash')
+    def test_linux_headers(self):
+        phone = Phone('linux-headers', 'linux', synth.talking())
+        rc, out = phone.run_file(DASH, ['read', '--headers'])
+        self.check_headers(phone, rc, out)
+
+    @unittest.skipUnless(KSH, 'needs ksh')
+    def test_bb10_headers(self):
+        phone = Phone('bb10-headers', 'bb10', synth.talking())
+        ck = phone.cksum()
+        phone.run_stdin(KSH, ['trust'], BB2DROID_PHYSMEM_CKSUM=ck)
+        rc, out = phone.run_stdin(KSH, ['read', '--headers'], BB2DROID_PHYSMEM_CKSUM=ck)
+        self.check_headers(phone, rc, out)
 
     @unittest.skipUnless(DASH, 'needs dash')
     def test_linux_refusals(self):
