@@ -81,6 +81,25 @@ goes off by itself, `echo off` at once. Its pin is not known yet, so it is a par
 through the codec since boot (the digital path ran with the amplifier off) and unless the pin
 is a GPIO output as BB10 left it; it writes only the pin's output value.
 
+### Charge control (both Android configurations)
+
+`CONFIG_Q20_BATT` (`arch/arm/mach-msm/board-q20-batt.c`) reads the battery gauge and the
+charger and is in both Android configurations. Whether it writes the charger is decided by
+`q20_chg=` on the command line; the boot configurations in `devices/classic/boot` do not set it,
+so the charger keeps running on what BB10 left.
+
+| `q20_chg=` | What happens |
+|---|---|
+| `leave` (default) | no charger register is written |
+| `guard` | only stops charging (CHG_CNTRL bit 1) outside 6-53 C, above 4360 mV, with a foreign battery, a hot SoC, an unknown temperature, or at the end of charge |
+| `stock` | `guard` plus the stock temperature bands written to IBAT_MAX and VDD_MAX (425 or 1075 mA, 4000 or 4350 mV), whatever BB10 left |
+| `limit` (patch 0085) | the stock bands, each cut to what BB10 left in IBAT_MAX and VDD_MAX at the handoff and never above 1075 mA / 4350 mV; stops on any failed read; never clears a stop BB10 left. The decisions are in `mach/q20_chg_policy.h`, which `chg-policy-test.py` runs on the host |
+
+Every mode other than `leave` needs `q20_batt=on,...,adc` (the battery thermistor), `stock` and
+`limit` also `rt`; `make-atags.py` refuses a command line without them. Writing `chg=stop` to
+`/proc/q20_batt` (patch 0086) stops charging at once and keeps it stopped until the next boot;
+it is refused when `q20_chg` was `leave` at boot.
+
 A defconfig of the base tree (for example `blue_mint_defconfig`) builds the
 unpatched base commit, which is useful for checking the toolchain.
 
