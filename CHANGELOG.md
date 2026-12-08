@@ -176,6 +176,12 @@ are in UTC.
 
 ### Fixed
 
+- Fork, Android 11: SystemUI stopped whenever a Quick Settings tile opened an activity; the
+  assist manager is now created on the main thread
+  (`android/patches/frameworks_base-q20-assist-manager-on-the-main-thread.patch`).
+- Fork, Android 11: the stock browser, and every app that asked for the codec list, stopped at
+  once. The OMX service was not declared in the VINTF manifest, and on Android 11 a missing
+  `IOmxStore` fails the whole `MediaCodecList`; the device manifest declares it now.
 - Sensors: the gyroscope feature is declared, and the magnetometer's calibration attribute
   `cal`, which holds the chip's serial number, is readable by root only (patch 0069).
 - The boot chooser reads the battery level from the object BB10 has; an unreadable level is

@@ -6,31 +6,58 @@
 > **This is a fork** of [meowingwhitey/bb2droid](https://github.com/meowingwhitey/bb2droid),
 > maintained by giannoccarol. It adds installation on the internal storage (eMMC) and a
 > desktop installer with a BB10-style interface for Linux and Windows: see [FORK.md](FORK.md).
-> Everything below the fork's status table is upstream's work and upstream's text, credits
-> included.
+> The status table merges the fork's results with upstream's. Everything else is upstream's
+> work and upstream's text, credits included.
 
-## Status in this fork
+## Status
 
-Android 11 (LineageOS 18.1) from the internal storage, as run on one Classic SQC100-1 with BB10
-10.3.3.3216 on 2026-12-08: installed with the desktop installer, started by the boot chooser, with
-the release kernel `q20_android_defconfig` and a `dev` test release. How each row was observed:
+One table for the fork and upstream. "Seen with" says where a row was observed: **11/eMMC** is
+the fork's Android 11 (LineageOS 18.1) from the internal storage, run on one Classic SQC100-1 with
+BB10 10.3.3.3216 on 2026-12-08, installed with the desktop installer and started by the boot
+chooser with the release kernel `q20_android_defconfig`; **12L/card** is upstream's Android 12L
+(LineageOS 19.1) from the microSD card, observed with upstream's test kernel
+`q20_android_test_defconfig`. How each row was observed: for 11/eMMC
 [docs/emmc-install-guide.md](docs/emmc-install-guide.md),
-[docs/android11-emmc-test.md](docs/android11-emmc-test.md), [docs/boot-time.md](docs/boot-time.md).
-Rows not listed here are as in upstream's table below, which is for Android 12L on the microSD card.
+[docs/android11-emmc-test.md](docs/android11-emmc-test.md) and [docs/boot-time.md](docs/boot-time.md);
+for 12L/card [docs/status.md](docs/status.md).
 
-| Feature | State | Notes |
-|---|---|---|
-| Installation on the internal storage (installer and desktop installer) | working | Android's images are files in BB10's own data partition; BB10 is not changed. A second run changes nothing. On a phone whose app installer does not take the unsigned Boot Chooser app, `--without-app` |
-| Android 11 boots to the launcher from the internal storage | working | 100 s from the handoff. From `go` to the switch 2 min 24 s, of which the wait for the TrustZone watchdog's pet takes 0 to 8 minutes, depending on when it comes |
-| Release kernel `q20_android_defconfig` | working | Booted on a phone with the eMMC behind its write fence (patch 0084) |
-| Starting Android through the boot chooser | working | With its own dialog at BB10's start or `boot-chooser.sh go`; the map of the image files is checked before the start and right before the switch |
-| Automatic start at power-on | partly | On the internal storage Android does not tell the chooser yet that a start succeeded, so the automatic start stops after two attempts, as on the card |
-| Wi-Fi | working | Driver up and scanning, with BB10's own firmware files copied by the installer; joining a network not yet tried with Android 11 |
-| Bluetooth | partly | Switched on with its checked patch file; pairing not tried |
-| Hardware keys | working | Every key tried by hand |
-| Display, GPU | working | Adreno 225 at 60 Hz. The boot chooser lights the screen itself before the switch |
-| Speaker, microphone, headset | not working | The release kernel has no sound card yet |
-| microSD with Android 11 | untested | |
+| Feature | State | Seen with | Notes |
+|---|---|---|---|
+| Handoff from BB10 to Linux, both CPU cores | working | 11/eMMC, 12L/card | |
+| AP, PMIC and TrustZone watchdogs serviced by Linux | working | 11/eMMC, 12L/card | |
+| Release kernel `q20_android_defconfig` | working | 11/eMMC | Booted with the eMMC behind its write fence (patch 0084). The test kernel adds a root shell on the USB port, `/dev/mem` and logging of the first key and touch events ([docs/security.md](docs/security.md)) |
+| Installation on the internal storage (installer and desktop installer) | working | 11/eMMC | Android's images are files in BB10's own data partition; BB10 is not changed. A second run changes nothing. On a phone whose app installer does not take the unsigned Boot Chooser app, `--without-app` |
+| Installation on the microSD card | working | 12L/card | System, vendor and user data on the card |
+| Internal storage (eMMC) | working | 11/eMMC | Only the extents of Android's image files are writable from Linux (`/proc/q20_emmc`, sealed at boot). Upstream does not use the eMMC at all |
+| Android boots to the launcher | working | 11/eMMC, 12L/card | From the internal storage 100 s from the switch. From the card about one minute, about three on the first boot |
+| Starting Android through the boot chooser | working | 11/eMMC, 12L/card | With its dialog at BB10's start or `boot-chooser.sh go`. AutoRoot's root comes back about 2 min 20 s after BB10 starts, and only then can the chooser ask. From the choice to the switch 2 min 24 s in the measured run; most of it is the wait for the TrustZone watchdog's pet, 0 to 8 minutes depending on when it comes, 4 on average. The map of the image files is checked before the start and right before the switch |
+| Automatic start at power-on | partly | 11/eMMC, 12L/card | Android does not write the success marker yet, so the automatic start stops after two attempts ([#3](https://github.com/meowingwhitey/bb2droid/issues/3), [#4](https://github.com/meowingwhitey/bb2droid/issues/4)) |
+| Return to BB10 | working | 11/eMMC, 12L/card | By restarting Android. Power-off from Android is untested ([#9](https://github.com/meowingwhitey/bb2droid/issues/9)) |
+| Display, backlight, boot picture | working | 11/eMMC, 12L/card | The screen must be on at the handoff ([#7](https://github.com/meowingwhitey/bb2droid/issues/7)); the boot chooser lights it itself before the switch |
+| GPU (Adreno 225) | working | 11/eMMC, 12L/card | 60 Hz. Needs the proprietary driver, which you fetch yourself. Software rendering without it |
+| Touch screen, keyboard, trackpad, keyboard light | working | 11/eMMC, 12L/card | Every hardware key tried by hand with Android 11 |
+| Quick Settings tiles that open an app | fixed, not yet tried | 11/eMMC | System UI stopped on every such tap. A SystemUI patch creates the assist manager on the main thread (`android/patches/frameworks_base-q20-assist-manager-on-the-main-thread.patch`) |
+| Media codecs (stock browser, WebView, players) | fixed, not yet tried | 11/eMMC | The browser stopped at start: the codec list was empty because the OMX service was not declared in the VINTF manifest. `manifest.xml` declares it now |
+| Wi-Fi | working | 11/eMMC, 12L/card | Needs firmware from your own phone, which the installer copies. With Android 11 the driver is up and scanning; joining a network not yet tried there |
+| Bluetooth | working | 11/eMMC, 12L/card | On, off and pairing tried by hand with Android 11. Audio over Bluetooth untested ([#60](https://github.com/meowingwhitey/bb2droid/issues/60)) |
+| Vibration | working | 12L/card | |
+| Sensors | partly | 12L/card | Values are reported. Orientation and proximity threshold are not calibrated; holster sensor untested ([#44](https://github.com/meowingwhitey/bb2droid/issues/44)) |
+| Battery level, voltage, temperature | working | 12L/card | Read-out only |
+| Charging control | not working | 12L/card | The charger runs on the limits BB10 left in the PMIC. Linux applies no temperature limits ([#24](https://github.com/meowingwhitey/bb2droid/issues/24)) |
+| Thermal read-out | partly | 12L/card | Sensor values are uncalibrated ([#25](https://github.com/meowingwhitey/bb2droid/issues/25)) |
+| microSD with Android 11 | untested | | |
+| USB | partly | 11/eMMC, 12L/card | The development serial shell works. Turning on USB debugging (adb) in Android 11's developer options restarted the phone into BB10, not yet looked into. MTP untested ([#37](https://github.com/meowingwhitey/bb2droid/issues/37), [#29](https://github.com/meowingwhitey/bb2droid/issues/29)) |
+| Lock screen | partly | 12L/card | PIN and password work. Swipe lock is not available in `dev` images; `standard` images keep the stock lock screen, not verified on a phone ([#45](https://github.com/meowingwhitey/bb2droid/issues/45)) |
+| Suspend | not working | 12L/card | The kernel is held awake. The power key turns the screen off only ([#23](https://github.com/meowingwhitey/bb2droid/issues/23)) |
+| Speaker, microphone, headset | not working | 11/eMMC, 12L/card | The release kernel has no sound card. The fork's test kernel carries upstream's audio patches, with the CAF audio HAL in the Android 11 build; first test on a phone pending ([#40](https://github.com/meowingwhitey/bb2droid/issues/40), [#41](https://github.com/meowingwhitey/bb2droid/issues/41)) |
+| Calls, SMS, mobile data | not working | 12L/card | BB10 starts the modem and it keeps running after the handoff, but Linux does not talk to it. No telephony in the build ([#42](https://github.com/meowingwhitey/bb2droid/issues/42)) |
+| GPS | not working | 12L/card | Depends on the modem ([#42](https://github.com/meowingwhitey/bb2droid/issues/42)) |
+| Camera, flash | not working | 12L/card | ([#43](https://github.com/meowingwhitey/bb2droid/issues/43)) |
+| Notification LED | not working | 12L/card | ([#26](https://github.com/meowingwhitey/bb2droid/issues/26)) |
+| NFC, FM radio, video out | untested | | No support written |
+| SELinux enforcing | not working | 11/eMMC, 12L/card | Permissive ([#35](https://github.com/meowingwhitey/bb2droid/issues/35)) |
+| Encryption of user data | not working | 11/eMMC, 12L/card | `/data` is plain ext4, on the card or in its image file ([#38](https://github.com/meowingwhitey/bb2droid/issues/38)) |
+| Google apps | untested | | Optional, from a package you supply. Worked in earlier upstream builds |
 
 The work towards the remaining items is in [FORK.md](FORK.md), "Roadmap", and `docs/hardware/`:
 built and host-tested, not yet run on a phone.
@@ -50,52 +77,6 @@ How it works: [docs/architecture.md](docs/architecture.md).
 | BlackBerry Classic (Q20), model SQC100-1 | BB10 10.3.3.3216 | Supported. The only device this has run on |
 | Other Classic models, other firmware versions | | Not supported, not tested. Several values are tied to this exact firmware build |
 | Other BB10 phones (Q10, Z10, Z30, Passport, …) | | Not supported. The repository layout is prepared for more devices: see the [porting checklist](docs/porting.md) |
-
-## Status
-
-Upstream's table, for Android 12L on the microSD card (the fork's own is above). Details, and how
-each item was observed: [docs/status.md](docs/status.md).
-
-The rows marked working were observed with the kernel built from `q20_android_test_defconfig`.
-That is a development kernel: it opens a root shell on the USB port when it is started without a
-ramdisk, it has `/dev/mem`, and it logs the first key and touch events
-([docs/security.md](docs/security.md)). The release kernel, `q20_android_defconfig`, has the same
-drivers without those test aids and is what `bb10/loader/make-boot-bundle.sh` takes by default.
-It builds and passes its static checks, but has not been booted on a phone yet. Both have the GPU
-microcode built in.
-
-| Feature | State | Notes |
-|---|---|---|
-| Handoff from BB10 to Linux, both CPU cores | working | |
-| AP, PMIC and TrustZone watchdogs serviced by Linux | working | |
-| Android boots to the launcher from the microSD card | working | About one minute; about three minutes on the first boot |
-| Starting Android from the phone (boot chooser app) | working | |
-| Automatic start at power-on | partly | Android does not write the success marker yet, so automatic start stops after two attempts ([#3](https://github.com/meowingwhitey/bb2droid/issues/3), [#4](https://github.com/meowingwhitey/bb2droid/issues/4)) |
-| Return to BB10 | working | By restarting Android. Power-off from Android is untested ([#9](https://github.com/meowingwhitey/bb2droid/issues/9)) |
-| Display, backlight, boot picture | working | The screen must be on at the handoff; with the screen off the panel stays dark ([#7](https://github.com/meowingwhitey/bb2droid/issues/7)) |
-| GPU (Adreno 225) | working | Needs the proprietary driver, which you fetch yourself. Software rendering without it |
-| Touch screen, keyboard, trackpad, keyboard light | working | |
-| Wi-Fi | working | Needs firmware from your own phone, which the installer copies on the phone (this way of getting it has not run on a phone yet) |
-| Bluetooth | partly | On/off and use observed with an earlier build. Now in the default build and off until the user turns it on; not yet run on a phone in this form ([#60](https://github.com/meowingwhitey/bb2droid/issues/60)). Audio over Bluetooth untested |
-| Vibration | working | |
-| Sensors | partly | Values are reported. Orientation and proximity threshold are not calibrated; holster sensor untested ([#44](https://github.com/meowingwhitey/bb2droid/issues/44)) |
-| Battery level, voltage, temperature | working | Read-out only |
-| Charging control | not working | The charger runs on the limits BB10 left in the PMIC. Linux applies no temperature limits ([#24](https://github.com/meowingwhitey/bb2droid/issues/24)) |
-| Thermal read-out | partly | Sensor values are uncalibrated ([#25](https://github.com/meowingwhitey/bb2droid/issues/25)) |
-| microSD (system, vendor, user data) | working | |
-| Internal storage (eMMC) | not used | By design, not a defect. Linux never registers it |
-| USB | partly | Only the development serial shell has been observed. adb and MTP are untested ([#37](https://github.com/meowingwhitey/bb2droid/issues/37), [#29](https://github.com/meowingwhitey/bb2droid/issues/29)) |
-| Lock screen | partly | PIN and password work. Swipe lock is not available in `dev` images; `standard` images keep the stock lock screen, not verified on a phone ([#45](https://github.com/meowingwhitey/bb2droid/issues/45)) |
-| Suspend | not working | The kernel is held awake. The power key turns the screen off only ([#23](https://github.com/meowingwhitey/bb2droid/issues/23)) |
-| Speaker, microphone, headset | not working | ([#40](https://github.com/meowingwhitey/bb2droid/issues/40), [#41](https://github.com/meowingwhitey/bb2droid/issues/41)) |
-| Calls, SMS, mobile data | not working | BB10 starts the modem and it keeps running after the handoff, but Linux does not talk to it. No telephony in the build. The test phone has no SIM card, so nothing of this has been tried ([#42](https://github.com/meowingwhitey/bb2droid/issues/42)) |
-| GPS | not working | Depends on the modem ([#42](https://github.com/meowingwhitey/bb2droid/issues/42)) |
-| Camera, flash | not working | ([#43](https://github.com/meowingwhitey/bb2droid/issues/43)) |
-| Notification LED | not working | ([#26](https://github.com/meowingwhitey/bb2droid/issues/26)) |
-| NFC, FM radio, video out | untested | No support written |
-| SELinux enforcing | not working | Permissive ([#35](https://github.com/meowingwhitey/bb2droid/issues/35)) |
-| Encryption of user data | not working | `/data` is plain ext4 on the card ([#38](https://github.com/meowingwhitey/bb2droid/issues/38)) |
-| Google apps | untested | Optional, from a package you supply. Worked in earlier builds; not rebuilt from this tree |
 
 ## Risks
 
