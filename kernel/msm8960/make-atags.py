@@ -447,6 +447,7 @@ SWITCH_VALUE_OPTIONS = [
     ('androidboot.q20.gfx', 'adreno', 'MSM_KGSL', 'the kgsl device the Adreno driver opens'),
     ('q20_audio', 'dsp', 'Q20_AUDIO_PLAY', 'playback through the audio DSP of the test configuration (adopting its channel)'),
     ('q20_audio', 'play', 'Q20_AUDIO_PLAY', 'playback through the audio DSP of the test configuration (the speaker card)'),
+    ('q20_suspend', 'test', 'Q20_SUSPEND_TEST', 'the bounded test suspend of the test configuration'),
 ]
 
 
@@ -1337,6 +1338,10 @@ def cmd_selftest(_args):
     ok(len(e) == 2 and all('CONFIG_Q20_AUDIO_PLAY' in x for x in e), 'q20_audio=play and q20_audio_amp= without CONFIG_Q20_AUDIO_PLAY: %r' % (e,))
     ok(errs_of(b, 'q20_audio=dsp q20_audio_amp=pm:18,low', kernel_cfg=kc('Q20_AUDIO_PROBE', 'Q20_AUDIO_PLAY')) == [],
        'q20_audio=dsp and q20_audio_amp= with CONFIG_Q20_AUDIO_PLAY')
+    e = errs_of(b, 'q20_suspend=test,30', kernel_cfg=kc('Q20_STAY_AWAKE'))
+    ok(len(e) == 1 and 'CONFIG_Q20_SUSPEND_TEST' in e[0], 'q20_suspend=test without CONFIG_Q20_SUSPEND_TEST: %r' % (e,))
+    ok(errs_of(b, 'q20_suspend=test,30,auto', kernel_cfg=kc('Q20_STAY_AWAKE', 'Q20_SUSPEND_TEST')) == [] and
+       errs_of(b, 'q20_suspend=never', kernel_cfg=kc('Q20_STAY_AWAKE')) == [], 'q20_suspend=test with the option, never without it')
     ok(errs_of(b, 'board_q20_display.flip=4', kernel_cfg=kc()) and errs_of(b, 'kgsl.mmutype=gpummu', kernel_cfg=kc()),
        'module parameters without their driver')
     ok(errs_of(b, 'androidboot.q20.data=ram', kernel_cfg=kc()) and errs_of(b, 'androidboot.q20.data=sd', kernel_cfg=kc()) == [],

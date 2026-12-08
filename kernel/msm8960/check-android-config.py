@@ -269,6 +269,9 @@ TEST_AIDS = [
                                  'apr_audio_svc and the APCS IPC bit 15, the codec OSR clock branch, the codec through the sound card; '
                                  'the speaker amplifier only through its own switch, which refuses until its pin is given'),
     ('SND_SOC_Q20_CLASSIC', 'n', 'y', 'the speaker card of CONFIG_Q20_AUDIO_PLAY'),
+    ('Q20_SUSPEND_TEST', 'n', 'y', 'bounded test suspend (q20_suspend=test, board-q20-sleep-test.c): the CPU polls with interrupts off for at most '
+                                   'a few minutes while the AP and PMIC watchdogs are petted from the loop; no sleep state of the SoC'),
+    ('PM_DEBUG', 'n', 'y', '/sys/power/pm_test (a suspend that stops after the devices, platform, processors or core step) and pr_debug in kernel/power'),
     ('BCMDHD_FW_PATH', '"/mnt/vendor/q20-firmware/bcmdhd_sta.bin"', '"/vendor/etc/wifi/bcmdhd_sta.bin"',
      'default Wi-Fi firmware path, the same as WIFI_DRIVER_FW_PATH_STA in the device tree: the tmpfs that '
      '"q20-boot.sh firmware-import" fills with the checked files from the card. The test configuration keeps the '
