@@ -117,7 +117,9 @@ with `emmc-map prepare`), writes system and vendor in runs that are read back, p
 Bluetooth and GPU files into `firmware.img`, proves the map with `emmc-map verify`, writes the map
 into the slot of the release's eMMC boot bundle and places both; the chooser gets `storage=emmc`
 and re-checks the map before every start of Android (`bb10/boot-chooser`). Removal deletes the files;
-BB10 gets its space back.
+BB10 gets its space back. `tools/release/assemble.py` puts the three files the installer needs for
+this (`emmc-map`, `boot-emmc.bundle`, `vendor-emmc.img`) into a release
+([tools/release/README.md](../tools/release/README.md), "Android 11 and the internal storage").
 
 ## Order of work
 
@@ -166,8 +168,10 @@ Open points of step 6:
   `storage=emmc` and the map state, which the app does not show yet.
 - The installer needs AutoRoot (`/var/addons` and its `btool`), as for the card: on a phone rooted
   only through Development Mode the chooser does not start at boot.
-- The release assembler (`tools/release/assemble.py`) does not make the eMMC files yet (eMMC ramdisk
-  with the map slot, eMMC bundle, `vendor-emmc.img`).
+- The release assembler makes the eMMC files (`tools/release/assemble.py --device-tree android-11
+  --emmc-ramdisk --emmc-vendor`: the eMMC ramdisk with the map slot, the eMMC bundle,
+  `vendor-emmc.img`; [tools/release/README.md](../tools/release/README.md)). That is host-tested; no
+  release made this way has been installed on a phone yet.
 
 ## Risks
 

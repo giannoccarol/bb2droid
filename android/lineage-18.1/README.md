@@ -67,9 +67,15 @@ For the internal storage ([docs/emmc-install.md](../../docs/emmc-install.md)) ad
 `Q20_STORAGE=emmc` to the `export`: the vendor image then carries `fstab.classic.emmc`, which
 mounts the device-mapper devices dm-0, dm-1 and dm-2 that `android/emmc-init` creates. The
 Android 11 tree builds the system image at 1.2 GiB and vendor at 128 MiB for both storages
-(12L: 3 GiB and 256 MiB), so the eMMC files take less of BB10's space. The ramdisk is the same for both storages; `android/ramdisk/mk-q20-ramdisk.py
---emmc-init --emmc-map` adds the eMMC first step and the map to it.
+(12L: 3 GiB and 256 MiB), so the eMMC files take less of BB10's space. The ramdisk's
+`/fstab.classic` is then the eMMC one as well (the build copies the same file to both places);
+`android/ramdisk/mk-q20-ramdisk.py --emmc-init --emmc-map` adds the eMMC first step and the map to
+that ramdisk.
 
 The images are in `$BB2DROID_LOS18_TREE/out/target/product/classic/`. The boot bundle and the
 release are made from them as for 19.1 (`android/ramdisk`, `bb10/loader/make-boot-bundle.sh`,
-`tools/release`).
+`tools/release`), with `tools/release/assemble.py --device-tree android-11`. For a release that also
+installs to the internal storage, a second build of the same tree with `Q20_STORAGE=emmc` makes
+`vendorimage ramdisk` (the system image serves both storages), and its `vendor.img`, `ramdisk.img`
+and `bb2droid-build.json` go in as `--emmc-vendor`, `--emmc-ramdisk` and `--emmc-build-record`
+([tools/release/README.md](../../tools/release/README.md)).
