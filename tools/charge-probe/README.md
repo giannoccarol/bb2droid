@@ -2,8 +2,8 @@
 <!-- Copyright The bb2droid Authors -->
 # charge-probe
 
-Developer tools for the charge control of the kernel (`q20_chg=`, see the "Charge control"
-section of [kernel/msm8960/README.md](../../kernel/msm8960/README.md)), published as they are. Two
+Developer tools for the charge control of the kernel (`q20_chg=`, see
+[docs/hardware/charging.md](../../docs/hardware/charging.md)), published as they are. Two
 read-only scripts: one shows the PM8922 charger registers while stock BB10 is in charge, the
 other watches charging under Linux during the supervised phone test and says when to pull the
 cable. Nothing in the handoff or in Android depends on them.

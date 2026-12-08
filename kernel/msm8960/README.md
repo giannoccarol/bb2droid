@@ -99,7 +99,8 @@ so the charger keeps running on what BB10 left.
 Every mode other than `leave` needs `q20_batt=on,...,adc` (the battery thermistor), `stock` and
 `limit` also `rt`; `make-atags.py` refuses a command line without them. Writing `chg=stop` to
 `/proc/q20_batt` (patch 0086) stops charging at once and keeps it stopped until the next boot;
-it is refused when `q20_chg` was `leave` at boot. In the test configuration
+it is refused when `q20_chg` was `leave` at boot. The approach, the risks and the phone test are in
+[docs/hardware/charging.md](../../docs/hardware/charging.md). In the test configuration
 (`CONFIG_Q20_CHG_SIM`, patches 0087 and 0088) writing `chg_sim=<C x10>` there makes `limit`
 decide a second time with that battery temperature and apply the tighter of the two decisions,
 so the bands and the stops at 6 and 53 C can be tried without heating or cooling the cell;
