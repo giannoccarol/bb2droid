@@ -70,7 +70,8 @@ PRODUCT_SOONG_NAMESPACES += $(LOCAL_PATH)
 #     init.classic.rc and init.classic.usb.rc take their defaults from it (stay awake, setup
 #     wizard, debugfs, and whether the USB root shell, the logcat copy into the kernel log and the
 #     GL test may start at all), and tools/release/assemble.py reads it back from the image.
-#   - overlay-dev/ (dev only): the lock screen is off by default.
+#   - ro.lockscreen.disable.default=true (dev only, /system/build.prop): the lock screen is off
+#     after a fresh installation, and Swipe, PIN, password and pattern stay selectable.
 #   - standard refuses Q20_FIRMWARE_IN_IMAGE=true (below) and a build without own signing keys.
 ifeq ($(BB2DROID_FLAVOUR),)
 BB2DROID_FLAVOUR := dev
@@ -79,8 +80,18 @@ endif
 ifeq ($(filter standard dev,$(BB2DROID_FLAVOUR)),)
 $(error Q20: BB2DROID_FLAVOUR must be standard or dev, not '$(BB2DROID_FLAVOUR)')
 endif
+# Lock screen of the dev flavour: off after a fresh installation, so that a phone on the bench
+# shows the launcher after a reboot. The property is read once, when LockSettingsService creates
+# its database on empty user data (LockSettingsService.Injector.getStorage), and stores
+# lockscreen.disabled=1 for the owner; Settings → Security → Screen lock → Swipe writes 0 over it,
+# so every stock lock type stays selectable. The overlay value config_disableLockscreenByDefault
+# used before cannot be overridden that way (LockPatternUtils.isLockScreenDisabled ORs it with the
+# stored value), which is why Swipe could not be chosen. A vendor property file cannot set it:
+# vendor_init may not write default_prop, so it goes to /system/build.prop.
+# The standard flavour keeps the stock behaviour (swipe lock after a fresh installation).
 ifeq ($(BB2DROID_FLAVOUR),dev)
-DEVICE_PACKAGE_OVERLAYS += $(LOCAL_PATH)/overlay-dev
+PRODUCT_SYSTEM_PROPERTIES += \
+    ro.lockscreen.disable.default=true
 endif
 
 # Signing. BB2DROID_SIGNING_KEYS names a key folder relative to the source tree root, holding

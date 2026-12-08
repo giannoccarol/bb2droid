@@ -36,7 +36,7 @@ Every image is built as one of two flavours. The definition is
 | USB root shell (`androidboot.q20.usb=acm` or `acm-first`) | never starts, whatever the command line says | starts when the command line asks |
 | Logcat copied into the kernel log, GL test at boot | never | when the command line asks |
 | debugfs | not mounted | mounted |
-| Lock screen | stock (shown) | off by default (`overlay-dev/`) |
+| Lock screen | stock: swipe lock after a fresh installation | off after a fresh installation (`ro.lockscreen.disable.default`, set in `device.mk`); in both, Settings can choose Swipe, PIN, password, pattern or None ([lock-screen.md](../docs/hardware/lock-screen.md)) |
 | Setup wizard, screen timeout | stock (wizard shown, timeout left alone) | wizard skipped, screen kept on while powered; `androidboot.q20.suw` and `.stayon` change both |
 | Hardware test app (`/vendor/app/Q20HwTest`, built from `tools/hwtest-app`) | included | included |
 | BB10's Wi-Fi and Bluetooth files, and the GPU microcode `a225p5_pm4.fw` of the driver files, in the vendor image (`Q20_FIRMWARE_IN_IMAGE=true`) | refused: the installer copies them from the phone to the card | allowed, for bring-up without the installer |

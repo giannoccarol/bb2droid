@@ -9,7 +9,8 @@ files (a few hundred bytes that only look like DER) and empty private key files:
 generated or read. The ramdisks are small cpio archives made here.
 
 Also checks that the files that implement the flavours agree with devices/classic/android/flavours.json:
-the init scripts, device.mk, the overlays and android/build/run.sh.
+the init scripts, device.mk, the overlays and android/build/run.sh. The flavour rules of device.mk and the
+lock screen defaults are checked in both device trees (12L and the fork's Android 11 tree).
 
 Checks the USB gadget rules of both device trees (init.classic.usb.rc, docs/hardware/usb.md): product IDs
 and function lists, the serial port first in the acm-first mode, no storage or modem function, only dev
@@ -44,6 +45,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ANDROID = os.path.dirname(HERE)
 ROOT = os.path.dirname(ANDROID)
 DEVICE = os.path.join(ROOT, 'devices', 'classic', 'android', 'device')
+# Fork: the Android 11 (LineageOS 18.1) device tree, a copy of the 12L one with its own flavour files.
+DEVICE_11 = os.path.join(ROOT, 'devices', 'classic', 'android-11', 'device')
+DEVICE_TREES = (DEVICE, DEVICE_11)
 HWTEST_APP = os.path.join(ROOT, 'tools', 'hwtest-app')
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(ANDROID, 'build'))
@@ -500,27 +504,58 @@ class Implementation(unittest.TestCase):
         self.assertTrue(all(starts.values()), starts)
 
     def test_device_makefile(self):
-        with open(os.path.join(DEVICE, 'device.mk'), encoding='utf-8') as source:
-            text = source.read()
         data = flavour.load()
-        for name, entry in data['flavours'].items():
-            with open(os.path.join(DEVICE, 'flavour', name + '.prop'), encoding='utf-8') as source:
-                lines = [line.strip() for line in source if line.strip() and not line.startswith('#')]
-            self.assertEqual(lines, ['%s=%s' % kv for kv in sorted(entry['image_properties'].items())])
-        with open(os.path.join(DEVICE, 'BoardConfig.mk'), encoding='utf-8') as source:
-            self.assertIn('TARGET_VENDOR_PROP += $(DEVICE_PATH)/flavour/$(or $(BB2DROID_FLAVOUR),dev).prop', source.read())
-        self.assertIn('PRODUCT_DEFAULT_DEV_CERTIFICATE := $(BB2DROID_SIGNING_KEYS)/%s' % data['signing']['default_key'], text)
-        self.assertRegex(text, r'ifeq \(\$\(BB2DROID_FLAVOUR\),dev\)\nDEVICE_PACKAGE_OVERLAYS \+= \$\(LOCAL_PATH\)/overlay-dev')
+        for tree in DEVICE_TREES:
+            with open(os.path.join(tree, 'device.mk'), encoding='utf-8') as source:
+                text = source.read()
+            for name, entry in data['flavours'].items():
+                with open(os.path.join(tree, 'flavour', name + '.prop'), encoding='utf-8') as source:
+                    lines = [line.strip() for line in source if line.strip() and not line.startswith('#')]
+                self.assertEqual(lines, ['%s=%s' % kv for kv in sorted(entry['image_properties'].items())], tree)
+            with open(os.path.join(tree, 'BoardConfig.mk'), encoding='utf-8') as source:
+                self.assertIn('TARGET_VENDOR_PROP += $(DEVICE_PATH)/flavour/$(or $(BB2DROID_FLAVOUR),dev).prop', source.read(), tree)
+            self.assertIn('PRODUCT_DEFAULT_DEV_CERTIFICATE := $(BB2DROID_SIGNING_KEYS)/%s' % data['signing']['default_key'], text, tree)
+            self.assertRegex(text, r'\nifeq \(\$\(BB2DROID_FLAVOUR\),dev\)\nPRODUCT_SYSTEM_PROPERTIES \+= \\\n'
+                                   r'    ro\.lockscreen\.disable\.default=true\nendif\n', tree)
 
-    def test_lock_screen_overlay_is_dev_only(self):
-        found = []
-        for top, _, names in os.walk(DEVICE):
-            for name in names:
-                if name.endswith('.xml'):
-                    with open(os.path.join(top, name), encoding='utf-8') as source:
-                        if re.search(r'<bool name="config_disableLockscreenByDefault">', source.read()):
-                            found.append(os.path.relpath(os.path.join(top, name), DEVICE))
-        self.assertEqual(found, ['overlay-dev/frameworks/base/core/res/res/values/config.xml'])
+    # Lock screen defaults (docs/hardware/lock-screen.md). The dev flavour turns the lock screen off
+    # through ro.lockscreen.disable.default alone, which only seeds the stored choice on empty user
+    # data, so Settings can still select Swipe. config_disableLockscreenByDefault cannot be overridden
+    # from Settings and is set nowhere; nothing in either tree turns the lock screen or the stock
+    # menu-key unlock off for the standard flavour.
+    LOCK_OVERLAY_VALUES = re.compile(r'<(bool|integer|string) name="(config_disableLockscreenByDefault|def_lockscreen_disabled'
+                                     r'|config_disableMenuKeyInLockScreen)">')
+    LOCK_COMMANDS = re.compile(r'\b(locksettings|lock_settings|dismiss-keyguard|disable-keyguard)\b|lockscreen\.disabled'
+                               r'|\bkeyguard_disabled\b')
+
+    def test_lock_screen_defaults(self):
+        data = flavour.load()
+        self.assertIn('ro.lockscreen.disable.default', data['flavours']['dev']['on_the_phone']['lock_screen'])
+        self.assertNotIn('ro.lockscreen.disable.default', data['flavours']['standard']['on_the_phone']['lock_screen'])
+        for tree in DEVICE_TREES:
+            self.assertFalse(os.path.exists(os.path.join(tree, 'overlay-dev')), tree)
+            settings = []
+            for top, _, names in os.walk(tree):
+                for name in names:
+                    path = os.path.join(top, name)
+                    where = os.path.relpath(path, tree)
+                    with open(path, 'rb') as source:
+                        raw = source.read()
+                    if b'\0' in raw:
+                        continue
+                    text = raw.decode('utf-8')
+                    if name.endswith('.xml'):
+                        self.assertIsNone(self.LOCK_OVERLAY_VALUES.search(text), (tree, where))
+                        continue
+                    if not (name.endswith(('.mk', '.prop', '.rc', '.sh')) or name == 'Android.bp'):
+                        continue
+                    for number, line in enumerate(text.splitlines(), 1):
+                        if line.lstrip().startswith('#'):
+                            continue
+                        self.assertIsNone(self.LOCK_COMMANDS.search(line), (tree, where, number))
+                        if 'ro.lockscreen.disable.default' in line:
+                            settings.append((where, line.strip()))
+            self.assertEqual(settings, [('device.mk', 'ro.lockscreen.disable.default=true')], tree)
 
     def test_run_script_mounts_where_the_definition_says(self):
         with open(os.path.join(ANDROID, 'build', 'run.sh'), encoding='utf-8') as source:

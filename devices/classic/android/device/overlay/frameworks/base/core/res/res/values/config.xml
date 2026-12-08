@@ -40,8 +40,10 @@
     <bool name="config_voice_capable">false</bool>
     <bool name="config_sms_capable">false</bool>
 
-    <!-- config_disableLockscreenByDefault is not set here: the stock default (the lock screen is shown) holds
-         for the standard flavour. The dev flavour turns it off in overlay-dev/. -->
+    <!-- config_disableLockscreenByDefault is not set, in either flavour: LockPatternUtils.isLockScreenDisabled
+         ORs it with the user's stored choice, so with true Settings cannot select Swipe. The dev flavour turns the
+         lock screen off after a fresh installation with ro.lockscreen.disable.default instead ("Flavour" in
+         device.mk), which Settings can override. -->
 
     <!-- Which physical keys wake the phone while the screen is off is set by the WAKE flag of the key layouts. -->
 

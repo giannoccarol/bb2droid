@@ -19,7 +19,7 @@
         "vendor.q20.suw": "run"
       },
       "on_the_phone": {
-        "lock_screen": "on unless the user turns it off (stock default)",
+        "lock_screen": "swipe lock after a fresh installation (stock default); Swipe, PIN, password, pattern and None selectable",
         "setup_wizard": "shown on the first boot (androidboot.q20.suw default run)",
         "screen_timeout": "left as the user sets it (androidboot.q20.stayon default keep)",
         "usb_root_shell": "never, whatever the command line says",
@@ -66,7 +66,7 @@
         "vendor.q20.suw": "skip"
       },
       "on_the_phone": {
-        "lock_screen": "off by default (config_disableLockscreenByDefault in overlay-dev)",
+        "lock_screen": "off after a fresh installation (ro.lockscreen.disable.default in device.mk); Swipe, PIN, password, pattern and None selectable",
         "setup_wizard": "skipped after boot unless androidboot.q20.suw=run",
         "screen_timeout": "kept on while powered unless androidboot.q20.stayon=0 or keep",
         "usb_root_shell": "with androidboot.q20.usb=acm (serial port only) or acm-first (serial port first, then the functions of the USB settings)",

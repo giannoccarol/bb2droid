@@ -77,9 +77,11 @@ key 54    SHIFT_RIGHT
 # (Settings.System.END_BUTTON_BEHAVIOR_DEFAULT = SLEEP, PhoneWindowManager.java), and this kernel must not suspend.
 # WAKE: the key wakes the phone when the screen is off (a key of an internal device does not wake without the flag;
 #   KeyboardInputMapper.cpp).
-#   The only key that really wakes at present is the trackpad click (DPAD_CENTER). LineageOS counts HOME, BACK, MENU
+#   The trackpad click (DPAD_CENTER) wakes by default (config_wakeOnDpadKeyPress). LineageOS counts HOME, BACK, MENU
 #   and APP_SWITCH as wake keys only when config_deviceHardwareWakeKeys of lineage-sdk has the bit of that key and
-#   the setting is on (PhoneWindowManager.java). That value is 0 at present (overlay-lineage).
+#   the setting is on (PhoneWindowManager.java). overlay-lineage sets the four bits, so Settings → System → Buttons
+#   offers a wake switch for each: Home's is on by default (no special key sends HOME unless it is assigned home),
+#   the other three are off until the user turns them on.
 #   The seven other actions carry no WAKE. They can also be assigned to the middle side key, which is easily
 #   pressed in a pocket (the same reasoning as at the top of q20-side-keys.kl).
 key 158   BACK              WAKE
