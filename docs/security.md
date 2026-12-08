@@ -107,8 +107,10 @@ watchdog. `tools/release/assemble.py` refuses that, the USB shell switch, `logkm
 - The card's first partition is writable from BB10 apps and from Android.
 - KeyMint and Gatekeeper are the AOSP software implementations. Keys and the lock-screen
   credential verifier are not protected by hardware.
-- In `dev` images a device overlay disables the lock screen for users who have not set a screen
-  lock. `standard` images keep the stock lock screen (not verified on a phone).
+- In `dev` images the lock screen is off after a fresh installation
+  (`ro.lockscreen.disable.default`); the user can choose Swipe, PIN, password or pattern in
+  Settings. `standard` images keep the stock lock screen (not verified on a phone). See
+  [hardware/lock-screen.md](hardware/lock-screen.md).
 
 ### The key-mapping app and its root helper
 
