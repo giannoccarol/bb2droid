@@ -2,10 +2,10 @@ bus,addr_7bit,device,irq,other_pins,supply,note
 2,0x3b,CrucialTec optical trackpad,SoC GPIO 7,"reset SoC GPIO 18, shutdown SoC GPIO 11",,
 3,0x36,Maxim MAX17047/MAX17050 fuel gauge,,,,
 4,,camera sensors (S5K3H7 or OV8835; A2030),,"power enable SoC GPIO 78, 1.8 V enable SoC GPIO 22","L16 2.825 V, L12 1.25 V",addresses not known
-8,,Broadcom BCM20795 NFC controller,SoC GPIO 106,"reset SoC GPIO 72, wake SoC GPIO 68",LVS4,address not known
+8,0x76,Broadcom BCM20795 NFC controller,SoC GPIO 106,"reset SoC GPIO 72, wake SoC GPIO 68",LVS4,"address from BB10's board info, not seen answering; part inferred (usual Broadcom address, BB10 driver nfca3_nfa.so), not confirmed on the phone"
 9,0x31,TI LM3585 LCD bias and backlight driver,,power enable PMIC GPIO 22,,
 9,,headset interface IC,SoC GPIO 43 (assumed),reset SoC GPIO 2,L9 3.0 V,address probably 0x40 (not confirmed on the phone)
-10,,Analogix ANX7808 SlimPort transmitter,SoC GPIO 23,"power down SoC GPIO 107, reset SoC GPIO 39, cable detect SoC GPIO 24",,"board revision 5 and later; address not confirmed (the chip usually answers at 0x39, 0x3d, 0x3f, 0x40)"
+10,0x39,Analogix ANX7808 SlimPort transmitter,SoC GPIO 23,"power down SoC GPIO 107, reset SoC GPIO 39, cable detect SoC GPIO 24",,"board revision 5 and later; BB10's board info declares 0x38, 0x39, 0x3d, 0x3f and 0x40 (one per port of the chip; the Linux driver addresses it as 0x39 and has 0x3c where BB10 has 0x38); not seen answering, the chip is powered down without a cable"
 11,0x67,Synaptics S2716 touch controller,SoC GPIO 67,reset SoC GPIO 89,"L8 2.85 V, LVS2",
 12,0x1d,ST LIS3DSH accelerometer,SoC GPIO 10,,"L11 2.85 V, LVS5",
 12,0x69,InvenSense MPU-3050 gyroscope,SoC GPIO 69,,"L11, LVS5",one of the two gyroscopes is fitted
