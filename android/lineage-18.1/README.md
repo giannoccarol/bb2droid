@@ -70,6 +70,19 @@ Android 11 tree builds the system image at 1.2 GiB and vendor at 128 MiB for bot
 (12L: 3 GiB and 256 MiB), so the eMMC files take less of BB10's space. The ramdisk is the same for both storages; `android/ramdisk/mk-q20-ramdisk.py
 --emmc-init --emmc-map` adds the eMMC first step and the map to it.
 
+For sound (`dev` only, not run on a phone with this tree yet) add `Q20_AUDIO_HAL=caf` to the
+`export`: the vendor image then carries Qualcomm's CAF audio HAL with the speaker and handset
+microphone configuration of `devices/classic/android-11/device/audio/` (copies of upstream's 12L
+files). Apply the Android 11 patch series first, which adds the HAL's voice-call switch:
+
+```sh
+android/lineage-18.1/run.sh 'BB2DROID_PATCH_SERIES=/bb2droid/android/lineage-18.1/series.txt /bb2droid/android/patches/apply-patches.sh /lineage'
+```
+
+Such an image needs a test kernel with the audio patches and the speaker words on the command
+line; [docs/hardware/audio.md](../../docs/hardware/audio.md) says which. Without them keep the
+default stub HAL (`Q20_AUDIO_HAL` unset or `stub`), which the `standard` flavour always uses.
+
 The images are in `$BB2DROID_LOS18_TREE/out/target/product/classic/`. The boot bundle and the
 release are made from them as for 19.1 (`android/ramdisk`, `bb10/loader/make-boot-bundle.sh`,
 `tools/release`).

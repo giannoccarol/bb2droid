@@ -112,6 +112,7 @@ host-tests)
     step "android host tests" android/hosttest/run.sh
     step "emmc-init map reader host test" sh android/emmc-init/hosttest/run.sh
     step "sensors HAL host test" devices/classic/android/device/sensors/hosttest/run.sh
+    step "Android 11 audio HAL configuration host test" sh devices/classic/android-11/device/audio/hosttest/run.sh
     step "perf host test" python3 -I tools/perf/hosttest/test_perf.py
     step "installer host test" installer/hosttest/run.sh
     step "desktop installer host test" installer/gui/hosttest/run.sh

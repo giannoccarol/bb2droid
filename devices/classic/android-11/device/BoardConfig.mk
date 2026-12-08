@@ -263,11 +263,27 @@ TARGET_VENDOR_PROP += $(DEVICE_PATH)/gfx-60hz.prop
 endif
 
 # ---------------------------------------------------------------------------
-# Audio (a stub until the CAF HAL works; see Q20_AUDIO_HAL in device.mk)
+# Audio (Q20_AUDIO_HAL in device.mk: the stub by default, the CAF HAL when a dev build asks for it)
 # ---------------------------------------------------------------------------
 BOARD_USES_ALSA_AUDIO := true
 USE_XML_AUDIO_POLICY_CONF := 1
-# [flo][blue]: AUDIO_USE_LL_AS_PRIMARY_OUTPUT := true, USE_CUSTOM_AUDIO_POLICY := 1. Decide when the CAF HAL is enabled.
+# CAF HAL (hardware/qcom-caf/msm8960/audio/hal, platform msm8960). Its primary output is the
+# deep-buffer use case on PCM device 0, the card's only front end (MultiMedia1), at 48 kHz; its
+# primary input the audio-record use case on the capture side of the same PCM device.
+# - AUDIO_USE_LL_AS_PRIMARY_OUTPUT, which [flo] sets, stays off: the low-latency use case is PCM
+#   device 15, which this card does not have. USE_CUSTOM_AUDIO_POLICY ([flo][blue]) is the old
+#   policy library; the XML policy above replaces it.
+# - No AUDIO_FEATURE_ENABLED_* switch is set, so the HAL is built without compress or PCM offload,
+#   compress VoIP, FM, HFP, multiple voice calls, in-call music, USB, SSR, speaker protection,
+#   listen, ANC, fluence, AFE proxy, codec calibration (HWDEP_CAL) and compress capture; DOLBY_*,
+#   BOARD_HAVE_*_CSDCLIENT and BOARD_USES_LEGACY_ALSA_AUDIO are not set either.
+# - The HAL links no proprietary library. It loads libacdbloader.so and, for an external modem,
+#   libcsd-client.so with dlopen; neither is shipped, and it starts without them.
+# - Voice calls: the base HAL has no switch for them. This one comes from the patch
+#   hardware_qcom-caf_msm8960_audio-q20-voice-call-switch.patch of android/lineage-18.1/series.txt:
+#   no voice call is started, the CSD client is never loaded, no voice mixer control is written.
+#   Without the patch the variable has no effect, so apply the series before a caf build.
+AUDIO_FEATURE_DISABLED_VOICE_CALL := true
 
 # ---------------------------------------------------------------------------
 # Wi-Fi: BCM4334, bcmdhd (SDIO, SDCC4). Settings follow [klte] (BCM4354 bcmdhd) and [d2] (BCM4334 bcmdhd, cm-14.1)
