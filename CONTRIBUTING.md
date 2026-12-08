@@ -65,6 +65,7 @@ python3 -I tools/register-dump/regdump-compare.py --selftest
 sh tools/register-dump/host-test.sh                 # also needs ksh
 sh tools/audio-probe/hosttest/run.sh                # the audio probe scripts; also needs ksh
 sh tools/modem-probe/hosttest/run.sh                # also needs ksh and dash; about two minutes
+sh tools/charge-probe/hosttest/run.sh               # the charge probe scripts
 python3 artwork/boot-picture/host-draw-test.py
 bb10/autostart-hook/hosttest/run.sh                 # the autostart hook's boot-loop failsafe
 android/hosttest/run.sh                             # flavour definition, flavour.py, ramdisk tool,
