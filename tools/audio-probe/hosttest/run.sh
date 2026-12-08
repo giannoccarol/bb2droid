@@ -17,7 +17,8 @@
 #   3. linux-audio-state.sh, a copy with only its device paths changed, with fake devmem, dmesg
 #      and i2cget: clock on (the manager is read and decoded), clock off (the manager must not be
 #      read), no devmem, no i2cget.
-#   4. bb10-amp-finder.sh and amp-finder-diff.py: amp-finder-test.sh, read in at the end.
+#   4. linux-headset-state.sh: headset-test.sh, read in after the Linux script.
+#   5. bb10-amp-finder.sh and amp-finder-diff.py: amp-finder-test.sh, read in at the end.
 # Output goes to tools/audio-probe/out/work/hosttest/. Limit: the host's shells and awk are not
 # the phone's QNX sh and awk or the test kernel's busybox. BB2DROID_AUDIO_SH names the shell
 # that runs the Linux script (default sh), for example a busybox: see ../README.md.
@@ -265,7 +266,11 @@ runl "$W/map-on.txt" "$W/l-noi2c.acc" "$W/l-noi2c.out" "$L/bin:$L/nobin"
 check "linux: without i2cget says so" "has '$W/l-noi2c.out' 'headset_chip not read: no i2cget in this shell'"
 mv "$L/i2cget.off" "$L/bin/i2cget"
 
-# ---------- 4. amplifier finder and its diff (amp-finder-test.sh, read in with these counters) ----------
+# ---------- 4. headset chip script (headset-test.sh, read in with these counters) ----------
+HEADSET_TEST_SOURCED=1
+. "$HERE/headset-test.sh"
+
+# ---------- 5. amplifier finder and its diff (amp-finder-test.sh, read in with these counters) ----------
 AMPFIND_TEST_SOURCED=1
 . "$HERE/amp-finder-test.sh"
 

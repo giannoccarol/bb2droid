@@ -21,6 +21,10 @@
 // The program refuses tones louder than -6 dBFS, longer than 3 s, or outside 20..8000 Hz.
 
 #ifdef AUDIO_TONE_HOST
+// glibc hides clock_gettime, nanosleep and O_CLOEXEC under -std=c11 unless POSIX is asked for.
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
