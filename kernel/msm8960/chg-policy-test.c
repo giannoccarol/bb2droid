@@ -357,6 +357,66 @@ static void test_eoc(void)
     ok(!out.stop && out.mv == 4000, "warm: resumes at 4000 mV below 3940 mV");
 }
 
+/* q20c_pol_tighter_of(): a simulated temperature can only stop or lower, never allow more. */
+static void test_tighter(int polls)
+{
+    struct q20c_pol_state st, sim;
+    struct q20c_pol_out real, o2, both;
+    struct q20c_pol_in in;
+    int i, t = 250, ts = 250, bad = 0, used = 0;
+
+    start(&st, 1075, 4350);
+    sim = st;
+    for (i = 0; i < polls; i++) {
+        t += pick(-30, 30);
+        ts = pick(0, 9) ? ts + pick(-30, 30) : pick(-200, 800);
+        if (t < -100 || t > 650)
+            t = 250;
+        in = good_in(t, pick(3400, 4400), pick(-300, 1100));
+        in.gauge_ok = pick(0, 49) != 0;
+        q20c_pol_decide(&in, &st, &real);
+        in.temp_dc = ts;
+        q20c_pol_decide(&in, &sim, &o2);
+        both = real;
+        q20c_pol_tighter_of(&both, &o2);
+        if ((real.stop || o2.stop) != both.stop)
+            bad++;
+        if (!both.stop) {
+            used++;
+            if (both.ma > real.ma || both.ma > o2.ma || both.mv > real.mv || both.mv > o2.mv ||
+                both.ma != q20c_pol_ibat_ma((u8)both.ibat_code) || both.mv != q20c_pol_vdd_mv((u8)both.vdd_code) ||
+                !q20c_pol_write_ok(&st, 0x205, 0x3F, (u8)both.ibat_code) ||
+                !q20c_pol_write_ok(&st, 0x220, 0xFF, (u8)both.vdd_code))
+                bad++;
+        }
+    }
+    ok(used > 0 && !bad, "simulated temperature: the tighter of the two decisions, never looser than either, always through the gate");
+    start(&st, 1075, 4350);
+    sim = st;
+    in = good_in(300, 3800, 600);
+    q20c_pol_decide(&in, &st, &real);
+    in.temp_dc = 550;
+    q20c_pol_decide(&in, &sim, &o2);
+    q20c_pol_tighter_of(&real, &o2);
+    ok(real.stop && band_name_is(&sim, "hot"), "simulated 55 C with a real 30 C: stop");
+    start(&st, 1075, 4350);
+    sim = st;
+    in = good_in(300, 3800, 600);
+    q20c_pol_decide(&in, &st, &real);
+    in.temp_dc = 450;
+    q20c_pol_decide(&in, &sim, &o2);
+    q20c_pol_tighter_of(&real, &o2);
+    ok(!real.stop && real.ma == 425 && real.mv == 4000, "simulated 45 C with a real 30 C: 425 mA / 4000 mV");
+    start(&st, 1075, 4350);
+    sim = st;
+    in = good_in(450, 3800, 400);
+    q20c_pol_decide(&in, &st, &real);
+    in.temp_dc = 300;
+    q20c_pol_decide(&in, &sim, &o2);
+    q20c_pol_tighter_of(&real, &o2);
+    ok(!real.stop && real.ma == 425 && real.mv == 4000, "simulated 30 C with a real 45 C: still 425 mA / 4000 mV");
+}
+
 /* Made-up polls: random inputs, failures and ceilings, against the properties of the mode. */
 static void test_random(int polls)
 {
@@ -445,6 +505,7 @@ int main(int argc, char **argv)
     test_bands();
     test_failsafe();
     test_eoc();
+    test_tighter(tab(argc, argv, "polls") / 3);
     test_random(tab(argc, argv, "polls"));
     printf("SUMMARY %d %d\n", count, failed);
     return failed ? 1 : 0;

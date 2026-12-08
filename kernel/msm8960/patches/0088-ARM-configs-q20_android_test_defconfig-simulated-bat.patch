@@ -1,0 +1,21 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <>
+Date: Tue, 8 Dec 2026 19:44:30 +0100
+Subject: [PATCH] ARM: configs: q20_android_test_defconfig: simulated battery
+ temperature
+
+CONFIG_Q20_CHG_SIM in the test configuration only.  It does nothing
+unless q20_chg=limit runs and chg_sim= is written to /proc/q20_batt.
+---
+ arch/arm/configs/q20_android_test_defconfig | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/arch/arm/configs/q20_android_test_defconfig b/arch/arm/configs/q20_android_test_defconfig
+index 82bc7a9c..2d01bf91 100644
+--- a/arch/arm/configs/q20_android_test_defconfig
++++ b/arch/arm/configs/q20_android_test_defconfig
+@@ -448,3 +448,4 @@ CONFIG_WCD9310_CODEC=y
+ CONFIG_Q20_AUDIO_PROBE=y
+ CONFIG_Q20_AUDIO_PLAY=y
+ CONFIG_SND_SOC_Q20_CLASSIC=y
++CONFIG_Q20_CHG_SIM=y

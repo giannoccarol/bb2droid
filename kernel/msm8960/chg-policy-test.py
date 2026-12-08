@@ -20,9 +20,11 @@ patch series, see series_files.py), is compiled as it is with the host's cc
   6. Stops    every failed read, a hot SoC, CHGFAIL, a foreign battery and a cell above 4360 mV stop
               charging; end of charge and resume
   7. Random   made-up polls: charging is never allowed above the ceiling, the table or the band of
-              the temperature, never outside 6-53 C, never after a failed read
+              the temperature, never outside 6-53 C, never after a failed read; with a simulated
+              temperature (patch 0087) the result is never looser than the real decision
   8. Source   board-q20-batt.c uses the header for limit, routes its writes through the gate, keeps
-              q20_chg=leave the default and never clears a stop it did not set
+              q20_chg=leave the default, never clears a stop it did not set or a chg=stop, and
+              combines a simulated temperature with q20c_pol_tighter_of() only
 
 What it cannot show: that the registers behave on the PM8922 as pm8921-charger.c says, that the
 thermistor reading is right, or anything else about the phone.
@@ -142,6 +144,17 @@ def source_checks():
     chk = body(drv, 'q20c_check')
     ok('q20c_pol_init(&q20l, Q20P_R(0x205), Q20P_R(0x220),' in chk and 'Q20C_LIMIT && !q20b_rt' in chk,
        'q20c_check: the ceiling from the registers as found; limit refused without rt')
+    ok(re.search(r'if \(!q20c\.dis_by_us \|\| q20c\.held\)\s*return;', start) is not None,
+       'q20c_start: never clears a stop after chg=stop')
+    ok(re.search(r'#ifdef CONFIG_Q20_CHG_SIM\n\tif \(q20l_sim_on\) \{.*?q20c_pol_decide\(&in, &q20l_sim, &o2\);.*?'
+                 r'q20c_pol_tighter_of\(&out, &o2\);.*?#endif', st, re.S) is not None
+       and st.count('out = ') == 0 and st.count('out.') == st.count('out.stop') + st.count('out.why') + st.count('out.ibat_code')
+       + st.count('out.vdd_code'),
+       'q20c_limit_step: a simulated temperature only through q20c_pol_tighter_of(), and nothing else changes the decision')
+    pw = body(drv, 'q20b_proc_write')
+    ok(re.search(r'"chg_sim=", 8\)\) \{\s*int dc;\s*mutex_lock\(&q20b_lock\);\s*if \(q20c_mode != Q20C_LIMIT \|\| q20c\.refused\) \{', pw)
+       is not None and re.search(r'#ifdef CONFIG_Q20_CHG_SIM\n\t\} else if \(!strncmp\(s, "chg_sim="', pw) is not None,
+       '/proc/q20_batt: chg_sim= only with CONFIG_Q20_CHG_SIM and only while limit runs')
     step = body(drv, 'q20c_step')
     ok(re.search(r'if \(q20c_mode == Q20C_LIMIT && !q20c\.refused\) \{\s*q20c_limit_step\(\);\s*return;', step) is not None,
        'q20c_step: limit goes through q20c_limit_step(); a refused limit falls back to guard')

@@ -39,6 +39,7 @@ configuration adds what helps bring hardware up and must not be in a kernel for 
 | `CONFIG_SECURITY_DMESG_RESTRICT` | on | off |
 | `CONFIG_Q20_AUDIO_PROBE` (with `CONFIG_SLIMBUS`, `CONFIG_SLIMBUS_MSM_CTRL`, `CONFIG_WCD9310_CODEC`) | off | finding the WCD9310 codec over SLIMbus, see below |
 | `CONFIG_Q20_AUDIO_PLAY` (with `CONFIG_SND_SOC`, `CONFIG_SND_SOC_Q20_CLASSIC`) | off | speaker playback through the audio DSP BB10 left running, see below |
+| `CONFIG_Q20_CHG_SIM` | off | `chg_sim=<C x10>` in `/proc/q20_batt`: `q20_chg=limit` also decides with that battery temperature and applies the tighter of the two decisions, see "Charge control" below |
 | `CONFIG_BCMDHD_FW_PATH`, `CONFIG_BCMDHD_NVRAM_PATH` | `/mnt/vendor/q20-firmware/…`: the tmpfs Android fills at boot with the checked Wi-Fi files from the card's firmware area | `/vendor/etc/wifi/…`, where the Wi-Fi diagnostics ramdisk (`tools/wifi-diagnostics`) puts them |
 
 ### Finding the audio codec (test configuration)
@@ -98,7 +99,11 @@ so the charger keeps running on what BB10 left.
 Every mode other than `leave` needs `q20_batt=on,...,adc` (the battery thermistor), `stock` and
 `limit` also `rt`; `make-atags.py` refuses a command line without them. Writing `chg=stop` to
 `/proc/q20_batt` (patch 0086) stops charging at once and keeps it stopped until the next boot;
-it is refused when `q20_chg` was `leave` at boot.
+it is refused when `q20_chg` was `leave` at boot. In the test configuration
+(`CONFIG_Q20_CHG_SIM`, patches 0087 and 0088) writing `chg_sim=<C x10>` there makes `limit`
+decide a second time with that battery temperature and apply the tighter of the two decisions,
+so the bands and the stops at 6 and 53 C can be tried without heating or cooling the cell;
+`chg_sim=off` ends it. Android and the thermal shutdown keep the real reading.
 
 A defconfig of the base tree (for example `blue_mint_defconfig`) builds the
 unpatched base commit, which is useful for checking the toolchain.
