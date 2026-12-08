@@ -191,6 +191,10 @@ upstream found PM GPIO 18 and confirmed it on a phone.
    recording and play it back. Success: the tone is heard, the recording plays back recognisably,
    and `logcat -d | grep -i audio_hw` shows no `Could not find PCM device id` or `pcm_open failed`.
    Also check `logcat -d | grep -iE 'voice|csd'` shows no voice call started.
+   Result on 2026-12-08 (Classic SQC100-1, BB10 10.3.3.3216, Android 11 from the internal
+   storage): the speaker played ringtones and media, and the five-second recording played back
+   recognisably. Decoded sound needed `debug.stagefright.c2-poolmask` in `vendor.prop` first: the
+   Codec2 decoders could not allocate their buffers from the 3.4 kernel's ION.
 5. Earpiece (guess, test shell, phone away from the ear first): set
    `audio-tone ctl set 'RX5 MIX1 INP1' ZERO` (speaker path off), then
    `audio-tone ctl set 'SLIMBUS_0_RX Audio Mixer MultiMedia1' 1`,

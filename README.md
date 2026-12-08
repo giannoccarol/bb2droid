@@ -50,7 +50,7 @@ for 12L/card [docs/status.md](docs/status.md).
 | Lock screen | working | 11/eMMC, 12L/card | Swipe lock tried with Android 11. PIN and password observed on 12L ([#45](https://github.com/meowingwhitey/bb2droid/issues/45)) |
 | Suspend | not working | 12L/card | The kernel is held awake. The power key turns the screen off only ([#23](https://github.com/meowingwhitey/bb2droid/issues/23)) |
 | Speaker | working | 11/eMMC | Ringtones and media heard from the speaker, with the test kernel `q20_android_test_defconfig` (upstream's audio patches 0099-0113 and the capture fix 0114) and the CAF audio HAL of a `dev` build. The release kernel has no sound card yet ([#40](https://github.com/meowingwhitey/bb2droid/issues/40)) |
-| Microphone | untested | 11/eMMC | The capture path is in the same test kernel and HAL; not yet tried through Android ([#41](https://github.com/meowingwhitey/bb2droid/issues/41)) |
+| Microphone | working | 11/eMMC | A five-second recording in the Q20 Hardware Test app played back recognisably, with the same test kernel and HAL ([#41](https://github.com/meowingwhitey/bb2droid/issues/41)) |
 | Earpiece, headset | not working | 11/eMMC, 12L/card | No path for the earpiece yet; the headset chip is only read ([docs/hardware/audio.md](docs/hardware/audio.md)) |
 | Calls, SMS, mobile data | not working | 12L/card | BB10 starts the modem and it keeps running after the handoff, but Linux does not talk to it. No telephony in the build ([#42](https://github.com/meowingwhitey/bb2droid/issues/42)) |
 | GPS | not working | 12L/card | Depends on the modem ([#42](https://github.com/meowingwhitey/bb2droid/issues/42)) |
