@@ -44,4 +44,4 @@ Run on a phone (2026-12-08, Classic SQC100-1, test kernel with `q20_emmc=rw`): t
 three images in `/var/bb2droid/emmc` (69 extents) was accepted, the 53 userdata extents went
 into the allow table and the table was sealed; dm-0 and dm-1 were mounted read-only as `/system`
 and `/vendor`, and Android formatted dm-2 as ext4 and mounted it as `/data`. The ACM root shell
-of the `dev` flavour showed 16 s after the handoff.
+of the `dev` flavour showed 16 s after the handoff, and Android 11 reached the launcher.

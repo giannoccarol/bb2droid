@@ -23,6 +23,12 @@ are in UTC.
   (`login_user`, `root_helper` in the file `config`), for phones rooted with Development Mode and
   a helper such as `/base/bin/__root` instead of a root SSH key. `status` has run on a phone
   this way; an installation has not.
+- Fork: Android 11 (LineageOS 18.1) started from the internal storage, to the launcher:
+  `android/emmc-init` (a first step in the ramdisk that checks the map, seals the kernel's allow
+  table and builds the device-mapper devices) and the device tree's `Q20_STORAGE=emmc`. Not yet
+  part of the installer or the boot chooser.
+- Fork: `tools/host-run/handoff.sh` stops before the handoff when the screen is off, because the
+  kernel then finds no panel and Android's graphics restart in a loop.
 - Fork: the eMMC on SDCC1 behind a write fence in the test kernel (patches 0081, 0082,
   `q20_emmc=on|rw`, `/proc/q20_emmc`). Run on a phone: reads, refusals, and a write inside the
   sealed allow table read back from BB10.

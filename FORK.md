@@ -13,10 +13,10 @@ not replace it; the credits in [README.md](README.md) are theirs and stay as the
 
 | Goal | Why | State |
 |---|---|---|
-| **Installation on the internal storage (eMMC)**, no microSD card needed | A Classic without a card, faster storage than the card written through the phone, and a phone that keeps everything in one place | Designed: [docs/emmc-install.md](docs/emmc-install.md). Step 1, [bb10/emmc-map](bb10/emmc-map/README.md), has run on a phone: the map of a test file in `/var` is verified and stays the same after a restart, and the files are stored unencrypted, so Linux can read them as plain sectors |
+| **Installation on the internal storage (eMMC)**, no microSD card needed | A Classic without a card, faster storage than the card written through the phone, and a phone that keeps everything in one place | Android 11 has started from the eMMC on a phone, to the launcher; the installer and boot chooser do not do it yet. [docs/emmc-install.md](docs/emmc-install.md) has the design and the state of each step: [bb10/emmc-map](bb10/emmc-map/README.md) maps and proves the image files in `/var` (stored unencrypted), the test kernel reaches the eMMC behind a write fence, and [android/emmc-init](android/emmc-init/README.md) builds the devices Android mounts |
 | **A desktop installer with a BB10-style interface**, for Linux and Windows | One window that walks through the checks, the installation and the removal, for people who do not use a terminal | Built: [installer/gui/README.md](installer/gui/README.md). Runs the installer of upstream unchanged in its steps; tested against the installer's fake phone, not yet with a phone |
 | **A second way into the phone**: Development Mode and a root helper | Phones rooted with a helper such as `/base/bin/__root` and no root SSH key | In the installer's transport (`login_user`, `root_helper`) and in `tools/host-run/devmode-root.py`. On a phone: `bb2droid status`, and a whole handoff driven from Linux (below). An installation has not run this way yet |
-| **Android 11 (LineageOS 18.1)** in place of Android 12L | Lighter on 2 GB of RAM and an Adreno 225, and Android 11 does not need the eBPF support that 12L needs on a 3.4 kernel; the kernel base was made for LineageOS 18.1 in the first place | Built: [android/lineage-18.1/README.md](android/lineage-18.1/README.md), device tree in `devices/classic/android-11/device`. System, vendor and ramdisk images of LineageOS 18.1 build; not yet started on a phone. The kernel and everything on the BB10 side stay shared with upstream |
+| **Android 11 (LineageOS 18.1)** in place of Android 12L | Lighter on 2 GB of RAM and an Adreno 225, and Android 11 does not need the eBPF support that 12L needs on a 3.4 kernel; the kernel base was made for LineageOS 18.1 in the first place | Started on a phone: [android/lineage-18.1/README.md](android/lineage-18.1/README.md), device tree in `devices/classic/android-11/device`. System, vendor and ramdisk images of LineageOS 18.1 build, and started from the eMMC they boot to the launcher (`sys.boot_completed=1`) about 2.5 minutes after the handoff on the first boot. The kernel and everything on the BB10 side stay shared with upstream |
 
 ## Run on a phone in this fork
 
@@ -32,6 +32,11 @@ root helper `/base/bin/__root`, reached through Development Mode from a Linux co
 - The fork's eMMC kernel (patches 0081, 0082): Linux read the eMMC, the write fence refused every
   write outside a sealed allow table and every switch to RPMB, and 16 MiB written by Linux inside
   the table were read back by BB10 through its own file system, with the file's map unchanged.
+- Android 11 from the eMMC (2026-12-08): system, vendor and a 6.5 GiB userdata as files in `/var`,
+  their map in the ramdisk, the test kernel with `q20_emmc=rw` and `tools/host-run/handoff.sh`.
+  The map was accepted, `/system` and `/vendor` mounted read-only, `/data` formatted by Android, and
+  the phone reached the launcher with the Adreno driver; the USB serial shell stayed up. It needs
+  the screen lit at the handoff (see docs/emmc-install.md).
 - A handoff with upstream's loader, payload and the `q20_android_test_defconfig` kernel
   (`tools/host-run/handoff.sh`, `development.json`): loader self-tests and the dry run passed; Linux
   started both cores, took over the PMIC watchdog and the TrustZone watchdog (first pet 28 s after

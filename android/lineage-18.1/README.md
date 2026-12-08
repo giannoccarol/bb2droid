@@ -8,11 +8,12 @@ lighter on 2 GB of RAM and an Adreno 225, and it needs neither the LineageOS-UL 
 work-arounds that 12L needs on a 3.4 kernel. The kernel (`kernel/msm8960`), the BB10 side, the boot
 configurations and the installer are the same as upstream's.
 
-> **Started on a phone, not yet to the home screen.** On 2026-12-08 `m systemimage vendorimage
-> ramdisk` built LineageOS 18.1 (`lineage_classic-userdebug`, `dev` flavour, the Adreno driver
-> included) in about 1.5 hours on 22 cores; the system image holds 938 MB of files, vendor 37 MB.
-> Started from the internal storage the same day, it mounted its partitions, drew the boot
-> animation with the Adreno driver and reached zygote's Java start.
+> **Started on a phone, to the launcher.** On 2026-12-08 `m systemimage vendorimage ramdisk`
+> built LineageOS 18.1 (`lineage_classic-userdebug`, `dev` flavour, the Adreno driver included)
+> in about 1.5 hours on 22 cores; the system image holds 938 MB of files, vendor 37 MB. Started
+> from the internal storage the same day with the test kernel, it reached `sys.boot_completed=1`
+> and the launcher about 2.5 minutes after the handoff on the first boot. The microSD path has not been tried
+> with this build.
 
 | What | Where |
 |---|---|

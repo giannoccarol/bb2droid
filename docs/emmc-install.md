@@ -4,8 +4,8 @@
 # Installation on the internal storage (eMMC)
 
 A fork-only feature (see [FORK.md](../FORK.md)): Android runs from the Classic's internal
-eMMC instead of a microSD card. The parts up to Android's own init have run on a phone (see
-"Order of work"). This page is the design, the order in which it is built and tested, and the
+eMMC instead of a microSD card. Android 11 has started this way on a phone, to the launcher;
+the installer and boot chooser steps are still to do (see "Order of work"). This page is the design, the order in which it is built and tested, and the
 risks.
 
 ## Constraints
@@ -124,7 +124,7 @@ gets its space back.
 | 2. Kernel: SDCC1 registered behind the fence, reading user0 | yes | done in the test configuration (patches 0081, 0082, `q20_emmc=on|rw`): the whole user area reads as mmcblk0, a test file's sectors read back equal to the file |
 | 3. Kernel: write fence | yes (on the phone) | done, run on a phone: writes refused before the table is sealed and outside it, RPMB unreachable, 16 MiB written inside a sealed entry and read back from BB10 through its file system; the map unchanged |
 | 4. Ramdisk first step: map, allow table, dm-linear devices | no (host test), yes | done, run on a phone ([android/emmc-init](../android/emmc-init/README.md)): the map of the three images accepted, the userdata extents sealed into the table, dm-0, dm-1 and dm-2 created |
-| 5. Android flavour `emmc`: fstab on the device-mapper devices | build only | done for Android 11 (`Q20_STORAGE=emmc`), run on a phone: `/system` and `/vendor` mounted read-only, `/data` formatted by Android and mounted; the boot animation drawn by the Adreno driver |
+| 5. Android flavour `emmc`: fstab on the device-mapper devices | build only | done for Android 11 (`Q20_STORAGE=emmc`), run on a phone: `/system` and `/vendor` mounted read-only, `/data` formatted by Android and mounted; the launcher reached (`sys.boot_completed=1`) with the Adreno driver |
 | 6. Installer and boot chooser: create files, copy images, map, re-check at each launch | yes | to do |
 
 Steps 1 and 2 only read the eMMC. The first write happens in step 3, and only to the files
