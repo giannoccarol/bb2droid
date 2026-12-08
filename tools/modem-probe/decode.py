@@ -5,11 +5,15 @@
 
     <modem-probe.sh output> | python3 -I tools/modem-probe/decode.py [--label NAME] [-o FILE.json]
     python3 -I tools/modem-probe/decode.py compare [--baseline FILE.json] FILE.json [FILE.json ...]
+    python3 -I tools/modem-probe/decode.py inventory [-o FILE.json] FILE.json [FILE.json ...]
 
 The first form reads one or more snapshots (MODEMPROBE begin ... end) from standard input and
 prints each one as a table as soon as its end line arrives. With -o it also keeps the decoded
 snapshots in FILE.json, rewritten after each one. The second form reads such files and prints a
-verdict: is the modem alive, crashed, stopped or silent after the handoff.
+verdict: is the modem alive, crashed, stopped or silent after the handoff. The third form reads
+such files (BB10 snapshots first, then those after the handoff) and prints an inventory of all
+shared-memory channels, on every edge: what each one is for, which side used it when, which ones QNX left open,
+and what message framing the modem's unread packets have (docs/hardware/telephony.md).
 
 What is printed is an allow-list of structure fields of the msm-3.4 kernel (file names below are
 in arch/arm/mach-msm of that tree), and nothing else:
@@ -23,6 +27,12 @@ in arch/arm/mach-msm of that tree), and nothing else:
     failure reasons are empty, and of a reason only a leading "<file>.<c|h|...>:<line>"
   - smem log (smem_log.c): index, number of entries, and of the newest four entries the
     processor, the event number and the time tick; never the data words
+  - only for a snapshot taken with --headers: of the bytes the modem wrote into an applications-
+    modem channel and nobody read, the framing of the first four packets (SMD packet length;
+    QMUX interface type, service, client, message type and identifier; IPC router version,
+    message type, node numbers, QMI message type and identifier, the service and instance of a
+    server announcement), and of a stream channel only whether the bytes are text and which AT
+    result codes from a fixed list start its lines. Never a payload, a port number or free text
   - the modem's clock and reset words in the clock controller (pil-q6v4.c, devices-8960.c), the
     modem's interrupt lines in the interrupt distributor (irqs-8960.h), the SFPB mutex owners
     (remote_spinlock.c)
@@ -100,6 +110,55 @@ CHANNEL_NAMES = frozenset([
 ])
 DATA_CHANNEL = re.compile(r'DATA(?:[0-9]|[1-3][0-9]|40)(?:_CNTL)?')
 
+# What a channel of that name is for in the msm-3.4 tree (the driver that opens it). A name says
+# what the channel is on a Qualcomm Linux system; on this phone BB10 opened the channels, so a
+# role is a hint, not a proof.
+ROLES = [
+    # BB10 opens DATA5_CNTL-DATA9_CNTL and DATA12_CNTL-DATA16_CNTL as QMUX links (upstream ce4a40c).
+    (re.compile(r'DATA[0-9]+_CNTL'), 'qmi-control', 'QMI control link: QMUX over SMD (smd_pkt.c /dev/smdcntlN)'),
+    (re.compile(r'DATA(?:1|11|21)'), 'tty', 'serial-style data port (smd_tty.c)'),
+    (re.compile(r'DATA[0-9]+'), 'data', 'packet data over SMD (msm_rmnet.c rmnet)'),
+    (re.compile(r'DS'), 'at', 'AT command and data service port (smd_tty.c /dev/smd0)'),
+    (re.compile(r'IPCRTR'), 'ipc-router', 'IPC router link: QMI services over IPC router (ipc_router_smd_xprt.c)'),
+    (re.compile(r'RPCRPY_CNTL|RPCCALL(?:_QDSP)?|DAL00'), 'rpc', 'ONC RPC or DAL router of older Qualcomm stacks'),
+    (re.compile(r'DIAG(?:_2|_CNTL)?'), 'diag', 'diagnostics; can read and write NV items: never to be used'),
+    (re.compile(r'GPSNMEA'), 'gps', 'GPS NMEA sentences (smd_nmea.c)'),
+    (re.compile(r'sys_mon'), 'sysmon', 'subsystem monitor: shutdown and restart notices (sysmon.c)'),
+    (re.compile(r'apr_audio_svc|apr_apps2'), 'audio', 'APR to the audio DSP (qdsp6v2)'),
+    (re.compile(r'apr_voice_svc'), 'voice', 'APR voice services (qdsp6v2)'),
+    (re.compile(r'rpm_requests'), 'rpm', 'RPM requests (rpm-smd.c)'),
+    (re.compile(r'LOOPBACK|local_loopback'), 'loopback', 'loopback test'),
+    (re.compile(r'CXM_QMI_PORT_8064'), 'coex', 'coexistence QMI port'),
+    (re.compile(r'APPS_.*|WCNSS_CTRL|WLAN_CTRL'), 'wcnss', 'WCNSS link (the Classic has no WCNSS radio)'),
+    (re.compile(r'SENSOR'), 'sensors', 'sensors DSP'),
+    (re.compile(r'MBALBRIDGE|CONTROL'), 'other', 'other'),
+]
+PEEK_EDGES = {0, 10}                     # apps-modem and apps-modem firmware core
+PEEK_PACKETS = 4                         # packets walked per channel
+PEEK_WINDOW = 80                         # bytes read at the start of each packet
+PEEK_STREAM = 64                         # bytes read of a stream channel
+PEEK_CHANNELS = 16                       # channels walked per snapshot
+SMD_HEADER = 20                          # smd.c SMD_HEADER_SIZE: length word and four zero words
+# Service numbers of QMI (libqmi's qmi-enums.h, QmiService), the same in QMUX and IPC router.
+QMI_SERVICES = {
+    0x00: 'CTL', 0x01: 'WDS', 0x02: 'DMS', 0x03: 'NAS', 0x04: 'QOS', 0x05: 'WMS', 0x06: 'PDS',
+    0x07: 'AUTH', 0x08: 'AT', 0x09: 'VOICE', 0x0A: 'CAT2', 0x0B: 'UIM', 0x0C: 'PBM', 0x0D: 'QCHAT',
+    0x0E: 'RMTFS', 0x0F: 'TEST', 0x10: 'LOC', 0x11: 'SAR', 0x12: 'IMS', 0x13: 'ADC', 0x14: 'CSD',
+    0x15: 'MFS', 0x16: 'TIME', 0x17: 'TS', 0x18: 'TMD', 0x19: 'SAP', 0x1A: 'WDA', 0x1B: 'TSYNC',
+    0x1C: 'RFSA', 0x1D: 'CSVT', 0x1E: 'QCMAP', 0x1F: 'IMSP', 0x20: 'IMSVT', 0x21: 'IMSA',
+    0x22: 'COEX', 0x24: 'PDC', 0x26: 'STX', 0x27: 'BIT', 0x28: 'IMSRTP', 0x29: 'RFRPE', 0x2A: 'DSD',
+    0x2B: 'SSCTL', 0xE0: 'CAT', 0xE1: 'RMS', 0xE2: 'OMA',
+}
+ROUTER_TYPES = {1: 'DATA', 2: 'HELLO', 3: 'BYE', 4: 'NEW_SERVER', 5: 'REMOVE_SERVER',
+                6: 'REMOVE_CLIENT', 7: 'RESUME_TX', 8: 'EXIT', 9: 'PING'}   # ipc_router.h
+QMI_TYPES = {0: 'request', 2: 'response', 4: 'indication'}
+QMI_CTL_TYPES = {0: 'request', 1: 'response', 2: 'indication'}
+# AT result codes and unsolicited result codes whose name alone is shown (3GPP TS 27.007, V.250).
+AT_TOKENS = frozenset(['OK', 'ERROR', 'RING', 'NO CARRIER', 'BUSY', 'NO ANSWER', 'CONNECT',
+                       'NO DIALTONE', '+CREG', '+CGREG', '+CEREG', '+CMTI', '+CMT', '+CDS',
+                       '+CLIP', '+CRING', '+CME ERROR', '+CMS ERROR', '+CSQ', '+COPS', '+CPIN',
+                       '+CUSD', '+CCWA', '+CGEV', '+CIEV'])
+
 # msm_smsm.h, N-way SMSM (CONFIG_MSM_N_WAY_SMSM): entry index -> owner.
 SMSM_ENTRIES = ['apps', 'modem', 'lpass', 'wcnss', 'dsps', 'q6_dem', 'power_master_dem',
                 'time_master_dem']
@@ -137,7 +196,7 @@ SPINLOCK_PID_APPS = 1
 
 ALLOWED_REGISTERS = {a for a, _, _ in MSS_REGISTERS} | {GIC_ISENABLER2, GIC_ISPENDR2, GIC_ICFGR4} \
     | {SFPB_FIRST + 4 * n for n in range(8)}
-META_KEYS = {'version', 'platform', 'reader', 'uptime', 'locks'}
+META_KEYS = {'version', 'platform', 'reader', 'uptime', 'locks', 'headers'}
 LONG_DIGITS = re.compile(r'[0-9]{9,}')
 SOURCE = re.compile(r'\s*([A-Za-z_][A-Za-z0-9_]{0,39}\.(?:c|cc|cpp|h|s|S)):([0-9]{1,6})(?=$|[:\s])')
 
@@ -178,7 +237,7 @@ def parse_meta(fields):
             meta[key] = value
         elif key == 'uptime' and re.fullmatch(r'[0-9]{1,7}(\.[0-9]{1,2})?', value):
             meta[key] = float(value)
-        elif key in ('version', 'locks') and re.fullmatch(r'[0-9]{1,2}', value):
+        elif key in ('version', 'locks', 'headers') and re.fullmatch(r'[0-9]{1,2}', value):
             meta[key] = int(value)
     return meta
 
@@ -351,11 +410,132 @@ def decode_half(words, word_access, fifo):
     return out
 
 
-def decode_channels(view):
+def role_of(name):
+    for pattern, key, _ in ROLES:
+        if name and pattern.fullmatch(name):
+            return key
+    return None
+
+
+def le16(data, at):
+    return data[at] | data[at + 1] << 8
+
+
+def le32(data, at):
+    return data[at] | data[at + 1] << 8 | data[at + 2] << 16 | data[at + 3] << 24
+
+
+def small(value):
+    return value if value < 0x10000 else None
+
+
+def fifo_bytes(view, base, fifo, pos, count):
+    """count bytes of the FIFO half at SMEM offset base from byte pos on, wrapping; None when a
+    word was not read."""
+    out = bytearray()
+    for k in range(pos, pos + count):
+        word = view.smem(base + (k % fifo) - k % 4)
+        if word is None:
+            return None
+        out.append(word >> 8 * (k % 4) & 0xFF)
+    return bytes(out)
+
+
+def qmi_payload(body, size):
+    """The QMI header (qmi_encdec.h struct qmi_header) at the start of an IPC router DATA body."""
+    if len(body) < 7:
+        return None
+    return {'type': QMI_TYPES.get(body[0], 'other'), 'message': '0x%04x' % le16(body, 3),
+            'consistent': le16(body, 5) + 7 == size}
+
+
+def classify_packet(payload, length):
+    """The framing of one packet's first bytes. Only framing fields are kept."""
+    p = payload
+    if len(p) >= 12 and p[0] == 0x01 and le16(p, 1) == length - 1:
+        service, client = p[4], p[5]
+        if service == 0:
+            kind, message, mlen, hdr = QMI_CTL_TYPES.get(p[6] & 0x03, 'other'), le16(p, 8), le16(p, 10), 6
+        elif len(p) >= 13:
+            kind, message, mlen, hdr = QMI_TYPES.get(p[6] & 0x06, 'other'), le16(p, 9), le16(p, 11), 7
+        else:
+            return {'format': 'qmux', 'service': service, 'service_name': QMI_SERVICES.get(service)}
+        return {'format': 'qmux', 'service': service, 'service_name': QMI_SERVICES.get(service),
+                'client': client, 'from_service': bool(p[3] & 0x80), 'type': kind,
+                'message': '0x%04x' % message, 'consistent': 6 + hdr + mlen == length}
+    out = None
+    if len(p) >= 32 and le32(p, 0) == 1 and le32(p, 4) in ROUTER_TYPES:
+        kind, size, hdr = le32(p, 4), le32(p, 20), 32
+        out = {'format': 'router-v1', 'src_node': small(le32(p, 8)), 'dst_node': small(le32(p, 24))}
+    elif len(p) >= 16 and p[0] == 3 and p[1] in ROUTER_TYPES:
+        kind, size, hdr = p[1], le32(p, 4), 16
+        out = {'format': 'router-v2', 'src_node': le16(p, 8), 'dst_node': le16(p, 12)}
+    if out is None:
+        return {'format': 'unknown'}
+    out['type'] = ROUTER_TYPES[kind]
+    out['consistent'] = size + hdr == length
+    body = p[hdr:]
+    if kind == 1:
+        qmi = qmi_payload(body, size)
+        if qmi:
+            out['qmi'] = qmi
+    elif kind in (4, 5) and len(body) >= 12 and le32(body, 0) == kind:
+        service = small(le32(body, 4))
+        out['service'] = service
+        out['service_name'] = QMI_SERVICES.get(service) if service is not None else None
+        out['instance'] = small(le32(body, 8))
+    return out
+
+
+def classify_stream(data):
+    if not data:
+        return {'format': 'empty'}
+    if not all(b in (9, 10, 13) or 32 <= b < 127 for b in data):
+        return {'format': 'binary'}
+    tokens = []
+    for line in data.decode('ascii').replace('\r', '\n').split('\n'):
+        token = line.split(':', 1)[0].strip()
+        if token in AT_TOKENS and token not in tokens:
+            tokens.append(token)
+    return {'format': 'text', 'at_tokens': tokens}
+
+
+def peek_channel(view, base, fifo, tail, unread, packet):
+    """Walks the bytes the modem wrote and nobody read, as modem-probe.sh plans its reads."""
+    out = {'unread': unread, 'kind': 'packet' if packet else 'stream'}
+    if not packet:
+        data = fifo_bytes(view, base, fifo, tail, min(PEEK_STREAM, unread))
+        out.update(classify_stream(data) if data is not None else {'format': 'not read'})
+        return out
+    packets, pos, stop = [], 0, 'end of the unread bytes'
+    while len(packets) < PEEK_PACKETS and pos + SMD_HEADER <= unread:
+        start = (tail + pos) % fifo
+        window = fifo_bytes(view, base, fifo, start, min(PEEK_WINDOW, unread - pos))
+        if window is None:
+            stop = 'not read'
+            break
+        length = le32(window, 0)
+        if length < 1 or SMD_HEADER + length > unread - pos:
+            stop = 'no packet header here (a reader stopped inside a packet, or another framing)'
+            break
+        entry = {'length': length, 'smd_header_zero': window[4:SMD_HEADER] == bytes(SMD_HEADER - 4)}
+        entry.update(classify_packet(window[SMD_HEADER:SMD_HEADER + length], length))
+        packets.append(entry)
+        pos += SMD_HEADER + length
+    else:
+        if len(packets) == PEEK_PACKETS and pos + SMD_HEADER <= unread:
+            stop = 'packet limit'
+    out['packets'] = packets
+    out['stop'] = stop
+    return out
+
+
+def decode_channels(view, headers=False):
     table = view.item(CHANNEL_ALLOC_TBL)
     if table is None:
         return []
     channels = []
+    peeked = 0
     for n in range(min(table[2] // 32, CHANNELS)):
         entry = view.smem_words(table[1] + 32 * n, 8)
         if entry is None:
@@ -389,6 +569,15 @@ def decode_channels(view):
                 dict(owner=local, **decode_half(words[:half_words], word_access, fifo)),
                 dict(owner=remote, **decode_half(words[half_words:], word_access, fifo)),
             ]
+            modem = channel['halves'][1]
+            xfer = ctype >> 8 & 0xF
+            if (headers and edge in PEEK_EDGES and raw_name[0] != 0 and refs != 0 and fifo
+                    and fifo_entry[2] >= 128 and modem['head'] is not None and modem['unread']
+                    and peeked < PEEK_CHANNELS):
+                peeked += 1
+                packet = xfer == 2 or (xfer == 0 and (cid == 1 or cid > 4))   # smd.c smd_is_packet()
+                channel['peek'] = peek_channel(view, fifo_entry[1] + fifo, fifo, modem['tail'],
+                                               modem['unread'], packet)
         channels.append(channel)
     return channels
 
@@ -450,7 +639,8 @@ def decode(snap, label):
            'platform': snap.meta.get('platform'), 'reader': snap.meta.get('reader'),
            'uptime_s': snap.meta.get('uptime'), 'locks_read': snap.meta.get('locks') == 1,
            'complete': snap.complete, 'rc': snap.rc, 'words': len(snap.words),
-           'failed_reads': snap.failed, 'notes': snap.notes, 'dropped_words': snap.dropped}
+           'failed_reads': snap.failed, 'notes': snap.notes, 'dropped_words': snap.dropped,
+           'headers_read': snap.meta.get('headers') == 1}
     out['smem'] = decode_header(view)
     if out['smem']['layout'] == 'recognised':
         items = {}
@@ -464,7 +654,7 @@ def decode(snap, label):
                          'err_crash_log': text_state(view, ERR_CRASH_LOG),
                          'failure_reason_modem': failure_reason(view, SSR_REASON_MSS0),
                          'failure_reason_lpass': failure_reason(view, SSR_REASON_LPASS0)}
-        out['channels'] = decode_channels(view)
+        out['channels'] = decode_channels(view, headers=out['headers_read'])
         out['smem_log'] = {'general': decode_log(view, SMEM_LOG_IDX, SMEM_LOG_EVENTS),
                            'power': decode_log(view, SMEM_LOG_POWER_IDX, SMEM_LOG_POWER_EVENTS)}
     out['mss'], out['gic'], out['sfpb_locks'] = decode_registers(snap.words)
@@ -515,6 +705,8 @@ def render(d):
                          % (c['n'], c['name'] or '(not listed)', c['edge'] or '?', c['xfer'],
                             c['fifo'] if c['fifo'] is not None else '-',
                             halves[0] if halves else 'not read', halves[1] if halves else ''))
+            if 'peek' in c:
+                lines.append('     unread from the modem: %s' % peek_text(c['peek']))
         for key, log in d['smem_log'].items():
             if log is None:
                 lines.append('smem log %-8s not available' % key)
@@ -533,6 +725,36 @@ def render(d):
         lines.append('SFPB lock %d (%s) owner %s' % (lock['lock'], lock['use'],
                                                       '?' if lock['owner'] is None else lock['owner']))
     return '\n'.join(lines) + '\n'
+
+
+def packet_text(p):
+    if p['format'] == 'qmux':
+        text = 'qmux %s(0x%02x)' % (p.get('service_name') or 'service', p['service'])
+        if 'message' in p:
+            text += ' %s %s client %d%s' % (p['type'], p['message'], p['client'],
+                                            '' if p['consistent'] else ' (lengths disagree)')
+        return text
+    if p['format'].startswith('router'):
+        text = '%s %s' % (p['format'], p['type'])
+        if 'qmi' in p:
+            text += ' qmi %s %s' % (p['qmi']['type'], p['qmi']['message'])
+        if 'service' in p:
+            text += ' service %s(%s) instance %s' % (p.get('service_name') or '?',
+                                                     '-' if p['service'] is None else '0x%x' % p['service'],
+                                                     '-' if p['instance'] is None else '0x%x' % p['instance'])
+        return text + ('' if p['consistent'] else ' (lengths disagree)')
+    return p['format']
+
+
+def peek_text(peek):
+    if peek['kind'] == 'stream':
+        text = '%d bytes, stream: %s' % (peek['unread'], peek['format'])
+        if peek.get('at_tokens'):
+            text += ' (AT result codes: %s)' % ', '.join(peek['at_tokens'])
+        return text
+    parts = ['%d bytes' % p['length'] + ' ' + packet_text(p) for p in peek['packets']]
+    return '%d bytes, %d packet(s): %s; stopped: %s' % (peek['unread'], len(peek['packets']),
+                                                        '; '.join(parts) or '-', peek['stop'])
 
 
 def guarded(text):
@@ -718,6 +940,132 @@ def render_verdict(result):
     return '\n'.join(lines) + '\n'
 
 
+# ---------- channel inventory ----------
+
+SEGMENTS = {('bb10', 'bb10'): 'on BB10', ('linux', 'linux'): 'after the handoff',
+            ('bb10', 'linux'): 'across the handoff'}
+OPEN_STATES = ('OPENING', 'OPENED', 'FLUSHING')
+
+
+def channel_moves(a, b):
+    """[(side, 'wrote' | 'read')] between two decodings of one channel."""
+    moves = []
+    ha, hb = a.get('halves'), b.get('halves')
+    if not ha or not hb:
+        return moves
+    for k in (0, 1):
+        owner, other = hb[k]['owner'], hb[1 - k]['owner']
+        if None not in (ha[k]['head'], hb[k]['head']) and ha[k]['head'] != hb[k]['head']:
+            moves.append((owner, 'wrote'))
+        if None not in (ha[k]['tail'], hb[k]['tail']) and ha[k]['tail'] != hb[k]['tail']:
+            moves.append((other, 'read'))
+    return moves
+
+
+def inventory(snapshots):
+    rows = {}
+    for snap in snapshots:
+        for c in snap.get('channels') or []:
+            rows.setdefault(c['n'], []).append((snap, c))
+    channels, evidence = [], {'qmux': [], 'router': [], 'at_text': [], 'unknown': [], 'services': []}
+    left_open = []
+    for n in sorted(rows):
+        seq = rows[n]
+        last = seq[-1][1]
+        role = role_of(last['name'])
+        entry = {'n': n, 'name': last['name'], 'edge': last['edge'], 'xfer': last['xfer'],
+                 'fifo': last['fifo'], 'role': role,
+                 'role_text': next((t for _, k, t in ROLES if k == role), 'unknown (name not on the list, or no role)'),
+                 'states': [], 'activity': [], 'findings': [], 'peeks': []}
+        previous = None
+        for snap, c in seq:
+            halves = c.get('halves') or []
+            state = ' / '.join('%s %s' % (h['owner'], h['state']) for h in halves) or 'not read'
+            if state != previous:
+                entry['states'].append('%s: %s' % (snap['label'], state))
+                previous = state
+            if 'peek' in c:
+                entry['peeks'].append({'label': snap['label'], 'peek': c['peek']})
+        used_on_bb10 = False
+        for (sa, ca), (sb, cb) in zip(seq, seq[1:]):
+            segment = SEGMENTS.get((sa.get('platform'), sb.get('platform')))
+            moves = channel_moves(ca, cb)
+            used_on_bb10 = used_on_bb10 or (segment == 'on BB10' and bool(moves))
+            for side, what in moves:
+                entry['activity'].append('%s -> %s (%s): %s %s' % (sa['label'], sb['label'], segment or 'other',
+                                                                   side, what))
+        linux = [(s, c) for s, c in seq if s.get('platform') == 'linux' and c.get('halves')]
+        if linux and linux[-1][1]['halves'][0]['owner'] == 'apps' and linux[-1][1]['halves'][0]['state'] in OPEN_STATES:
+            entry['findings'].append('left %s by QNX: the applications side has had no reader since the handoff'
+                                     % linux[-1][1]['halves'][0]['state'])
+            left_open.append(n)
+        if linux:
+            remote = linux[-1][1]['halves'][1]
+            first = linux[0][1]['halves'][1]
+            if remote['unread'] and first['unread'] is not None and remote['unread'] > first['unread']:
+                entry['findings'].append('the %s kept writing after the handoff (%d -> %d bytes unread)'
+                                         % (remote['owner'], first['unread'], remote['unread']))
+            elif remote['unread']:
+                entry['findings'].append('%d bytes from the %s wait unread' % (remote['unread'], remote['owner']))
+        if used_on_bb10:
+            entry['findings'].append('used on BB10 between the snapshots')
+        for p in entry['peeks']:
+            peek = p['peek']
+            if peek['kind'] == 'stream' and peek['format'] == 'text':
+                evidence['at_text'].append(n)
+            for pk in peek.get('packets', []):
+                if pk['format'] == 'qmux':
+                    evidence['qmux'].append(n)
+                    evidence['services'].append(pk.get('service_name') or 'service 0x%02x' % pk['service'])
+                elif pk['format'].startswith('router'):
+                    evidence['router'].append(n)
+                    if pk.get('service') is not None:
+                        evidence['services'].append(pk.get('service_name') or 'service 0x%x' % pk['service'])
+                elif pk['format'] == 'unknown':
+                    evidence['unknown'].append(n)
+        channels.append(entry)
+    evidence = {k: sorted(set(v)) for k, v in evidence.items()}
+    summary = []
+    if evidence['qmux']:
+        summary.append('QMUX framing in channel(s) %s: QMI messages from the modem, with the 0x01 interface '
+                       'byte and a QMUX length that matches the SMD packet length'
+                       % ', '.join(map(str, evidence['qmux'])))
+    if evidence['router']:
+        summary.append('IPC router framing in channel(s) %s' % ', '.join(map(str, evidence['router'])))
+    if evidence['services']:
+        summary.append('QMI services seen: %s' % ', '.join(evidence['services']))
+    if evidence['at_text']:
+        summary.append('text in stream channel(s) %s (an AT command port answers there)'
+                       % ', '.join(map(str, evidence['at_text'])))
+    if evidence['unknown']:
+        summary.append('packets of a framing this decoder does not know in channel(s) %s '
+                       '(a protocol of BlackBerry\'s own, or a reader stopped inside a packet)'
+                       % ', '.join(map(str, evidence['unknown'])))
+    if not any(evidence[k] for k in ('qmux', 'router', 'at_text', 'unknown')):
+        summary.append('no framing evidence: no snapshot with --headers found unread bytes from the modem')
+    if left_open:
+        summary.append('channel(s) %s left open by QNX on the applications side' % ', '.join(map(str, left_open)))
+    roles = sorted({c['role'] for c in channels if c['role']})
+    summary.append('roles present by name: %s' % (', '.join(roles) or 'none'))
+    return {'snapshots': [s['label'] for s in snapshots], 'channels': channels, 'evidence': evidence,
+            'summary': summary}
+
+
+def render_inventory(inv):
+    lines = ['channel inventory over %d snapshot(s): %s' % (len(inv['snapshots']), ', '.join(inv['snapshots']))]
+    for c in inv['channels']:
+        lines.append('channel %d %s, %s, %s, FIFO %s: %s' % (c['n'], c['name'] or '(name not listed)', c['edge'] or '?',
+                                                           c['xfer'], '-' if c['fifo'] is None else c['fifo'],
+                                                           c['role_text']))
+        lines += ['  state   %s' % s for s in c['states']]
+        lines += ['  moved   %s' % a for a in c['activity']] or ['  moved   never between the snapshots']
+        lines += ['  finding %s' % f for f in c['findings']]
+        lines += ['  unread  %s: %s' % (p['label'], peek_text(p['peek'])) for p in c['peeks']]
+    lines.append('summary')
+    lines += ['  %s' % s for s in inv['summary']]
+    return '\n'.join(lines) + '\n'
+
+
 def load(path):
     with open(path) as handle:
         data = json.load(handle)
@@ -737,6 +1085,16 @@ def main(argv=None):
         result = compare(baseline, run)
         sys.stdout.write(guarded(render_verdict(result)))
         return 0 if result['verdict'] in ('ALIVE-ACTIVE', 'ALIVE-IDLE') else 1
+    if argv and argv[0] == 'inventory':
+        ap = argparse.ArgumentParser(prog='decode.py inventory')
+        ap.add_argument('-o', dest='output', help='also write the inventory to this JSON file')
+        ap.add_argument('files', nargs='+', help='decoded snapshots (JSON), BB10 ones first, oldest first')
+        args = ap.parse_args(argv[1:])
+        inv = inventory([s for path in args.files for s in load(path)])
+        sys.stdout.write(guarded(render_inventory(inv)))
+        if args.output:
+            write_json(args.output, inv)
+        return 0
     ap = argparse.ArgumentParser(prog='decode.py')
     ap.add_argument('--label', default='snapshot', help='name for the snapshots (a number is added)')
     ap.add_argument('-o', dest='output', help='write the decoded snapshots to this JSON file')

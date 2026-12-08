@@ -17,10 +17,20 @@ handoff, and a host program decodes and compares them.
 It never writes shared memory, a register, the modem's partitions or its calibration, and it
 sends nothing to the modem. It is a check, not a step towards using the modem.
 
+It also gathers evidence for the telephony study
+([docs/hardware/telephony.md](../../docs/hardware/telephony.md)): `decode.py inventory` lists all
+shared-memory channels over a series of snapshots (what each is for, which side used it, which
+ones QNX left open), and with `--headers` the probe reads, without consuming anything, the framing
+of the packets the modem wrote and nobody read: QMUX, IPC router or something else, and which QMI
+services and messages they carry. Upstream's `tools/modem-sim` (upstream commit ce4a40c, not yet
+merged into this fork) has `qmi-query channels`, the state of BB10's QMUX channels, and a query
+client that writes to a channel; the GNSS probe of the `hw/gps` branch (`tools/gnss-probe`) reads
+these snapshots to find the location channel.
+
 | File | Purpose |
 |---|---|
 | `modem-probe.sh` | Runs on the phone as root, under BB10 (reads with `physmem-read peek`) or under the Linux test shell (reads with busybox `devmem`). Prints the words it read in a compact form |
-| `decode.py` | Runs on the host (Python 3, standard library). Decodes that output into tables and JSON, and compares decoded snapshots (`compare`) |
+| `decode.py` | Runs on the host (Python 3, standard library). Decodes that output into tables and JSON, compares decoded snapshots (`compare`) and lists the channels over a series of snapshots (`inventory`) |
 | `serial-run.py` | Runs on the host. Copies `modem-probe.sh` to the Linux test shell over the USB serial port and runs it at set uptimes, passing only its output on |
 | `hosttest/` | Host test: synthetic SMEM images, fake readers, static checks |
 
@@ -37,10 +47,11 @@ IMEI-like items, and whatever the modem passes through a channel. The rule:
    own drivers use); both half-channel headers (state, flags, FIFO indexes); whether the error
    items are empty; of a subsystem failure reason only a leading `<file>.c:<line>`; the smem
    log index and the processor, event number and time tick of its four newest entries; the
-   modem's clock and reset words; its interrupt lines; the SFPB mutex owners.
-2. **No raw dump.** The phone-side script reads only the words the decoder needs. It never reads
-   a FIFO, an item that is not on the list, or the data words of a log entry, and it creates no
-   file. Its output goes into a pipe to `decode.py` (BB10: straight from your SSH helper; Linux:
+   modem's clock and reset words; its interrupt lines; the SFPB mutex owners. With `--headers`
+   only: of the unread packets from the modem, the framing fields listed under "What is read".
+2. **No raw dump.** The phone-side script reads only the words the decoder needs. Without
+   `--headers` it never reads a FIFO; it never reads an item that is not on the list or the data
+   words of a log entry, and it creates no file. Its output goes into a pipe to `decode.py` (BB10: straight from your SSH helper; Linux:
    from `serial-run.py`, which keeps it in memory). Do not save that output; save the decoded
    JSON instead.
 3. **Enforced in code.** `decode.py` drops every word outside SMEM and the register list as it
@@ -51,8 +62,9 @@ IMEI-like items, and whatever the modem passes through a channel. The rule:
 4. **Tested.** The host test plants identifier-shaped values (a fifteen-digit number with a valid
    check digit, an eight-digit hex word, a ten-digit number, marker text) in unknown items, FIFO
    data, log data words, channel names, bytes after a channel name, failure-reason text, the
-   unused version words and in words outside the address list, and fails if any of them appears
-   in the decoder's text or JSON output in any form.
+   unused version words, in words outside the address list, and in the payloads, port numbers
+   and AT text of unread packets, and fails if any of them appears in the decoder's text or JSON
+   output (snapshots and inventory) in any form.
 
 Even so, read a decoded file before you share it.
 
@@ -72,6 +84,7 @@ All reads are 32-bit, uncached and read-only.
 | items 78/79, 405/407 | smem log index; identifier and time tick of the four newest entries |
 | `0x00902040`, `0x00902044`, `0x00902340`, `0x00902C00`, `0x00902C60`, `0x00902C64`, `0x00902C70` | clock controller: the modem's clock enables and `MSS_RESET` (always clocked) |
 | `0x02000108`, `0x02000208`, `0x02000C10` | interrupt distributor: enable, pending and configuration of lines 67-70 (modem watchdogs, modem SMD and SMSM interrupts) |
+| FIFO items 338-401, only with `--headers` | in channels of the applications-modem edges (edge 0 and 10) whose modem half has bytes nobody read, at most 16 channels: of a packet channel the first 80 bytes of each of the first four unread packets, walking from the modem half's read index by the SMD packet lengths; of a stream channel the first 64 unread bytes. Only words that hold bytes between the modem half's read and write indexes, in the modem-to-applications half of the FIFO; no index is moved, so nothing is consumed. The decoder keeps the SMD packet length and the framing: QMUX interface type, service, client, message type and identifier; IPC router version, message type, node numbers, the QMI message type and identifier inside a data message, the service and instance of a server announcement; of stream text, which AT result codes from a fixed list start its lines. Never a payload, a port number or free text |
 | `0x01200604`-`0x01200620`, only with `--locks` | SFPB hardware mutex owners. The SFPB is a bus with its own clock; reading it while that clock is off could stall the phone, so it is off by default. BB10 uses it all the time |
 
 On BB10, `physmem-read` refuses TrustZone RAM unless given `--risky`; nothing here is near it and
@@ -102,7 +115,10 @@ SUM=$(cksum < bb10/physmem-read/out/physmem-read | awk '{print $1 ":" $2}')
 "$BB2DROID_SSH" "BB2DROID_PHYSMEM_CKSUM=$SUM sh -s read" < $P | python3 -I $D --label bb10b -o tools/modem-probe/out/bb10b.json
 ```
 
-The two BB10 snapshots show which counters move while the modem is known to be alive.
+The two BB10 snapshots show which counters move while the modem is known to be alive. For the
+telephony study add `--headers` to the reads, and take one more snapshot right after switching
+airplane mode on and off in BB10's settings, which makes BB10 talk to the modem
+([docs/hardware/telephony.md](../../docs/hardware/telephony.md) has the whole plan).
 
 ### 2. After the handoff
 
@@ -116,7 +132,7 @@ the output and log it). Start `serial-run.py` before the handoff or right after 
 the port:
 
 ```sh
-python3 -I tools/modem-probe/serial-run.py --at 10,300,1800 --locks-first --then-reboot \
+python3 -I tools/modem-probe/serial-run.py --at 10,300,1800 --locks-first --headers --then-reboot \
     | python3 -I tools/modem-probe/decode.py --label linux -o tools/modem-probe/out/linux.json
 ```
 
@@ -150,6 +166,22 @@ On Linux the kernel resets every shared interrupt line to level-triggered when i
 pending bit there means the line is asserted at that moment; only the two watchdog lines are used
 for the verdict.
 
+### 4. Channel inventory
+
+```sh
+python3 -I tools/modem-probe/decode.py inventory -o tools/modem-probe/out/inventory.json \
+    tools/modem-probe/out/bb10a.json tools/modem-probe/out/bb10b.json tools/modem-probe/out/linux.json
+```
+
+For every channel on every edge: its name (when on the list), edge, transfer type and FIFO size;
+what a channel of that name is for in the msm-3.4 tree (a hint: BB10, not Linux, opened these
+channels); its states over the snapshots; which side wrote or read between two snapshots, on BB10,
+across the handoff and after it; whether QNX left the applications side open; how many bytes from
+the modem wait unread; and, for snapshots taken with `--headers`, the framing of those bytes. The
+summary says which framings were seen (QMUX, IPC router, AT text, unknown) and which QMI services
+they name. No framing evidence means that no unread packet was there to look at, not that the
+modem speaks no QMI.
+
 ## Testing
 
 ```sh
@@ -164,6 +196,9 @@ configuration, which holds the busybox package (`BB2DROID_KERNEL_IMAGE`,
 planted identifiers, the verdicts, the script under ksh with a fake `physmem-read` and PathTrust
 (checksum and trust refusals, a read fault), under dash and busybox with a fake `devmem`
 (refusals of out-of-range items, an uninitialised heap), and `serial-run.py` against a shell on
-a pseudo-terminal. Every address the script reads is recorded and compared with the list. The
+a pseudo-terminal, the `--headers` walk (QMUX and IPC router packets that wrap around the end of a
+FIFO, AT text, an unknown framing, a reader stopped inside a packet, words not read) and the
+inventory. Every address the script reads is recorded and compared with the list; without
+`--headers` no FIFO word may be read, with it only words of unread bytes. The
 synthetic images follow the msm-3.4 structures; they are not evidence of what the phone holds.
 Output goes to `out/work/hosttest/`.

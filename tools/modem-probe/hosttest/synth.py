@@ -160,6 +160,16 @@ class Image:
         if head is not None:
             self.w32(base + (40 if size == 88 else 16), head)
 
+    def modem_sends(self, n, data, tail):
+        """Puts data into the modem-to-applications half of channel n's FIFO from byte tail on
+        (wrapping) and sets the modem half's read index to tail and write index after the data,
+        as if the modem had written it and nobody had read it."""
+        off, size = self.items[338 + n]
+        fifo = size // 2
+        for k, byte in enumerate(data):
+            self.mem[off + fifo + (tail + k) % fifo] = byte
+        self.set_half(n, 1, head=(tail + len(data)) % fifo, tail=tail)
+
     def word(self, addr):
         if SMEM_BASE <= addr < SMEM_BASE + SMEM_SIZE:
             return self.r32(addr - SMEM_BASE)
@@ -172,9 +182,10 @@ class Image:
         with open(os.path.join(folder, 'regs.json'), 'w') as handle:
             json.dump({'%08x' % a: v for a, v in self.regs.items()}, handle)
 
-    def dump_lines(self, platform='linux', uptime='12.50'):
+    def dump_lines(self, platform='linux', uptime='12.50', headers=False):
         """Every word of the image as decoder input, as if everything had been read."""
-        yield 'MODEMPROBE begin version=1 platform=%s reader=devmem uptime=%s locks=1' % (platform, uptime)
+        yield 'MODEMPROBE begin version=1 platform=%s reader=devmem uptime=%s locks=1 headers=%d' % (
+            platform, uptime, 1 if headers else 0)
         for off in range(0, SMEM_SIZE, 32):
             words = struct.unpack_from('<8I', self.mem, off)
             yield 'MODEMPROBE w %08x %s' % (SMEM_BASE + off, ' '.join('%08x' % w for w in words))
@@ -217,4 +228,59 @@ def standard(modem_word=0x00000129, mss_reset=0, locks=None):
     for n, value in enumerate(locks or [0] * 8):
         img.regs[0x01200604 + 4 * n] = value
     img.extra.update({0x2A03F000: HEX_ID_WORD, 0x00902C68: HEX_ID_WORD, 0x01200600: HEX_ID_WORD})
+    return img
+
+
+def smd_packet(payload):
+    """smd.c packet: a 20-byte header (length, four zero words) and the payload."""
+    return struct.pack('<5I', len(payload), 0, 0, 0, 0) + payload
+
+
+def qmux(service, client, flags, txn, message, tlvs):
+    """A QMUX message (libqmi's framing): interface type 1, length, control flags, service,
+    client, then the service message header and the TLVs."""
+    if service == 0:
+        sdu = struct.pack('<BBHH', flags, txn & 0xFF, message, len(tlvs)) + tlvs
+    else:
+        sdu = struct.pack('<BHHH', flags, txn, message, len(tlvs)) + tlvs
+    body = struct.pack('<BBB', 0x80, service, client) + sdu
+    return struct.pack('<BH', 1, len(body) + 2) + body
+
+
+def router_v1(kind, payload, src_node=0, dst_node=1, src_port=HEX_ID_WORD, dst_port=HEX_ID_WORD):
+    """An IPC router version 1 message (ipc_router.h struct rr_header_v1)."""
+    return struct.pack('<8I', 1, kind, src_node, src_port, 0, len(payload), dst_node, dst_port) + payload
+
+
+def router_v2(kind, payload, src_node=0, dst_node=1):
+    """An IPC router version 2 message (struct rr_header_v2); the ports carry planted halves."""
+    return struct.pack('<BBHIHHHH', 3, kind, 0, len(payload), src_node, HEX_ID_WORD >> 16, dst_node,
+                       HEX_ID_WORD & 0xFFFF) + payload
+
+
+def qmi(flags, txn, message, tlvs):
+    """A QMI message as carried in an IPC router DATA message (qmi_encdec.h struct qmi_header)."""
+    return struct.pack('<BHHH', flags, txn, message, len(tlvs)) + tlvs
+
+
+def talking(**kwargs):
+    """The standard image with unread messages from the modem: QMUX packets in DATA5_CNTL that
+    wrap around the end of its FIFO, IPC router packets in IPCRTR, AT text in DS, a packet of
+    an unknown framing in DATA12_CNTL. Every payload carries planted identifiers."""
+    img = standard(**kwargs)
+    secret = (b'SECRET' + IMEI_LIKE.encode() + HEX_ID.encode())
+    tlv = struct.pack('<BH', 0x10, len(secret)) + secret
+    data = (smd_packet(qmux(3, 2, 0x04, 0, 0x0024, tlv * 2))
+            + smd_packet(qmux(0, 1, 0x01, 7, 0x0022, tlv))
+            + smd_packet(qmux(5, 3, 0x02, 9, 0x0001, tlv)))
+    img.modem_sends(2, data, tail=1000)                 # FIFO of 1024 bytes: wraps
+    data = (smd_packet(router_v1(4, struct.pack('<5I', 4, 0x0E, 0x0101, 0, HEX_ID_WORD)))
+            + smd_packet(router_v1(1, qmi(0x04, 3, 0x0021, tlv)))
+            + smd_packet(router_v2(1, qmi(0x02, 4, 0x0020, tlv)))
+            + smd_packet(router_v1(2, struct.pack('<3I', 2, HEX_ID_WORD, 0)))
+            + smd_packet(router_v1(1, qmi(0x04, 5, 0x0022, tlv))))       # beyond the packet limit
+    img.modem_sends(3, data, tail=8)
+    text = b'\r\n+CREG: 2,1\r\n\r\nOK\r\n+CGSN: ' + IMEI_LIKE.encode() + b'\r\nSECRET\r\n'
+    img.modem_sends(0, text, tail=8100)                 # FIFO of 8192 bytes: wraps
+    img.modem_sends(11, smd_packet(b'SECRET' + IMEI_LIKE.encode() + HEX_ID.encode() * 3), tail=40)
     return img
