@@ -40,7 +40,7 @@ b | c) rec "probe-card node=present" ;;
 esac
 
 # Seen on a phone: there is no /pps/services/power/battery; the level is in the JSON value of BatteryInfo.
-pr_b=$(awk '{ k = "\"StateOfCharge\":"; i = index($0, k); if (i) { v = substr($0, i + length(k)); n = ""; while (substr(v, 1, 1) ~ /[0-9]/) { n = n substr(v, 1, 1); v = substr(v, 2) } print n; exit } }' /pps/services/BattMgr/status 2>/dev/null < /dev/null)
+pr_b=$(cat /pps/services/BattMgr/status 2>/dev/null | awk '{ k = "\"StateOfCharge\":"; i = index($0, k); if (i) { v = substr($0, i + length(k)); n = ""; while (substr(v, 1, 1) ~ /[0-9]/) { n = n substr(v, 1, 1); v = substr(v, 2) } print n; exit } }')
 if is_uint "$pr_b" && [ ${#pr_b} -le 3 ] && [ "$pr_b" -le 100 ]; then rec "probe-battery pct=$pr_b"; else rec "probe-battery pct=unknown"; fi
 
 pr_k=$(df -k /var 2>/dev/null | awk 'NF >= 4 { v = $4 } END { print v }')

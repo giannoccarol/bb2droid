@@ -379,8 +379,9 @@ fw-drop)
 	;;
 phone-lock)
 	# isDeviceLocked of the navigator's state object (seen on a phone: notLocked, passwordLocked). Nothing else of the
-	# object is read or printed.
-	st_v=$(awk '{ i = index($0, ":"); if (i == 0 || substr($0, 1, i - 1) != "isDeviceLocked") next; r = substr($0, i + 1); j = index(r, ":"); print substr(r, j + 1); exit }' /pps/services/navigator/state 2> /dev/null)
+	# object is read or printed. On the phone the line carries a PPS qualifier: "[n]isDeviceLocked::passwordLocked".
+	# awk cannot read a PPS object itself on the phone ("Message too long"); cat can, as the boot chooser does.
+	st_v=$(cat /pps/services/navigator/state 2> /dev/null | awk '{ sub(/^\[[^]]*\]/, ""); i = index($0, ":"); if (i == 0 || substr($0, 1, i - 1) != "isDeviceLocked") next; r = substr($0, i + 1); j = index(r, ":"); print substr(r, j + 1); exit }')
 	case $st_v in notLocked) st_s=unlocked ;; "") st_s=unknown ;; *) st_s=locked ;; esac
 	rec "phone-lock result=ok state=$st_s"
 	;;

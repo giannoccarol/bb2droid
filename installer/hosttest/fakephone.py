@@ -59,7 +59,7 @@ PATH_LIMIT = 48
 BATTERY = ('@status\nBatteryInfo:json:{"BatteryState":"READY","BatteryStatus":{"BatteryPresent":"YES","BatteryId":346,'
            '"StateOfBattery":"OK","StateOfCharge":%d,"StateOfHealth":91}}\n')
 BOOT_TIME = 'Jan 01 00:00:00 UTC 2000'
-NAVIGATOR = '@state\nisDeviceLocked::%s\n'
+NAVIGATOR = '@state\n[n]isDeviceLocked::%s\n'  # with the qualifier the phone shows
 # Stand-ins for BB10's Wi-Fi and Bluetooth files: path under the phone's root -> slot (None: not one Android takes).
 # The stock image carries a calibration file per hardware variant; this phone's BB10 links to classicrow_7.
 RADIO_PATHS = {
@@ -200,10 +200,10 @@ for job in glob.glob(R + '/pps/system/installer/upd/current/job.*'):
         continue        # the stock installer never answers for a long path
     if fields.get('action') == 'install' and os.path.exists(R + '/.fake/lock-on-install'):
         with open(STATE, 'w') as f:
-            f.write('@state\nisDeviceLocked::passwordLocked\n')
+            f.write('@state\n[n]isDeviceLocked::passwordLocked\n')
     try:
         with open(STATE) as f:
-            locked = 'isDeviceLocked::notLocked' not in f.read().splitlines()
+            locked = not any(line.endswith('isDeviceLocked::notLocked') for line in f.read().splitlines())
     except OSError:
         locked = False
     if fields.get('action') == 'install' and locked:
