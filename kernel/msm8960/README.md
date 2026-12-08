@@ -40,7 +40,7 @@ configuration adds what helps bring hardware up and must not be in a kernel for 
 | `CONFIG_Q20_AUDIO_PROBE` (with `CONFIG_SLIMBUS`, `CONFIG_SLIMBUS_MSM_CTRL`, `CONFIG_WCD9310_CODEC`) | off | finding the WCD9310 codec over SLIMbus, see below |
 | `CONFIG_Q20_AUDIO_PLAY` (with `CONFIG_SND_SOC`, `CONFIG_SND_SOC_Q20_CLASSIC`) | off | speaker playback through the audio DSP BB10 left running, see below |
 | `CONFIG_Q20_SUSPEND_TEST` | off | the bounded test suspend (`q20_suspend=test`), see below |
-| `CONFIG_PM_DEBUG` | off | `/sys/power/pm_test`: a suspend that stops after one step (`devices`, `platform`, `processors`, `core`) and resumes 5 s later; `pr_debug` messages of `kernel/power` |
+| `CONFIG_PM_DEBUG` | off | `/sys/power/pm_test`: a suspend that stops after one step (`freezer`, `devices`, `platform`, `processors`, `core`) and resumes 5 s later; `pr_debug` messages of the kernel's power management core |
 | `CONFIG_BCMDHD_FW_PATH`, `CONFIG_BCMDHD_NVRAM_PATH` | `/mnt/vendor/q20-firmware/…`: the tmpfs Android fills at boot with the checked Wi-Fi files from the card's firmware area | `/vendor/etc/wifi/…`, where the Wi-Fi diagnostics ramdisk (`tools/wifi-diagnostics`) puts them |
 
 ### Finding the audio codec (test configuration)
@@ -98,7 +98,8 @@ suspend and resume path run without any sleep state of the SoC:
 `/sys/kernel/q20_suspend/seconds` (root) changes the length, `last` shows the last result (time
 slept, what ended it, the wakeup set of the GIC), and each suspend leaves one `q20: suspend test`
 line in the kernel log. Nothing is saved in power: the CPU spins. `make-atags.py` refuses
-`q20_suspend=test` for a kernel without the option.
+`q20_suspend=test` for a kernel without the option. [`docs/hardware/suspend.md`](../../docs/hardware/suspend.md)
+has the analysis and the phone test.
 
 A defconfig of the base tree (for example `blue_mint_defconfig`) builds the
 unpatched base commit, which is useful for checking the toolchain.
