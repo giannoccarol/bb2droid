@@ -283,8 +283,23 @@ a reset in any of them brings BB10 back.
   `make-atags.py` knows the switch, `check-android-config.py` lists the option as a test
   aid, and [the kernel README](../../kernel/msm8960/README.md) and
   [the boot configuration README](../../devices/classic/boot/README.md) describe it.
+- `kernel/msm8960/check-image.py`: reviewed entries for the four static I/O regions the file
+  reads (TLMM, global and multimedia clock controllers, RPM message RAM), test profile only.
 - This page.
 - Nothing on the Android side, for the reasons in section 3.3.
+
+**Known check result.** On a build of this branch, `check-image.py --android` passes and
+`check-image.py --android --test` fails one row: `SDCC1 address 0x12400edc` at
+`kernel_config_data+0xd54 (.rodata)`. It is not a reference to the eMMC controller.
+`kernel_config_data` is the in-kernel configuration (`CONFIG_IKCONFIG`): the marker
+`IKCFG_ST`, a gzip stream of the configuration text, the marker `IKCFG_ED`, 19468 bytes in
+that build. Offset 0xd54 lies inside the gzip stream, and the stream decompresses to the
+configuration with `CONFIG_Q20_CAMERA_PROBE=y`. Adding one line to the test defconfig changed
+the compressed bytes, and four of them happen to read as a word in the SDCC1 range.
+`check-image.py` already treats `kernel_config_data` as noise for its RAM-top check
+(`RAMTOP_NOISE`) and initramfs data as noise for this SDCC1 check, but not
+`kernel_config_data` here. Changing that rule is left to the maintainer: this branch does not
+touch it. Any later change to the test configuration can make the row appear or go away again.
 
 ## 8. Testing on the phone
 
