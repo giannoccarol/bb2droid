@@ -13,7 +13,7 @@
 #   atags     boot parameters, e.g. devices/classic/boot/development.json (the watcher needs the
 #             USB root shell, which default.json does not open)
 #   work      a scratch folder for the boot bundle (recreated)
-#   run id    any hex id written into the bundle (shows in the logs)
+#   run id    a number written into the bundle (shows in the logs): decimal, or hex with 0x
 #   log       where the filtered serial log is written when the watcher ends; the raw capture
 #             stays in the state folder until then (see common.sh)
 #   initrd    ramdisk (needed for Android; made by android/ramdisk/mk-q20-ramdisk.py)
@@ -29,12 +29,13 @@
 #
 # Steps: fresh trusted copies → loader self-tests (prep, info, MMU-off round trips) →
 # preserved-memory reservations → boot bundle → upload → wait until the stock TrustZone
-# watchdog has just been serviced (left_s >= 455) → export its state → dry run of the handoff
-# (up to 3 tries) → panel check → PMIC watchdog off → handoff.
+# watchdog has just been serviced (left_s >= 455) → export its state → bundle check
+# → dry run of the handoff (up to 3 tries) → panel check → PMIC watchdog off → handoff.
 . "$(dirname "$0")/common.sh"
 
 NP=$1; NB=$2; NH=$3; JSON=$4; WORK=$5; EXP=$6; LOG=$7; INITRD=$8
 [ -n "$LOG" ] || { sed -n '5,33p' "$SELF"; exit 2; }
+case $EXP in 0x[0-9a-fA-F]*|[0-9]*) ;; *) echo "run id must be a number (decimal, or hex with 0x): $EXP"; exit 2 ;; esac
 need_ssh
 if [ -z "$BB2DROID_LOADER_CKSUM" ]; then
 	[ -f $D/out/handoff-loader ] || { echo "no $D/out/handoff-loader: build the loader or set BB2DROID_LOADER_CKSUM"; exit 1; }
@@ -56,6 +57,8 @@ O=$(BB2DROID_BUNDLE_KERNEL=${KOUT:-$K/out/q20_android_test_defconfig} BB2DROID_B
 	sh $D/make-boot-bundle.sh 0xbfefb000 "$EXP" 2>&1 | grep -E " OK ")
 SUM=$(echo "$O" | sed -E 's/.*cksum=([0-9:]+).*/\1/')
 echo "SUM=$SUM"
+# Stop here, before anything is changed on the phone, when no bundle was made.
+case $SUM in *:*) ;; *) echo "no boot bundle (make-boot-bundle.sh printed no OK line); nothing was started"; exit 1 ;; esac
 sh $D/push-blob.sh "$WORK/boot.bundle" 2>&1 | grep -c "push-blob OK"
 
 rm -f "$HOST/cmd.txt"; : > "$HOST/watch.out"
@@ -67,10 +70,17 @@ while [ $i -lt 130 ]; do
 done
 echo "left_s=$L"
 "$RSSH" "cd /var/rootdata/bb2droid; ./tzwdt-state.r$NB -l /var/rootdata/bb2droid/tzwdt-state.log export /var/rootdata/bb2droid/tzwdt-state.txt 16 2>&1 | grep -E RESULT" </dev/null
+# The loader stage requires a passed handoff-check of this bundle before the dry run.
+R=$("$RSSH" "sh -s handoff-check $SUM bfefb000 bff7b000 wfe bide:tzwdt-state.txt" < $D/loader-stage.sh 2>&1 | grep -E "VERDICT" | cut -c1-60)
+echo "$R"
+echo "$R" | grep -q PASS || { echo "handoff-check did not pass; nothing was started"; exit 1; }
+DRY=
 for t in 1 2 3; do
 	R=$("$RSSH" "sh -s handoff-dry $SUM bfefb000 bff7b000 wfe bide:tzwdt-state.txt left:0" < $D/loader-stage.sh 2>&1 | grep -E "VERDICT" | cut -c1-50)
-	echo "$R"; echo "$R" | grep -q PASS && break
+	echo "$R"; echo "$R" | grep -q PASS && { DRY=ok; break; }
 done
+# Without a passed dry run the PMIC watchdog stays on and nothing is started.
+[ "$DRY" = ok ] || { echo "the dry run did not pass; nothing was started"; exit 1; }
 "$RSSH" "cd /var/rootdata/bb2droid; ./physmem-read.r$NH peek 00801614 1 | grep rd; (/proc/boot/watchdog -d 4 &); sleep 1; ./physmem-read.r$NH ssbi 2b1 1 2>&1 | grep 'reg ='" </dev/null
 
 if [ -n "$ANDROID" ]; then
@@ -81,5 +91,15 @@ else
 	nohup sh -c "python3 '$REPO/$S' -o '$RAW' -c '$HOST/cmd.txt' -t '${WATCH_T:-420}' -p 120; $(finish_capture "$RAW" "$LOG")" > "$HOST/watch.out" 2>&1 &
 fi
 nap 2
-"$RSSH" "sh -s handoff $SUM bfefb000 bff7b000 wfe bide:tzwdt-state.txt" < $D/loader-stage.sh 2>&1 | grep -E "VERDICT|REFUSED|ABORT" | cut -c1-60
+R=$("$RSSH" "sh -s handoff $SUM bfefb000 bff7b000 wfe bide:tzwdt-state.txt" < $D/loader-stage.sh 2>&1 | grep -E "VERDICT|REFUSED|ABORT" | cut -c1-60)
+echo "$R"
 date
+# If the loader did not launch the handoff, BB10 is still running with the PMIC watchdog off: switch
+# it back on the way the boot chooser does (-e never returns, so the process is killed after 3 s).
+# Decided by the loader's verdict only: right after LAUNCHED, BB10 can still answer for a few
+# seconds, and switching the watchdog on then would bite the kernel that is starting.
+if ! echo "$R" | grep -q LAUNCHED; then
+	"$RSSH" "cd /var/rootdata/bb2droid; rm -f .wdpid; ( /proc/boot/watchdog -e 4 > /dev/null 2>&1 < /dev/null & print -r - \$! > .wdpid ); sleep 3; [ -s .wdpid ] && kill \$(cat .wdpid) 2>/dev/null; rm -f .wdpid; ./physmem-read.r$NH ssbi 2b1 1 2>&1 | grep 'reg ='" </dev/null
+	echo "the loader did not launch the handoff; PMIC watchdog switched back on (expect 0xc6 above)"
+	exit 1
+fi
