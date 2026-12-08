@@ -12,8 +12,10 @@ that run. How the internal storage works is in [emmc-install.md](emmc-install.md
 > files in BB10's data partition, the Wi-Fi, Bluetooth and GPU files, the verified map and the boot
 > bundle that carries it, and the boot chooser. A second and a third run changed nothing. The same
 > images had started Android 11 from the internal storage to the launcher earlier that day, through
-> the developer tools. A start of Android through the boot chooser of this installation has not
-> been tried yet. The release used was a test release (dev flavour) put together by hand.
+> the developer tools. A rehearsal of the boot chooser (`armed=0`) then passed on the phone: every
+> step up to the switch, with the map of the image files checked three times. A real start through
+> the boot chooser has not been tried yet. The release used was a test release (dev flavour) put
+> together by hand.
 
 ## Before you start
 
@@ -130,6 +132,12 @@ shell on the phone:
 sh /var/addons/bb2droid/data/boot-chooser.sh go          # a start (a rehearsal while armed=0)
 sh /var/addons/bb2droid/data/boot-chooser.sh set armed 1 # after a rehearsal that passed
 ```
+
+A rehearsal on this phone, started with `go` over SSH, took four and a half minutes, most of it
+the wait for the TrustZone watchdog. The chooser ran `emmc-map` and found the installed map before
+the start, before the dry run and right before the point of the switch (about 10 seconds each),
+woke the screen itself, paused and restored the PMIC watchdog, and ended with
+`rehearsal-ok`.
 
 ## The same from the command line
 
