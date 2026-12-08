@@ -57,7 +57,7 @@ index f26bf388..cbe85445 100644
  obj-$(CONFIG_Q20_SENSORS) += board-q20-sensors.o board-q20-sensor-chips.o
  obj-$(CONFIG_Q20_BT) += board-q20-bt.o
 diff --git a/arch/arm/mach-msm/board-q20-batt.c b/arch/arm/mach-msm/board-q20-batt.c
-index c5cffce5..20229fae 100644
+index c5cffce5..e6e00c7c 100644
 --- a/arch/arm/mach-msm/board-q20-batt.c
 +++ b/arch/arm/mach-msm/board-q20-batt.c
 @@ -75,6 +75,16 @@
@@ -77,14 +77,14 @@ index c5cffce5..20229fae 100644
   *    Without either the temperature is an estimate: 40 C at the first valid
   *    reading of each sensor plus the change of the code since, every
   *    threshold below is applied 10 C lower, and the SoC never goes past
-@@ -184,6 +194,7 @@
- #include <mach/clk-provider.h>
- 
- #include "clock-local.h"
+@@ -170,6 +180,7 @@
+ #include <linux/kmod.h>
+ #include <linux/syscalls.h>
+ #include <linux/sizes.h>
 +#include "board-q20-tsens-cal.h"
- 
- #define Q20B_SSBI_BUS_NAME	"msm_ssbi.0"	/* board-q20-tft.c */
- 
+ #ifdef CONFIG_THERMAL
+ #include <linux/thermal.h>
+ #endif
 @@ -1165,9 +1176,8 @@ static bool q20a_id_classic(void)
  #define Q20T_SW_RST		BIT(1)
  #define Q20T_SENSOR0_EN_SHIFT	3
