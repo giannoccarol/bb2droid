@@ -396,7 +396,7 @@ identifiers by construction, but read them first.
   service numbers (`QmiService` in `qmi-enums.h`) the decoder names, and the QMUX framing.
 - Stephan Gerhold and postmarketOS: the BAM-DMUX network driver for mainline Linux and its use
   with ModemManager and oFono on MSM8916 and MSM8974
-  ([netdev series](https://lore.kernel.org/all/20220228225400.146555-1-stephan@gerhold.net/),
+  ([RFC series on LKML](https://lkml.iu.edu/hypermail/linux/kernel/2107.2/04749.html),
   [pmaports merge request 1607](https://gitlab.com/postmarketOS/pmaports/-/merge_requests/1607)).
 - The Replicant project's [QMI-RIL notes](https://redmine.replicant.us/projects/replicant/wiki/QMI-RIL)
   and scintill's [ril_ofono](https://github.com/scintill/android_frameworks_opt_telephony_ril_ofono):
