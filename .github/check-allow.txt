@@ -54,3 +54,9 @@ kernel/msm8960/initramfs/test/init word:session 1
 # --- paths ---------------------------------------------------------------------------------
 # A file of the linux-firmware repository.
 THIRD-PARTY-NOTICES.md missing-path 1
+# Research imported from giannoccarol/blackberry-classic-android names tools of that repository
+docs/research/bb10-access.md missing-path 3
+docs/research/bb10-boot.md missing-path 6
+docs/research/display.md missing-path 2
+docs/research/hardware-inventory.md missing-path 3
+docs/research/own-loader-attempt.md missing-path 5
