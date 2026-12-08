@@ -81,6 +81,17 @@ goes off by itself, `echo off` at once. Its pin is not known yet, so it is a par
 through the codec since boot (the digital path ran with the amplifier off) and unless the pin
 is a GPIO output as BB10 left it; it writes only the pin's output value.
 
+### SoC temperature calibration (both Android configurations)
+
+`q20_thermal=` (patch 0050) converts TSENS codes to degrees with one calibration byte per
+sensor, from `q20_tsens_cal=b0,..,b4` or, with `q20_thermal=...,fuse`, from QFPROM. Since patch
+0085 both are checked against the codes read at boot (`board-q20-tsens-cal.c`) and refused
+bytes fall back to the estimate, as no calibration does. `echo fuse > /proc/q20_batt` reads the
+fuses at run time and only shows what they would give;
+`/sys/devices/platform/q20-batt/tsens_calibration` says which calibration is in use. The boot
+configurations do not ask for the fuses yet: see
+[docs/hardware/thermal.md](../../docs/hardware/thermal.md).
+
 A defconfig of the base tree (for example `blue_mint_defconfig`) builds the
 unpatched base commit, which is useful for checking the toolchain.
 
@@ -243,6 +254,7 @@ None of these needs the phone.
 | `python3 patch-crumb-addr.py selftest` | finding and rewriting the address block on synthetic images, and every refusal |
 | `python3 check-android-config.py [--test] [out name]` | a built `kernel.config`/`System.map` has what Android 12L and the Classic's hardware require, the parts that must stay off (eMMC host, PMIC core and charger, download-mode cookie, …) are off, and the test aids are off. Written for `q20_android_defconfig` (the default); `--test` (default `q20_android_test_defconfig`) lists the test aids instead of failing on them |
 | `python3 check-image.py [--android [--test]] [out name]` | static safety check of a built kernel before it goes on a phone: forbidden symbols and addresses are unreferenced, the breadcrumb and RAM-console addresses stay inside their window, the breadcrumb machine code writes nowhere else (emulated), and every sensitive call reachable from the board code is on a reviewed list. No option for `q20_defconfig`, `--android` for `q20_android_defconfig`, `--android --test` for `q20_android_test_defconfig` |
+| `python3 tsens-cal-test.py` | the TSENS calibration arithmetic and check of patch 0085 (`board-q20-tsens-cal.c`, compiled with the host's cc), the SoC thresholds it must keep reachable, and that the QFPROM read only reads; needs a host C compiler |
 | `python3 tz-proto-test.py` | the data formats of the TrustZone watchdog pet driver agree with the payload and the loader (`bb10/payload`, `bb10/loader`); needs a host C compiler |
 | `python3 smp-entry-test.py [out dir]` | the second core's entry code of a built Android-configuration kernel (default `out/q20_android_defconfig`), run under the Unicorn emulator (needs the `unicorn` Python package) |
 | `tools/ci/kernel-series.sh` (from the repository root) | the series applies to the base commit and gives the tree recorded in `series.tree`; needs git and, the first time, the network |
@@ -252,7 +264,7 @@ None of these needs the phone.
 the series changes, refresh it in the same commit:
 `tools/ci/kernel-series.sh --print > kernel/msm8960/series.tree`.
 
-`tz-proto-test.py` and `smp-entry-test.py` read kernel files that exist only
+`tz-proto-test.py`, `tsens-cal-test.py` and `smp-entry-test.py` read kernel files that exist only
 in the series; `series_files.py` rebuilds them from `patches/` into
 `out/work/`.
 
