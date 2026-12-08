@@ -149,16 +149,16 @@
       toast(problem.message);
       return;
     }
-    openRunSheet(command);
+    openRunSheet(command, options.dry_run ? 'Dry run' : null);
     poll();
   }
 
-  function openRunSheet(command) {
+  function openRunSheet(command, title) {
     run.active = true;
     run.command = command;
     run.count = 0;
     run.lines = [];
-    $('run-title').textContent = RUN_TITLES[command] || 'Working';
+    $('run-title').textContent = title || RUN_TITLES[command] || 'Working';
     $('run-log').textContent = '';
     $('run-step').textContent = 'Starting …';
     $('run-head').hidden = false;

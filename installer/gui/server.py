@@ -507,7 +507,7 @@ def open_window(url, profile_dir):
     for browser in _app_browsers():
         try:
             return subprocess.Popen([browser, '--app=' + url, '--user-data-dir=' + profile_dir,
-                                     '--no-first-run', '--no-default-browser-check', '--window-size=480,860'],
+                                     '--no-first-run', '--no-default-browser-check', '--window-size=1280,720'],
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:
             continue

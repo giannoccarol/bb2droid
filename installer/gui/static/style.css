@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* Copyright The bb2droid Authors */
 /* The desktop installer's look: the dark theme of BlackBerry 10 (title bar on top, action bar with
-   tabs and a signature action at the bottom, list headers, toggles, sheets that slide up). */
+   tabs and a signature action at the bottom, list headers, toggles, sheets that slide up). The
+   window is 16:9; from 900 px wide the lists of a page stand in two columns, as BlackBerry 10
+   apps lay out a list in landscape on a wide screen. */
 
 :root {
   --bg: #121212;
@@ -29,8 +31,7 @@ button, input { font: inherit; color: inherit; }
 .mono { font-family: var(--mono); font-size: .86em; word-break: break-all; }
 .small { font-size: .8rem; color: var(--text-2); }
 
-#app { position: relative; width: 100%; max-width: 760px; height: 100%; display: flex; flex-direction: column;
-       background: var(--bg); overflow: hidden; box-shadow: 0 0 0 1px #1e1e1e; }
+#app { position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; background: var(--bg); overflow: hidden; }
 
 /* title bar */
 .titlebar { flex: none; height: 62px; display: flex; align-items: center; justify-content: space-between;
@@ -243,3 +244,25 @@ span.sheet-right { border: 0; background: none; }
 .toast { position: absolute; left: 50%; bottom: calc(var(--bar) + 18px); transform: translateX(-50%); max-width: calc(100% - 40px);
          padding: 12px 18px; background: rgba(50, 50, 50, .96); border: 1px solid #555; border-radius: 4px; font-size: .92rem; z-index: 50;
          box-shadow: 0 4px 16px rgba(0, 0, 0, .6); }
+
+/* landscape: 16:9 window */
+@media (min-width: 900px) {
+  .page { column-count: 2; column-gap: 28px; padding: 6px 28px 18px; }
+  .group { break-inside: avoid; margin: 0 0 18px; border: 1px solid #262626; background: var(--bg); }
+  .group .item:last-child, .group .option:last-child, .group .dropdown:last-child { border-bottom: 0; }
+  #page-phone:not([hidden]) { display: grid; grid-template-columns: 1fr 1fr; column-gap: 28px; align-items: start; }
+  #page-phone .group:nth-child(3) { grid-column: 2; grid-row: 1 / span 2; }
+  #page-logs:not([hidden]) { display: grid; grid-template-columns: 3fr 2fr; column-gap: 28px; align-items: start; }
+  #page-logs .logtext { max-height: none; height: calc(100vh - 360px); min-height: 200px; }
+  .actionbar { justify-content: center; padding-right: 64px; }
+  .tab { flex: 0 1 150px; }
+  .signature { flex: 0 1 180px; }
+  .overflow { width: 64px; }
+  .runhead, .banner { padding-left: max(20px, calc(50% - 520px)); padding-right: max(20px, calc(50% - 520px)); }
+  .runlog { padding-left: max(0px, calc(50% - 540px)); padding-right: max(0px, calc(50% - 540px)); }
+  .sheetbody { column-count: 2; column-gap: 28px; padding: 6px 28px 20px; }
+  .sheetbody .group { margin-bottom: 18px; }
+  .chooser-list { column-count: 2; column-gap: 0; }
+  .chooser-list .item, .chooser-list .note, .chooser-list .empty { break-inside: avoid; }
+  .chooser-list .note { column-span: all; }
+}

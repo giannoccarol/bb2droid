@@ -6,7 +6,9 @@
 The installer of [`installer/bb2droid`](../README.md) in a window, for Linux, Windows and macOS,
 with the look of BlackBerry 10: a title bar on top, an action bar at the bottom with the tabs
 **Phone**, **Install**, **Remove** and **Logs** and the main action in the middle, list headers,
-toggles, sheets that slide up, and the overflow menu on the right.
+toggles, sheets that slide up, and the overflow menu on the right. The window opens at 16:9
+(1280 × 720), with the lists of each page in two columns; below 900 pixels of width they stand
+in one.
 
 > **Not yet run with a phone.** The window has run against the installer's fake phone only
 > (`hosttest/`): status, a whole installation with the typed phrase, a second installation that

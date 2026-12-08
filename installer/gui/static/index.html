@@ -44,70 +44,99 @@
   <main id="pages">
     <!-- Phone -->
     <section class="page" id="page-phone">
-      <div class="header">This computer</div>
-      <div class="item" id="chk-ssh"><svg class="icon"><use href="#i-terminal"/></svg><div class="text"><div class="t">OpenSSH</div><div class="d">Looking …</div></div><svg class="state"><use href="#i-check"/></svg></div>
-      <div class="item" id="chk-usb"><svg class="icon"><use href="#i-usb"/></svg><div class="text"><div class="t">USB network</div><div class="d">Looking …</div></div><svg class="state"><use href="#i-check"/></svg></div>
-      <div class="header">Way into the phone</div>
-      <div class="item tap" id="chk-access" data-open="settings"><svg class="icon"><use href="#i-lock"/></svg><div class="text"><div class="t">Root access</div><div class="d">…</div></div><svg class="chev"><use href="#i-chevron"/></svg></div>
-      <div class="item tap" id="chk-key" data-pick="key"><svg class="icon"><use href="#i-key"/></svg><div class="text"><div class="t">SSH key</div><div class="d">…</div></div><svg class="state"><use href="#i-check"/></svg></div>
-      <div class="header">Phone</div>
-      <div id="phone-status"><p class="empty">Check the phone to see what is on it. Checking changes nothing.</p></div>
+      <div class="group">
+        <div class="header">This computer</div>
+        <div class="item" id="chk-ssh"><svg class="icon"><use href="#i-terminal"/></svg><div class="text"><div class="t">OpenSSH</div><div class="d">Looking …</div></div><svg class="state"><use href="#i-check"/></svg></div>
+        <div class="item" id="chk-usb"><svg class="icon"><use href="#i-usb"/></svg><div class="text"><div class="t">USB network</div><div class="d">Looking …</div></div><svg class="state"><use href="#i-check"/></svg></div>
+      </div>
+
+      <div class="group">
+        <div class="header">Way into the phone</div>
+        <div class="item tap" id="chk-access" data-open="settings"><svg class="icon"><use href="#i-lock"/></svg><div class="text"><div class="t">Root access</div><div class="d">…</div></div><svg class="chev"><use href="#i-chevron"/></svg></div>
+        <div class="item tap" id="chk-key" data-pick="key"><svg class="icon"><use href="#i-key"/></svg><div class="text"><div class="t">SSH key</div><div class="d">…</div></div><svg class="state"><use href="#i-check"/></svg></div>
+      </div>
+
+      <div class="group">
+        <div class="header">Phone</div>
+        <div id="phone-status"><p class="empty">Check the phone to see what is on it. Checking changes nothing.</p></div>
+      </div>
+
     </section>
 
     <!-- Install -->
     <section class="page" id="page-install" hidden>
-      <div class="header">Release</div>
-      <div class="item tap" id="release-item" data-pick="release"><svg class="icon"><use href="#i-folder"/></svg><div class="text"><div class="t">Release folder</div><div class="d">Choose the folder with release.json</div></div><svg class="chev"><use href="#i-chevron"/></svg></div>
-      <div id="release-info"></div>
-
-      <div class="header">Android goes to</div>
-      <div class="radio" data-group="storage">
-        <label class="option"><input type="radio" name="storage" value="sd" checked><svg class="icon"><use href="#i-sd"/></svg><span class="text"><span class="t">microSD card in the phone</span><span class="d">Partitioned and written through the phone. The card stays in it.</span></span><span class="dot"></span></label>
-        <label class="option disabled"><input type="radio" name="storage" value="emmc" disabled><svg class="icon"><use href="#i-chip"/></svg><span class="text"><span class="t">Internal storage (eMMC)</span><span class="d">In development (docs/emmc-install.md). Not offered yet.</span></span><span class="dot"></span></label>
+      <div class="group">
+        <div class="header">Release</div>
+        <div class="item tap" id="release-item" data-pick="release"><svg class="icon"><use href="#i-folder"/></svg><div class="text"><div class="t">Release folder</div><div class="d">Choose the folder with release.json</div></div><svg class="chev"><use href="#i-chevron"/></svg></div>
+        <div id="release-info"></div>
       </div>
 
-      <div class="header">Flavour</div>
-      <div class="dropdown" id="flavour">
-        <button class="dd-head" type="button"><span class="t">Flavour</span><span class="v">Standard</span><svg class="chev"><use href="#i-chevron"/></svg></button>
-        <div class="dd-list" hidden>
-          <button class="dd-option selected" type="button" data-value="standard"><span class="t">Standard</span><span class="d">The build for using the phone</span><svg class="tick"><use href="#i-check"/></svg></button>
-          <button class="dd-option" type="button" data-value="dev"><span class="t">Dev</span><span class="d">For development: open to anyone with a cable. Asks for a typed confirmation</span><svg class="tick"><use href="#i-check"/></svg></button>
+      <div class="group">
+        <div class="header">Android goes to</div>
+        <div class="radio" data-group="storage">
+          <label class="option"><input type="radio" name="storage" value="sd" checked><svg class="icon"><use href="#i-sd"/></svg><span class="text"><span class="t">microSD card in the phone</span><span class="d">Partitioned and written through the phone. The card stays in it.</span></span><span class="dot"></span></label>
+          <label class="option disabled"><input type="radio" name="storage" value="emmc" disabled><svg class="icon"><use href="#i-chip"/></svg><span class="text"><span class="t">Internal storage (eMMC)</span><span class="d">In development (docs/emmc-install.md). Not offered yet.</span></span><span class="dot"></span></label>
         </div>
       </div>
 
-      <div class="header">If the card already has bb2droid</div>
-      <div class="radio" data-group="wipe">
-        <label class="option"><input type="radio" name="wipe" value="keep" checked><span class="text"><span class="t">Update</span><span class="d">Replace system and vendor. Keep the Android user data and the BB10 partition</span></span><span class="dot"></span></label>
-        <label class="option"><input type="radio" name="wipe" value="android"><span class="text"><span class="t">Erase the Android user data</span><span class="d">Apps, accounts and settings of Android. The BB10 partition stays</span></span><span class="dot"></span></label>
-        <label class="option danger"><input type="radio" name="wipe" value="card"><span class="text"><span class="t">Erase the whole card</span><span class="d">Write it anew. Everything on it is lost</span></span><span class="dot"></span></label>
+      <div class="group">
+        <div class="header">Flavour</div>
+        <div class="dropdown" id="flavour">
+          <button class="dd-head" type="button"><span class="t">Flavour</span><span class="v">Standard</span><svg class="chev"><use href="#i-chevron"/></svg></button>
+          <div class="dd-list" hidden>
+            <button class="dd-option selected" type="button" data-value="standard"><span class="t">Standard</span><span class="d">The build for using the phone</span><svg class="tick"><use href="#i-check"/></svg></button>
+            <button class="dd-option" type="button" data-value="dev"><span class="t">Dev</span><span class="d">For development: open to anyone with a cable. Asks for a typed confirmation</span><svg class="tick"><use href="#i-check"/></svg></button>
+          </div>
+        </div>
       </div>
-      <p class="note">A card without the bb2droid layout is always erased whole. The installer says so and asks you to type a phrase first.</p>
 
-      <div class="header">Options</div>
-      <label class="item toggle-item"><div class="text"><div class="t">Place the autostart hook</div><div class="d">Only on a phone that has none. It starts the boot chooser after BB10 boots</div></div><input type="checkbox" class="toggle" id="opt-autostart"></label>
-      <label class="item toggle-item"><div class="text"><div class="t">Dry run</div><div class="d">Look and report what would be done. Change nothing</div></div><input type="checkbox" class="toggle" id="opt-dry"></label>
-      <label class="item toggle-item"><div class="text"><div class="t">Continue on low battery</div><div class="d">When the battery level is low or cannot be read</div></div><input type="checkbox" class="toggle" id="opt-battery"></label>
-      <label class="item toggle-item"><div class="text"><div class="t">Continue on little free space</div><div class="d">When the free space on the phone is low or cannot be read</div></div><input type="checkbox" class="toggle" id="opt-space"></label>
+      <div class="group">
+        <div class="header">If the card already has bb2droid</div>
+        <div class="radio" data-group="wipe">
+          <label class="option"><input type="radio" name="wipe" value="keep" checked><span class="text"><span class="t">Update</span><span class="d">Replace system and vendor. Keep the Android user data and the BB10 partition</span></span><span class="dot"></span></label>
+          <label class="option"><input type="radio" name="wipe" value="android"><span class="text"><span class="t">Erase the Android user data</span><span class="d">Apps, accounts and settings of Android. The BB10 partition stays</span></span><span class="dot"></span></label>
+          <label class="option danger"><input type="radio" name="wipe" value="card"><span class="text"><span class="t">Erase the whole card</span><span class="d">Write it anew. Everything on it is lost</span></span><span class="dot"></span></label>
+        </div>
+        <p class="note">A card without the bb2droid layout is always erased whole. The installer says so and asks you to type a phrase first.</p>
+      </div>
+
+      <div class="group">
+        <div class="header">Options</div>
+        <label class="item toggle-item"><div class="text"><div class="t">Place the autostart hook</div><div class="d">Only on a phone that has none. It starts the boot chooser after BB10 boots</div></div><input type="checkbox" class="toggle" id="opt-autostart"></label>
+        <label class="item toggle-item"><div class="text"><div class="t">Dry run</div><div class="d">Look and report what would be done. Change nothing</div></div><input type="checkbox" class="toggle" id="opt-dry"></label>
+        <label class="item toggle-item"><div class="text"><div class="t">Continue on low battery</div><div class="d">When the battery level is low or cannot be read</div></div><input type="checkbox" class="toggle" id="opt-battery"></label>
+        <label class="item toggle-item"><div class="text"><div class="t">Continue on little free space</div><div class="d">When the free space on the phone is low or cannot be read</div></div><input type="checkbox" class="toggle" id="opt-space"></label>
+      </div>
+
     </section>
 
     <!-- Remove -->
     <section class="page" id="page-remove" hidden>
-      <div class="header">Remove bb2droid</div>
-      <p class="note">Removes what the manifest on the phone lists, and nothing else. The phone stays rooted. Restart it afterwards.</p>
-      <label class="item toggle-item"><div class="text"><div class="t">Keep the autostart hook</div><div class="d">Leave a hook the installer placed</div></div><input type="checkbox" class="toggle" id="rm-keephook"></label>
-      <label class="item toggle-item"><div class="text"><div class="t">Blank the card</div><div class="d">Overwrite its partition table. Asks for a typed confirmation</div></div><input type="checkbox" class="toggle" id="rm-blank"></label>
-      <label class="item toggle-item"><div class="text"><div class="t">Dry run</div><div class="d">Say what would be removed. Change nothing</div></div><input type="checkbox" class="toggle" id="rm-dry"></label>
+      <div class="group">
+        <div class="header">Remove bb2droid</div>
+        <p class="note">Removes what the manifest on the phone lists, and nothing else. The phone stays rooted. Restart it afterwards.</p>
+        <label class="item toggle-item"><div class="text"><div class="t">Keep the autostart hook</div><div class="d">Leave a hook the installer placed</div></div><input type="checkbox" class="toggle" id="rm-keephook"></label>
+        <label class="item toggle-item"><div class="text"><div class="t">Blank the card</div><div class="d">Overwrite its partition table. Asks for a typed confirmation</div></div><input type="checkbox" class="toggle" id="rm-blank"></label>
+        <label class="item toggle-item"><div class="text"><div class="t">Dry run</div><div class="d">Say what would be removed. Change nothing</div></div><input type="checkbox" class="toggle" id="rm-dry"></label>
+      </div>
+
     </section>
 
     <!-- Logs -->
     <section class="page" id="page-logs" hidden>
-      <div class="header">Last log of this computer</div>
-      <div class="item"><svg class="icon"><use href="#i-file"/></svg><div class="text"><div class="t">Log file</div><div class="d" id="log-path">None yet</div></div></div>
-      <div class="buttons"><button class="button" type="button" id="log-refresh">Refresh</button><button class="button" type="button" id="log-open">Open folder</button></div>
-      <pre class="logtext" id="log-text"></pre>
-      <div class="header">Logs of the boot chooser</div>
-      <p class="note">Collecting copies the boot chooser's logs from the phone into the log folder, filtered. A filter cannot know everything: read the file before you attach it to an issue.</p>
-      <div class="item"><svg class="icon"><use href="#i-file"/></svg><div class="text"><div class="t">Collected</div><div class="d" id="log-collected">Nothing collected yet</div></div></div>
+      <div class="group">
+        <div class="header">Last log of this computer</div>
+        <div class="item"><svg class="icon"><use href="#i-file"/></svg><div class="text"><div class="t">Log file</div><div class="d" id="log-path">None yet</div></div></div>
+        <div class="buttons"><button class="button" type="button" id="log-refresh">Refresh</button><button class="button" type="button" id="log-open">Open folder</button></div>
+        <pre class="logtext" id="log-text"></pre>
+      </div>
+
+      <div class="group">
+        <div class="header">Logs of the boot chooser</div>
+        <p class="note">Collecting copies the boot chooser's logs from the phone into the log folder, filtered. A filter cannot know everything: read the file before you attach it to an issue.</p>
+        <div class="item"><svg class="icon"><use href="#i-file"/></svg><div class="text"><div class="t">Collected</div><div class="d" id="log-collected">Nothing collected yet</div></div></div>
+      </div>
+
     </section>
   </main>
 
@@ -140,19 +169,23 @@
   <section class="sheet" id="settings" hidden>
     <header class="sheetbar"><button class="sheet-left" type="button" data-close="settings">Cancel</button><span class="title">Settings</span><button class="sheet-right accept" type="button" id="settings-save">Save</button></header>
     <div class="sheetbody">
-      <div class="header">Way into the root shell</div>
-      <div class="radio" data-group="access">
-        <label class="option"><input type="radio" name="access" value="root" checked><span class="text"><span class="t">Root SSH</span><span class="d">ssh root@phone with the key the rooted image accepts for root (AutoRoot)</span></span><span class="dot"></span></label>
-        <label class="option"><input type="radio" name="access" value="helper"><span class="text"><span class="t">Development Mode and a root helper</span><span class="d">ssh as devuser with the key Development Mode authorised, then the root helper of the rooted phone</span></span><span class="dot"></span></label>
+      <div class="group">
+        <div class="header">Way into the root shell</div>
+        <div class="radio" data-group="access">
+          <label class="option"><input type="radio" name="access" value="root" checked><span class="text"><span class="t">Root SSH</span><span class="d">ssh root@phone with the key the rooted image accepts for root (AutoRoot)</span></span><span class="dot"></span></label>
+          <label class="option"><input type="radio" name="access" value="helper"><span class="text"><span class="t">Development Mode and a root helper</span><span class="d">ssh as devuser with the key Development Mode authorised, then the root helper of the rooted phone</span></span><span class="dot"></span></label>
+        </div>
+        <p class="note" id="helper-note" hidden>Turn on Development Mode on the phone and keep blackberry-connect (BlackBerry Native SDK) running, so that the key is authorised for devuser. Development Mode turns itself off when the phone restarts. Not yet run on a phone.</p>
       </div>
-      <p class="note" id="helper-note" hidden>Turn on Development Mode on the phone and keep blackberry-connect (BlackBerry Native SDK) running, so that the key is authorised for devuser. Development Mode turns itself off when the phone restarts. Not yet run on a phone.</p>
-      <div class="header">Key and addresses</div>
-      <div class="field"><label for="f-key">SSH key (private key file)</label><div class="row"><input id="f-key" type="text" spellcheck="false" placeholder="~/.ssh/id_rsa"><button class="button" type="button" data-pick="key-field">Choose</button></div></div>
-      <div class="field helper-only"><label for="f-login">User</label><input id="f-login" type="text" spellcheck="false" placeholder="devuser"></div>
-      <div class="field helper-only"><label for="f-helper">Root helper on the phone</label><input id="f-helper" type="text" spellcheck="false" placeholder="/base/bin/__root"></div>
-      <div class="field"><label for="f-phone">Phone address</label><input id="f-phone" type="text" spellcheck="false" placeholder="169.254.0.1"></div>
-      <div class="field"><label for="f-host">This computer's address on the USB network</label><input id="f-host" type="text" spellcheck="false" placeholder="169.254.0.2"></div>
-      <p class="note">The key file is only passed to ssh; the installer never reads it and never asks for the device password. Settings are kept in <span id="cfg-folder" class="mono"></span>.</p>
+      <div class="group">
+        <div class="header">Key and addresses</div>
+        <div class="field"><label for="f-key">SSH key (private key file)</label><div class="row"><input id="f-key" type="text" spellcheck="false" placeholder="~/.ssh/id_rsa"><button class="button" type="button" data-pick="key-field">Choose</button></div></div>
+        <div class="field helper-only"><label for="f-login">User</label><input id="f-login" type="text" spellcheck="false" placeholder="devuser"></div>
+        <div class="field helper-only"><label for="f-helper">Root helper on the phone</label><input id="f-helper" type="text" spellcheck="false" placeholder="/base/bin/__root"></div>
+        <div class="field"><label for="f-phone">Phone address</label><input id="f-phone" type="text" spellcheck="false" placeholder="169.254.0.1"></div>
+        <div class="field"><label for="f-host">This computer's address on the USB network</label><input id="f-host" type="text" spellcheck="false" placeholder="169.254.0.2"></div>
+        <p class="note">The key file is only passed to ssh; the installer never reads it and never asks for the device password. Settings are kept in <span id="cfg-folder" class="mono"></span>.</p>
+      </div>
     </div>
   </section>
 
@@ -160,15 +193,21 @@
   <section class="sheet" id="about" hidden>
     <header class="sheetbar"><button class="sheet-left" type="button" data-close="about">Close</button><span class="title">About</span><span class="sheet-right"></span></header>
     <div class="sheetbody about">
-      <div class="header">bb2droid desktop installer</div>
-      <p>Version <span id="about-version"></span>. The installer of <span class="mono">installer/bb2droid</span> in a window: the same checks, steps, log and typed confirmations.</p>
-      <div class="header">Credits</div>
-      <p><b>bb2droid</b> by meowingwhitey and the bb2droid authors: the handoff from BB10 to Linux, the kernel, the Android device tree, the boot chooser and the installer this window drives. <span class="mono">github.com/meowingwhitey/bb2droid</span></p>
-      <p><b>This fork</b>, giannoccarol/bb2droid: installation on the internal storage, this desktop installer, Android 11. <span class="mono">github.com/giannoccarol/bb2droid</span></p>
-      <p>Everyone else whose work bb2droid uses is named in README.md and THIRD-PARTY-NOTICES.md.</p>
-      <div class="header">Licence</div>
-      <p>Apache License 2.0. Kernel patches GPL-2.0-only.</p>
-      <p class="small">BlackBerry and BlackBerry 10 are trademarks of their owners. This project is independent and not affiliated with them; the look of this window is a tribute to BlackBerry 10.</p>
+      <div class="group">
+        <div class="header">bb2droid desktop installer</div>
+        <p>Version <span id="about-version"></span>. The installer of <span class="mono">installer/bb2droid</span> in a window: the same checks, steps, log and typed confirmations.</p>
+      </div>
+      <div class="group">
+        <div class="header">Credits</div>
+        <p><b>bb2droid</b> by meowingwhitey and the bb2droid authors: the handoff from BB10 to Linux, the kernel, the Android device tree, the boot chooser and the installer this window drives. <span class="mono">github.com/meowingwhitey/bb2droid</span></p>
+        <p><b>This fork</b>, giannoccarol/bb2droid: installation on the internal storage, this desktop installer, Android 11. <span class="mono">github.com/giannoccarol/bb2droid</span></p>
+        <p>Everyone else whose work bb2droid uses is named in README.md and THIRD-PARTY-NOTICES.md.</p>
+      </div>
+      <div class="group">
+        <div class="header">Licence</div>
+        <p>Apache License 2.0. Kernel patches GPL-2.0-only.</p>
+        <p class="small">BlackBerry and BlackBerry 10 are trademarks of their owners. This project is independent and not affiliated with them; the look of this window is a tribute to BlackBerry 10.</p>
+      </div>
     </div>
   </section>
 
