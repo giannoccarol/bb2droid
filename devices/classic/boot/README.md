@@ -180,6 +180,14 @@ the HAL in the build record) while the last `q20_bt=` word of the command line i
 Neither has run on a phone yet. [`kernel/msm8960/README.md`](../../../kernel/msm8960/README.md),
 "Finding the audio codec", says what the kernel reads and writes.
 
+### Camera (test kernel only, not run on a phone yet)
+
+| Switch | What it does |
+|---|---|
+| `q20_camera=state` | Logs what BB10 left of the cameras and the flash: their pins, the GSBI4 and GSBI8 clocks, the camera, CSI and VFE clocks, the RPM words and PMIC control bytes of L11, L12, L16, LVS4 and LVS5, and the PMIC flash sinks; `/proc/q20_camera` (root) reads them again. Reads only. Needs `CONFIG_Q20_CAMERA_PROBE` (test configuration); not in `default.json` or `development.json` |
+
+[`docs/hardware/camera.md`](../../../docs/hardware/camera.md) has the camera study and the phone test.
+
 ### Input, sensors, power
 
 | Switch | What it does |

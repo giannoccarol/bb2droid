@@ -39,6 +39,7 @@ configuration adds what helps bring hardware up and must not be in a kernel for 
 | `CONFIG_SECURITY_DMESG_RESTRICT` | on | off |
 | `CONFIG_Q20_AUDIO_PROBE` (with `CONFIG_SLIMBUS`, `CONFIG_SLIMBUS_MSM_CTRL`, `CONFIG_WCD9310_CODEC`) | off | finding the WCD9310 codec over SLIMbus, see below |
 | `CONFIG_Q20_AUDIO_PLAY` (with `CONFIG_SND_SOC`, `CONFIG_SND_SOC_Q20_CLASSIC`) | off | speaker playback through the audio DSP BB10 left running, see below |
+| `CONFIG_Q20_CAMERA_PROBE` | off | what BB10 left of the cameras and the flash (`q20_camera=state`), read only, see below |
 | `CONFIG_BCMDHD_FW_PATH`, `CONFIG_BCMDHD_NVRAM_PATH` | `/mnt/vendor/q20-firmware/…`: the tmpfs Android fills at boot with the checked Wi-Fi files from the card's firmware area | `/vendor/etc/wifi/…`, where the Wi-Fi diagnostics ramdisk (`tools/wifi-diagnostics`) puts them |
 
 ### Finding the audio codec (test configuration)
@@ -80,6 +81,24 @@ goes off by itself, `echo off` at once. Its pin is not known yet, so it is a par
 `tools/audio-probe`. Without it the switch refuses. It also refuses until one stream has run
 through the codec since boot (the digital path ran with the amplifier off) and unless the pin
 is a GPIO output as BB10 left it; it writes only the pin's output value.
+
+### Camera and flash state (test configuration, not run on a phone yet)
+
+`CONFIG_Q20_CAMERA_PROBE` (`arch/arm/mach-msm/board-q20-camera.c`, patches 0085-0086) is the first
+step of issue #43 on the Linux side: it shows what BB10 left of the two cameras and the flash at
+the handoff. It registers no camera, I2C bus or regulator and writes nothing.
+
+| `q20_camera=` | What happens |
+|---|---|
+| `off` (default) | nothing is read |
+| `state` | at boot, logged as `q20: camera:` lines, and again on every read of `/proc/q20_camera` (root only): TLMM 1, 3, 4, 5, 20, 21, 22, 25, 36, 37, 78 and 91; the GSBI4 and GSBI8 clock words and halt bits, the PLL8 vote and status; the multimedia clock controller's camera AHB and AXI gates, CAMCLK0-2, CSI0-2, the CSIPHY timers, the VFE, `MISC_CC`, the VFE footswitch, the reset words and halt vectors; the RPM request and acknowledge words of L11, L12, L16, LVS4 and LVS5; over SSBI (read requests only) the PMIC model, those rails' control bytes and the flash current sinks `FLASH_DRV0/1` |
+
+It reads only through the static I/O map (TLMM, the two clock controllers, the RPM message RAM)
+and `msm_ssbi_read()`. It does not read the CSIPHY, CSID, ISPIF or VFE blocks, the camera SMMU
+or a QUP, whose clocks may be off (an unclocked block stalls the bus and the watchdog returns the
+phone to BB10), and it addresses no sensor, actuator or flash chip.
+[`docs/hardware/camera.md`](../../docs/hardware/camera.md) has the camera feasibility study and the
+phone test.
 
 A defconfig of the base tree (for example `blue_mint_defconfig`) builds the
 unpatched base commit, which is useful for checking the toolchain.
