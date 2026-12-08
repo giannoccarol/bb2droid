@@ -71,7 +71,7 @@ PRODUCT_SOONG_NAMESPACES += $(LOCAL_PATH)
 #     wizard, debugfs, and whether the USB root shell, the logcat copy into the kernel log and the
 #     GL test may start at all), and tools/release/assemble.py reads it back from the image.
 #   - overlay-dev/ (dev only): the lock screen is off by default.
-#   - standard refuses Q20_WITH_HWTEST=true (below) and a build without own signing keys.
+#   - standard refuses Q20_FIRMWARE_IN_IMAGE=true (below) and a build without own signing keys.
 ifeq ($(BB2DROID_FLAVOUR),)
 BB2DROID_FLAVOUR := dev
 $(warning Q20: BB2DROID_FLAVOUR is not set; building the dev flavour)
@@ -167,27 +167,14 @@ PRODUCT_PACKAGES += \
 # Q20Keys (keysapp/): the key-settings entry in the launcher. Signed with the platform key and
 # running as android.uid.system so that it can write persist.q20.key.*.
 
-# Q20 Hardware Test (org.bb2droid.hwtest): test app for sensors, keyboard, trackpad, touch and
-# display, installed as /vendor/app/Q20HwTest. Its source is tools/hwtest-app in the repository.
-# The APK is signed with its own key and shipped as is (presigned, an ordinary app that asks for its
-# runtime permissions itself). It is a build output and not in the repository, and nothing places
-# it in the source tree automatically, so the switch is off by default. To ship the app, put your
-# own build with an Android.bp in vendor/blackberry/q20/hwtest/ of the source tree and build with
-# Q20_WITH_HWTEST=true (tools/hwtest-app/README.md has the steps). install-device-tree.sh removes
-# that folder again when it runs without the switch. Without the switch the app can still be
-# installed on a running phone with "pm install -r". Never in the standard flavour.
-Q20_WITH_HWTEST ?= false
-ifeq ($(Q20_WITH_HWTEST),true)
-ifeq ($(BB2DROID_FLAVOUR),standard)
-$(error Q20: the standard flavour does not include the hardware test app (Q20_WITH_HWTEST=true))
-endif
-ifneq ($(wildcard vendor/blackberry/q20/hwtest/hwtest.apk),)
+# Q20 Hardware Test (org.bb2droid.hwtest): test app for sensors, keyboard, trackpad, touch, display,
+# battery, audio and radios, in every image of both flavours as /vendor/app/Q20HwTest. Its source is
+# tools/hwtest-app in the repository; install-device-tree.sh copies it to hwtest-app/ of this
+# tree and the build compiles it there. Signed with the build's default key
+# (PRODUCT_DEFAULT_DEV_CERTIFICATE above), like every app that names no certificate. An ordinary
+# app: no shared user id, not privileged; it asks for its one runtime permission (microphone) itself.
 PRODUCT_PACKAGES += \
     Q20HwTest
-else
-$(warning Q20: vendor/blackberry/q20/hwtest/hwtest.apk is missing. See tools/hwtest-app/README.md (building without Q20 Hardware Test))
-endif
-endif
 
 # ---------------------------------------------------------------------------
 # Feature declarations

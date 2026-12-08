@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright The bb2droid Authors
+// BlackBerry Classic (Q20) — Q20HwTest: the hardware test app (org.bb2droid.hwtest, launcher entry
+// "Q20 Hardware Test"), built from source by the Android build and installed in every image as
+// /vendor/app/Q20HwTest.
+//
+// android/install-device-tree.sh copies this file, AndroidManifest.xml, res/ and src/ to hwtest-app/ of
+// the device tree in the source tree; device.mk adds the module to PRODUCT_PACKAGES.
+// No certificate is named, so the build signs the app with its default key, as it does every app that
+// names none: releasekey of the key folder (BB2DROID_SIGNING_KEYS), the AOSP test key without one.
+// An ordinary app: not platform-signed, no shared user id, not privileged. The microphone permission is
+// a runtime permission that the app asks for when its audio screen records.
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+android_app {
+    name: "Q20HwTest",
+    vendor: true,
+    sdk_version: "current",
+    min_sdk_version: "31",
+    srcs: ["src/**/*.java"],
+    resource_dirs: ["res"],
+    optimize: {
+        enabled: false,
+    },
+    dex_preopt: {
+        enabled: false,
+    },
+}

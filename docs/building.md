@@ -246,9 +246,14 @@ android/build/export.sh <new folder>
 ```
 
 `run.sh` runs its argument inside the build container with the repository's `android/`,
-`devices/` and `local/` folders mounted read-only under `/bb2droid`. With
+`devices/`, `tools/hwtest-app/` and `local/` folders mounted read-only under `/bb2droid`. With
 `BB2DROID_ANDROID_DETACH=1` the command runs in the background; follow it with
 `docker logs -f bb2droid-android-build`. The lunch target is `lineage_classic-userdebug`.
+
+Every image of both flavours carries the hardware test app (`/vendor/app/Q20HwTest`):
+`install-device-tree.sh` copies its sources from `tools/hwtest-app` into the device tree, and the
+build compiles it and signs it with the image's default key, like the other apps
+([`tools/hwtest-app/README.md`](../tools/hwtest-app/README.md)).
 
 `BB2DROID_FLAVOUR` is required. The two flavours are defined in
 [`devices/classic/android/flavours.json`](../devices/classic/android/flavours.json) and described
@@ -307,7 +312,6 @@ BB2DROID_ANDROID_DETACH=1 android/build/run.sh \
 | `Q20_WITH_BLUETOOTH` | on | The Bluetooth HAL, libbt and the address script. The radio is off after a fresh installation (`def_bluetooth_on=false`); the user turns it on. `Q20_WITH_BLUETOOTH=false` leaves Bluetooth out and removes the feature (`configs/q20-no-bluetooth.xml`). An image with the HAL needs `q20_bt=on` on the command line; both boot configurations have it and the release assembly checks it |
 | `Q20_FIRMWARE_IN_IMAGE=true` | off | Puts the staged Wi-Fi and Bluetooth files into the vendor image (bring-up without the installer). `install-device-tree.sh` removes a staged copy from the source tree unless it is run with the same switch. `dev` only: the `standard` flavour fixes it to `false`, the build stops on it and `tools/release/assemble.py` refuses a record that has it or lists one of the four files |
 | `Q20_WITH_GMS=true` | off | Adds Google apps, if you staged a package ([`android/gapps/README.md`](../android/gapps/README.md)) |
-| `Q20_WITH_HWTEST=true` | off | Adds the hardware test app, if you placed a build of it ([`tools/hwtest-app/README.md`](../tools/hwtest-app/README.md)). `install-device-tree.sh` removes a placed copy from the source tree unless it is run with the same switch. `dev` only; the `standard` flavour refuses it |
 
 ### Ramdisk
 
@@ -395,7 +399,7 @@ python3 kernel/msm8960/check-android-config.py --test q20_android_test_defconfig
 <python> kernel/msm8960/smp-entry-test.py                # default out/q20_android_defconfig
 
 # Android: flavour definition, flavour.py, ramdisk tool, firmware import, Bluetooth address
-# script, install-device-tree.sh (no container, no sources)
+# script, install-device-tree.sh, hardware test app manifest (no container, no sources)
 android/hosttest/run.sh
 devices/classic/android/device/sensors/hosttest/run.sh  # Linux and a C compiler; elsewhere Docker
 

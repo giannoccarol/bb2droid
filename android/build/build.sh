@@ -31,8 +31,8 @@
 #
 # Environment:
 #   BB2DROID_FLAVOUR        standard or dev (required). See flavours.json and android/README.md.
-#                      standard: own signing keys required, Q20_WITH_HWTEST=true and
-#                      Q20_FIRMWARE_IN_IMAGE=true refused.
+#                      standard: own signing keys required, Q20_FIRMWARE_IN_IMAGE=true
+#                      refused.
 #   BB2DROID_SIGNING_KEYS   the signing key folder, relative to the source tree root. run.sh sets
 #                      it to vendor/bb2droid-keys when it mounts a folder of the computer there.
 #                      Required for standard. For dev it may be empty (the public AOSP test keys,

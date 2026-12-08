@@ -16,7 +16,7 @@ The device tree itself is in `devices/classic/android/device`, the kernel in
 | `build/` | `Dockerfile` (Ubuntu 20.04 build image), `run.sh` (enter the container), `sync.sh` (source sync), `build.sh` (lunch and `m`, with logs and a build record), `flavour.py` (reads the flavour definition, checks switches and signing keys, writes the build record), `export.sh` (copies the images and the build record out of the volume) |
 | `manifests/` | `q20.xml` (local manifest for the LineageOS-UL base), `q20-for-upstream-lineage.xml` (the same for the official LineageOS manifest; never built), `q20-trim.xml` (drops projects this build does not need) |
 | `patches/` | `series.txt` (what is applied, in order), the patch files, `apply-patches.sh` |
-| `install-device-tree.sh` | Copies the manifest, the device tree and the user-supplied binaries into the source tree |
+| `install-device-tree.sh` | Copies the manifest, the device tree, the sources of the hardware test app (`tools/hwtest-app`) and the user-supplied binaries into the source tree |
 | `ramdisk/` | `mk-q20-ramdisk.py`: ramdisk for booting; plain by default, a debug ramdisk with `--debug` |
 | `gapps/` | Optional Google apps from a package you supply yourself; off by default. See `gapps/README.md` |
 | `hosttest/` | Host test of the flavour definition, `flavour.py` and `mk-q20-ramdisk.py` |
@@ -38,7 +38,7 @@ Every image is built as one of two flavours. The definition is
 | debugfs | not mounted | mounted |
 | Lock screen | stock (shown) | off by default (`overlay-dev/`) |
 | Setup wizard, screen timeout | stock (wizard shown, timeout left alone) | wizard skipped, screen kept on while powered; `androidboot.q20.suw` and `.stayon` change both |
-| Hardware test app (`Q20_WITH_HWTEST=true`) | refused | allowed, if you supply the app |
+| Hardware test app (`/vendor/app/Q20HwTest`, built from `tools/hwtest-app`) | included | included |
 | BB10's Wi-Fi and Bluetooth files, and the GPU microcode `a225p5_pm4.fw` of the driver files, in the vendor image (`Q20_FIRMWARE_IN_IMAGE=true`) | refused: the installer copies them from the phone to the card | allowed, for bring-up without the installer |
 | Release assembly | needs the build record, a release kernel configuration and a command line without the debug switches | no extra rules |
 
@@ -190,8 +190,10 @@ android/hosttest/run.sh
 
 checks the flavour definition, `build/flavour.py` (switches, key folders made of stand-in certificate
 files, the build record, the device tree state), `mk-q20-ramdisk.py` (plain and debug output, refusals,
-same bytes for the same input), and that the init scripts, `device.mk`, the overlays and `run.sh` do what
-the definition says. No container, source tree, network or key is needed.
+same bytes for the same input), that the init scripts, `device.mk`, the overlays and `run.sh` do what
+the definition says, and that the hardware test app is in every image as an ordinary app (manifest,
+module definition, no logging or file calls in its source). No container, source tree, network or key is
+needed.
 
 The rest needs the sources: `apply-patches.sh --dry-run` against a synced tree, and
 `install-device-tree.sh /lineage --check`.

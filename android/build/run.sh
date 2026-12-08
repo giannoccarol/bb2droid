@@ -15,6 +15,9 @@
 # Read-only bind mounts from this repository:
 #   android/   -> /bb2droid/android    build scripts, manifests, patches, install-device-tree.sh
 #   devices/   -> /bb2droid/devices    device tree and graphics pieces
+#   tools/hwtest-app/ -> /bb2droid/tools/hwtest-app
+#                                 sources of the hardware test app, which install-device-tree.sh
+#                                 copies into the device tree (every image carries the app)
 #   local/     -> /bb2droid/local      user-supplied inputs that are not part of the repository
 #                                 (GPU driver bundle, firmware, optional Google apps); only
 #                                 mounted when the folder exists
@@ -116,6 +119,7 @@ args=(
   -v "$CCACHE_VOLUME":/ccache
   -v "$REPO/android":/bb2droid/android:ro
   -v "$REPO/devices":/bb2droid/devices:ro
+  -v "$REPO/tools/hwtest-app":/bb2droid/tools/hwtest-app:ro
   -e USE_CCACHE=1
   -e CCACHE_EXEC=/usr/bin/ccache
   -e CCACHE_DIR=/ccache

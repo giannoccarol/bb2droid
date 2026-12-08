@@ -7,8 +7,8 @@
 #   install-device-tree.sh <LineageOS source root> [--manifest-only | --tree-only | --check]
 #
 # Run inside the build container. android/build/run.sh mounts this repository's android/
-# at /bb2droid/android, devices/ at /bb2droid/devices and local/ at /bb2droid/local, all read-only. The
-# source root is the Docker volume /lineage.
+# at /bb2droid/android, devices/ at /bb2droid/devices, tools/hwtest-app/ at /bb2droid/tools/hwtest-app
+# and local/ at /bb2droid/local, all read-only. The source root is the Docker volume /lineage.
 #
 #   run.sh '/bb2droid/android/install-device-tree.sh /lineage --manifest-only'   # before repo sync
 #   run.sh '/bb2droid/android/install-device-tree.sh /lineage --tree-only'       # after repo sync, and after every edit of the device tree
@@ -45,11 +45,13 @@
 #      gapps/proprietary-files-gapps.txt are extracted, each checked against its sha256.
 #      gapps/Android.mk and gapps/q20-gapps.mk are placed next to them. Google apps are never
 #      part of this repository or of images published by the project.
-#   8) Hardware test app: nothing is placed. A build of it that you put into
-#      <root>/vendor/blackberry/q20/hwtest/ yourself (tools/hwtest-app/README.md) is kept only
-#      when this script runs with Q20_WITH_HWTEST=true, the switch the build takes. Otherwise
-#      the folder is removed, so that a copy left from an earlier build cannot get into an
-#      image by accident.
+#   8) Hardware test app: Android.bp, AndroidManifest.xml, res/ and src/ of the repository's
+#      tools/hwtest-app -> <root>/device/blackberry/classic/hwtest-app/ (after step 2, every time).
+#      The build compiles it from these sources as the module Q20HwTest, which device.mk puts
+#      into every image. Nothing else of that folder is copied: its out/ holds the output of
+#      tools/hwtest-app/build.sh and the signing key that script makes. A prebuilt copy of the
+#      app placed by hand in <root>/vendor/blackberry/q20/hwtest/ is removed, because it would
+#      define the module Q20HwTest a second time.
 #
 # The patches (patches/apply-patches.sh) are applied separately so that they are easy to undo.
 #
@@ -87,16 +89,21 @@ GAPPS_ZIP=${BB2DROID_GAPPS_ZIP:-}
 GAPPS_ZIP_SHA256=b978e61d5b7dbe3b166b540ed763493d0ccae4becd7e9835c0023ba3b45662b0
 GAPPS_DEST="$ROOT/vendor/q20-gapps"
 GAPPS_FILES="Android.mk q20-gapps.mk proprietary-files-gapps.txt"
-# Same place as in the device tree's device.mk. Placed by hand, never by this script.
-HWTEST_DEST="$ROOT/vendor/blackberry/q20/hwtest"
-WITH_HWTEST=${Q20_WITH_HWTEST:-false}
+# The hardware test app: the files of tools/hwtest-app that the build needs, and the folder of
+# the device tree they go to. android/build/flavour.py (HWTEST_APP_FILES) names the same files,
+# so that the device tree state in the build record covers them.
+HWTEST_SRC="$REPO/tools/hwtest-app"
+HWTEST_FILES="Android.bp AndroidManifest.xml res src"
+HWTEST_DIR=hwtest-app
+# A prebuilt copy of the app placed here by hand would be a second Q20HwTest (removed, see step 8).
+HWTEST_PREBUILT="$ROOT/vendor/blackberry/q20/hwtest"
 FIRMWARE_IN_IMAGE=${Q20_FIRMWARE_IN_IMAGE:-false}
 
 if [ ! -d "$ROOT/.repo" ]; then
     echo "error: no .repo in $ROOT. Run repo init first." >&2
     exit 1
 fi
-for d in "$TREE_SRC" "$GFX_SRC" "$MANIFESTS"; do
+for d in "$TREE_SRC" "$GFX_SRC" "$MANIFESTS" "$HWTEST_SRC"; do
     [ -d "$d" ] || { echo "error: $d is missing (is the repository mounted completely?)" >&2; exit 1; }
 done
 
@@ -130,13 +137,20 @@ if [ "$MODE" = "--check" ]; then
     if [ ! -d "$DEST" ]; then
         echo "check: $DEST does not exist" >&2; exit 1
     fi
-    # Device tree. graphics/ is compared separately (it is a sibling folder in the repository).
-    if ! diff -r -q -x graphics "$TREE_SRC" "$DEST"; then rc=1; fi
+    # Device tree. graphics/ and hwtest-app/ are compared separately (they come from other
+    # folders of the repository).
+    if ! diff -r -q -x graphics -x "$HWTEST_DIR" "$TREE_SRC" "$DEST"; then rc=1; fi
     for f in $GFX_FILES; do
         if ! cmp -s "$GFX_SRC/$f" "$DEST/graphics/$f"; then echo "differs: graphics/$f"; rc=1; fi
     done
     extra=$(cd "$DEST/graphics" 2>/dev/null && ls | grep -v -x -F "$(echo $GFX_FILES | tr ' ' '\n')" || true)
     [ -z "$extra" ] || { echo "only in the volume: graphics/$extra"; rc=1; }
+    for f in $HWTEST_FILES; do
+        if ! diff -r -q "$HWTEST_SRC/$f" "$DEST/$HWTEST_DIR/$f"; then rc=1; fi
+    done
+    extra=$(cd "$DEST/$HWTEST_DIR" 2>/dev/null && ls -A | grep -v -x -F "$(echo $HWTEST_FILES | tr ' ' '\n')" || true)
+    [ -z "$extra" ] || { echo "only in the volume: $HWTEST_DIR/$extra"; rc=1; }
+    [ ! -e "$HWTEST_PREBUILT" ] || { echo "present: vendor/blackberry/q20/hwtest (a second module Q20HwTest)"; rc=1; }
     cmp -s "$(manifest_src)" "$ROOT/.repo/local_manifests/q20.xml" || { echo "differs: .repo/local_manifests/q20.xml"; rc=1; }
     cmp -s "$MANIFESTS/q20-trim.xml" "$ROOT/.repo/local_manifests/q20-trim.xml" || { echo "differs: .repo/local_manifests/q20-trim.xml"; rc=1; }
     [ "$(readlink "$ROOT/hardware/qcom-caf/msm8960/Android.mk" 2>/dev/null)" = "../common/os_pickup.mk" ] \
@@ -171,10 +185,7 @@ if [ "$MODE" = "--check" ]; then
     else
         [ ! -e "$GAPPS_DEST" ] || { echo "present although BB2DROID_GAPPS_ZIP is not set: vendor/q20-gapps"; rc=1; }
     fi
-    if [ "$WITH_HWTEST" != true ]; then
-        [ ! -e "$HWTEST_DEST" ] || { echo "present although Q20_WITH_HWTEST is not true: vendor/blackberry/q20/hwtest"; rc=1; }
-    fi
-    [ $rc = 0 ] && echo "check: device tree, graphics pieces, manifests and user-supplied files in the volume match the repository"
+    [ $rc = 0 ] && echo "check: device tree, graphics pieces, hardware test app, manifests and user-supplied files in the volume match the repository"
     exit $rc
 fi
 
@@ -219,6 +230,15 @@ mkdir -p "$DEST/graphics"
 for f in $GFX_FILES; do
     cp "$GFX_SRC/$f" "$DEST/graphics/$f"
 done
+
+# Hardware test app, compiled from these sources by the build (module Q20HwTest in device.mk).
+# Only the files the build needs: never out/, which holds the APK of tools/hwtest-app/build.sh
+# and the key that script signs with.
+mkdir -p "$DEST/$HWTEST_DIR"
+for f in $HWTEST_FILES; do
+    cp -R "$HWTEST_SRC/$f" "$DEST/$HWTEST_DIR/"
+done
+echo "hardware test app: $DEST/$HWTEST_DIR (module Q20HwTest, built from source)"
 
 # Guard makefile for the msm8960 CAF HALs. The official and the LineageOS-UL manifests
 # create this link only for msm8974 and later.
@@ -318,17 +338,9 @@ else
     echo "Google apps: not requested (BB2DROID_GAPPS_ZIP is not set). The system image is built without them."
 fi
 
-# Hardware test app. It is placed by hand (tools/hwtest-app/README.md); a copy is kept only when
-# the app is asked for with the build's own switch.
-if [ "$WITH_HWTEST" = true ]; then
-    if [ -f "$HWTEST_DEST/hwtest.apk" ]; then
-        echo "Hardware test app: $HWTEST_DEST kept (Q20_WITH_HWTEST=true). Build with the same switch."
-    else
-        echo "warning: Q20_WITH_HWTEST=true but $HWTEST_DEST/hwtest.apk is missing. See tools/hwtest-app/README.md." >&2
-    fi
-elif [ -e "$HWTEST_DEST" ]; then
-    rm -rf "$HWTEST_DEST"
-    echo "Hardware test app: not requested (Q20_WITH_HWTEST is not true). Removed an earlier copy: $HWTEST_DEST"
-else
-    echo "Hardware test app: not requested (Q20_WITH_HWTEST is not true)."
+# The hardware test app comes from the device tree (above). A prebuilt copy placed by hand would
+# be a second module Q20HwTest and stop the build.
+if [ -e "$HWTEST_PREBUILT" ]; then
+    rm -rf "$HWTEST_PREBUILT"
+    echo "hardware test app: removed the prebuilt copy $HWTEST_PREBUILT (a second module Q20HwTest)"
 fi

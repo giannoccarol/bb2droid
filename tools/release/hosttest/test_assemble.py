@@ -145,9 +145,9 @@ def ramdisk(path, more=()):
     return write(path, packed.getvalue())
 
 
-def image(path, label, certificate=None, hwtest=False, properties=()):
+def image(path, label, certificate=None, hwtest=False, properties=(), ext4=True):
     data = bytearray(noise(label, 1 << 16))
-    data[0x438:0x43A] = b'\x53\xef'
+    data[0x438:0x43A] = b'\x53\xef' if ext4 else b'\x3a\xff'
     text = b'\nro.build.type=userdebug\n' + b''.join(b'%s\n' % line.encode() for line in properties)
     if certificate:
         text += b'<policy>\n    <signer signature="' + certificate.hex().encode() + \
@@ -193,7 +193,7 @@ def build_record(path, flavour_name='standard', system='system-std.img', vendor=
     record = {
         'schema': 1, 'flavour': flavour_name, 'lunch': 'lineage_classic-userdebug',
         'targets': ['systemimage', 'vendorimage', 'ramdisk'],
-        'switches': {'BB2DROID_FLAVOUR': flavour_name, 'BB2DROID_SIGNING_KEYS': keys, 'Q20_WITH_HWTEST': 'false'},
+        'switches': {'BB2DROID_FLAVOUR': flavour_name, 'BB2DROID_SIGNING_KEYS': keys},
         'signing': {'kind': 'folder', 'folder': keys, 'certificates': {'platform': OWN_CERT_SHA256},
                     'platform_cert_sha256': OWN_CERT_SHA256, 'aosp_test': False},
         'properties': {'ro.build.type': 'userdebug', 'ro.build.tags': 'dev-keys', 'ro.vendor.q20.flavour': flavour_name},
@@ -221,7 +221,6 @@ def setUpModule():
     write(os.path.join(inputs, 'boot-chooser.sh'), b'#!/bin/sh\n# stand-in\nexit 0\n')
     write(os.path.join(inputs, 'start.sh'), b'#!/bin/sh\n# stand-in\nexit 0\n')
     write(os.path.join(inputs, 'settings.example'), b'default=android\nauto=0\narmed=0\npmem=bfefb000\npark=bff7b000\n')
-    write(os.path.join(inputs, 'hwtest.apk'), noise('hwtest', 2000))
     kernel(os.path.join(inputs, 'kernel-test'))
     kernel(os.path.join(inputs, 'kernel-plain'), devmem=False, defconfig='q20_android_daily_defconfig')
     ramdisk(os.path.join(inputs, 'ramdisk.img'))
@@ -231,6 +230,8 @@ def setUpModule():
     image(os.path.join(inputs, 'vendor.img'), 'vendor')
     image(os.path.join(inputs, 'vendor-hwtest.img'), 'vendor', hwtest=True,
           properties=['ro.vendor.q20.flavour=standard'])
+    image(os.path.join(inputs, 'vendor-sparse.img'), 'vendor-std', properties=['ro.vendor.q20.flavour=standard'],
+          ext4=False)
     image(os.path.join(inputs, 'system-std.img'), 'system-std', certificate=OWN_CERT, properties=['ro.build.tags=dev-keys'])
     image(os.path.join(inputs, 'system-test-keys.img'), 'system-std', certificate=OWN_CERT,
           properties=['ro.build.tags=test-keys'])
@@ -343,6 +344,19 @@ class Accepted(unittest.TestCase):
                              sorted(assemble.cpio_names(open(os.path.join(W['work'], 'work-%d' % W['count'],
                                                                         'ramdisk.img'), 'rb').read())))
 
+    def test_standard_with_the_hardware_test_app(self):
+        """Every image carries the hardware test app, signed with the build's default key."""
+        app = '/vendor/app/Q20HwTest/Q20HwTest.apk'
+        record = build_record(os.path.join(W['in'], 'record-standard-hwtest.json'), vendor='vendor-hwtest.img',
+                              change=lambda r: (r['images']['vendor.img']['files'].append(app),
+                                                r['apk_certificates'].update(
+                                                    {'Q20HwTest.apk': 'vendor/bb2droid-keys/releasekey.x509.pem'})))
+        status, output, out = run('standard', replace={'vendor': 'vendor-hwtest.img'}, record=record)
+        self.assertEqual(status, 0, output)
+        info = folder_bytes(out)['release-info.txt'].decode()
+        for line in ('hwtest_app_in_images=1', 'apps=5', 'apps_signed_with_aosp_test_keys=0'):
+            self.assertIn(line + '\n', info)
+
     def test_dev_with_a_build_record(self):
         record = build_record(os.path.join(W['in'], 'record-dev.json'), 'dev', system='system.img', vendor='vendor-dev.img',
                               change=lambda r: (r['signing'].update(kind='aosp-test', aosp_test=True,
@@ -397,14 +411,12 @@ class Accepted(unittest.TestCase):
         self.assertNotEqual(folder_bytes(first[2])['boot.bundle'], folder_bytes(third[2])['boot.bundle'])
 
     def test_packed_images_and_options(self):
-        status, output, out = run('dev', more=['--xz', '--without-autostart-hook', '--input',
-                                               'hwtest-app=' + os.path.join(W['in'], 'hwtest.apk'),
+        status, output, out = run('dev', more=['--xz', '--without-autostart-hook',
                                                '--platform-cert', os.path.join(W['in'], 'own.der')])
         self.assertEqual(status, 0, output)
         chosen = releaselib.Release(out, 'dev')
-        self.assertEqual(chosen.verify(lambda text: None), 13)
+        self.assertEqual(chosen.verify(lambda text: None), 12)
         self.assertNotIn('autostart-hook', chosen.assets)
-        self.assertIn('hwtest-app', chosen.assets)
         with open(os.path.join(W['in'], 'system.img'), 'rb') as source:
             raw = source.read()
         self.assertEqual(chosen.assets['system.img']['unpacked_sha256'], hashlib.sha256(raw).hexdigest())
@@ -442,8 +454,8 @@ class Refused(unittest.TestCase):
     def test_standard_debug_ramdisk(self):
         self.refused('a debug file', 'standard', replace={'ramdisk': 'ramdisk-debug.img'})
 
-    def test_standard_hardware_test_app_in_an_image(self):
-        self.refused('contains the hardware test app', 'standard', replace={'vendor': 'vendor-hwtest.img'})
+    def test_standard_images_not_raw_ext4(self):
+        self.refused('vendor.img is not a raw ext4 image', 'standard', replace={'vendor': 'vendor-sparse.img'})
 
     def test_standard_images_of_another_flavour(self):
         self.refused('do not say ro.vendor.q20.flavour=standard', 'standard', replace={'vendor': 'vendor.img'})
@@ -504,10 +516,6 @@ class Refused(unittest.TestCase):
             'tree', change=lambda r: r.update(device_tree_sha256='1' * 64)))
 
     def test_build_record_with_a_forbidden_file_or_switch(self):
-        self.refused('/vendor/app/Q20HwTest/Q20HwTest.apk', 'standard', record=self.record(
-            'hwtest', change=lambda r: r['images']['vendor.img']['files'].append('/vendor/app/Q20HwTest/Q20HwTest.apk')))
-        self.refused('Q20_WITH_HWTEST=true', 'standard', record=self.record(
-            'switch', change=lambda r: r['switches'].update(Q20_WITH_HWTEST='true')))
         for path in ('/vendor/etc/wifi/bcmdhd_sta.bin', '/vendor/etc/wifi/bcmdhd_apsta.bin',
                      '/vendor/etc/wifi/nvram_net.txt', '/vendor/firmware/BCM4334B0.hcd',
                      '/vendor/firmware/a225p5_pm4.fw'):
@@ -521,9 +529,11 @@ class Refused(unittest.TestCase):
     def test_malformed_build_record(self):
         self.refused('is not a build record', 'standard', record=write(os.path.join(W['in'], 'records', 'bad.json'), b'{}'))
 
-    def test_standard_hardware_test_app_as_a_file(self):
-        self.refused('hardware test app', 'standard',
-                     more=['--input', 'hwtest-app=' + os.path.join(W['in'], 'hwtest.apk')])
+    def test_hardware_test_app_is_no_release_file(self):
+        # The app is in every image; a release carries no separate APK of it.
+        for flavour_name in ('dev', 'standard'):
+            self.refused('--input takes ROLE=PATH', flavour_name,
+                         more=['--input', 'hwtest-app=' + os.path.join(W['in'], 'own.der')])
 
     def test_standard_test_kernel(self):
         self.refused('/dev/mem', 'standard', replace={'kernel': 'kernel-test'})

@@ -38,7 +38,6 @@ Inputs
         boot-chooser.bar  [bb10/boot-chooser-app/out/boot-chooser.bar]
         autostart-hook    [bb10/autostart-hook/out/libslog2.so.1]   (left out with --without-autostart-hook)
         boot-chooser.sh, start.sh, settings.example   [bb10/boot-chooser/<name>]
-        hwtest-app        [none]   the hardware test app as a file; dev only
   --platform-cert FILE  the certificate (PEM or DER) the Android images are signed with. Without
                      it the certificate is read from the SELinux policy file in the system image
                      (the signer of seinfo "platform"); with it the two must agree.
@@ -92,9 +91,8 @@ What is checked. Any failure refuses the whole release (exit status 3) and leave
       watchdog deadline)
     - the ramdisk in the bundle is not a debug ramdisk (no /force_debuggable, /adb_debug.prop,
       /userdebug_plat_sepolicy.cil)
-    - no hardware test app: neither as a file nor inside system.img or vendor.img (the name of
-      its module, Q20HwTest, does not occur in the image bytes; needs raw ext4 images), nor in the
-      file lists of the build record
+    - system.img and vendor.img are raw ext4 images, so that the searches of their bytes for the
+      flavour property and the platform signer above see the files as they are
     - the images say they are the standard flavour, and ro.build.tags is not test-keys
     - the platform certificate is none of the public AOSP test certificates
     - a build record is given; it says the images were signed from a key folder that holds none of
@@ -114,7 +112,9 @@ What is checked. Any failure refuses the whole release (exit status 3) and leave
   Q20_FIRMWARE_IN_IMAGE=true, Google apps; not_for_publication
   in flavours.json), apps signed with keys of their own source folder rather than the key folder,
   the build type, the licence of the GPU microcode inside the kernel (a dev kernel that holds
-  a225p5_pm4.fw gets a NOTE: do not publish), whether the images have the Bluetooth HAL.
+  a225p5_pm4.fw gets a NOTE: do not publish), whether the images have the Bluetooth HAL, whether
+  they hold the hardware test app (its module name Q20HwTest in the image bytes; every image of
+  either flavour carries it, and a release has no separate file of it).
 """
 import argparse
 import gzip
@@ -155,10 +155,9 @@ DEFAULTS = {
     'settings.example': 'bb10/boot-chooser/settings.example',
     'boot-chooser.bar': 'bb10/boot-chooser-app/out/boot-chooser.bar',
     'autostart-hook': 'bb10/autostart-hook/out/libslog2.so.1',
-    'hwtest-app': None,
 }
 # The name each role gets in the release folder.
-NAMES = {'autostart-hook': 'libslog2.so.1', 'hwtest-app': 'hwtest.apk'}
+NAMES = {'autostart-hook': 'libslog2.so.1'}
 VERSION = re.compile(r'[0-9]{1,4}(\.[0-9]{1,4}){1,2}(-[a-z][a-z0-9]{0,11})?\Z')
 PACKAGE_ID = re.compile(r'testDev_[A-Za-z0-9_]{1,40}\Z')
 KERNEL_AT, ATAGS_AT = 0x92000000, 0x90000100
@@ -634,8 +633,6 @@ def assemble(options, root=ROOT):
         inputs[role] = os.path.abspath(path)
     if options.without_autostart_hook:
         inputs['autostart-hook'] = None
-    if inputs['hwtest-app'] and not rules['hwtest_app']:
-        raise Refused('%s: the hardware test app is not part of a %s release' % (flavour, flavour))
     if options.accept_stale_builtin_init and rules['release_kernel']:
         raise Refused('%s: --accept-stale-builtin-init is only for flavours without a release kernel' % flavour)
     boot_config = os.path.abspath(options.boot_config) if options.boot_config else \
@@ -727,6 +724,11 @@ def assemble(options, root=ROOT):
             images[role] = dict(seen, sha256=raw_sha256)
         order = list(releaselib.REQUIRED + releaselib.OPTIONAL)
         assets.sort(key=lambda entry: order.index(entry['role']))
+        if strict:
+            for role in sorted(images):
+                if not images[role]['ext4']:
+                    raise Refused('%s: %s is not a raw ext4 image, so its bytes cannot be searched for the '
+                                  'flavour property and the platform signer' % (flavour, role))
 
         signers = images['system.img']['signers']
         if len(signers) > 1:
@@ -754,13 +756,6 @@ def assemble(options, root=ROOT):
                 raise Refused('%s: the images are signed with the public AOSP test certificate' % flavour)
             if 'test-keys' in found['ro.build.tags']:
                 raise Refused('%s: the images say ro.build.tags=test-keys' % flavour)
-        if not rules['hwtest_app']:
-            for role in sorted(images):
-                if not images[role]['ext4']:
-                    raise Refused('%s: %s is not a raw ext4 image, so it cannot be searched for the hardware '
-                                  'test app' % (flavour, role))
-            if hwtest:
-                raise Refused('%s: %s contains the hardware test app (Q20HwTest)' % (flavour, hwtest[0]))
         checked_record = check_record(record, rules, definition, images, ramdisk_source, certificate, root) \
             if record else None
         bluetooth_hal = '1' in found[BLUETOOTH_PROPERTY] or \
@@ -817,7 +812,6 @@ def assemble(options, root=ROOT):
             'platform_cert_sha256=%s' % certificate,
             'platform_cert_is_aosp_test=%d' % (certificate in aosp_certificates),
             'hwtest_app_in_images=%d' % bool(hwtest),
-            'hwtest_app_file=%d' % ('hwtest-app' in files),
             'bluetooth_hal=%d' % bluetooth_hal,
             'command_line_q20_bt=%s' % bluetooth_switch,
         ]

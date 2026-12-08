@@ -29,15 +29,14 @@ release.json (schema 1):
   assets[].role          required: sha256-file, handoff-loader, pmem-object, tzwdt-state,
                          physmem-read (the BB10 tools); boot-chooser.sh, start.sh, settings.example;
                          boot.bundle; boot-chooser.bar; system.img; vendor.img
-                         optional: autostart-hook (libslog2.so.1); hwtest-app (the hardware test
-                         app; allowed for the dev flavour only)
+                         optional: autostart-hook (libslog2.so.1)
   role boot-chooser.bar  also "dname" and "package_id" (what the BB10 package installs as)
   roles system.img, vendor.img
                          may be xz-compressed: "packed": "xz", with "size"/"sha256" of the file as
                          it is in the folder and "unpacked_size"/"unpacked_sha256" of the image
 
-The standard and the dev flavour differ only in which assets they name (boot bundle, images);
-the hardware test app exists only in dev.
+The standard and the dev flavour differ only in which assets they name (boot bundle, images).
+The hardware test app is inside the images of both flavours; a release has no separate file for it.
 """
 import hashlib
 import json
@@ -50,7 +49,7 @@ from .transport import Refusal
 REQUIRED = ('sha256-file', 'handoff-loader', 'pmem-object', 'tzwdt-state', 'physmem-read',
             'boot-chooser.sh', 'start.sh', 'settings.example', 'boot.bundle', 'boot-chooser.bar',
             'system.img', 'vendor.img')
-OPTIONAL = ('autostart-hook', 'hwtest-app')
+OPTIONAL = ('autostart-hook',)
 FLAVOURS = ('standard', 'dev')
 # The files device-install.sh places, by role (the role is also the name in the stage folder).
 PLACED = ('sha256-file', 'boot-chooser.sh', 'start.sh', 'handoff-loader', 'pmem-object', 'tzwdt-state',
@@ -133,8 +132,6 @@ class Release:
         flavours = asset.get('flavours')
         if not isinstance(flavours, list) or not flavours or not all(name in FLAVOURS for name in flavours):
             raise _bad('the flavours of %s are malformed' % role)
-        if role == 'hwtest-app' and 'standard' in flavours:
-            raise _bad('the hardware test app is listed for the standard flavour')
         if not _is_size(asset.get('size')) or not isinstance(asset.get('sha256'), str) \
                 or not _SHA256.match(asset['sha256']):
             raise _bad('size or sha256 of %s is malformed' % role)

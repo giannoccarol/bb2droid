@@ -132,6 +132,36 @@ Other init services in the device tree also run as root in the `su` domain: the 
 only by a boot switch; the last four start only in a `dev` image. The sensors service is given the `input` group, so it can read every
 input device, keyboard and touch screen included.
 
+### The hardware test app
+
+Every image, `standard` included, carries the hardware test app `org.bb2droid.hwtest`
+(`/vendor/app/Q20HwTest`, launcher entry "Q20 Hardware Test"), built from
+[`tools/hwtest-app`](../tools/hwtest-app/README.md) by the Android build. What it can do, read
+from its manifest and source:
+
+- It is an ordinary app: its own user id, no `sharedUserId`, not privileged, not platform-signed.
+  The build signs it with its default key (`releasekey` of the key folder; the AOSP test key in a
+  `dev` build without one), which it shares with every other app that names no certificate; it
+  asks for no signature permission, so that gives it nothing.
+- Permissions: `VIBRATE`, `HIGH_SAMPLING_RATE_SENSORS`, `ACCESS_NETWORK_STATE`,
+  `ACCESS_WIFI_STATE`, and `RECORD_AUDIO`, a runtime permission it asks for on its audio screen.
+  No `INTERNET`, location, storage or Bluetooth permission.
+- One exported component, the launcher activity, which reads nothing from the intent that starts
+  it. No service, provider or manifest receiver.
+- It reads the input events of its own window, the sensors, battery, Wi-Fi and Bluetooth state,
+  build properties and world-readable `sysfs` files (thermal zones, backlight, CPU clocks). It does
+  not read the serial number, MAC, Bluetooth or IP address, or the Wi-Fi network name. No root, no
+  shell commands, no writes to settings or files.
+- It logs nothing and writes no file. Keys, touch positions and the text of its keyboard test
+  field are only drawn on the screen; that field keeps no saved state and is excluded from
+  autofill and content capture. The five-second microphone test stays in memory.
+
+`android/hosttest` checks the manifest, the module definition and the absence of logging, file,
+process and network calls in the source. What remains: an extra launcher entry and exported
+activity in every image; like any app, its last screen may appear in the recent-apps thumbnail
+the system keeps; a granted microphone permission stays until revoked. The app cannot be
+uninstalled, only disabled in Settings. Not verified on a phone with the app built this way.
+
 ### App signature spoofing
 
 LineageOS-UL's `frameworks/base` carries an "app signature spoofing" change. It adds the
@@ -297,7 +327,7 @@ made yet.**
 | 12 | Root-only modes and input limits on the `/proc/q20_*` control files; debugfs not mounted | debugfs: a `standard` image does not mount it. The `/proc/q20_*` modes are a documented weakness |
 | 13 | Tool hashes pinned by the release, checked by the installer | Required. `release.json` lists every file of a release with its SHA-256, and the installer checks them |
 | 14 | The app package not world-writable during installation, or the window closed | Documented weakness. Mode `0666` |
-| 15 | The hardware test app and the Wi-Fi debug settings absent from the standard image | Required. Tooling: the build refuses `Q20_WITH_HWTEST=true` for `standard`, and `assemble.py` refuses the app as a file, inside an image or in the build record's file lists. The device tree sets no Wi-Fi debug options; that the kernel's Wi-Fi driver is a debug build ([status.md](status.md)) is not covered here |
+| 15 | The hardware test app an ordinary app that logs nothing ([above](#the-hardware-test-app)); the Wi-Fi debug settings absent from the standard image | Required. The app is in every image, built from source and signed with the image's default key; `android/hosttest` checks that its manifest has no shared user id, no `INTERNET` and only the launcher activity exported, that its module names no certificate or privilege, and that its source has no logging, file, process or network calls. The build record's device tree state covers its source, so `assemble.py` takes a `standard` image only with the repository's app. The device tree sets no Wi-Fi debug options; that the kernel's Wi-Fi driver is a debug build ([status.md](status.md)) is not covered here |
 
 Items 8 and 9 depend on each other and on item 6, and are the largest pieces of work. Also
 stated on [status.md](status.md) and not part of the bar: no verified boot, software key storage,

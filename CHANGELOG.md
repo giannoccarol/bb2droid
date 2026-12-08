@@ -46,9 +46,12 @@ are in UTC.
 - Two image flavours, `standard` and `dev`, defined in `devices/classic/android/flavours.json`
   and read by the Android build (`android/build/flavour.py`) and the release assembly.
   `standard`: the builder's own keys, the plain ramdisk, no USB root shell, no copy of logcat
-  into the kernel log, the stock lock screen and setup wizard, no hardware test app and no
-  BlackBerry files in the images. `BB2DROID_FLAVOUR` is required. No `standard` image has been
-  built yet.
+  into the kernel log, the stock lock screen and setup wizard, and no BlackBerry files in the
+  images. `BB2DROID_FLAVOUR` is required. No `standard` image has been built yet.
+- The hardware test app (`tools/hwtest-app`) is part of every image of both flavours as
+  `/vendor/app/Q20HwTest`, compiled from source by the Android build and signed with the image's
+  default key. `install-device-tree.sh` copies its sources into the device tree; the build record's
+  device tree state covers them.
 - Signing with the builder's own keys: `BB2DROID_SIGNING_KEYS` names a key folder that
   `android/build/run.sh` mounts read-only for the build. `standard` requires one and refuses the
   AOSP test keys; `BB2DROID_SIGNING_KEYS=aosp-test` signs a `dev` build with the public AOSP

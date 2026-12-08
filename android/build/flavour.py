@@ -48,8 +48,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPOSITORY = os.path.dirname(os.path.dirname(HERE))
 DEFINITION = os.path.join('devices', 'classic', 'android', 'flavours.json')
 # What install-device-tree.sh puts into device/blackberry/classic of the source tree besides the
-# device folder itself: two files of devices/classic/android/graphics, in graphics/.
+# device folder itself: two files of devices/classic/android/graphics, in graphics/, and the files
+# of tools/hwtest-app that the build compiles into the hardware test app (folders whole), in
+# hwtest-app/ (HWTEST_FILES of install-device-tree.sh).
 GRAPHICS_FILES = ('BoardConfigGraphics.mk', 'proprietary-files-graphics.txt')
+HWTEST_APP_FILES = ('Android.bp', 'AndroidManifest.xml', 'res', 'src')
+HWTEST_APP_FOLDER = 'hwtest-app'
 # Which image each build goal makes, and the file list the build writes next to it.
 IMAGE_GOALS = {'systemimage': ('system.img',), 'vendorimage': ('vendor.img',), 'ramdisk': ('ramdisk.img',),
                'droid': ('system.img', 'vendor.img', 'ramdisk.img'),
@@ -93,9 +97,8 @@ def load(path=None):
             raise Refused('%s: signing must be own-keys or any' % where)
         if flavour.get('build_record') not in ('required', 'optional'):
             raise Refused('%s: build_record must be required or optional' % where)
-        for key in ('release_kernel', 'hwtest_app'):
-            if not isinstance(flavour.get(key), bool):
-                raise Refused('%s: %s must be true or false' % (where, key))
+        if not isinstance(flavour.get('release_kernel'), bool):
+            raise Refused('%s: release_kernel must be true or false' % where)
         for key in ('fixed_switches', 'image_properties', 'init_defaults', 'on_the_phone'):
             value = flavour.get(key)
             if not isinstance(value, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in value.items()):
@@ -282,6 +285,14 @@ def repository_tree_entries(repository=REPOSITORY):
     entries = installed_tree_entries(os.path.join(repository, 'devices', 'classic', 'android', 'device'))
     graphics = os.path.join(repository, 'devices', 'classic', 'android', 'graphics')
     entries += [(os.path.join('graphics', entry), os.path.join(graphics, entry)) for entry in GRAPHICS_FILES]
+    app = os.path.join(repository, 'tools', 'hwtest-app')
+    for entry in HWTEST_APP_FILES:
+        path = os.path.join(app, entry)
+        if os.path.isdir(path):
+            entries += [(os.path.join(HWTEST_APP_FOLDER, entry, relative), source)
+                        for relative, source in installed_tree_entries(path)]
+        else:
+            entries.append((os.path.join(HWTEST_APP_FOLDER, entry), path))
     return entries
 
 

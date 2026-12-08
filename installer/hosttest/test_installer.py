@@ -1367,12 +1367,13 @@ class ReleaseChecks(Case):
             description['assets'][0]['file'] = '../release/sha256-file'
         self.broken(lambda folder: self.edit_json(folder, outside))
 
-    def test_hardware_test_app_only_in_dev(self):
-        def standard_too(description):
-            for asset in description['assets']:
-                if asset['role'] == 'hwtest-app':
-                    asset['flavours'] = ['standard', 'dev']
-        self.broken(lambda folder: self.edit_json(folder, standard_too))
+    def test_unknown_role(self):
+        # The hardware test app is inside the images; a separate file for it is no role of a release,
+        # whichever flavour names it.
+        def app_file(description):
+            hook = next(asset for asset in description['assets'] if asset['role'] == 'autostart-hook')
+            description['assets'].append(dict(hook, role='hwtest-app', flavours=['dev']))
+        self.assertIn('unknown role', self.broken(lambda folder: self.edit_json(folder, app_file)))
 
     def test_unknown_schema(self):
         self.broken(lambda folder: self.edit_json(folder, lambda description: description.update(schema=2)))

@@ -2,15 +2,13 @@
   "schema": 1,
   "flavours": {
     "standard": {
-      "summary": "For people who use the phone rather than develop on it. Signed with your own keys, no root shell on the USB port, no debug ramdisk, no hardware test app, lock screen and setup wizard as in stock LineageOS.",
+      "summary": "For people who use the phone rather than develop on it. Signed with your own keys, no root shell on the USB port, no debug ramdisk, lock screen and setup wizard as in stock LineageOS.",
       "boot_config": "devices/classic/boot/default.json",
       "ramdisk": "plain",
       "signing": "own-keys",
       "release_kernel": true,
-      "hwtest_app": false,
       "build_record": "required",
       "fixed_switches": {
-        "Q20_WITH_HWTEST": "false",
         "Q20_FIRMWARE_IN_IMAGE": "false"
       },
       "image_properties": {
@@ -30,7 +28,6 @@
         "gl_test_at_boot": "never"
       },
       "forbidden_files": [
-        {"path": "/vendor/app/Q20HwTest/", "why": "the hardware test app is not part of the standard image"},
         {"path": "/vendor/etc/wifi/bcmdhd_sta.bin", "why": "BB10's Wi-Fi firmware: the installer copies it from the phone to the card"},
         {"path": "/vendor/etc/wifi/bcmdhd_apsta.bin", "why": "BB10's Wi-Fi firmware: the installer copies it from the phone to the card"},
         {"path": "/vendor/etc/wifi/nvram_net.txt", "why": "BB10's Wi-Fi calibration file: the installer copies it from the phone to the card"},
@@ -54,12 +51,11 @@
       ]
     },
     "dev": {
-      "summary": "For developing on your own phone. Everything standard has, plus what bring-up needs: a root shell on the USB port when the command line asks for it, a debug ramdisk, the hardware test app if you supply it. Open to anyone with a USB cable.",
+      "summary": "For developing on your own phone. Everything standard has, plus what bring-up needs: a root shell on the USB port when the command line asks for it, a debug ramdisk. Open to anyone with a USB cable.",
       "boot_config": "devices/classic/boot/development.json",
       "ramdisk": "debug",
       "signing": "any",
       "release_kernel": false,
-      "hwtest_app": true,
       "build_record": "optional",
       "fixed_switches": {},
       "image_properties": {

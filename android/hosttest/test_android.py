@@ -11,6 +11,9 @@ generated or read. The ramdisks are small cpio archives made here.
 Also checks that the files that implement the flavours agree with devices/classic/android/flavours.json:
 the init scripts, device.mk, the overlays and android/build/run.sh.
 
+Checks the hardware test app as the build takes it (tools/hwtest-app): its module, its manifest, that device.mk
+adds it outside any condition, and that its source has no logging, file, process or network calls.
+
 Runs boot scripts of the device tree on the computer, under every POSIX shell found (sh, dash, ksh, mksh,
 bash): "q20-boot.sh firmware-import" against card images with a firmware area made here, and
 q20-bt-addr.sh. A copy of each script has its device paths pointed into a scratch folder; setprop,
@@ -36,6 +39,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ANDROID = os.path.dirname(HERE)
 ROOT = os.path.dirname(ANDROID)
 DEVICE = os.path.join(ROOT, 'devices', 'classic', 'android', 'device')
+HWTEST_APP = os.path.join(ROOT, 'tools', 'hwtest-app')
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(ANDROID, 'build'))
 import flavour  # noqa: E402
@@ -146,8 +150,8 @@ class Definition(unittest.TestCase):
         self.assertEqual(sorted(data['flavours']), ['dev', 'standard'])
         standard, dev = data['flavours']['standard'], data['flavours']['dev']
         self.assertEqual((standard['ramdisk'], standard['signing'], standard['build_record']), ('plain', 'own-keys', 'required'))
-        self.assertEqual((standard['release_kernel'], standard['hwtest_app']), (True, False))
-        self.assertEqual(standard['fixed_switches'], {'Q20_WITH_HWTEST': 'false', 'Q20_FIRMWARE_IN_IMAGE': 'false'})
+        self.assertTrue(standard['release_kernel'])
+        self.assertEqual(standard['fixed_switches'], {'Q20_FIRMWARE_IN_IMAGE': 'false'})
         self.assertEqual((dev['ramdisk'], dev['signing']), ('debug', 'any'))
         for name in data['flavours']:
             self.assertTrue(os.path.isfile(os.path.join(ROOT, data['flavours'][name]['boot_config'])), name)
@@ -166,7 +170,7 @@ class Definition(unittest.TestCase):
             lambda d: d['flavours']['standard']['forbidden_command_line'].append({'pattern': '(', 'why': 'x'}),
             lambda d: d['flavours']['standard']['forbidden_files'].append({'path': '/x'}),
             lambda d: d['flavours']['standard']['kernel_config'].append({'option': 'CONFIG_X', 'why': 'x'}),
-            lambda d: d['flavours']['dev'].update(hwtest_app='true'),
+            lambda d: d['flavours']['dev'].update(release_kernel='false'),
             lambda d: d['signing'].update(default_key='nothere'),
             lambda d: d['signing'].update(folder_in_source_tree='/abs'),
             lambda d: d['signing'].update(aosp_test_link_folder='../out'),
@@ -184,21 +188,18 @@ class Definition(unittest.TestCase):
 
     def test_switches(self):
         data = flavour.load()
-        fixed = {'Q20_WITH_HWTEST': 'false', 'Q20_FIRMWARE_IN_IMAGE': 'false'}
+        fixed = {'Q20_FIRMWARE_IN_IMAGE': 'false'}
         self.assertEqual(flavour.switches(data, 'standard', {}), fixed)
-        self.assertEqual(flavour.switches(data, 'standard', {'Q20_WITH_HWTEST': 'false'}), fixed)
+        self.assertEqual(flavour.switches(data, 'standard', {'Q20_FIRMWARE_IN_IMAGE': 'false'}), fixed)
         with self.assertRaises(flavour.Refused):
-            flavour.switches(data, 'standard', {'Q20_WITH_HWTEST': 'true'})
-        self.assertEqual(flavour.switches(data, 'dev', {'Q20_WITH_HWTEST': 'true'}), {})
+            flavour.switches(data, 'standard', {'Q20_FIRMWARE_IN_IMAGE': 'true'})
+        self.assertEqual(flavour.switches(data, 'dev', {'Q20_FIRMWARE_IN_IMAGE': 'true'}), {})
         with self.assertRaises(flavour.Refused):
             flavour.switches(data, 'beta', {})
 
     def test_command_line(self):
-        status, output = run([FLAVOUR_PY, 'switches', 'standard'], {'Q20_WITH_HWTEST': 'true'})
-        self.assertEqual(status, 3, output)
-        self.assertIn('Q20_WITH_HWTEST', output)
-        status, output = run([FLAVOUR_PY, 'switches', 'standard'], {'Q20_WITH_HWTEST': 'false'})
-        self.assertEqual((status, output), (0, 'Q20_FIRMWARE_IN_IMAGE=false\nQ20_WITH_HWTEST=false\n'))
+        status, output = run([FLAVOUR_PY, 'switches', 'standard'], {'Q20_FIRMWARE_IN_IMAGE': 'false'})
+        self.assertEqual((status, output), (0, 'Q20_FIRMWARE_IN_IMAGE=false\n'))
         status, output = run([FLAVOUR_PY, 'switches', 'standard'], {'Q20_FIRMWARE_IN_IMAGE': 'true'})
         self.assertEqual(status, 3, output)
         self.assertIn('Q20_FIRMWARE_IN_IMAGE', output)
@@ -310,6 +311,13 @@ def installed_copy(target):
     for name in flavour.GRAPHICS_FILES:
         shutil.copyfile(os.path.join(ROOT, 'devices', 'classic', 'android', 'graphics', name),
                         os.path.join(target, 'graphics', name))
+    for name in flavour.HWTEST_APP_FILES:
+        source, copy = os.path.join(HWTEST_APP, name), os.path.join(target, flavour.HWTEST_APP_FOLDER, name)
+        if os.path.isdir(source):
+            shutil.copytree(source, copy)
+        else:
+            os.makedirs(os.path.dirname(copy), exist_ok=True)
+            shutil.copyfile(source, copy)
 
 
 class Record(unittest.TestCase):
@@ -347,7 +355,7 @@ class Record(unittest.TestCase):
         status, output = run([FLAVOUR_PY, 'record', '--flavour', 'standard', '--root', root, '--product-out', out,
                               '--keys', 'keys', '--lunch', 'lineage_classic-userdebug', '--targets',
                               'systemimage vendorimage ramdisk', '--out', record_path],
-                             {'Q20_WITH_HWTEST': 'false', 'Q20_WITH_GMS': 'false'})
+                             {'Q20_FIRMWARE_IN_IMAGE': 'false', 'Q20_WITH_GMS': 'false'})
         self.assertEqual(status, 0, output)
         record = flavour.read_record(record_path)
         self.assertEqual(record['flavour'], 'standard')
@@ -358,7 +366,7 @@ class Record(unittest.TestCase):
         self.assertEqual(record['signing']['platform_cert_sha256'], hashes['platform'])
         self.assertEqual(record['properties'], {'ro.build.type': 'userdebug', 'ro.build.tags': 'dev-keys',
                                                 'ro.vendor.q20.flavour': 'standard'})
-        self.assertEqual(record['switches']['Q20_WITH_HWTEST'], 'false')
+        self.assertEqual(record['switches']['Q20_FIRMWARE_IN_IMAGE'], 'false')
         self.assertEqual(record['apk_certificates'], {'A.apk': 'keys/platform.x509.pem', 'B.apk': 'PRESIGNED'})
         self.assertEqual(record['device_tree_sha256'], flavour.tree_state(flavour.repository_tree_entries(ROOT)))
         with open(record_path, encoding='utf-8') as written:
@@ -874,6 +882,20 @@ class InstallDeviceTree(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(stale))))))
         self.assertTrue(os.path.isfile(os.path.join(root, 'device', 'blackberry', 'classic', 'wifi', 'q20-firmware.txt')))
 
+    def test_hardware_test_app_sources(self):
+        """Every install places the app's sources (nothing else of its folder) and removes a prebuilt second module."""
+        root, _ = self.source_tree()
+        prebuilt = write(os.path.join(root, 'vendor', 'blackberry', 'q20', 'hwtest', 'Android.bp'),
+                         'android_app_import { name: "Q20HwTest" }\n')
+        status, output = self.run_install(root, {})
+        self.assertEqual(status, 0, output)
+        app = os.path.join(root, 'device', 'blackberry', 'classic', flavour.HWTEST_APP_FOLDER)
+        self.assertEqual(sorted(os.listdir(app)), sorted(flavour.HWTEST_APP_FILES))
+        self.assertFalse(os.path.exists(os.path.dirname(prebuilt)))
+        self.assertIn('removed the prebuilt copy', output)
+        self.assertEqual(flavour.tree_state(flavour.installed_tree_entries(os.path.dirname(app))),
+                         flavour.tree_state(flavour.repository_tree_entries(ROOT)))
+
     def test_with_the_switch_the_files_are_checked_and_staged(self):
         root, stale = self.source_tree()
         source = scratch('staged-%d' % len(os.listdir(W['work'])))
@@ -888,6 +910,79 @@ class InstallDeviceTree(unittest.TestCase):
                                                  'BB2DROID_WIFI_BLOBS_SRC': os.path.join(source, 'absent')})
         self.assertEqual(status, 0, output)
         self.assertIn('Q20_FIRMWARE_IN_IMAGE=true but no Wi-Fi firmware folder', output)
+
+
+class HardwareTestApp(unittest.TestCase):
+    """tools/hwtest-app as the build takes it: in every image, an ordinary app, nothing written or logged."""
+
+    def text(self, *path):
+        with open(os.path.join(HWTEST_APP, *path), encoding='utf-8') as source:
+            return source.read()
+
+    def test_install_script_and_build_record_name_the_same_files(self):
+        with open(os.path.join(ANDROID, 'install-device-tree.sh'), encoding='utf-8') as source:
+            script = source.read()
+        self.assertEqual(re.search(r'^HWTEST_FILES="([^"]*)"$', script, re.M).group(1).split(),
+                         list(flavour.HWTEST_APP_FILES))
+        self.assertEqual(re.search(r'^HWTEST_DIR=(\S+)$', script, re.M).group(1), flavour.HWTEST_APP_FOLDER)
+        with open(os.path.join(ANDROID, 'build', 'run.sh'), encoding='utf-8') as source:
+            self.assertIn('-v "$REPO/tools/hwtest-app":/bb2droid/tools/hwtest-app:ro\n', source.read())
+
+    def test_in_every_image(self):
+        """device.mk adds the module outside any condition."""
+        depth, found = 0, []
+        with open(os.path.join(DEVICE, 'device.mk'), encoding='utf-8') as source:
+            for line in source:
+                word = line.split(None, 1)[0] if line.strip() else ''
+                if word in ('ifeq', 'ifneq', 'ifdef', 'ifndef'):
+                    depth += 1
+                elif word == 'endif':
+                    depth -= 1
+                elif line.strip() == 'Q20HwTest':
+                    found.append(depth)
+        self.assertEqual(found, [0])
+        self.assertNotIn('Q20_WITH_HWTEST', json.dumps(flavour.load()))
+
+    def test_module(self):
+        bp = re.sub(r'//[^\n]*', '', self.text('Android.bp'))
+        self.assertIn('android_app {', bp)
+        self.assertIn('name: "Q20HwTest"', bp)
+        self.assertIn('vendor: true', bp)
+        # Signed with the build's default key; nothing that widens what the app may do.
+        for word in ('certificate', 'privileged', 'platform_apis', 'presigned', 'android_app_import'):
+            self.assertNotIn(word, bp)
+
+    def test_manifest(self):
+        import xml.etree.ElementTree as ElementTree
+        ns = '{http://schemas.android.com/apk/res/android}'
+        manifest = ElementTree.fromstring(self.text('AndroidManifest.xml'))
+        self.assertEqual(manifest.get('package'), 'org.bb2droid.hwtest')
+        self.assertIsNone(manifest.get(ns + 'sharedUserId'))
+        self.assertEqual(sorted(element.get(ns + 'name') for element in manifest.iter('uses-permission')),
+                         ['android.permission.ACCESS_NETWORK_STATE', 'android.permission.ACCESS_WIFI_STATE',
+                          'android.permission.HIGH_SAMPLING_RATE_SENSORS', 'android.permission.RECORD_AUDIO',
+                          'android.permission.VIBRATE'])
+        application = manifest.find('application')
+        self.assertEqual(application.get(ns + 'allowBackup'), 'false')
+        self.assertEqual([child.tag for child in application], ['activity'])
+        actions = [action.get(ns + 'name') for action in application.iter('action')]
+        categories = [category.get(ns + 'name') for category in application.iter('category')]
+        self.assertEqual((actions, categories), (['android.intent.action.MAIN'], ['android.intent.category.LAUNCHER']))
+
+    def test_sources_write_and_log_nothing(self):
+        found = []
+        folder = os.path.join(HWTEST_APP, 'src')
+        for top, _, names in os.walk(folder):
+            for name in names:
+                with open(os.path.join(top, name), encoding='utf-8') as source:
+                    text = source.read()
+                for word in ('android.util.Log', 'Log.', 'System.out', 'System.err', 'printStackTrace', 'FileOutputStream',
+                             'FileWriter', 'openFileOutput', 'SharedPreferences', 'Runtime.getRuntime().exec',
+                             'ProcessBuilder', 'getIntent', 'getSerial', 'ANDROID_ID', 'getMacAddress', 'getSSID',
+                             'getBSSID', 'getIpAddress', 'Socket', 'putInt', 'putString'):
+                    if word in text:
+                        found.append((name, word))
+        self.assertEqual(found, [])
 
 
 class DeviceTree(unittest.TestCase):

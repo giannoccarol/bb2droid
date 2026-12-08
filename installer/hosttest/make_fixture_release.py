@@ -16,7 +16,7 @@ for both flavours. The files are stand-ins:
   - the app package is a zip with the manifest lines the stock installer reads;
   - the images are a few MiB of fixed pseudo-random bytes (not file systems; the card writer then
     sends them whole), the vendor images xz-packed;
-  - the dev flavour has its own bundle and images and the hardware test app.
+  - the dev flavour has its own bundle and images.
 The same arguments always give the same bytes. --generation changes the boot bundle and the
 vendor image (for update tests) and nothing else.
 """
@@ -115,7 +115,6 @@ def make(out, sha256_file, release='0.1.0-test', generation=1):
         vendor = noise('vendor %s %d' % (flavour, generation), 4 * MIB)
         add('vendor-%s.img.xz' % flavour, 'vendor.img', [flavour], lzma.compress(vendor, preset=0), packed='xz',
             unpacked_size=len(vendor), unpacked_sha256=hashlib.sha256(vendor).hexdigest())
-    add('hwtest.apk', 'hwtest-app', ['dev'], noise('hwtest', 2000))
     description = {'schema': 1, 'release': release, 'device': 'classic',
                    'platform_cert_sha256': {flavour: hashlib.sha256(('cert ' + flavour).encode()).hexdigest()
                                             for flavour in both},

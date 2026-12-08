@@ -2,7 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright The bb2droid Authors
 #
-# Builds the Q20 Hardware Test APK (org.bb2droid.hwtest).
+# Builds the Q20 Hardware Test APK (org.bb2droid.hwtest) outside the Android build, with every
+# compiler warning an error. The images get the app from the Android build itself (Android.bp,
+# module Q20HwTest, signed with the image's key); this APK carries a key of its own, so Android
+# refuses it as an update of the copy in an image. It is for checking a change quickly.
 #
 # Run from anywhere:
 #   tools/hwtest-app/build.sh
@@ -23,10 +26,9 @@
 #   Without BB2DROID_HWTEST_KEYSTORE the first build creates a throw-away debug key in out/debug-key/
 #   (RSA 3072, random password beside it) and later builds reuse it. out/ is not committed, so
 #   every checkout gets its own key. A newer build installs over an older one ("pm install -r")
-#   only when both carry the same key; otherwise "pm uninstall org.bb2droid.hwtest" first.
-#   The AOSP test key is deliberately not used: it is public, and an app signed with it shares a
-#   signature with every test-key-signed app of the build and would be granted the signature
-#   permissions those apps define.
+#   only when both carry the same key.
+#   The AOSP test key is deliberately not used: it is public, and an app signed with it outside
+#   the Android build shares a signature with every test-key-signed app of a dev image.
 #
 # Output (out/, not committed):
 #   hwtest.apk          signed APK
