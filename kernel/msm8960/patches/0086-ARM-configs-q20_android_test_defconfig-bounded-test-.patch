@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 19:48:28 +0100
+Subject: [PATCH] ARM: configs: q20_android_test_defconfig: bounded test
+ suspend, pm_test
+
+Q20_SUSPEND_TEST (q20_suspend=test) and PM_DEBUG, which adds
+/sys/power/pm_test: a suspend that stops after the devices, the platform
+or the core step and resumes after 5 s, without entering the sleep path.
+Test configuration only.
+---
+ arch/arm/configs/q20_android_test_defconfig | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/arch/arm/configs/q20_android_test_defconfig b/arch/arm/configs/q20_android_test_defconfig
+index 82bc7a9c..d0b06a6b 100644
+--- a/arch/arm/configs/q20_android_test_defconfig
++++ b/arch/arm/configs/q20_android_test_defconfig
+@@ -82,6 +82,7 @@ CONFIG_PM_WAKELOCKS=y
+ CONFIG_PM_WAKELOCKS_LIMIT=0
+ # CONFIG_PM_WAKELOCKS_GC is not set
+ CONFIG_PM_RUNTIME=y
++CONFIG_PM_DEBUG=y
+ CONFIG_NET=y
+ CONFIG_PACKET=y
+ CONFIG_UNIX=y
+@@ -380,6 +381,7 @@ CONFIG_SND_SOC=y
+ # CONFIG_RT_GROUP_SCHED is not set
+ CONFIG_Q20_USB=y
+ CONFIG_Q20_STAY_AWAKE=y
++CONFIG_Q20_SUSPEND_TEST=y
+ # CONFIG_DEVKMEM is not set
+ CONFIG_PROFILING=y
+ CONFIG_IKCONFIG_PROC=y

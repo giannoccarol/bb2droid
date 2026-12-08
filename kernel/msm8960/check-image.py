@@ -640,6 +640,8 @@ GPU_FW_SYMBOLS = ['_fw_a225_pm4_fw_bin', '_fw_a225_pfp_fw_bin']
 GPU_FW_NEVER = ['_fw_a225p5_pm4_fw_bin']
 # Test aids that only the test configuration builds (patch 0061: CONFIG_Q20_INPUT_LOG).
 PRESENT_TEST_AIDS = ['q20_in_trace_show', 'q20_in_trace_open']
+# Test aid of the test configuration (fork, CONFIG_Q20_SUSPEND_TEST): the bounded test suspend of board-q20-sleep-test.c.
+PRESENT_TEST_SUSPEND = ['q20_slp_init', 'q20_slp_enter', 'q20_slp_wake']
 # Test aid of the test configuration (patches 0065-0067: CONFIG_Q20_AUDIO_PROBE): the codec probe over SLIMbus.
 PRESENT_AUDIO_PROBE = ['q20_au_init', 'q20_au_setup', 'q20_au_slim_clk_enable', 'q20_au_pm_write', 'msm_slim_probe',
                        'wcd9xxx_slim_probe']
@@ -955,7 +957,7 @@ def check_vmlinux(elf, cfg):
         else:
             row('WARN', 'GPU microcode', 'none built in (CONFIG_EXTRA_FIRMWARE is empty): the GPU cannot start. A build check, not a kernel for a phone')
         if TEST:
-            for nm in PRESENT_TEST_AIDS + PRESENT_AUDIO_PROBE + PRESENT_AUDIO_PLAY:
+            for nm in PRESENT_TEST_AIDS + PRESENT_AUDIO_PROBE + PRESENT_AUDIO_PLAY + PRESENT_TEST_SUSPEND:
                 row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else 'missing (not the test configuration)')
             found = [nm for nm in ABSENT_AUDIO_PLAY if nm in names]
             row('OK' if not found else 'FAIL', 'no voice, no DSP NMI, no smd.c APR transport, no DSP loader, no lpass-8960.c, no ADSP RPC, no codec devices',
@@ -964,6 +966,9 @@ def check_vmlinux(elf, cfg):
             found = [nm for nm in PRESENT_TEST_AIDS if nm in names]
             row('OK' if not found else 'FAIL', 'input event trace (/proc/q20_input_trace)',
                 'none' if not found else ', '.join(found) + ': a test aid of the test configuration is present (check with --android --test)')
+            found = sorted(n for n in names if n.startswith('q20_slp_'))
+            row('OK' if not found else 'FAIL', 'bounded test suspend (board-q20-sleep-test.c)',
+                'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
             found = sorted(n for n in names if re.match(ABSENT_NO_AUDIO_PROBE, n))
             row('OK' if not found else 'FAIL', 'codec probe over SLIMbus (board-q20-audio.c, SLIMbus, wcd9xxx)',
                 'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
@@ -2359,6 +2364,9 @@ DRIVER_ROOTS_VIB_SENSORS = r'|q20v_.*|q20s_.*'
 # Patch 0057: board-q20-bt.c (rfkill set_block, clock operations, proc) and msm_serial_hs_lite (probe, the tty
 # operations and runtime PM are called through function pointers). Made roots by name to see the clock, GPIO and ioremap calls and the register accesses below them.
 DRIVER_ROOTS_BT = r'|q20bt_.*|msm_hsl_.*|msm_serial_hsl_.*'
+# Fork, test configuration (CONFIG_Q20_SUSPEND_TEST): board-q20-sleep-test.c. The suspend operations and the sysfs files are
+# called through function pointers. Made roots by name to see the register accesses and calls below them.
+DRIVER_ROOTS_SLEEP = r'|q20_slp_.*'
 _SMP_WHY = ('second core: platsmp-q20.c. With q20_smp=manual platform_smp_prepare_cpus() lowers setup_max_cpus to 1 and the loop ends at once; '
             'only with q20_smp=boot is CPU1 brought up here. With q20_smp=off (the default) or nosmp CPU1 is not in the possible/present maps. '
             'boot_secondary() uses no TrustZone, SAW or ACC and writes only the release word of the park page')
@@ -2369,6 +2377,8 @@ DRIVER_CALL_OVERRIDE = {
         'happens only when CPU1 is taken down and brought up again, and platsmp-q20.c refuses CPU_DOWN_PREPARE',
 }
 DRIVER_IOMAP_OK = [
+    ('QGIC_DIST', r'^q20_slp_', '(fork, test configuration, q20_suspend=test only): read only, GICD_ISENABLER and GICD_ISPENDR of '
+     'interrupts 0-287, to record the wakeup set and to end the test sleep on a pending wakeup interrupt. Nothing of the GIC is written'),
     ('CLK_CTL', r'^q20b_pll8_enable$', '(patch 0050): only sets BB_PLL_ENA_SC0 bit 8 (the PLL8 vote of apps). BB_PLL8_STATUS is read'),
     ('CLK_CTL', r'^(q20b_init|q20b_bus_up)$', '(patch 0050), only with q20_batt=on: switches GSBI3 HCLK_CTL bit 4 on briefly and restores the value it '
      'found (in order to read GSBI_CTRL). GSBI3 QUP MD/NS, RESET, CLK_HALT_CFPB_STATEA, BB_PLL_ENA_SC0 and BB_PLL8_STATUS are read. '
@@ -2498,7 +2508,7 @@ def apply_driver_notes():
     global CG_ROOTS_ANDROID
     assert CG_ROOTS_ANDROID.pattern.endswith(')$')
     CG_ROOTS_ANDROID = re.compile(CG_ROOTS_ANDROID.pattern[:-2] + DRIVER_ROOTS_SMP + DRIVER_ROOTS_PERF + DRIVER_ROOTS_BATT
-                                  + DRIVER_ROOTS_VIB_SENSORS + DRIVER_ROOTS_BT + ')$')
+                                  + DRIVER_ROOTS_VIB_SENSORS + DRIVER_ROOTS_BT + DRIVER_ROOTS_SLEEP + ')$')
     for key, why in DRIVER_CALL_OVERRIDE.items():
         if key not in CALL_OK:
             raise SystemExit('DRIVER_CALL_OVERRIDE: no such entry %r' % (key,))
