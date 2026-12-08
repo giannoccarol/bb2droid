@@ -1,0 +1,362 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+"""Packs a release folder, the installer and the macOS launcher into one release zip.
+
+    tools/release/package.py --release FOLDER --zip OUT.zip [--allow-dev]
+
+FOLDER is a release folder as tools/release/assemble.py makes it. The zip (its layout is
+described at the top of installer/lib/package.py) holds, under one folder
+bb2droid-<release>-<flavour>:
+  - release/: the release folder as it is;
+  - the installer: installer/bb2droid and what it loads or sends to the phone at run time
+    (installer/lib/*.py, installer/phone/*.sh, installer/sdcard/sdcard.py, and the phone-side
+    scripts bb10/boot-chooser/device-install.sh, device-remove.sh and
+    bb10/autostart-hook/device-hook.sh), at the same places as in this repository; nothing else
+    of the repository;
+  - the licence and notice texts: LICENSE, NOTICE, THIRD-PARTY-NOTICES.md, the texts in LICENSES/
+    and bb10/boot-chooser-app/FONT-LICENSE.txt (the font of the app);
+  - README.txt, made here, and "Install bb2droid.command" (installer/macos/install-bb2droid.command);
+  - SHA256SUMS of every other file.
+Next to the zip it writes OUT.zip.sha256 ("<sha256>  <name of the zip>", for shasum -a 256 -c).
+
+Refused (exit status 3, nothing left behind):
+  - a folder whose release.json does not verify: release.py refuses it for every flavour, or a
+    file differs from it;
+  - a folder that holds anything but release.json, the files it names, release-info.txt and
+    LICENSE.qcom and NOTICE.qcom; a link; a release-info.txt that is missing or names another
+    release or flavour; a kernel with GPU microcode built in without both .qcom texts;
+  - a release that is not for publication, unless --allow-dev is given: the dev flavour, or
+    release-info.txt says (or does not say otherwise) that it has a root shell on the USB port,
+    a debug ramdisk, images signed with the public AOSP test certificate, a kernel with /dev/mem
+    or with a225p5_pm4.fw, or files that must not be published. Such a zip is for your own
+    phone: its README.txt says so in its first lines. Never publish it;
+  - an output that exists already.
+
+The same inputs give the same bytes: the entries are in the order of their names, every entry
+has the same time (that of source_date_epoch in release-info.txt when it is set, otherwise
+1980-01-01 00:00), mode 755 (installer/bb2droid, the launcher) or 644, no extra fields, no
+folder entries. Images packed with xz and the app package are stored, everything else
+deflated; so the bytes also depend on the zlib of the Python that runs this. The finished zip
+is read back with installer/lib/package.py, every file compared with SHA256SUMS. Runs on the
+computer and contacts no phone. Python 3.8 or later, standard library only.
+"""
+import argparse
+import glob
+import hashlib
+import json
+import os
+import re
+import stat
+import sys
+import time
+import zipfile
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(ROOT, 'installer'))
+from lib import package as packagelib, release as releaselib  # noqa: E402
+from lib.transport import Refusal  # noqa: E402
+
+# What installer/bb2droid loads or sends to the phone at run time (a host test compares this with the modules).
+INSTALLER = ('installer/bb2droid', 'installer/lib/*.py', 'installer/phone/*.sh', 'installer/sdcard/sdcard.py',
+             'bb10/boot-chooser/device-install.sh', 'bb10/boot-chooser/device-remove.sh',
+             'bb10/autostart-hook/device-hook.sh')
+# The licence and notice texts of what the zip holds: the project's own code (Apache-2.0), the kernel in the boot
+# bundle (GPL-2.0-only), the images (THIRD-PARTY-NOTICES.md and the texts it names), the app's font.
+NOTICES = ('LICENSE', 'NOTICE', 'THIRD-PARTY-NOTICES.md', 'LICENSES/Apache-2.0.txt', 'LICENSES/GPL-2.0-only.txt',
+           'LICENSES/Linux-syscall-note.txt', 'LICENSES/LICENSE.qcom', 'LICENSES/NOTICE.qcom',
+           'bb10/boot-chooser-app/FONT-LICENSE.txt')
+LAUNCHER_SOURCE = 'installer/macos/install-bb2droid.command'
+EXECUTABLE = ('installer/bb2droid', packagelib.LAUNCHER)
+STORED = ('.xz', '.bar')
+FIRST = (1980, 1, 1, 0, 0, 0)
+# GitHub takes no release asset of 2 GiB or more.
+ASSET_LIMIT = 2 << 30
+REPOSITORY = 'https://github.com/meowingwhitey/bb2droid'
+# release-info.txt: key, the value a release for publication has, what another value means
+PUBLISHABLE = (
+    ('usb_root_shell', '0', 'a root shell on the USB port'),
+    ('ramdisk_debug', '0', 'a debug ramdisk'),
+    ('platform_cert_is_aosp_test', '0', 'images signed with the public AOSP test certificate'),
+    ('kernel_devmem', '0', 'a kernel with /dev/mem'),
+    ('not_for_publication', 'none', 'files that must not be published (or no build record that says there are none)'),
+)
+
+
+class Refused(Exception):
+    pass
+
+
+def say(text):
+    print(text)
+    sys.stdout.flush()
+
+
+def sha256_of(path):
+    return releaselib.file_hash(path)[0]
+
+
+def key_values(text):
+    values = {}
+    for line in text.splitlines():
+        if '=' in line:
+            key, value = line.split('=', 1)
+            values[key.strip()] = value.strip()
+    return values
+
+
+def not_for_publication(flavours, info):
+    """Why a release must not be published (an empty list when nothing says so)."""
+    reasons = ['the dev flavour'] if 'dev' in flavours else []
+    for key, good, what in PUBLISHABLE:
+        if info.get(key) != good:
+            reasons.append(what)
+    if 'a225p5_pm4.fw' in info.get('kernel_builtin_firmware', '').split():
+        reasons.append('the GPU microcode a225p5_pm4.fw in the kernel')
+    return reasons
+
+
+def readme(release, flavour, top, reasons):
+    lines = []
+    if reasons:
+        lines += ['NOT FOR PUBLICATION. This zip was made with --allow-dev from a release for the maker\'s own phone:',
+                  '%s. Do not publish it and do not pass it on.' % '; '.join(reasons), '']
+    lines += [
+        'bb2droid %s (%s flavour)' % (release, flavour),
+        '',
+        'bb2droid runs Android 12L (LineageOS 19.1) on a BlackBerry Classic (SQC100-1) with BB10 10.3.3.3216 that',
+        'is rooted with AutoRoot. BB10 stays on the phone; Android runs from the microSD card, which is erased.',
+        'Read the risks first: docs/install.md of the bb2droid repository,',
+        '%s/blob/main/docs/install.md' % REPOSITORY,
+        '',
+        'Installing, on a Mac',
+        '',
+        '1. Check the download: in the folder that holds the zip and the .sha256 file published with it,',
+        '   run  shasum -a 256 -c <name of the .sha256 file>  in Terminal. It must say OK.',
+        '2. Double-click the zip. Finder unzips it into the folder %s.' % top,
+        '3. In that folder, double-click "Install bb2droid.command". Terminal opens and runs it.',
+        '   If macOS says it cannot open the file because it is from an unidentified developer or cannot be',
+        '   checked: open System Settings, Privacy & Security, and click "Open Anyway" for it; or type  sh  and a',
+        '   blank in Terminal, drag the file into the window, and press Return.',
+        '4. It checks for python3 (and tells you how to get it), asks once for the path of the SSH key you put',
+        '   on the phone when you rooted it, looks at the phone, shows what it will do and the phrases you',
+        '   will have to type, and installs after you type yes.',
+        '5. Keep the phone connected, unlocked and with its screen on until the window says the installation',
+        '   has finished: the Boot Chooser app is installed last, and BB10 installs no app while it is locked.',
+        '   At the end the window says what to do next (restart BB10, rehearse, arm, start Android).',
+        '',
+        'The same from Terminal, in this folder:',
+        '    installer/bb2droid guided --release release',
+        'or without the questions and explanations:',
+        '    installer/bb2droid install --release release%s' % (' --flavour dev' if flavour == 'dev' else ''),
+        'Removing bb2droid from the phone again:',
+        '    installer/bb2droid uninstall',
+        'The installer needs Python 3.8 or later (standard library only) and ssh; it builds nothing. It writes',
+        'its settings and logs to ~/.config/bb2droid.',
+        '',
+        'What is in this folder',
+        '',
+        'release/            the files the installer puts on the phone and the card, release.json (the size and',
+        '                    SHA-256 of each) and release-info.txt (how they were made)',
+        'installer/, bb10/   the installer and the scripts it runs on the phone',
+        'SHA256SUMS          the SHA-256 of every other file here:  shasum -a 256 -c SHA256SUMS',
+        'LICENSE, NOTICE, THIRD-PARTY-NOTICES.md, LICENSES/, bb10/boot-chooser-app/FONT-LICENSE.txt',
+        '                    licences and notices. bb2droid\'s own code is under the Apache License 2.0',
+        '                    (LICENSE). The boot bundle (release/boot.bundle) holds a Linux 3.4 kernel under',
+        '                    GPL-2.0-only (LICENSES/GPL-2.0-only.txt), built from the base commit that',
+        '                    release-info.txt names (kernel_base_commit) with the patch series kernel/msm8960/patches',
+        '                    of the bb2droid repository, %s.' % REPOSITORY,
+        '                    THIRD-PARTY-NOTICES.md lists what else the images hold and under which terms.',
+        '',
+        'Nothing is signed. SHA256SUMS and release.json find a damaged or mixed-up file, not one changed on',
+        'purpose; get the zip and its .sha256 only from the bb2droid repository\'s releases.',
+    ]
+    return ('\n'.join(lines) + '\n').encode('ascii')
+
+
+def zip_time(info):
+    epoch = info.get('source_date_epoch', '')
+    if re.match(r'[0-9]{1,12}\Z', epoch):
+        return max(FIRST, tuple(time.gmtime(int(epoch))[:6]))
+    return FIRST
+
+
+def check_folder(folder, allow_dev):
+    """The release folder: (description, flavours, info, reasons, {name: sha256})."""
+    if not os.path.isdir(folder):
+        raise Refused('%s is not a folder' % folder)
+    flavours, problem = packagelib.release_flavours(folder)
+    if not flavours:
+        raise Refused('release.json of %s does not verify: %s' % (folder, problem))
+    for flavour in flavours:
+        say('Checking the release files (%s) ...' % flavour)
+        try:
+            releaselib.Release(folder, flavour).verify(say)
+        except Refusal as refusal:
+            raise Refused('release.json of %s does not verify: %s' % (folder, refusal))
+    with open(os.path.join(folder, 'release.json'), encoding='utf-8') as source:
+        description = json.load(source)
+    try:
+        assets = packagelib.release_files(description)
+    except Refusal as refusal:
+        raise Refused(str(refusal))
+    names = sorted(os.listdir(folder))
+    for name in names:
+        path = os.path.join(folder, name)
+        if os.path.islink(path) or not os.path.isfile(path):
+            raise Refused('%s is not a plain file' % path)
+        if name not in assets and name not in ('release.json',) + packagelib.RELEASE_EXTRAS:
+            raise Refused('the folder holds a file that release.json does not name: %s (a release folder holds only '
+                          'what tools/release/assemble.py writes)' % name)
+    if 'release-info.txt' not in names:
+        raise Refused('the folder has no release-info.txt')
+    with open(os.path.join(folder, 'release-info.txt'), encoding='utf-8', errors='replace') as source:
+        info = key_values(source.read())
+    if info.get('release') != description['release'] or info.get('flavour') not in flavours:
+        raise Refused('release-info.txt names another release or flavour than release.json')
+    if info.get('kernel_builtin_firmware', 'none') != 'none' and not {'LICENSE.qcom', 'NOTICE.qcom'} <= set(names):
+        raise Refused('the kernel has GPU microcode built in, but LICENSE.qcom and NOTICE.qcom are not both in the '
+                      'folder')
+    reasons = not_for_publication(flavours, info)
+    if reasons and not allow_dev:
+        raise Refused('this release is not for publication (%s). A zip of it is made only with --allow-dev, for your '
+                      'own phone; never publish it' % '; '.join(reasons))
+    hashes = {}
+    for name in names:
+        hashes[name] = assets[name][1] if name in assets else sha256_of(os.path.join(folder, name))
+    return description, flavours, info, reasons, hashes
+
+
+def contents(folder, hashes, root):
+    """{path in the zip, below the top folder: (source path, sha256)}, without README.txt and SHA256SUMS."""
+    files = dict(('%s/%s' % (packagelib.RELEASE, name), (os.path.join(folder, name), sha256))
+                 for name, sha256 in hashes.items())
+    for pattern in INSTALLER + NOTICES:
+        found = sorted(glob.glob(os.path.join(root, pattern)))
+        if not found:
+            raise Refused('%s is missing from the repository' % pattern)
+        for path in found:
+            relative = os.path.relpath(path, root).replace(os.sep, '/')
+            files[relative] = (path, sha256_of(path))
+    source = os.path.join(root, LAUNCHER_SOURCE)
+    files[packagelib.LAUNCHER] = (source, sha256_of(source))
+    for relative in files:
+        if packagelib.parts_of(relative) is None:
+            raise Refused('%s cannot be a name in the zip' % relative)
+    return files
+
+
+def entry(name, size, when, relative):
+    info = zipfile.ZipInfo(name, when)
+    info.create_system = 3
+    info.external_attr = (stat.S_IFREG | (0o755 if relative in EXECUTABLE else 0o644)) << 16
+    info.compress_type = zipfile.ZIP_STORED if relative.endswith(STORED) else zipfile.ZIP_DEFLATED
+    info.file_size = size
+    return info
+
+
+def write_zip(target, top, files, extra, when):
+    """files: {relative: (path, sha256)}; extra: {relative: bytes}. Every file is hashed again while it is written."""
+    names = sorted(set(files) | set(extra))
+    with zipfile.ZipFile(target, 'x', allowZip64=True) as archive:
+        for relative in names:
+            if relative in extra:
+                data = extra[relative]
+                with archive.open(entry(top + '/' + relative, len(data), when, relative), 'w') as out:
+                    out.write(data)
+                continue
+            path, sha256 = files[relative]
+            size = os.path.getsize(path)
+            if size >= 1 << 20:
+                say('  packing %s' % relative)
+            digest = hashlib.sha256()
+            with open(path, 'rb') as source, archive.open(entry(top + '/' + relative, size, when, relative), 'w') as out:
+                while True:
+                    block = source.read(1 << 24)
+                    if not block:
+                        break
+                    digest.update(block)
+                    out.write(block)
+            if digest.hexdigest() != sha256:
+                raise Refused('%s changed while it was packed' % path)
+
+
+def make(options, root=ROOT):
+    folder = os.path.abspath(options.release)
+    out = os.path.abspath(options.zip)
+    if not out.endswith('.zip'):
+        raise Refused('the name of the zip must end in .zip')
+    for path in (out, out + '.sha256', out + '.part'):
+        if os.path.lexists(path):
+            raise Refused('%s exists already; a release zip is made once, not updated' % path)
+    description, flavours, info, reasons, hashes = check_folder(folder, options.allow_dev)
+    release = description['release']
+    flavour = info['flavour']
+    top = 'bb2droid-%s-%s' % (release, flavour) if len(flavours) == 1 else 'bb2droid-%s' % release
+    files = contents(folder, hashes, root)
+    extra = {packagelib.README: readme(release, flavour, top, reasons)}
+    sums = dict((relative, sha256) for relative, (_path, sha256) in files.items())
+    sums[packagelib.README] = hashlib.sha256(extra[packagelib.README]).hexdigest()
+    extra[packagelib.SUMS] = packagelib.sums_text(sums).encode('ascii')
+    part = out + '.part'
+    say('Writing %s ...' % os.path.basename(out))
+    try:
+        write_zip(part, top, files, extra, zip_time(info))
+        say('Reading the zip back ...')
+        package = packagelib.Package(part)
+        try:
+            if package.top != top or package.flavours != flavours or package.release != release:
+                raise Refused('the zip read back is not the release that was packed')
+            package.verify(say)
+            entries = [(relative, package.entries[relative].file_size, package.entries[relative].compress_size)
+                       for relative in sorted(package.entries)]
+        finally:
+            package.close()
+        os.rename(part, out)
+    except Refusal as refusal:
+        if os.path.lexists(part):
+            os.unlink(part)
+        raise Refused('installer/lib/package.py does not accept the zip: %s' % refusal)
+    except BaseException:
+        if os.path.lexists(part):
+            os.unlink(part)
+        raise
+    digest = sha256_of(out)
+    with open(out + '.sha256', 'x', encoding='ascii') as record:
+        record.write('%s  %s\n' % (digest, os.path.basename(out)))
+    say('')
+    say('Release zip %s: %d files under %s/' % (os.path.basename(out), len(entries), top))
+    for relative, size, packed in entries:
+        say('  %12d %12d  %s' % (size, packed, relative))
+    say('  %12d %12d  (in the zip, unpacked and packed)' % (sum(e[1] for e in entries), sum(e[2] for e in entries)))
+    say('%s  %d bytes' % (out, os.path.getsize(out)))
+    say('%s  %s' % (out + '.sha256', digest))
+    if os.path.getsize(out) >= ASSET_LIMIT:
+        say('NOTE: the zip is 2 GiB or larger; GitHub takes no release asset of that size. Assemble the release with '
+            '--xz.')
+    if reasons:
+        say('NOTE: not for publication (%s). Do not publish this zip.' % '; '.join(reasons))
+    return out
+
+
+def main(arguments=None):
+    parser = argparse.ArgumentParser(description='Pack a release folder, the installer and the macOS launcher into '
+                                                 'one release zip.',
+                                     epilog='What goes in and what is refused is described at the top of this file.')
+    parser.add_argument('--release', required=True, help='release folder made by tools/release/assemble.py')
+    parser.add_argument('--zip', required=True, help='the zip to make; must not exist')
+    parser.add_argument('--allow-dev', action='store_true',
+                        help='also pack a release that is not for publication (for your own phone only)')
+    options = parser.parse_args(arguments)
+    try:
+        make(options)
+    except Refused as problem:
+        sys.stderr.write('REFUSED: %s\n' % problem)
+        return 3
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -152,6 +152,7 @@ class Installer:
         self.chooser = None         # what chooser-check answered, when finish ran
         self.radio = None           # Wi-Fi, Bluetooth and GPU files: {slot: state} as the phone answered
         self.unmounted = False      # this run unmounted the card's BB10 partition
+        self.card_phrase = None     # the phrase the card step asks for (also known after a dry run that saw the card)
 
     # ---- bookkeeping ----
     def outcome(self, name, result):
@@ -349,6 +350,13 @@ class Installer:
             return self.outcome('card', 'done')
         erase_data = keep_table and data_run in need
         replaced = sum(run['mib'] for run in need if run is not data_run)
+        mib = size // cardlib.MIB
+        if erase_data:
+            self.card_phrase = 'erase android data %d MiB' % data_part['mib']
+        elif keep_table:
+            self.card_phrase = 'update card %d MiB' % mib
+        else:
+            self.card_phrase = 'erase card %d MiB' % mib
         if self.dry:
             ui.say('  card: %s; %d MiB would be written%s' % (
                 card.describe(found), sum(run['mib'] for run in need),
@@ -356,7 +364,6 @@ class Installer:
             if holds_data:
                 ui.say('  ' + DATA_NOTE)
             return self.outcome('card', 'would-act')
-        mib = size // cardlib.MIB
         if erase_data:
             cardlib.confirm(ui, [
                 'The microSD card in the phone: %d MiB, %s.' % (mib, card.describe(found)),
@@ -365,19 +372,19 @@ class Installer:
                 'start.' % data_part['mib'],
                 'REPLACED: the Android system and vendor partitions (%d MiB are written).' % replaced,
                 'KEPT: the partition table and the BB10 partition of the card with the files BB10 stored there.'],
-                'erase android data %d MiB' % data_part['mib'])
+                self.card_phrase)
         elif keep_table:
             cardlib.confirm(ui, [
                 'The microSD card in the phone: %d MiB, %s.' % (mib, card.describe(found)),
                 'REPLACED: the Android system and vendor partitions (%d MiB are written).' % replaced,
                 'KEPT: the BB10 partition of the card and the Android user data.']
-                + ([DATA_NOTE] if holds_data else []), 'update card %d MiB' % mib)
+                + ([DATA_NOTE] if holds_data else []), self.card_phrase)
         else:
             cardlib.confirm(ui, [
                 'The microSD card in the phone: %d MiB, %s.' % (mib, card.describe(found)),
                 'ERASED: THE WHOLE CARD. Every partition and every file on it is lost, including photos and '
                 'other files BB10 stored there and the user data of an earlier Android installation.',
-                'Copy anything you need off the card before you continue.'], 'erase card %d MiB' % mib)
+                'Copy anything you need off the card before you continue.'], self.card_phrase)
         self.begin()
         card.stage()
         self.phone.must(STEP, 'card-begin', *(hashes + (('update',) if keep_table else ())))

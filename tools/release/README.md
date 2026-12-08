@@ -58,11 +58,66 @@ becomes the modification time of the files. Next to the assets the folder holds 
 went in, the kernel's build record, the command line; no path of the computer) and, when the kernel has GPU
 microcode built in, `LICENSE.qcom` and `NOTICE.qcom`. Intermediates are in `tools/release/out/work/`.
 
+## Release zip
+
+`package.py` packs a finished release folder, the installer and a launcher for macOS into one zip, the file to
+publish. It builds nothing and contacts no phone. Python 3.8 or later, standard library only.
+
+```sh
+tools/release/package.py --release <release folder> --zip bb2droid-0.1.0-standard.zip
+```
+
+Everything is under one folder, `bb2droid-<release>-<flavour>/`:
+
+| Path in the zip | What |
+|---|---|
+| `Install bb2droid.command` | The launcher, [`installer/macos/install-bb2droid.command`](../../installer/macos/install-bb2droid.command). Double-clicked in Finder it opens in Terminal, checks for `python3` and runs `installer/bb2droid guided --release release` ([docs/install.md](../../docs/install.md#from-a-release-zip-macos)) |
+| `README.txt` | Made by `package.py`: what this is, how to install from the zip, what is in it, under which licences. For a release that is not for publication its first lines say so |
+| `release/` | The release folder as it is: `release.json`, the files it names, `release-info.txt`, and `LICENSE.qcom` and `NOTICE.qcom` when the kernel has GPU microcode built in |
+| `installer/bb2droid`, `installer/lib/*.py`, `installer/phone/*.sh`, `installer/sdcard/sdcard.py`, `bb10/boot-chooser/device-install.sh`, `bb10/boot-chooser/device-remove.sh`, `bb10/autostart-hook/device-hook.sh` | The installer and the phone-side scripts it sends, at their places in this repository: what it loads or sends at run time and nothing else (a host test compares the list with the modules) |
+| `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.md`, the texts in `LICENSES/`, `bb10/boot-chooser-app/FONT-LICENSE.txt` | Licence and notice texts: the project's code, the kernel in the boot bundle (GPL-2.0-only), the images, the app's font |
+| `SHA256SUMS` | The SHA-256 of every other file, for `shasum -a 256 -c SHA256SUMS` |
+
+Next to the zip it writes `<zip>.sha256` (`<sha256>  <name of the zip>`), for `shasum -a 256 -c`.
+
+Refused, with exit status 3 and nothing left behind: a folder whose `release.json` does not verify, that holds
+anything but what `assemble.py` writes, or that holds a link; a `release-info.txt` that is missing or names another
+release or flavour; a kernel with GPU microcode built in without both `.qcom` texts; an output that exists. A release
+that is not for publication is refused unless `--allow-dev` is given: the `dev` flavour, a `release-info.txt` that
+does not say `usb_root_shell=0`, `ramdisk_debug=0`, `platform_cert_is_aosp_test=0`, `kernel_devmem=0` and
+`not_for_publication=none`, or a kernel with `a225p5_pm4.fw`. A zip made with `--allow-dev` is for your own phone;
+its `README.txt` begins with NOT FOR PUBLICATION. Never publish it.
+
+The same inputs give the same bytes: entries in the order of their names, one time for all of them (that of
+`source_date_epoch` in `release-info.txt` when it is set, otherwise 1980-01-01 00:00), mode 755 for
+`installer/bb2droid` and the launcher and 644 for the rest, no extra fields, no folder entries. Images packed with xz
+and the app package are stored, everything else is deflated, so the bytes also depend on the zlib of the Python that
+runs it. The finished zip is read back with the installer's own reader
+([`installer/lib/package.py`](../../installer/lib/package.py)), every file compared with `SHA256SUMS`.
+
+GitHub takes no release asset of 2 GiB or more. Deflated, the raw images of the current build stay well below that (a
+`dev` release with a 3 GiB `system.img` gave a zip of 552 MB); `package.py` prints a NOTE when a zip reaches 2 GiB, and
+then the release has to be assembled with `--xz`.
+
+`installer/bb2droid install --release <zip>` and `guided --release <zip>` take the zip itself. What the installer
+checks before it unpacks anything and before it contacts the phone, and where it unpacks the release folder, is
+described at the top of `installer/lib/package.py`.
+
 ## Test
 
 ```sh
 tools/release/hosttest/run.sh
+tools/release/hosttest/package-test.sh
 ```
 
-Tiny made-up inputs, no phone, no container, no network. It runs the real `bb10/loader/make-boot-bundle.sh`, so the
-payload template must exist (`bb10/payload/build.sh`).
+Tiny made-up inputs, no phone, no container, no network. `run.sh` tests `assemble.py`. It runs the real
+`bb10/loader/make-boot-bundle.sh`, so the payload template must exist (`bb10/payload/build.sh`).
+
+`package-test.sh` tests `package.py`, the installer's reading of a zip and the launcher, against the installer's fake
+phone ([`installer/README.md`](../../installer/README.md), "Tests"); it needs a C compiler and a ksh. It checks: the
+same zip from the same inputs; the layout and the list of installer files; the refusals when packing, `dev` without
+`--allow-dev` among them; that a zip with a path that leaves its folder, a link, a folder entry, a file too many or
+too few, a changed file, or a size or hash that differs from `release.json` is refused before the phone is
+contacted; and the launcher run from an unzipped zip: without `python3`, a dry run with the installer's own profile
+that changes nothing, a full installation, a phone that is locked at the app step and unlocked when asked, a changed
+installer file.

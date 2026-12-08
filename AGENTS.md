@@ -123,6 +123,7 @@ android/hosttest/run.sh                             # also the firmware import a
 devices/classic/android/device/sensors/hosttest/run.sh   # Linux and a C compiler; elsewhere Docker
 python3 -I tools/perf/hosttest/test_perf.py         # runs the phone scripts under sh, ksh, dash if found
 installer/hosttest/run.sh                           # also needs ksh and a C compiler; takes minutes
+tools/release/hosttest/package-test.sh              # release zip and launcher; also needs ksh and a C compiler
 ```
 
 With a built payload (`bb10/payload/build.sh`):

@@ -22,7 +22,8 @@ microSD card. The phone ends as it began: BlackBerry 10, rooted.
 *Run once on a device, without options (see the note at the top).*
 
 Connect the phone as for installation ([install.md](install.md), steps 2 and 3), then, from the
-repository root on the computer:
+repository root on the computer, or from the folder of an unzipped release zip
+([install.md](install.md#from-a-release-zip-macos)):
 
 ```sh
 installer/bb2droid uninstall --dry-run     # says what would be removed; changes nothing

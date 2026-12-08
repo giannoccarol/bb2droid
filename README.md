@@ -95,6 +95,10 @@ Read this before you do anything to a phone.
   card, followed by a handoff and an Android boot to the setup wizard, and removal
   (`installer/bb2droid uninstall`) has run once on that phone. A first installation onto a card
   without the layout has not been run on a device yet.
+- Installing from a release zip on a Mac, by double-clicking the launcher in it:
+  [docs/install.md, "From a release zip"](docs/install.md#from-a-release-zip-macos). Releases are
+  to be published that way; none has been yet, and the zip and its launcher have run only
+  against the fake phone.
 - Building from source: [docs/building.md](docs/building.md).
 
 ## Project state

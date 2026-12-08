@@ -38,6 +38,15 @@ are in UTC.
     in its name in the manifest, the boot chooser's run folder created, a folder of older tools
     alone no longer taken for an older installation; `finish` starts the boot chooser's
     service; a lock that cannot be released is reported with the option that breaks it.
+- A release zip, made by `tools/release/package.py` from a release folder: the folder, the
+  installer, the licence texts, `README.txt`, `SHA256SUMS` and a macOS launcher,
+  `Install bb2droid.command`, under one folder, with the same bytes from the same inputs, and a
+  `.sha256` file next to it. A `dev` release is packed only with `--allow-dev`. The launcher
+  checks for `python3` and runs the new `installer/bb2droid guided`, which asks once for the path
+  of the SSH key, shows `status` and a dry run, lists the phrases to type, installs after `yes`,
+  waits for the phone to be unlocked before the app, and ends with what to do next.
+  `install --release` also takes the zip: it is checked before anything is unpacked and before
+  the phone is contacted. Tested against the fake phone only.
 - `tools/release/assemble.py` makes the release folder the installer takes from finished build
   outputs. It builds nothing: it checks the kernel, the ramdisk and the images against their
   build records and the flavour's rules, makes the ramdisk and the boot bundle, writes

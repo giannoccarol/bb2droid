@@ -113,6 +113,7 @@ host-tests)
     step "sensors HAL host test" devices/classic/android/device/sensors/hosttest/run.sh
     step "perf host test" python3 -I tools/perf/hosttest/test_perf.py
     step "installer host test" installer/hosttest/run.sh
+    step "release zip and launcher host test" tools/release/hosttest/package-test.sh
     ;;
 bb10-host)
     step "fetch NDK r23c and the fonts" $ci/fetch-inputs.sh ndk fonts
