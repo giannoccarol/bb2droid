@@ -19,8 +19,13 @@
          rewriting system. -->
     <integer name="config_deviceHardwareKeys">87</integer>
 
-    <!-- Keys that can wake the phone. 0 until the wakeup configuration on the kernel side has been checked. -->
-    <integer name="config_deviceHardwareWakeKeys">0</integer>
+    <!-- Keys that may wake the phone: Home(1) + Back(2) + Menu(4) + App switch(16) → 23, the keys whose line in
+         PM8922_keypad.kl carries WAKE. The bit only lets PhoneWindowManager honour the user's switch in
+         Settings → System → Buttons (LineageSettings.System.*_WAKE_SCREEN; Home defaults to on, the others to off).
+         The kernel never suspends and reports these keys while the screen is off, as it does the trackpad click,
+         which wakes the phone through config_wakeOnDpadKeyPress. Volume(64) is left out: the side keys carry no
+         WAKE and are easily pressed in a pocket (q20-side-keys.kl). -->
+    <integer name="config_deviceHardwareWakeKeys">23</integer>
 
     <!-- LED: 1 RGB notification, 2 RGB battery, 8 blinking. Takes effect only with the lights HAL. -->
     <integer name="config_deviceLightCapabilities">11</integer>
