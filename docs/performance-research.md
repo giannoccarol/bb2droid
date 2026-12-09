@@ -473,6 +473,37 @@ work and is already the base of this tree.
 
 ---
 
+## 11a. What is in the tree, and measured on a phone
+
+Ported so far (2026-12-09): items 1, 2, 5, 7, 8, 9, 13, 14 and 16 of the ranked table, in commits
+05b950a (kernel patch 0116, ROW) and 601662e (task profiles and cpu groups, FIFO UI, dex2oat CPU set,
+background start limit, dm read-ahead, system_server `speed`, zram 768 MiB at `sys.boot_completed`, KSM).
+`q20_idle=survey` is on the development eMMC command line since 7d028a8, so that WFI (item 4) can be
+switched at run time through `/proc/q20_idle` on the next installation. Items 3, 6, 10 (the parts not
+measured yet), 11, 12, 15 and 17 are open.
+
+Measured with `tools/perf/run.sh` on one Classic SQC100-1, BB10 10.3.3.3216, Android 11 from the
+internal storage, `dev` image, test kernel `q20_android_test_defconfig` (tree state
+patched-53d404b011c762ea), right after a boot on 2026-12-09. No run of the same build without the
+batch exists, so these are absolute values, the reference for the next batches:
+
+| Measurement | Result |
+|---|---|
+| Boot: kernel done, init second stage, zygote start | 1.5 s, 2.8 s, 18.4 s |
+| Boot: system_server running, package manager ready, screen on | 49.6 s, 72.5 s, 89.4 s |
+| Boot: `sys.boot_completed` | 103.2 s (earlier boots of this install type: 99 to 138 s) |
+| Cold app start, median of 3 (`am start -W` TotalTime) | home 493 ms, Calculator 750 ms, Contacts 824 ms, Clock 1103 ms, Settings 1488 ms |
+| Warm app start, median of 3 | 171 to 280 ms |
+| Scrolling Settings (10 swipes) | 3 of 1136 frames 18 ms or more late (0.3 %), longest gap 33.5 ms, gfxinfo p99 7 ms |
+
+Findings of the same boot:
+- item 10's GPU start delay costs nothing here: init reaches the wait for `/dev/kgsl-3d0` (early-boot)
+  at about 16 s, after the node appeared at 8 s, so lowering `board_q20_gpu.delay_ms` gains nothing;
+- init's wait for ueventd's cold boot took 8.1 s (`boot.cold_boot_wait_ms` 8145): a candidate for the
+  next boot-time work;
+- the stock browser's WebView logs "tile memory limits exceeded, some content may not draw" again and
+  again on a simple page.
+
 ## 12. Sources and credits
 
 Device trees, kernels and HALs (all public; organisation or author handle, commit, Android version):
