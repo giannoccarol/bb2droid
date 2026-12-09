@@ -685,12 +685,16 @@ def check(blob, opt):
             errs.append('q20_charge=on needs q20_chg=leave (one charge controller), not q20_chg=%s' % _chg[-1])
         else:
             warns.append("q20_charge=on: writes PMIC 0x216 bit 7, 0x213 and 0x205 (BB10's start and stop of a charge, its 425/1075 mA). Watch the first charge")
-    # q20_standby= (patch 0108): its parts, and the blank signal of q20_screenoff=on.
+    # q20_standby= (patches 0108, 0115): its parts, and the blank signal of q20_screenoff=on.  The first patch 0108 had a
+    # third part, gpu (the GFX3D branch off while kgsl idles); it is gone, and the kernel ignores a value that names it.
     _sb = [w.split('=', 1)[1] for w in words if w.startswith('q20_standby=')]
     if _sb and _sb[-1] != 'off':
-        _parts = ['panel', 'mmfab', 'gpu'] if _sb[-1] == 'on' else _sb[-1].split(',')
-        if not _parts or any(x not in ('panel', 'mmfab', 'gpu') for x in _parts):
-            errs.append('q20_standby must be off, on, or a list of panel,mmfab,gpu: q20_standby=%s' % _sb[-1])
+        _parts = ['panel', 'mmfab'] if _sb[-1] == 'on' else _sb[-1].split(',')
+        if 'gpu' in _parts:
+            errs.append('q20_standby=%s: the gpu part is gone (the phone hung the GPU with it); the kernel would ignore the whole '
+                        'value. Use panel, mmfab or both' % _sb[-1])
+        elif not _parts or any(x not in ('panel', 'mmfab') for x in _parts):
+            errs.append('q20_standby must be off, on, or a list of panel,mmfab: q20_standby=%s' % _sb[-1])
         else:
             _so = [w.split('=', 1)[1] for w in words if w.startswith('q20_screenoff=')]
             if not _so or _so[-1] != 'on':
@@ -1389,7 +1393,7 @@ def cmd_selftest(_args):
     e = errs_of(b, 'q20_batt=on,rt,adc q20_charge=on q20_screenoff=on q20_standby=on', kernel_cfg=kc('Q20_BATT', 'Q20_SCREENOFF'))
     ok(len(e) == 2 and any('CONFIG_Q20_CHARGE' in x for x in e) and any('CONFIG_Q20_STANDBY' in x for x in e),
        'q20_charge=on and q20_standby=on without their options: %r' % (e,))
-    ok(errs_of(b, 'q20_batt=on,rt,adc q20_charge=on q20_screenoff=on q20_standby=panel,gpu',
+    ok(errs_of(b, 'q20_batt=on,rt,adc q20_charge=on q20_screenoff=on q20_standby=panel,mmfab',
                kernel_cfg=kc('Q20_BATT', 'Q20_SCREENOFF', 'Q20_CHARGE', 'Q20_STANDBY')) == [] and
        errs_of(b, 'q20_charge=off q20_standby=off', kernel_cfg=kc()) == [],
        'q20_charge=on and q20_standby= with the options, off without them')
@@ -1400,6 +1404,8 @@ def cmd_selftest(_args):
     ok(errs_of(b, 'q20_standby=on') and errs_of(b, 'q20_screenoff=on q20_standby=panel,fan')
        and errs_of(b, 'q20_screenoff=on q20_standby=') and errs_of(b, 'q20_screenoff=on q20_standby=on') == [],
        'q20_standby without q20_screenoff=on or with an unknown part')
+    ok(any('gpu part is gone' in x for x in errs_of(b, 'q20_screenoff=on q20_standby=mmfab,gpu'))
+       and errs_of(b, 'q20_screenoff=on q20_standby=gpu'), 'q20_standby naming the removed gpu part')
     ok(any('mmfab' in w for w in check(encode(b, 'q20_screenoff=on q20_standby=mmfab'), base)[1]), 'q20_standby=mmfab without q20_mmfab= warns')
     ok(errs_of(b, 'board_q20_display.flip=4', kernel_cfg=kc()) and errs_of(b, 'kgsl.mmutype=gpummu', kernel_cfg=kc()),
        'module parameters without their driver')

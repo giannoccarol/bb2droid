@@ -104,7 +104,8 @@ Test profile (--android --test, default target q20_android_test_defconfig)
   - CONFIG_Q20_CHARGE=y and CONFIG_Q20_STANDBY=y (patches 0107-0110): the charge supervisor writes the PMIC only through
     q20k_wr() (0x205 IBAT_MAX codes 4/17, 0x213 0x34/0x37, 0x216 bit 7, refused otherwise), called by q20k_start(), q20k_stop()
     and q20k_set_ibat() alone; the standby
-    parts are called by board-q20-standby.c alone and the GPU core clock's clk_ops carry q20_gpu_sb_core_disable.
+    parts are called by board-q20-standby.c alone, the GPU core clock's clk_ops carry q20_sb_gpu_prepare and
+    q20_sb_gpu_unprepare (the fabric rests only while the GPU sleeps), and the GFX3D branch gating is absent.
     q20_android_defconfig must not have them
   - CONFIG_Q20_CAMERA_PROBE=y (patch 0100, board-q20-camera.c): its functions are roots of item 7, its TLMM, clock, MMCC,
     RPM and IPC accesses are reviewed in item 8, item 7 checks that i2c_transfer is called by q20_cam_i2c_read() alone and
@@ -590,9 +591,9 @@ def check_config(cfg):
             extra.append(('Q20_CHARGE', 'y', 'test (patches 0107, 0110): the end of board-q20-batt.c. Default q20_charge=off. on (with '
                                              'q20_batt=on,rt,adc, q20_chg=leave): starts and stops a charge as BB10 does over its 6-53 C rows, '
                                              'PMIC 0x205 IBAT_MAX 425/1075 mA, 0x213 0x34/0x37 and 0x216 bit 7 only, off until reboot on any error (item 7)'))
-            extra.append(('Q20_STANDBY', 'y', 'test (patch 0108): board-q20-standby.c and the ends of board-q20-display.c, -clkmeas.c, -gpu.c. '
-                                              'Default q20_standby=off. on: panel sleep, MM fabric request 0, GFX3D branch off while kgsl idles, '
-                                              'while blanked (item 7)'))
+            extra.append(('Q20_STANDBY', 'y', 'test (patches 0108, 0115): board-q20-standby.c and the ends of board-q20-display.c, -clkmeas.c. '
+                                              'Default q20_standby=off. on: panel Display Off (28h/29h), MM fabric request 0 while the GPU '
+                                              'sleeps and no camera is held, while blanked (items 7, 8e)'))
         else:
             extra.append(('Q20_CHARGE', 'n', 'the charge supervisor (patch 0107) belongs to the test configuration'))
             extra.append(('Q20_STANDBY', 'n', 'standby while blanked (patch 0108) belongs to the test configuration'))
@@ -762,7 +763,8 @@ ABSENT_NO_POWER = r'^(q20_cf_.*|q20_so_.*)$'
 PRESENT_NIGHT4 = ['q20_charge_step', 'q20_charge_check', 'q20_charge_fast_poll', 'q20k_wr', 'q20k_start', 'q20k_stop', 'q20k_set_ibat',
                   'q20k_setup',
                   'q20_sb_screen', 'q20_sb_work_fn', 'q20_sb_setup', 'q20_sb_init', 'q20_fb_sb_panel', 'q20_clk_sb_mmfab',
-                  'q20_clk_sb_mmfab_last', 'q20_gpu_sb_core_disable', 'q20_gpu_sb_gate', 'q20_so_active', 'q20_sb_camera']
+                  'q20_clk_sb_mmfab_last', 'q20_sb_gpu_prepare', 'q20_sb_gpu_unprepare', 'q20_sb_rest_work_fn', 'q20_so_active',
+                  'q20_sb_camera']
 ABSENT_NO_NIGHT4 = r'^(q20k_.*|q20_charge_.*|q20_sb_.*|q20_fb_sb_.*|q20_clk_sb_.*|q20_gpu_sb_.*)$'
 # Test aid of the test configuration (patches 0065-0067: CONFIG_Q20_AUDIO_PROBE): the codec probe over SLIMbus.
 PRESENT_AUDIO_PROBE = ['q20_au_init', 'q20_au_setup', 'q20_au_slim_clk_enable', 'q20_au_pm_write', 'msm_slim_probe',
@@ -2913,22 +2915,34 @@ CAM_IOMAP_OK = [
      'M/N 1/6 = 16 MHz), compared with what CAMCLK0/1_NS hold. Nothing at ACC1 is accessed'),
     # Patches 0111-0113 (test profile): board-q20-camera-capture.c, only with q20_cam=v4l2 and only while a camera
     # is set up for capture (STREAMON, or a command to /proc/q20_cam_cap). fe_on is inlined where it is called.
-    ('CLK_CTL', r'^(q20_cap_fe_on|q20_cap_proc_write)$', 'test (patch 0112): BB_PLL8_STATUS (0x3158) read before the camera clocks start '
-     '(refused when PLL8 is not active), and by "echo clocks". No write'),
+    ('CLK_CTL', r'^(q20_cap_fe_on|q20_cap_proc_write|q20_cap_clocks_report)$', 'test (patch 0112): BB_PLL8_STATUS (0x3158) read before the '
+     'camera clocks start (refused when PLL8 is not active), and by "echo clocks" and "echo fe". No write'),
     ('MMSS_CLK_CTL', r'^q20_cap_init$', 'test (patch 0112), only with q20_cam=v4l2: MM_PLL1 (PLL2) MODE, L, M, N, CONFIG (0x31C-0x32C) read '
      'once at boot, the values a pll2 start must find again. No write'),
     ('MMSS_CLK_CTL', r'^q20_cap_panic_event$', 'test (patch 0112): at a panic during a capture, MM_PLL1 MODE (0x31C) bits 3:0 cleared, only when '
      'this file started PLL2 (BB10\'s L/M/N/CONFIG left untouched)'),
     ('MMSS_CLK_CTL', r'^(q20_cap_fe_on|q20_cap_fe_off|q20_cap_proc_write)$', 'test (patch 0112): the camera clocks, after finding them off as BB10 '
      'leaves them closed: AHB_EN b7/b13/b15 (csi_p, vfe_p, smmu_p), MAXI_EN b18 (vfe_axi); CSI0 (0x040-0x048) or CSI1 (0x010, 0x024, 0x028) '
-     'CC/MD/NS and the CSIPHY timer (0x160-0x168) at 85.33 MHz from PLL8 (q20_cam=v4l2,pll2: BB10\'s 177.78 MHz); VFE CC/MD/NS (0x104-0x10C) '
-     'at 153.6/76.8 MHz (pll2: BB10\'s 228.57/76.8); MISC_CC b12/b13 and MISC_CC3 b12 (CSID -> RDI0); the VFE footswitch GFS_CTL (0x198) with '
-     'SW_RESET AXI b9, AHB b0, CORE b15 and VFE_CC2 b31 as footswitch-8x60.c; MM_PLL1 MODE (0x31C) only with pll2 and its L/M/N read as '
-     '29/17/27 and CONFIG as found at boot, and MODE found 0 (nothing else uses PLL2; it has no vote register; otherwise the stream runs on '
-     'PLL8). Every register is written back to the value found when the stream ends. "echo clocks" only reads; "echo smmu" switches '
-     'vfe_axi and smmu_p on to read the VFE SMMU and back'),
-    ('RPM', r'^q20_cap_proc_write$', 'test (patch 0112): "echo clocks" reads the request and acknowledge words 88/89 (the multimedia fabric\'s port '
-     'halt value and mask); no RPM word is written'),
+     'CC/MD/NS and the CSIPHY timer (0x160-0x168) at 85.33 MHz from PLL8 (q20_cam=v4l2,pll2: BB10\'s 177.78 MHz); for the front CSI0 as well '
+     '(CC/MD/NS, no PHY branch) at the same rate while the pix/rdi muxes point at CSID1, as BB10 runs it with the front viewfinder (both inputs '
+     'of a glitch-free mux must run when it switches, clock-8960.c pix_rdi_clk_set_rate); VFE CC/MD/NS (0x104-0x10C) at 153.6/76.8 MHz '
+     '(pll2: BB10\'s 228.57/76.8); MISC_CC b25/b26 and b12/b13 (csi_pix and csi_rdi: CSID select and branch) and MISC_CC3 b2/b6/b10 '
+     '(csi_rdi1, csi_rdi2, csi_pix1, selects 0), the five ISPIF clocks of msm_ispif.c for 8960 (BB10 with a camera open: MISC_CC3 0x444); '
+     'the VFE footswitch GFS_CTL (0x198) with SW_RESET AXI b9, AHB b0, CORE b15 and VFE_CC2 b31 as footswitch-8x60.c; MM_PLL1 MODE (0x31C) '
+     'only with pll2 (q20_cap_pll2_on below). Every register is written back to the value found when the stream ends (the muxes switch '
+     'back while both CSI clocks still run). "echo clocks" only reads; "echo smmu" switches vfe_axi and smmu_p on to read the VFE SMMU and '
+     'back'),
+    ('MMSS_CLK_CTL', r'^q20_cap_pll2_(on|off|check)(\.(constprop|part|isra)\.\d+)*$', 'test (patch 0112): PLL2 = MM_PLL1, only with '
+     'q20_cam=v4l2,pll2 (and "echo pll2", which starts and stops it with nothing switched to it): L/M/N/CONFIG (0x320-0x32C) read and '
+     'compared with 29/17/27 and the CONFIG found at boot, MODE (0x31C) found 0 (nothing else uses PLL2; it has no vote register); MODE '
+     'b1 (bypass off), 10 us, b2 (out of reset), then STATUS (0x334) b0 or b16 (lock; the phone sets b0) polled for at most 5 ms: seen -> '
+     '10 us, b0 (output on); not seen -> MODE back to the value found (the stream runs on PLL8). Stop: MODE bits 3:0 cleared. BB10\'s L/M/N/CONFIG never written'),
+    ('MMSS_CLK_CTL', r'^(q20_cap_ready|q20_cap_clocks_report)$', 'test (patch 0112): reads only. q20_cap_ready: before the VFE, its SMMU, a '
+     'CSID, a CSIPHY or the ISPIF is touched (start, stop, the VFE interrupt, the panic notifier), the halt vectors B/E/F/I (0x1CC, 0x1D8, '
+     '0x1DC, 0x1E8), SW_RESET AXI/AHB/CORE (0x208-0x210), GFS_CTL (0x198) and MISC_CC/MISC_CC3 show that its clocks run and its resets are '
+     'released. q20_cap_clocks_report: "echo clocks" and "echo fe" print the camera clock registers'),
+    ('RPM', r'^(q20_cap_proc_write|q20_cap_clocks_report)$', 'test (patch 0112): "echo clocks" and "echo fe" read status word 27 and the '
+     'request and acknowledge words 88/89 (the multimedia fabric\'s port halt value and mask); no RPM word is written'),
 
 ]
 CAM_CALL_OK = {
@@ -3179,19 +3193,22 @@ def check_night4_calls(start, edges):
     hooks = {
         'q20_charge_step': r'^q20b_', 'q20_charge_check': r'^q20b_', 'q20_charge_fast_poll': r'^q20_so_',
         'q20_sb_screen': r'^q20_(so|sb)_', 'q20_fb_sb_panel': r'^q20_sb_', 'q20_clk_sb_mmfab': r'^q20_sb_',
-        'q20_clk_sb_mmfab_last': r'^q20_sb_', 'q20_gpu_sb_gate': r'^q20_sb_', 'q20_gpu_sb_core_disable': r'^q20_gpu_sb_',
-        'q20_sb_camera': r'^q20_cap_',
+        'q20_clk_sb_mmfab_last': r'^q20_sb_', 'q20_sb_camera': r'^q20_cap_',
     }
     bad = []
     for name, pat in sorted(hooks.items()):
         got = [c for c in callers_of(name) if c != name]
-        # the disable is reached through q20_gpu_core_clk_ops (checked in 8e); a direct call may be inlined away
-        if (not got and name != 'q20_gpu_sb_core_disable') or any(not re.match(pat, c) for c in got):
+        if not got or any(not re.match(pat, c) for c in got):
             bad.append('%s <- %s' % (name, ', '.join(got) or 'nothing'))
+    # reached only through q20_gpu_core_clk_ops (item 8e): clk_prepare()/clk_unprepare() of kgsl's core_clk
+    for name in ('q20_sb_gpu_prepare', 'q20_sb_gpu_unprepare'):
+        got = [c for c in callers_of(name) if c != name]
+        if got:
+            bad.append('%s <- %s (only through the clock ops)' % (name, ', '.join(got)))
     row('OK' if not bad else 'FAIL', 'callers of the charge and standby hooks',
         'q20_charge_step/check by the battery poll and init, q20_charge_fast_poll by the screen-off pick, q20_sb_screen by the '
-        'screen-off state change, q20_sb_camera by the capture driver (patch 0115), the panel, fabric and GPU parts by '
-        'board-q20-standby.c alone' if not bad else 'unexpected: ' + '; '.join(bad))
+        'screen-off state change, q20_sb_camera by the capture driver (patch 0115), q20_sb_gpu_prepare/unprepare through the '
+        'GPU core clock ops only, the panel and fabric parts by board-q20-standby.c alone' if not bad else 'unexpected: ' + '; '.join(bad))
     r = callers_of('q20_rpm_mmfab')
     row('OK' if r and all(c in ('q20_clk_init', 'q20_clk_write', 'q20_clk_proc_write', 'q20_clk_sb_mmfab') or c.startswith('q20_clk_') for c in r)
         else 'FAIL', 'MM fabric requests (q20_rpm_mmfab, patch 0041)',
@@ -3199,19 +3216,56 @@ def check_night4_calls(start, edges):
 
 
 def check_night4(elf):
-    """Test profile, item 8e: the core clock's clk_ops of board-q20-gpu.c carry the standby disable."""
-    section('8e. Standby: the GPU core clock disable (vmlinux, test profile)')
-    if 'q20_gpu_core_clk_ops' not in elf.by_name or 'q20_gpu_sb_core_disable' not in elf.by_name:
-        row('FAIL', 'GPU core clock disable (q20_standby gpu)', 'q20_gpu_core_clk_ops or q20_gpu_sb_core_disable not found')
+    """Test profile, item 8e: the core clock's clk_ops of board-q20-gpu.c carry the standby prepare and unprepare (the
+    multimedia fabric rests only while kgsl has the GPU asleep), and the GFX3D branch gating of the first patch 0108 is gone
+    (the phone hung the GPU with it and with the fabric rested under a running GPU)."""
+    section('8e. Standby: the GPU core clock ops (vmlinux, test profile)')
+    gone = [n for n in ('q20_gpu_sb_core_disable', 'q20_gpu_sb_gate') if n in elf.by_name]
+    row('OK' if not gone else 'FAIL', 'GFX3D branch gating (first q20_standby gpu part)',
+        'absent: kgsl\'s clk_disable leaves the branch as it is' if not gone else 'present: ' + ', '.join(gone))
+    need = ('q20_gpu_core_clk_ops', 'q20_sb_gpu_prepare', 'q20_sb_gpu_unprepare')
+    if any(n not in elf.by_name for n in need):
+        row('FAIL', 'GPU core clock prepare/unprepare (q20_standby mmfab)',
+            'not found: ' + ', '.join(n for n in need if n not in elf.by_name))
         return
     a, sz, _nm, _t = elf.by_name['q20_gpu_core_clk_ops'][0]
     sec = elf.section_of(a)
-    fn = elf.by_name['q20_gpu_sb_core_disable'][0][0]
     data = elf.data[a - sec['addr'] + sec['off']:a - sec['addr'] + sec['off'] + sz] if sec and sec['type'] != 8 else b''
     words = [struct.unpack('<I', data[i:i + 4])[0] for i in range(0, len(data) - 3, 4)]
-    row('OK' if fn in words else 'FAIL', 'GPU core clock disable (q20_standby gpu)',
-        'q20_gpu_core_clk_ops holds q20_gpu_sb_core_disable (0x%08x): the GFX3D branch goes off at kgsl\'s clk_disable while armed (item 8e)' % fn
-        if fn in words else 'q20_gpu_core_clk_ops does not point at q20_gpu_sb_core_disable')
+    fns = [elf.by_name[n][0][0] for n in need[1:]]
+    ok = all(f in words for f in fns)
+    row('OK' if ok else 'FAIL', 'GPU core clock prepare/unprepare (q20_standby mmfab)',
+        'q20_gpu_core_clk_ops holds q20_sb_gpu_prepare (0x%08x) and q20_sb_gpu_unprepare (0x%08x): a GPU wake brings the '
+        'resting fabric back before kgsl\'s clk_prepare() returns (item 8e)' % tuple(fns)
+        if ok else 'q20_gpu_core_clk_ops does not point at q20_sb_gpu_prepare and q20_sb_gpu_unprepare')
+
+
+def check_cap_v4l2_name(elf):
+    """Test profile, item 8e: q20_cap_init() names its v4l2_device before registering it (no driver is bound to the
+    platform device, so v4l2_device_register() would print dev->driver->name: the night5 boot oops)."""
+    if 'q20_cap_init' not in elf.by_name:
+        return
+    a, sz, _nm, _t = elf.by_name['q20_cap_init'][0]
+    sec = elf.section_of(a)
+    names = {v[0][0]: k for k, v in elf.by_name.items()}
+    order = []
+    if sec is not None and sec['type'] != 8:
+        for i in range(0, sz, 4):
+            v = struct.unpack_from('<I', elf.data, a - sec['addr'] + sec['off'] + i)[0]
+            if (v & 0x0f000000) != 0x0b000000 or (v >> 28) == 0xf:
+                continue
+            off = v & 0xffffff
+            if off & 0x800000:
+                off -= 0x1000000
+            tgt = (a + i + 8 + (off << 2)) & 0xffffffff
+            nm = names.get(tgt, '')
+            if nm in ('strlcpy', 'strncpy', 'strcpy', 'v4l2_device_register'):
+                order.append(nm)
+    reg = order.index('v4l2_device_register') if 'v4l2_device_register' in order else -1
+    named = reg > 0 and any(x != 'v4l2_device_register' for x in order[:reg])
+    row('OK' if named else 'FAIL', 'camera capture: v4l2_device name before v4l2_device_register',
+        'q20_cap_init copies a name (%s) before it calls v4l2_device_register' % order[reg - 1] if named
+        else 'q20_cap_init calls: %s (a string copy must come before v4l2_device_register)' % (', '.join(order) or 'neither'))
 
 
 def check_power(elf, img):
@@ -3383,6 +3437,7 @@ def main():
             check_capture(elf, img)
         check_power(elf, img)
         check_night4(elf)
+        check_cap_v4l2_name(elf)
     po, _kend, bc = check_addresses(cfg, info, ma)
     check_ramtop(img, elf, cfg, ma)
     check_zimage(os.path.join(out, 'zImage'), info, cfg, elf, po, bc, ma)

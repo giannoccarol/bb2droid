@@ -46,7 +46,7 @@ configuration adds what helps bring hardware up and must not be in a kernel for 
 | `CONFIG_Q20_CPUFREQ_MUX` | off | Krait clock switch between 1512 MHz (HFPLL), 756 MHz (HFPLL/2) and 384 MHz (PLL8) by the clock multiplexer alone (`q20_cpufreq=`), see below. Not run on a phone yet |
 | `CONFIG_Q20_SCREENOFF` | off | slower polls while the screen is blanked (`q20_screenoff=`), see below. Not run on a phone yet |
 | `CONFIG_Q20_CHARGE` | off | starts and stops charging the way BB10 does, over its 6-53 C rows (`q20_charge=`), see below. Not run on a phone yet |
-| `CONFIG_Q20_STANDBY` | off | panel, multimedia fabric and GPU clock at rest while blanked (`q20_standby=`), see below. Not run on a phone yet |
+| `CONFIG_Q20_STANDBY` | off | panel Display Off and multimedia fabric at rest while blanked (`q20_standby=`), see below. This form not run on a phone yet |
 | `CONFIG_BCMDHD_FW_PATH`, `CONFIG_BCMDHD_NVRAM_PATH` | `/mnt/vendor/q20-firmware/…`: the tmpfs Android fills at boot with the checked Wi-Fi files from the card's firmware area | `/vendor/etc/wifi/…`, where the Wi-Fi diagnostics ramdisk (`tools/wifi-diagnostics`) puts them |
 
 ### Finding the audio codec (test configuration)
@@ -201,7 +201,7 @@ memory. It brings in the V4L2 core and videobuf2 and nothing else of `drivers/me
 |---|---|
 | `on` | the probe above alone |
 | `v4l2` | the probe, and at boot two V4L2 capture nodes (cards `q20-rear`, `q20-front`) and `/proc/q20_cam_cap`, `/proc/q20_cam_frame` (root); nothing powered. Clocks from PLL8 only: CSI and CSIPHY timer 85.33 MHz, VFE 153.6 MHz (rear) / 76.8 MHz (front) |
-| `v4l2,pll2` | the same with BB10's clock rates (CSI 177.78 MHz, rear VFE 228.57 MHz; the development line's choice). PLL2 is started for a stream while a camera is held, only when found off and with the L/M/N/CONFIG found at boot (BB10's: 29/17/27), MODE alone written; stopped with the stream, on an error, at reboot and at a panic. Otherwise the stream runs on PLL8 |
+| `v4l2,pll2` | the same with BB10's clock rates (CSI 177.78 MHz, rear VFE 228.57 MHz; the development line's choice). PLL2 is started for a stream while a camera is held, only when found off and with the L/M/N/CONFIG found at boot (BB10's: 29/17/27), MODE alone written; stopped with the stream, on an error, at reboot and at a panic. Its output goes on only once its lock bit (STATUS b0 on the phone; b16 is accepted too) shows, at most 5 ms after the reset release; otherwise it goes back off and the stream runs on PLL8 |
 
 Power comes from patch 0100's tables through `q20_cam_hold()`; this file writes nothing in the
 TLMM, the RPM or the PMIC. Sensor writes go through `q20_cap_i2c_write()` alone, which accepts the
@@ -211,6 +211,18 @@ ranges (`q20_cap_rt`, checked by `check-image.py` item 8c2). The SoC side: the c
 off as BB10 leaves them, written back as found afterwards), the VFE footswitch as
 `footswitch-8x60.c` does it, CSIPHY and CSID with BB10's register values, ISPIF and the VFE as the
 vendor VFE32 code sets up an RDI0 dump, and SCTLR.M of the VFE SMMU's context banks when found on.
+The five ISPIF clocks run as `msm_ispif.c` enables them for 8960, and for the front camera CSI0 runs
+beside CSI1 while the pix/rdi muxes point at CSID1 (both inputs of these muxes must run when they
+switch; BB10 does the same). Before the VFE, its SMMU, a CSID, a CSIPHY or the ISPIF is touched (also
+from the interrupt handler, the stop path and the panic notifier), the halt and reset bits of the
+clock controller must show it clocked and out of reset; otherwise it is left alone. The VFE interrupt
+is pinned to CPU0, and every hardware step of a start or stop is logged unthrottled as
+`q20: cap: step N cpuM: ...` (the RAM console names the last step before a hang).
+`echo var <name> 0|1` selects variants of the VFE and ISPIF set-up for the next start (`cat
+/proc/q20_cam_cap` lists them); with `var dump 1` (the default) `grab` and `rx` add the VFE, ISPIF,
+CSID and SMMU registers, read 300 ms after the start, to the report. `echo path pix` uses BB10's
+viewfinder path (ISPIF PIX0 into the CAMIF, raw output) for the test node; its frames are QCOM-packed
+(`raw2png.py --packing qcom10`).
 The multimedia fabric needs `q20_mmfab=`. When the first start of a power-up gets no VFE interrupt
 and RPM status word 27 shows the VFE port halted, board-q20-camera.c sends one RPM request (ids
 88/89: `0x00000000 0x00000080`) to un-halt it, checks the answer as for the rails, and halts the port
@@ -232,6 +244,15 @@ The HAL contract is in the notes (`camera-v4l2-interface.md`); the test node:
     echo stream front 5 > /proc/q20_cam_cap                        5 s into one buffer, frame rate
     echo order rear GRBG > /proc/q20_cam_cap                       Bayer order the node reports
     echo csid df8|df10|bb10 > /proc/q20_cam_cap                    CSID CID 0 decode for the next start
+    echo pll2 > /proc/q20_cam_cap                                  PLL2 started and stopped (lock check)
+    echo fe front [pll8] > /proc/q20_cam_cap                       front end on and off, no receiver
+    echo rx front [bars] [pll8] > /proc/q20_cam_cap                1 s of receiver, no write master
+    echo rdi 734|6fc|auto > /proc/q20_cam_cap                      VFE register for RDI0's configuration
+    echo grab front bars pll8 > /proc/q20_cam_cap                  pll8: this command on PLL8 alone
+    echo var ispifctrl 0|1 > /proc/q20_cam_cap                     a variant of the VFE/ISPIF set-up (cat lists them)
+    echo dump > /proc/q20_cam_cap                                  register dump of a running stream (read only)
+    echo path rdi0|rdi1|pix > /proc/q20_cam_cap                    ISPIF interface and VFE input (pix: test node only)
+    echo ispif > /proc/q20_cam_cap                                 ISPIF 0x000-0x2FF of a running stream (read only)
 
 The last frame is read from `/proc/q20_cam_frame`; `tools/camera-probe/pull-frame.sh` copies it to
 the host and `tools/camera-probe/raw2png.py` makes a PNG.
@@ -307,31 +328,39 @@ after CHG_EN) switches charging off until reboot (IBAT_MAX back to the handoff v
 `echo stop > /proc/q20_charge`. Reboot, halt and power off switch it off first. While charging or with USB present the gauge poll keeps 10 s with the screen blanked.
 `/proc/q20_charge` (root only) shows the state, the reasons, the limits as found and the counters.
 
-### Standby while blanked (test configuration, not run on a phone yet)
+### Standby while blanked (test configuration, this form not run on a phone yet)
 
 `CONFIG_Q20_STANDBY` (patch 0108: `board-q20-standby.c`, and parts at the ends of
-`board-q20-display.c`, `board-q20-clkmeas.c` and `board-q20-gpu.c`) acts on the blank signal of
-`q20_screenoff=on`, one switch per part:
+`board-q20-display.c` and `board-q20-clkmeas.c`; patch 0115: the camera) acts on the blank signal
+of `q20_screenoff=on`, one switch per part:
 
 | `q20_standby=` | What happens while the backlight is at 0 |
 |---|---|
 | `off` (default) | nothing |
-| `panel` | Display Off (28h) and Sleep In (10h); back with Sleep Out (11h, 125 ms), Display On (29h) and one frame, through the display's DSI command path under its lock. No LM3585, rail, DSI PLL or lane change |
-| `mmfab` | the multimedia fabric request of `q20_mmfab=` (patch 0041) to 0 kHz, back to the last value on the unblank (the request of `echo mmfab`) |
-| `gpu` | the GFX3D core clock branch (GFX3D_CC b0) off whenever kgsl disables the core clock, and at once if it is disabled already; kgsl's next enable switches it on through the existing path |
-| `on` | all three; any list such as `panel,gpu` works |
+| `panel` | Display Off (28h); back with one frame and Display On (29h), the reinit chain's order, through the display's DSI command path under its lock. No Sleep In or Out, no LM3585, rail, DSI PLL or lane change |
+| `mmfab` | the multimedia fabric request of `q20_mmfab=` (patch 0041) to 0 kHz while the GPU sleeps and no camera is held; back to the last value before the GPU wakes, before a camera powers up, and on the unblank |
+| `on` | both; `panel,mmfab` works too |
 
-While a camera is held for capture (patch 0115) the `mmfab` part leaves the fabric up: a blank then
-skips it, a camera taken while the fabric rests brings it back before the camera powers up, and a
-release while still blanked rests it again. The work runs on its own high-priority workqueue, the last
-request wins, and every part is timed;
+The first phone test of patch 0108 had Sleep In/Out in the panel part, a third part `gpu` (the
+GFX3D core clock branch off while kgsl had the clock disabled) and a fabric that rested whatever the
+GPU was doing. The panel showed full-screen noise at every wake, and after about eight quick
+blank/unblank cycles the GPU hung (kgsl fault tolerance, "Device start failed", a BUG). Sleep In/Out
+and the `gpu` part are gone; `make-atags.py` refuses `q20_standby=` with `gpu`, which the kernel
+would ignore whole. kgsl has no msm_bus table on this board, so `q20_mmfab=` is the GPU's only vote
+for the fabric, and Android draws before the backlight comes back: the GPU core clock's prepare and
+unprepare ops (`Q20_SB_GPU_CORE_OPS` on the `.get_rate` line of `board-q20-gpu.c`) tell standby
+when kgsl wakes the GPU from sleep or slumber and when it goes there. A GPU wake while the fabric
+rests brings it back before `clk_prepare()` returns; the fabric rests a second after the GPU sleeps
+(or a held camera is released) if still blanked.
+
+The work runs on its own high-priority workqueue, the last request wins, and every part is timed;
 `q20: standby: awake in N us` gives the unblank's cost before the first picture. A part that fails
 is undone where it can be and switched off until reboot. `/proc/q20_standby` (root only): state,
-times, counters; `echo blank|unblank` acts like the screen-off signal, `echo panel=off` (or
-`mmfab=off`, `gpu=off`) wakes that part and switches it off until reboot. In the files the release
-builds, the parts sit inside `#ifdef CONFIG_Q20_STANDBY` at the end; `board-q20-gpu.c` has an
-include in place of a blank line and an empty macro on its `.get_rate` line, so the release kernel
-stays byte for byte the same.
+times, counters, the GPU and camera state; `echo blank|unblank` acts like the screen-off signal,
+`echo panel=off` (or `mmfab=off`) wakes that part and switches it off, `echo panel=on` (or
+`mmfab=on`) switches it on without another boot. In the files the release builds, the parts sit
+inside `#ifdef CONFIG_Q20_STANDBY` at the end; `board-q20-gpu.c` has an include in place of a blank
+line and an empty macro on its `.get_rate` line, so the release kernel stays byte for byte the same.
 
 ### CPU clock survey (`/proc/q20_clk`, read only)
 

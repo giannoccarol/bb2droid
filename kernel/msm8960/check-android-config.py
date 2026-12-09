@@ -294,8 +294,8 @@ TEST_AIDS = [
     ('Q20_CHARGE', 'n', 'y', 'the charge supervisor (q20_charge=, end of board-q20-batt.c, patches 0107, 0110): with q20_charge=on, starts '
                              'and stops a charge as BB10 does (PMIC 0x205 IBAT_MAX 425/1075 mA, 0x213 4340/4280 mV, 0x216 bit 7 only), '
                              'BB10\'s 6-53 C rows, software end of charge, 480 min timeout, off until reboot on any error. Not run on a phone yet'),
-    ('Q20_STANDBY', 'n', 'y', 'standby while blanked (q20_standby=, board-q20-standby.c, patch 0108): panel Sleep In, MM fabric request 0, '
-                              'GFX3D branch off while kgsl idles; each part switchable. Not run on a phone yet'),
+    ('Q20_STANDBY', 'n', 'y', 'standby while blanked (q20_standby=, board-q20-standby.c, patches 0108, 0115): panel Display Off, MM fabric '
+                              'request 0 while the GPU sleeps and no camera is held; each part switchable. This form not run on a phone yet'),
     ('BCMDHD_FW_PATH', '"/mnt/vendor/q20-firmware/bcmdhd_sta.bin"', '"/vendor/etc/wifi/bcmdhd_sta.bin"',
      'default Wi-Fi firmware path, the same as WIFI_DRIVER_FW_PATH_STA in the device tree: the tmpfs that '
      '"q20-boot.sh firmware-import" fills with the checked files from the card. The test configuration keeps the '

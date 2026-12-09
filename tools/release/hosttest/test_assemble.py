@@ -254,12 +254,13 @@ def setUpModule():
     image(os.path.join(inputs, 'vendor-dev.img'), 'vendor-dev', properties=['ro.vendor.q20.flavour=dev'])
     image(os.path.join(inputs, 'vendor-bt.img'), 'vendor-bt', properties=['ro.vendor.q20.bluetooth=1'])
     dev_boot_config(os.path.join(inputs, 'dev-no-bt.json'), lambda words: [w for w in words if not w.startswith('q20_bt=')])
-    # The development line is close to the kernel's 1024 bytes with q20_park=: a variant that adds a word makes room by
-    # leaving out ignore_loglevel, which no rule looks at, so that the refusal tested is not the length.
+    # The development line is close to the kernel's 1024 bytes with q20_park=: a variant that adds a word or lengthens one
+    # makes room by leaving out ignore_loglevel, which no rule looks at, so that what is tested is not the length.
     dev_boot_config(os.path.join(inputs, 'dev-bt-off-last.json'),
                     lambda words: [w for w in words if w != 'ignore_loglevel'] + ['q20_bt=off'])
     dev_boot_config(os.path.join(inputs, 'dev-bt-options.json'),
-                    lambda words: [w for w in words if not w.startswith('q20_bt=')] + ['q20_bt=on,wake=high'])
+                    lambda words: [w for w in words if not w.startswith('q20_bt=') and w != 'ignore_loglevel']
+                    + ['q20_bt=on,wake=high'])
     image(os.path.join(inputs, 'vendor-audio.img'), 'vendor-audio', audio_hal=True)
     image(os.path.join(inputs, 'vendor-std-audio.img'), 'vendor-std-audio', audio_hal=True,
           properties=['ro.vendor.q20.flavour=standard'])
