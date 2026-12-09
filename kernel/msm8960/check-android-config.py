@@ -30,7 +30,7 @@ It checks three things.
      drivers below it stay forbidden.
   C. Are the test aids of q20_android_test_defconfig off: the built-in initramfs (its /init opens a
      root shell on the USB serial port), /dev/mem, the input event log, user.* attributes on tmpfs, the
-     codec probe over SLIMbus, WFI after the SPM check (q20_idle=), the torch on GSBI8 (q20_torch=), the
+     codec probe over SLIMbus, the torch on GSBI8 (q20_torch=), the
      camera power and ID probe (q20_cam=), the Krait clock switch (q20_cpufreq=), slower polls while
      blanked (q20_screenoff=); and
      is the kernel log restricted. With --test these items are only listed, as the differences the
@@ -176,6 +176,11 @@ REQUIRED = [
     (REC, 'sym', 'rndis_function_init', None, 'RNDIS'),
     (REC, 'cfg', 'Q20_USB', 'y', 'HS-USB device registration (board-q20-usb.c)'),
     (REC, 'cfg', 'Q20_STAY_AWAKE', 'y', 'blocks entry into suspend (board-q20-awake.c)'),
+    ('## WFI in the idle loop (fork patch 0146)'),
+    (REQ, 'cfg', 'Q20_IDLE', 'y', 'WFI after the SPM check (board-q20-idle.c, patch 0092): q20_idle=wfi lowers the hlt counter only when '
+                                  'the SPMs of both cores are off or start at clock gating and the L2 SPM is off; the default, spin, reads '
+                                  'nothing. Run on a phone on 2026-12-09 (docs/performance-research.md)'),
+    (REQ, 'sym', 'q20_idle_judge', None, 'the SPM check that decides whether WFI may run'),
     ('## PMIC TFT watchdog'),
     (REC, 'cfg', 'MSM_SSBI', 'y', 'PMIC arbiter SSBI. The only slave is q20-tft-wdt'),
     (REC, 'cfg', 'Q20_TFT_WDT', 'y', 'SSBI 0x2B1 (board-q20-tft.c). With the default q20_tft=leave it writes nothing'),
@@ -280,8 +285,7 @@ TEST_AIDS = [
     ('PM_DEBUG', 'n', 'y', '/sys/power/pm_test (a suspend that stops after the devices, platform, processors or core step) and pr_debug in kernel/power'),
     ('Q20_CAMERA_PROBE', 'n', 'y', 'read-only report of the camera and flash pins, clocks, RPM words and PMIC rails BB10 left '
                                    '(q20_camera=state, board-q20-camera.c); /proc/q20_camera'),
-    ('Q20_IDLE', 'n', 'y', 'WFI in the idle loop after the SPM check (q20_idle=, board-q20-idle.c, patch 0092): survey reads SAW2 of both cores and '
-                           'the L2 and TLMM GPIO 104; wfi lowers the hlt counter only when the SPMs are off or in clock gating. Not run on a phone yet'),
+
     ('Q20_TORCH', 'n', 'y', 'the torch (q20_torch=, board-q20-torch.c, patches 0118-0120): with q20_torch=on, LED class device "torch" for the '
                             'MAX77387 at 0x4A on GSBI8, written with BB10\'s values only (101.6 mA) plus its one-shot torch timer (0x0E = 0x7C, 22.5 s, '
                             're-triggered every 10 s after STATUS2 DONE while lit); LVS4 read over SSBI. The re-trigger of patch 0120 is not run on a phone yet'),
