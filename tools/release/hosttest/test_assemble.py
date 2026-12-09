@@ -54,6 +54,8 @@ W = {}
 TREE_11 = 'devices/classic/android-11/device'
 CARD_FSTAB = os.path.join(ROOT, 'devices', 'classic', 'android', 'device', 'rootdir', 'etc', 'fstab.classic')
 EMMC_FSTAB = os.path.join(ROOT, TREE_11, 'rootdir', 'etc', 'fstab.classic.emmc')
+# The card fstab of the Android 11 tree: its own (zram size) since the fork's performance settings.
+CARD_FSTAB_11 = os.path.join(ROOT, TREE_11, 'rootdir', 'etc', 'fstab.classic')
 MIB = 1 << 20
 
 
@@ -258,6 +260,7 @@ def setUpModule():
     kernel(os.path.join(inputs, 'kernel-plain'), devmem=False, defconfig='q20_android_daily_defconfig')
     ramdisk(os.path.join(inputs, 'ramdisk.img'))
     ramdisk(os.path.join(inputs, 'ramdisk-debug.img'), more=('force_debuggable',))
+    ramdisk(os.path.join(inputs, 'ramdisk-11.img'), fstab=CARD_FSTAB_11)
     image(os.path.join(inputs, 'system.img'), 'system', certificate=OWN_CERT)
     image(os.path.join(inputs, 'system-nocert.img'), 'system')
     image(os.path.join(inputs, 'vendor.img'), 'vendor')
@@ -301,7 +304,12 @@ def setUpModule():
     image(os.path.join(inputs, 'vendor-emmc-sparse.img'), 'vendor-emmc-sparse', size=MIB, content=fstab, ext4=False)
     image(os.path.join(inputs, 'vendor-card-emmc-fstab.img'), 'vendor-card', content=fstab)
     standard_boot_config(os.path.join(inputs, 'standard-emmc-boot.json'), source_name='default-emmc.json')
-    build_record(os.path.join(inputs, 'record-standard-11.json'), system='system-std-mib.img', tree=TREE_11)
+    build_record(os.path.join(inputs, 'record-standard-11.json'), system='system-std-mib.img', tree=TREE_11,
+                 ramdisk_name='ramdisk-11.img')
+    # the same record naming the 12L tree's card ramdisk: only the device tree differs from a 12L run
+    build_record(os.path.join(inputs, 'record-standard-11-card.json'), system='system-std-mib.img', tree=TREE_11)
+    # and a 12L record naming the Android 11 tree's card ramdisk, for an Android 11 run
+    build_record(os.path.join(inputs, 'record-standard-12-card11.json'), ramdisk_name='ramdisk-11.img')
     emmc_record(os.path.join(inputs, 'record-emmc-standard.json'))
 
 
@@ -345,6 +353,8 @@ def run(flavour, version='0.1.0-test', out=None, replace=None, more=(), environm
         emmc_boot = os.path.join(inputs, 'standard-emmc-boot.json') if standard and emmc else None
     if tree == 'default':
         tree = 'android-11' if emmc else None
+    if tree == 'android-11':
+        values['ramdisk'] = 'ramdisk-11.img'
     more = list(more) + (['--build-record', record] if record else []) + (['--boot-config', boot] if boot else [])
     more += (['--emmc-build-record', emmc_record] if emmc_record else []) + \
         (['--emmc-boot-config', emmc_boot] if emmc_boot else []) + (['--device-tree', tree] if tree else [])
@@ -628,8 +638,10 @@ class Refused(unittest.TestCase):
     # ---- the device tree and the installation on the internal storage
     def test_build_record_of_the_other_device_tree(self):
         self.refused('another device tree than devices/classic/android of', 'standard',
-                     replace={'system': 'system-std-mib.img'}, record=os.path.join(W['in'], 'record-standard-11.json'))
-        self.refused('another device tree than devices/classic/android-11 of', 'standard', tree='android-11')
+                     replace={'system': 'system-std-mib.img'},
+                     record=os.path.join(W['in'], 'record-standard-11-card.json'))
+        self.refused('another device tree than devices/classic/android-11 of', 'standard', tree='android-11',
+                     record=os.path.join(W['in'], 'record-standard-12-card11.json'))
 
     def test_emmc_options_go_together(self):
         inputs = W['in']
