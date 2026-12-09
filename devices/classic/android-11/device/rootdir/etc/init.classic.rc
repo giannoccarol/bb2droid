@@ -51,7 +51,7 @@ import /vendor/etc/init/hw/init.classic.usb.rc
 #                                   ("Per-frame refresh" below)
 #   androidboot.q20.anim=1          leave the window, transition and animator scales alone. By
 #                                   default all three are set to 0 after boot
-#   androidboot.q20.density=<dpi>   display density. Default 240 (ro.sf.lcd_density in vendor.prop);
+#   androidboot.q20.density=<dpi>   display density. Default 280 (ro.sf.lcd_density in vendor.prop);
 #                                   overridden through qemu.sf.lcd_density
 #   androidboot.q20.stayon=1|0|keep 1 = after boot set stay_on_while_plugged_in=7 and
 #                                   screen_off_timeout to the maximum and send WAKEUP; 0 = put the

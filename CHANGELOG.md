@@ -183,6 +183,8 @@ are in UTC.
   software decoders could not allocate buffers from the 3.4 kernel's ION and stopped at start;
   `vendor.prop` sets `debug.stagefright.c2-poolmask` so that linear buffers come from shared
   memory (the BLOB allocator). With the test kernel's sound card the speaker plays.
+- Fork, Android 11: the display density is 280 instead of 240. At 240 everything looked smaller
+  than on BB10; 280 is what Settings → Display size "Large" gave on the phone, and it read well.
 - Fork, Android 11: the end key goes to the home screen by default, as on BB10 (`end=home` in
   `q20-keys.sh` and the keys app; `close` is still offered).
 - Fork, kernel 0115: in `q20_kbl=auto` a touch on the screen lights the keyboard as a key does,

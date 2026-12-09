@@ -8,16 +8,22 @@
 ro.kernel.ebpf.supported=false
 
 # --- Display -------------------------------------------------------------------------------------
-# 720x720 at 3.5 inches (about 291 ppi). The matching density bucket is xhdpi (320), but the default is 240 (hdpi).
+# 720x720 at 3.5 inches (about 291 ppi). The matching density bucket is xhdpi (320); the default is 280.
 #   320 → 360x360 dp. Minus the 24 dp status bar and the 48 dp navigation bar, 288 dp of height are left.
 #          The LineageOS setup wizard was drawn in two columns with its buttons off screen.
 #   240 → 480x480 dp (sw480dp). 408 dp of height are left. With `wm density 240` the launcher and the settings lay out normally.
 #          A 48 dp touch target is 72 px ≈ 6.3 mm (96 px ≈ 8.4 mm at 320).
+#          Too small to read on the phone: everything looked smaller than on BB10.
+#   280 → about 411x411 dp. Chosen on the phone on 2026-12-09: Settings → Display size "Large" on
+#          the 240 default gives exactly 280 (DisplayDensityUtils: three larger steps up to 360,
+#          the shortest side in px * 160 / 320), and it read well. A 48 dp target is 84 px ≈ 7.3 mm.
+#          The setup wizard has not been run at 280 yet; if it does not fit, boot once with
+#          androidboot.q20.density=240 (below).
 # /system/build.prop has 320 as well. init reads /vendor/build.prop later and overrides it (the same
 # mechanism as in "Properties" of gfx-sw.mk).
 # To change at run time: androidboot.q20.density=<value> on the command line → init.classic.rc sets qemu.sf.lcd_density
 # (DisplayMetrics.java getDeviceDensity and SurfaceFlinger.cpp read it before ro.sf.lcd_density).
-ro.sf.lcd_density=240
+ro.sf.lcd_density=280
 
 # No on-screen navigation bar. The physical keys of the top row do back, recents and home. It means
 # the same as config_showNavigationBar=false of the overlay. That overlay is a vendor RRO whose
