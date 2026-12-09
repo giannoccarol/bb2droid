@@ -1,0 +1,186 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 12:47:27 +0100
+Subject: [PATCH 129/129] ARM: msm: Q20: camera stack, M1: the rear sensor
+ registered (q20_cam=stack)
+
+board-q20-camstack.c (CONFIG_Q20_CAMERA_STACK, test configuration only)
+registers, with q20_cam=stack, the camera server and the OV8835's I2C
+device at 0x10 on the camera bus of board-q20-campower.c, after that
+file's late_initcall.  The OV8835 driver then probes the sensor at boot
+with BB10's power-up, reads its ID, powers it down and registers it
+with the camera server.
+
+No CSI PHY, CSID, ISPIF or VFE device, no camera clock and no camera
+memory yet, and no register write in this file: all power goes through
+board-q20-campower.c.  The CSI data follow the reference board's 4-lane
+rear sensor; the mount angle is a first guess.
+
+The test configuration gets the media and V4L2 core, the MSM camera
+core (MSM_CAMERA, MSM_CAMERA_V4L2), OV8835 and Q20_CAMERA_STACK.
+---
+ arch/arm/configs/q20_android_test_defconfig | 13 +++
+ arch/arm/mach-msm/Kconfig                   | 12 +++
+ arch/arm/mach-msm/Makefile                  |  1 +
+ arch/arm/mach-msm/board-q20-camstack.c      | 93 +++++++++++++++++++++
+ 4 files changed, 119 insertions(+)
+ create mode 100644 arch/arm/mach-msm/board-q20-camstack.c
+
+diff --git a/arch/arm/configs/q20_android_test_defconfig b/arch/arm/configs/q20_android_test_defconfig
+index ee36d038..40a50438 100644
+--- a/arch/arm/configs/q20_android_test_defconfig
++++ b/arch/arm/configs/q20_android_test_defconfig
+@@ -459,3 +459,16 @@ CONFIG_Q20_CHG_SIM=y
+ CONFIG_Q20_IDLE=y
+ CONFIG_Q20_TORCH=y
+ CONFIG_Q20_CAMERA_POWER=y
++CONFIG_Q20_CAMERA_STACK=y
++CONFIG_MEDIA_SUPPORT=y
++CONFIG_MEDIA_CONTROLLER=y
++CONFIG_VIDEO_DEV=y
++CONFIG_VIDEO_V4L2_SUBDEV_API=y
++CONFIG_VIDEOBUF2_MSM_MEM=y
++CONFIG_V4L_PLATFORM_DRIVERS=y
++CONFIG_MSM_CAMERA=y
++CONFIG_MSM_CAMERA_V4L2=y
++CONFIG_MSM_CAMERA_SENSOR=y
++CONFIG_MSM_ACTUATOR=y
++CONFIG_MSM_CSI20_HEADER=y
++CONFIG_OV8835=y
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index ba9153bf..ed83b728 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1629,6 +1629,18 @@ config Q20_CAMERA_POWER
+ 	  the cameras only: visible only with the test initramfs built in.
+ 	  See arch/arm/mach-msm/board-q20-campower.c.
+ 
++config Q20_CAMERA_STACK
++	bool "Q20: camera stack, milestone M1: the rear sensor registered (test aid)"
++	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on MACH_BB_CLASSIC && Q20_CAMERA_POWER && MSM_CAMERA_V4L2 && OV8835
++	help
++	  Builds board-q20-camstack.c.  With q20_cam=stack on the command
++	  line it registers the camera server and the OV8835's I2C device on
++	  the camera bus of board-q20-campower.c, so that the OV8835 driver
++	  probes the rear sensor at boot with BB10's power-up (the probe's
++	  tables, held through q20_campower_hold()) and registers it.  No CSI,
++	  VFE or camera clock yet.  Only the test configuration selects it.
++
+ config Q20_CPUFREQ_MUX
+ 	bool "Q20: Krait clock switch between HFPLL and PLL8 (test aid)"
+ 	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+diff --git a/arch/arm/mach-msm/Makefile b/arch/arm/mach-msm/Makefile
+index b6a906d8..cb0d7577 100644
+--- a/arch/arm/mach-msm/Makefile
++++ b/arch/arm/mach-msm/Makefile
+@@ -365,6 +365,7 @@ obj-$(CONFIG_Q20_IDLE) += board-q20-idle.o
+ obj-$(CONFIG_Q20_GSBI8_I2C) += board-q20-gsbi8.o
+ obj-$(CONFIG_Q20_TORCH) += board-q20-torch.o
+ obj-$(CONFIG_Q20_CAMERA_POWER) += board-q20-campower.o
++obj-$(CONFIG_Q20_CAMERA_STACK) += board-q20-camstack.o
+ obj-$(CONFIG_Q20_CPUFREQ_MUX) += board-q20-cpufreq.o
+ obj-$(CONFIG_Q20_SCREENOFF) += board-q20-screenoff.o
+ 
+diff --git a/arch/arm/mach-msm/board-q20-camstack.c b/arch/arm/mach-msm/board-q20-camstack.c
+new file mode 100644
+index 00000000..91434c8c
+--- /dev/null
++++ b/arch/arm/mach-msm/board-q20-camstack.c
+@@ -0,0 +1,93 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): the board part of the camera stack (CONFIG_Q20_CAMERA_STACK, test
++ * configuration only, with q20_cam=stack on the command line).
++ *
++ * Milestone M1 of docs/hardware/camera.md, section 7b: the kernel knows the rear sensor.  This
++ * file registers the camera server (msm_cam_server) and the OV8835's I2C device on the camera bus
++ * that board-q20-campower.c brought up (i2c-4, GSBI4 as BB10 left it), so that the OV8835 driver
++ * probes the sensor at boot: BB10's power-up through q20_campower_hold(), the ID at 0x300A, the
++ * power-down, and the sensor's registration with the camera server.
++ *
++ * Not here yet (milestone M2): the CSI PHY, CSID, ISPIF and VFE devices, their clocks, the VFE
++ * footswitch and the camera memory.  Nothing in this file writes to a register; all power goes
++ * through board-q20-campower.c and its refusals.
++ *
++ * The data follow the reference board's 4-lane rear sensor (board-8960-camera.c): CSI port 0,
++ * lanes assigned 0xE4, mask 0xF; BB10 uses CSI port 0 with four lanes for the rear camera.  The
++ * mount angle is a first guess, to be set from the first frames.
++ */
++#include <linux/i2c.h>
++#include <linux/init.h>
++#include <linux/kernel.h>
++#include <linux/platform_device.h>
++#include <asm/mach-types.h>
++#include <mach/board.h>
++#include <mach/camera.h>
++#include <mach/q20_campower.h>
++
++static struct platform_device q20_camstack_server = {
++	.name = "msm_cam_server",
++	.id = 0,
++};
++
++static struct msm_camera_csi_lane_params q20_camstack_ov8835_lanes = {
++	.csi_lane_assign = 0xE4,
++	.csi_lane_mask = 0xF,
++};
++
++static struct msm_camera_sensor_platform_info q20_camstack_ov8835_platform = {
++	.mount_angle = 90,
++	.csi_lane_params = &q20_camstack_ov8835_lanes,
++};
++
++static struct msm_camera_sensor_flash_data q20_camstack_no_flash = {
++	.flash_type = MSM_CAMERA_FLASH_NONE,
++};
++
++static struct msm_camera_sensor_info q20_camstack_ov8835_data = {
++	.sensor_name = "ov8835",
++	.flash_data = &q20_camstack_no_flash,
++	.sensor_platform_info = &q20_camstack_ov8835_platform,
++	.csi_if = 1,
++	.camera_type = BACK_CAMERA_2D,
++	.sensor_type = BAYER_SENSOR,
++};
++
++/* The driver uses the 8-bit address 0x20 (msm_camera_i2c shifts it); the device is at 0x10. */
++static struct i2c_board_info q20_camstack_ov8835_info = {
++	I2C_BOARD_INFO("ov8835", 0x10),
++	.platform_data = &q20_camstack_ov8835_data,
++};
++
++/* After board-q20-campower.c's late_initcall: the camera bus is up and the hold is ready. */
++static int __init q20_camstack_init(void)
++{
++	struct i2c_adapter *adap;
++	int rc;
++
++	if (!machine_is_bb_classic())
++		return 0;
++	if (!q20_campower_stack()) {
++		pr_info("q20: camstack: off (q20_cam=stack for the camera stack)\n");
++		return 0;
++	}
++	adap = q20_campower_adapter();
++	if (!adap) {
++		pr_err("q20: camstack: no camera bus (see /proc/q20_cam): no camera\n");
++		return 0;
++	}
++	rc = platform_device_register(&q20_camstack_server);
++	if (rc) {
++		pr_err("q20: camstack: camera server not registered (%d): no camera\n", rc);
++		return 0;
++	}
++	if (!i2c_new_device(adap, &q20_camstack_ov8835_info))
++		pr_err("q20: camstack: OV8835 device not added on i2c-%d\n", i2c_adapter_id(adap));
++	else
++		pr_info("q20: camstack: camera server and OV8835 at 0x10 on i2c-%d\n",
++			i2c_adapter_id(adap));
++	return 0;
++}
++late_initcall_sync(q20_camstack_init);
+-- 
+2.56.1
+

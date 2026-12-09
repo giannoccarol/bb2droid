@@ -13,6 +13,12 @@ are in UTC.
 
 ### Added
 
+- Fork: camera milestone M1, test configuration only (kernel patches 0127-0129,
+  `docs/hardware/camera.md` section 7b): with `q20_cam=stack` the camera power file lets a
+  camera driver hold the rear camera powered with BB10's sequence, the OmniVision OV8835 driver
+  ported from Motorola's MSM8960DT kernel probes the sensor at boot (ID at 0x300A), and the
+  camera server registers it. No CSI, VFE or camera clock yet. Built, image checks pass; not
+  yet run on a phone.
 - Fork: upstream's torch and camera work by meowingwhitey (upstream commits 5aaf200, 210f703,
   c236e73), test configuration only: kernel patches 0117-0125 (GSBI8 I2C and the MAX77387 torch,
   `q20_torch=on`; the camera power and sensor ID probe, `q20_cam=on`, `/proc/q20_cam`; the Krait

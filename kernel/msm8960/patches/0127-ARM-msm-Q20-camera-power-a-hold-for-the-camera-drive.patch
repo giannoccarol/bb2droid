@@ -1,0 +1,383 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 12:42:41 +0100
+Subject: [PATCH 127/129] ARM: msm: Q20: camera power: a hold for the camera
+ driver (q20_cam=stack)
+
+The camera power and ID probe powers a camera for at most 2 s and reads
+its ID.  A camera driver needs the same power-up for as long as it
+streams.  q20_cam=stack keeps everything of q20_cam=on and adds
+q20_campower_hold() and q20_campower_release() (mach/q20_campower.h):
+
+- a hold runs the probe's power-up table of that camera after the same
+  refusals as a probe (bus, reboot, suspend, the gap after the last
+  power-down, an RPM that did not answer cleanly, the pins, clocks and
+  rails judged as BB10 leaves them with the cameras closed), now in
+  q20_cam_check(); it has no 2 s limit and no backstop timer;
+- suspend prepare, reboot and power off release a held camera with the
+  probe's power-down table; a panic switches resets, MCLK and TLMM 22
+  off as during a probe;
+- one camera at a time; probes are refused while one is held;
+- q20_campower_adapter() gives the camera bus to the driver, and in
+  this mode 0x10 and 0x0E are not claimed, so that the rear sensor's
+  and the lens driver's I2C devices can bind; 0x36 stays claimed.
+
+/proc/q20_cam shows whether the camera driver may hold a camera and
+which one it holds.  Nothing changes without q20_cam=stack.
+---
+ arch/arm/mach-msm/board-q20-campower.c        | 195 ++++++++++++++----
+ arch/arm/mach-msm/include/mach/q20_campower.h |  30 +++
+ 2 files changed, 186 insertions(+), 39 deletions(-)
+ create mode 100644 arch/arm/mach-msm/include/mach/q20_campower.h
+
+diff --git a/arch/arm/mach-msm/board-q20-campower.c b/arch/arm/mach-msm/board-q20-campower.c
+index a0e479f9..50ac5d3d 100644
+--- a/arch/arm/mach-msm/board-q20-campower.c
++++ b/arch/arm/mach-msm/board-q20-campower.c
+@@ -149,6 +149,7 @@
+ #include <mach/msm_iomap.h>
+ #include <mach/clk-provider.h>
+ #include <mach/q20_rails.h>
++#include <mach/q20_campower.h>
+ 
+ #include "clock-local.h"
+ 
+@@ -397,15 +398,20 @@ static const struct q20_cam_step q20_cam_down_front[] = {
+ /* ======================================================================== */
+ 
+ static bool q20_cam_enabled;
++static bool q20_cam_stack;	/* q20_cam=stack: the camera driver may hold a camera */
+ 
+ static int __init q20_cam_setup(char *p)
+ {
+-	if (p && !strcmp(p, "on"))
++	if (p && !strcmp(p, "on")) {
+ 		q20_cam_enabled = true;
+-	else if (p && !strcmp(p, "off"))
++	} else if (p && !strcmp(p, "stack")) {
++		q20_cam_enabled = true;
++		q20_cam_stack = true;
++	} else if (p && !strcmp(p, "off")) {
+ 		q20_cam_enabled = false;
+-	else
+-		pr_warn("q20: cam: q20_cam=%s ignored: off or on\n", p ? p : "");
++	} else {
++		pr_warn("q20: cam: q20_cam=%s ignored: off, on or stack\n", p ? p : "");
++	}
+ 	return 0;
+ }
+ early_param("q20_cam", q20_cam_setup);
+@@ -418,6 +424,7 @@ static bool q20_cam_asleep;		/* between suspend prepare and post */
+ static bool q20_cam_rpm_dead;		/* no RPM request until the next boot */
+ static bool q20_cam_rpm_no_on;		/* no switch-on request until the next boot */
+ static bool q20_cam_rail_left;		/* a rail may have stayed on */
++static int q20_cam_held = -1;		/* the camera the camera driver holds powered, or -1 */
+ static ktime_t q20_cam_last_end;
+ static struct hrtimer q20_cam_backstop;
+ 
+@@ -996,7 +1003,7 @@ static int q20_cam_run(const struct q20_cam_step *tab, int n, bool up)
+ 	int i, rc;
+ 
+ 	for (i = 0; i < n; i++) {
+-		if (up && q20_cam_late()) {
++		if (up && q20_cam_held < 0 && q20_cam_late()) {
+ 			q20_cam_note("%d ms limit reached before step %d (%s): power-down",
+ 				     Q20_CAM_POWER_MS, i + 1, q20_cam_act_name[tab[i].act]);
+ 			return -ETIME;
+@@ -1119,62 +1126,79 @@ static int q20_cam_identify(int cam, char *out, size_t len)
+ /* The probe                                                                */
+ /* ======================================================================== */
+ 
+-/* Lock held. */
+-static int q20_cam_probe(int cam)
++/*
++ * What a probe and a hold both need before the first power step (q20_cam_lock held): 0, or the
++ * refusal with its reason in verdict.
++ */
++static int q20_cam_check(char *verdict, size_t len)
+ {
+-	const struct q20_cam_step *up = cam == Q20_CAM_REAR ? q20_cam_up_rear : q20_cam_up_front;
+-	int n = cam == Q20_CAM_REAR ? ARRAY_SIZE(q20_cam_up_rear) : ARRAY_SIZE(q20_cam_up_front);
+-	char verdict[200];
+-	int i, rc;
+-
+-	q20_cam_st.probes++;
+-	memset(&q20_cam_last, 0, sizeof(q20_cam_last));
+-	q20_cam_last.cam = cam;
+-	q20_cam_last.when = ktime_get();
+-	verdict[0] = 0;
+-
+ 	if (!q20_cam_ready || q20_cam_dead || q20_cam_asleep) {
+-		rc = -EBUSY;
+-		snprintf(verdict, sizeof(verdict), "refused: %s", !q20_cam_ready ? "no bus" :
++		snprintf(verdict, len, "refused: %s", !q20_cam_ready ? "no bus" :
+ 			 q20_cam_dead ? "reboot or power off under way" : "suspend under way");
+-		goto refused;
++		return -EBUSY;
++	}
++	if (q20_cam_held >= 0) {
++		snprintf(verdict, len, "refused: the %s camera is held by the camera driver",
++			 q20_cam_name[q20_cam_held]);
++		return -EBUSY;
+ 	}
+ 	if (q20_cam_last_end.tv64 &&
+ 	    ktime_to_ms(ktime_sub(ktime_get(), q20_cam_last_end)) < Q20_CAM_GAP_MS) {
+-		rc = -EBUSY;
+-		snprintf(verdict, sizeof(verdict), "refused: less than %d ms after the last probe",
++		snprintf(verdict, len, "refused: less than %d ms after the last power-down",
+ 			 Q20_CAM_GAP_MS);
+-		goto refused;
++		return -EBUSY;
+ 	}
+ 	if (q20_cam_rpm_dead || q20_cam_rail_left) {
+-		rc = -EIO;
+-		snprintf(verdict, sizeof(verdict), "refused: %s until the next boot",
++		snprintf(verdict, len, "refused: %s until the next boot",
+ 			 q20_cam_rpm_dead ? "the RPM did not answer cleanly" : "a rail may have stayed on");
+-		goto refused;
++		return -EIO;
+ 	}
+ 	if (q20_cam_rpm_no_on) {
+-		rc = -EIO;
+-		snprintf(verdict, sizeof(verdict), "refused: an earlier switch-on was rejected (until the next boot)");
+-		goto refused;
++		snprintf(verdict, len, "refused: an earlier switch-on was rejected (until the next boot)");
++		return -EIO;
+ 	}
+ 	q20_cam_snapshot(&q20_cam_now);
+ 	if (!q20_cam_judge(&q20_cam_now)) {
+-		rc = -EINVAL;
+-		snprintf(verdict, sizeof(verdict), "refused: %s", q20_cam_judged);
+-		goto refused;
++		snprintf(verdict, len, "refused: %s", q20_cam_judged);
++		return -EINVAL;
+ 	}
+ 	if (q20_cam_now.ack_ctx) {
+-		rc = -EBUSY;
+-		snprintf(verdict, sizeof(verdict), "refused: an RPM answer is waiting (ACK_CTX_0 0x%08x)",
++		snprintf(verdict, len, "refused: an RPM answer is waiting (ACK_CTX_0 0x%08x)",
+ 			 q20_cam_now.ack_ctx);
+-		goto refused;
++		return -EBUSY;
+ 	}
++	return 0;
++}
++
++static void q20_cam_save_found(void)
++{
++	int i;
+ 
+ 	for (i = 0; i < Q20_CAM_NPINS; i++) {
+ 		q20_cam_pw.found_cfg[i] = q20_cam_now.cfg[i];
+ 		q20_cam_pw.found_io[i] = q20_cam_now.io[i];
+ 	}
+ 	q20_cam_pw.found_saved = true;
++}
++
++/* Lock held. */
++static int q20_cam_probe(int cam)
++{
++	const struct q20_cam_step *up = cam == Q20_CAM_REAR ? q20_cam_up_rear : q20_cam_up_front;
++	int n = cam == Q20_CAM_REAR ? ARRAY_SIZE(q20_cam_up_rear) : ARRAY_SIZE(q20_cam_up_front);
++	char verdict[200];
++	int rc;
++
++	q20_cam_st.probes++;
++	memset(&q20_cam_last, 0, sizeof(q20_cam_last));
++	q20_cam_last.cam = cam;
++	q20_cam_last.when = ktime_get();
++	verdict[0] = 0;
++
++	rc = q20_cam_check(verdict, sizeof(verdict));
++	if (rc)
++		goto refused;
++	q20_cam_save_found();
+ 	q20_cam_note("probe %s: found %s", q20_cam_name[cam], q20_cam_judged);
+ 
+ 	q20_cam_pw.t0 = ktime_get();
+@@ -1202,6 +1226,89 @@ refused:
+ 	return rc;
+ }
+ 
++/* ======================================================================== */
++/* The camera driver's hold (q20_cam=stack, mach/q20_campower.h)            */
++/* ======================================================================== */
++
++/*
++ * Power one camera up for the camera driver and keep it powered until q20_campower_release():
++ * the same refusals as a probe, the same tables, no 2 s limit and no backstop timer.  Suspend,
++ * reboot and power off still power it down (the notifiers below), and a panic switches the
++ * resets, MCLK and TLMM 22 off as during a probe.  One camera at a time; probes are refused
++ * while it is held.
++ */
++int q20_campower_hold(int cam)
++{
++	const struct q20_cam_step *up;
++	char verdict[200];
++	int n, rc;
++
++	if (cam != Q20_CAM_REAR && cam != Q20_CAM_FRONT)
++		return -EINVAL;
++	up = cam == Q20_CAM_REAR ? q20_cam_up_rear : q20_cam_up_front;
++	n = cam == Q20_CAM_REAR ? ARRAY_SIZE(q20_cam_up_rear) : ARRAY_SIZE(q20_cam_up_front);
++	mutex_lock(&q20_cam_lock);
++	if (!q20_cam_stack) {
++		rc = -EPERM;
++		snprintf(verdict, sizeof(verdict), "refused: q20_cam=stack is not set");
++	} else {
++		rc = q20_cam_check(verdict, sizeof(verdict));
++	}
++	if (rc) {
++		q20_cam_st.refused++;
++		q20_cam_log("hold %s %s", q20_cam_name[cam], verdict);
++		mutex_unlock(&q20_cam_lock);
++		return rc;
++	}
++	q20_cam_save_found();
++	q20_cam_note("hold %s: found %s", q20_cam_name[cam], q20_cam_judged);
++	q20_cam_pw.t0 = ktime_get();
++	q20_cam_pw.powered = true;
++	q20_cam_held = cam;
++	rc = q20_cam_run(up, n, true);
++	if (rc) {
++		q20_cam_power_down(cam);
++		q20_cam_held = -1;
++		q20_cam_log("hold %s: power-up stopped (%d)", q20_cam_name[cam], rc);
++	} else {
++		q20_cam_log("hold %s: powered for the camera driver", q20_cam_name[cam]);
++	}
++	mutex_unlock(&q20_cam_lock);
++	return rc;
++}
++
++/* Lock held. */
++static void q20_cam_drop_hold(const char *why)
++{
++	int cam = q20_cam_held;
++
++	if (cam < 0)
++		return;
++	q20_cam_power_down(cam);
++	q20_cam_held = -1;
++	q20_cam_log("hold %s ended: %s, powered %lld us", q20_cam_name[cam], why,
++		    q20_cam_last.powered_us);
++}
++
++void q20_campower_release(int cam)
++{
++	mutex_lock(&q20_cam_lock);
++	if (q20_cam_held == cam)
++		q20_cam_drop_hold("released by the camera driver");
++	mutex_unlock(&q20_cam_lock);
++}
++
++bool q20_campower_stack(void)
++{
++	return q20_cam_enabled && q20_cam_stack;
++}
++
++/* The camera bus once it is up, for the camera driver's I2C devices. */
++struct i2c_adapter *q20_campower_adapter(void)
++{
++	return q20_cam_ready ? q20_cam_adap : NULL;
++}
++
+ /* ======================================================================== */
+ /* GSBI4                                                                    */
+ /* ======================================================================== */
+@@ -1421,6 +1528,7 @@ static int q20_cam_pm_event(struct notifier_block *nb, unsigned long ev, void *p
+ 	case PM_SUSPEND_PREPARE:
+ 	case PM_HIBERNATION_PREPARE:
+ 		mutex_lock(&q20_cam_lock);	/* a running probe powers down first */
++		q20_cam_drop_hold("suspend");
+ 		q20_cam_asleep = true;
+ 		mutex_unlock(&q20_cam_lock);
+ 		break;
+@@ -1441,6 +1549,7 @@ static struct notifier_block q20_cam_pm_nb = {
+ static int q20_cam_reboot_event(struct notifier_block *nb, unsigned long ev, void *p)
+ {
+ 	mutex_lock(&q20_cam_lock);	/* a running probe powers down first */
++	q20_cam_drop_hold("reboot or power off");
+ 	q20_cam_dead = true;
+ 	mutex_unlock(&q20_cam_lock);
+ 	return NOTIFY_DONE;
+@@ -1455,7 +1564,8 @@ static int q20_cam_panic_event(struct notifier_block *nb, unsigned long ev, void
+ {
+ 	if (q20_cam_pw.powered) {
+ 		q20_cam_emergency();
+-		pr_emerg("q20: cam: panic during a probe: resets low, MCLK off, TLMM 22 low; the rails are left to the restart\n");
++		pr_emerg("q20: cam: panic while powered (%s): resets low, MCLK off, TLMM 22 low; the rails are left to the restart\n",
++			 q20_cam_held >= 0 ? "held by the camera driver" : "probe");
+ 	}
+ 	return NOTIFY_DONE;
+ }
+@@ -1525,6 +1635,8 @@ static int q20_cam_proc_show(struct seq_file *m, void *v)
+ 	seq_printf(m, "bus: %s\n", q20_cam_bus_state);
+ 	seq_printf(m, "bus as found: %s\n", q20_cam_bus_found[0] ? q20_cam_bus_found : "-");
+ 	seq_printf(m, "judged at the last read: %s\n", q20_cam_judged);
++	seq_printf(m, "camera driver: %s, held: %s\n", q20_cam_stack ? "allowed (q20_cam=stack)" : "not allowed",
++		   q20_cam_held >= 0 ? q20_cam_name[q20_cam_held] : "none");
+ 	seq_printf(m, "flags: rpm_dead %d rpm_no_on %d rail_left %d dead %d asleep %d\n",
+ 		   q20_cam_rpm_dead, q20_cam_rpm_no_on, q20_cam_rail_left, q20_cam_dead,
+ 		   q20_cam_asleep);
+@@ -1632,14 +1744,19 @@ static int __init q20_cam_init(void)
+ 	q20_cam_adap = q20_cam_bus_up();
+ 	pr_info("q20: cam: bus: %s\n", q20_cam_bus_state);
+ 	if (q20_cam_adap) {
+-		for (i = 0; i < ARRAY_SIZE(q20_cam_addrs); i++)
++		for (i = 0; i < ARRAY_SIZE(q20_cam_addrs); i++) {
++			/* q20_cam=stack: 0x10 and 0x0E belong to the rear camera's driver */
++			if (q20_cam_stack && q20_cam_addrs[i] != 0x36)
++				continue;
+ 			if (!i2c_new_dummy(q20_cam_adap, q20_cam_addrs[i]))
+ 				pr_warn("q20: cam: 0x%02x on i2c-4 is busy\n", q20_cam_addrs[i]);
++		}
+ 		register_pm_notifier(&q20_cam_pm_nb);
+ 		register_reboot_notifier(&q20_cam_reboot_nb);
+ 		atomic_notifier_chain_register(&panic_notifier_list, &q20_cam_panic_nb);
+ 		q20_cam_ready = true;
+-		snprintf(q20_cam_state, sizeof(q20_cam_state),
++		snprintf(q20_cam_state, sizeof(q20_cam_state), "%s",
++			 q20_cam_stack ? "prepared for the camera driver and the probe, nothing powered" :
+ 			 "prepared, nothing powered (echo probe rear|front > /proc/q20_cam)");
+ 	} else {
+ 		snprintf(q20_cam_state, sizeof(q20_cam_state), "no probe: no GSBI4 bus");
+diff --git a/arch/arm/mach-msm/include/mach/q20_campower.h b/arch/arm/mach-msm/include/mach/q20_campower.h
+new file mode 100644
+index 00000000..dfd67a81
+--- /dev/null
++++ b/arch/arm/mach-msm/include/mach/q20_campower.h
+@@ -0,0 +1,30 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): the camera power interface of board-q20-campower.c for a camera
++ * driver (q20_cam=stack).  The power-up and power-down are BB10's, the tables of the probe;
++ * a hold has no 2 s limit, and suspend, reboot and panic still power the camera down.
++ */
++#ifndef __MACH_Q20_CAMPOWER_H
++#define __MACH_Q20_CAMPOWER_H
++
++#include <linux/errno.h>
++#include <linux/types.h>
++
++struct i2c_adapter;
++
++enum { Q20_CAMPOWER_REAR, Q20_CAMPOWER_FRONT };
++
++#ifdef CONFIG_Q20_CAMERA_POWER
++bool q20_campower_stack(void);
++struct i2c_adapter *q20_campower_adapter(void);
++int q20_campower_hold(int cam);
++void q20_campower_release(int cam);
++#else
++static inline bool q20_campower_stack(void) { return false; }
++static inline struct i2c_adapter *q20_campower_adapter(void) { return NULL; }
++static inline int q20_campower_hold(int cam) { return -ENODEV; }
++static inline void q20_campower_release(int cam) { }
++#endif
++
++#endif
+-- 
+2.56.1
+

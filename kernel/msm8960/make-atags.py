@@ -455,6 +455,7 @@ SWITCH_VALUE_OPTIONS = [
     ('q20_audio', 'dsp', 'Q20_AUDIO_PLAY', 'playback through the audio DSP of the test configuration (adopting its channel)'),
     ('q20_audio', 'play', 'Q20_AUDIO_PLAY', 'playback through the audio DSP of the test configuration (the speaker card)'),
     ('q20_suspend', 'test', 'Q20_SUSPEND_TEST', 'the bounded test suspend of the test configuration'),
+    ('q20_cam', 'stack', 'Q20_CAMERA_STACK', 'the camera stack of the test configuration (the rear sensor registered at boot, patches 0127-0129)'),
 ]
 
 

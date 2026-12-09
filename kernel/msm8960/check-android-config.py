@@ -289,7 +289,14 @@ TEST_AIDS = [
                                 'pins, clock and GSBI8_CTRL were found as BB10 left them. The NFC controller on that bus gets no driver'),
     ('Q20_CAMERA_POWER', 'n', 'y', 'the camera power and sensor ID probe (q20_cam=, board-q20-campower.c, patch 0121): with q20_cam=on, GSBI4 as I2C '
                                    'adapter 4 and /proc/q20_cam; "echo probe rear|front" powers one camera as BB10 does (TLMM 22, 25, 1, 4, 5, '
-                                   'CAMCLK0/1, RPM requests for L16 and L12 with BB10\'s words), reads the sensor ID and powers down. Not run on a phone yet'),
+                                   'CAMCLK0/1, RPM requests for L16 and L12 with BB10\'s words), reads the sensor ID and powers down. Run on a phone on 2026-12-09: '
+                                   'rear OV8835, front A2030. With q20_cam=stack also the hold for the camera driver (patch 0127)'),
+    ('Q20_CAMERA_STACK', 'n', 'y', 'the camera stack, milestone M1 (q20_cam=stack, board-q20-camstack.c, patch 0129): the camera server and the '
+                                   'OV8835 at 0x10 on the camera bus; the OV8835 driver powers the rear camera through board-q20-campower.c. '
+                                   'No CSI, VFE or camera clock. Not run on a phone yet'),
+    ('OV8835', 'n', 'y', 'the OV8835 sensor driver (patch 0128), ported from Motorola\'s MSM8960DT kernel, for the camera stack'),
+    ('MSM_CAMERA', 'n', 'y', 'the MSM camera core with V4L2 and videobuf2 (patch 0129), for the camera stack; its CSI, ISPIF and VFE drivers '
+                             'are built but get no device'),
     ('Q20_CPUFREQ_MUX', 'n', 'y', 'the Krait clock switch (q20_cpufreq=, board-q20-cpufreq.c, patch 0123): with q20_cpufreq=on, "echo 384|756|1512" '
                                   'to /proc/q20_cpufreq moves every core between PLL8, HFPLL/2 and the HFPLL with its L2CPMR mux fields alone '
                                   '(no voltage, PLL, RPM or SPM write). Not run on a phone yet'),

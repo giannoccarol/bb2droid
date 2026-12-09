@@ -45,7 +45,8 @@ configuration adds what helps bring hardware up and must not be in a kernel for 
 | `CONFIG_Q20_CAMERA_PROBE` | off | what BB10 left of the cameras and the flash (`q20_camera=state`), read only, see below |
 | `CONFIG_Q20_IDLE` | off | WFI in the idle loop after a check of the SPMs (`q20_idle=`), see below. Not run on a phone yet |
 | `CONFIG_Q20_TORCH` (with `CONFIG_Q20_GSBI8_I2C`) | off | the torch through the MAX77387 on GSBI8 (`q20_torch=`), see below. The re-trigger of patch 0120 is not run on a phone yet |
-| `CONFIG_Q20_CAMERA_POWER` | off | camera power and sensor ID probe on GSBI4 (`q20_cam=`), see below. Not run on a phone yet |
+| `CONFIG_Q20_CAMERA_POWER` | off | camera power and sensor ID probe on GSBI4 (`q20_cam=`), see below. Run on a phone on 2026-12-09: rear OV8835, front A2030 |
+| `CONFIG_Q20_CAMERA_STACK` (with `CONFIG_MSM_CAMERA`, `CONFIG_OV8835`) | off | the camera stack, milestone M1 (`q20_cam=stack`): the camera server and the OV8835 registered at boot, powered through the probe's tables (patches 0127-0129, `docs/hardware/camera.md` section 7b). Not run on a phone yet |
 | `CONFIG_Q20_CPUFREQ_MUX` | off | Krait clock switch between 1512 MHz (HFPLL), 756 MHz (HFPLL/2) and 384 MHz (PLL8) by the clock multiplexer alone (`q20_cpufreq=`), see below. Not run on a phone yet |
 | `CONFIG_Q20_SCREENOFF` | off | slower polls while the screen is blanked (`q20_screenoff=`), see below. Not run on a phone yet |
 | `CONFIG_BCMDHD_FW_PATH`, `CONFIG_BCMDHD_NVRAM_PATH` | `/mnt/vendor/q20-firmware/…`: the tmpfs Android fills at boot with the checked Wi-Fi files from the card's firmware area | `/vendor/etc/wifi/…`, where the Wi-Fi diagnostics ramdisk (`tools/wifi-diagnostics`) puts them |
@@ -246,6 +247,7 @@ over I2C and powers it down again. It sets up no CSI receiver, VFE or V4L2 devic
 |---|---|
 | `off` (default) | nothing is read or written |
 | `on` | at boot, nothing powered: GSBI4 registered as I2C adapter 4 at 100 kHz once TLMM 20/21 are on function 1, its QUP clock holds BB10's 24 MHz, PLL8 runs and GSBI4_CTRL carries I2C (never written; no PLL8 vote); the camera pins (TLMM 1, 4, 5, 20, 21, 22, 25), CAMCLK0/1, the RPM request and acknowledge words of L12/L16 and their PMIC enable bits read and logged; `/proc/q20_cam` (root only) |
+| `stack` | everything of `on`, and the camera driver may hold one camera powered through `q20_campower_hold()` (patch 0127): the same refusals and power-up table as a probe, no 2 s limit and no backstop timer, powered down on suspend, reboot and power off; probes are refused while it holds one, and 0x10 and 0x0E are left to the rear camera's driver. `CONFIG_Q20_CAMERA_STACK` (patch 0129) then adds the camera server and the OV8835 at 0x10 |
 
 Power is applied only by `echo probe rear > /proc/q20_cam` or `echo probe front > /proc/q20_cam`.
 The power tables follow BB10's camera platform and sensor libraries:
