@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 10:30:55 +0100
+Subject: [PATCH 116/116] ARM: configs: Q20 Android: build the ROW I/O
+ scheduler
+
+Android 11 on this kernel has no blkio cgroup, so its LowIoPriority
+profile does nothing and an app's page-fault reads queue behind the
+large writes of dex2oat and app installs.  ROW dispatches reads ahead
+of writes without starving them, the default of several MSM8960 and
+APQ8064 kernels (HTC m7 lineage-19.1 among them).
+
+The default scheduler stays noop; Android's init picks row for the
+eMMC (and falls back to deadline on a kernel without it).
+---
+ arch/arm/configs/q20_android_defconfig      | 2 +-
+ arch/arm/configs/q20_android_test_defconfig | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm/configs/q20_android_defconfig b/arch/arm/configs/q20_android_defconfig
+index 97d42e32..512bd846 100644
+--- a/arch/arm/configs/q20_android_defconfig
++++ b/arch/arm/configs/q20_android_defconfig
+@@ -35,7 +35,7 @@ CONFIG_EMBEDDED=y
+ CONFIG_JUMP_LABEL=y
+ CONFIG_PARTITION_ADVANCED=y
+ CONFIG_EFI_PARTITION=y
+-# CONFIG_IOSCHED_ROW is not set
++CONFIG_IOSCHED_ROW=y
+ CONFIG_DEFAULT_NOOP=y
+ CONFIG_ARCH_MSM=y
+ CONFIG_ARCH_MSM8960=y
+diff --git a/arch/arm/configs/q20_android_test_defconfig b/arch/arm/configs/q20_android_test_defconfig
+index 458844a9..49cbe953 100644
+--- a/arch/arm/configs/q20_android_test_defconfig
++++ b/arch/arm/configs/q20_android_test_defconfig
+@@ -35,7 +35,7 @@ CONFIG_EMBEDDED=y
+ CONFIG_JUMP_LABEL=y
+ CONFIG_PARTITION_ADVANCED=y
+ CONFIG_EFI_PARTITION=y
+-# CONFIG_IOSCHED_ROW is not set
++CONFIG_IOSCHED_ROW=y
+ CONFIG_DEFAULT_NOOP=y
+ CONFIG_ARCH_MSM=y
+ CONFIG_ARCH_MSM8960=y
+-- 
+2.56.1
+
