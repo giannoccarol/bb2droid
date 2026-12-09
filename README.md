@@ -1,76 +1,133 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Copyright The bb2droid Authors -->
 
-# bb2droid
+# bb2droid: Android 11 on the BlackBerry Classic, from its internal storage
 
 > **This is a fork** of [meowingwhitey/bb2droid](https://github.com/meowingwhitey/bb2droid),
-> maintained by giannoccarol. It adds installation on the internal storage (eMMC) and a
-> desktop installer with a BB10-style interface for Linux and Windows: see [FORK.md](FORK.md).
-> The status table merges the fork's results with upstream's. Everything else is upstream's
-> work and upstream's text, credits included.
+> maintained by giannoccarol. The handoff from BB10 to Linux, the kernel and its drivers, the
+> boot chooser and the installer this fork builds on are upstream's work: see
+> [What comes from upstream](#what-comes-from-upstream) and the [credits](#credits--acknowledgements).
+> What the fork adds is in [What this fork adds](#what-this-fork-adds) and [FORK.md](FORK.md).
+
+The fork runs Android 11 (LineageOS 18.1, 32-bit ARM) on the BlackBerry Classic, installed on the
+phone's internal storage next to BlackBerry 10. The phone still starts BB10 first. The boot
+chooser then asks whether to start Android, upstream's loader stops QNX and hands the CPU to a
+Linux 3.4 kernel, and Android starts from image files kept in BB10's own data partition. Nothing
+is flashed: the boot chain, the firmware and BB10 stay as they are, and a restart brings BB10 back.
+A desktop installer with a BB10-style interface does the installation from Linux or Windows.
+
+How the handoff works: [docs/architecture.md](docs/architecture.md). How the installation on the
+internal storage works: [docs/emmc-install.md](docs/emmc-install.md).
 
 ## Status
 
-One table for the fork and upstream. "Seen with" says where a row was observed: **11/eMMC** is
-the fork's Android 11 (LineageOS 18.1) from the internal storage, run on one Classic SQC100-1 with
-BB10 10.3.3.3216 on 2026-12-08, installed with the desktop installer and started by the boot
-chooser with the release kernel `q20_android_defconfig`; **12L/card** is upstream's Android 12L
-(LineageOS 19.1) from the microSD card, observed with upstream's test kernel
-`q20_android_test_defconfig`. How each row was observed: for 11/eMMC
-[docs/emmc-install-guide.md](docs/emmc-install-guide.md),
-[docs/android11-emmc-test.md](docs/android11-emmc-test.md) and [docs/boot-time.md](docs/boot-time.md);
-for 12L/card [docs/status.md](docs/status.md).
+Android 11 from the internal storage, as run on one Classic SQC100-1 with BB10 10.3.3.3216 in
+December 2026, installed with the desktop installer and started by the boot chooser. How each row
+was observed: [docs/emmc-install-guide.md](docs/emmc-install-guide.md),
+[docs/android11-emmc-test.md](docs/android11-emmc-test.md) and [docs/boot-time.md](docs/boot-time.md).
+"Thanks to" names whose work makes the row work: **upstream** is meowingwhitey/bb2droid, **fork**
+is this repository.
 
-| Feature | State | Seen with | Notes |
+| Feature | State | Thanks to | Notes |
 |---|---|---|---|
-| Handoff from BB10 to Linux, both CPU cores | working | 11/eMMC, 12L/card | |
-| AP, PMIC and TrustZone watchdogs serviced by Linux | working | 11/eMMC, 12L/card | |
-| Release kernel `q20_android_defconfig` | working | 11/eMMC | Booted with the eMMC behind its write fence (patch 0084). The test kernel adds a root shell on the USB port, `/dev/mem` and logging of the first key and touch events ([docs/security.md](docs/security.md)) |
-| Installation on the internal storage (installer and desktop installer) | working | 11/eMMC | Android's images are files in BB10's own data partition; BB10 is not changed. A second run changes nothing. On a phone whose app installer does not take the unsigned Boot Chooser app, `--without-app` |
-| Installation on the microSD card | working | 12L/card | System, vendor and user data on the card |
-| Internal storage (eMMC) | working | 11/eMMC | Only the extents of Android's image files are writable from Linux (`/proc/q20_emmc`, sealed at boot). Upstream does not use the eMMC at all |
-| Android boots to the launcher | working | 11/eMMC, 12L/card | From the internal storage 100 s from the switch. From the card about one minute, about three on the first boot |
-| Starting Android through the boot chooser | working | 11/eMMC, 12L/card | With its dialog at BB10's start or `boot-chooser.sh go`. AutoRoot's root comes back about 2 min 20 s after BB10 starts, and only then can the chooser ask. From the choice to the switch 2 min 24 s in the measured run; most of it is the wait for the TrustZone watchdog's pet, 0 to 8 minutes depending on when it comes, 4 on average. The map of the image files is checked before the start and right before the switch |
-| Automatic start at power-on | partly | 11/eMMC, 12L/card | Android does not write the success marker yet, so the automatic start stops after two attempts ([#3](https://github.com/meowingwhitey/bb2droid/issues/3), [#4](https://github.com/meowingwhitey/bb2droid/issues/4)) |
-| Return to BB10 | working | 11/eMMC, 12L/card | By restarting Android. Power-off from Android is untested ([#9](https://github.com/meowingwhitey/bb2droid/issues/9)) |
-| Display, backlight, boot picture | working | 11/eMMC, 12L/card | The screen must be on at the handoff ([#7](https://github.com/meowingwhitey/bb2droid/issues/7)); the boot chooser lights it itself before the switch |
-| GPU (Adreno 225) | working | 11/eMMC, 12L/card | 60 Hz. Needs the proprietary driver, which you fetch yourself. Software rendering without it |
-| Touch screen, keyboard, trackpad, keyboard light | working | 11/eMMC, 12L/card | Every hardware key tried by hand with Android 11. The end key goes to the home screen, as on BB10 (the default since 2026-12-09). A touch on the screen lights the keyboard as a key does (patch 0115, not yet tried on a phone) |
-| Quick Settings tiles that open an app | working | 11/eMMC | System UI used to stop on every such tap; a SystemUI patch creates the assist manager on the main thread (`android/patches/frameworks_base-q20-assist-manager-on-the-main-thread.patch`) |
-| Media codecs (stock browser, WebView, players) | working | 11/eMMC | The codec list was empty because the OMX service was not declared in the VINTF manifest (`manifest.xml` declares it now), and the Codec2 software decoders could not allocate buffers from the 3.4 kernel's ION (`vendor.prop` takes them from shared memory instead) |
-| Wi-Fi | working | 11/eMMC, 12L/card | Needs firmware from your own phone, which the installer copies. With Android 11 the driver is up and scanning; joining a network not yet tried there |
-| Bluetooth | working | 11/eMMC, 12L/card | On, off and pairing tried by hand with Android 11. Audio over Bluetooth untested ([#60](https://github.com/meowingwhitey/bb2droid/issues/60)) |
-| Vibration | working | 12L/card | |
-| Sensors | partly | 12L/card | Values are reported. Orientation and proximity threshold are not calibrated; holster sensor untested ([#44](https://github.com/meowingwhitey/bb2droid/issues/44)) |
-| Battery level, voltage, temperature | working | 12L/card | Read-out only |
-| Charging control | not working | 12L/card | The charger runs on the limits BB10 left in the PMIC. Linux applies no temperature limits ([#24](https://github.com/meowingwhitey/bb2droid/issues/24)) |
-| Thermal read-out | partly | 12L/card | Sensor values are uncalibrated ([#25](https://github.com/meowingwhitey/bb2droid/issues/25)) |
-| microSD with Android 11 | untested | | |
-| USB | partly | 11/eMMC, 12L/card | The development serial shell works. Turning on USB debugging (adb) in Android 11's developer options restarted the phone into BB10, not yet looked into. MTP untested ([#37](https://github.com/meowingwhitey/bb2droid/issues/37), [#29](https://github.com/meowingwhitey/bb2droid/issues/29)) |
-| Lock screen | working | 11/eMMC, 12L/card | Swipe lock tried with Android 11. PIN and password observed on 12L ([#45](https://github.com/meowingwhitey/bb2droid/issues/45)) |
-| Suspend | not working | 12L/card | The kernel is held awake. The power key turns the screen off only ([#23](https://github.com/meowingwhitey/bb2droid/issues/23)) |
-| Speaker | working | 11/eMMC | Ringtones and media heard from the speaker, with the test kernel `q20_android_test_defconfig` (upstream's audio patches 0099-0113 and the capture fix 0114) and the CAF audio HAL of a `dev` build. The release kernel has no sound card yet ([#40](https://github.com/meowingwhitey/bb2droid/issues/40)) |
-| Microphone | working | 11/eMMC | A five-second recording in the Q20 Hardware Test app played back recognisably, with the same test kernel and HAL ([#41](https://github.com/meowingwhitey/bb2droid/issues/41)) |
-| Earpiece, headset | not working | 11/eMMC, 12L/card | No path for the earpiece yet; the headset chip is only read ([docs/hardware/audio.md](docs/hardware/audio.md)) |
-| Calls, SMS, mobile data | not working | 12L/card | BB10 starts the modem and it keeps running after the handoff, but Linux does not talk to it. No telephony in the build ([#42](https://github.com/meowingwhitey/bb2droid/issues/42)) |
-| GPS | not working | 12L/card | Depends on the modem ([#42](https://github.com/meowingwhitey/bb2droid/issues/42)) |
-| Camera, flash | not working | 12L/card | ([#43](https://github.com/meowingwhitey/bb2droid/issues/43)) |
-| Notification LED | not working | 12L/card | ([#26](https://github.com/meowingwhitey/bb2droid/issues/26)) |
+| Handoff from BB10 to Linux, both CPU cores | working | upstream | Upstream's loader, payload and the TrustZone watchdog state export |
+| AP, PMIC and TrustZone watchdogs serviced by Linux | working | upstream | |
+| Installation on the internal storage (installer and desktop installer) | working | fork, on upstream's installer | Android's images are files in BB10's own data partition; BB10 is not changed. A second run changes nothing. `--without-app` for a phone whose app installer refuses the unsigned Boot Chooser app |
+| Internal storage (eMMC) under Linux | working | fork | Only the extents of Android's image files are writable from Linux (kernel 0081-0084, `/proc/q20_emmc`, sealed at boot) |
+| Starting Android through the boot chooser | working | upstream, fork | Upstream's boot chooser with the fork's internal-storage mode. AutoRoot's root comes back about 2 min 20 s after BB10 starts, and only then can the chooser ask. From the choice to the switch 0 to 8 minutes, 4 on average: the wait for the TrustZone watchdog's pet |
+| Android 11 boots to the launcher | working | fork | 100-140 s after the switch |
+| Release kernel `q20_android_defconfig` | working | upstream, fork | Upstream's drivers with the fork's eMMC support |
+| Automatic start at power-on | partly | | Android does not write the success marker yet, so the automatic start stops after two attempts ([#3](https://github.com/meowingwhitey/bb2droid/issues/3), [#4](https://github.com/meowingwhitey/bb2droid/issues/4)) |
+| Return to BB10 | working | upstream | By restarting Android. Power-off from Android is untested ([#9](https://github.com/meowingwhitey/bb2droid/issues/9)) |
+| Display, backlight | working | upstream, fork | Upstream's display driver. The screen must be on at the handoff ([#7](https://github.com/meowingwhitey/bb2droid/issues/7)); the boot chooser lights it itself. Density 280 since 2026-12-09 (240 was too small) |
+| GPU (Adreno 225) | working | upstream | 60 Hz. Needs the proprietary driver, which you fetch yourself |
+| Touch screen, keyboard, trackpad, keys | working | upstream, fork | Upstream's input drivers; every hardware key tried by hand. The end key goes to the home screen as on BB10 (fork, 2026-12-09) |
+| Keyboard light | working | upstream, fork | Upstream's driver lights it with a key. A touch on the screen lighting it too (fork, kernel 0115) is not yet tried on a phone |
+| Speaker | working | upstream, fork | Upstream's audio kernel work (fork 0099-0113) and CAF HAL configuration, with the fork's capture fix (0114) and Codec2 buffers from shared memory (without them nothing decoded was heard). Test kernel `q20_android_test_defconfig` only: the release kernel has no sound card yet ([#40](https://github.com/meowingwhitey/bb2droid/issues/40)) |
+| Microphone | working | upstream, fork | Recording and playback in the Q20 Hardware Test app, same kernel and HAL ([#41](https://github.com/meowingwhitey/bb2droid/issues/41)) |
+| Earpiece, headset | not working | | No path for the earpiece yet; the headset chip is only read ([docs/hardware/audio.md](docs/hardware/audio.md)) |
+| Wi-Fi | working | upstream | Upstream's driver, with BB10's own firmware files that the installer copies. Scanning tried; joining a network not yet confirmed |
+| Bluetooth | working | upstream | On, off and pairing tried by hand. Audio over Bluetooth untested ([#60](https://github.com/meowingwhitey/bb2droid/issues/60)) |
+| Quick Settings tiles that open an app | working | fork | System UI stopped on every such tap; fixed by a SystemUI patch |
+| Media codecs (stock browser, WebView, players) | working | fork | The codec list was empty (OMX service missing from the VINTF manifest) |
+| Lock screen | working | | Swipe tried |
+| Mora 10 Launcher (default home), Aurora Store | not yet tried | fork | In the image since 2026-12-09: [Mora 10 Launcher](https://github.com/giannoccarol/mora-10-launcher) as the default home with every permission it asks for, Aurora Store as the app store |
+| USB | partly | upstream, fork | The serial root shell works. File transfer next to it (`acm-first`, 2026-12-09) and adb (FunctionFS fix, fork 0092) are not yet tried. On a computer's port the phone does not charge faster than it uses power ([#37](https://github.com/meowingwhitey/bb2droid/issues/37), [#29](https://github.com/meowingwhitey/bb2droid/issues/29)) |
+| Battery level, voltage, temperature | not yet tried | upstream | Upstream's read-out, observed on Android 12L |
+| Charging control | not working | | The charger runs on the limits BB10 left in the PMIC; Linux applies no temperature limits ([#24](https://github.com/meowingwhitey/bb2droid/issues/24)). The fork's `q20_chg=limit` is not yet tried |
+| Vibration, sensors, thermal read-out | not yet tried | upstream | Upstream's drivers, observed on Android 12L ([#44](https://github.com/meowingwhitey/bb2droid/issues/44), [#25](https://github.com/meowingwhitey/bb2droid/issues/25)) |
+| Suspend | not working | | The kernel is held awake ([#23](https://github.com/meowingwhitey/bb2droid/issues/23)). The cores spin at 1512 MHz without WFI; work on it: [docs/performance-research.md](docs/performance-research.md) |
+| Camera, flash | not working | | Upstream's torch driver and camera sensor probe are being brought in ([docs/hardware/camera.md](docs/hardware/camera.md), [#43](https://github.com/meowingwhitey/bb2droid/issues/43)) |
+| Calls, SMS, mobile data, GPS | not working | | BB10 starts the modem, but Linux does not talk to it ([#42](https://github.com/meowingwhitey/bb2droid/issues/42)) |
+| Notification LED | not working | | The fork's driver (0094-0095) is off unless `q20_led=on` and not yet tried ([#26](https://github.com/meowingwhitey/bb2droid/issues/26)) |
 | NFC, FM radio, video out | untested | | No support written |
-| SELinux enforcing | not working | 11/eMMC, 12L/card | Permissive ([#35](https://github.com/meowingwhitey/bb2droid/issues/35)) |
-| Encryption of user data | not working | 11/eMMC, 12L/card | `/data` is plain ext4, on the card or in its image file ([#38](https://github.com/meowingwhitey/bb2droid/issues/38)) |
-| Google apps | untested | | Optional, from a package you supply. Worked in earlier upstream builds |
+| SELinux enforcing | not working | | Permissive ([#35](https://github.com/meowingwhitey/bb2droid/issues/35)) |
+| Encryption of user data | not working | | `/data` is plain ext4 in its image file ([#38](https://github.com/meowingwhitey/bb2droid/issues/38)) |
+| Google apps | untested | | Optional, from a package you supply |
 
-The work towards the remaining items is in [FORK.md](FORK.md), "Roadmap", and `docs/hardware/`:
-built and host-tested, not yet run on a phone.
+The work towards the remaining items is in [FORK.md](FORK.md), "Roadmap", and `docs/hardware/`.
 
-bb2droid runs Android 12L (LineageOS 19.1, 32-bit ARM) natively on the BlackBerry Classic. The
-phone still boots BlackBerry 10 from its internal storage. A loader running under BB10 then stops
-QNX and hands the CPU to a Linux 3.4 kernel, and Android starts from a microSD card. This is called
-the handoff. Nothing is flashed: the boot chain, the firmware and BB10 itself stay as they are, and
-a restart, or a forced reset if Android hangs, brings BB10 back.
+## What comes from upstream
 
-How it works: [docs/architecture.md](docs/architecture.md).
+Everything the fork's results stand on was written upstream, in
+[meowingwhitey/bb2droid](https://github.com/meowingwhitey/bb2droid):
+
+| Part | What it does for the fork | Where |
+|---|---|---|
+| The handoff | Stops QNX under BB10 and hands the CPU to Linux; exports the TrustZone watchdog state so Linux can keep petting it; preserved memory and the RAM console | `bb10/loader`, `bb10/payload`, `bb10/tz-watchdog-state`, `bb10/preserved-memory`, `bb10/physmem-read` |
+| The kernel bring-up | Kernel patches 0001-0080 on the LineageOS msm8x60 base: both cores, the watchdogs, display, Adreno 225, touch, keyboard and trackpad, Wi-Fi, Bluetooth, sensors, battery read-out, vibrator, USB gadget and more | `kernel/msm8960/patches/` (0001-0080), the build and the image checks |
+| Sound | The speaker and microphone kernel work (upstream's 0081-0091, 0094, 0095, here 0099-0113) and the CAF audio HAL configuration | `kernel/msm8960/patches/` (0099-0113), `devices/classic/android-11/device/audio/` (copies of upstream's 12L files) |
+| Torch, camera probe, CPU clock switch, screen-off polls | Upstream's 0096-0104, being brought in as 0117-0125 | upstream commits 5aaf200 and 210f703 |
+| The boot chooser | The BB10 add-on that asks at BB10's start and runs the handoff safely, with rehearsals and failure counting; the fork added its internal-storage mode | `bb10/boot-chooser`, `bb10/boot-chooser-app`, `bb10/autostart-hook` |
+| The installer and the release assembly | Checks the phone, installs, updates and removes; the fork added the internal storage, the desktop window and Development Mode | `installer/`, `tools/release/` |
+| The Android device tree | The Android 11 tree is a copy of upstream's 12L tree with the Android 11 HAL versions: init scripts, key layouts, HALs, graphics buffers, the flavours | `devices/classic/android-11/device` (from `devices/classic/android/device`) |
+| Tools and research | Serial watcher, root shell tools, performance measurements, audio and camera probes, the hardware research | `tools/`, `docs/research/`, `docs/architecture.md`, `docs/security.md` |
+
+Upstream's Android 12L tree (`devices/classic/android`, `android/manifests`, the LineageOS 19.1
+build) is still in the repository, so that upstream's changes keep merging. The fork does not
+build it.
+
+## What this fork adds
+
+- **Installation on the internal storage**: the eMMC driver behind a write fence (kernel
+  0081-0084), the first-stage mapper `android/emmc-init`, the extent map tool `bb10/emmc-map`, the
+  installer's eMMC steps and the boot chooser's internal-storage mode
+  ([docs/emmc-install.md](docs/emmc-install.md)).
+- **A desktop installer with a BB10-style interface** for Linux and Windows (`installer/gui`), and
+  a way in through Development Mode and a root helper
+  ([docs/emmc-install-guide.md](docs/emmc-install-guide.md)).
+- **Android 11 (LineageOS 18.1)** in place of 12L ([android/lineage-18.1/README.md](android/lineage-18.1/README.md)),
+  with the fixes it needed on this phone: codec list, Codec2 buffers, Quick Settings, screen
+  density, the end key, the keyboard light on touch (0115), the ROW I/O scheduler (0116) and a
+  first batch of performance settings.
+- **Mora 10 Launcher** as the default home and **Aurora Store** in the image
+  (`devices/classic/android-11/device/apps.mk`).
+- **Hardware groundwork** not yet run on a phone: charge control, TSENS calibration, a test
+  suspend, USB fixes, the notification LED (kernel 0085-0098, `docs/hardware/`).
+- **Boot time** and **performance** work ([docs/boot-time.md](docs/boot-time.md),
+  [docs/performance-research.md](docs/performance-research.md)).
+
+## Why Android 11
+
+Upstream builds Android 12L. The fork builds Android 11 for this phone:
+
+- **The 3.4 kernel.** Android 12 expects eBPF in the kernel for its network accounting
+  ([AOSP: Extend the kernel with eBPF](https://source.android.com/docs/core/architecture/kernel/bpf)),
+  and the Classic's Linux 3.4 has none, so 12L runs here only on forked LineageOS projects that work
+  around it; LineageOS 19 itself left devices with old kernels out
+  ([Neowin](https://www.neowin.net/news/lineageos-19-releases-based-on-android-12-but-devices-with-older-kernels-will-lose-support/)). LineageOS 18.1 shipped officially on 3.4-kernel phones (the Sony Xperia SP, an MSM8960T, is
+  one), and its official projects build for this phone as they are
+  ([android/lineage-18.1/README.md](android/lineage-18.1/README.md)).
+- **Smaller images.** The system image is 1.2 GiB and vendor 128 MiB, against 3 GiB and 256 MiB
+  for 12L. On the internal storage they are files in BB10's own data partition, so that is space
+  BB10 keeps.
+- **Less for the GPU to draw.** Android 12 added effects such as the stretch overscroll and the
+  patterned ripple, which upstream had to switch off with patches for the Adreno 225. Android 11
+  does not have them.
+
+Whether Android 11 also needs less memory on this phone has not been measured side by side, and
+no such measurement on comparable phones was found published (December 2026): reports compare
+the two only by impression.
 
 ## Supported devices
 
@@ -85,17 +142,17 @@ How it works: [docs/architecture.md](docs/architecture.md).
 Read this before you do anything to a phone.
 
 - **You can lose the phone.** The handoff runs privileged code on hardware it was not made for.
-  The project writes nothing to the boot areas, the OS partitions or the modem calibration data.
-  It has run on one phone only, which is no guarantee for yours. Rooting the phone, which this
-  project requires and does not do for you, reflashes the OS image and carries its own risk.
-- **You will lose data.** Rooting with AutoRoot wipes the phone. The microSD card is erased and
-  repartitioned. BB10 can no longer use the card for its own files while it holds Android.
+  The project writes nothing to the boot areas, the OS partitions or the modem calibration data;
+  under Linux the eMMC is writable only inside Android's own image files. It has run on one phone
+  only, which is no guarantee for yours. Rooting the phone, which this project requires and does
+  not do for you, reflashes the OS image and carries its own risk.
+- **You will lose data.** Rooting with AutoRoot wipes the phone. Android's image files then take
+  space in BB10's data partition (system, vendor and the user data size you choose).
 - **Charging is not managed by Android.** Linux does not control the charger and applies no
   battery temperature limits. Do not leave the phone charging unattended while it runs Android.
 - **Security is weak, on both sides.** A phone rooted with AutoRoot lets any BB10 app become
   root, and it stays that way. The Android image is a `userdebug` build, SELinux is permissive,
-  and user data on the card is not encrypted. `dev` images are signed with the public AOSP test
-  keys; a `standard` image, signed with the builder's own keys, has not been built yet. The
+  and user data is not encrypted. `dev` images are signed with the public AOSP test keys. The
   development boot configuration opens a root shell on the USB port without authentication. See
   [docs/security.md](docs/security.md).
 - **Not reversible by this project:** rooting. Returning to an unrooted phone means reflashing
@@ -106,41 +163,32 @@ Read this before you do anything to a phone.
 
 ## Getting started
 
-- Installing: [docs/install.md](docs/install.md). An installer exists (`installer/bb2droid`). It
-  is tested against a fake phone; on one phone it has run once, as an update of an existing
-  card, followed by a handoff and an Android boot to the setup wizard, and removal
-  (`installer/bb2droid uninstall`) has run once on that phone. A first installation onto a card
-  without the layout has not been run on a device yet.
-- Building from source: [docs/building.md](docs/building.md).
+- Installing on the internal storage with the desktop installer, step by step with screenshots:
+  [docs/emmc-install-guide.md](docs/emmc-install-guide.md); the same from the command line and
+  how it works: [docs/emmc-install.md](docs/emmc-install.md).
+- Building Android 11 from source: [android/lineage-18.1/README.md](android/lineage-18.1/README.md);
+  the kernel: [kernel/msm8960/README.md](kernel/msm8960/README.md).
 
 ## Project state
 
-Pre-release. The repository is public; no release has been published yet, so there are no
-images to download. On one phone, once, the installer has installed bb2droid and the phone has
-gone through the handoff and booted Android to the setup wizard
-([docs/install.md](docs/install.md) says which steps have run on a device). Uninstalling has run
-once on that phone, with an earlier version of the installer (before the firmware area and the
-hook failsafe were added). The BB10-side programs and the kernel build and pass their host tests.
-The Android images that ran in that boot were built from this tree with the documented scripts, as an
-incremental build on a source checkout made before the rename; a fresh sync and clean build has
-not been run. Built and tested on the computer only, never run on a phone: the release kernel
-configuration, the `standard` image flavour with its signing path and plain ramdisk, the
-autostart hook's boot-loop failsafe, the Wi-Fi and Bluetooth files taken from the card's firmware
-area, Bluetooth in the default build, and the test kernel's audio codec probe. The first release
-will be `v0.1.0`.
+Pre-release: no images are published. On one phone the installer has installed Android 11 on the
+internal storage, updated it several times, and the boot chooser has started it; the results are
+in the status table above and in [docs/android11-emmc-test.md](docs/android11-emmc-test.md).
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
-| `bb10/` | What runs under BB10: the loader, the payload, the boot chooser and its app, the autostart hook, helper tools |
+| `bb10/` | What runs under BB10: the loader, the payload, the boot chooser and its app, the autostart hook, `emmc-map`, helper tools |
 | `kernel/msm8960/` | The Linux 3.4 kernel as a pinned base commit plus a patch series, with its build and checks |
-| `android/` | The LineageOS 19.1 build environment, manifests, carried patches, ramdisk tool, and a host test of the flavours (`android/hosttest/`) |
-| `devices/classic/` | Everything specific to the Classic: Android device tree, BB10-side profile, boot configurations, hardware tables, and `android/flavours.json`, the definition of the `standard` and `dev` flavours that the Android build and the release assembly read |
+| `android/lineage-18.1/` | The fork's Android 11 build: container wrapper, carried patch series, the apps' local manifest and fetch script |
+| `android/` (other folders) | Shared Android parts (`emmc-init`, ramdisk tool, patches, host tests) and upstream's LineageOS 19.1 environment |
+| `devices/classic/android-11/` | The fork's Android 11 device tree |
+| `devices/classic/` (other folders) | Boot configurations, BB10-side profile, hardware tables, the flavours, and upstream's Android 12L tree |
 | `devices/_template/` | Skeleton for another device |
-| `installer/` | The installer and uninstaller (`installer/bb2droid`), run on a computer; `installer/sdcard/` holds the card layout and write plan |
+| `installer/` | The installer and uninstaller (`installer/bb2droid`) and the desktop installer (`installer/gui`), run on a computer |
 | `tools/release/` | Release assembly: checks finished build outputs and makes the folder the installer installs from |
-| `tools/perf/` | Performance measurements on a phone (boot, app launch, scrolling, memory, CPU, battery) and the computer-side summaries. Developer tool, not supported |
+| `tools/perf/` | Performance measurements on a phone. Developer tool, not supported |
 | `tools/` (other folders) | Developer tools. Not needed to run Android, not supported |
 | `artwork/` | The boot picture and its generators |
 | `docs/` | Documentation |
@@ -182,28 +230,28 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems as described in
 
 bb2droid stands on the work of many others. Thank you to:
 
+**Upstream**
+
+- **meowingwhitey and the bb2droid authors** ([meowingwhitey/bb2droid](https://github.com/meowingwhitey/bb2droid))
+  – the handoff, the kernel bring-up and sound, the boot chooser, the installer, the Android
+  device tree this fork's tree comes from, and the research behind them
+  ([What comes from upstream](#what-comes-from-upstream)).
+
 **Foundations**
 
 - **The Android Open Source Project** – the operating system, and the gralloc module the
   Classic's graphics buffer modules are adapted from.
-- **LineageOS** – LineageOS 19.1, and the kernel base tree
+- **LineageOS** – LineageOS 18.1, which the fork builds, and the kernel base tree
   [`LineageOS/android_kernel_sony_msm8x60`](https://github.com/LineageOS/android_kernel_sony_msm8x60).
-- **LineageOS-UL** – the forks that keep Android 12L running on a 3.4 kernel without eBPF, and
-  the base manifest this build syncs from.
 - **The Linux kernel community, Qualcomm / Code Aurora Forum and Sony** – Linux 3.4 and the
   MSM8960 platform, PMIC, display, kgsl and bcmdhd drivers the Classic board support builds on.
-- **followmsi** – the MSM8960 display, audio and media HALs for LineageOS 19.1 used by this build,
-  and the Nexus 7 (flo) trees that served as the reference for a 3.4-kernel device on 12L.
+- **followmsi** – the Nexus 7 (flo) trees for LineageOS 18.1 and 19.1, the reference for many
+  settings of the Android 11 device tree, and the `sys.use_fifo_ui` choice of the performance work.
 
-**Authors of carried Android patches**
+**Authors of carried patches**
 
-- **Roman Stratiienko** – the two `frameworks/base` changes that turn off the stretch overscroll
-  and the patterned ripple, effects an Adreno 225 cannot afford.
 - **Masahiro Yamada** – the kbuild change that creates the kernel output directory, without
   which the Android build cannot build a 3.4 kernel.
-- **Duy Truong** – bracket checking in `SQLiteTokenizer`, needed by current LineageOS providers.
-- **Danny Lin** – the app signature spoofing change (forward-ported from work by gudenau). It is
-  carried here only so that the build can take it out again.
 
 **BlackBerry 10 groundwork**
 
@@ -250,8 +298,10 @@ bb2droid stands on the work of many others. Thank you to:
 - **aimindseye (SableOS for the Zinwa Q25)** – the idea of scroll keys in the key character map,
   re-implemented here.
 - **Solder Party** – the BBQ20KBD schematics, a reference for the keyboard module.
-- **Maintainers of 3.4-kernel device trees on Android 12L** (Samsung klte and jf, HTC and Sony
-  MSM8960 devices, Exynos 4412 devices) and **phhusson** – configuration choices for old kernels.
+- **Maintainers of 3.4-kernel device trees** (Sony blue, Samsung klte and jf, HTC and Sony
+  MSM8960 devices, unlegacy-devices, Exynos 4412 devices) and **phhusson** – configuration choices
+  for old kernels, and the settings of the performance work
+  ([docs/performance-research.md](docs/performance-research.md) names each source).
 - **postmarketOS and the mainline MSM8960 and freedreno developers** – the state of mainline
   support for this SoC and GPU.
 - **CrackBerry and XDA forum members** – threads on BB10 firmware and failure modes that shaped
