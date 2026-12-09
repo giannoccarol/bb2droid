@@ -57,9 +57,9 @@ Outside this folder: `../Android.bp` exports the torch sources (`q20_torch_srcs`
 - Not shipped on purpose: `libC2D2.so` (the daemon dlopen()s it only for C2D post-processing; the kernel has no
   z180), face detection (`libVdlFaceDetection.so`, its data at `/system/lib`), Gemini and Mercury JPEG hardware
   (not in the kernel configuration; `libmmjpeg` has a software encoder).
-- The ueventd rules of this tree are not read on Android 11 (`/vendor/etc/ueventd.rc` against
-  `/vendor/ueventd.rc`). The camera nodes therefore get their owner from the init script, and the bug is reported
-  on its own.
+- The camera nodes get their owner from the init script, not from ueventd: until 2026-12-09 the ueventd rules of
+  this tree were installed at `/vendor/etc/ueventd.rc`, which Android 11 does not read (it reads
+  `/vendor/ueventd.rc`). The path is fixed since then, and the camera nodes stay in the init script.
 - The front MT9D015 has no kernel driver yet. Only `android.hardware.camera`, `.any`, `.autofocus` and `.flash`
   are declared.
 

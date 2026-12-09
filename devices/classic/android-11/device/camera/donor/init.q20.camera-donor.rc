@@ -13,9 +13,9 @@
 
 # --- Camera nodes ---------------------------------------------------------------------------------------------------
 # Owner and mode as the precedents' ueventd rules (Sony huashan lineage-18.1, Xiaomi msm8960-common lineage-18.1,
-# CyanogenMod msm8960dt-common cm-13.0: system camera 0660), set here because the ueventd rules of this tree are
-# not read on Android 11 (it reads /vendor/ueventd.rc, and device.mk installs /vendor/etc/ueventd.rc), and switching
-# them on is a change of its own. The nodes are made by built-in drivers during the kernel's start, long before
+# CyanogenMod msm8960dt-common cm-13.0: system camera 0660), set here because the ueventd rules of this tree were
+# not read on Android 11 when this was written (it reads /vendor/ueventd.rc, and device.mk installed
+# /vendor/etc/ueventd.rc until 2026-12-09). The nodes are made by built-in drivers during the kernel's start, long before
 # "on boot"; a node this kernel does not have only gives a line in the log. Users: mm-qcamera-daemon (user camera)
 # and cameraserver (group camera), where the HAL runs.
 #   video0, video1   the sensor's capture nodes (msm_cam server per sensor)

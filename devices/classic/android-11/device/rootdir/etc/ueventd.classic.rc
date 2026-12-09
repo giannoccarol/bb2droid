@@ -1,14 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright The bb2droid Authors
 #
-# BlackBerry Classic (Q20): ueventd rules. Installed as /vendor/etc/ueventd.rc
+# BlackBerry Classic (Q20): ueventd rules. Installed as /vendor/ueventd.rc
 #
-# The install path matters: the 12L ueventd reads the old path /vendor/ueventd.rc only when
-# ro.product.first_api_level is at most 31 (system/core/init/ueventd.cpp GetConfiguration). No
-# build.prop of this build has that property (post_process_props.py removed it on the system side),
-# so only /system/etc/ueventd.rc is read, and what that file imports is /vendor/etc/ueventd.rc.
-# Installed at the old path, these rules were never applied and /dev/kgsl-3d0 and /dev/ion came up
-# root 0600.
+# The install path matters, and it differs from the 12L tree. Android 11's ueventd reads
+# /system/etc/ueventd.rc, /vendor/ueventd.rc, /odm/ueventd.rc and /ueventd.<ro.hardware>.rc, in that
+# order (system/core/init/ueventd.cpp, ueventd_main), and /system/etc/ueventd.rc imports nothing.
+# The 12L tree installs /vendor/etc/ueventd.rc, which 12L's /system/etc/ueventd.rc imports. Until
+# 2026-12-09 this tree used the 12L path, so none of these rules applied on Android 11: on
+# release-all5 /dev/msm_acdb and /dev/alarm were root 0600, the backlight and vibrator attributes 0644
+# and the i2c-12 sensor attributes root:root. The kgsl, ion, snd and input nodes already had the
+# owner and mode below, from the AOSP rules and the init scripts.
 # Only the lines that must differ from the AOSP default (/system/etc/ueventd.rc) are kept:
 # /dev/uinput (AOSP uhid:uhid), /dev/rtc0 (AOSP 0640) and /dev/genlock (the blobs do not use it; it
 # stays root 0600) are not listed.
@@ -20,8 +22,8 @@
 
 # Firmware the kernel asks for (request_firmware) and does not have built in. ueventd tries the folders
 # of /system/etc/ueventd.rc first (/etc/firmware/, /odm/firmware/, /vendor/firmware/, /firmware/image/),
-# then this one: the lines of an imported file are added after those of the file that imports it
-# (system/core/init/import_parser.cpp, ueventd_parser.cpp). The folder name must end in "/"
+# then this one: the files are read one after the other into the same list
+# (ueventd_parser.cpp). The folder name must end in "/"
 # (firmware_handler.cpp joins folder and file name as they are).
 # /mnt/vendor/q20-firmware is the read-only tmpfs that "q20-boot.sh firmware-import" fills at post-fs
 # with the files of the card's firmware area that match /vendor/etc/q20-firmware.txt. Of the GPU
