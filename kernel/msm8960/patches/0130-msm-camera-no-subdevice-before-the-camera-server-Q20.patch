@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 13:39:15 +0100
+Subject: [PATCH 130/130] msm: camera: no subdevice before the camera server; Q20:
+ server at arch_initcall
+
+The camera core's own initcalls register subdevices with the camera
+server from module_init on (msm_gesture_init_module first).
+msm_cam_register_subdev_node() then adds them to the server's V4L2
+device, which is set up only when the server's platform device
+probes.  The Classic's first M1 kernel registered that device at
+late_initcall_sync, so the gesture subdevice met an unset V4L2 device:
+a NULL dereference 0.8 s into the boot, a panic and a watchdog restart
+into BB10.  Any kernel with MSM_CAMERA built and no server device
+would do the same.
+
+- msm_cam_register_subdev_node() refuses with -ENODEV, and logs it,
+  until the server has probed.
+- board-q20-camstack.c registers the camera server at arch_initcall
+  with q20_cam=stack, as the reference boards do at machine init, so
+  that its driver binds at module_init before the core's other
+  initcalls; the OV8835's I2C device is still added after
+  board-q20-campower.c's late_initcall.
+---
+ arch/arm/mach-msm/board-q20-camstack.c        | 30 +++++++++++++++----
+ .../media/video/msm/server/msm_cam_server.c   |  7 +++++
+ 2 files changed, 32 insertions(+), 5 deletions(-)
+
+diff --git a/arch/arm/mach-msm/board-q20-camstack.c b/arch/arm/mach-msm/board-q20-camstack.c
+index 91434c8c..9618c38a 100644
+--- a/arch/arm/mach-msm/board-q20-camstack.c
++++ b/arch/arm/mach-msm/board-q20-camstack.c
+@@ -5,7 +5,7 @@
+  * configuration only, with q20_cam=stack on the command line).
+  *
+  * Milestone M1 of docs/hardware/camera.md, section 7b: the kernel knows the rear sensor.  This
+- * file registers the camera server (msm_cam_server) and the OV8835's I2C device on the camera bus
++ * file registers the camera server (msm_cam_server, at arch_initcall) and the OV8835's I2C device on the camera bus
+  * that board-q20-campower.c brought up (i2c-4, GSBI4 as BB10 left it), so that the OV8835 driver
+  * probes the sensor at boot: BB10's power-up through q20_campower_hold(), the ID at 0x300A, the
+  * power-down, and the sensor's registration with the camera server.
+@@ -61,11 +61,32 @@ static struct i2c_board_info q20_camstack_ov8835_info = {
+ 	.platform_data = &q20_camstack_ov8835_data,
+ };
+ 
++static bool q20_camstack_server_up;
++
++/*
++ * The camera server goes first, at arch_initcall, as the reference boards register it at machine
++ * init: the camera core's own initcalls (msm_gesture_init_module and the like) register subdevices
++ * with the server from module_init on, and the server's driver must bind before them.
++ */
++static int __init q20_camstack_server_init(void)
++{
++	int rc;
++
++	if (!machine_is_bb_classic() || !q20_campower_stack())
++		return 0;
++	rc = platform_device_register(&q20_camstack_server);
++	if (rc)
++		pr_err("q20: camstack: camera server not registered (%d)\n", rc);
++	else
++		q20_camstack_server_up = true;
++	return 0;
++}
++arch_initcall(q20_camstack_server_init);
++
+ /* After board-q20-campower.c's late_initcall: the camera bus is up and the hold is ready. */
+ static int __init q20_camstack_init(void)
+ {
+ 	struct i2c_adapter *adap;
+-	int rc;
+ 
+ 	if (!machine_is_bb_classic())
+ 		return 0;
+@@ -78,9 +99,8 @@ static int __init q20_camstack_init(void)
+ 		pr_err("q20: camstack: no camera bus (see /proc/q20_cam): no camera\n");
+ 		return 0;
+ 	}
+-	rc = platform_device_register(&q20_camstack_server);
+-	if (rc) {
+-		pr_err("q20: camstack: camera server not registered (%d): no camera\n", rc);
++	if (!q20_camstack_server_up) {
++		pr_err("q20: camstack: no camera server (see above): no camera\n");
+ 		return 0;
+ 	}
+ 	if (!i2c_new_device(adap, &q20_camstack_ov8835_info))
+diff --git a/drivers/media/video/msm/server/msm_cam_server.c b/drivers/media/video/msm/server/msm_cam_server.c
+index 0e6e9e6c..03000770 100644
+--- a/drivers/media/video/msm/server/msm_cam_server.c
++++ b/drivers/media/video/msm/server/msm_cam_server.c
+@@ -2307,6 +2307,13 @@ int msm_cam_register_subdev_node(struct v4l2_subdev *sd,
+ 	int err = 0, cam_hw_idx;
+ 	uint8_t sdev_type, index;
+ 
++	/* Before the server has probed its V4L2 device is not set up: refuse, do not crash. */
++	if (!g_server_dev.server_pdev) {
++		pr_err("%s: no camera server yet, %s not registered\n", __func__,
++		       sd && sd->name[0] ? sd->name : "subdevice");
++		return -ENODEV;
++	}
++
+ 	sdev_type = sd_info->sdev_type;
+ 	index     = sd_info->sd_index;
+ 
+-- 
+2.56.1
+
