@@ -168,7 +168,7 @@ def boot_file(records):
     m['boot.bootanim_done_s'] = events.get('bootanim_done_t')
     completed = marks.get('boot_completed')
     if completed is None:
-        for service in ('q20-keys', 'q20-anim-off', 'q20-stayon', 'q20-stayon-off'):
+        for service in ('q20-keys', 'q20-anim', 'q20-anim-off', 'q20-stayon', 'q20-stayon-off'):
             if props.get(service) is not None:
                 completed = props[service] / 1e9
                 break

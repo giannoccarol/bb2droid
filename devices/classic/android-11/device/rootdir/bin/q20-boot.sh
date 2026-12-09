@@ -13,6 +13,8 @@
 #               it): 60 seconds after boot mWakefulness became Asleep and, without an input device,
 #               the phone could not be woken.
 #   stayon-off  put those two settings back to the AOSP defaults (command line androidboot.q20.stayon=0).
+#   anim        set the window, transition and animator scales to 0.5 once; persist.vendor.q20.anim
+#               records it, so the user's later choice stays (not with androidboot.q20.anim=1).
 #   suw-skip    skip the LineageOS setup wizard (and the Google one when present). A Google account
 #               is then added in Settings → Accounts.
 #   wdt-guard   reboot cleanly before q20_wdt_max seconds of the command line have passed. Started
@@ -45,6 +47,13 @@ stayon)
 stayon-off)
 	cmd settings put global stay_on_while_plugged_in 0
 	cmd settings put system screen_off_timeout 60000
+	;;
+anim)
+	[ "$(getprop persist.vendor.q20.anim)" = 0.5 ] && exit 0
+	cmd settings put global window_animation_scale 0.5 &&
+	cmd settings put global transition_animation_scale 0.5 &&
+	cmd settings put global animator_duration_scale 0.5 &&
+	setprop persist.vendor.q20.anim 0.5
 	;;
 suw-skip)
 	# Leave it alone when already done (from the second boot on, when /data is the card).
@@ -381,7 +390,7 @@ firmware-import)
 	exit 0
 	;;
 *)
-	echo "usage: q20-boot.sh stayon|stayon-off|suw-skip|wdt-guard|data-prep|data-check|acm-guard|wifi-mac|firmware-import|gsf-id" >&2
+	echo "usage: q20-boot.sh stayon|stayon-off|anim|suw-skip|wdt-guard|data-prep|data-check|acm-guard|wifi-mac|firmware-import|gsf-id" >&2
 	exit 64
 	;;
 esac

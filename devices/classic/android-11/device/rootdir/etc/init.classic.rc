@@ -490,7 +490,7 @@ on early-boot && property:ro.boot.q20.gfx=adreno
     setprop debug.q20.fb.fps 60
 
 # Safety net for the permissions of the kgsl and ion nodes. The rules themselves are in
-# /vendor/etc/ueventd.rc.
+# /vendor/ueventd.rc.
 # The nodes appear only after the kernel's delayed start-up chain (board_q20_gpu.delay_ms, default
 # 8 s). If surfaceflinger (class core) starts earlier it cannot open the driver and keeps dying, so
 # wait here. Without q20_gpu=kgsl on the command line this waits 15 seconds and moves on (that boot
@@ -516,9 +516,12 @@ on early-boot && property:ro.boot.q20.fps=*
 # which the user found more pleasant than none (until 2026-12-09 all three were forced to 0 at every
 # boot, for the software renderer). These are settings and cannot be given as properties, so they are
 # written after boot, and only once: persist.vendor.q20.anim records it, so a phone that had 0 gets
-# 0.5 at its next boot and keeps whatever the user chooses afterwards.
+# 0.5 at its next boot and keeps whatever the user chooses afterwards ("q20-boot.sh anim").
+# The check is in the script because init refuses a '$' that is not ${name} in service arguments on
+# a vendor of API 30 (util.cpp ExpandProps), and the started service then aborts: written inline
+# with $(getprop ...), this service never ran on release-all5 and the scales stayed 0.
 # userdebug only (seclabel su).
-service q20-anim /system/bin/sh -c "[ \"$(getprop persist.vendor.q20.anim)\" = 0.5 ] || { cmd settings put global window_animation_scale 0.5 && cmd settings put global transition_animation_scale 0.5 && cmd settings put global animator_duration_scale 0.5 && setprop persist.vendor.q20.anim 0.5; }"
+service q20-anim /system/bin/sh /vendor/bin/q20-boot.sh anim
     disabled
     oneshot
     user root
