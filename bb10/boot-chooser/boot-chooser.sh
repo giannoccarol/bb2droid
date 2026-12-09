@@ -43,8 +43,9 @@
 #   start reading the card -> (recheck) (only when armed=1) handoff-loader handoff.
 #   With armed=0 it stops just before that and undoes everything (rehearsal).
 #   storage=emmc (settings, written by the installer): Android's images are files in BB10's data partition instead of the card.
-#   The preflight and every recheck run emmc-map and compare its map with state/emmc.map; there are no card markers and no
-#   card read.
+#   The preflight and the recheck right before the launch (or the rehearsal's end) run emmc-map and compare its map with
+#   state/emmc.map; the rechecks before the check and the dry run, which write nothing to the eMMC, compare only the
+#   sha256 values (about 10 s each saved). There are no card markers and no card read.
 # App (serve): the boot chooser app (uid 100, its own gid) writes requests to /pps/services/bb2droid/request
 #   (root:<app gid> 0620). Requests of the full-screen app: hello refresh seen go cancel set reset choose. Each is checked
 #   here for format, allow-list and value range; for go, the detached "go app" process takes the Android path only after
@@ -880,8 +881,17 @@ recheck() {
 	vf handoff-loader "$CPU" || { RECHECK_WHY="tool handoff-loader changed: $VF_WHY"; return 1; }
 	rc_x=
 	if [ "$STORAGE" = emmc ]; then
-		emmc_ok || { RECHECK_WHY=$EMMC_WHY; return 1; }
-		rc_x=", emmc-map and emmc.map sha256, map of the image files unchanged"
+		case $1 in
+		check|dry)
+			# Neither the loader's check nor its dry run writes to the eMMC, and the map is made and compared again
+			# right before the launch (and the rehearsal's end), so only the sha256 values are compared here.
+			vf emmc-map "$EMAP" || { RECHECK_WHY="internal storage: tool check failed: $VF_WHY"; return 1; }
+			vf emmc.map "$EMAPF" || { RECHECK_WHY="internal storage: installed map check failed: $VF_WHY"; return 1; }
+			rc_x=", emmc-map and emmc.map sha256 (the map itself right before the launch)" ;;
+		*)
+			emmc_ok || { RECHECK_WHY=$EMMC_WHY; return 1; }
+			rc_x=", emmc-map and emmc.map sha256, map of the image files unchanged" ;;
+		esac
 	elif [ "$STORAGE" != sd ]; then
 		RECHECK_WHY=$STORAGE_WHY; return 1
 	fi

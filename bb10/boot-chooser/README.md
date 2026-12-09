@@ -90,8 +90,10 @@ root) holds the same map; `data/sums` has `emmc.map=<sha256>:<size>` and `emmc-m
    for byte `state/emmc.map` (their sha256 and size against `emmc.map=` in `data/sums`). `map` reads only file-system
    metadata and never writes to a device; the image contents are not read again.
 
-It runs in the preflight (boot, `go`, the app's Start Android) and in every recheck: before the check, the dry run and
-the launch, the last one after the PMIC watchdog pause and right before `handoff-loader handoff`. A failure stops the flow
+It runs in the preflight (boot, `go`, the app's Start Android) and in the recheck right before the launch, after the
+PMIC watchdog pause and right before `handoff-loader handoff` (with `armed=0`, at the rehearsal's end instead). The
+rechecks before the check and the dry run compare only the sha256 values of `emmc-map` and `state/emmc.map`: neither
+step writes to the eMMC, and each full map took about 10 s. A failure stops the flow
 and the app and `status` show the reason:
 
 | Reason (log, `last`, `status`) | Cause and what to do (dialog, app) |

@@ -15,7 +15,7 @@ installation on the internal storage ([emmc-install.md](emmc-install.md)), 2026-
 | Lock screen, preflight with the map check, dialog | 33 s, of which the map check about 10 s | the phone was locked for 6 s; `auto=0` waits for a choice |
 | Loader check, preserved memory | about 25 s | |
 | **Wait for the TrustZone watchdog's pet** | 0 to 480 s; 2 min 15 s plus a lost period of 8 min in the first real start | see below |
-| Export, dry run, map check, screen, PMIC watchdog, switch | about 30 s | three map checks of about 10 s each |
+| Export, dry run, map check, screen, PMIC watchdog, switch | about 30 s | three map checks of about 10 s each; since 2026-12-09 the full map is made only in the preflight and right before the launch (the check and dry-run rechecks compare the sha256 values), about 20 s less |
 | Android 11 to `sys.boot_completed` | 99 s | |
 
 With the export at the pet (below) and `settle_s=10`, the next runs on the same phone: a rehearsal

@@ -1142,14 +1142,16 @@ for SH in $SHELLS; do
 
 	fi
 	if want S60; then
-	echo "== $SH S60: storage=emmc, timeout -> Android: full rehearsal without a card; the map is made and compared in the preflight and at every recheck"
+	echo "== $SH S60: storage=emmc, timeout -> Android: full rehearsal without a card; the map is made and compared in the preflight and at the rehearsal's end, the check and dry-run rechecks compare the sha256 values"
 	setup; emmc_setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
 	echo "bbos" > "$T/sdmnt/B2DNEXT.TXT"
 	run_boot $SH
 	check "rehearsal finished" "$T/out" "armed=0: rehearsal finished"
 	check "storage in the config line" "$T/out" "storage=emmc"
 	check "emmc-map called with the offset and the four files in order" "$S/calls" "^$EMMC_CMD$"
-	eqv "map made 4 times (preflight, check, dry run, rehearsal launch)" 4 "$(grep -c '^emmc-map ' "$S/calls")"
+	eqv "map made 2 times (preflight, rehearsal launch)" 2 "$(grep -c '^emmc-map ' "$S/calls")"
+	check "check recheck: sha256 only" "$T/out" "recheck OK(check): bundle and handoff-loader sha256, emmc-map and emmc.map sha256 (the map itself right before the launch)"
+	check "dry-run recheck: sha256 only" "$T/out" "recheck OK(dry): bundle and handoff-loader sha256, emmc-map and emmc.map sha256 (the map itself right before the launch)"
 	order "map compared before the first handoff-loader step" "$S/calls" "^emmc-map " "^handoff-loader "
 	last_after "map compared again after the dry run" "$S/calls" "emmc-map " "handoff-loader --dry handoff"
 	check "recheck names the map" "$T/out" "recheck OK(rehearsal-launch): bundle and handoff-loader sha256, emmc-map and emmc.map sha256, map of the image files unchanged"
@@ -1218,7 +1220,8 @@ for SH in $SHELLS; do
 	echo "armed=1" >> "$R/settings"
 	echo "pass mmucycle1 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" > "$R/steps.log"
 	echo "pass mmucycle5 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" >> "$R/steps.log"
-	emmc_map_text 20000000 > "$S/emmc_later"; echo 4 > "$S/emmc_change_at"
+	# call 1 is the preflight, call 2 the recheck right before the launch (check and dry run make no map)
+	emmc_map_text 20000000 > "$S/emmc_later"; echo 2 > "$S/emmc_change_at"
 	run_boot $SH
 	check "stopped before the launch" "$T/out" "ANDROID-ABORT: internal storage changed"
 	check "the dry run had passed" "$S/calls" "handoff-loader --dry handoff"
