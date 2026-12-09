@@ -138,6 +138,8 @@ STEPS=$S/steps.log
 CPULOG=$S/handoff.log
 BUNDLE=$S/boot.bundle
 BIDES=$S/tzwdt.txt
+# H of the last MATCH export (fork): lets tzwdt-state export between two stock pets (VERIFIED-H)
+VHF=$S/tzwdt.h
 MKEY=$S/marker.key
 APPF=$S/app
 # storage=emmc: the map tool, the installed map (a copy of the one in the boot bundle's ramdisk) and the last check's verdict
@@ -302,6 +304,9 @@ load_cfg() {
 	cfg_word SELFTEST selftest once once boot
 	cfg_num MIN_LEFT_EXPORT min_left_export 420 480 455
 	cfg_num LAUNCH_MIN_LEFT launch_min_left 60 480 420
+	cfg_word VERIFIED_H verified_h 1 0 1
+	cfg_num MIN_LEFT_EXPORT_VH min_left_export_vh 90 480 150
+	cfg_num LAUNCH_MIN_LEFT_VH launch_min_left_vh 60 480 90
 	cfg_num TZ_CYCLES tz_cycles 1 3 2
 	cfg_num SETTLE_S settle_s 0 300 25
 	cfg_num ASK_TIMEOUT ask_timeout 10 3600 600
@@ -1270,24 +1275,52 @@ bide_status() {
 }
 # export writes into the only folder tzwdt-state accepts (/var/rootdata/bb2droid, whose parent is mode 777). That folder is checked to be root-owned and write-protected,
 # and the file is copied at once to the root-only state/tzwdt.txt, which is what handoff-loader gets (handoff-loader does not restrict the --tzwdt-state path).
+# $1 = early (fork): an export before the pet. It takes VERIFIED-H as well as MATCH (with the H saved in VHF by an earlier
+# MATCH export) and needs only MIN_LEFT_EXPORT_VH seconds to the next stock pet. XVH=1 when the export is VERIFIED-H.
 bide_export() {
 	rm -f "$BIDEF" "$BIDES"
+	XVH=0
 	if ! rundir_safe; then XRES="handoff folder: $SEC_WHY"; say "export stopped: $XRES"; return 1; fi
-	run_tool 30 bide-export "$BIDE" export "$BIDEF" 16
-	awk '$2 == "export" || $2 == "RESULT" || $2 == "WARN" || $2 == "warn" { print "    " $0 }' "$OUTF"
+	be_min=$MIN_LEFT_EXPORT
+	if [ "$1" = early ]; then
+		be_min=$MIN_LEFT_EXPORT_VH
+		if [ -s "$VHF" ] && sec_file "$VHF"; then
+			run_tool 30 bide-export "$BIDE" --verified-h "$VHF" export "$BIDEF" 16
+		else
+			run_tool 30 bide-export "$BIDE" export "$BIDEF" 16
+		fi
+	else
+		run_tool 30 bide-export "$BIDE" export "$BIDEF" 16
+	fi
+	awk '$2 == "export" || $2 == "export:" || $2 == "RESULT" || $2 == "WARN" || $2 == "warn" { print "    " $0 }' "$OUTF"
 	be_line=$(awk '$1 == "TZWDT" && $2 == "export" { v = $0 } END { print v }' "$OUTF")
 	XLEFT=$(field "$be_line" left_s=); XLEFT=${XLEFT%%.*}
 	is_uint "$XLEFT" || XLEFT=0
 	XRES=$(last_line "$OUTF" "TZWDT RESULT")
-	say "export rc=$RC left_s=$XLEFT $XRES"
-	case $XRES in *"rc=0 EXPORTED token=MATCH") ;; *) rm -f "$BIDEF"; return 1 ;; esac
-	[ -s "$BIDEF" ] && [ "$XLEFT" -ge "$MIN_LEFT_EXPORT" ] || { rm -f "$BIDEF"; return 1; }
+	say "export${1:+ ($1)} rc=$RC left_s=$XLEFT $XRES"
+	case $XRES in
+	*"rc=0 EXPORTED token=MATCH") ;;
+	*"rc=0 EXPORTED token=VERIFIED-H") [ "$1" = early ] || { rm -f "$BIDEF"; return 1; }; XVH=1 ;;
+	*) rm -f "$BIDEF"; return 1 ;;
+	esac
+	[ -s "$BIDEF" ] && [ "$XLEFT" -ge "$be_min" ] || { rm -f "$BIDEF"; XVH=0; return 1; }
 	if ! rundir_safe || ! sec_file "$BIDEF"; then say "bad permissions after export: $SEC_WHY"; rm -f "$BIDEF"; return 1; fi
 	be_h=$(sha_of "$BIDEF")
 	cp "$BIDEF" "$BIDES.new" && chmod 600 "$BIDES.new" && mv -f "$BIDES.new" "$BIDES" || { rm -f "$BIDEF" "$BIDES.new"; return 1; }
 	rm -f "$BIDEF"
-	[ -n "$be_h" ] && [ "$(sha_of "$BIDES")" = "$be_h" ] || { say "the copy of the bide state differs"; rm -f "$BIDES"; return 1; }
+	[ -n "$be_h" ] && [ "$(sha_of "$BIDES")" = "$be_h" ] || { say "the copy of the bide state differs"; rm -f "$BIDES"; XVH=0; return 1; }
+	[ "$XVH" = 1 ] || save_vh
 	return 0
+}
+
+# A MATCH export proves its H against the token the daemon really sent. H was the same in every BB10 boot on the phone
+# (docs/boot-time.md), so it is kept (root-only, state/) for tzwdt-state --verified-h. Nothing else reads the file.
+save_vh() {
+	sv_h=$(awk -F= '$1 == "h" && length($2) == 64 && $2 ~ /^[0-9a-f]+$/ { print $2; exit }' "$BIDES" 2>/dev/null)
+	[ -n "$sv_h" ] || return 0
+	[ -f "$VHF" ] && [ "$(cat "$VHF" 2>/dev/null)" = "h=$sv_h" ] && return 0
+	( umask 077; print -r - "h=$sv_h" > "$VHF.new" ) 2>/dev/null && mv -f "$VHF.new" "$VHF" 2>/dev/null &&
+		say "verified H saved for exports between pets ($(print -r - "$sv_h" | cut -c1-16)..)"
 }
 
 # Wait for the first (or next) stock pet, then export. 0 = BIDES is ready, 1 = stopped (reason in TZ_WHY), 2 = cancelled
@@ -1298,6 +1331,22 @@ PET_TRIES=6
 tz_ready() {
 	TZ_WHY=
 	tz_skip=0; [ "$1" = next ] && tz_skip=1
+	TZ_EARLY=0; TZ_VHOPT=
+	# Fork: before waiting, an export now. With the buffer still holding the last pet it is MATCH; after another TrustZone
+	# command it is VERIFIED-H when the saved H is equal. Not after a refusal of such an export (TZ_NO_EARLY): then the pet.
+	if [ $tz_skip = 0 ] && [ "$VERIFIED_H" = 1 ] && [ "${TZ_NO_EARLY:-0}" = 0 ]; then
+		fl_step export
+		if bide_export early; then
+			TZ_EARLY=1
+			[ "$XVH" = 1 ] && TZ_VHOPT=--accept-verified-h
+			if [ "$XVH" = 1 ]; then fl_log "Watchdog state exported with the verified H (${XLEFT} s to the next pet)"
+			else fl_log "Watchdog state exported without waiting (${XLEFT} s to the next pet)"; fi
+			return 0
+		fi
+		case $XRES in "handoff folder:"*) TZ_WHY=$XRES; return 1 ;; esac
+		say "no export before the pet (${XRES:-none}, left_s=$XLEFT) -> waiting for the pet"
+		fl_step wait
+	fi
 	while :; do
 		bide_status
 		say "bide status left_s=${BLEFT:-?} token=$BTOK pets_waited=$PETS"
@@ -1351,7 +1400,7 @@ dry_run() {
 	while :; do
 		recheck dry || { DRY_WHY="$RECHECK_WHY"; return 1; }
 		att_stage risk:dry
-		cpu_step dry 60 --dry handoff --blob "$BUNDLE" --pmem-base "$PMEM_PA" --park-base "$PARK_PA" --park wfe --tzwdt-state "$BIDES" --min-left-s 0
+		cpu_step dry 60 --dry handoff --blob "$BUNDLE" --pmem-base "$PMEM_PA" --park-base "$PARK_PA" --park wfe --tzwdt-state "$BIDES" --min-left-s 0 $TZ_VHOPT
 		dr_rc=$RC
 		att_stage safe:dry-done
 		[ "$dr_rc" = 0 ] && return 0
@@ -1405,10 +1454,11 @@ launch() {
 	att_stage launch
 	la_x=; [ "$STORAGE" = emmc ] && la_x=" storage=emmc map=$(kv "$SUMS" emmc.map)"
 	result "launch bundle=$(kv "$SUMS" bundle) pmem=$PMEM_PA park=$PARK_PA$la_x"
-	say "LAUNCH handoff-loader handoff --blob $BUNDLE --pmem-base $PMEM_PA --park-base $PARK_PA --park wfe --tzwdt-state $BIDES --min-left-s $LAUNCH_MIN_LEFT"
+	la_min=$LAUNCH_MIN_LEFT; [ "${TZ_EARLY:-0}" = 1 ] && la_min=$LAUNCH_MIN_LEFT_VH
+	say "LAUNCH handoff-loader handoff --blob $BUNDLE --pmem-base $PMEM_PA --park-base $PARK_PA --park wfe --tzwdt-state $BIDES --min-left-s $la_min${TZ_VHOPT:+ $TZ_VHOPT}"
 	sync
 	sync
-	"$CPU" -l "$CPULOG" handoff --blob "$BUNDLE" --pmem-base "$PMEM_PA" --park-base "$PARK_PA" --park wfe --tzwdt-state "$BIDES" --min-left-s "$LAUNCH_MIN_LEFT" > "$S/handoff.out" 2>&1 < /dev/null 5<&- 6<&-
+	"$CPU" -l "$CPULOG" handoff --blob "$BUNDLE" --pmem-base "$PMEM_PA" --park-base "$PARK_PA" --park wfe --tzwdt-state "$BIDES" --min-left-s "$la_min" $TZ_VHOPT > "$S/handoff.out" 2>&1 < /dev/null 5<&- 6<&-
 	LRC=$?
 	ATT_LAUNCH=
 	att_stage safe:launch-returned
@@ -1458,6 +1508,7 @@ android_path() {
 	fl_log "Bundle re-verified (sha256), loader check passed"
 	PETS=0
 	TZ_NEXT=
+	TZ_NO_EARLY=0
 	while :; do
 		fl_step wait
 		tz_ready $TZ_NEXT
@@ -1472,7 +1523,7 @@ android_path() {
 		dry_run
 		case $? in
 		0) fl_log "Dry run passed" ;;
-		2) say "the dry run did not accept the TrustZone state ($DRY_WHY) -> next pet"; fl_log "Dry run: TrustZone state not accepted, next pet"; rm -f "$BIDEF" "$BIDES"; continue ;;
+		2) say "the dry run did not accept the TrustZone state ($DRY_WHY) -> next pet"; fl_log "Dry run: TrustZone state not accepted, next pet"; rm -f "$BIDEF" "$BIDES"; TZ_NO_EARLY=1; continue ;;
 		3) wait_close; result "cpu1-lost"; say "ANDROID-ABORT: $DRY_WHY"; fl_log "$DRY_WHY"; fl_end fail "CPU1 did not come back to BB10." "Hold the power key for 15 s to restart."; dlg_info "CPU1 did not come back to BB10.\nHold the power key for 15 s to restart." "Restart needed"; finish 1800 "$INFO_ID" ;;
 		4) abort_android "$DRY_WHY" ;;
 		*) abort_android "$DRY_WHY" ;;
@@ -1515,7 +1566,7 @@ android_path() {
 		sd_stop; wd_on
 		case $LRES in
 		*REFUSED-TZ-LEFT* | *REFUSED-TZ-COUNTER*)
-			rm -f "$BIDEF" "$BIDES"
+			rm -f "$BIDEF" "$BIDES"; TZ_NO_EARLY=1
 			[ "$PETS" -ge "$TZ_CYCLES" ] && abort_android "loader refused: $LRES"
 			say "launch refused (TrustZone time or counter) -> next pet"
 			wait_show 480
@@ -1716,7 +1767,7 @@ do_status() {
 	if base_ok; then say "folder permissions: OK ($A, data, init, state = drwx------ root)"; else say "folder permissions: $SEC_WHY"; fi
 	say "addon: $( [ -f "$A/init/start.sh" ] && print start.sh || print 'start.sh missing' ), disable: $( disabled && print yes || print no )"
 	say "config: default=$DEFAULT auto=$AUTO_CFG boot_dialog=$BOOT_DIALOG countdown=$COUNTDOWN skip_key=$SKIPKEY armed=$ARMED pmem=$PMEM_PA park=$PARK_PA"
-	say "config: max_fails=$MAX_FAILS quick_fail_s=$QUICK_FAIL_S selftest=$SELFTEST min_left_export=$MIN_LEFT_EXPORT launch_min_left=$LAUNCH_MIN_LEFT tz_cycles=$TZ_CYCLES settle_s=$SETTLE_S unlock_wait_s=$UNLOCK_WAIT_S countdown_update=$COUNTDOWN_UPDATE"
+	say "config: max_fails=$MAX_FAILS quick_fail_s=$QUICK_FAIL_S selftest=$SELFTEST min_left_export=$MIN_LEFT_EXPORT launch_min_left=$LAUNCH_MIN_LEFT verified_h=$VERIFIED_H min_left_export_vh=$MIN_LEFT_EXPORT_VH launch_min_left_vh=$LAUNCH_MIN_LEFT_VH tz_cycles=$TZ_CYCLES settle_s=$SETTLE_S unlock_wait_s=$UNLOCK_WAIT_S countdown_update=$COUNTDOWN_UPDATE"
 	say "fails=$(get_fails) last: $(cat "$S/last" 2>/dev/null)"
 	ds_h=$(hook_count)
 	say "autostart hook start count: ${ds_h:-none} (the hook starts nothing at 3; deleted after a healthy start)"
@@ -1810,7 +1861,7 @@ do_wake_test() {
 	$SLEEP 4
 	panel_val; say "wake-test after 5 s: brightness=$(bright) panel=$PV"
 }
-SET_KEYS="default auto boot_dialog countdown skip_key armed pmem park max_fails quick_fail_s selftest min_left_export launch_min_left tz_cycles settle_s ask_timeout min_battery sd_prefetch_s dry_tries countdown_update unlock_wait_s confirm_timeout dialog_icon go_confirm boot_app"
+SET_KEYS="default auto boot_dialog countdown skip_key armed pmem park max_fails quick_fail_s selftest min_left_export launch_min_left verified_h min_left_export_vh launch_min_left_vh tz_cycles settle_s ask_timeout min_battery sd_prefetch_s dry_tries countdown_update unlock_wait_s confirm_timeout dialog_icon go_confirm boot_app"
 do_set() {
 	[ $# = 2 ] || { say "usage: set <key> <value>"; return 1; }
 	ds_ok=0

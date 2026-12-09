@@ -82,12 +82,26 @@ time. The first stock pet comes 6 to 9 s after BB10's boot time (from the logs' 
 times), then every 480 s, while the chooser starts 3 min 19 s after the boot: a start chosen at once
 waited for the pet at about 8 minutes, almost 5 minutes.
 
-What this allows: `tzwdt-state --verified-h` (an H saved from an earlier `MATCH` export) exports between
-two pets with `tzbuf_check=VERIFIED-H`. The loader and the chooser do not take such an export yet: the
-loader also checks, right before the launch, that the buffer it shares with TrustZone still holds a
-stock pet's answer (`tz_buffer_peek`, `0xc 0xc 0x1`), and between pets other TrustZone commands use that
-buffer (the 12:04 status found command 0x0003f802 there). What those commands leave in the buffer has to
-be read on the phone before that check can be changed.
+Two reads 20 minutes after the 12:04 boot, 62 s apart and 4 to 5 minutes after a stock pet, found the
+buffer still holding that pet's answer (`0xc 0xc 0x1`, command 0x0003f840, the token of the counter):
+`MATCH`. The other command, 0x0003f802, was there 7.5 minutes after the boot, before its first pet.
+
+### Done: a start without waiting for the pet (needs a test on the phone)
+
+- `tzwdt-state --verified-h <file>` exports between pets: `MATCH` while the buffer holds the last pet,
+  `VERIFIED-H` after another TrustZone command when H equals the one saved from an earlier `MATCH`.
+- `handoff-loader --accept-verified-h` takes a `VERIFIED-H` export; every other check stays, among them
+  the counter read again right before the launch and the buffer holding a stock pet's answer
+  (`tz_buffer_peek`).
+- The boot chooser (`verified_h=1`, the default) exports at once and launches with
+  `--min-left-s 90` (`launch_min_left_vh`, above the loader's 60 s floor) when at least 150 s remain
+  (`min_left_export_vh`); it saves H after every `MATCH` export. When the export is not possible, or
+  the dry run or the loader refuses it, it waits for the pet as before.
+
+What the phone has to show: whether the buffer's words pass `tz_buffer_peek` in the window before the
+first pet of a boot (command 0x0003f802); if not, the dry run refuses the export, the chooser waits for
+the pet, and that check is the next thing to look at. After the first pet of a boot a start no longer
+waits. A failed start would be a TrustZone reset back to BB10.
 
 ## Settings that shorten a start
 

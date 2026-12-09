@@ -56,6 +56,15 @@ selftest=once
 min_left_export=455
 # --min-left-s given to the loader at launch (60..480). The loader's default is 420
 launch_min_left=420
+# Fork: start without waiting for the pet (0 or 1). Before waiting, the chooser exports at once: with the buffer still
+# holding the last pet the export is MATCH, after another TrustZone command it is VERIFIED-H when the H saved from an
+# earlier MATCH export (state/tzwdt.h) is equal; the loader then gets --accept-verified-h. A refused export of this
+# kind falls back to waiting for the pet. H was the same in every BB10 boot looked at (docs/boot-time.md)
+verified_h=1
+# seconds that must remain until the next pet for such an export (90..480): the flow to the switch takes about 30 s
+min_left_export_vh=150
+# --min-left-s given to the loader after such an export (60..480). The loader refuses less than 60 in a real run
+launch_min_left_vh=90
 # number of stock pets to wait for when the conditions are not met (1..3, 480 s each)
 tz_cycles=2
 # how many seconds before the launch the card read starts (1..10)

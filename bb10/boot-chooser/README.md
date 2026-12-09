@@ -40,7 +40,11 @@ and BB10 stays on.
    signature (with `storage=emmc`: the map of the image files, see below), battery level. Then the chooser. Staying on
    BB10 ends the flow.
 4. Android: the failure count is raised and synced first; then `handoff-loader info` and self-tests, the two preserved-memory
-   reservations, `handoff-loader --check handoff`, the wait for the TrustZone watchdog pet, `tzwdt-state export` (at the pet itself and again
+   reservations, `handoff-loader --check handoff`, (fork, `verified_h=1`) an export at once: `MATCH` while the buffer still holds the
+   last pet, or `VERIFIED-H` with the H saved from an earlier `MATCH` export (`state/tzwdt.h`, `tzwdt-state --verified-h`), taken when
+   at least `min_left_export_vh` seconds remain and then launched with `--min-left-s launch_min_left_vh` and, for `VERIFIED-H`,
+   `--accept-verified-h`; when that export is not possible, or the dry run or the loader refuses it, the flow goes on as before:
+   the wait for the TrustZone watchdog pet, `tzwdt-state export` (at the pet itself and again
    each second for a few seconds: the token check needs the buffer the pet shares with TrustZone before the next TrustZone
    command reuses it; [docs/boot-time.md](../../docs/boot-time.md)),
    `handoff-loader --dry handoff`, waking the screen, `watchdog -d 4`, reading the card, and (only when `armed=1`) `handoff-loader handoff`

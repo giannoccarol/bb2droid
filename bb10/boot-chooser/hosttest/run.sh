@@ -135,6 +135,7 @@ EOF
 #!/bin/sh
 S=/tmp/chooser-test/s
 echo "tzwdt-state $*" >> $S/calls
+[ "$1" = --verified-h ] && shift 2
 pop() { # print the first line of the plan file and remove it (the last line stays)
 	l=$(sed -n 1p "$1"); n=$(wc -l < "$1"); [ "$n" -gt 1 ] && sed -i 1d "$1"; echo "$l"
 }
@@ -146,7 +147,7 @@ status)
 	echo "TZWDT RESULT rc=0 WDT-ACTIVE token=$2" ;;
 export)
 	set -- "$2" $(pop $S/export_plan)
-	( umask 077; echo "counter=0x1" > "$1"; echo "h=00" >> "$1" )
+	( umask 077; echo "counter=0x1" > "$1"; echo "h=$(printf '%064d' 5)" >> "$1" )
 	echo "TZWDT export file=$1 counter=0xc6222fa8 H=0011223344556677 tokens=16 first=0xc6222fa9 last=0xc6222fb8 left_s=$2.050"
 	echo "TZWDT RESULT rc=0 EXPORTED token=$3" ;;
 esac
@@ -183,6 +184,8 @@ EOF
 	head -c 32 /dev/urandom | sha256sum | awk '{print $1}' > "$R/marker.key"
 	cat /w/settings.example > "$R/settings"
 	{ echo "auto=1"; echo "settle_s=0"; echo "ask_timeout=10"; echo "countdown=8"; echo "confirm_timeout=20"; echo "unlock_wait_s=60"; } >> "$R/settings"
+	# the tests written before the start without waiting keep the path through the pet; S70-S73 turn it on
+	echo "verified_h=0" >> "$R/settings"
 	echo "dname=$APPDN" > "$R/app"; echo "gid=950" >> "$R/app"
 	chmod 600 "$R/boot.bundle" "$R/marker.key" "$R/settings" "$R/app"
 	mk_sums
@@ -1408,6 +1411,62 @@ for SH in $SHELLS; do
 	check "rehearsal finished" "$T/out" "armed=0: rehearsal finished"
 	check "said why it went to status" "$T/out" "no export at the pet after 6 tries"
 	eqv "seven exports" 7 "$(grep -c 'tzwdt-state export' "$S/calls")"
+	teardown
+
+	fi
+	if want S70; then
+	echo "== $SH S70: verified_h=1, the buffer still holds the last pet: export at once, no wait, launch with --min-left-s 90; H saved"
+	setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	{ echo "armed=1"; echo "verified_h=1"; } >> "$R/settings"
+	echo "pass mmucycle1 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" > "$R/steps.log"
+	echo "pass mmucycle5 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" >> "$R/steps.log"
+	echo "300 MATCH" > "$S/export_plan"
+	run_boot $SH
+	check "early export" "$T/out" "export (early) rc=0 left_s=300 TZWDT RESULT rc=0 EXPORTED token=MATCH"
+	eqv "no status" 0 "$(grep -c 'tzwdt-state status' "$S/calls")"
+	eqv "no wait" 0 "$(grep -c 'for the next stock watchdog pet' "$T/out")"
+	check "launched with the short margin" "$S/calls" "^handoff-loader handoff .*--min-left-s 90$"
+	check_not "no verified-H option after a MATCH" "$S/calls" "accept-verified-h"
+	check "H saved" "$R/tzwdt.h" "^h=[0-9a-f]\{64\}$"
+	teardown
+	echo "== $SH S71: verified_h=1, another TrustZone command in the buffer and an H saved before: VERIFIED-H, the loader gets --accept-verified-h"
+	setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	{ echo "armed=1"; echo "verified_h=1"; } >> "$R/settings"
+	echo "pass mmucycle1 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" > "$R/steps.log"
+	echo "pass mmucycle5 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" >> "$R/steps.log"
+	printf 'h=%064d\n' 7 > "$R/tzwdt.h"; chmod 600 "$R/tzwdt.h"
+	echo "300 VERIFIED-H" > "$S/export_plan"
+	run_boot $SH
+	check "export with the saved H" "$S/calls" "^tzwdt-state --verified-h /tmp/chooser-test/addon/state/tzwdt.h export "
+	check "dry run with the option" "$S/calls" "^handoff-loader --dry handoff .*--min-left-s 0 --accept-verified-h$"
+	check "launch with the option" "$S/calls" "^handoff-loader handoff .*--min-left-s 90 --accept-verified-h$"
+	check "the saved H was not replaced by a VERIFIED-H export" "$R/tzwdt.h" "^h=0\{63\}7$"
+	teardown
+	echo "== $SH S72: verified_h=1, the next pet only 100 s away: the pet is waited for, launch with --min-left-s 420"
+	setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	{ echo "armed=1"; echo "verified_h=1"; } >> "$R/settings"
+	echo "pass mmucycle1 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" > "$R/steps.log"
+	echo "pass mmucycle5 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" >> "$R/steps.log"
+	{ echo "100 MATCH"; echo "478 MATCH"; } > "$S/export_plan"
+	echo "100 MATCH" > "$S/bide_plan"
+	run_boot $SH
+	check "said why it waits" "$T/out" "no export before the pet"
+	eqv "one wait" 1 "$(grep -c 'for the next stock watchdog pet' "$T/out")"
+	check "launch with the stock margin" "$S/calls" "^handoff-loader handoff .*--min-left-s 420$"
+	teardown
+	echo "== $SH S73: verified_h=1, VERIFIED-H refused by the dry run (REFUSED-TZ-BUFFER): back to the pet, no second early export"
+	setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	{ echo "armed=1"; echo "verified_h=1"; } >> "$R/settings"
+	echo "pass mmucycle1 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" > "$R/steps.log"
+	echo "pass mmucycle5 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" >> "$R/steps.log"
+	printf 'h=%064d\n' 7 > "$R/tzwdt.h"; chmod 600 "$R/tzwdt.h"
+	{ echo "300 VERIFIED-H"; echo "478 MATCH"; } > "$S/export_plan"
+	{ echo "3 REFUSED-TZ-BUFFER"; echo "0 HANDOFF-DRY-OK"; } > "$S/dry_plan"
+	echo "40 UNVERIFIED" > "$S/bide_plan"
+	run_boot $SH
+	check "the refusal was seen" "$T/out" "the dry run did not accept the TrustZone state"
+	eqv "one early export" 1 "$(grep -c 'export (early)' "$T/out")"
+	check "launch with the stock margin, without the option" "$S/calls" "^handoff-loader handoff .*--min-left-s 420$"
 	teardown
 
 	fi
