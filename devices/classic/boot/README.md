@@ -10,7 +10,7 @@ payload hands to the Linux kernel after the handoff. There are two:
 | File | What it is |
 |---|---|
 | `default.json` | The configuration the tools use unless told otherwise. No shell on the USB port |
-| `development.json` | The same with `androidboot.q20.usb=acm` added: Android offers a root shell on the USB port **without any authentication**. For a phone that is only used for development |
+| `development.json` | The same with `androidboot.q20.usb=acm-first` added: Android offers a root shell on the USB port **without any authentication**, as the first USB function, followed by what Android's USB setting chooses (file transfer, and adb once USB debugging is on). For a phone that is only used for development. Until 2026-12-09 it had `acm` (the serial shell alone, so no file transfer and no charging setting from Android's USB menu) |
 | `default-emmc.json`, `development-emmc.json` | Fork: the same two for the installation on the internal storage ([docs/emmc-install.md](../../../docs/emmc-install.md)): `q20_sd=off q20_emmc=rw` in place of `q20_sd=rw q20_sd_dma=on`, so the kernel registers the eMMC behind its write fence and not the card. For a boot bundle whose ramdisk carries `android/emmc-init` and the map |
 
 The two files differ in that one switch and in nothing else (and the eMMC pair from them only in the
