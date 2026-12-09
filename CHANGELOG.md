@@ -175,5 +175,10 @@ are in UTC.
   configuration fragment recorded a wrong tree state.
 - `bb10/loader/make-boot-bundle.sh` printed the command line cut short.
 - The serial watcher reopens a port that stops answering; `serial-cmd.sh` says why none came.
+- Codec2 software decoders take their linear buffers from shared memory (the BLOB allocator)
+  instead of ION: `debug.stagefright.c2-poolmask` in `vendor.prop`. On Android 11 with the same
+  kernel every decoder stopped at start because the 3.4 kernel's ION refused the buffers, so
+  no ringtone, notification sound or media was heard; 12L takes the same path. Not yet run on
+  a phone with 12L.
 
 [Unreleased]: https://github.com/meowingwhitey/bb2droid/commits/main
