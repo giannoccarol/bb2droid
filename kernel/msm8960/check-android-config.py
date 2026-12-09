@@ -176,7 +176,7 @@ REQUIRED = [
     (REC, 'sym', 'rndis_function_init', None, 'RNDIS'),
     (REC, 'cfg', 'Q20_USB', 'y', 'HS-USB device registration (board-q20-usb.c)'),
     (REC, 'cfg', 'Q20_STAY_AWAKE', 'y', 'blocks entry into suspend (board-q20-awake.c)'),
-    ('## WFI in the idle loop (fork patch 0146)'),
+    ('## WFI in the idle loop (fork patch 0131)'),
     (REQ, 'cfg', 'Q20_IDLE', 'y', 'WFI after the SPM check (board-q20-idle.c, patch 0092): q20_idle=wfi lowers the hlt counter only when '
                                   'the SPMs of both cores are off or start at clock gating and the L2 SPM is off; the default, spin, reads '
                                   'nothing. Run on a phone on 2026-12-09 (docs/performance-research.md)'),

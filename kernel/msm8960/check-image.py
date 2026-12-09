@@ -92,7 +92,7 @@ Test profile (--android --test, default target q20_android_test_defconfig)
     initramfs/test/busybox.source and initramfs/test/init
   - CONFIG_Q20_IDLE=y (patch 0092, board-q20-idle.c): its functions are roots of item 7, the SAW2 and TLMM
     addresses they hold are reviewed in item 8 (read only), and the hlt counter of the idle loop is changed
-    only by the reviewed functions (item 7d). Since fork patch 0146 q20_android_defconfig has it too, and the
+    only by the reviewed functions (item 7d). Since fork patch 0131 q20_android_defconfig has it too, and the
     release profile applies the same three checks
   - CONFIG_Q20_TORCH=y and CONFIG_Q20_GSBI8_I2C=y (patches 0117-0120, board-q20-gsbi8.c and board-q20-torch.c): their
     functions are roots of item 7, the GSBI8 clock and TLMM 36/37 accesses are reviewed in item 8, and items 7 and 8b
@@ -526,7 +526,7 @@ def check_config(cfg):
             extra.append(('SLIMBUS', 'n', 'SLIMbus is used by the test configuration only (CONFIG_Q20_AUDIO_PROBE)'))
             extra.append(('WCD9310_CODEC', 'n', 'the codec core driver is used by the test configuration only (CONFIG_Q20_AUDIO_PROBE)'))
         # Patch 0092: WFI in the idle loop after the SPM check (board-q20-idle.c). In both Android configurations since it
-        # was run on a phone (fork patch 0146); Q20_NO_WFI stays y in both (the idle loop spins unless q20_idle=wfi passes
+        # was run on a phone (fork patch 0131); Q20_NO_WFI stays y in both (the idle loop spins unless q20_idle=wfi passes
         # its check).
         extra.append(('Q20_IDLE', 'y', 'patch 0092: board-q20-idle.c. Default q20_idle=spin (nothing read). survey reads the SAW2 registers '
                                        'of CPU0, CPU1 and L2 and the TLMM registers of GPIO 104 and the direct-connect slots; wfi also lowers the hlt '
@@ -707,7 +707,7 @@ PRESENT_TEST_AIDS = ['q20_in_trace_show', 'q20_in_trace_open']
 # Test aid of the test configuration (fork, CONFIG_Q20_SUSPEND_TEST): the bounded test suspend of board-q20-sleep-test.c.
 PRESENT_TEST_SUSPEND = ['q20_slp_init', 'q20_slp_enter', 'q20_slp_wake']
 
-# Both Android configurations (patch 0092, CONFIG_Q20_IDLE; the release kernel since fork patch 0146): WFI in the idle
+# Both Android configurations (patch 0092, CONFIG_Q20_IDLE; the release kernel since fork patch 0131): WFI in the idle
 # loop after the SPM check.
 PRESENT_IDLE = ['q20_idle_setup', 'q20_idle_early', 'q20_idle_late', 'q20_idle_saw_base', 'q20_idle_read_saw', 'q20_idle_judge',
                 'q20_idle_set', 'q20_idle_wfi_off', 'q20_idle_timer_fn', 'q20_idle_proc_show', 'q20_idle_proc_write']
@@ -1057,9 +1057,9 @@ def check_vmlinux(elf, cfg):
             found = sorted(n for n in names if re.match(ABSENT_NO_AUDIO_PROBE, n))
             row('OK' if not found else 'FAIL', 'codec probe over SLIMbus (board-q20-audio.c, SLIMbus, wcd9xxx)',
                 'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
-            # WFI after the SPM check (board-q20-idle.c) is in the release kernel since fork patch 0146
+            # WFI after the SPM check (board-q20-idle.c) is in the release kernel since fork patch 0131
             for nm in PRESENT_IDLE:
-                row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else 'missing (CONFIG_Q20_IDLE, fork patch 0146)')
+                row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else 'missing (CONFIG_Q20_IDLE, fork patch 0131)')
             found = sorted(n for n in names if re.match(ABSENT_NO_TORCH, n))
             row('OK' if not found else 'FAIL', 'torch on GSBI8 (board-q20-gsbi8.c, board-q20-torch.c, patches 0117-0120)',
                 'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
@@ -1504,7 +1504,7 @@ HLT_CALLERS_OK = {
         'set_nohalt': 'debugfs file nohlt (mach-msm/nohlt.c): writing 0 lets the idle loop execute WFI without any check of the SPMs',
     },
 }
-# Both Android profiles (patch 0092, board-q20-idle.c; the release kernel since fork patch 0146): q20_idle_wfi_on() is
+# Both Android profiles (patch 0092, board-q20-idle.c; the release kernel since fork patch 0131): q20_idle_wfi_on() is
 # inlined into q20_idle_set().
 HLT_CALLERS_OK_IDLE = {
     'disable_hlt': {'q20_idle_wfi_off': 'patch 0092: echo spin, or a CPU that missed an IPI round; only after this file lowered it'},
@@ -2740,7 +2740,7 @@ def apply_camera_notes():
     IOMAP_OK_ANDROID.extend(CAMERA_IOMAP_OK)
 
 
-# Both Android profiles (patch 0092, CONFIG_Q20_IDLE; the release kernel since fork patch 0146): the proc file, the IPI
+# Both Android profiles (patch 0092, CONFIG_Q20_IDLE; the release kernel since fork patch 0131): the proc file, the IPI
 # round timer, the IPI handler and the GPIO sampler of
 # board-q20-idle.c are called through function pointers; they are made roots by name so that items 7 and 8 see what they reach.
 IDLE_ROOTS = r'|q20_idle_.*'
@@ -2762,7 +2762,7 @@ _IDLE_PC_WHY = (' [patch 0092: with q20_idle=wfi the idle path runs. board-q20-i
 
 
 def apply_idle_notes():
-    """Both Android profiles (the release kernel since fork patch 0146): roots and I/O map entries of board-q20-idle.c."""
+    """Both Android profiles (the release kernel since fork patch 0131): roots and I/O map entries of board-q20-idle.c."""
     global CG_ROOTS_ANDROID
     assert CG_ROOTS_ANDROID.pattern.endswith(')$')
     CG_ROOTS_ANDROID = re.compile(CG_ROOTS_ANDROID.pattern[:-2] + IDLE_ROOTS + ')$')

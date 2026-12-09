@@ -136,7 +136,7 @@ def kernel(folder, devmem=True, state=None, sha256=None, defconfig='q20_android_
         '# CONFIG_SECURITY_DMESG_RESTRICT is not set' if devmem else 'CONFIG_SECURITY_DMESG_RESTRICT=y',
         'CONFIG_DEVMEM=y' if devmem else '# CONFIG_DEVMEM is not set',
         'CONFIG_INITRAMFS_SOURCE="%s"' % ('/src/initramfs.list' if devmem else ''),
-        # WFI after the SPM check (q20_idle=): both Android configurations since fork patch 0146
+        # WFI after the SPM check (q20_idle=): both Android configurations since fork patch 0131
         'CONFIG_Q20_IDLE=y',
         # the other test aids development JSONs switch on (q20_audio=, q20_audio_amp=, q20_torch=, q20_cam=stack)
         'CONFIG_Q20_AUDIO_PROBE=y' if devmem else '# CONFIG_Q20_AUDIO_PROBE is not set',

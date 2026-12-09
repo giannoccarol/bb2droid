@@ -153,7 +153,7 @@ are in UTC.
 
 ### Changed
 
-- Fork, kernel 0146: WFI after the SPM check (`CONFIG_Q20_IDLE`, patch 0092) is built in the release
+- Fork, kernel 0131: WFI after the SPM check (`CONFIG_Q20_IDLE`, patch 0092) is built in the release
   kernel too, and `q20_idle=wfi` is on the release command lines (`default.json`,
   `default-emmc.json`) and the development eMMC one. Tried live on a phone: the cores idle in WFI
   instead of spinning at 1512 MHz, every IPI round answered, the SoC about 3 °C cooler. The image and
