@@ -49,7 +49,7 @@ the fork's launcher:
 | Path | Source |
 |---|---|
 | `kernel/sony/msm8x60` | `LineageOS/android_kernel_sony_msm8x60` at `e52cfeafb72d86941552af50afeb21407fb96778` (the base of `kernel/msm8960`), with upstream's patch `android/patches/kernel_sony_msm8x60-413b7c456f89-kbuild-create-build-dir.patch` |
-| `packages/apps/Mora10Launcher` | `giannoccarol/mora-10-launcher` at `7491a79aa960521cf84b29031d396f6060ef3df6`, the BB10-style default home, through the local manifest [`q20-apps.xml`](q20-apps.xml) |
+| `packages/apps/Mora10Launcher` | `giannoccarol/mora-10-launcher` at `6e4d39aaa61805388ea32f0a63bdf6b549d751e3`, the BB10-style default home, through the local manifest [`q20-apps.xml`](q20-apps.xml) |
 
 The official 18.1 projects (system/bpf, system/netd, art, frameworks/native,
 hardware/qcom-caf/msm8960, device/qcom/sepolicy-legacy) build for 3.4 kernels as they are: LineageOS
