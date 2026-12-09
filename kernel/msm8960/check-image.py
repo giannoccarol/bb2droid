@@ -2719,7 +2719,8 @@ AUDIO_IOMAP_OK = [
 
 # Test profile only (patches 0097-0098, CONFIG_Q20_CAMERA_PROBE): the camera and flash state as BB10 left it. Every access is
 # a readl_relaxed() through the static I/O map; the file has no writel and no msm_ssbi_write (its PMIC reads are msm_ssbi_read).
-_CAM_FN = r'^q20_cam_(show|show_pins|show_gcc|show_mmcc|show_rpm|show_pmic|proc_show|init)$'
+# The state check's functions are q20_camst_* (patch 0126); q20_cam_* belongs to the probe of patch 0121.
+_CAM_FN = r'^q20_camst_(show|show_pins|show_gcc|show_mmcc|show_rpm|show_pmic|proc_show|init)$'
 CAMERA_IOMAP_OK = [
     ('TLMM', _CAM_FN, 'test (patch 0097), only with q20_camera=state, read only: GPIO_CFG and GPIO_IN_OUT of TLMM 1, 3, 4, 5, 20, 21, 22, 25, '
                       '36, 37, 78 and 91 (camera resets, master clocks, camera switches, GSBI4 and GSBI8 I2C pins, flash line candidates)'),

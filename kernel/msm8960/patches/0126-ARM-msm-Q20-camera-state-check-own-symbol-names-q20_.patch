@@ -1,0 +1,377 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 11:52:21 +0100
+Subject: [PATCH 126/126] ARM: msm: Q20: camera state check: own symbol names
+ (q20_camst_)
+
+The read-only camera state check (board-q20-camera.c, q20_camera=state)
+and upstream's camera power and ID probe (board-q20-campower.c,
+q20_cam=on) both named their static functions and tables q20_cam_*.
+Six names were in both files (q20_cam_init, q20_cam_pins,
+q20_cam_proc_fops, q20_cam_proc_open, q20_cam_proc_show,
+q20_cam_setup), so check-image.py, which looks symbols up by name in
+System.map, read the state check's list of the pins it reads where it
+expected the probe's list of the pins it may write.
+
+The state check's symbols are q20_camst_* now; the probe keeps
+upstream's names.  The command line word q20_camera, /proc/q20_camera
+and what the code does are unchanged.
+---
+ arch/arm/mach-msm/board-q20-camera.c | 168 +++++++++++++--------------
+ 1 file changed, 84 insertions(+), 84 deletions(-)
+
+diff --git a/arch/arm/mach-msm/board-q20-camera.c b/arch/arm/mach-msm/board-q20-camera.c
+index 6bf8bc94..1f6baf5d 100644
+--- a/arch/arm/mach-msm/board-q20-camera.c
++++ b/arch/arm/mach-msm/board-q20-camera.c
+@@ -105,7 +105,7 @@
+ static const struct {
+ 	u8 gpio;
+ 	const char *what;
+-} q20_cam_pins[] = {
++} q20_camst_pins[] = {
+ 	{ 1, "front camera reset, active low [#43]" },
+ 	{ 3, "flash strobe FLASHEN [assumed]" },
+ 	{ 4, "rear camera MCLK, CAMCLK1 in function 1 [#43]" },
+@@ -124,7 +124,7 @@ static const struct {
+ static const struct {
+ 	const char *name;
+ 	u16 cc, md, ns;
+-} q20_cam_rcg[] = {
++} q20_camst_rcg[] = {
+ 	{ "CAMCLK0", 0x0140, 0x0144, 0x0148 },
+ 	{ "CAMCLK1", 0x0154, 0x0158, 0x015C },
+ 	{ "CAMCLK2", 0x0220, 0x0224, 0x0228 },
+@@ -139,7 +139,7 @@ static const struct {
+ 	const char *name;
+ 	u16 reg;
+ 	u8 bit;
+-} q20_cam_halt[] = {
++} q20_camst_halt[] = {
+ 	{ "cam0", Q20_CAM_VEC_I, 15 }, { "cam1", Q20_CAM_VEC_I, 16 },
+ 	{ "cam2", Q20_CAM_VEC_I, 31 },
+ 	{ "csi0", Q20_CAM_VEC_B, 13 }, { "csi1", Q20_CAM_VEC_B, 14 },
+@@ -157,7 +157,7 @@ static const struct {
+ 	u16 ctl;
+ 	bool nldo;
+ 	const char *role;
+-} q20_cam_ldo[] = {
++} q20_camst_ldo[] = {
+ 	{ "L11", 153, 0x0C2, false, "reference board cam_vana, assumed unused here" },
+ 	{ "L12", 155, 0x0C4, true, "rear sensor core 1.25 V [#43]" },
+ 	{ "L16", 163, 0x0CC, false, "camera analogue 2.825 V, both sensors [#43]" },
+@@ -169,14 +169,14 @@ static const struct {
+ 	u8 id;
+ 	u16 ctl;
+ 	const char *role;
+-} q20_cam_lvs[] = {
++} q20_camst_lvs[] = {
+ 	{ "LVS4", 198, 0x066, "1.8 V of the flash driver and NFC [#43]" },
+ 	{ "LVS5", 199, 0x068, "reference board cam_vio, assumed unused here" },
+ };
+ 
+ /* ---- output: the kernel log at boot, or /proc/q20_camera ---------------------- */
+ 
+-static __printf(2, 3) void q20_cam_out(struct seq_file *m, const char *fmt, ...)
++static __printf(2, 3) void q20_camst_out(struct seq_file *m, const char *fmt, ...)
+ {
+ 	char line[384];
+ 	va_list ap;
+@@ -191,7 +191,7 @@ static __printf(2, 3) void q20_cam_out(struct seq_file *m, const char *fmt, ...)
+ }
+ 
+ /* Rate in kHz of a CAMCLK/CSI style clock from its CC, MD and NS words; 0: not known. */
+-static unsigned long q20_cam_rcg_khz(u32 cc, u32 md, u32 ns)
++static unsigned long q20_camst_rcg_khz(u32 cc, u32 md, u32 ns)
+ {
+ 	unsigned long src, m, n;
+ 
+@@ -209,23 +209,23 @@ static unsigned long q20_cam_rcg_khz(u32 cc, u32 md, u32 ns)
+ 	return n ? src * m / n : 0;
+ }
+ 
+-static void q20_cam_show_pins(struct seq_file *m)
++static void q20_camst_show_pins(struct seq_file *m)
+ {
+ 	u32 cfg, io;
+ 	int i;
+ 
+-	for (i = 0; i < ARRAY_SIZE(q20_cam_pins); i++) {
+-		cfg = readl_relaxed(Q20_CAM_TLMM_CFG(q20_cam_pins[i].gpio));
+-		io = readl_relaxed(Q20_CAM_TLMM_INOUT(q20_cam_pins[i].gpio));
++	for (i = 0; i < ARRAY_SIZE(q20_camst_pins); i++) {
++		cfg = readl_relaxed(Q20_CAM_TLMM_CFG(q20_camst_pins[i].gpio));
++		io = readl_relaxed(Q20_CAM_TLMM_INOUT(q20_camst_pins[i].gpio));
+ 		/* GPIO_CFG b1:0 pull, b5:2 function, b8:6 drive, b9 output enable; GPIO_IN_OUT b0 in, b1 out */
+-		q20_cam_out(m, "TLMM %d cfg 0x%03x: function %u, pull %u, %u mA, output enable %u; in %u out %u (%s)",
+-			    q20_cam_pins[i].gpio, cfg, (cfg >> 2) & 0xF, cfg & 3,
++		q20_camst_out(m, "TLMM %d cfg 0x%03x: function %u, pull %u, %u mA, output enable %u; in %u out %u (%s)",
++			    q20_camst_pins[i].gpio, cfg, (cfg >> 2) & 0xF, cfg & 3,
+ 			    (((cfg >> 6) & 7) + 1) * 2, !!(cfg & BIT(9)), io & 1, !!(io & 2),
+-			    q20_cam_pins[i].what);
++			    q20_camst_pins[i].what);
+ 	}
+ }
+ 
+-static void q20_cam_show_gcc(struct seq_file *m)
++static void q20_camst_show_gcc(struct seq_file *m)
+ {
+ 	u32 b = readl_relaxed(Q20_CAM_GCC(Q20_CAM_HALT_CFPB_B));
+ 	u32 ena = readl_relaxed(Q20_CAM_GCC(Q20_CAM_PLL_ENA_SC0));
+@@ -242,15 +242,15 @@ static void q20_cam_show_gcc(struct seq_file *m)
+ 		p_halt = !!(b & BIT(i ? 11 : 27));
+ 		qup_halt = !!(b & BIT(i ? 8 : 24));
+ 		/* HCLK b4 branch, b6 hardware gating; QUP NS b9 branch, b11 root, b8 M/N, b2:0 source (0 PXO, 3 PLL8) */
+-		q20_cam_out(m, "GSBI%u bus clock HCLK_CTL 0x%08x (branch %u, halted %u); QUP MD 0x%08x NS 0x%08x (branch %u root %u mnd %u source %u, halted %u); RESET 0x%08x",
++		q20_camst_out(m, "GSBI%u bus clock HCLK_CTL 0x%08x (branch %u, halted %u); QUP MD 0x%08x NS 0x%08x (branch %u root %u mnd %u source %u, halted %u); RESET 0x%08x",
+ 			    gsbi[i], hclk, !!(hclk & BIT(4)), p_halt, md, ns, !!(ns & BIT(9)),
+ 			    !!(ns & BIT(11)), !!(ns & BIT(8)), ns & 7, qup_halt, rst);
+ 	}
+-	q20_cam_out(m, "PLL8: apps vote BB_PLL_ENA_SC0 0x%08x (b8 %u), status 0x%08x (active %u)",
++	q20_camst_out(m, "PLL8: apps vote BB_PLL_ENA_SC0 0x%08x (b8 %u), status 0x%08x (active %u)",
+ 		    ena, !!(ena & BIT(8)), st, !!(st & BIT(16)));
+ }
+ 
+-static void q20_cam_show_mmcc(struct seq_file *m)
++static void q20_camst_show_mmcc(struct seq_file *m)
+ {
+ 	u32 ahb = readl_relaxed(Q20_CAM_MM(Q20_CAM_AHB_EN));
+ 	u32 maxi = readl_relaxed(Q20_CAM_MM(Q20_CAM_MAXI_EN));
+@@ -260,26 +260,26 @@ static void q20_cam_show_mmcc(struct seq_file *m)
+ 	char line[320];
+ 	int i, len = 0;
+ 
+-	q20_cam_out(m, "gates: AHB_EN 0x%08x (csi_p %u vfe_p %u smmu_p %u), MAXI_EN 0x%08x (vfe_axi %u), MISC_CC 0x%08x (csi_pix %u csi_rdi %u)",
++	q20_camst_out(m, "gates: AHB_EN 0x%08x (csi_p %u vfe_p %u smmu_p %u), MAXI_EN 0x%08x (vfe_axi %u), MISC_CC 0x%08x (csi_pix %u csi_rdi %u)",
+ 		    ahb, !!(ahb & BIT(7)), !!(ahb & BIT(13)), !!(ahb & BIT(15)),
+ 		    maxi, !!(maxi & BIT(18)), misc, !!(misc & BIT(26)), !!(misc & BIT(13)));
+-	for (i = 0; i < ARRAY_SIZE(q20_cam_rcg); i++) {
+-		cc = readl_relaxed(Q20_CAM_MM(q20_cam_rcg[i].cc));
+-		md = readl_relaxed(Q20_CAM_MM(q20_cam_rcg[i].md));
+-		ns = readl_relaxed(Q20_CAM_MM(q20_cam_rcg[i].ns));
++	for (i = 0; i < ARRAY_SIZE(q20_camst_rcg); i++) {
++		cc = readl_relaxed(Q20_CAM_MM(q20_camst_rcg[i].cc));
++		md = readl_relaxed(Q20_CAM_MM(q20_camst_rcg[i].md));
++		ns = readl_relaxed(Q20_CAM_MM(q20_camst_rcg[i].ns));
+ 		/* CC b0 branch (CSI PHY b8, CSIPHY timers 1 b9, 2 b11), b2 root, b5 M/N */
+-		q20_cam_out(m, "%s CC 0x%08x MD 0x%08x NS 0x%08x: branch %u root %u mnd %u, source %u, %lu kHz if on",
+-			    q20_cam_rcg[i].name, cc, md, ns, cc & 1, !!(cc & BIT(2)),
+-			    !!(cc & BIT(5)), ns & 7, q20_cam_rcg_khz(cc, md, ns));
++		q20_camst_out(m, "%s CC 0x%08x MD 0x%08x NS 0x%08x: branch %u root %u mnd %u, source %u, %lu kHz if on",
++			    q20_camst_rcg[i].name, cc, md, ns, cc & 1, !!(cc & BIT(2)),
++			    !!(cc & BIT(5)), ns & 7, q20_camst_rcg_khz(cc, md, ns));
+ 	}
+ 	cc = readl_relaxed(Q20_CAM_MM(0x0104));
+ 	md = readl_relaxed(Q20_CAM_MM(0x0108));
+ 	ns = readl_relaxed(Q20_CAM_MM(0x010C));
+-	q20_cam_out(m, "VFE CC 0x%08x MD 0x%08x NS 0x%08x: branch %u root %u csi_vfe %u",
++	q20_camst_out(m, "VFE CC 0x%08x MD 0x%08x NS 0x%08x: branch %u root %u csi_vfe %u",
+ 		    cc, md, ns, cc & 1, !!(cc & BIT(2)), !!(cc & BIT(12)));
+-	q20_cam_out(m, "VFE footswitch VFE_GFS_CTL 0x%08x: enable %u clamp %u retention %u",
++	q20_camst_out(m, "VFE footswitch VFE_GFS_CTL 0x%08x: enable %u clamp %u retention %u",
+ 		    gfs, !!(gfs & BIT(8)), !!(gfs & BIT(5)), !!(gfs & BIT(9)));
+-	q20_cam_out(m, "resets SW_RESET_CORE 0x%08x AHB 0x%08x AXI 0x%08x; halt vectors B 0x%08x E 0x%08x F 0x%08x I 0x%08x",
++	q20_camst_out(m, "resets SW_RESET_CORE 0x%08x AHB 0x%08x AXI 0x%08x; halt vectors B 0x%08x E 0x%08x F 0x%08x I 0x%08x",
+ 		    readl_relaxed(Q20_CAM_MM(Q20_CAM_SW_RESET_CORE)),
+ 		    readl_relaxed(Q20_CAM_MM(Q20_CAM_SW_RESET_AHB)),
+ 		    readl_relaxed(Q20_CAM_MM(Q20_CAM_SW_RESET_AXI)),
+@@ -288,39 +288,39 @@ static void q20_cam_show_mmcc(struct seq_file *m)
+ 		    readl_relaxed(Q20_CAM_MM(Q20_CAM_VEC_F)),
+ 		    readl_relaxed(Q20_CAM_MM(Q20_CAM_VEC_I)));
+ 	line[0] = 0;
+-	for (i = 0; i < ARRAY_SIZE(q20_cam_halt); i++) {
+-		v = readl_relaxed(Q20_CAM_MM(q20_cam_halt[i].reg));
++	for (i = 0; i < ARRAY_SIZE(q20_camst_halt); i++) {
++		v = readl_relaxed(Q20_CAM_MM(q20_camst_halt[i].reg));
+ 		len += scnprintf(line + len, sizeof(line) - len, " %s %u",
+-				 q20_cam_halt[i].name, !!(v & BIT(q20_cam_halt[i].bit)));
++				 q20_camst_halt[i].name, !!(v & BIT(q20_camst_halt[i].bit)));
+ 	}
+-	q20_cam_out(m, "halted (1 = stopped):%s", line);
++	q20_camst_out(m, "halted (1 = stopped):%s", line);
+ }
+ 
+-static void q20_cam_show_rpm(struct seq_file *m)
++static void q20_camst_show_rpm(struct seq_file *m)
+ {
+ 	u32 r0, r1, a0, a1;
+ 	int i;
+ 
+-	for (i = 0; i < ARRAY_SIZE(q20_cam_ldo); i++) {
+-		r0 = readl_relaxed(Q20_CAM_RPM_REQ(q20_cam_ldo[i].id));
+-		r1 = readl_relaxed(Q20_CAM_RPM_REQ(q20_cam_ldo[i].id + 1));
+-		a0 = readl_relaxed(Q20_CAM_RPM_ACK(q20_cam_ldo[i].id));
+-		a1 = readl_relaxed(Q20_CAM_RPM_ACK(q20_cam_ldo[i].id + 1));
++	for (i = 0; i < ARRAY_SIZE(q20_camst_ldo); i++) {
++		r0 = readl_relaxed(Q20_CAM_RPM_REQ(q20_camst_ldo[i].id));
++		r1 = readl_relaxed(Q20_CAM_RPM_REQ(q20_camst_ldo[i].id + 1));
++		a0 = readl_relaxed(Q20_CAM_RPM_ACK(q20_camst_ldo[i].id));
++		a1 = readl_relaxed(Q20_CAM_RPM_ACK(q20_camst_ldo[i].id + 1));
+ 		/* word 0 b22:0 uV, b23 pd, b27:24 pc, b31:28 pf; word 1 b9:0 ip, b19:10 ia, b22:20 fm */
+-		q20_cam_out(m, "rpm %s request 0x%08x 0x%08x (%u uV, pc 0x%x, pf 0x%x, ip %u mA, fm %u), ack 0x%08x 0x%08x (%u uV)",
+-			    q20_cam_ldo[i].name, r0, r1, r0 & 0x7FFFFF, (r0 >> 24) & 0xF,
++		q20_camst_out(m, "rpm %s request 0x%08x 0x%08x (%u uV, pc 0x%x, pf 0x%x, ip %u mA, fm %u), ack 0x%08x 0x%08x (%u uV)",
++			    q20_camst_ldo[i].name, r0, r1, r0 & 0x7FFFFF, (r0 >> 24) & 0xF,
+ 			    r0 >> 28, r1 & 0x3FF, (r1 >> 20) & 7, a0, a1, a0 & 0x7FFFFF);
+ 	}
+-	for (i = 0; i < ARRAY_SIZE(q20_cam_lvs); i++) {
+-		r0 = readl_relaxed(Q20_CAM_RPM_REQ(q20_cam_lvs[i].id));
+-		a0 = readl_relaxed(Q20_CAM_RPM_ACK(q20_cam_lvs[i].id));
++	for (i = 0; i < ARRAY_SIZE(q20_camst_lvs); i++) {
++		r0 = readl_relaxed(Q20_CAM_RPM_REQ(q20_camst_lvs[i].id));
++		a0 = readl_relaxed(Q20_CAM_RPM_ACK(q20_camst_lvs[i].id));
+ 		/* b0 enable, b1 pd, b5:2 pc, b9:6 pf, b11:10 hpm */
+-		q20_cam_out(m, "rpm %s request 0x%08x (enable %u, pc 0x%x), ack 0x%08x (enable %u)",
+-			    q20_cam_lvs[i].name, r0, r0 & 1, (r0 >> 2) & 0xF, a0, a0 & 1);
++		q20_camst_out(m, "rpm %s request 0x%08x (enable %u, pc 0x%x), ack 0x%08x (enable %u)",
++			    q20_camst_lvs[i].name, r0, r0 & 1, (r0 >> 2) & 0xF, a0, a0 & 1);
+ 	}
+ }
+ 
+-static void q20_cam_show_pmic(struct seq_file *m)
++static void q20_camst_show_pmic(struct seq_file *m)
+ {
+ 	struct device *d = q20_rails_ssbi_get();
+ 	u8 model = 0, v, f0 = 0, f1 = 0;
+@@ -328,101 +328,101 @@ static void q20_cam_show_pmic(struct seq_file *m)
+ 	int i, rc;
+ 
+ 	if (!d) {
+-		q20_cam_out(m, "pmic: no SSBI bus (q20_tft=none?): not read");
++		q20_camst_out(m, "pmic: no SSBI bus (q20_tft=none?): not read");
+ 		return;
+ 	}
+ 	rc = msm_ssbi_read(d, Q20_PM_MODEL, &model, 1);
+ 	if (rc || model != Q20_PM_MODEL_PM8922) {
+-		q20_cam_out(m, "pmic: model read %d, 0x%02x (0x0a = PM8922): the rest is not read", rc, model);
++		q20_camst_out(m, "pmic: model read %d, 0x%02x (0x0a = PM8922): the rest is not read", rc, model);
+ 		goto out;
+ 	}
+-	for (i = 0; i < ARRAY_SIZE(q20_cam_ldo); i++) {
++	for (i = 0; i < ARRAY_SIZE(q20_camst_ldo); i++) {
+ 		v = 0;
+-		rc = msm_ssbi_read(d, q20_cam_ldo[i].ctl, &v, 1);
++		rc = msm_ssbi_read(d, q20_camst_ldo[i].ctl, &v, 1);
+ 		/* LDO control: b7 enable, b6 pull down, b5 low-power mode, b4:0 vprog */
+-		uv = q20_cam_ldo[i].nldo ? 750000 + (v & 0x1F) * 25000 : 1500000 + (v & 0x1F) * 50000;
+-		q20_cam_out(m, "pmic %s 0x%03x = 0x%02x (rc %d): enable %u, pull down %u, low power %u, vprog %u = %u or %u uV in the normal range (%s)",
+-			    q20_cam_ldo[i].name, q20_cam_ldo[i].ctl, v, rc, !!(v & 0x80),
++		uv = q20_camst_ldo[i].nldo ? 750000 + (v & 0x1F) * 25000 : 1500000 + (v & 0x1F) * 50000;
++		q20_camst_out(m, "pmic %s 0x%03x = 0x%02x (rc %d): enable %u, pull down %u, low power %u, vprog %u = %u or %u uV in the normal range (%s)",
++			    q20_camst_ldo[i].name, q20_camst_ldo[i].ctl, v, rc, !!(v & 0x80),
+ 			    !!(v & 0x40), !!(v & 0x20), v & 0x1F, uv,
+-			    uv + (q20_cam_ldo[i].nldo ? 12500 : 25000), q20_cam_ldo[i].role);
++			    uv + (q20_camst_ldo[i].nldo ? 12500 : 25000), q20_camst_ldo[i].role);
+ 	}
+-	for (i = 0; i < ARRAY_SIZE(q20_cam_lvs); i++) {
++	for (i = 0; i < ARRAY_SIZE(q20_camst_lvs); i++) {
+ 		v = 0;
+-		rc = msm_ssbi_read(d, q20_cam_lvs[i].ctl, &v, 1);
++		rc = msm_ssbi_read(d, q20_camst_lvs[i].ctl, &v, 1);
+ 		/* switch control: b7 enable, b6 pull down (inverted), b5:4 mode, b3:0 pin control */
+-		q20_cam_out(m, "pmic %s 0x%03x = 0x%02x (rc %d): enable %u, pin control 0x%x (%s)",
+-			    q20_cam_lvs[i].name, q20_cam_lvs[i].ctl, v, rc, !!(v & 0x80), v & 0xF,
+-			    q20_cam_lvs[i].role);
++		q20_camst_out(m, "pmic %s 0x%03x = 0x%02x (rc %d): enable %u, pin control 0x%x (%s)",
++			    q20_camst_lvs[i].name, q20_camst_lvs[i].ctl, v, rc, !!(v & 0x80), v & 0xF,
++			    q20_camst_lvs[i].role);
+ 	}
+ 	rc = msm_ssbi_read(d, Q20_CAM_PM_FLASH_DRV0, &f0, 1);
+ 	if (!rc)
+ 		rc = msm_ssbi_read(d, Q20_CAM_PM_FLASH_DRV1, &f1, 1);
+ 	/* b7:4 level at 20 mA a step, b3:0 control (0 manual) */
+-	q20_cam_out(m, "pmic FLASH_DRV0 0x%02x (%u mA), FLASH_DRV1 0x%02x (%u mA) (rc %d): the PMIC's current sinks, not the flash path BB10 uses [#43]",
++	q20_camst_out(m, "pmic FLASH_DRV0 0x%02x (%u mA), FLASH_DRV1 0x%02x (%u mA) (rc %d): the PMIC's current sinks, not the flash path BB10 uses [#43]",
+ 		    f0, (f0 >> 4) * 20, f1, (f1 >> 4) * 20, rc);
+ out:
+ 	put_device(d);
+ }
+ 
+-static void q20_cam_show(struct seq_file *m)
++static void q20_camst_show(struct seq_file *m)
+ {
+-	q20_cam_out(m, "state (read only; nothing is written)");
+-	q20_cam_show_pins(m);
+-	q20_cam_show_gcc(m);
+-	q20_cam_show_mmcc(m);
+-	q20_cam_show_rpm(m);
+-	q20_cam_show_pmic(m);
++	q20_camst_out(m, "state (read only; nothing is written)");
++	q20_camst_show_pins(m);
++	q20_camst_show_gcc(m);
++	q20_camst_show_mmcc(m);
++	q20_camst_show_rpm(m);
++	q20_camst_show_pmic(m);
+ }
+ 
+ /* ---- command line, /proc, initcall ------------------------------------------ */
+ 
+-static bool q20_cam_on;
++static bool q20_camst_on;
+ 
+-static int __init q20_cam_setup(char *p)
++static int __init q20_camst_setup(char *p)
+ {
+ 	if (!p)
+ 		return -EINVAL;
+ 	if (!strcmp(p, "state"))
+-		q20_cam_on = true;
++		q20_camst_on = true;
+ 	else if (!strcmp(p, "off"))
+-		q20_cam_on = false;
++		q20_camst_on = false;
+ 	else
+ 		pr_warn("q20_camera=%s ignored: off or state\n", p);
+ 	return 0;
+ }
+-early_param("q20_camera", q20_cam_setup);
++early_param("q20_camera", q20_camst_setup);
+ 
+-static int q20_cam_proc_show(struct seq_file *m, void *v)
++static int q20_camst_proc_show(struct seq_file *m, void *v)
+ {
+-	q20_cam_show(m);
++	q20_camst_show(m);
+ 	return 0;
+ }
+ 
+-static int q20_cam_proc_open(struct inode *inode, struct file *file)
++static int q20_camst_proc_open(struct inode *inode, struct file *file)
+ {
+-	return single_open(file, q20_cam_proc_show, NULL);
++	return single_open(file, q20_camst_proc_show, NULL);
+ }
+ 
+-static const struct file_operations q20_cam_proc_fops = {
++static const struct file_operations q20_camst_proc_fops = {
+ 	.owner = THIS_MODULE,
+-	.open = q20_cam_proc_open,
++	.open = q20_camst_proc_open,
+ 	.read = seq_read,
+ 	.llseek = seq_lseek,
+ 	.release = single_release,
+ };
+ 
+ /* late_initcall: after the SSBI bus of board-q20-tft.c. */
+-static int __init q20_cam_init(void)
++static int __init q20_camst_init(void)
+ {
+ 	if (!machine_is_bb_classic())
+ 		return 0;
+-	if (!q20_cam_on) {
++	if (!q20_camst_on) {
+ 		pr_info("off (q20_camera=state to read what BB10 left)\n");
+ 		return 0;
+ 	}
+-	q20_cam_show(NULL);
+-	if (!proc_create("q20_camera", S_IRUSR, NULL, &q20_cam_proc_fops))
++	q20_camst_show(NULL);
++	if (!proc_create("q20_camera", S_IRUSR, NULL, &q20_camst_proc_fops))
+ 		pr_err("no /proc/q20_camera\n");
+ 	return 0;
+ }
+-late_initcall(q20_cam_init);
++late_initcall(q20_camst_init);
+-- 
+2.56.1
+
