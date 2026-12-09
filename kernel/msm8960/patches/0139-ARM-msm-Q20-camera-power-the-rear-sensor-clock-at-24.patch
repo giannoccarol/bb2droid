@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 15:40:31 +0100
+Subject: [PATCH 139/139] ARM: msm: Q20: camera power: the rear sensor clock at
+ 24 MHz for the driver
+
+Motorola's OV8835 register tables are written for a 24 MHz input clock;
+BB10 runs the sensor at 16 MHz. During the camera driver's hold
+(q20_cam=stack, q20_campower_hold()) the power-up writes clock-8960.c's
+24 MHz words to CAMCLK1's MD and NS while the branch is still off, after
+checking as before that BB10's 16 MHz words are there, and the power-down
+writes BB10's words back after the branch stopped. The probe of
+q20_cam=on keeps BB10's 16 MHz and writes neither register.
+---
+ arch/arm/mach-msm/board-q20-campower.c | 35 ++++++++++++++++++++++----
+ 1 file changed, 30 insertions(+), 5 deletions(-)
+
+diff --git a/arch/arm/mach-msm/board-q20-campower.c b/arch/arm/mach-msm/board-q20-campower.c
+index 50ac5d3d..3e4b889f 100644
+--- a/arch/arm/mach-msm/board-q20-campower.c
++++ b/arch/arm/mach-msm/board-q20-campower.c
+@@ -94,8 +94,10 @@
+  *     index into q20_cam_pins[].  TLMM 2 (headset chip reset), 3 (flash
+  *     strobe) and 91 are never accessed;
+  *   - MMCC: CAMCLK0_CC or CAMCLK1_CC bits 5, 2 and 0 (M/N, root, branch),
+- *     set in that order and cleared in the reverse order; MD and NS are
+- *     never written (they must hold BB10's 16 MHz values);
++ *     set in that order and cleared in the reverse order; MD and NS must
++ *     hold BB10's 16 MHz values first.  For the camera driver's hold alone
++ *     (q20_cam=stack) MD/NS get 24 MHz while the branch is off, and BB10's
++ *     values back after it stopped;
+  *   - RPM: the request words of L12_0/1 or L16_0/1 (only the words of
+  *     q20_cam_rails[]: BB10's open and closed words), REQ_SEL_0..2 (the
+  *     selector of that one regulator), REQ_CTX_0 = 1 (active set), APCS IPC
+@@ -112,7 +114,7 @@
+  *   - GSBI4: the QUP clock's enable bits and MD/NS rate fields with the
+  *     values they hold (i2c-qup), HCLK_CTL bit 4 (briefly at boot, then by
+  *     i2c-qup), the QUP block's own registers.
+- * Never written: CAMCLK MD/NS, CSI, VFE, any footswitch, a PMIC register
++ * Never written: CAMCLK MD/NS (but for the hold above), CSI, VFE, any footswitch, a PMIC register
+  * (SSBI is read only: the model, 0x0C4 and 0x0CC), any other RPM resource,
+  * GSBI4_CTRL, PLL votes.  No CSI receiver, VFE or V4L2 device is set up.
+  *
+@@ -206,6 +208,13 @@
+ #define Q20_CAM_CC_MODE		0x80		/* dual edge M/N, as CC(6, n) */
+ #define Q20_CAM_MCLK_MD		0x000001F9	/* M 1, N 6 */
+ #define Q20_CAM_MCLK_NS		0xFA00C002	/* PLL8 / 4, M/N: 16 MHz */
++/*
++ * For the camera driver of q20_cam=stack only (q20_campower_hold()): 24 MHz, clock-8960.c's
++ * F_CAM(24000000, pll8, 4, 1, 4), the rate Motorola's OV8835 register tables are written for.
++ * Written while the branch is off, before it runs; BB10's 16 MHz words go back after it stops.
++ */
++#define Q20_CAM_MCLK24_MD	0x000001FB	/* M 1, N 4 */
++#define Q20_CAM_MCLK24_NS	0xFC00C002	/* PLL8 / 4, M/N: 24 MHz */
+ 
+ /* RPM message RAM (msm8960_rpm_data, rpm-8960.h) and the IPC register */
+ #define Q20_CAM_RPM(off)	(MSM_RPM_BASE + (off))
+@@ -435,6 +444,7 @@ static struct {
+ 	bool rst_driven[Q20_CAM_NCAMS];
+ 	bool rst_high[Q20_CAM_NCAMS];
+ 	bool mclk_on[Q20_CAM_NCAMS];
++	bool mclk_24[Q20_CAM_NCAMS];	/* 24 MHz words written (camera driver's hold) */
+ 	bool rail_asked[Q20_CAM_NRAILS];
+ 	bool found_saved;
+ 	u32 found_cfg[Q20_CAM_NPINS];
+@@ -873,13 +883,21 @@ static int q20_cam_act(const struct q20_cam_step *s)
+ 		rc = q20_cam_pin_cfg(q20_cam_mclk_pin[cam], q20_cam_pins[q20_cam_mclk_pin[cam]].cfg_on);
+ 		if (rc)
+ 			break;
++		if (q20_cam_held == cam) {
++			writel_relaxed(Q20_CAM_MCLK24_NS | BIT(7), Q20_CAM_MM(q20_cam_mclk[cam].ns));
++			writel_relaxed(Q20_CAM_MCLK24_MD, Q20_CAM_MM(q20_cam_mclk[cam].md));
++			writel_relaxed(Q20_CAM_MCLK24_NS, Q20_CAM_MM(q20_cam_mclk[cam].ns));
++			mb();
++			q20_cam_pw.mclk_24[cam] = true;
++		}
+ 		q20_cam_pw.mclk_on[cam] = true;
+ 		q20_cam_mclk_switch(cam, true);
+ 		udelay(10);
+-		q20_cam_note("mclk-on %s: TLMM %u cfg 0x%x, CC 0x%x (16 MHz), halt bit %u = %u",
++		q20_cam_note("mclk-on %s: TLMM %u cfg 0x%x, CC 0x%x (%s), halt bit %u = %u",
+ 			     q20_cam_mclk[cam].name, q20_cam_pins[q20_cam_mclk_pin[cam]].pin,
+ 			     q20_cam_pin_cfg_rd(q20_cam_mclk_pin[cam]),
+-			     readl_relaxed(Q20_CAM_MM(q20_cam_mclk[cam].cc)), q20_cam_mclk[cam].halt,
++			     readl_relaxed(Q20_CAM_MM(q20_cam_mclk[cam].cc)),
++			     q20_cam_pw.mclk_24[cam] ? "24 MHz" : "16 MHz", q20_cam_mclk[cam].halt,
+ 			     !!(readl_relaxed(Q20_CAM_MM(Q20_CAM_DBG_BUS_VEC_I)) &
+ 				BIT(q20_cam_mclk[cam].halt)));
+ 		break;
+@@ -898,6 +916,13 @@ static int q20_cam_act(const struct q20_cam_step *s)
+ 			if (!q20_cam_pw.mclk_on[i])
+ 				continue;
+ 			q20_cam_mclk_switch(i, false);
++			if (q20_cam_pw.mclk_24[i]) {
++				writel_relaxed(Q20_CAM_MCLK_NS | BIT(7), Q20_CAM_MM(q20_cam_mclk[i].ns));
++				writel_relaxed(Q20_CAM_MCLK_MD, Q20_CAM_MM(q20_cam_mclk[i].md));
++				writel_relaxed(Q20_CAM_MCLK_NS, Q20_CAM_MM(q20_cam_mclk[i].ns));
++				mb();
++				q20_cam_pw.mclk_24[i] = false;
++			}
+ 			rc |= q20_cam_pin_cfg(q20_cam_mclk_pin[i], q20_cam_pw.found_cfg[q20_cam_mclk_pin[i]]);
+ 			q20_cam_pw.mclk_on[i] = false;
+ 			q20_cam_note("mclk-off %s: CC 0x%x, TLMM %u cfg 0x%x", q20_cam_mclk[i].name,
+-- 
+2.56.1
+

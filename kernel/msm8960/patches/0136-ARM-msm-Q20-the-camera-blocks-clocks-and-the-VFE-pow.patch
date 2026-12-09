@@ -1,0 +1,644 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 15:40:31 +0100
+Subject: [PATCH 136/139] ARM: msm: Q20: the camera blocks' clocks and the VFE
+ power domain
+
+board-q20-camclk.c, built with CONFIG_Q20_CAMERA_STACK and active only
+with q20_cam=stack. The fork has no clock table, so the camera drivers'
+clk_get() calls find clock objects of this file, registered with clkdev
+under clock-8960.c's names and devices: csi_src_clk, csi_clk,
+csi_phy_clk and csi_pclk for msm_csid.0, the CSI PHY timer clocks for
+msm_csiphy.0, csi_pix_clk and csi_rdi_clk for msm_ispif.0, and vfe_clk,
+vfe_pclk and csi_vfe_clk for msm_vfe.0 with vfe_axi_clk as a dependency.
+
+Every register, bit and halt bit is clock-8960.c's. The roots run at one
+rate each, the highest PLL8 row that the LOW VDD_DIG corner allows:
+85.33 MHz for CSI0 and the CSI PHY timer, 109.71 MHz for the VFE. A
+driver asking for another rate gets these.
+
+The VFE power domain follows the VFE core clock, on before its first
+enable and off after its last disable, with footswitch-8x60.c's
+sequence. The regulator framework is not built on this board, so the
+VFE driver's own regulator calls do nothing.
+
+At boot the file only reads the registers it uses and the RPM's status
+word of the multimedia fabric's port halts, and shows them with the
+clocks' state (/proc/q20_camstack, from the next patch). Nothing is
+written until a camera driver enables a clock. Shared registers are
+changed under local_clock_reg_lock; each enable checks its halt bit and
+repeats the write once if another writer lost it.
+---
+ arch/arm/mach-msm/Makefile           |   2 +-
+ arch/arm/mach-msm/board-q20-camclk.c | 561 +++++++++++++++++++++++++++
+ arch/arm/mach-msm/q20_camclk.h       |  17 +
+ 3 files changed, 579 insertions(+), 1 deletion(-)
+ create mode 100644 arch/arm/mach-msm/board-q20-camclk.c
+ create mode 100644 arch/arm/mach-msm/q20_camclk.h
+
+diff --git a/arch/arm/mach-msm/Makefile b/arch/arm/mach-msm/Makefile
+index cb0d7577..fc8073f0 100644
+--- a/arch/arm/mach-msm/Makefile
++++ b/arch/arm/mach-msm/Makefile
+@@ -365,7 +365,7 @@ obj-$(CONFIG_Q20_IDLE) += board-q20-idle.o
+ obj-$(CONFIG_Q20_GSBI8_I2C) += board-q20-gsbi8.o
+ obj-$(CONFIG_Q20_TORCH) += board-q20-torch.o
+ obj-$(CONFIG_Q20_CAMERA_POWER) += board-q20-campower.o
+-obj-$(CONFIG_Q20_CAMERA_STACK) += board-q20-camstack.o
++obj-$(CONFIG_Q20_CAMERA_STACK) += board-q20-camstack.o board-q20-camclk.o
+ obj-$(CONFIG_Q20_CPUFREQ_MUX) += board-q20-cpufreq.o
+ obj-$(CONFIG_Q20_SCREENOFF) += board-q20-screenoff.o
+ 
+diff --git a/arch/arm/mach-msm/board-q20-camclk.c b/arch/arm/mach-msm/board-q20-camclk.c
+new file mode 100644
+index 00000000..9405b065
+--- /dev/null
++++ b/arch/arm/mach-msm/board-q20-camclk.c
+@@ -0,0 +1,561 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): the clocks and the VFE power domain of the camera blocks
++ * (CONFIG_Q20_CAMERA_STACK, test configuration only, with q20_cam=stack).
++ *
++ * Milestone M2 of docs/hardware/camera.md, section 7b.  The fork has no clock table
++ * (msm_clock_init() is never called), so the camera drivers' clk_get() calls find the clock
++ * objects of this file, registered with clkdev under the names and devices of clock-8960.c:
++ *
++ *   msm_csid.0    csi_src_clk  csi_clk  csi_phy_clk  csi_pclk
++ *   msm_csiphy.0  csiphy_timer_src_clk  csiphy_timer_clk
++ *   msm_ispif.0   csi_pix_clk  csi_rdi_clk
++ *   msm_vfe.0     vfe_clk  vfe_pclk  csi_vfe_clk   (vfe_axi_clk as vfe_clk's dependency)
++ *
++ * Every register, bit and halt bit is the one of clock-8960.c (csi0_src_clk, csi0_clk, ...).
++ * The roots run at one rate each, the highest PLL8 row of clock-8960.c's tables that the LOW
++ * VDD_DIG corner allows, since nothing on this board can raise the corner:
++ *
++ *   CSI0 and CSI PHY timer  85.33 MHz  PLL8 x 2 / 9   MD 0x02F6  NS 0xF8000002  CC mode 0x80
++ *   VFE                    109.71 MHz  PLL8 x 2 / 7   MD 0x02F8  NS 0x00FA0002  CC mode 0x80
++ *
++ * PLL8 runs already (GSBI and I2C clocks; board-q20-campower.c reports its vote).  A driver
++ * asking for another rate gets these (round_rate), as kgsl does with board-q20-gpu.c.
++ *
++ * The VFE power domain (VFE_GFS_CTL, footswitch-8x60.c's FS_VFE) follows the VFE core clock:
++ * on before its first enable, off after its last disable, with footswitch-8x60.c's sequence:
++ * resets of the domain's clocks asserted, rail on, I/O unclamped, resets released, memory
++ * retention on; and for off: retention off, resets asserted, clamp, rail off.  The regulator
++ * framework is not built on this board, so the VFE driver's regulator_get("vdd") returns
++ * nothing and its regulator calls do nothing; this file does the switching instead.
++ *
++ * Nothing here runs without q20_cam=stack.  Without a camera driver asking, nothing is written:
++ * at boot this file only reads the registers it will use and records them (/proc/q20_camstack).
++ * The bus port of the VFE on the multimedia fabric is not touched: the RPM's status word for
++ * the fabric's port halts is read and reported, so that a halted port shows before the VFE
++ * writes a frame.
++ *
++ * Shared registers (AHB_EN, MAXI_EN, MISC_CC, SW_RESET_*) are changed under clock-local.c's
++ * local_clock_reg_lock with interrupts off.  board-q20-gpu.c and board-q20-display.c write some of
++ * them without that lock; each enable here checks its halt bit afterwards and repeats the write
++ * once if another writer's read-modify-write lost it, and those files repair their own bits on
++ * their next enable.
++ */
++#include <linux/clk.h>
++#include <linux/clkdev.h>
++#include <linux/delay.h>
++#include <linux/init.h>
++#include <linux/io.h>
++#include <linux/kernel.h>
++#include <linux/proc_fs.h>
++#include <linux/seq_file.h>
++#include <linux/spinlock.h>
++#include <asm/mach-types.h>
++#include <mach/clk-provider.h>
++#include <mach/msm_iomap.h>
++#include <mach/q20_campower.h>
++
++#include "clock-local.h"
++#include "q20_camclk.h"
++
++/* ---- registers (clock-8960.c) --------------------------------------------- */
++
++#define CC_MM(o)		(MSM_MMSS_CLK_CTL_BASE + (o))
++
++#define MM_AHB_EN		0x0008
++#define MM_MAXI_EN		0x0018
++#define MM_CSI0_CC		0x0040
++#define MM_CSI0_MD		0x0044
++#define MM_CSI0_NS		0x0048
++#define MM_MISC_CC		0x0058
++#define MM_VFE_CC		0x0104
++#define MM_VFE_MD		0x0108
++#define MM_VFE_NS		0x010C
++#define MM_CSIPHYTIMER_CC	0x0160
++#define MM_CSIPHYTIMER_MD	0x0164
++#define MM_CSIPHYTIMER_NS	0x0168
++#define MM_VFE_GFS_CTL		0x0198
++#define MM_VEC_B		0x01CC
++#define MM_VEC_E		0x01D8
++#define MM_VEC_F		0x01DC
++#define MM_VEC_I		0x01E8
++#define MM_SW_RESET_AXI		0x0208
++#define MM_SW_RESET_AHB		0x020C
++#define MM_SW_RESET_CORE	0x0210
++#define MM_MISC_CC3		0x0238
++#define MM_VFE_CC2		0x023C
++
++/* Root clock generators: CC bits 5 (M/N), 2 (root); NS bit 7 (M/N reset); CC mode bits 7:6. */
++#define CC_MND_EN		BIT(5)
++#define CC_ROOT_EN		BIT(2)
++#define CC_MODE_MASK		(BIT(7) | BIT(6))
++#define NS_MND_RESET		BIT(7)
++
++/* footswitch-8x60.c */
++#define GFS_CLAMP		BIT(5)
++#define GFS_ENABLE		BIT(8)
++#define GFS_RETENTION		BIT(9)
++#define GFS_DELAY_CNT		31
++#define GFS_DELAY_MASK		0x1F
++
++/* RPM status page (rpm-8960.h): MSM_RPM_8960_STATUS_ID_MMSS_FABRIC_CFG_HALT = 27. */
++#define Q20_CAMCLK_RPM_STATUS_MMSS_HALT	(MSM_RPM_BASE + 4 * 27)
++#define Q20_CAMCLK_VFE_PORT		7	/* msm_bus_board_8960.c MSM_BUS_MASTER_PORT_VFE */
++
++struct q20_camclk_root {
++	u16 cc, md, ns;
++	u32 md_val, ns_val, ns_mask, mode_val;
++	unsigned long hz;
++};
++
++static const struct q20_camclk_root q20_camclk_roots[] = {
++	[Q20_CAMCLK_ROOT_CSI0] = {
++		MM_CSI0_CC, MM_CSI0_MD, MM_CSI0_NS,
++		0x02F6, 0xF8000002, 0xFF00C007, 0x80, 85330000,
++	},
++	[Q20_CAMCLK_ROOT_CSIPHY_TIMER] = {
++		MM_CSIPHYTIMER_CC, MM_CSIPHYTIMER_MD, MM_CSIPHYTIMER_NS,
++		0x02F6, 0xF8000002, 0xFF00C007, 0x80, 85330000,
++	},
++	[Q20_CAMCLK_ROOT_VFE] = {
++		MM_VFE_CC, MM_VFE_MD, MM_VFE_NS,
++		0x02F8, 0x00FA0002, 0x00FF0C07, 0x80, 109710000,
++	},
++};
++
++static const char *const q20_camclk_root_name[] = {
++	[Q20_CAMCLK_ROOT_CSI0] = "CSI0", [Q20_CAMCLK_ROOT_CSIPHY_TIMER] = "CSIPHY timer",
++	[Q20_CAMCLK_ROOT_VFE] = "VFE",
++};
++
++/*
++ * One clock object per clock-8960.c clock.  root >= 0: a root clock generator with its branch
++ * bit in the same CC register (csi_src_clk has no branch: en 0); root < 0: a branch only.  halt:
++ * DBG_BUS_VEC register and bit, or -1 for a 10 us delay (csi_pix_clk, csi_rdi_clk).  sel: the
++ * source select bits of the pixel/RDI clocks, cleared to take CSI0.
++ */
++struct q20_camclk {
++	struct clk c;
++	int root;
++	u16 ctl;
++	u32 en;
++	u16 halt_reg;
++	s8 halt_bit;
++	u16 sel_reg, sel2_reg;
++	u32 sel_mask, sel2_mask;
++	struct clk *parent;
++	unsigned int n_on, n_refix, n_fail;
++};
++
++#define to_q20_camclk(x) container_of(x, struct q20_camclk, c)
++
++static bool q20_camclk_on;		/* q20_cam=stack and the lookups are registered */
++static unsigned int q20_camclk_gfs_on, q20_camclk_gfs_off, q20_camclk_gfs_fail;
++static int q20_camclk_root_users[ARRAY_SIZE(q20_camclk_roots)];
++
++/* What BB10 left, read once at boot. */
++static const u16 q20_camclk_found_regs[] = {
++	MM_AHB_EN, MM_MAXI_EN, MM_CSI0_CC, MM_CSI0_MD, MM_CSI0_NS, MM_MISC_CC, MM_MISC_CC3,
++	MM_VFE_CC, MM_VFE_MD, MM_VFE_NS, MM_VFE_CC2, MM_CSIPHYTIMER_CC, MM_CSIPHYTIMER_MD,
++	MM_CSIPHYTIMER_NS, MM_VFE_GFS_CTL, MM_VEC_B, MM_VEC_E, MM_VEC_F, MM_VEC_I,
++	MM_SW_RESET_AXI, MM_SW_RESET_AHB, MM_SW_RESET_CORE,
++};
++static const char *const q20_camclk_found_names[] = {
++	"AHB_EN", "MAXI_EN", "CSI0_CC", "CSI0_MD", "CSI0_NS", "MISC_CC", "MISC_CC3",
++	"VFE_CC", "VFE_MD", "VFE_NS", "VFE_CC2", "CSIPHYTIMER_CC", "CSIPHYTIMER_MD",
++	"CSIPHYTIMER_NS", "VFE_GFS_CTL", "DBG_BUS_VEC_B", "DBG_BUS_VEC_E", "DBG_BUS_VEC_F",
++	"DBG_BUS_VEC_I", "SW_RESET_AXI", "SW_RESET_AHB", "SW_RESET_CORE",
++};
++static u32 q20_camclk_found[ARRAY_SIZE(q20_camclk_found_regs)];
++static u32 q20_camclk_found_halt;
++
++static inline u32 mm_r(u16 o)
++{
++	return readl_relaxed(CC_MM(o));
++}
++
++static inline void mm_w(u32 v, u16 o)
++{
++	writel_relaxed(v, CC_MM(o));
++	mb();
++}
++
++/* Called with local_clock_reg_lock held. */
++static bool q20_camclk_running(const struct q20_camclk *k)
++{
++	int i;
++
++	if (k->halt_bit < 0) {
++		udelay(10);
++		return true;
++	}
++	for (i = 0; i < 200; i++) {
++		if (!(mm_r(k->halt_reg) & BIT(k->halt_bit)))
++			return true;
++		udelay(1);
++	}
++	return false;
++}
++
++static bool q20_camclk_stopped(const struct q20_camclk *k)
++{
++	int i;
++
++	if (k->halt_bit < 0) {
++		udelay(10);
++		return true;
++	}
++	for (i = 0; i < 200; i++) {
++		if (mm_r(k->halt_reg) & BIT(k->halt_bit))
++			return true;
++		udelay(1);
++	}
++	return false;
++}
++
++/* clock-local.c's set_rate_mnd() and __rcg_clk_enable_reg() for one fixed row. */
++static void q20_camclk_root_up(int r)
++{
++	const struct q20_camclk_root *t = &q20_camclk_roots[r];
++	u32 ns, cc;
++
++	if (q20_camclk_root_users[r]++)
++		return;
++	ns = mm_r(t->ns);
++	mm_w(ns | NS_MND_RESET, t->ns);
++	mm_w(t->md_val, t->md);
++	cc = mm_r(t->cc);
++	cc = (cc & ~CC_MODE_MASK) | t->mode_val;
++	mm_w(cc, t->cc);
++	ns = (ns & ~t->ns_mask) | (t->ns_val & t->ns_mask);
++	mm_w(ns, t->ns);
++	cc |= CC_MND_EN;
++	mm_w(cc, t->cc);
++	cc |= CC_ROOT_EN;
++	mm_w(cc, t->cc);
++}
++
++static void q20_camclk_root_down(int r)
++{
++	const struct q20_camclk_root *t = &q20_camclk_roots[r];
++
++	if (WARN_ON(q20_camclk_root_users[r] <= 0) || --q20_camclk_root_users[r])
++		return;
++	mm_w(mm_r(t->cc) & ~(CC_ROOT_EN | CC_MND_EN), t->cc);
++}
++
++/* ---- the VFE power domain --------------------------------------------------- */
++
++/* VFE domain resets (clock-8960.c): core b15 and csi_vfe b24; ahb b0; axi b9. */
++static void q20_camclk_vfe_resets(bool assert)
++{
++	u32 core = mm_r(MM_SW_RESET_CORE), ahb = mm_r(MM_SW_RESET_AHB), axi = mm_r(MM_SW_RESET_AXI);
++
++	if (assert) {
++		mm_w(axi | BIT(9), MM_SW_RESET_AXI);
++		mm_w(ahb | BIT(0), MM_SW_RESET_AHB);
++		mm_w(core | BIT(15) | BIT(24), MM_SW_RESET_CORE);
++	} else {
++		mm_w(core & ~(BIT(15) | BIT(24)), MM_SW_RESET_CORE);
++		mm_w(ahb & ~BIT(0), MM_SW_RESET_AHB);
++		mm_w(axi & ~BIT(9), MM_SW_RESET_AXI);
++	}
++}
++
++/*
++ * footswitch_enable() for FS_VFE.  Called with local_clock_reg_lock held, the VFE root running
++ * (vfe_clk's enable, before its branch).  The AHB and AXI branches run for the resets to
++ * propagate, as footswitch-8x60.c's setup_clocks() does, and go back as they were.
++ */
++static int q20_camclk_gfs_up(void)
++{
++	u32 gfs = mm_r(MM_VFE_GFS_CTL), ahb, axi, cc;
++
++	if ((gfs & (GFS_ENABLE | GFS_CLAMP)) == GFS_ENABLE)
++		return 0;
++	ahb = mm_r(MM_AHB_EN);
++	axi = mm_r(MM_MAXI_EN);
++	cc = mm_r(MM_VFE_CC);
++	mm_w(ahb | BIT(13), MM_AHB_EN);
++	mm_w(axi | BIT(18), MM_MAXI_EN);
++	mm_w(cc | BIT(0), MM_VFE_CC);
++	q20_camclk_vfe_resets(true);
++	udelay(1);
++	gfs = (gfs & ~(GFS_DELAY_MASK | GFS_RETENTION)) | GFS_DELAY_CNT;
++	mm_w(gfs, MM_VFE_GFS_CTL);
++	gfs |= GFS_ENABLE;
++	mm_w(gfs, MM_VFE_GFS_CTL);
++	udelay(1);
++	gfs &= ~GFS_CLAMP;
++	mm_w(gfs, MM_VFE_GFS_CTL);
++	q20_camclk_vfe_resets(false);
++	mm_w(mm_r(MM_VFE_CC2) | BIT(31), MM_VFE_CC2);	/* retain the core's memory */
++	mm_w(cc, MM_VFE_CC);
++	mm_w((mm_r(MM_MAXI_EN) & ~BIT(18)) | (axi & BIT(18)), MM_MAXI_EN);
++	mm_w((mm_r(MM_AHB_EN) & ~BIT(13)) | (ahb & BIT(13)), MM_AHB_EN);
++	gfs = mm_r(MM_VFE_GFS_CTL);
++	if ((gfs & (GFS_ENABLE | GFS_CLAMP)) != GFS_ENABLE) {
++		q20_camclk_gfs_fail++;
++		return -EIO;
++	}
++	q20_camclk_gfs_on++;
++	return 0;
++}
++
++/* footswitch_disable() for FS_VFE.  Called with local_clock_reg_lock held, the VFE root running. */
++static void q20_camclk_gfs_down(void)
++{
++	u32 gfs = mm_r(MM_VFE_GFS_CTL), ahb, axi, cc;
++
++	if (!(gfs & GFS_ENABLE))
++		return;
++	mm_w(mm_r(MM_VFE_CC2) & ~BIT(31), MM_VFE_CC2);
++	ahb = mm_r(MM_AHB_EN);
++	axi = mm_r(MM_MAXI_EN);
++	cc = mm_r(MM_VFE_CC);
++	mm_w(ahb | BIT(13), MM_AHB_EN);
++	mm_w(axi | BIT(18), MM_MAXI_EN);
++	mm_w(cc | BIT(0), MM_VFE_CC);
++	q20_camclk_vfe_resets(true);
++	udelay(1);
++	mm_w(cc, MM_VFE_CC);
++	mm_w((mm_r(MM_MAXI_EN) & ~BIT(18)) | (axi & BIT(18)), MM_MAXI_EN);
++	mm_w((mm_r(MM_AHB_EN) & ~BIT(13)) | (ahb & BIT(13)), MM_AHB_EN);
++	gfs |= GFS_CLAMP;
++	mm_w(gfs, MM_VFE_GFS_CTL);
++	gfs &= ~GFS_ENABLE;
++	mm_w(gfs, MM_VFE_GFS_CTL);
++	q20_camclk_gfs_off++;
++}
++
++/* ---- clock ops ---------------------------------------------------------------- */
++
++static int q20_camclk_enable(struct clk *c)
++{
++	struct q20_camclk *k = to_q20_camclk(c);
++	unsigned long flags;
++	int rc = 0, try;
++
++	spin_lock_irqsave(&local_clock_reg_lock, flags);
++	k->n_on++;
++	if (k->root >= 0)
++		q20_camclk_root_up(k->root);
++	if (k->root == Q20_CAMCLK_ROOT_VFE && k->en) {
++		rc = q20_camclk_gfs_up();
++		if (rc) {
++			q20_camclk_root_down(k->root);
++			goto out;
++		}
++	}
++	if (k->sel_mask)
++		mm_w(mm_r(k->sel_reg) & ~k->sel_mask, k->sel_reg);
++	if (k->sel2_mask)
++		mm_w(mm_r(k->sel2_reg) & ~k->sel2_mask, k->sel2_reg);
++	if (!k->en)
++		goto out;
++	for (try = 0; try < 2; try++) {
++		mm_w(mm_r(k->ctl) | k->en, k->ctl);
++		if (q20_camclk_running(k))
++			goto out;
++		k->n_refix++;
++	}
++	k->n_fail++;
++	rc = -EIO;
++out:
++	spin_unlock_irqrestore(&local_clock_reg_lock, flags);
++	return rc;
++}
++
++static void q20_camclk_disable(struct clk *c)
++{
++	struct q20_camclk *k = to_q20_camclk(c);
++	unsigned long flags;
++
++	spin_lock_irqsave(&local_clock_reg_lock, flags);
++	if (k->en) {
++		mm_w(mm_r(k->ctl) & ~k->en, k->ctl);
++		if (!q20_camclk_stopped(k))
++			k->n_fail++;
++	}
++	if (k->root == Q20_CAMCLK_ROOT_VFE && k->en)
++		q20_camclk_gfs_down();
++	if (k->root >= 0)
++		q20_camclk_root_down(k->root);
++	spin_unlock_irqrestore(&local_clock_reg_lock, flags);
++}
++
++static unsigned long q20_camclk_hz(struct q20_camclk *k)
++{
++	if (k->root >= 0)
++		return q20_camclk_roots[k->root].hz;
++	if (k->parent)
++		return q20_camclk_hz(to_q20_camclk(k->parent));
++	return 0;
++}
++
++static long q20_camclk_round_rate(struct clk *c, unsigned long rate)
++{
++	return q20_camclk_hz(to_q20_camclk(c));
++}
++
++static int q20_camclk_set_rate(struct clk *c, unsigned long rate)
++{
++	return 0;
++}
++
++static unsigned long q20_camclk_get_rate(struct clk *c)
++{
++	return q20_camclk_hz(to_q20_camclk(c));
++}
++
++static struct clk *q20_camclk_get_parent(struct clk *c)
++{
++	return to_q20_camclk(c)->parent;
++}
++
++static int q20_camclk_is_enabled(struct clk *c)
++{
++	struct q20_camclk *k = to_q20_camclk(c);
++
++	return k->en ? !!(mm_r(k->ctl) & k->en) : q20_camclk_root_users[k->root] > 0;
++}
++
++static struct clk_ops q20_camclk_ops = {
++	.enable = q20_camclk_enable,
++	.disable = q20_camclk_disable,
++	.round_rate = q20_camclk_round_rate,
++	.set_rate = q20_camclk_set_rate,
++	.get_rate = q20_camclk_get_rate,
++	.get_parent = q20_camclk_get_parent,
++	.is_enabled = q20_camclk_is_enabled,
++};
++
++#define Q20_CAMCLK(_name, _root, _ctl, _en, _hreg, _hbit)			\
++	static struct q20_camclk _name = {					\
++		.root = _root, .ctl = _ctl, .en = _en,				\
++		.halt_reg = _hreg, .halt_bit = _hbit,				\
++		.c = {								\
++			.dbg_name = #_name,					\
++			.ops = &q20_camclk_ops,					\
++			CLK_INIT(_name.c),					\
++		},								\
++	}
++
++/* csi0_src_clk: the root alone, no branch bit and no halt check (NOCHECK). */
++Q20_CAMCLK(q20_csi0_src_clk, Q20_CAMCLK_ROOT_CSI0, MM_CSI0_CC, 0, 0, -1);
++Q20_CAMCLK(q20_csi0_clk, -1, MM_CSI0_CC, BIT(0), MM_VEC_B, 13);
++Q20_CAMCLK(q20_csi0_phy_clk, -1, MM_CSI0_CC, BIT(8), MM_VEC_I, 9);
++Q20_CAMCLK(q20_csi_p_clk, -1, MM_AHB_EN, BIT(7), MM_VEC_F, 16);
++Q20_CAMCLK(q20_csiphy_timer_src_clk, Q20_CAMCLK_ROOT_CSIPHY_TIMER, MM_CSIPHYTIMER_CC, 0, 0, -1);
++Q20_CAMCLK(q20_csi0phy_timer_clk, -1, MM_CSIPHYTIMER_CC, BIT(0), MM_VEC_I, 17);
++Q20_CAMCLK(q20_csi_pix_clk, -1, MM_MISC_CC, BIT(26), 0, -1);
++Q20_CAMCLK(q20_csi_rdi_clk, -1, MM_MISC_CC, BIT(13), 0, -1);
++Q20_CAMCLK(q20_vfe_axi_clk, -1, MM_MAXI_EN, BIT(18), MM_VEC_E, 0);
++Q20_CAMCLK(q20_vfe_clk, Q20_CAMCLK_ROOT_VFE, MM_VFE_CC, BIT(0), MM_VEC_B, 6);
++Q20_CAMCLK(q20_csi_vfe_clk, -1, MM_VFE_CC, BIT(12), MM_VEC_B, 8);
++Q20_CAMCLK(q20_vfe_p_clk, -1, MM_AHB_EN, BIT(13), MM_VEC_F, 14);
++
++static struct q20_camclk *const q20_camclk_all[] = {
++	&q20_csi0_src_clk, &q20_csi0_clk, &q20_csi0_phy_clk, &q20_csi_p_clk,
++	&q20_csiphy_timer_src_clk, &q20_csi0phy_timer_clk, &q20_csi_pix_clk, &q20_csi_rdi_clk,
++	&q20_vfe_axi_clk, &q20_vfe_clk, &q20_csi_vfe_clk, &q20_vfe_p_clk,
++};
++
++static struct clk_lookup q20_camclk_lookups[] = {
++	CLK_LOOKUP("csi_src_clk",		q20_csi0_src_clk.c,		"msm_csid.0"),
++	CLK_LOOKUP("csi_clk",			q20_csi0_clk.c,			"msm_csid.0"),
++	CLK_LOOKUP("csi_phy_clk",		q20_csi0_phy_clk.c,		"msm_csid.0"),
++	CLK_LOOKUP("csi_pclk",			q20_csi_p_clk.c,		"msm_csid.0"),
++	CLK_LOOKUP("csiphy_timer_src_clk",	q20_csiphy_timer_src_clk.c,	"msm_csiphy.0"),
++	CLK_LOOKUP("csiphy_timer_clk",		q20_csi0phy_timer_clk.c,	"msm_csiphy.0"),
++	CLK_LOOKUP("csi_pix_clk",		q20_csi_pix_clk.c,		"msm_ispif.0"),
++	CLK_LOOKUP("csi_rdi_clk",		q20_csi_rdi_clk.c,		"msm_ispif.0"),
++	CLK_LOOKUP("vfe_clk",			q20_vfe_clk.c,			"msm_vfe.0"),
++	CLK_LOOKUP("vfe_pclk",			q20_vfe_p_clk.c,		"msm_vfe.0"),
++	CLK_LOOKUP("csi_vfe_clk",		q20_csi_vfe_clk.c,		"msm_vfe.0"),
++};
++
++/* ---- /proc/q20_camstack --------------------------------------------------------- */
++
++static void q20_camclk_show_halt(struct seq_file *m, u32 st)
++{
++	seq_printf(m, "multimedia fabric port halts (RPM status 27): 0x%08x, VFE port %s\n",
++		   st, (st & BIT(Q20_CAMCLK_VFE_PORT)) ? "HALTED" : "not halted");
++}
++
++void q20_camclk_show(struct seq_file *m)
++{
++	unsigned long flags;
++	u32 gfs;
++	int i;
++
++	if (!q20_camclk_on) {
++		seq_puts(m, "camera clocks: not registered (q20_cam=stack is off)\n");
++		return;
++	}
++	seq_puts(m, "found at boot:");
++	for (i = 0; i < ARRAY_SIZE(q20_camclk_found_regs); i++)
++		seq_printf(m, "%s %s 0x%08x", i % 4 ? "" : "\n ", q20_camclk_found_names[i],
++			   q20_camclk_found[i]);
++	seq_putc(m, '\n');
++	q20_camclk_show_halt(m, q20_camclk_found_halt);
++	spin_lock_irqsave(&local_clock_reg_lock, flags);
++	gfs = mm_r(MM_VFE_GFS_CTL);
++	spin_unlock_irqrestore(&local_clock_reg_lock, flags);
++	seq_printf(m, "now: VFE power domain %s, clamp %s (GFS_CTL 0x%08x); switched on %u, off %u, failed %u\n",
++		   (gfs & GFS_ENABLE) ? "ON" : "off", (gfs & GFS_CLAMP) ? "ON" : "off", gfs,
++		   q20_camclk_gfs_on, q20_camclk_gfs_off, q20_camclk_gfs_fail);
++	q20_camclk_show_halt(m, readl_relaxed(Q20_CAMCLK_RPM_STATUS_MMSS_HALT));
++	for (i = 0; i < ARRAY_SIZE(q20_camclk_roots); i++)
++		seq_printf(m, "root %s: %lu Hz, users %d, CC 0x%08x\n", q20_camclk_root_name[i],
++			   q20_camclk_roots[i].hz, q20_camclk_root_users[i],
++			   mm_r(q20_camclk_roots[i].cc));
++	for (i = 0; i < ARRAY_SIZE(q20_camclk_all); i++) {
++		struct q20_camclk *k = q20_camclk_all[i];
++
++		seq_printf(m, "%-26s count %u enables %u repeated %u failed %u%s\n", k->c.dbg_name,
++			   k->c.count, k->n_on, k->n_refix, k->n_fail,
++			   q20_camclk_is_enabled(&k->c) ? " (running)" : "");
++	}
++}
++
++/* ---- registration --------------------------------------------------------------- */
++
++static int __init q20_camclk_init(void)
++{
++	int i;
++
++	if (!machine_is_bb_classic() || !q20_campower_stack())
++		return 0;
++
++	for (i = 0; i < ARRAY_SIZE(q20_camclk_found_regs); i++)
++		q20_camclk_found[i] = mm_r(q20_camclk_found_regs[i]);
++	q20_camclk_found_halt = readl_relaxed(Q20_CAMCLK_RPM_STATUS_MMSS_HALT);
++
++	q20_csi0_clk.parent = &q20_csi0_src_clk.c;
++	q20_csi0_phy_clk.parent = &q20_csi0_src_clk.c;
++	q20_csi0phy_timer_clk.parent = &q20_csiphy_timer_src_clk.c;
++	q20_csi_pix_clk.parent = &q20_csi0_src_clk.c;
++	q20_csi_pix_clk.sel_reg = MM_MISC_CC;
++	q20_csi_pix_clk.sel_mask = BIT(25);
++	q20_csi_pix_clk.sel2_reg = MM_MISC_CC3;
++	q20_csi_pix_clk.sel2_mask = BIT(13);
++	q20_csi_rdi_clk.parent = &q20_csi0_src_clk.c;
++	q20_csi_rdi_clk.sel_reg = MM_MISC_CC;
++	q20_csi_rdi_clk.sel_mask = BIT(12);
++	q20_csi_rdi_clk.sel2_reg = MM_MISC_CC3;
++	q20_csi_rdi_clk.sel2_mask = BIT(12);
++	q20_csi_vfe_clk.parent = &q20_vfe_clk.c;
++	q20_vfe_clk.c.depends = &q20_vfe_axi_clk.c;
++
++	clkdev_add_table(q20_camclk_lookups, ARRAY_SIZE(q20_camclk_lookups));
++	q20_camclk_on = true;
++	pr_info("q20: camclk: camera clocks registered (CSI0 and CSI PHY timer %lu Hz, VFE %lu Hz); found VFE_GFS_CTL 0x%08x, MMSS port halts 0x%08x (VFE %s)\n",
++		q20_camclk_roots[Q20_CAMCLK_ROOT_CSI0].hz, q20_camclk_roots[Q20_CAMCLK_ROOT_VFE].hz,
++		q20_camclk_found[14], q20_camclk_found_halt,
++		(q20_camclk_found_halt & BIT(Q20_CAMCLK_VFE_PORT)) ? "halted" : "not halted");
++	return 0;
++}
++/* Before the camera drivers' module_init (device_initcall), after the stack switch is parsed. */
++subsys_initcall(q20_camclk_init);
+diff --git a/arch/arm/mach-msm/q20_camclk.h b/arch/arm/mach-msm/q20_camclk.h
+new file mode 100644
+index 00000000..b50980a8
+--- /dev/null
++++ b/arch/arm/mach-msm/q20_camclk.h
+@@ -0,0 +1,17 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright The bb2droid Authors */
++/* BlackBerry Classic (Q20): camera clocks (board-q20-camclk.c), for board-q20-camstack.c. */
++#ifndef __ARCH_ARM_MACH_MSM_Q20_CAMCLK_H
++#define __ARCH_ARM_MACH_MSM_Q20_CAMCLK_H
++
++struct seq_file;
++
++enum {
++	Q20_CAMCLK_ROOT_CSI0,
++	Q20_CAMCLK_ROOT_CSIPHY_TIMER,
++	Q20_CAMCLK_ROOT_VFE,
++};
++
++void q20_camclk_show(struct seq_file *m);
++
++#endif
+-- 
+2.56.1
+

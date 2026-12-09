@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 15:40:31 +0100
+Subject: [PATCH 134/139] media: msm: camera: media device model with mount
+ angle and camera type
+
+The HAL1 interface library of this generation (camera_query in
+libmmcamera_interface) reads the camera's orientation and facing from
+the media device's model, "qcamera-<mount angle>-<camera type>", as later
+CAF kernels write it. The kernel wrote plain "qcamera", so a camera would
+report orientation 0 and the back side. Write the sensor's mount angle
+and camera type when its platform data have them.
+---
+ drivers/media/video/msm/msm.c | 14 ++++++++++++--
+ 1 file changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/video/msm/msm.c b/drivers/media/video/msm/msm.c
+index 02ae0401..3e0bd394 100644
+--- a/drivers/media/video/msm/msm.c
++++ b/drivers/media/video/msm/msm.c
+@@ -1363,8 +1363,18 @@ static int msm_cam_dev_init(struct msm_cam_v4l2_device *pcam)
+ 		return rc;
+ 	}
+ 
+-	strlcpy(pcam->media_dev.model, QCAMERA_NAME,
+-			sizeof(pcam->media_dev.model));
++	/*
++	 * "qcamera-<mount angle>-<camera type>": the HAL1 interface library (camera_query in
++	 * libmmcamera_interface) reads the camera's orientation and facing from the model's second
++	 * and third fields, as later CAF kernels write them.
++	 */
++	if (pcam->sdata && pcam->sdata->sensor_platform_info)
++		snprintf(pcam->media_dev.model, sizeof(pcam->media_dev.model), "%s-%d-%d",
++			 QCAMERA_NAME, pcam->sdata->sensor_platform_info->mount_angle,
++			 pcam->sdata->camera_type);
++	else
++		strlcpy(pcam->media_dev.model, QCAMERA_NAME,
++				sizeof(pcam->media_dev.model));
+ 	rc = media_device_register(&pcam->media_dev);
+ 	pvdev->v4l2_dev = &pcam->v4l2_dev;
+ 	pcam->v4l2_dev.mdev = &pcam->media_dev;
+-- 
+2.56.1
+

@@ -1,0 +1,258 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 15:40:31 +0100
+Subject: [PATCH 138/139] ARM: msm: Q20: camera memory, a carve-out ION heap
+ with q20_cam=stack
+
+The camera blocks have no IOMMU here, so every buffer they write must be
+physically contiguous. With q20_cam=stack, 64 MiB are taken out of the
+kernel's memory at boot from the board's reserve hook (memblock, before
+the page allocator; removed rather than reserved, so that ION may map
+them) and become the ION carve-out heap "q20-camera", registered after
+the display's scan-out heaps with the ION device of board-q20-gpu.c, and
+not registered if its id is one of theirs. Without q20_cam=stack nothing
+is taken.
+
+The heap id is MSM_CAMERA_PHYS_HEAP_ID = 25 in the test configuration:
+the camera libraries of this generation allocate from heaps 25 and 8,
+and 8 is one of the display's scan-out carve-outs here.
+---
+ arch/arm/configs/q20_android_test_defconfig   |  1 +
+ arch/arm/mach-msm/board-q20-camstack.c        | 79 +++++++++++++++++++
+ arch/arm/mach-msm/board-q20-gpu.c             | 24 +++++-
+ arch/arm/mach-msm/board-q20.c                 |  2 +
+ arch/arm/mach-msm/include/mach/q20_camstack.h | 20 +++++
+ 5 files changed, 125 insertions(+), 1 deletion(-)
+ create mode 100644 arch/arm/mach-msm/include/mach/q20_camstack.h
+
+diff --git a/arch/arm/configs/q20_android_test_defconfig b/arch/arm/configs/q20_android_test_defconfig
+index 45836309..66ff1ec3 100644
+--- a/arch/arm/configs/q20_android_test_defconfig
++++ b/arch/arm/configs/q20_android_test_defconfig
+@@ -474,3 +474,4 @@ CONFIG_MSM_CSI20_HEADER=y
+ CONFIG_OV8835=y
+ CONFIG_MSM_MULTIMEDIA_USE_ION=y
+ CONFIG_MSM_CAMERA_PHYS_ADDR=y
++CONFIG_MSM_CAMERA_PHYS_HEAP_ID=25
+diff --git a/arch/arm/mach-msm/board-q20-camstack.c b/arch/arm/mach-msm/board-q20-camstack.c
+index afb565e4..2e72efe1 100644
+--- a/arch/arm/mach-msm/board-q20-camstack.c
++++ b/arch/arm/mach-msm/board-q20-camstack.c
+@@ -16,12 +16,24 @@
+  * multimedia fabric request (q20_mmfab=).  Nothing in this file writes to a register; all power
+  * goes through board-q20-campower.c and board-q20-camclk.c.
+  *
++ * The camera memory: the camera blocks have no IOMMU here (MSM_CAMERA_PHYS_ADDR), so every buffer a
++ * block writes must be physically contiguous.  With q20_cam=stack, Q20_CAMSTACK_ION_SIZE bytes are
++ * taken out of the kernel's memory at boot (board reserve hook, before the page allocator exists)
++ * and become an ION carve-out heap "q20-camera" with the id MSM_CAMERA_PHYS_HEAP_ID, registered
++ * with the ION device of board-q20-gpu.c.  Without q20_cam=stack nothing is taken.
++ *
+  * The data follow the reference board's 4-lane rear sensor (board-8960-camera.c): CSI port 0,
+  * lanes assigned 0xE4, mask 0xF; BB10 uses CSI port 0 with four lanes for the rear camera.  The
+  * mount angle is a first guess, to be set from the first frames.
+  */
+ #include <linux/i2c.h>
+ #include <linux/init.h>
++#include <linux/ion.h>
++#include <linux/memblock.h>
++#include <linux/msm_ion.h>
++#include <linux/sizes.h>
++#include <linux/string.h>
++#include <asm/setup.h>
+ #include <linux/kernel.h>
+ #include <linux/platform_device.h>
+ #include <linux/proc_fs.h>
+@@ -30,6 +42,7 @@
+ #include <mach/board.h>
+ #include <mach/camera.h>
+ #include <mach/q20_campower.h>
++#include <mach/q20_camstack.h>
+ 
+ #include "devices.h"
+ #include "q20_camclk.h"
+@@ -115,6 +128,66 @@ static struct i2c_board_info q20_camstack_ov8835_info = {
+ 
+ static bool q20_camstack_server_up;
+ 
++/*
++ * 64 MiB: a full-size NV21 frame of the OV8835 (3264 x 2448) is 12 MiB; the snapshot path holds
++ * the main image, a thumbnail and the JPEG output, the preview path several 3 MiB frames, and the
++ * statistics their small buffers.
++ */
++#define Q20_CAMSTACK_ION_SIZE	SZ_64M
++
++static phys_addr_t q20_camstack_ion_base;
++
++/* q20_cam=stack as a whole word of the command line (the __setup handler runs later). */
++static bool __init q20_camstack_cmdline(void)
++{
++	const char *p = boot_command_line;
++	static const char key[] = "q20_cam=stack";
++
++	while ((p = strstr(p, key))) {
++		bool start = p == boot_command_line || p[-1] == ' ';
++		char end = p[sizeof(key) - 1];
++
++		if (start && (end == '\0' || end == ' '))
++			return true;
++		p += sizeof(key) - 1;
++	}
++	return false;
++}
++
++/* Board reserve hook: memblock only, before the page allocator. */
++void __init q20_camstack_reserve(void)
++{
++	phys_addr_t base;
++
++	if (!machine_is_bb_classic() || !q20_camstack_cmdline())
++		return;
++	base = __memblock_alloc_base(Q20_CAMSTACK_ION_SIZE, SZ_1M, MEMBLOCK_ALLOC_ANYWHERE);
++	if (!base) {
++		pr_err("q20: camstack: no %u MiB for the camera memory: no camera heap\n",
++		       Q20_CAMSTACK_ION_SIZE >> 20);
++		return;
++	}
++	/* Out of the kernel's memory altogether, so that ION may map it (ioremap refuses RAM). */
++	memblock_free(base, Q20_CAMSTACK_ION_SIZE);
++	memblock_remove(base, Q20_CAMSTACK_ION_SIZE);
++	q20_camstack_ion_base = base;
++	pr_info("q20: camstack: camera memory %u MiB at %#llx\n", Q20_CAMSTACK_ION_SIZE >> 20,
++		(unsigned long long)base);
++}
++
++/* For board-q20-gpu.c's ION device: fills @h and returns 1, or returns 0 without a camera heap. */
++int q20_camstack_ion_heap(struct ion_platform_heap *h)
++{
++	if (!q20_camstack_ion_base)
++		return 0;
++	h->id = CONFIG_MSM_CAMERA_PHYS_HEAP_ID;
++	h->type = ION_HEAP_TYPE_CARVEOUT;
++	h->name = "q20-camera";
++	h->base = q20_camstack_ion_base;
++	h->size = Q20_CAMSTACK_ION_SIZE;
++	h->memory_type = ION_EBI_TYPE;
++	return 1;
++}
+ 
+ /* The camera blocks of the rear port: CSI PHY 0, CSID 0, ISPIF, VFE. */
+ static struct platform_device *const q20_camstack_blocks[] = {
+@@ -135,6 +208,12 @@ static int q20_camstack_proc_show(struct seq_file *m, void *v)
+ 			   q20_camstack_block_rc[i] == 1 ? "not registered" :
+ 			   q20_camstack_block_rc[i] ? "registration failed" : "registered",
+ 			   q20_camstack_block_rc[i]);
++	if (q20_camstack_ion_base)
++		seq_printf(m, "camera memory: ION heap %d \"q20-camera\", %u MiB at %#llx\n",
++			   CONFIG_MSM_CAMERA_PHYS_HEAP_ID, Q20_CAMSTACK_ION_SIZE >> 20,
++			   (unsigned long long)q20_camstack_ion_base);
++	else
++		seq_puts(m, "camera memory: none\n");
+ 	seq_printf(m, "OV8835 I2C device: %s\n", q20_camstack_sensor_rc == 1 ? "not added" :
+ 		   q20_camstack_sensor_rc ? "not added (failed)" : "added at 0x10");
+ 	q20_camclk_show(m);
+diff --git a/arch/arm/mach-msm/board-q20-gpu.c b/arch/arm/mach-msm/board-q20-gpu.c
+index 841518a6..3f1b3468 100644
+--- a/arch/arm/mach-msm/board-q20-gpu.c
++++ b/arch/arm/mach-msm/board-q20-gpu.c
+@@ -148,6 +148,7 @@
+ #include <mach/irqs.h>
+ #include <mach/kgsl.h>
+ #include <mach/clk-provider.h>
++#include <mach/q20_camstack.h>
+ #include <mach/q20_gpu.h>
+ #include <mach/q20_rails.h>
+ 
+@@ -1228,7 +1229,8 @@ static struct clk_lookup q20_gpu_clocks[] = {
+  * per buffer because the buffers are separate 4 MiB blocks; user space asks
+  * for all the ids at once and ION takes the first with room.
+  */
+-static struct ion_platform_heap q20_gpu_ion_heaps[1 + Q20_FB_SCAN_MAX] = {
++/* + 1: the camera stack's carve-out (board-q20-camstack.c), only with q20_cam=stack. */
++static struct ion_platform_heap q20_gpu_ion_heaps[1 + Q20_FB_SCAN_MAX + 1] = {
+ 	{
+ 		.id	= ION_SYSTEM_HEAP_ID,
+ 		.type	= ION_HEAP_TYPE_SYSTEM,
+@@ -1274,6 +1276,25 @@ static void q20_gpu_ion_scan_heaps(void)
+ #endif
+ }
+ 
++/* The camera stack's heap after the others, unless its id is taken by one of them. */
++static void q20_gpu_ion_camera_heap(void)
++{
++	struct ion_platform_heap *h = &q20_gpu_ion_heaps[q20_gpu_ion_pdata.nr];
++	int i;
++
++	if (!q20_camstack_ion_heap(h))
++		return;
++	for (i = 0; i < q20_gpu_ion_pdata.nr; i++)
++		if (q20_gpu_ion_heaps[i].id == h->id) {
++			pr_err("register: ION: the camera heap's id %u is the heap %s's: no camera heap\n",
++			       h->id, q20_gpu_ion_heaps[i].name);
++			memset(h, 0, sizeof(*h));
++			return;
++		}
++	q20_gpu_ion_pdata.nr++;
++	pr_info("register: ION: camera heap %s, id %u, %zu MiB\n", h->name, h->id, h->size >> 20);
++}
++
+ static struct platform_device q20_gpu_ion_device = {
+ 	.name = "ion-msm",
+ 	.id = 1,
+@@ -1355,6 +1376,7 @@ static int q20_gpu_step_register(void)
+ 	}
+ 	if (!q->ion_added) {
+ 		q20_gpu_ion_scan_heaps();
++		q20_gpu_ion_camera_heap();
+ 		rc = platform_device_register(&q20_gpu_ion_device);
+ 		if (rc) {
+ 			pr_err("register: ion-msm: %d\n", rc);
+diff --git a/arch/arm/mach-msm/board-q20.c b/arch/arm/mach-msm/board-q20.c
+index d7670bf6..5e11d37f 100644
+--- a/arch/arm/mach-msm/board-q20.c
++++ b/arch/arm/mach-msm/board-q20.c
+@@ -68,6 +68,7 @@
+ #include <mach/socinfo.h>
+ #include <mach/mpm.h>
+ #include <mach/q20_breadcrumb.h>
++#include <mach/q20_camstack.h>
+ #include <mach/q20_suspend.h>
+ 
+ #include "timer.h"
+@@ -347,6 +348,7 @@ static void __init q20_reserve_ram_console(void) { }
+ static void __init q20_reserve(void)
+ {
+ 	q20_reserve_ram_console();
++	q20_camstack_reserve();		/* only with CONFIG_Q20_CAMERA_STACK and q20_cam=stack */
+ }
+ 
+ /* ------------------------------------------------------------------ */
+diff --git a/arch/arm/mach-msm/include/mach/q20_camstack.h b/arch/arm/mach-msm/include/mach/q20_camstack.h
+new file mode 100644
+index 00000000..f4ea1186
+--- /dev/null
++++ b/arch/arm/mach-msm/include/mach/q20_camstack.h
+@@ -0,0 +1,20 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): the camera stack's memory (board-q20-camstack.c), for the board's
++ * reserve hook and the ION device of board-q20-gpu.c.
++ */
++#ifndef __ASM_ARCH_MSM_Q20_CAMSTACK_H
++#define __ASM_ARCH_MSM_Q20_CAMSTACK_H
++
++struct ion_platform_heap;
++
++#ifdef CONFIG_Q20_CAMERA_STACK
++void q20_camstack_reserve(void);
++int q20_camstack_ion_heap(struct ion_platform_heap *h);
++#else
++static inline void q20_camstack_reserve(void) { }
++static inline int q20_camstack_ion_heap(struct ion_platform_heap *h) { return 0; }
++#endif
++
++#endif
+-- 
+2.56.1
+

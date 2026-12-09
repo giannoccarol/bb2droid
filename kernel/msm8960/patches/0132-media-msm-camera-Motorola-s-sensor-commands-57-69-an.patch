@@ -1,0 +1,248 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 15:40:30 +0100
+Subject: [PATCH 132/139] media: msm: camera: Motorola's sensor commands 57-69
+ and actuator commands
+
+The camera daemon this kernel runs is Motorola's MSM8960DT one (Moto X
+2013, Android 5.1), built against Motorola's msm_camera.h. That header
+agrees with ours on every ioctl number and structure size except the
+sensor commands from 57 up and the actuator command structure:
+
+- sensor commands 57-69 take Motorola's numbers (module info, lens mode,
+  lens position, direct actuator access, HDR update, strobe, actuator
+  register init, snapshot data, gamma, sharpening, lens shading, target
+  exposure). Sony's extension, used only by Sony's daemon, moves to
+  70-73. Without this, Motorola's command 57 (module info) would reach
+  the HDR update handler;
+- sensor_cfg_data gains Motorola's union members (its size stays 528
+  bytes), msm_actuator_cfg_data Motorola's lens mode, lens position and
+  register table (76 bytes, as Motorola's), and the enums Motorola's
+  DW9735 write type and DW9714/DW9735 actuator names, appended;
+- msm_isp.h gets Motorola's Bayer statistics command numbers 167-169.
+
+The actuator accepts the lens mode (no effect: it switches Motorola's own
+move sequences), returns the current lens position, and answers direct
+register access with 0 and does nothing, as Motorola's driver does for an
+actuator without such access. The sensor commands this kernel has no
+handler for are refused with -EFAULT by the existing default case, as
+Motorola's framework does when a sensor lacks the function.
+
+The VFE's general command path checked ids against VFE_CMD_MAX and then
+indexed vfe32_cmd[], whose size is VFE_CMD_MAX: an id equal to the limit,
+and now Motorola's 167-169, would read past the table. Bound it by the
+table's size.
+---
+ .../media/video/msm/actuators/msm_actuator.c  | 23 +++++
+ drivers/media/video/msm/vfe/msm_vfe32.c       |  3 +-
+ include/media/msm_camera.h                    | 84 +++++++++++++++++--
+ include/media/msm_isp.h                       |  6 +-
+ 4 files changed, 107 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/media/video/msm/actuators/msm_actuator.c b/drivers/media/video/msm/actuators/msm_actuator.c
+index 34c29ec0..6b568579 100644
+--- a/drivers/media/video/msm/actuators/msm_actuator.c
++++ b/drivers/media/video/msm/actuators/msm_actuator.c
+@@ -606,6 +606,29 @@ static int32_t msm_actuator_config(struct msm_actuator_ctrl_t *a_ctrl,
+ 			pr_err("%s move focus failed %d\n", __func__, rc);
+ 		break;
+ 
++	/*
++	 * Motorola's commands (msm_camera.h).  The lens mode only switches Motorola's own
++	 * DW9714/DW9735 move sequences, which this driver does not have: it is accepted and has
++	 * no effect.  Direct register access is not offered; Motorola's driver answers 0 without
++	 * doing anything when an actuator has no such access, and so does this one.
++	 */
++	case CFG_SET_LENS_MODE:
++		CDBG("%s lens mode %u (no effect)\n", __func__, cdata.cfg.lens_mode);
++		break;
++
++	case CFG_GET_CUR_LENS_POS:
++		cdata.cfg.cur_lens_pos = a_ctrl->curr_step_pos;
++		if (copy_to_user((void *)argp, &cdata,
++				 sizeof(struct msm_actuator_cfg_data)))
++			rc = -EFAULT;
++		break;
++
++	case CFG_DIRECT_I2C_WRITE:
++	case CFG_DIRECT_I2C_READ:
++		pr_info_once("%s: direct actuator register access is not supported (cfgtype %d)\n",
++			     __func__, cdata.cfgtype);
++		break;
++
+ 	default:
+ 		break;
+ 	}
+diff --git a/drivers/media/video/msm/vfe/msm_vfe32.c b/drivers/media/video/msm/vfe/msm_vfe32.c
+index 9262b7bf..691d9935 100644
+--- a/drivers/media/video/msm/vfe/msm_vfe32.c
++++ b/drivers/media/video/msm/vfe/msm_vfe32.c
+@@ -3901,7 +3901,8 @@ static int vfe32_proc_general(
+ 
+ 		break;
+ 	default:
+-		if (cmd->id < 0 || cmd->id > VFE_CMD_MAX)
++		/* The table's size, not VFE_CMD_MAX: ids past the table (Motorola's 167-169) are refused. */
++		if (cmd->id < 0 || cmd->id >= ARRAY_SIZE(vfe32_cmd))
+ 			return -EINVAL;
+ 
+ 		if (cmd->length != vfe32_cmd[cmd->id].length)
+diff --git a/include/media/msm_camera.h b/include/media/msm_camera.h
+index e7631279..fe632020 100644
+--- a/include/media/msm_camera.h
++++ b/include/media/msm_camera.h
+@@ -1023,15 +1023,32 @@ struct msm_snapshot_pp_status {
+ #define CFG_GPIO_OP                   54
+ #define CFG_SET_VISION_MODE           55
+ #define CFG_SET_VISION_AE             56
+-#define CFG_HDR_UPDATE                57
+-#define CFG_ACTUAOTOR_REG_INIT        58
++/*
++ * Commands 57-69 as in Motorola's MSM8960DT kernel (LineageOS android_kernel_motorola_msm8960dt-common
++ * cm-14.1), whose camera daemon this kernel runs: the base had CFG_HDR_UPDATE at 57 and
++ * CFG_ACTUAOTOR_REG_INIT at 58.  Sony's extension, used only by Sony's camera daemon, moves to
++ * 70-73.
++ */
++#define CFG_GET_MODULE_INFO           57
++#define CFG_SET_LENS_MODE             58
++#define CFG_GET_CUR_LENS_POS          59
++#define CFG_DIRECT_I2C_WRITE          60
++#define CFG_DIRECT_I2C_READ           61
++#define CFG_HDR_UPDATE                62
++#define CFG_SET_STROBE                63
++#define CFG_ACTUAOTOR_REG_INIT        64
++#define CFG_GET_SNAPSHOTDATA          65
++#define CFG_SET_GAMMA                 66
++#define CFG_SET_SHARPENING            67
++#define CFG_SET_LENSSHADING           68
++#define CFG_SET_TARGET_EXPOSURE       69
+ /* extension begin */
+-#define CFG_SET_GPIO_CTRL	       59
+-#define CFG_SET_WRITE_CMD	        60
+-#define CFG_SET_READ_CMD		 61
+-#define CFG_GET_ROM			62
++#define CFG_SET_GPIO_CTRL             70
++#define CFG_SET_WRITE_CMD             71
++#define CFG_SET_READ_CMD              72
++#define CFG_GET_ROM                   73
+ /* extension end */
+-#define CFG_MAX                       63
++#define CFG_MAX                       74
+ 
+ 
+ #define MOVE_NEAR	0
+@@ -1572,6 +1589,14 @@ struct ispif_cfg_data {
+ 	} cfg;
+ };
+ 
++/* Motorola: the module's OTP data (CFG_GET_MODULE_INFO). */
++struct otp_info_t {
++	uint8_t *otp_info;
++	uint16_t size;
++	uint8_t hw_rev;
++	uint8_t asic_rev;
++};
++
+ /* extension begin */
+ enum sensor_gpio_ctrl_type {
+ 	SENSOR_GPIO_CTRL_RESET,
+@@ -1680,6 +1705,21 @@ struct msm_cam_clk_setting {
+ 	uint8_t enable;
+ };
+ 
++/* Motorola: CFG_GET_SNAPSHOTDATA and the factory settings commands 66-69. */
++struct snapshotdata {
++	uint32_t exposure_time;
++	int light_source;
++	int metering_mode;
++	int flash;
++};
++
++struct factory_settings {
++	uint8_t gamma_unity;
++	uint8_t lens_shading;
++	uint8_t sharpening;
++	uint8_t target_exposure;
++};
++
+ struct sensor_cfg_data {
+ 	int cfgtype;
+ 	int mode;
+@@ -1729,6 +1769,10 @@ struct sensor_cfg_data {
+ 		struct sensor_i2c_io i2c_io;
+ 		struct sensor_rom_in rom_in;
+ 		/* extension end */
++		struct otp_info_t module_info;
++		uint8_t enable_strobe;
++		struct snapshotdata data;
++		struct factory_settings fact_set;
+ 	} cfg;
+ };
+ 
+@@ -1773,6 +1817,7 @@ enum msm_actuator_addr_type {
+ enum msm_actuator_write_type {
+ 	MSM_ACTUATOR_WRITE_HW_DAMP,
+ 	MSM_ACTUATOR_WRITE_DAC,
++	MSM_ACTUATOR_WRITE_DAC_DW9735,	/* Motorola */
+ };
+ 
+ struct msm_actuator_reg_params_t {
+@@ -1854,6 +1899,28 @@ enum af_camera_name {
+ 	ACTUATOR_WEB_CAM_0,
+ 	ACTUATOR_WEB_CAM_1,
+ 	ACTUATOR_WEB_CAM_2,
++	ACTUATOR_MAIN_DW9714,	/* Motorola */
++	ACTUATOR_MAIN_DW9735,	/* Motorola */
++};
++
++/* Motorola: direct actuator register access (CFG_DIRECT_I2C_WRITE, CFG_DIRECT_I2C_READ). */
++struct msm_actuator_i2c {
++	uint16_t addr;
++	uint16_t value;
++	uint32_t wait_time;
++};
++
++struct msm_focus_window_t {
++	uint16_t x;
++	uint16_t y;
++	uint16_t width;
++	uint16_t height;
++};
++
++#define MSM_ACTUATOR_I2C_MAX_TABLE_SIZE (8)
++struct msm_actuator_i2c_table {
++	struct msm_actuator_i2c data[MSM_ACTUATOR_I2C_MAX_TABLE_SIZE];
++	uint32_t size;
+ };
+ 
+ struct msm_actuator_cfg_data {
+@@ -1864,6 +1931,9 @@ struct msm_actuator_cfg_data {
+ 		struct msm_actuator_set_info_t set_info;
+ 		struct msm_actuator_get_info_t get_info;
+ 		enum af_camera_name cam_name;
++		uint8_t lens_mode;			/* Motorola */
++		int16_t cur_lens_pos;			/* Motorola */
++		struct msm_actuator_i2c_table i2c_table;	/* Motorola */
+ 	} cfg;
+ };
+ 
+diff --git a/include/media/msm_isp.h b/include/media/msm_isp.h
+index d4baeefb..f6d14a8a 100644
+--- a/include/media/msm_isp.h
++++ b/include/media/msm_isp.h
+@@ -241,7 +241,11 @@
+ #define VFE_CMD_SET_STATS_VER                           164
+ #define VFE_CMD_RGB_ALL_CFG                             165
+ #define VFE_CMD_RGB_ALL_UPDATE                          166
+-#define VFE_CMD_MAX                                     167
++/* Motorola's MSM8960DT kernel: Bayer statistics commands (sent only when the VFE reports them). */
++#define VFE_CMD_STATS_BG_CFG                            167
++#define VFE_CMD_STATS_BF_CFG                            168
++#define VFE_CMD_STATS_BHIST_CFG                         169
++#define VFE_CMD_MAX                                     170
+ 
+ struct msm_isp_cmd {
+ 	int32_t  id;
+-- 
+2.56.1
+

@@ -363,6 +363,51 @@ The framework registers the sensor only after its power-up and ID read (0x300A =
 `/proc/q20_cam` showed afterwards no camera held, everything as BB10 leaves it, and no flag. M2 is
 next.
 
+**M2 and M3 written together (2026-12-09), not run on a phone yet.** At the user's request the
+rest of the kernel side was written in one go, so that one install shows where the frames stop.
+Patches 0132-0139 (test configuration, `q20_cam=stack`):
+
+| Patch | What |
+|---|---|
+| 0132 | Motorola's sensor commands 57-69 and actuator command structure in `msm_camera.h` (section 2.4 of camera-sources.md), Motorola's statistics command numbers, and a bound on the VFE command table |
+| 0133 | `MSM_CAMERA_PHYS_ADDR`: the camera blocks get each buffer's physical address (`ion_phys()`), buffers without one are refused, the VFE is not attached to IOMMU contexts. Without it the VFE would write to addresses of an IOMMU domain that no context translates |
+| 0134 | the media device model `qcamera-<mount angle>-<camera type>`, from which the HAL1 interface library reads orientation and facing |
+| 0135 | an actuator's registers from the board instead of the daemon's tables |
+| 0136 | `board-q20-camclk.c`: the CSI0, CSI PHY timer, ISPIF and VFE clocks of `clock-8960.c` at one rate each (85.33 MHz CSI, 109.71 MHz VFE, PLL8, LOW corner), the VFE power domain with `footswitch-8x60.c`'s sequence, and the boot state of these registers and of the RPM's fabric port halts, read only |
+| 0137 | CSI PHY 0, CSID 0, ISPIF and VFE registered, the sensor's CSID core and no VPE, the DRV201 at 0x0E, `/proc/q20_camstack` |
+| 0138 | a 64 MiB carve-out taken out of the kernel's memory at boot, ION heap 25 `q20-camera` |
+| 0139 | the rear MCLK at 24 MHz during the camera driver's hold, BB10's 16 MHz words back at the power-down |
+
+The choices behind them:
+- **Memory.** Every camera allocation of Motorola's HAL, daemon and JPEG libraries asks for heaps
+  25 and 8, and 8 is a display scan-out carve-out here. So the camera heap has id 25. Preview
+  buffers come from gralloc (`gralloc.q20ion`), which must place them in heap 25 too.
+- **Sensor name.** The daemon has tables for both "ov8835" and "ov8820" and loads the tuning by
+  the name the kernel reports. The kernel reports "ov8835". The build installs the OV8820 tuning
+  under the OV8835 names (stand-in tuning: colours, shading and focus will be off).
+- **Lens.** The daemon chooses its actuator tuning by the kernel's `cam_name`. Value 9 is the DW9714
+  of Motorola's OV8835 module, which has a 10-bit code like the DRV201. The kernel writes the
+  DRV201's registers (reset through CONTROL, then VCM_CURRENT), taken from Intel's driver.
+- **Clocks.** The VFE at 110 MHz takes one pixel per clock. It is enough for the binned modes
+  (1632 x 1224 at 30 frames per second), not for the full-size mode at its pixel rate (264 MHz).
+  Snapshots at full size may overflow until the VFE can run at the NOMINAL corner.
+
+What a first run shows:
+- `/proc/q20_camstack`: the blocks registered, the camera heap, the registers as BB10 left them, each
+  clock's enables and failures, the VFE power domain, and whether the VFE's fabric port is halted;
+- `/proc/interrupts`: the CSID, ISPIF and VFE interrupts counting once frames arrive;
+- `dmesg`: the camera core's errors, e.g. a buffer refused for having no physical address.
+
+A note for whoever builds these patches: while they were written, one test build failed
+check-image.py item 3 with "SDCC1 address 0x1240095f kallsyms_names+... (.rodata)". It was a
+chance hit: four bytes of the compressed symbol name table fell in the eMMC controller's address
+range. The check stays as it is. Renaming a symbol moves the table (the lens data of patch 0137 is
+`q20_camstack_lens*` for that reason). A hit that names `kallsyms_names` in `.rodata` is this case.
+
+Not built: VPE, the JPEG encoder blocks (Gemini, Mercury), C2D. The donor's JPEG library has a
+software encoder. A halted VFE fabric port is reported, not unhalted: unhalting is an RPM request
+of a new kind and waits for the first report.
+
 Two choices are open for M1. The first is the sensor's input clock:
 - 24 MHz from PLL8 (384 MHz / 16) lets Motorola's register tables, which are written for 24 MHz,
   apply as they are, with only the CAMCLK1 divider differing from BB10;
@@ -438,6 +483,14 @@ change the phone; the risk is that of any test-kernel handoff.
 - Code Aurora Forum `msm_camera` drivers in the kernel base, and the OV8835 and S5K3H7 drivers
   of [CyanogenMod/android_kernel_motorola_ghost](https://github.com/CyanogenMod/android_kernel_motorola_ghost)
   and [MiCode/mi2_kernel](https://github.com/MiCode/mi2_kernel), read for this study, not copied.
+- [LineageOS/android_kernel_motorola_msm8960dt-common](https://github.com/LineageOS/android_kernel_motorola_msm8960dt-common)
+  `cm-14.1` `d6b57b709b15` (Motorola's Droid Ultra source drop, imported by dhacker29): the OV8835
+  driver (patch 0128), the sensor command numbers, actuator structures and statistics command
+  numbers of patch 0132, and the actuator commands' behaviour.
+- Intel's DRV201 driver in Linux v4.14 (`drivers/staging/media/atomisp/i2c/imx/drv201.c`): the
+  DRV201's registers and wake-up sequence (patch 0137).
+- Code Aurora Forum `clock-8960.c` and `footswitch-8x60.c` in the kernel base: the camera clocks'
+  registers and rows and the power domain sequence of `board-q20-camclk.c` (patch 0136).
 - The LineageOS project: the LineageOS 18.1 source tree and the
   [huashan device tree](https://github.com/LineageOS/android_device_sony_huashan) as the
   precedent for HAL1 on an MSM8960 phone under Android 11.

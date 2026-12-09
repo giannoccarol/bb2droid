@@ -1,0 +1,184 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 15:40:31 +0100
+Subject: [PATCH 135/139] media: msm: actuator: the board's registers in place
+ of the daemon's
+
+A board may have a lens actuator the camera daemon has no table for.
+msm_actuator_info gets an optional pointer to the actuator's register
+data (mach/camera.h): I2C address and types, the write table of a lens
+position and the initialisation writes. With it, CFG_SET_ACTUATOR_INFO
+keeps the daemon's tuning (steps, regions, initial code) and uses the
+board's register data instead of the daemon's tables. The first
+initialisation write is sent once without checking the answer, for
+actuators that wake on the first access, then the table runs with byte
+data.
+
+Without the pointer nothing changes.
+---
+ arch/arm/mach-msm/include/mach/board.h        |  6 +++
+ arch/arm/mach-msm/include/mach/camera.h       | 17 ++++++
+ .../media/video/msm/actuators/msm_actuator.c  | 52 +++++++++++++++++++
+ .../media/video/msm/actuators/msm_actuator.h  |  1 +
+ drivers/media/video/msm/msm.c                 |  5 ++
+ 5 files changed, 81 insertions(+)
+
+diff --git a/arch/arm/mach-msm/include/mach/board.h b/arch/arm/mach-msm/include/mach/board.h
+index 6879e355..9ef39ee4 100644
+--- a/arch/arm/mach-msm/include/mach/board.h
++++ b/arch/arm/mach-msm/include/mach/board.h
+@@ -236,14 +236,20 @@ enum msm_camera_actuator_name {
+ 	MSM_ACTUATOR_WEB_CAM_0,
+ 	MSM_ACTUATOR_WEB_CAM_1,
+ 	MSM_ACTUATOR_WEB_CAM_2,
++	MSM_ACTUATOR_MAIN_DW9714,	/* Motorola's names (af_camera_name in msm_camera.h) */
++	MSM_ACTUATOR_MAIN_DW9735,
+ };
+ 
++struct msm_actuator_board_regs;
++
+ struct msm_actuator_info {
+ 	struct i2c_board_info const *board_info;
+ 	enum msm_camera_actuator_name cam_name;
+ 	int bus_id;
+ 	int vcm_pwd;
+ 	int vcm_enable;
++	/* Optional: the actuator's registers, replacing those the camera daemon sends (mach/camera.h). */
++	const struct msm_actuator_board_regs *regs;
+ };
+ 
+ struct msm_eeprom_info {
+diff --git a/arch/arm/mach-msm/include/mach/camera.h b/arch/arm/mach-msm/include/mach/camera.h
+index 1518cee9..d593f7a3 100644
+--- a/arch/arm/mach-msm/include/mach/camera.h
++++ b/arch/arm/mach-msm/include/mach/camera.h
+@@ -705,4 +705,21 @@ int msm_camera_request_gpio_table
+ 	(struct msm_camera_sensor_info *sinfo, int gpio_en);
+ void msm_camera_bus_scale_cfg(uint32_t bus_perf_client,
+ 		enum msm_bus_perf_setting perf_setting);
++/*
++ * An actuator the camera daemon does not know: the daemon's tuning (steps, regions, damping) is kept,
++ * and these replace its register-level data in msm_actuator.c (CFG_SET_ACTUATOR_INFO): the I2C
++ * address (8-bit, as the daemon gives it) and types, the write table of a lens position, and the
++ * initialisation writes (byte data, after one write whose answer is not checked, for actuators that
++ * wake on the first access).
++ */
++struct msm_actuator_board_regs {
++	uint16_t i2c_addr;
++	enum msm_actuator_addr_type addr_type;
++	enum msm_actuator_data_type data_type;
++	const struct msm_actuator_reg_params_t *reg_tbl;
++	uint8_t reg_tbl_size;
++	const struct reg_settings_t *init;
++	uint16_t init_size;
++};
++
+ #endif
+diff --git a/drivers/media/video/msm/actuators/msm_actuator.c b/drivers/media/video/msm/actuators/msm_actuator.c
+index 6b568579..d3a43122 100644
+--- a/drivers/media/video/msm/actuators/msm_actuator.c
++++ b/drivers/media/video/msm/actuators/msm_actuator.c
+@@ -452,6 +452,50 @@ static int32_t msm_actuator_power_down(struct msm_actuator_ctrl_t *a_ctrl)
+ 	return rc;
+ }
+ 
++/*
++ * The board's actuator registers (mach/camera.h) instead of the daemon's: address, types, the write
++ * table of a lens position and the initialisation writes.  The daemon's tuning (steps, regions,
++ * initial code) is kept; its register tables and initialisation are not read.
++ */
++static int32_t msm_actuator_board_regs_init(struct msm_actuator_ctrl_t *a_ctrl,
++	struct msm_actuator_set_info_t *set_info)
++{
++	const struct msm_actuator_board_regs *b = a_ctrl->board_regs;
++	int32_t rc = 0;
++
++	if (b->reg_tbl_size > MAX_ACTUATOR_REG_TBL_SIZE ||
++	    b->init_size > MAX_ACTUATOR_REG_TBL_SIZE)
++		return -EINVAL;
++	a_ctrl->i2c_data_type = b->data_type;
++	a_ctrl->i2c_client.client->addr = b->i2c_addr;
++	a_ctrl->i2c_client.addr_type = b->addr_type;
++	a_ctrl->reg_tbl_size = b->reg_tbl_size;
++	memcpy(a_ctrl->reg_tbl, b->reg_tbl, b->reg_tbl_size * sizeof(*b->reg_tbl));
++
++	a_ctrl->i2c_reg_tbl = kmalloc(sizeof(struct msm_camera_i2c_reg_tbl) *
++		(set_info->af_tuning_params.total_steps + 1), GFP_KERNEL);
++	if (!a_ctrl->i2c_reg_tbl)
++		return -ENOMEM;
++
++	if (b->init_size && a_ctrl->func_tbl->actuator_init_focus) {
++		/* A first access that may go unanswered wakes the actuator. */
++		msm_camera_i2c_write(&a_ctrl->i2c_client, b->init[0].reg_addr,
++				     b->init[0].reg_data, MSM_CAMERA_I2C_BYTE_DATA);
++		usleep_range(100, 1000);
++		rc = a_ctrl->func_tbl->actuator_init_focus(a_ctrl, b->init_size,
++			MSM_ACTUATOR_BYTE_DATA, (struct reg_settings_t *)b->init);
++		if (rc < 0) {
++			kfree(a_ctrl->i2c_reg_tbl);
++			a_ctrl->i2c_reg_tbl = NULL;
++			pr_err("%s: board actuator initialisation failed %d\n", __func__, rc);
++			return -EFAULT;
++		}
++	}
++	pr_info_once("%s: board actuator registers at 0x%02x (the daemon's tuning, %u steps)\n",
++		     __func__, b->i2c_addr >> 1, set_info->af_tuning_params.total_steps);
++	return 0;
++}
++
+ static int32_t msm_actuator_init(struct msm_actuator_ctrl_t *a_ctrl,
+ 	struct msm_actuator_set_info_t *set_info) {
+ 	struct reg_settings_t *init_settings = NULL;
+@@ -492,6 +536,13 @@ static int32_t msm_actuator_init(struct msm_actuator_ctrl_t *a_ctrl,
+ 		a_ctrl->region_size * sizeof(struct region_params_t)))
+ 		return -EFAULT;
+ 
++	if (a_ctrl->board_regs) {
++		rc = msm_actuator_board_regs_init(a_ctrl, set_info);
++		if (rc < 0)
++			return rc;
++		goto step_table;
++	}
++
+ 	a_ctrl->i2c_data_type = set_info->actuator_params.i2c_data_type;
+ 	a_ctrl->i2c_client.client->addr = set_info->actuator_params.i2c_addr;
+ 	a_ctrl->i2c_client.addr_type = set_info->actuator_params.i2c_addr_type;
+@@ -562,6 +613,7 @@ static int32_t msm_actuator_init(struct msm_actuator_ctrl_t *a_ctrl,
+ 		}
+ 	}
+ 
++step_table:
+ 	a_ctrl->initial_code = set_info->af_tuning_params.initial_code;
+ 	if (a_ctrl->func_tbl->actuator_init_step_table)
+ 		rc = a_ctrl->func_tbl->
+diff --git a/drivers/media/video/msm/actuators/msm_actuator.h b/drivers/media/video/msm/actuators/msm_actuator.h
+index 19b71a69..2de3990d 100644
+--- a/drivers/media/video/msm/actuators/msm_actuator.h
++++ b/drivers/media/video/msm/actuators/msm_actuator.h
+@@ -84,6 +84,7 @@ struct msm_actuator_ctrl_t {
+ 	void *user_data;
+ 	uint32_t vcm_pwd;
+ 	uint32_t vcm_enable;
++	const struct msm_actuator_board_regs *board_regs;	/* mach/camera.h; NULL: the daemon's */
+ 	uint32_t total_steps;
+ 	uint16_t pwd_step;
+ 	uint16_t initial_code;
+diff --git a/drivers/media/video/msm/msm.c b/drivers/media/video/msm/msm.c
+index 3e0bd394..095a2ddc 100644
+--- a/drivers/media/video/msm/msm.c
++++ b/drivers/media/video/msm/msm.c
+@@ -1455,6 +1455,11 @@ static struct v4l2_subdev *msm_actuator_probe(
+ 			actrl->vcm_pwd = actuator_info->vcm_pwd;
+ 		}
+ 	}
++	if (actuator_info->regs) {
++		actrl = get_actrl(act_sdev);
++		if (actrl)
++			actrl->board_regs = actuator_info->regs;
++	}
+ 
+ 	return act_sdev;
+ 
+-- 
+2.56.1
+

@@ -1,0 +1,258 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 15:40:31 +0100
+Subject: [PATCH 137/139] ARM: msm: Q20: camera stack: CSI, ISPIF, VFE and the
+ DRV201 lens
+
+With q20_cam=stack, board-q20-camstack.c now registers the rear port's
+camera blocks of devices-8960.c (CSI PHY 0, CSID 0, ISPIF, VFE) next to
+the camera server and the OV8835, and /proc/q20_camstack with their
+registration and the camera clocks of board-q20-camclk.c.
+
+The OV8835's platform data get CSID core 0, no VPE and no bus scaling
+table (the fork has no bus driver and a fixed multimedia fabric
+request), and the lens actuator: a TI DRV201 at 0x0E. Motorola's daemon
+has no DRV201 table; it is given the name of the DW9714 of Motorola's
+OV8835 module and keeps that tuning, a 10-bit code as the DRV201's, while
+the actuator driver writes the DRV201's registers (Intel's drv201.c in
+Linux 4.14): CONTROL = 1 to reset and wake it, then each position as a
+16-bit write of the code to VCM_CURRENT.
+
+CONFIG_Q20_CAMERA_STACK now depends on MSM_CAMERA_PHYS_ADDR, and the test
+configuration turns on MSM_MULTIMEDIA_USE_ION (without it the camera core
+gives the VFE address 0 for every buffer) and MSM_CAMERA_PHYS_ADDR.
+---
+ arch/arm/configs/q20_android_test_defconfig |   2 +
+ arch/arm/mach-msm/Kconfig                   |  20 ++--
+ arch/arm/mach-msm/board-q20-camstack.c      | 116 +++++++++++++++++++-
+ 3 files changed, 124 insertions(+), 14 deletions(-)
+
+diff --git a/arch/arm/configs/q20_android_test_defconfig b/arch/arm/configs/q20_android_test_defconfig
+index 40a50438..45836309 100644
+--- a/arch/arm/configs/q20_android_test_defconfig
++++ b/arch/arm/configs/q20_android_test_defconfig
+@@ -472,3 +472,5 @@ CONFIG_MSM_CAMERA_SENSOR=y
+ CONFIG_MSM_ACTUATOR=y
+ CONFIG_MSM_CSI20_HEADER=y
+ CONFIG_OV8835=y
++CONFIG_MSM_MULTIMEDIA_USE_ION=y
++CONFIG_MSM_CAMERA_PHYS_ADDR=y
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index 8ee800ae..a98b4643 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1631,16 +1631,20 @@ config Q20_CAMERA_POWER
+ 	  See arch/arm/mach-msm/board-q20-campower.c.
+ 
+ config Q20_CAMERA_STACK
+-	bool "Q20: camera stack, milestone M1: the rear sensor registered (test aid)"
++	bool "Q20: camera stack: the rear camera's sensor, CSI, ISPIF and VFE (test aid)"
+ 	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on MACH_BB_CLASSIC && Q20_CAMERA_POWER && MSM_CAMERA_V4L2 && OV8835
+-	help
+-	  Builds board-q20-camstack.c.  With q20_cam=stack on the command
+-	  line it registers the camera server and the OV8835's I2C device on
+-	  the camera bus of board-q20-campower.c, so that the OV8835 driver
+-	  probes the rear sensor at boot with BB10's power-up (the probe's
+-	  tables, held through q20_campower_hold()) and registers it.  No CSI,
+-	  VFE or camera clock yet.  Only the test configuration selects it.
++	depends on MSM_CAMERA_PHYS_ADDR
++	help
++	  Builds board-q20-camstack.c and board-q20-camclk.c.  With
++	  q20_cam=stack on the command line: the camera server, the CSI PHY 0,
++	  CSID 0, ISPIF and VFE devices, the OV8835's I2C device on the camera
++	  bus of board-q20-campower.c (the sensor probes at boot with BB10's
++	  power-up, held through q20_campower_hold()), the camera blocks'
++	  clocks at the LOW voltage corner and the VFE power domain
++	  (board-q20-camclk.c), and /proc/q20_camstack.  The camera blocks run
++	  without IOMMU (MSM_CAMERA_PHYS_ADDR).  Only the test configuration
++	  selects it.
+ 
+ config Q20_CPUFREQ_MUX
+ 	bool "Q20: Krait clock switch between HFPLL and PLL8 (test aid)"
+diff --git a/arch/arm/mach-msm/board-q20-camstack.c b/arch/arm/mach-msm/board-q20-camstack.c
+index 9618c38a..afb565e4 100644
+--- a/arch/arm/mach-msm/board-q20-camstack.c
++++ b/arch/arm/mach-msm/board-q20-camstack.c
+@@ -10,9 +10,11 @@
+  * probes the sensor at boot: BB10's power-up through q20_campower_hold(), the ID at 0x300A, the
+  * power-down, and the sensor's registration with the camera server.
+  *
+- * Not here yet (milestone M2): the CSI PHY, CSID, ISPIF and VFE devices, their clocks, the VFE
+- * footswitch and the camera memory.  Nothing in this file writes to a register; all power goes
+- * through board-q20-campower.c and its refusals.
++ * Milestone M2: the CSI PHY 0, CSID 0, ISPIF and VFE devices of devices-8960.c, whose drivers
++ * find their clocks and the VFE power domain in board-q20-camclk.c.  No VPE: the sensor's platform
++ * data say so (is_vpe 0), and no bus scaling table: the fork has no bus driver and a fixed
++ * multimedia fabric request (q20_mmfab=).  Nothing in this file writes to a register; all power
++ * goes through board-q20-campower.c and board-q20-camclk.c.
+  *
+  * The data follow the reference board's 4-lane rear sensor (board-8960-camera.c): CSI port 0,
+  * lanes assigned 0xE4, mask 0xF; BB10 uses CSI port 0 with four lanes for the rear camera.  The
+@@ -22,11 +24,16 @@
+ #include <linux/init.h>
+ #include <linux/kernel.h>
+ #include <linux/platform_device.h>
++#include <linux/proc_fs.h>
++#include <linux/seq_file.h>
+ #include <asm/mach-types.h>
+ #include <mach/board.h>
+ #include <mach/camera.h>
+ #include <mach/q20_campower.h>
+ 
++#include "devices.h"
++#include "q20_camclk.h"
++
+ static struct platform_device q20_camstack_server = {
+ 	.name = "msm_cam_server",
+ 	.id = 0,
+@@ -46,13 +53,58 @@ static struct msm_camera_sensor_flash_data q20_camstack_no_flash = {
+ 	.flash_type = MSM_CAMERA_FLASH_NONE,
+ };
+ 
++/*
++ * The lens actuator, a TI DRV201 at 0x0E on the camera bus (the probe reads its STATUS there).
++ * Motorola's daemon has no DRV201 table: it is told the name of the Droid Ultra's lens actuator
++ * (the DW9714 of Motorola's OV8835 module), keeps that tuning (steps and regions over a 10-bit
++ * code, as the DRV201's), and msm_actuator.c writes the DRV201's registers instead (Intel's
++ * drv201.c in Linux 4.14): CONTROL (2) = 1 to reset and wake it, then each lens position as a
++ * 16-bit write of the 10-bit code to VCM_CURRENT (3).
++ */
++static const struct msm_actuator_reg_params_t q20_camstack_lens_tbl[] = {
++	{ .reg_write_type = MSM_ACTUATOR_WRITE_DAC, .reg_addr = 0x03 },
++};
++
++static const struct reg_settings_t q20_camstack_lens_init[] = {
++	{ 0x02, 0x01 },
++};
++
++static const struct msm_actuator_board_regs q20_camstack_lens_regs = {
++	.i2c_addr = 0x0E << 1,
++	.addr_type = MSM_ACTUATOR_BYTE_ADDR,
++	.data_type = MSM_ACTUATOR_WORD_DATA,
++	.reg_tbl = q20_camstack_lens_tbl,
++	.reg_tbl_size = ARRAY_SIZE(q20_camstack_lens_tbl),
++	.init = q20_camstack_lens_init,
++	.init_size = ARRAY_SIZE(q20_camstack_lens_init),
++};
++
++static struct i2c_board_info q20_camstack_lens_info = {
++	I2C_BOARD_INFO("msm_actuator", 0x0E),
++};
++
++/* bus_id: the camera bus's adapter number, set at init. */
++static struct msm_actuator_info q20_camstack_lens = {
++	.board_info = &q20_camstack_lens_info,
++	.cam_name = MSM_ACTUATOR_MAIN_DW9714,
++	.regs = &q20_camstack_lens_regs,
++};
++
++/* CSID core 0 (BB10's rear port), no VPE, no bus scaling table. */
++static struct msm_camera_device_platform_data q20_camstack_csi0 = {
++	.csid_core = 0,
++	.is_vpe = 0,
++};
++
+ static struct msm_camera_sensor_info q20_camstack_ov8835_data = {
+ 	.sensor_name = "ov8835",
++	.pdata = &q20_camstack_csi0,
+ 	.flash_data = &q20_camstack_no_flash,
+ 	.sensor_platform_info = &q20_camstack_ov8835_platform,
+ 	.csi_if = 1,
+ 	.camera_type = BACK_CAMERA_2D,
+ 	.sensor_type = BAYER_SENSOR,
++	.actuator_info = &q20_camstack_lens,
+ };
+ 
+ /* The driver uses the 8-bit address 0x20 (msm_camera_i2c shifts it); the device is at 0x10. */
+@@ -63,6 +115,44 @@ static struct i2c_board_info q20_camstack_ov8835_info = {
+ 
+ static bool q20_camstack_server_up;
+ 
++
++/* The camera blocks of the rear port: CSI PHY 0, CSID 0, ISPIF, VFE. */
++static struct platform_device *const q20_camstack_blocks[] = {
++	&msm8960_device_csiphy0, &msm8960_device_csid0, &msm8960_device_ispif,
++	&msm8960_device_vfe,
++};
++static int q20_camstack_block_rc[ARRAY_SIZE(q20_camstack_blocks)] = { [0 ... ARRAY_SIZE(q20_camstack_blocks) - 1] = 1 };
++static int q20_camstack_sensor_rc = 1;
++
++static int q20_camstack_proc_show(struct seq_file *m, void *v)
++{
++	int i;
++
++	seq_printf(m, "camera server: %s\n", q20_camstack_server_up ? "registered" : "not registered");
++	for (i = 0; i < ARRAY_SIZE(q20_camstack_blocks); i++)
++		seq_printf(m, "%s.%d: %s (%d)\n", q20_camstack_blocks[i]->name,
++			   q20_camstack_blocks[i]->id,
++			   q20_camstack_block_rc[i] == 1 ? "not registered" :
++			   q20_camstack_block_rc[i] ? "registration failed" : "registered",
++			   q20_camstack_block_rc[i]);
++	seq_printf(m, "OV8835 I2C device: %s\n", q20_camstack_sensor_rc == 1 ? "not added" :
++		   q20_camstack_sensor_rc ? "not added (failed)" : "added at 0x10");
++	q20_camclk_show(m);
++	return 0;
++}
++
++static int q20_camstack_proc_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, q20_camstack_proc_show, NULL);
++}
++
++static const struct file_operations q20_camstack_proc_fops = {
++	.open = q20_camstack_proc_open,
++	.read = seq_read,
++	.llseek = seq_lseek,
++	.release = single_release,
++};
++
+ /*
+  * The camera server goes first, at arch_initcall, as the reference boards register it at machine
+  * init: the camera core's own initcalls (msm_gesture_init_module and the like) register subdevices
+@@ -87,6 +177,7 @@ arch_initcall(q20_camstack_server_init);
+ static int __init q20_camstack_init(void)
+ {
+ 	struct i2c_adapter *adap;
++	int i;
+ 
+ 	if (!machine_is_bb_classic())
+ 		return 0;
+@@ -94,6 +185,7 @@ static int __init q20_camstack_init(void)
+ 		pr_info("q20: camstack: off (q20_cam=stack for the camera stack)\n");
+ 		return 0;
+ 	}
++	proc_create("q20_camstack", 0444, NULL, &q20_camstack_proc_fops);
+ 	adap = q20_campower_adapter();
+ 	if (!adap) {
+ 		pr_err("q20: camstack: no camera bus (see /proc/q20_cam): no camera\n");
+@@ -103,11 +195,23 @@ static int __init q20_camstack_init(void)
+ 		pr_err("q20: camstack: no camera server (see above): no camera\n");
+ 		return 0;
+ 	}
+-	if (!i2c_new_device(adap, &q20_camstack_ov8835_info))
++	q20_camstack_lens.bus_id = i2c_adapter_id(adap);
++	/* The blocks first: the sensor's registration looks for nothing of theirs, mctl does at open. */
++	for (i = 0; i < ARRAY_SIZE(q20_camstack_blocks); i++) {
++		q20_camstack_block_rc[i] = platform_device_register(q20_camstack_blocks[i]);
++		if (q20_camstack_block_rc[i])
++			pr_err("q20: camstack: %s.%d not registered (%d)\n",
++			       q20_camstack_blocks[i]->name, q20_camstack_blocks[i]->id,
++			       q20_camstack_block_rc[i]);
++	}
++	if (!i2c_new_device(adap, &q20_camstack_ov8835_info)) {
++		q20_camstack_sensor_rc = -ENODEV;
+ 		pr_err("q20: camstack: OV8835 device not added on i2c-%d\n", i2c_adapter_id(adap));
+-	else
+-		pr_info("q20: camstack: camera server and OV8835 at 0x10 on i2c-%d\n",
++	} else {
++		q20_camstack_sensor_rc = 0;
++		pr_info("q20: camstack: camera server, CSI PHY 0, CSID 0, ISPIF, VFE and OV8835 at 0x10 on i2c-%d\n",
+ 			i2c_adapter_id(adap));
++	}
+ 	return 0;
+ }
+ late_initcall_sync(q20_camstack_init);
+-- 
+2.56.1
+

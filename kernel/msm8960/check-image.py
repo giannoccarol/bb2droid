@@ -2883,7 +2883,9 @@ CAM_IOMAP_OK = [
     ('MMSS_CLK_CTL', r'^q20_cam_snapshot$', 'test (patch 0121), only with q20_cam=on: CAMCLK0/1 CC, MD, NS (0x140-0x15C) and DBG_BUS_VEC_I (0x1E8), read only'),
     ('MMSS_CLK_CTL', _CAM_STEP, 'test (patch 0121), only after "echo probe rear|front": CAMCLK1_CC (rear) or CAMCLK0_CC (front) bits 5, 2, 0 (M/N, '
      'root, branch) set in that order, only after MD and NS were read and found at BB10\'s 16 MHz (0x1F9, 0xFA00C002); cleared in the reverse order at '
-     'the power-down. MD, NS and DBG_BUS_VEC_I are read only'),
+     'the power-down. MD, NS and DBG_BUS_VEC_I are read only, except for the camera driver\'s hold (q20_cam=stack, q20_campower_hold()): while the '
+     'branch is off, MD 0x1FB and NS 0xFC00C002 (24 MHz, clock-8960.c F_CAM(24000000, pll8, 4, 1, 4), with the M/N reset bit 7 set around the MD '
+     'write), and after the branch stopped BB10\'s 0x1F9 and 0xFA00C002 back the same way'),
     ('MMSS_CLK_CTL', r'^q20_cam_emergency$', 'test (patch 0121): backstop timer or panic during a probe: clears bits 5, 2, 0 of a running CAMCLK0/1_CC'),
     ('RPM', r'^q20_cam_snapshot$', 'test (patch 0121), only with q20_cam=on: the RPM version, the request and acknowledge words of L12_0/1 and L16_0/1 '
      '(0x00108600 / 0x00108A00 + 4 x 155, 156, 163, 164) and ACK_CTX_0, read only'),
@@ -2916,6 +2918,36 @@ CAM_RAILS = [(53, 163, 164, 0x00AB1B28, 0x0010012C, 0x00800000, 0x00100000, 0x0C
 # I2C reads: (7-bit address, register, pointer bytes, bytes read, wait in us before the read).
 CAM_READS = [(0x10, 0x0000, 2, 2, 0), (0x10, 0x300A, 2, 1, 350), (0x10, 0x300B, 2, 1, 0), (0x0E, 0x05, 1, 1, 0),
              (0x36, 0x3000, 2, 2, 0)]
+
+
+# Camera stack (test profile, q20_cam=stack): board-q20-camclk.c and board-q20-camstack.c. The clock operations are called
+# through function pointers (clkdev) and the proc file through seq_file; made roots by name.
+CAMSTACK_ROOTS = r'|q20_camclk_.*|q20_camstack_.*'
+_CAMCLK_WRITERS = r'^q20_camclk_(enable|disable|root_up|root_down|gfs_up|gfs_down|vfe_resets)$'
+CAMSTACK_IOMAP_OK = [
+    ('MMSS_CLK_CTL', r'^q20_camclk_init$', 'test (camera stack), only with q20_cam=stack: AHB_EN, MAXI_EN, CSI0 CC/MD/NS, MISC_CC, MISC_CC3, VFE CC/MD/NS/CC2, '
+     'CSIPHYTIMER CC/MD/NS, VFE_GFS_CTL, DBG_BUS_VEC_B/E/F/I and SW_RESET_AXI/AHB/CORE, read once at boot and recorded. No write'),
+    ('MMSS_CLK_CTL', r'^q20_camclk_(running|stopped|is_enabled|show)$', 'test (camera stack): DBG_BUS_VEC_B/E/F/I halt bits, a clock\'s CC or '
+     'AHB_EN/MAXI_EN/MISC_CC bit, VFE_GFS_CTL and the roots\' CC, read only'),
+    ('MMSS_CLK_CTL', _CAMCLK_WRITERS, 'test (camera stack), only when a camera driver enables or disables one of the clocks of board-q20-camclk.c '
+     '(registered only with q20_cam=stack): the roots CSI0, CSIPHYTIMER and VFE with clock-8960.c\'s set_rate_mnd() and enable order and one '
+     'fixed row each (MD 0x2F6 / NS 0xF8000002 for 85.33 MHz, MD 0x2F8 / NS 0xFA0002 for 109.71 MHz, CC mode 0x80, then M/N and root enable); '
+     'the branch bits of clock-8960.c\'s csi0_clk (CSI0_CC b0), csi0_phy_clk (b8), csi_p_clk (AHB_EN b7), csi0phy_timer_clk (CSIPHYTIMER_CC b0), '
+     'csi_pix_clk (MISC_CC b26, source bits MISC_CC b25 / MISC_CC3 b13 cleared = CSI0), csi_rdi_clk (MISC_CC b13, b12 / MISC_CC3 b12 cleared), '
+     'vfe_axi_clk (MAXI_EN b18), vfe_clk (VFE_CC b0), csi_vfe_clk (VFE_CC b12), vfe_p_clk (AHB_EN b13); the VFE power domain with '
+     'footswitch-8x60.c\'s sequence (VFE_GFS_CTL delay count 31, enable b8, clamp b5; VFE domain resets SW_RESET_CORE b15/b24, SW_RESET_AHB b0, '
+     'SW_RESET_AXI b9; VFE_CC2 b31 retention), on before the VFE core clock runs and off after it stops. All under local_clock_reg_lock'),
+    ('RPM', r'^q20_camclk_(init|show|show_halt)$', 'test (camera stack), only with q20_cam=stack: the RPM status word 27 '
+     '(MSM_RPM_8960_STATUS_ID_MMSS_FABRIC_CFG_HALT, 0x0010806C), read only, to report whether the VFE\'s fabric port is halted. No RPM request'),
+]
+
+
+def apply_camstack_notes():
+    """Test profile: roots and I/O map entries of board-q20-camclk.c and board-q20-camstack.c."""
+    global CG_ROOTS_ANDROID
+    assert CG_ROOTS_ANDROID.pattern.endswith(')$')
+    CG_ROOTS_ANDROID = re.compile(CG_ROOTS_ANDROID.pattern[:-2] + CAMSTACK_ROOTS + ')$')
+    IOMAP_OK_ANDROID.extend(CAMSTACK_IOMAP_OK)
 
 
 def apply_campower_notes():
@@ -3213,6 +3245,7 @@ def main():
         apply_camera_notes()
         apply_torch_notes()
         apply_campower_notes()
+        apply_camstack_notes()
         apply_power_notes()
     arg = args[0] if args else ('q20_android_test_defconfig' if TEST else
                                 'q20_android_defconfig' if ANDROID else 'q20_defconfig')

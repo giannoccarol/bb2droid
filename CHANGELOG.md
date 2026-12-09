@@ -13,6 +13,14 @@ are in UTC.
 
 ### Added
 
+- Fork: the rest of the rear camera's kernel stack, test configuration only, written in one go
+  and not yet run on a phone (kernel patches 0132-0139, `docs/hardware/camera.md` section 7b). It
+  has Motorola's camera daemon commands, physical buffer addresses for camera blocks without an
+  IOMMU, the media device model with orientation, and board registers for the lens actuator.
+  `q20_cam=stack` also registers CSI PHY 0, CSID 0, ISPIF and VFE with their clocks at the LOW
+  corner and the VFE power domain (`board-q20-camclk.c`), a 64 MiB carve-out ION heap with id 25,
+  the DRV201 lens and `/proc/q20_camstack`. The rear sensor's clock runs at 24 MHz while the
+  camera driver holds it.
 - Fork: camera milestone M1, test configuration only (kernel patches 0127-0129,
   `docs/hardware/camera.md` section 7b): with `q20_cam=stack` the camera power file lets a
   camera driver hold the rear camera powered with BB10's sequence, the OmniVision OV8835 driver

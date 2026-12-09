@@ -1,0 +1,373 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 15:40:31 +0100
+Subject: [PATCH 133/139] media: msm: camera: buffers by physical address
+ without an IOMMU
+
+New option MSM_CAMERA_PHYS_ADDR for boards whose camera blocks run
+without an IOMMU context. The camera core maps every ION buffer it hands
+to a camera block with ion_map_iommu() and programs the block with the
+domain address. Where no context is attached, that address means nothing
+to the block, and ion_map_iommu() still succeeds whenever an IOMMU driver
+is registered, since it only fills page tables in memory: the VFE would
+write frames to unrelated memory.
+
+With the option the camera core gives the blocks the buffer's physical
+address (ion_phys()), which only physically contiguous heaps have; a
+buffer from another heap is refused with ion_phys()'s error. The helpers
+are in msm_cam_phys.h and used by msm_mem.c, msm_mctl_buf.c, the VFE
+statistics buffers and videobuf2-msm-mem.c, whose own allocations come
+from MSM_CAMERA_PHYS_HEAP_ID. The VFE32 is not attached to IOMMU
+contexts and does not look them up at probe.
+
+Without the option nothing changes.
+---
+ drivers/media/video/msm/Kconfig               | 23 +++++++
+ drivers/media/video/msm/msm_cam_phys.h        | 61 +++++++++++++++++++
+ drivers/media/video/msm/msm_mctl_buf.c        | 11 ++--
+ drivers/media/video/msm/msm_mem.c             |  7 ++-
+ drivers/media/video/msm/vfe/msm_vfe32.c       | 10 +--
+ .../media/video/msm/vfe/msm_vfe_stats_buf.c   |  7 ++-
+ drivers/media/video/videobuf2-msm-mem.c       | 11 ++--
+ 7 files changed, 109 insertions(+), 21 deletions(-)
+ create mode 100644 drivers/media/video/msm/msm_cam_phys.h
+
+diff --git a/drivers/media/video/msm/Kconfig b/drivers/media/video/msm/Kconfig
+index 04ad1690..c12e55a2 100644
+--- a/drivers/media/video/msm/Kconfig
++++ b/drivers/media/video/msm/Kconfig
+@@ -1,3 +1,26 @@
++config MSM_CAMERA_PHYS_ADDR
++	bool "Camera blocks address buffers physically (no IOMMU)"
++	depends on MSM_CAMERA_V4L2 && MSM_MULTIMEDIA_USE_ION
++	default n
++	help
++	  For boards whose camera blocks run without an IOMMU context.  The
++	  camera core gives the VFE the physical address of each ION buffer
++	  (ion_phys()) instead of its address in the camera's IOMMU domain,
++	  refuses buffers that have none (not from a carve-out heap), and
++	  allocates its own buffers from MSM_CAMERA_PHYS_HEAP_ID.  The VFE is
++	  not attached to IOMMU contexts.  See msm_cam_phys.h.
++
++config MSM_CAMERA_PHYS_HEAP_ID
++	int "ION heap of the camera's own buffers"
++	depends on MSM_CAMERA_PHYS_ADDR
++	default 21
++	help
++	  The ION heap id (include/linux/msm_ion.h) of a physically contiguous
++	  heap that videobuf2-msm-mem.c allocates the camera's buffers from.
++	  The Q20 uses 25 (ION_IOMMU_HEAP_ID): the camera libraries of this
++	  generation ask for heaps 25 and 8, and 8 is a display carve-out
++	  there.
++
+ config MSM_CAMERA_V4L2
+         bool "MSM Camera V4L2 Interface"
+         depends on MSM_CAMERA
+diff --git a/drivers/media/video/msm/msm_cam_phys.h b/drivers/media/video/msm/msm_cam_phys.h
+new file mode 100644
+index 00000000..6663c6d5
+--- /dev/null
++++ b/drivers/media/video/msm/msm_cam_phys.h
+@@ -0,0 +1,61 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright The bb2droid Authors */
++/*
++ * Camera buffers without an IOMMU (CONFIG_MSM_CAMERA_PHYS_ADDR).
++ *
++ * The camera core maps every ION buffer it hands to a camera block into the camera's IOMMU domain
++ * and programs the block with the domain address.  On a board whose camera blocks have no IOMMU
++ * context in use, that address means nothing to the block, and ion_map_iommu() still succeeds
++ * whenever an IOMMU driver is registered (it only fills page tables in memory).  With
++ * CONFIG_MSM_CAMERA_PHYS_ADDR the blocks are given the buffer's physical address instead
++ * (ion_phys()), which only physically contiguous heaps (carve-outs) have: a buffer from another
++ * heap is refused with ion_phys()'s error, never handed over with an address that is not its own.
++ */
++#ifndef __MSM_CAM_PHYS_H
++#define __MSM_CAM_PHYS_H
++
++#include <linux/ion.h>
++#include <linux/msm_ion.h>
++#include <linux/printk.h>
++
++/* The heaps the camera core allocates its own buffers from (videobuf2-msm-mem.c). */
++#ifdef CONFIG_MSM_CAMERA_PHYS_ADDR
++#define MSM_CAM_ION_HEAP_MASK	(0x1 << CONFIG_MSM_CAMERA_PHYS_HEAP_ID)
++#else
++#define MSM_CAM_ION_HEAP_MASK	(0x1 << ION_CP_MM_HEAP_ID | 0x1 << ION_IOMMU_HEAP_ID)
++#endif
++
++static inline int msm_cam_ion_map_iommu(struct ion_client *client, struct ion_handle *handle,
++					int domain_num, int partition_num, unsigned long align,
++					unsigned long iova_length, unsigned long *iova,
++					unsigned long *buffer_size, unsigned long flags,
++					unsigned long iommu_flags)
++{
++#ifdef CONFIG_MSM_CAMERA_PHYS_ADDR
++	ion_phys_addr_t pa;
++	size_t len;
++	int rc = ion_phys(client, handle, &pa, &len);
++
++	if (rc) {
++		pr_err("msm_camera: buffer refused: no physical address (not from a carve-out heap): %d\n",
++		       rc);
++		return rc;
++	}
++	*iova = pa;
++	*buffer_size = len;
++	return 0;
++#else
++	return ion_map_iommu(client, handle, domain_num, partition_num, align, iova_length, iova,
++			     buffer_size, flags, iommu_flags);
++#endif
++}
++
++static inline void msm_cam_ion_unmap_iommu(struct ion_client *client, struct ion_handle *handle,
++					   int domain_num, int partition_num)
++{
++#ifndef CONFIG_MSM_CAMERA_PHYS_ADDR
++	ion_unmap_iommu(client, handle, domain_num, partition_num);
++#endif
++}
++
++#endif
+diff --git a/drivers/media/video/msm/msm_mctl_buf.c b/drivers/media/video/msm/msm_mctl_buf.c
+index 5e3779ef..8dfa31a5 100644
+--- a/drivers/media/video/msm/msm_mctl_buf.c
++++ b/drivers/media/video/msm/msm_mctl_buf.c
+@@ -28,6 +28,7 @@
+ #include "msm.h"
+ #include "msm_cam_server.h"
+ #include "msm_ispif.h"
++#include "msm_cam_phys.h"
+ 
+ #ifdef CONFIG_MSM_CAMERA_DEBUG
+ #define D(fmt, args...) pr_debug("msm_mctl_buf: " fmt, ##args)
+@@ -965,7 +966,7 @@ static void __msm_mctl_unmap_user_frame(struct msm_cam_meta_frame *meta_frame,
+ 	for (i = 0; i < meta_frame->frame.num_planes; i++) {
+ 		D("%s Plane %d handle %p", __func__, i,
+ 			meta_frame->map[i].handle);
+-		ion_unmap_iommu(client, meta_frame->map[i].handle,
++		msm_cam_ion_unmap_iommu(client, meta_frame->map[i].handle,
+ 					domain_num, 0);
+ 		ion_free(client, meta_frame->map[i].handle);
+ 	}
+@@ -987,7 +988,7 @@ static int __msm_mctl_map_user_frame(struct msm_cam_meta_frame *meta_frame,
+ 				__func__, i, meta_frame->frame.mp[i].fd);
+ 			/* Roll back previous plane mappings, if any */
+ 			for (j = i-1; j >= 0; j--) {
+-				ion_unmap_iommu(client,
++				msm_cam_ion_unmap_iommu(client,
+ 					meta_frame->map[j].handle,
+ 					domain_num, 0);
+ 				ion_free(client, meta_frame->map[j].handle);
+@@ -997,7 +998,7 @@ static int __msm_mctl_map_user_frame(struct msm_cam_meta_frame *meta_frame,
+ 		D("%s Mapping fd %d plane %d handle %p", __func__,
+ 			meta_frame->frame.mp[i].fd, i,
+ 			meta_frame->map[i].handle);
+-		if (ion_map_iommu(client, meta_frame->map[i].handle,
++		if (msm_cam_ion_map_iommu(client, meta_frame->map[i].handle,
+ 				domain_num, 0, SZ_4K,
+ 				0, &paddr, &len, 0, 0) < 0) {
+ 			pr_err("%s: cannot map address plane %d", __func__, i);
+@@ -1005,7 +1006,7 @@ static int __msm_mctl_map_user_frame(struct msm_cam_meta_frame *meta_frame,
+ 			/* Roll back previous plane mappings, if any */
+ 			for (j = i-1; j >= 0; j--) {
+ 				if (meta_frame->map[j].handle) {
+-					ion_unmap_iommu(client,
++					msm_cam_ion_unmap_iommu(client,
+ 						meta_frame->map[j].handle,
+ 						domain_num, 0);
+ 					ion_free(client,
+@@ -1028,7 +1029,7 @@ static int __msm_mctl_map_user_frame(struct msm_cam_meta_frame *meta_frame,
+ 			/* Roll back previous plane mappings, if any */
+ 			for (j = i; j >= 0; j--) {
+ 				if (meta_frame->map[j].handle) {
+-					ion_unmap_iommu(client,
++					msm_cam_ion_unmap_iommu(client,
+ 						meta_frame->map[j].handle,
+ 						domain_num, 0);
+ 					ion_free(client,
+diff --git a/drivers/media/video/msm/msm_mem.c b/drivers/media/video/msm/msm_mem.c
+index 6354a545..23da93e0 100644
+--- a/drivers/media/video/msm/msm_mem.c
++++ b/drivers/media/video/msm/msm_mem.c
+@@ -28,6 +28,7 @@
+ 
+ 
+ #include "msm.h"
++#include "msm_cam_phys.h"
+ 
+ #ifdef CONFIG_MSM_CAMERA_DEBUG
+ #define D(fmt, args...) pr_debug("msm_isp: " fmt, ##args)
+@@ -115,7 +116,7 @@ static int msm_pmem_table_add(struct hlist_head *ptype,
+ 	region->handle = ion_import_dma_buf(client, info->fd);
+ 	if (IS_ERR_OR_NULL(region->handle))
+ 		goto out1;
+-	if (ion_map_iommu(client, region->handle, domain_num, 0,
++	if (msm_cam_ion_map_iommu(client, region->handle, domain_num, 0,
+ 				  SZ_4K, 0, &paddr, &len, 0, 0) < 0)
+ 		goto out2;
+ #else
+@@ -149,7 +150,7 @@ static int msm_pmem_table_add(struct hlist_head *ptype,
+ 	return 0;
+ out3:
+ #ifdef CONFIG_MSM_MULTIMEDIA_USE_ION
+-	ion_unmap_iommu(client, region->handle, domain_num, 0);
++	msm_cam_ion_unmap_iommu(client, region->handle, domain_num, 0);
+ #endif
+ #ifdef CONFIG_MSM_MULTIMEDIA_USE_ION
+ out2:
+@@ -218,7 +219,7 @@ static int __msm_pmem_table_del(struct hlist_head *ptype,
+ 				pinfo->fd == region->info.fd) {
+ 				hlist_del(node);
+ #ifdef CONFIG_MSM_MULTIMEDIA_USE_ION
+-				ion_unmap_iommu(client, region->handle,
++				msm_cam_ion_unmap_iommu(client, region->handle,
+ 					domain_num, 0);
+ 				ion_free(client, region->handle);
+ #endif
+diff --git a/drivers/media/video/msm/vfe/msm_vfe32.c b/drivers/media/video/msm/vfe/msm_vfe32.c
+index 691d9935..5af231a3 100644
+--- a/drivers/media/video/msm/vfe/msm_vfe32.c
++++ b/drivers/media/video/msm/vfe/msm_vfe32.c
+@@ -6501,7 +6501,7 @@ static const struct v4l2_subdev_ops msm_vfe_subdev_ops = {
+ 	.core = &msm_vfe_subdev_core_ops,
+ };
+ 
+-#if defined(CONFIG_MSM_IOMMU) && defined(VFE_IOMMU_FAULT_HANDLER)
++#if defined(CONFIG_MSM_IOMMU) && defined(VFE_IOMMU_FAULT_HANDLER) && !defined(CONFIG_MSM_CAMERA_PHYS_ADDR)
+ static int vfe_iommu_fault_handler(struct iommu_domain *domain,
+ 		struct device *dev, unsigned long iova, int flags, void *token)
+ {
+@@ -6554,7 +6554,7 @@ int msm_axi_subdev_init(struct v4l2_subdev *sd,
+ 	if (rc < 0)
+ 		goto clk_enable_failed;
+ 
+-#ifdef CONFIG_MSM_IOMMU
++#if defined(CONFIG_MSM_IOMMU) && !defined(CONFIG_MSM_CAMERA_PHYS_ADDR)
+ 	if (mctl->domain == NULL) {
+ 		pr_err("%s: iommu domain not initialized\n", __func__);
+ 		rc = -EINVAL;
+@@ -6613,7 +6613,7 @@ int msm_axi_subdev_init(struct v4l2_subdev *sd,
+ #endif
+ 	return rc;
+ 
+-#ifdef CONFIG_MSM_IOMMU
++#if defined(CONFIG_MSM_IOMMU) && !defined(CONFIG_MSM_CAMERA_PHYS_ADDR)
+ device_misc_attach_failed:
+ 	iommu_detach_device(mctl->domain, axi_ctrl->iommu_ctx_imgwr);
+ device_imgwr_attach_failed:
+@@ -6682,7 +6682,7 @@ void msm_axi_subdev_release(struct v4l2_subdev *sd)
+ 	axi_ctrl->share_ctrl->dual_enabled = 0;
+ 	disable_irq(axi_ctrl->vfeirq->start);
+ 	tasklet_kill(&axi_ctrl->vfe32_tasklet);
+-#ifdef CONFIG_MSM_IOMMU
++#if defined(CONFIG_MSM_IOMMU) && !defined(CONFIG_MSM_CAMERA_PHYS_ADDR)
+ 	iommu_detach_device(pmctl->domain, axi_ctrl->iommu_ctx_misc);
+ 	iommu_detach_device(pmctl->domain, axi_ctrl->iommu_ctx_imgwr);
+ #endif
+@@ -8266,7 +8266,7 @@ static int __devinit vfe32_probe(struct platform_device *pdev)
+ 		goto vfe32_no_resource;
+ 	}
+ 
+-#ifdef CONFIG_MSM_IOMMU
++#if defined(CONFIG_MSM_IOMMU) && !defined(CONFIG_MSM_CAMERA_PHYS_ADDR)
+ 	/*get device context for IOMMU*/
+ 	axi_ctrl->iommu_ctx_imgwr =
+ 		msm_iommu_get_ctx("vfe_imgwr"); /*re-confirm*/
+diff --git a/drivers/media/video/msm/vfe/msm_vfe_stats_buf.c b/drivers/media/video/msm/vfe/msm_vfe_stats_buf.c
+index 3274bb98..c5648c6a 100644
+--- a/drivers/media/video/msm/vfe/msm_vfe_stats_buf.c
++++ b/drivers/media/video/msm/vfe/msm_vfe_stats_buf.c
+@@ -30,6 +30,7 @@
+ #include <media/msm_isp.h>
+ #include "msm.h"
+ #include "msm_vfe_stats_buf.h"
++#include "../msm_cam_phys.h"
+ 
+ #ifdef CONFIG_MSM_CAMERA_DEBUG
+ 	#define D(fmt, args...) pr_debug("msm_stats: " fmt, ##args)
+@@ -208,7 +209,7 @@ static int msm_stats_buf_prepare(struct msm_stats_bufq_ctrl *stats_ctrl,
+ 			   __func__, stats_buf->handle);
+ 		goto out1;
+ 	}
+-	if (ion_map_iommu(client, stats_buf->handle,
++	if (msm_cam_ion_map_iommu(client, stats_buf->handle,
+ 			domain_num, 0, SZ_4K,
+ 			0, &paddr, &len, 0, 0) < 0) {
+ 		rc = -EINVAL;
+@@ -233,7 +234,7 @@ static int msm_stats_buf_prepare(struct msm_stats_bufq_ctrl *stats_ctrl,
+ 	stats_buf->state = MSM_STATS_BUFFER_STATE_PREPARED;
+ 	return 0;
+ #ifdef CONFIG_MSM_MULTIMEDIA_USE_ION
+-	ion_unmap_iommu(client, stats_buf->handle, domain_num, 0);
++	msm_cam_ion_unmap_iommu(client, stats_buf->handle, domain_num, 0);
+ #endif
+ #ifdef CONFIG_MSM_MULTIMEDIA_USE_ION
+ out2:
+@@ -273,7 +274,7 @@ static int msm_stats_buf_unprepare(struct msm_stats_bufq_ctrl *stats_ctrl,
+ 		goto end;
+ 	}
+ #ifdef CONFIG_MSM_MULTIMEDIA_USE_ION
+-	ion_unmap_iommu(client, stats_buf->handle,
++	msm_cam_ion_unmap_iommu(client, stats_buf->handle,
+ 					domain_num, 0);
+ 	ion_free(client, stats_buf->handle);
+ #endif
+diff --git a/drivers/media/video/videobuf2-msm-mem.c b/drivers/media/video/videobuf2-msm-mem.c
+index 8a0de69d..d11ccbca 100644
+--- a/drivers/media/video/videobuf2-msm-mem.c
++++ b/drivers/media/video/videobuf2-msm-mem.c
+@@ -31,6 +31,7 @@
+ #include <mach/memory.h>
+ #include <media/videobuf2-core.h>
+ #include <mach/iommu_domains.h>
++#include "msm/msm_cam_phys.h"
+ 
+ #define MAGIC_PMEM 0x0733ac64
+ #define MAGIC_CHECK(is, should)               \
+@@ -56,12 +57,12 @@ static unsigned long msm_mem_allocate(struct videobuf2_contig_pmem *mem)
+ 		goto client_failed;
+ 	}
+ 	mem->ion_handle = ion_alloc(mem->client, mem->size, SZ_4K,
+-		(0x1 << ION_CP_MM_HEAP_ID | 0x1 << ION_IOMMU_HEAP_ID), 0);
++		MSM_CAM_ION_HEAP_MASK, 0);
+ 	if (IS_ERR((void *)mem->ion_handle)) {
+ 		pr_err("%s Could not allocate\n", __func__);
+ 		goto alloc_failed;
+ 	}
+-	rc = ion_map_iommu(mem->client, mem->ion_handle,
++	rc = msm_cam_ion_map_iommu(mem->client, mem->ion_handle,
+ 			-1, 0, SZ_4K, 0,
+ 			(unsigned long *)&phyaddr,
+ 			(unsigned long *)&len, 0, 0);
+@@ -87,7 +88,7 @@ static int32_t msm_mem_free(struct videobuf2_contig_pmem *mem)
+ {
+ 	int32_t rc = 0;
+ #ifdef CONFIG_MSM_MULTIMEDIA_USE_ION
+-	ion_unmap_iommu(mem->client, mem->ion_handle, -1, 0);
++	msm_cam_ion_unmap_iommu(mem->client, mem->ion_handle, -1, 0);
+ 	ion_free(mem->client, mem->ion_handle);
+ 	ion_client_destroy(mem->client);
+ #else
+@@ -190,7 +191,7 @@ int videobuf2_pmem_contig_user_get(struct videobuf2_contig_pmem *mem,
+ 		pr_err("%s ION import failed\n", __func__);
+ 		return PTR_ERR(mem->ion_handle);
+ 	}
+-	rc = ion_map_iommu(client, mem->ion_handle, domain_num, 0,
++	rc = msm_cam_ion_map_iommu(client, mem->ion_handle, domain_num, 0,
+ 		SZ_4K, 0, (unsigned long *)&mem->phyaddr, &len, 0, 0);
+ 	if (rc < 0)
+ 		ion_free(client, mem->ion_handle);
+@@ -219,7 +220,7 @@ void videobuf2_pmem_contig_user_put(struct videobuf2_contig_pmem *mem,
+ 		pr_err("%s ION import failed\n", __func__);
+ 		return;
+ 	}
+-		ion_unmap_iommu(client, mem->ion_handle,
++		msm_cam_ion_unmap_iommu(client, mem->ion_handle,
+ 				domain_num, 0);
+ 		ion_free(client, mem->ion_handle);
+ #endif
+-- 
+2.56.1
+
