@@ -310,6 +310,25 @@ the compressed bytes, and four of them happen to read as a word in the SDCC1 ran
 `kernel_config_data` here. Changing that rule is left to the maintainer: this branch does not
 touch it. Any later change to the test configuration can make the row appear or go away again.
 
+## 7a. Results on a phone (2026-12-09)
+
+Classic SQC100-1, BB10 10.3.3.3216, Android 11 from the internal storage. Test kernel from kernel
+patches 0001-0126 (`tree_state` patched-53d404b011c762ea), development boot configuration with
+`q20_torch=on q20_cam=on`. Both probes ran with the screen on, after the launcher was up.
+
+| What | Result |
+|---|---|
+| Rear sensor | **OmniVision OV8835**: register 0x300A/0x300B = 0x88/0x30 at 7-bit 0x10, rc 0, powered 13.2 ms. The S5K3H7 read (0x0000) came first and did not answer as an S5K3H7 |
+| Rear lens driver | the DRV201 at 0x0E answered: STATUS (0x05) = 0x00 |
+| Front sensor | **A2030 = Aptina MT9D015**: register 0x3000 = 0x1501 at 0x36, rc 0, powered 19.8 ms |
+| Power and rails | `/proc/q20_cam` judged pins, MCLK and rails "as BB10 leaves it with the cameras closed" before and after; 6 RPM requests, 0 failed; no backstop, no refusal |
+| Torch (kernel) | `echo 1 > /sys/class/leds/torch/brightness`: state on, lit 3062 ms, then off on request; GSBI8 at 400 kHz, LVS4 on, the chip read 0x91 at boot. Whether the LED was seen lit, and the Quick Settings tile, are still to be confirmed |
+
+So this phone carries the OV8835 of the two-source rear part. "Rear candidate 2" of
+[camera-sources.md](camera-sources.md) applies: the Motorola MSM8960DT `ov8835_v4l2.c` driver for the
+kernel and a Motorola donor for the user-space stack, with the OV8820 tuning as the nearest public
+one. Another Classic may carry the S5K3H7; the probe tells which.
+
 ## 8. Testing on the phone
 
 What it shows: the state of section 2 as Linux finds it. It writes nothing, so it cannot
