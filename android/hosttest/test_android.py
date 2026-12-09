@@ -160,7 +160,7 @@ class Definition(unittest.TestCase):
         standard, dev = data['flavours']['standard'], data['flavours']['dev']
         self.assertEqual((standard['ramdisk'], standard['signing'], standard['build_record']), ('plain', 'own-keys', 'required'))
         self.assertTrue(standard['release_kernel'])
-        self.assertEqual(standard['fixed_switches'], {'Q20_FIRMWARE_IN_IMAGE': 'false'})
+        self.assertEqual(standard['fixed_switches'], {'Q20_CAMERA_HAL': 'none', 'Q20_FIRMWARE_IN_IMAGE': 'false'})
         self.assertEqual((dev['ramdisk'], dev['signing']), ('debug', 'any'))
         for name in data['flavours']:
             self.assertTrue(os.path.isfile(os.path.join(ROOT, data['flavours'][name]['boot_config'])), name)
@@ -197,18 +197,22 @@ class Definition(unittest.TestCase):
 
     def test_switches(self):
         data = flavour.load()
-        fixed = {'Q20_FIRMWARE_IN_IMAGE': 'false'}
+        fixed = {'Q20_CAMERA_HAL': 'none', 'Q20_FIRMWARE_IN_IMAGE': 'false'}
         self.assertEqual(flavour.switches(data, 'standard', {}), fixed)
         self.assertEqual(flavour.switches(data, 'standard', {'Q20_FIRMWARE_IN_IMAGE': 'false'}), fixed)
         with self.assertRaises(flavour.Refused):
             flavour.switches(data, 'standard', {'Q20_FIRMWARE_IN_IMAGE': 'true'})
+        # The standard flavour has no camera HAL: the torch HAL and the donor's are refused.
+        for hal in ('torch', 'donor'):
+            with self.assertRaises(flavour.Refused, msg=hal):
+                flavour.switches(data, 'standard', {'Q20_CAMERA_HAL': hal})
         self.assertEqual(flavour.switches(data, 'dev', {'Q20_FIRMWARE_IN_IMAGE': 'true'}), {})
         with self.assertRaises(flavour.Refused):
             flavour.switches(data, 'beta', {})
 
     def test_command_line(self):
         status, output = run([FLAVOUR_PY, 'switches', 'standard'], {'Q20_FIRMWARE_IN_IMAGE': 'false'})
-        self.assertEqual((status, output), (0, 'Q20_FIRMWARE_IN_IMAGE=false\n'))
+        self.assertEqual((status, output), (0, 'Q20_CAMERA_HAL=none\nQ20_FIRMWARE_IN_IMAGE=false\n'))
         status, output = run([FLAVOUR_PY, 'switches', 'standard'], {'Q20_FIRMWARE_IN_IMAGE': 'true'})
         self.assertEqual(status, 3, output)
         self.assertIn('Q20_FIRMWARE_IN_IMAGE', output)
