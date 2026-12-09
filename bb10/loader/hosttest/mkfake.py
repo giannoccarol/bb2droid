@@ -200,6 +200,7 @@ def tz_files(make_payload, mb, work):
     put("bide-big.txt", export_text(good[:-1]) + b"filler=" + b"x" * 0x4000 + b"\nend=1\n")
     put("bide-mismatch.txt", export_text(export_lines(check="MISMATCH")))
     put("bide-unavailable.txt", export_text(export_lines(check="UNAVAILABLE")))
+    put("bide-verified.txt", export_text(export_lines(check="VERIFIED-H")))  # fork: tzwdt-state --verified-h
     put("bide-notimer.txt", export_text(export_lines(found=0)))
     put("bide-nova.txt", export_text([line for line in good if line[0] != "counter_va"]))  # an older tzwdt-state
     put("bide-gap.txt", export_text([line for line in good if line[0] != "token.0x%08x" % (BIDE_COUNTER + 5)]))

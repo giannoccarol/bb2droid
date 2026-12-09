@@ -25,7 +25,11 @@ QNX.
      (`loader-table.h`);
    - with `--tzwdt-state <file>` (written by `tzwdt-state export`, `bb10/tz-watchdog-state`) places this
      boot's TrustZone watchdog state where the payload or the kernel needs it to keep petting the
-     TrustZone watchdog;
+     TrustZone watchdog. The export must say `tzbuf_check=MATCH`; with `--accept-verified-h` (fork) it
+     may also say `VERIFIED-H`, an export made between two stock pets with an H that an earlier `MATCH`
+     export had (`tzwdt-state --verified-h`, [docs/boot-time.md](../../docs/boot-time.md)). Every other
+     check stays as it is: the counter read again right before the launch, `--min-left-s` (at least
+     60 s in a real run), and the buffer shared with TrustZone holding a stock pet's answer;
    - pets the AP watchdog once, masks interrupts, sends CPU1 to the park stub in the park page
      (MMU and data cache off; the parked core stays there until the kernel writes an entry address
      into the stub's release word), and on CPU0 switches the table, turns the data cache and the

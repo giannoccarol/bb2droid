@@ -591,6 +591,12 @@ for c in nofirst:EXPORT-INCOMPLETE noend:EXPORT-INCOMPLETE cut:EXPORT-INCOMPLETE
     t 3 REFUSED-TZ-STATE "bide state file=.* parse: ${c#*:}\$" "prepare|$E|$J|bide counter|$K" $C -- --check $PET1 $(bs ${c%%:*})
 done
 t 3 REFUSED-TZ-STATE 'parse: EXPORT-TZBUF-CHECK$' "prepare|$E|$J|LAST LINE" $C -- $PET1 $(bs mismatch)
+# fork: an export with tzbuf_check=VERIFIED-H only with --accept-verified-h
+t 3 REFUSED-TZ-STATE 'bide state file=.*bide-verified.txt bytes=[0-9]+ parse: EXPORT-TZBUF-CHECK$' "prepare|$E|$J|bide counter|$K" $C -- --check $PET1 $(bs verified)
+t 0 HANDOFF-CHECK-OK 'bide state file=.*bide-verified.txt bytes=[0-9]+ parse: OK$' "$K" $C -- --check $PET1 $(bs verified) --accept-verified-h
+t 0 HANDOFF-CHECK-OK 'tzbuf_check=VERIFIED-H tokens=16' "$K" $C -- --check $PET1 $(bs verified) --accept-verified-h
+t 0 HANDOFF-CHECK-OK 'tzbuf_check=MATCH tokens=16' "$K" $C -- --check $PET1 $(bs ok) --accept-verified-h
+t 3 REFUSED-TZ-STATE 'parse: EXPORT-TZBUF-CHECK$' "prepare|$E|$J|bide counter|$K" $C -- --check $PET1 $(bs unavailable) --accept-verified-h
 t 3 REFUSED-TZ-STATE 'parse: EXPORT-TOKENS$' "prepare|$E|$J" $C -- --dry $PET1 $(bs gap)
 t 3 REFUSED-TZ-STATE "$W" - $R $C -- $PET1 $(bs cut)
 t 3 REFUSED-TZ-STATE 'the export holds 4 tokens, the blob sends 8 pets' "prepare|$E|bide counter" $C -- --check $PET8 $(bs 4)

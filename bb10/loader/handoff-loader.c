@@ -290,7 +290,8 @@ static int usage(void)
         BALLAST_LIMIT_MB, BALLAST_DEFAULT_MB);
     out("  handoff --blob <file> --pmem-base <hex> --park-base <hex> [--park wfe|poll]\n" /* out() holds 399 bytes */
         "         [--dry | --check] [--no-pet] [--ballast <MiB>]\n"
-        "         [--tzwdt-state <tzwdt-state export file> [--min-left-s <0..480, default %u>]]\n"
+        "         [--tzwdt-state <tzwdt-state export file> [--min-left-s <0..480, default %u>]\n"
+        "          [--accept-verified-h]]\n"
         "         without --dry or --check this does not come back\n",
         OWX_MIN_LEFT_S);
     out("         --tzwdt-state: a TrustZone pet blob gets its token table; a kernel bundle (segments)\n"
@@ -2063,6 +2064,8 @@ static int ring_check(uint32_t ring_pa, uint32_t want)
  * (/proc/<pid>/as, O_RDONLY, four bytes), the SCM buffer page is mapped read-only, and the token
  * table goes into the blob's own memory. Tokens are printed up to their first eight bytes. */
 static struct ow_export g_tzx;
+/* fork: --accept-verified-h. A tzwdt-state export with tzbuf_check=VERIFIED-H is taken as well as MATCH. */
+static int g_accept_vh;
 static char g_tz_text[OWX_FILE_MAX + 4];
 
 /* The Q20Z block lies behind the stub's words in the park page. */
@@ -2091,7 +2094,7 @@ static int tz_load(const char *path, uint32_t pets, int block)
         out("LOADER handoff read of the bide state %s failed errno=%d(%s)\n", path, errno, strerror(errno));
         return tio_end(2, "TZ-STATE-READ-FAILED");
     }
-    xe = ow_export_parse(g_tz_text, at, &g_tzx);
+    xe = ow_export_parse_vh(g_tz_text, at, &g_tzx, g_accept_vh);
     for (got = 0; got < (long)sizeof(g_tz_text); got++) /* the file held H and every token */
         ((volatile char *)g_tz_text)[got] = 0;
     out("LOADER handoff bide state file=%s bytes=%lu%s parse: %s\n", path, (unsigned long)at,
@@ -2102,10 +2105,11 @@ static int tz_load(const char *path, uint32_t pets, int block)
         for (i = 0; i < OWT_MAX_TOKENS * OWT_TOKEN_BYTES; i++) /* the block takes no token */
             ((volatile unsigned char *)g_tzx.token)[i] = 0;
         out("LOADER handoff bide state: pid=%lu counter=0x%08lx counter_va=0x%08lx tzbuf_pa=0x%08lx "
-            "tzbuf_check=MATCH period_ms=%lu export_epoch=%lu h=%s (for the Q20Z block: the kernel's first "
+            "tzbuf_check=%s period_ms=%lu export_epoch=%lu h=%s (for the Q20Z block: the kernel's first "
             "pet is counter 0x%08lx)\n",
             (unsigned long)g_tzx.pid, (unsigned long)g_tzx.counter, (unsigned long)g_tzx.counter_va,
-            (unsigned long)g_tzx.tzbuf_pa, (unsigned long)ow_q20z_period_ms(&g_tzx),
+            (unsigned long)g_tzx.tzbuf_pa, g_tzx.verified_h ? "VERIFIED-H" : "MATCH",
+            (unsigned long)ow_q20z_period_ms(&g_tzx),
             (unsigned long)g_tzx.time_epoch,
             g_tzx.has_h == 1u ? "present, 32 bytes" : g_tzx.has_h ? "MALFORMED (not 64 hex digits)" : "MISSING",
             (unsigned long)(g_tzx.counter + 1u));
@@ -2123,10 +2127,10 @@ static int tz_load(const char *path, uint32_t pets, int block)
         ((volatile unsigned char *)g_tzx.h)[i] = 0;
     g_tzx.has_h = 0;
     out("LOADER handoff bide state: pid=%lu counter=0x%08lx counter_va=0x%08lx tzbuf_pa=0x%08lx "
-        "tzbuf_check=MATCH tokens=%lu (table takes %lu, the blob sends %lu) period_s=%lu export_epoch=%lu "
+        "tzbuf_check=%s tokens=%lu (table takes %lu, the blob sends %lu) period_s=%lu export_epoch=%lu "
         "token[0x%08lx]=%02x%02x%02x%02x%02x%02x%02x%02x.. (first 8 of 32 bytes)\n",
         (unsigned long)g_tzx.pid, (unsigned long)g_tzx.counter, (unsigned long)g_tzx.counter_va,
-        (unsigned long)g_tzx.tzbuf_pa, (unsigned long)g_tzx.tokens, (unsigned long)g_tzx.stored,
+        (unsigned long)g_tzx.tzbuf_pa, g_tzx.verified_h ? "VERIFIED-H" : "MATCH", (unsigned long)g_tzx.tokens, (unsigned long)g_tzx.stored,
         (unsigned long)pets, (unsigned long)(g_tzx.period_ns / 1000000000ull),
         (unsigned long)g_tzx.time_epoch, (unsigned long)(g_tzx.counter + 1u), g_tzx.token[0][0],
         g_tzx.token[0][1], g_tzx.token[0][2], g_tzx.token[0][3], g_tzx.token[0][4], g_tzx.token[0][5],
@@ -3495,6 +3499,8 @@ int main(int argc, char **argv)
             have_mode = 1;
         } else if (strcmp(arg, "--tzwdt-state") == 0 && index + 1 < argc) {
             bide_state = argv[++index];
+        } else if (strcmp(arg, "--accept-verified-h") == 0) {
+            g_accept_vh = 1;
         } else if (strcmp(arg, "--min-left-s") == 0 && index + 1 < argc) {
             if (tio_parse_u32(argv[++index], 10, &min_left_s) != 0 || min_left_s > 480)
                 return usage();

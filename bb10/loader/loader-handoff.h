@@ -797,6 +797,7 @@ static inline enum ow_err ow_check_tz_header(const unsigned char *b)
 struct ow_export {
     uint32_t pid, counter, counter_va, tzbuf_pa, tokens, stored, time_epoch;
     uint32_t has_h;                  /* 0 = no "h" line, 1 = 64 hex digits, 2 = an "h" line that is not */
+    uint32_t verified_h;             /* fork: 1 = tzbuf_check was VERIFIED-H, taken by ow_export_parse_vh */
     uint64_t expiry_ns, period_ns;
     unsigned char h[OWX_H_BYTES];
     unsigned char token[OWT_MAX_TOKENS][OWT_TOKEN_BYTES]; /* the first `stored` of the file's `tokens` */
@@ -808,7 +809,7 @@ enum ow_xerr {
     OWX_LINE,    /* a line that is not key=value in printable ASCII (or an empty line) */
     OWX_REPEAT,  /* a key twice */
     OWX_FRAME,   /* not "tzwdt_export=1" first and "end=1" last: a file cut short */
-    OWX_TZCHECK, /* tzbuf_check is not MATCH */
+    OWX_TZCHECK, /* tzbuf_check is not MATCH (nor VERIFIED-H where the caller accepts it) */
     OWX_TIMER,   /* timer_found is not 1, or the period / expiry is missing or malformed */
     OWX_FIELD,   /* bide_pid, counter, counter_va or tzbuf_pa missing or malformed */
     OWX_TOKENS   /* no token, a token line missing (numbers not consecutive from counter + 1), a
@@ -905,8 +906,11 @@ static inline int ow_x_find(const char *t, const struct ow_xline *l, uint32_t li
 #define OWX_IS(text) (vlen == sizeof(text) - 1 && ow_x_same(v, text, sizeof(text) - 1))
 
 /* 2.8 (2). `t` is the file as read (`len` bytes, no terminator needed). Stricter than the reference
- * parser in three places the contract names: MATCH only, the first and the last line, timer_found. */
-static inline enum ow_xerr ow_export_parse(const char *t, uint32_t len, struct ow_export *x)
+ * parser in three places the contract names: MATCH only, the first and the last line, timer_found.
+ * Fork: with accept_vh != 0 (handoff-loader --accept-verified-h) a tzbuf_check of VERIFIED-H is taken
+ * too: tzwdt-state --verified-h wrote it when the buffer no longer held the pet and the H it computed
+ * equalled one an earlier MATCH export had. Everything else of the contract stays as it is. */
+static inline enum ow_xerr ow_export_parse_vh(const char *t, uint32_t len, struct ow_export *x, int accept_vh)
 {
     static const char hexdigit[] = "0123456789abcdef";
     struct ow_xline line[OWX_LINES_MAX];
@@ -948,7 +952,11 @@ static inline enum ow_xerr ow_export_parse(const char *t, uint32_t len, struct o
         !ow_x_same(t + line[lines - 1].key, "end", 3) || line[lines - 1].vlen != 1 ||
         t[line[lines - 1].val] != '1')
         return OWX_FRAME;
-    if (OWX_FIND("tzbuf_check") != 0 || !OWX_IS("MATCH"))
+    if (OWX_FIND("tzbuf_check") != 0)
+        return OWX_TZCHECK;
+    if (accept_vh && OWX_IS("VERIFIED-H"))
+        x->verified_h = 1;
+    else if (!OWX_IS("MATCH"))
         return OWX_TZCHECK;
     if (OWX_FIND("timer_found") != 0 || !OWX_IS("1"))
         return OWX_TIMER;
@@ -1008,6 +1016,12 @@ static inline enum ow_xerr ow_export_parse(const char *t, uint32_t len, struct o
     }
     x->stored = x->tokens < OWT_MAX_TOKENS ? x->tokens : OWT_MAX_TOKENS;
     return OWX_OK;
+}
+
+/* The contract as upstream wrote it: MATCH only. */
+static inline enum ow_xerr ow_export_parse(const char *t, uint32_t len, struct ow_export *x)
+{
+    return ow_export_parse_vh(t, len, x, 0);
 }
 #undef OWX_FIND
 #undef OWX_IS

@@ -1177,6 +1177,17 @@ static void test_tz(void)
 
         CHECK(e != OWX_OK);
     }
+    /* fork: VERIFIED-H is taken only where the caller accepts it (--accept-verified-h) */
+    n = tz_text(t, sizeof(t), 16, "VERIFIED-H", NULL, NULL);
+    CHECK(ow_export_parse(t, n, &y) == OWX_TZCHECK);
+    CHECK(ow_export_parse_vh(t, n, &y, 0) == OWX_TZCHECK);
+    CHECK(ow_export_parse_vh(t, n, &y, 1) == OWX_OK && y.verified_h == 1 && y.counter == TZ_COUNTER && y.stored == 16);
+    n = tz_text(t, sizeof(t), 16, "MATCH", NULL, NULL);
+    CHECK(ow_export_parse_vh(t, n, &y, 1) == OWX_OK && y.verified_h == 0);
+    n = tz_text(t, sizeof(t), 16, "UNAVAILABLE", NULL, NULL);
+    CHECK(ow_export_parse_vh(t, n, &y, 1) == OWX_TZCHECK);
+    n = tz_text(t, sizeof(t), 16, "MISMATCH", NULL, NULL);
+    CHECK(ow_export_parse_vh(t, n, &y, 1) == OWX_TZCHECK);
     n = tz_text(t, sizeof(t), 24, "MATCH", NULL, NULL);
     CHECK(ow_export_parse(t, n, &y) == OWX_OK && y.tokens == 24 && y.stored == 24);
     n = tz_text(t, sizeof(t), 40, "MATCH", NULL, NULL); /* more than the table holds: the first 24 */
