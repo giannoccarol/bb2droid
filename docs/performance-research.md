@@ -504,6 +504,29 @@ Findings of the same boot:
 - the stock browser's WebView logs "tile memory limits exceeded, some content may not draw" again and
   again on a simple page.
 
+### WFI tried live (item 4), 2026-12-09
+
+Same phone, combined test release `release-all3` (test kernel through 0130, `q20_idle=survey` on the
+command line), Android up for about 9 minutes, cable in, screen on. The check of patch 0110 found the
+SPMs of both cores and of the L2 off, starting at the clock-gating sequence `03 0f`, and judged
+"WFI may run". WFI was then switched at run time through `/proc/q20_idle`, and back:
+
+| | WFI on | WFI off (spinning) |
+|---|---|---|
+| Time in WFI, idle phone, 5 s | cpu0 4.9 s, cpu1 4.9 s (about 98 %) | none |
+| Time in WFI over 6.5 min including the runs below | about 75 % on each core | none |
+| IPI rounds of the WFI watchdog | 40 sent, 40 answered, 0 missed | |
+| SoC temperatures (tsens 0 to 4) | 35.5, 38.2, 34.5, 38.2, 39.1 °C | 38.2, 40.0, 37.3, 40.9, 40.9 °C (39.1, 39.1, 38.2, 39.1, 40.0 before WFI) |
+| Scrolling Settings | 3 of 1162 frames late (0.3 %), longest gap 50 ms | 4 of 1143 late (0.35 %), longest gap 83 ms (a first run that recorded only 360 frames was discarded) |
+| Cold start, median of 2: home, Calculator, Contacts, Clock, Settings | 518, 714, 1008, 1168, 1134 ms | 519, 668, 829, 1114, 812 ms |
+
+The AP watchdog went on being petted, nothing hung, and no kernel message reported a missed core.
+The cores ran about 3 °C cooler with WFI. Scrolling did not get worse. Cold starts were 0 to 30 %
+slower with WFI in this one boot; with two runs per app that is within the spread seen between boots
+(Settings: 1488 ms in the morning run without WFI), so it needs more runs before it counts. Next step:
+`q20_idle=wfi` at boot in the development configuration for a longer soak, then the release kernel
+(a kernel patch, numbered from 0146).
+
 ## 12. Sources and credits
 
 Device trees, kernels and HALs (all public; organisation or author handle, commit, Android version):
