@@ -329,6 +329,35 @@ So this phone carries the OV8835 of the two-source rear part. "Rear candidate 2"
 kernel and a Motorola donor for the user-space stack, with the OV8820 tuning as the nearest public
 one. Another Classic may carry the S5K3H7; the probe tells which.
 
+## 7b. Kernel bring-up of the rear camera (OV8835): plan
+
+Each milestone is a patch set at the end of the series, in the test configuration only, behind
+a new command-line switch (`q20_camera_stack=on`, default off), and runs on the phone before the
+next one starts. The base kernel already has what is needed around the sensor:
+- the `msm_sensor` framework, whose `msm_sensor.h` is byte for byte the one of Motorola's MSM8960DT
+  tree;
+- the platform devices of the camera blocks in `devices-8960.c` (CSIPHY0-2, CSID0-2, ISPIF, VFE,
+  VPE, JPEG);
+- Sony's camera boards for their MSM8960 phones in the same tree (`board-blue_mint-camera.c` and
+  the others) as a model of how a board registers them.
+
+| Milestone | What | Writes to hardware | Done when |
+|---|---|---|---|
+| M1: the kernel knows the sensor | `CONFIG_Q20_CAMERA_STACK` turns on `MSM_CAMERA`/`MSM_CAMERA_V4L2` and an OV8835 driver ported from Motorola's `ov8835_v4l2.c` (camera-sources.md), with the ID check the probe confirmed (0x300A/0x300B = 0x88/0x30). Power up and down is BB10's sequence, taken from the tables of `board-q20-campower.c` rather than written a second time. The camera server device and the sensor's `i2c_board_info` (0x10, and 0x0E for the DRV201) are added on the GSBI4 adapter that file registers. The probe's claim of those addresses passes to the stack when the switch is on | the probe's: TLMM 22, 25; RPM L12/L16 with BB10's words; CAMCLK1 | "ov8835 probe succeeded" in the log and the sensor's V4L2 subdevice node, at boot and after a reboot |
+| M2: first raw frames | CSIPHY0, CSID0, ISPIF and VFE (VFE32) registered. A clock table for the camera branches only, with its own clock objects (as `board-q20-gpu.c`), at the LOW VDD_DIG corner on PLL8 rows (VFE up to 110 MHz, CSI up to 86 MHz). The VFE footswitch as a regulator. A contiguous carve-out with an ION heap ID of its own (the camera heap is the display's scan-out since patch 0044), the IOMMU left off. The fixed `q20_mmfab` request, no bus client | MMCC camera, CSI, CSIPHY timer and VFE clock registers; VFE_GFS_CTL; the camera blocks' own registers | a raw frame through the RDI path read by a test tool, at a reduced size first |
+| M3: the donor daemon can talk to it | Motorola's sensor command numbers 57-69 and actuator command structure (camera-sources.md, ABI section); the DRV201 through the generic actuator with a kernel-side table | as M2, plus the DRV201 over I2C | the daemon opens the sensor and streams a preview |
+| M4: Android | the donor's user space fetched at build time (decision above), a CameraWrapper and shims, Snap | none beyond M3 | a photo from Snap |
+
+Two choices are open for M1. The first is the sensor's input clock:
+- 24 MHz from PLL8 (384 MHz / 16) lets Motorola's register tables, which are written for 24 MHz,
+  apply as they are, with only the CAMCLK1 divider differing from BB10;
+- 16 MHz, which BB10 uses, would need the sensor's PLL settings worked out again.
+
+The plan starts with 24 MHz. The second is where the power sequence lives: an interface exported by
+`board-q20-campower.c` (upstream's file, extended in a later patch) or a board camera file of the
+fork. Every new register write gets an entry in `check-image.py`, as items 8b and 8c do for the
+torch and the probe, before a kernel with it goes on the phone.
+
 ## 8. Testing on the phone
 
 What it shows: the state of section 2 as Linux finds it. It writes nothing, so it cannot
