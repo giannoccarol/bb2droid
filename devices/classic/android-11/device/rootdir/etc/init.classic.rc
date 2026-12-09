@@ -50,7 +50,8 @@ import /vendor/etc/init/hw/init.classic.usb.rc
 #                                   Default 15 (gfx-sw.prop), 60 with androidboot.q20.gfx=adreno
 #                                   ("Per-frame refresh" below)
 #   androidboot.q20.anim=1          leave the window, transition and animator scales alone. By
-#                                   default all three are set to 0 after boot
+#                                   default all three are set to 0.5 once, after the first boot
+#                                   with this rule (q20-anim below); the user's choice stays
 #   androidboot.q20.density=<dpi>   display density. Default 280 (ro.sf.lcd_density in vendor.prop);
 #                                   overridden through qemu.sf.lcd_density
 #   androidboot.q20.stayon=1|0|keep 1 = after boot set stay_on_while_plugged_in=7 and
@@ -106,7 +107,7 @@ on early-init
     # Graphics path (sw when absent). The "Graphics path switch" actions below branch on
     # ro.boot.q20.gfx; this copy is for display and for the init-stage actions.
     setprop vendor.q20.gfx ${ro.boot.q20.gfx:-sw}
-    # Whether the animation scales are set to 0 after boot (0 = they are). See q20-anim-off below.
+    # Whether the animation scales get their default after boot (0 = they do). See q20-anim below.
     setprop vendor.q20.anim ${ro.boot.q20.anim:-0}
     # Clean reboot before the watchdog deadline. Stay awake and the setup wizard: see the two
     # flavour actions after this one.
@@ -511,11 +512,13 @@ on early-boot && property:ro.boot.q20.gfx=sw-ion
 on early-boot && property:ro.boot.q20.fps=*
     setprop debug.q20.fb.fps ${ro.boot.q20.fps}
 
-# Animation scales 0 (the same as "Animation off" in the developer options). These are settings and
-# cannot be given as properties, so they are written after boot.
-# Avoids drawing dozens of frames for every window transition while the CPU does the rendering.
-# userdebug only (seclabel su). Not verified on the device.
-service q20-anim-off /system/bin/sh -c "cmd settings put global window_animation_scale 0; cmd settings put global transition_animation_scale 0; cmd settings put global animator_duration_scale 0"
+# Animation scales 0.5 (the developer options' "Animation scale .5x"): transitions at twice the speed,
+# which the user found more pleasant than none (until 2026-12-09 all three were forced to 0 at every
+# boot, for the software renderer). These are settings and cannot be given as properties, so they are
+# written after boot, and only once: persist.vendor.q20.anim records it, so a phone that had 0 gets
+# 0.5 at its next boot and keeps whatever the user chooses afterwards.
+# userdebug only (seclabel su).
+service q20-anim /system/bin/sh -c "[ \"$(getprop persist.vendor.q20.anim)\" = 0.5 ] || { cmd settings put global window_animation_scale 0.5 && cmd settings put global transition_animation_scale 0.5 && cmd settings put global animator_duration_scale 0.5 && setprop persist.vendor.q20.anim 0.5; }"
     disabled
     oneshot
     user root
@@ -523,7 +526,7 @@ service q20-anim-off /system/bin/sh -c "cmd settings put global window_animation
     seclabel u:r:su:s0
 
 on property:sys.boot_completed=1 && property:vendor.q20.anim=0
-    start q20-anim-off
+    start q20-anim
 
 # Stay awake (default). With no working input device there is no way to wake a screen that has
 # turned off. These are settings, written after boot.
