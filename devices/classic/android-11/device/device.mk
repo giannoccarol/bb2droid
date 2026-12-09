@@ -459,6 +459,45 @@ PRODUCT_COPY_FILES += \
     frameworks/av/media/libeffects/data/audio_effects.xml:$(TARGET_COPY_OUT_VENDOR)/etc/audio_effects.xml
 
 # ---------------------------------------------------------------------------
+# Camera: the torch only
+# ---------------------------------------------------------------------------
+# Q20_CAMERA_HAL:
+# torch : camera.q20 (camera/), a camera HAL module that offers one back camera with a flash unit
+#         and no image capture, so that the flashlight tile of Quick Settings switches the kernel's
+#         torch (/sys/class/leds/torch, q20_torch=on of a test kernel). Loaded by the AOSP camera
+#         provider 2.4 (legacy wrapper, instance legacy/0). What it brings in:
+#           HAL      camera.q20 (ro.hardware.camera=q20, camera/camera.prop, added by BoardConfig.mk)
+#           Service  android.hardware.camera.provider@2.4-service (32-bit) and -impl, user cameraserver
+#           Node     camera/init.q20.camera.rc (owner of the brightness node), camera/sepolicy/ (its own
+#                    type, write access for the camera HAL alone; added by BoardConfig.mk)
+#           VINTF    manifest_camera.xml (ICameraProvider 2.4 legacy/0), added by BoardConfig.mk
+#           Feature  camera/q20-camera-flash.xml: android.hardware.camera.flash alone, which the tile
+#                    needs; no android.hardware.camera, since nothing takes pictures
+#         Without the node (another kernel, q20_torch=off) the HAL offers no camera and the tile stays
+#         unavailable. Camera apps see a camera that does not open. Default of the dev flavour, whose
+#         boot configuration carries q20_torch=on. Host test: camera/hosttest/.
+# none  : no camera HAL, no provider, no camera feature (the camera service runs with no camera).
+#         Default of the standard flavour, which fixes it: the release kernel has no torch.
+# BoardConfig.mk computes the same default (product and board configuration must agree).
+ifeq ($(BB2DROID_FLAVOUR),dev)
+Q20_CAMERA_HAL ?= torch
+else
+Q20_CAMERA_HAL ?= none
+endif
+ifeq ($(filter torch none,$(Q20_CAMERA_HAL)),)
+$(error Q20: Q20_CAMERA_HAL must be torch or none, not '$(Q20_CAMERA_HAL)')
+endif
+ifeq ($(Q20_CAMERA_HAL),torch)
+PRODUCT_PACKAGES += \
+    android.hardware.camera.provider@2.4-impl \
+    android.hardware.camera.provider@2.4-service \
+    camera.q20
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/camera/init.q20.camera.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.q20.camera.rc \
+    $(LOCAL_PATH)/camera/q20-camera-flash.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/q20-camera-flash.xml
+endif
+
+# ---------------------------------------------------------------------------
 # Media: software codecs only (Codec2 swcodec APEX + the Google OMX lists). VIDC hardware codecs
 # are left for later.
 # ---------------------------------------------------------------------------
