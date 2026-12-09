@@ -98,10 +98,12 @@ buffer still holding that pet's answer (`0xc 0xc 0x1`, command 0x0003f840, the t
   (`min_left_export_vh`); it saves H after every `MATCH` export. When the export is not possible, or
   the dry run or the loader refuses it, it waits for the pet as before.
 
-What the phone has to show: whether the buffer's words pass `tz_buffer_peek` in the window before the
-first pet of a boot (command 0x0003f802); if not, the dry run refuses the export, the chooser waits for
-the pet, and that check is the next thing to look at. After the first pet of a boot a start no longer
-waits. A failed start would be a TrustZone reset back to BB10.
+In the window before the first pet of a boot the buffer passes `tz_buffer_peek` too: read 5 min 43 s
+after a BB10 boot at 12:29:59 GMT on 2026-12-09 (130.7 s before the first pet, at boot + 7 min 54 s), it
+held command 0x0003f802 with the same three words a pet leaves, `w0=0xc w1=0xc w2=0x1`, and the check
+was `UNAVAILABLE`. So an export there is `VERIFIED-H` and the loader's checks pass. What the phone still
+has to show is a real start of that kind: TrustZone accepting the kernel's first pet with the counter
+read between pets. A failed start would be a TrustZone reset back to BB10.
 
 ## Settings that shorten a start
 
