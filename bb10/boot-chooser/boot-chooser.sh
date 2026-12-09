@@ -45,7 +45,8 @@
 #   storage=emmc (settings, written by the installer): Android's images are files in BB10's data partition instead of the card.
 #   The preflight and the recheck right before the launch (or the rehearsal's end) run emmc-map and compare its map with
 #   state/emmc.map; the rechecks before the check and the dry run, which write nothing to the eMMC, compare only the
-#   sha256 values (about 10 s each saved). There are no card markers and no card read.
+#   sha256 values (about 10 s each saved). At boot the preflight's map is made in the background from the first line on and
+#   its verdict is taken before any step towards Android (emmc_bg_start). There are no card markers and no card read.
 # App (serve): the boot chooser app (uid 100, its own gid) writes requests to /pps/services/bb2droid/request
 #   (root:<app gid> 0620). Requests of the full-screen app: hello refresh seen go cancel set reset choose. Each is checked
 #   here for format, allow-list and value range; for go, the detached "go app" process takes the Android path only after
@@ -146,6 +147,12 @@ APPF=$S/app
 EMAP=$DATA/emmc-map
 EMAPF=$S/emmc.map
 EMCHK=$S/emmc.check
+# the boot flow's map made in the background (emmc_bg_start): its output, the tool's pid and its exit status
+EBG_OUT=$S/out.emmc-map.bg
+EBG_PID=$S/.emappid
+EBG_RC=$S/.emaprc
+EBG=0
+EMMC_LATE=0
 BIDEF=$RUNDIR/chooser-tzwdt.txt
 NL='
 '
@@ -803,12 +810,22 @@ bundle_ok() {
 emmc_ok() {
 	EMMC_WHY=; EMMC_STATE=failed
 	emmc_check
-	eo_r=$?
+	emmc_verdict $?
+}
+# the verdict of a full check (exit status of emmc_check or emmc_cmp) into state/emmc.check; returns that status
+emmc_verdict() {
+	eo_r=$1
 	[ $eo_r = 0 ] && EMMC_STATE=ok
 	print -r - "$EMMC_STATE sum=$(kv "$SUMS" emmc.map) t=$(now)" > "$EMCHK.new" 2>/dev/null && mv -f "$EMCHK.new" "$EMCHK" 2>/dev/null
 	return $eo_r
 }
 emmc_check() {
+	emmc_pre || return 1
+	run_tool 30 emmc-map "$EMAP" --offset "$EMMC_OFFSET" map "$EMMC_DIR/system.img" "$EMMC_DIR/vendor.img" "$EMMC_DIR/userdata.img" "$EMMC_DIR/firmware.img"
+	emmc_cmp
+}
+# everything that is checked before emmc-map may run: the tool (sha256, trusted), the installed map (sha256), the four files
+emmc_pre() {
 	[ -f "$EMAP" ] || { EMMC_WHY="internal storage: tool emmc-map is missing"; return 1; }
 	vf emmc-map "$EMAP" || { EMMC_WHY="internal storage: tool check failed: $VF_WHY"; return 1; }
 	"$PT" -t "$EMAP" > /dev/null 2>&1
@@ -819,7 +836,10 @@ emmc_check() {
 	for ec_f in system.img vendor.img userdata.img firmware.img; do
 		[ -f "$EMMC_DIR/$ec_f" ] || { EMMC_WHY="internal storage: image file $EMMC_DIR/$ec_f is missing"; return 1; }
 	done
-	run_tool 30 emmc-map "$EMAP" --offset "$EMMC_OFFSET" map "$EMMC_DIR/system.img" "$EMMC_DIR/vendor.img" "$EMMC_DIR/userdata.img" "$EMMC_DIR/firmware.img"
+	return 0
+}
+# the output of one `emmc-map map` run (OUTF, exit status RC) against state/emmc.map
+emmc_cmp() {
 	# success: exit status 0 and "EMMCMAP RESULT rc=0 ..." as the very last line
 	ec_l=$(awk '{ v = $0 } END { print v }' "$OUTF" 2>/dev/null)
 	case $RC:$ec_l in
@@ -853,6 +873,52 @@ emmc_check() {
 	say "emmc-map: the map of the four image files is the installed one ($ec_n lines)"
 	return 0
 }
+# Boot flow only (fork): the preflight's map is made in the background from the chooser's first line on, so the dialog does
+#   not wait for it (7 to 18 s at boot on a phone, docs/boot-time.md). emmc_pre runs first, and when it fails nothing is
+#   started (the preflight then finds the same reason as before). The verdict is emmc_ok's, with the same 30 s limit counted
+#   from the start. It is taken in the preflight when the map is done by then, otherwise after a choice of Android and before
+#   any step towards it (EMMC_LATE). The full map right before the launch is unchanged.
+emmc_bg_start() {
+	EBG=0
+	rm -f "$EBG_RC" "$EBG_PID" "$EBG_OUT"
+	EMMC_WHY=
+	emmc_pre || return 0
+	(
+		"$EMAP" --offset "$EMMC_OFFSET" map "$EMMC_DIR/system.img" "$EMMC_DIR/vendor.img" "$EMMC_DIR/userdata.img" "$EMMC_DIR/firmware.img" > "$EBG_OUT" 2>&1 < /dev/null &
+		eb_cp=$!
+		print -r - "$eb_cp" > "$EBG_PID"
+		wait $eb_cp
+		print -r - "$?" > "$EBG_RC"
+	) 5<&- 6<&- < /dev/null > /dev/null 2>&1 &
+	EBG_SP=$!
+	EBG=1; EBG_T0=$(epoch); EBG_W=0
+	say "emmc-map: making the map of the four image files in the background"
+}
+emmc_bg_done() { [ -s "$EBG_RC" ]; }
+# waits for the background map (until 30 s after its start, then it is killed: exit 137) and gives emmc_ok's verdict
+emmc_bg_wait() {
+	EMMC_WHY=; EMMC_STATE=failed
+	while ! emmc_bg_done; do
+		ew_n=$(epoch)
+		if is_epoch "$EBG_T0" && is_epoch "$ew_n"; then ew_e=$((ew_n - EBG_T0)); else ew_e=$EBG_W; fi
+		[ "$ew_e" -lt 30 ] || break
+		$SLEEP 1
+		EBG_W=$((EBG_W + 1))
+	done
+	OUTF=$EBG_OUT
+	if emmc_bg_done; then
+		RC=$(cat "$EBG_RC")
+		wait $EBG_SP 2>/dev/null
+	else
+		# a process stopped with interrupts masked does not even get SIGKILL. Do not wait for it.
+		[ -s "$EBG_PID" ] && kill -9 "$(cat "$EBG_PID")" 2>/dev/null
+		RC=137
+	fi
+	rm -f "$EBG_RC" "$EBG_PID"
+	EBG=0
+	emmc_cmp
+	emmc_verdict $?
+}
 # Without running anything (serve's info line): missing (a file of the installation is not there) | changed | ok | failed (the
 #   last full check's verdict, if it was made for the map installed now) | unchecked. EMMC_STATE
 emmc_state() {
@@ -872,7 +938,9 @@ storage_ok() {
 	STORE_WHY=; STORE_SOFT=0; STORE_LOG=
 	case $STORAGE in
 	sd) card_ok && { STORE_LOG="Android SD card found"; return 0; }; STORE_WHY=$CARD_WHY; STORE_SOFT=1 ;;
-	emmc) emmc_ok && { STORE_LOG="Internal storage: the map of Android's files is unchanged"; return 0; }; STORE_WHY=$EMMC_WHY ;;
+	emmc)
+		if [ "$EBG" = 1 ]; then emmc_bg_wait; else emmc_ok; fi && { STORE_LOG="Internal storage: the map of Android's files is unchanged"; return 0; }
+		STORE_WHY=$EMMC_WHY ;;
 	*) STORE_WHY=$STORAGE_WHY ;;
 	esac
 	return 1
@@ -1625,6 +1693,8 @@ do_boot() {
 	done
 	load_cfg
 	say "config: default=$DEFAULT auto=$AUTO_CFG boot_dialog=$BOOT_DIALOG countdown=$COUNTDOWN skip_key=$SKIPKEY armed=$ARMED pmem=$PMEM_PA park=$PARK_PA max_fails=$MAX_FAILS selftest=$SELFTEST storage=$STORAGE"
+	# the preflight's map of the internal storage is made meanwhile (emmc_bg_start); emmc-map only reads, it never writes to a device
+	[ "$STORAGE" = emmc ] && [ "$BOOT_DIALOG" = 1 ] && emmc_bg_start
 	if [ "$SETTLE_S" -gt 0 ]; then
 		say "settle ${SETTLE_S} s (meanwhile 'sh .../boot-chooser.sh disable' turns it off)"
 		$SLEEP "$SETTLE_S"
@@ -1661,16 +1731,11 @@ do_boot() {
 	PRE_OK=1; PRE_WHY=; PRE_SOFT=0
 	if ! tools_ok; then PRE_OK=0; PRE_WHY=$TOOLS_WHY
 	elif ! bundle_ok; then PRE_OK=0; PRE_WHY=$BUNDLE_WHY
+	elif [ "$EBG" = 1 ] && ! emmc_bg_done; then EMMC_LATE=1; PRE_WHY="(the map of the internal storage is not done yet: its verdict comes before any step towards Android)"
 	elif ! storage_ok; then PRE_OK=0; PRE_WHY=$STORE_WHY; PRE_SOFT=$STORE_SOFT
 	fi
 	say "preflight: ok=$PRE_OK ${PRE_WHY}"
-	if [ $PRE_OK = 0 ]; then
-		result "bbos: not ready: $PRE_WHY"
-		ui_fail "$PRE_WHY"
-		if [ $PRE_SOFT = 1 ]; then toast "$UF_CAUSE Staying on BB10."; finish 6; fi
-		dlg_info "$UF_CAUSE\n$UF_DO" "Android is not available"
-		finish 300 "$INFO_ID"
-	fi
+	[ $PRE_OK = 0 ] && pre_fail "$PRE_WHY" "$PRE_SOFT"
 	AUTO=$AUTO_CFG; WHY=
 	[ "$AUTO" = 0 ] && WHY="auto start is off in Settings"
 	[ "$NEXT" = android ] && { DEFAULT=android; AUTO=1; WHY=; }
@@ -1700,7 +1765,23 @@ do_boot() {
 		if [ "$HOW" = key ]; then toast "Skipped with the volume key. Staying on BB10."; finish 6; fi
 		finish 0
 	fi
+	if [ "$EMMC_LATE" = 1 ]; then
+		if ! emmc_bg_done; then
+			say "waiting for the map of the internal storage before Android"
+			toast "Checking Android's files on the internal storage."
+		fi
+		storage_ok || { say "preflight (map): ok=0 $STORE_WHY"; pre_fail "$STORE_WHY" "$STORE_SOFT"; }
+		say "preflight (map): ok=1"
+	fi
 	android_path
+}
+# a failed preflight of the boot flow: reason soft(0|1). A notice (a toast when only the card is missing), then BB10
+pre_fail() {
+	result "bbos: not ready: $1"
+	ui_fail "$1"
+	if [ "$2" = 1 ]; then toast "$UF_CAUSE Staying on BB10."; finish 6; fi
+	dlg_info "$UF_CAUSE\n$UF_DO" "Android is not available"
+	finish 300 "$INFO_ID"
 }
 
 # ---------------------------------------------------------------- commands used by hand

@@ -95,7 +95,11 @@ root) holds the same map; `data/sums` has `emmc.map=<sha256>:<size>` and `emmc-m
    metadata and never writes to a device; the image contents are not read again.
 
 It runs in the preflight (boot, `go`, the app's Start Android) and in the recheck right before the launch, after the
-PMIC watchdog pause and right before `handoff-loader handoff` (with `armed=0`, at the rehearsal's end instead). The
+PMIC watchdog pause and right before `handoff-loader handoff` (with `armed=0`, at the rehearsal's end instead). At boot
+(fork) steps 1 and 2 are checked at the chooser's first line and the map of step 3 is then made in the background, so
+that the dialog does not wait for it (7 to 18 s on a phone, [docs/boot-time.md](../../docs/boot-time.md)): the
+preflight takes its verdict when it is done by then, otherwise the flow takes it after a choice of Android and before
+any step towards it, with the same 30 s limit counted from the start. The
 rechecks before the check and the dry run compare only the sha256 values of `emmc-map` and `state/emmc.map`: neither
 step writes to the eMMC, and each full map took about 10 s. A failure stops the flow
 and the app and `status` show the reason:
@@ -177,9 +181,10 @@ No phone is involved. It needs a C compiler, Docker and network access (the `alp
 - `hosttest/start-test.sh`: `start.sh` with the phone's paths inside the container and a stand-in `boot-chooser.sh`,
   once per shell: what it starts with the chooser on, turned off, with folders that are not root-only;
 - `hosttest/run.sh`: a syntax check of the scripts, then `boot-chooser.sh` in a fake phone tree (dialogs, PPS objects, tools, card and clock are stand-ins),
-  once per shell. S60 to S67 cover `storage=emmc` with an `emmc-map` stand-in that prints a canned map: a rehearsal and a
+  once per shell. S60 to S67 and S69 cover `storage=emmc` with an `emmc-map` stand-in that prints a canned map: a rehearsal and a
   launch, a changed map in the preflight and right before the launch, the tool failing, a missing image file, sums that
-  differ, `storage=sd` written out, an unknown value, `status` and the app's info line.
+  differ, `storage=sd` written out, an unknown value, `status` and the app's info line; S69 a boot map that is not done
+  when the dialog comes (unchanged, changed, BB10 chosen, longer than 30 s, `boot_dialog=0`).
 
 Success is `FAIL=0` on every summary line and exit code 0. `SHELLS=ksh ONLY="S40 S42" SHOW=1` narrows the run and
 prints the captured output.

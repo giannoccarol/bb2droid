@@ -227,7 +227,8 @@ emmc_map_text() {
 # The phone as the installer leaves it for storage=emmc: the four image files, data/emmc-map, state/emmc.map (0600) and both in
 # data/sums, storage=emmc in the settings, and no card at all (so any use of the card fails the test).
 # The emmc-map stand-in prints $S/emmc_now as the map (the layout now). $S/emmc_rc: fails with that code. $S/emmc_nomap: success
-# without a map. $S/emmc_later from call number $S/emmc_change_at on: the layout changed during a flow.
+# without a map. $S/emmc_later from call number $S/emmc_change_at on: the layout changed during a flow. $S/emmc_delay: the first
+# call (the boot flow's map, made in the background) ends only once the virtual clock has moved on that many seconds.
 emmc_setup() {
 	mkdir -p "$T/emmc"
 	for f in system vendor userdata firmware; do head -c 4096 /dev/urandom > "$T/emmc/$f.img"; done
@@ -236,6 +237,10 @@ emmc_setup() {
 S=/tmp/chooser-test/s
 echo "emmc-map $*" >> $S/calls
 n=$(( $(cat $S/emmc_n 2>/dev/null || echo 0) + 1 )); echo $n > $S/emmc_n
+if [ "$n" = 1 ] && [ -f $S/emmc_delay ]; then
+	t0=$(cat $S/epoch); d=$(cat $S/emmc_delay); k=0
+	while [ "$(cat $S/epoch)" -lt $((t0 + d)) ] && [ $k -lt 3000 ]; do /bin/sleep 0.01; k=$((k + 1)); done
+fi
 echo "EMMCMAP begin v1 cmd=map"
 for a in "$@"; do case $a in /*) [ -f "$a" ] || { echo "EMMCMAP open file=$a errno=2"; echo "EMMCMAP RESULT rc=2 no map"; exit 2; } ;; esac; done
 rc=$(cat $S/emmc_rc 2>/dev/null || echo 0)
@@ -1293,6 +1298,71 @@ for SH in $SHELLS; do
 	run_boot $SH
 	check "not trusted" "$R/last" "internal storage: tool emmc-map is not trusted"
 	check_not "emmc-map not run" "$S/calls" "^emmc-map "
+	teardown
+
+	fi
+	if want S69; then
+	echo "== $SH S69: storage=emmc, the map made in the background is not done at the preflight -> the dialog first, the verdict after the choice of Android and before any step towards it"
+	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	echo 3 > "$S/emmc_delay"
+	run_boot $SH
+	check "rehearsal finished" "$T/out" "armed=0: rehearsal finished"
+	check "map started in the background" "$T/out" "emmc-map: making the map of the four image files in the background"
+	order "started before the verdict on the last attempt" "$T/out" "making the map of the four image files in the background" " quick="
+	check "preflight without the map's verdict" "$T/out" "preflight: ok=1 (the map of the internal storage is not done yet"
+	order "the dialog before the map's verdict" "$T/out" "chooser: auto=" "emmc-map: the map of the four image files is the installed one"
+	check "toast while waiting" "$T/mock/req" "Checking Android's files on the internal storage."
+	order "the map's verdict before the Android path" "$T/out" "preflight (map): ok=1" "Android path begin"
+	order "map compared before the first handoff-loader step" "$S/calls" "^emmc-map " "^handoff-loader "
+	eqv "map made 2 times (background preflight, rehearsal launch)" 2 "$(grep -c '^emmc-map ' "$S/calls")"
+	check "verdict recorded for the app" "$R/emmc.check" "^ok sum="
+	[ ! -f "$R/.emaprc" ] && [ ! -f "$R/.emappid" ] && ok "no status files of the background map left" || bad "status files left"
+	teardown
+
+	echo "== $SH S69b: the same, the map changed -> the dialog was shown, then refused after the choice: no step towards Android"
+	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	echo 3 > "$S/emmc_delay"
+	emmc_map_text 19529736 > "$S/emmc_now"
+	run_boot $SH
+	check "dialog shown" "$T/mock/req" "id::chooser_choice"
+	check "choice android" "$T/out" "choice: android"
+	check "reason in last" "$R/last" "bbos: not ready: internal storage changed: the map from emmc-map differs from state/emmc.map from line 8 on"
+	check "logged" "$T/out" "preflight (map): ok=0 internal storage changed"
+	check "notice: cause" "$T/mock/req" "The map of Android's files on the internal storage changed."
+	check "notice dialog" "$T/mock/req" "id::chooser_info"
+	check_not "no Android path" "$T/out" "Android path begin"
+	check_not "handoff-loader not called" "$S/calls" "^handoff-loader "
+	check_not "watchdog not touched" "$S/calls" "watchdog "
+	f69=$(val "$R/fails"); eqv "fails not raised (0)" 0 "${f69:-0}"
+	[ ! -f "$R/attempt" ] && ok "no attempt record" || bad "attempt record written"
+	check "verdict changed recorded" "$R/emmc.check" "^changed sum="
+	teardown
+
+	echo "== $SH S69c: the map not done, BB10 chosen -> BB10 without waiting for the map"
+	setup; emmc_setup; RESP_CHOICE=bbos RESP_CHK=false RESP_WAIT=none
+	echo 3 > "$S/emmc_delay"
+	run_boot $SH
+	check "choice bbos" "$R/last" "bbos: chosen (button)"
+	check_not "the map's verdict not awaited" "$T/out" "preflight (map)"
+	check_not "handoff-loader not called" "$S/calls" "^handoff-loader "
+	teardown
+
+	echo "== $SH S69d: the map takes longer than 30 s from its start -> killed, refused after the choice of Android"
+	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	echo 45 > "$S/emmc_delay"
+	run_boot $SH
+	check "reason" "$R/last" "bbos: not ready: internal storage: emmc-map map failed (exit 137"
+	check "notice: cause" "$T/mock/req" "Android's files on the internal storage failed their check."
+	check_not "handoff-loader not called" "$S/calls" "^handoff-loader "
+	check "verdict failed recorded" "$R/emmc.check" "^failed sum="
+	teardown
+
+	echo "== $SH S69e: boot_dialog=0 -> no map in the background"
+	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	echo "boot_dialog=0" >> "$R/settings"
+	run_boot $SH
+	check "BB10 without the chooser" "$R/last" "bbos: no chooser at boot (boot_dialog=0)"
+	check_not "no map" "$S/calls" "^emmc-map "
 	teardown
 
 	fi

@@ -141,10 +141,14 @@ waited 2 min 8 s for the unlock.
 | `emmc-map map` of the four image files | 7.4 s: `userdata.img` (6 GiB, 53 extents) 6.3 s, `system.img` 1.1 s |
 
 At boot the preflight takes 11 to 23 s, almost all of it the map (cache still cold, the phone still busy
-with its own start). The SHA-256 checks are not worth cutting. The one real cut would be to start the
-preflight's map at the chooser's first line, in the background, and to wait for its verdict before any
-step towards Android: the dialog would come 10 to 18 s earlier, and the full map right before the launch
-stays. Not done: it changes the order of the chooser's flow.
+with its own start). The SHA-256 checks are not worth cutting. So the chooser now (fork, after d4e217c)
+starts the preflight's map at its first line, in the background, once the map tool, the installed map and
+the image files have passed their checks, and takes the map's verdict before any step towards Android:
+in the preflight when the map is done by then, otherwise right after a choice of Android, with a toast
+while it waits and the same 30 s limit counted from the start. A map that changed or failed still stops
+the flow before the Android path, with the same notice; the full map right before the launch is
+unchanged (`bb10/boot-chooser/boot-chooser.sh`, `emmc_bg_start`; host test S69). The dialog should come
+10 to 18 s earlier; not yet measured on the phone.
 
 **After**: `settle_s=3` (`boot-chooser.sh set settle_s 3`; the default of new installations since
 d027823), and the autostart hook ([bb10/autostart-hook](../bb10/autostart-hook/README.md)) placed with the
