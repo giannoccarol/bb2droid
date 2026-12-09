@@ -225,6 +225,20 @@ Neither file carries these words. Without them the idle loop spins as before. Th
 any check. [`kernel/msm8960/README.md`](../../../kernel/msm8960/README.md), "WFI in the idle loop",
 says what the kernel reads and writes.
 
+### Torch (test kernel only, not run on a phone yet)
+
+Neither file carries this word. It needs `CONFIG_Q20_TORCH` (test configuration); `make-atags.py`
+refuses `on` for another kernel.
+
+| Switch | What it does |
+|---|---|
+| `q20_torch=off` | The default: nothing is read or written |
+| `q20_torch=on` | Brings up the GSBI8 I2C bus (only when it is found as BB10 left it) and offers the torch as `/sys/class/leds/torch`: 101.6 mA, BB10's level, off by itself after `limit_s` seconds (at most 300) and by the chip within 22.5 s if the kernel stops. Reads only until the first switch-on. Needs `q20_batt=on` and `q20_thermal=ro` or `on`: without their readings every switch-on is refused |
+
+`/proc/q20_torch` (root) shows the state and the chip's registers.
+[`kernel/msm8960/README.md`](../../../kernel/msm8960/README.md), "Torch through the MAX77387",
+says what the kernel reads and writes.
+
 ### Input, sensors, power
 
 | Switch | What it does |

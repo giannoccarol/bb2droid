@@ -13,6 +13,15 @@ are in UTC.
 
 ### Added
 
+- Fork: upstream's torch and camera work by meowingwhitey (upstream commits 5aaf200, 210f703,
+  c236e73), test configuration only: kernel patches 0117-0125 (GSBI8 I2C and the MAX77387 torch,
+  `q20_torch=on`; the camera power and sensor ID probe, `q20_cam=on`, `/proc/q20_cam`; the Krait
+  clock switch, `q20_cpufreq=on`; slower polls while the screen is blanked, `q20_screenoff=on`) with
+  upstream's image checks, and the torch-only camera HAL `camera.q20` in the Android 11 tree (dev
+  flavour), so that the Quick Settings flashlight drives the torch. The probe is
+  `board-q20-campower.c` / `CONFIG_Q20_CAMERA_POWER` here, because the fork's read-only camera
+  state check (patch 0097) holds upstream's names. The development boot configurations carry
+  `q20_torch=on q20_cam=on`. Built and host-tested; not yet run on a phone with Android 11.
 - Fork giannoccarol/bb2droid ([FORK.md](FORK.md)): a desktop installer, `installer/gui`, that
   runs `installer/bb2droid` in a window with the look of BlackBerry 10 on Linux, Windows and
   macOS (`bb2droid-desktop.pyw`), with the same checks, steps, log and typed confirmations, and a

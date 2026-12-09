@@ -435,6 +435,10 @@ SWITCH_OPTIONS = {
     'q20_audio_amp': (('Q20_AUDIO_PLAY',), ()),
     'q20_camera': (('Q20_CAMERA_PROBE',), ('off',)),
     'q20_idle': (('Q20_IDLE',), ('spin',)),
+    'q20_torch': (('Q20_TORCH',), ('off',)),
+    'q20_cam': (('Q20_CAMERA_POWER',), ('off',)),
+    'q20_cpufreq': (('Q20_CPUFREQ_MUX',), ('off',)),
+    'q20_screenoff': (('Q20_SCREENOFF',), ('off',)),
     'kgsl.perprocess': (('KGSL_PER_PROCESS_PAGE_TABLE',), ('0',)),
 }
 # Switches named by a prefix (module parameters): prefix -> options.
@@ -1360,6 +1364,20 @@ def cmd_selftest(_args):
     ok(len(e) == 1 and 'CONFIG_Q20_IDLE' in e[0], 'q20_idle=wfi without CONFIG_Q20_IDLE: %r' % (e,))
     ok(errs_of(b, 'q20_idle=survey', kernel_cfg=kc('Q20_IDLE')) == [] and errs_of(b, 'q20_idle=spin', kernel_cfg=kc()) == [],
        'q20_idle=survey with the option, q20_idle=spin without it')
+    e = errs_of(b, 'q20_torch=on', kernel_cfg=kc())
+    ok(len(e) == 1 and 'CONFIG_Q20_TORCH' in e[0], 'q20_torch=on without CONFIG_Q20_TORCH: %r' % (e,))
+    ok(errs_of(b, 'q20_torch=on', kernel_cfg=kc('Q20_TORCH')) == [] and errs_of(b, 'q20_torch=off', kernel_cfg=kc()) == [],
+       'q20_torch=on with the option, q20_torch=off without it')
+    e = errs_of(b, 'q20_cam=on', kernel_cfg=kc())
+    ok(len(e) == 1 and 'CONFIG_Q20_CAMERA_POWER' in e[0], 'q20_cam=on without CONFIG_Q20_CAMERA_POWER: %r' % (e,))
+    ok(errs_of(b, 'q20_cam=on', kernel_cfg=kc('Q20_CAMERA_POWER')) == [] and errs_of(b, 'q20_cam=off', kernel_cfg=kc()) == [],
+       'q20_cam=on with the option, q20_cam=off without it')
+    e = errs_of(b, 'q20_cpufreq=on q20_screenoff=on', kernel_cfg=kc())
+    ok(len(e) == 2 and any('CONFIG_Q20_CPUFREQ_MUX' in x for x in e) and any('CONFIG_Q20_SCREENOFF' in x for x in e),
+       'q20_cpufreq=on and q20_screenoff=on without their options: %r' % (e,))
+    ok(errs_of(b, 'q20_cpufreq=on q20_screenoff=on', kernel_cfg=kc('Q20_CPUFREQ_MUX', 'Q20_SCREENOFF')) == [] and
+       errs_of(b, 'q20_cpufreq=off q20_screenoff=off', kernel_cfg=kc()) == [],
+       'q20_cpufreq=on and q20_screenoff=on with the options, off without them')
     ok(errs_of(b, 'board_q20_display.flip=4', kernel_cfg=kc()) and errs_of(b, 'kgsl.mmutype=gpummu', kernel_cfg=kc()),
        'module parameters without their driver')
     ok(errs_of(b, 'androidboot.q20.data=ram', kernel_cfg=kc()) and errs_of(b, 'androidboot.q20.data=sd', kernel_cfg=kc()) == [],
