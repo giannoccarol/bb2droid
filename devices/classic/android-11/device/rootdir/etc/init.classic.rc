@@ -125,8 +125,19 @@ on early-init
     # Read-ahead is 512 KiB during boot and 128 KiB afterwards (see the I/O section below).
     # The kernel configuration has CONFIG_IOSCHED_DEADLINE=y (default noop). On a kernel without it
     # only this line fails and noop stays.
+    # ROW (kernel patch 0116) dispatches reads ahead of writes in priority queues without starving
+    # the writes, as several MSM8960/APQ8064 kernels do by default; it replaces deadline when the
+    # kernel has it, and on an older kernel this second line fails and deadline stays.
     write /sys/block/mmcblk0/queue/scheduler deadline
+    write /sys/block/mmcblk0/queue/scheduler row
     write /sys/block/mmcblk0/bdi/read_ahead_kb 512
+    # With storage=emmc, /system, /vendor and /data are read through dm-0, dm-1 and dm-2
+    # (q20-emmc-init, first stage), and a page fault reads ahead by the dm device's own value,
+    # which keeps the 128 KiB default; the value of mmcblk0 does not reach them. Same 512 KiB
+    # during boot, 128 KiB afterwards. On the card there are no dm devices and these lines fail.
+    write /sys/block/dm-0/queue/read_ahead_kb 512
+    write /sys/block/dm-1/queue/read_ahead_kb 512
+    write /sys/block/dm-2/queue/read_ahead_kb 512
 
     # [Optional, a guess, untested] 12L creates process groups as uid_*/pid_* under the cgroup v2
     # root (/sys/fs/cgroup). 3.4 has no cgroup2, so createProcessGroup and killProcessGroup fail and
@@ -185,6 +196,40 @@ on init && property:vendor.q20.suspend=never
     write /sys/power/wake_lock q20_android_no_suspend
 
 on init
+    # CPU groups of the task profiles (/vendor/etc/task_profiles.json, configs/task_profiles.json).
+    # Android 11 puts app threads into schedtune groups, and 3.4 has no schedtune and no cpuset:
+    # without these groups a background app got the same CPU share as the app on screen. The
+    # vendor profiles move the five scheduling profiles to the cpu controller (mounted at
+    # /dev/cpuctl by cgroups.json) with the paths Android 12.1 uses. system_server moves threads
+    # through cgroup.procs and tasks; the kernel's cpu cgroup lets a CAP_SYS_NICE process attach
+    # any thread (allow_attach). No RT group scheduling in the kernel, so the rt group needs no
+    # cpu.rt_runtime_us. Shares: background 52 after boot (below); the others keep 1024.
+    mkdir /dev/cpuctl/top-app 0755 system system
+    mkdir /dev/cpuctl/foreground 0755 system system
+    mkdir /dev/cpuctl/background 0755 system system
+    mkdir /dev/cpuctl/system 0755 system system
+    mkdir /dev/cpuctl/rt 0755 system system
+    chown system system /dev/cpuctl/top-app/tasks
+    chown system system /dev/cpuctl/foreground/tasks
+    chown system system /dev/cpuctl/background/tasks
+    chown system system /dev/cpuctl/system/tasks
+    chown system system /dev/cpuctl/rt/tasks
+    chmod 0664 /dev/cpuctl/top-app/tasks
+    chmod 0664 /dev/cpuctl/foreground/tasks
+    chmod 0664 /dev/cpuctl/background/tasks
+    chmod 0664 /dev/cpuctl/system/tasks
+    chmod 0664 /dev/cpuctl/rt/tasks
+    chown system system /dev/cpuctl/top-app/cgroup.procs
+    chown system system /dev/cpuctl/foreground/cgroup.procs
+    chown system system /dev/cpuctl/background/cgroup.procs
+    chown system system /dev/cpuctl/system/cgroup.procs
+    chown system system /dev/cpuctl/rt/cgroup.procs
+    chmod 0664 /dev/cpuctl/top-app/cgroup.procs
+    chmod 0664 /dev/cpuctl/foreground/cgroup.procs
+    chmod 0664 /dev/cpuctl/background/cgroup.procs
+    chmod 0664 /dev/cpuctl/system/cgroup.procs
+    chmod 0664 /dev/cpuctl/rt/cgroup.procs
+
     # On a kernel with no input device at all, ueventd never has a reason to create /dev/input.
     # Without the directory, EventHub in system_server dies with LOG_ALWAYS_FATAL in
     # inotify_add_watch ('Could not register INotify for /dev/input'). The kernel configuration has
@@ -372,9 +417,9 @@ on post-fs
     # because the 12L fs_mgr opens the file with "re" (system/core/fs_mgr/fs_mgr.cpp). Written
     # before disksize (swapon_all).
     write /sys/block/zram0/max_comp_streams 2
-    swapon_all /vendor/etc/fstab.classic
-    write /proc/sys/vm/page-cluster 0
-    write /proc/sys/vm/swappiness 100
+    # swapon_all, page-cluster and swappiness: at sys.boot_completed (I/O and memory tuning below),
+    # as Sony blue-common and HTC m7-common do. Boot has memory to spare on 2 GiB, and swapping
+    # then only competes with the I/O-bound boot.
 
 on post-fs-data
     # Wi-Fi [klte]
@@ -616,12 +661,25 @@ on property:sys.boot_completed=1
     write /proc/sys/vm/dirty_expire_centisecs 200
     # Amount read per fault after boot
     write /sys/block/mmcblk0/bdi/read_ahead_kb 128
-    # CPU share of background apps (HighEnergySaving) and of dex2oat after boot
-    # (Dex2oatPerformance). On 3.4, without uclamp and cpuset, both groups get the same 1024 as
-    # top-app. With 52 they get about 5 % when the UI is busy and everything when it is idle (CFS
-    # hands unused share on).
+    write /sys/block/dm-0/queue/read_ahead_kb 128
+    write /sys/block/dm-1/queue/read_ahead_kb 128
+    write /sys/block/dm-2/queue/read_ahead_kb 128
+    # CPU share of background apps (HighEnergySaving → /dev/cpuctl/background, created at init).
+    # On 3.4, without uclamp and cpuset, the group would get the same 1024 as top-app. With 52 it
+    # gets about 5 % when the UI is busy and everything when it is idle (CFS hands unused share on).
+    # dex2oat after boot is kept off CPU1 by dalvik.vm.dex2oat-cpu-set (system.prop) instead:
+    # Android 11 has no dex2oat group or profile.
     write /dev/cpuctl/background/cpu.shares 52
-    write /dev/cpuctl/dex2oat/cpu.shares 52
+    # zram swap (768 MiB, fstab), started after boot
+    swapon_all /vendor/etc/fstab.classic
+    write /proc/sys/vm/page-cluster 0
+    write /proc/sys/vm/swappiness 100
+    # KSM: merges identical pages, scanning 100 pages every 2 s on the deferrable timer (Sony
+    # blue-common, Samsung and Motorola msm8960-common). CONFIG_KSM=y.
+    write /sys/kernel/mm/ksm/deferred_timer 1
+    write /sys/kernel/mm/ksm/pages_to_scan 100
+    write /sys/kernel/mm/ksm/sleep_millisecs 2000
+    write /sys/kernel/mm/ksm/run 1
 
 service q20-keys-stop /vendor/bin/q20-keys.sh stop
     disabled

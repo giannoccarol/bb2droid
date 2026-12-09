@@ -31,3 +31,21 @@ dalvik.vm.dex2oat-swap=false
 # so it can be tried and reverted at once with setprop.
 dalvik.vm.dex2oat-threads=1
 dalvik.vm.boot-dex2oat-threads=2
+
+# ART: dex2oat runs on CPU0 only after boot, so that CPU1 stays free for the UI while apps are
+# installed or updated; at boot (first-boot dexopt) it may use both cores. installd passes the value
+# to dex2oat as --cpu-set (frameworks/native/cmds/installd/dexopt.cpp). Seen in
+# unlegacy-devices/android_device_samsung_jf-common@c602f8ff (docs/performance-research.md, item 5).
+dalvik.vm.dex2oat-cpu-set=0
+dalvik.vm.boot-dex2oat-cpu-set=0,1
+
+# The UI thread and the RenderThread of the app on screen run SCHED_FIFO
+# (ActivityManagerService.java, sys.use_fifo_ui), so they preempt dex2oat, sync and background apps.
+# The kernel's global RT limit (950 ms of each second) bounds a thread that spins. From
+# followmsi/android_device_asus_flo@34e0b2dd (LineageOS 18.1 on APQ8064, item 2).
+sys.use_fifo_ui=1
+
+# At most three background services start at once after boot (ActiveServices.java; 8 when the
+# property is 0 on a non-low-RAM device): the BOOT_COMPLETED storm competes less with the first
+# minutes of use (item 14).
+ro.config.max_starting_bg=3

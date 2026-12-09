@@ -17,4 +17,4 @@
 # First-stage init and vold do not read this file (they read /fstab.classic and /vendor/etc/fstab.classic).
 #
 #<src>                  <mnt_point>  <type>  <mnt_flags and options>   <fs_mgr_flags>
-/dev/block/zram0        none         swap    defaults                  zramsize=536870912
+/dev/block/zram0        none         swap    defaults                  zramsize=805306368

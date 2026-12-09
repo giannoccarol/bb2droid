@@ -37,7 +37,10 @@ TARGET_SCREEN_WIDTH := 720
 # unknown. Only the Go build settings that help memory and storage are taken
 # (build/make/target/product/go_defaults_common.mk, [flo] device-common.mk).
 $(call inherit-product, frameworks/native/build/phone-xhdpi-2048-dalvik-heap.mk)
-PRODUCT_SYSTEM_SERVER_COMPILER_FILTER := speed-profile
+# system_server is compiled with Android 11's default filter, speed (build/soong/dexpreopt/dexpreopt.go):
+# the Go setting speed-profile left most of it to the JIT and the interpreter, on a CPU that has
+# no frequency scaling to hide that. The price is a larger odex of clean, evictable pages
+# (docs/performance-research.md, item 9).
 PRODUCT_ALWAYS_PREOPT_EXTRACTED_APK := true
 PRODUCT_DEXPREOPT_SPEED_APPS += SystemUI
 PRODUCT_MINIMIZE_JAVA_DEBUG_INFO := true
@@ -469,6 +472,12 @@ PRODUCT_COPY_FILES += \
 #   libc2dcolorconvert, debug.stagefright.ccodec=0 and the VIDC firmware in /vendor/firmware.
 # Reference trees needed extra seccomp policy on 3.4: [flo] seccomp_policy/mediaextractor.policy,
 #   [klte] seccomp/mediacodec.policy. Take them if a media process dies with SIGSYS.
+
+# ---------------------------------------------------------------------------
+# Scheduling: task profiles on the cpu controller (see "CPU groups" in init.classic.rc)
+# ---------------------------------------------------------------------------
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/configs/task_profiles.json:$(TARGET_COPY_OUT_VENDOR)/etc/task_profiles.json
 
 # ---------------------------------------------------------------------------
 # DRM: clearkey only (software). No Widevine.

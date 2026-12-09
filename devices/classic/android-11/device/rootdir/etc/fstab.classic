@@ -45,8 +45,9 @@
 # above, fs_mgr tries them in turn [flo].
 #/dev/block/mmcblk0p4   /data        f2fs    rw,nosuid,nodev,noatime,inline_xattr                                            latemount,wait,check,formattable
 
-# ZRAM. The size is provisional (512 MiB) until measured. Needs CONFIG_ZRAM and LZ4 in the kernel.
-/dev/block/zram0        none         swap    defaults                                                                        zramsize=536870912
+# ZRAM: 768 MiB, as Sony blue-common (docs/performance-research.md, 4.1); 512 MiB before. Started at
+# sys.boot_completed (init.classic.rc). Needs CONFIG_ZRAM and LZ4 in the kernel.
+/dev/block/zram0        none         swap    defaults                                                                        zramsize=805306368
 
 # USB OTG storage. To be opened once host mode is confirmed.
 #/devices/platform/msm_hsusb_host/usb*   auto   auto   defaults   voldmanaged=usb:auto

@@ -136,6 +136,18 @@ are in UTC.
 
 ### Changed
 
+- Fork, Android 11, performance (first batch of `docs/performance-research.md`, not yet measured
+  on a phone):
+  - the five scheduling profiles join groups of the cpu controller (`configs/task_profiles.json`
+    and the `/dev/cpuctl` groups of `init.classic.rc`), so background apps no longer get the same
+    CPU share as the app on screen on a kernel without schedtune and cpuset;
+  - `sys.use_fifo_ui=1`, dex2oat on CPU0 only after boot (`dalvik.vm.dex2oat-cpu-set`), at most
+    three background services starting at once after boot;
+  - read-ahead of 512 KiB during boot and 128 KiB afterwards also on `dm-0`, `dm-1` and `dm-2`;
+  - system_server compiled with `speed` instead of `speed-profile`;
+  - zram of 768 MiB, started at `sys.boot_completed`; KSM after boot on the deferrable timer;
+  - kernel 0116: the ROW I/O scheduler is built, and init picks it for the eMMC.
+
 - The BB10-side programs are linked with the project's own start-up code
   (`bb10/common/start.S`, `start-libc.c`) instead of start-up objects of the BlackBerry SDK.
   Every build checks its link map and fails when SDK code is linked in.
