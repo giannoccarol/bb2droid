@@ -24,7 +24,7 @@ mkdir -p "$work"
 
 # The options of q20_android_defconfig that the boot configurations ask for (the Classic's drivers).
 release_options="Q20_USB Q20_STAY_AWAKE Q20_TFT_WDT Q20_WIFI Q20_TZ_WDT Q20_SD Q20_FB Q20_INPUT Q20_SMP Q20_GPU
-MSM_KGSL KGSL_PER_PROCESS_PAGE_TABLE Q20_CLK_MEASURE Q20_USB_WATCH Q20_BATT Q20_VIB Q20_SENSORS Q20_BT"
+MSM_KGSL KGSL_PER_PROCESS_PAGE_TABLE Q20_CLK_MEASURE Q20_USB_WATCH Q20_BATT Q20_VIB Q20_SENSORS Q20_BT Q20_IDLE"
 # What q20_android_defconfig had before it got the drivers: the watchdogs, USB and Wi-Fi only.
 minimal_options="Q20_USB Q20_STAY_AWAKE Q20_TFT_WDT Q20_WIFI Q20_TZ_WDT"
 

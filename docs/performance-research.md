@@ -523,9 +523,9 @@ SPMs of both cores and of the L2 off, starting at the clock-gating sequence `03 
 The AP watchdog went on being petted, nothing hung, and no kernel message reported a missed core.
 The cores ran about 3 °C cooler with WFI. Scrolling did not get worse. Cold starts were 0 to 30 %
 slower with WFI in this one boot; with two runs per app that is within the spread seen between boots
-(Settings: 1488 ms in the morning run without WFI), so it needs more runs before it counts. Next step:
-`q20_idle=wfi` at boot in the development configuration for a longer soak, then the release kernel
-(a kernel patch, numbered from 0146).
+(Settings: 1488 ms in the morning run without WFI), so it needs more runs before it counts. Kernel patch 0146 then put it into the release kernel,
+and `q20_idle=wfi` is on the release command lines and the development eMMC one: WFI from the
+boot, not yet run on a phone in that form.
 
 ## 12. Sources and credits
 
