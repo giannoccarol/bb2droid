@@ -979,6 +979,30 @@ static void case_engine_stall_recovers(void)
     q20_engine_free(eng);
 }
 
+/* Frames that take longer to come out of DQBUF than a frame time (a slow driver, a starved thread): the dequeue
+ * takes what is ready and returns instead of chasing every new frame (it never returned on a slow CI machine). */
+static void case_engine_slow_driver(void)
+{
+    struct fake_cam *rear;
+    struct q20_engine *eng;
+    uint32_t f;
+
+    fake_reset(1, 0, &rear, NULL);
+    rear->make_ms = 40; /* 2.4 frame times of the 60 fps preview mode */
+    eng = open_engine(Q20_CARD_REAR, 0);
+    if (eng == NULL)
+        return;
+    for (f = 0; f < 8; f++)
+        q20_engine_submit(eng, &new_req(f, 640, 480, 0, 0, 0, 0)->r);
+    q20_engine_submit(eng, &new_req(8, 640, 480, 0, 0, 3280, 1852)->r);
+    wait_done(9, 20);
+    CHECK(g_rec.done == 9, "every request done: %d", g_rec.done);
+    for (f = 0; f < 9; f++)
+        CHECK(g_rec.res[f].error == 0, "frame %u: error %d", f, g_rec.res[f].error);
+    CHECK(g_rec.jpeg_size[8] > 0, "the still");
+    q20_engine_free(eng);
+}
+
 static void case_engine_dead_camera(void)
 {
     struct fake_cam *rear;
@@ -1113,6 +1137,7 @@ static const struct {
     {"engine_flash", case_engine_flash},
     {"engine_autofocus", case_engine_autofocus},
     {"engine_stall_recovers", case_engine_stall_recovers},
+    {"engine_slow_driver", case_engine_slow_driver},
     {"engine_dead_camera", case_engine_dead_camera},
     {"engine_busy_then_free", case_engine_busy_then_free},
     {"engine_flush", case_engine_flush},

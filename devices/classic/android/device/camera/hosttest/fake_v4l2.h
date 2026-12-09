@@ -52,6 +52,7 @@ struct fake_cam {
     int stall_after;        /* after this many delivered frames, one buffer comes back flagged (0: never) */
     int stall_forever;      /* every STREAMON stalls again */
     long memory;            /* REQBUFS fails with ENOMEM above this many bytes (0: no limit) */
+    int make_ms;            /* making a frame takes at least this long (a slow driver or a starved thread) */
     /* Counters the tests read. */
     int streamons, streamoffs, delivered, s_ctrls, focus_writes;
     int exp_us, gain, focus, pattern;   /* last written */

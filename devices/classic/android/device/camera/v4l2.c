@@ -435,7 +435,7 @@ int q20_v4l2_dequeue(struct q20_v4l2 *v, int timeout_ms, struct q20_frame *frame
 {
     int64_t end = now_ns() + (int64_t)timeout_ms * 1000000LL;
     struct v4l2_buffer got;
-    int have = 0, rc;
+    int have = 0, rc, budget;
 
     if (v->mode < 0)
         return -EINVAL;
@@ -453,8 +453,10 @@ int q20_v4l2_dequeue(struct q20_v4l2 *v, int timeout_ms, struct q20_frame *frame
             return -ETIMEDOUT;
         if (pfd.revents & POLLERR)
             return -EPIPE;
-        /* Take every ready buffer; keep the newest, give the older ones back. */
-        for (;;) {
+        /* Take the buffers that are ready; keep the newest, give the older ones back. At most one round over the
+         * buffers: a buffer given back can be filled again while this loop runs, and when each turn takes
+         * longer than a frame (a starved thread, a slow driver) the loop would otherwise never end. */
+        for (budget = v->nbuf; budget > 0; budget--) {
             struct v4l2_buffer b;
             memset(&b, 0, sizeof(b));
             b.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;

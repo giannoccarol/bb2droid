@@ -48,6 +48,11 @@ struct state {
     } hist[HISTORY];
     int nhist;
     int stalled;
+    /* The last picture made and what it was made from (making a 6 MP frame costs more than a frame time on a
+     * slow machine; the scene changes only with the settings). */
+    uint8_t *cache;
+    size_t cache_len;
+    int cache_key[8];
 };
 
 static struct state g_nodes[2];
@@ -82,6 +87,7 @@ void fake_reset(int rear_present, int front_present, struct fake_cam **rear, str
     for (i = 0; i < 2; i++) {
         for (k = 0; k < MAX_BUF; k++)
             free(g_nodes[i].buf[k]);
+        free(g_nodes[i].cache);
     }
     memset(g_nodes, 0, sizeof(g_nodes));
     for (i = 0; i < 2; i++) {
@@ -241,6 +247,21 @@ static void make_frame(struct state *s, int index, uint32_t seq)
     float scale, sharp, d;
 
     settings_at(s, seq, &exp_us, &gain, &focus, &pattern);
+    if (c->make_ms > 0) {
+        struct timespec ts = {c->make_ms / 1000, (long)(c->make_ms % 1000) * 1000000L};
+        while (nanosleep(&ts, &ts) != 0 && errno == EINTR)
+            ;
+    }
+    {
+        int key[8] = {c->mode, exp_us, gain, focus, pattern, (int)(c->light * 1000.0f),
+                      (int)(c->illum[0] * 100.0f) * 10000 + (int)(c->illum[1] * 100.0f) * 100 + (int)(c->illum[2] * 100.0f),
+                      c->flat * 100000 + c->best_focus};
+        if (s->cache != NULL && s->cache_len == s->len && !memcmp(key, s->cache_key, sizeof(key))) {
+            memcpy(s->buf[index], s->cache, s->len);
+            return;
+        }
+        memcpy(s->cache_key, key, sizeof(key));
+    }
     /* 0.20 grey, white light 1.0, 10 ms at 1x: 140 above black. */
     scale = c->light * exp_us * (gain / 256.0f) / 10000.0f * 700.0f;
     d = c->has_focus ? fabsf((float)(focus - c->best_focus)) / 60.0f : 0.0f;
@@ -256,6 +277,13 @@ static void make_frame(struct state *s, int index, uint32_t seq)
             put_pixel(line, x, val > 1023 ? 1023 : val);
         }
     }
+    if (s->cache_len != s->len) {
+        free(s->cache);
+        s->cache = malloc(s->len);
+        s->cache_len = s->cache ? s->len : 0;
+    }
+    if (s->cache != NULL)
+        memcpy(s->cache, s->buf[index], s->len);
 }
 
 /* Makes every frame whose time has come; a frame with no buffer queued is dropped. */
