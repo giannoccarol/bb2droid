@@ -1,5 +1,5 @@
 {
-  "_comment": "SPDX-License-Identifier: Apache-2.0. Copyright The bb2droid Authors. BlackBerry Classic (Q20), Android 11 on Linux 3.4: no schedtune and no cpuset, so the five scheduling profiles join groups of the cpu controller (/dev/cpuctl, created in init.classic.rc), with the paths of Android 12.1's system/core/libprocessgroup/profiles/task_profiles.json. A vendor profile replaces the system profile of the same name (task_profiles.cpp), and the SCHED_SP_* aggregate profiles follow.",
+  "_comment": "BlackBerry Classic (Q20), Android 11 on Linux 3.4: no schedtune and no cpuset, so the five scheduling profiles join groups of the cpu controller (/dev/cpuctl, created in init.classic.rc), with the paths of Android 12.1's system/core/libprocessgroup/profiles/task_profiles.json. A vendor profile replaces the system profile of the same name (task_profiles.cpp), and the SCHED_SP_* aggregate profiles follow.",
   "Profiles": [
     {
       "Name": "HighEnergySaving",
