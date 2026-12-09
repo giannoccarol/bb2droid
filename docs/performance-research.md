@@ -520,6 +520,15 @@ SPMs of both cores and of the L2 off, starting at the clock-gating sequence `03 
 | Scrolling Settings | 3 of 1162 frames late (0.3 %), longest gap 50 ms | 4 of 1143 late (0.35 %), longest gap 83 ms (a first run that recorded only 360 frames was discarded) |
 | Cold start, median of 2: home, Calculator, Contacts, Clock, Settings | 518, 714, 1008, 1168, 1134 ms | 519, 668, 829, 1114, 812 ms |
 
+Correction (found later the same day): the images of `release-all3`, and of the next combined
+release `release-all5`, were built after commit 1aa5026, whose quoting in `init.classic.rc` left a
+quote open, so init ignored everything after line 512 (fixed in f774382, with a CI check in 75c9dad).
+In those boots the `sys.boot_completed` part of batch 1 did not run: read-ahead stayed at 512 KiB on
+the dm devices, no zram swap, no `cpu.shares 52` for background, no KSM; the cgroup groups (created at
+`init`) and the properties were there. The WFI comparison above is still fair, both sides in the same
+boot, but its absolute numbers are without those settings. The first measurement (`release-all2`,
+images from 59b234f, before 1aa5026) had the whole batch.
+
 The AP watchdog went on being petted, nothing hung, and no kernel message reported a missed core.
 The cores ran about 3 °C cooler with WFI. Scrolling did not get worse. Cold starts were 0 to 30 %
 slower with WFI in this one boot; with two runs per app that is within the spread seen between boots
