@@ -108,19 +108,20 @@ test): the counting, the limit, the skip key over the window, the refusal of a c
 a link, a folder, another user's file, a second link or not a number, the root side deleting (and
 only deleting) the count, and the installer placing and removing it.
 
+Seen on the fork's Classic with this build of the hook (2026-12-09, two boots,
+[docs/boot-time.md](../../docs/boot-time.md)): the stock app's user created the count file in
+`/var/rootdata`, whose sticky bit was still set after the restarts; it could read
+`/pps/system/buttons/status` (no "the skip key could not be read"); `hook-confirm` lived its ten
+minutes and deleted the count, and the next boot counted "start 1 of 3" again. The window fell
+1 min 13 s to 1 min 28 s after BB10's boot time. On that phone the hook brought the chain no earlier:
+BlackBerry World's service starts there by itself, and AutoRoot's chain began 52 and 69 s after the
+invocation.
+
 Assumed, not yet seen on a phone:
 
-- that the stock app's user may create the count file in `/var/rootdata` (mode 777 on a rooted
-  phone, sticky bit set by the installer);
 - that the count reaches the flash before a reset that comes minutes later (it is written with
   `fsync`, renamed, and the folder flushed; QNX6 file system);
-- that the stock app's user may read `/pps/system/buttons/status`; if not, the skip key does
-  nothing and the log says "the skip key could not be read";
-- when the 15-second window falls compared with what the screen shows;
-- that `hook-confirm`, started detached from `start.sh`, lives ten minutes (the chooser's `serve`,
-  started the same way, lives the whole boot);
-- that the sticky bit on `/var/rootdata` survives a restart (the chooser's run-folder check, which
-  needs it, passed after a restart; not checked directly).
+- when the 15-second window falls compared with what the screen shows.
 
 ### What it cannot do
 
@@ -156,8 +157,8 @@ look for, place and remove the hook. It never replaces a hook file that is alrea
 one it did not place as not its own, and removes only a file it placed whose SHA-256 is still the
 recorded one, together with its log and start count. A start count found when it places the hook
 is deleted (it would start the new hook switched off); next to a hook that is not its own it
-touches nothing. Placing and removing a hook with it have run against the installer's fake phone
-only, not on a device.
+touches nothing. Placing a hook with it has run on a device (the fork's Classic, 2026-12-09);
+removing one only against the installer's fake phone.
 
 ## Build
 

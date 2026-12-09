@@ -121,9 +121,65 @@ after the export, 255 s to the next stock pet), and Android came up and stayed u
 kernel's pets with the counter read between two stock pets. From the choice to the switch it took 22 s;
 before, the same start would have waited for the pet at about boot + 8 minutes.
 
+## The time before the dialog: `settle_s=3` and the autostart hook
+
+Measured on 2026-12-09 on the same phone, from the chooser's `state/boot.log`, the autostart hook's log
+(`/accounts/1000/shared/downloads/bb2droid-autostart-hook.log`) and AutoRoot's `/tmp/root_install.log`;
+phone clock, GMT.
+
+**Before**, ten BB10 boots of 2026-12-08 and 2026-12-09 with `settle_s=10` and no hook: the chooser's
+first line came 2 min 50 s to 4 min 13 s after BB10's boot time, and the dialog 22 to 39 s after that
+line: the pause 10 s, the settings and the verdict on the last attempt 1 to 6 s, the preflight 11 to 23 s.
+From BB10's boot time to the dialog that was 3 min 16 s to 4 min 52 s, and 5 min 33 s in a boot that
+waited 2 min 8 s for the unlock.
+
+**The preflight**, measured by hand in a BB10 root shell with the file system's cache warm:
+
+| Check | Time |
+|---|---|
+| SHA-256 of the four tools, the boot bundle (5.6 MB), `emmc-map` and the installed map | 0.5 s in all |
+| `emmc-map map` of the four image files | 7.4 s: `userdata.img` (6 GiB, 53 extents) 6.3 s, `system.img` 1.1 s |
+
+At boot the preflight takes 11 to 23 s, almost all of it the map (cache still cold, the phone still busy
+with its own start). The SHA-256 checks are not worth cutting. The one real cut would be to start the
+preflight's map at the chooser's first line, in the background, and to wait for its verdict before any
+step towards Android: the dialog would come 10 to 18 s earlier, and the full map right before the launch
+stays. Not done: it changes the order of the chooser's flow.
+
+**After**: `settle_s=3` (`boot-chooser.sh set settle_s 3`; the default of new installations since
+d027823), and the autostart hook ([bb10/autostart-hook](../bb10/autostart-hook/README.md)) placed with the
+installer's own phone-side steps (`stage`, `device-hook.sh hook-place`, `unstage`; manifest record
+`hook ... state=placed`). Two BB10 boots, the times after BB10's boot time:
+
+| Step | Boot at 14:07:48 | Boot at 14:26:57 |
+|---|---|---|
+| The hook loaded in `sc-pluggable-nfc-driver` (`bb.action.system.STARTED`) | 1 min 13 s | 1 min 14 s |
+| The hook's invocation `sys.appworld.push` (`send=0`, "start 1 of 3") | 1 min 28 s | 1 min 29 s |
+| AutoRoot's `/var/rootdata/install.sh` starts | 2 min 37 s | 2 min 21 s |
+| `install.sh` ends (`SUCCESS`) | 2 min 52 s | 2 min 35 s |
+| The chooser's first line | 3 min 12 s | 2 min 55 s |
+| The dialog | 3 min 34 s | 3 min 23 s, of which 6 s waiting for the unlock |
+
+- `settle_s=3`: from the chooser's first line to the dialog 22 s and 21 s (without the unlock wait),
+  instead of 22 to 39 s; the pause itself is 7 s shorter.
+- The hook brings nothing on this phone. AutoRoot's chain began 52 and 69 s after the invocation, at the
+  time root came back without the hook (about 2 min 20 s), and the chooser's first line is in the range
+  of before. BlackBerry World's service starts by itself on this phone; the hook is for a phone where it
+  does not, which otherwise has to open BlackBerry World by hand after every restart. The 20 s from the
+  end of `install.sh` to the chooser's first line are AutoRoot's `btool`, started from Android's player.
+- The failsafe's root side worked: `hook-confirm` deleted the first boot's start count 600 s after the
+  chain reached the add-on ("autostart hook: start count deleted"), and the second boot counted
+  "start 1 of 3" again. The hook's user could create the count in `/var/rootdata`, whose sticky bit was
+  still set after the restarts, and could read the button object (no "the skip key could not be read").
+- A trap of the Development Mode way in: a call of `/base/bin/__root` before AutoRoot's chain has
+  restored it answers "Operation not permitted", and kept answering so in the six minutes tried after
+  the chain had finished (first boot above, a first call 15 s too early; the next boot was fine). `devuser` can read `/tmp/root_install.log`; wait for its `SUCCESS`
+  line first.
+
 ## Settings that shorten a start
 
-- `settle_s`: 10 instead of 25 keeps a window to turn the chooser off over SSH.
+- `settle_s`: 3, the default of new installations since 2026-12-09 (25 upstream). 10 kept a window to
+  turn the chooser off over SSH; the off file is also looked at during the lock-screen wait.
 - `auto=1` with a short `countdown` starts the default without a tap. On the internal storage
   Android does not yet tell the chooser that a start succeeded (there is no card for the marker), so
   the failure count is not reset by itself and the automatic start stops after `max_fails` starts;
