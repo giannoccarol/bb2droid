@@ -322,7 +322,8 @@ patches 0001-0126 (`tree_state` patched-53d404b011c762ea), development boot conf
 | Rear lens driver | the DRV201 at 0x0E answered: STATUS (0x05) = 0x00 |
 | Front sensor | **A2030 = Aptina MT9D015**: register 0x3000 = 0x1501 at 0x36, rc 0, powered 19.8 ms |
 | Power and rails | `/proc/q20_cam` judged pins, MCLK and rails "as BB10 leaves it with the cameras closed" before and after; 6 RPM requests, 0 failed; no backstop, no refusal |
-| Torch (kernel) | `echo 1 > /sys/class/leds/torch/brightness`: state on, lit 3062 ms, then off on request; GSBI8 at 400 kHz, LVS4 on, the chip read 0x91 at boot. Whether the LED was seen lit, and the Quick Settings tile, are still to be confirmed |
+| Torch (kernel) | `echo 1 > /sys/class/leds/torch/brightness`: state on, lit 3062 ms, then off on request; GSBI8 at 400 kHz, LVS4 on, the chip read 0x91 at boot. The LED was seen lit |
+| Torch (Android) | the Quick Settings flashlight tile switches it on and off: `dumpsys media.camera` shows one camera device with a flash unit, the camera service logged "Torch for camera id 0 turned on" and "turned off" for SystemUI, and `/proc/q20_torch` counted 2 ons, 2 offs, no refusal and no fault |
 
 So this phone carries the OV8835 of the two-source rear part. "Rear candidate 2" of
 [camera-sources.md](camera-sources.md) applies: the Motorola MSM8960DT `ov8835_v4l2.c` driver for the
