@@ -349,6 +349,19 @@ next one starts. The base kernel already has what is needed around the sensor:
 | M3: the donor daemon can talk to it | Motorola's sensor command numbers 57-69 and actuator command structure (camera-sources.md, ABI section); the DRV201 through the generic actuator with a kernel-side table | as M2, plus the DRV201 over I2C | the daemon opens the sensor and streams a preview |
 | M4: Android | the donor's user space fetched at build time (decision above), a CameraWrapper and shims, Snap | none beyond M3 | a photo from Snap |
 
+**M1 result (2026-12-09).** The first M1 test kernel panicked 0.8 s into the boot: the camera
+core's gesture subdevice registered with the camera server before the server's device existed (RAM
+console). Patch 0130 makes the server refuse such early subdevices and registers the server at
+arch_initcall with `q20_cam=stack`. With it (release-all3, test kernel 0001-0130), Android came up
+and the stack registered the sensor:
+- `v4l-subdev1` "ov8835 4-0020", and the sensor's `video0` and `video1`;
+- the camera server's `video100`;
+- the gesture subdevice `v4l-subdev0`.
+
+The framework registers the sensor only after its power-up and ID read (0x300A = 0x8830) succeed.
+`/proc/q20_cam` showed afterwards no camera held, everything as BB10 leaves it, and no flag. M2 is
+next.
+
 Two choices are open for M1. The first is the sensor's input clock:
 - 24 MHz from PLL8 (384 MHz / 16) lets Motorola's register tables, which are written for 24 MHz,
   apply as they are, with only the CAMCLK1 divider differing from BB10;
