@@ -2256,6 +2256,35 @@ class Emmc(Case):
         self.assertIn('\nstate=installed\n', phone.manifest())
         self.assertFalse(os.path.exists(phone.path(ADDON + '/state/disable')), 'the chooser is on')
 
+    def test_the_hook_added_later_to_an_installation_without_the_app(self):
+        """A phone installed on the internal storage with --without-app gets the autostart hook from a later run with
+        --with-autostart: only the hook and its manifest record are new, the chooser stays on, and uninstall takes
+        the hook away with the rest."""
+        phone = self.emmc_phone()
+        fresh = phone.state(card=False)
+        self.assertEqual(self.emmc_install(phone, '--userdata-gib', '1', '--without-app')[0], 0)
+        self.assertNotRegex(phone.manifest(), r'(?m)^hook ', 'no hook record without --with-autostart')
+        installed = phone.state()
+        status, output = self.emmc_install(phone, '--without-app', '--with-autostart')
+        self.assertEqual(status, 0, output)
+        self.assertIn('\nhook      done\n', output)
+        self.assertEqual(hashlib.sha256(phone.read(HOOK)).hexdigest(),
+                         releaselib.Release(W['release-emmc'], 'standard').sha256('autostart-hook'))
+        self.assertRegex(phone.manifest(), r'(?m)^hook \S+ state=placed')
+        # besides the hook: the run turns the chooser off while it works, and `disable` also leaves a cancel request,
+        # which every flow of the chooser deletes before it starts
+        allowed = (os.path.dirname(HOOK), ADDON + '/manifest:', ADDON + '/state/cancel:', '.fake/')
+        changed = fakephone.difference(installed, phone.state())
+        self.assertTrue(all(line.startswith(allowed) for line in changed), changed)
+        self.assertFalse(os.path.exists(phone.path(ADDON + '/state/disable')), 'the chooser is on')
+        self.assertIn('\nstate=installed\n', phone.manifest())
+        self.assertEqual(phone.hook_start(), ('start', 1))
+        status, output = phone.run('uninstall')
+        self.assertEqual(status, 0, output)
+        self.assertIn('autostart hook removed', output)
+        self.assertFalse(os.path.exists(phone.path(HOOK_COUNT)), 'the start count goes with the hook')
+        self.assertSame(fresh, phone.state(card=False), 'phone after uninstall')
+
     def test_status_names_the_internal_storage(self):
         phone = self.emmc_phone()
         self.assertEqual(self.emmc_install(phone, '--userdata-gib', '1')[0], 0)

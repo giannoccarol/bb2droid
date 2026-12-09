@@ -71,8 +71,9 @@ tz_cycles=2
 sd_prefetch_s=2
 # retries of the dry run (for example when CPU1 was not parked in time)
 dry_tries=3
-# pause after start, in seconds. Leaves time to come in over SSH and run 'sh /var/addons/bb2droid/data/boot-chooser.sh disable'
-settle_s=25
+# pause after start, in seconds. Leaves time to come in over SSH and run 'sh /var/addons/bb2droid/data/boot-chooser.sh disable'.
+# Fork: 3 (25 upstream). The disable file is also looked at during the lock-screen wait, and the skip key and the dialog stay
+settle_s=3
 # rewrite the countdown and the time left in the dialog every second / every 5 s (msg::update). With 0 the first text stays
 countdown_update=1
 # confirmation after Start Android in the (full-screen) app: app = only the confirmation on the app screen, system = once more with a system dialog (which an app cannot imitate)
