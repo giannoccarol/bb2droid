@@ -199,5 +199,8 @@ are in UTC.
   configuration fragment recorded a wrong tree state.
 - `bb10/loader/make-boot-bundle.sh` printed the command line cut short.
 - The serial watcher reopens a port that stops answering; `serial-cmd.sh` says why none came.
+- The modem SIM tools host test builds the host version of `qmi-query.c` on Linux too: under
+  `-std=c11` glibc did not declare `clock_gettime` and `CLOCK_MONOTONIC`, so `host-tests` failed
+  on the CI runners.
 
 [Unreleased]: https://github.com/meowingwhitey/bb2droid/commits/main
