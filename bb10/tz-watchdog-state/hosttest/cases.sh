@@ -146,6 +146,40 @@ run 3 'RESULT rc=3 EXPORTED token=MISMATCH \(do not use\)' -- env BB2DROID_FAKER
 run 3 'RESULT rc=3 WDT-OFF nothing-exported' -- env BB2DROID_FAKEROOT=$F/off $T export /tmp/bb2droid/off.txt
 [ ! -e /tmp/bb2droid/off.txt ] && { pass=$((pass + 1)); echo "### PASS no file when the watchdog is off"; } || { fail=$((fail + 1)); echo "### FAIL file written"; }
 
+echo "===== export with a verified H (fork: --verified-h) ====="
+# The tool reads these through ro_open, which the host build maps into the fake root. Copies of the
+# fake roots inside the container take them, so that nothing is left in the mounted work folder.
+for r in other base wrong; do
+    rm -rf /tmp/fvh-$r; cp -a $F/$r /tmp/fvh-$r; mkdir -p /tmp/fvh-$r/tmp
+    printf 'h=%s\n' "$HFULL" > /tmp/fvh-$r/tmp/vh.ok
+    printf 'h=%064d\n' 0 > /tmp/fvh-$r/tmp/vh.other
+    printf 'h=nothex\n' > /tmp/fvh-$r/tmp/vh.bad
+done
+# the buffer holds another SCM command: the verified H completes the export
+run 0 'export: verified H file /tmp/vh.ok: H equal' -- env BB2DROID_FAKEROOT=/tmp/fvh-other $T --verified-h /tmp/vh.ok export /tmp/bb2droid/vh.txt 4
+again 0 'RESULT rc=0 EXPORTED token=VERIFIED-H'
+cp /tmp/bb2droid/vh.txt /tmp/out.txt; got=0
+again 0 '^tzbuf_check=VERIFIED-H$'
+again 0 "^h=$HFULL\$"
+# an H that differs, and a file that is not in the form: the export stays unverified
+run 0 'export: verified H file /tmp/vh.other: H differs' -- env BB2DROID_FAKEROOT=/tmp/fvh-other $T --verified-h /tmp/vh.other export /tmp/bb2droid/vh2.txt 4
+again 0 'RESULT rc=0 EXPORTED token=UNVERIFIED'
+cp /tmp/bb2droid/vh2.txt /tmp/out.txt; got=0
+again 0 '^tzbuf_check=UNAVAILABLE$'
+run 0 'export: verified H file /tmp/vh.bad: not a 66-byte regular file' -- env BB2DROID_FAKEROOT=/tmp/fvh-other $T --verified-h /tmp/vh.bad export /tmp/bb2droid/vh3.txt 4
+again 0 'RESULT rc=0 EXPORTED token=UNVERIFIED'
+run 0 'export: verified H file /tmp/vh.none: missing or not readable' -- env BB2DROID_FAKEROOT=/tmp/fvh-other $T --verified-h /tmp/vh.none export /tmp/bb2droid/vh4.txt 4
+again 0 'RESULT rc=0 EXPORTED token=UNVERIFIED'
+# a MATCH stays a MATCH, and a MISMATCH is never completed
+run 0 'RESULT rc=0 EXPORTED token=MATCH' -- env BB2DROID_FAKEROOT=/tmp/fvh-base $T --verified-h /tmp/vh.ok export /tmp/bb2droid/vh5.txt 4
+absent 'verified H file'
+run 3 'RESULT rc=3 EXPORTED token=MISMATCH \(do not use\)' -- env BB2DROID_FAKEROOT=/tmp/fvh-wrong $T --verified-h /tmp/vh.ok export /tmp/bb2droid/vh6.txt 1
+absent 'verified H file'
+cp /tmp/bb2droid/vh6.txt /tmp/out.txt; got=3
+again 3 '^tzbuf_check=MISMATCH$'
+# the option takes an absolute path only
+run 1 'usage' -- env BB2DROID_FAKEROOT=/tmp/fvh-other $T --verified-h vh.ok export /tmp/bb2droid/vh7.txt 4
+
 echo "===== watch: no pet during the run ====="
 run 0 'RESULT rc=0 WATCH no-pet-seen' -- env BB2DROID_FAKEROOT=$F/base $T watch 1 2
 

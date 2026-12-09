@@ -25,7 +25,7 @@ The tool cannot work without these values, and they stop it from running against
 ## Usage
 
 ```
-tzwdt-state [-l /var/rootdata/bb2droid/<log>] [--full] <command>
+tzwdt-state [-l /var/rootdata/bb2droid/<log>] [--full] [--verified-h <file>] <command>
   status                            pid, watchdog on or off, counter, timer, H, token checks
   maps                              status plus every address range that goes into H
   watch <period s> [<duration s>]   poll; report each stock pet with the checks at that moment
@@ -48,6 +48,17 @@ What the output means:
 | `check tzbuf: MATCH c=counter+0` | The token computed here equals the one the daemon sent last: H and the counter are right |
 | `check tzbuf: UNAVAILABLE` | Another TrustZone command has used the shared buffer since the last pet. Not a failure; `watch` catches the moment of a pet |
 | `check tzbuf: MISMATCH` | The buffer holds a pet token that differs from the computed one. Do not hand off with tokens from this state |
+| `export: verified H file …: H equal` | Fork, `--verified-h`: the buffer was unavailable, and H equals the one in the file; the export says `tzbuf_check=VERIFIED-H` |
+
+**Verified H (fork).** With `--verified-h <file>` (an absolute path; the file is one line `h=<64 lowercase
+hex digits>`, the `h=` of an earlier export whose check was `MATCH`), an export made while the buffer is
+`UNAVAILABLE` writes `tzbuf_check=VERIFIED-H` when the H it computes equals the file's, and the verdict is
+`EXPORTED token=VERIFIED-H`. A `MATCH` stays a `MATCH`, a `MISMATCH` is never completed, and an H that
+differs or a file that is missing or not in that form leaves the export `UNAVAILABLE` (`UNVERIFIED`). It
+rests on what the phone showed: on the Classic with 10.3.3.3216, H was the same in all seven BB10 boots
+whose exports were looked at (2026-12-08 and 09, every one `MATCH`), while the counter starts elsewhere at
+each boot and is read again at the export ([docs/boot-time.md](../../docs/boot-time.md)). The file is read
+with the tool's only read-only open; nothing else changes.
 
 The export file is `key=value` lines between `tzwdt_export=1` and `end=1`: the counter, the address of the counter word in the daemon's address space (the loader reads it again right before the handoff), H, the pet timer's period and next expiry, the physical address of the buffer shared with TrustZone, the result of the token check, and one `token.0x<counter>=<64 hex digits>` line per token. Nothing is written when the counter or H changes between two reads.
 

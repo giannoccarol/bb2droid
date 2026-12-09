@@ -123,6 +123,7 @@ enum { RC_OK = 0, RC_USAGE = 1, RC_FAIL = 2, RC_NEGATIVE = 3, RC_REFUSED = 6 };
 
 static int g_log = -1;
 static int g_full;
+static const char *g_vh_path; /* --verified-h: H that an earlier export saw MATCH (fork) */
 
 static void put(const char *text, size_t size)
 {
@@ -1273,6 +1274,54 @@ static void fput(int fd, const char *format, ...)
         (void)!write(fd, line, (size_t)(n < (int)sizeof line ? n : (int)sizeof line - 1));
 }
 
+/* Fork: --verified-h <file>. The file holds one line "h=<64 lowercase hex digits>", the H of an earlier
+ * export whose token check was MATCH (the chooser keeps it root-only). H is a hash over the daemon's
+ * read-only memory: on the Classic with 10.3.3.3216 it was the same in every BB10 boot that was looked
+ * at, while the counter starts elsewhere each boot. 1: the file's H equals `h`; 0: it differs; -1: the
+ * file is missing or not in that form (reason printed). Only reads the file. */
+static int verified_h_matches(const char *path, const uint8_t h[32])
+{
+    struct stat fs;
+    char buf[160], want[65];
+    ssize_t got;
+    size_t n, k;
+    int fd;
+
+    fd = ro_open(path); /* the image's read-only open (build.sh check 3) */
+    if (fd < 0) {
+        out("export: verified H file %s: missing or not readable errno=%d (%s)", path, errno, strerror(errno));
+        return -1;
+    }
+    if (fstat(fd, &fs) != 0 || !S_ISREG(fs.st_mode) || fs.st_size < 66 || fs.st_size > 67) {
+        close(fd);
+        out("export: verified H file %s: not a 66-byte regular file", path);
+        return -1;
+    }
+    got = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (got < 0) {
+        out("export: verified H file %s: read failed", path);
+        return -1;
+    }
+    n = (size_t)got;
+    if (n > 0 && buf[n - 1] == '\n')
+        n--;
+    for (k = 2; n == 66 && k < 66; k++)
+        if (!((buf[k] >= '0' && buf[k] <= '9') || (buf[k] >= 'a' && buf[k] <= 'f')))
+            break;
+    if (n != 66 || memcmp(buf, "h=", 2) != 0 || k != 66) {
+        out("export: verified H file %s: not one line h=<64 lowercase hex digits>", path);
+        return -1;
+    }
+    hex(h, 32, want);
+    if (memcmp(buf + 2, want, 64) != 0) {
+        out("export: verified H file %s: H differs (file %.16s.., now %.16s..)", path, buf + 2, want);
+        return 0;
+    }
+    out("export: verified H file %s: H equal (%.16s..)", path, want);
+    return 1;
+}
+
 static int cmd_export(const char *path, unsigned tokens, const char **verdict)
 {
     static struct snapshot sn, again;
@@ -1281,7 +1330,7 @@ static int cmd_export(const char *path, unsigned tokens, const char **verdict)
     uint8_t token[32];
     time_t now;
     unsigned i;
-    int rc, fd, tzc;
+    int rc, fd, tzc, vh = -1;
     int64_t left; /* ms */
 
     if (tokens == 0 || tokens > 4096)
@@ -1307,6 +1356,9 @@ static int cmd_export(const char *path, unsigned tokens, const char **verdict)
     if (again.tz_ok)
         print_tzbuf(&again);
     tzc = check_tzbuf(&again, "");
+    /* only an unavailable buffer is completed with the verified H; a MISMATCH stays one */
+    if (tzc == -1 && g_vh_path)
+        vh = verified_h_matches(g_vh_path, again.h);
     left = again.tv.found ? ns_to_ms(again.tv.t.otime_nsec) : -1;
     fd = out_open(path, 0);
     if (fd < 0) {
@@ -1328,7 +1380,7 @@ static int cmd_export(const char *path, unsigned tokens, const char **verdict)
          (unsigned long long)again.tv.t.itime_interval, (unsigned long long)again.tv.t.otime_nsec,
          (unsigned long long)again.tv.t.itime_nsec);
     fput(fd, "next_pet_epoch=%ld\n", again.tv.found ? (long)now + (long)((uint32_t)(left + 999) / 1000u) : 0l);
-    fput(fd, "tzbuf_check=%s\n", tzc == 1 ? "MATCH" : tzc == 0 ? "MISMATCH" : "UNAVAILABLE");
+    fput(fd, "tzbuf_check=%s\n", tzc == 1 ? "MATCH" : tzc == 0 ? "MISMATCH" : vh == 1 ? "VERIFIED-H" : "UNAVAILABLE");
     if (again.tz_ok) {
         fput(fd, "tzbuf_pa=0x%08x\n", again.tz_pa);
         fput(fd, "tzbuf_words=0x%x,0x%x,0x%x,0x%08x,0x%08x,0x%x\n", again.tz.w0, again.tz.w1, again.tz.w2, again.tz.id,
@@ -1354,14 +1406,14 @@ static int cmd_export(const char *path, unsigned tokens, const char **verdict)
         *verdict = "EXPORTED token=MISMATCH (do not use)";
         return RC_NEGATIVE;
     }
-    *verdict = tzc == 1 ? "EXPORTED token=MATCH" : "EXPORTED token=UNVERIFIED";
+    *verdict = tzc == 1 ? "EXPORTED token=MATCH" : vh == 1 ? "EXPORTED token=VERIFIED-H" : "EXPORTED token=UNVERIFIED";
     return RC_OK;
 }
 
 static int usage(void)
 {
-    out("usage: tzwdt-state [-l " OUT_PREFIX "<log>] [--full] status | maps | watch <period s> [<duration s>] | "
-        "export " OUT_PREFIX "<file> [<tokens>] | selftest");
+    out("usage: tzwdt-state [-l " OUT_PREFIX "<log>] [--full] [--verified-h <file>] status | maps | "
+        "watch <period s> [<duration s>] | export " OUT_PREFIX "<file> [<tokens>] | selftest");
     return RC_USAGE;
 }
 
@@ -1374,6 +1426,9 @@ int main(int argc, char **argv)
     while (i < argc && argv[i][0] == '-') {
         if (strcmp(argv[i], "--full") == 0) {
             g_full = 1, i++;
+        } else if (strcmp(argv[i], "--verified-h") == 0 && i + 1 < argc && argv[i + 1][0] == '/') {
+            g_vh_path = argv[i + 1];
+            i += 2;
         } else if (strcmp(argv[i], "-l") == 0 && i + 1 < argc) {
             g_log = out_open(argv[i + 1], 1);
             if (g_log < 0) {

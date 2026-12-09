@@ -63,6 +63,32 @@ That changes the loader's contract and the margins upstream chose, so it needs u
 tests on a phone, where a failure means a TrustZone reset back to BB10. It would save the 0 to 8
 minutes of the wait, 4 on average.
 
+### Measured: H is the same in every boot of BB10
+
+Read on 2026-12-09 from the boot chooser's own logs on the phone (`state/boot.log`, `state/handoff.log`)
+and one `tzwdt-state --full status`; every export in the logs had `tzbuf_check=MATCH`, that is H and the
+counter checked against the token the daemon really sent:
+
+| BB10 boot (GMT) | Counter at the export | H (first 8 bytes) |
+|---|---|---|
+| 2026-12-08 19:20 | 0x0cf98345, 0x0cf98347 | 4e9b5cbfbe38beb2 |
+| 2026-12-08, evening (three boots) | 0x1c594b1e, 0x1c594b1f; 0x359bd055; 0x7f507ef2 | 4e9b5cbfbe38beb2, or `h=present` in the loader's line |
+| 2026-12-09 08:29 | 0x635ae6c2 | 4e9b5cbfbe38beb2 |
+| 2026-12-09 11:50 | 0xafed2d7e, 0xafed2d7f | 4e9b5cbfbe38beb2 |
+| 2026-12-09 12:04 | 0x295b12ed (status between pets, buffer `UNAVAILABLE`) | 4e9b5cbfbe38beb2, `stable=1` |
+
+H did not change; the counter starts elsewhere at every boot, and the daemon's pid was 1703977 every
+time. The first stock pet comes 6 to 9 s after BB10's boot time (from the logs' `left_s` and the boot
+times), then every 480 s, while the chooser starts 3 min 19 s after the boot: a start chosen at once
+waited for the pet at about 8 minutes, almost 5 minutes.
+
+What this allows: `tzwdt-state --verified-h` (an H saved from an earlier `MATCH` export) exports between
+two pets with `tzbuf_check=VERIFIED-H`. The loader and the chooser do not take such an export yet: the
+loader also checks, right before the launch, that the buffer it shares with TrustZone still holds a
+stock pet's answer (`tz_buffer_peek`, `0xc 0xc 0x1`), and between pets other TrustZone commands use that
+buffer (the 12:04 status found command 0x0003f802 there). What those commands leave in the buffer has to
+be read on the phone before that check can be changed.
+
 ## Settings that shorten a start
 
 - `settle_s`: 10 instead of 25 keeps a window to turn the chooser off over SSH.
