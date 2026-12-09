@@ -44,6 +44,18 @@ Project source trees, which consist of several hundred separately licensed proje
 - LineageOS-UL (the forks for old kernels this port builds on): <https://github.com/LineageOS-UL>.
 - Android Open Source Project: <https://source.android.com>.
 
+The fork's Android 11 image (LineageOS 18.1) adds two apps that are not part of LineageOS
+(`devices/classic/android-11/device/apps.mk`):
+
+- **Mora 10 Launcher**, Apache-2.0, built from source:
+  <https://github.com/giannoccarol/mora-10-launcher>, commit
+  `b91a3e6bcd7405ab8c7a74abee104fde620b1994` (pinned in `android/lineage-18.1/q20-apps.xml`).
+- **Aurora Store** 4.8.5 by AuroraOSS, GPL-3.0: the official release APK, unmodified, fetched at
+  build time by `android/lineage-18.1/fetch-apps.sh` and never stored in this repository. Its
+  complete corresponding source is the upstream tag `4.8.5` of
+  <https://gitlab.com/AuroraOSS/AuroraStore> (release of 2026-11-28); anyone who passes on an
+  image that contains it passes on that offer with it.
+
 The Android build collects the licence and notice of every module it installs and writes
 them into the image itself: `/system/etc/NOTICE.xml.gz`, and the files of the same name
 under `/vendor/etc`, `/product/etc` and `/system_ext/etc`. On the phone they are shown under

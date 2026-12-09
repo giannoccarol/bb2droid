@@ -43,11 +43,13 @@ ids and `Build.SOC_*` are read through reflection where Android 12 has them, and
 ## Source tree
 
 A LineageOS 18.1 checkout (`repo init -u https://github.com/LineageOS/android -b lineage-18.1`)
-plus one project, the kernel the build takes its headers from, as in upstream's 19.1 manifest:
+plus two projects: the kernel the build takes its headers from, as in upstream's 19.1 manifest, and
+the fork's launcher:
 
 | Path | Source |
 |---|---|
 | `kernel/sony/msm8x60` | `LineageOS/android_kernel_sony_msm8x60` at `e52cfeafb72d86941552af50afeb21407fb96778` (the base of `kernel/msm8960`), with upstream's patch `android/patches/kernel_sony_msm8x60-413b7c456f89-kbuild-create-build-dir.patch` |
+| `packages/apps/Mora10Launcher` | `giannoccarol/mora-10-launcher` at `b91a3e6bcd7405ab8c7a74abee104fde620b1994`, the BB10-style default home, through the local manifest [`q20-apps.xml`](q20-apps.xml) |
 
 The official 18.1 projects (system/bpf, system/netd, art, frameworks/native,
 hardware/qcom-caf/msm8960, device/qcom/sepolicy-legacy) build for 3.4 kernels as they are: LineageOS
@@ -61,6 +63,7 @@ docker build --platform linux/amd64 -t bb2droid-android-build android/build
 devices/classic/android/graphics/fetch-blobs.sh          # once, see that folder's README
 devices/classic/android/graphics/patch-blobs.sh
 android/lineage-18.1/run.sh 'BB2DROID_DEVICE_TREE=/bb2droid/devices/classic/android-11/device /bb2droid/android/install-device-tree.sh /lineage --tree-only'
+android/lineage-18.1/fetch-apps.sh "$BB2DROID_LOS18_TREE"            # Aurora Store, checked against its pinned sha256
 android/lineage-18.1/run.sh 'source build/envsetup.sh && export BB2DROID_FLAVOUR=dev && lunch lineage_classic-userdebug && m systemimage vendorimage ramdisk'
 ```
 

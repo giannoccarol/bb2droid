@@ -220,6 +220,8 @@ bb2droid stands on the work of many others. Thank you to:
   commits.
 - **linux-firmware** – the two Adreno 225 microcode files built into the kernel, with redistribution terms.
 - **MindTheGapps** – the optional Google apps package.
+- **AuroraOSS** – [Aurora Store](https://gitlab.com/AuroraOSS/AuroraStore) (GPL-3.0), the app store
+  the fork's Android 11 image carries; its official release APK is fetched at build time.
 - **The DejaVu fonts project, Bitstream and Tavmjong Bah** – the typeface the boot chooser app's
   bitmap font is rendered from.
 - **Google** – the Android robot in the boot picture and the app icon. The Android robot is

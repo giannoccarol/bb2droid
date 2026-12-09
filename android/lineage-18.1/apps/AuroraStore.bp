@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright The bb2droid Authors
+//
+// Copied by android/lineage-18.1/fetch-apps.sh to <source root>/vendor/q20-apps/AuroraStore/Android.bp,
+// next to the AuroraStore.apk it fetches. Not used from this folder.
+//
+// Aurora Store (AuroraOSS, GPL-3.0, https://gitlab.com/AuroraOSS/AuroraStore): the official release
+// APK, signed by its developers and installed as it is, so that its own updates (same signature)
+// replace the system copy. A normal system app in product: it installs apps through the package
+// installer with the user's confirmation, like a store installed by hand.
+android_app_import {
+    name: "AuroraStore",
+    apk: "AuroraStore.apk",
+    presigned: true,
+    product_specific: true,
+    dex_preopt: {
+        enabled: false,
+    },
+}
