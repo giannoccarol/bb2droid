@@ -84,3 +84,4 @@ devices/classic/android-11/device/gralloc-ion/gralloc.cpp no-header 1
 devices/classic/android-11/device/gralloc-ion/gralloc_priv.h no-header 1
 devices/classic/android-11/device/gralloc-ion/q20_ion.h no-copyright 1
 android/lineage-18.1/README.md missing-path 1
+docs/performance-research.md missing-path 6
