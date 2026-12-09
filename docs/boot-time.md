@@ -86,7 +86,7 @@ Two reads 20 minutes after the 12:04 boot, 62 s apart and 4 to 5 minutes after a
 buffer still holding that pet's answer (`0xc 0xc 0x1`, command 0x0003f840, the token of the counter):
 `MATCH`. The other command, 0x0003f802, was there 7.5 minutes after the boot, before its first pet.
 
-### Done: a start without waiting for the pet (needs a test on the phone)
+### Done: a start without waiting for the pet (seen on the phone)
 
 - `tzwdt-state --verified-h <file>` exports between pets: `MATCH` while the buffer holds the last pet,
   `VERIFIED-H` after another TrustZone command when H equals the one saved from an earlier `MATCH`.
@@ -104,6 +104,22 @@ held command 0x0003f802 with the same three words a pet leaves, `w0=0xc w1=0xc w
 was `UNAVAILABLE`. So an export there is `VERIFIED-H` and the loader's checks pass. What the phone still
 has to show is a real start of that kind: TrustZone accepting the kernel's first pet with the counter
 read between pets. A failed start would be a TrustZone reset back to BB10.
+
+Seen on the phone on 2026-12-09, release-all3 (the tools of 4635beb, 081b5a6, 2674697), BB10 booted at
+13:24:33 GMT, the times from the chooser's `state/boot.log` (phone clock, GMT):
+
+| Step | Time | After BB10's boot |
+|---|---|---|
+| Chooser's first line | 13:27:32 | 2 min 59 s |
+| The user's choice, Android | 13:27:59 | 3 min 26 s |
+| `export (early)`: `VERIFIED-H`, 272 s to the next pet (H equal to the saved one) | 13:28:07 | 3 min 34 s |
+| `LAUNCH ... --min-left-s 90 --accept-verified-h` | 13:28:21 | 3 min 48 s |
+| Android's serial port up | about 13:28:26 | 3 min 53 s |
+
+The loader's checks all passed (`tzbuf_check=VERIFIED-H`, buffer `0xc 0xc 0x1`, counter the same 17 s
+after the export, 255 s to the next stock pet), and Android came up and stayed up: TrustZone took the
+kernel's pets with the counter read between two stock pets. From the choice to the switch it took 22 s;
+before, the same start would have waited for the pet at about boot + 8 minutes.
 
 ## Settings that shorten a start
 
