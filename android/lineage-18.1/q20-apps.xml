@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright The bb2droid Authors -->
+<!--
+  Local manifest for the Android 11 (LineageOS 18.1) tree: apps built from source on top of
+  LineageOS. Each project is pinned to a commit; move the pin with a reason in the commit.
+
+    cp android/lineage-18.1/q20-apps.xml <source root>/.repo/local_manifests/q20-apps.xml
+    repo sync -c packages/apps/Mora10Launcher
+
+  Mora 10 Launcher: the BB10-style home of this fork (Apache-2.0), module Mora10Launcher.
+  devices/classic/android-11/device/apps.mk puts it into the image when the folder exists.
+-->
+<manifest>
+  <project path="packages/apps/Mora10Launcher"
+           name="giannoccarol/mora-10-launcher"
+           remote="github"
+           revision="b91a3e6bcd7405ab8c7a74abee104fde620b1994" />
+</manifest>

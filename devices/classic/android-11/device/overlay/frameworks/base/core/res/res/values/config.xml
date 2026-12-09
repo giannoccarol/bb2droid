@@ -47,4 +47,7 @@
 
     <!-- Which physical keys wake the phone while the screen is off is set by the WAKE flag of the key layouts. -->
 
+    <!-- Notification access from the first boot for the Hub of Mora 10 Launcher, the default home (apps.mk). -->
+    <string name="config_defaultListenerAccessPackages" translatable="false">io.github.giannoccarol.mora10</string>
+
 </resources>

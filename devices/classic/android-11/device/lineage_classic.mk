@@ -27,6 +27,9 @@ endif
 # Device-specific configuration
 $(call inherit-product, device/blackberry/classic/device.mk)
 
+# Apps added on top of LineageOS (launcher, app store)
+$(call inherit-product, device/blackberry/classic/apps.mk)
+
 ## Everything below must come after all inherits
 PRODUCT_DEVICE := classic
 PRODUCT_NAME := lineage_classic
