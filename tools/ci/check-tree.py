@@ -11,7 +11,11 @@
   - in every tracked init *.rc file, each '$' outside a comment starts ${name} or $$. Android 11's
     init refuses anything else in a vendor file (system/core/init/util.cpp ExpandProps), and a
     service whose arguments it cannot expand aborts when it starts: shell variables and $(...)
-    belong in a script that the service runs.
+    belong in a script that the service runs;
+  - in every tracked init *.rc file, no backslash inside double quotes and no quote left open.
+    init's tokenizer (system/core/init/tokenizer.cpp) does not escape inside quotes, so \" closes
+    the string, and a quote left open swallows the rest of the file: on release-all5 the
+    animation service did that, and nothing after it in init.classic.rc ran.
 """
 
 import os
@@ -42,6 +46,33 @@ def bare_dollars(text):
     return lines
 
 
+def quote_problems(text):
+    """(line, reason) for what init's tokenizer reads otherwise than a shell would."""
+    problems = []
+    opened = None
+    for number, line in enumerate(text.splitlines(), 1):
+        if opened is None and line.lstrip().startswith('#'):
+            continue
+        i = 0
+        while i < len(line):
+            c = line[i]
+            if opened is not None:
+                if c == '\\':
+                    problems.append((number, 'a backslash inside double quotes stays as it is'
+                                     ' (init does not escape there)'))
+                elif c == '"':
+                    opened = None
+            elif c == '\\':
+                i += 1
+            elif c == '"':
+                opened = number
+            i += 1
+    if opened is not None:
+        problems.append((opened, 'this double quote is never closed: init reads the rest of the'
+                         ' file as one word'))
+    return problems
+
+
 def main():
     result = cilib.Result('tree')
     files = cilib.tracked_files()
@@ -61,9 +92,12 @@ def main():
                             % (path, error.lineno, error.offset))
         if path.endswith('.rc'):
             init_files += 1
-            for number in bare_dollars(cilib.read(path).decode('utf-8', 'replace')):
+            text = cilib.read(path).decode('utf-8', 'replace')
+            for number in bare_dollars(text):
                 result.fail('%s:%d: a $ that is not ${name} or $$; init will not expand it'
                             ' (put the shell code in a script)' % (path, number))
+            for number, reason in quote_problems(text):
+                result.fail('%s:%d: %s' % (path, number, reason))
     result.finish('%d files, %d XML documents, %d init files' % (len(files), documents, init_files))
 
 
