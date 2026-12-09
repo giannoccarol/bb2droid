@@ -202,5 +202,10 @@ are in UTC.
 - The modem SIM tools host test builds the host version of `qmi-query.c` on Linux too: under
   `-std=c11` glibc did not declare `clock_gettime` and `CLOCK_MONOTONIC`, so `host-tests` failed
   on the CI runners.
+- Codec2 software decoders take their linear buffers from shared memory (the BLOB allocator)
+  instead of ION: `debug.stagefright.c2-poolmask` in `vendor.prop`. With the default pool the
+  3.4 kernel's ION refused the buffers, so software decoders stopped at start (no ringtone,
+  notification sound or media on Android 11; on 12L a wake-up loop of SoundPool's decoder
+  threads, about 1500 rescheduling IPIs a second). From #71 by Lorenzo Giannoccaro.
 
 [Unreleased]: https://github.com/meowingwhitey/bb2droid/commits/main
