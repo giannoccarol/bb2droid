@@ -222,7 +222,7 @@ is pinned to CPU0, and every hardware step of a start or stop is logged unthrott
 /proc/q20_cam_cap` lists them); with `var dump 1` (the default) `grab` and `rx` add the VFE, ISPIF,
 CSID and SMMU registers, read 300 ms after the start, to the report. `echo path pix` uses BB10's
 viewfinder path (ISPIF PIX0 into the CAMIF, raw output) for the test node; its frames are QCOM-packed
-(`raw2png.py --packing qcom10`).
+(`raw2png.py --packing qcom10 --stride 2160` at 1612 pixels: lines are padded to 16 bytes).
 The multimedia fabric needs `q20_mmfab=`. When the first start of a power-up gets no VFE interrupt
 and RPM status word 27 shows the VFE port halted, board-q20-camera.c sends one RPM request (ids
 88/89: `0x00000000 0x00000080`) to un-halt it, checks the answer as for the rails, and halts the port
@@ -243,7 +243,7 @@ The HAL contract is in the notes (`camera-v4l2-interface.md`); the test node:
     echo grab rear [bars] [full] > /proc/q20_cam_cap               1640x926, or 3280x2464 with full
     echo stream front 5 > /proc/q20_cam_cap                        5 s into one buffer, frame rate
     echo order rear GRBG > /proc/q20_cam_cap                       Bayer order the node reports
-    echo csid df8|df10|bb10 > /proc/q20_cam_cap                    CSID CID 0 decode for the next start
+    echo csid df8|df10|bb10|auto > /proc/q20_cam_cap               CSID CID 0 decode (auto: 8-bit RDI, 10-bit pix)
     echo pll2 > /proc/q20_cam_cap                                  PLL2 started and stopped (lock check)
     echo fe front [pll8] > /proc/q20_cam_cap                       front end on and off, no receiver
     echo rx front [bars] [pll8] > /proc/q20_cam_cap                1 s of receiver, no write master
@@ -253,6 +253,7 @@ The HAL contract is in the notes (`camera-v4l2-interface.md`); the test node:
     echo dump > /proc/q20_cam_cap                                  register dump of a running stream (read only)
     echo path rdi0|rdi1|pix > /proc/q20_cam_cap                    ISPIF interface and VFE input (pix: test node only)
     echo ispif > /proc/q20_cam_cap                                 ISPIF 0x000-0x2FF of a running stream (read only)
+    echo wmdump > /proc/q20_cam_cap                                write master 0 and CAMIF registers (read only)
 
 The last frame is read from `/proc/q20_cam_frame`; `tools/camera-probe/pull-frame.sh` copies it to
 the host and `tools/camera-probe/raw2png.py` makes a PNG.

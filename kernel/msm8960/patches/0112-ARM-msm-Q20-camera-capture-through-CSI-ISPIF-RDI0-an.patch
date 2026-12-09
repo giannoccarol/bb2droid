@@ -129,13 +129,34 @@ stream and put back after it.  Two more ISPIF variants: INTF_CMD_1
 0x1FF.  "echo ispif" reads ISPIF 0x000-0x2FF of a running stream; grab
 and rx include it in their dump.
 
+The pix path starts frames on the phone; its write master wrote only a
+few lines.  The CSID decoded RAW10 as 8-bit there (the RDI value), so
+the CAMIF got 2015 one-byte pixels per 1612-pixel line: the pix path
+now uses BB10's viewfinder CID value 0x21 (10-bit) unless "echo csid"
+forces one ("echo csid auto" undoes it).  Its line stride is a multiple
+of 16 bytes (2160 at 1612: the write master stores 128-bit units), and
+a line-based write master now always gets its IMAGE_SIZE.  Variants:
+stride16, burst2, pixframe, skip0; "var wmdump" (default on) and "echo
+wmdump" read write master 0, XBAR, PINGPONG and the CAMIF registers 5
+ms after the sensor starts; a grab reports the first and last non-zero
+byte of its buffer as offset, line and byte.
+
+The first full pix frame showed the colour bars with 2 of every 27 CSI
+bytes lost before the CSID unpacked RAW10: the front ran with the PLL8
+plan, where CSI is 85.33 MHz, slower than the A2030's single lane;
+BB10 runs 177.78 MHz (the pll2 plan).  The front on PLL8 now logs that.
+Overflow and CAMIF-error interrupts go off after 16 in a start (one per
+line had reached the interrupt limit); a test-node grab no longer stops
+on them.  Variants ubbig (WM0 UB 0x3BF) and vfefast (the front VFE at
+the plan's rear rate).
+
 Blocking DQBUF waits outside vb2 (this tree's vb2 holds its queue
 mutex across the wait).
 ---
  arch/arm/mach-msm/Kconfig                    |   22 +
  arch/arm/mach-msm/Makefile                   |    1 +
- arch/arm/mach-msm/board-q20-camera-capture.c | 4887 ++++++++++++++++++++++++++
- 3 files changed, 4910 insertions(+)
+ arch/arm/mach-msm/board-q20-camera-capture.c | 5007 ++++++++++++++++++++++++++
+ 3 files changed, 5030 insertions(+)
  create mode 100644 arch/arm/mach-msm/board-q20-camera-capture.c
 
 diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
@@ -185,10 +206,10 @@ index 0f22ea9..e7b1f4d 100644
  obj-$(CONFIG_Q20_STANDBY) += board-q20-standby.o
 diff --git a/arch/arm/mach-msm/board-q20-camera-capture.c b/arch/arm/mach-msm/board-q20-camera-capture.c
 new file mode 100644
-index 0000000..5bce186
+index 0000000..c3d3e5a
 --- /dev/null
 +++ b/arch/arm/mach-msm/board-q20-camera-capture.c
-@@ -0,0 +1,4887 @@
+@@ -0,0 +1,5007 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Copyright The bb2droid Authors */
 +/*
@@ -1180,6 +1201,8 @@ index 0000000..5bce186
 +	bool port_tried;		/* the VFE port check was made for this power-up */
 +	bool rx_only;			/* test node "rx": receiver and VFE input, no write master */
 +	bool irq_crumb;			/* the first VFE interrupt of a start is logged */
++	u32 ovf_irqs;			/* overflow/CAMIF error interrupts since the start */
++	bool ovf_masked;		/* their mask bits went off after 16 */
 +	int plan_force;			/* test node "pll8": -1, or the plan for the next start */
 +	u64 readout_ns;			/* active lines x line time: frame done -> start of readout */
 +
@@ -1204,7 +1227,7 @@ index 0000000..5bce186
 +	bool grab_qcom;
 +	bool grab_bars, grab_done;
 +	wait_queue_head_t grab_wq;
-+	char grab_result[256];
++	char grab_result[640];
 +
 +	atomic_t mem_pages;		/* all q20_cap_mem blocks (freed also from munmap) */
 +	unsigned long i2c_writes, i2c_refused, i2c_errors, starts, stops, stalls, storms;
@@ -1961,15 +1984,22 @@ index 0000000..5bce186
 +	Q20_VAR_WMLINE,		/* WM0 and RDI0 line based instead of frame based */
 +	Q20_VAR_INTFCMD1,	/* ISPIF INTF_CMD_1 (0x30) = 0x0000FFFF with every go and stop, as BB10 */
 +	Q20_VAR_BB10RST,	/* ISPIF RST_CMD 0x1FF (BB10 HAL_ispif_reset) instead of the interface's strobes */
++	Q20_VAR_WMDUMP,		/* WM0 and CAMIF registers read 5 ms after the sensor starts (reads only) */
++	Q20_VAR_STRIDE16,	/* pix: line stride a multiple of 16 bytes (the WM writes 128-bit units): 2160, else 2152 */
++	Q20_VAR_BURST2,		/* WM0 burst length 2 (camera_v2) instead of BB10's 1 */
++	Q20_VAR_PIXFRAME,	/* pix: WM0 frame based instead of BB10's line based */
++	Q20_VAR_SKIP0,		/* pix: CAMIF skip patterns 0 instead of BB10's 0xFFFFFFFF */
++	Q20_VAR_UBBIG,		/* WM0 UB 0x3BF (all of BB10's image UB space) instead of 0x217 */
++	Q20_VAR_VFEFAST,	/* front: VFE at the plan's rear rate (153.6 / 228.57 MHz) instead of BB10's 76.8 */
 +	Q20_VAR_N
 +};
 +static const char * const q20_cap_var_name[Q20_VAR_N] = {
 +	"dump", "irqedge", "bb10rdi", "axicfg", "regall", "bb10bus", "bb10wm", "ispiffirst", "comp", "camif",
-+	"ispifctrl", "wmline", "intfcmd1", "bb10rst",
++	"ispifctrl", "wmline", "intfcmd1", "bb10rst", "wmdump", "stride16", "burst2", "pixframe", "skip0", "ubbig", "vfefast",
 +};
 +static unsigned long q20_cap_var = BIT(Q20_VAR_DUMP) | BIT(Q20_VAR_IRQEDGE) | BIT(Q20_VAR_BB10RDI) |
 +	BIT(Q20_VAR_AXICFG) | BIT(Q20_VAR_REGALL) | BIT(Q20_VAR_BB10BUS) | BIT(Q20_VAR_BB10WM) |
-+	BIT(Q20_VAR_ISPIFFIRST) | BIT(Q20_VAR_INTFCMD1);
++	BIT(Q20_VAR_ISPIFFIRST) | BIT(Q20_VAR_INTFCMD1) | BIT(Q20_VAR_WMDUMP) | BIT(Q20_VAR_STRIDE16);
 +#define Q20_VAR(v)	test_bit(Q20_VAR_##v, &q20_cap_var)
 +static bool q20_cap_camif_on;
 +
@@ -2016,6 +2046,12 @@ index 0000000..5bce186
 +#define VFE_S0_CAMIF_SOF	BIT(0)
 +#define VFE_S1_CAMIF_ERROR	BIT(0)
 +
++/* line-based write master: wmline, or the pix path (BB10's raw snapshot) unless pixframe */
++static bool q20_cap_wm_line(void)
++{
++	return Q20_VAR(WMLINE) || (q20_cap_path_now == Q20_PATH_PIX0 && !Q20_VAR(PIXFRAME));
++}
++
 +/* ISPIF interface command; BB10 writes INTF_CMD_1 (RDI2's VCs) as 0x0000FFFF (no change) with each one */
 +static void q20_cap_ispif_cmd(u32 cmd)
 +{
@@ -2024,10 +2060,27 @@ index 0000000..5bce186
 +		writel_relaxed(0x0000FFFF, q20_cap.ispif + ISPIF_INTF_CMD_1);
 +}
 +
++/*
++ * CSID CID 0 decode: the RDI paths take the payload bytes (8-bit decode,
++ * 0x13: the write master stores the MIPI-packed lines); the CAMIF needs real
++ * 10-bit pixels, so the pix path uses BB10's viewfinder value 0x21 (10-bit
++ * decode).  night5f ran the pix path with 0x13: the CAMIF then saw 2015
++ * one-byte "pixels" per 1612-pixel line.  "echo csid df8|df10|bb10" forces
++ * a value, "echo csid auto" goes back to this choice.
++ */
++static bool q20_cap_cid_forced;
++
++static u32 q20_cap_cid_now(void)
++{
++	if (q20_cap_cid_forced)
++		return q20_cap_cid_cfg;
++	return q20_cap_path == Q20_PATH_PIX0 ? 0x21 : 0x13;
++}
++
 +/* QCOM-packed RAW10 of the CAMIF raw output: 6 pixels per 64-bit word */
 +static u32 q20_cap_stride_qcom(u32 width)
 +{
-+	return DIV_ROUND_UP(width, 6) * 8;
++	return Q20_VAR(STRIDE16) ? ALIGN(DIV_ROUND_UP(width, 6) * 8, 16) : DIV_ROUND_UP(width, 6) * 8;
 +}
 +static u32 q20_cap_ispif_ctrl_found;
 +static bool q20_cap_ispif_ctrl_set;
@@ -2293,8 +2346,8 @@ index 0000000..5bce186
 +{
 +	int n = 0, i;
 +
-+	n += scnprintf(out + n, len - n, "clocks: plan %s; CSID CID0 cfg 0x%02x\n",
-+		       q20_cap_plans[q20_cap_plan_idx].name, q20_cap_cid_cfg);
++	n += scnprintf(out + n, len - n, "clocks: plan %s; CSID CID0 cfg 0x%02x%s\n",
++		       q20_cap_plans[q20_cap_plan_idx].name, q20_cap_cid_now(), q20_cap_cid_forced ? " (echo csid)" : " (by path)");
 +	n += scnprintf(out + n, len - n, "  PLL2 at boot: MODE 0x%08x L %u M %u N %u CONFIG 0x%08x\n",
 +		       q20_cap_pll2_boot[0], q20_cap_pll2_boot[1], q20_cap_pll2_boot[2], q20_cap_pll2_boot[3],
 +		       q20_cap_pll2_boot[4]);
@@ -2329,7 +2382,7 @@ index 0000000..5bce186
 +static int q20_cap_fe_on(const struct q20_cap_sensor *s)
 +{
 +	const struct q20_cap_plan *p;
-+	int c = s->csid, i, rc = 0;
++	int c = s->csid, i, rc = 0, vcam;
 +	char why[160];
 +	u32 v;
 +
@@ -2395,6 +2448,16 @@ index 0000000..5bce186
 +		q20_cap_plan_now = 0;
 +	}
 +	p = &q20_cap_plans[q20_cap_plan_now];
++	vcam = Q20_VAR(VFEFAST) ? Q20_CAM_REAR : s->cam;
++	if (!p->pll2 && s->cam == Q20_CAM_FRONT) {
++		/*
++		 * night5g: at 85.33 MHz the CSID lost 2 of every 27 bytes of the A2030's
++		 * single lane (tools/camera-probe/mipi-phase.py); BB10 runs CSI at 177.78
++		 * MHz (pll2).
++		 */
++		q20_cap_note("front on PLL8: CSI 85.33 MHz is slower than the A2030's lane (about 92 MB/s): bytes will be lost");
++		pr_warn("q20: cap: front on PLL8: CSI 85.33 MHz is slower than the A2030's lane: bytes will be lost\n");
++	}
 +	q20_cap.fe_on = true;	/* from here fe_off undoes what is on */
 +
 +	/* AHB (register access) and AXI (bus) clocks */
@@ -2408,8 +2471,8 @@ index 0000000..5bce186
 +		goto fail;
 +	}
 +	/* VFE core clock, then its power domain */
-+	q20_cap_crumb("clocks: VFE core NS 0x%08x MD 0x%08x on", p->vfe_ns[s->cam], p->vfe_md[s->cam]);
-+	q20_cap_rcg_rate(MM_VFE_CC, MM_VFE_MD, MM_VFE_NS, p->vfe_md[s->cam], p->vfe_ns[s->cam], false);
++	q20_cap_crumb("clocks: VFE core NS 0x%08x MD 0x%08x on", p->vfe_ns[vcam], p->vfe_md[vcam]);
++	q20_cap_rcg_rate(MM_VFE_CC, MM_VFE_MD, MM_VFE_NS, p->vfe_md[vcam], p->vfe_ns[vcam], false);
 +	mm_set(MM_VFE_CC, CC_MND);
 +	mm_set(MM_VFE_CC, CC_ROOT);
 +	mm_set(MM_VFE_CC, CC_BRANCH);
@@ -2629,7 +2692,7 @@ index 0000000..5bce186
 +	writel_relaxed(0x0000002B, b + 0x00C);	/* CID 0 = RAW10 */
 +	for (off = 0x010; off <= 0x018; off += 4)
 +		writel_relaxed(0, b + off);
-+	writel_relaxed(q20_cap_cid_cfg, b + 0x01C);
++	writel_relaxed(q20_cap_cid_now(), b + 0x01C);
 +	for (off = 0x020; off <= 0x058; off += 4)
 +		writel_relaxed(0, b + off);
 +	mb();
@@ -2720,7 +2783,7 @@ index 0000000..5bce186
 +	}
 +	if (!q20_cap_ready(Q20_BLK_CSID, s->csid, why, sizeof(why)))
 +		goto refused;
-+	q20_cap_crumb("CSID%d: reset, core 0x%08x, CID0 RAW10, cfg 0x%02x", s->csid, s->csid_core, q20_cap_cid_cfg);
++	q20_cap_crumb("CSID%d: reset, core 0x%08x, CID0 RAW10, cfg 0x%02x", s->csid, s->csid_core, q20_cap_cid_now());
 +	q20_cap_csid_on(s);
 +	if (!q20_cap_ready(Q20_BLK_PHY, s->phy, why, sizeof(why)))
 +		goto refused_csid;
@@ -2765,7 +2828,7 @@ index 0000000..5bce186
 +	}
 +	mb();
 +	q20_cap_note("receiver: CSID%d core 0x%08x CID0 cfg 0x%02x, CSIPHY%d settle %u, ISPIF %s, reset status 0x%08x (reset done)",
-+		     s->csid, s->csid_core, q20_cap_cid_cfg, s->phy, q20_cap_settle(s), ifc->name, st);
++		     s->csid, s->csid_core, q20_cap_cid_now(), s->phy, q20_cap_settle(s), ifc->name, st);
 +
 +	if (Q20_VAR(ISPIFFIRST)) {
 +		/* BB10: DAL_vfe_ispif_intf_start before DAL_vfe_start */
@@ -2798,7 +2861,7 @@ index 0000000..5bce186
 +		vfe_w(m->height << 16 | m->width, VFE_CAMIF_FRAME);
 +		vfe_w(m->width - 1, VFE_CAMIF_PIXELS);
 +		vfe_w(m->height - 1, VFE_CAMIF_LINES);
-+		vfe_w(0xFFFFFFFF, VFE_CAMIF_SKIP);
++		vfe_w(Q20_VAR(SKIP0) ? 0 : 0xFFFFFFFF, VFE_CAMIF_SKIP);
 +		vfe_w(0, VFE_CAMIF_IRQ_SUB);
 +		vfe_w(0, VFE_CAMIF_EPOCH);
 +		vfe_w(0x80, VFE_CAMIF_CFG);
@@ -2838,21 +2901,22 @@ index 0000000..5bce186
 +		q20_cap_crumb("VFE: write master 0 (XBAR 0x%02x) at 0x%08x/0x%08x, %u words x %u lines", ifc->xbar,
 +			      (u32)a0, (u32)a1, wpl, m->height);
 +		vfe_w((vfe_r(VFE_XBAR_CFG_0) & ~0xFF) | ifc->xbar, VFE_XBAR_CFG_0);
-+		vfe_w(Q20_VAR(WMLINE) || q20_cap_path_now == Q20_PATH_PIX0 ? 0x0 : 0x2, VFE_WM0_CFG);
++		vfe_w(q20_cap_wm_line() ? 0x0 : 0x2, VFE_WM0_CFG);
 +		vfe_w((u32)a0, VFE_WM0_PING);
 +		vfe_w((u32)a1, VFE_WM0_PONG);
 +		if (Q20_VAR(BB10WM)) {
 +			/* HAL_vfe_wm_image_size_config: 16-byte units per line - 1; row increment in 8 bytes; burst 1 */
-+			vfe_w(0x00000217, VFE_WM0_UB);
++			vfe_w(Q20_VAR(UBBIG) ? 0x000003BF : 0x00000217, VFE_WM0_UB);
 +			vfe_w((dw - 1) << 16 | h1, VFE_WM0_IMAGE_SIZE);
-+			vfe_w(((stride + 7) >> 3) << 16 | h1 << 4 | 1, VFE_WM0_BUF_CFG);
++			vfe_w(((stride + 7) >> 3) << 16 | h1 << 4 | (Q20_VAR(BURST2) ? 2 : 1), VFE_WM0_BUF_CFG);
 +			vfe_w(1, VFE_BUS_PM_1);
 +			vfe_w(1, VFE_BUS_PM_0);
 +		} else {
 +			vfe_w(0x000000C1, VFE_WM0_UB);
-+			if (Q20_VAR(WMLINE))	/* camera_v2 msm_vfe32_axi_cfg_wm_reg, line based */
++			if (q20_cap_wm_line())	/* camera_v2 msm_vfe32_axi_cfg_wm_reg, line based (night5f missed it for pix) */
 +				vfe_w(((wpl + 1) / 2 - 1) << 16 | h1, VFE_WM0_IMAGE_SIZE);
-+			vfe_w(wpl << 16 | h1 << 4 | 2, VFE_WM0_BUF_CFG);
++			vfe_w(((stride + 7) >> 3) << 16 | h1 << 4 | (Q20_VAR(BURST2) || !Q20_VAR(BB10WM) ? 2 : 1),
++			      VFE_WM0_BUF_CFG);
 +		}
 +	}
 +	vfe_w(0xFFFFFFFF, VFE_IRQ_CLEAR_0);
@@ -2866,6 +2930,8 @@ index 0000000..5bce186
 +	spin_lock_irqsave(&q20_cap.irq_lock, flags);
 +	q20_cap.irq_on = true;
 +	q20_cap.irq_crumb = true;
++	q20_cap.ovf_irqs = 0;
++	q20_cap.ovf_masked = false;
 +	spin_unlock_irqrestore(&q20_cap.irq_lock, flags);
 +	/* msm_vfe32.c requests it rising edge; the GIC default is level */
 +	rc = request_irq(VFE_IRQ, q20_cap_irq, Q20_VAR(IRQEDGE) ? IRQF_TRIGGER_RISING : IRQF_TRIGGER_HIGH,
@@ -2888,7 +2954,7 @@ index 0000000..5bce186
 +	if (!q20_cap.rx_only) {
 +		q20_cap_crumb("VFE: write master 0 on, reg update 0x%x", Q20_VAR(REGALL) ? 0xF : 0x2);
 +		vfe_w(0x1, VFE_BUS_CMD);		/* reload WM0 */
-+		vfe_w(Q20_VAR(WMLINE) || q20_cap_path_now == Q20_PATH_PIX0 ? 0x1 : 0x3, VFE_WM0_CFG);
++		vfe_w(q20_cap_wm_line() ? 0x1 : 0x3, VFE_WM0_CFG);
 +	} else {
 +		q20_cap_crumb("VFE: reg update 0x%x (no write master)", Q20_VAR(REGALL) ? 0xF : 0x2);
 +	}
@@ -3056,12 +3122,23 @@ index 0000000..5bce186
 +		disable_irq_nosync(irq);
 +		return IRQ_HANDLED;
 +	}
-+	if (s1 & (VFE_S1_WM_OVERFLOW | VFE_S1_AXI_ERROR | VFE_S1_VIOLATION)) {
++	if (s1 & (VFE_S1_WM_OVERFLOW | VFE_S1_AXI_ERROR | VFE_S1_VIOLATION | VFE_S1_CAMIF_ERROR)) {
 +		q20_cap.overflows++;
++		/*
++		 * night5g: one overflow per line (WM0 overflow and CAMIF error at the
++		 * same time) reached the interrupt limit.  After 16 in a start their
++		 * mask bits go off (the status is still read at the end); the frame
++		 * interrupts stay on.
++		 */
++		if (++q20_cap.ovf_irqs == 16) {
++			vfe_w(vfe_r(VFE_IRQ_MASK_1) & ~(VFE_S1_WM_OVERFLOW | VFE_S1_VIOLATION | VFE_S1_CAMIF_ERROR),
++			      VFE_IRQ_MASK_1);
++			q20_cap.ovf_masked = true;
++		}
 +		if (s1 & VFE_S1_AXI_ERROR)
 +			q20_cap.errors_bus++;
 +		q20_cap.ovf_since = true;
-+		if (++q20_cap.ovf_run >= Q20_CAP_OVF_MAX && !q20_cap.failed) {
++		if (++q20_cap.ovf_run >= Q20_CAP_OVF_MAX && !q20_cap.failed && q20_cap.user != Q20_CAP_GRAB) {
 +			q20_cap.failed = true;
 +			snprintf(q20_cap.fail_why, sizeof(q20_cap.fail_why),
 +				 "%d bus overflows/errors in a row (IRQ_STATUS_1 0x%08x)", Q20_CAP_OVF_MAX, s1);
@@ -3099,7 +3176,7 @@ index 0000000..5bce186
 +static void q20_cap_dump(const char *when)
 +{
 +	static const u16 vfe_win[][2] = {
-+		{ 0x000, 0x080 }, { 0x180, 0x190 }, { 0x1D8, 0x1E8 }, { 0x204, 0x208 }, { 0x260, 0x264 },
++		{ 0x000, 0x080 }, { 0x180, 0x190 }, { 0x1D8, 0x208 }, { 0x260, 0x264 },
 +		{ 0x600, 0x620 }, { 0x6F8, 0x700 }, { 0x734, 0x73C }, { 0x7A4, 0x7A8 }, { 0x7B4, 0x7B8 },
 +	};
 +	size_t n = strlen(q20_cap_info);
@@ -3135,6 +3212,24 @@ index 0000000..5bce186
 +	} else {
 +		n += scnprintf(q20_cap_info + n, sizeof(q20_cap_info) - n, "  %s\n", why);
 +	}
++}
++
++/* WM0 (0x04C-0x063), PINGPONG, XBAR and the CAMIF registers (0x1E0-0x204); reads only, VFE clocked */
++static void q20_cap_wmdump(const char *when)
++{
++	size_t n = strlen(q20_cap_info);
++	char why[220];
++
++	n += scnprintf(q20_cap_info + n, sizeof(q20_cap_info) - n, "wmdump %s:\n", when);
++	if (!q20_cap_ready(Q20_BLK_VFE, 0, why, sizeof(why))) {
++		scnprintf(q20_cap_info + n, sizeof(q20_cap_info) - n, "  %s\n", why);
++		return;
++	}
++	q20_cap_dump_range("wm0", q20_cap.vfe, 0x04C, 0x064, &n);
++	q20_cap_dump_range("xbar", q20_cap.vfe, 0x040, 0x04C, &n);
++	q20_cap_dump_range("pingpong", q20_cap.vfe, 0x180, 0x184, &n);
++	q20_cap_dump_range("camif", q20_cap.vfe, 0x1E0, 0x208, &n);
++	q20_cap_dump_range("status", q20_cap.vfe, 0x02C, 0x034, &n);
 +}
 +
 +/* "echo ispif": ISPIF 0x000-0x2FF while a stream runs (reads only, ISPIF clocked) */
@@ -4328,19 +4423,42 @@ index 0000000..5bce186
 +/* Means of the four Bayer phases over every 8th line pair, min, max, zero bytes. */
 +static void q20_cap_grab_stats_mipi(const struct q20_cap_mode *m, char *out, size_t len);
 +
++/* Where the write master wrote: non-zero bytes, the first and last of them as offset, line and byte in the line */
++static int q20_cap_nz_span(char *out, size_t len)
++{
++	const u8 *b = q20_cap.grab->vaddr;
++	u32 i, nz = 0, first = 0, last = 0, st = q20_cap.grab_stride ? q20_cap.grab_stride : 1;
++
++	for (i = 0; i < q20_cap.grab_bytes; i++)
++		if (b[i]) {
++			if (!nz)
++				first = i;
++			last = i;
++			nz++;
++		}
++	if (!nz)
++		return scnprintf(out, len, "all %u bytes zero", q20_cap.grab_bytes);
++	return scnprintf(out, len, "%u of %u bytes not zero, first at %u (line %u byte %u), last at %u (line %u byte %u)",
++			 nz, q20_cap.grab_bytes, first, first / st, first % st, last, last / st, last % st);
++}
++
 +static void q20_cap_grab_stats(const struct q20_cap_mode *m, char *out, size_t len)
 +{
++	size_t n;
++
 +	if (q20_cap.grab_qcom) {
 +		const u8 *b = q20_cap.grab->vaddr;
-+		u32 i, nz = 0;
++		n = scnprintf(out, len, "QCOM-packed (CAMIF raw): ");
 +
-+		for (i = 0; i < q20_cap.grab_bytes; i++)
-+			nz += !!b[i];
-+		scnprintf(out, len, "QCOM-packed (CAMIF raw): %u of %u bytes not zero; first bytes %02x%02x%02x%02x%02x%02x%02x%02x",
-+			  nz, q20_cap.grab_bytes, b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]);
++		n += q20_cap_nz_span(out + n, len - n);
++		scnprintf(out + n, len - n, "; first bytes %02x%02x%02x%02x%02x%02x%02x%02x",
++			  b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]);
 +		return;
 +	}
 +	q20_cap_grab_stats_mipi(m, out, len);
++	n = strlen(out);
++	n += scnprintf(out + n, len - n, "; ");
++	q20_cap_nz_span(out + n, len - n);
 +}
 +
 +static void q20_cap_grab_stats_mipi(const struct q20_cap_mode *m, char *out, size_t len)
@@ -4385,7 +4503,7 @@ index 0000000..5bce186
 +	const struct q20_cap_sensor *s;
 +	int mode = (full && cam == Q20_CAM_REAR) ? 1 : 0;
 +	const struct q20_cap_mode *m;
-+	char stats[300];
++	char stats[480];
 +	long left;
 +	u32 frames;
 +	ktime_t t0;
@@ -4429,6 +4547,10 @@ index 0000000..5bce186
 +			 s->name, rc);
 +		goto off;
 +	}
++	if (Q20_VAR(WMDUMP)) {
++		msleep(5);
++		q20_cap_wmdump("5 ms after the sensor start");
++	}
 +	if (Q20_VAR(DUMP)) {
 +		msleep(300);
 +		q20_cap_dump("300 ms after the start");
@@ -4466,15 +4588,18 @@ index 0000000..5bce186
 +			 q20_cap.overflows, stats);
 +		rc = frames ? 0 : -EIO;
 +	} else if (!left || !q20_cap.grab_done) {
++		q20_cap_nz_span(stats, sizeof(stats));
 +		snprintf(q20_cap.grab_result, sizeof(q20_cap.grab_result),
-+			 "%s %s%s: NO FRAME (%u write-master interrupts, %u overflows; %s)", s->name, m->name,
++			 "%s %s%s: NO FRAME (%u write-master interrupts, %u overflows%s; %s); buffer: %s", s->name, m->name,
 +			 bars ? " bars" : "", frames, q20_cap.overflows,
-+			 q20_cap.failed ? q20_cap.fail_why : "timeout");
++			 q20_cap.ovf_masked ? ", their interrupts masked after 16" : "",
++			 q20_cap.failed ? q20_cap.fail_why : "timeout", stats);
 +		rc = -EIO;
 +	} else {
 +		q20_cap_grab_stats(m, stats, sizeof(stats));
-+		snprintf(q20_cap.grab_result, sizeof(q20_cap.grab_result), "%s %s%s: frame %u: %s",
-+			 s->name, m->name, bars ? " bars" : "", frames, stats);
++		snprintf(q20_cap.grab_result, sizeof(q20_cap.grab_result), "%s %s%s: frame %u (%u overflows%s): %s",
++			 s->name, m->name, bars ? " bars" : "", frames, q20_cap.overflows,
++			 q20_cap.ovf_masked ? ", interrupts masked after 16" : "", stats);
 +	}
 +off:
 +	q20_cap_power_off("test node done");
@@ -4631,6 +4756,10 @@ index 0000000..5bce186
 +			 s->name, rc, q20_cap.last_err);
 +		goto off;
 +	}
++	if (Q20_VAR(WMDUMP)) {
++		msleep(5);
++		q20_cap_wmdump("5 ms after the sensor start");
++	}
 +	if (Q20_VAR(DUMP)) {
 +		msleep(300);
 +		q20_cap_dump("300 ms after the start");
@@ -4727,7 +4856,10 @@ index 0000000..5bce186
 +	}
 +	if (!strcmp(w[0], "csid") && nw == 2) {
 +		/* the CID 0 decode for the next start: payload bytes (8-bit), 10-bit, BB10's PIX value */
-+		if (!strcmp(w[1], "df8"))
++		q20_cap_cid_forced = true;
++		if (!strcmp(w[1], "auto"))
++			q20_cap_cid_forced = false;
++		else if (!strcmp(w[1], "df8"))
 +			q20_cap_cid_cfg = 0x13;
 +		else if (!strcmp(w[1], "df10"))
 +			q20_cap_cid_cfg = 0x23;
@@ -4778,6 +4910,15 @@ index 0000000..5bce186
 +				return 0;
 +			}
 +		return -EINVAL;
++	}
++	if (!strcmp(w[0], "wmdump") && nw == 1) {
++		if (!q20_cap.running) {
++			strlcpy(q20_cap.grab_result, "wmdump: no stream runs (grab and rx do it by themselves with var wmdump 1)",
++				sizeof(q20_cap.grab_result));
++			return -ENODEV;
++		}
++		q20_cap_wmdump("on request");
++		return 0;
 +	}
 +	if (!strcmp(w[0], "ispif") && nw == 1) {
 +		/* read only: ISPIF 0x000-0x2FF of a running stream (V4L2) */
@@ -4836,9 +4977,9 @@ index 0000000..5bce186
 +		   q20_cap.running ? "running" : "stopped",
 +		   q20_cap.user < 0 ? "none" : q20_cap.user == Q20_CAP_GRAB ? "test node" :
 +		   q20_cap_sens[q20_cap.user]->name);
-+	seq_printf(m, "flags: dead %d asleep %d; clock plan %s; CSID CID0 cfg 0x%02x\n", q20_cap.dead,
++	seq_printf(m, "flags: dead %d asleep %d; clock plan %s; CSID CID0 cfg 0x%02x%s\n", q20_cap.dead,
 +		   q20_cap.asleep, q20_cap_plans[q20_cap.running ? q20_cap_plan_now : q20_cap_plan_idx].name,
-+		   q20_cap_cid_cfg);
++		   q20_cap_cid_now(), q20_cap_cid_forced ? " (echo csid)" : " (by path)");
 +	seq_printf(m, "variants (echo var <name> 0|1):");
 +	for (i = 0; i < Q20_VAR_N; i++)
 +		seq_printf(m, " %s=%d", q20_cap_var_name[i], test_bit(i, &q20_cap_var) ? 1 : 0);
