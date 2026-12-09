@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright The bb2droid Authors
+// BlackBerry Classic (Q20) — the open pieces of Q20_CAMERA_HAL=donor (camera/donor/donor.mk puts them into an image;
+// Soong reads this file in every build, which then only defines the modules):
+//   camera.msm8960              /vendor/lib/hw: the HAL1 wrapper around Motorola's camera.vendor.msm8960.so
+//                               (CameraWrapper.cpp), with the torch of ../torch.c
+//   libqc-opt                   /vendor/lib: stub for the perf lock client two donor libraries need (qc-opt.c)
+//   libshim_q20_sensorlistener  /vendor/lib: old SensorManager symbols for libmot_sensorlistener.so
+//   libshim_q20_graphicbuffer   /vendor/lib: old GraphicBuffer symbols for libmmcamera_frameproc.so
+// The two shims reach their libraries through TARGET_LD_SHIM_LIBS (BoardConfigDonor.mk).
+//
+// Names: the wrapper cannot be camera.q20 (../Android.bp, the torch build, same namespace); no module of the
+// LineageOS 18.1 tree is called camera.msm8960, libqc-opt or libshim_q20_* (hardware/qcom/camera builds only for
+// msm8998). The vendor module's own SONAME is camera.msm8960.so too; the wrapper loads it by path through
+// hw_get_module_by_class(), and the linker matches SONAMEs only for names without a '/', so the two do not clash
+// (the layout of CyanogenMod msm8960dt-common cm-13.0, and of Sony huashan's camera.qcom on lineage-18.1).
+//
+// libcamera_client, libsensor, libui and libbinder are system libraries. This build has no BOARD_VNDK_VERSION, so
+// Soong builds vendor modules as the core variant and lets them link anything (build/soong/cc/cc.go, imageMutator),
+// as the torch HAL links libcamera_metadata.
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+cc_defaults {
+    name: "q20_camera_donor_defaults",
+    vendor: true,
+    cflags: [
+        "-Wall",
+        "-Werror",
+        "-Wextra",
+        "-Wno-unused-parameter",
+    ],
+}
+
+cc_library_shared {
+    name: "camera.msm8960",
+    defaults: ["q20_camera_donor_defaults"],
+    relative_install_path: "hw",
+    srcs: [
+        "CameraWrapper.cpp",
+        ":q20_torch_srcs",
+    ],
+    // torch.c is C; same standard as camera.q20.
+    c_std: "gnu11",
+    header_libs: [
+        "libhardware_headers",
+        "q20_torch_headers",
+    ],
+    shared_libs: [
+        "libcamera_client",
+        "libcutils",
+        "libhardware",
+        "liblog",
+        "libsensor",
+        "libutils",
+    ],
+    cflags: ["-DLOG_TAG=\"camera.msm8960\""],
+}
+
+cc_library_shared {
+    name: "libqc-opt",
+    defaults: ["q20_camera_donor_defaults"],
+    srcs: ["qc-opt.c"],
+}
+
+cc_library_shared {
+    name: "libshim_q20_sensorlistener",
+    defaults: ["q20_camera_donor_defaults"],
+    srcs: ["shim_sensorlistener.cpp"],
+    shared_libs: [
+        "libbinder",
+        "liblog",
+        "libsensor",
+        "libutils",
+    ],
+    cflags: ["-DLOG_TAG=\"shim.sensorlistener\""],
+}
+
+cc_library_shared {
+    name: "libshim_q20_graphicbuffer",
+    defaults: ["q20_camera_donor_defaults"],
+    srcs: ["shim_graphicbuffer.cpp"],
+    shared_libs: [
+        "libui",
+        "libutils",
+    ],
+}

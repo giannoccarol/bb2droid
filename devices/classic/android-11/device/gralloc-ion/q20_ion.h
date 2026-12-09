@@ -40,6 +40,13 @@
 #define Q20_ION_SCANOUT_HEAPS \
     (Q20_ION_HEAP(24) | Q20_ION_HEAP(20) | Q20_ION_HEAP(16) | Q20_ION_HEAP(8))
 #define Q20_ION_SCANOUT_HEAP_BYTES (4u << 20)
+/*
+ * The camera's carve-out heap (kernel patch 0138, test kernels with q20_cam=stack): physically contiguous, 64 MiB,
+ * registered under the id of ION_IOMMU_HEAP_ID because the donor camera stack (Q20_CAMERA_HAL=donor) asks for
+ * 0x02000100 = heaps 25 | 8 in every allocation of its own, and the kernel's camera code maps buffers with
+ * ion_phys(), which only carve-outs answer. A kernel without it answers ENODEV to an allocation that names only it.
+ */
+#define Q20_ION_CAMERA_HEAP_ID 25
 /* ion.h: mappings of the buffer are cached; user space synchronises caches. */
 #define Q20_ION_FLAG_CACHED 1u
 

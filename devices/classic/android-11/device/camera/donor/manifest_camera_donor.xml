@@ -1,0 +1,23 @@
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright The bb2droid Authors
+
+  Added with Q20_CAMERA_HAL=donor (camera/donor/BoardConfigDonor.mk): the legacy camera provider, passthrough for the
+  32-bit build, so that cameraserver loads android.hardware.camera.provider@2.4-impl, and through it the HAL1 module
+  camera.msm8960 and Motorola's camera.vendor.msm8960.so, into its own process. That is the process the HAL1 device
+  of cameraserver opens at start to read the default parameters (CameraProviderManager DeviceInfo1), and the one
+  init.q20.camera-donor.rc restarts once mm-qcamera-daemon runs.
+  The same declaration as the two LineageOS 18.1 HAL1 precedents (Sony huashan manifest.xml, Xiaomi msm8960-common
+  manifest.xml). The torch build's manifest_camera.xml (hwbinder, the provider service) is not added with donor.
+-->
+<manifest version="1.0" type="device">
+    <hal format="hidl">
+        <name>android.hardware.camera.provider</name>
+        <transport arch="32">passthrough</transport>
+        <version>2.4</version>
+        <interface>
+            <name>ICameraProvider</name>
+            <instance>legacy/0</instance>
+        </interface>
+    </hal>
+</manifest>

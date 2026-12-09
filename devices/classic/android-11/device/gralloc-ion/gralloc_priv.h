@@ -41,6 +41,17 @@
 
 /* Usage bit the qcom HAL defines (BoardConfigGraphics.mk passes it through the mapper). */
 #define Q20_GRALLOC_USAGE_PRIVATE_UNCACHED 0x02000000
+/*
+ * Heap usage bits of the qcom HAL (GRALLOC_USAGE_PRIVATE_2 and _3, inside the mapper's VENDOR_MASK). The donor camera
+ * HAL sets both, with GRALLOC_USAGE_HW_CAMERA_WRITE, on its preview buffers (usage 0xc0020000). For reference only:
+ * gralloc.cpp picks the camera heap by GRALLOC_USAGE_HW_CAMERA_WRITE alone.
+ */
+#define Q20_GRALLOC_USAGE_PRIVATE_IOMMU_HEAP 0x40000000u
+#define Q20_GRALLOC_USAGE_PRIVATE_MM_HEAP 0x80000000u
+
+/* YUV formats of the qcom HAL that the camera uses (hardware/qcom-caf/msm8960/display/libgralloc/gralloc_priv.h). */
+#define Q20_HAL_PIXEL_FORMAT_YCbCr_420_SP 0x109 /* NV12 */
+#define Q20_HAL_PIXEL_FORMAT_NV21_ZSL 0x112
 
 /* gralloc_module_t::perform() operations of the qcom HAL. */
 enum {

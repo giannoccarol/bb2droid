@@ -4,8 +4,25 @@
 // /vendor/lib/hw/camera.q20.so; android.hardware.camera.provider@2.4-impl opens it with hw_get_module("camera")
 // (ro.hardware.camera=q20, camera.prop). What it offers and why: top of camera.c; the torch: torch.h.
 // Log tag camera.q20 (logcat -s camera.q20). Host test: hosttest/run.sh.
+// The torch unit (torch.c, torch_node.c, torch.h) is also used by the donor build's wrapper camera.msm8960
+// (donor/Android.bp), through q20_torch_srcs and q20_torch_headers below: Soong takes no sources from outside a
+// module's folder.
 package {
     default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+filegroup {
+    name: "q20_torch_srcs",
+    srcs: [
+        "torch.c",
+        "torch_node.c",
+    ],
+}
+
+cc_library_headers {
+    name: "q20_torch_headers",
+    vendor: true,
+    export_include_dirs: ["."],
 }
 
 cc_library_shared {

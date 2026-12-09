@@ -23,12 +23,35 @@
                     dev builds it by default, standard fixes none; product and board configuration agree; the dev boot
                     configuration switches the kernel's torch on and the default one does not.
 
+Q20_CAMERA_HAL=donor (camera/donor/, the Motorola HAL1 stack fetched at build time):
+  fetch-donor.sh    39 files over https from TheMuppets at the pinned commit, each with a sha256; none of the files
+                    left out; libmmcamera_frameproc.so patched at 0x8a42 and 0x8e82 (0x80 -> 0x98) with its own sha256;
+                    --verify does not reach the network; the script run on a list of its own (no network) patches,
+                    verifies, keeps verified files and refuses a mismatch
+  donor.mk, BoardConfigDonor.mk, Android.bp
+                    every fetched library is installed and nothing else; the chromatix under the ov8835 names; the
+                    standard flavour refused; the checked set required; the passthrough provider without its service;
+                    target SDK 22 for cameraserver and the daemon; the shims named in TARGET_LD_SHIM_LIBS exist and
+                    are installed; the wrapper uses the torch sources of camera/
+  CameraWrapper.cpp, shims, qc-opt.c
+                    module API 2.4 with set_torch_mode() on the torch node and only 0, -EINVAL, -EBUSY or -EUSERS;
+                    every camera device API 1.0; the old symbols the shims must define; the GraphicBuffer size the
+                    shim asserts is the patched allocation; the perf lock stub returns 0
+  init.q20.camera-donor.rc, flavours.json, gralloc-ion
+                    the camera nodes system:camera 0660; the daemon as user camera, started after the boot with the
+                    camera server present, cameraserver restarted when it runs; every donor file forbidden in the
+                    standard flavour and listed as not for publication; camera buffers from ION heap 25, the fd first
+                    in the buffer handle
+
 Every check is also run against altered copies, which it must refuse. No phone, no Android source tree, no network.
 """
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
@@ -287,6 +310,357 @@ def check_boot(development, default):
             raise Refused('development.json lacks %s, without which the kernel refuses the torch' % prefix)
 
 
+# ---------------------------------------------------------------- Q20_CAMERA_HAL=donor
+
+DONOR = os.path.join(CAMERA, 'donor')
+GRALLOC = os.path.join(DEVICE, 'gralloc-ion')
+DONOR_COMMIT = 'a4cfd5bd2147cba254e986d109063ec712070a99'
+# Kept out of the fetch (fetch-donor.sh says why); libqc-opt.so is our stub.
+LEFT_OUT = ('libmmipl.so', 'libmmjps.so', 'libmmmpo.so', 'libmmcamera_imx091.so', 'libVdlFaceDetection.so',
+            'VdlData.dat', 'libqc-opt.so')
+OV8820_MODES = ('preview', 'default_video', 'video_hd', 'zsl', 'hfr_60fps')
+OV8835_MODES = ('preview', 'default_video', 'video_hd', 'zsl')
+FRAMEPROC = 'lib/libmmcamera_frameproc.so'
+FRAMEPROC_EDITS = ['8a42:80:98', '8e82:80:98']
+OPEN_MODULES = ('camera.msm8960', 'libqc-opt', 'libshim_q20_graphicbuffer', 'libshim_q20_sensorlistener')
+DONOR_PACKAGES = ('android.hardware.camera.provider@2.4-impl', 'camera.device@1.0-impl') + OPEN_MODULES
+# The Android 5.1 symbols each shim must define (from the donor libraries' undefined symbols).
+SHIM_SYMBOLS = {
+    'shim_sensorlistener.cpp': ('_ZN7android13SensorManagerC1Ev', '_ZN7android13SensorManager16createEventQueueEv'),
+    'shim_graphicbuffer.cpp': ('_ZN7android13GraphicBufferC1Ejjij', '_ZN7android13GraphicBuffer4lockEjPPv'),
+}
+CAMERA_NODES = (['video0', 'video1', 'video100'] + ['v4l-subdev%d' % i for i in range(16)] +
+                ['media0', 'media1', 'config0'])
+
+
+def make_code(source):
+    """A makefile without its comment lines."""
+    return '\n'.join(line for line in source.splitlines() if not line.lstrip().startswith('#'))
+
+
+def make_list(code, name, op=':='):
+    """The words of a multi-line make assignment "NAME op \\ word \\ ... word"."""
+    found = re.search(r'^%s %s \\\n((?:[ \t]+\S+ \\\n)*[ \t]+\S+)\n' % (re.escape(name), re.escape(op)), code, re.M)
+    if not found:
+        raise Refused('no list %s %s' % (name, op))
+    return [line.strip().rstrip('\\').strip() for line in found.group(1).splitlines()]
+
+
+def fetch_lists(script):
+    """([(sha256, path)], {path: (patched sha256, [edits])}) of fetch-donor.sh."""
+    def heredoc(name):
+        found = re.search(r"\n%s\(\) \{\n    cat <<'EOF'\n(.*?)\nEOF\n\}" % name, script, re.S)
+        if not found:
+            raise Refused('fetch-donor.sh has no %s() list' % name)
+        return [line for line in found.group(1).splitlines() if line.strip() and not line.startswith('#')]
+    files = [tuple(line.split()) for line in heredoc('files')]
+    patches = {}
+    for line in heredoc('patches'):
+        words = line.split()
+        patches[words[0]] = (words[1], words[2:])
+    return files, patches
+
+
+def check_fetch(script):
+    for needed in ('COMMIT=%s\n' % DONOR_COMMIT, 'RAW=https://raw.githubusercontent.com\n',
+                   'REPO=TheMuppets/proprietary_vendor_motorola\n', 'DIR=msm8960dt-common/proprietary\n',
+                   "--proto '=https' --tlsv1.2"):
+        if needed not in script:
+            raise Refused('fetch-donor.sh lacks %r: the files come over https from the pinned commit' % needed)
+    files, patches = fetch_lists(script)
+    for entry in files:
+        if len(entry) != 2 or not re.fullmatch(r'[0-9a-f]{64}', entry[0]):
+            raise Refused('fetch-donor.sh: %s is not "<sha256> <path>"' % (entry,))
+    paths = [path for _, path in files]
+    if len(paths) != 39 or len(set(paths)) != len(paths):
+        raise Refused('fetch-donor.sh lists %d files (%d distinct): 39' % (len(paths), len(set(paths))))
+    for path in paths:
+        if os.path.basename(path) in LEFT_OUT or '..' in path or path.startswith('/'):
+            raise Refused('fetch-donor.sh fetches %s' % path)
+    if sorted(p for p in paths if 'chromatix' in p) != sorted('lib/libchromatix_ov8820_%s.so' % m for m in OV8820_MODES):
+        raise Refused('the chromatix must be the five OV8820 files')
+    if sorted(patches) != [FRAMEPROC] or patches[FRAMEPROC][1] != FRAMEPROC_EDITS:
+        raise Refused('the patch must be %s at %s, not %s' % (FRAMEPROC, FRAMEPROC_EDITS, patches))
+    patched = patches[FRAMEPROC][0]
+    if not re.fullmatch(r'[0-9a-f]{64}', patched) or patched in [s for s, _ in files]:
+        raise Refused('the patched file needs a sha256 of its own')
+    verify, fetch = script.index('if [ "$mode" = verify ]'), script.index('command -v curl')
+    if not verify < fetch or 'curl' in script[verify:fetch]:
+        raise Refused('--verify must finish before the script looks at curl')
+    return files, patches
+
+
+def donor_libs(mk):
+    return make_list(make_code(mk), 'Q20_CAMERA_DONOR_LIBS')
+
+
+def donor_install_paths(mk):
+    """The /vendor paths of every donor file an image of donor.mk holds, for both sensor names."""
+    paths = ['/vendor/bin/mm-qcamera-daemon', '/vendor/lib/hw/camera.vendor.msm8960.so']
+    paths += ['/vendor/lib/' + lib for lib in donor_libs(mk)]
+    paths += ['/vendor/lib/libchromatix_ov8835_%s.so' % m for m in OV8835_MODES]
+    paths += ['/vendor/lib/libchromatix_ov8820_%s.so' % m for m in OV8820_MODES]
+    return paths
+
+
+def check_donor_mk(mk, script):
+    files, _ = fetch_lists(script)
+    code = make_code(mk)
+    fetched = sorted(os.path.basename(p) for _, p in files
+                     if p.startswith('lib/') and not p.startswith('lib/hw/') and 'chromatix' not in p)
+    if sorted(donor_libs(mk)) != fetched:
+        raise Refused('Q20_CAMERA_DONOR_LIBS %s must be the fetched libraries %s' % (sorted(donor_libs(mk)), fetched))
+    for needed in ('ifeq ($(BB2DROID_FLAVOUR),standard)\n$(error ',
+                   'fetch-donor.sh --verify $(Q20_CAMERA_BLOBS) >/dev/null 2>&1 && echo ok),ok)\n$(error ',
+                   'Q20_CAMERA_SENSOR ?= ov8835\n',
+                   '$(Q20_CAMERA_BLOBS)/bin/mm-qcamera-daemon:$(TARGET_COPY_OUT_VENDOR)/bin/mm-qcamera-daemon',
+                   '$(Q20_CAMERA_BLOBS)/lib/hw/camera.vendor.msm8960.so:$(TARGET_COPY_OUT_VENDOR)/lib/hw/camera.vendor.msm8960.so',
+                   '$(foreach f,$(Q20_CAMERA_DONOR_LIBS),$(Q20_CAMERA_BLOBS)/lib/$(f):$(TARGET_COPY_OUT_VENDOR)/lib/$(f))',
+                   '$(foreach m,%s,\\\n        $(Q20_CAMERA_BLOBS)/lib/libchromatix_ov8820_$(m).so:'
+                   '$(TARGET_COPY_OUT_VENDOR)/lib/libchromatix_ov8835_$(m).so)' % ' '.join(OV8835_MODES)):
+        if needed not in code:
+            raise Refused('donor.mk lacks %r' % needed)
+    if sorted(make_list(code, 'PRODUCT_PACKAGES', '+=')) != sorted(DONOR_PACKAGES):
+        raise Refused('donor.mk packages %s, not %s' % (make_list(code, 'PRODUCT_PACKAGES', '+='), DONOR_PACKAGES))
+    if 'provider@2.4-service' in code or re.search(r'\bSnap\b', code):
+        raise Refused('donor.mk adds the provider service (the provider is passthrough) or a second Snap')
+
+
+def check_board_donor(board, bp, mk, prop, manifest):
+    code = make_code(board)
+    if make_list(code, 'TARGET_PROCESS_SDK_VERSION_OVERRIDE', '+=') != ['/system/bin/cameraserver=22',
+                                                                         '/vendor/bin/mm-qcamera-daemon=22']:
+        raise Refused('target SDK 22 for /system/bin/cameraserver and /vendor/bin/mm-qcamera-daemon, nothing else')
+    modules = re.findall(r'^cc_library_shared \{\n    name: "([^"]+)"', bp, re.M)
+    libs = donor_libs(mk)
+    shims = make_list(code, 'TARGET_LD_SHIM_LIBS', '+=')
+    if len(shims) != 2:
+        raise Refused('two shims, not %s' % shims)
+    for entry in shims:
+        found = re.fullmatch(r'/vendor/lib/([\w.-]+)\|([\w.-]+)\.so', entry)
+        if not found or found.group(1) not in libs or found.group(2) not in modules or \
+                found.group(2) not in make_list(make_code(mk), 'PRODUCT_PACKAGES', '+='):
+            raise Refused('shim entry %s: a donor library in /vendor/lib and an installed shim module' % entry)
+    for needed in ('DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/camera/donor/manifest_camera_donor.xml',
+                   'TARGET_VENDOR_PROP += $(DEVICE_PATH)/camera/donor/camera-donor.prop',
+                   '    $(DEVICE_PATH)/camera/sepolicy \\\n    $(DEVICE_PATH)/camera/donor/sepolicy\n'):
+        if needed not in code:
+            raise Refused('BoardConfigDonor.mk lacks %r' % needed)
+    if re.search(r'TARGET_HAS_LEGACY_CAMERA_HAL1|BOARD_USES_LEGACY_MMAP|USE_DEVICE_SPECIFIC_CAMERA', code):
+        raise Refused('BoardConfigDonor.mk sets a switch that is not used here or that 18.1 no longer reads')
+    lines = [line for line in prop.splitlines() if line and not line.startswith('#')]
+    for needed in ('ro.hardware.camera=msm8960', 'camera2.portability.force_api=1'):
+        if needed not in lines:
+            raise Refused('camera-donor.prop lacks %s' % needed)
+    if 'ro.hardware.camera=q20' in lines:
+        raise Refused('camera-donor.prop must not pick the torch module')
+    root = ET.fromstring(manifest)
+    hal = root.find('hal')
+    got = (hal.findtext('name'), hal.findtext('transport'), hal.find('transport').get('arch'), hal.findtext('version'),
+           [i.text for i in hal.iter('instance')])
+    if len(root.findall('hal')) != 1 or got != ('android.hardware.camera.provider', 'passthrough', '32', '2.4', ['legacy/0']):
+        raise Refused('manifest_camera_donor.xml declares %s' % (got,))
+
+
+def check_donor_bp(bp, camera_bp):
+    for name in OPEN_MODULES:
+        if not re.search(r'^cc_library_shared \{\n    name: "%s",\n    defaults: \["q20_camera_donor_defaults"\],' %
+                         re.escape(name), bp, re.M):
+            raise Refused('donor/Android.bp lacks the module %s (with the defaults)' % name)
+    if not re.search(r'cc_defaults \{\n    name: "q20_camera_donor_defaults",\n    vendor: true,', bp) or '"-Werror",' not in bp:
+        raise Refused('the donor modules must be vendor modules built with -Werror')
+    wrapper = bp[bp.index('name: "camera.msm8960"'):]
+    wrapper = wrapper[:wrapper.index('\n}\n')]
+    for needed in ('relative_install_path: "hw",', '":q20_torch_srcs",', '"q20_torch_headers",', '"CameraWrapper.cpp",'):
+        if needed not in wrapper:
+            raise Refused('camera.msm8960 lacks %s' % needed)
+    for needed in ('filegroup {\n    name: "q20_torch_srcs",\n    srcs: [\n        "torch.c",\n        "torch_node.c",\n    ],\n}',
+                   'cc_library_headers {\n    name: "q20_torch_headers",\n    vendor: true,'):
+        if needed not in camera_bp:
+            raise Refused('camera/Android.bp lacks %r' % needed)
+
+
+def check_wrapper(source):
+    code = strip_c_comments(source)
+    if not re.search(r'\.module_api_version = CAMERA_MODULE_API_VERSION_2_4,', code):
+        raise Refused('the wrapper must be module API 2.4 (set_torch_mode)')
+    if re.findall(r'(?:device_version|common\.version) = (CAMERA_DEVICE_API_VERSION_\w+);', code) != \
+            ['CAMERA_DEVICE_API_VERSION_1_0'] * 2:
+        raise Refused('every device of the wrapper is device API 1.0 (camera info and opened device)')
+    if 'info->static_camera_characteristics = nullptr;' not in code:
+        raise Refused('a HAL1 device has no static characteristics')
+    if not re.search(r'\.set_torch_mode = setTorchMode,', code) or not re.search(r'\.set_callbacks = setCallbacksModule,', code):
+        raise Refused('set_torch_mode and set_callbacks must be the wrapper\'s')
+    returns = re.findall(r'return ([^;]*);', function(code, 'setTorchMode'))
+    if returns != ['-EINVAL', '-EBUSY', 'q20_torch_set(gTorch, enabled) == 0 ? 0 : -EUSERS']:
+        raise Refused('setTorchMode returns %s: only 0, -EINVAL, -EBUSY and -EUSERS' % returns)
+    for needed in ('hw_get_module_by_class("camera", "vendor",', 'q20_torch_open(&gTorch, Q20_TORCH_NODE,',
+                   'CameraParameters::KEY_VIDEO_STABILIZATION, CameraParameters::FALSE',
+                   'reportTorch(TORCH_MODE_STATUS_NOT_AVAILABLE);', 'reportTorch(TORCH_MODE_STATUS_AVAILABLE_OFF);'):
+        if needed not in code:
+            raise Refused('CameraWrapper.cpp lacks %s' % needed)
+    for literal in re.findall(r'"([^"\n]*)"', code):
+        if re.match(r'/(sys|dev|proc|data|vendor|system)\b', literal):
+            raise Refused('CameraWrapper.cpp names the path %s; the torch node comes from torch.h' % literal)
+
+
+def check_shims(shims, qcopt, script):
+    for name, symbols in SHIM_SYMBOLS.items():
+        code = strip_c_comments(shims[name])
+        for symbol in symbols:
+            if not re.search(r'extern "C" __attribute__\(\(visibility\("default"\)\)\)[^;{]*\b%s\(' % symbol, code):
+                raise Refused('%s does not define %s' % (name, symbol))
+    code = strip_c_comments(shims['shim_sensorlistener.cpp'])
+    for needed in ('template <>\nMutex Singleton<SensorManager>::sLock(Mutex::PRIVATE);',
+                   'template <>\nSensorManager* Singleton<SensorManager>::sInstance = presetInstance();',
+                   'getInstanceForPackage(', 'createEventQueue(android::String8(""), 0)'):
+        if needed not in code:
+            raise Refused('shim_sensorlistener.cpp lacks %r' % needed)
+    size = re.search(r'static_assert\(sizeof\(android::GraphicBuffer\) == 0x([0-9a-f]+),',
+                     strip_c_comments(shims['shim_graphicbuffer.cpp']))
+    _, patches = fetch_lists(script)
+    if not size or {edit.split(':')[2] for edit in patches[FRAMEPROC][1]} != {size.group(1)}:
+        raise Refused('the GraphicBuffer size the shim asserts must be the patched allocation')
+    code = strip_c_comments(qcopt)
+    for name in ('perf_lock_acq(int handle, int duration, int list[], int numArgs)', 'perf_lock_rel(int handle)'):
+        found = re.search(r'\nint %s\n\{(.*?)\n\}' % re.escape(name), code, re.S)
+        if not found or re.findall(r'return ([^;]*);', found.group(1)) != ['0']:
+            raise Refused('qc-opt.c: %s must return 0' % name)
+
+
+def check_donor_rc(source):
+    lines = [line.strip() for line in source.splitlines() if line.strip() and not line.strip().startswith('#')]
+    def block(head):
+        if head not in lines:
+            raise Refused('init.q20.camera-donor.rc lacks %r' % head)
+        out = []
+        for line in lines[lines.index(head) + 1:]:
+            if line.startswith(('on ', 'service ')):
+                break
+            out.append(line)
+        return out
+    service = block('service vendor.qcamerasvr /vendor/bin/mm-qcamera-daemon')
+    groups = [line for line in service if line.startswith('group ')]
+    if 'user camera' not in service or 'disabled' not in service or len(groups) != 1 or \
+            not {'camera', 'system'} <= set(groups[0].split()[1:]) or any(l.startswith(('seclabel', 'user root')) for l in service):
+        raise Refused('the daemon runs as user camera with the camera and system groups, disabled until started: %s' % service)
+    if block('on property:sys.boot_completed=1 && property:vendor.q20.camera.server=1') != ['start vendor.qcamerasvr']:
+        raise Refused('the daemon starts after the boot, with the camera server present, and nothing else there')
+    if block('on property:init.svc.vendor.qcamerasvr=running') != ['restart cameraserver']:
+        raise Refused('cameraserver must be restarted when the daemon runs')
+    boot = block('on boot')
+    for node in CAMERA_NODES:
+        if 'chown system camera /dev/%s' % node not in boot or 'chmod 0660 /dev/%s' % node not in boot:
+            raise Refused('/dev/%s must become system:camera 0660' % node)
+    for line in boot:
+        if line.startswith('chmod') and not line.startswith('chmod 0660 '):
+            raise Refused('%r: the camera nodes are 0660' % line)
+    if 'symlink /dev/config0 /dev/msm_camera/config0' not in boot:
+        raise Refused('the daemon opens /dev/msm_camera/config0')
+    if 'start vendor.qcamerasvr' in boot or any('class_start' in line for line in lines):
+        raise Refused('the daemon must not start at boot')
+
+
+def check_flavours_donor(flavours, mk):
+    data = json.loads(flavours)
+    forbidden = [entry['path'] for entry in data['flavours']['standard']['forbidden_files']]
+    unpublishable = [entry['path'] for entry in data['not_for_publication']]
+    for path in donor_install_paths(mk):
+        if path not in forbidden or path not in unpublishable:
+            raise Refused('%s must be forbidden in the standard flavour and listed as not for publication' % path)
+    for path in forbidden + unpublishable:
+        if re.search(r'camera\.msm8960\.so|libqc-opt|libshim_q20_', path):
+            raise Refused('%s is ours (open source) and may be published' % path)
+    if data['flavours']['standard']['fixed_switches'].get('Q20_CAMERA_HAL') != 'none':
+        raise Refused('the standard flavour fixes Q20_CAMERA_HAL=none')
+
+
+def check_device_hooks(device_mk, board):
+    for needed, where in (('ifeq ($(filter torch none donor,$(Q20_CAMERA_HAL)),)\n', 'device.mk'),
+                          ('ifeq ($(Q20_CAMERA_HAL),donor)\ninclude $(LOCAL_PATH)/camera/donor/donor.mk\nendif\n', 'device.mk')):
+        if needed not in device_mk:
+            raise Refused('%s lacks %r' % (where, needed))
+    if 'ifeq ($(Q20_CAMERA_HAL),donor)\ninclude $(DEVICE_PATH)/camera/donor/BoardConfigDonor.mk\nendif\n' not in board:
+        raise Refused('BoardConfig.mk must include camera/donor/BoardConfigDonor.mk under donor only')
+    if make_code(device_mk).count('camera/donor/') != 1 or make_code(board).count('camera/donor/') != 1:
+        raise Refused('the donor pieces are named once, under the switch')
+
+
+def check_gralloc(ion_h, priv_h, gralloc):
+    if '#define Q20_ION_CAMERA_HEAP_ID 25\n' not in ion_h:
+        raise Refused('the camera heap is ION heap 25')
+    for needed in ('#define Q20_GRALLOC_USAGE_PRIVATE_IOMMU_HEAP 0x40000000u', '#define Q20_GRALLOC_USAGE_PRIVATE_MM_HEAP 0x80000000u'):
+        if needed not in priv_h:
+            raise Refused('gralloc_priv.h lacks %s' % needed)
+    fields = re.search(r'// file-descriptors\n\s+int\s+(\w+);', priv_h)
+    if not fields or fields.group(1) != 'fd':
+        raise Refused('the buffer fd must be the handle\'s first field (native_handle data[0], which the HAL imports)')
+    code = strip_c_comments(gralloc)
+    usage = function(code, 'q20_camera_usage')
+    # The camera heap by GRALLOC_USAGE_HW_CAMERA_WRITE alone: the qcom private heap bits may come with buffers the
+    # camera never writes, and those must stay on the system heap.
+    if 'GRALLOC_USAGE_HW_CAMERA_WRITE' not in usage:
+        raise Refused('camera buffers are recognised by GRALLOC_USAGE_HW_CAMERA_WRITE')
+    for bit in ('Q20_GRALLOC_USAGE_PRIVATE_IOMMU_HEAP', 'Q20_GRALLOC_USAGE_PRIVATE_MM_HEAP'):
+        if bit in usage:
+            raise Refused('the camera heap must not be chosen by %s alone' % bit)
+    alloc = function(code, 'gralloc_alloc')
+    if not re.search(r'if \(!scanout && q20_camera_usage\(usage\)\) \{\s*err = ion_alloc_mapped\(size, cached, &fd, &base, '
+                     r'Q20_ION_HEAP\(Q20_ION_CAMERA_HEAP_ID\), true\);\s*contiguous = err == 0;', alloc):
+        raise Refused('camera buffers must be allocated from Q20_ION_CAMERA_HEAP_ID')
+    if 'if (!scanout && !contiguous) flags |= private_handle_t::PRIV_FLAGS_NONCONTIGUOUS_MEM;' not in alloc:
+        raise Refused('a camera-heap buffer must not be marked non-contiguous')
+    if alloc.count('Q20_ION_HEAP(Q20_ION_CAMERA_HEAP_ID)') != 1:
+        raise Refused('only camera buffers come from the camera heap')
+
+
+def run_fetch_script(script_text, work):
+    """Runs fetch-donor.sh with its lists replaced by a file of our own, with curl replaced by a stub that fails (so
+    nothing is downloaded). Returns (status of the first run, of a second run, of --verify, the file's bytes)."""
+    original = bytearray(range(256)) * 160
+    for offset in (0x8a42, 0x8e82):
+        original[offset] = 0x80
+    original = bytes(original)
+    patched = bytearray(original)
+    for offset in (0x8a42, 0x8e82):
+        patched[offset] = 0x98
+    import hashlib
+    sums = hashlib.sha256(original).hexdigest(), hashlib.sha256(bytes(patched)).hexdigest()
+    files, _ = fetch_lists(script_text)
+    text_ = script_text
+    body = re.search(r"\nfiles\(\) \{\n    cat <<'EOF'\n(.*?)\nEOF\n\}", text_, re.S).group(1)
+    text_ = text_.replace(body, '%s %s' % (sums[0], FRAMEPROC))
+    body = re.search(r"\npatches\(\) \{\n    cat <<'EOF'\n(.*?)\nEOF\n\}", text_, re.S).group(1)
+    text_ = text_.replace(body, '%s %s %s' % (FRAMEPROC, sums[1], ' '.join(FRAMEPROC_EDITS)))
+    script = os.path.join(work, 'fetch.sh')
+    with open(script, 'w') as out:
+        out.write(text_)
+    stub = os.path.join(work, 'bin')
+    os.makedirs(stub)
+    with open(os.path.join(stub, 'curl'), 'w') as out:
+        out.write('#!/bin/sh\nexit 22\n')
+    os.chmod(os.path.join(stub, 'curl'), 0o755)
+    env = dict(os.environ, PATH=stub + os.pathsep + os.environ.get('PATH', ''))
+    dest = os.path.join(work, 'out')
+    os.makedirs(os.path.join(dest, 'lib'))
+    target = os.path.join(dest, FRAMEPROC)
+    with open(target, 'wb') as out:
+        out.write(original)
+    run = lambda *a: subprocess.run(['sh', script] + list(a), env=env, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL).returncode
+    first = run(dest)
+    second = run(dest)
+    verify = run('--verify', dest)
+    with open(target, 'rb') as source:
+        got = source.read()
+    with open(target, 'wb') as out:
+        out.write(original[:-1] + b'x')
+    mismatch = run(dest)
+    with open(target, 'rb') as source:
+        kept = source.read()
+    return first, second, verify, got == bytes(patched), mismatch, kept == original[:-1] + b'x'
+
+
 # ---------------------------------------------------------------- tests
 
 class Base(unittest.TestCase):
@@ -434,6 +808,128 @@ class Configuration(Base):
         self.refused(check_boot, args, 0, ' q20_torch=on', ' q20_torch=on q20_torch=off')
         self.refused(check_boot, args, 1, '"cmdline": "', '"cmdline": "q20_torch=on ')
         self.refused(check_boot, args, 0, 'q20_thermal=on ', '')
+
+
+class Donor(Base):
+    def setUp(self):
+        self.script = text(DONOR, 'fetch-donor.sh')
+        self.mk = text(DONOR, 'donor.mk')
+        self.board = text(DONOR, 'BoardConfigDonor.mk')
+        self.bp = text(DONOR, 'Android.bp')
+
+    def test_fetch_list(self):
+        check_fetch(self.script)
+        self.refused(check_fetch, [self.script], 0, ' lib/libmmjpeg.so\n', ' lib/libmmjpeg.so\n'
+                     'd47003330221d3ddcd22087c569c9f65b0a47b5e6df85844388d55ee7dc9f622 lib/libmmipl.so\n')
+        self.refused(check_fetch, [self.script], 0, 'c2c7f831427467b9884a87d9c91ce69158090589ffc8786d8760bb09951119ea lib/libmercury.so\n', '')
+        self.refused(check_fetch, [self.script], 0, ' 8a42:80:98 8e82:80:98', ' 8a42:80:98')
+        self.refused(check_fetch, [self.script], 0, 'COMMIT=a4cfd5bd', 'COMMIT=b4cfd5bd')
+        self.refused(check_fetch, [self.script], 0, "--proto '=https' --tlsv1.2", '--insecure')
+
+    def test_fetch_script_runs(self):
+        if shutil.which('sh') is None or shutil.which('od') is None or shutil.which('dd') is None:
+            self.skipTest('needs sh, od and dd')
+        work = tempfile.mkdtemp(prefix='b2d-donor-')
+        try:
+            first, second, verify, patched, mismatch, kept = run_fetch_script(self.script, work)
+        finally:
+            shutil.rmtree(work)
+        self.assertEqual((first, second, verify), (0, 0, 0))
+        self.assertTrue(patched, 'the file is patched at 0x8a42 and 0x8e82')
+        self.assertNotEqual(mismatch, 0, 'a file that matches neither sha256 needs a download, and the stub fails it')
+        self.assertTrue(kept, 'a failed download leaves the file in place untouched')
+
+    def test_verify_without_files(self):
+        work = tempfile.mkdtemp(prefix='b2d-donor-')
+        try:
+            status = subprocess.run(['sh', os.path.join(DONOR, 'fetch-donor.sh'), '--verify', work],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+        finally:
+            shutil.rmtree(work)
+        self.assertEqual(status, 1)
+
+    def test_product(self):
+        args = [self.mk, self.script]
+        check_donor_mk(*args)
+        self.refused(check_donor_mk, args, 0, '    libgemini.so \\\n', '')
+        self.refused(check_donor_mk, args, 0, 'ifeq ($(BB2DROID_FLAVOUR),standard)\n$(error ', 'ifeq ($(BB2DROID_FLAVOUR),none)\n$(error ')
+        self.refused(check_donor_mk, args, 0, '    camera.device@1.0-impl \\\n', '    camera.device@1.0-impl \\\n'
+                     '    android.hardware.camera.provider@2.4-service \\\n')
+        self.refused(check_donor_mk, args, 0, '    libqc-opt \\\n', '')
+        self.refused(check_donor_mk, args, 0, 'libchromatix_ov8835_$(m).so)', 'libchromatix_ov8820_$(m).so)')
+
+    def test_board(self):
+        args = [self.board, self.bp, self.mk, text(DONOR, 'camera-donor.prop'), text(DONOR, 'manifest_camera_donor.xml')]
+        check_board_donor(*args)
+        self.refused(check_board_donor, args, 0, '/system/bin/cameraserver=22', '/system/vendor/bin/cameraserver=22')
+        self.refused(check_board_donor, args, 0, '    /vendor/bin/mm-qcamera-daemon=22\n',
+                     '    /vendor/bin/mm-qcamera-daemon=22 \\\n    /system/bin/mediaserver=22\n')
+        self.refused(check_board_donor, args, 0, '|libshim_q20_graphicbuffer.so', '|libshim_graphicbuffer.so')
+        self.refused(check_board_donor, args, 3, 'ro.hardware.camera=msm8960', 'ro.hardware.camera=q20')
+        self.refused(check_board_donor, args, 4, '<transport arch="32">passthrough</transport>', '<transport>hwbinder</transport>')
+
+    def test_build_files(self):
+        args = [self.bp, text(CAMERA, 'Android.bp')]
+        check_donor_bp(*args)
+        self.refused(check_donor_bp, args, 0, '        ":q20_torch_srcs",\n', '        "../torch.c",\n')
+        self.refused(check_donor_bp, args, 1, '        "torch_node.c",\n    ],\n}', '    ],\n}')
+
+    def test_wrapper(self):
+        source = text(DONOR, 'CameraWrapper.cpp')
+        check_wrapper(source)
+        self.refused(check_wrapper, [source], 0, 'CAMERA_MODULE_API_VERSION_2_4,', 'CAMERA_MODULE_API_VERSION_1_0,')
+        self.refused(check_wrapper, [source], 0, '            return -EBUSY;', '            return -EIO;')
+        self.refused(check_wrapper, [source], 0, 'info->device_version = CAMERA_DEVICE_API_VERSION_1_0;',
+                     'info->device_version = CAMERA_DEVICE_API_VERSION_3_2;')
+        self.refused(check_wrapper, [source], 0, '        reportTorch(TORCH_MODE_STATUS_NOT_AVAILABLE);\n', '')
+
+    def test_shims(self):
+        args = [dict((name, text(DONOR, name)) for name in SHIM_SYMBOLS), text(DONOR, 'qc-opt.c'), self.script]
+        check_shims(*args)
+        for name, old in (('shim_graphicbuffer.cpp', '_ZN7android13GraphicBuffer4lockEjPPv('),
+                          ('shim_sensorlistener.cpp', '_ZN7android13SensorManager16createEventQueueEv(')):
+            shims = dict(args[0])
+            shims[name] = shims[name].replace(old, old[:-1] + 'X(')
+            with self.assertRaises(Refused):
+                check_shims(shims, args[1], args[2])
+        shims = dict(args[0])
+        shims['shim_graphicbuffer.cpp'] = shims['shim_graphicbuffer.cpp'].replace('== 0x98,', '== 0xa0,')
+        with self.assertRaises(Refused):
+            check_shims(shims, args[1], args[2])
+        self.refused(check_shims, args, 1, '    (void)handle;\n    return 0;\n}', '    return handle;\n}')
+
+    def test_rc(self):
+        source = text(DONOR, 'init.q20.camera-donor.rc')
+        check_donor_rc(source)
+        self.refused(check_donor_rc, [source], 0, '    chmod 0660 /dev/video100\n', '    chmod 0666 /dev/video100\n')
+        self.refused(check_donor_rc, [source], 0, '    chown system camera /dev/v4l-subdev15\n', '')
+        self.refused(check_donor_rc, [source], 0, '    user camera\n', '    user root\n')
+        self.refused(check_donor_rc, [source], 0, '    restart cameraserver\n', '')
+        self.refused(check_donor_rc, [source], 0, 'on property:sys.boot_completed=1 && property:vendor.q20.camera.server=1',
+                     'on property:vendor.q20.camera.server=1')
+
+    def test_hooks_and_flavours(self):
+        device_mk, board = text(DEVICE, 'device.mk'), text(DEVICE, 'BoardConfig.mk')
+        check_device_hooks(device_mk, board)
+        self.refused(check_device_hooks, [device_mk, board], 0, 'filter torch none donor,', 'filter torch none,')
+        self.refused(check_device_hooks, [device_mk, board], 1, 'ifeq ($(Q20_CAMERA_HAL),donor)\ninclude',
+                     'ifeq ($(Q20_CAMERA_HAL),torch)\ninclude')
+        flavours = text(ROOT, 'devices', 'classic', 'android', 'flavours.json')
+        check_flavours_donor(flavours, self.mk)
+        self.refused(check_flavours_donor, [flavours, self.mk], 0, '{"path": "/vendor/lib/libmmjpeg.so", ',
+                     '{"path": "/vendor/lib/x", ', count=2)
+        self.refused(check_flavours_donor, [flavours, self.mk], 0, '"Q20_CAMERA_HAL": "none",', '"Q20_CAMERA_HAL": "donor",')
+
+    def test_gralloc(self):
+        args = [text(GRALLOC, 'q20_ion.h'), text(GRALLOC, 'gralloc_priv.h'), text(GRALLOC, 'gralloc.cpp')]
+        check_gralloc(*args)
+        self.refused(check_gralloc, args, 0, '#define Q20_ION_CAMERA_HEAP_ID 25\n', '#define Q20_ION_CAMERA_HEAP_ID 8\n')
+        self.refused(check_gralloc, args, 2, 'return ((unsigned int)usage & GRALLOC_USAGE_HW_CAMERA_WRITE) != 0;',
+                     'return ((unsigned int)usage & 0x20000) != 0;')
+        self.refused(check_gralloc, args, 2, 'return ((unsigned int)usage & GRALLOC_USAGE_HW_CAMERA_WRITE) != 0;',
+                     'return ((unsigned int)usage & (GRALLOC_USAGE_HW_CAMERA_WRITE | Q20_GRALLOC_USAGE_PRIVATE_IOMMU_HEAP)) != 0;')
+        self.refused(check_gralloc, args, 2, 'if (!scanout && !contiguous) flags |=', 'if (!scanout) flags |=')
+        self.refused(check_gralloc, args, 1, '    int     fd;\n    int     fd_metadata;', '    int     fd_metadata;\n    int     fd;')
 
 
 if __name__ == '__main__':

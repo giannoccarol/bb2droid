@@ -1,0 +1,115 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): the camera nodes and the camera daemon of Q20_CAMERA_HAL=donor. Installed as
+# /vendor/etc/init/init.q20.camera-donor.rc by camera/donor/donor.mk; a build without donor does not have this file.
+# The torch node's owner is set by init.q20.camera.rc, installed with donor as well.
+#
+# mm-qcamera-daemon (Motorola, Android 5.1) programs the VFE through the kernel's msm_camera ioctls, runs 3A and loads
+# the tuning. The HAL1 in cameraserver reaches it through the Unix socket /data/cam_socket<n> that the daemon creates
+# (labelled camera_socket by device/qcom/sepolicy-legacy). init starts services with umask 077, which would leave
+# the socket to the camera user alone; the daemon imports umask() and presumably widens it (not confirmed: check
+# ls -l /data/cam_socket0 on the phone; cameraserver is in the camera group).
+
+# --- Camera nodes ---------------------------------------------------------------------------------------------------
+# Owner and mode as the precedents' ueventd rules (Sony huashan lineage-18.1, Xiaomi msm8960-common lineage-18.1,
+# CyanogenMod msm8960dt-common cm-13.0: system camera 0660), set here because the ueventd rules of this tree are
+# not read on Android 11 (it reads /vendor/ueventd.rc, and device.mk installs /vendor/etc/ueventd.rc), and switching
+# them on is a change of its own. The nodes are made by built-in drivers during the kernel's start, long before
+# "on boot"; a node this kernel does not have only gives a line in the log. Users: mm-qcamera-daemon (user camera)
+# and cameraserver (group camera), where the HAL runs.
+#   video0, video1   the sensor's capture nodes (msm_cam server per sensor)
+#   video100         the camera server (msm_cam_server, VFL_TYPE_GRABBER number 100), opened by the daemon
+#   v4l-subdev*      the sensor, CSIPHY, CSID, ISPIF, VFE, actuator and gesture subdevices
+#   media0, media1   the media device whose model ("qcamera-90-0") gives the HAL orientation and facing
+#   config0          the config node of the msm_camera class (device_create "%s%d" in msm_cam_server.c). Without a
+#                    ueventd subsystem rule it appears as /dev/config0; the daemon opens /dev/msm_camera/config0,
+#                    hence the folder and the link (the subsystem rule of the precedents would put it there)
+on boot
+    chown system camera /dev/video0
+    chmod 0660 /dev/video0
+    chown system camera /dev/video1
+    chmod 0660 /dev/video1
+    chown system camera /dev/video100
+    chmod 0660 /dev/video100
+    chown system camera /dev/v4l-subdev0
+    chmod 0660 /dev/v4l-subdev0
+    chown system camera /dev/v4l-subdev1
+    chmod 0660 /dev/v4l-subdev1
+    chown system camera /dev/v4l-subdev2
+    chmod 0660 /dev/v4l-subdev2
+    chown system camera /dev/v4l-subdev3
+    chmod 0660 /dev/v4l-subdev3
+    chown system camera /dev/v4l-subdev4
+    chmod 0660 /dev/v4l-subdev4
+    chown system camera /dev/v4l-subdev5
+    chmod 0660 /dev/v4l-subdev5
+    chown system camera /dev/v4l-subdev6
+    chmod 0660 /dev/v4l-subdev6
+    chown system camera /dev/v4l-subdev7
+    chmod 0660 /dev/v4l-subdev7
+    chown system camera /dev/v4l-subdev8
+    chmod 0660 /dev/v4l-subdev8
+    chown system camera /dev/v4l-subdev9
+    chmod 0660 /dev/v4l-subdev9
+    chown system camera /dev/v4l-subdev10
+    chmod 0660 /dev/v4l-subdev10
+    chown system camera /dev/v4l-subdev11
+    chmod 0660 /dev/v4l-subdev11
+    chown system camera /dev/v4l-subdev12
+    chmod 0660 /dev/v4l-subdev12
+    chown system camera /dev/v4l-subdev13
+    chmod 0660 /dev/v4l-subdev13
+    chown system camera /dev/v4l-subdev14
+    chmod 0660 /dev/v4l-subdev14
+    chown system camera /dev/v4l-subdev15
+    chmod 0660 /dev/v4l-subdev15
+    chown system camera /dev/media0
+    chmod 0660 /dev/media0
+    chown system camera /dev/media1
+    chmod 0660 /dev/media1
+    chown system camera /dev/config0
+    chmod 0660 /dev/config0
+    mkdir /dev/msm_camera 0750 system camera
+    symlink /dev/config0 /dev/msm_camera/config0
+
+# --- The daemon -----------------------------------------------------------------------------------------------------
+# User and groups as the precedents, without their Bluetooth group (CyanogenMod msm8960dt-common cm-13.0
+# init.qcom.rc: camera / camera system inet input graphics net_bt_stack; Xiaomi msm8960-common lineage-18.1
+# init.qcom.rc: camera / camera system inet input graphics bluetooth):
+#   camera    the camera nodes above
+#   system    creating /data/cam_socket<n> in /data (system:system 0771); /dev/ion (system:system 0664)
+#   graphics  /dev/graphics/fb0, which liboemcamera opens
+#   input     kept from both precedents
+#   inet      the daemon's tuning socket (eztune, a debug aid)
+# No capabilities: the daemon's setpriority() to raise its server thread then fails with a log line and it goes on,
+# as on the precedents. Add "capabilities SYS_NICE" if the preview stutters for that reason.
+# restart_period: a daemon that keeps failing comes back every 15 s instead of every 5 s, and so does the
+# cameraserver restart below.
+service vendor.qcamerasvr /vendor/bin/mm-qcamera-daemon
+    class late_start
+    user camera
+    group camera system inet input graphics
+    disabled
+    restart_period 15
+
+# Start it only when the kernel registered the camera server, /dev/video100 (a test kernel with q20_cam=stack). On any
+# other kernel it would have nothing to open, and every restart of it would restart cameraserver. init cannot test
+# for a file itself; the shell runs in the su domain, so on userdebug builds only (the dev flavour, the only one that
+# accepts donor), the same way as init.classic.rc's q20-boot.sh steps.
+on post-fs-data
+    exec u:r:su:s0 root root -- /system/bin/sh -c "if [ -e /dev/video100 ]; then setprop vendor.q20.camera.server 1; fi"
+
+# After the boot completed: the sensor service then runs. libmot_sensorlistener.so, loaded by the daemon, needs it
+# when it loads (camera/donor/shim_sensorlistener.cpp), and the HAL waits for it before its first open
+# (camera/donor/CameraWrapper.cpp).
+on property:sys.boot_completed=1 && property:vendor.q20.camera.server=1
+    start vendor.qcamerasvr
+
+# The HAL1 device of cameraserver is probed once, when cameraserver starts: it opens the camera to read the default
+# parameters, the facing and the orientation (CameraProviderManager DeviceInfo1). Without the daemon that open fails
+# and the camera stays unusable until cameraserver starts again. So cameraserver is restarted whenever the daemon
+# (re)starts (the Xiaomi msm8960-common lineage-18.1 rule). The wrapper waits for the sensor service before the vendor
+# open, which also leaves the daemon a moment to create its socket.
+on property:init.svc.vendor.qcamerasvr=running
+    restart cameraserver

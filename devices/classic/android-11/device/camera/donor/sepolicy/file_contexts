@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): labels for Q20_CAMERA_HAL=donor. camera/donor/BoardConfigDonor.mk adds this directory
+# (with camera/sepolicy, whose file_contexts labels the torch node). The policy of a build without donor does not
+# change.
+#
+# Already labelled by other policy (not repeated):
+#   /vendor/bin/mm-qcamera-daemon      mm-qcamerad_exec   device/qcom/sepolicy-legacy common/file_contexts
+#   /data/cam_socket[012]              camera_socket      device/qcom/sepolicy-legacy legacy-common/file_contexts
+#   /dev/msm_camera(/.*)?              video_device       device/qcom/sepolicy-legacy msm8960/file_contexts
+#   /dev/media*, /dev/v4l-subdev*, /dev/jpeg*   video_device   device/qcom/sepolicy-legacy common/file_contexts
+#   /dev/video[0-9]*                   video_device       system/sepolicy private/file_contexts
+#   the other donor libraries          vendor_file        system/sepolicy (/vendor(/.*)?); only the daemon maps them
+
+# The config node of the msm_camera class: /dev/config0 with no ueventd subsystem rule (init.q20.camera-donor.rc links
+# it as /dev/msm_camera/config0, which device/qcom/sepolicy-legacy labels). JPEG cores (Gemini encoder, Mercury
+# decoder), opened by libgemini.so and libmercury.so (not in this kernel's configuration yet).
+/dev/config[0-9]+                                               u:object_r:video_device:s0
+/dev/gemini0                                                    u:object_r:video_device:s0
+/dev/mercury0                                                   u:object_r:video_device:s0
+
+# What cameraserver maps for the passthrough HAL. A core domain may map same_process_hal_file
+# (system/sepolicy public/domain.te) but not vendor_file. The list follows the dynamic sections: the provider and its
+# HIDL device implementations, the wrapper, Motorola's HAL and what it NEEDs or dlopen()s (libmmcamera_interface,
+# libmotcameracalibration -> libl6lencgain, libmmjpeg_interface -> libmmstillomx -> the OMX JPEG components ->
+# libimage-omx-common, libmmjpeg -> libgemini, libmercury; libmmmpod for the decoder). The HAL needs no shim; the
+# shims and libqc-opt load in mm-qcamera-daemon only and stay vendor_file.
+/(vendor|system/vendor)/lib/hw/android\.hardware\.camera\.provider@2\.4-impl\.so    u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib/android\.hardware\.camera\.provider@2\.4-legacy\.so     u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib/camera\.device@[13]\.[0-9]+-impl\.so                    u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib/hw/camera\.(vendor\.)?msm8960\.so                       u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib/libmmcamera_interface\.so                               u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib/libmotcameracalibration\.so                             u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib/libl6lencgain\.so                                       u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib/libmmjpeg_interface\.so                                 u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib/libmmstillomx\.so                                       u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib/libimage-(jpeg-(enc|dec)-omx-comp|omx-common)\.so       u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib/libmmjpeg\.so                                           u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib/libmmmpod\.so                                           u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib/libgemini\.so                                           u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib/libmercury\.so                                          u:object_r:same_process_hal_file:s0

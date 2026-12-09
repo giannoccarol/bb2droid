@@ -26,10 +26,12 @@
  * alloc_controller.cpp, ionalloc.cpp, mapper.cpp) in what the driver can
  * observe: handle layout and flags, aligned width and height, stride padding
  * from libadreno_utils, a metadata fd, cache maintenance on unlock. It differs
- * in what the Q20 kernel offers: one ION heap (system, id 30), no IOMMU, no
- * MDP overlays, no YUV formats yet. Page flipping only for buffers from
+ * in what the Q20 kernel offers: the ION system heap (id 30) for ordinary
+ * buffers, no IOMMU, no MDP overlays. Page flipping only for buffers from
  * q20fb's scan-out heaps (see "Scan-out buffers" below); framebuffer.cpp
- * copies every other buffer to q20fb.
+ * copies every other buffer to q20fb. Camera buffers come from the camera's
+ * carve-out heap, with the YUV formats the camera uses (see "Camera buffers"
+ * below).
  */
 
 #include <dlfcn.h>
@@ -203,6 +205,11 @@ static int q20_stride(int width, int format)
         case HAL_PIXEL_FORMAT_RGB_888:   bpp = 3; break;
         case HAL_PIXEL_FORMAT_RGB_565:   bpp = 2; break;
         case HAL_PIXEL_FORMAT_BLOB:      return width;
+        // YUV: the luma stride of the msm8960 HAL (AdrenoMemInfo::getStride), no padding.
+        case HAL_PIXEL_FORMAT_YCrCb_420_SP:
+        case Q20_HAL_PIXEL_FORMAT_YCbCr_420_SP:
+        case HAL_PIXEL_FORMAT_YV12:      return Q20_ALIGN(width, 16);
+        case Q20_HAL_PIXEL_FORMAT_NV21_ZSL: return Q20_ALIGN(width, 64);
         default: return stride;
     }
     pthread_once(&sPaddingOnce, load_padding);
@@ -232,9 +239,48 @@ static ssize_t q20_size(int width, int height, int format, int* alignedw, int* a
             *alignedw = width;
             *alignedh = 1;
             return width;
+        // YUV 4:2:0 as the msm8960 HAL lays it out (alloc_controller.cpp getBufferSizeAndDimensions):
+        // no height alignment except for ZSL, the chroma right after the luma.
+        case HAL_PIXEL_FORMAT_YCrCb_420_SP:
+        case Q20_HAL_PIXEL_FORMAT_YCbCr_420_SP:
+            *alignedh = height;
+            return (ssize_t)*alignedw * height + (ssize_t)*alignedw * height / 2 + 1;
+        case HAL_PIXEL_FORMAT_YV12:
+            if ((width & 1) || (height & 1)) return -EINVAL;
+            *alignedh = height;
+            return (ssize_t)*alignedw * height + (ssize_t)Q20_ALIGN(*alignedw / 2, 16) * (height / 2) * 2;
+        case Q20_HAL_PIXEL_FORMAT_NV21_ZSL:
+            *alignedh = Q20_ALIGN(height, 64);
+            return (ssize_t)*alignedw * *alignedh + (ssize_t)*alignedw * *alignedh / 2;
         default:
             return -EINVAL;
     }
+}
+
+static bool q20_is_yuv(int format)
+{
+    return format == HAL_PIXEL_FORMAT_YCrCb_420_SP || format == Q20_HAL_PIXEL_FORMAT_YCbCr_420_SP ||
+           format == HAL_PIXEL_FORMAT_YV12 || format == Q20_HAL_PIXEL_FORMAT_NV21_ZSL;
+}
+
+/*****************************************************************************/
+/* Camera buffers                                                            */
+
+/*
+ * Buffers the camera writes (GRALLOC_USAGE_HW_CAMERA_WRITE; the donor camera HAL of Q20_CAMERA_HAL=donor sets it with
+ * the qcom private IOMMU and MM heap bits on its preview buffers, usage 0xc0020000) come from the camera's carve-out
+ * heap, Q20_ION_CAMERA_HEAP_ID. The private bits alone do not count: other qcom user space may set them on buffers the
+ * camera never sees, and those stay where they were. The HAL imports the buffer's fd (native_handle data[0]) into ION
+ * and the kernel's camera code maps it with ion_phys(), which works only for a physically contiguous buffer. The handle
+ * then has no PRIV_FLAGS_NONCONTIGUOUS_MEM, as in the msm8960 HAL. Every other buffer is allocated as before.
+ * On a kernel without that heap (anything but a test kernel with q20_cam=stack) the allocation falls back to the
+ * system heap, with one warning: such a buffer works for everything but the camera's own hardware.
+ */
+static bool sCameraMissLogged = false;
+
+static bool q20_camera_usage(int usage)
+{
+    return ((unsigned int)usage & GRALLOC_USAGE_HW_CAMERA_WRITE) != 0;
 }
 
 /*****************************************************************************/
@@ -280,9 +326,18 @@ static int gralloc_alloc(alloc_device_t* /*dev*/, int w, int h, int format, int 
     if (!pHandle || !pStride || w <= 0 || h <= 0)
         return -EINVAL;
 
+    // HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED and YCbCr_420_888 for the camera become NV21 as in the msm8960 HAL
+    // (gpu.cpp, gpu_context_t::alloc_impl); IMPLEMENTATION_DEFINED otherwise stays RGBA_8888, and YCbCr_420_888
+    // otherwise stays unsupported, as before.
     int grallocFormat = format;
-    if (format == HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED)
-        grallocFormat = HAL_PIXEL_FORMAT_RGBA_8888;
+    if (format == HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED || format == HAL_PIXEL_FORMAT_YCbCr_420_888) {
+        if ((usage & GRALLOC_USAGE_HW_CAMERA_MASK) == GRALLOC_USAGE_HW_CAMERA_ZSL)
+            grallocFormat = Q20_HAL_PIXEL_FORMAT_NV21_ZSL;
+        else if (usage & (GRALLOC_USAGE_HW_CAMERA_READ | GRALLOC_USAGE_HW_CAMERA_WRITE))
+            grallocFormat = HAL_PIXEL_FORMAT_YCrCb_420_SP;
+        else if (format == HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED)
+            grallocFormat = HAL_PIXEL_FORMAT_RGBA_8888;
+    }
 
     int alignedw = 0, alignedh = 0;
     ssize_t want = q20_size(w, h, grallocFormat, &alignedw, &alignedh);
@@ -299,6 +354,7 @@ static int gralloc_alloc(alloc_device_t* /*dev*/, int w, int h, int format, int 
     void* ebase = nullptr;
     int err = -ENODEV;
     bool scanout = false;
+    bool contiguous = false;
     if (usage & GRALLOC_USAGE_HW_FB) {
         pthread_once(&sScanoutOnce, load_scanout);
         if (sScanout && size <= Q20_ION_SCANOUT_HEAP_BYTES) {
@@ -312,7 +368,17 @@ static int gralloc_alloc(alloc_device_t* /*dev*/, int w, int h, int format, int 
             }
         }
     }
-    if (!scanout) err = ion_alloc_mapped(size, cached, &fd, &base);
+    if (!scanout && q20_camera_usage(usage)) {
+        err = ion_alloc_mapped(size, cached, &fd, &base, Q20_ION_HEAP(Q20_ION_CAMERA_HEAP_ID), true);
+        contiguous = err == 0;
+        if (err && !sCameraMissLogged) {
+            sCameraMissLogged = true;
+            ALOGW("alloc %dx%d format 0x%x usage 0x%x: no buffer from the camera heap %d (%s). System heap; the "
+                  "camera hardware cannot write such a buffer. Is this a kernel with q20_cam=stack?",
+                  w, h, grallocFormat, usage, Q20_ION_CAMERA_HEAP_ID, strerror(-err));
+        }
+    }
+    if (!scanout && !contiguous) err = ion_alloc_mapped(size, cached, &fd, &base);
     if (err) return err;
     err = ion_alloc_mapped(Q20_METADATA_SIZE, true, &efd, &ebase);
     if (err) {
@@ -322,7 +388,7 @@ static int gralloc_alloc(alloc_device_t* /*dev*/, int w, int h, int format, int 
     }
 
     int flags = private_handle_t::PRIV_FLAGS_USES_ION;
-    if (!scanout) flags |= private_handle_t::PRIV_FLAGS_NONCONTIGUOUS_MEM;
+    if (!scanout && !contiguous) flags |= private_handle_t::PRIV_FLAGS_NONCONTIGUOUS_MEM;
     if (cached && !scanout) flags |= private_handle_t::PRIV_FLAGS_CACHED;
     if (usage & GRALLOC_USAGE_HW_COMPOSER) flags |= private_handle_t::PRIV_FLAGS_HW_COMPOSER;
     if (usage & GRALLOC_USAGE_HW_TEXTURE) flags |= private_handle_t::PRIV_FLAGS_HW_TEXTURE;
@@ -330,7 +396,8 @@ static int gralloc_alloc(alloc_device_t* /*dev*/, int w, int h, int format, int 
                  GRALLOC_USAGE_HW_RENDER | GRALLOC_USAGE_HW_FB))
         flags |= private_handle_t::PRIV_FLAGS_NON_CPU_WRITER;
 
-    private_handle_t* hnd = new private_handle_t(fd, size, flags, BUFFER_TYPE_UI,
+    private_handle_t* hnd = new private_handle_t(fd, size, flags,
+            q20_is_yuv(grallocFormat) ? BUFFER_TYPE_VIDEO : BUFFER_TYPE_UI,
             grallocFormat, alignedw, alignedh, efd, 0, (int)(uintptr_t)ebase);
     hnd->offset = 0;
     hnd->base = (int)(uintptr_t)base;
@@ -338,6 +405,9 @@ static int gralloc_alloc(alloc_device_t* /*dev*/, int w, int h, int format, int 
     if (scanout)
         ALOGI("alloc %dx%d (aligned %dx%d, %zu bytes) usage 0x%x: scan-out buffer, fd %d",
               w, h, alignedw, alignedh, size, usage, fd);
+    else if (contiguous)
+        ALOGV("alloc %dx%d format 0x%x (aligned %dx%d, %zu bytes) usage 0x%x: camera heap, fd %d",
+              w, h, grallocFormat, alignedw, alignedh, size, usage, fd);
 
     *pHandle = hnd;
     *pStride = alignedw;
@@ -524,7 +594,8 @@ static int gralloc_device_open(const hw_module_t* module, const char* name,
         dev->alloc = gralloc_alloc;
         dev->free = gralloc_free;
         *device = &dev->common;
-        ALOGI("alloc device: ION system heap, msm8960 buffer handle (2 fds, 12 ints)");
+        ALOGI("alloc device: ION system heap (camera buffers: heap %d), msm8960 buffer handle (2 fds, 12 ints)",
+              Q20_ION_CAMERA_HEAP_ID);
         return 0;
     }
     return fb_device_open(module, name, device);

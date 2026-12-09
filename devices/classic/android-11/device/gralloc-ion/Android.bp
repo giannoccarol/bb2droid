@@ -4,7 +4,9 @@
 // + copy to q20fb
 //
 // The Adreno 225 user-space driver (eglsubAndroid.so) reads the gralloc handle directly, so the handle layout is
-// that of hardware/qcom-caf/msm8960/display/libgralloc. The only kernel facility used is the system heap of /dev/ion.
+// that of hardware/qcom-caf/msm8960/display/libgralloc. The kernel facilities used are the system heap of /dev/ion,
+// q20fb's scan-out heaps, and the camera's carve-out heap 25 for buffers the camera writes (gralloc.cpp, "Camera
+// buffers"; Q20_CAMERA_HAL=donor).
 // Selected with ro.hardware.gralloc=q20ion (init.classic.rc sets it when androidboot.q20.gfx=adreno|sw-ion).
 // Without the property hw_get_module picks gralloc.classic (ashmem) through ro.hardware (= classic).
 package {

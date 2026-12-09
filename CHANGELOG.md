@@ -13,6 +13,11 @@ are in UTC.
 
 ### Added
 
+- Fork: `Q20_CAMERA_HAL := donor` in the Android 11 tree (dev flavour only, not built yet,
+  `docs/hardware/camera.md` section 7b). Motorola's HAL1 camera stack (Moto X 2013) is fetched
+  at build time and checked by sha256, never published. It comes with shims for its old symbols,
+  a HAL wrapper that keeps the torch, the camera daemon's service and the camera nodes. The ION
+  gralloc places camera buffers in the camera's carve-out heap.
 - Fork: the rest of the rear camera's kernel stack, test configuration only, written in one go
   and not yet run on a phone (kernel patches 0132-0139, `docs/hardware/camera.md` section 7b). It
   has Motorola's camera daemon commands, physical buffer addresses for camera blocks without an

@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): policy for Q20_CAMERA_HAL=donor. camera/donor/BoardConfigDonor.mk adds this directory,
+# together with camera/sepolicy (the type q20_sysfs_torch of the torch node).
+# The phone runs permissive: every boot configuration (devices/classic/boot/*.json) passes
+# androidboot.selinux=permissive, and BoardConfig.mk sets SELINUX_IGNORE_NEVERALLOWS. Like camera/sepolicy, this file
+# lists ahead of time the rules an enforcing policy will need; none is confirmed against avc denials yet. Rules that
+# an enforcing policy cannot keep as they are (they break a neverallow of system/sepolicy) are marked NEVERALLOW.
+#
+# Already there, not repeated:
+#   device/qcom/sepolicy-legacy common/mm-qcamerad.te and legacy-common/mm-qcamerad.te: the domain mm-qcamerad and
+#     its transition from init, video_device, gpu_device, ion_device, graphics_device, the creation of
+#     /data/cam_socket<n> as camera_socket, binder to system_server and the sensor service, fd use from cameraserver
+#   device/qcom/sepolicy-legacy legacy-common/cameraserver.te and common/cameraserver.te: datagrams to mm-qcamerad,
+#     camera_prop, gpu_device, the sensor service
+#   system/sepolicy public/cameraserver.te: ion_device
+
+# --- mm-qcamerad (/vendor/bin/mm-qcamera-daemon) --------------------------------------------------------------------
+# Text relocations in libAlAisLib.so (vendor_file) and in libl6lencgain.so and libmmjpeg.so (same_process_hal_file,
+# file_contexts here); target SDK 22, BoardConfigDonor.mk. NEVERALLOW (public/domain.te: no new execmod).
+allow mm-qcamerad { vendor_file same_process_hal_file }:file execmod;
+# persist.camera.* (camera_prop in device/qcom/sepolicy-legacy property_contexts).
+get_prop(mm-qcamerad, camera_prop)
+
+# --- cameraserver, host of the passthrough HAL ----------------------------------------------------------------------
+# Text relocations in the libraries of camera/donor/sepolicy/file_contexts (libl6lencgain.so, libmmjpeg.so).
+# NEVERALLOW (public/domain.te: no new execmod).
+allow cameraserver same_process_hal_file:file execmod;
+# The HAL itself opens the camera nodes (libmmcamera_interface: /dev/media<n>, /dev/video<n>) and talks to the daemon
+# over /data/cam_socket<n>. Whether that socket is a stream or a datagram socket is not known yet; the qcom policy
+# already allows datagrams (legacy-common/cameraserver.te).
+allow cameraserver video_device:dir r_dir_perms;
+allow cameraserver video_device:chr_file rw_file_perms;
+allow cameraserver system_data_root_file:dir search;
+allow cameraserver camera_socket:sock_file write;
+allow cameraserver mm-qcamerad:unix_stream_socket connectto;
+allow cameraserver mm-qcamerad:fd use;
+# The torch node, written by the wrapper (camera/donor/CameraWrapper.cpp through camera/torch.c). The same access the
+# torch build gives hal_camera_default in camera/sepolicy/q20_camera.te. NEVERALLOW-free (q20_sysfs_torch is ours).
+allow cameraserver sysfs_leds:dir search;
+allow cameraserver sysfs_leds:lnk_file read;
+allow cameraserver q20_sysfs_torch:file rw_file_perms;
+
+# --- vendor_init: init.q20.camera-donor.rc --------------------------------------------------------------------------
+# chown/chmod of the camera nodes (video_device), the folder /dev/msm_camera (video_device by its file_contexts line in
+# device/qcom/sepolicy-legacy msm8960/) and the link config0 in it.
+allow vendor_init video_device:chr_file setattr;
+allow vendor_init device:dir { add_name write };
+allow vendor_init video_device:dir { create search add_name write setattr };
+allow vendor_init video_device:lnk_file create;

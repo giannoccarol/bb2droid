@@ -459,7 +459,7 @@ PRODUCT_COPY_FILES += \
     frameworks/av/media/libeffects/data/audio_effects.xml:$(TARGET_COPY_OUT_VENDOR)/etc/audio_effects.xml
 
 # ---------------------------------------------------------------------------
-# Camera: the torch only
+# Camera: the torch, or the donor HAL1 stack
 # ---------------------------------------------------------------------------
 # Q20_CAMERA_HAL:
 # torch : camera.q20 (camera/), a camera HAL module that offers one back camera with a flash unit
@@ -478,14 +478,20 @@ PRODUCT_COPY_FILES += \
 #         boot configuration carries q20_torch=on. Host test: camera/hosttest/.
 # none  : no camera HAL, no provider, no camera feature (the camera service runs with no camera).
 #         Default of the standard flavour, which fixes it: the release kernel has no torch.
+# donor : dev flavour only, never a default. Qualcomm's HAL1 with the mm-camera daemon, 3A, JPEG and tuning
+#         libraries of the Motorola Moto X 2013 (Android 5.1), fetched at build time and never in this repository
+#         or in a published image: camera/donor/ (README.md there; donor.mk has the chain, fetch-donor.sh the files
+#         and why each is needed, BoardConfigDonor.mk the board side). Needs a test kernel with the camera stack
+#         (q20_cam=stack, kernel patches 0132-0139) and the ION gralloc (androidboot.q20.gfx=adreno or sw-ion). The
+#         torch keeps working: the wrapper camera.msm8960 drives the same node as camera.q20.
 # BoardConfig.mk computes the same default (product and board configuration must agree).
 ifeq ($(BB2DROID_FLAVOUR),dev)
 Q20_CAMERA_HAL ?= torch
 else
 Q20_CAMERA_HAL ?= none
 endif
-ifeq ($(filter torch none,$(Q20_CAMERA_HAL)),)
-$(error Q20: Q20_CAMERA_HAL must be torch or none, not '$(Q20_CAMERA_HAL)')
+ifeq ($(filter torch none donor,$(Q20_CAMERA_HAL)),)
+$(error Q20: Q20_CAMERA_HAL must be torch, none or donor, not '$(Q20_CAMERA_HAL)')
 endif
 ifeq ($(Q20_CAMERA_HAL),torch)
 PRODUCT_PACKAGES += \
@@ -495,6 +501,9 @@ PRODUCT_PACKAGES += \
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/camera/init.q20.camera.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.q20.camera.rc \
     $(LOCAL_PATH)/camera/q20-camera-flash.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/q20-camera-flash.xml
+endif
+ifeq ($(Q20_CAMERA_HAL),donor)
+include $(LOCAL_PATH)/camera/donor/donor.mk
 endif
 # Camera app: LineageOS's Snap from the 18.1 tree (packages/apps/Snap, package org.lineageos.snap),
 #   the app that the LineageOS 18.1 HAL1 precedents ship (docs/hardware/camera-sources.md). It

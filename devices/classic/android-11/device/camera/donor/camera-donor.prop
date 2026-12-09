@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): properties of Q20_CAMERA_HAL=donor. camera/donor/BoardConfigDonor.mk adds this file to
+# TARGET_VENDOR_PROP (-> /vendor/build.prop), in place of the torch build's camera/camera.prop.
+#
+# hw_get_module("camera") reads ro.hardware.camera first (hardware/libhardware/hardware.c): the wrapper module
+# camera.msm8960 (camera/donor/). ro.board.platform=msm8960 would find it too; the property makes the choice
+# independent of the other variant keys. The wrapper finds Motorola's module with
+# hw_get_module_by_class("camera", "vendor"): ro.hardware.camera.vendor is unset, ro.hardware=classic and
+# ro.product.board=MSM8960 name no file, ro.board.platform=msm8960 gives camera.vendor.msm8960.so.
+ro.hardware.camera=msm8960
+# The camera portability layer (frameworks/ex camera2/portability, used by Snap and AOSP Camera2) takes API 1 on this
+# HAL1 device instead of camera2 through the framework's legacy shim. Set by both LineageOS 18.1 HAL1 precedents
+# (Sony huashan product/camera.mk, Xiaomi msm8960-common system_prop.mk).
+camera2.portability.force_api=1
+# Wavelet denoise runs on the ADSP (libmmcamera_wavelet_lib.so -> libadsprpc.so, /dev/adsprpc-smd, ION heap 22), none
+# of which this phone's kernel offers. The HAL reads this switch (string in camera.vendor.msm8960.so); that 0 turns
+# the path off is inferred from its name, not traced in the code.
+persist.camera.wavelet.enable=0

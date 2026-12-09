@@ -218,6 +218,11 @@ ifeq ($(Q20_CAMERA_HAL),torch)
 DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/manifest_camera.xml
 TARGET_VENDOR_PROP += $(DEVICE_PATH)/camera/camera.prop
 endif
+# The donor HAL1 stack (dev only; device.mk, "Camera"): its VINTF fragment (passthrough provider), properties, SELinux
+# directories, the process SDK overrides and the shims are in camera/donor/BoardConfigDonor.mk.
+ifeq ($(Q20_CAMERA_HAL),donor)
+include $(DEVICE_PATH)/camera/donor/BoardConfigDonor.mk
+endif
 
 # ---------------------------------------------------------------------------
 # Properties
@@ -355,7 +360,8 @@ endif
 # LineageOS-UL/android_device_qcom_sepolicy@lineage-19.1-legacy at this path.
 include device/qcom/sepolicy-legacy/sepolicy.mk
 BOARD_VENDOR_SEPOLICY_DIRS += $(DEVICE_PATH)/sepolicy/vendor
-# The torch node's type and the camera HAL's access to it, only with the torch-only camera HAL.
+# The torch node's type and the camera HAL's access to it, only with the torch-only camera HAL (Q20_CAMERA_HAL=donor
+# adds the same directory with its own in camera/donor/BoardConfigDonor.mk).
 ifeq ($(Q20_CAMERA_HAL),torch)
 BOARD_VENDOR_SEPOLICY_DIRS += $(DEVICE_PATH)/camera/sepolicy
 endif

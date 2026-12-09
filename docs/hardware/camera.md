@@ -404,6 +404,28 @@ chance hit: four bytes of the compressed symbol name table fell in the eMMC cont
 range. The check stays as it is. Renaming a symbol moves the table (the lens data of patch 0137 is
 `q20_camstack_lens*` for that reason). A hit that names `kallsyms_names` in `.rodata` is this case.
 
+**M4, the Android side (2026-12-09), not built yet.** `Q20_CAMERA_HAL := donor` (dev flavour only;
+`devices/classic/android-11/device/camera/donor/README.md` has the details and the credits):
+- `fetch-donor.sh` downloads 39 Motorola files at build time from
+  [TheMuppets/proprietary_vendor_motorola](https://github.com/TheMuppets/proprietary_vendor_motorola)
+  `a4cfd5bd2147`. It checks each one by sha256 and never puts them in the repository or in a
+  published image. `flavours.json` lists them as forbidden for the standard flavour;
+- shims: `libmot_sensorlistener`'s old `SensorManager` symbols, and `libmmcamera_frameproc`'s old
+  `GraphicBuffer` constructor. That library allocates 128 bytes for a `GraphicBuffer`, which is 152
+  bytes on Android 11, so the fetch also patches two bytes of it (0x80 to 0x98) and checks the
+  result's sha256. `libqc-opt` is a stub of our own (`perf_lock_acq`/`perf_lock_rel`);
+- `camera.msm8960`, a HAL1 wrapper around `camera.vendor.msm8960.so` that keeps the torch of
+  `camera.q20`; the daemon's service, started only when `/dev/video100` exists; the camera nodes'
+  owner and mode from init, because this tree's ueventd rules are not read on Android 11;
+- `gralloc.q20ion` places the buffers the camera writes (`GRALLOC_USAGE_HW_CAMERA_WRITE`) in heap 25,
+  with the YUV formats of the msm8960 HAL;
+- the process SDK override 22 for `cameraserver` and the daemon, for the libraries with text
+  relocations; `camera2.portability.force_api=1` for Snap.
+
+Known gaps: video recording, because the HAL passes metadata of type 1 and the Android 11 HAL1
+device rewrites type 3 only. Also no `lock_ycbcr` in gralloc, no face detection, and no front
+camera driver.
+
 Not built: VPE, the JPEG encoder blocks (Gemini, Mercury), C2D. The donor's JPEG library has a
 software encoder. A halted VFE fabric port is reported, not unhalted: unhalting is an RPM request
 of a new kind and waits for the first report.
