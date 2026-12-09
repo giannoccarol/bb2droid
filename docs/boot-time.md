@@ -121,6 +121,24 @@ after the export, 255 s to the next stock pet), and Android came up and stayed u
 kernel's pets with the counter read between two stock pets. From the choice to the switch it took 22 s;
 before, the same start would have waited for the pet at about boot + 8 minutes.
 
+A second start of this kind, the same day from the dialog after a restart (release-camera2, BB10
+booted at 16:39:25 GMT, chooser `settle_s=3` and the autostart hook in place):
+
+| Step | Time | After BB10's boot |
+|---|---|---|
+| Chooser's first line | 16:42:24 | 2 min 59 s |
+| Dialog | 16:43:31 | 4 min 6 s |
+| The user's choice, Android | 16:43:48 | 4 min 23 s |
+| `export (early)`: `VERIFIED-H`, 213 s to the next pet | 16:43:57 | 4 min 32 s |
+| `LAUNCH` (after the dry run and the second map check) | 16:44:12 | 4 min 47 s |
+| Android's serial shell answers | 16:44:19 | 4 min 54 s |
+
+From the choice to the switch 24 s, to Android's shell 31 s. That Android boot then stopped at 26 s
+on a fault of the camera kernel under test (patches 0132-0139: a NULL pointer read in the media
+driver after the camera server's probe had failed); the start itself worked. The minute between the
+chooser's first line and the dialog is the preflight, mostly the full map of the image files, which
+b5ea098 moves next to the dialog (not yet in this release).
+
 ## The time before the dialog: `settle_s=3` and the autostart hook
 
 Measured on 2026-12-09 on the same phone, from the chooser's `state/boot.log`, the autostart hook's log
