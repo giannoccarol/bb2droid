@@ -496,6 +496,13 @@ PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/camera/init.q20.camera.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.q20.camera.rc \
     $(LOCAL_PATH)/camera/q20-camera-flash.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/q20-camera-flash.xml
 endif
+# Camera app: LineageOS's Snap from the 18.1 tree (packages/apps/Snap, package org.lineageos.snap),
+#   the app that the LineageOS 18.1 HAL1 precedents ship (docs/hardware/camera-sources.md). It
+#   replaces AOSP's Camera2 (LOCAL_OVERRIDES_PACKAGES) and brings its own privileged permission list,
+#   which ro.control_privapp_permissions=enforce needs. Put in before the camera HAL gives frames, at
+#   the user's request (2026-12-09): until then it opens and reports that the camera cannot be used.
+PRODUCT_PACKAGES += \
+    Snap
 
 # ---------------------------------------------------------------------------
 # Media: software codecs only (Codec2 swcodec APEX + the Google OMX lists). VIDC hardware codecs

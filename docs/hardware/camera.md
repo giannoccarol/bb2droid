@@ -232,7 +232,8 @@ daemon, sensor and tuning libraries of a donor phone that uses the same sensor, 
 time from a public vendor repository at a pinned commit and checked against pinned sha256 values,
 the way the Adreno 225 driver is fetched (`devices/classic/android/graphics/fetch-blobs.sh`). These
 files are never stored in this repository or in images the project publishes. The camera app
-(LineageOS's Snap from the 18.1 tree) is added together with that HAL, once it gives frames. Steps 0
+(LineageOS's Snap from the 18.1 tree) is in the image since 2026-12-09, ahead of that HAL, at the
+user's request; until the HAL gives frames it reports that the camera cannot be used. Steps 0
 to 3 of the table are done in the fork as kernel patches 0117-0125 and the torch HAL; the sensor ID
 read on a phone is still open. The sources found for the drivers and donors are in
 [camera-sources.md](camera-sources.md).
