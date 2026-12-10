@@ -37,8 +37,6 @@ configuration adds what helps bring hardware up and must not be in a kernel for 
 | `CONFIG_Q20_INPUT_LOG` | off | the first key, touch and trackpad events in the kernel log (and so in the RAM console), the `debug` words of `q20_touch=` and `q20_tpad=`, and `/proc/q20_input_trace` |
 | `CONFIG_Q20_TMPFS_USER_XATTR` | off | `user.*` attributes on tmpfs, for `/data` on tmpfs (`androidboot.q20.data=ram`) |
 | `CONFIG_SECURITY_DMESG_RESTRICT` | on | off |
-| `CONFIG_Q20_AUDIO_PROBE` (with `CONFIG_SLIMBUS`, `CONFIG_SLIMBUS_MSM_CTRL`, `CONFIG_WCD9310_CODEC`) | off | finding the WCD9310 codec over SLIMbus, see below |
-| `CONFIG_Q20_AUDIO_PLAY` (with `CONFIG_SND_SOC`, `CONFIG_SND_SOC_Q20_CLASSIC`) | off | speaker playback through the audio DSP BB10 left running, see below |
 | `CONFIG_Q20_CHG_SIM` | off | `chg_sim=<C x10>` in `/proc/q20_batt`: `q20_chg=limit` also decides with that battery temperature and applies the tighter of the two decisions, see "Charge control" below |
 | `CONFIG_Q20_SUSPEND_TEST` | off | the bounded test suspend (`q20_suspend=test`), see below |
 | `CONFIG_PM_DEBUG` | off | `/sys/power/pm_test`: a suspend that stops after one step (`freezer`, `devices`, `platform`, `processors`, `core`) and resumes 5 s later; `pr_debug` messages of the kernel's power management core |
@@ -52,6 +50,12 @@ configuration adds what helps bring hardware up and must not be in a kernel for 
 | `CONFIG_BCMDHD_FW_PATH`, `CONFIG_BCMDHD_NVRAM_PATH` | `/mnt/vendor/q20-firmware/…`: the tmpfs Android fills at boot with the checked Wi-Fi files from the card's firmware area | `/vendor/etc/wifi/…`, where the Wi-Fi diagnostics ramdisk (`tools/wifi-diagnostics`) puts them |
 
 ### Finding the audio codec (test configuration)
+
+Sound is in both Android configurations since fork patch 0148 (2026-12-10): `CONFIG_Q20_AUDIO_PROBE`
+(with `CONFIG_SLIMBUS`, `CONFIG_SLIMBUS_MSM_CTRL`, `CONFIG_WCD9310_CODEC`) and `CONFIG_Q20_AUDIO_PLAY`
+(with `CONFIG_SND_SOC`, `CONFIG_SND_SOC_Q20_CLASSIC`). Until then they were test aids. On a phone
+the speaker and the handset microphone ran with the test kernel (2026-12-08 and since); the release
+kernel has not been booted on a phone.
 
 `CONFIG_Q20_AUDIO_PROBE` (`arch/arm/mach-msm/board-q20-audio.c`) is the first step towards
 sound: it only finds the WCD9310 codec over SLIMbus and reads its identification. By itself it

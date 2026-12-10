@@ -75,6 +75,12 @@ Android profile (--android)
     measurement, battery and thermal, vibrator, sensors, Bluetooth UART): their configuration rules, the
     symbols that must be present (PRESENT_DRIVERS), the SDCC3 resource of item 3c, and their roots and
     reviewed calls and I/O map entries for items 7 and 8 (DRIVER_*, applied by apply_driver_notes())
+  - Sound (CONFIG_Q20_AUDIO_PROBE, CONFIG_Q20_AUDIO_PLAY, SND_SOC_Q20_CLASSIC with SLIMbus and the wcd9xxx core) is in
+    both Android configurations since fork patch 0148, after the speaker and the microphone ran on a phone with the test
+    kernel. Both profiles apply the same rules: the configuration items, the symbols that must be present and the ones
+    that must be absent (no voice, no DSP loader, no lpass-8960.c, no ADSP RPC, no hardware codec devices), the roots,
+    reviewed calls and I/O map entries (apply_audio_notes()), item 7's checks of the PMIC, FIFO, IPC, SLIMbus manager
+    and amplifier writes, and that no audio function reaches an ION client
   - Test aids must be off: CONFIG_DEVMEM, CONFIG_Q20_INPUT_LOG (no /proc/q20_input_trace symbols),
     CONFIG_Q20_TMPFS_USER_XATTR; CONFIG_SECURITY_DMESG_RESTRICT=y
   - The Adreno 225 microcode symbols must be present unless CONFIG_EXTRA_FIRMWARE is empty (a build with
@@ -497,40 +503,32 @@ def check_config(cfg):
         extra.append(('RFKILL', 'y', '(patch 0057): BT_EN switch as rfkill bcm4334 (registered blocked and persistent)'))
         extra.append(('RFKILL_INPUT', 'n', 'key presses do not change radio power'))
         extra.append(('BT', 'n', 'the kernel Bluetooth stack (hci_uart) is not used. The Android libbt-vendor speaks H4 over the tty'))
-        # No sound card and nothing towards the audio DSP in the release configuration (patches 0065-0067). The test
-        # configuration has the speaker card through the DSP BB10 left running (patches 0073-0077), off unless q20_audio=dsp or play.
-        if TEST:
-            extra.append(('SND_SOC', 'y', 'test (patches 0073-0077): ASoC for the speaker card of q20_audio=play only (SND_SOC_Q20_CLASSIC); '
-                                          'no card device is registered without that switch value'))
-            extra.append(('Q20_AUDIO_PLAY', 'y', 'test (patches 0073-0077): q20_audio=dsp adopts the shared-memory channel apr_audio_svc BB10 left open '
-                                                 '(apr_tal_q20.c: no smd.c set-up, no SMSM, no other channel) and asks the DSP for its version; '
-                                                 'q20_audio=play adds codec recognition with the satellite answered and the sound card. Amplifier: '
-                                                 'off at boot, nothing switched until q20_audio_amp= gives its pin; then the card switches it '
-                                                 'with the speaker path (patch 0089) and a test switch exists'))
-            extra.append(('SND_SOC_Q20_CLASSIC', 'y', 'test (patch 0075): the speaker card (MultiMedia1 -> SLIMBUS_0_RX -> tabla_rx1), every gain at its '
-                                                      'lowest when the card completes, no voice; the speaker widgets switch the amplifier '
-                                                      'while a stream runs (patch 0089)'))
-        else:
-            extra.append(('SND_SOC', 'n', 'no ASoC sound card in the release configuration: sound through the codec is a test aid (CONFIG_Q20_AUDIO_PLAY)'))
-            extra.append(('Q20_AUDIO_PLAY', 'n', 'playback through the audio DSP belongs to the test configuration only'))
+        # The speaker card through the DSP BB10 left running (patches 0073-0077), off unless q20_audio=dsp or play. In both
+        # Android configurations since it was run on a phone (fork patch 0148).
+        extra.append(('SND_SOC', 'y', 'patches 0073-0077: ASoC for the speaker card of q20_audio=play only (SND_SOC_Q20_CLASSIC); '
+                                      'no card device is registered without that switch value'))
+        extra.append(('Q20_AUDIO_PLAY', 'y', 'patches 0073-0077: q20_audio=dsp adopts the shared-memory channel apr_audio_svc BB10 left open '
+                                             '(apr_tal_q20.c: no smd.c set-up, no SMSM, no other channel) and asks the DSP for its version; '
+                                             'q20_audio=play adds codec recognition with the satellite answered and the sound card. Amplifier: '
+                                             'off at boot, nothing switched until q20_audio_amp= gives its pin; then the card switches it '
+                                             'with the speaker path (patch 0089) and a root-only switch exists'))
+        extra.append(('SND_SOC_Q20_CLASSIC', 'y', 'patch 0075: the speaker card (MultiMedia1 -> SLIMBUS_0_RX -> tabla_rx1), every gain at its '
+                                                  'lowest when the card completes, no voice; the speaker widgets switch the amplifier '
+                                                  'while a stream runs (patch 0089)'))
         extra.append(('SND_SOC_VOICE', 'n', 'q6voice.c: voice paths through the DSP and the modem are not allowed (q20-voice-off.c answers msm-pcm-routing.c)'))
         extra.append(('SND_SOC_MSM8960', 'n', "the Sony machine driver (PMIC GPIO amplifiers, MBHC, AUX PCM GPIOs) does not fit the Classic"))
         extra.append(('MSM_PIL_QDSP6V4', 'n', 'no DSP firmware is ever loaded: the DSP is the one BB10 loaded'))
         extra.append(('MSM_ADSPRPC', 'n', 'ADSP RPC (adsprpc.c): its initcall creates an ION client before the board has an ION device (kernel panic at boot, phone, first speaker test kernel)'))
         extra.append(('MSM_AUDIO_QDSP6', 'n', 'not selected on the Classic (patch 0078): it would build the hardware codec devices and ADSP RPC, both ION users'))
         extra.append(('MSM_LPASS_8960', 'n', 'lpass-8960.c restarts the SoC when the audio DSP reports a fault. The DSP BB10 left running is not managed by Linux'))
-        if TEST:
-            extra.append(('Q20_AUDIO_PROBE', 'y', 'test (patches 0065-0067): board-q20-audio.c. Default q20_audio=off (no read, no write). state reads only; '
-                                                  'probe writes the SLIMbus core clock (only when found off), the PLL4 vote (only when PLL4 is found stopped, '
-                                                  'or with the word pll4vote also when it runs on another processor\'s vote, patch 0087), '
-                                                  'the SLIMbus manager and PM GPIO 34 (0x171, bank select and bank 1 only)'))
-            extra.append(('SLIMBUS', 'y', 'test: the SLIMbus core, for CONFIG_Q20_AUDIO_PROBE'))
-            extra.append(('SLIMBUS_MSM_CTRL', 'y', 'test: the MSM SLIMbus manager driver. board-q20-audio.c registers its device only with q20_audio=probe (no BAM resource)'))
-            extra.append(('WCD9310_CODEC', 'y', 'test: the wcd9xxx codec core driver (no ASoC codec driver). Its slave device is added only with q20_audio=probe'))
-        else:
-            extra.append(('Q20_AUDIO_PROBE', 'n', 'finding the codec over SLIMbus belongs to the test configuration only'))
-            extra.append(('SLIMBUS', 'n', 'SLIMbus is used by the test configuration only (CONFIG_Q20_AUDIO_PROBE)'))
-            extra.append(('WCD9310_CODEC', 'n', 'the codec core driver is used by the test configuration only (CONFIG_Q20_AUDIO_PROBE)'))
+        # The codec probe over SLIMbus (patches 0065-0067), in both Android configurations with the card (fork patch 0148).
+        extra.append(('Q20_AUDIO_PROBE', 'y', 'patches 0065-0067: board-q20-audio.c. Default q20_audio=off (no read, no write). state reads only; '
+                                              'probe writes the SLIMbus core clock (only when found off), the PLL4 vote (only when PLL4 is found stopped, '
+                                              'or with the word pll4vote also when it runs on another processor\'s vote, patch 0087), '
+                                              'the SLIMbus manager and PM GPIO 34 (0x171, bank select and bank 1 only)'))
+        extra.append(('SLIMBUS', 'y', 'the SLIMbus core, for CONFIG_Q20_AUDIO_PROBE'))
+        extra.append(('SLIMBUS_MSM_CTRL', 'y', 'the MSM SLIMbus manager driver. board-q20-audio.c registers its device only with q20_audio=probe (no BAM resource)'))
+        extra.append(('WCD9310_CODEC', 'y', 'the wcd9xxx codec core driver (no ASoC codec driver). Its slave device is added only with q20_audio=probe'))
         # Patch 0092: WFI in the idle loop after the SPM check (board-q20-idle.c). In both Android configurations since it
         # was run on a phone (fork patch 0131); Q20_NO_WFI stays y in both (the idle loop spins unless q20_idle=wfi passes
         # its check).
@@ -744,17 +742,14 @@ ABSENT_NO_POWER = r'^(q20_cf_.*|q20_so_.*)$'
 PRESENT_CHARGE = ['q20_charge_step', 'q20_charge_check', 'q20_charge_fast_poll', 'q20k_wr', 'q20k_start', 'q20k_stop', 'q20k_set_ibat',
                   'q20k_setup']
 ABSENT_NO_CHARGE = r'^(q20k_.*|q20_charge_.*)$'
-# Test aid of the test configuration (patches 0065-0067: CONFIG_Q20_AUDIO_PROBE): the codec probe over SLIMbus.
+# Both Android configurations since fork patch 0148 (patches 0065-0067: CONFIG_Q20_AUDIO_PROBE): the codec probe over SLIMbus.
 PRESENT_AUDIO_PROBE = ['q20_au_init', 'q20_au_setup', 'q20_au_slim_clk_enable', 'q20_au_pm_write', 'msm_slim_probe',
                        'wcd9xxx_slim_probe']
-# msm_slim_ctrl itself is a device of devices-8960.c that every MSM8960 kernel has and nothing registers.
-ABSENT_NO_AUDIO_PROBE = r'^(q20_au_.*|msm_slim_(?!ctrl$).*|slim_add_numbered_controller|slim_register_board_info|wcd9xxx_.*' \
-                        r'|q20_apr_.*|q20_snd_.*|apr_tal_.*|apr_register|q6asm_open_write|afe_port_start|adm_open|tabla_codec_probe)$'
-# Test aid of the test configuration (patches 0073-0077: CONFIG_Q20_AUDIO_PLAY): playback through the DSP BB10 left running.
+# Both Android configurations since fork patch 0148 (patches 0073-0077: CONFIG_Q20_AUDIO_PLAY): playback through the DSP BB10 left running.
 PRESENT_AUDIO_PLAY = ['q20_apr_attach', 'q20_apr_kick', 'q20_apr_fifo_put', 'apr_tal_open', 'apr_tal_write', 'q20_snd_probe',
                       'q20_snd_gains_down', 'q20_au_osr_enable', 'q20_au_amp_drive', 'q20_au_amp_store', 'core_get_adsp_version',
                       'q20_asm_buf_get', 'q20_core_version_reply', 'q20_au_slim_write', 'q20_au_log_rx']
-# Never in the test configuration either: q6voice.c (voice), dsp_debug.c (writes the DSP's NMI), apr_tal.c (sets up smd.c channels),
+# Never in either Android configuration: q6voice.c (voice), dsp_debug.c (writes the DSP's NMI), apr_tal.c (sets up smd.c channels),
 # the PIL loaders of the DSP and lpass-8960.c (restarts the SoC on a DSP fault).
 ABSENT_AUDIO_PLAY = ['voc_start_voice_call', 'voice_apr_register', 'dsp_open', 'dsp_write', 'apr_smd_probe', 'apr_tal_notify',
                      'pil_q6v4_init_image', 'pil_q6v4_boot', 'lpass_fatal_fn', 'msm8960_audrx_init',
@@ -1063,22 +1058,23 @@ def check_vmlinux(elf, cfg):
                 row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else 'missing (CONFIG_EXTRA_FIRMWARE names it)')
         else:
             row('WARN', 'GPU microcode', 'none built in (CONFIG_EXTRA_FIRMWARE is empty): the GPU cannot start. A build check, not a kernel for a phone')
+        # Sound (board-q20-audio.c, apr_tal_q20.c, the card) is in both Android configurations since fork patch 0148
+        for nm in PRESENT_AUDIO_PROBE + PRESENT_AUDIO_PLAY:
+            row('OK' if nm in names else 'FAIL', nm,
+                'present' if nm in names else 'missing (CONFIG_Q20_AUDIO_PROBE, CONFIG_Q20_AUDIO_PLAY, fork patch 0148)')
+        found = [nm for nm in ABSENT_AUDIO_PLAY if nm in names]
+        row('OK' if not found else 'FAIL', 'no voice, no DSP NMI, no smd.c APR transport, no DSP loader, no lpass-8960.c, no ADSP RPC, no codec devices',
+            'none' if not found else ', '.join(found) + ': must not be built (patches 0073-0077)')
         if TEST:
-            for nm in PRESENT_TEST_AIDS + PRESENT_AUDIO_PROBE + PRESENT_AUDIO_PLAY + PRESENT_TEST_SUSPEND + PRESENT_IDLE + PRESENT_TORCH + PRESENT_CAMERA + PRESENT_POWER \
+            for nm in PRESENT_TEST_AIDS + PRESENT_TEST_SUSPEND + PRESENT_IDLE + PRESENT_TORCH + PRESENT_CAMERA + PRESENT_POWER \
                     + PRESENT_CHARGE:
                 row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else 'missing (not the test configuration)')
-            found = [nm for nm in ABSENT_AUDIO_PLAY if nm in names]
-            row('OK' if not found else 'FAIL', 'no voice, no DSP NMI, no smd.c APR transport, no DSP loader, no lpass-8960.c, no ADSP RPC, no codec devices',
-                'none' if not found else ', '.join(found) + ': must not be built (patches 0073-0077)')
         else:
             found = [nm for nm in PRESENT_TEST_AIDS if nm in names]
             row('OK' if not found else 'FAIL', 'input event trace (/proc/q20_input_trace)',
                 'none' if not found else ', '.join(found) + ': a test aid of the test configuration is present (check with --android --test)')
             found = sorted(n for n in names if n.startswith('q20_slp_'))
             row('OK' if not found else 'FAIL', 'bounded test suspend (board-q20-sleep-test.c)',
-                'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
-            found = sorted(n for n in names if re.match(ABSENT_NO_AUDIO_PROBE, n))
-            row('OK' if not found else 'FAIL', 'codec probe over SLIMbus (board-q20-audio.c, SLIMbus, wcd9xxx)',
                 'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
             # WFI after the SPM check (board-q20-idle.c) is in the release kernel since fork patch 0131
             for nm in PRESENT_IDLE:
@@ -1420,7 +1416,8 @@ def check_callgraph(elf):
             row('FAIL', '%s <- %s' % (callee, path(f)), 'call not reviewed')
     if not any(1 for c, _cl, _f in sites if c.startswith('smem_')):
         row('FAIL', 'smem_alloc <- socinfo_init', 'a known call was not found (the detection does not work)')
-    if TEST:
+    if ANDROID:
+        # Sound, both Android profiles since fork patch 0148.
         # board-q20-audio.c writes the PMIC through one function, which refuses every register but 0x171 (PM GPIO 34).
         w = [f for f, nm in start.items() if nm == 'msm_ssbi_write']
         callers = sorted(start[f] for f, ts in edges.items() if any(x in ts for x in w) and start[f].startswith('q20_au_'))
@@ -1581,9 +1578,9 @@ INITCALL_DENY = {
 }
 # Functions an initcall must not reach by direct calls: ION clients (no ION device during the initcalls on this board).
 INITCALL_DENY_REACH = re.compile(r'^(msm_ion_client_create|ion_client_create)$')
-# Callers of msm_ion_client_create / ion_client_create allowed in the test profile (none of them runs at boot; with
+# Callers of msm_ion_client_create / ion_client_create allowed in the Android profiles (none of them runs at boot; with
 # CONFIG_Q20_AUDIO_PLAY msm_ion_client_create refuses with -ENODEV while there is no ION device, patch 0079).
-ION_CALLERS_OK_TEST = {
+ION_CALLERS_OK_AUDIO = {
     'acdb_ioctl': 'qdsp6v2/audio_acdb.c AUDIO_REGISTER_PMEM (root or the audio group); gets -ENODEV and returns an error',
     'register_memory': 'qdsp6v2/audio_acdb.c, from acdb_ioctl; gets -ENODEV and returns an error',
 }
@@ -1609,14 +1606,14 @@ def check_initcalls(start, edges, initcalls):
                     todo.append(t)
     row('OK' if not bad else 'FAIL', '%d initcalls: none reaches an ION client by direct calls' % len(initcalls),
         'none' if not bad else ', '.join('%s -> %s' % b for b in bad[:8]))
-    if TEST:
+    if ANDROID:
         ion = [f for f, nm in start.items() if INITCALL_DENY_REACH.match(nm)]
         callers = sorted({start[f] for f, ts in edges.items() if any(x in ts for x in ion)
                           and not INITCALL_DENY_REACH.match(start[f])})
         audio = [c for c in callers if re.match(r'^(acdb_|register_memory|q6asm_|q6adm_|adm_|afe_|rtac_|msm_pcm_|msm_compr_|'
                                                 r'msm_dai_|msm_routing_|apr_|q20_apr_|q20_snd_|q20_au_|q20_asm_|audio_|aac_|amr|evrc_|qcelp_)', c)]
         for c in audio:
-            why = ION_CALLERS_OK_TEST.get(c.split('.')[0])
+            why = ION_CALLERS_OK_AUDIO.get(c.split('.')[0])
             row('note' if why else 'FAIL', 'ION client <- ' + c, why or 'an audio function creates an ION client: the board has no ION device early and no audio heap at all')
 
 
@@ -1802,7 +1799,7 @@ RAMTOP_OK = [
      '-1.0f. A floating-point constant put into the GPU command stream (adreno_a2xx.c lines 789, 1024). Not an address'),
     (lambda v, ma: v == 0xBF597FC7, r'^sha256_transform$', 'SHA-256 round constant K[23] (crypto/sha256_generic.c, built for CRYPTO_SHA256). Not an address'),
     (lambda v, ma: v == 0xBFFB9E9C, r'^acdb_ioctl$',
-     'test (patch 0074, qdsp6v2/audio_acdb.c): a negated audio ioctl number, the addend for the range comparison of its switch. Not an address'),
+     'patch 0074, qdsp6v2/audio_acdb.c: a negated audio ioctl number, the addend for the range comparison of its switch. Not an address'),
 ]
 # Places in data sections whose values are coincidence altogether (compressed data, symbol name table). They are not examined.
 RAMTOP_NOISE = re.compile(r'^(kallsyms_.*|kernel_config_data)$')
@@ -2656,7 +2653,7 @@ DRIVER_IOMAP_OK = [
     ('QGIC_DIST', r'^(platform_secondary_init|q20_smp_drain_gic)$', 'second core: one write of 0xffff0000 to GICD_ICPENDR0 (clears the banked pending PPI bits of CPU1). SPIs are not touched'),
 ]
 
-# Test profile only (patches 0065-0067, CONFIG_Q20_AUDIO_PROBE): the codec probe over SLIMbus. The probes of the SLIMbus
+# Both Android profiles since fork patch 0148 (patches 0065-0067, CONFIG_Q20_AUDIO_PROBE): the codec probe over SLIMbus. The probes of the SLIMbus
 # controller and of the wcd9xxx core, the controller's interrupt, its receive thread, runtime PM and bus operations,
 # the satellite work, the codec's interrupt thread and debugfs files and the clock operations of board-q20-audio.c are
 # called through function pointers; they are made roots by name so that item 7 lists the sensitive calls below them.
@@ -2710,7 +2707,7 @@ for _c in ('clk_enable', 'clk_disable', 'clk_prepare', 'clk_unprepare', 'clk_set
     for _fn in ('msm_dai_q6_auxpcm_prepare', 'msm_dai_q6_sec_auxpcm_prepare', 'msm_dai_q6_auxpcm_shutdown', 'msm_dai_q6_sec_auxpcm_shutdown'):
         AUDIO_CALL_OK[(_c, _fn)] = _AU_AUXPCM_WHY
 AUDIO_CALL_OK[('smem_get_entry', 'q20_apr_attach')] = (
-    'test (patch 0074), q20_audio=dsp or play: reads the SMEM table of contents for items 13 (channel table), 14 + cid and 338 + cid of '
+    'patch 0074, q20_audio=dsp or play: reads the SMEM table of contents for items 13 (channel table), 14 + cid and 338 + cid of '
     'apr_audio_svc. smd.c is never set up on this board, so spinlocks_initialized is 0 and no remote spinlock is taken (smd.c smem_get_entry)')
 # Patches 0073-0077 (CONFIG_Q20_AUDIO_PLAY): the APR transport (interrupt, callbacks), the APR core and q6 clients, the
 # ASoC platform, DAI and routing drivers, the codec driver and the card, the amplifier switch: called through pointers.
@@ -2719,40 +2716,40 @@ AUDIO_PLAY_ROOTS = (r'|q20_apr_.*|q20_snd_.*|apr_.*|core_.*|q6asm_.*|q6adm_.*|ad
                     r'|acdb_.*|rtac_.*|q6audio_.*|audio_.*|aac_in_.*|amrnb_in_.*|amrwb_in_.*|evrc_in_.*|qcelp_in_.*')
 AUDIO_IOMAP_OK = [
     ('LPASS_CLK_CTL', r'^q20_au_(log_clocks|log_manager|pll4_khz|pll4_lmn_khz|slim_want|slim_clk_runs|init)$',
-     'test (patch 0066), only with q20_audio=state or probe, read only: PLL4 MODE, L, M, N and STATUS, the SLIMbus core clock NS, MD and '
+     'patch 0066, only with q20_audio=state or probe, read only: PLL4 MODE, L, M, N and STATUS, the SLIMbus core clock NS, MD and '
      'STATUS, the codec speaker and microphone clocks NS, MD and STATUS, AHBEX'),
     ('LPASS_CLK_CTL', r'^q20_au_slim_clk_enable$',
-     'test (patches 0066, 0076): reads PLL4 L/M/N/STATUS and the SLIMbus clock NS, MD, STATUS. Writes only LCC_SLIMBUS_NS (0xCC) and LCC_SLIMBUS_MD (0xD0), '
+     'patches 0066, 0076: reads PLL4 L/M/N/STATUS and the SLIMbus clock NS, MD, STATUS. Writes only LCC_SLIMBUS_NS (0xCC) and LCC_SLIMBUS_MD (0xD0), '
      'only with q20_audio=probe or play and only when the clock was found off: the branch bit alone when BB10 left it set up for 24.576 MHz with '
      'the root on, else the set_rate_mnd and __rcg_clk_enable_reg order of clock-local.c, for 24.576 MHz'),
-    ('CLK_CTL', r'^q20_au_log_clocks$', 'test (patch 0066), read only: BB_PLL_ENA_SC0 and SLIMBUS_XO_SRC_CLK_CTL'),
+    ('CLK_CTL', r'^q20_au_log_clocks$', 'patch 0066, read only: BB_PLL_ENA_SC0 and SLIMBUS_XO_SRC_CLK_CTL'),
     ('CLK_CTL', r'^q20_au_slim_clk_enable$',
-     'test (patch 0066): BB_PLL_ENA_SC0 bit 4 (the applications vote for PLL4), set only when PLL4 was found not running and its L/M/N give its '
+     'patch 0066: BB_PLL_ENA_SC0 bit 4 (the applications vote for PLL4), set only when PLL4 was found not running and its L/M/N give its '
      'plan, cleared again if PLL4 does not start. Nothing else of the global clock controller is written'),
-    ('TLMM', r'^q20_au_(log_pins|init)$', 'test (patch 0066), read only: GPIO_CFG and GPIO_IN_OUT of TLMM 59-62 and the SLIMbus pad slew register (0x207C)'),
-    ('LPASS_CLK_CTL', r'^q20_au_(log_rx|slim_write)$', 'test (patch 0082), read only: LCC_SLIMBUS_STATUS (is the core clock running before the manager is touched)'),
+    ('TLMM', r'^q20_au_(log_pins|init)$', 'patch 0066, read only: GPIO_CFG and GPIO_IN_OUT of TLMM 59-62 and the SLIMbus pad slew register (0x207C)'),
+    ('LPASS_CLK_CTL', r'^q20_au_(log_rx|slim_write)$', 'patch 0082, read only: LCC_SLIMBUS_STATUS (is the core clock running before the manager is touched)'),
     # Patches 0073-0077
     ('CLK_CTL', r'^q20_au_pll4_on$',
-     'test (patch 0076): BB_PLL_ENA_SC0 bit 4 (the applications vote for PLL4), set only when PLL4 was found not running and its L/M/N give its '
+     'patch 0076: BB_PLL_ENA_SC0 bit 4 (the applications vote for PLL4), set only when PLL4 was found not running and its L/M/N give its '
      'plan, cleared again if PLL4 does not start (the code of patch 0066, moved); with the q20_audio word pll4vote (patch 0087) also set when '
      'PLL4 was found running on another processor\'s vote, and then read back. Never cleared after PLL4 ran. Nothing else of the global clock '
      'controller is written'),
     # Patch 0086
     ('LPASS_CLK_CTL', r'^q20_au_clk_read$',
-     'test (patch 0086), q20_audio word slimlog only (called through msm_slim_q20_clk_state by slim-msm-ctrl.c), read only: PLL4 MODE and '
+     'patch 0086, q20_audio word slimlog only (called through msm_slim_q20_clk_state by slim-msm-ctrl.c), read only: PLL4 MODE and '
      'STATUS, the SLIMbus core clock NS and STATUS'),
-    ('CLK_CTL', r'^q20_au_clk_read$', 'test (patch 0086), q20_audio word slimlog only, read only: BB_PLL_ENA_SC0 (the applications vote for PLL4)'),
-    ('LPASS_CLK_CTL', r'^q20_au_pll4_on$', 'test (patch 0076), read only: PLL4 L, M, N and STATUS'),
+    ('CLK_CTL', r'^q20_au_clk_read$', 'patch 0086, q20_audio word slimlog only, read only: BB_PLL_ENA_SC0 (the applications vote for PLL4)'),
+    ('LPASS_CLK_CTL', r'^q20_au_pll4_on$', 'patch 0076, read only: PLL4 L, M, N and STATUS'),
     ('LPASS_CLK_CTL', r'^q20_au_osr_enable$',
-     'test (patch 0076), q20_audio=play: reads the codec speaker clock NS, MD, STATUS and PLL4 L; writes only LCC_CODEC_I2S_SPKR_NS bit 21 (the OSR '
+     'patch 0076, q20_audio=play: reads the codec speaker clock NS, MD, STATUS and PLL4 L; writes only LCC_CODEC_I2S_SPKR_NS bit 21 (the OSR '
      'branch), only when NS and MD are set up for 12.288 MHz with the root on as BB10 leaves them; cleared again if the clock does not run'),
-    ('LPASS_CLK_CTL', r'^q20_au_osr_disable$', 'test (patch 0076): clears LCC_CODEC_I2S_SPKR_NS bit 21 (the OSR branch) after a stream'),
-    ('APCS_GCC', r'^q20_apr_kick$', 'test (patch 0074): writes bit 15 of the APCS IPC register (+0x8), the applications-to-LPASS SMD interrupt of '
+    ('LPASS_CLK_CTL', r'^q20_au_osr_disable$', 'patch 0076: clears LCC_CODEC_I2S_SPKR_NS bit 21 (the OSR branch) after a stream'),
+    ('APCS_GCC', r'^q20_apr_kick$', 'patch 0074: writes bit 15 of the APCS IPC register (+0x8), the applications-to-LPASS SMD interrupt of '
                                     'devices-8960.c. No other bit; bits 3 and 4 (modem) are never written'),
     ('TLMM', r'^(q20_au_amp_check|q20_au_amp_init|q20_au_amp_store)$',
-     'test (patch 0076), q20_audio=play with q20_audio_amp=tlmm:<n> only, read only: GPIO_CFG and GPIO_IN_OUT of that pin'),
+     'patch 0076, q20_audio=play with q20_audio_amp=tlmm:<n> only, read only: GPIO_CFG and GPIO_IN_OUT of that pin'),
     ('TLMM', r'^q20_au_amp_drive$',
-     'test (patch 0076), q20_audio=play with q20_audio_amp=tlmm:<n> only, after the pin was seen to be a GPIO output: GPIO_IN_OUT bit 1 (the output '
+     'patch 0076, q20_audio=play with q20_audio_amp=tlmm:<n> only, after the pin was seen to be a GPIO output: GPIO_IN_OUT bit 1 (the output '
      'value) of that pin. GPIO_CFG is never written'),
 ]
 
@@ -3243,7 +3240,7 @@ def check_power(elf, img):
 
 
 def apply_audio_notes():
-    """Test profile: roots, reviewed calls and I/O map entries of the codec probe over SLIMbus."""
+    """Android profiles (fork patch 0148): roots, reviewed calls and I/O map entries of the codec probe over SLIMbus and the card."""
     global CG_ROOTS_ANDROID
     assert CG_ROOTS_ANDROID.pattern.endswith(')$')
     CG_ROOTS_ANDROID = re.compile(CG_ROOTS_ANDROID.pattern[:-2] + AUDIO_ROOTS + AUDIO_PLAY_ROOTS + ')$')
@@ -3303,8 +3300,8 @@ def main():
     if ANDROID:
         apply_driver_notes()
         apply_idle_notes()
-    if TEST:
         apply_audio_notes()
+    if TEST:
         apply_camera_notes()
         apply_torch_notes()
         apply_campower_notes()

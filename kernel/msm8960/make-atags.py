@@ -453,8 +453,8 @@ SWITCH_VALUE_OPTIONS = [
     ('q20_tpad', 'debug', 'Q20_INPUT_LOG', 'the input event log of the test configuration'),
     ('androidboot.q20.data', 'ram', 'Q20_TMPFS_USER_XATTR', 'user.* attributes on tmpfs, without which Android cannot keep /data on tmpfs'),
     ('androidboot.q20.gfx', 'adreno', 'MSM_KGSL', 'the kgsl device the Adreno driver opens'),
-    ('q20_audio', 'dsp', 'Q20_AUDIO_PLAY', 'playback through the audio DSP of the test configuration (adopting its channel)'),
-    ('q20_audio', 'play', 'Q20_AUDIO_PLAY', 'playback through the audio DSP of the test configuration (the speaker card)'),
+    ('q20_audio', 'dsp', 'Q20_AUDIO_PLAY', 'playback through the audio DSP BB10 left running (adopting its channel)'),
+    ('q20_audio', 'play', 'Q20_AUDIO_PLAY', 'playback through the audio DSP BB10 left running (the speaker card)'),
     ('q20_suspend', 'test', 'Q20_SUSPEND_TEST', 'the bounded test suspend of the test configuration'),
     ('q20_cam', 'stack', 'Q20_CAMERA_STACK', 'the camera stack of the test configuration (the rear sensor registered at boot, patches 0127-0129)'),
 ]

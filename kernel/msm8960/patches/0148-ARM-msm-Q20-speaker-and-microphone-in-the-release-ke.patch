@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 22:10:28 +0100
+Subject: [PATCH 148/148] ARM: msm: Q20: speaker and microphone in the release
+ kernel
+
+The sound card of q20_audio=play (the SLIMbus manager, the WCD9310
+codec, the APR transport to the audio DSP BB10 left running and the
+card "q20-classic-snd" with its speaker and microphone paths) was built
+only with the test initramfs.
+
+Run on a phone with the test kernel, the same code: on 2026-12-08 a
+BlackBerry Classic (SQC100-1, BB10 10.3.3.3216) under Android 11 played
+ringtones and media through the speaker and recorded five seconds from
+the handset microphone that played back recognisably, with
+q20_audio=play,pll4vote,rebootbus,adoptsat q20_audio_amp=pm:18 and the
+CAF audio HAL.  The builds since then (up to 2026-12-10) kept working.
+
+- Q20_AUDIO_PROBE builds without a built-in initramfs too, as the
+  Classic's other drivers do; Q20_AUDIO_PLAY and SND_SOC_Q20_CLASSIC
+  follow it.  The prompts no longer say "test aid".
+- q20_android_defconfig: SND_SOC, SLIMBUS, SLIMBUS_MSM_CTRL,
+  WCD9310_CODEC, Q20_AUDIO_PROBE, Q20_AUDIO_PLAY, SND_SOC_Q20_CLASSIC.
+
+No code changes.  Everything stays off until q20_audio= is given: no
+read, no write, no card.  The amplifier's switch files in sysfs keep
+mode 0600.  No voice path, no DSP loader and no ADSP RPC are built, as
+before.  q20_android_defconfig itself has not been booted on a phone.
+---
+ arch/arm/configs/q20_android_defconfig |  8 +++++++-
+ arch/arm/mach-msm/Kconfig              | 10 +++++-----
+ sound/soc/msm/Kconfig                  |  2 +-
+ 3 files changed, 13 insertions(+), 7 deletions(-)
+
+diff --git a/arch/arm/configs/q20_android_defconfig b/arch/arm/configs/q20_android_defconfig
+index f3e78714..b8f39753 100644
+--- a/arch/arm/configs/q20_android_defconfig
++++ b/arch/arm/configs/q20_android_defconfig
+@@ -377,7 +377,7 @@ CONFIG_POWER_SUPPLY=y
+ # CONFIG_MSM_ROTATOR is not set
+ # CONFIG_CPU_FREQ_MSM is not set
+ CONFIG_USB=y
+-# CONFIG_SND_SOC is not set
++CONFIG_SND_SOC=y
+ # CONFIG_RT_GROUP_SCHED is not set
+ CONFIG_Q20_USB=y
+ CONFIG_Q20_STAY_AWAKE=y
+@@ -447,3 +447,9 @@ CONFIG_SERIAL_MSM_HSL=y
+ CONFIG_RFKILL=y
+ CONFIG_Q20_BT=y
+ CONFIG_Q20_IDLE=y
++CONFIG_SLIMBUS=y
++CONFIG_SLIMBUS_MSM_CTRL=y
++CONFIG_WCD9310_CODEC=y
++CONFIG_Q20_AUDIO_PROBE=y
++CONFIG_Q20_AUDIO_PLAY=y
++CONFIG_SND_SOC_Q20_CLASSIC=y
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index d7506574..4c3b034f 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1489,8 +1489,8 @@ config Q20_BT
+ 	  like Q20_USB.
+ 
+ config Q20_AUDIO_PROBE
+-	bool "Q20: find the WCD9310 codec over SLIMbus (test aid)"
+-	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	bool "Q20: find the WCD9310 codec over SLIMbus"
++	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on MACH_BB_CLASSIC && Q20_TFT_WDT && MSM_SSBI
+ 	depends on SLIMBUS_MSM_CTRL=y && WCD9310_CODEC=y
+ 	help
+@@ -1507,12 +1507,12 @@ config Q20_AUDIO_PROBE
+ 	  By itself it registers no sound card, never writes a speaker
+ 	  amplifier pin and does not address the audio DSP (no shared
+ 	  memory, RPM or firmware); Q20_AUDIO_PLAY adds that, behind its own
+-	  switch values.  For bringing up audio only: visible only with the
+-	  test initramfs built in.
++	  switch values.  Hidden while the q20_defconfig initramfs is built
++	  in, like Q20_USB.
+ 	  See arch/arm/mach-msm/board-q20-audio.c.
+ 
+ config Q20_AUDIO_PLAY
+-	bool "Q20: speaker playback through the audio DSP BB10 left running (test aid)"
++	bool "Q20: speaker playback through the audio DSP BB10 left running"
+ 	depends on Q20_AUDIO_PROBE && MSM_QDSP6_APR && MSM_SMD
+ 	depends on !MSM_LPASS_8960 && !MSM_PIL_QDSP6V4
+ 	help
+diff --git a/sound/soc/msm/Kconfig b/sound/soc/msm/Kconfig
+index a63bd360..e946505e 100644
+--- a/sound/soc/msm/Kconfig
++++ b/sound/soc/msm/Kconfig
+@@ -139,7 +139,7 @@ config SND_SOC_QDSP6V2
+ 	 q6afe interfaces to DSP using apr.
+ 
+ config SND_SOC_Q20_CLASSIC
+-	bool "BlackBerry Classic: speaker and microphone card through the audio DSP (test aid)"
++	bool "BlackBerry Classic: speaker and microphone card through the audio DSP"
+ 	depends on Q20_AUDIO_PLAY && SND_SOC
+ 	select SND_SOC_QDSP6
+ 	select SND_SOC_WCD9310
+-- 
+2.56.1
+

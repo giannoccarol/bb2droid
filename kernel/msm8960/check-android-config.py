@@ -30,11 +30,14 @@ It checks three things.
      drivers below it stay forbidden.
   C. Are the test aids of q20_android_test_defconfig off: the built-in initramfs (its /init opens a
      root shell on the USB serial port), /dev/mem, the input event log, user.* attributes on tmpfs, the
-     codec probe over SLIMbus, the torch on GSBI8 (q20_torch=), the
+     torch on GSBI8 (q20_torch=), the charge supervisor (q20_charge=), the
      camera power and ID probe (q20_cam=), the Krait clock switch (q20_cpufreq=), slower polls while
      blanked (q20_screenoff=); and
      is the kernel log restricted. With --test these items are only listed, as the differences the
      test configuration has on purpose.
+
+Sound (the codec probe over SLIMbus and the speaker and microphone card, q20_audio=) was a test aid
+until fork patch 0148; since it ran on a phone it is required in both configurations (item A).
 
 The static check of whether the kernel is safe to put on the phone (addresses, call graph, zImage) is
 check-image.py --android. Both must pass.
@@ -181,6 +184,19 @@ REQUIRED = [
                                   'the SPMs of both cores are off or start at clock gating and the L2 SPM is off; the default, spin, reads '
                                   'nothing. Run on a phone on 2026-12-09 (docs/performance-research.md)'),
     (REQ, 'sym', 'q20_idle_judge', None, 'the SPM check that decides whether WFI may run'),
+    ('## sound: the speaker and the microphone through the audio DSP BB10 left running (fork patch 0148)'),
+    (REQ, 'cfg', 'Q20_AUDIO_PROBE', 'y', 'finding the WCD9310 codec over SLIMbus (q20_audio=, board-q20-audio.c): with q20_audio=probe or '
+                                         'play it writes the SLIMbus core clock, the PLL4 vote, the SLIMbus manager and PM GPIO 34; '
+                                         'nothing without the word'),
+    (REQ, 'cfg', 'SLIMBUS', 'y', 'the SLIMbus core, for CONFIG_Q20_AUDIO_PROBE'),
+    (REQ, 'cfg', 'WCD9310_CODEC', 'y', 'the wcd9xxx codec core driver, for CONFIG_Q20_AUDIO_PROBE'),
+    (REQ, 'cfg', 'SND_SOC', 'y', 'ASoC, for the speaker card of CONFIG_Q20_AUDIO_PLAY'),
+    (REQ, 'cfg', 'Q20_AUDIO_PLAY', 'y', 'playback and capture through the audio DSP BB10 left running (q20_audio=play): writes the '
+                                        'shared-memory channel apr_audio_svc and the APCS IPC bit 15, the codec OSR clock branch, the codec '
+                                        'through the sound card; the speaker amplifier only through its own switch, which refuses until its '
+                                        'pin is given. Run on a phone with the test kernel on 2026-12-08 and since (docs/hardware/audio.md)'),
+    (REQ, 'cfg', 'SND_SOC_Q20_CLASSIC', 'y', 'the card q20-classic-snd of CONFIG_Q20_AUDIO_PLAY: speaker, handset and second microphone'),
+    (REQ, 'sym', 'q20_snd_probe', None, 'the card of q20-classic.c'),
     ('## PMIC TFT watchdog'),
     (REC, 'cfg', 'MSM_SSBI', 'y', 'PMIC arbiter SSBI. The only slave is q20-tft-wdt'),
     (REC, 'cfg', 'Q20_TFT_WDT', 'y', 'SSBI 0x2B1 (board-q20-tft.c). With the default q20_tft=leave it writes nothing'),
@@ -269,15 +285,6 @@ TEST_AIDS = [
     ('Q20_INPUT_LOG', 'n', 'y', 'input events (typed text, touch positions) in the kernel log, the RAM console and /proc/q20_input_trace'),
     ('Q20_TMPFS_USER_XATTR', 'n', 'y', 'user.* attributes on tmpfs, kept in kernel memory without a limit (androidboot.q20.data=ram)'),
     ('SECURITY_DMESG_RESTRICT', 'y', 'n', 'the kernel log only for readers with CAP_SYSLOG'),
-    ('Q20_AUDIO_PROBE', 'n', 'y', 'finding the WCD9310 codec over SLIMbus (q20_audio=, board-q20-audio.c): with q20_audio=probe it writes the '
-                                  'SLIMbus core clock, the PLL4 vote, the SLIMbus manager and PM GPIO 34'),
-    ('SLIMBUS', 'n', 'y', 'the SLIMbus core, for CONFIG_Q20_AUDIO_PROBE only'),
-    ('WCD9310_CODEC', 'n', 'y', 'the wcd9xxx codec core driver, for CONFIG_Q20_AUDIO_PROBE only'),
-    ('SND_SOC', 'n', 'y', 'ASoC, for the speaker card of CONFIG_Q20_AUDIO_PLAY only (no ASoC sound card in the release configuration)'),
-    ('Q20_AUDIO_PLAY', 'n', 'y', 'playback through the audio DSP BB10 left running (q20_audio=dsp or play): writes the shared-memory channel '
-                                 'apr_audio_svc and the APCS IPC bit 15, the codec OSR clock branch, the codec through the sound card; '
-                                 'the speaker amplifier only through its own switch, which refuses until its pin is given'),
-    ('SND_SOC_Q20_CLASSIC', 'n', 'y', 'the speaker card of CONFIG_Q20_AUDIO_PLAY'),
     ('Q20_CHG_SIM', 'n', 'y', 'a simulated battery temperature for q20_chg=limit through /proc/q20_batt (chg_sim=); it can only stop '
                               'or reduce charging, but it is a test of the charge control, not for daily use'),
     ('Q20_SUSPEND_TEST', 'n', 'y', 'bounded test suspend (q20_suspend=test, board-q20-sleep-test.c): the CPU polls with interrupts off for at most '
