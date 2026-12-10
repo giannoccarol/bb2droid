@@ -24,8 +24,8 @@
 #   reset               failure count 0, clear the attempt record and the autostart hook's start count
 #   ok                  record the last Android boot as a success (failure count 0)
 #   log [lines]         tail of boot.log (60 lines by default)
-#   go                  take the Android path now, without the chooser (a rehearsal when armed=0).
-#                       Over SSH, start it detached:
+#   go                  take the Android path now, without the chooser (a rehearsal when armed=0). Its final notice is a
+#                       toast, so the process ends within seconds of the result. Over SSH, start it detached:
 #                       trap "" HUP; ( sh .../boot-chooser.sh go >> /var/addons/bb2droid/state/boot.log 2>&1 < /dev/null & )
 #   serve-restart       restart the app channel (serve): right after installation, after enable
 #   boot | serve        (start.sh only) the boot flow / the resident loop that waits for app requests
@@ -1192,8 +1192,11 @@ app_fg() {
 	[ $((af_n - af_t)) -le 40 ] && [ $((af_t - af_n)) -le 5 ]
 }
 # final notice: no system dialog while the app is in front (the app screen shows the same two lines). Sets FIN_S (seconds for finish) and INFO_ID
+# go over SSH: a toast instead of a notice that waits up to 5 min for OK. The process and its flow lock end within seconds, so
+#   the computer, which reads boot.log, can start the next run (an armed go after a rehearsal) at once
 end_info() { # text title
 	if app_fg; then say "final notice goes to the app screen (no dialog): $2"; INFO_ID=; FIN_S=0; return 0; fi
+	if [ "${go_from:-}" = ssh ]; then say "final notice as a toast (go over SSH): $2"; toast "$2. $1"; INFO_ID=; FIN_S=6; return 0; fi
 	dlg_info "$1" "$2"; FIN_S=300
 }
 FL_IDS="check reserve verify wait export dry wake handover"

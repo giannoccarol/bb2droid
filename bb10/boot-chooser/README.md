@@ -150,6 +150,13 @@ The card's first partition is writable by BB10 apps, which is why a marker witho
   given, which deletes all of `/var/addons/bb2droid`.
 - Trust registrations live in kernel memory and disappear at the next reboot.
 
+## `go` over SSH
+
+`go` started from a root shell (by hand or from a computer) ends with a toast instead of a notice that waits for OK. The
+result is in `boot.log` and `state/last`. The process and its flow lock end within seconds of the result, so a computer can
+start the next run at once, for example `set armed 1` and an armed `go` right after a rehearsal passed. The boot flow and the
+app keep their notices as before. Host tests S76 and S76b.
+
 ## Settings for test phones
 
 These settings are off by default. They lower the phone's protections so that a computer can restart the phone and get back in
@@ -222,7 +229,7 @@ No phone is involved. It needs a C compiler, Docker and network access (the `alp
   launch, a changed map in the preflight and right before the launch, the tool failing, a missing image file, sums that
   differ, `storage=sd` written out, an unknown value, `status` and the app's info line; S69 a boot map that is not done
   when the dialog comes (unchanged, changed, BB10 chosen, longer than 30 s, `boot_dialog=0`). S74 to S74f cover `locked_ok`,
-  S75 to S75e `devmode_on`.
+  S75 to S75e `devmode_on`, S76 and S76b the end of `go` over SSH.
 
 Success is `FAIL=0` on every summary line and exit code 0. `SHELLS=ksh ONLY="S40 S42" SHOW=1` narrows the run and
 prints the captured output.

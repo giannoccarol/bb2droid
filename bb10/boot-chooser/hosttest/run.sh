@@ -1682,6 +1682,39 @@ for SH in $SHELLS; do
 	teardown
 
 	fi
+	if want S76; then
+	echo "== $SH S76: go over SSH, rehearsal passed -> the final notice is a toast, the process and its lock end at once, an armed go can follow"
+	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	e0=$(cat "$S/epoch")
+	CMD=go run_boot $SH
+	check "rehearsal finished" "$T/out" "armed=0: rehearsal finished"
+	check "said so" "$T/out" "final notice as a toast (go over SSH): Rehearsal finished"
+	check "toast" "$T/out" "toast: Rehearsal finished. Every step up to the switch passed"
+	check_not "no notice that waits for OK" "$T/mock/req" '"titleText":"Rehearsal finished"'
+	[ ! -f "$R/run.pid" ] && ok "flow lock released" || bad "run.pid left"
+	e1=$(cat "$S/epoch"); el=$((e1 - e0))
+	[ "$el" -lt 200 ] && ok "ended without the 300 s hold (${el} s of virtual time in all)" || bad "the run took ${el} s of virtual time"
+	echo "armed=1" >> "$R/settings"
+	CMD=go run_boot $SH
+	check "an armed go right after it" "$S/calls" "LAUNCHED"
+	teardown
+	echo "== $SH S76b: go over SSH stopped (cancel file) -> a toast as well; the boot flow keeps its notice dialog"
+	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	echo "200 UNVERIFIED" > "$S/bide_plan"
+	( /bin/sleep 3; : > "$R/cancel" ) &
+	CMD=go run_boot $SH
+	check "stopped" "$T/out" "ANDROID-ABORT: cancelled (cancel-file)"
+	check "toast" "$T/out" "toast: Stayed on BB10. The switch was cancelled."
+	check_not "no notice that waits for OK" "$T/mock/req" '"titleText":"Stayed on BB10"'
+	teardown
+	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	run_boot $SH
+	check "boot flow: rehearsal finished" "$T/out" "armed=0: rehearsal finished"
+	check "boot flow: the notice dialog as before" "$T/mock/req" '"titleText":"Rehearsal finished"'
+	check_not "boot flow: no toast for it" "$T/out" "final notice as a toast"
+	teardown
+
+	fi
 done
 echo "== result PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" = 0 ]
