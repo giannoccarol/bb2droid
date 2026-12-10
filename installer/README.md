@@ -3,8 +3,8 @@
 
 # Installer
 
-`installer/bb2droid` puts bb2droid on a rooted BlackBerry Classic from a release folder and
-removes it again. How to use it: [docs/install.md](../docs/install.md) and
+`installer/bb2droid` puts bb2droid on a rooted BlackBerry Classic from a release folder or a
+release zip and removes it again. How to use it: [docs/install.md](../docs/install.md) and
 [docs/removal.md](../docs/removal.md).
 
 > **It has run on one phone, once, and only in part.** Run there: `status`,
@@ -14,16 +14,26 @@ removes it again. How to use it: [docs/install.md](../docs/install.md) and
 > hook, `--wipe-android-data`, `--wipe-data`, an interrupted installation, the `standard`
 > flavour, the `wifi-bt` step (the phone's Wi-Fi, Bluetooth and GPU files into the card's firmware
 > area) and the stop before the app on a locked phone. Those have been exercised only against a
-> fake phone on a computer (`hosttest/`).
+> fake phone on a computer (`hosttest/`). Also only against the fake phone: a release zip,
+> `guided` and the macOS launcher (`tools/release/hosttest/package-test.sh`).
 
 ```sh
 installer/bb2droid --help
 installer/bb2droid status
-installer/bb2droid install --release FOLDER [--dry-run] [--wipe-android-data | --wipe-data]
-installer/bb2droid install --release FOLDER --storage emmc [--userdata-gib N] [--dry-run]
+installer/bb2droid install --release FOLDER|ZIP [--dry-run] [--wipe-android-data | --wipe-data]
+installer/bb2droid install --release FOLDER|ZIP --storage emmc [--userdata-gib N] [--dry-run]
+installer/bb2droid guided --release FOLDER|ZIP
 installer/bb2droid uninstall [--dry-run]
 installer/bb2droid logs
 ```
+
+`guided` is what the launcher of a release zip runs (`macos/install-bb2droid.command`, packed
+as `Install bb2droid.command`): it asks once for the path of your SSH key and writes it into
+`config`, shows `status` and a dry run, lists the phrases you will have to type, asks before it
+starts, runs `install`, and when the app step finds the phone locked it asks you to unlock it
+and runs `install` again. It ends with what to do next. A zip given to `--release` is checked
+and its release folder unpacked into `cache/releases/` of the configuration folder before the
+phone is contacted (`lib/package.py`).
 
 On a card that already has the bb2droid layout, `install` is an update: it replaces system and
 vendor and keeps the partition table, the BB10 partition and the Android user data.
@@ -41,6 +51,9 @@ builds nothing.
 | `bb2droid` | The entry point |
 | `lib/cli.py` | Command line, exit status |
 | `lib/release.py` | `release.json` and the check of every release file against it |
+| `lib/package.py` | A release zip: its layout, its checks, unpacking its release folder |
+| `lib/guide.py` | `guided`: the installation on a microSD card with explanations, as the launcher runs it (not the internal storage: `install --storage emmc` or the desktop installer do that) |
+| `macos/install-bb2droid.command` | The launcher at the top of a release zip (`tools/release/package.py`) |
 | `lib/transport.py` | The one way to the phone: `ssh` with your key, bound to the USB network, with its own `known_hosts`; as root, or as `devuser` through a root helper (Development Mode) |
 | `lib/install.py`, `lib/uninstall.py` | The steps, in order |
 | `lib/card.py` | Writing the card through the phone |
@@ -146,6 +159,10 @@ installer/hosttest/run.sh -k Resume    # one group (unittest arguments)
 ```
 
 Needs `python3`, a C compiler and a ksh. No container, no phone, no network.
+
+A release zip, `guided` and the macOS launcher are tested with the same fake phone by
+[`tools/release/hosttest/package-test.sh`](../tools/release/hosttest/package-test.sh)
+([`tools/release/README.md`](../tools/release/README.md), "Test").
 
 The fake phone is a folder plus a real ksh. `hosttest/fake-phone/ssh` takes the place of `ssh`
 through `BB2DROID_SSH`, puts every phone path under the folder, and runs the unchanged

@@ -86,6 +86,7 @@ Everything the fork's results stand on was written upstream, in
 | WebView on the GPU | Upstream's `patch-webview.py` and provider overlay (2a59e11), with the four changed instructions found again in Chromium 156 | `devices/classic/android-11/device/webview/` |
 | The boot chooser | The BB10 add-on that asks at BB10's start and runs the handoff safely, with rehearsals and failure counting; the fork added its internal-storage mode | `bb10/boot-chooser`, `bb10/boot-chooser-app`, `bb10/autostart-hook` |
 | The installer and the release assembly | Checks the phone, installs, updates and removes; the fork added the internal storage, the desktop window and Development Mode | `installer/`, `tools/release/` |
+| The release zip and the guided installation | Upstream's `tools/release/package.py`, `installer/lib/package.py` and `installer/bb2droid guided` with its macOS launcher (cd6b5d5): one zip with the release and the installer, which `install --release` takes as it is. The fork packs its internal-storage files and its test-keys releases with it; `guided` stays for the microSD card | `tools/release/package.py`, `installer/lib/package.py`, `installer/lib/guide.py`, `installer/macos/` |
 | The Android device tree | The Android 11 tree is a copy of upstream's 12L tree with the Android 11 HAL versions: init scripts, key layouts, HALs, graphics buffers, the flavours | `devices/classic/android-11/device` (from `devices/classic/android/device`) |
 | Tools and research | Serial watcher, root shell tools, performance measurements, audio and camera probes, the hardware research | `tools/`, `docs/research/`, `docs/architecture.md`, `docs/security.md` |
 
@@ -172,6 +173,11 @@ Read this before you do anything to a phone.
 - Installing on the internal storage with the desktop installer, step by step with screenshots:
   [docs/emmc-install-guide.md](docs/emmc-install-guide.md); the same from the command line and
   how it works: [docs/emmc-install.md](docs/emmc-install.md).
+- A release as one zip, with the installer inside (upstream's release package,
+  `tools/release/package.py`): `installer/bb2droid install --release <zip>` takes it as it takes
+  a folder. [docs/install.md, "From a release zip"](docs/install.md#from-a-release-zip-macos)
+  describes it and its macOS launcher, which guides an installation on a microSD card. In this
+  fork the zip and the launcher have run against the fake phone only.
 - Building Android 11 from source: [android/lineage-18.1/README.md](android/lineage-18.1/README.md);
   the kernel: [kernel/msm8960/README.md](kernel/msm8960/README.md).
 

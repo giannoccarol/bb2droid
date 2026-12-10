@@ -152,7 +152,8 @@ the tool's own help and add them here once checked.
   Linux should work and is not tested. The same installer also runs in a window, on Linux,
   Windows and macOS: [installer/gui/README.md](../installer/gui/README.md).
 - **A release folder**: the files to install and a `release.json` that lists each with its size
-  and SHA-256. See [Step 1](#step-1-get-a-release-folder).
+  and SHA-256. See [Step 1](#step-1-get-a-release-folder). A release zip holds one, with the
+  installer: see [From a release zip](#from-a-release-zip-macos).
 - **A microSD card.** The layout takes 256 MiB for BB10, the size of the `system` and `vendor`
   images (3 GiB and 256 MiB in the current build) and at least 1 GiB for user data; the
   installer refuses a card that is too small. Writing through the phone is slow, about 1 MiB
@@ -173,6 +174,74 @@ the tool's own help and add them here once checked.
 - After installation BB10 will see a small, empty partition on the card. If BB10 offers to
   format the card, decline.
 
+## From a release zip (macOS)
+
+*Fork: the zip and the guided installation are upstream's (meowingwhitey, upstream commit
+cd6b5d5). The launcher and `guided` install on the microSD card only; for the internal storage
+use `installer/bb2droid install --release <zip> --storage emmc` or the desktop installer
+([emmc-install-guide.md](emmc-install-guide.md)). The zip of a release signed with the public
+AOSP test keys is named `bb2droid-<release>-standard-test-keys.zip` and unpacks to a folder of
+that name ([security.md](security.md), item 1 of the minimum bar).*
+
+*Not yet run from a published release: there is none yet. The zip, its checks and the launcher
+have run only against the fake phone on a computer. What the launcher runs is the installer of
+the [steps](#steps) below, which has run on one phone.*
+
+A release is to be published as one zip, `bb2droid-<release>-standard.zip`, with a `.sha256`
+file next to it. The zip holds the release folder, the installer and a launcher for macOS
+([`tools/release/README.md`](../tools/release/README.md), "Release zip", says what is in it). On
+a Mac:
+
+1. **Check the download.** In Terminal, in the folder that holds both files:
+   `shasum -a 256 -c bb2droid-<release>-standard.zip.sha256`. It must print `OK`.
+2. **Unzip it**: double-click the zip. Finder makes a folder `bb2droid-<release>-standard`.
+3. **Double-click `Install bb2droid.command`** in that folder. Terminal opens and runs it. If macOS
+   does not open it because it cannot check it (the launcher is not signed): System Settings →
+   Privacy & Security → **Open Anyway**; or type `sh` and a blank in Terminal, drag the file into
+   the window and press Return. *Not verified for this page:* what macOS shows for the launcher
+   of a downloaded zip.
+4. **Python.** The launcher needs `python3` (3.8 or later) and says so when it is missing. On a
+   Mac without the command line developer tools, macOS then offers to install them; they include
+   `python3`. Install them and double-click the launcher again.
+5. **Your key**, asked once: the path of the SSH key for the phone's root account (type it, or
+   drag the key file into the window). It is remembered as `ssh_key=` in
+   `~/.config/bb2droid/config` ([Step 2](#step-2-tell-the-installer-where-your-key-is)); the key
+   file is never opened.
+6. **The phone, read only.** After you press Return it runs `status` and `install --dry-run`
+   ([Steps 3 and 4](#step-3-connect-the-phone-and-look-at-it)) and shows what they print. The
+   installer finds the phone's USB network by itself; it did so on the Mac it ran on. If the
+   installer refuses something, fix it and press Return to look again.
+7. **What you will type.** It lists the phrases the installation will ask for: `open to anyone
+   with a cable` for the `dev` flavour, and before the card is written `erase card <size> MiB`
+   (a card without the bb2droid layout: the whole card is erased) or `update card <size> MiB` (a
+   card that has the layout). When the dry run could read the card, it shows the exact phrase.
+   Nothing is changed until you type `yes`.
+8. **The installation** ([Step 5](#step-5-install)). Writing the card is slow: an update took
+   about 13 minutes on the phone in the latest run (19 minutes in an earlier one). **Keep the
+   phone unlocked, with its screen on, until the window says the installation has finished.**
+   The Boot Chooser app is installed last, and BB10's app installer installs nothing while the
+   phone is locked or its screen is off. If the phone has locked anyway, the installer stops
+   before the app and keeps everything done so far; the window asks you to unlock the phone and
+   press Return, and goes on with the app.
+9. **What next.** The window ends with it: restart BB10 when the card was written
+   ([Step 6](#step-6-restart-bb10)), then rehearse from the Boot Chooser app and arm the chooser
+   ([Step 7](#step-7-rehearse-then-arm); it prints a command that arms it over SSH with your key),
+   how to return to BB10, and the command that removes bb2droid again
+   (`installer/bb2droid uninstall` in the unzipped folder, [Removal](#removal)).
+
+The same from Terminal, in the unzipped folder: `installer/bb2droid guided --release release`,
+or without the questions and explanations `installer/bb2droid install --release release`.
+`shasum -a 256 -c SHA256SUMS` in that folder checks every file of it.
+
+`install` and `guided` also take the zip itself: `--release bb2droid-<release>-standard.zip`.
+The zip is checked before anything is unpacked and before the phone is contacted: one folder,
+plain names, no links, every file listed in `SHA256SUMS` with its SHA-256, and every file of
+`release.json` with its size and SHA-256. Its release folder is then unpacked into
+`~/.config/bb2droid/cache/releases/`. That needs as much free space as the release folder holds
+(about 3.5 GB for a release with raw images); unpacking a new release removes the one unpacked
+before. Images packed with xz are unpacked into `~/.config/bb2droid/cache/` as well, as from any
+release folder. Delete those folders after the installation if you need the space.
+
 ## Steps
 
 All commands are run from the repository root on the computer. Under each heading is whether
@@ -192,6 +261,10 @@ files are the outputs of the builds in [building.md](building.md): the five BB10
 `boot-chooser.sh`, `start.sh`, `settings.example`, the boot bundle, the Boot Chooser app
 package, `system.img` and `vendor.img` (optionally xz-compressed), and optionally the autostart
 hook.
+
+A release zip made by [`tools/release/package.py`](../tools/release/README.md#release-zip) holds such
+a folder as `release/`, and `--release` takes the zip itself as well
+([above](#from-a-release-zip-macos)).
 
 The installer checks every file against `release.json` and refuses the whole folder when one
 differs. That check protects against a damaged or mixed-up folder. It does not tell you who made

@@ -197,7 +197,10 @@ def bar():
     return data.getvalue()
 
 
-def make(out, sha256_file, release='0.1.0-test', generation=1, emmc=False):
+def make(out, sha256_file, release='0.1.0-test', generation=1, emmc=False, flavours=('standard', 'dev'), info=False):
+    """emmc: also the files of the installation on the internal storage. flavours: the flavours the folder
+    has. info: also write release-info.txt with the lines tools/release/package.py reads, as a release for
+    publication has them (dev: as a dev release)."""
     os.makedirs(out, exist_ok=True)
     assets = []
 
@@ -209,7 +212,7 @@ def make(out, sha256_file, release='0.1.0-test', generation=1, emmc=False):
         entry.update(more)
         assets.append(entry)
 
-    both = ['standard', 'dev']
+    both = list(flavours)
     with open(sha256_file, 'rb') as tool:
         add('sha256-file', 'sha256-file', both, tool.read())
     for tool in ('handoff-loader', 'pmem-object', 'tzwdt-state', 'physmem-read'):
@@ -240,6 +243,12 @@ def make(out, sha256_file, release='0.1.0-test', generation=1, emmc=False):
     with open(os.path.join(out, 'release.json'), 'w') as target:
         json.dump(description, target, indent=1)
         target.write('\n')
+    if info:
+        dev = int('dev' in both)
+        with open(os.path.join(out, 'release-info.txt'), 'w') as target:
+            target.write('release=%s\nflavour=%s\nusb_root_shell=%d\nramdisk_debug=%d\nplatform_cert_is_aosp_test=%d\n'
+                         'kernel_devmem=%d\nkernel_builtin_firmware=none\nnot_for_publication=none\n'
+                         % (release, both[0], dev, dev, dev, dev))
     return description
 
 
