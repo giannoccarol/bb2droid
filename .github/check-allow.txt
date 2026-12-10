@@ -69,6 +69,9 @@ docs/research/bb10-boot.md missing-path 6
 docs/research/display.md missing-path 2
 docs/research/hardware-inventory.md missing-path 3
 docs/research/own-loader-attempt.md missing-path 5
+# The plan for bringing the fork upstream names upstream's macOS installer folder and a shared
+# device-tree folder that does not exist yet.
+docs/upstream-merge-plan.md missing-path 2
 
 # The fork's Android 11 copy of the device tree: the same files as in the 12L tree above.
 devices/classic/android-11/device/lineage.dependencies no-header 1
