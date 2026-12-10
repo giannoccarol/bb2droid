@@ -1735,6 +1735,37 @@ for SH in $SHELLS; do
 	teardown
 
 	fi
+	if want S78; then
+	echo "== $SH S78: cancel during the final notice's wait -> the process ends, run.pid and the cancel file are gone"
+	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	( n=0; while [ $n -lt 900 ] && ! grep -q "armed=0: rehearsal finished" "$T/out" 2>/dev/null; do /bin/sleep 0.05; n=$((n + 1)); done
+	  /bin/sleep 0.2; : > "$R/cancel" ) &
+	e0=$(cat "$S/epoch")
+	run_boot $SH
+	check "rehearsal finished" "$T/out" "armed=0: rehearsal finished"
+	check "the notice waited for OK" "$T/mock/req" '"titleText":"Rehearsal finished"'
+	check "cancel ended the wait" "$T/out" "cancel file: the final notice's wait ends"
+	[ ! -f "$R/cancel" ] && ok "the cancel file was taken" || bad "the cancel file is left"
+	[ ! -f "$R/run.pid" ] && ok "run.pid deleted" || bad "run.pid left"
+	echo "== $SH S78b: cancel with no flow running leaves nothing; with a flow running it leaves the file"
+	CMD=cancel TMO=20 run_boot $SH
+	check "said so" "$T/out" "nothing to cancel: no Android flow is running"
+	[ ! -f "$R/cancel" ] && ok "no cancel file" || bad "a cancel file was left"
+	/bin/sleep 30 & sp=$!
+	echo "$sp unknown" > "$R/run.pid"
+	CMD=cancel TMO=20 run_boot $SH
+	kill $sp 2>/dev/null
+	check "left for the flow" "$T/out" "cancel request left"
+	[ -f "$R/cancel" ] && ok "cancel file written" || bad "no cancel file"
+	rm -f "$R/run.pid"
+	echo "== $SH S78c: a cancel file from before never stops the next flow"
+	: > "$R/cancel"
+	CMD=go run_boot $SH
+	check "rehearsal finished" "$T/out" "armed=0: rehearsal finished"
+	check_not "not cancelled" "$T/out" "cancelled (cancel-file)"
+	teardown
+
+	fi
 done
 echo "== result PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" = 0 ]

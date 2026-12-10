@@ -157,6 +157,9 @@ result is in `boot.log` and `state/last`. The process and its flow lock end with
 start the next run at once, for example `set armed 1` and an armed `go` right after a rehearsal passed. The boot flow and the
 app keep their notices as before. Host tests S76 and S76b.
 
+`boot-chooser.sh cancel` also ends the wait of any flow's final notice, and takes the cancel file with it. With no flow running
+it leaves no file. A file from before is deleted when the next flow starts, so it never stops that flow (S78 to S78c).
+
 ## Restarting BB10
 
 ```sh
@@ -243,7 +246,7 @@ No phone is involved. It needs a C compiler, Docker and network access (the `alp
   launch, a changed map in the preflight and right before the launch, the tool failing, a missing image file, sums that
   differ, `storage=sd` written out, an unknown value, `status` and the app's info line; S69 a boot map that is not done
   when the dialog comes (unchanged, changed, BB10 chosen, longer than 30 s, `boot_dialog=0`). S74 to S74f cover `locked_ok`,
-  S75 to S75e `devmode_on`, S76 and S76b the end of `go` over SSH, S77 `restart`.
+  S75 to S75e `devmode_on`, S76 and S76b the end of `go` over SSH, S77 `restart`, S78 to S78c `cancel` and the final notice.
 
 Success is `FAIL=0` on every summary line and exit code 0. `SHELLS=ksh ONLY="S40 S42" SHOW=1` narrows the run and
 prints the captured output.

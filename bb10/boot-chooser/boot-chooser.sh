@@ -20,7 +20,7 @@
 #   set <key> <value>   change one setting (validated). Examples: set default bbos, set armed 1
 #   disable | enable    turn off (state/disable, drop the privileged and physical-memory tools from the trust list,
 #                       stop serve) / turn on
-#   cancel              cancel a wait in progress (this boot stays on BB10)
+#   cancel              cancel a wait in progress (this boot stays on BB10), or end the wait of the final notice
 #   reset               failure count 0, clear the attempt record and the autostart hook's start count
 #   ok                  record the last Android boot as a success (failure count 0)
 #   log [lines]         tail of boot.log (60 lines by default)
@@ -523,11 +523,13 @@ dlg_poll() {
 	esac
 	return 0
 }
-# keep the descriptor open while a notice or toast is visible: for $1 seconds, or until the button reply for $2 (id) arrives
+# keep the descriptor open while a notice or toast is visible: for $1 seconds, or until the button reply for $2 (id) arrives.
+# The cancel file (boot-chooser.sh cancel) ends the wait as well; it is taken here, so it cannot reach a later flow
 dlg_hold() {
 	dh_n=$1
 	while [ "$dh_n" -gt 0 ]; do
 		if dlg_poll && [ -n "$2" ] && [ "$DR_ID" = "$2" ] && { [ -n "$DR_CTX" ] || [ "$DR_GONE" = 1 ]; }; then break; fi
+		if [ -f "$S/cancel" ]; then rm -f "$S/cancel"; say "cancel file: the final notice's wait ends"; break; fi
 		$SLEEP 1
 		dh_n=$((dh_n - 1))
 	done
@@ -2267,7 +2269,10 @@ serve-restart)
 	trap "" HUP
 	( sh "$SELF" serve >> "$S/boot.log" 2>&1 < /dev/null 6<&- & )
 	say "serve restarted (look for the '==== boot-chooser serve' line in boot.log)" ;;
-cancel) : > "$S/cancel"; sync; say "cancel request left (a wait in progress sees it within 1 s)" ;;
+cancel)
+	# only for a flow that is running (its waits and its final notice look at the file); otherwise nothing is left behind
+	if alive "$S/run.pid"; then : > "$S/cancel"; sync; say "cancel request left (a wait in progress, or the final notice, sees it within 1 s)"
+	else rm -f "$S/cancel"; say "nothing to cancel: no Android flow is running"; fi ;;
 reset) put_fails 0; rm -f "$S/attempt"; sync; hook_ok "reset by hand"; say "fails=0, attempt deleted" ;;
 ok) put_fails 0; rm -f "$S/attempt"; result "android-ok (manual)"; say "fails=0" ;;
 restart) do_restart || exit 1 ;;
