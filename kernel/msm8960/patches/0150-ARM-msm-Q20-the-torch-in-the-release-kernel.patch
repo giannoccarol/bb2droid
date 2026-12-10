@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 23:12:00 +0100
+Subject: [PATCH 150/151] ARM: msm: Q20: the torch in the release kernel
+
+The torch (the MAX77387 flash driver on GSBI8 as LED class device
+"torch", q20_torch=on) was built only with the test initramfs.
+
+Run on a phone with the test kernel, the same code (BlackBerry Classic
+SQC100-1 under Android 11, 2026-12-10, q20_torch=on, no chip timer
+since the torch patch before this one):
+- the Quick Settings tile switched it on and off, as it had on
+  2026-12-09 with the chip timer;
+- switched on through sysfs for 35 s: "on: 0x06 0xb2 (code 25, 101.6
+  mA) 0x08 0xf8; limit 300 s; no chip timer (0x0e = 0x80, as BB10)",
+  still "state: on" at 35 s with STATUS1/2 0x00, then "off (request)
+  after 35133 ms".  Counters: ons 1, offs 1, chip_ended 0, faults 0,
+  bus_errors 0, verify_fail 0.  With the chip timer the chip had ended
+  every torch at 23 s.
+Not exercised on the phone: the software limit of 300 s, the off at
+suspend, reboot and power off, and LVS4 off at a panic.
+
+- Q20_TORCH builds without a built-in initramfs too, as the Classic's
+  other drivers do, and selects Q20_GSBI8_I2C as before.  The prompt no
+  longer says "test aid".
+- q20_android_defconfig: Q20_TORCH.
+
+No code changes.  Without q20_torch=on nothing is read or written.
+/proc/q20_torch stays mode 0600.  q20_android_defconfig itself has not
+been booted on a phone.
+---
+ arch/arm/configs/q20_android_defconfig | 1 +
+ arch/arm/mach-msm/Kconfig              | 8 ++++----
+ 2 files changed, 5 insertions(+), 4 deletions(-)
+
+diff --git a/arch/arm/configs/q20_android_defconfig b/arch/arm/configs/q20_android_defconfig
+index b8f39753..651c344c 100644
+--- a/arch/arm/configs/q20_android_defconfig
++++ b/arch/arm/configs/q20_android_defconfig
+@@ -453,3 +453,4 @@ CONFIG_WCD9310_CODEC=y
+ CONFIG_Q20_AUDIO_PROBE=y
+ CONFIG_Q20_AUDIO_PLAY=y
+ CONFIG_SND_SOC_Q20_CLASSIC=y
++CONFIG_Q20_TORCH=y
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index 4c3b034f..7693895d 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1585,8 +1585,8 @@ config Q20_GSBI8_I2C
+ 	  Selected by Q20_TORCH.
+ 
+ config Q20_TORCH
+-	bool "Q20: torch through the MAX77387 on GSBI8 (test aid)"
+-	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	bool "Q20: torch through the MAX77387 on GSBI8"
++	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on MACH_BB_CLASSIC && ARCH_MSM8960 && I2C_QUP && MSM_SSBI
+ 	depends on LEDS_CLASS && Q20_BATT
+ 	select Q20_GSBI8_I2C
+@@ -1605,8 +1605,8 @@ config Q20_TORCH
+ 	  Refuses with LVS4 off, the battery at 5 % or less, overheating or
+ 	  at 45 C or more, the SoC warm, or without the battery and SoC
+ 	  readings of board-q20-batt.c (q20_batt=on, q20_thermal=ro|on).
+-	  /proc/q20_torch (root) shows the state.  For bringing up the
+-	  torch only: visible only with the test initramfs built in.  See
++	  /proc/q20_torch (root) shows the state.  Hidden while the
++	  q20_defconfig initramfs is built in, like Q20_USB.  See
+ 	  arch/arm/mach-msm/board-q20-torch.c.
+ 
+ config Q20_CAMERA_POWER
+-- 
+2.56.1
+

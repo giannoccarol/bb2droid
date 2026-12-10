@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 23:12:00 +0100
+Subject: [PATCH 151/151] ARM: msm: Q20: charging the way BB10 does in the
+ release kernel
+
+The charge supervisor at the end of board-q20-batt.c (q20_charge=on)
+was built only with the test initramfs.
+
+Run on a phone with the test kernel, the same code (BlackBerry Classic
+SQC100-1 under Android 11, 2026-12-10, q20_batt=on,rt,adc
+q20_charge=on).  /proc/q20_charge 405 s after the boot, battery at
+100 %, USB connected: cell 4334 mV, Current 86 mA, AvgCurrent 75 mA,
+battery 25.2 C, IBAT_MAX 1075 mA, row 2 (18-42 C), chg_en 1, VBATDET
+4340 mV; counters polls 40, starts 10, stops 10, eocs 10, timeouts 0,
+fails 0, writes 40, write_errors 0, refused 0.  The ADC read the
+thermistor (25.2 C) and the Classic's battery ID with no reading
+rejected; the heat protection stayed at normal and asked for no
+shutdown.
+
+Known on a full battery, and the next thing to fix: the supervisor
+starts a charge about every 40 s.  The software end of charge stops it
+20 s after each start, and two polls later it starts again, because
+the start threshold (VDD_MAX - 60 mV = 4290 mV) is above the voltage
+this full cell rests at (about 4278 mV open circuit).  Every write is
+one of BB10's values, so nothing leaves its limits, but a full cell is
+held near 4.33 V and the charging state seen by Android flips with it.
+A rest after an end of charge is to follow as its own patch.
+
+Not exercised on the phone: a charge from a low battery to its end,
+the rows outside 18-42 C, the 480 minute limit and the fail-safe.
+
+- Q20_CHARGE builds without a built-in initramfs too, as the Classic's
+  other drivers do.  The prompt no longer says "test aid".
+- q20_android_defconfig: Q20_CHARGE.
+
+No code changes.  Without q20_charge=on (and q20_batt=on,rt,adc,
+q20_chg=leave) nothing of it runs.  In q20_android_defconfig the hook
+of the screen-off polls has no caller: Q20_SCREENOFF stays a test aid,
+so the gauge poll keeps its normal interval.  /proc/q20_charge stays
+mode 0600.  q20_android_defconfig itself has not been booted on a
+phone.
+---
+ arch/arm/configs/q20_android_defconfig | 1 +
+ arch/arm/mach-msm/Kconfig              | 8 ++++----
+ 2 files changed, 5 insertions(+), 4 deletions(-)
+
+diff --git a/arch/arm/configs/q20_android_defconfig b/arch/arm/configs/q20_android_defconfig
+index 651c344c..cb343099 100644
+--- a/arch/arm/configs/q20_android_defconfig
++++ b/arch/arm/configs/q20_android_defconfig
+@@ -454,3 +454,4 @@ CONFIG_Q20_AUDIO_PROBE=y
+ CONFIG_Q20_AUDIO_PLAY=y
+ CONFIG_SND_SOC_Q20_CLASSIC=y
+ CONFIG_Q20_TORCH=y
++CONFIG_Q20_CHARGE=y
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index 7693895d..8afb09ac 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1682,8 +1682,8 @@ config Q20_SCREENOFF
+ 	  arch/arm/mach-msm/board-q20-screenoff.c.
+ 
+ config Q20_CHARGE
+-	bool "Q20: start and stop charging the way BB10 does (test aid)"
+-	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	bool "Q20: start and stop charging the way BB10 does"
++	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on MACH_BB_CLASSIC && Q20_BATT
+ 	help
+ 	  Adds the charge supervisor at the end of board-q20-batt.c.  With
+@@ -1696,8 +1696,8 @@ config Q20_CHARGE
+ 	  IBAT_MAX 425/1075 mA (back to the handoff value at every stop),
+ 	  0x213 VBATDET 4340/4280 mV and 0x216 bit 7 (CHG_EN).  The other
+ 	  limits BB10 left are never written.
+-	  /proc/q20_charge (root): state and "echo stop".  Visible only with
+-	  the test initramfs built in.
++	  /proc/q20_charge (root): state and "echo stop".  Hidden while the
++	  q20_defconfig initramfs is built in, like Q20_USB.
+ 
+ endif
+ 
+-- 
+2.56.1
+

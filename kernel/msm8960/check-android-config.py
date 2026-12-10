@@ -30,7 +30,6 @@ It checks three things.
      drivers below it stay forbidden.
   C. Are the test aids of q20_android_test_defconfig off: the built-in initramfs (its /init opens a
      root shell on the USB serial port), /dev/mem, the input event log, user.* attributes on tmpfs, the
-     torch on GSBI8 (q20_torch=), the charge supervisor (q20_charge=), the
      camera power and ID probe (q20_cam=), the Krait clock switch (q20_cpufreq=), slower polls while
      blanked (q20_screenoff=); and
      is the kernel log restricted. With --test these items are only listed, as the differences the
@@ -38,6 +37,8 @@ It checks three things.
 
 Sound (the codec probe over SLIMbus and the speaker and microphone card, q20_audio=) was a test aid
 until fork patch 0148; since it ran on a phone it is required in both configurations (item A).
+The torch (q20_torch=, fork patch 0150) and the charge supervisor (q20_charge=, fork patch 0151) were test
+aids too and are required in both configurations in the same way.
 
 The static check of whether the kernel is safe to put on the phone (addresses, call graph, zImage) is
 check-image.py --android. Both must pass.
@@ -197,6 +198,19 @@ REQUIRED = [
                                         'pin is given. Run on a phone with the test kernel on 2026-12-08 and since (docs/hardware/audio.md)'),
     (REQ, 'cfg', 'SND_SOC_Q20_CLASSIC', 'y', 'the card q20-classic-snd of CONFIG_Q20_AUDIO_PLAY: speaker, handset and second microphone'),
     (REQ, 'sym', 'q20_snd_probe', None, 'the card of q20-classic.c'),
+    ('## the torch (fork patch 0150)'),
+    (REQ, 'cfg', 'Q20_TORCH', 'y', 'the torch (q20_torch=, board-q20-torch.c, patches 0118-0120, 0143): with q20_torch=on, LED class device '
+                                   '"torch" for the MAX77387 at 0x4A on GSBI8, written with BB10\'s values only (101.6 mA; 0x0E = 0x80, no chip '
+                                   'timer), off by the software limit, the checks, suspend, reboot and power off; LVS4 read over SSBI and '
+                                   'switched off at a panic'),
+    (REQ, 'cfg', 'Q20_GSBI8_I2C', 'y', 'the GSBI8 I2C bus (board-q20-gsbi8.c, patch 0117), selected by Q20_TORCH: registered only for the torch, '
+                                       'after its pins, clock and GSBI8_CTRL were found as BB10 left them. The NFC controller on that bus gets no driver'),
+    (REQ, 'sym', 'q20_torch_wr', None, 'the one checked register write of the torch'),
+    ('## charging the way BB10 does (fork patch 0151)'),
+    (REQ, 'cfg', 'Q20_CHARGE', 'y', 'the charge supervisor (q20_charge=, end of board-q20-batt.c, patches 0144-0146): with q20_charge=on, '
+                                    'starts and stops a charge as BB10 does (PMIC 0x205 IBAT_MAX 425/1075 mA, 0x213 4340/4280 mV, 0x216 bit 7 '
+                                    'only), BB10\'s 6-53 C rows, software end of charge, 480 min timeout, off until reboot on any error'),
+    (REQ, 'sym', 'q20k_wr', None, 'the one checked PMIC write of the charge supervisor'),
     ('## PMIC TFT watchdog'),
     (REC, 'cfg', 'MSM_SSBI', 'y', 'PMIC arbiter SSBI. The only slave is q20-tft-wdt'),
     (REC, 'cfg', 'Q20_TFT_WDT', 'y', 'SSBI 0x2B1 (board-q20-tft.c). With the default q20_tft=leave it writes nothing'),
@@ -293,12 +307,6 @@ TEST_AIDS = [
     ('Q20_CAMERA_PROBE', 'n', 'y', 'read-only report of the camera and flash pins, clocks, RPM words and PMIC rails BB10 left '
                                    '(q20_camera=state, board-q20-camera.c); /proc/q20_camera'),
 
-    ('Q20_TORCH', 'n', 'y', 'the torch (q20_torch=, board-q20-torch.c, patches 0118-0120, 0143): with q20_torch=on, LED class device "torch" for the '
-                            'MAX77387 at 0x4A on GSBI8, written with BB10\'s values only (101.6 mA; 0x0E = 0x80, no chip timer), off by the software '
-                            'limit, the checks, suspend, reboot and power off; LVS4 read over SSBI and switched off at a panic. Patch 0143 is not run '
-                            'on this fork\'s phone yet'),
-    ('Q20_GSBI8_I2C', 'n', 'y', 'the GSBI8 I2C bus (board-q20-gsbi8.c, patch 0117), selected by Q20_TORCH: registered only for the torch, after its '
-                                'pins, clock and GSBI8_CTRL were found as BB10 left them. The NFC controller on that bus gets no driver'),
     ('Q20_CAMERA_POWER', 'n', 'y', 'the camera power and sensor ID probe (q20_cam=, board-q20-campower.c, patch 0121): with q20_cam=on, GSBI4 as I2C '
                                    'adapter 4 and /proc/q20_cam; "echo probe rear|front" powers one camera as BB10 does (TLMM 22, 25, 1, 4, 5, '
                                    'CAMCLK0/1, RPM requests for L16 and L12 with BB10\'s words), reads the sensor ID and powers down. Run on a phone on 2026-12-09: '
@@ -315,10 +323,6 @@ TEST_AIDS = [
     ('Q20_SCREENOFF', 'n', 'y', 'slower polls while the backlight is at 0 (q20_screenoff=, board-q20-screenoff.c, patch 0124): keypad 40 ms with '
                                 'the matrix every 200 ms, no display refresh frame, holster 500 ms, USB watch and TSENS 10 s, gauge 60 s; '
                                 'the watchdog pets unchanged. Not run on a phone yet'),
-    ('Q20_CHARGE', 'n', 'y', 'the charge supervisor (q20_charge=, end of board-q20-batt.c, patches 0144-0146, upstream\'s 0107, 0109, 0110): '
-                             'with q20_charge=on, starts and stops a charge as BB10 does (PMIC 0x205 IBAT_MAX 425/1075 mA, 0x213 4340/4280 mV, '
-                             '0x216 bit 7 only), BB10\'s 6-53 C rows, software end of charge, 480 min timeout, off until reboot on any error. '
-                             'Not run on this fork\'s phone yet'),
     ('BCMDHD_FW_PATH', '"/mnt/vendor/q20-firmware/bcmdhd_sta.bin"', '"/vendor/etc/wifi/bcmdhd_sta.bin"',
      'default Wi-Fi firmware path, the same as WIFI_DRIVER_FW_PATH_STA in the device tree: the tmpfs that '
      '"q20-boot.sh firmware-import" fills with the checked files from the card. The test configuration keeps the '

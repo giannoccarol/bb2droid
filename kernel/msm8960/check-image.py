@@ -106,12 +106,14 @@ Test profile (--android --test, default target q20_android_test_defconfig)
     q20_torch_lvs4_off() (LVS4 off), called by the panic notifier alone, the 0x4A client and the two functions are static to
     board-q20-torch.c, and the write table of q20_torch_wr() and the set-up sequence hold exactly the reviewed (register, value)
     pairs (BB10's values, 0x0E = 0x80: no chip timer; never 0x04/0x05, never a FLASH_MODE bit of 0x08).
-    q20_android_defconfig must not have them
+    Since fork patch 0150 q20_android_defconfig has them too, and the release profile applies the same checks
   - u_serial.c (patch 0142, both profiles): gs_flush_buffer present, so a hangup of ttyGS* discards the output a drain
     waiter could hold the hangup up for
   - CONFIG_Q20_CHARGE=y (patches 0144-0146): the charge supervisor writes the PMIC only through q20k_wr() (0x205 IBAT_MAX
     codes 4/17, 0x213 0x34/0x37, 0x216 bit 7, refused otherwise), called by q20k_start(), q20k_stop() and q20k_set_ibat()
-    alone, and its hooks are called by the battery poll and the screen-off pick alone. q20_android_defconfig must not have it
+    alone, and its hooks are called by the battery poll and the screen-off pick alone. Since fork patch 0151
+    q20_android_defconfig has it too, and the release profile applies the same checks (there the screen-off hook has no
+    caller: CONFIG_Q20_SCREENOFF stays a test aid)
   - CONFIG_Q20_CAMERA_POWER=y (patch 0121, board-q20-campower.c): its functions are roots of item 7, its TLMM, clock, MMCC,
     RPM and IPC accesses are reviewed in item 8, item 7 checks that i2c_transfer is called by q20_cam_i2c_read() alone and
     that nothing of it writes over SSBI, and item 8c reads its tables from vmlinux: the TLMM pins it may write (22, 25, 1,
@@ -536,17 +538,13 @@ def check_config(cfg):
                                        'of CPU0, CPU1 and L2 and the TLMM registers of GPIO 104 and the direct-connect slots; wfi also lowers the hlt '
                                        'counter (1 -> 0) when every SPM that could act on a WFI is off or starts at 03 0F and the L2 SPM is off. '
                                        'No SAW2, TLMM or PMIC write. Retention and power collapse are marked unsupported in pm-data.c'))
-        # Patches 0117-0120, 0143: the torch (MAX77387 at 0x4A on GSBI8). Test configuration only until it was tested on the phone.
-        if TEST:
-            extra.append(('Q20_TORCH', 'y', 'test (patches 0118-0120, 0143): board-q20-torch.c. Default q20_torch=off (no read, no write). on: LVS4 read over SSBI, '
-                                            'GSBI8 registered after the checks of board-q20-gsbi8.c, chip registers read at boot; the chip is written only '
-                                            'with BB10\'s values (0x0E = 0x80: no chip timer), at boot (0x08 off, 0x0E), a switch-on and an off (item 8b). '
-                                            'One PMIC write, at a panic only: LVS4 off (q20_torch_lvs4_off). No TLMM, regulator or RPM write'))
-            extra.append(('Q20_GSBI8_I2C', 'y', 'test (patch 0117): board-q20-gsbi8.c, selected by Q20_TORCH. Adapter 8 only after the pins, the QUP MD/NS '
-                                                '(24 MHz), PLL8 and GSBI8_CTRL were found as expected. GSBI8_CTRL is never written (shared mode); no PLL8 vote'))
-        else:
-            extra.append(('Q20_TORCH', 'n', 'the torch (patches 0117-0120, 0143) belongs to the test configuration until it was tested on the phone'))
-            extra.append(('Q20_GSBI8_I2C', 'n', 'the GSBI8 bus (patch 0117) is used by the torch of the test configuration only'))
+        # Patches 0117-0120, 0143: the torch (MAX77387 at 0x4A on GSBI8). In both Android configurations since fork patch 0150.
+        extra.append(('Q20_TORCH', 'y', 'patches 0118-0120, 0143: board-q20-torch.c. Default q20_torch=off (no read, no write). on: LVS4 read over SSBI, '
+                                        'GSBI8 registered after the checks of board-q20-gsbi8.c, chip registers read at boot; the chip is written only '
+                                        'with BB10\'s values (0x0E = 0x80: no chip timer), at boot (0x08 off, 0x0E), a switch-on and an off (item 8b). '
+                                        'One PMIC write, at a panic only: LVS4 off (q20_torch_lvs4_off). No TLMM, regulator or RPM write'))
+        extra.append(('Q20_GSBI8_I2C', 'y', 'patch 0117: board-q20-gsbi8.c, selected by Q20_TORCH. Adapter 8 only after the pins, the QUP MD/NS '
+                                            '(24 MHz), PLL8 and GSBI8_CTRL were found as expected. GSBI8_CTRL is never written (shared mode); no PLL8 vote'))
         # Patch 0121: camera power and sensor ID probe (board-q20-campower.c). Test configuration only.
         if TEST:
             extra.append(('Q20_CAMERA_POWER', 'y', 'test (patch 0121): board-q20-campower.c. Default q20_cam=off (no read, no write). on: GSBI4 registered '
@@ -563,13 +561,10 @@ def check_config(cfg):
         else:
             extra.append(('Q20_CPUFREQ_MUX', 'n', 'the Krait clock switch (patch 0123) belongs to the test configuration'))
             extra.append(('Q20_SCREENOFF', 'n', 'the screen-off poll slow-down (patch 0124) belongs to the test configuration'))
-        # Patches 0144-0146 (upstream's 0107, 0109, 0110): the charge supervisor. Test configuration only.
-        if TEST:
-            extra.append(('Q20_CHARGE', 'y', 'test (patches 0144, 0146): the end of board-q20-batt.c. Default q20_charge=off. on (with '
-                                             'q20_batt=on,rt,adc, q20_chg=leave): starts and stops a charge as BB10 does over its 6-53 C rows, '
-                                             'PMIC 0x205 IBAT_MAX 425/1075 mA, 0x213 0x34/0x37 and 0x216 bit 7 only, off until reboot on any error (item 7)'))
-        else:
-            extra.append(('Q20_CHARGE', 'n', 'the charge supervisor (patch 0144) belongs to the test configuration'))
+        # Patches 0144-0146 (upstream's 0107, 0109, 0110): the charge supervisor. In both Android configurations since fork patch 0151.
+        extra.append(('Q20_CHARGE', 'y', 'patches 0144, 0146: the end of board-q20-batt.c. Default q20_charge=off. on (with '
+                                         'q20_batt=on,rt,adc, q20_chg=leave): starts and stops a charge as BB10 does over its 6-53 C rows, '
+                                         'PMIC 0x205 IBAT_MAX 425/1075 mA, 0x213 0x34/0x37 and 0x216 bit 7 only, off until reboot on any error (item 7)'))
         if TEST:
             over['INITRAMFS_SOURCE'] = (('re', '^"%s"$' % re.escape(TEST_INITRAMFS)),
                                         'test initramfs (busybox + initramfs/test/init)')
@@ -722,12 +717,11 @@ PRESENT_TEST_SUSPEND = ['q20_slp_init', 'q20_slp_enter', 'q20_slp_wake']
 # loop after the SPM check.
 PRESENT_IDLE = ['q20_idle_setup', 'q20_idle_early', 'q20_idle_late', 'q20_idle_saw_base', 'q20_idle_read_saw', 'q20_idle_judge',
                 'q20_idle_set', 'q20_idle_wfi_off', 'q20_idle_timer_fn', 'q20_idle_proc_show', 'q20_idle_proc_write']
-# Test aid of the test configuration (patches 0117-0120, CONFIG_Q20_TORCH): the torch on GSBI8.
+# Both Android configurations since fork patch 0150 (patches 0117-0120, 0143, CONFIG_Q20_TORCH): the torch on GSBI8.
 PRESENT_TORCH = ['q20_gsbi8_i2c_up', 'q20_gsbi8_pll8_enable', 'q20_gsbi8_config_gpio', 'q20_gsbi8_resources', 'q20_torch_setup',
                  'q20_torch_init', 'q20_torch_find', 'q20_torch_rd', 'q20_torch_wr', 'q20_torch_dark', 'q20_torch_work_fn',
                  'q20_torch_watch_fn', 'q20_torch_timer_fn', 'q20_torch_pm_event', 'q20_torch_reboot_event', 'q20_torch_panic_event',
                  'q20_torch_lvs4_off', 'q20_torch_allowed', 'q20_torch_setup_seq', 'q20_thermal_soc_level']
-ABSENT_NO_TORCH = r'^(q20_torch_.*|q20_gsbi8_.*|q20_thermal_soc_level)$'
 # Test aid of the test configuration (patch 0121, CONFIG_Q20_CAMERA_POWER): camera power and sensor ID probe.
 PRESENT_CAMERA = ['q20_cam_setup', 'q20_cam_init', 'q20_cam_bus_up', 'q20_cam_probe', 'q20_cam_rpm_send', 'q20_cam_i2c_read',
                   'q20_cam_pin_set', 'q20_cam_pin_cfg', 'q20_cam_emergency', 'q20_cam_pins', 'q20_cam_rails', 'q20_cam_reads',
@@ -738,10 +732,10 @@ PRESENT_POWER = ['q20_cf_setup', 'q20_cf_init', 'q20_cf_peek', 'q20_cf_cpmr_get'
                  'q20_cf_cpmr', 'q20_so_setup', 'q20_so_init', 'q20_so_ms', 'q20_so_s', 'q20_so_matrix', 'q20_so_sides', 'q20_so_rotate',
                  'q20_so_fb_frame', 'q20_so_key', 'q20_so_screen', 'q20_so_polls']
 ABSENT_NO_POWER = r'^(q20_cf_.*|q20_so_.*)$'
-# Test aid of the test configuration (patches 0144-0146, CONFIG_Q20_CHARGE): the charge supervisor.
+# Both Android configurations since fork patch 0151 (patches 0144-0146, CONFIG_Q20_CHARGE): the charge supervisor.
+# q20_charge_fast_poll is called by the screen-off code alone, which stays a test aid; the function itself is in both.
 PRESENT_CHARGE = ['q20_charge_step', 'q20_charge_check', 'q20_charge_fast_poll', 'q20k_wr', 'q20k_start', 'q20k_stop', 'q20k_set_ibat',
                   'q20k_setup']
-ABSENT_NO_CHARGE = r'^(q20k_.*|q20_charge_.*)$'
 # Both Android configurations since fork patch 0148 (patches 0065-0067: CONFIG_Q20_AUDIO_PROBE): the codec probe over SLIMbus.
 PRESENT_AUDIO_PROBE = ['q20_au_init', 'q20_au_setup', 'q20_au_slim_clk_enable', 'q20_au_pm_write', 'msm_slim_probe',
                        'wcd9xxx_slim_probe']
@@ -1065,9 +1059,12 @@ def check_vmlinux(elf, cfg):
         found = [nm for nm in ABSENT_AUDIO_PLAY if nm in names]
         row('OK' if not found else 'FAIL', 'no voice, no DSP NMI, no smd.c APR transport, no DSP loader, no lpass-8960.c, no ADSP RPC, no codec devices',
             'none' if not found else ', '.join(found) + ': must not be built (patches 0073-0077)')
+        # The torch (fork patch 0150) and the charge supervisor (fork patch 0151) are in both Android configurations
+        for nm in PRESENT_TORCH + PRESENT_CHARGE:
+            row('OK' if nm in names else 'FAIL', nm,
+                'present' if nm in names else 'missing (CONFIG_Q20_TORCH, CONFIG_Q20_CHARGE, fork patches 0150, 0151)')
         if TEST:
-            for nm in PRESENT_TEST_AIDS + PRESENT_TEST_SUSPEND + PRESENT_IDLE + PRESENT_TORCH + PRESENT_CAMERA + PRESENT_POWER \
-                    + PRESENT_CHARGE:
+            for nm in PRESENT_TEST_AIDS + PRESENT_TEST_SUSPEND + PRESENT_IDLE + PRESENT_CAMERA + PRESENT_POWER:
                 row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else 'missing (not the test configuration)')
         else:
             found = [nm for nm in PRESENT_TEST_AIDS if nm in names]
@@ -1079,17 +1076,11 @@ def check_vmlinux(elf, cfg):
             # WFI after the SPM check (board-q20-idle.c) is in the release kernel since fork patch 0131
             for nm in PRESENT_IDLE:
                 row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else 'missing (CONFIG_Q20_IDLE, fork patch 0131)')
-            found = sorted(n for n in names if re.match(ABSENT_NO_TORCH, n))
-            row('OK' if not found else 'FAIL', 'torch on GSBI8 (board-q20-gsbi8.c, board-q20-torch.c, patches 0117-0120, 0143)',
-                'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
             found = sorted(n for n in names if re.match(ABSENT_NO_CAMERA, n))
             row('OK' if not found else 'FAIL', 'camera power and ID probe (board-q20-campower.c, patch 0121)',
                 'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
             found = sorted(n for n in names if re.match(ABSENT_NO_POWER, n))
             row('OK' if not found else 'FAIL', 'Krait clock switch, screen-off polls (board-q20-cpufreq.c, board-q20-screenoff.c, patches 0123-0125)',
-                'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
-            found = sorted(n for n in names if re.match(ABSENT_NO_CHARGE, n))
-            row('OK' if not found else 'FAIL', 'charge supervisor (end of board-q20-batt.c, patches 0144-0146)',
                 'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
     else:
         found = [nm for nm in ABSENT_MINIMAL + ABSENT_NO_DRIVERS if nm in names]
@@ -1481,7 +1472,8 @@ def check_callgraph(elf):
         callers = sorted(start[f] for f, ts in edges.items() if any(x in ts for x in kick))
         row('OK' if callers and all(re.match(r'^(q20_apr_.*|apr_tal_write)$', c) for c in callers) else 'FAIL', 'IPC interrupt to the DSP',
             'q20_apr_kick (APCS IPC bit 15 only) is called by %s (must be apr_tal_q20.c alone)' % (', '.join(callers) or 'nothing'))
-    if TEST:
+    if ANDROID:
+        # The torch, both Android profiles since fork patch 0150.
         # board-q20-torch.c (patch 0118) reads and writes the MAX77387 through two functions; q20_torch_wr() refuses every
         # (register, value) pair that is not in q20_torch_allowed, whose content item 8b checks.
         it = [f for f, nm in start.items() if nm == 'i2c_transfer']
@@ -1499,6 +1491,9 @@ def check_callgraph(elf):
             'msm_ssbi_write is called by %s (must be q20_torch_lvs4_off alone: PMIC 0x066, LVS4, with VS_ENABLE cleared), '
             'q20_torch_lvs4_off by %s (must be q20_torch_panic_event alone)'
             % (', '.join(callers) or 'nothing', ', '.join(lo_users) or 'nothing'))
+        # The charge supervisor, both Android profiles since fork patch 0151.
+        check_charge_calls(start, edges)
+    if TEST:
         # board-q20-campower.c (patch 0121) reads the sensors through one function, which sends the register pointer of one entry of
         # q20_cam_reads (item 8c) and reads; it writes no sensor register and nothing over SSBI.
         it = [f for f, nm in start.items() if nm == 'i2c_transfer']
@@ -1512,7 +1507,6 @@ def check_callgraph(elf):
             'none (the PMIC model and the L12/L16 control registers 0x0C4/0x0CC are read with msm_ssbi_read only)' if not callers
             else 'msm_ssbi_write is called by %s' % ', '.join(callers))
         check_power_calls(start, edges)
-        check_charge_calls(start, edges)
     if ANDROID:
         # u_serial.c (patch 0142): the hangup of ttyGS* discards what the host has not taken (flush_buffer), and
         # gs_chars_in_buffer() reports nothing while the tty is hung up, so a shell in tcsetattr(TCSADRAIN) cannot hold it up.
@@ -2813,23 +2807,23 @@ def apply_idle_notes():
 # hrtimer, the notifiers, proc and the clock operations are called through function pointers; made roots by name.
 TORCH_ROOTS = r'|q20_torch_.*|q20_gsbi8_.*'
 TORCH_IOMAP_OK = [
-    ('CLK_CTL', r'^q20_gsbi8_i2c_up$', 'test (patch 0117), only with q20_torch=on and LVS4 on: reads GSBI8 HCLK_CTL (0x2AA0), QUP MD/NS (0x2AA8, 0x2AAC), '
+    ('CLK_CTL', r'^q20_gsbi8_i2c_up$', 'patch 0117, only with q20_torch=on and LVS4 on: reads GSBI8 HCLK_CTL (0x2AA0), QUP MD/NS (0x2AA8, 0x2AAC), '
      'RESET (0x2ABC), CLK_HALT_CFPB_STATEB, BB_PLL_ENA_SC0 and BB_PLL8_STATUS; switches HCLK_CTL bit 4 on briefly and restores the value it found '
      '(in order to read GSBI8_CTRL)'),
-    ('CLK_CTL', r'^q20_gsbi8_pll8_enable$', 'test (patch 0117): reads BB_PLL8_STATUS (and BB_PLL_ENA_SC0 for its log line). No write: unlike the other '
+    ('CLK_CTL', r'^q20_gsbi8_pll8_enable$', 'patch 0117: reads BB_PLL8_STATUS (and BB_PLL_ENA_SC0 for its log line). No write: unlike the other '
      'buses this parent clock does not set the PLL8 vote, it refuses to start when PLL8 does not run'),
-    ('TLMM', r'^q20_gsbi8_i2c_up$', 'test (patch 0117), only with q20_torch=on and LVS4 on: GPIO_CFG and GPIO_IN_OUT of TLMM 36 and 37 (GSBI8 SDA, SCL), '
+    ('TLMM', r'^q20_gsbi8_i2c_up$', 'patch 0117, only with q20_torch=on and LVS4 on: GPIO_CFG and GPIO_IN_OUT of TLMM 36 and 37 (GSBI8 SDA, SCL), '
      'read only. TLMM 3 (FLASHEN) and 91 are not accessed'),
 ]
 TORCH_CALL_OK = {
-    ('__arm_ioremap', 'q20_gsbi8_i2c_up'): ('test (patch 0117): with q20_torch=on and LVS4 on, 4 bytes (GSBI8_CTRL) of GSBI8 0x1A000000 are read once, after seeing '
+    ('__arm_ioremap', 'q20_gsbi8_i2c_up'): ('patch 0117: with q20_torch=on and LVS4 on, 4 bytes (GSBI8_CTRL) of GSBI8 0x1A000000 are read once, after seeing '
                                             'the pins on function 1, the QUP MD/NS at the 24 MHz values, PLL8 running and the AHB branch running, and unmapped '
                                             'at once. Nothing writes GSBI8_CTRL: i2c-qup runs in shared mode'),
 }
-_TORCH_CLK_NOTE = (' [test, patch 0117: qup_i2c.8 (torch) gets q20_gsbi8_qup_clk (GSBI8 QUP MD/NS 0x2AA8, 0x2AAC, RESET 0x2ABC) and q20_gsbi8_p_clk '
+_TORCH_CLK_NOTE = (' [patch 0117: qup_i2c.8 (torch) gets q20_gsbi8_qup_clk (GSBI8 QUP MD/NS 0x2AA8, 0x2AAC, RESET 0x2ABC) and q20_gsbi8_p_clk '
                    '(HCLK_CTL 0x2AA0 bit 4) of board-q20-gsbi8.c. The same single-row 24 MHz table; its parent q20_gsbi8_pll8_clk writes nothing (it only '
                    'checks that PLL8 runs). Registered only with q20_torch=on, LVS4 on and after q20_gsbi8_i2c_up() saw MD/NS hold the 24 MHz values]')
-_TORCH_GPIO_NOTE = (' [test, patch 0117: qup_i2c.8 gets no IORESOURCE_IO either, and its msm_i2c_config_gpio is q20_gsbi8_config_gpio (does nothing)]')
+_TORCH_GPIO_NOTE = (' [patch 0117: qup_i2c.8 gets no IORESOURCE_IO either, and its msm_i2c_config_gpio is q20_gsbi8_config_gpio (does nothing)]')
 # What q20_torch_wr() may write: (register, value). BB10's libmax77387.so values (flashLed_open, enable, disable) without 0x04/0x05,
 # 0x0E = 0x80 included (torch timer disabled, MAX77387 datasheet 19-6282 Rev 0, Table 16; patch 0143 went back to it from 0x7C).
 TORCH_WRITES = [(0x08, 0xC0), (0x08, 0xF8), (0x06, 0x00), (0x06, 0xB2), (0x07, 0x00), (0x0A, 0x00), (0x0B, 0x00), (0x0C, 0x00),
@@ -2840,7 +2834,7 @@ TORCH_SETUP = [(0x08, 0xC0), (0x06, 0x00), (0x07, 0x00), (0x0A, 0x00), (0x0B, 0x
 
 
 def apply_torch_notes():
-    """Test profile: roots, reviewed calls and I/O map entries of board-q20-gsbi8.c and board-q20-torch.c."""
+    """Both Android profiles (fork patch 0150): roots, reviewed calls and I/O map entries of board-q20-gsbi8.c and board-q20-torch.c."""
     global CG_ROOTS_ANDROID
     assert CG_ROOTS_ANDROID.pattern.endswith(')$')
     CG_ROOTS_ANDROID = re.compile(CG_ROOTS_ANDROID.pattern[:-2] + TORCH_ROOTS + ')$')
@@ -2855,18 +2849,18 @@ def apply_torch_notes():
         elif why is _IN_GPIO_WHY:
             CALL_OK_ANDROID[key] = why + _TORCH_GPIO_NOTE
         elif key[1] == 'rcg_clk_set_rate':
-            CALL_OK_ANDROID[key] = why + (' [test, patch 0117: q20_gsbi8_qup_clk of board-q20-gsbi8.c is an rcg too. Its table has 24 MHz alone and the '
+            CALL_OK_ANDROID[key] = why + (' [patch 0117: q20_gsbi8_qup_clk of board-q20-gsbi8.c is an rcg too. Its table has 24 MHz alone and the '
                                           'only source is q20_gsbi8_pll8_clk, so there is no source to change]')
     key = ('__arm_ioremap', 'qup_i2c_probe')
     if key not in CALL_OK_ANDROID:
         raise SystemExit('TORCH: no such entry %r' % (key,))
-    CALL_OK_ANDROID[key] += (' [test, patch 0117: q20_gsbi8_resources = 0x1000 bytes of QUP 0x1A080000 and no GSBI resource (use_gsbi_shared_mode: '
+    CALL_OK_ANDROID[key] += (' [patch 0117: q20_gsbi8_resources = 0x1000 bytes of QUP 0x1A080000 and no GSBI resource (use_gsbi_shared_mode: '
                              'GSBI8_CTRL is neither mapped nor written by i2c-qup). Only with q20_torch=on and after q20_gsbi8_i2c_up() passed its check]')
 
 
 def check_torch(elf):
     """Test profile: the MAX77387 side of board-q20-torch.c, from the tables in vmlinux."""
-    section('8b. Torch: what board-q20-torch.c may write to the MAX77387 at 0x4A (vmlinux, test profile)')
+    section('8b. Torch: what board-q20-torch.c may write to the MAX77387 at 0x4A (vmlinux, both Android profiles)')
 
     def pairs(name):
         if name not in elf.by_name:
@@ -3142,8 +3136,9 @@ def check_power_calls(start, edges):
 
 
 def check_charge_calls(start, edges):
-    """Test profile, item 7 part (patches 0144-0146, from upstream's check_night4_calls without the standby): the PMIC writes of
-    the charge supervisor and who calls its hooks."""
+    """Both Android profiles, item 7 part (patches 0144-0146, from upstream's check_night4_calls without the standby): the PMIC
+    writes of the charge supervisor and who calls its hooks. q20_charge_fast_poll belongs to the screen-off pick of
+    board-q20-screenoff.c: where that file is not built (q20_android_defconfig) nothing may call it."""
     def callers_of(name):
         # gcc's .part/.isra/.constprop copies count as the function
         fs = [f for f, nm in start.items() if nm.split('.')[0] == name]
@@ -3156,14 +3151,19 @@ def check_charge_calls(start, edges):
         'msm_ssbi_write is called by %s (must be q20b_pm_wr and q20k_wr: 0x205 IBAT_MAX codes 4/17, 0x213 0x34/0x37, 0x216 bit 7, '
         'refused otherwise); q20k_wr by %s (must be q20k_start, q20k_stop, q20k_set_ibat)' % (', '.join(w) or 'nothing', ', '.join(k) or 'nothing'))
     hooks = {'q20_charge_step': r'^q20b_', 'q20_charge_check': r'^q20b_', 'q20_charge_fast_poll': r'^q20_so_'}
+    screenoff = any(nm.split('.')[0].startswith('q20_so_') for nm in start.values())
     bad = []
     for name, pat in sorted(hooks.items()):
         got = [c for c in callers_of(name) if c != name]
-        if not got or any(not re.match(pat, c) for c in got):
+        if name == 'q20_charge_fast_poll' and not screenoff:
+            if got:
+                bad.append('%s <- %s (no screen-off code in this kernel: no caller expected)' % (name, ', '.join(got)))
+        elif not got or any(not re.match(pat, c) for c in got):
             bad.append('%s <- %s' % (name, ', '.join(got) or 'nothing'))
     row('OK' if not bad else 'FAIL', 'callers of the charge hooks',
-        'q20_charge_step/check by the battery poll and init, q20_charge_fast_poll by the screen-off pick' if not bad
-        else 'unexpected: ' + '; '.join(bad))
+        ('q20_charge_step/check by the battery poll and init, q20_charge_fast_poll by the screen-off pick' if screenoff else
+         'q20_charge_step/check by the battery poll and init; q20_charge_fast_poll has no caller (board-q20-screenoff.c is not built)')
+        if not bad else 'unexpected: ' + '; '.join(bad))
 
 
 def check_power(elf, img):
@@ -3303,7 +3303,9 @@ def main():
         apply_audio_notes()
     if TEST:
         apply_camera_notes()
+    if ANDROID:
         apply_torch_notes()
+    if TEST:
         apply_campower_notes()
         apply_camstack_notes()
         apply_power_notes()
@@ -3330,8 +3332,9 @@ def main():
     img = check_vmlinux(elf, cfg)
     reach, func_at, start = check_callgraph(elf)
     check_iomap(img, elf, reach, func_at, start)
-    if TEST:
+    if ANDROID:
         check_torch(elf)
+    if TEST:
         check_camera(elf, img)
         check_power(elf, img)
     po, _kend, bc = check_addresses(cfg, info, ma)
