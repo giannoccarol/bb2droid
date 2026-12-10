@@ -3,11 +3,22 @@
 
 # Calls, SMS and mobile data on the Classic: feasibility study
 
-State: **not working**, upstream issue
+State: **not working in this fork**, upstream issue
 [#42](https://github.com/meowingwhitey/bb2droid/issues/42) (modem: data, SMS, calls, GPS). Written
-2026-12-08 for Android 11 (LineageOS 18.1) on the Classic SQC100-1 with BB10 10.3.3.3216. Nothing
-on this page has been run on a phone. Every answer gives its evidence and a confidence; guesses
-are marked as guesses. The test phone has no SIM card.
+2026-12-08 for Android 11 (LineageOS 18.1) on the Classic SQC100-1 with BB10 10.3.3.3216; the
+[plan](#plan-for-android-11-2026-12-11) and ["What is known"](#what-is-known-on-2026-12-11) were
+added on 2026-12-11. Nothing on this page has been run on this fork's phone. Every answer gives
+its evidence and a confidence; guesses are marked as guesses. The study below was written for a
+test phone without a SIM card; the fork's test phone is believed to have one since December 2026,
+which step T1 of the plan confirms from BB10's own status objects.
+
+**Upstream is ahead.** Upstream reported on #42 (comments of 2026-12-09 and 2026-12-10, posted on
+[#40](https://github.com/meowingwhitey/bb2droid/issues/40) and #42) that on its phone, with a SIM,
+the modem answers QMI after the handoff, that a kernel driver adopts the ten QMUX channels, that a
+QMI RIL written for the project reaches in-service, and that mobile data works over an adopted A2
+BAM-DMUX (ping, DNS, a validated mobile network in Android, about 20 Mbit/s down). SMS and call
+control are written and off by default. None of that code is published yet (upstream `main` ends
+at kernel patch 0115). The [plan](#plan-for-android-11-2026-12-11) is built on porting it.
 
 ## In short
 
@@ -44,12 +55,146 @@ lists the exact steps.
 | Kernel, one adopted channel | Patch 0074 (`qdsp6v2/apr_tal_q20.c`) adopts one channel BB10 left open, `apr_audio_svc` to the audio DSP: it finds it in the channel table, checks that both halves are `OPENED`, drops what the DSP wrote for QNX, and then writes only that channel's FIFO, the indexes and flags `smd.c` writes for an open channel, and one interrupt bit. It never writes SMSM or the SMEM heap. This is the model for any modem channel | `apr_tal_q20.c`, [kernel/msm8960/README.md](../../kernel/msm8960/README.md) |
 | Kernel, this branch | Patch 0096 switches off `CONFIG_MSM_RESET_MODEM` (`/dev/reset_modem`, a modem reset from user space through SMSM or proc_comm; inert today, live as soon as SMSM is set up) | [below](#what-this-branch-implemented) |
 | Read-only probe | [tools/modem-probe](../../tools/modem-probe/README.md) reads SMEM, the SMSM words, the SMD channel table and both half-channel headers on BB10 and after the handoff, and gives a verdict (alive, crashed, stopped, silent). On BB10 without a SIM no watched value changed in 36 minutes ([docs/status.md](../status.md)); the decoded files of that run are not in the repository, so the channel list it saw is not known here. This branch adds `--headers` and `decode.py inventory` | upstream commit 8ad123c |
-| Upstream, not merged into the fork yet | tools/modem-sim (upstream ce4a40c): `bb10-sim-status.sh` reads BB10's radio status objects (SIM, registration, signal, data), identifiers masked; `qmi-query channels` lists the state of BB10's QMUX channels read-only; `qmi-query query` sends six fixed status questions on a QMUX channel (a write; only with the maintainer's approval), against a simulated modem in its host test | [upstream tree](https://github.com/meowingwhitey/bb2droid/tree/main/tools/modem-sim) |
+| Upstream, not merged into the fork yet | tools/modem-sim (upstream ce4a40c): `bb10-sim-status.sh` reads BB10's radio status objects (SIM, registration, signal, data), identifiers masked; `qmi-query channels` lists the state of BB10's QMUX channels read-only; `qmi-query query` sends six fixed status questions on a QMUX channel (a write; only with the maintainer's approval), against a simulated modem in its host test. Its host build was fixed by this fork's pull request 75 to upstream (merged on 2026-12-09); the directory is still missing from this fork's `main` | [upstream tree](https://github.com/meowingwhitey/bb2droid/tree/main/tools/modem-sim) |
+| Upstream, described on #42, not published | Kernel: a driver that adopts the ten QMUX channels as `/dev/smdcntl0` to `9` with a message allow-list in `write()`; the A2 BAM-DMUX taken over with `rmnet0` (`q20_modem=dataearly` takes over pipes 4 and 5 at boot); SIM file replies read in pieces (upstream patch 0121); no second DMUX OPEN and uplink frames padded to 4 bytes (0123); SMS and call control behind `q20_modem_allow=` (0124); call audio (0125 to 0128). Android: a QMI RIL (`rild`, `libril` and a vendor library), and before it a platform-signed NetworkAgent app. Data runs on upstream's phone; SMS, calls and call audio have not run | [#42](https://github.com/meowingwhitey/bb2droid/issues/42), [#40](https://github.com/meowingwhitey/bb2droid/issues/40) (comment of 2026-12-09) |
 | GPS branch (`hw/gps`) | tools/gnss-probe reads tools/modem-probe snapshots taken with BB10's location on and off to find the location channel; docs/hardware/gps.md is the GPS study. GPS needs the modem link this study describes | branch `hw/gps` |
 | Android device tree | No telephony: `Q20_WITH_TELEPHONY ?= false` in [lineage_classic.mk](../../devices/classic/android-11/device/lineage_classic.mk), `config_voice_capable=false`, `TARGET_NO_RADIOIMAGE`, `/dev/smd*` and `/dev/qmi*` kept closed in `ueventd.classic.rc`. The device manifest has `target-level="legacy"` | `devices/classic/android-11/device` |
 | LineageOS 18.1 tree | Radio HAL `android.hardware.radio` 1.0 to 1.5 (HIDL); the framework (`RIL.java`) asks for 1.5 and falls back down to 1.0. `hardware/ril` has `rild`, `libril` (serves `IRadio` 1.0/1.1 to the framework and loads a vendor library through `RIL_Init`) and `reference-ril` (AT commands over a serial port, Apache-2.0) | read in the tree |
 | RAM | SMEM `0x80000000`, 2 MiB; modem software `0x88400000`, 80 MiB; modem firmware `0x8D400000`, 6 MiB; modem file system cache (`efs`) `0x8FB00000`, 3 MiB; all below the kernel's `PHYS_OFFSET` of `0x90000000`, so Linux never allocates them | [docs/research/ram-map.md](../research/ram-map.md), [memory-map.csv](../../devices/classic/hardware/memory-map.csv) |
 | eMMC | `radio0` (modem firmware; two 127 MiB windows, inferred to be two images) and `cal_work0` (modem calibration, unique to the phone). Linux never writes either: the eMMC write fence refuses them | [docs/research/emmc.md](../research/emmc.md), [docs/emmc-install.md](../emmc-install.md) |
+
+## What is known on 2026-12-11
+
+**Does the modem keep running after the handoff?** On upstream's phone, yes. After the handoff
+the modem answered QMI (CTL, DMS, NAS, UIM, WDS), reported itself online and registered on LTE,
+and kept the packet data connection BB10 had made (WDS packet status `connected` on
+`DATA5_CNTL`); that connection later carried Android's traffic. The modem went into reset once,
+about 180 ms after the kernel sent a second DMUX OPEN on a channel BB10 had already opened; BB10
+started it normally at the next boot, and upstream patch 0123 removed the cause. On this fork's
+phone it has never been measured: `tools/modem-probe` has not been run after a handoff here, and
+the "keeps running" of [docs/status.md](../status.md) rests on the code and on upstream.
+
+**Which channels are open?** On upstream's phone, measured with `qmi-query channels` after the
+handoff: all ten QMUX control channels, `DATA5_CNTL` to `DATA9_CNTL` and `DATA12_CNTL` to
+`DATA16_CNTL`, open on both sides; mobile data on A2 BAM pipes 4 and 5, found where expected at
+the takeover. From static analysis only: the IPC router link (`IPCRTR`). On this fork's phone one
+channel is known open by use: `apr_audio_svc` to the audio DSP, which patch 0074 adopts and the
+speaker and microphone use. The rest is not measured here; `decode.py inventory` (step T1) gives
+the whole list.
+
+**Has a QMI status query been answered under Linux?** Yes, on upstream's phone (2026-12-10, test
+kernel, `qmi-query` from Android's root shell through `/dev/mem`): the CTL version list (24
+services, among them WDS, NAS, WMS, VOICE, UIM and WDA), the DMS operating mode, the NAS serving
+system and signal, the UIM card status, and WDS runtime settings (WDA data format: raw IP with the
+QoS header, no aggregation). No SMS was sent and no call placed. On this fork's phone, never:
+`qmi-query` is not in this fork yet.
+
+**The remote file system.** Nobody serves the modem's remote file system after the handoff
+(BB10's server stopped with QNX), and upstream's notes do not mention a server. The kernel's own
+MSM8960 code puts that service's shared buffer at `0x8FB00000`, 3 MiB (`msm_device_uio_rmtfs` in
+`devices-8960.c`, the `efs` block of the RAM map), served by a user-space daemon over QMI
+(service 0x0E) on the IPC router. Where BB10 keeps the modem's file system on the eMMC is not
+known; `cal_work0` is a QNX file system written tens of thousands of times per boot
+([emmc.md](../research/emmc.md)), which would fit (guess). Whether the modem asks for its file
+system after the handoff, and what it does when nobody answers, is not known; upstream's data
+ran without a server, in test runs of minutes as far as its notes say, not for days.
+
+## Plan for Android 11 (2026-12-11)
+
+### Choices
+
+**RIL: upstream's QMI RIL, ported.** Considered:
+
+| Option | Verdict |
+|---|---|
+| Upstream's QMI RIL (`rild`, `libril` and a vendor library written for the project), with its kernel transport | **Chosen.** Written for this phone's adopted channels, in service with data on upstream's phone, source under the project's licences, no blob, so AGENTS.md rule 13 does not come into play. Waiting for publication |
+| Another open RIL for QMI modems on Android 11 | None is usable: Replicant's QMI-RIL notes never became a RIL; `ril_ofono` (GPL-3.0) targets CyanogenMod 12.1 and needs oFono; no maintained Android RIL is built on libqmi; `reference-ril` speaks AT commands, which this modem does not offer. libqmi stays a reference for message layouts |
+| Qualcomm's RIL from an MSM8960 donor phone (an Android 4.x `qcril` with `qmuxd`, `netmgrd` and `rmt_storage`), fetched at build time and by the installer | **Not planned.** A binary cannot be held to a per-message allow-list (only a kernel filter could, and the RIL would fail on what it refuses); it expects Qualcomm's own SMD stack (`smd_pkt` over a set-up `smd.c`, which writes SMSM); `netmgrd` sets the data path up its own way, the kind of second OPEN that reset upstream's modem; `rmt_storage` writes the modem's file system partitions; it was built for other firmware and QMI versions and needs shims for Android 11's C library. If it were ever chosen, rule 13 applies: the installer fetches the same files from the same pinned source with the same sha256, installs and removes them, with a host test case |
+
+**Kernel: upstream's transport,** as new patches at the end of the series (after the last number
+on `origin/main` when the port starts: 0151 today, with 0152 taken by a charging fix not yet
+published), each behind a boot word that is off by default, in the test configuration first:
+
+- **K1, QMUX channel adoption:** the ten `DATAn_CNTL` channels as `/dev/smdcntl0` to `9`, adopted
+  the way patch 0074 adopts the audio channel (no `smd.c` set-up, no SMSM write, no SMEM
+  allocation), with the message allow-list in `write()`; SMS, call, SIM PIN and profile writes
+  refused unless `q20_modem_allow=` names them.
+- **K2, data plane:** the A2 BAM-DMUX taken over as BB10 left it (pipes 4 and 5), `rmnet0` in raw
+  IP with the QoS header (what the WDA data format says), no OPEN sent by Linux, uplink frames
+  padded to 4 bytes; the takeover early in boot (`dataearly`), so that the A2 stops writing into
+  RAM QNX used before Linux reuses it.
+- **K3, IPC router adoption on `IPCRTR`:** needed for the remote file system server and later for
+  GPS (QMI LOC), not for data. Its first message to the modem (HELLO) may make the modem forget
+  the servers BB10 announced, BB10's file system server among them; it is designed only after T1
+  shows whether the modem uses that link after the handoff.
+- **Kept off,** with their `check-image.py` and `check-android-config.py` rules unchanged:
+  subsystem restart, the modem loader (PIL), `MSM_MODEM_8960`, `/dev/reset_modem` (patch 0096),
+  the `msm_smd` device. A new rule may only add checks.
+
+**Remote file system in RAM (R1):** a user-space server for QMI RMTFS on K3, using the
+`0x8FB00000` buffer as the modem expects. Reads come from a RAM copy, writes are acknowledged and
+kept in RAM, and nothing is ever written to the eMMC: the server opens no block device for
+writing, and the write fence refuses every sector below `user0` anyway. linux-msm's `rmtfs`
+(BSD-3-Clause) has this mode (`-r`: files read into a shadow buffer, writes kept there); it speaks
+QRTR, so it needs a port to the 3.4 kernel's IPC router sockets, or a server is written for the
+project. What the RAM copy starts from (BB10's backing files, read-only, or nothing) depends on
+what the modem asks for, which T1 shows. R1 is not needed for the first data test (upstream's
+data ran without one); it is needed before data is on by default.
+
+**Calibration check (C):** issue #42 asks for the calibration partitions to be byte-identical
+before and after. BB10 itself writes `cal_work0` all the time, so the comparison is made within
+one Linux run: a read-only script hashes every sector below `user0` (the RIM partition table,
+`nvram0`, `cal_work0`, the unnamed per-phone region, `dmi0`, `os0`, `os1`, `radio0`; about
+1.4 GiB) from the whole-disk node `mmcblk0`, before the RIL starts and again before the phone
+goes back to BB10. The hashes stay in RAM on the phone; the script prints `same`, or the names of
+the ranges that changed, never a hash (a hash of per-phone data identifies the phone). The boot
+areas are permanently write-protected and are not part of the user area.
+
+### Steps
+
+Each step is its own change and pull request. "Writes to the modem" means anything sent on a
+modem channel or written to memory the modem shares; every such step needs the maintainer's
+approval before it runs on the phone.
+
+| Step | What | Needs from the phone | Writes to the modem; risk to its storage and calibration | Effort (guess) |
+|---|---|---|---|---|
+| T0 | Bring upstream's tools/modem-sim into this fork as it is, with its host test in CI; ask upstream for the modem series and the RIL, or wait for them | nothing | none | hours |
+| T1 | Read-only baseline: `bb10-sim-status.sh` (SIM present and ready, registration, data connected); three `modem-probe --headers` snapshots on BB10, one after airplane mode on and off; the handoff to the test kernel with `q20init.halt` and the eMMC registered read-only (`q20_emmc=on`); `modem-probe --headers` at 10 s, 300 s and 1800 s, `qmi-query channels`, `compare` and `inventory`; a dry run of check C | SIM in, BB10 root over SSH, the test kernel, USB serial, about 45 minutes | none: reads only. The `--locks` read of the SFPB has the caveat the probe's README gives | one phone run |
+| T2 | `qmi-query query`, six fixed status questions on `DATA5_CNTL`: this fork's phone, SIM and kernel answer as upstream's did | as T1 | yes: QMUX on one channel, only CTL client allocation and release and five status questions; nothing persists. A malformed frame could upset the modem until the next BB10 start | one phone run |
+| T3 | Kernel K1 and K2 ported from upstream, test configuration, off by default | nothing (build and host tests) | none until booted with the boot words | days after publication |
+| T4 | Android: the RIL in the device tree, `Q20_WITH_TELEPHONY=true` in a dev build, LineageOS's `apns-conf.xml`, `ueventd` and SELinux entries for `/dev/smdcntl*`, mobile data off by default, `config_voice_capable` still false | nothing | none | one to two weeks |
+| T5 | Data on the phone: signal bars, a data connection, ping, DNS, a web page; data off and on; across standby; 30 minutes; check C at the start and at the end | SIM with a data plan (traffic is charged), approval | yes: QMUX through the allow-list, the A2 BAM pipes and their power vote. No message that persists; RMTFS unanswered, as today | two or three phone runs |
+| T6 | K3 and R1: IPC router adoption and the RMTFS server in RAM, after T1's evidence | as T5 | yes: IPC router control messages and RMTFS answers; writes kept in RAM only; check C must stay `same` | two to four weeks |
+| T7 | SMS: receive first (someone sends one to the phone), then one sent to a number the owner of the SIM chooses; messages delivered to Android and never stored in the modem or on the SIM | as T5, a second phone, approval for each message sent | yes: WMS through the allow-list, with `q20_modem_allow=` naming SMS | one to two weeks after T5 |
+| T8 | Calls: voice signalling and call audio (upstream 0124 to 0128, and the earpiece path of #40); the SAR back-off driven from the proximity sensor before any call at the ear; one call to and one from a number the owner chooses | as T7, approval for each call | yes: VOICE through the allow-list, and the SAR state (not persistent) | weeks |
+| T9 | Release: telephony in the standard flavour only after T5 has been stable for days, T6 is in, and check C has stayed `same` | | | |
+
+GPS comes after T6, on the same IPC router link ([gps.md](gps.md)). Emergency calls stay out of
+every step: no emergency number is ever dialled for a test, and the documentation keeps saying
+that Android on this phone cannot make emergency calls until a verification plan that dials none
+has been written and passed.
+
+### Identifiers that must never be logged or committed
+
+None of these may appear in a commit, an issue, a pull request, a log kept in a file, or a message
+between developers: the IMEI and IMEISV, the MEID or ESN, the BlackBerry PIN and serial numbers;
+the IMSI, the ICCID and the SIM's phone number (MSISDN); the operator name, MCC and MNC as the
+modem or the SIM report them; cell identities, area codes, physical cell IDs and channel numbers;
+the IP addresses, gateway and DNS servers the operator assigns, the APN name and its credentials;
+SMS content and the sender, recipient and service centre numbers; called and calling numbers;
+hashes of per-phone eMMC ranges. Where they can leak: QMI answers (DMS, UIM, NAS, WDS, WMS,
+VOICE), the kernel driver's log (it prints service, message number and length only), Android's
+radio log (`logcat -b radio`), `dumpsys telephony`, bug reports, and screenshots of Settings. The
+probes print words and small numbers only; every step's report is read for these values before
+it is shared.
+
+### What this plan needs decided
+
+- Who asks upstream for the modem series and the RIL (a comment on #42), or how long to wait for
+  them before the transport is written here.
+- That the test phone has a SIM, and whether its plan may be used for data (T5) and for one SMS
+  and one call (T7, T8).
+- Approval for T2, and later for each of T5 to T8, before it runs.
 
 ## The questions
 
@@ -199,22 +344,11 @@ location service directly.
 
 ## Recommended path
 
-Each step its own change, behind a switch that is off by default, in the test configuration
-first. Effort is part-time and a guess.
-
-| Step | What | Writes to the modem? | Effort | Blocked on |
-|---|---|---|---|---|
-| 0 | Read-only evidence: modem-probe with `--headers` and `inventory` (this branch), upstream's `bb10-sim-status.sh` and `qmi-query channels`, the GNSS probe | no | 1 to 3 phone runs | a test run; a SIM for the status objects |
-| 1 | Upstream's `qmi-query query` with a SIM: does the modem answer a new client on a port whose owner vanished, and which services does it offer | yes, six fixed status questions | 1 phone run | the maintainer's approval, a SIM |
-| 2 | Kernel: adopt the QMUX channels (and later the IPC router link) as patch 0074 adopts the audio channel, and give user space a device per channel; the message allow-list enforced in the kernel | yes, QMUX on those channels only | 2 to 4 weeks | step 1 |
-| 3 | RIL skeleton (option A): radio state, SIM status, registration, signal strength, operator; Android built with `Q20_WITH_TELEPHONY=true` in a dev image | queries and indication registrations | 3 to 6 weeks | step 2 |
-| 4 | SMS receive and send (QMI WMS), messages delivered to Android without storing them in the modem or on the SIM | yes | 2 to 4 weeks | step 3 |
-| 5 | Mobile data: BAM-DMUX adoption, rmnet, WDS start and stop, Android data glue | yes, and the A2 BAM and the SMSM power bit | 1 to 3 months | step 3, a design for the A2 takeover, the SAR decision |
-| 6 | Voice signalling (QMI VOICE: dial, answer, hang up, call states) | yes | 3 to 6 weeks | step 3 |
-| 7 | Call audio | yes | unknown | the voice audio path (refused today by the audio transport and by `SND_SOC_VOICE` being off), the speaker and microphone work of #40 and #41 |
-| 8 | Emergency calls, only after 6 and 7, with a verification plan that dials no emergency number | yes | unknown | 6, 7 |
-
-GPS (item 9) can start after step 2, on the IPC router part.
+Replaced on 2026-12-11 by the [plan](#plan-for-android-11-2026-12-11) above. The steps this
+study first proposed (status, SMS, data, voice, in that order, with the transport and the RIL
+written here) were overtaken by upstream's work: upstream did data first, and the plan ports its
+kernel transport and its RIL instead of writing them again. What the study says about the
+risks of each part still holds.
 
 ## Risks
 
@@ -229,7 +363,8 @@ GPS (item 9) can start after step 2, on the IPC router part.
   Linux.
 - **Memory.** The A2 BAM may write into RAM that QNX used and Linux now owns (question 4).
 - **Emergency calls** cannot be relied on at any intermediate step.
-- **One phone, no SIM.** Everything beyond step 0 needs a SIM card in the test phone.
+- **One phone, one SIM.** Everything beyond step T1 of the plan needs a SIM card in the test
+  phone, and data, SMS and calls are charged to its plan.
 - **Identifiers.** The modem holds the IMEI and the SIM holds the IMSI, ICCID and phone number;
   QMI answers and indications carry them and the cell identity. Every tool prints framing and
   state words only, and no such value goes into a file, a log or the repository.
@@ -403,3 +538,9 @@ identifiers by construction, but read them first.
   earlier open RIL work on Qualcomm modems (options B and C).
 - The GPS study and GNSS probe on the `hw/gps` branch of this fork, for the location side of the
   shared modem link.
+- meowingwhitey and the bb2droid authors, for the phone results on
+  [#42](https://github.com/meowingwhitey/bb2droid/issues/42) and
+  [#40](https://github.com/meowingwhitey/bb2droid/issues/40) that the plan builds on: QMI answered
+  after the handoff, the QMUX channel driver, the A2 BAM-DMUX takeover and the QMI RIL.
+- linux-msm's [rmtfs](https://github.com/linux-msm/rmtfs) (BSD-3-Clause): the remote file system
+  server whose read-only mode keeps the modem's writes in RAM, the model for step R1.
