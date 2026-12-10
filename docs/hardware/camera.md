@@ -359,6 +359,15 @@ and the stack registered the sensor:
 - the camera server's `video100`;
 - the gesture subdevice `v4l-subdev0`.
 
+**Without `q20_cam=stack` (2026-12-10).** The refusal of patch 0130 had a second victim. The
+gesture subdevice registers from a plain initcall, in every kernel that builds the camera core,
+and ignored the refusal: on the first boot after `q20_cam=stack` left the development boot
+configurations the test kernel read through a NULL pointer 0.29 s into the boot
+(`msm_gesture_init_module+0x100`, address 0x1f4) and init died. Patch 0149 makes the initcall
+take the refusal and free its subdevice. It is the only unconditional initcall of the camera
+core that does work: the others register drivers, and the board's own are behind `q20_cam=`.
+`kernel/msm8960/gesture-initcall-test.py` runs that initcall from a built kernel on the host.
+
 The framework registers the sensor only after its power-up and ID read (0x300A = 0x8830) succeed.
 `/proc/q20_cam` showed afterwards no camera held, everything as BB10 leaves it, and no flag. M2 is
 next.

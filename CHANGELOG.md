@@ -201,8 +201,10 @@ are in UTC.
 - Fork: the development boot configurations no longer carry `q20_cam=stack`. The unfinished
   camera stack took 64 MiB for a heap nothing used and registered a camera server whose probe
   failed, and a query of its media device then panicked the kernel. The kernel code is unchanged
-  and still starts with that word; without a `q20_cam=` word no camera code runs. The torch
-  (`q20_torch=on`) and the torch-only camera HAL are not affected.
+  and still starts with that word. "Without a `q20_cam=` word no camera code runs" was wrong: the
+  camera core's gesture initcall runs in every test kernel, and without the camera server it
+  panicked 0.29 s into the boot (see "Fixed", kernel 0149). The torch (`q20_torch=on`) and the
+  torch-only camera HAL are not affected.
 - Fork, kernel 0131: WFI after the SPM check (`CONFIG_Q20_IDLE`, patch 0092) is built in the release
   kernel too, and `q20_idle=wfi` is on the release command lines (`default.json`,
   `default-emmc.json`) and the development eMMC one. Tried live on a phone: the cores idle in WFI
@@ -261,6 +263,16 @@ are in UTC.
 
 ### Fixed
 
+- Fork, kernel 0149: the test kernel panicked 0.29 s into every boot whose command line had no
+  `q20_cam=stack` (a phone on 2026-12-10, the first boot after that word left the development
+  configurations). The camera core's gesture subdevice registers from a plain initcall; since
+  0130 the camera server refuses it while it has no device, and the initcall then read through a
+  NULL pointer (`msm_gesture_init_module+0x100`, address 0x1f4, "Attempted to kill init"). The
+  initcall now takes the refusal, frees its subdevice and returns 0. The release kernel does not
+  build the camera core and is unchanged. `kernel/msm8960/gesture-initcall-test.py` runs the
+  initcall's machine code from a built test kernel under the Unicorn emulator, with no camera
+  server: the kernel before the patch fails it at the same instruction as the phone, the one
+  after passes. Not booted on a phone yet.
 - Fork, Android 11: SystemUI stopped whenever a Quick Settings tile opened an activity; the
   assist manager is now created on the main thread
   (`android/patches/frameworks_base-q20-assist-manager-on-the-main-thread.patch`).

@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 22:50:48 +0100
+Subject: [PATCH 149/149] media: msm: gesture: no NULL dereference without the
+ camera server
+
+The camera core's gesture subdevice registers itself from a plain
+initcall (module_init in msm_gesture.c), so it runs in every kernel
+that builds the core.  Since patch 0130 msm_cam_register_subdev_node()
+refuses a subdevice while the camera server has no device, and the Q20
+registers the server only with q20_cam=stack.
+msm_gesture_node_register() ignored the result and read
+gesture_subdev->devnode->num, with devnode still NULL.
+
+On a phone: a BlackBerry Classic booted on 2026-12-10 with the test
+kernel and a command line without q20_cam= died 0.29 s into the boot:
+
+  msm_cam_register_subdev_node: no camera server yet, gesture not registered
+  Unable to handle kernel NULL pointer dereference at virtual address 000001f4
+  PC is at msm_gesture_init_module+0x100/0x11c
+  Kernel panic - not syncing: Attempted to kill init!
+
+Every boot with q20_cam=stack before it had the server by then, so
+this path had never run.
+
+- msm_gesture_node_register() keeps the result.  On an error, or with
+  no device node, it logs one line and returns 0: no gesture device is
+  not a failed boot.  The subdevice is freed when it never reached the
+  server's V4L2 device (sd->v4l2_dev is NULL: the refusal above, or a
+  failed v4l2_device_register_subdev(), which resets that field).  With
+  the subdevice on the V4L2 device but no device node it is left alone.
+  The control state is set before the registration, so both ways out
+  leave it initialised.
+- msm_cam_register_subdev_node() clears its gesture pointer when such a
+  subdevice did not reach the V4L2 device, so nothing points at what
+  the caller frees.
+
+The other callers that read devnode->num without a check (csid,
+csiphy, ispif, vfe32, vpe, cpp, the interrupt router) are probes of
+platform devices that the board registers only with the server; they
+are left as they are.  The other initcalls of the camera core only
+register drivers, and the board's own are behind q20_cam=.  The
+gesture one is the only unconditional initcall that does work.
+
+Checked on the host with the built kernel's own machine code under an
+emulator, .bss zero as on that boot (gesture-initcall-test.py of the
+bb2droid repository): the kernel before this patch reads 0x000001f4 at
+msm_gesture_init_module+0x100, as the phone did; with it the initcall
+returns 0, frees the subdevice once and leaves no pointer to it.  Not
+booted on a phone yet.  q20_android_defconfig does not build the camera
+core and its image is unchanged.
+---
+ drivers/media/video/msm/msm_gesture.c         | 34 +++++++++++++++----
+ .../media/video/msm/server/msm_cam_server.c   |  6 ++++
+ 2 files changed, 33 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/media/video/msm/msm_gesture.c b/drivers/media/video/msm/msm_gesture.c
+index 90523f7b..752db488 100644
+--- a/drivers/media/video/msm/msm_gesture.c
++++ b/drivers/media/video/msm/msm_gesture.c
+@@ -466,6 +466,7 @@ static int msm_gesture_node_register(void)
+ 	struct v4l2_subdev *gesture_subdev =
+ 		kzalloc(sizeof(struct v4l2_subdev), GFP_KERNEL);
+ 	struct msm_cam_subdev_info sd_info;
++	int rc;
+ 
+ 	D("%s\n", __func__);
+ 	if (!gesture_subdev) {
+@@ -487,17 +488,36 @@ static int msm_gesture_node_register(void)
+ 	/* events */
+ 	gesture_subdev->flags |= V4L2_SUBDEV_FL_HAS_EVENTS;
+ 
+-	sd_info.sdev_type = GESTURE_DEV;
+-	sd_info.sd_index = 0;
+-	sd_info.irq_num = 0;
+-	msm_cam_register_subdev_node(gesture_subdev, &sd_info);
+-
+-	gesture_subdev->entity.revision = gesture_subdev->devnode->num;
+-
+ 	atomic_set(&p_gesture_ctrl->active, 0);
+ 	p_gesture_ctrl->queue_id = -1;
+ 	p_gesture_ctrl->event.evt_data = NULL;
+ 	p_gesture_ctrl->event.evt_len = 0;
++
++	sd_info.sdev_type = GESTURE_DEV;
++	sd_info.sd_index = 0;
++	sd_info.irq_num = 0;
++	rc = msm_cam_register_subdev_node(gesture_subdev, &sd_info);
++	if (rc < 0 || !gesture_subdev->devnode) {
++		/*
++		 * No camera server (the Q20 registers its device only with
++		 * q20_cam=stack) or no device node: there is no gesture
++		 * device, and the boot goes on.  This is a plain initcall, so
++		 * it runs in every kernel that builds the camera core; the
++		 * other callers of msm_cam_register_subdev_node() are probes
++		 * of devices that exist only with the server.
++		 */
++		pr_info("%s: no gesture device (%d)\n", __func__, rc);
++		if (!gesture_subdev->v4l2_dev) {
++			/*
++			 * It never reached the server's V4L2 device, and the
++			 * server keeps no pointer to it then.
++			 */
++			media_entity_cleanup(&gesture_subdev->entity);
++			kfree(gesture_subdev);
++		}
++		return 0;
++	}
++	gesture_subdev->entity.revision = gesture_subdev->devnode->num;
+ 	return 0;
+ }
+ 
+diff --git a/drivers/media/video/msm/server/msm_cam_server.c b/drivers/media/video/msm/server/msm_cam_server.c
+index 03000770..81a58d5f 100644
+--- a/drivers/media/video/msm/server/msm_cam_server.c
++++ b/drivers/media/video/msm/server/msm_cam_server.c
+@@ -2446,6 +2446,12 @@ int msm_cam_register_subdev_node(struct v4l2_subdev *sd,
+ 		return err;
+ 
+ 	err = msm_cam_server_register_subdev(&g_server_dev.v4l2_dev, sd);
++	/*
++	 * A gesture subdevice that did not reach the V4L2 device is freed by
++	 * its caller (msm_gesture_node_register()): keep no pointer to it.
++	 */
++	if (err < 0 && sdev_type == GESTURE_DEV && !sd->v4l2_dev)
++		g_server_dev.gesture_device = NULL;
+ 	return err;
+ }
+ 
+-- 
+2.56.1
+
