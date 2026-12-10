@@ -30,7 +30,7 @@
 # GPU driver), not inside the device tree, which the script deletes and copies again on every run. A copy left there
 # from an earlier donor build cannot reach a torch or none image: only this file names it.
 
-# The standard flavour carries no file it may not pass on (flavours.json fixes Q20_CAMERA_HAL=none for it and lists
+# The standard flavour carries no file it may not pass on (flavours.json fixes Q20_CAMERA_HAL=torch for it and lists
 # the donor files as forbidden; this is the same refusal inside the build, as for Q20_FIRMWARE_IN_IMAGE).
 ifeq ($(BB2DROID_FLAVOUR),standard)
 $(error Q20: the standard flavour carries no donor camera files (Q20_CAMERA_HAL=donor))

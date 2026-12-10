@@ -205,15 +205,11 @@ ifeq ($(Q20_WITH_SENSORS),true)
 DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/manifest_sensors.xml
 TARGET_VENDOR_PROP += $(DEVICE_PATH)/sensors.prop
 endif
-# The torch-only camera HAL (Q20_CAMERA_HAL in device.mk, "Camera"; the same default, computed from
-# the flavour): the camera provider's fragment (ICameraProvider 2.4 legacy/0), ro.hardware.camera=q20
+# The torch-only camera HAL (Q20_CAMERA_HAL in device.mk, "Camera"; the same default, torch for both
+# flavours): the camera provider's fragment (ICameraProvider 2.4 legacy/0), ro.hardware.camera=q20
 # (camera/camera.prop → /vendor/build.prop) and the policy of camera/sepolicy/ (the "SELinux"
 # section below adds it). A build with none changes neither.
-ifeq ($(BB2DROID_FLAVOUR),dev)
 Q20_CAMERA_HAL ?= torch
-else
-Q20_CAMERA_HAL ?= none
-endif
 ifeq ($(Q20_CAMERA_HAL),torch)
 DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/manifest_camera.xml
 TARGET_VENDOR_PROP += $(DEVICE_PATH)/camera/camera.prop

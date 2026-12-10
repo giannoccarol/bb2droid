@@ -9,7 +9,7 @@
       "release_kernel": true,
       "build_record": "required",
       "fixed_switches": {
-        "Q20_CAMERA_HAL": "none",
+        "Q20_CAMERA_HAL": "torch",
         "Q20_FIRMWARE_IN_IMAGE": "false"
       },
       "image_properties": {

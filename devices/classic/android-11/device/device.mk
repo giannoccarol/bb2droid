@@ -485,10 +485,11 @@ PRODUCT_COPY_FILES += \
 #           Feature  camera/q20-camera-flash.xml: android.hardware.camera.flash alone, which the tile
 #                    needs; no android.hardware.camera, since nothing takes pictures
 #         Without the node (another kernel, q20_torch=off) the HAL offers no camera and the tile stays
-#         unavailable. Camera apps see a camera that does not open. Default of the dev flavour, whose
-#         boot configuration carries q20_torch=on. Host test: camera/hosttest/.
+#         unavailable. Camera apps see a camera that does not open. Default of both flavours since the
+#         release kernel has the torch (kernel patch 0150) and the four boot configurations carry
+#         q20_torch=on; the standard flavour fixes it (flavours.json). Host test: camera/hosttest/.
 # none  : no camera HAL, no provider, no camera feature (the camera service runs with no camera).
-#         Default of the standard flavour, which fixes it: the release kernel has no torch.
+#         For a dev build for a kernel without the torch: export Q20_CAMERA_HAL=none.
 # donor : dev flavour only, never a default. Qualcomm's HAL1 with the mm-camera daemon, 3A, JPEG and tuning
 #         libraries of the Motorola Moto X 2013 (Android 5.1), fetched at build time and never in this repository
 #         or in a published image: camera/donor/ (README.md there; donor.mk has the chain, fetch-donor.sh the files
@@ -496,11 +497,7 @@ PRODUCT_COPY_FILES += \
 #         (q20_cam=stack, kernel patches 0132-0139) and the ION gralloc (androidboot.q20.gfx=adreno or sw-ion). The
 #         torch keeps working: the wrapper camera.msm8960 drives the same node as camera.q20.
 # BoardConfig.mk computes the same default (product and board configuration must agree).
-ifeq ($(BB2DROID_FLAVOUR),dev)
 Q20_CAMERA_HAL ?= torch
-else
-Q20_CAMERA_HAL ?= none
-endif
 ifeq ($(filter torch none donor,$(Q20_CAMERA_HAL)),)
 $(error Q20: Q20_CAMERA_HAL must be torch, none or donor, not '$(Q20_CAMERA_HAL)')
 endif

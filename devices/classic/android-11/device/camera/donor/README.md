@@ -7,7 +7,7 @@ A dev-flavour-only camera for the rear OV8835. It runs Qualcomm's HAL1 with the 
 and tuning libraries of the Motorola Moto X 2013 (MSM8960DT, Android 5.1). Its kernel camera ABI is the one the
 test kernel's camera stack speaks (kernel patches 0132-0139). The Motorola files are **never in this repository**
 or in an image the project publishes: `fetch-donor.sh` downloads them at build time from a pinned commit and
-checks each one. The standard flavour refuses `donor` (`flavours.json` fixes `Q20_CAMERA_HAL=none`, `donor.mk`
+checks each one. The standard flavour refuses `donor` (`flavours.json` fixes `Q20_CAMERA_HAL=torch`, `donor.mk`
 stops the build, and the donor files are in its `forbidden_files` and in `not_for_publication`).
 
 State on 2026-12-09: written and checked on the computer only (host test, compile checks against the LineageOS

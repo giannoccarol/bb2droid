@@ -140,12 +140,12 @@ def kernel(folder, devmem=True, state=None, sha256=None, defconfig='q20_android_
         'CONFIG_Q20_IDLE=y',
         # sound (q20_audio=, q20_audio_amp=): both Android configurations since kernel patch 0148
         'CONFIG_Q20_AUDIO_PROBE=y', 'CONFIG_Q20_AUDIO_PLAY=y',
-        # the other test aids development JSONs switch on (q20_torch=, q20_charge=), and the camera options a q20_cam=
-        # word would need
-        'CONFIG_Q20_TORCH=y' if devmem else '# CONFIG_Q20_TORCH is not set',
+        # the torch and the charge supervisor (q20_torch=, q20_charge=): both Android configurations since kernel patches
+        # 0150 and 0151
+        'CONFIG_Q20_TORCH=y', 'CONFIG_Q20_CHARGE=y',
+        # the camera options a q20_cam= word would need
         'CONFIG_Q20_CAMERA_POWER=y' if devmem else '# CONFIG_Q20_CAMERA_POWER is not set',
         'CONFIG_Q20_CAMERA_STACK=y' if devmem else '# CONFIG_Q20_CAMERA_STACK is not set',
-        'CONFIG_Q20_CHARGE=y' if devmem else '# CONFIG_Q20_CHARGE is not set',
         # the GPU microcode both Android configurations build in
         'CONFIG_EXTRA_FIRMWARE="%s"' % firmware, '']).encode())
     return folder
