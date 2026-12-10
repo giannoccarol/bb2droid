@@ -439,6 +439,7 @@ SWITCH_OPTIONS = {
     'q20_cam': (('Q20_CAMERA_POWER',), ('off',)),
     'q20_cpufreq': (('Q20_CPUFREQ_MUX',), ('off',)),
     'q20_screenoff': (('Q20_SCREENOFF',), ('off',)),
+    'q20_charge': (('Q20_CHARGE',), ('off',)),
     'kgsl.perprocess': (('KGSL_PER_PROCESS_PAGE_TABLE',), ('0',)),
 }
 # Switches named by a prefix (module parameters): prefix -> options.
@@ -679,6 +680,18 @@ def check(blob, opt):
             warns.append('q20_chg=%s: writes charger registers (0x204 bit 1%s). Use it only after the read-only values have been checked on the device'
                          % (_chg[-1], {'stock': ', 0x205, 0x220',
                                        'limit': ', 0x205 and 0x220 at or below what BB10 left'}.get(_chg[-1], '')))
+    # q20_charge=on (fork patch 0144, upstream's 0107): the supervisor needs the charger status bits and the battery
+    # temperature, and is the only charge controller.
+    _chgon = [w.split('=', 1)[1] for w in words if w.startswith('q20_charge=')]
+    if _chgon and _chgon[-1] not in ('on', 'off'):
+        errs.append('q20_charge must be on or off: q20_charge=%s' % _chgon[-1])
+    elif _chgon and _chgon[-1] == 'on':
+        if not _batt or _batt[-1][0] != 'on' or 'rt' not in _batt[-1] or 'adc' not in _batt[-1]:
+            errs.append('q20_charge=on needs q20_batt=on,rt,adc (the charger status bits and the battery temperature)')
+        elif _chg and _chg[-1] != 'leave':
+            errs.append('q20_charge=on needs q20_chg=leave (one charge controller), not q20_chg=%s' % _chg[-1])
+        else:
+            warns.append("q20_charge=on: writes PMIC 0x216 bit 7, 0x213 and 0x205 (BB10's start and stop of a charge, its 425/1075 mA). Watch the first charge")
     if opt.get('kernel_cfg') is not None:
         e, w = switch_option_check(words, opt['kernel_cfg'])
         errs.extend(e)
@@ -1379,6 +1392,15 @@ def cmd_selftest(_args):
     ok(errs_of(b, 'q20_cpufreq=on q20_screenoff=on', kernel_cfg=kc('Q20_CPUFREQ_MUX', 'Q20_SCREENOFF')) == [] and
        errs_of(b, 'q20_cpufreq=off q20_screenoff=off', kernel_cfg=kc()) == [],
        'q20_cpufreq=on and q20_screenoff=on with the options, off without them')
+    e = errs_of(b, 'q20_batt=on,rt,adc q20_charge=on', kernel_cfg=kc('Q20_BATT'))
+    ok(len(e) == 1 and 'CONFIG_Q20_CHARGE' in e[0], 'q20_charge=on without its option: %r' % (e,))
+    ok(errs_of(b, 'q20_batt=on,rt,adc q20_charge=on', kernel_cfg=kc('Q20_BATT', 'Q20_CHARGE')) == [] and
+       errs_of(b, 'q20_charge=off', kernel_cfg=kc()) == [],
+       'q20_charge=on with the option, off without it')
+    ok(errs_of(b, 'q20_batt=on,rt q20_charge=on') and errs_of(b, 'q20_batt=on,adc q20_charge=on')
+       and errs_of(b, 'q20_batt=on,rt,adc q20_chg=stock q20_charge=on') and errs_of(b, 'q20_charge=yes')
+       and errs_of(b, 'q20_batt=on,rt,adc q20_chg=leave q20_charge=on') == [],
+       'q20_charge=on without rt or adc, with q20_chg=stock, a bad value; with q20_chg=leave')
     ok(errs_of(b, 'board_q20_display.flip=4', kernel_cfg=kc()) and errs_of(b, 'kgsl.mmutype=gpummu', kernel_cfg=kc()),
        'module parameters without their driver')
     ok(errs_of(b, 'androidboot.q20.data=ram', kernel_cfg=kc()) and errs_of(b, 'androidboot.q20.data=sd', kernel_cfg=kc()) == [],

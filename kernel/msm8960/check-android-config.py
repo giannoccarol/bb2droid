@@ -286,9 +286,10 @@ TEST_AIDS = [
     ('Q20_CAMERA_PROBE', 'n', 'y', 'read-only report of the camera and flash pins, clocks, RPM words and PMIC rails BB10 left '
                                    '(q20_camera=state, board-q20-camera.c); /proc/q20_camera'),
 
-    ('Q20_TORCH', 'n', 'y', 'the torch (q20_torch=, board-q20-torch.c, patches 0118-0120): with q20_torch=on, LED class device "torch" for the '
-                            'MAX77387 at 0x4A on GSBI8, written with BB10\'s values only (101.6 mA) plus its one-shot torch timer (0x0E = 0x7C, 22.5 s, '
-                            're-triggered every 10 s after STATUS2 DONE while lit); LVS4 read over SSBI. The re-trigger of patch 0120 is not run on a phone yet'),
+    ('Q20_TORCH', 'n', 'y', 'the torch (q20_torch=, board-q20-torch.c, patches 0118-0120, 0143): with q20_torch=on, LED class device "torch" for the '
+                            'MAX77387 at 0x4A on GSBI8, written with BB10\'s values only (101.6 mA; 0x0E = 0x80, no chip timer), off by the software '
+                            'limit, the checks, suspend, reboot and power off; LVS4 read over SSBI and switched off at a panic. Patch 0143 is not run '
+                            'on this fork\'s phone yet'),
     ('Q20_GSBI8_I2C', 'n', 'y', 'the GSBI8 I2C bus (board-q20-gsbi8.c, patch 0117), selected by Q20_TORCH: registered only for the torch, after its '
                                 'pins, clock and GSBI8_CTRL were found as BB10 left them. The NFC controller on that bus gets no driver'),
     ('Q20_CAMERA_POWER', 'n', 'y', 'the camera power and sensor ID probe (q20_cam=, board-q20-campower.c, patch 0121): with q20_cam=on, GSBI4 as I2C '
@@ -307,6 +308,10 @@ TEST_AIDS = [
     ('Q20_SCREENOFF', 'n', 'y', 'slower polls while the backlight is at 0 (q20_screenoff=, board-q20-screenoff.c, patch 0124): keypad 40 ms with '
                                 'the matrix every 200 ms, no display refresh frame, holster 500 ms, USB watch and TSENS 10 s, gauge 60 s; '
                                 'the watchdog pets unchanged. Not run on a phone yet'),
+    ('Q20_CHARGE', 'n', 'y', 'the charge supervisor (q20_charge=, end of board-q20-batt.c, patches 0144-0146, upstream\'s 0107, 0109, 0110): '
+                             'with q20_charge=on, starts and stops a charge as BB10 does (PMIC 0x205 IBAT_MAX 425/1075 mA, 0x213 4340/4280 mV, '
+                             '0x216 bit 7 only), BB10\'s 6-53 C rows, software end of charge, 480 min timeout, off until reboot on any error. '
+                             'Not run on this fork\'s phone yet'),
     ('BCMDHD_FW_PATH', '"/mnt/vendor/q20-firmware/bcmdhd_sta.bin"', '"/vendor/etc/wifi/bcmdhd_sta.bin"',
      'default Wi-Fi firmware path, the same as WIFI_DRIVER_FW_PATH_STA in the device tree: the tmpfs that '
      '"q20-boot.sh firmware-import" fills with the checked files from the card. The test configuration keeps the '
