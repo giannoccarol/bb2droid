@@ -193,9 +193,11 @@ are in UTC.
   default of both flavours (`Q20_AUDIO_HAL=stub` still builds the silent one).
   `check-image.py` and `check-android-config.py` apply every sound rule to both Android
   profiles: no voice path, no DSP loader, no ADSP RPC, the reviewed PMIC, FIFO, IPC, SLIMbus and
-  amplifier writes. The `standard` flavour's kernel rule that refused `CONFIG_Q20_AUDIO_PROBE`
-  as a test aid is gone. The release kernel and a `standard` image have not been booted on a
-  phone.
+  amplifier writes. One release rule is removed: `flavours.json` no longer makes the `standard`
+  flavour refuse a kernel with `CONFIG_Q20_AUDIO_PROBE` ("codec probe over SLIMbus, a test aid").
+  The sound card needs that option (`CONFIG_Q20_AUDIO_PLAY` depends on it), so it cannot stay off
+  in a kernel that has sound; no other rule of the flavour changes. The release kernel and a
+  `standard` image have not been booted on a phone.
 - Fork: the development boot configurations no longer carry `q20_cam=stack`. The unfinished
   camera stack took 64 MiB for a heap nothing used and registered a camera server whose probe
   failed, and a query of its media device then panicked the kernel. The kernel code is unchanged
