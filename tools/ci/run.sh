@@ -100,6 +100,7 @@ host-tests)
     step "patch-crumb-addr.py selftest" python3 kernel/msm8960/patch-crumb-addr.py selftest
     step "tz-proto-test.py" python3 kernel/msm8960/tz-proto-test.py
     step "chg-policy-test.py" python3 kernel/msm8960/chg-policy-test.py
+    step "charge-rest-test.py" python3 kernel/msm8960/charge-rest-test.py
     step "tsens-cal-test.py" python3 kernel/msm8960/tsens-cal-test.py
     step "make-payload.py selftest" python3 bb10/payload/make-payload.py --selftest
     step "pack-bundle.py selftest" python3 bb10/loader/pack-bundle.py selftest

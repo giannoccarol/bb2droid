@@ -335,6 +335,17 @@ are in UTC.
 
 ### Fixed
 
+- Fork, kernel 0152: the charge supervisor rests after an end of charge. On the phone on
+  2026-12-11 (test kernel, battery full, USB connected the whole time) that gave 1 start and 1 end
+  of charge in 1919 s, `rest_starts 0`, resting for 1878 s with the cell at 4286 mV, above VBATDET;
+  not tested: that taking the cable out and putting it back ends the rest.
+  Before, it had started a charge on a full battery about every 40 s, because its start
+  threshold (the cell below 4290 mV) is above the voltage a full cell rests at. The threshold now
+  counts once per source, as a stand-in for BB10's "a source appears". After a charge has ended
+  by itself a new one starts only on VBATDET_LOW, BB10's own trigger, no sooner than 30 minutes
+  later, or with the cell below 4220 mV, until USB is removed. The 30 minutes are the fork's own
+  guard. No new register write. `kernel/msm8960/charge-rest-test.py` checks the decision on the
+  host (53 items) and runs in CI; `/proc/q20_charge` shows the rest and counts `rest_starts`.
 - Fork, kernel 0149: the test kernel panicked 0.29 s into every boot whose command line had no
   `q20_cam=stack` (a phone on 2026-12-10, the first boot after that word left the development
   configurations). The camera core's gesture subdevice registers from a plain initcall; since

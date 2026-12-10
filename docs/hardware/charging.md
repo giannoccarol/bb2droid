@@ -18,12 +18,32 @@ Upstream issue: [#24](https://github.com/meowingwhitey/bb2droid/issues/24). Stat
 > - the ADC read the thermistor and the Classic's battery ID with nothing rejected; the heat
 >   protection stayed at normal.
 >
-> **Known, to fix next:** on a full battery it starts a charge about every 40 s. The software end
+> **Found on that run, fixed by 0152:** on a full battery it started a charge about every 40 s. The software end
 > of charge stops it 20 s after each start, and two polls later the start condition holds again:
 > the start threshold is VDD_MAX - 60 mV = 4290 mV, and this full cell rests at about 4278 mV open
 > circuit. Every write is one of BB10's values, but the cell is held near 4.33 V and Android's
-> charging state flips with it. A rest after an end of charge is the next patch; upstream's
-> 0107/0110 behave the same and should hear of it with these numbers.
+> charging state flips with it. Upstream's 0107/0110 behave the same and should hear of it with
+> these numbers.
+>
+> **The fix, kernel patch 0152.** BB10 restarts a charge when a source
+> appears or on VBATDET_LOW, so the 4290 mV threshold now counts once per source. After a charge
+> has ended by itself the supervisor rests until USB is removed, and starts again only on
+> VBATDET_LOW, no sooner than 30 minutes after that end, or at any time with the cell below
+> 4220 mV (VBATDET - 60 mV). The 30 minutes are the fork's own guard: a cell that rests just under
+> 4280 mV would otherwise still be topped up every minute or two. The decision is in
+> `mach/q20_charge_rest.h`; `kernel/msm8960/charge-rest-test.py` runs it on the host with a cell
+> that follows the phone's numbers (10 starts in 40 polls without the rest, one with it).
+> `/proc/q20_charge` says when it rests and counts `rest_starts`.
+>
+> **On the phone (2026-12-11, test kernel, battery full, USB connected the whole time):** 103 s
+> after the boot `starts 1 stops 1 eocs 1 ... rest_starts 0` and "resting since an end of charge
+> 61 s ago"; 1919 s after the boot `polls 191 starts 1 stops 1 eocs 1 timeouts 0 fails 0 writes 4
+> write_errors 0 refused 0 rest_starts 0`, resting for 1878 s, cell 4286 mV, VBATDET 4280 mV,
+> VBATDET_LOW not set, battery 25.4 C. Past the 30 minutes it stayed at rest because the cell sat
+> above VBATDET. Before 0152 the same phone made 10 starts in 405 s. **Not tested:** that taking
+> the cable out and putting it back ends the rest. BB10 gave no number to replace the 30 minutes
+> with: its battmgr logs only its reset cause, and the strings of battmgr, charge_monitor and
+> libchgprof name no recharge timer.
 >
 > Since kernel patch 0151 the release kernel builds the supervisor too, and `default.json` and
 > `default-emmc.json` carry its words. Not tried: a charge from a low battery to its end, the rows

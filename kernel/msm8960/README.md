@@ -51,9 +51,11 @@ configuration adds what helps bring hardware up and must not be in a kernel for 
 The torch (`CONFIG_Q20_TORCH` with `CONFIG_Q20_GSBI8_I2C`, `q20_torch=`) and the charge supervisor
 (`CONFIG_Q20_CHARGE`, `q20_charge=`) are in both Android configurations since fork patches 0150 and
 0151 (2026-12-10), after they ran on a phone with the test kernel that day: the torch on for 35 s
-without the chip timer, a charge at 100 % with no failure. The supervisor restarts a charge about
-every 40 s on a full battery; a rest after an end of charge is the next patch. The release kernel
-has not been booted on a phone.
+without the chip timer, a charge at 100 % with no failure. On that run the supervisor started a
+charge again about every 40 s on the full battery; patch 0152 adds a rest after an end of charge
+(`mach/q20_charge_rest.h`, host test `charge-rest-test.py`): on the phone on 2026-12-11, 1 start
+in 1919 s on a full battery, where there had been 10 in 405 s. The release
+kernel has not been booted on a phone.
 
 ### Finding the audio codec (test configuration)
 
@@ -516,6 +518,7 @@ None of these needs the phone.
 | `python3 tsens-cal-test.py` | the TSENS calibration arithmetic and check of patch 0089 (`board-q20-tsens-cal.c`, compiled with the host's cc), the SoC thresholds it must keep reachable, and that the QFPROM read only reads; needs a host C compiler |
 | `python3 tz-proto-test.py` | the data formats of the TrustZone watchdog pet driver agree with the payload and the loader (`bb10/payload`, `bb10/loader`); needs a host C compiler |
 | `python3 chg-policy-test.py` | the decisions of `q20_chg=limit` (`mach/q20_chg_policy.h`, taken from the series): its limits against `devices/classic/hardware/charge-limits.tsv`, the register encodings, the write gate, the bands with their hysteresis, the stops on failed reads, and 300000 made-up polls in which charging is never allowed above what BB10 left or outside 6-53 C; also that `board-q20-batt.c` routes the writes through the gate. Needs a host C compiler |
+| `python3 charge-rest-test.py` | when the charge supervisor of `q20_charge=on` may start a charge while none runs (`mach/q20_charge_rest.h`, taken from the series): the thresholds of a new source and of the rest after an end of charge, a full battery that relaxes as the phone's did (10 starts in 40 polls without the rest, one with it), made-up polls, and that `board-q20-batt.c` takes every start from it; needs a host C compiler |
 | `python3 smp-entry-test.py [out dir]` | the second core's entry code of a built Android-configuration kernel (default `out/q20_android_defconfig`), run under the Unicorn emulator (needs the `unicorn` Python package) |
 | `python3 gesture-initcall-test.py [out dir]` | the camera core's gesture initcall of a built test kernel (default `out/q20_android_test_defconfig`), run under the Unicorn emulator with no camera server, as a boot without `q20_cam=stack` runs it: it must return 0, touch no unmapped address and leave no pointer to the subdevice it frees. Written after the panic of 2026-12-10 (patch 0149); a kernel without that patch fails it at the instruction where the phone died |
 | `tools/ci/kernel-series.sh` (from the repository root) | the series applies to the base commit and gives the tree recorded in `series.tree`; needs git and, the first time, the network |
@@ -525,7 +528,7 @@ None of these needs the phone.
 the series changes, refresh it in the same commit:
 `tools/ci/kernel-series.sh --print > kernel/msm8960/series.tree`.
 
-`tz-proto-test.py`, `chg-policy-test.py`, `tsens-cal-test.py` and `smp-entry-test.py` read kernel files that exist only
+`tz-proto-test.py`, `chg-policy-test.py`, `charge-rest-test.py`, `tsens-cal-test.py` and `smp-entry-test.py` read kernel files that exist only
 in the series; `series_files.py` rebuilds them from `patches/` into
 `out/work/`.
 
@@ -541,4 +544,4 @@ in the series; `series_files.py` rebuilds them from `patches/` into
 | `gpu-fw.sha256`, `check-gpu-fw.sh` | microcode hashes and the verifier |
 | `make-atags.py`, `patch-crumb-addr.py` | boot parameter list; breadcrumb address in a built image |
 | `no-gpu-firmware.config` | configuration fragment for a build check without the GPU microcode |
-| `check-*.py`, `*-test.py`, `tz-proto-test.c`, `chg-policy-test.c`, `series_files.py` | the checks above |
+| `check-*.py`, `*-test.py`, `tz-proto-test.c`, `chg-policy-test.c`, `charge-rest-test.c`, `series_files.py` | the checks above |

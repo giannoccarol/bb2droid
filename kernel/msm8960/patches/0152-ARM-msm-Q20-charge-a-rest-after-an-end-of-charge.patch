@@ -1,0 +1,386 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 23:20:00 +0100
+Subject: [PATCH 152/152] ARM: msm: Q20: charge: a rest after an end of charge
+
+On a phone (BlackBerry Classic, 2026-12-10, q20_charge=on, battery at
+100 %, USB connected) the supervisor charged with no failure but never
+stopped for long: 405 s after the boot /proc/q20_charge showed polls
+40, starts 10, stops 10, eocs 10, and the log had "stopped after 20 s:
+end of charge ...; cell 4332 mV, Current 89 mA" with a new start 20 s
+later, again and again.
+
+The start condition is the cell below the row's VDD_MAX - 60 mV
+(4290 mV) on two polls in a row, or VBATDET_LOW.  A full cell rests
+below 4290 mV (the gauge put this one at 4278 mV open circuit), so two
+polls after every end of charge the condition held again.  Every write
+was one of BB10's values and no limit was passed, but a full cell was
+held near 4.33 V with a start and a stop every 40 s, and the charging
+state Android shows flipped with it.
+
+BB10 restarts a charge when a source appears or when the PM8922
+reports VBATDET_LOW, against the 4280 mV it writes at its end of
+charge.  The 4290 mV threshold stands in for "a source appears", so it
+now counts once per source.  After a charge has ended by itself (the
+software end of charge, CHGDONE, or the 4000 mV stop of the 42-53 C
+row) the supervisor rests until USB is removed, and a new charge starts
+only:
+
+- on VBATDET_LOW, in the 4350 mV rows, on two polls in a row, and not
+  within 30 minutes of that end of charge;
+- or with the cell below VBATDET - 60 mV (4220 mV) on two polls in a
+  row, in those rows, at any time: a cell that is really being drained,
+  or a status bit that stays silent.
+
+The 30 minutes are this fork's own guard, not read out of BB10: a cell
+that rests just under the comparator's 4280 mV would otherwise still be
+topped up every minute or two.  A stop for another reason (temperature,
+a hot SoC, the comparator, USB removed) starts no rest, and before the
+first end of charge of a source the start condition is exactly what it
+was.
+
+The decision is in mach/q20_charge_rest.h, plain arithmetic that the
+host test charge-rest-test.py of the bb2droid repository compiles as it
+is: with a cell that follows the phone's numbers it gives 10 starts in
+40 polls without the rest and one with it; one start in 24 hours; a
+cell that sinks under 4280 mV an hour later is charged again; one that
+rests just under 4280 mV gets at most two top-ups an hour.
+
+No new register write: the write gate q20k_wr() is untouched.
+/proc/q20_charge says when it rests and counts the starts made while
+resting (rest_starts).
+
+On the phone (the same one, 2026-12-11, battery full, USB connected the
+whole time): 103 s after the boot starts 1, stops 1, eocs 1,
+rest_starts 0 and "resting since an end of charge 61 s ago"; 1919 s
+after the boot polls 191, starts 1, stops 1, eocs 1, timeouts 0,
+fails 0, writes 4, write_errors 0, refused 0, rest_starts 0 and
+"resting since an end of charge 1878 s ago", with the cell at 4286 mV,
+VBATDET at 4280 mV, VBATDET_LOW not set and the battery at 25.4 C.
+Past the 30 minutes it stayed at rest because the cell sat above
+VBATDET, which is the rule.  Not tested: that removing the cable and
+plugging it in again ends the rest.
+
+BB10's own side gave no number to replace the 30 minutes with: its
+battmgr logs only its reset cause, and the strings of battmgr,
+charge_monitor and libchgprof name no recharge timer, so BB10 most
+likely leaves a restart to the PMIC's comparator alone.
+---
+ arch/arm/mach-msm/Kconfig                     |   3 +
+ arch/arm/mach-msm/board-q20-batt.c            |  65 +++++++--
+ .../mach-msm/include/mach/q20_charge_rest.h   | 124 ++++++++++++++++++
+ 3 files changed, 178 insertions(+), 14 deletions(-)
+ create mode 100644 arch/arm/mach-msm/include/mach/q20_charge_rest.h
+
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index 8afb09ac..47c0df86 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1696,6 +1696,9 @@ config Q20_CHARGE
+ 	  IBAT_MAX 425/1075 mA (back to the handoff value at every stop),
+ 	  0x213 VBATDET 4340/4280 mV and 0x216 bit 7 (CHG_EN).  The other
+ 	  limits BB10 left are never written.
++	  After a charge has ended by itself the next one starts only on
++	  VBATDET_LOW 30 minutes later or with the cell below 4220 mV, until
++	  USB is removed (mach/q20_charge_rest.h).
+ 	  /proc/q20_charge (root): state and "echo stop".  Hidden while the
+ 	  q20_defconfig initramfs is built in, like Q20_USB.
+ 
+diff --git a/arch/arm/mach-msm/board-q20-batt.c b/arch/arm/mach-msm/board-q20-batt.c
+index eb418445..fe4c1f5f 100644
+--- a/arch/arm/mach-msm/board-q20-batt.c
++++ b/arch/arm/mach-msm/board-q20-batt.c
+@@ -3057,6 +3057,14 @@ late_initcall(q20b_init);
+  * Classic; SoC not hot; no CHGFAIL, BATTTEMP_HOT or BATTTEMP_COLD.  A row
+  * change while charging writes the new IBAT_MAX.
+  *
++ * Rest (mach/q20_charge_rest.h): the VDD_MAX - 60 mV threshold counts once
++ * per source.  After a charge has ended by itself (end of charge, CHGDONE,
++ * the 4000 mV stop) the next one starts only on VBATDET_LOW, BB10's own
++ * trigger, and not within 30 minutes, or with the cell below VBATDET -
++ * 60 mV (4220 mV), in the 4350 mV rows, until USB is removed.  Without it
++ * a full cell, which rests below 4290 mV, was charged again about every
++ * 40 s.
++ *
+  * Stop (and start again when the conditions hold): USB removed, outside
+  * 6-53 C, SoC hot, BATTTEMP_HOT/COLD, 4000 mV in the 42-53 C row, the
+  * stock software end of charge (10 mA < AvgCurrent < 125 mA with the cell
+@@ -3093,6 +3101,8 @@ late_initcall(q20b_init);
+ #define Q20K_NOCHARGE_S		120
+ #define Q20K_LOG_S		60
+ 
++#include <mach/q20_charge_rest.h>
++
+ static bool q20k_on;
+ 
+ static int __init q20k_setup(char *p)
+@@ -3114,7 +3124,10 @@ static struct {
+ 	bool manual;		/* echo stop: until reboot */
+ 	bool timeout;		/* until USB is removed */
+ 	bool fast;		/* the gauge poll at its normal interval */
+-	int band, start_count, eoc_count;
++	int band, eoc_count;
++	struct q20k_idle idle;	/* the start while no charge runs, and the rest (mach/q20_charge_rest.h) */
++	unsigned long ended_at;	/* the last end of charge */
++	unsigned long rest_starts;	/* starts while resting */
+ 	u8 ibat_found;		/* IBAT_MAX code at the handoff (17 = 1075 mA) */
+ 	u8 ibat;		/* IBAT_MAX code as last written (or found) */
+ 	unsigned long started, last_log, stopped_at;
+@@ -3225,7 +3238,7 @@ static int q20k_stop(const char *why)
+ 		pr_err("q20: charge: STOP NOT CONFIRMED (%d): %s; tried again at the next poll\n", rc, why);
+ 	}
+ 	strlcpy(q20k.why, why, sizeof(q20k.why));
+-	q20k.start_count = 0;
++	q20k.idle.start_count = 0;
+ 	return rc;
+ }
+ 
+@@ -3288,12 +3301,20 @@ static const char *q20k_limits_bad(bool boot)
+ 	return NULL;
+ }
+ 
++/* A charge ended by itself: rest until VBATDET_LOW or until USB is removed. */
++static void q20k_ended(void)
++{
++	q20k_idle_ended(&q20k.idle);
++	q20k.ended_at = jiffies;
++}
++
+ void q20_charge_step(void)
+ {
+ 	struct q20g_regs *r = &q20g.r;
+ 	const struct q20c_band *bd;
+ 	const char *stop = NULL, *bad;
+-	bool usb, en, low;
++	enum q20k_start why;
++	bool usb, en, rested;
+ 	int vcell, avg_ma, t, b, i;
+ 	char st[192];
+ 
+@@ -3380,8 +3401,10 @@ void q20_charge_step(void)
+ 		q20k.band = b;
+ 	}
+ 	usb = Q20P_USBIN_VALID(&q20p);
+-	if (!usb)
++	if (!usb) {
+ 		q20k.timeout = false;
++		q20k_idle_usb_gone(&q20k.idle);
++	}
+ 	if (!usb)
+ 		stop = "USB removed";
+ 	else if (!bd->ibat)
+@@ -3408,10 +3431,12 @@ void q20_charge_step(void)
+ 		}
+ 		if (Q20P_CHGDONE(&q20p)) {
+ 			q20k.eocs++;
++			q20k_ended();
+ 			q20k_stop("CHGDONE (the PM8922's end of charge)");
+ 			goto out;
+ 		}
+ 		if (bd->mv < 4350 && vcell >= bd->mv) {
++			q20k_ended();
+ 			q20k_stop("42-53 C row: cell at 4000 mV, BB10's VDD_MAX there (kept in software)");
+ 			goto out;
+ 		}
+@@ -3427,6 +3452,7 @@ void q20_charge_step(void)
+ 		if (vcell >= bd->mv - 50 && avg_ma > 10 && avg_ma < 125) {
+ 			if (++q20k.eoc_count >= 2) {
+ 				q20k.eocs++;
++				q20k_ended();
+ 				q20k_stop("end of charge (10 mA < AvgCurrent < 125 mA at VDD_MAX - 50 mV or more, twice)");
+ 				goto out;
+ 			}
+@@ -3444,15 +3470,20 @@ void q20_charge_step(void)
+ 		}
+ 		goto out;
+ 	}
+-	/* not charging: start once the cell is low enough on two polls in a row */
+-	low = vcell < bd->mv - 60 || (bd->mv == 4350 && Q20P_VBATDET_LOW(&q20p));
+-	if (stop || !low) {
+-		q20k.start_count = 0;
+-		goto out;
+-	}
+-	if (++q20k.start_count >= 2) {
++	/* not charging: start on a reason that held on two polls in a row (mach/q20_charge_rest.h) */
++	rested = q20k.idle.rest;
++	why = q20k_idle_poll(&q20k.idle, stop != NULL, vcell, bd->mv, Q20P_VBATDET_LOW(&q20p),
++			     rested ? jiffies_to_msecs(jiffies - q20k.ended_at) / 1000 : 0);
++	if (why != Q20K_START_NONE) {
+ 		snprintf(st, sizeof(st), "USB present, %s, BB10's row %d (%d mA, %d mV)",
+-			 vcell < bd->mv - 60 ? "cell below VDD_MAX - 60 mV" : "VBATDET_LOW", b, bd->ma, bd->mv);
++			 why == Q20K_START_CELL ? "cell below VDD_MAX - 60 mV" :
++			 why == Q20K_START_VBATDET ? "VBATDET_LOW" : "resting, cell below VBATDET - 60 mV",
++			 b, bd->ma, bd->mv);
++		if (rested) {
++			q20k.rest_starts++;
++			pr_info("q20: charge: %u s after the last end of charge: a start while resting\n",
++				jiffies_to_msecs(jiffies - q20k.ended_at) / 1000);
++		}
+ 		q20k_start(st, bd->ibat);
+ 	}
+ out:
+@@ -3506,6 +3537,10 @@ static int q20k_proc_show(struct seq_file *m, void *v)
+ 		seq_printf(m, "charging for %u s (timeout at %d min)\n",
+ 			   jiffies_to_msecs(jiffies - q20k.started) / 1000, Q20K_TIMEOUT_MIN);
+ 	seq_printf(m, "last start/stop: %s\n", q20k.why[0] ? q20k.why : "-");
++	if (q20k.idle.rest)
++		seq_printf(m, "resting since an end of charge %u s ago: the next start needs VBATDET_LOW after %d s, or the cell below %d mV (4350 mV rows), or USB removed\n",
++			   jiffies_to_msecs(jiffies - q20k.ended_at) / 1000, Q20K_REST_MIN_S,
++			   Q20K_VBATDET_STOP_MV - Q20K_REST_MARGIN_MV);
+ 	seq_printf(m, "failure: %s\n", q20k.fail_why[0] ? q20k.fail_why : "-");
+ 	q20k_status(st, sizeof(st));
+ 	seq_printf(m, "now: %s; row %d; chg_en %d vbatdet %d mV\n", st, q20k.band,
+@@ -3515,9 +3550,9 @@ static int q20k_proc_show(struct seq_file *m, void *v)
+ 		seq_printf(m, " %03x=%02x", q20k_lim_regs[i], q20k.lim[i]);
+ 	seq_puts(m, "\n");
+ 	seq_printf(m, "writes: 0x205 IBAT_MAX code 4 (425 mA: 6-18 C, 42-53 C) / 17 (1075 mA: 18-42 C, the handoff value, back at every stop), 0x213 0x37 (4340 mV, start) / 0x34 (4280 mV, stop), 0x216 bit 7 (1 start, 0 stop); nothing else\n");
+-	seq_printf(m, "counters: polls %lu starts %lu stops %lu eocs %lu timeouts %lu fails %lu writes %lu write_errors %lu refused %lu\n",
++	seq_printf(m, "counters: polls %lu starts %lu stops %lu eocs %lu timeouts %lu fails %lu writes %lu write_errors %lu refused %lu rest_starts %lu\n",
+ 		   q20k.polls, q20k.starts, q20k.stops, q20k.eocs, q20k.timeouts, q20k.fails,
+-		   q20k.writes, q20k.write_errors, q20k.refused);
++		   q20k.writes, q20k.write_errors, q20k.refused, q20k.rest_starts);
+ 	mutex_unlock(&q20b_lock);
+ 	return 0;
+ }
+@@ -3562,6 +3597,8 @@ void __init q20_charge_check(void)
+ 	const char *bad;
+ 	int i;
+ 
++	/* the rest's voltage is the VBATDET every stop writes */
++	BUILD_BUG_ON(3240 + 20 * Q20K_VBATDET_4280 != Q20K_VBATDET_STOP_MV);
+ 	if (!q20k_on) {
+ 		pr_info("q20: charge: off (q20_charge=on: start and stop charging as BB10 does)\n");
+ 		return;
+diff --git a/arch/arm/mach-msm/include/mach/q20_charge_rest.h b/arch/arm/mach-msm/include/mach/q20_charge_rest.h
+new file mode 100644
+index 00000000..70b9577f
+--- /dev/null
++++ b/arch/arm/mach-msm/include/mach/q20_charge_rest.h
+@@ -0,0 +1,124 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): when the charge supervisor (q20_charge=on, the
++ * end of board-q20-batt.c) may start a charge while none runs, as plain
++ * arithmetic.
++ *
++ * There is no kernel interface in here, so that the same text is compiled
++ * into board-q20-batt.c and into the host test (kernel/msm8960/
++ * charge-rest-test.py of the repository).  The includer provides bool.
++ *
++ * BB10 restarts a charge in two cases only: a source appears, or the PM8922
++ * reports VBATDET_LOW, the cell below the VBATDET that BB10 writes at its
++ * end of charge (4280 mV).  The supervisor cannot see "a source appears"
++ * on a battery that is already full, so it stands in for it with a
++ * threshold: the cell below the row's VDD_MAX - 60 mV (4290 or 3940 mV).
++ *
++ * Used all the time, that threshold restarted a charge on a full battery
++ * about every 40 s (a phone, 2026-12-10: 10 starts and 10 ends of charge
++ * in 405 s).  A full cell rests below 4290 mV, so two polls after every
++ * end of charge the threshold held again.
++ *
++ * So the threshold counts once per source.  When a charge has ended by
++ * itself (the software end of charge, CHGDONE, or the 4000 mV stop of the
++ * 42-53 C row) the supervisor rests, and the next charge starts on what
++ * BB10 restarts on:
++ *
++ *   - VBATDET_LOW, in the 4350 mV rows, on two polls in a row as before,
++ *     but not within 30 minutes of the end of charge;
++ *   - or the cell below VBATDET - 60 mV (4220 mV) on two polls in a row,
++ *     in those rows, at any time: a cell that is really being drained, or
++ *     a status bit that stays silent.
++ *
++ * The 30 minutes are this file's own guard, not something read out of
++ * BB10: a cell that rests just under the comparator's 4280 mV (the gauge
++ * put this phone's full cell at 4278 mV open circuit) would otherwise be
++ * topped up every minute or two, half as often as before and no better.
++ * With them such a cell gets at most two 20 s top-ups an hour.
++ *
++ * In the 42-53 C row nothing restarts a charge while resting: BB10 limits
++ * the cell to 4000 mV there, and VBATDET says nothing at that level.  The
++ * rest ends when USB is removed; a stop for another reason (temperature,
++ * a hot SoC, the comparator) is not an end of charge and starts no rest.
++ */
++#ifndef __ARCH_ARM_MACH_MSM_Q20_CHARGE_REST_H
++#define __ARCH_ARM_MACH_MSM_Q20_CHARGE_REST_H
++
++#define Q20K_ROW_FULL_MV	4350	/* VDD_MAX of the rows that charge to full */
++#define Q20K_START_MARGIN_MV	60	/* below the row's VDD_MAX: the start for a new source */
++#define Q20K_VBATDET_STOP_MV	4280	/* what every stop writes to VBATDET (BB10's) */
++#define Q20K_REST_MARGIN_MV	60	/* below that VBATDET: the start while resting */
++#define Q20K_REST_MIN_S		1800	/* resting: VBATDET_LOW counts only after this long */
++#define Q20K_START_POLLS	2	/* polls in a row with a reason to start */
++
++enum q20k_start {
++	Q20K_START_NONE,
++	Q20K_START_CELL,	/* the cell below VDD_MAX - 60 mV, not resting */
++	Q20K_START_VBATDET,	/* VBATDET_LOW, a 4350 mV row */
++	Q20K_START_CELL_REST,	/* resting, the cell below VBATDET - 60 mV, a 4350 mV row */
++};
++
++struct q20k_idle {
++	int start_count;	/* polls in a row with a reason to start */
++	bool rest;		/* a charge ended by itself since USB appeared */
++};
++
++/* A charge ended by itself (end of charge, CHGDONE, the 4000 mV stop). */
++static inline void q20k_idle_ended(struct q20k_idle *s)
++{
++	s->rest = true;
++	s->start_count = 0;
++}
++
++/* USB is not there: the next source starts afresh. */
++static inline void q20k_idle_usb_gone(struct q20k_idle *s)
++{
++	s->rest = false;
++	s->start_count = 0;
++}
++
++/*
++ * What this poll's readings give as a reason to start, with no stop
++ * condition.  rested_s: seconds since the end of charge that began the rest
++ * (not looked at when not resting).
++ */
++static inline enum q20k_start q20k_idle_reason(const struct q20k_idle *s, int vcell_mv,
++					       int vdd_max_mv, bool vbatdet_low,
++					       unsigned int rested_s)
++{
++	bool full = vdd_max_mv == Q20K_ROW_FULL_MV;
++
++	if (!s->rest && vcell_mv < vdd_max_mv - Q20K_START_MARGIN_MV)
++		return Q20K_START_CELL;
++	if (full && vbatdet_low && (!s->rest || rested_s >= Q20K_REST_MIN_S))
++		return Q20K_START_VBATDET;
++	if (s->rest && full && vcell_mv < Q20K_VBATDET_STOP_MV - Q20K_REST_MARGIN_MV)
++		return Q20K_START_CELL_REST;
++	return Q20K_START_NONE;
++}
++
++/*
++ * One poll while no charge runs.  stop: a stop condition holds (USB removed,
++ * no charging row, a hot SoC, the comparator, the timeout).  Returns the
++ * reason once it has held on Q20K_START_POLLS polls in a row; the caller
++ * starts the charge then.
++ */
++static inline enum q20k_start q20k_idle_poll(struct q20k_idle *s, bool stop, int vcell_mv,
++					     int vdd_max_mv, bool vbatdet_low,
++					     unsigned int rested_s)
++{
++	enum q20k_start why = stop ? Q20K_START_NONE :
++		q20k_idle_reason(s, vcell_mv, vdd_max_mv, vbatdet_low, rested_s);
++
++	if (why == Q20K_START_NONE) {
++		s->start_count = 0;
++		return Q20K_START_NONE;
++	}
++	if (++s->start_count < Q20K_START_POLLS)
++		return Q20K_START_NONE;
++	s->start_count = 0;
++	return why;
++}
++
++#endif
+-- 
+2.56.1
+

@@ -112,8 +112,7 @@ ran without a server, in test runs of minutes as far as its notes say, not for d
 | Qualcomm's RIL from an MSM8960 donor phone (an Android 4.x `qcril` with `qmuxd`, `netmgrd` and `rmt_storage`), fetched at build time and by the installer | **Not planned.** A binary cannot be held to a per-message allow-list (only a kernel filter could, and the RIL would fail on what it refuses); it expects Qualcomm's own SMD stack (`smd_pkt` over a set-up `smd.c`, which writes SMSM); `netmgrd` sets the data path up its own way, the kind of second OPEN that reset upstream's modem; `rmt_storage` writes the modem's file system partitions; it was built for other firmware and QMI versions and needs shims for Android 11's C library. If it were ever chosen, rule 13 applies: the installer fetches the same files from the same pinned source with the same sha256, installs and removes them, with a host test case |
 
 **Kernel: upstream's transport,** as new patches at the end of the series (after the last number
-on `origin/main` when the port starts: 0151 today, with 0152 taken by a charging fix not yet
-published), each behind a boot word that is off by default, in the test configuration first:
+on `origin/main` when the port starts: 0152 today), each behind a boot word that is off by default, in the test configuration first:
 
 - **K1, QMUX channel adoption:** the ten `DATAn_CNTL` channels as `/dev/smdcntl0` to `9`, adopted
   the way patch 0074 adopts the audio channel (no `smd.c` set-up, no SMSM write, no SMEM

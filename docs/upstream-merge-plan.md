@@ -92,6 +92,15 @@ stay as they are; the list above only adds to them.
   0107/0110) on the same charger code. There should be one policy, and only one writer of the
   charger at a time. The fork's preference is upstream's behaviour, with whatever of the fork's
   checks upstream wants to keep.
+  - To report upstream, with the fork's numbers (a phone, 2026-12-10, `q20_charge=on`, battery at
+    100 % on USB): the supervisor of 0107/0110 never fails but starts a charge about every 40 s on
+    a full battery, 10 starts and 10 ends of charge in 405 s. Its start threshold, VDD_MAX - 60 mV
+    = 4290 mV, is above the voltage the full cell rests at (the gauge said 4278 mV open circuit),
+    so two polls after each software end of charge it holds again. The fork's patch 0152 makes the
+    threshold count once per source and lets VBATDET_LOW, BB10's own trigger, restart a rested
+    charge no sooner than 30 minutes later, with a host test. On the phone on 2026-12-11 that gave
+    1 start in 1919 s on a full battery. The 30 minutes are the fork's own choice: BB10's battmgr
+    logs and the strings of its charge programs name no recharge timer.
 - **Camera.** The fork had a second camera path: the `msm_camera` stack with a donor phone's HAL1
   (0126-0139, `Q20_CAMERA_HAL=donor`). Upstream has its own open V4L2 capture driver and HAL3
   (`q20_cam=v4l2`), with no proprietary files. On 2026-12-10 the fork chose upstream's: it stops
