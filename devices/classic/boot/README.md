@@ -185,8 +185,9 @@ the HAL in the build record) while the last `q20_bt=` word of the command line i
 | `q20_audio_amp=pm:18` | The speaker amplifier's enable, PM8921 GPIO 18 (active high). The card switches it with the speaker path (on after the line-out amplifiers, off before them); `/sys/kernel/q20_audio/amp` switches it by hand for tests. Without it nothing switches the amplifier and the speaker stays silent |
 
 `development.json` carries `q20_audio=play,pll4vote,rebootbus,adoptsat q20_audio_amp=pm:18`, so a `dev`
-image's test kernel brings up the speaker at boot; `default.json` has no audio switch, and the release
-kernel has none of these options. On the phone, with those words, the speaker plays at 16 and 48 kHz
+image's test kernel brings up the speaker at boot. Since 2026-12-10 (kernel patch 0148) the release
+kernel has these options too, and `default.json` and `default-emmc.json` carry the same words; that
+kernel has not been booted on a phone. On the phone, with the test kernel and those words, the speaker plays at 16 and 48 kHz
 without a pop (44.1 kHz still underruns); Android has no audio HAL for the card yet (issue #40).
 [`kernel/msm8960/README.md`](../../../kernel/msm8960/README.md),
 "Finding the audio codec", says what the kernel reads and writes.
@@ -199,12 +200,13 @@ without a pop (44.1 kHz still underruns); Android has no audio HAL for the card 
 
 [`docs/hardware/camera.md`](../../../docs/hardware/camera.md) has the camera study and the phone test.
 `development.json` carries `q20_audio=play,pll4vote,rebootbus,adoptsat q20_audio_amp=pm:18`, so a `dev`
-image's test kernel brings up the speaker at boot; `default.json` has no audio switch, and the release
-kernel has none of these options. On the phone, with those words, the speaker plays at 16 and 48 kHz
+image's test kernel brings up the speaker at boot. Since 2026-12-10 (kernel patch 0148) the release
+kernel has these options too, and `default.json` and `default-emmc.json` carry the same words; that
+kernel has not been booted on a phone. On the phone, with the test kernel and those words, the speaker plays at 16 and 48 kHz
 without a pop (44.1 kHz still underruns). `dev` images carry the CAF audio HAL for this card
 (`Q20_AUDIO_HAL=caf`; in the fork's Android 11 tree `devices/classic/android-11/device/audio/`,
 upstream's 12L files are not merged into the fork yet), which opens it at 48 kHz only; `standard`
-images keep the stub HAL (issue #63). `development-emmc.json` carries the same words.
+images carry it too since then (issue #63). `development-emmc.json` carries the same words.
 [`kernel/msm8960/README.md`](../../../kernel/msm8960/README.md),
 "Finding the audio codec", says what the kernel reads and writes.
 

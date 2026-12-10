@@ -138,10 +138,10 @@ def kernel(folder, devmem=True, state=None, sha256=None, defconfig='q20_android_
         'CONFIG_INITRAMFS_SOURCE="%s"' % ('/src/initramfs.list' if devmem else ''),
         # WFI after the SPM check (q20_idle=): both Android configurations since fork patch 0131
         'CONFIG_Q20_IDLE=y',
-        # the other test aids development JSONs switch on (q20_audio=, q20_audio_amp=, q20_torch=, q20_charge=), and the
-        # camera options a q20_cam= word would need
-        'CONFIG_Q20_AUDIO_PROBE=y' if devmem else '# CONFIG_Q20_AUDIO_PROBE is not set',
-        'CONFIG_Q20_AUDIO_PLAY=y' if devmem else '# CONFIG_Q20_AUDIO_PLAY is not set',
+        # sound (q20_audio=, q20_audio_amp=): both Android configurations since kernel patch 0148
+        'CONFIG_Q20_AUDIO_PROBE=y', 'CONFIG_Q20_AUDIO_PLAY=y',
+        # the other test aids development JSONs switch on (q20_torch=, q20_charge=), and the camera options a q20_cam=
+        # word would need
         'CONFIG_Q20_TORCH=y' if devmem else '# CONFIG_Q20_TORCH is not set',
         'CONFIG_Q20_CAMERA_POWER=y' if devmem else '# CONFIG_Q20_CAMERA_POWER is not set',
         'CONFIG_Q20_CAMERA_STACK=y' if devmem else '# CONFIG_Q20_CAMERA_STACK is not set',
@@ -847,7 +847,8 @@ class Refused(unittest.TestCase):
     def test_standard_kernel_configuration_rules(self):
         for line, why in (('CONFIG_Q20_INPUT_LOG=y', 'CONFIG_Q20_INPUT_LOG=y'),
                           ('CONFIG_Q20_TMPFS_USER_XATTR=y', 'CONFIG_Q20_TMPFS_USER_XATTR=y'),
-                          ('CONFIG_Q20_AUDIO_PROBE=y', 'CONFIG_Q20_AUDIO_PROBE=y'),
+                          # CONFIG_Q20_AUDIO_PROBE is no test aid since kernel patch 0148: the release kernel has the
+                          # sound card, and the kernel of every accepted standard case above carries it
                           ('# CONFIG_SECURITY_DMESG_RESTRICT is not set', 'CONFIG_SECURITY_DMESG_RESTRICT=off')):
             folder = kernel(os.path.join(W['in'], 'kernel-rule-%d' % len(why)), devmem=False,
                             defconfig='q20_android_defconfig')

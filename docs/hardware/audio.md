@@ -3,11 +3,20 @@
 
 # Audio: speaker, microphones, earpiece, headset
 
-State on 2026-12-08, for the fork (Android 11). Upstream issues
+State on 2026-12-08, for the fork (Android 11); the promotion to the release kernel is of
+2026-12-10 (next paragraph). Upstream issues
 [#40](https://github.com/meowingwhitey/bb2droid/issues/40),
 [#41](https://github.com/meowingwhitey/bb2droid/issues/41),
 [#63](https://github.com/meowingwhitey/bb2droid/issues/63). Nothing in this page was run on a
 phone by the fork; what ran on a phone ran upstream, as noted.
+
+> **In the release kernel and the `standard` flavour** (2026-12-10, kernel patch 0148): after the
+> speaker and the handset microphone ran on the fork's phone with the test kernel and a `dev` image
+> (step 4 of the phone test below, 2026-12-08, and the builds since), `q20_android_defconfig` builds
+> the same sound code, `default.json` and `default-emmc.json` carry
+> `q20_audio=play,pll4vote,rebootbus,adoptsat q20_audio_amp=pm:18`, and the CAF HAL is the default
+> of both flavours. No code changed. The release kernel and a `standard` image have not been booted
+> on a phone. Where this page says "test kernel" or "`dev` only" below, read it as the state before.
 
 ## Most of it comes from upstream
 

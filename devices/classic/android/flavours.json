@@ -84,7 +84,6 @@
         {"option": "CONFIG_Q20_INPUT_LOG", "want": "off", "why": "key, touch and trackpad events in the kernel log"},
         {"option": "CONFIG_Q20_TMPFS_USER_XATTR", "want": "off", "why": "unbounded kernel memory, only for keeping /data in RAM on test boots"},
         {"option": "CONFIG_SECURITY_DMESG_RESTRICT", "want": "y", "why": "the kernel log readable without privileges"},
-        {"option": "CONFIG_Q20_AUDIO_PROBE", "want": "off", "why": "codec probe over SLIMbus, a test aid"},
         {"option": "CONFIG_EXTRA_FIRMWARE", "want": "a225_pm4.fw a225_pfp.fw", "why": "the GPU microcode built in is the two files of linux-firmware, which may be passed on with LICENSE.qcom; a225p5_pm4.fw has no such licence and comes from the phone's own BB10"}
       ],
       "forbidden_command_line": [

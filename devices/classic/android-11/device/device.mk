@@ -393,9 +393,10 @@ endif
 # ---------------------------------------------------------------------------
 # Audio
 # ---------------------------------------------------------------------------
-# Q20_AUDIO_HAL picks the primary audio HAL. Opt-in in this tree: stub unless the build asks for caf.
+# Q20_AUDIO_HAL picks the primary audio HAL. caf for both flavours since the release kernel has the
+# sound card (kernel patch 0148); before, it was opt-in and the standard flavour fixed the stub.
 # caf  : audio.primary.msm8960, the CAF HAL of hardware/qcom-caf/msm8960/audio (hal/ with the
-#        msm8960 platform), for the test kernel's sound card q20-classic-snd. The speaker and the
+#        msm8960 platform), for the kernel's sound card q20-classic-snd. The speaker and the
 #        handset microphone, 48 kHz, fixed codec gains; no voice calls, no calibration library.
 #        Files in audio/:
 #          mixer_paths.xml                      codec and DSP settings of the speaker and microphone paths
@@ -403,24 +404,22 @@ endif
 #          primary_audio_policy_configuration.xml  the policy's primary module (speaker, built-in mic)
 #        Build switches in BoardConfig.mk ("Audio"); the voice-call switch comes from a patch of
 #        android/lineage-18.1/series.txt (apply it first). Host test: audio/hosttest/.
-#        The files are copies of upstream's 12L ones (commits c141f21, c236e73). Needs a test kernel
-#        with upstream's audio patches (upstream 0081-0091, 0094, 0095; 0099-0109, 0112, 0113 of the fork's series)
-#        and a command line with q20_audio=play,pll4vote,rebootbus,adoptsat q20_audio_amp=pm:18
-#        (docs/hardware/audio.md); without the sound card the HAL waits about 40 s for it and the
-#        policy has no primary output.
-#        Build with: export Q20_AUDIO_HAL=caf (dev flavour only: standard fixes stub).
+#        The files are copies of upstream's 12L ones (commits c141f21, c236e73). Needs a kernel
+#        with upstream's audio patches (upstream 0081-0091, 0094, 0095; 0099-0109, 0112, 0113 of the
+#        fork's series; in both Android configurations since 0148) and a command line with
+#        q20_audio=play,pll4vote,rebootbus,adoptsat q20_audio_amp=pm:18, which the four boot
+#        configurations carry (docs/hardware/audio.md); without the sound card the HAL waits about
+#        40 s for it and the policy has no primary output.
+#        Run on a phone with the test kernel and the dev flavour (2026-12-08 and since); the standard
+#        flavour and the release kernel have not been booted on a phone.
 # stub : AOSP's audio.primary.default (no sound). Enough for audioserver and the system UI to come
-#        up. Default, and the only choice of the standard flavour (flavours.json): the release kernel
-#        has no sound card.
+#        up. For a kernel or a command line without the sound card: export Q20_AUDIO_HAL=stub.
 # audio.primary.default is in /vendor/lib/hw with either choice (handheld_vendor.mk adds it).
 # libhardware takes audio.primary.msm8960 before it when that file exists: ro.board.platform
 # (msm8960) names it.
-Q20_AUDIO_HAL ?= stub
+Q20_AUDIO_HAL ?= caf
 ifeq ($(filter caf stub,$(Q20_AUDIO_HAL)),)
 $(error Q20: Q20_AUDIO_HAL must be caf or stub, not '$(Q20_AUDIO_HAL)')
-endif
-ifeq ($(BB2DROID_FLAVOUR)-$(Q20_AUDIO_HAL),standard-caf)
-$(error Q20: the standard flavour builds with Q20_AUDIO_HAL=stub: the release kernel has no sound card)
 endif
 
 PRODUCT_PACKAGES += \

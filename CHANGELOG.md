@@ -185,6 +185,17 @@ are in UTC.
 
 ### Changed
 
+- Fork, kernel 0148: the speaker and the microphone are in the release kernel and the `standard`
+  flavour. They ran on the fork's phone with the test kernel and `dev` images (2026-12-08 and
+  since). `q20_android_defconfig` now builds the same sound code (SLIMbus, the WCD9310 core, the
+  card `q20-classic-snd`), with no code change; `default.json` and `default-emmc.json` carry
+  `q20_audio=play,pll4vote,rebootbus,adoptsat q20_audio_amp=pm:18`; the CAF audio HAL is the
+  default of both flavours (`Q20_AUDIO_HAL=stub` still builds the silent one).
+  `check-image.py` and `check-android-config.py` apply every sound rule to both Android
+  profiles: no voice path, no DSP loader, no ADSP RPC, the reviewed PMIC, FIFO, IPC, SLIMbus and
+  amplifier writes. The `standard` flavour's kernel rule that refused `CONFIG_Q20_AUDIO_PROBE`
+  as a test aid is gone. The release kernel and a `standard` image have not been booted on a
+  phone.
 - Fork: the development boot configurations no longer carry `q20_cam=stack`. The unfinished
   camera stack took 64 MiB for a heap nothing used and registered a camera server whose probe
   failed, and a query of its media device then panicked the kernel. The kernel code is unchanged

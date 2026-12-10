@@ -192,6 +192,11 @@ alternative manifest for the official LineageOS base, which was never built.
 - The series adds root-writable `/proc/q20_*` control files with large effects (clock requests
   to the power manager, watchdog control). Some world-readable ones print physical addresses.
 - The kernel holds the TrustZone watchdog token material in memory for as long as it runs.
+- Sound is in both kernel configurations since kernel patch 0148: the sound card through the
+  audio DSP that BB10 left running, with no voice path, no DSP loader and no ADSP RPC built. The
+  speaker amplifier's switch files (`/sys/kernel/q20_audio/amp*`) are mode 0600 (root only). The
+  microphone is reached through Android's audio service and its `RECORD_AUDIO` permission, as on
+  any phone; `/dev/snd/*` is mode 0660 for system and the audio group (AOSP's ueventd rule).
 - The magnetometer's `cal` attribute (AMI306 serial number) is 0400 (root only) since kernel
   patch 0069 (not verified on a phone).
 - Wi-Fi uses a fixed, locally administered address per phone; there is no per-network address

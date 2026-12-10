@@ -281,7 +281,7 @@ TARGET_VENDOR_PROP += $(DEVICE_PATH)/gfx-60hz.prop
 endif
 
 # ---------------------------------------------------------------------------
-# Audio (Q20_AUDIO_HAL in device.mk: the stub by default, the CAF HAL when a dev build asks for it)
+# Audio (Q20_AUDIO_HAL in device.mk: the CAF HAL by default in both flavours, the stub on request)
 # ---------------------------------------------------------------------------
 BOARD_USES_ALSA_AUDIO := true
 USE_XML_AUDIO_POLICY_CONF := 1

@@ -4,8 +4,9 @@
 """Host test of the audio configuration of the CAF audio HAL (Q20_AUDIO_HAL=caf), Android 11 tree. Run by run.sh.
 
 A copy of upstream's test of the 12L tree (devices/classic/android/device/audio/hosttest, commits c141f21 and
-c236e73) with two differences: in this tree the CAF HAL is opt-in for every flavour (Q20_AUDIO_HAL ?= stub),
-and the patch with the voice-call switch is listed in android/lineage-18.1/series.txt.
+c236e73) with two differences: in this tree the CAF HAL is the default of both flavours (Q20_AUDIO_HAL ?= caf,
+since the release kernel has the sound card, kernel patch 0148), and the patch with the voice-call switch is
+listed in android/lineage-18.1/series.txt.
 
 Checks the files of ../ against the mixer controls of the kernel's sound card q20-classic-snd, kept in
 q20-classic-snd-controls.txt (made from `audio-tone ctl list` on a phone, see --controls-from below):
@@ -33,7 +34,7 @@ q20-classic-snd-controls.txt (made from `audio-tone ctl list` on a phone, see --
                     48 kHz stereo 16-bit output and one 48 kHz mono 16-bit input, no flags on the
                     input.
   device.mk, BoardConfig.mk, android/lineage-18.1/series.txt
-                    the stub unless the build asks for caf, which builds the CAF HAL and installs the
+                    the CAF HAL in both flavours unless the build asks for the stub; it installs the
                     three files; the voice-call switch is set, no feature switch or low-latency primary
                     output is, and the patch that provides the switch is in the Android 11 series.
 
@@ -633,11 +634,12 @@ class Policy(unittest.TestCase):
 class Build(unittest.TestCase):
     def test_device_makefile(self):
         device = text(DEVICE, 'device.mk')
-        # Opt-in in the Android 11 tree: stub unless the build asks for caf; any other value stops the build.
-        self.assertIn('\nQ20_AUDIO_HAL ?= stub\nifeq ($(filter caf stub,$(Q20_AUDIO_HAL)),)\n$(error ', device)
+        # The CAF HAL unless the build asks for the stub, in both flavours; any other value stops the build.
+        self.assertIn('\nQ20_AUDIO_HAL ?= caf\nifeq ($(filter caf stub,$(Q20_AUDIO_HAL)),)\n$(error ', device)
         self.assertEqual('\n'.join(code_lines(device)).count('Q20_AUDIO_HAL ?='), 1)
-        # The standard flavour cannot build the CAF HAL (flavours.json of upstream fixes it too; here the tree refuses).
-        self.assertIn('ifeq ($(BB2DROID_FLAVOUR)-$(Q20_AUDIO_HAL),standard-caf)\n$(error ', device)
+        # No flavour is refused the CAF HAL any more: the release kernel has the sound card (kernel patch 0148).
+        self.assertNotIn('standard-caf', device)
+        self.assertNotRegex('\n'.join(code_lines(device)), r'BB2DROID_FLAVOUR\)[^\n]*Q20_AUDIO_HAL')
         start = device.index('ifeq ($(Q20_AUDIO_HAL),caf)\n')
         caf = device[start:device.index('\nelse\n', start)]
         self.assertIn('audio.primary.msm8960', caf)
