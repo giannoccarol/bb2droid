@@ -148,6 +148,14 @@ a `query` of the grammar above. By hand, the same is: paste the `.uue` file into
 `cat > /tmp/qmi-query.uue`, then `uudecode -o /tmp/qmi-query /tmp/qmi-query.uue && chmod 755
 /tmp/qmi-query && sha256sum /tmp/qmi-query`.
 
+In this fork the program also runs from the root shell of a dev Android image on the test kernel
+(`androidboot.q20.usb=acm`, as the development boot configurations have it), where upstream ran
+it on 2026-12-10. That shell has no `/tmp`: pass `--dir /data/local/tmp`, and do not pass
+`--then-reboot`. The shell's toybox has the same `uudecode` and `sha256sum`.
+
+`build.sh` makes the `.uue` file with `uuencode -m` (GNU sharutils on Linux); without it the
+build stops after `out/qmi-query`.
+
 ## Test
 
 ```sh

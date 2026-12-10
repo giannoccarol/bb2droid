@@ -411,6 +411,96 @@ of a FIFO, AT text, an unknown framing, a reader stopped inside a packet and wor
 with planted identifiers, and checks that without `--headers` the script reads no FIFO word and
 with it only words of unread bytes.
 
+## Step T1 on the phone
+
+Read-only from start to end: nothing is sent to the modem, nothing is written to shared memory or
+to the eMMC. Three states, in this order: Android as it runs now (a dev image on the test
+kernel, such as release-final3), then BB10, then the test kernel's shell after a new handoff.
+Run everything from the repository root of a checkout that has `tools/modem-sim/out/qmi-query.uue`
+and `qmi-query.sha256` (`bash tools/modem-sim/build.sh`, which needs `uuencode`). Keep raw output
+on the computer and read it before passing anything on: the identifiers of the plan's list must
+not leave it. Do not keep a terminal or a serial watcher open on the port while a script uses it.
+
+**A. Android (root shell on USB serial, `androidboot.q20.usb=acm`).** The port is
+`/dev/serial/by-id/usb-BlackBerry_Classic_Q20LINEAGE-if00` on Linux. Android has no `/tmp`, so
+both scripts copy into `/data/local/tmp`.
+
+```sh
+P=/dev/serial/by-id/usb-BlackBerry_Classic_Q20LINEAGE-if00
+python3 -I tools/cal-check/serial-cal.py --port $P --dir /data/local/tmp check
+python3 -I tools/cal-check/serial-cal.py --port $P --dir /data/local/tmp save
+python3 -I tools/cal-check/serial-cal.py --port $P --dir /data/local/tmp compare
+python3 -I tools/cal-check/serial-cal.py --port $P --dir /data/local/tmp forget
+python3 -I tools/modem-sim/serial-query.py --port $P --dir /data/local/tmp
+# five minutes later, once more:
+python3 -I tools/modem-sim/serial-query.py --port $P --dir /data/local/tmp
+```
+
+| Command | Prints | Stop when |
+|---|---|---|
+| `cal-check check` | `CALCHECK check size and type ok (30777344 sectors, MMC)`, `check state=/mnt/q20-cal-check.sums fs=tmpfs`, `no saved state` | any `CALCHECK FAIL`: the node is not this phone's eMMC, or there is no RAM file system; run nothing else of check C |
+| `save`, then `compare` at once (the dry run) | `saved 8 ranges, 2883584 sectors, in <n> s`, then `same (8 ranges, ...)`. One pass reads about 1.4 GiB | `changed <names>` or `FAIL`: something writes below `user0`, or the reads are not stable; stop all modem work and report the names |
+| `serial-query.py` (no `--approved`: only `channels`) | `QMIQ smem layout=recognised`, 14 `QMIQ channel name=...` lines (ten `DATAn_CNTL`, then `IPCRTR`, `DS`, `DATA1`, `DIAG`) with `apps=` and `modem=` states, bytes waiting each way, `from_modem_full=`; last `QMIQ RESULT rc=0 ok` | `rc=3 open_failed` (no `/dev/mem`: not the test kernel), `rc=4 smem_not_recognised`, or a `DATAn_CNTL` whose `modem=` is not `opened`: report and do not go on to T2 |
+
+What the two `channels` runs mean: a `from_modem_waiting` that grows between them on a
+`DATAn_CNTL` shows a modem that is alive and still sends indications to the vanished QNX clients;
+`from_modem_full=yes` means that channel's FIFO is full (expected after a while, not harmful).
+`apps=opened` with `to_modem_waiting=0` is QNX's half, frozen. `IPCRTR` states and bytes waiting
+say whether the modem uses the IPC router link after the handoff (step K3, R1).
+
+Then go back to BB10 (restart from Android).
+
+**B. BB10, root over SSH (`BB2DROID_SSH`, for example `tools/host-run/devmode-root.py`).**
+
+```sh
+S=tools/modem-sim/bb10-sim-status.sh
+"$BB2DROID_SSH" 'sh -s check' < $S
+"$BB2DROID_SSH" 'sh -s' < $S
+"$BB2DROID_SSH" 'sh -s watch 3 60' < $S
+```
+
+`check` lists which status objects exist; the reads print `SIMSTAT <object> <attribute>=<value>`
+lines: SIM card and application state, PIN state, power, technology, service, signal bars,
+roaming, data connections, modem and restart state. The tool masks identifiers, but it prints
+small numbers and short words as they are, so the **MCC, the MNC and network or operator names
+appear in clear**: report only the state words (SIM present and ready, PIN on or off,
+registered, technology, data connected, bars), never those values. Stop for T2 (not for T1) when
+the SIM is absent, locked, or its PIN is on.
+
+Then the reference snapshots of the modem: steps 2 to 6 of ["How to test on the
+phone"](#how-to-test-on-the-phone) below (`modem-probe.sh check`, `trust`, three
+`read --headers` snapshots, the second right after airplane mode on and off, and `inventory`).
+For the checksum, use the `physmem-read` that the release installed (`cksum` of the release's
+copy). Stop when `check` does not print `awk self-test ok` or `trust` does not end with `rc=0`.
+
+**C. The test kernel's shell after a handoff.** `modem-probe.sh` cannot run under Android: it
+reads with `devmem ADDR 32`, Android's toybox has no such form (and no busybox), and the serial
+runner copies into `/tmp`. Hand over from the BB10 boot of part B, as steps 7 and 8 below say,
+with a boot configuration made from `devices/classic/boot/development-emmc.json` in which
+`q20_emmc=rw` becomes `q20_emmc=on` (the eMMC read-only, for check C) and ` q20init.halt` is
+appended, the test kernel of the release, and no ramdisk. The shell's port appears under
+`/dev/serial/by-id/`. Then, in this order:
+
+```sh
+T=/dev/serial/by-id/<the test shell's port>
+python3 -I tools/modem-probe/serial-run.py --port $T --at 10,300,1800 --locks-first --headers \
+    | python3 -I tools/modem-probe/decode.py --label linux -o tools/modem-probe/out/linux.json
+python3 -I tools/modem-sim/serial-query.py --port $T
+python3 -I tools/cal-check/serial-cal.py --port $T check
+python3 -I tools/cal-check/serial-cal.py --port $T save
+python3 -I tools/cal-check/serial-cal.py --port $T compare
+```
+
+then steps 9 and 10 below (`compare` against the BB10 snapshots, `inventory`), and back to BB10
+with `reboot -f` typed in the shell (or `serial-query.py --then-reboot`). Stop and report when
+the verdict is `CRASHED` or `STOPPED`, when `qmi-query channels` shows a `DATAn_CNTL` not
+`opened` on the modem's side, or when check C prints anything but `same`.
+
+**Report** (to whoever coordinates the phone tests): the verdict, the inventory's summary lines
+and channel list, the `channels` states of both runs in part A and the one in part C (names,
+states, bytes waiting), check C's `same` or changed names, and the state words of part B. None
+of these hold identifiers by construction except part B's raw lines; read everything first.
+
 ## How to test on the phone
 
 Read-only from start to end: nothing is sent to the modem and nothing is written to shared

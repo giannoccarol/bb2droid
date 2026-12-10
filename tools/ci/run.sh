@@ -110,6 +110,7 @@ host-tests)
     step "thermal probe host test" sh tools/thermal-probe/hosttest/run.sh
     step "modem probe host test" sh tools/modem-probe/hosttest/run.sh
     step "modem SIM tools host test" sh tools/modem-sim/hosttest/run.sh
+    step "calibration check host test" sh tools/cal-check/hosttest/run.sh
     step "charge probe host test" sh tools/charge-probe/hosttest/run.sh
     step "LED probe host test" sh tools/led-probe/hosttest/run.sh
     step "GNSS report host test" sh tools/gnss-probe/hosttest/run.sh

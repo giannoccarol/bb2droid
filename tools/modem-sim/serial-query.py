@@ -4,7 +4,7 @@
 """Copies qmi-query to the Linux test shell over the USB serial port, runs its read-only
 "channels" command and, only when --approved is given, the one approved query line.
 
-    python3 -I tools/modem-sim/serial-query.py [--port DEV] [--wait-port S]
+    python3 -I tools/modem-sim/serial-query.py [--port DEV] [--wait-port S] [--dir DIR]
         [--approved 'query [-c DATAn_CNTL] [-t MS] [ITEM...]'] [--then-reboot]
 
 The test shell is the root shell that the test initramfs (kernel q20_android_test_defconfig,
@@ -15,6 +15,10 @@ uudecode, checks sha256sum against out/qmi-query.sha256, runs "/tmp/qmi-query ch
 then, if --approved names a line, checks that the line is a query of the program's grammar and
 runs exactly "/tmp/qmi-query <line>". --then-reboot sends "reboot -f" at the end, which restarts
 the phone into BB10 through a watchdog bite.
+
+--dir DIR copies the program into DIR instead of /tmp (this fork): the ACM root shell of a dev
+Android image on the test kernel (androidboot.q20.usb=acm) has no /tmp, and /data/local/tmp is
+the place there; it has toybox's uudecode and sha256sum. Do not use --then-reboot there.
 
 Only the program's own QMIQ lines go to standard output (the program masks identifiers itself);
 progress goes to standard error. Nothing is written to a file. Do not run a serial watcher
@@ -156,7 +160,12 @@ def main():
     ap.add_argument('--wait-port', type=int, default=600, help='seconds to wait for the port')
     ap.add_argument('--approved', help='the approved query line, e.g. "query version opmode"')
     ap.add_argument('--then-reboot', action='store_true', help='send "reboot -f" at the end')
+    ap.add_argument('--dir', default='/tmp', help='folder on the phone for the program')
     args = ap.parse_args()
+    if not re.fullmatch(r'/[A-Za-z0-9._/-]{0,100}', args.dir) or '..' in args.dir:
+        ap.error('--dir: an absolute path of letters, digits and . _ / - only')
+    global REMOTE
+    REMOTE = args.dir.rstrip('/') + '/qmi-query'
     query = None
     if args.approved is not None:
         query = approved_words(args.approved)
