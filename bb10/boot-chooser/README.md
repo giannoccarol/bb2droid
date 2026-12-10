@@ -19,7 +19,7 @@ and BB10 stays on.
 
 | File | On the phone | Purpose |
 |---|---|---|
-| `boot-chooser.sh` | `/var/addons/bb2droid/data/boot-chooser.sh` | The chooser. `boot` (flow at boot), `serve` (request loop for the app), `hook-confirm` (the autostart hook's failsafe), and commands used by hand (`status`, `probe`, `dialog-test`, `wait-test`, `toast-test`, `wake-test`, `set`, `disable`, `enable`, `serve-restart`, `cancel`, `reset`, `ok`, `log`, `go`) |
+| `boot-chooser.sh` | `/var/addons/bb2droid/data/boot-chooser.sh` | The chooser. `boot` (flow at boot), `serve` (request loop for the app), `hook-confirm` (the autostart hook's failsafe), and commands used by hand (`status`, `probe`, `dialog-test`, `wait-test`, `toast-test`, `wake-test`, `set`, `disable`, `enable`, `serve-restart`, `cancel`, `reset`, `ok`, `log`, `go`, `restart`) |
 | `sha256-file.c`, `build.sh` | `data/sha256-file` | SHA-256 tool (QNX has no `sha256sum`); used to verify tools, bundle and card marker tokens |
 | `start.sh` | `/var/addons/bb2droid/init/start.sh` | Run as root at every boot by AutoRoot's `btool`. Checks folder permissions, starts `hook-confirm` detached, then, unless the off file is there, `serve` and `boot`; exits |
 | `settings.example` | `/var/addons/bb2droid/state/settings` | Settings. Copied only at the first installation (`armed=0`) |
@@ -157,6 +157,20 @@ result is in `boot.log` and `state/last`. The process and its flow lock end with
 start the next run at once, for example `set armed 1` and an armed `go` right after a rehearsal passed. The boot flow and the
 app keep their notices as before. Host tests S76 and S76b.
 
+## Restarting BB10
+
+```sh
+sh /var/addons/bb2droid/data/boot-chooser.sh restart
+```
+
+This asks BB10 for a clean restart, the same one the power menu's Restart does. It writes one `shutdown` command (`reason`,
+`shutdownType` 0 = reboot) to coreServices2's shutdown service, `/pps/services/power/shutdown/control`. That service runs
+`/base/scripts/shutdown.sh`. The value 1 would power the phone off, and 2 is a warm restart (both read from coreServices2).
+While an Android flow runs the command is refused, since the PMIC watchdog may be paused. Cancel the flow first. After
+the restart, AutoRoot's root chain comes back 2 min 20 s to 2 min 40 s after BB10's boot time, and then the boot flow
+starts. With `devmode_on=1` Development Mode is then on again, but `blackberry-connect` must be run again on the computer.
+Host test S77. Read from the phone's binaries; not yet run on a phone.
+
 ## Settings for test phones
 
 These settings are off by default. They lower the phone's protections so that a computer can restart the phone and get back in
@@ -229,7 +243,7 @@ No phone is involved. It needs a C compiler, Docker and network access (the `alp
   launch, a changed map in the preflight and right before the launch, the tool failing, a missing image file, sums that
   differ, `storage=sd` written out, an unknown value, `status` and the app's info line; S69 a boot map that is not done
   when the dialog comes (unchanged, changed, BB10 chosen, longer than 30 s, `boot_dialog=0`). S74 to S74f cover `locked_ok`,
-  S75 to S75e `devmode_on`, S76 and S76b the end of `go` over SSH.
+  S75 to S75e `devmode_on`, S76 and S76b the end of `go` over SSH, S77 `restart`.
 
 Success is `FAIL=0` on every summary line and exit code 0. `SHELLS=ksh ONLY="S40 S42" SHOW=1` narrows the run and
 prints the captured output.

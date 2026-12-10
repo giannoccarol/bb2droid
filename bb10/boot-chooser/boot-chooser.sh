@@ -24,6 +24,7 @@
 #   reset               failure count 0, clear the attempt record and the autostart hook's start count
 #   ok                  record the last Android boot as a success (failure count 0)
 #   log [lines]         tail of boot.log (60 lines by default)
+#   restart             a clean BB10 restart, as the power menu's Restart asks for one (refused while an Android flow runs)
 #   go                  take the Android path now, without the chooser (a rehearsal when armed=0). Its final notice is a
 #                       toast, so the process ends within seconds of the result. Over SSH, start it detached:
 #                       trap "" HUP; ( sh .../boot-chooser.sh go >> /var/addons/bb2droid/state/boot.log 2>&1 < /dev/null & )
@@ -84,6 +85,8 @@ AUTOO=/pps/services/automation/navigator/output
 # Development Mode (devmode_on=1): coreServices2's state object and its command object
 DEVMODE=/pps/system/development/devmode
 DEVC=/pps/system/development/control
+# restart: coreServices2's shutdown service
+SHUTC=/pps/services/power/shutdown/control
 CH=/pps/services/bb2droid
 PPSW='?wait,delta'
 PPSNP='?nopersist'
@@ -117,7 +120,7 @@ case $0 in
 		DLG=${BB2DROID_CHOOSER_DLG:-$DLG}; NAVC=${BB2DROID_CHOOSER_NAVC:-$NAVC}; NAVST=${BB2DROID_CHOOSER_NAVST:-$NAVST}; BTN=${BB2DROID_CHOOSER_BTN:-$BTN}
 		BATT=${BB2DROID_CHOOSER_BATT:-$BATT}; DISP=${BB2DROID_CHOOSER_DISP:-$DISP}
 		AUTOC=${BB2DROID_CHOOSER_AUTOC:-$AUTOC}; AUTOO=${BB2DROID_CHOOSER_AUTOO:-$AUTOO}
-		DEVMODE=${BB2DROID_CHOOSER_DEVMODE:-$DEVMODE}; DEVC=${BB2DROID_CHOOSER_DEVC:-$DEVC}
+		DEVMODE=${BB2DROID_CHOOSER_DEVMODE:-$DEVMODE}; DEVC=${BB2DROID_CHOOSER_DEVC:-$DEVC}; SHUTC=${BB2DROID_CHOOSER_SHUTC:-$SHUTC}
 		CH=${BB2DROID_CHOOSER_CH:-$CH}; PPSW=; PPSNP=; APPS=${BB2DROID_CHOOSER_APPS:-$APPS}; APPOWNER=${BB2DROID_CHOOSER_APPOWNER:-$APPOWNER}
 		SDDEV=${BB2DROID_CHOOSER_SDDEV:-$SDDEV}; SDMNT=${BB2DROID_CHOOSER_SDMNT:-$SDMNT}; EMMC_DIR=${BB2DROID_CHOOSER_EMMC:-$EMMC_DIR}
 		PT=${BB2DROID_CHOOSER_PT:-$PT}; WDOG=${BB2DROID_CHOOSER_WDOG:-$WDOG}; SLEEP=${BB2DROID_CHOOSER_SLEEP:-$SLEEP}
@@ -1728,6 +1731,20 @@ devmode_up() {
 	return 0
 }
 
+# ---------------------------------------------------------------- restart
+# A clean BB10 restart: coreServices2's shutdown service serves the server object services/power/shutdown/control (owner
+# root, 0660 plus ACLs). Its command shutdown takes reason (text, required), initiator, shutdownType (0 = reboot, 1 = power
+# off, 2 = warm restart; read from coreServices2), showDialog and fast; it runs /base/scripts/shutdown.sh like the power menu.
+# Refused while an Android flow runs (the PMIC watchdog may be paused, the attempt record half written).
+do_restart() {
+	if alive "$S/run.pid"; then say "restart refused: an Android flow is running (pid $(pid_of "$S/run.pid")); cancel it first"; return 1; fi
+	[ -e "$SHUTC" ] || { say "restart: $SHUTC is missing"; return 1; }
+	sync
+	say "restart: asking BB10 for a clean restart (coreServices2 shutdown, shutdownType 0 = reboot)"
+	print -r - "msg::shutdown${NL}id::bb2droid_restart${NL}dat:json:{\"reason\":\"bb2droid restart\",\"initiator\":\"bb2droid\",\"shutdownType\":0}" >> "$SHUTC" 2>/dev/null || { say "restart: could not write to $SHUTC"; return 1; }
+	return 0
+}
+
 # ---------------------------------------------------------------- off signal and run lock
 disabled() { [ -f "$S/disable" ]; }
 # the Android flow (Android from boot, go, the app's "Start Android") runs one at a time: state/run.pid
@@ -2253,8 +2270,9 @@ serve-restart)
 cancel) : > "$S/cancel"; sync; say "cancel request left (a wait in progress sees it within 1 s)" ;;
 reset) put_fails 0; rm -f "$S/attempt"; sync; hook_ok "reset by hand"; say "fails=0, attempt deleted" ;;
 ok) put_fails 0; rm -f "$S/attempt"; result "android-ok (manual)"; say "fails=0" ;;
+restart) do_restart || exit 1 ;;
 log) n=${1:-60}; is_uint "$n" || n=60; [ -f "$S/boot.log" ] && awk -v n="$n" '{ l[NR % n] = $0 } END { for (i = NR - n + 1; i <= NR; i++) if (i > 0) print l[i % n] }' "$S/boot.log" ;;
-*) say "unknown command $cmd (status probe dialog-test wait-test toast-test wake-test set disable enable serve-restart cancel reset ok log go)"; exit 1 ;;
+*) say "unknown command $cmd (status probe dialog-test wait-test toast-test wake-test set disable enable serve-restart cancel reset ok log go restart)"; exit 1 ;;
 esac
 exit 0
 }

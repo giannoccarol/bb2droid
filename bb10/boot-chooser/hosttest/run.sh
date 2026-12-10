@@ -199,6 +199,8 @@ EOF
 	: > "$T/pps/navc"
 	# Development Mode off, as after every BB10 restart; the control object receives commands
 	devmode_obj false; : > "$T/pps/devc"
+	# coreServices2's shutdown service (restart)
+	: > "$T/pps/shutc"
 	# app channel: request is a FIFO (blocking read), status is a file
 	mkfifo "$T/ch/request"; : > "$T/ch/status"
 	# card: a 4 GiB sparse file with A02Q at offset 440 of the first sector (the disk signature the SD card tool writes). The prefetch cat takes a few seconds
@@ -363,7 +365,7 @@ run_boot() { # shell -> $T/out
 	export BB2DROID_CHOOSER_DISP="$T/pps/display" BB2DROID_CHOOSER_SDDEV="$T/sd0" BB2DROID_CHOOSER_SDMNT="$T/sdmnt" BB2DROID_CHOOSER_PT="$T/bin/pathtrust"
 	export BB2DROID_CHOOSER_WDOG="$T/bin/watchdog" BB2DROID_CHOOSER_SLEEP="$T/bin/fsleep" BB2DROID_CHOOSER_RESETINFO="$T/reset_info"
 	export BB2DROID_CHOOSER_AUTOC="$T/pps/autoc" BB2DROID_CHOOSER_AUTOO="$T/pps/autoo" BB2DROID_CHOOSER_CH="$T/ch" BB2DROID_CHOOSER_APPS="$T/apps" BB2DROID_CHOOSER_APPOWNER=0
-	export BB2DROID_CHOOSER_HOOKC="$HC" BB2DROID_CHOOSER_EMMC="$T/emmc" BB2DROID_CHOOSER_DEVMODE="$T/pps/devmode" BB2DROID_CHOOSER_DEVC="$T/pps/devc"
+	export BB2DROID_CHOOSER_HOOKC="$HC" BB2DROID_CHOOSER_EMMC="$T/emmc" BB2DROID_CHOOSER_DEVMODE="$T/pps/devmode" BB2DROID_CHOOSER_DEVC="$T/pps/devc" BB2DROID_CHOOSER_SHUTC="$T/pps/shutc"
 	export RESP_CHOICE RESP_CHK RESP_WAIT
 	export RESP_LOCK_ON_CHOICE="${RESP_LOCK_ON_CHOICE:-0}"
 	# the phone's sh is the QNX ksh: child calls (serve -> sh boot-chooser.sh go app) must run under the shell being tested too
@@ -1712,6 +1714,24 @@ for SH in $SHELLS; do
 	check "boot flow: rehearsal finished" "$T/out" "armed=0: rehearsal finished"
 	check "boot flow: the notice dialog as before" "$T/mock/req" '"titleText":"Rehearsal finished"'
 	check_not "boot flow: no toast for it" "$T/out" "final notice as a toast"
+	teardown
+
+	fi
+	if want S77; then
+	echo "== $SH S77: restart -> one shutdown command (reboot, not power off) to coreServices2; refused while a flow runs"
+	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	CMD=restart TMO=20 run_boot $SH
+	eqv "the command" 'msg::shutdown|id::bb2droid_restart|dat:json:{"reason":"bb2droid restart","initiator":"bb2droid","shutdownType":0}|' "$(awk '{ printf "%s|", $0 }' "$T/pps/shutc")"
+	check "said so" "$T/out" "restart: asking BB10 for a clean restart"
+	check "exit 0" "$T/out" "^rc=0$"
+	: > "$T/pps/shutc"
+	/bin/sleep 30 & sp=$!
+	echo "$sp unknown" > "$R/run.pid"
+	CMD=restart TMO=20 run_boot $SH
+	kill $sp 2>/dev/null
+	check "refused" "$T/out" "restart refused: an Android flow is running (pid $sp)"
+	check "exit 1" "$T/out" "^rc=1$"
+	eqv "nothing sent" 0 "$(wc -c < "$T/pps/shutc" | awk '{print $1}')"
 	teardown
 
 	fi
