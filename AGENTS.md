@@ -76,6 +76,13 @@ changing the component.
     types) unless the task is to rename them everywhere at once.
 11. A new dependency needs an entry in `THIRD-PARTY-NOTICES.md` in the same change.
 12. Do not weaken, skip or delete a test or a static check to make something pass.
+13. **A file the build fetches is fetched by the installer too.** When a change makes the build
+    download a driver, firmware or prebuilt that a published release does not carry (the Adreno
+    user-space driver, for example), the same change updates the installer: it fetches the file
+    from the same pinned source, checks it against the same pinned sha256, puts it on the phone
+    where Android finds it, and removes it at uninstall, with a case in the installer's host test
+    against the fake phone. `docs/install.md` and the release notes say what is fetched and from
+    where. A release must install without anyone building from source.
 
 ## Build
 
