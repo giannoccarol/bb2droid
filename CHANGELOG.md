@@ -272,7 +272,9 @@ are in UTC.
   build the camera core and is unchanged. `kernel/msm8960/gesture-initcall-test.py` runs the
   initcall's machine code from a built test kernel under the Unicorn emulator, with no camera
   server: the kernel before the patch fails it at the same instruction as the phone, the one
-  after passes. Not booted on a phone yet.
+  after passes. On the phone the same evening (release-final2: the same images, only the boot
+  bundle with the patched kernel): the rehearsal passed, the armed start switched to Linux and the
+  USB serial shell was up and stayed up, with no `q20_cam=` word on the command line.
 - Fork, Android 11: SystemUI stopped whenever a Quick Settings tile opened an activity; the
   assist manager is now created on the main thread
   (`android/patches/frameworks_base-q20-assist-manager-on-the-main-thread.patch`).

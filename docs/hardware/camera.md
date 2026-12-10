@@ -367,6 +367,8 @@ configurations the test kernel read through a NULL pointer 0.29 s into the boot
 take the refusal and free its subdevice. It is the only unconditional initcall of the camera
 core that does work: the others register drivers, and the board's own are behind `q20_cam=`.
 `kernel/msm8960/gesture-initcall-test.py` runs that initcall from a built kernel on the host.
+With the patch the phone booted the same evening without the word (release-final2): the USB serial
+shell came up and stayed up.
 
 The framework registers the sensor only after its power-up and ID read (0x300A = 0x8830) succeed.
 `/proc/q20_cam` showed afterwards no camera held, everything as BB10 leaves it, and no flag. M2 is
