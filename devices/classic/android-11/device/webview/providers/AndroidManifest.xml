@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright The bb2droid Authors -->
+<!-- Priority 2: above a product overlay (1) and the device overlay's
+     framework-res__auto_generated_rro_vendor (0); LineageOS 18.1's own list is compiled into
+     framework-res. See Android.bp. Static: always on, cannot be turned off from OverlayManager. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.bb2droid.overlay.webviewproviders">
+    <application android:hasCode="false" />
+    <overlay
+        android:targetPackage="android"
+        android:isStatic="true"
+        android:priority="2" />
+</manifest>

@@ -231,6 +231,18 @@ PRODUCT_COPY_FILES += \
 Q20_GFX ?= sw
 $(call inherit-product, $(LOCAL_PATH)/gfx-sw.mk)
 
+# WebView (both flavours; from meowingwhitey/bb2droid 2a59e11, ported to Chromium 156)
+#   Q20WebView (webview/Android.mk): the stock system WebView, com.android.webview, changed by
+#     webview/patch-webview.py during the build: Chromium's GPU information context may fall back
+#     to OpenGL ES 2.0 (without it every WebView on the Adreno 225 draws in software and shows no
+#     video), and WebGL, WebGL 2 and WebGPU are off for web pages. Replaces the module webview of
+#     external/chromium-webview.
+#   Q20WebViewProviders (webview/providers/): overlay that makes com.android.webview the only
+#     WebView provider, so that Google's WebView, which lacks the change, is never chosen.
+PRODUCT_PACKAGES += \
+    Q20WebView \
+    Q20WebViewProviders
+
 # ---------------------------------------------------------------------------
 # Health: the AOSP default 2.1 implementation
 # ---------------------------------------------------------------------------

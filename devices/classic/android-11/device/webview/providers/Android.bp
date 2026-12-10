@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright The bb2droid Authors
+// BlackBerry Classic (Q20) — Q20WebViewProviders: a runtime resource overlay of framework-res
+// (/vendor/overlay/Q20WebViewProviders.apk) whose config_webview_packages names the system
+// WebView, com.android.webview (Q20WebView, ../Android.mk), as the only WebView provider. Google's
+// WebView packages, which LineageOS lists first, would draw only in software on the Adreno 225
+// (they lack the change of Q20WebView), so neither Google Play nor the developer options can
+// switch to them.
+// Why not the device overlay (overlay/): with PRODUCT_ENFORCE_RRO_TARGETS := framework-res
+// (device.mk) the build turns that into the vendor overlay framework-res__auto_generated_rro_vendor
+// with android:priority 0 (build/make/core/generate_enforce_rro.mk). In LineageOS 18.1 its own
+// list (vendor/lineage/overlay/common) is compiled into framework-res itself
+// (PRODUCT_ENFORCE_RRO_EXCLUDED_OVERLAYS), so any runtime overlay wins over it; a product overlay
+// would have priority 1. With no overlay configuration file, the higher priority wins whatever
+// the partition (OverlayConfig), so priority 2 (AndroidManifest.xml) is above both.
+// From meowingwhitey/bb2droid (commit 2a59e11).
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+runtime_resource_overlay {
+    name: "Q20WebViewProviders",
+    vendor: true,
+    sdk_version: "current",
+    resource_dirs: ["res"],
+}
