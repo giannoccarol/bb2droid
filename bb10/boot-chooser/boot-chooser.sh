@@ -58,6 +58,7 @@
 #   /pps/services/bb2droid (app channel), /var/rootdata/bb2droid/chooser-tzwdt.txt (tzwdt-state accepts only that folder; the file
 #   is copied to state/ and deleted at once), with storage=sd the markers on card partition 1 (writes B2DTRY.TXT; deletes
 #   B2DOK.TXT, B2DNEXT.TXT, B2DTRY.TXT); deletes the autostart hook's start count /var/rootdata/bb2droid-autostart-hook.count.
+#   Test phones only: with devmode_on=1 one enable command to /pps/system/development/control at boot (Development Mode on).
 #   With storage=emmc the image files in /var/bb2droid/emmc are only mapped (emmc-map map reads file-system metadata).
 #   Nothing trusted is kept under the mode-777 /var/rootdata.
 #   Never writes to the boot areas, OS slots, qcnv or the eMMC. What handoff-loader, pmem-object and physmem-read do is described in
@@ -80,6 +81,9 @@ BATT=/pps/services/BattMgr/status
 DISP=/pps/services/backlight/display0/state
 AUTOC=/pps/services/automation/navigator/control
 AUTOO=/pps/services/automation/navigator/output
+# Development Mode (devmode_on=1): coreServices2's state object and its command object
+DEVMODE=/pps/system/development/devmode
+DEVC=/pps/system/development/control
 CH=/pps/services/bb2droid
 PPSW='?wait,delta'
 PPSNP='?nopersist'
@@ -113,6 +117,7 @@ case $0 in
 		DLG=${BB2DROID_CHOOSER_DLG:-$DLG}; NAVC=${BB2DROID_CHOOSER_NAVC:-$NAVC}; NAVST=${BB2DROID_CHOOSER_NAVST:-$NAVST}; BTN=${BB2DROID_CHOOSER_BTN:-$BTN}
 		BATT=${BB2DROID_CHOOSER_BATT:-$BATT}; DISP=${BB2DROID_CHOOSER_DISP:-$DISP}
 		AUTOC=${BB2DROID_CHOOSER_AUTOC:-$AUTOC}; AUTOO=${BB2DROID_CHOOSER_AUTOO:-$AUTOO}
+		DEVMODE=${BB2DROID_CHOOSER_DEVMODE:-$DEVMODE}; DEVC=${BB2DROID_CHOOSER_DEVC:-$DEVC}
 		CH=${BB2DROID_CHOOSER_CH:-$CH}; PPSW=; PPSNP=; APPS=${BB2DROID_CHOOSER_APPS:-$APPS}; APPOWNER=${BB2DROID_CHOOSER_APPOWNER:-$APPOWNER}
 		SDDEV=${BB2DROID_CHOOSER_SDDEV:-$SDDEV}; SDMNT=${BB2DROID_CHOOSER_SDMNT:-$SDMNT}; EMMC_DIR=${BB2DROID_CHOOSER_EMMC:-$EMMC_DIR}
 		PT=${BB2DROID_CHOOSER_PT:-$PT}; WDOG=${BB2DROID_CHOOSER_WDOG:-$WDOG}; SLEEP=${BB2DROID_CHOOSER_SLEEP:-$SLEEP}
@@ -325,6 +330,8 @@ load_cfg() {
 	# test phones only (1): the boot flow and its automatic start go on while the lock screen is up (an unknown lock state
 	# still never starts Android by itself)
 	cfg_word LOCKED_OK locked_ok 0 0 1
+	# test phones only (1): switch Development Mode on again at every boot (devmode_up)
+	cfg_word DEVMODE_ON devmode_on 0 0 1
 	cfg_num CONFIRM_TIMEOUT confirm_timeout 10 300 60
 	cfg_word DIALOG_ICON dialog_icon 0 0 1
 	# confirmation after the app's Start Android: app = only the confirmation on the app screen, system = once more with a system dialog (which an app cannot imitate)
@@ -1696,6 +1703,28 @@ do_hook_confirm() {
 	hook_ok "BB10 has run ${HOOK_OK_S} s since the boot chain started"
 }
 
+# ---------------------------------------------------------------- Development Mode (devmode_on=1, test phones)
+# BB10 switches Development Mode off at every restart. coreServices2's devmode service (/base/lib/dll/csdevmode.so) serves the
+# server object system/development/control (owner root, 0660 plus ACLs); its command enable takes no parameters, and it sets
+# dev_mode_enabled in system/development/devmode. Settings asks for the device password before it sends that command; the
+# service itself does not. Then qconnDoor opens SSH on the USB network as when the switch is used in Settings, with the
+# service's own 10-day timer. blackberry-connect on the computer still needs the device password to send its key.
+# Never stops the boot flow: a failure is only logged.
+devmode_up() {
+	[ "$DEVMODE_ON" = 1 ] || return 0
+	if [ "$(pps_get "$DEVMODE" dev_mode_enabled)" = true ]; then say "devmode_on=1: Development Mode is already on"; return 0; fi
+	[ -e "$DEVC" ] || { say "devmode_on=1: $DEVC is missing, Development Mode stays off"; return 0; }
+	print -r - "msg::enable${NL}id::bb2droid_devmode" >> "$DEVC" 2>/dev/null || { say "devmode_on=1: could not write to $DEVC"; return 0; }
+	dm_n=0
+	while [ $dm_n -lt 5 ]; do
+		[ "$(pps_get "$DEVMODE" dev_mode_enabled)" = true ] && { say "devmode_on=1: Development Mode switched on"; return 0; }
+		$SLEEP 1
+		dm_n=$((dm_n + 1))
+	done
+	say "devmode_on=1: enable sent, but dev_mode_enabled is not true after ${dm_n} s ($(pps_get "$DEVMODE" dev_mode_enabled))"
+	return 0
+}
+
 # ---------------------------------------------------------------- off signal and run lock
 disabled() { [ -f "$S/disable" ]; }
 # the Android flow (Android from boot, go, the app's "Start Android") runs one at a time: state/run.pid
@@ -1719,6 +1748,7 @@ do_boot() {
 	[ "$LOCKED_OK" = 1 ] && say "config: locked_ok=1 (test phones: the lock screen does not stop the flow)"
 	# the preflight's map of the internal storage is made meanwhile (emmc_bg_start); emmc-map only reads, it never writes to a device
 	[ "$STORAGE" = emmc ] && [ "$BOOT_DIALOG" = 1 ] && emmc_bg_start
+	devmode_up
 	if [ "$SETTLE_S" -gt 0 ]; then
 		say "settle ${SETTLE_S} s (meanwhile 'sh .../boot-chooser.sh disable' turns it off)"
 		$SLEEP "$SETTLE_S"
@@ -1875,7 +1905,7 @@ do_status() {
 	if base_ok; then say "folder permissions: OK ($A, data, init, state = drwx------ root)"; else say "folder permissions: $SEC_WHY"; fi
 	say "addon: $( [ -f "$A/init/start.sh" ] && print start.sh || print 'start.sh missing' ), disable: $( disabled && print yes || print no )"
 	say "config: default=$DEFAULT auto=$AUTO_CFG boot_dialog=$BOOT_DIALOG countdown=$COUNTDOWN skip_key=$SKIPKEY armed=$ARMED pmem=$PMEM_PA park=$PARK_PA"
-	say "config: max_fails=$MAX_FAILS quick_fail_s=$QUICK_FAIL_S selftest=$SELFTEST min_left_export=$MIN_LEFT_EXPORT launch_min_left=$LAUNCH_MIN_LEFT verified_h=$VERIFIED_H min_left_export_vh=$MIN_LEFT_EXPORT_VH launch_min_left_vh=$LAUNCH_MIN_LEFT_VH tz_cycles=$TZ_CYCLES settle_s=$SETTLE_S unlock_wait_s=$UNLOCK_WAIT_S countdown_update=$COUNTDOWN_UPDATE locked_ok=$LOCKED_OK"
+	say "config: max_fails=$MAX_FAILS quick_fail_s=$QUICK_FAIL_S selftest=$SELFTEST min_left_export=$MIN_LEFT_EXPORT launch_min_left=$LAUNCH_MIN_LEFT verified_h=$VERIFIED_H min_left_export_vh=$MIN_LEFT_EXPORT_VH launch_min_left_vh=$LAUNCH_MIN_LEFT_VH tz_cycles=$TZ_CYCLES settle_s=$SETTLE_S unlock_wait_s=$UNLOCK_WAIT_S countdown_update=$COUNTDOWN_UPDATE locked_ok=$LOCKED_OK devmode_on=$DEVMODE_ON"
 	say "fails=$(get_fails) last: $(cat "$S/last" 2>/dev/null)"
 	ds_h=$(hook_count)
 	say "autostart hook start count: ${ds_h:-none} (the hook starts nothing at 3; deleted after a healthy start)"
@@ -1969,7 +1999,7 @@ do_wake_test() {
 	$SLEEP 4
 	panel_val; say "wake-test after 5 s: brightness=$(bright) panel=$PV"
 }
-SET_KEYS="default auto boot_dialog countdown skip_key armed pmem park max_fails quick_fail_s selftest min_left_export launch_min_left verified_h min_left_export_vh launch_min_left_vh tz_cycles settle_s ask_timeout min_battery sd_prefetch_s dry_tries countdown_update unlock_wait_s confirm_timeout dialog_icon go_confirm boot_app locked_ok"
+SET_KEYS="default auto boot_dialog countdown skip_key armed pmem park max_fails quick_fail_s selftest min_left_export launch_min_left verified_h min_left_export_vh launch_min_left_vh tz_cycles settle_s ask_timeout min_battery sd_prefetch_s dry_tries countdown_update unlock_wait_s confirm_timeout dialog_icon go_confirm boot_app locked_ok devmode_on"
 do_set() {
 	[ $# = 2 ] || { say "usage: set <key> <value>"; return 1; }
 	ds_ok=0

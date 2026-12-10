@@ -48,6 +48,11 @@ unlock_wait_s=900
 # screen is read again and woken if it went off. Off by default because whoever holds the locked phone could then start Android,
 # and nobody may be watching the countdown. Not changed from the app (README.md, "Settings for test phones")
 locked_ok=0
+# test phones only (0 = off). 1 = switch Development Mode on again at every boot (BB10 switches it off at each restart), so
+# a computer can come back in over SSH without anyone touching the phone. It sends the command Settings sends after asking
+# for the device password; the boot flow sends it without one. blackberry-connect still needs the password on the computer.
+# Not changed from the app (README.md, "Settings for test phones")
+devmode_on=0
 # seconds the system confirmation dialog of go_confirm=system waits (then the request is cancelled)
 confirm_timeout=60
 # 1 = put the app icon (file:///apps/<dname>/native/icon.png) into the chooser dialog. Whether the dialog service can read that file

@@ -86,6 +86,8 @@ f=/tmp/chooser-test/s/epoch
 n=${1:-1}; n=${n%%.*}; case $n in "" | *[!0-9]*) n=1 ;; esac
 e=$(cat $f 2>/dev/null || echo 1765000000)
 echo $((e + n)) > $f.$$ && mv $f.$$ $f
+# a stand-in service that answers within the sleep (deterministic): s/sleep_hook, when a test leaves one
+[ -x /tmp/chooser-test/s/sleep_hook ] && /tmp/chooser-test/s/sleep_hook
 exec /bin/sleep 0.02
 EOF
 	cat > "$T/bin/pathtrust" <<'EOF'
@@ -195,6 +197,8 @@ EOF
 	{ echo "[n]@state"; echo "CurrentBrightness:n:10.732"; } > "$T/pps/display"
 	navst notLocked
 	: > "$T/pps/navc"
+	# Development Mode off, as after every BB10 restart; the control object receives commands
+	devmode_obj false; : > "$T/pps/devc"
 	# app channel: request is a FIFO (blocking read), status is a file
 	mkfifo "$T/ch/request"; : > "$T/ch/status"
 	# card: a 4 GiB sparse file with A02Q at offset 440 of the first sector (the disk signature the SD card tool writes). The prefetch cat takes a few seconds
@@ -207,6 +211,22 @@ EOF
 battery() { # the battery object as it is on a phone (/pps/services/BattMgr/status): the level is inside the JSON value
 	{ echo "@status"; echo "BatteryInfo:json:{\"BatteryState\":\"READY\",\"BatteryStatus\":{\"BatteryPresent\":\"YES\",\"BatteryId\":346,\"StateOfBattery\":\"OK\",\"StateOfCharge\":$1,\"StateOfHealth\":91}}"; } > "$T/pps/battery.t"
 	mv "$T/pps/battery.t" "$T/pps/battery"
+}
+devmode_obj() { # Development Mode state object as coreServices2 writes it. $1 = true|false
+	{ echo "@devmode"; echo "[n]debug_token_installed:b:false"; echo "[n]dev_mode_enabled:b:$1"; echo "[n]dev_mode_expiration::10d"; echo "[n]dev_mode_waiting:b:true"; } > "$T/pps/devmode.t"
+	mv "$T/pps/devmode.t" "$T/pps/devmode"
+}
+# stand-in for coreServices2's devmode service: at each virtual sleep, an enable command in the control object switches it on
+devmode_service() {
+	cat > "$S/sleep_hook" <<'EOF'
+#!/bin/sh
+T=/tmp/chooser-test
+grep -q '^msg::enable$' $T/pps/devc 2>/dev/null || exit 0
+grep -q 'dev_mode_enabled:b:true' $T/pps/devmode && exit 0
+sed 's/dev_mode_enabled:b:false/dev_mode_enabled:b:true/' $T/pps/devmode > $T/pps/devmode.t && mv $T/pps/devmode.t $T/pps/devmode
+echo "devmode enabled" >> /tmp/chooser-test/s/calls
+EOF
+	chmod 755 "$S/sleep_hook"
 }
 navst() { # lock state object. No argument = no attribute (unknown)
 	{ echo "@state"; echo "backlightTimeoutSeconds::30"; if [ -n "${1:-}" ]; then echo "[n]isDeviceLocked::$1"; fi; } > "$T/pps/navst.t"
@@ -343,7 +363,7 @@ run_boot() { # shell -> $T/out
 	export BB2DROID_CHOOSER_DISP="$T/pps/display" BB2DROID_CHOOSER_SDDEV="$T/sd0" BB2DROID_CHOOSER_SDMNT="$T/sdmnt" BB2DROID_CHOOSER_PT="$T/bin/pathtrust"
 	export BB2DROID_CHOOSER_WDOG="$T/bin/watchdog" BB2DROID_CHOOSER_SLEEP="$T/bin/fsleep" BB2DROID_CHOOSER_RESETINFO="$T/reset_info"
 	export BB2DROID_CHOOSER_AUTOC="$T/pps/autoc" BB2DROID_CHOOSER_AUTOO="$T/pps/autoo" BB2DROID_CHOOSER_CH="$T/ch" BB2DROID_CHOOSER_APPS="$T/apps" BB2DROID_CHOOSER_APPOWNER=0
-	export BB2DROID_CHOOSER_HOOKC="$HC" BB2DROID_CHOOSER_EMMC="$T/emmc"
+	export BB2DROID_CHOOSER_HOOKC="$HC" BB2DROID_CHOOSER_EMMC="$T/emmc" BB2DROID_CHOOSER_DEVMODE="$T/pps/devmode" BB2DROID_CHOOSER_DEVC="$T/pps/devc"
 	export RESP_CHOICE RESP_CHK RESP_WAIT
 	export RESP_LOCK_ON_CHOICE="${RESP_LOCK_ON_CHOICE:-0}"
 	# the phone's sh is the QNX ksh: child calls (serve -> sh boot-chooser.sh go app) must run under the shell being tested too
@@ -1594,6 +1614,71 @@ for SH in $SHELLS; do
 	CMD=go run_boot $SH
 	check "rehearsal finished" "$T/out" "armed=0: rehearsal finished"
 	check_not "no extra screen read" "$T/out" "screen right before the switch"
+	teardown
+
+	fi
+	if want S75; then
+	echo "== $SH S75: devmode_on=1, Development Mode off after the restart -> one enable command, switched on, the flow goes on"
+	setup; RESP_CHOICE=bbos RESP_CHK=false RESP_WAIT=none
+	echo "devmode_on=1" >> "$R/settings"
+	devmode_service
+	run_boot $SH
+	eqv "the command, as Settings sends it, without a password" "msg::enable|id::bb2droid_devmode|" "$(awk '{ printf "%s|", $0 }' "$T/pps/devc")"
+	check "switched on" "$T/out" "devmode_on=1: Development Mode switched on"
+	check "the service saw it" "$S/calls" "devmode enabled"
+	order "before the chooser" "$T/out" "Development Mode switched on" "chooser: auto="
+	check "the flow went on" "$T/out" "choice: bbos (how=button"
+	teardown
+	echo "== $SH S75b: devmode_on=1, already on -> nothing sent"
+	setup; RESP_CHOICE=bbos RESP_CHK=false RESP_WAIT=none
+	echo "devmode_on=1" >> "$R/settings"
+	devmode_obj true
+	run_boot $SH
+	check "said so" "$T/out" "devmode_on=1: Development Mode is already on"
+	eqv "nothing sent" 0 "$(wc -c < "$T/pps/devc" | awk '{print $1}')"
+	teardown
+	echo "== $SH S75c: devmode_on=1, nobody answers -> logged after 5 s, the flow goes on"
+	setup; RESP_CHOICE=bbos RESP_CHK=false RESP_WAIT=none
+	echo "devmode_on=1" >> "$R/settings"
+	run_boot $SH
+	check "logged" "$T/out" "devmode_on=1: enable sent, but dev_mode_enabled is not true after 5 s (false)"
+	check "the flow went on" "$T/out" "choice: bbos (how=button"
+	teardown
+	echo "== $SH S75d: devmode_on=1 and boot_dialog=0 -> still switched on; without devmode_on nothing is sent"
+	setup; RESP_CHOICE=bbos RESP_CHK=false RESP_WAIT=none
+	{ echo "devmode_on=1"; echo "boot_dialog=0"; } >> "$R/settings"
+	devmode_service
+	run_boot $SH
+	check "switched on" "$T/out" "devmode_on=1: Development Mode switched on"
+	check "no chooser" "$R/last" "no chooser at boot"
+	teardown
+	setup; RESP_CHOICE=bbos RESP_CHK=false RESP_WAIT=none
+	devmode_service
+	run_boot $SH
+	eqv "default: nothing sent" 0 "$(wc -c < "$T/pps/devc" | awk '{print $1}')"
+	check_not "default: no line" "$T/out" "devmode_on"
+	teardown
+	echo "== $SH S75e: set devmode_on and locked_ok from a root shell (validated); the app may not set them"
+	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	CMD=set ARGS="devmode_on 1" TMO=20 run_boot $SH
+	check "written" "$R/settings" "^devmode_on=1$"
+	CMD=set ARGS="locked_ok 1" TMO=20 run_boot $SH
+	check "locked_ok written" "$R/settings" "^locked_ok=1$"
+	ARGS=
+	CMD=status TMO=20 run_boot $SH
+	check "status shows both" "$T/out" "locked_ok=1 devmode_on=1"
+	echo "devmode_on=2" >> "$R/settings"
+	CMD=status TMO=20 run_boot $SH
+	check "a bad value is rejected" "$T/out" "rejected values (defaults used): devmode_on=2"
+	teardown
+	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	req_arg_later 0.3 set 7501 "devmode_on=1"
+	req_arg_later 0.5 set 7502 "locked_ok=1"
+	stop_serve_later 1.2
+	CMD=serve TMO=20 run_boot $SH
+	check "app: devmode_on refused" "$T/out" "setting not accepted: devmode_on=1"
+	check "app: locked_ok refused" "$T/out" "setting not accepted: locked_ok=1"
+	check_not "not written" "$R/settings" "^devmode_on=1$"
 	teardown
 
 	fi

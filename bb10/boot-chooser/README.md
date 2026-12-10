@@ -174,6 +174,17 @@ without anyone touching it. Turn them on only on a test phone that holds no pers
   and the recheck after the wake takes several seconds (with `storage=emmc`, a new map). So with `locked_ok=1` the panel is
   read once more right before the switch, and the screen is woken up to three times. If the panel stays off, the switch is
   stopped and BB10 stays on. Host tests S74 to S74f.
+- `devmode_on=1`: Development Mode comes back on at every boot, right after the boot flow's first lines. BB10 switches it
+  off at each restart, and before this someone had to switch it on again in Settings. The switch belongs to coreServices2's
+  devmode service (`/base/lib/dll/csdevmode.so`). It serves the PPS object `/pps/system/development/control`, which is
+  owned by root (`0660` plus ACLs). Its `enable` command takes no parameters, and the state shows in
+  `/pps/system/development/devmode` (`dev_mode_enabled`). Settings asks for the device password before it sends that
+  command, but the service itself does not, so the boot flow sends `msg::enable` as root without the password. Then
+  `qconnDoor` opens SSH on the USB network as it does after the Settings switch, and the service's own 10-day timer runs.
+  `blackberry-connect` on the computer still needs the device password to send its SSH key. A command that does not take
+  effect within 5 s is only logged. The boot flow runs only when the chooser is on, so after `disable` Development Mode
+  stays off at the next boot. Host tests S75 to S75e. Mechanism read from the phone's binaries on a Classic with
+  10.3.3.3216; switching it this way is not yet run on a phone.
 
 ## Build
 
@@ -210,7 +221,8 @@ No phone is involved. It needs a C compiler, Docker and network access (the `alp
   once per shell. S60 to S67 and S69 cover `storage=emmc` with an `emmc-map` stand-in that prints a canned map: a rehearsal and a
   launch, a changed map in the preflight and right before the launch, the tool failing, a missing image file, sums that
   differ, `storage=sd` written out, an unknown value, `status` and the app's info line; S69 a boot map that is not done
-  when the dialog comes (unchanged, changed, BB10 chosen, longer than 30 s, `boot_dialog=0`). S74 to S74f cover `locked_ok`.
+  when the dialog comes (unchanged, changed, BB10 chosen, longer than 30 s, `boot_dialog=0`). S74 to S74f cover `locked_ok`,
+  S75 to S75e `devmode_on`.
 
 Success is `FAIL=0` on every summary line and exit code 0. `SHELLS=ksh ONLY="S40 S42" SHOW=1` narrows the run and
 prints the captured output.
