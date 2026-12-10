@@ -185,6 +185,33 @@ are in UTC.
 
 ### Changed
 
+- Fork, kernel 0150 and 0151: the torch and charging are in the release kernel and the `standard`
+  flavour, after both ran on the fork's phone with the test kernel on 2026-12-10.
+  - Torch (without the chip timer, kernel 0143): the Quick Settings tile switched it, and through
+    sysfs it stayed on for 35 s and went off on request, with no fault, bus error or failed
+    read-back. Before, the chip ended it at 23 s.
+  - Charging (`q20_charge=on`, kernel 0144-0146): at 100 % with the cable in, 4334 mV, 75 mA going
+    in, 25.2 °C from the ADC; 40 writes, no error, no refusal, no fail-safe.
+  - **Known, the next fix:** on a full battery the supervisor starts a charge again about every
+    40 s (10 starts and 10 end-of-charge stops in 405 s). Its start threshold, VDD_MAX - 60 mV =
+    4290 mV, is above the voltage the full cell rests at (about 4278 mV). Every write is one of
+    BB10's values, but the cell is held near 4.33 V and Android's charging state flips with it. A
+    rest after an end of charge is to follow.
+  - `q20_android_defconfig` builds `CONFIG_Q20_TORCH` and `CONFIG_Q20_CHARGE`, with no code change;
+    `default.json` and `default-emmc.json` carry `q20_batt=on,rt,adc q20_charge=on q20_torch=on`
+    and now differ from the development ones by the USB shell word alone.
+  - The torch-only camera HAL is the default of both flavours. One more release rule changes with
+    it: `flavours.json` fixes `Q20_CAMERA_HAL=torch` for `standard` (it was `none`); the donor HAL
+    stays refused for it.
+  - `check-image.py` and `check-android-config.py` apply every torch and charge rule to both
+    Android profiles. One rule is written per profile: the charge hook of the screen-off polls
+    must be called by the screen-off code in the test kernel, and by nothing in the release
+    kernel, where that code stays a test aid.
+  - The boot bundle host test expects the release kernel to take `development.json`, which has no
+    test-only kernel word left, and checks the refusal with `q20_screenoff=on` added to a copy.
+  - Not tried on the phone: a charge from a low battery to its end, the temperature rows outside
+    18-42 °C, the torch's 300 s limit and its supply cut at a panic. The release kernel and a
+    `standard` image have not been booted on a phone.
 - Fork, kernel 0148: the speaker and the microphone are in the release kernel and the `standard`
   flavour. They ran on the fork's phone with the test kernel and `dev` images (2026-12-08 and
   since). `q20_android_defconfig` now builds the same sound code (SLIMbus, the WCD9310 core, the

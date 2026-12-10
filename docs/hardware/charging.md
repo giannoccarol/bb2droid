@@ -6,6 +6,30 @@
 Upstream issue: [#24](https://github.com/meowingwhitey/bb2droid/issues/24). State on
 2026-12-08: the code below exists and its host tests pass; none of it has run on a phone.
 
+> **2026-12-10: upstream's supervisor charges the phone.** The fork took upstream's "charge the way
+> BB10 does" (`q20_charge=on`, kernel 0144-0146) in place of running its own `q20_chg=limit`; only
+> one of the two may write the charger, and the supervisor refuses to start unless `q20_chg` is
+> `leave`. First run on a phone that day (test kernel, `q20_batt=on,rt,adc q20_charge=on`). Read
+> 405 s after the boot, battery at 100 %, USB connected:
+> - cell 4334 mV, Current 86 mA, AvgCurrent 75 mA, battery 25.2 C (ADC), IBAT_MAX 1075 mA, row 2
+>   (18-42 C), CHG_EN 1, VBATDET 4340 mV;
+> - counters: polls 40, starts 10, stops 10, end of charge 10, timeouts 0, fails 0, writes 40, write
+>   errors 0, refused 0;
+> - the ADC read the thermistor and the Classic's battery ID with nothing rejected; the heat
+>   protection stayed at normal.
+>
+> **Known, to fix next:** on a full battery it starts a charge about every 40 s. The software end
+> of charge stops it 20 s after each start, and two polls later the start condition holds again:
+> the start threshold is VDD_MAX - 60 mV = 4290 mV, and this full cell rests at about 4278 mV open
+> circuit. Every write is one of BB10's values, but the cell is held near 4.33 V and Android's
+> charging state flips with it. A rest after an end of charge is the next patch; upstream's
+> 0107/0110 behave the same and should hear of it with these numbers.
+>
+> Since kernel patch 0151 the release kernel builds the supervisor too, and `default.json` and
+> `default-emmc.json` carry its words. Not tried: a charge from a low battery to its end, the rows
+> outside 18-42 C, the 480 minute limit, the fail-safe. The rest of this page is the fork's own
+> `q20_chg=limit`, still not run on a phone.
+
 ## What exists
 
 - **The charger runs on what BB10 left.** BB10's `battmgr` programs the PM8922 charger and the

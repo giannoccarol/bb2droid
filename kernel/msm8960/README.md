@@ -42,12 +42,18 @@ configuration adds what helps bring hardware up and must not be in a kernel for 
 | `CONFIG_PM_DEBUG` | off | `/sys/power/pm_test`: a suspend that stops after one step (`freezer`, `devices`, `platform`, `processors`, `core`) and resumes 5 s later; `pr_debug` messages of the kernel's power management core |
 | `CONFIG_Q20_CAMERA_PROBE` | off | what BB10 left of the cameras and the flash (`q20_camera=state`), read only, see below |
 | `CONFIG_Q20_IDLE` | off | WFI in the idle loop after a check of the SPMs (`q20_idle=`), see below. Not run on a phone yet |
-| `CONFIG_Q20_TORCH` (with `CONFIG_Q20_GSBI8_I2C`) | off | the torch through the MAX77387 on GSBI8 (`q20_torch=`), see below. The re-trigger of patch 0120 is not run on a phone yet |
 | `CONFIG_Q20_CAMERA_POWER` | off | camera power and sensor ID probe on GSBI4 (`q20_cam=`), see below. Run on a phone on 2026-12-09: rear OV8835, front A2030 |
 | `CONFIG_Q20_CAMERA_STACK` (with `CONFIG_MSM_CAMERA`, `CONFIG_OV8835`, `CONFIG_MSM_CAMERA_PHYS_ADDR`, `CONFIG_MSM_MULTIMEDIA_USE_ION`) | off | the rear camera's kernel stack (`q20_cam=stack`, `docs/hardware/camera.md` section 7b): the camera server and the OV8835 registered at boot, powered through the probe's tables (patches 0127-0130, run on a phone: the sensor registers); CSI PHY 0, CSID 0, ISPIF and VFE with clocks at the LOW corner and the VFE power domain of `board-q20-camclk.c`, a 64 MiB carve-out ION heap with id 25, the DRV201 lens, Motorola's daemon commands, the sensor clock at 24 MHz and `/proc/q20_camstack` (patches 0132-0139, not run on a phone yet) |
 | `CONFIG_Q20_CPUFREQ_MUX` | off | Krait clock switch between 1512 MHz (HFPLL), 756 MHz (HFPLL/2) and 384 MHz (PLL8) by the clock multiplexer alone (`q20_cpufreq=`), see below. Not run on a phone yet |
 | `CONFIG_Q20_SCREENOFF` | off | slower polls while the screen is blanked (`q20_screenoff=`), see below. Not run on a phone yet |
 | `CONFIG_BCMDHD_FW_PATH`, `CONFIG_BCMDHD_NVRAM_PATH` | `/mnt/vendor/q20-firmware/…`: the tmpfs Android fills at boot with the checked Wi-Fi files from the card's firmware area | `/vendor/etc/wifi/…`, where the Wi-Fi diagnostics ramdisk (`tools/wifi-diagnostics`) puts them |
+
+The torch (`CONFIG_Q20_TORCH` with `CONFIG_Q20_GSBI8_I2C`, `q20_torch=`) and the charge supervisor
+(`CONFIG_Q20_CHARGE`, `q20_charge=`) are in both Android configurations since fork patches 0150 and
+0151 (2026-12-10), after they ran on a phone with the test kernel that day: the torch on for 35 s
+without the chip timer, a charge at 100 % with no failure. The supervisor restarts a charge about
+every 40 s on a full battery; a rest after an end of charge is the next patch. The release kernel
+has not been booted on a phone.
 
 ### Finding the audio codec (test configuration)
 

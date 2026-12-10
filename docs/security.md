@@ -197,6 +197,11 @@ alternative manifest for the official LineageOS base, which was never built.
   speaker amplifier's switch files (`/sys/kernel/q20_audio/amp*`) are mode 0600 (root only). The
   microphone is reached through Android's audio service and its `RECORD_AUDIO` permission, as on
   any phone; `/dev/snd/*` is mode 0660 for system and the audio group (AOSP's ueventd rule).
+- The torch and the charge supervisor are in both kernel configurations since kernel patches 0150
+  and 0151. `/proc/q20_torch` and `/proc/q20_charge` are mode 0600 (root only). The torch's
+  `brightness` node is owned by the `cameraserver` user, mode 0644 (`init.q20.camera.rc`), so an
+  app switches it only through Android's camera service (the flashlight tile). The supervisor
+  writes three PMIC registers with BB10's values and refuses any other write.
 - The magnetometer's `cal` attribute (AMI306 serial number) is 0400 (root only) since kernel
   patch 0069 (not verified on a phone).
 - Wi-Fi uses a fixed, locally administered address per phone; there is no per-network address

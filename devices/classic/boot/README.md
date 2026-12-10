@@ -227,10 +227,12 @@ Neither file carries these words. Without them the idle loop spins as before. Th
 any check. [`kernel/msm8960/README.md`](../../../kernel/msm8960/README.md), "WFI in the idle loop",
 says what the kernel reads and writes.
 
-### Torch (test kernel only, not run on a phone yet)
+### Torch
 
-Neither file carries this word. It needs `CONFIG_Q20_TORCH` (test configuration); `make-atags.py`
-refuses `on` for another kernel.
+The four files carry `q20_torch=on`. It needs `CONFIG_Q20_TORCH`, which both Android
+configurations have since kernel patch 0150 (2026-12-10); `make-atags.py` refuses `on` for a kernel
+without it. Run on a phone with the test kernel: the Quick Settings tile, and 35 s on without the
+chip timer.
 
 | Switch | What it does |
 |---|---|
@@ -238,6 +240,20 @@ refuses `on` for another kernel.
 | `q20_torch=on` | Brings up the GSBI8 I2C bus (only when it is found as BB10 left it) and offers the torch as `/sys/class/leds/torch`: 101.6 mA, BB10's level, off by itself after `limit_s` seconds (at most 300) and by the chip within 22.5 s if the kernel stops. Reads only until the first switch-on. Needs `q20_batt=on` and `q20_thermal=ro` or `on`: without their readings every switch-on is refused |
 
 `/proc/q20_torch` (root) shows the state and the chip's registers.
+
+### Charging
+
+The four files carry `q20_batt=on,rt,adc` and `q20_charge=on`. It needs `CONFIG_Q20_CHARGE`, which
+both Android configurations have since kernel patch 0151 (2026-12-10).
+
+| Switch | What it does |
+|---|---|
+| `q20_charge=off` | The default: the charger stays as BB10 left it, which after a replug means no charging |
+| `q20_charge=on` | Starts and stops a charge the way BB10 does, with BB10's register values only (PMIC 0x205 IBAT_MAX 425 or 1075 mA by temperature, 0x213 VBATDET 4340/4280 mV, 0x216 bit 7). End of charge in software, 480 minutes at most, off until reboot on any surprise. Needs `q20_batt=on,rt,adc` and `q20_chg=leave` (the default); `make-atags.py` refuses it otherwise and warns to watch the first charge |
+
+`/proc/q20_charge` (root) shows the state, the reasons and the counters; `echo stop` ends charging
+until the reboot. Run on a phone with the test kernel on 2026-12-10: no failure, but on a full
+battery it starts a charge again about every 40 s (a fix is to follow).
 [`kernel/msm8960/README.md`](../../../kernel/msm8960/README.md), "Torch through the MAX77387",
 says what the kernel reads and writes.
 
