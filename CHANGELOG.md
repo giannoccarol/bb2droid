@@ -13,6 +13,25 @@ are in UTC.
 
 ### Added
 
+- Fork: upstream's kernel fixes and charging by meowingwhitey (upstream commits fb71b43 and
+  73728bb), as kernel patches 0142-0147, not yet run on this fork's phone. Both kernels get the
+  USB serial fix (a shell on ttyGS0 no longer hangs after two quick USB re-plugs) and the CMA fix
+  (cma_mutex unlocked once per allocation). The test configuration gets the torch without the
+  chip timer (no stop at 23 s, the chip's supply off at a panic) and charging the way BB10 does
+  (`q20_charge=on`: 425/1075 mA by temperature, end of charge in software, 8 hours at most, off
+  until reboot on any surprise). 0145 is upstream's 0109 without the standby option. The
+  development boot configurations carry `q20_batt=on,rt,adc q20_charge=on`. `check-image.py`,
+  `check-android-config.py` and `make-atags.py` check them as upstream's do; `check-image.py`
+  also takes a value of the SDCC1 range inside `kallsyms_names` for name bytes, as its IMEM item
+  already did. The boot bundle host test checks `development.json` against a stand-in test
+  kernel (upstream's b5b22c1).
+- Fork: upstream's WebView change (upstream commit 2a59e11) in the Android 11 tree
+  (`devices/classic/android-11/device/webview/`), not yet run on a phone. The system WebView's
+  GPU context may fall back to OpenGL ES 2.0 on the Adreno 225, WebGL and WebGPU stay off for
+  web pages, and an overlay keeps the system WebView the only provider. Upstream wrote it for
+  Chromium 158. The four instructions were found again in LineageOS 18.1's Chromium 156, with
+  the same bytes and checked by the strings of their functions. The script also takes the zeros
+  that put the 156 APK's signing block on a page.
 - Fork: `Q20_CAMERA_HAL := donor` in the Android 11 tree (dev flavour only, not built yet,
   `docs/hardware/camera.md` section 7b). Motorola's HAL1 camera stack (Moto X 2013) is fetched
   at build time and checked by sha256, never published. It comes with shims for its old symbols,
