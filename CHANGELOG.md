@@ -13,6 +13,10 @@ are in UTC.
 
 ### Added
 
+- Fork: upstream's `tools/modem-sim` (BB10's SIM and network status with identifiers masked, a
+  read-only list of the modem's QMUX channels, a status client that writes only when approved),
+  with its host test in CI. Developer tools for the telephony plan in
+  `docs/hardware/telephony.md`; nothing in the images uses them.
 - Fork: a `standard` release can be signed with the public AOSP test keys when it says so, by the
   maintainer's decision of 2026-12-10 for the project's public releases. It takes two requests:
   `BB2DROID_TEST_KEYS=1` for the Android build (no key folder with it; the images then say

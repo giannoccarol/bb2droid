@@ -126,6 +126,7 @@ python3 -I tools/register-dump/regdump-compare.py --selftest
 sh tools/register-dump/host-test.sh                 # also needs ksh
 sh tools/audio-probe/hosttest/run.sh                # also needs ksh
 sh tools/modem-probe/hosttest/run.sh                # also needs ksh and dash; about two minutes
+sh tools/modem-sim/hosttest/run.sh                  # the ARM build too when local/android-ndk-r23c is there
 sh tools/charge-probe/hosttest/run.sh               # ksh used when present
 sh tools/gnss-probe/hosttest/run.sh                 # the GNSS reports; about one minute
 python3 artwork/boot-picture/host-draw-test.py

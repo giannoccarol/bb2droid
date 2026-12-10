@@ -82,6 +82,7 @@ Everything the fork's results stand on was written upstream, in
 | Sound | The speaker and microphone kernel work (upstream's 0081-0091, 0094, 0095, here 0099-0113) and the CAF audio HAL configuration | `kernel/msm8960/patches/` (0099-0113), `devices/classic/android-11/device/audio/` (copies of upstream's 12L files) |
 | Torch, camera probe, CPU clock switch, screen-off polls | Upstream's 0096-0104 (here 0117-0125, test kernel), and the torch-only camera HAL behind the Quick Settings flashlight | `kernel/msm8960/patches/` (0117-0125), `devices/classic/android-11/device/camera/` (from upstream's 12L tree) |
 | USB serial fix, torch without the chip timer, charging, CMA fix | Upstream's 0105-0107, 0109, 0110 and 0114 (here 0142-0147; 0145 without the standby option), with their checks in `check-image.py`, `check-android-config.py` and `make-atags.py` | `kernel/msm8960/patches/` (0142-0147) |
+| Modem SIM and QMI status tools | Upstream's `tools/modem-sim` (ce4a40c, with the fork's host-build fix 792b838): BB10's SIM and network status with identifiers masked, a read-only list of the modem's QMUX channels after the handoff, and a client that asks six fixed status questions, only when approved | `tools/modem-sim` |
 | WebView on the GPU | Upstream's `patch-webview.py` and provider overlay (2a59e11), with the four changed instructions found again in Chromium 156 | `devices/classic/android-11/device/webview/` |
 | The boot chooser | The BB10 add-on that asks at BB10's start and runs the handoff safely, with rehearsals and failure counting; the fork added its internal-storage mode | `bb10/boot-chooser`, `bb10/boot-chooser-app`, `bb10/autostart-hook` |
 | The installer and the release assembly | Checks the phone, installs, updates and removes; the fork added the internal storage, the desktop window and Development Mode | `installer/`, `tools/release/` |
@@ -240,7 +241,8 @@ bb2droid stands on the work of many others. Thank you to:
 - **meowingwhitey and the bb2droid authors** ([meowingwhitey/bb2droid](https://github.com/meowingwhitey/bb2droid))
   – the handoff, the kernel bring-up and sound, the boot chooser, the installer, the Android
   device tree this fork's tree comes from, and the research behind them; also the torch and its
-  timer fix, charging the way BB10 does, the USB serial and CMA fixes and the WebView change
+  timer fix, charging the way BB10 does, the USB serial and CMA fixes and the WebView change,
+  and the analysis of BB10's radio stack with the modem SIM and QMI status tools
   ([What comes from upstream](#what-comes-from-upstream)).
 
 **Foundations**
