@@ -116,7 +116,7 @@ EOF
 #!/bin/sh
 S=/tmp/chooser-test/s
 case "$1" in
-peek) v=$(cat $S/panel 2>/dev/null || echo 0x00000003); echo "PHYSMEM map-ro pa=0x00801614 len=0x4 calling"; echo "PHYSMEM rd 0x00801614 peek = $v"; echo "PHYSMEM RESULT rc=0 PEEK-OK" ;;
+peek) if [ -s $S/panel_plan ]; then v=$(sed -n 1p $S/panel_plan); [ "$(wc -l < $S/panel_plan)" -gt 1 ] && sed -i 1d $S/panel_plan; else v=$(cat $S/panel 2>/dev/null || echo 0x00000003); fi; echo "PHYSMEM map-ro pa=0x00801614 len=0x4 calling"; echo "PHYSMEM rd 0x00801614 peek = $v"; echo "PHYSMEM RESULT rc=0 PEEK-OK" ;;
 ssbi) if [ "$(cat $S/wd 2>/dev/null)" = off ]; then v=0x46; else v=0xc6; fi; echo "PHYSMEM ssbi 0x2b1 reg = $v status=0"; echo "PHYSMEM RESULT rc=0 SSBI-OK" ;;
 esac
 EOF
@@ -1537,6 +1537,63 @@ for SH in $SHELLS; do
 	check "the refusal was seen" "$T/out" "the dry run did not accept the TrustZone state"
 	eqv "one early export" 1 "$(grep -c 'export (early)' "$T/out")"
 	check "launch with the stock margin, without the option" "$S/calls" "^handoff-loader handoff .*--min-left-s 420$"
+	teardown
+
+	fi
+	if want S74; then
+	echo "== $SH S74: locked_ok=1, locked at boot -> no wait, automatic start behind the lock screen, the screen read again right before the switch"
+	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	navst screenLocked; echo "locked_ok=1" >> "$R/settings"
+	run_boot $SH
+	check "said so" "$T/out" "locked_ok=1: the phone is locked (screenLocked), going on without waiting"
+	check "config line" "$T/out" "config: locked_ok=1"
+	check_not "no wait for the unlock" "$T/out" "waiting up to"
+	check "automatic chooser" "$T/mock/req" "Starting Android (LineageOS) in"
+	check "countdown ran out -> android" "$T/out" "choice: android (how=timeout"
+	check "screen read right before the switch" "$T/out" "screen right before the switch: panel 0x00000003 (wakes: 0)"
+	check "rehearsal finished" "$T/out" "armed=0: rehearsal finished"
+	teardown
+	echo "== $SH S74b: locked_ok=1, locked during the countdown -> the countdown goes on"
+	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none RESP_LOCK_ON_CHOICE=1
+	echo "locked_ok=1" >> "$R/settings"
+	run_boot $SH
+	check "countdown ran out -> android" "$T/out" "choice: android (how=timeout"
+	check_not "not stopped by the lock" "$T/out" "how=locked"
+	RESP_LOCK_ON_CHOICE=0
+	teardown
+	echo "== $SH S74c: locked_ok=1, lock state unknown -> still no automatic start (asks, timeout -> BB10)"
+	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	navst; echo "locked_ok=1" >> "$R/settings"
+	run_boot $SH
+	check "reason for no automatic start" "$T/mock/req" "the lock state is unknown"
+	check "timeout -> bbos" "$T/out" "choice: bbos (how=timeout"
+	check_not "handoff-loader not called" "$S/calls" "^handoff-loader "
+	teardown
+	echo "== $SH S74d: locked_ok=1, armed, the screen is off right before the switch -> woken again, then the launch"
+	setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	navst screenLocked; { echo "locked_ok=1"; echo "armed=1"; } >> "$R/settings"
+	printf '0x00000003\n0x00000003\n0x00000000\n0x00000003\n' > "$S/panel_plan"
+	run_boot $SH
+	check "woken once more" "$T/out" "screen right before the switch: panel 0x00000003 (wakes: 1)"
+	check "launched" "$S/calls" "LAUNCHED"
+	teardown
+	echo "== $SH S74e: locked_ok=1, armed, the screen stays off -> stopped before the launch, watchdog back on"
+	setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	navst screenLocked; { echo "locked_ok=1"; echo "armed=1"; } >> "$R/settings"
+	printf '0x00000003\n0x00000003\n0x00000000\n' > "$S/panel_plan"
+	run_boot $SH
+	check "three wakes" "$T/out" "screen right before the switch: panel 0x00000000 after 3 wakes"
+	check "stopped" "$T/out" "ANDROID-ABORT: the screen turned off just before the switch (panel 0x00000000)"
+	check_not "not launched" "$S/calls" "LAUNCHED"
+	check "watchdog restored" "$S/calls" "watchdog -e 4"
+	check "the cause for the user" "$T/mock/req" "The screen turned off before the switch."
+	teardown
+	echo "== $SH S74f: without locked_ok, go over SSH on a locked phone goes on as before (go never looked at the lock), no extra screen read"
+	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	navst screenLocked
+	CMD=go run_boot $SH
+	check "rehearsal finished" "$T/out" "armed=0: rehearsal finished"
+	check_not "no extra screen read" "$T/out" "screen right before the switch"
 	teardown
 
 	fi

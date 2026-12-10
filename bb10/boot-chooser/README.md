@@ -35,7 +35,8 @@ and BB10 stays on.
    healthy one for the [autostart hook](../autostart-hook/)'s failsafe, and its start count is deleted. That runs
    also when the chooser is turned off: it is about BB10 and the boot chain, not about Android.
 2. `boot` judges the previous attempt (the `attempt` record and the card marker `B2DOK.TXT`), reads the card marker
-   `B2DNEXT.TXT`, and waits while the phone is locked. If the lock state is unknown it never proceeds automatically.
+   `B2DNEXT.TXT`, and waits while the phone is locked (not with `locked_ok=1`, see
+   [Settings for test phones](#settings-for-test-phones)). If the lock state is unknown it never proceeds automatically.
 3. Preflight: sha256 of the tools and the bundle against `data/sums`, trust registration, the SD card's disk
    signature (with `storage=emmc`: the map of the image files, see below), battery level. Then the chooser. Staying on
    BB10 ends the flow.
@@ -149,6 +150,31 @@ The card's first partition is writable by BB10 apps, which is why a marker witho
   given, which deletes all of `/var/addons/bb2droid`.
 - Trust registrations live in kernel memory and disappear at the next reboot.
 
+## Settings for test phones
+
+These settings are off by default. They lower the phone's protections so that a computer can restart the phone and get back in
+without anyone touching it. Turn them on only on a test phone that holds no personal data. You change them from a root shell
+(`sh /var/addons/bb2droid/data/boot-chooser.sh set <key> 1`), never from the app. Each one stands alone.
+
+- `locked_ok=1`: the boot flow does not wait for the unlock. Its automatic start goes on behind the lock screen, and a lock
+  that comes during the countdown does not stop it. An unknown lock state still never starts Android by itself. `go` over
+  SSH never looked at the lock and is unchanged. The app's Start Android is still refused while the phone is locked.
+
+  Why the lock stops the flow by default: upstream's history (imported in one commit) and its issues give no reason of their
+  own, so the reasons below come from the code and its comments. First, a phone in someone else's hands must not be
+  switchable to Android from its lock screen. A `dev` image has no Android lock screen after installation and a root shell on
+  the USB serial port ([docs/security.md](../../docs/security.md)). Second, a countdown on a locked phone may have nobody
+  watching it, and the person who walked away cannot see the dialog or hold the key that stops it. Upstream also notes
+  ([#10](https://github.com/meowingwhitey/bb2droid/issues/10)) that on a phone with a passcode the root chain starts only
+  after the first unlock. In that case this setting changes nothing at boot.
+
+  The handover needs a lit screen: the panel register `0x00801614` must read `0x3`. With the panel off, Android's picture
+  stays dark ([docs/status.md](../../docs/status.md)). The wake that comes before the switch also lights the panel on the lock
+  screen, but that is not yet checked on a phone. The lock screen may turn the screen off sooner than BB10's screen timeout,
+  and the recheck after the wake takes several seconds (with `storage=emmc`, a new map). So with `locked_ok=1` the panel is
+  read once more right before the switch, and the screen is woken up to three times. If the panel stays off, the switch is
+  stopped and BB10 stays on. Host tests S74 to S74f.
+
 ## Build
 
 ```sh
@@ -184,7 +210,7 @@ No phone is involved. It needs a C compiler, Docker and network access (the `alp
   once per shell. S60 to S67 and S69 cover `storage=emmc` with an `emmc-map` stand-in that prints a canned map: a rehearsal and a
   launch, a changed map in the preflight and right before the launch, the tool failing, a missing image file, sums that
   differ, `storage=sd` written out, an unknown value, `status` and the app's info line; S69 a boot map that is not done
-  when the dialog comes (unchanged, changed, BB10 chosen, longer than 30 s, `boot_dialog=0`).
+  when the dialog comes (unchanged, changed, BB10 chosen, longer than 30 s, `boot_dialog=0`). S74 to S74f cover `locked_ok`.
 
 Success is `FAIL=0` on every summary line and exit code 0. `SHELLS=ksh ONLY="S40 S42" SHOW=1` narrows the run and
 prints the captured output.

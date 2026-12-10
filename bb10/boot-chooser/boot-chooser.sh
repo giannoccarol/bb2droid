@@ -33,8 +33,8 @@
 #                       start count is deleted (bb10/autostart-hook/README.md)
 #
 # Boot flow (boot): security check (root-only folders) -> settle_s pause -> verdict on the previous attempt (card markers
-#   count only with the secret token) -> lock state (navigator/state isDeviceLocked: wait while locked; never proceed
-#   automatically when unknown) -> preflight (sha256 of tools and bundle, trust, card signature or, with storage=emmc, the map of
+#   count only with the secret token) -> lock state (navigator/state isDeviceLocked: wait while locked, or with locked_ok=1
+#   go on behind the lock screen; never proceed automatically when unknown) -> preflight (sha256 of tools and bundle, trust, card signature or, with storage=emmc, the map of
 #   the image files, battery) -> chooser as a BB10 system dialog -> done if BB10.
 #   If Android: raise the failure count first and sync -> handoff-loader info (+ self-tests, once per executable cksum) -> reserve
 #   preserved memory bb2droid_trace and bb2droid_park -> (recheck bundle and handoff-loader sha256) handoff --check -> wait for the first stock
@@ -322,6 +322,9 @@ load_cfg() {
 	cfg_num DRY_TRIES dry_tries 1 5 3
 	cfg_word COUNTDOWN_UPDATE countdown_update 1 1 0
 	cfg_num UNLOCK_WAIT_S unlock_wait_s 10 3600 900
+	# test phones only (1): the boot flow and its automatic start go on while the lock screen is up (an unknown lock state
+	# still never starts Android by itself)
+	cfg_word LOCKED_OK locked_ok 0 0 1
 	cfg_num CONFIRM_TIMEOUT confirm_timeout 10 300 60
 	cfg_word DIALOG_ICON dialog_icon 0 0 1
 	# confirmation after the app's Start Android: app = only the confirmation on the app screen, system = once more with a system dialog (which an app cannot imitate)
@@ -1134,10 +1137,11 @@ choose() {
 		fi
 		if key_down; then CHOICE=bbos; HOW=key; break; fi
 		if [ -f "$S/cancel" ]; then rm -f "$S/cancel"; CHOICE=bbos; HOW=cancel-file; break; fi
-		# if the phone gets locked during an automatic countdown (the user walked away), do not go automatically: this boot stays on BB10
+		# if the phone gets locked during an automatic countdown (the user walked away), do not go automatically: this boot stays on BB10.
+		# With locked_ok=1 (test phones) the lock screen does not stop it; an unknown lock state still does
 		if [ "$ch_auto" = 1 ]; then
 			lock_now
-			[ "$LOCK" = notLocked ] || { CHOICE=bbos; HOW="locked($LOCK)"; break; }
+			if [ "$LOCK" != notLocked ] && { [ "$LOCKED_OK" != 1 ] || [ "$LOCK" = unknown ]; }; then CHOICE=bbos; HOW="locked($LOCK)"; break; fi
 		fi
 		$SLEEP 1
 		ch_left=$((ch_left - 1))
@@ -1514,6 +1518,23 @@ prelaunch() {
 	[ "$PV" = 0x00000003 ] || { PRE_WHY="the screen turned off just before the switch (panel $PV)"; return 2; }
 	return 0
 }
+# locked_ok=1 only: the lock screen can turn the screen off sooner than BB10's screen timeout, and the recheck after prelaunch
+# (with storage=emmc a new map) takes several seconds. Right before the switch the panel is read again and, if it is off,
+# the screen is woken (up to three times). 1 = still off: the switch is stopped (a handoff with the panel off leaves it dark)
+screen_last() {
+	[ "$LOCKED_OK" = 1 ] || return 0
+	sl_i=0
+	while :; do
+		panel_val
+		[ "$PV" = 0x00000003 ] && { say "screen right before the switch: panel $PV (wakes: $sl_i)"; return 0; }
+		[ $sl_i -ge 3 ] && break
+		sl_i=$((sl_i + 1))
+		wake
+		$SLEEP 1
+	done
+	say "screen right before the switch: panel $PV after $sl_i wakes"
+	return 1
+}
 
 # The real launch. If it returns, the loader refused or failed (QNX is still alive); on success it never returns.
 launch() {
@@ -1616,6 +1637,7 @@ android_path() {
 		esac
 		if [ "$ARMED" != 1 ]; then
 			recheck rehearsal-launch || abort_android "$RECHECK_WHY"
+			screen_last || abort_android "the screen turned off just before the switch (panel $PV)"
 			say "armed=0: rehearsal finished. handoff-loader handoff would have been called here (the loader checks the time left)"
 			sd_stop; wd_on; rm -f "$BIDEF" "$BIDES"
 			att_undo
@@ -1627,6 +1649,7 @@ android_path() {
 			finish $FIN_S "$INFO_ID"
 		fi
 		recheck launch || abort_android "$RECHECK_WHY"
+		screen_last || abort_android "the screen turned off just before the switch (panel $PV)"
 		fl_step handover
 		fl_log "Handing over to Linux"
 		launch
@@ -1693,6 +1716,7 @@ do_boot() {
 	done
 	load_cfg
 	say "config: default=$DEFAULT auto=$AUTO_CFG boot_dialog=$BOOT_DIALOG countdown=$COUNTDOWN skip_key=$SKIPKEY armed=$ARMED pmem=$PMEM_PA park=$PARK_PA max_fails=$MAX_FAILS selftest=$SELFTEST storage=$STORAGE"
+	[ "$LOCKED_OK" = 1 ] && say "config: locked_ok=1 (test phones: the lock screen does not stop the flow)"
 	# the preflight's map of the internal storage is made meanwhile (emmc_bg_start); emmc-map only reads, it never writes to a device
 	[ "$STORAGE" = emmc ] && [ "$BOOT_DIALOG" = 1 ] && emmc_bg_start
 	if [ "$SETTLE_S" -gt 0 ]; then
@@ -1709,9 +1733,12 @@ do_boot() {
 		say "boot_dialog=0: BB10 without the chooser (Android can still be started from the app)"
 		finish 0
 	fi
-	# lock: while locked, wait for the unlock (unlock_wait_s). If it stays locked, this boot is BB10. When unknown, never proceed automatically
+	# lock: while locked, wait for the unlock (unlock_wait_s). If it stays locked, this boot is BB10. When unknown, never proceed automatically.
+	# locked_ok=1 (test phones): no wait, the flow goes on behind the lock screen
 	lock_now
-	if [ "$LOCK" = screenLocked ] || [ "$LOCK" = passwordLocked ]; then
+	if [ "$LOCKED_OK" = 1 ] && { [ "$LOCK" = screenLocked ] || [ "$LOCK" = passwordLocked ]; }; then
+		say "locked_ok=1: the phone is locked ($LOCK), going on without waiting for the unlock"
+	elif [ "$LOCK" = screenLocked ] || [ "$LOCK" = passwordLocked ]; then
 		say "locked ($LOCK): waiting up to ${UNLOCK_WAIT_S} s for the unlock"
 		uw=0
 		while [ $uw -lt "$UNLOCK_WAIT_S" ]; do
@@ -1848,7 +1875,7 @@ do_status() {
 	if base_ok; then say "folder permissions: OK ($A, data, init, state = drwx------ root)"; else say "folder permissions: $SEC_WHY"; fi
 	say "addon: $( [ -f "$A/init/start.sh" ] && print start.sh || print 'start.sh missing' ), disable: $( disabled && print yes || print no )"
 	say "config: default=$DEFAULT auto=$AUTO_CFG boot_dialog=$BOOT_DIALOG countdown=$COUNTDOWN skip_key=$SKIPKEY armed=$ARMED pmem=$PMEM_PA park=$PARK_PA"
-	say "config: max_fails=$MAX_FAILS quick_fail_s=$QUICK_FAIL_S selftest=$SELFTEST min_left_export=$MIN_LEFT_EXPORT launch_min_left=$LAUNCH_MIN_LEFT verified_h=$VERIFIED_H min_left_export_vh=$MIN_LEFT_EXPORT_VH launch_min_left_vh=$LAUNCH_MIN_LEFT_VH tz_cycles=$TZ_CYCLES settle_s=$SETTLE_S unlock_wait_s=$UNLOCK_WAIT_S countdown_update=$COUNTDOWN_UPDATE"
+	say "config: max_fails=$MAX_FAILS quick_fail_s=$QUICK_FAIL_S selftest=$SELFTEST min_left_export=$MIN_LEFT_EXPORT launch_min_left=$LAUNCH_MIN_LEFT verified_h=$VERIFIED_H min_left_export_vh=$MIN_LEFT_EXPORT_VH launch_min_left_vh=$LAUNCH_MIN_LEFT_VH tz_cycles=$TZ_CYCLES settle_s=$SETTLE_S unlock_wait_s=$UNLOCK_WAIT_S countdown_update=$COUNTDOWN_UPDATE locked_ok=$LOCKED_OK"
 	say "fails=$(get_fails) last: $(cat "$S/last" 2>/dev/null)"
 	ds_h=$(hook_count)
 	say "autostart hook start count: ${ds_h:-none} (the hook starts nothing at 3; deleted after a healthy start)"
@@ -1942,7 +1969,7 @@ do_wake_test() {
 	$SLEEP 4
 	panel_val; say "wake-test after 5 s: brightness=$(bright) panel=$PV"
 }
-SET_KEYS="default auto boot_dialog countdown skip_key armed pmem park max_fails quick_fail_s selftest min_left_export launch_min_left verified_h min_left_export_vh launch_min_left_vh tz_cycles settle_s ask_timeout min_battery sd_prefetch_s dry_tries countdown_update unlock_wait_s confirm_timeout dialog_icon go_confirm boot_app"
+SET_KEYS="default auto boot_dialog countdown skip_key armed pmem park max_fails quick_fail_s selftest min_left_export launch_min_left verified_h min_left_export_vh launch_min_left_vh tz_cycles settle_s ask_timeout min_battery sd_prefetch_s dry_tries countdown_update unlock_wait_s confirm_timeout dialog_icon go_confirm boot_app locked_ok"
 do_set() {
 	[ $# = 2 ] || { say "usage: set <key> <value>"; return 1; }
 	ds_ok=0

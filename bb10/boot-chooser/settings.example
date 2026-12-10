@@ -43,6 +43,11 @@ ask_timeout=600
 # if the phone is locked at boot (navigator/state isDeviceLocked), seconds to wait for the unlock. After that, this boot is BB10.
 # When the lock state is unknown there is no wait and only automatic start is turned off (the chooser asks)
 unlock_wait_s=900
+# test phones only (0 = off). 1 = no wait for the unlock: the automatic start goes on behind the lock screen, and a lock during
+# the countdown does not stop it. An unknown lock state still never starts Android by itself. Right before the switch the
+# screen is read again and woken if it went off. Off by default because whoever holds the locked phone could then start Android,
+# and nobody may be watching the countdown. Not changed from the app (README.md, "Settings for test phones")
+locked_ok=0
 # seconds the system confirmation dialog of go_confirm=system waits (then the request is cancelled)
 confirm_timeout=60
 # 1 = put the app icon (file:///apps/<dname>/native/icon.png) into the chooser dialog. Whether the dialog service can read that file
