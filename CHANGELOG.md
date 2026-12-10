@@ -13,6 +13,15 @@ are in UTC.
 
 ### Added
 
+- Fork: a `standard` release can be signed with the public AOSP test keys when it says so, by the
+  maintainer's decision of 2026-12-10 for the project's public releases. It takes two requests:
+  `BB2DROID_TEST_KEYS=1` for the Android build (no key folder with it; the images then say
+  `ro.build.tags=test-keys`) and `--test-keys` for `tools/release/assemble.py`, which then requires
+  the AOSP test platform certificate, that tag, a build record of the build's default keys, a
+  version ending in `-testkeys` and a folder name containing `test-keys`, and writes
+  `signing=aosp-test-keys` into `release-info.txt`. Without both, the AOSP test keys stay refused
+  for `standard`, and every other rule of the flavour is unchanged. `docs/security.md` (item 1 of
+  the minimum bar) says what such a signature is worth: anyone can make it.
 - Fork: upstream's kernel fixes and charging by meowingwhitey (upstream commits fb71b43 and
   73728bb), as kernel patches 0142-0147, not yet run on this fork's phone. Both kernels get the
   USB serial fix (a shell on ttyGS0 no longer hangs after two quick USB re-plugs) and the CMA fix
@@ -184,6 +193,11 @@ are in UTC.
   and runs `check-android-config.py` and the second core's entry test on it.
 
 ### Changed
+
+- Fork: `default.json` and `default-emmc.json` name the copy of logcat into the kernel log as off
+  (`androidboot.q20.logkmsg=0`). A `standard` image never started it, but `assemble.py` refuses the
+  word `=1` for `standard`, so no release could be assembled from the two files. A host test
+  checks that neither has a word of item 5 of the minimum bar. `q20_wdt_max=0` is still refused.
 
 - Fork, kernel 0150 and 0151: the torch and charging are in the release kernel and the `standard`
   flavour, after both ran on the fork's phone with the test kernel on 2026-12-10.

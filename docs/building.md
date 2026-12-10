@@ -354,7 +354,7 @@ A `standard` folder takes the release kernel (`--kernel kernel/msm8960/out/q20_a
 images built with `BB2DROID_FLAVOUR=standard` and their build record (`--build-record`), and a
 boot configuration without the switches the flavour refuses (the USB root shell, the logcat copy,
 the `debug` words of `q20_touch=` and `q20_tpad=`, `q20_wdt_max=0`). `default.json` still has
-`androidboot.q20.logkmsg=1` and `q20_wdt_max=0`, so `assemble.py` refuses it for `standard`: with
+`q20_wdt_max=0`, so `assemble.py` refuses it for `standard`: with
 the files of this repository only a `dev` folder can be made today. The README of
 `tools/release` lists every check.
 

@@ -64,6 +64,14 @@ Inputs
   --platform-cert FILE  the certificate (PEM or DER) the Android images are signed with. Without
                      it the certificate is read from the SELinux policy file in the system image
                      (the signer of seinfo "platform"); with it the two must agree.
+  --test-keys        standard only: this release is signed with the public AOSP test keys, and
+                     says so. Without it a standard release with those keys is refused (the
+                     default). With it the images must be signed with them (built with
+                     BB2DROID_TEST_KEYS=1, android/README.md), the version must end in a
+                     -testkeys suffix and the folder's name must contain test-keys, and
+                     release-info.txt says signing=aosp-test-keys. Every other rule of the
+                     flavour stays. docs/security.md, item 1 of the minimum bar, says what such a
+                     release is worth.
   --xz               store system.img, vendor.img and vendor-emmc.img xz-compressed (slow; for
                      publishing)
   --work FOLDER      intermediates (default tools/release/out/work/<version>-<flavour>)
@@ -117,11 +125,17 @@ What is checked. Any failure refuses the whole release (exit status 3) and leave
       /userdebug_plat_sepolicy.cil)
     - system.img and vendor.img are raw ext4 images, so that the searches of their bytes for the
       flavour property and the platform signer above see the files as they are
-    - the images say they are the standard flavour, and ro.build.tags is not test-keys
-    - the platform certificate is none of the public AOSP test certificates
-    - a build record is given; it says the images were signed from a key folder that holds none of
-      the AOSP test certificates; no app is signed with a key of the AOSP test folder; the device
-      tree it was built from is the one of this repository
+    - the images say they are the standard flavour
+    - a build record is given; the device tree it was built from is the one of this repository
+    - without --test-keys: ro.build.tags is not test-keys; the platform certificate is none of the
+      public AOSP test certificates; the build record says the images were signed from a key
+      folder that holds none of the AOSP test certificates; no app is signed with a key of the
+      AOSP test folder
+    - with --test-keys, the other way round, so that the release is what its name says: the
+      platform certificate is the public AOSP test one; ro.build.tags is test-keys; the build
+      record says the images were signed with the build's default keys, the AOSP test folder;
+      the version ends in -testkeys (letters or digits may follow) and the name of the folder
+      contains test-keys
     - no BlackBerry Wi-Fi or Bluetooth file and no GPU microcode a225p5_pm4.fw: the build record says
       Q20_FIRMWARE_IN_IMAGE=false (a fixed switch) and its file lists name none of the five
       (forbidden_files); an installed phone gets them from its own BB10, copied by the installer
@@ -223,6 +237,9 @@ MIB = 1 << 20
 # The name each role gets in the release folder.
 NAMES = {'autostart-hook': 'libslog2.so.1'}
 VERSION = re.compile(r'[0-9]{1,4}(\.[0-9]{1,4}){1,2}(-[a-z][a-z0-9]{0,11})?\Z')
+# A release signed with the public AOSP test keys (--test-keys) says so in its version and in its folder's name.
+TEST_KEYS_VERSION = re.compile(r'-testkeys[a-z0-9]*\Z')
+TEST_KEYS_NAME = 'test-keys'
 PACKAGE_ID = re.compile(r'testDev_[A-Za-z0-9_]{1,40}\Z')
 KERNEL_AT, ATAGS_AT = 0x92000000, 0x90000100
 DEBUG_RAMDISK_FILES = ('force_debuggable', 'adb_debug.prop', 'userdebug_plat_sepolicy.cil')
@@ -703,8 +720,11 @@ def listed(paths, rule_path):
 
 
 def check_record(record, rules, definition, images, ramdisk_source, certificate, root,
-                 tree=DEVICE_TREES[DEFAULT_TREE], storage='sd'):
+                 tree=DEVICE_TREES[DEFAULT_TREE], storage='sd', test_keys=False):
     """The build record against the images given and the flavour's rules. Returns facts for release-info.
+
+    test_keys: the release was asked for with --test-keys; the record of a flavour signed with own keys must then
+    say the public AOSP test keys of the build signed the images, instead of refusing them.
 
     storage 'emmc': the record of the Q20_STORAGE=emmc build. images['vendor.img'] is then vendor-emmc.img and
     ramdisk_source the eMMC ramdisk; the record need not name a system.img, but one it names is the release's."""
@@ -760,14 +780,19 @@ def check_record(record, rules, definition, images, ramdisk_source, certificate,
     repository_tree = flavourlib.tree_state(flavourlib.repository_tree_entries(root, tree))
     tree_matches = record.get('device_tree_sha256') == repository_tree
     if own_keys:
-        if signing.get('aosp_test') or signing.get('kind') != 'folder':
-            raise Refused('%s: %s says the images were signed with the AOSP test keys (%s)'
-                          % (name, what, signing.get('kind')))
+        if test_keys:
+            if not signing.get('aosp_test') or signing.get('kind') != 'build-default':
+                raise Refused('%s: --test-keys, but %s says the images were signed from %s (%s), not with the build\'s '
+                              'default keys, the public AOSP test keys; a release signed with other keys is assembled '
+                              'without --test-keys' % (name, what, signing.get('folder'), signing.get('kind')))
+        elif signing.get('aosp_test') or signing.get('kind') != 'folder':
+            raise Refused('%s: %s says the images were signed with the AOSP test keys (%s); a release meant to be '
+                          'signed with them is assembled with --test-keys' % (name, what, signing.get('kind')))
         # The eMMC build may have made only vendor.img and the ramdisk, which can hold no app: its list of app
         # certificates has to be there, but may name none that its images install.
         if not apps and not (emmc and isinstance(record.get('apk_certificates'), dict)):
             raise Refused('%s: %s has no list of app certificates' % (name, what))
-        if on_test_keys:
+        if on_test_keys and not test_keys:
             raise Refused('%s: %d app(s) are signed with a key of %s, e.g. %s'
                           % (name, len(on_test_keys), test_folder, on_test_keys[0]))
     if strict:
@@ -843,6 +868,19 @@ def assemble(options, root=ROOT):
         raise Refused('the version %r does not have the form release.json allows (digits and dots, optional '
                       '-word suffix of lower-case letters and digits, e.g. 0.1.0 or 0.0.0-dev1)' % version)
     out = os.path.abspath(options.out)
+    test_keys = bool(getattr(options, 'test_keys', False))
+    if test_keys:
+        if not own_keys:
+            raise Refused('--test-keys is for a flavour signed with own keys (standard); %s takes any keys as it is'
+                          % flavour)
+        # The release says what it is signed with wherever it is named: in release.json, which travels with
+        # the files, and in the name of the folder, from which the package gets its name.
+        if not TEST_KEYS_VERSION.search(version):
+            raise Refused('--test-keys: the version must end in a -testkeys suffix (e.g. 0.1.0-testkeys or '
+                          '0.1.0-testkeys2), got %s' % version)
+        if TEST_KEYS_NAME not in os.path.basename(out):
+            raise Refused('--test-keys: the name of the folder must contain %s (e.g. bb2droid-classic-%s-%s-%s), got %s'
+                          % (TEST_KEYS_NAME, version, flavour, TEST_KEYS_NAME, os.path.basename(out)))
     if os.path.lexists(out):
         raise Refused('%s exists already; a release folder is made once, not updated' % out)
     tree_name = options.device_tree or DEFAULT_TREE
@@ -1038,19 +1076,30 @@ def assemble(options, root=ROOT):
                 raise Refused('%s: the images do not say %s=%s (built before flavours existed, or not as %s)'
                               % (flavour, key, value, flavour))
         hwtest = sorted(role for role in images if images[role]['hwtest'])
-        if own_keys:
+        if own_keys and test_keys:
+            if certificate != definition['signing']['aosp_test_certificates']['platform']:
+                raise Refused('%s: --test-keys, but the platform certificate of the images (%s) is not the public AOSP '
+                              'test one; a release signed with other keys is assembled without --test-keys'
+                              % (flavour, certificate))
+            if found['ro.build.tags'] != {'test-keys'}:
+                raise Refused('%s: --test-keys, but the images say ro.build.tags=%s, not test-keys: build them with '
+                              'BB2DROID_TEST_KEYS=1 and no key folder, so that they say themselves what signed them'
+                              % (flavour, ','.join(sorted(found['ro.build.tags'])) or '(nothing)'))
+        elif own_keys:
             if certificate in aosp_certificates:
-                raise Refused('%s: the images are signed with the public AOSP test certificate' % flavour)
+                raise Refused('%s: the images are signed with the public AOSP test certificate; a release meant to be '
+                              'signed with it is assembled with --test-keys' % flavour)
             if 'test-keys' in found['ro.build.tags']:
-                raise Refused('%s: the images say ro.build.tags=test-keys' % flavour)
-        checked_record = check_record(record, rules, definition, images, ramdisk_source, certificate, root, tree) \
-            if record else None
+                raise Refused('%s: the images say ro.build.tags=test-keys; a release meant to be signed with the public '
+                              'AOSP test keys is assembled with --test-keys' % flavour)
+        checked_record = check_record(record, rules, definition, images, ramdisk_source, certificate, root, tree,
+                                      test_keys=test_keys) if record else None
         bluetooth_hal = has_bluetooth_hal(images, ('system.img', 'vendor.img'), [record])
         bluetooth_switch = check_bluetooth(bundle['command_line'], bluetooth_hal)
         if emmc:
             emmc_images = {'system.img': images['system.img'], 'vendor.img': images['vendor-emmc.img']}
             checked_emmc_record = check_record(emmc_record, rules, definition, emmc_images, emmc_ramdisk_source,
-                                               certificate, root, tree, 'emmc') if emmc_record else None
+                                               certificate, root, tree, 'emmc', test_keys) if emmc_record else None
             emmc_bluetooth_hal = has_bluetooth_hal(images, ('system.img', 'vendor-emmc.img'), [emmc_record])
             emmc_bluetooth_switch = check_bluetooth(emmc_bundle['command_line'], emmc_bluetooth_hal, 'the eMMC bundle')
 
@@ -1105,6 +1154,10 @@ def assemble(options, root=ROOT):
         lines += [
             'platform_cert_sha256=%s' % certificate,
             'platform_cert_is_aosp_test=%d' % (certificate in aosp_certificates),
+        ]
+        if own_keys:
+            lines.append('signing=%s' % ('aosp-test-keys' if test_keys else 'own-keys'))
+        lines += [
             'hwtest_app_in_images=%d' % bool(hwtest),
             'bluetooth_hal=%d' % bluetooth_hal,
             'command_line_q20_bt=%s' % bluetooth_switch,
@@ -1168,6 +1221,9 @@ def assemble(options, root=ROOT):
             '(accepted on the command line).')
     if certificate in aosp_certificates:
         say('NOTE: the images are signed with the public AOSP test certificate.')
+    if test_keys:
+        say('NOTE: a %s release signed with the public AOSP test keys (--test-keys). Anyone can sign an app or an '
+            'update that this system takes as its own; docs/security.md, item 1 of the minimum bar.' % flavour)
     if not checked_record:
         say('NOTE: no build record: which flavour, switches and keys built the images was not checked.')
     else:
@@ -1206,6 +1262,8 @@ def main(arguments=None):
     parser.add_argument('--input', action='append', default=[], metavar='ROLE=PATH')
     parser.add_argument('--without-autostart-hook', action='store_true')
     parser.add_argument('--platform-cert', help='platform certificate, PEM or DER')
+    parser.add_argument('--test-keys', action='store_true',
+                        help='standard only: a release signed with the public AOSP test keys, which says so')
     parser.add_argument('--xz', action='store_true', help='store the images xz-compressed')
     parser.add_argument('--work', help='folder for intermediates')
     parser.add_argument('--accept-stale-builtin-init', action='store_true')

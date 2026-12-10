@@ -15,6 +15,10 @@
 #   # computer that BB2DROID_SIGNING_KEYS names (outside the quotes) and passes its place on.
 #   BB2DROID_SIGNING_KEYS=/Volumes/<keys>/bb2droid BB2DROID_ANDROID_DETACH=1 android/build/run.sh \
 #       'BB2DROID_FLAVOUR=standard BB2DROID_BUILD_CONFIRM=1 /bb2droid/android/build/build.sh systemimage vendorimage ramdisk'
+#   # The standard flavour signed with the public AOSP test keys, for a release that says so
+#   # (tools/release/assemble.py --test-keys; docs/security.md, item 1 of the minimum bar).
+#   BB2DROID_TEST_KEYS=1 BB2DROID_ANDROID_DETACH=1 android/build/run.sh \
+#       'BB2DROID_FLAVOUR=standard BB2DROID_BUILD_CONFIRM=1 /bb2droid/android/build/build.sh systemimage vendorimage ramdisk'
 #   # Progress: docker logs -f bb2droid-android-build
 #   # Result:   the last "rc=" line of /lineage/.q20-build/<number>-<targets>.log
 #
@@ -40,6 +44,11 @@
 #                      named like a key folder, vendor/bb2droid-aosp-test-keys, so that the
 #                      signing path runs exactly as it does with real keys). Of the folder only the
 #                      certificates are read here; the build itself signs with the private keys.
+#   BB2DROID_TEST_KEYS      1: sign the standard flavour with the build's default keys, the public
+#                      AOSP test keys, instead of refusing them. For a release that says it is
+#                      signed with them (assemble.py --test-keys); BB2DROID_SIGNING_KEYS must be
+#                      empty, and the images say ro.build.tags=test-keys. Refused for dev, which
+#                      takes those keys as it is. Everything else of standard stays.
 #   BB2DROID_LUNCH          lunch combination (default lineage_classic-userdebug)
 #   BB2DROID_JOBS           value for m -j (default: soong's own choice for analysis, 8 otherwise)
 #   BB2DROID_HIGHMEM_JOBS   NINJA_HIGHMEM_NUM_JOBS (default 1: how many large jobs such as
@@ -76,12 +85,18 @@ cd "$ROOT" || exit 1
 # Flavour, its fixed switches, signing keys. Before anything is written.
 FLAVOUR="${BB2DROID_FLAVOUR:-}"
 KEYS="${BB2DROID_SIGNING_KEYS:-}"
+# 1: the standard flavour signed with the build's default keys, the public AOSP test keys.
+case ${BB2DROID_TEST_KEYS:-} in
+  "" | 0) TEST_KEYS=() ; unset BB2DROID_TEST_KEYS ;;
+  1) TEST_KEYS=(--test-keys) ; export BB2DROID_TEST_KEYS=1 ;;
+  *) echo "BB2DROID_TEST_KEYS takes 1 (or nothing), got $BB2DROID_TEST_KEYS." >&2; exit 3 ;;
+esac
 if [ -z "$FLAVOUR" ]; then
   echo "BB2DROID_FLAVOUR must be standard or dev (devices/classic/android/flavours.json; android/README.md)." >&2
   exit 3
 fi
 fixed=$(python3 -I "$FLAVOUR_PY" switches "$FLAVOUR") || exit 3
-keyinfo=$(python3 -I "$FLAVOUR_PY" check-keys "$FLAVOUR" "$KEYS" --root "$ROOT") || exit 3
+keyinfo=$(python3 -I "$FLAVOUR_PY" check-keys "$FLAVOUR" "$KEYS" --root "$ROOT" "${TEST_KEYS[@]}") || exit 3
 platform_cert=$(printf '%s\n' "$keyinfo" | sed -n 's/^platform_cert_sha256=//p')
 key_kind=$(printf '%s\n' "$keyinfo" | sed -n 's/^kind=//p')
 free_gib() {

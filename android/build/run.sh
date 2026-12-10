@@ -55,6 +55,8 @@
 #                       (/Users, /Volumes, /private, /tmp by default). The word aosp-test is passed
 #                       on unchanged (dev builds only; see build.sh). Nothing of the folder is read
 #                       or copied on this side.
+#   BB2DROID_TEST_KEYS      1: passed on to build.sh, which then signs the standard flavour with the
+#                       public AOSP test keys instead of refusing them (give no key folder with it).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -135,6 +137,8 @@ case $KEYS_HOST in
   aosp-test) args+=(-e BB2DROID_SIGNING_KEYS=aosp-test) ;;
   *) args+=(-v "$KEYS_HOST":/lineage/$KEYS_IN_TREE:ro -e BB2DROID_SIGNING_KEYS=$KEYS_IN_TREE) ;;
 esac
+# The standard flavour signed with the public AOSP test keys (build.sh checks the value and the flavour).
+[ -n "${BB2DROID_TEST_KEYS:-}" ] && args+=(-e BB2DROID_TEST_KEYS="$BB2DROID_TEST_KEYS")
 [ -n "${BB2DROID_ANDROID_MEMORY:-}" ] && args+=(--memory "$BB2DROID_ANDROID_MEMORY" --memory-swap -1)
 # shellcheck disable=SC2206
 [ -n "${BB2DROID_ANDROID_EXTRA:-}" ] && args+=(${BB2DROID_ANDROID_EXTRA})

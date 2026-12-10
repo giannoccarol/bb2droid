@@ -31,7 +31,7 @@ build uses as well ([`android/README.md`](../../android/README.md), "Flavours").
 | Boot configuration (default) | `devices/classic/boot/development.json`: root shell on the USB port | `devices/classic/boot/default.json` |
 | Ramdisk | debug ramdisk (`android/ramdisk/mk-q20-ramdisk.py --debug`) | plain: the build's, repacked |
 | Build record (`--build-record`) | checked when given | required |
-| Refused | nothing beyond the common checks | a command line with the USB root shell, logcat or touch positions in the kernel log, or no watchdog deadline (`forbidden_command_line`); a debug ramdisk; images that are not raw ext4 (their bytes are searched for the flavour property and the platform signer); images that do not say they are `standard` or say `ro.build.tags=test-keys`; images signed with a public AOSP test certificate; a build record that names the AOSP test keys, an app signed with a key of the AOSP test folder, or another device tree than this repository's; BlackBerry Wi-Fi or Bluetooth files or the GPU microcode `a225p5_pm4.fw` in the images (`Q20_FIRMWARE_IN_IMAGE` other than `false`, or one of the five paths in the record's file lists: the installer copies them from the phone to the card instead); a kernel that fails `kernel_config` (`/dev/mem`, built-in ramdisk, input event log, tmpfs user attributes, unrestricted `dmesg`, the audio codec probe, GPU microcode other than exactly `a225_pm4.fw a225_pfp.fw`: `a225p5_pm4.fw` has no licence that lets anyone pass it on, and the phone takes its own copy from the card) or was built with a configuration fragment |
+| Refused | nothing beyond the common checks | a command line with the USB root shell, logcat or touch positions in the kernel log, or no watchdog deadline (`forbidden_command_line`); a debug ramdisk; images that are not raw ext4 (their bytes are searched for the flavour property and the platform signer); images that do not say they are `standard` or say `ro.build.tags=test-keys`; images signed with a public AOSP test certificate; a build record that names the AOSP test keys, an app signed with a key of the AOSP test folder (these four the other way round with `--test-keys`, below), or another device tree than this repository's; BlackBerry Wi-Fi or Bluetooth files or the GPU microcode `a225p5_pm4.fw` in the images (`Q20_FIRMWARE_IN_IMAGE` other than `false`, or one of the five paths in the record's file lists: the installer copies them from the phone to the card instead); a kernel that fails `kernel_config` (`/dev/mem`, built-in ramdisk, input event log, tmpfs user attributes, unrestricted `dmesg`, the audio codec probe, GPU microcode other than exactly `a225_pm4.fw a225_pfp.fw`: `a225p5_pm4.fw` has no licence that lets anyone pass it on, and the phone takes its own copy from the card) or was built with a configuration fragment |
 
 Common checks: every input is there and equals the `.sha256` record of its build; the BB10 programs are ARM
 programs; `settings.example` has `armed=0`; the kernel was built from the pinned base commit and from the patch
@@ -46,6 +46,21 @@ Recorded in `release-info.txt` without refusing: files that must not be publishe
 firmware and the GPU microcode `a225p5_pm4.fw` in a `dev` build made with `Q20_FIRMWARE_IN_IMAGE=true`, Google apps), apps signed with a key kept in their
 own source folder instead of the key folder, the build type and tags, whether the images have the Bluetooth HAL, whether
 they hold the hardware test app (every image of either flavour should; a release carries no separate copy of it).
+
+`--test-keys` assembles a `standard` release that is signed with the public AOSP test keys and says so
+([`docs/security.md`](../../docs/security.md), item 1 of the minimum bar: the maintainer's decision for the
+project's public releases, and what such a signature is worth). Without the flag those keys stay refused. With it
+the release must be what it says: the platform certificate is the AOSP test one, the images say
+`ro.build.tags=test-keys`, the build record says they were signed with the build's default keys (built with
+`BB2DROID_TEST_KEYS=1`, [`android/README.md`](../../android/README.md)), the version ends in `-testkeys` (letters or
+digits may follow, e.g. `0.1.0-testkeys2`) and the name of the output folder contains `test-keys`.
+`release-info.txt` says `signing=aosp-test-keys` (`signing=own-keys` for every other `standard` release) and the
+run prints a NOTE. Every other check of `standard` stays; the flag is refused for `dev`.
+
+```sh
+python3 tools/release/assemble.py --flavour standard --test-keys --version 0.1.0-testkeys \
+    --out <folder>/bb2droid-classic-0.1.0-testkeys-standard-test-keys ...
+```
 
 A release made with `development.json`, with a debug ramdisk, with images that hold BlackBerry firmware, the GPU
 microcode `a225p5_pm4.fw` or Google apps, or with a kernel that holds `a225p5_pm4.fw` (only a kernel built with a

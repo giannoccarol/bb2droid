@@ -296,6 +296,29 @@ class Keys(unittest.TestCase):
         found = flavour.check_keys(data, 'dev', 'aosp-test', self.root)
         self.assertEqual((found['kind'], found['folder']), ('aosp-test', data['signing']['aosp_test_link_folder']))
 
+    def test_standard_with_the_test_keys_on_request(self):
+        """BB2DROID_TEST_KEYS=1: the one way a flavour signed with own keys takes the public AOSP test keys."""
+        data, hashes = self.aosp_folder()
+        with self.assertRaisesRegex(flavour.Refused, 'your own keys.*BB2DROID_TEST_KEYS=1'):
+            flavour.check_keys(data, 'standard', '', self.root)
+        found = flavour.check_keys(data, 'standard', '', self.root, test_keys=True)
+        self.assertEqual((found['kind'], found['folder'], found['aosp_test'], found['platform_cert_sha256']),
+                         ('build-default', data['signing']['aosp_test_folder'], True, hashes['platform']))
+        # Only the build's default keys: a key folder or the folder of links would make ro.build.tags say dev-keys.
+        key_folder(os.path.join(self.root, 'keys'), self.names)
+        for keys in ('keys', 'aosp-test'):
+            with self.assertRaisesRegex(flavour.Refused, 'give no key folder'):
+                flavour.check_keys(data, 'standard', keys, self.root, test_keys=True)
+        with self.assertRaisesRegex(flavour.Refused, 'dev takes the AOSP test keys as it is'):
+            flavour.check_keys(data, 'dev', '', self.root, test_keys=True)
+        status, output = run([FLAVOUR_PY, 'check-keys', 'standard', '', '--root', self.root, '--test-keys'])
+        self.assertEqual(status, 0, output)
+        self.assertIn('kind=build-default\n', output)
+        status, output = run([FLAVOUR_PY, 'check-keys', 'standard', '', '--root', self.root])
+        self.assertEqual(status, 3, output)
+        status, output = run([FLAVOUR_PY, 'check-keys', 'standard', '', '--root', self.root, '--other'])
+        self.assertEqual(status, 2, output)
+
     def test_links_to_the_aosp_test_keys(self):
         data, hashes = self.aosp_folder()
         folder = flavour.link_aosp_test_keys(data, self.root)
@@ -400,6 +423,23 @@ class Record(unittest.TestCase):
         out = self.product(root)
         with self.assertRaises(flavour.Refused):
             flavour.record(flavour.load(), 'standard', root, out, '', 'l', ['systemimage'], {})
+
+    def test_record_of_standard_with_the_test_keys_on_request(self):
+        root = scratch('record-test-keys-asked')
+        out = self.product(root, 'standard')
+        data = flavour.load()
+        stems = sorted(set('testkey' if name == data['signing']['default_key'] else name
+                           for name in data['signing']['key_names']))
+        hashes = key_folder(os.path.join(root, data['signing']['aosp_test_folder']), stems, 'aosp')
+        data = definition_with_test_certificates(hashes)
+        made = flavour.record(data, 'standard', root, out, '', 'l', ['systemimage'],
+                              {'BB2DROID_FLAVOUR': 'standard', 'BB2DROID_TEST_KEYS': '1', 'HOME': '/'})
+        self.assertEqual((made['signing']['kind'], made['signing']['aosp_test'], made['signing']['platform_cert_sha256']),
+                         ('build-default', True, hashes['platform']))
+        self.assertEqual(made['switches'], {'BB2DROID_FLAVOUR': 'standard', 'BB2DROID_TEST_KEYS': '1'})
+        # Only the value 1 is the request.
+        with self.assertRaises(flavour.Refused):
+            flavour.record(data, 'standard', root, out, '', 'l', ['systemimage'], {'BB2DROID_TEST_KEYS': 'yes'})
 
     def test_malformed_records(self):
         folder = scratch('records')
@@ -520,6 +560,12 @@ class Implementation(unittest.TestCase):
             with open(os.path.join(tree, 'BoardConfig.mk'), encoding='utf-8') as source:
                 self.assertIn('TARGET_VENDOR_PROP += $(DEVICE_PATH)/flavour/$(or $(BB2DROID_FLAVOUR),dev).prop', source.read(), tree)
             self.assertIn('PRODUCT_DEFAULT_DEV_CERTIFICATE := $(BB2DROID_SIGNING_KEYS)/%s' % data['signing']['default_key'], text, tree)
+            # standard without a key folder stops the build unless BB2DROID_TEST_KEYS is 1, and that with a
+            # key folder stops it too.
+            self.assertRegex(text, r'\nelse ifeq \(\$\(BB2DROID_FLAVOUR\),standard\)\nifneq \(\$\(BB2DROID_TEST_KEYS\),1\)\n'
+                                   r'\$\(error [^\n]*\)\nendif\nendif\n', tree)
+            self.assertRegex(text, r'\nifneq \(\$\(BB2DROID_SIGNING_KEYS\),\)\nifeq \(\$\(BB2DROID_TEST_KEYS\),1\)\n'
+                                   r'\$\(error [^\n]*\)\nendif\nPRODUCT_DEFAULT_DEV_CERTIFICATE := ', tree)
             self.assertRegex(text, r'\nifeq \(\$\(BB2DROID_FLAVOUR\),dev\)\nPRODUCT_SYSTEM_PROPERTIES \+= \\\n'
                                    r'    ro\.lockscreen\.disable\.default=true\nendif\n', tree)
 
@@ -566,6 +612,16 @@ class Implementation(unittest.TestCase):
         with open(os.path.join(ANDROID, 'build', 'run.sh'), encoding='utf-8') as source:
             found = re.search(r'^KEYS_IN_TREE=(\S+)$', source.read(), re.M)
         self.assertEqual(found.group(1), flavour.load()['signing']['folder_in_source_tree'])
+
+    def test_scripts_pass_the_test_keys_request_on(self):
+        with open(os.path.join(ANDROID, 'build', 'run.sh'), encoding='utf-8') as source:
+            self.assertIn('args+=(-e BB2DROID_TEST_KEYS="$BB2DROID_TEST_KEYS")', source.read())
+        with open(os.path.join(ANDROID, 'build', 'build.sh'), encoding='utf-8') as source:
+            text = source.read()
+        # build.sh takes 1 or nothing, hands the request to the key check and exports it for device.mk.
+        self.assertIn('  1) TEST_KEYS=(--test-keys) ; export BB2DROID_TEST_KEYS=1 ;;\n', text)
+        self.assertIn('check-keys "$FLAVOUR" "$KEYS" --root "$ROOT" "${TEST_KEYS[@]}")', text)
+        self.assertIn('  *) echo "BB2DROID_TEST_KEYS takes 1 (or nothing)', text)
 
     def test_shell_syntax(self):
         for name in ('build.sh', 'run.sh', 'export.sh', 'sync.sh'):

@@ -17,7 +17,7 @@ To report a vulnerability, see [Reporting a vulnerability](#reporting-a-vulnerab
 | Area | State |
 |---|---|
 | Android build type | `userdebug` |
-| Image signing | `dev`: public AOSP test keys. `standard`: the builder's own keys, required by the build (no `standard` image has been built yet) |
+| Image signing | `dev`: public AOSP test keys. `standard`: the builder's own keys by default; the public AOSP test keys when the release is built and assembled as a test-keys release and says so in its name ([item 1 of the minimum bar](#minimum-bar-for-a-standard-image)). No `standard` image has been built yet |
 | SELinux | Permissive; neverallow checks ignored at build time |
 | Verified boot | None. Boot state reported as `orange` |
 | User data | Unencrypted ext4 on a removable card |
@@ -47,6 +47,20 @@ the release kernel is read from the source and checked by host tests only.
   release whose images or build record show a test key. Apps whose source folder carries a
   certificate of its own stay signed with that public key; `release-info.txt` lists them. Such
   an image reports `ro.build.tags=dev-keys`. No `standard` image has been built yet.
+- **A `standard` release may be signed with the public AOSP test keys when it says so.** This is
+  the maintainer's decision of 2026-12-10 for the project's public releases, which are published
+  without private release keys, as the maintainer's other ROMs are. It
+  takes two explicit requests, and without both the refusals above stay: the build with
+  `BB2DROID_TEST_KEYS=1` and no key folder, and `assemble.py --test-keys`. The images then report
+  `ro.build.tags=test-keys`, `release-info.txt` says `signing=aosp-test-keys`, the release id
+  ends in `-testkeys` and the folder's name contains `test-keys`. Everything else of `standard`
+  is unchanged: no USB root shell, the plain ramdisk, the release kernel, the forbidden files.
+  **What such a release is worth:** exactly what the second item of this list says of the test
+  keys. Anyone can sign an app that the system takes as its own (shared system user id,
+  signature permissions), or a system update, with keys that are public. The signature of the
+  system therefore proves nothing about who built it; what a user can check is the SHA-256 of
+  the release's files against the published ones. Moving later to images signed with other
+  keys means erasing the Android user data.
 - The base is LineageOS-UL's fork set for Android 12L on old kernels. The build merges the
   official LineageOS `frameworks/base` up to a pinned commit to pick up later security
   backports; the other forks are as their upstream left them. The base manifest is not pinned.
@@ -90,15 +104,16 @@ Two things `default.json` does not close:
 With the test kernel, the first key presses and touch reports after boot go to the kernel log
 (`CONFIG_Q20_INPUT_LOG`; `q20_kbd=full`, `q20_touch=on`, `q20_tpad=on`). The release kernel has
 no such log, and `make-atags.py` refuses the `debug` words of `q20_touch=` and `q20_tpad=` for
-it. Both configurations also ask for selected logcat lines to be copied into the kernel log
-(`androidboot.q20.logkmsg=1`), which only a `dev` image does, and set `ignore_loglevel`. The
+it. The development configurations also ask for selected logcat lines to be copied into the kernel
+log (`androidboot.q20.logkmsg=1`), which only a `dev` image does; `default.json` and
+`default-emmc.json` name the copy as off. All of them set `ignore_loglevel`. The
 kernel log is kept in preserved memory and can be read from BB10 after a reset, so with the test
 kernel a passcode typed right after boot can end up readable there. The release kernel lets only
 privileged readers see the kernel log (`CONFIG_SECURITY_DMESG_RESTRICT`).
 
 Both set `q20_wdt_max=0`: a hung Android whose kernel still runs is never reset by the AP
 watchdog. `tools/release/assemble.py` refuses that, the USB shell switch, `logkmsg=1` and the
-`debug` words for a `standard` release, so neither file can be used for one as it is.
+`debug` words for a `standard` release, so `default.json` cannot be used for one as it is.
 
 ### User data
 
@@ -325,11 +340,11 @@ made yet.**
 
 | # | Requirement | State |
 |---|---|---|
-| 1 | Signed with the project's own release keys, kept outside the repository | Required. Tooling: the build refuses a `standard` image without a key folder, with the AOSP test keys or with two equal certificates; `assemble.py` refuses a test-key platform signer, `ro.build.tags=test-keys`, and a build record without own keys or with an app signed from the AOSP test folder. Apps whose source folder carries its own certificate are listed, not refused |
+| 1 | Signed with the builder's own release keys, kept outside the repository; or with the public AOSP test keys, in a release that says so | Required, in one of the two forms. Own keys are the default. Tooling: the build refuses a `standard` image without a key folder, with the AOSP test keys or with two equal certificates; `assemble.py` refuses a test-key platform signer, `ro.build.tags=test-keys`, and a build record without own keys or with an app signed from the AOSP test folder. Apps whose source folder carries its own certificate are listed, not refused. Test keys, by the maintainer's decision of 2026-12-10 ([Build and signing](#build-and-signing)): only with `BB2DROID_TEST_KEYS=1` for the build and `--test-keys` for `assemble.py`, which then requires the opposite of the above, so that the release is what its name says: the AOSP test platform certificate, `ro.build.tags=test-keys`, a build record of the build's default keys, a release id ending in `-testkeys`, a folder name containing `test-keys`, and `signing=aosp-test-keys` in `release-info.txt`. Such a release does not have the property the own-keys form gives: its signature can be made by anyone. The other items of the bar are unchanged for it |
 | 2 | No USB root shell: `default.json`, verified on a phone | Required. Image: a `standard` image never starts the shell. Tooling: `assemble.py` refuses `androidboot.q20.usb=` on the command line. `default.json` has never been booted |
 | 3 | Non-debug ramdisk by default; adb requires host authorisation | Required. The ramdisk tool makes the plain ramdisk by default; `assemble.py` makes the plain one for `standard` and refuses a debug ramdisk. adb as in stock LineageOS `userdebug`. Never booted with it |
 | 4 | A kernel configuration without `/dev/mem`, without the built-in shell and without input logging | Required. `q20_android_defconfig`; `assemble.py` checks the kernel's configuration. Never booted |
-| 5 | No key or touch events in the kernel log; logcat not copied to the kernel log | Required. The release kernel has no input event log and restricts the kernel log; a `standard` image never starts the logcat copy; `assemble.py` refuses `androidboot.q20.logkmsg=1` and the `debug` words of `q20_touch=`/`q20_tpad=`. Both boot configurations still carry `logkmsg=1` |
+| 5 | No key or touch events in the kernel log; logcat not copied to the kernel log | Required. The release kernel has no input event log and restricts the kernel log; a `standard` image never starts the logcat copy; `assemble.py` refuses `androidboot.q20.logkmsg=1` and the `debug` words of `q20_touch=`/`q20_tpad=`. `default.json` and `default-emmc.json` carry `androidboot.q20.logkmsg=0`; a host test checks that neither has a word of this item |
 | 6 | A property context for `persist.q20.key.*`; the key helper in its own SELinux domain | Documented weakness. Default label; `su` domain |
 | 7 | The key-mapping app without the system user id | Documented weakness. Runs as system |
 | 8 | SELinux enforcing | Documented weakness. Permissive; no policy written |

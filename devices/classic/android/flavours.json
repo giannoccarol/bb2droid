@@ -2,7 +2,7 @@
   "schema": 1,
   "flavours": {
     "standard": {
-      "summary": "For people who use the phone rather than develop on it. Signed with your own keys, no root shell on the USB port, no debug ramdisk, lock screen and setup wizard as in stock LineageOS.",
+      "summary": "For people who use the phone rather than develop on it. Signed with your own keys (or, in a release that says so, with the public AOSP test keys), no root shell on the USB port, no debug ramdisk, lock screen and setup wizard as in stock LineageOS.",
       "boot_config": "devices/classic/boot/default.json",
       "ramdisk": "plain",
       "signing": "own-keys",

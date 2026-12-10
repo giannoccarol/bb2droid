@@ -24,6 +24,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -191,8 +192,6 @@ def standard_boot_config(path, extra=(), source_name='default.json'):
         data = json.load(source)
     words = []
     for word in data['cmdline'].split():
-        if word == 'androidboot.q20.logkmsg=1':
-            continue
         if word.startswith('q20_touch=') or word.startswith('q20_tpad='):
             word = word.split('=')[0] + '=on'
         words.append('q20_wdt_max=7200' if word == 'q20_wdt_max=0' else word)
@@ -297,6 +296,8 @@ def setUpModule():
     image(os.path.join(inputs, 'system-mib.img'), 'system', certificate=OWN_CERT, size=MIB)
     image(os.path.join(inputs, 'system-std-mib.img'), 'system-std', certificate=OWN_CERT,
           properties=['ro.build.tags=dev-keys'], size=MIB)
+    image(os.path.join(inputs, 'system-test-keys-mib.img'), 'system-std', certificate=OWN_CERT,
+          properties=['ro.build.tags=test-keys'], size=MIB)
     image(os.path.join(inputs, 'vendor-emmc.img'), 'vendor-emmc', size=MIB, content=fstab)
     image(os.path.join(inputs, 'vendor-emmc-std.img'), 'vendor-emmc-std', properties=['ro.vendor.q20.flavour=standard'],
           size=MIB, content=fstab)
@@ -377,6 +378,45 @@ def run(flavour, version='0.1.0-test', out=None, replace=None, more=(), environm
     return done.returncode, done.stdout.decode('utf-8', 'replace'), out
 
 
+def public_certificate_program():
+    """assemble.py run with a definition that lists the fixture's certificate as the AOSP platform test
+    certificate. The public certificate itself is not in this repository."""
+    definition = flavour.load()
+    definition['signing']['aosp_test_certificates']['platform'] = OWN_CERT_SHA256
+    path = write(os.path.join(W['in'], 'definition-own-cert-public.json'), json.dumps(definition).encode())
+    code = ('import sys; sys.argv[0] = "assemble.py"; sys.path.insert(0, %r); import assemble; '
+            'assemble.DEFINITION_PATH = %r; sys.exit(assemble.main())' % (RELEASE, path))
+    return ['-c', code]
+
+
+def as_test_keys_record(record):
+    """The build record as BB2DROID_TEST_KEYS=1 leaves it: the build's default keys, the AOSP test folder."""
+    folder = 'build/make/target/product/security'
+    record['switches'].pop('BB2DROID_SIGNING_KEYS', None)
+    record['switches']['BB2DROID_TEST_KEYS'] = '1'
+    record['signing'].update(kind='build-default', folder=folder, aosp_test=True)
+    record['properties']['ro.build.tags'] = 'test-keys'
+    record['apk_certificates'].update({'Settings.apk': folder + '/platform.x509.pem',
+                                       'Shell.apk': folder + '/testkey.x509.pem'})
+
+
+def run_with_test_keys(name, version='0.1.0-testkeys', folder=None, change=None, system='system-test-keys.img', **arguments):
+    """A standard run with --test-keys and inputs that are what the flag says, unless the arguments say otherwise."""
+    def changed(record):
+        as_test_keys_record(record)
+        if change:
+            change(record)
+    arguments.setdefault('program', public_certificate_program())
+    if 'record' not in arguments:
+        arguments['record'] = build_record(os.path.join(W['in'], 'records', 'run-with-test-keys-%s.json' % name),
+                                           system=system, change=changed)
+    arguments.setdefault('replace', {'system': system})
+    W['count'] += 1
+    out = os.path.join(W['work'], 'test-keys-%d' % W['count'], folder or 'bb2droid-classic-%s-standard-test-keys' % version)
+    os.makedirs(os.path.dirname(out))
+    return run('standard', version=version, out=out, more=['--test-keys'], **arguments)
+
+
 def folder_bytes(folder):
     content = {}
     for name in sorted(os.listdir(folder)):
@@ -431,6 +471,48 @@ class Accepted(unittest.TestCase):
             self.assertEqual(sorted(assemble.cpio_names(source.read())),
                              sorted(assemble.cpio_names(open(os.path.join(W['work'], 'work-%d' % W['count'],
                                                                         'ramdisk.img'), 'rb').read())))
+
+    def test_standard_with_test_keys_on_request(self):
+        """--test-keys: a standard release signed with the public AOSP test keys, which says so."""
+        status, output, out = run_with_test_keys('accepted')
+        self.assertEqual(status, 0, output)
+        self.assertEqual(releaselib.Release(out, 'standard').verify(lambda text: None), 13)
+        self.assertEqual(os.path.basename(out), 'bb2droid-classic-0.1.0-testkeys-standard-test-keys')
+        files = folder_bytes(out)
+        self.assertEqual(json.loads(files['release.json'])['release'], '0.1.0-testkeys')
+        info = files['release-info.txt'].decode()
+        # Signed with the test keys, and everything else of standard as it is.
+        for line in ('release=0.1.0-testkeys', 'flavour=standard', 'signing=aosp-test-keys', 'android_build_tags=test-keys',
+                     'platform_cert_is_aosp_test=1', 'build_record_signing=build-default build/make/target/product/security',
+                     'apps_signed_with_aosp_test_keys=2', 'usb_root_shell=0', 'ramdisk_debug=0', 'kernel_devmem=0',
+                     'kernel_builtin_ramdisk=0', 'image_ro.vendor.q20.flavour=standard',
+                     'device_tree_matches_repository=1', 'not_for_publication=none'):
+            self.assertIn(line + '\n', info)
+        self.assertIn('NOTE: a standard release signed with the public AOSP test keys (--test-keys)', output)
+        self.assertNotIn('open to anyone with a USB cable', output)
+        # A later suffix is taken too; a release with own keys says so as well.
+        status, output, out = run_with_test_keys('accepted-2', version='0.1.0-testkeys2')
+        self.assertEqual(status, 0, output)
+        status, output, out = run('standard')
+        self.assertEqual(status, 0, output)
+        self.assertIn('signing=own-keys\n', folder_bytes(out)['release-info.txt'].decode())
+        status, output, out = run('dev')
+        self.assertEqual(status, 0, output)
+        self.assertNotIn('signing=', folder_bytes(out)['release-info.txt'].decode().replace('build_record_signing=', ''))
+
+    def test_standard_emmc_with_test_keys_on_request(self):
+        emmc = emmc_record(os.path.join(W['in'], 'records', 'test-keys-emmc.json'), change=as_test_keys_record,
+                           system='system-test-keys-mib.img')
+        record = build_record(os.path.join(W['in'], 'records', 'test-keys-11.json'), system='system-test-keys-mib.img',
+                              ramdisk_name='ramdisk-11.img', change=as_test_keys_record, tree=TREE_11)
+        status, output, out = run_with_test_keys('emmc', emmc=True, record=record, emmc_record=emmc,
+                                            replace={'system': 'system-test-keys-mib.img'})
+        self.assertEqual(status, 0, output)
+        self.assertTrue(releaselib.Release(out, 'standard').has_emmc())
+        info = folder_bytes(out)['release-info.txt'].decode()
+        for line in ('signing=aosp-test-keys', 'emmc_build_record_signing=build-default build/make/target/product/security',
+                     'emmc_usb_root_shell=0', 'emmc_ramdisk_debug=0'):
+            self.assertIn(line + '\n', info)
 
     def test_standard_with_the_hardware_test_app(self):
         """Every image carries the hardware test app, signed with the build's default key."""
@@ -694,7 +776,7 @@ class Refused(unittest.TestCase):
         self.refused('has q20_sd=rw: an eMMC boot configuration has q20_sd=off', 'dev', emmc=True,
                      emmc_boot=dev_boot_config(os.path.join(W['in'], 'boot', 'emmc-sd.json'),
                                                lambda words: words + ['q20_sd=rw'], 'development-emmc.json'))
-        self.refused('androidboot.q20.logkmsg=1', 'standard', emmc=True, emmc_boot=os.path.join(boot, 'default-emmc.json'))
+        self.refused('q20_wdt_max=0', 'standard', emmc=True, emmc_boot=os.path.join(boot, 'default-emmc.json'))
         self.refused('androidboot.q20.usb=acm', 'standard', emmc=True,
                      emmc_boot=os.path.join(boot, 'development-emmc.json'))
         self.refused('the command line in the eMMC bundle has no q20_bt= instead of q20_bt=on', 'dev', emmc=True,
@@ -749,8 +831,21 @@ class Refused(unittest.TestCase):
         self.refused('androidboot.q20.usb=acm', 'standard',
                      boot=os.path.join(ROOT, 'devices', 'classic', 'boot', 'development.json'))
 
+    def test_release_boot_configurations_ask_for_no_logcat_copy(self):
+        """default.json and default-emmc.json: no word that the standard flavour refuses for what it writes to
+        the kernel log, and the logcat copy is named as off."""
+        rules = [re.compile(rule['pattern']) for rule in flavour.flavour(flavour.load(), 'standard')['forbidden_command_line']
+                 if 'kernel log' in rule['why']]
+        self.assertEqual(len(rules), 2)
+        for name in ('default.json', 'default-emmc.json'):
+            with open(os.path.join(ROOT, 'devices', 'classic', 'boot', name), encoding='utf-8') as source:
+                words = json.load(source)['cmdline'].split()
+            self.assertEqual([word for word in words if any(rule.fullmatch(word) for rule in rules)], [], name)
+            self.assertEqual([word for word in words if word.startswith('androidboot.q20.logkmsg=')],
+                             ['androidboot.q20.logkmsg=0'], name)
+
     def test_standard_command_line_rules(self):
-        self.refused('androidboot.q20.logkmsg=1', 'standard',
+        self.refused('q20_wdt_max=0', 'standard',
                      boot=os.path.join(ROOT, 'devices', 'classic', 'boot', 'default.json'))
         for word, why in (('q20_touch=on,debug', 'touch and trackpad'), ('q20_wdt_max=0', 'watchdog deadline'),
                           ('androidboot.q20.logkmsg=1', 'kernel log'), ('androidboot.q20.usb=acm', 'USB port')):
@@ -873,12 +968,66 @@ class Refused(unittest.TestCase):
     def test_standard_public_test_certificate(self):
         # The public certificate itself is not in this repository: the rule is tried with a definition
         # that lists the fixture's certificate as an AOSP test certificate.
-        definition = flavour.load()
-        definition['signing']['aosp_test_certificates']['platform'] = OWN_CERT_SHA256
-        path = write(os.path.join(W['in'], 'definition-own-cert-public.json'), json.dumps(definition).encode())
-        code = ('import sys; sys.argv[0] = "assemble.py"; sys.path.insert(0, %r); import assemble; '
-                'assemble.DEFINITION_PATH = %r; sys.exit(assemble.main())' % (RELEASE, path))
-        self.refused('public AOSP test certificate', 'standard', program=['-c', code])
+        self.refused('public AOSP test certificate', 'standard', program=public_certificate_program())
+
+    # ---- --test-keys: only what the flag names changes
+    def refused_with_test_keys(self, why, name, **arguments):
+        status, output, out = run_with_test_keys(name, **arguments)
+        self.assertEqual(status, 3, output)
+        self.assertIn(why, output)
+        self.assertFalse(os.path.lexists(out), 'a refused release left a folder')
+        self.assertFalse(os.path.lexists(out + '.part'), 'a refused release left a partial folder')
+
+    def test_test_keys_stay_refused_without_the_flag(self):
+        """The inputs of an accepted --test-keys release, without the flag: the refusal of every release so far."""
+        record = build_record(os.path.join(W['in'], 'records', 'test-keys-no-flag.json'), system='system-test-keys.img',
+                              change=as_test_keys_record)
+        self.refused('public AOSP test certificate; a release meant to be signed with it is assembled with --test-keys',
+                     'standard', program=public_certificate_program(), record=record,
+                     replace={'system': 'system-test-keys.img'})
+        # ...and each sign of the test keys alone is enough.
+        self.refused('says the images were signed with the AOSP test keys (build-default)', 'standard', record=build_record(
+            os.path.join(W['in'], 'records', 'test-keys-record-only.json'), change=as_test_keys_record))
+
+    def test_test_keys_flag_is_for_standard(self):
+        self.refused('--test-keys is for a flavour signed with own keys', 'dev', more=['--test-keys'])
+
+    def test_test_keys_release_says_so_in_its_names(self):
+        for version in ('0.1.0', '0.1.0-rc1', '0.1.0-testkey'):
+            self.refused_with_test_keys('the version must end in a -testkeys suffix', 'version', version=version,
+                                   folder='bb2droid-test-keys')
+        for folder in ('bb2droid-classic-0.1.0-standard', 'testkeys', 'release'):
+            self.refused_with_test_keys('the name of the folder must contain test-keys', 'folder', folder=folder)
+
+    def test_test_keys_release_is_signed_with_them(self):
+        # other keys, whatever the build record says
+        self.refused_with_test_keys('is not the public AOSP test one', 'own-cert', program=None)
+        # the public certificate, but images that call their keys dev-keys (a key folder, or the folder of links)
+        self.refused_with_test_keys('the images say ro.build.tags=dev-keys, not test-keys', 'dev-keys-tag', system='system-std.img')
+        # a build record of a key folder
+        self.refused_with_test_keys("not with the build's default keys", 'record-folder',
+                               change=lambda r: r['signing'].update(kind='folder', folder='vendor/bb2droid-keys', aosp_test=False))
+        self.refused_with_test_keys("not with the build's default keys", 'record-links',
+                               change=lambda r: r['signing'].update(kind='aosp-test', folder='vendor/bb2droid-aosp-test-keys'))
+
+    def test_test_keys_release_keeps_the_other_rules(self):
+        inputs = W['in']
+        self.refused_with_test_keys('androidboot.q20.usb=acm', 'usb-shell',
+                                    boot=os.path.join(ROOT, 'devices', 'classic', 'boot', 'development.json'))
+        self.refused_with_test_keys('a debug file', 'debug-ramdisk', replace={'system': 'system-test-keys.img',
+                                                                        'ramdisk': 'ramdisk-debug.img'},
+                               record=build_record(os.path.join(inputs, 'records', 'test-keys-debug-ramdisk.json'),
+                                                   system='system-test-keys.img', ramdisk_name='ramdisk-debug.img',
+                                                   change=as_test_keys_record))
+        self.refused_with_test_keys('/dev/mem', 'test-kernel', replace={'system': 'system-test-keys.img',
+                                                                        'kernel': 'kernel-test'})
+        self.refused_with_test_keys('give the build record', 'no-record', record=None)
+        self.refused_with_test_keys('Q20_FIRMWARE_IN_IMAGE=true', 'firmware-switch',
+                               change=lambda r: r['switches'].update(Q20_FIRMWARE_IN_IMAGE='true'))
+        self.refused_with_test_keys('the image holds /vendor/firmware/a225p5_pm4.fw', 'forbidden-file',
+                               change=lambda r: r['images']['vendor.img']['files'].append('/vendor/firmware/a225p5_pm4.fw'))
+        self.refused_with_test_keys('built from another device tree', 'other-tree',
+                               change=lambda r: r.update(device_tree_sha256='0' * 64))
 
     # ---- rules of both flavours
     def test_missing_input(self):

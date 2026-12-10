@@ -89,9 +89,10 @@ The image decides part of what a switch may do. A `standard` image
 (`devices/classic/android/flavours.json`) ignores `androidboot.q20.usb` and
 `androidboot.q20.logkmsg=1`: the USB root shell and the logcat copy start only in a `dev`
 image. `tools/release/assemble.py` refuses a `standard` release whose command line has either
-of them, a `debug` word in `q20_touch=` or `q20_tpad=`, or `q20_wdt_max=0`. `default.json` still
-has `androidboot.q20.logkmsg=1` and `q20_wdt_max=0`, so a `standard` release needs a boot
-configuration with those changed; none has been written yet.
+of them, a `debug` word in `q20_touch=` or `q20_tpad=`, or `q20_wdt_max=0`. `default.json` and
+`default-emmc.json` name the logcat copy as off (`androidboot.q20.logkmsg=0`) but still have
+`q20_wdt_max=0`, so a `standard` release needs a boot configuration with that changed; none has
+been written yet.
 
 `default.json` has not been run on a phone yet, and neither has the kernel of
 `q20_android_defconfig` with the Classic's drivers. Every recorded boot used the test kernel and
@@ -125,7 +126,7 @@ is acted on by init (`devices/classic/android/device/rootdir/etc/init.classic*.r
 | `ignore_loglevel` | Standard kernel switch: every kernel message reaches the consoles | Nothing by itself; makes the lines above more complete |
 
 For a phone in daily use, start from `default.json` with the kernel of
-`q20_android_defconfig`, and at least drop `androidboot.q20.logkmsg` and set `q20_wdt_max` to a
+`q20_android_defconfig`, and at least set `q20_wdt_max` to a
 finite value together with `androidboot.q20.wdtguard=1`. SELinux enforcing, encryption of
 `/data` and verified boot are not available in this port yet.
 

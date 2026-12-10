@@ -417,8 +417,8 @@ Our own boot-time candidates [I] (each one is a single command-line or rc change
   `/dev/kgsl-3d0`. If init gets there before the GPU chain has run, the difference is boot time. Try 2000-3000 ms.
 - `androidboot.q20.bootanim=1` is set in all four boot JSONs, including the release ones. The animation competes with
   zygote and system_server for two cores during the I/O-bound part of the boot.
-- The boot configs set `androidboot.q20.logkmsg=1` (logcat copied into the kernel log; the standard flavour never
-  starts it); keep it off for timing on dev images.
+- The development boot configs set `androidboot.q20.logkmsg=1` (logcat copied into the kernel log; the standard
+  flavour never starts it, and the release configs name it as off); keep it off for timing on dev images.
 - PIO on the eMMC (ranked #3) is the largest single item: the boot reads most of `/system` through it.
 
 ---

@@ -11,7 +11,7 @@ reads it for android/build/build.sh (inside the build container) and for tools/r
   flavour.py get FLAVOUR KEY                 one string value of a flavour (e.g. ramdisk)
   flavour.py switches FLAVOUR                check the Q20_* build switches in the environment
                                              against the flavour; print NAME=value lines to export
-  flavour.py check-keys FLAVOUR KEYS --root SOURCE
+  flavour.py check-keys FLAVOUR KEYS --root SOURCE [--test-keys]
                                              check a signing key folder for the flavour; print
                                              what was found as NAME=value lines
   flavour.py link-aosp-test-keys --root SOURCE
@@ -29,6 +29,12 @@ name in signing.key_names of flavours.json, as development/tools/make_key writes
 
 Of a key folder only the certificates (*.x509.pem) are read; of the private keys (*.pk8) only
 their presence is checked.
+
+A flavour signed with own keys (standard) refuses the AOSP test keys. --test-keys, or
+BB2DROID_TEST_KEYS=1 in the environment of record, is the one way round it, for a release that
+says it is signed with them (tools/release/assemble.py --test-keys; docs/security.md, item 1 of
+the minimum bar): KEYS must then be empty, so that the build signs with its default keys and
+the images say ro.build.tags=test-keys.
 
 The build record (bb2droid-build.json next to the images) says which flavour, switches and keys an
 image was built with, the SHA-256 of each image built, the file lists of those images, the
@@ -207,13 +213,24 @@ def key_files(definition, keys, root):
     return kind, folder, files
 
 
-def check_keys(definition, name, keys, root):
-    """What a key folder holds, checked for the flavour. Never opens a private key."""
+def check_keys(definition, name, keys, root, test_keys=False):
+    """What a key folder holds, checked for the flavour. Never opens a private key.
+
+    test_keys: the builder asked for the public AOSP test keys on a flavour signed with own keys
+    (BB2DROID_TEST_KEYS=1). Only the build's default keys do then: no folder, no folder of links."""
     policy = flavour(definition, name)['signing']
     signing = definition['signing']
+    if test_keys:
+        if policy != 'own-keys':
+            raise Refused('BB2DROID_TEST_KEYS is for a flavour signed with own keys; %s takes the AOSP test keys '
+                          'as it is' % name)
+        if keys != '':
+            raise Refused('BB2DROID_TEST_KEYS=1 signs with the build\'s default keys, the public AOSP test keys: '
+                          'give no key folder with it (BB2DROID_SIGNING_KEYS=%s)' % keys)
+        policy = 'any'
     if policy == 'own-keys' and keys in ('', 'aosp-test'):
         raise Refused('the %s flavour is signed with your own keys: give the key folder (BB2DROID_SIGNING_KEYS). '
-                      'android/README.md says how to make one' % name)
+                      'android/README.md says how to make one, and what BB2DROID_TEST_KEYS=1 is for' % name)
     kind, folder, files = key_files(definition, keys, root)
     missing = sorted(os.path.basename(path) for pair in files.values() for path in pair if not os.path.isfile(path))
     if missing:
@@ -364,7 +381,7 @@ def installed_apks(images):
 
 def record(definition, name, root, product_out, keys, lunch, targets, environ):
     flavour(definition, name)
-    signing = check_keys(definition, name, keys, root)
+    signing = check_keys(definition, name, keys, root, environ.get('BB2DROID_TEST_KEYS') == '1')
     images = {}
     for goal in targets:
         for image in IMAGE_GOALS.get(goal, ()):
@@ -381,7 +398,8 @@ def record(definition, name, root, product_out, keys, lunch, targets, environ):
         if key in vendor or key in system:
             properties[key] = vendor.get(key, system.get(key))
     switches_used = dict((key, value) for key, value in environ.items()
-                         if key.startswith('Q20_') or key in ('BB2DROID_FLAVOUR', 'BB2DROID_SIGNING_KEYS'))
+                         if key.startswith('Q20_')
+                         or key in ('BB2DROID_FLAVOUR', 'BB2DROID_SIGNING_KEYS', 'BB2DROID_TEST_KEYS'))
     tree = os.path.join(root, 'device', 'blackberry', 'classic')
     return {
         'schema': 1,
@@ -447,8 +465,8 @@ def main(arguments=None):
         elif command == 'switches' and len(arguments) == 1:
             for key, value in sorted(switches(definition, arguments[0], os.environ).items()):
                 print('%s=%s' % (key, value))
-        elif command == 'check-keys' and len(arguments) == 2:
-            found = check_keys(definition, arguments[0], arguments[1], root)
+        elif command == 'check-keys' and len(arguments) in (2, 3) and arguments[2:] in ([], ['--test-keys']):
+            found = check_keys(definition, arguments[0], arguments[1], root, len(arguments) == 3)
             print('kind=%s' % found['kind'])
             print('folder=%s' % found['folder'])
             print('platform_cert_sha256=%s' % found['platform_cert_sha256'])

@@ -104,12 +104,19 @@ endif
 # folder must be inside the source tree: Soong refuses a path outside it. android/build/run.sh
 # mounts a folder of the computer read-only at vendor/bb2droid-keys for this.
 # Without it the build signs with the public AOSP test keys of build/make/target/product/security,
-# which the standard flavour refuses. ro.build.tags reads dev-keys with a key folder (the build
-# system's word for any keys other than the AOSP test keys), test-keys without.
+# which the standard flavour refuses unless BB2DROID_TEST_KEYS is 1: that is for a release which
+# says it is signed with them (tools/release/assemble.py --test-keys; docs/security.md, item 1 of
+# the minimum bar). ro.build.tags reads dev-keys with a key folder (the build system's word for
+# any keys other than the AOSP test keys), test-keys without.
 ifneq ($(BB2DROID_SIGNING_KEYS),)
+ifeq ($(BB2DROID_TEST_KEYS),1)
+$(error Q20: BB2DROID_TEST_KEYS=1 signs with the build's default keys; give no key folder with it (BB2DROID_SIGNING_KEYS))
+endif
 PRODUCT_DEFAULT_DEV_CERTIFICATE := $(BB2DROID_SIGNING_KEYS)/releasekey
 else ifeq ($(BB2DROID_FLAVOUR),standard)
-$(error Q20: the standard flavour is signed with your own keys; set BB2DROID_SIGNING_KEYS (android/README.md))
+ifneq ($(BB2DROID_TEST_KEYS),1)
+$(error Q20: the standard flavour is signed with your own keys; set BB2DROID_SIGNING_KEYS, or BB2DROID_TEST_KEYS=1 for a release that says it is signed with the public AOSP test keys (android/README.md))
+endif
 endif
 
 # ---------------------------------------------------------------------------
