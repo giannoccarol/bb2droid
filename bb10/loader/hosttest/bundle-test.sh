@@ -28,7 +28,8 @@ mkdir -p "$work"
 release_options="Q20_USB Q20_STAY_AWAKE Q20_TFT_WDT Q20_WIFI Q20_TZ_WDT Q20_SD Q20_FB Q20_INPUT Q20_SMP Q20_GPU
 MSM_KGSL KGSL_PER_PROCESS_PAGE_TABLE Q20_CLK_MEASURE Q20_USB_WATCH Q20_BATT Q20_VIB Q20_SENSORS Q20_BT Q20_IDLE"
 # q20_android_test_defconfig: the release options and the test aids that the words of development.json switch on
-# (q20_audio=, q20_audio_amp=, q20_torch=, q20_cam=stack, q20_charge=). It builds in the test initramfs.
+# (q20_audio=, q20_audio_amp=, q20_torch=, q20_charge=), and the camera options a q20_cam= word would need. It builds
+# in the test initramfs.
 test_options="$release_options Q20_AUDIO_PROBE Q20_AUDIO_PLAY Q20_TORCH Q20_CAMERA_POWER Q20_CAMERA_STACK Q20_CPUFREQ_MUX
 Q20_SCREENOFF Q20_CHARGE"
 test_initramfs=/src/q20-initramfs-test/initramfs.list

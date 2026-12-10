@@ -185,6 +185,11 @@ are in UTC.
 
 ### Changed
 
+- Fork: the development boot configurations no longer carry `q20_cam=stack`. The unfinished
+  camera stack took 64 MiB for a heap nothing used and registered a camera server whose probe
+  failed, and a query of its media device then panicked the kernel. The kernel code is unchanged
+  and still starts with that word; without a `q20_cam=` word no camera code runs. The torch
+  (`q20_torch=on`) and the torch-only camera HAL are not affected.
 - Fork, kernel 0131: WFI after the SPM check (`CONFIG_Q20_IDLE`, patch 0092) is built in the release
   kernel too, and `q20_idle=wfi` is on the release command lines (`default.json`,
   `default-emmc.json`) and the development eMMC one. Tried live on a phone: the cores idle in WFI
