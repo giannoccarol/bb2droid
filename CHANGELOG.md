@@ -22,8 +22,9 @@ are in UTC.
   controller sees it. On the phone on 2026-12-11 (test kernel, `dev` image, same boot, cache dropped): 64 MiB read from
   `/system` in 3.2 and 4.9 s against 19.7 s in PIO, 64 MiB written to `/data` and synced in 3.4 s against 19.2 s, more than
   30000 BAM transfers with no failure, system and vendor read back with the SHA-256 of the release, a random file written
-  and read back from the disk unchanged, `sys.boot_completed` at 61 s of uptime against about 100. The switch is in no boot
-  configuration yet, and the release kernel has not run with it. `make-atags.py` knows the switch and refuses it for a
+  and read back from the disk unchanged, `sys.boot_completed` at 61 s of uptime against about 100. The switch is on in
+  `default-emmc.json` and `development-emmc.json`; the release kernel ran with it too (64 MiB read in 1.6 s, written and
+  synced in 3.1 s). `make-atags.py` knows the switch and refuses it for a
   kernel without `CONFIG_MMC_MSM_SPS_SUPPORT`; `check-image.py` has the new mappings and symbols.
 - Fork, kernel 0181: the Wi-Fi chip's SDIO data through the BAM of SDCC4 (`q20_wifi_dma=on`, off by default). Like the
   eMMC, the Wi-Fi bus moved every byte through the FIFO with interrupts off on that core. SDCC4 is registered with its DML
@@ -34,8 +35,9 @@ are in UTC.
   to a computer on the same network 5.0-6.2 MB/s against 3.0-3.4 in PIO with the CPU busy 21-28 % against 51-79 %;
   downloads from the internet 6.5-7.9 MB/s against 5.1-6.4 with the softirq time down from about 40 % to 15 %;
   more than 900000 BAM transfers with no failure, eight switches between the modes. The limit of a download is no
-  longer the CPU (bcmdhd's `dhd_dpc` thread works 41 % of a core and waits on the bus for the rest). The switch is in
-  no boot configuration yet, and the release kernel has not run with it.
+  longer the CPU (bcmdhd's `dhd_dpc` thread works 41 % of a core and waits on the bus for the rest). The switch is on in
+  `default-emmc.json` and `development-emmc.json` (the microSD files keep the Wi-Fi in PIO: that pairing has not run); the
+  release kernel ran with it too, with no failed transfer in more than 240000.
 
 None of the entries that follow has run on this fork's phone. They are upstream's work
 (meowingwhitey/bb2droid, commits of 2026-12-08 to 2026-12-11, by meowingwhitey), taken into `main`
