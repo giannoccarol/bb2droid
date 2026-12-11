@@ -150,7 +150,9 @@ into a clean reboot shortly before it. SELinux enforcing, encryption of
 | Switch | What it does |
 |---|---|
 | `q20_sd_dma=on` | microSD transfers use the controller's DMA path, falling back to programmed I/O on failure |
+| `q20_emmc_dma=on` | Fork, kernel patch 0180: the same for the eMMC (SDCC1), behind the write fence of `q20_emmc=`: every request is still checked before the controller sees it. Off by default and not yet in these files; `/sys/module/board_q20_emmc/parameters/dma` shows the mode and the counts and takes `pio` or `bam`. Run on the phone with the test kernel on 2026-12-11 (reads 4 to 6 times faster, writes about 5 times). Accepted: `off`, `on` |
 | `q20_wifi=on` | Powers and registers the Wi-Fi chip (SDIO). Accepted: `off`, `on`, `debug` |
+| `q20_wifi_dma=on` | Fork, kernel patch 0181: SDIO transfers of the Wi-Fi chip over 64 bytes go through the BAM of SDCC4 instead of the FIFO; a failure among the first 64, or the fourth in all, puts the host back to PIO. Off by default and not yet in these files; `/sys/module/board_q20_wifi/parameters/dma` shows the mode and the counts and takes `pio` or `bam`. Run on the phone with the test kernel on 2026-12-11 (uploads about 1.7 times faster, a third of the CPU time). Accepted: `off`, `on` |
 | `q20_bt=on` | Registers the Bluetooth UART and its rfkill switch |
 
 `q20_bt=on` is required by every image that has the Bluetooth HAL (the default):

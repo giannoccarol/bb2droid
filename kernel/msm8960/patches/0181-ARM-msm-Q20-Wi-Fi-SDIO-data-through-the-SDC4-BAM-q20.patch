@@ -1,0 +1,562 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 19:00:00 +0100
+Subject: [PATCH] ARM: msm: Q20: Wi-Fi: SDIO data through the SDC4 BAM
+ (q20_wifi_dma=on, off by default)
+
+msm_sdcc moves every byte of the Wi-Fi chip's SDIO bus through the SDCC
+FIFO in msmsdcc_pio_irq(), with interrupts off on that core.  On the
+phone (2026-12-11, test kernel, Android 11) a download from the
+internet ran at about 6 MB/s on a 150 Mbit/s 5 GHz link at -48 dBm,
+with the computer next to it at 70 MB/s on the same line; meanwhile
+both cores were nearly busy (51% softirq, bcmdhd's dhd_dpc waiting on
+the bus, 109000 SDCC4 interrupts in 15 s).  Wi-Fi power save made no
+difference.
+
+SDC4 has a DML and a BAM like SDC1 and SDC3 (devices-8960.c:
+0x121C0800 and 0x121C2000, SDC4_BAM_IRQ).  This is the BAM path of
+board-q20-sd.c (patch 0051) and board-q20-emmc.c (patch 0180) for
+SDCC4, with q20_wifi_dma=on:
+- SDCC4 is registered as before at arch_initcall, with its dml_mem,
+  bam_mem and bam_irq resources;
+- the SPS core's driver registers later in the same initcall level, so
+  the SPS core is looked at in a subsys_initcall_sync, after
+  board-q20-sd.c and board-q20-emmc.c have registered theirs: that one
+  when it is bound, otherwise one of this file with the same resources
+  (pipe_mem only mapped, dummy clocks, no BAM-DMA engine).  If none
+  binds, SDCC4 is registered again without the BAM before msm_sdcc
+  (device_initcall) has seen it;
+- the BAM is not read at the handoff: BB10 gates the SDC4 clocks while
+  the bus is idle, and msm_sdcc checks the BAM's REVISION itself in its
+  probe.  A probe that fails with the BAM is followed, at late_initcall,
+  by registering SDCC4 again without it;
+- BAM transfers are watched: a failure among the first 64, or the 4th
+  failure in all, puts the host back to PIO before the next request;
+- /sys/module/board_q20_wifi/parameters/dma shows the mode and the
+  counts and takes pio or bam.
+
+SDIO transfers of 64 bytes or less stay PIO either way.  q20_wifi=debug
+keeps logging; its hook now wraps the BAM watch.  Without
+q20_wifi_dma=on SDCC4 behaves as before.  Both Android configurations
+already have CONFIG_SPS and CONFIG_MMC_MSM_SPS_SUPPORT.
+---
+ arch/arm/mach-msm/Kconfig          |   3 +
+ arch/arm/mach-msm/board-q20-wifi.c | 377 ++++++++++++++++++++++++++++-
+ 2 files changed, 372 insertions(+), 8 deletions(-)
+
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index bb675989..be72c7cf 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1163,6 +1163,9 @@ config Q20_WIFI
+ 	  SDCC1 is the eMMC with BB10 on it and must never be driven from
+ 	  Linux; the option refuses to build with MMC_MSM_SDC1_SUPPORT.
+ 	  Hidden while the q20_defconfig initramfs is built in, like Q20_USB.
++	  SDIO data moves through the controller's FIFO (PIO); with
++	  q20_wifi_dma=on and MMC_MSM_SPS_SUPPORT it moves through the SDC4
++	  BAM instead.
+ 
+ config Q20_TZ_WDT
+ 	bool "Q20: pet the TrustZone watchdog in place of BB10's bide"
+diff --git a/arch/arm/mach-msm/board-q20-wifi.c b/arch/arm/mach-msm/board-q20-wifi.c
+index 36863cbe..9af69c20 100644
+--- a/arch/arm/mach-msm/board-q20-wifi.c
++++ b/arch/arm/mach-msm/board-q20-wifi.c
+@@ -50,7 +50,9 @@
+  *               and its status bit checked; if the bus clock is not
+  *               running, nothing is registered.
+  *   bus vote    none (.msm_bus_voting_data is not set).
+- *   data path   PIO: the device has no DMA or BAM resource.
++ *   data path   PIO by default: the device has no DMA or BAM resource.  With
++ *               q20_wifi_dma=on it gets the DML and BAM of SDC4 instead
++ *               (below).
+  *
+  * SDCC4 is the only SD controller this board registers.  The device and
+  * its resources are defined here; msm_add_sdcc() and the msm_device_sdc*
+@@ -69,6 +71,33 @@
+  * for Q20_WLAN_REINIT_MS so that the chip forgets BB10's firmware, and stays
+  * low until bcmdhd raises it.  msm_sdcc resets the controller in its probe.
+  *
++ * Data through the BAM (q20_wifi_dma=on, off by default).  By default every
++ * byte of the SDIO bus goes through the controller's FIFO in
++ * msmsdcc_pio_irq(), with interrupts off on that core: on the phone a download
++ * at about 6 MB/s kept both cores busy, the bcmdhd threads waiting on the bus.
++ * SDC4 has a DML and a BAM like SDC1 and SDC3; this is the BAM path of
++ * board-q20-sd.c (patch 0051) and board-q20-emmc.c for SDCC4:
++ *   - SDCC4 is registered here (arch_initcall) with its dml_mem, bam_mem and
++ *     bam_irq resources.  The SPS core's driver registers only later in the
++ *     same initcall level, so the SPS core is looked at in a
++ *     subsys_initcall_sync, after board-q20-sd.c and board-q20-emmc.c have
++ *     registered theirs (q20_sd_dma, q20_emmc_dma): that one when it is bound,
++ *     otherwise one of this file with the same resources (pipe_mem only
++ *     mapped, dummy clocks, no BAM-DMA engine).  If none binds, SDCC4 is
++ *     registered again without the BAM before msm_sdcc (device_initcall) has
++ *     seen it;
++ *   - the BAM is not read at the handoff: BB10 gates the SDC4 clocks while
++ *     the bus is idle, and msm_sdcc checks the BAM's REVISION itself in its
++ *     probe.  A probe that fails with the BAM is followed, at late_initcall,
++ *     by registering SDCC4 again without it (bcmdhd may have given up by
++ *     then: Wi-Fi then needs a toggle);
++ *   - BAM transfers are watched: a failure among the first 64, or the fourth
++ *     failure in all, puts the host back to PIO before the next request.
++ *     /sys/module/board_q20_wifi/parameters/dma shows the mode and the counts
++ *     and takes "pio" or "bam".
++ * SDIO transfers of 64 bytes or less (most register accesses of bcmdhd) stay
++ * PIO either way (msmsdcc_is_dma_possible()).
++ *
+  * Kernel command line:
+  *   q20_wifi=off   (default, and anything else that is not listed here)
+  *                  nothing is registered, nothing is read and nothing is
+@@ -83,6 +112,8 @@
+  *                  times out are compiled out, so without this a chip that
+  *                  does not answer CMD5 is silent.
+  *   q20_wlan_irq=falling|rising|level   host wake trigger (default falling)
++ *   q20_wifi_dma=on  SDIO data over 64 bytes through the SDC4 BAM (above);
++ *                  off (default) is PIO
+  *   androidboot.wifimacaddr=xx:xx:xx:xx:xx:xx
+  */
+ 
+@@ -105,6 +136,9 @@
+ #include <linux/proc_fs.h>
+ #include <linux/seq_file.h>
+ #include <linux/mmc/core.h>
++#include <linux/interrupt.h>
++#include <linux/dma-mapping.h>
++#include <linux/moduleparam.h>
+ 
+ #include <asm/mach-types.h>
+ #include <asm/mach/mmc.h>
+@@ -114,8 +148,12 @@
+ #include <mach/msm_iomap.h>
+ #include <mach/clk-provider.h>
+ 
++#include <mach/msm_sps.h>
++
+ #include "clock-local.h"
+ #include "board-q20-tlmm.h"
++/* struct msmsdcc_host: the BAM bit of hw_caps and the BAM interrupt (q20_wifi_dma) */
++#include "../../../drivers/mmc/host/msm_sdcc.h"
+ 
+ #define Q20_GPIO_WLAN_INT	42	/* WLAN_INT_N in the stock table; falling edge */
+ #define Q20_GPIO_WLAN_EN	79	/* WL_REG_ON */
+@@ -403,10 +441,20 @@ static bool q20_wifi_debug;
+ static const struct mmc_host_ops *q20_wifi_orig_ops;
+ static void q20_wifi_dbg_install(struct device *dev);
+ 
++/* q20_wifi_dma=on (see the top comment) */
++static bool q20_wifi_dma;
++static bool q20_wifi_bam_tried;		/* SDCC4 registered with its DML and BAM */
++static struct msmsdcc_host *q20_wifi_bam_host;	/* msm_sdcc runs it with the BAM */
++static bool q20_wifi_bam_want = true;	/* false: PIO from the next request */
++static bool q20_wifi_bam_irq_off;	/* the BAM interrupt was disabled here */
++static unsigned int q20_wifi_bam_ok, q20_wifi_bam_err;
++#define Q20_WIFI_BAM_PROBATION	64	/* a failure before this many good ones: PIO */
++#define Q20_WIFI_BAM_MAX_ERR	4	/* or this many failures in all */
++
+ static u32 q20_sdc4_translate_vdd(struct device *dev, unsigned int vdd)
+ {
+ 	/* The first set_ios of the host: the earliest point it can be hooked. */
+-	if (q20_wifi_debug && !q20_wifi_orig_ops)
++	if ((q20_wifi_debug || q20_wifi_bam_tried) && !q20_wifi_orig_ops)
+ 		q20_wifi_dbg_install(dev);
+ 	return 0;
+ }
+@@ -442,6 +490,13 @@ static struct mmc_platform_data q20_sdc4_data = {
+ /* MSM_SDC4_BASE up to the DML block, and its interrupt (devices-8960.c). */
+ #define Q20_SDC4_PHYS		0x121C0000
+ #define Q20_SDC4_SIZE		0x800
++/* The DML and the BAM of SDC4 (MSM_SDC4_DML_BASE, MSM_SDC4_BAM_BASE). */
++#define Q20_SDC4_DML_PHYS	0x121C0800
++#define Q20_SDC4_DML_SIZE	0x1800
++#define Q20_SDC4_BAM_PHYS	0x121C2000
++#define Q20_SDC4_BAM_SIZE	0x2000
++/* The device shows only the first two resources unless q20_wifi_dma=on. */
++#define Q20_SDC4_PIO_RES	2
+ 
+ static struct resource q20_sdc4_resources[] = {
+ 	{
+@@ -456,19 +511,85 @@ static struct resource q20_sdc4_resources[] = {
+ 		.end	= SDC4_IRQ_0,
+ 		.flags	= IORESOURCE_IRQ,
+ 	},
++	/* q20_wifi_dma=on only (num_resources is raised by q20_wifi_init()) */
++	{
++		.name	= "dml_mem",
++		.start	= Q20_SDC4_DML_PHYS,
++		.end	= Q20_SDC4_DML_PHYS + Q20_SDC4_DML_SIZE - 1,
++		.flags	= IORESOURCE_MEM,
++	},
++	{
++		.name	= "bam_mem",
++		.start	= Q20_SDC4_BAM_PHYS,
++		.end	= Q20_SDC4_BAM_PHYS + Q20_SDC4_BAM_SIZE - 1,
++		.flags	= IORESOURCE_MEM,
++	},
++	{
++		.name	= "bam_irq",
++		.start	= SDC4_BAM_IRQ,
++		.end	= SDC4_BAM_IRQ,
++		.flags	= IORESOURCE_IRQ,
++	},
+ };
+ 
++static void q20_sdc4_dev_release(struct device *dev)
++{
++}
++
+ static struct platform_device q20_sdc4_device = {
+ 	.name		= "msm_sdcc",
+ 	.id		= 4,
+-	.num_resources	= ARRAY_SIZE(q20_sdc4_resources),
++	.num_resources	= Q20_SDC4_PIO_RES,
++	.resource	= q20_sdc4_resources,
++	.dev		= {
++		.coherent_dma_mask = 0xffffffff,
++		.platform_data = &q20_sdc4_data,
++		.release = q20_sdc4_dev_release,
++	},
++};
++
++/* Registered only when SDCC4 has to go back to PIO (q20_wifi_sps(), q20_wifi_late()). */
++static struct platform_device q20_sdc4_pio_device = {
++	.name		= "msm_sdcc",
++	.id		= 4,
++	.num_resources	= Q20_SDC4_PIO_RES,
+ 	.resource	= q20_sdc4_resources,
+ 	.dev		= {
+ 		.coherent_dma_mask = 0xffffffff,
+ 		.platform_data = &q20_sdc4_data,
++		.release = q20_sdc4_dev_release,
++	},
++};
++
++/* ---- q20_wifi_dma=on: the SPS core ----------------------------------------- */
++
++/* The same device as q20_sps_device of board-q20-sd.c; used only when no msm_sps is registered yet. */
++static struct resource q20_wifi_sps_resources[] = {
++	{
++		.name	= "pipe_mem",
++		.start	= 0x12800000,		/* as devices-8960.c */
++		.end	= 0x12800000 + 0x4000 - 1,
++		.flags	= IORESOURCE_MEM,
++	},
++};
++
++static struct msm_sps_platform_data q20_wifi_sps_pdata;	/* no BAM-DMA pipes */
++
++static struct platform_device q20_wifi_sps_device = {
++	.name		= "msm_sps",
++	.id		= -1,
++	.num_resources	= ARRAY_SIZE(q20_wifi_sps_resources),
++	.resource	= q20_wifi_sps_resources,
++	.dev		= {
++		.platform_data = &q20_wifi_sps_pdata,
+ 	},
+ };
+ 
++static struct clk_lookup q20_wifi_sps_clocks[] = {
++	CLK_DUMMY("dfab_clk", NULL, "msm_sps", 0),
++	CLK_DUMMY("mem_clk", NULL, "msm_sps", 0),
++};
++
+ /* ---- SDC4 clocks -------------------------------------------------------- */
+ 
+ /* Offsets and bits as in clock-8960.c. */
+@@ -762,9 +883,105 @@ static void q20_wifi_dbg_req_done(struct mmc_request *mrq)
+ 		done(mrq);
+ }
+ 
++/* ---- q20_wifi_dma=on: the BAM, watched ------------------------------------ */
++static struct mmc_request *q20_wifi_bam_mrq;	/* the request whose end is watched */
++static void (*q20_wifi_bam_done)(struct mmc_request *);
++
++/* As q20_sd_bam_result() of board-q20-sd.c: counts and decides; the switch is made between requests. */
++static void q20_wifi_bam_result(struct mmc_request *mrq)
++{
++	struct mmc_data *data = mrq->data;
++
++	if (!data->error) {
++		if (!q20_wifi_bam_ok++)
++			pr_info("q20-wifi: first BAM transfer done: CMD%u, %u bytes %s\n",
++				mrq->cmd->opcode, data->bytes_xfered,
++				data->flags & MMC_DATA_WRITE ? "written" : "read");
++		return;
++	}
++	q20_wifi_bam_err++;
++	pr_err("q20-wifi: BAM transfer failed: CMD%u %s, data err %d, %u of %u bytes; %u good before it, failure %u\n",
++	       mrq->cmd->opcode,
++	       data->flags & MMC_DATA_WRITE ? "write" : "read", data->error,
++	       data->bytes_xfered, data->blksz * data->blocks,
++	       q20_wifi_bam_ok, q20_wifi_bam_err);
++	if (q20_wifi_bam_want && (q20_wifi_bam_ok < Q20_WIFI_BAM_PROBATION ||
++				  q20_wifi_bam_err >= Q20_WIFI_BAM_MAX_ERR)) {
++		q20_wifi_bam_want = false;
++		pr_err("q20-wifi: PIO from the next request\n");
++	}
++}
++
++static void q20_wifi_bam_req_done(struct mmc_request *mrq)
++{
++	void (*done)(struct mmc_request *) = q20_wifi_bam_done;
++
++	mrq->done = done;
++	q20_wifi_bam_mrq = NULL;
++	q20_wifi_bam_result(mrq);
++	if (done)
++		done(mrq);
++}
++
++/*
++ * Between requests, in process context (the mmc core and the SDIO functions
++ * call ->request from threads): change between the BAM and PIO if asked, as
++ * q20_sd_bam_switch() of board-q20-sd.c does, then watch the end of a request
++ * that goes through the BAM.
++ */
++static void q20_wifi_bam_watch(struct mmc_host *mmc, struct mmc_request *mrq)
++{
++	struct msmsdcc_host *host = q20_wifi_bam_host;
++	unsigned int irq = host->bam_irqres->start;
++	struct mmc_data *data = mrq->data;
++	unsigned long flags;
++	bool bam = is_sps_mode(host);
++
++	if (bam != q20_wifi_bam_want) {
++		if (bam) {
++			if (!q20_wifi_bam_irq_off) {
++				disable_irq(irq);
++				q20_wifi_bam_irq_off = true;
++			}
++			spin_lock_irqsave(&host->lock, flags);
++			host->hw_caps &= ~MSMSDCC_SPS_BAM_SUP;
++			spin_unlock_irqrestore(&host->lock, flags);
++			if (data && data->host_cookie) {
++				dma_unmap_sg(mmc_dev(mmc), data->sg, data->sg_len,
++					     data->flags & MMC_DATA_READ ?
++					     DMA_FROM_DEVICE : DMA_TO_DEVICE);
++				data->host_cookie = 0;
++			}
++			pr_warn("q20-wifi: %s: PIO from here (BAM transfers: %u done, %u failed)\n",
++				mmc_hostname(mmc), q20_wifi_bam_ok, q20_wifi_bam_err);
++		} else {
++			spin_lock_irqsave(&host->lock, flags);
++			host->hw_caps |= MSMSDCC_SPS_BAM_SUP;
++			host->sps.reset_bam = true;
++			spin_unlock_irqrestore(&host->lock, flags);
++			if (q20_wifi_bam_irq_off) {
++				enable_irq(irq);
++				q20_wifi_bam_irq_off = false;
++			}
++			pr_warn("q20-wifi: %s: BAM again from here (BAM and DML are reset first)\n",
++				mmc_hostname(mmc));
++		}
++	}
++	/* msmsdcc_is_dma_possible(): 64 bytes (MCI_FIFOSIZE) or less is PIO */
++	if (!q20_wifi_bam_mrq && is_sps_mode(host) && data &&
++	    data->blksz * data->blocks > MCI_FIFOSIZE) {
++		q20_wifi_bam_mrq = mrq;
++		q20_wifi_bam_done = mrq->done;
++		mrq->done = q20_wifi_bam_req_done;
++	}
++}
++
+ static void q20_wifi_dbg_request(struct mmc_host *mmc, struct mmc_request *mrq)
+ {
+-	if (!q20_wifi_dbg_mrq) {
++	/* the BAM's watch first: the debug log, if on, wraps it and calls it at the end */
++	if (q20_wifi_bam_host)
++		q20_wifi_bam_watch(mmc, mrq);
++	if (q20_wifi_debug && !q20_wifi_dbg_mrq) {
+ 		struct mmc_command *cmd = mrq->cmd;
+ 
+ 		q20_wifi_req_total++;
+@@ -816,13 +1033,65 @@ static void q20_wifi_dbg_install(struct device *dev)
+ 		return;
+ 	q20_wifi_dbg_ops = *mmc->ops;
+ 	q20_wifi_dbg_ops.request = q20_wifi_dbg_request;
+-	q20_wifi_dbg_ops.set_ios = q20_wifi_dbg_set_ios;
++	if (q20_wifi_debug)
++		q20_wifi_dbg_ops.set_ios = q20_wifi_dbg_set_ios;
+ 	q20_wifi_orig_ops = mmc->ops;
+ 	mmc->ops = &q20_wifi_dbg_ops;
+-	pr_info("q20-wifi: %s: requests and set_ios are logged from here (q20_wifi=debug)\n",
+-		mmc_hostname(mmc));
++	if (q20_wifi_debug)
++		pr_info("q20-wifi: %s: requests and set_ios are logged from here (q20_wifi=debug)\n",
++			mmc_hostname(mmc));
++	if (q20_wifi_bam_tried) {
++		struct msmsdcc_host *host = mmc_priv(mmc);
++
++		if (is_sps_mode(host) && host->bam_irqres) {
++			q20_wifi_bam_host = host;
++			pr_info("q20-wifi: %s: SDIO transfers over %d bytes go through the BAM; a failure among the first %d, or the %dth in all, puts it back to PIO (/sys/module/board_q20_wifi/parameters/dma)\n",
++				mmc_hostname(mmc), MCI_FIFOSIZE,
++				Q20_WIFI_BAM_PROBATION, Q20_WIFI_BAM_MAX_ERR);
++		} else {
++			pr_err("q20-wifi: %s: registered with its BAM, but msm_sdcc runs it without one (PIO)\n",
++			       mmc_hostname(mmc));
++		}
++	}
++}
++
++/* /sys/module/board_q20_wifi/parameters/dma: the mode now; "pio" or "bam" to change */
++static int q20_wifi_dma_param_set(const char *val, const struct kernel_param *kp)
++{
++	if (sysfs_streq(val, "pio")) {
++		q20_wifi_bam_want = false;
++	} else if (sysfs_streq(val, "bam")) {
++		if (!q20_wifi_bam_host)
++			return -ENODEV;
++		q20_wifi_bam_want = true;
++	} else {
++		return -EINVAL;
++	}
++	return 0;
++}
++
++static int q20_wifi_dma_param_get(char *buf, const struct kernel_param *kp)
++{
++	bool bam;
++
++	if (!q20_wifi_bam_host)
++		return scnprintf(buf, PAGE_SIZE, "pio (no BAM; q20_wifi_dma=%s)",
++				 q20_wifi_dma ? "on" : "off");
++	bam = is_sps_mode(q20_wifi_bam_host);
++	return scnprintf(buf, PAGE_SIZE, "%s%s; BAM transfers %u done, %u failed",
++			 bam ? "bam" : "pio",
++			 bam == q20_wifi_bam_want ? "" :
++			 q20_wifi_bam_want ? " (bam from the next request)" :
++					     " (pio from the next request)",
++			 q20_wifi_bam_ok, q20_wifi_bam_err);
+ }
+ 
++static struct kernel_param_ops q20_wifi_dma_param_ops = {
++	.set = q20_wifi_dma_param_set,
++	.get = q20_wifi_dma_param_get,
++};
++module_param_cb(dma, &q20_wifi_dma_param_ops, NULL, 0644);
++
+ /* ---- /proc/q20_wifi ------------------------------------------------------ */
+ 
+ static bool q20_wifi_enabled;
+@@ -915,6 +1184,20 @@ static int __init q20_wifi_setup(char *p)
+ }
+ early_param("q20_wifi", q20_wifi_setup);
+ 
++static int __init q20_wifi_dma_setup(char *p)
++{
++	if (!p)
++		return -EINVAL;
++	if (!strcmp(p, "on"))
++		q20_wifi_dma = true;
++	else if (!strcmp(p, "off"))
++		q20_wifi_dma = false;
++	else
++		return -EINVAL;
++	return 0;
++}
++early_param("q20_wifi_dma", q20_wifi_dma_setup);
++
+ /*
+  * arch_initcall: after the msmgpio driver (postcore) and before msm_sdcc
+  * (device) and bcmdhd (late), like q20_usb_init().
+@@ -974,6 +1257,13 @@ static int __init q20_wifi_init(void)
+ 
+ 	clkdev_add_table(q20_sdc4_clocks, ARRAY_SIZE(q20_sdc4_clocks));
+ 
++	if (q20_wifi_dma && !IS_ENABLED(CONFIG_MMC_MSM_SPS_SUPPORT)) {
++		pr_err("q20-wifi: q20_wifi_dma=on, but this kernel has no CONFIG_MMC_MSM_SPS_SUPPORT: PIO\n");
++	} else if (q20_wifi_dma) {
++		/* the SPS core is checked in q20_wifi_sps(), before msm_sdcc looks at the device */
++		q20_sdc4_device.num_resources = ARRAY_SIZE(q20_sdc4_resources);
++		q20_wifi_bam_tried = true;
++	}
+ 	rc = platform_device_register(&q20_sdc4_device);
+ 	if (rc) {
+ 		pr_err("q20-wifi: SDCC4 device = %d\n", rc);
+@@ -990,7 +1280,8 @@ static int __init q20_wifi_init(void)
+ 		"on, SDCC4 and bcmdhd_wlan registered, requests logged" :
+ 		"on, SDCC4 and bcmdhd_wlan registered";
+ 
+-	pr_info("q20-wifi: SDCC4 + bcmdhd_wlan registered (WL_REG_ON %d, irq gpio %d, %s, MAC %s)\n",
++	pr_info("q20-wifi: SDCC4 + bcmdhd_wlan registered (%s, WL_REG_ON %d, irq gpio %d, %s, MAC %s)\n",
++		q20_wifi_bam_tried ? "BAM for transfers over 64 bytes once the SPS core is up" : "PIO",
+ 		Q20_GPIO_WLAN_EN, Q20_GPIO_WLAN_INT,
+ 		q20_wlan_irq_name,
+ 		q20_wlan_mac_valid ? "from command line" : "from firmware");
+@@ -1004,3 +1295,73 @@ err_en:
+ 	return 0;
+ }
+ arch_initcall(q20_wifi_init);
++
++/* q20_wifi_dma=on: SDCC4 back to PIO, before or after msm_sdcc has seen it. */
++static void __init q20_wifi_to_pio(const char *why)
++{
++	int rc;
++
++	pr_err("q20-wifi: %s: registering SDCC4 again for PIO\n", why);
++	platform_device_unregister(&q20_sdc4_device);
++	q20_wifi_bam_tried = false;
++	q20_wifi_bam_host = NULL;
++	if (q20_wifi_orig_ops) {
++		/* not expected: a host that was added and then torn down; refuse to guess */
++		pr_err("q20-wifi: the request hook was already installed on that device: SDCC4 is left unregistered\n");
++		return;
++	}
++	rc = platform_device_register(&q20_sdc4_pio_device);
++	if (rc)
++		pr_err("q20-wifi: SDCC4 PIO device = %d\n", rc);
++	else
++		pr_info("q20-wifi: SDCC4 registered again (PIO)\n");
++}
++
++/*
++ * subsys_initcall_sync: after the SPS core's driver (arch_initcall, later in
++ * the link order than this file) and after board-q20-sd.c and board-q20-emmc.c
++ * (subsys_initcall), before msm_sdcc (device_initcall).  The msm_sps device
++ * one of them registered when it is bound, otherwise one of this file.
++ */
++static int __init q20_wifi_sps(void)
++{
++	struct device *sps;
++	bool shared = false;
++	int rc;
++
++	if (!q20_wifi_bam_tried)
++		return 0;
++	sps = bus_find_device_by_name(&platform_bus_type, NULL, "msm_sps");
++	if (sps) {
++		shared = sps->driver != NULL;
++		put_device(sps);
++		if (!shared) {
++			q20_wifi_to_pio("msm_sps is registered but not bound");
++			return 0;
++		}
++	} else {
++		clkdev_add_table(q20_wifi_sps_clocks, ARRAY_SIZE(q20_wifi_sps_clocks));
++		rc = platform_device_register(&q20_wifi_sps_device);
++		if (rc || !q20_wifi_sps_device.dev.driver) {
++			q20_wifi_to_pio(rc ? "the SPS core could not be registered" :
++					     "the SPS core did not bind");
++			return 0;
++		}
++	}
++	/* the addresses from the resources: SDCC4 addresses stay out of the code (check-image.py, item 3c) */
++	pr_info("q20-wifi: SPS core up (%s; no BAM-DMA engine); SDCC4 has its DML 0x%x, BAM 0x%x and IRQ %d\n",
++		shared ? "the one already registered" : "registered here, dfab_clk and mem_clk are dummies",
++		q20_sdc4_resources[2].start, q20_sdc4_resources[3].start,
++		q20_sdc4_resources[4].start);
++	return 0;
++}
++subsys_initcall_sync(q20_wifi_sps);
++
++/* q20_wifi_dma=on: msm_sdcc (device_initcall) has probed SDCC4 by now. */
++static int __init q20_wifi_late(void)
++{
++	if (q20_wifi_bam_tried && !q20_sdc4_device.dev.driver)
++		q20_wifi_to_pio("msm_sdcc did not take SDCC4 with its DML and BAM (see the msm_sdcc lines above)");
++	return 0;
++}
++late_initcall(q20_wifi_late);
+-- 
+2.56.1
+

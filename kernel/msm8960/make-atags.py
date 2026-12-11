@@ -403,6 +403,8 @@ SWITCH_OPTIONS = {
     'q20_sd': (('Q20_SD',), ('off',)),
     'q20_emmc': (('Q20_EMMC',), ('off',)),
     'q20_sd_dma': (('Q20_SD',), ('off',)),
+    'q20_emmc_dma': (('Q20_EMMC',), ('off',)),
+    'q20_wifi_dma': (('Q20_WIFI',), ('off',)),
     'q20_sd_hz': (('Q20_SD',), ()),
     'q20_fb': (('Q20_FB',), ('off',)),
     'q20_kbd': (('Q20_INPUT',), ('off',)),
@@ -462,6 +464,8 @@ SWITCH_VALUE_OPTIONS = [
     ('q20_cam', 'stack', 'Q20_CAMERA_STACK', 'the camera stack of the test configuration (the rear sensor registered at boot, patches 0127-0129)'),
     ('q20_audio_voice', 'on', 'SND_SOC_VOICE', 'the voice driver of the test configuration (q6voice.c, the CS-Voice front end)'),
     ('q20_cam', 'v4l2', 'Q20_CAMERA_CAPTURE', 'camera capture and the V4L2 nodes of the test configuration'),
+    ('q20_emmc_dma', 'on', 'MMC_MSM_SPS_SUPPORT', 'the BAM path of msm_sdcc, without which SDCC1 stays PIO (fork patch 0180)'),
+    ('q20_wifi_dma', 'on', 'MMC_MSM_SPS_SUPPORT', 'the BAM path of msm_sdcc, without which SDCC4 stays PIO (fork patch 0181)'),
 ]
 
 
@@ -578,6 +582,10 @@ def check(blob, opt):
             errs.append('q20_sd must be one of on, off, debug, rw, rw-debug: %s' % w)
         if w.startswith('q20_emmc=') and w.split('=', 1)[1] not in ('on', 'off', 'rw'):
             errs.append('q20_emmc must be one of on, off, rw: %s' % w)
+        if w.startswith('q20_emmc_dma=') and w.split('=', 1)[1] not in ('on', 'off'):
+            errs.append('q20_emmc_dma must be on or off: %s' % w)
+        if w.startswith('q20_wifi_dma=') and w.split('=', 1)[1] not in ('on', 'off'):
+            errs.append('q20_wifi_dma must be on or off: %s' % w)
         # board-q20-display.c: off, manual, snap, takeover, reinit, or step names joined with +.
         # The step logo draws the handoff picture. takeover and reinit draw it; takeover,bars and
         # reinit,bars draw the colour bars instead.
@@ -1298,6 +1306,9 @@ def cmd_selftest(_args):
     ok(errs_of(b, 'q20_sd=1'), 'bad q20_sd')
     ok(errs_of(b, 'q20_emmc=1'), 'bad q20_emmc')
     ok(errs_of(b, 'nosmp q20_emmc=off') == [], 'q20_emmc=off needs no code')
+    ok(errs_of(b, 'q20_emmc_dma=1'), 'bad q20_emmc_dma')
+    ok(errs_of(b, 'q20_wifi_dma=yes'), 'bad q20_wifi_dma')
+    ok(errs_of(b, 'nosmp q20_emmc_dma=off') == [], 'q20_emmc_dma=off needs no code')
     ok(errs_of(b, 'nosmp q20_sd=on') == [] and errs_of(b, 'nosmp q20_sd=off') == [], 'good q20_sd')
     ok(errs_of(b, 'nosmp q20_sd=debug') == [] and errs_of(b, 'nosmp q20_sd=Debug'), 'q20_sd=debug')
     ok(errs_of(b, 'nosmp q20_sd=rw') == [] and errs_of(b, 'nosmp q20_sd=rw-debug') == [], 'q20_sd=rw, rw-debug')
@@ -1432,6 +1443,17 @@ def cmd_selftest(_args):
     ok(len(e) == 1 and 'CONFIG_Q20_TORCH' in e[0], 'q20_torch=on without CONFIG_Q20_TORCH: %r' % (e,))
     ok(errs_of(b, 'q20_torch=on', kernel_cfg=kc('Q20_TORCH')) == [] and errs_of(b, 'q20_torch=off', kernel_cfg=kc()) == [],
        'q20_torch=on with the option, q20_torch=off without it')
+    e = errs_of(b, 'q20_emmc=rw q20_emmc_dma=on', kernel_cfg=kc('Q20_EMMC'))
+    ok(len(e) == 1 and 'q20_emmc_dma=on' in e[0] and 'CONFIG_MMC_MSM_SPS_SUPPORT' in e[0],
+       'q20_emmc_dma=on without the BAM path of msm_sdcc: %r' % (e,))
+    ok(errs_of(b, 'q20_emmc=rw q20_emmc_dma=on', kernel_cfg=kc('Q20_EMMC', 'MMC_MSM_SPS_SUPPORT')) == [] and
+       errs_of(b, 'q20_emmc_dma=off', kernel_cfg=kc()) == [] and errs_of(b, 'q20_emmc_dma=on', kernel_cfg=kc()),
+       'q20_emmc_dma=on with CONFIG_Q20_EMMC and CONFIG_MMC_MSM_SPS_SUPPORT, off without them, on without CONFIG_Q20_EMMC refused')
+    e = errs_of(b, 'q20_wifi=on q20_wifi_dma=on', kernel_cfg=kc('Q20_WIFI'))
+    ok(len(e) == 1 and 'q20_wifi_dma=on' in e[0] and 'CONFIG_MMC_MSM_SPS_SUPPORT' in e[0],
+       'q20_wifi_dma=on without the BAM path of msm_sdcc: %r' % (e,))
+    ok(errs_of(b, 'q20_wifi=on q20_wifi_dma=on', kernel_cfg=kc('Q20_WIFI', 'MMC_MSM_SPS_SUPPORT')) == [] and
+       errs_of(b, 'q20_wifi_dma=off', kernel_cfg=kc()) == [], 'q20_wifi_dma=on with the options, off without them')
     e = errs_of(b, 'q20_cam=on', kernel_cfg=kc())
     ok(len(e) == 1 and 'CONFIG_Q20_CAMERA_POWER' in e[0], 'q20_cam=on without CONFIG_Q20_CAMERA_POWER: %r' % (e,))
     ok(errs_of(b, 'q20_cam=on', kernel_cfg=kc('Q20_CAMERA_POWER')) == [] and errs_of(b, 'q20_cam=off', kernel_cfg=kc()) == [],

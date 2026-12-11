@@ -237,7 +237,7 @@ REQUIRED = [
     (REQ, 'cfg', 'Q20_SD', 'y', 'microSD on SDCC3 (board-q20-sd.c): system, vendor and data are on the card'),
     (REQ, 'cfg', 'MMC_BLOCK', 'y', '/dev/block/mmcblk0'),
     (REQ, 'sym', 'q20_sdc3_device', None, ''),
-    (REC, 'cfg', 'MMC_MSM_SPS_SUPPORT', 'y', 'BAM/DML transfers of the microSD (q20_sd_dma=on)'),
+    (REC, 'cfg', 'MMC_MSM_SPS_SUPPORT', 'y', 'BAM/DML transfers of the microSD (q20_sd_dma=on) and, in the fork, of the eMMC (q20_emmc_dma=on) and the Wi-Fi SDIO bus (q20_wifi_dma=on)'),
     (REC, 'cfg', 'SPS', 'y', ''),
     (REQ, 'cfg', 'FB', 'y', '/dev/graphics/fb0'),
     (REQ, 'cfg', 'Q20_FB', 'y', 'the panel as BB10 left it (board-q20-display.c, q20_fb=takeover)'),

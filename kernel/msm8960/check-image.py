@@ -509,7 +509,8 @@ def check_config(cfg):
         # Patch 0051: SDC3 BAM and DML. The PIO-only rule of CONFIG_RULES_ANDROID_EXTRA is replaced.
         extra = [e for e in extra if e[0] != 'MMC_MSM_SPS_SUPPORT']
         extra.append(('MMC_MSM_SPS_SUPPORT', 'y', '(patch 0051): BAM/DML path of msm_sdcc. Used only when the device has dml_mem, bam_mem and bam_irq: '
-                                                  'SDCC3 gets those resources only with q20_sd_dma=on (default PIO), SDCC4 (Wi-Fi) never does (PIO)'))
+                                                  'SDCC3 gets those resources only with q20_sd_dma=on (default PIO); in the fork SDCC1 only with q20_emmc_dma=on (patch 0180) '
+                                                  'and SDCC4 (Wi-Fi) only with q20_wifi_dma=on (patch 0181), both PIO by default'))
         extra.append(('SPS', 'y', '(patch 0051): SPS core. board-q20-sd.c registers the msm_sps device only with q20_sd_dma=on'))
         extra.append(('SPS_SUPPORT_BAMDMA', 'n', 'the BAM-DMA engine (0x12240000) is not used'))
         # Patches 0054, 0055: vibrator, sensor bus, chip detection, holster switch
@@ -713,6 +714,8 @@ PRESENT_ANDROID = ['q20_usb_init', 'q20_usb_xo_get', 'q20_usb_xo_mode_vote', 'q2
                    'q20_tz_block_init', 'q20_tz_start', 'q20_tz_timer_fn', 'q20_tz_smc', 'sha256_generic_mod_init']
 ABSENT_MINIMAL = ['q20_usb_init', 'q20_usb_register_vbus_sn', 'q20_stay_awake_init',
                  'q20_tft_init', 'q20_tft_probe', 'q20_tlmm_init', 'q20_wifi_init', 'q20_sdc4_device',
+                 # fork patch 0181: SDC4 BAM
+                 'q20_wifi_sps', 'q20_wifi_late', 'q20_wifi_sps_device', 'q20_sdc4_pio_device',
                  'q20_tz_block_init', 'q20_tz_start', 'q20_tz_smc']
 # Physical addresses of the SD controllers and of the PMIC arbiter SSBI. Only SDCC1 is forbidden (SDCC1_PHYS above);
 # for the others each holder is reported as a resource of a device the board registers or of one it does not (DEAD_OK).
@@ -856,6 +859,8 @@ ABSENT_NO_DRIVERS = ['q20_secondary_entry', 'q20_smp_boot', 'q20_smp_release',
                      'q20_tsens_cal_check', 'q20t_fuse_read',
                 # patch 0051: SDC3 BAM
                 'q20_sd_late', 'q20_sps_device', 'q20_sdc3_pio_device',
+                # fork patch 0180: SDC1 BAM
+                'q20_emmc_late', 'q20_emmc_sps_device', 'q20_sdc1_pio_device',
                 # patches 0054, 0055: vibrator, sensor bus, chip detection, holster switch
                 'q20v_init', 'q20v_setup', 'q20v_enable', 'q20v_timer_fn', 'q20v_check_fn', 'q20v_emergency_stop',
                 'q20v_restart', 'q20v_power_off', 'q20v_panic_event', 'q20v_reboot_event', 'q20v_arb_cmd',
@@ -1342,7 +1347,8 @@ CALL_OK_ANDROID.update({
 CALL_OK_ANDROID.update({
     ('__arm_ioremap', 'msm_ssbi_probe'): 'one page of the PMIC arbiter 0x00500000 (resource given by board-q20-tft.c, item 3c)',
     ('_remote_spin_lock_init', 'msm_ssbi_probe'): 'only with pdata->rsl_id (ssbi.c lines 381-382). The board gives none',
-    ('__arm_ioremap', 'msmsdcc_probe'): '0x800 bytes of SDCC4 0x121C0000 (core_mem given by the board, item 3c). There are no BAM or DML resources, so that ioremap is not reached',
+    ('__arm_ioremap', 'msmsdcc_probe'): '0x800 bytes of SDCC4 0x121C0000 (core_mem given by the board, item 3c). BAM and DML resources only with q20_wifi_dma=on '
+                                        '(fork patch 0181; their mappings are made in msmsdcc_sps_init and msmsdcc_dml_init)',
     ('__arm_ioremap', 'q20_wifi_init'): ('0x800 bytes of SDCC4 0x121C0000 (same range as q20_sdc4_resources). Only with q20_wifi=on or debug and after seeing both the AHB branch and '
                                          'the card clock branch of SDC4 running: q20_sdc4_bus_alive() reads MCI_POWER, MCI_CLK, '
                                          'MCI_STATUS and MCI_VERSION as they are right after the handoff and unmaps at once. Read only'),
@@ -2641,7 +2647,9 @@ DRIVER_CALL_OK = {
                                          'the GSBI function and the AHB branch running (to see that the protocol is I2C). No write'),
     ('__arm_ioremap', 'q20_emmc_init'): ('(fork) 0x800 bytes of SDCC1 0x12400000 (same range as q20_sdc1_resources). Only with q20_emmc=on or rw, L5 on and the SDC1 bus '
                                          'clock running: q20_emmc_bus_alive() reads MCI_POWER, MCI_CLK, MCI_STATUS and MCI_VERSION as they are right after the handoff and '
-                                         'unmaps at once. No write'),
+                                         'unmaps at once. No write. [fork patch 0180] only with q20_emmc_dma=on and both SDC1 clocks running, q20_emmc_bam_as_found() maps '
+                                         'BAM 0x12402000 (0x2000), reads CTRL, REVISION, NUM_PIPES, IRQ_EN, TRUST and CTRL and DESC_FIFO_ADDR of pipes 1 and 2, and unmaps '
+                                         'at once. No write'),
     ('__arm_ioremap', 'q20_sd_init'): ('0x800 bytes of SDCC3 0x12180000 (same range as q20_sdc3_resources). Only when L6 and L7 are on and after seeing the SDC3 bus clock '
                                        'running: q20_sd_bus_alive() reads MCI_POWER, MCI_CLK, MCI_STATUS, MCI_VERSION and MCI_TEST_INPUT as they are right after the handoff '
                                        'and unmaps at once. With q20_sd=debug or rw-debug one more mapping is made for q20_sd_dbg_set_ios() to read. Both are read only. '
@@ -2650,8 +2658,13 @@ DRIVER_CALL_OK = {
                                        'of pipes 1 and 2, and unmaps at once. No write'),
     ('__arm_ioremap', 'msmsdcc_sps_init'): ('(patch 0051): bam_mem 0x12182000 (0x2000) of SDCC3. Only when the device has that resource = only with q20_sd_dma=on and '
                                             'after the checks of q20_sd_bam_setup() (BAM REVISION 2-0x2f and 3 or more pipes as read at the handoff, msm_sps bound) passed. '
-                                            'SDCC4 has no BAM resource and does not get here'),
-    ('__arm_ioremap', 'msmsdcc_dml_init'): ('(patch 0051): dml_mem 0x12180800 (0x1800) of SDCC3. Same condition as msmsdcc_sps_init. '
+                                            '[fork patch 0180] bam_mem 0x12402000 (0x2000) of SDCC1 the same way: only with q20_emmc=on or rw, q20_emmc_dma=on and the same '
+                                            'checks in q20_emmc_bam_setup(); every request still passes q20_emmc_request() first. '
+                                            '[fork patch 0181] bam_mem 0x121C2000 (0x2000) of SDCC4 only with q20_wifi=on and q20_wifi_dma=on, after q20_wifi_sps() '
+                                            'found or registered a bound msm_sps; otherwise SDCC4 has no BAM resource and does not get here'),
+    ('__arm_ioremap', 'msmsdcc_dml_init'): ('(patch 0051): dml_mem 0x12180800 (0x1800) of SDCC3, and (fork patches 0180, 0181) dml_mem 0x12400800 (0x1800) of SDCC1 '
+                                            'and dml_mem 0x121C0800 (0x1800) of SDCC4. '
+                                            'Same condition as msmsdcc_sps_init. '
                                             'Writes DML_SW_RESET, CONFIG, the pipe sizes and PIPE_ID (msm_sdcc_dml.c)'),
     ('__arm_ioremap', 'sps_register_bam_device'): ('(patch 0051): maps only when the caller gave no virtual address (sps.c). msmsdcc_sps_init passes '
                                                    'the BAM mapping it made itself, so this path is not taken. Same condition as msmsdcc_sps_init. '
