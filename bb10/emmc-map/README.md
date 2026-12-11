@@ -23,6 +23,8 @@ system that holds BB10's data. Linux cannot read QNX6, so it reaches them as raw
 3. `verify` maps the files and reads every extent back; only a verified map is used to boot.
 4. Before every launch the boot chooser runs `map` and compares the result with the map in the
    boot bundle.
+5. To give Android more user data, `grow` makes `userdata.img` bigger in place; `verify` then
+   proves the new map, which goes into a new boot bundle.
 
 ## Commands
 
@@ -33,6 +35,7 @@ emmc-map [-l logfile] [--offset <sectors>] <command>
 | Command | What it does |
 |---|---|
 | `prepare <file> <bytes>` | Creates the file (it must not exist), sets `QNX6FS_EMODE_INPLACE`, grows it to `<bytes>` (a multiple of 512) with `DCMD_FSYS_PREGROW_FILE`. A failure removes the file again |
+| `grow <file> <bytes>` | Makes a file that `prepare` made bigger, to `<bytes>` (a multiple of 512), with `DCMD_FSYS_PREGROW_FILE`: no data written, what it holds stays where it is (in-place mode). The file must be a regular file (checked with `lstat64` before it is opened: no link, no device node), the same one once open, on user0, in in-place mode. A size below its own is refused (it is never made smaller), its own size is a success with nothing done. A failure leaves the file as it was |
 | `map <file>...` | Up to 8 files: asks the file system where each part of each file lies (`DCMD_FSYS_MAP_OFFSET` with `FS_BMAP_DEVICE`) and prints the map |
 | `verify <file>...` | As `map`, then reads every extent from the partition node and from the whole user area node at the absolute sector, and compares both with the file read through the file system. Prints the map only if all of it matches |
 | `space <folder>` | Free and total bytes of the file system holding the folder |
@@ -82,13 +85,18 @@ crc32 85f78a8c
 - The only `open()` with write access is in `prepare`, with `O_CREAT|O_EXCL`: it creates a new
   file and cannot open anything that exists, a device node included. `prepare` writes no data
   either; the size comes from `DCMD_FSYS_PREGROW_FILE`.
+- `grow` opens an existing file `O_WRONLY|O_LARGEFILE`, without `O_CREAT`, `O_TRUNC` or
+  `O_APPEND`, and only after `lstat64` found a regular file; `fstat64` must then find the same file
+  (device and inode), so a link or a device node swapped in between is refused before anything is
+  asked of it. It writes no data either: the size comes from `DCMD_FSYS_PREGROW_FILE`.
 - Every other `open()` is `O_RDONLY`, apart from toolio's log, which must be a regular file.
 - There is no `mmap`, no `pwrite`, no `ftruncate` and no I/O privilege.
 
 `build.sh` re-checks this on the linked image at every build: an allow list of imported symbols, no
 privileged or coprocessor instruction anywhere, the flags of every `open()` call site (only
-`O_RDONLY|O_LARGEFILE`, the log's and `prepare`'s create, each writable value once), `write()` called only by
-toolio's output, `unlink()` only after a failed `prepare`, and exactly six `devctl()` call sites.
+`O_RDONLY|O_LARGEFILE`, the log's and `prepare`'s create and `grow`'s `O_WRONLY|O_LARGEFILE`, each
+writable value once and only in its own function), `write()` called only by toolio's output,
+`unlink()` only after a failed `prepare`, and exactly eight `devctl()` call sites.
 
 The executable is linked with the project's own start-up code ([`bb10/common`](../common/README.md)),
 and the build fails if its link map shows anything taken from the BB10 SDK other than the
@@ -115,7 +123,10 @@ against [`hosttest/shim/shim.h`](hosttest/shim/shim.h). The eMMC partition is a 
 the tool asks where a file lies, the shim chooses a place and copies the file's bytes there, as a
 file system would have stored them. The cases cover the map format and its CRC, merging,
 fragmented files, a corrupted extent, a wrong partition offset, `--offset`, every refusal and the
-cleanup after a failed `prepare`. It says nothing about QNX6, the real eMMC driver or whether the
+cleanup after a failed `prepare`; `grow` of a prepared file whose first extents stay where they
+were and whose contents are kept, a repeated `grow`, and its refusals (smaller, not a multiple of
+512, missing, a link, a device node, a file not in in-place mode, another file system, no space,
+which leaves the file as it was). It says nothing about QNX6, the real eMMC driver or whether the
 sectors of `user0` are stored unencrypted; the first `verify` on the phone answers that.
 
 ## Status
@@ -136,4 +147,6 @@ root helper, with a 32 MiB test file in `/var`:
   line, the same CRC, the file's checksum unchanged.
 
 What was not run on a phone: a file of several GiB (more extents), and the boot chooser's re-check
-at each launch. Until emmc-map reads RIM's partition table itself, the caller passes `--offset`.
+at each launch. `grow` (2026-12-11) has not run on a phone: that `DCMD_FSYS_PREGROW_FILE` on a file
+that holds data keeps its blocks where they are is what in-place mode promises, and the map made
+after it shows whether it did. Until emmc-map reads RIM's partition table itself, the caller passes `--offset`.

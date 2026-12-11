@@ -63,10 +63,11 @@ awk '$7 == "UND" && $8 != "" { print $8 }' "$work/$name.dynsyms.txt" | sort > "$
 
 # Check 1: imports. Nothing that maps memory, writes at an offset, truncates, changes protections
 # or privilege, or sends a devctl with a vector of parts is on the list, so a new import fails the
-# build. write() is toolio's output (stdout and the log), unlink() removes what "prepare" created.
+# build. write() is toolio's output (stdout and the log), unlink() removes what "prepare" created,
+# lstat64() lets "grow" see a link or a device node before it opens anything for writing.
 # bcmp is what clang makes of memcmp(...) != 0.
 allowed="__get_errno_ptr _exit _init_libc atexit bcmp close devctl errno exit free fstat64 fsync
- geteuid getpid getuid lseek64 malloc memset open pread64 sigaction sigemptyset siglongjmp snprintf
+ geteuid getpid getuid lseek64 lstat64 malloc memset open pread64 sigaction sigemptyset siglongjmp snprintf
  stat64 statvfs64 strcmp strerror strncmp strrchr strtoull time unlink vsnprintf write"
 allowed=" $(echo $allowed) "
 while read -r symbol; do
@@ -82,21 +83,23 @@ fi
 calls() { grep -c "bl.*<$1@plt>" "$dis" || true; }
 # Which functions hold a call to <symbol>, one per line (a function with two calls is named twice).
 callers() { awk -v sym="<$1@plt>" '/^[0-9a-f]+ <.*>:$/ { fn = $2 } index($0, sym) && /\tbl/ { print fn }' "$dis" | sort; }
-# devctl: mounted-on, partentry, emode-get, map-offset, emode-set, pregrow.
-[[ $(calls devctl) == 6 ]] || { echo "expected 6 devctl call sites, found $(calls devctl)" >&2; exit 1; }
+# devctl: mounted-on, partentry, emode-get, map-offset, emode-set, pregrow, and grow's emode-get and pregrow.
+[[ $(calls devctl) == 8 ]] || { echo "expected 8 devctl call sites, found $(calls devctl)" >&2; exit 1; }
 # write: only toolio's output.
 bad=$(callers write | grep -Ev '^<(tio_put|out)>:$' || true)
 [[ -z $bad ]] || { echo "write called outside toolio's output: $bad" >&2; exit 1; }
 # unlink: only after a failed "prepare".
 [[ $(callers unlink) == "<prepare_failed>:" ]] || { echo "unlink called outside prepare_failed: $(callers unlink)" >&2; exit 1; }
-# open: the flags of every call site are set just before it, and only three values are allowed:
+# open: the flags of every call site are set just before it, and only four values are allowed:
 # 32768 (0x8000, O_RDONLY|O_LARGEFILE), 297 (0x129, toolio's log: O_WRONLY|O_CREAT|O_APPEND|O_SYNC,
-# a regular file, see main) and 34049 (0x8501, O_WRONLY|O_CREAT|O_EXCL|O_LARGEFILE in cmd_prepare:
-# creates a new file and opens nothing that exists). Each writable value appears once in the image.
+# a regular file, see main), 34049 (0x8501, O_WRONLY|O_CREAT|O_EXCL|O_LARGEFILE in cmd_prepare:
+# creates a new file and opens nothing that exists) and 32769 (0x8001, O_WRONLY|O_LARGEFILE in
+# cmd_grow: no create, no truncation, after lstat64 found a regular file). Each writable value
+# appears once in the image.
 python3 -I - "$dis" <<'PY' || exit 1
 import re, sys
 lines = open(sys.argv[1]).read().splitlines()
-allowed = {"#32768": None, "#297": "<tio_begin>:", "#34049": "<cmd_prepare>:"}
+allowed = {"#32768": None, "#297": "<tio_begin>:", "#34049": "<cmd_prepare>:", "#32769": "<cmd_grow>:"}
 function, sites, bad = "", 0, []
 for number, line in enumerate(lines):
     head = re.match(r"^[0-9a-f]+ (<.*>:)$", line)
@@ -117,13 +120,13 @@ for number, line in enumerate(lines):
         bad.append("%s %s: flags %s" % (function, line.split(":")[0].strip(), flags))
     elif allowed[flags] and allowed[flags] != function and not (flags == "#297" and function == "<main>:"):
         bad.append("%s: flags %s outside %s" % (function, flags, allowed[flags]))
-for value in ("#297", "#34049"):
+for value in ("#297", "#34049", "#32769"):
     if sum(1 for line in lines if re.search(r"\tmovw?\tr1, %s\b" % value, line)) != 1:
         bad.append("flags %s set more than once" % value)
 if bad:
     print("open call sites: " + "; ".join(bad), file=sys.stderr)
     sys.exit(1)
-print("open call sites: %d, flags only O_RDONLY, the log and cmd_prepare's create" % sites)
+print("open call sites: %d, flags only O_RDONLY, the log, cmd_prepare's create and cmd_grow's open" % sites)
 PY
 
 # Check 4: every import exists in the stock device libc (a copy without section headers).

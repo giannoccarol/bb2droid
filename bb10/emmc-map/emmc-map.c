@@ -5,6 +5,7 @@
  * A BB10 (QNX armle-v7) command-line tool for the eMMC installation (docs/emmc-install.md).
  *
  *   emmc-map [-l logfile] prepare <file> <bytes>   create the file, no copy-on-write, full size
+ *   emmc-map [-l logfile] grow <file> <bytes>      make a file that "prepare" made bigger, in place
  *   emmc-map [-l logfile] map <file>...            print the extent map of the files
  *   emmc-map [-l logfile] verify <file>...         map them, then read every extent back, from
  *                                                  the partition node and from the whole user
@@ -21,9 +22,10 @@
  * of the whole user area node as well. Only a verified map may be used to boot.
  *
  * It never writes to a device. "prepare" creates a file through the file system and grows it
- * (DCMD_FSYS_PREGROW_FILE) without writing data; the raw partition node is only ever opened
- * O_RDONLY, and nothing in the program can write to it (build.sh checks the imports and call
- * sites of the linked image).
+ * (DCMD_FSYS_PREGROW_FILE) without writing data; "grow" does the same to a regular file in
+ * in-place mode that exists already, and never makes it smaller. The raw partition node is only
+ * ever opened O_RDONLY, and nothing in the program can write to it (build.sh checks the imports
+ * and call sites of the linked image).
  *
  * The map lines, printed between "MAP BEGIN" and "MAP END" on stdout:
  *   BB2DROID-EMMC-MAP 1
@@ -440,6 +442,82 @@ __attribute__((noinline)) static int cmd_prepare(const char *path, const char *b
     return 0;
 }
 
+/* "grow": an existing image file, made by "prepare", gets bigger in place (DCMD_FSYS_PREGROW_FILE) without writing
+ * data. In-place mode keeps what it holds where it is; "map" and "verify" say afterwards where every part lies. The
+ * second open() with write access in the program: O_WRONLY|O_LARGEFILE, without O_CREAT, O_TRUNC or O_APPEND, and only
+ * after lstat64 found a regular file (not a link, not a device node); fstat64 on the open file must then find that same
+ * file, on the file system of user0, in in-place mode. A size below the file's own is refused, its own size is a
+ * success with nothing done (a run that is repeated). build.sh checks that the flags constant appears here and nowhere
+ * else. */
+__attribute__((noinline)) static int cmd_grow(const char *path, const char *bytes_text)
+{
+    char *end = NULL;
+    unsigned long long bytes = strtoull(bytes_text, &end, 0);
+    struct stat64 before, st;
+    uint32_t emode = 0;
+    off64_t grow;
+    int fd, rc;
+
+    if (!end || *end || bytes == 0 || bytes % SECTOR) {
+        out("EMMCMAP refused: size %s is not a positive multiple of %u\n", bytes_text, SECTOR);
+        return 1;
+    }
+    if (lstat64(path, &before) != 0) {
+        out("EMMCMAP lstat %s failed errno=%d(%s)\n", path, errno, strerror(errno));
+        return 2;
+    }
+    if (!S_ISREG(before.st_mode)) {
+        out("EMMCMAP refused: %s is not a regular file\n", path);
+        return 6;
+    }
+    if ((unsigned long long)before.st_size > bytes) {
+        out("EMMCMAP refused: %s has %llu bytes, more than %llu: it is never made smaller\n", path,
+            (unsigned long long)before.st_size, bytes);
+        return 6;
+    }
+    if ((unsigned long long)before.st_size == bytes) {
+        out("EMMCMAP grown %s bytes=%llu (it had that size already)\n", path, bytes);
+        return 0;
+    }
+    fd = open(path, O_WRONLY | O_LARGEFILE);
+    if (fd < 0) {
+        out("EMMCMAP open %s failed errno=%d(%s)\n", path, errno, strerror(errno));
+        return 2;
+    }
+    if (fstat64(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_dev != before.st_dev || st.st_ino != before.st_ino ||
+        st.st_size != before.st_size) {
+        close(fd);
+        out("EMMCMAP refused: %s changed between the check and the open\n", path);
+        return 6;
+    }
+    rc = check_node(fd);
+    if (rc) {
+        close(fd);
+        return rc;
+    }
+    if (devctl(fd, DCMD_FSYS_EMODE_GET, &emode, sizeof(emode), NULL) != EOK || !(emode & QNX6FS_EMODE_INPLACE)) {
+        close(fd);
+        out("EMMCMAP refused: %s is not in in-place mode (not made by prepare)\n", path);
+        return 6;
+    }
+    grow = (off64_t)bytes;
+    rc = devctl(fd, DCMD_FSYS_PREGROW_FILE, &grow, sizeof(grow), NULL);
+    if (rc != EOK) {
+        close(fd);
+        out("EMMCMAP pregrow failed errno=%d(%s)\n", rc, strerror(rc));
+        return 2;
+    }
+    (void)fsync(fd);
+    if (fstat64(fd, &st) != 0 || (unsigned long long)st.st_size != bytes) {
+        close(fd);
+        out("EMMCMAP refused: %s is not %llu bytes after growing\n", path, bytes);
+        return 3;
+    }
+    close(fd);
+    out("EMMCMAP grown %s bytes=%llu from=%llu inplace=1\n", path, bytes, (unsigned long long)before.st_size);
+    return 0;
+}
+
 static int cmd_space(const char *folder)
 {
     struct statvfs64 sv;
@@ -489,13 +567,19 @@ int main(int argc, char **argv)
         index += 2;
     }
     if (index >= argc)
-        return tio_end(1, "usage: emmc-map [-l log] [--offset n] prepare|map|verify|space ...");
+        return tio_end(1, "usage: emmc-map [-l log] [--offset n] prepare|grow|map|verify|space ...");
     cmd = argv[index++];
     if (strcmp(cmd, "prepare") == 0) {
         if (argc - index != 2)
             return tio_end(1, "usage: emmc-map prepare <file> <bytes>");
         rc = cmd_prepare(argv[index], argv[index + 1]);
         return tio_end(rc, rc ? "not prepared" : "prepared");
+    }
+    if (strcmp(cmd, "grow") == 0) {
+        if (argc - index != 2)
+            return tio_end(1, "usage: emmc-map grow <file> <bytes>");
+        rc = cmd_grow(argv[index], argv[index + 1]);
+        return tio_end(rc, rc ? "not grown" : "grown");
     }
     if (strcmp(cmd, "space") == 0) {
         if (argc - index != 1)

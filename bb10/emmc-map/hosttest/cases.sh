@@ -6,7 +6,7 @@
 # shim/shim.h). Logic test only: the eMMC partition is a sparse file and the file system is Linux's.
 T=/t/emmc-map-linuxtest
 V=/tmp/var
-rm -rf $V /tmp/link-to-device /tmp/fake-user0 /tmp/fake-emode-* /tmp/out.txt /tmp/map.log
+rm -rf $V /tmp/link-to-device /tmp/link-to-image /tmp/grow.data /tmp/grow.before /tmp/fake-user0 /tmp/fake-emode-* /tmp/out.txt /tmp/map.log
 mkdir -p $V
 pass=0; fail=0
 # run <expected exit> <pattern that must appear> -- command...
@@ -157,6 +157,38 @@ dd if=/dev/zero of=$V/plain.img bs=4096 count=4 2>/dev/null
 run 0 'map verified' -- $T verify $V/plain.img
 also '^file plain.img bytes 16384 inplace 0$'
 run 1 'between 1 and 8 files' -- $T map $V/1 $V/2 $V/3 $V/4 $V/5 $V/6 $V/7 $V/8 $V/9
+
+echo "===== grow ====="
+run 1 'usage: emmc-map grow' -- $T grow $V/x.img
+run 0 'prepared' -- $T prepare $V/grow.img 2097152
+dd if=/dev/urandom of=/tmp/grow.data bs=1048576 count=2 2>/dev/null
+dd if=/tmp/grow.data of=$V/grow.img conv=notrunc 2>/dev/null
+run 0 'map verified' -- env BB2DROID_FAKE_FRAGMENT=1 BB2DROID_FAKE_CHUNK=524288 $T verify $V/grow.img
+sed -n '/^extent /p' /tmp/out.txt > /tmp/grow.before
+count '^extent grow.img ' 4
+run 0 'RESULT rc=0 grown' -- $T grow $V/grow.img 4194304
+also 'grown /tmp/var/grow.img bytes=4194304 from=2097152 inplace=1'
+check 'the file has the new size' '[ "$(stat -c %s /tmp/var/grow.img)" = 4194304 ]'
+check 'what the file held is kept' 'cmp -n 2097152 /tmp/grow.data /tmp/var/grow.img'
+run 0 'map verified' -- env BB2DROID_FAKE_FRAGMENT=1 BB2DROID_FAKE_CHUNK=524288 $T verify $V/grow.img
+count '^extent grow.img ' 8
+also '^file grow.img bytes 4194304 inplace 1$'
+check 'the first extents are where they were' 'sed -n "/^extent /p" /tmp/out.txt | head -n 4 | cmp -s - /tmp/grow.before'
+run 0 'had that size already' -- $T grow $V/grow.img 4194304
+run 6 'it is never made smaller' -- $T grow $V/grow.img 2097152
+check 'a refused shrink leaves the size' '[ "$(stat -c %s /tmp/var/grow.img)" = 4194304 ]'
+run 1 'not a positive multiple of 512' -- $T grow $V/grow.img 4194305
+run 2 'lstat /tmp/var/none.img failed errno=2' -- $T grow $V/none.img 4096
+check 'no file is made' '[ ! -e /tmp/var/none.img ]'
+ln -s $V/grow.img /tmp/link-to-image
+run 6 '/tmp/link-to-image is not a regular file' -- $T grow /tmp/link-to-image 8388608
+run 6 '/tmp/link-to-device is not a regular file' -- $T grow /tmp/link-to-device 8388608
+run 6 '/dev/null is not a regular file' -- $T grow /dev/null 4096
+run 6 'not in in-place mode' -- $T grow $V/plain.img 32768
+check 'a refused grow leaves the size' '[ "$(stat -c %s /tmp/var/plain.img)" = 16384 ]'
+run 6 'on /dev/mmcsd0, not /dev/emmc/user0' -- env BB2DROID_FAKE_NODE=/dev/mmcsd0 $T grow $V/grow.img 8388608
+run 2 'pregrow failed errno=28' -- env BB2DROID_FAKE_NOSPACE=1 $T grow $V/grow.img 8388608
+check 'a failed grow leaves the file' '[ "$(stat -c %s /tmp/var/grow.img)" = 4194304 ] && cmp -n 2097152 /tmp/grow.data /tmp/var/grow.img'
 
 echo "===== space ====="
 run 0 'space /tmp/var free=[0-9]+ total=[1-9][0-9]*' -- $T space $V
