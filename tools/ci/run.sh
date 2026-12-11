@@ -123,6 +123,11 @@ host-tests)
     step "android host tests" android/hosttest/run.sh
     step "emmc-init map reader host test" sh android/emmc-init/hosttest/run.sh
     step "sensors HAL host test" devices/classic/android/device/sensors/hosttest/run.sh
+    step "12L audio HAL configuration host test" sh devices/classic/android/device/audio/hosttest/run.sh
+    step "12L QMI RIL host test" sh devices/classic/android/device/modem/ril/hosttest/run.sh
+    step "12L modem agent settings checks host test" python3 -I devices/classic/android/device/modem/agent/hosttest/test_envcheck.py
+    step "12L device performance properties host test" python3 -I devices/classic/android/device/perf/hosttest/test_perf_props.py
+    step "12L WebView change host test" python3 -I devices/classic/android/device/webview/hosttest/test_patch_webview.py
     step "thermal HAL host test" devices/classic/android-11/device/thermal/hosttest/run.sh
     step "Android 11 audio HAL configuration host test" sh devices/classic/android-11/device/audio/hosttest/run.sh
     step "Android 11 telephony switch host test" python3 -I devices/classic/android-11/device/telephony/hosttest/test_telephony.py
