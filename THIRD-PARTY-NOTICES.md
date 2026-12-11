@@ -237,6 +237,30 @@ list of framework HALs); that file carries no copyright or licence line.
 for the Zinwa Q25, <https://github.com/aimindseye/zinwaq25-sableos> (`Apache-2.0`). No text
 was taken; the mapping was written for this file.
 
+### A8. Android Open Source Project: RIL interface headers
+
+- **Purpose here:** the host test of the QMI RIL library builds it on a computer against the
+  interface rild and libril define:
+  `devices/classic/android/device/modem/ril/hosttest/include/telephony/ril.h`, `ril_cdma_sms.h`,
+  `ril_nv_items.h`, `ril_msim.h`. The Android build uses the tree's own headers (`ril_headers`), not
+  these copies.
+- **Upstream:** `include/telephony/` of `hardware/ril`,
+  <https://github.com/LineageOS-UL/android_hardware_ril>, commit
+  `f455917c22a10dfc4c79b1881bfc5b96560e5204` (the LineageOS 19.1 tree of C1/C2).
+- **Licence:** `Apache-2.0`, <https://www.apache.org/licenses/LICENSE-2.0>.
+- **Required notice** (file headers, kept):
+
+  > Copyright (C) 2006 The Android Open Source Project
+
+  > Copyright (C) 2014 The Android Open Source Project
+
+- **Modified by bb2droid:** no; byte-identical to upstream.
+- **Where it ends up:** in this repository only (host tests of the 12L tree's copy of the RIL); not
+  in images. The Android 11 tree builds the same RIL (`devices/classic/android-11/device/ril/`)
+  against LineageOS 18.1's own `ril_headers`.
+
+They remain under their original licence.
+
 ---
 
 ## B. Patched by this repository
@@ -394,6 +418,40 @@ It remains under its original licence.
 
 It remains under its original licence.
 
+### B7. Qualcomm MSM8960 audio HAL (followmsi fork of the CAF audio HAL)
+
+- **Purpose here:** three patches in `android/patches/`, listed in both series:
+  `hardware_qcom-caf_msm8960_audio-q20-voice-call-switch.patch`, written for this project (upstream's
+  and this fork's): a build switch, `AUDIO_FEATURE_DISABLED_VOICE_CALL`, under which the HAL starts no
+  voice call, never loads the CSD client and writes no voice mixer control;
+  `...-q20-voice-call-property.patch`, written by upstream (meowingwhitey/bb2droid, commit ba0e3d7):
+  the same refusals at run time unless the vendor property `ro.vendor.q20.audio.voice` is `true`, and
+  voice PCM periods the msm8960 kernel accepts; `...-q20-voice-call-codec-volume.patch`, written by
+  upstream (the same commit): the call volume as the codec's digital gain. The Android 11 tree keeps
+  the build switch set except behind its voice gate (the `dev` flavour with telephony), where
+  `audio/voice.prop` sets the property.
+- **Upstream:** <https://github.com/followmsi/android_hardware_qcom_audio>, branch
+  `lineage-19.1-caf-msm8960` (commit `7d62e7d4ccbd600b09210c51bd2ab44853b484de`; C4), the project
+  the LineageOS 18.1 tree of this fork carries at `hardware/qcom-caf/msm8960/audio`.
+- **Licence:** `Apache-2.0`, <https://www.apache.org/licenses/LICENSE-2.0>, per the headers of
+  the source files the patches change (`hal/voice.c`, `hal/voice.h`, `hal/msm8960/platform.c`);
+  `hal/Android.mk` has no header. The project has no top-level licence file (C4).
+- **Required notice** (the headers of the changed files):
+
+  > Copyright (c) 2013-2015, The Linux Foundation. All rights reserved.
+  > Not a Contribution.
+  >
+  > Copyright (C) 2013 The Android Open Source Project
+
+  (`hal/voice.c` and `hal/voice.h` say 2013-2014 for The Linux Foundation.) The patches keep the
+  headers unchanged.
+- **Modified by bb2droid:** yes, by those three patches.
+- **Where it ends up:** patch files in this repository; the patched HAL
+  (`/vendor/lib/hw/audio.primary.msm8960.so`) is in `dev` and `standard` images of the Android 11
+  tree (`Q20_AUDIO_HAL=caf`), built without voice calls everywhere but behind the voice gate.
+
+It remains under its original licence.
+
 ---
 
 ## C. Fetched at build or install time
@@ -512,7 +570,8 @@ They remain under their original licences.
   Linux Foundation. All rights reserved." (BSD-3-Clause); `audio/hal/audio_hw.c`,
   "Copyright (c) 2013-2016, The Linux Foundation. All rights reserved." and "Copyright (C)
   2013 The Android Open Source Project" (Apache-2.0).
-- **Modified by bb2droid:** no (A2 reuses part of `display/libgralloc` in the device tree).
+- **Modified by bb2droid:** `audio` by the patches of B7; `display` and `media` no (A2 reuses
+  part of `display/libgralloc` in the device tree).
 - **Where it ends up:** fetched at build time; the modules the product selects are built
   into release images.
 

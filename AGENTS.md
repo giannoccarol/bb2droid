@@ -127,6 +127,11 @@ sh tools/register-dump/host-test.sh                 # also needs ksh
 sh tools/audio-probe/hosttest/run.sh                # also needs ksh
 sh tools/modem-probe/hosttest/run.sh                # also needs ksh and dash; about two minutes
 sh tools/modem-sim/hosttest/run.sh                  # the ARM build too when local/android-ndk-r23c is there
+sh tools/ims-probe/hosttest/run.sh                  # the IMS probe against a simulated modem and P-CSCF
+sh tools/camera-probe/hosttest/run.sh               # also needs ksh; the camera finder and the frame tools
+python3 -I tools/serial/hosttest/test_watch.py      # the serial watcher; a repository path without blanks
+sh devices/classic/android-11/device/camera/v4l2/hosttest/run.sh   # the camera HAL3; Linux and a C compiler
+sh devices/classic/android/device/modem/ril/hosttest/run.sh        # the QMI RIL against the simulated modem
 sh tools/cal-check/hosttest/run.sh                  # reads a sparse file of about 15 GB
 python3 -I devices/classic/android-11/device/telephony/hosttest/test_telephony.py
 sh tools/charge-probe/hosttest/run.sh               # ksh used when present

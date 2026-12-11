@@ -11,7 +11,41 @@ are in UTC.
 
 ## [Unreleased]
 
+### Added
+
+None of the entries of this section has run on this fork's phone. They are upstream's work
+(meowingwhitey/bb2droid, commits of 2026-12-08 to 2026-12-11, by meowingwhitey), taken into `main`
+on 2026-12-11 and adapted where the fork differs; upstream ran most of it on its own phone.
+
+- Test kernel (`q20_android_test_defconfig` only; each part off without its boot word): kernel
+  patches 0154-0178. Standby while blanked (`q20_standby=`, upstream 0108, 0115); camera capture
+  through CSI, ISPIF and the VFE with V4L2 nodes (`q20_cam=v4l2`, `v4l2,pll2`; upstream 0111-0113,
+  0122), its power hold in `board-q20-campower.c`; the modem BB10 left running: QMUX control
+  channels as `/dev/smdcntl0-9` behind a QMI allow-list, packet data over the A2 BAM-DMUX as
+  `rmnet0` and `rmnet1`, SMS, call control and IMS messages behind `q20_modem_allow=`
+  (`q20_modem=`, upstream 0116-0121, 0123, 0124, 0129-0134); the voice of circuit-switched calls
+  through the audio DSP (`q20_audio_voice=on`, upstream 0125-0128). `check-image.py`,
+  `check-android-config.py` and `make-atags.py` carry upstream's rules for all of it.
+- Android 11, `dev` flavour only: upstream's QMI RIL as `libril-q20` behind `Q20_WITH_TELEPHONY=true`
+  (data held until `setprop vendor.q20.ril.data on`; SMS and calls with the kernel's
+  `q20_modem_allow=wms,voice`), the call voice of the CAF audio HAL (upstream's two patches, the
+  earpiece and voice-call paths) behind the same switch, and upstream's camera HAL3 as
+  `Q20_CAMERA_HAL=camera` (`camera.q20v4l2`, with upstream's YUV buffers in gralloc.q20ion for such
+  an image). All need the test kernel. The `standard` flavour refuses telephony, the voice and the
+  HAL3.
+- Tools: `tools/camera-probe` (camera finder for BB10, frame tools), `tools/ims-probe`, the data
+  call and NAS reads of `tools/modem-sim` (`modem-data.sh`), the wakeup measurement of `tools/perf`,
+  a serial watcher that reopens a port that stopped delivering.
+- The Android 12L tree the fork keeps is upstream's of 2026-12-11.
+
 ### Changed
+
+- Fork: kernel patch 0179 keeps the voice gate of patch 0169 out of a kernel without the voice
+  driver, so the release kernel, which has sound here, has the audio code it had: built from
+  patches 0001-0179 it has the symbols of the one of 0001-0153, and differs only in an argument of
+  two log messages.
+- The standard flavour fixes `Q20_WITH_TELEPHONY=false` and refuses `CONFIG_SND_SOC_VOICE` and
+  `q20_audio_voice=` on the command line (as upstream).
 
 - README: a step-by-step guide at the top, from rooting the phone to starting Android. Its first
   step names where the AutoRoot autoloader comes from, the AutoRoot authors' Telegram channel

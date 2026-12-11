@@ -111,7 +111,7 @@ data) has been tried.
 | USB serial shell | working | device | Development boot configuration and `dev` images only; a `standard` image never starts it (not verified on a phone). Root, no authentication |
 | adb, MTP | untested | not verified | The init rules exist. Never used with the USB serial switch off |
 | USB host | not working | not verified | |
-| Mobile network: calls, SMS, data | not working | | BB10 starts the modem and it keeps running after the handoff, but Linux does not talk to it yet. No telephony in the build. Emergency calls are not possible. The test phone has no SIM card, so none of this has been tried. `tools/modem-probe` is a read-only check of the modem's shared-memory state before and after the handoff. On BB10 a modem without a SIM showed no change in any watched value over 36 minutes, so the probe can detect crash or stop markers after the handoff but cannot prove the modem alive |
+| Mobile network: calls, SMS, data | untested | host test | Upstream's modem driver (test kernel 0160-0168, 0173-0178, `q20_modem=data`) and QMI RIL (`libril-q20`, `dev` images with `Q20_WITH_TELEPHONY=true`) came in on 2026-12-11: on upstream's phone data, SMS and calls with audio worked that day, on this fork's phone nothing of it has run. The release kernel and the `standard` flavour have none of it ([telephony.md](hardware/telephony.md)). Before: BB10 starts the modem and it keeps running after the handoff, but Linux did not talk to it. Emergency calls are not possible. The test phone has no SIM card, so none of this has been tried. `tools/modem-probe` is a read-only check of the modem's shared-memory state before and after the handoff. On BB10 a modem without a SIM showed no change in any watched value over 36 minutes, so the probe can detect crash or stop markers after the handoff but cannot prove the modem alive |
 | GPS | not working | | Depends on the modem |
 | NFC, FM radio, video out | untested | | No support written |
 
@@ -125,7 +125,7 @@ data) has been tried.
 | Low-voltage and over-temperature shutdown | untested | not verified | Implemented in the battery and thermal board code; never triggered |
 | Thermal sensors | partly | device | Values are read; the calibration offsets are guesses |
 | CPU frequency scaling | not working | device | Both cores stay at the clock BB10 left, measured at about 1.5 GHz |
-| Suspend | not working | | The kernel holds a wakelock and refuses suspend. The power key turns the screen off and locks |
+| Suspend | not working | | The kernel holds a wakelock and refuses suspend. The power key turns the screen off and locks. Upstream's standby while blanked (test kernel 0154, 0159, `q20_standby=`) came in on 2026-12-11, not run on this fork's phone |
 
 ## Storage
 
@@ -151,9 +151,9 @@ data) has been tried.
 
 | Feature | State | Observed | Notes |
 |---|---|---|---|
-| Speaker, earpiece, microphone | not working | | A stub audio HAL is installed so that the system starts. The test kernel can look for the codec over SLIMbus (`q20_audio=probe`); not yet run on a phone. No sound path |
+| Speaker, earpiece, microphone | not working | | Out of date for the speaker and the microphone, which work: see the README. Upstream's earpiece and call voice (test kernel 0169-0172, the CAF HAL's voice patches, `dev` images with telephony) came in on 2026-12-11, not run on this fork's phone. Before: a stub audio HAL is installed so that the system starts. The test kernel can look for the codec over SLIMbus (`q20_audio=probe`); not yet run on a phone. No sound path |
 | Headset jack and detection | not working | | |
-| Camera, flash | not working | | |
+| Camera, flash | not working | host test | Upstream's capture driver (test kernel 0156-0158, 0166, `q20_cam=v4l2`) and camera HAL3 (`Q20_CAMERA_HAL=camera`, `dev` only) came in on 2026-12-11, not run on this fork's phone ([camera.md](hardware/camera.md)). The torch works (README) |
 
 ## Android system
 

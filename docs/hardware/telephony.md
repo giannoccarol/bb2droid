@@ -281,6 +281,11 @@ nodes to the radio user, `telephony/init.q20.telephony.rc`), plus `q20_modem_all
 SMS and calls. The fork's boot configurations are written for the release kernel and carry none of
 these words ([devices/classic/boot/README.md](../../devices/classic/boot/README.md)).
 
+Upstream's note for users (its `docs/install.md`): before starting Android, set the mobile network
+APN on BB10 to the carrier's LTE APN (Settings > Network Connections > Mobile Network > APN). The
+modem's LTE attach uses it; with an APN the network does not know, the network refuses LTE and the
+phone stays on 3G. No VoLTE, no emergency calls, no airplane mode.
+
 The checklist above, against upstream's code as published: the RIL waits for `/dev/smdcntl0` in
 an inotify watch and keeps the radio unavailable without it (upstream's description; libril
 registers `IRadio/slot1` once `RIL_Init` returns); it refuses radio power off, emergency numbers

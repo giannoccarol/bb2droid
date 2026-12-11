@@ -65,6 +65,10 @@ python3 -I tools/register-dump/regdump-compare.py --selftest
 sh tools/register-dump/host-test.sh                 # also needs ksh
 sh tools/audio-probe/hosttest/run.sh                # the audio probe scripts; also needs ksh
 sh tools/modem-probe/hosttest/run.sh                # also needs ksh and dash; about two minutes
+sh tools/modem-sim/hosttest/run.sh                  # the modem SIM and QMI tools against a simulated modem
+sh tools/ims-probe/hosttest/run.sh                  # the IMS probe against a simulated modem and P-CSCF
+sh tools/camera-probe/hosttest/run.sh               # the camera finder and the frame tools; also needs ksh
+python3 -I tools/serial/hosttest/test_watch.py      # the serial watcher
 sh tools/charge-probe/hosttest/run.sh               # the charge probe scripts
 sh tools/gnss-probe/hosttest/run.sh                 # the GNSS reports; about one minute
 python3 artwork/boot-picture/host-draw-test.py
