@@ -31,7 +31,7 @@ Change-Id: Ie61fe553c9112f084954605518780db6f73c8fc4
  .../src/com/android/systemui/qs/QSDetail.java |   3 +-
  .../com/android/systemui/qs/QSFooterImpl.java |  57 +++-
  .../src/com/android/systemui/qs/QSPanel.java  | 185 +++++++++++-
- .../com/android/systemui/qs/QuickQSPanel.java |  39 ++-
+ .../com/android/systemui/qs/QuickQSPanel.java |  84 +++++-
  .../systemui/qs/QuickStatusBarHeader.java     | 133 +++++++-
  .../com/android/systemui/qs/TileLayout.java   |  71 ++++-
  .../qs/customize/Q20BrightnessPicker.java     | 208 +++++++++++++
@@ -49,7 +49,7 @@ Change-Id: Ie61fe553c9112f084954605518780db6f73c8fc4
  .../stack/NotificationRoundnessManager.java   |   9 +
  .../stack/NotificationSectionsManager.kt      |   5 +-
  .../statusbar/phone/ScrimController.java      |   9 +-
- 27 files changed, 2011 insertions(+), 40 deletions(-)
+ 27 files changed, 2055 insertions(+), 41 deletions(-)
  create mode 100644 packages/SystemUI/res/values-it/q20_qs.xml
  create mode 100644 packages/SystemUI/res/values-night/q20_qs.xml
  create mode 100644 packages/SystemUI/res/values/q20_qs.xml
@@ -999,7 +999,7 @@ index 4424e3e3..a07b9912 100644
  
      private void updateDividerMargin() {
 diff --git a/packages/SystemUI/src/com/android/systemui/qs/QuickQSPanel.java b/packages/SystemUI/src/com/android/systemui/qs/QuickQSPanel.java
-index 164b3fa7..676b81e3 100644
+index 164b3fa7..cc37934b 100644
 --- a/packages/SystemUI/src/com/android/systemui/qs/QuickQSPanel.java
 +++ b/packages/SystemUI/src/com/android/systemui/qs/QuickQSPanel.java
 @@ -38,6 +38,7 @@ import com.android.systemui.plugins.qs.QSTile.SignalState;
@@ -1038,9 +1038,14 @@ index 164b3fa7..676b81e3 100644
              setClipChildren(false);
              setClipToPadding(false);
              LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT,
-@@ -313,7 +323,9 @@ public class QuickQSPanel extends QSPanel {
+@@ -311,9 +321,13 @@ public class QuickQSPanel extends QSPanel {
+         protected void onLayout(boolean changed, int l, int t, int r, int b) {
+             // We only care about clipping on the right side
              mClippingBounds.set(0, 0, r - l, 10000);
-             setClipBounds(mClippingBounds);
+-            setClipBounds(mClippingBounds);
++            // bb2droid: every key of the row is shown, and centring may move the last one a few
++            // pixels past this layout's edge.
++            setClipBounds(mKeyTiles ? null : mClippingBounds);
  
 -            calculateColumns();
 +            if (!mKeyTiles) {
@@ -1049,7 +1054,52 @@ index 164b3fa7..676b81e3 100644
  
              for (int i = 0; i < mRecords.size(); i++) {
                  mRecords.get(i).tileView.setVisibility( i < mColumns ? View.VISIBLE : View.GONE);
-@@ -325,12 +337,32 @@ public class QuickQSPanel extends QSPanel {
+@@ -321,16 +335,77 @@ public class QuickQSPanel extends QSPanel {
+ 
+             setAccessibilityOrder();
+             layoutTileRecords(mColumns);
++            if (mKeyTiles) {
++                centerKeys();
++            }
++        }
++
++        /**
++         * bb2droid: the row of keys sits in the middle of the panel. The margins this layout
++         * gets from the header are not the same on both sides, so the keys are moved by half
++         * the difference, as far from either edge of the panel as in the open panel.
++         */
++        private void centerKeys() {
++            final View parent = (View) getParent();
++            if (parent == null || mRecords.isEmpty()) {
++                return;
++            }
++            View first = null;
++            View last = null;
++            for (TileRecord record : mRecords) {
++                View key = record.tileView;
++                if (key.getVisibility() != View.VISIBLE) {
++                    continue;
++                }
++                if (first == null || key.getLeft() < first.getLeft()) {
++                    first = key;
++                }
++                if (last == null || key.getRight() > last.getRight()) {
++                    last = key;
++                }
++            }
++            if (first == null) {
++                return;
++            }
++            final int leftSpace = getLeft() + first.getLeft();
++            final int rightSpace = parent.getWidth() - (getLeft() + last.getRight());
++            final int shift = (rightSpace - leftSpace) / 2;
++            if (shift == 0) {
++                return;
++            }
++            for (TileRecord record : mRecords) {
++                record.tileView.offsetLeftAndRight(shift);
++            }
+         }
  
          @Override
          public boolean updateResources() {
@@ -1082,7 +1132,7 @@ index 164b3fa7..676b81e3 100644
          private boolean calculateColumns() {
              int prevNumColumns = mColumns;
              int maxTiles = mRecords.size();
-@@ -377,6 +409,9 @@ public class QuickQSPanel extends QSPanel {
+@@ -377,6 +452,9 @@ public class QuickQSPanel extends QSPanel {
  
          @Override
          protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
