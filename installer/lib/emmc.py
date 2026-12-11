@@ -3,7 +3,10 @@
 """The installation on the internal storage (fork; docs/emmc-install.md), the parts that run on the computer.
 
 Android's images are four files in BB10's data partition, /var/bb2droid/emmc/{system,vendor,userdata,firmware}.img,
-written through the phone by installer/phone/emmc.sh. bb10/emmc-map on the phone says which eMMC sectors hold them
+written through the phone by installer/phone/emmc.sh. A fifth, marker.img (1 MiB), carries the boot chooser's markers:
+its first sector, written on the phone, holds the secret key of the markers (state/marker.key, which never leaves the
+phone); Android writes its tokens into the next sectors, and the chooser reads them at the next start of BB10
+(bb10/boot-chooser/README.md, "Markers on the internal storage"). bb10/emmc-map on the phone says which eMMC sectors hold them
 and proves it by reading them back. The kernel finds the files through that map, which travels in the boot bundle's
 ramdisk: a release's eMMC bundle carries an empty slot for it (android/ramdisk/mk-q20-ramdisk.py --emmc-map-slot),
 and fill_slot() puts the phone's map there.
@@ -16,8 +19,9 @@ import struct
 import zlib
 
 MIB = 1 << 20
-FILES = ('system', 'vendor', 'userdata', 'firmware')
+FILES = ('system', 'vendor', 'userdata', 'firmware', 'marker')
 FIRMWARE_BYTES = 3 * MIB
+MARKER_BYTES = MIB
 # user0, BB10's data partition: first sector and size (docs/research/emmc.md); emmc-map verify proves the first sector
 USER0 = (2883584, 27893760)
 MAP_HEADER = 'BB2DROID-EMMC-MAP 1'
@@ -46,9 +50,10 @@ class MapError(Exception):
 
 
 def file_bytes(sizes):
-    """The size of each file: {name: bytes} for system, vendor and userdata, and the firmware area."""
+    """The size of each file: {name: bytes} for system, vendor and userdata, the firmware area and the marker file."""
     out = dict(sizes)
     out['firmware'] = FIRMWARE_BYTES
+    out['marker'] = MARKER_BYTES
     return out
 
 

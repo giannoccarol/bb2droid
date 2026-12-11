@@ -119,17 +119,24 @@ The phone-side scripts for the boot chooser and the autostart hook are with thos
 (`emmc-map`, `boot-emmc.bundle`, `vendor-emmc.img`; `lib/release.py`). Nothing of BB10 is changed:
 Android's images are four files in BB10's own data partition, `/var/bb2droid/emmc/system.img`,
 `vendor.img`, `userdata.img` (`--userdata-gib`, 1 to 12, default 4; fixed once made) and
-`firmware.img` (the 3 MiB firmware area). The steps, after `tools` (which then brings `emmc-map`
-and leaves the boot bundle for later), `firmware` and `sticky`:
+`firmware.img` (the 3 MiB firmware area). A fifth, `marker.img` (1 MiB), carries the boot chooser's
+markers ([bb10/boot-chooser/README.md](../bb10/boot-chooser/README.md), "Markers on the internal
+storage"): Android writes there that it started fine, or that the next start of BB10 stays on BB10.
+The steps, after `tools` (which then brings `emmc-map` and leaves the boot bundle for later),
+`firmware` and `sticky`:
 
 - **emmc**: `phone/emmc.sh` creates the files with `emmc-map prepare` (full size, in-place mode,
   no data written), writes system and vendor through the file system in runs of 64 MiB and reads
   each run back; a run that is already there is not sent again. A new userdata starts with a zero
-  MiB, so Android formats it. The script writes only into those four regular files, never into a
-  device node, and checks that every range lies inside the file.
+  MiB, so Android formats it. `marker.img` gets its header: the line `bb2droid-marker 1` and the
+  line `key <K>`, K being the chooser's secret marker key (`state/marker.key`), then zero bytes.
+  The header is composed on the phone (`emmc.sh marker write`): the key never leaves the phone and
+  is in no answer. It is written again whenever `emmc.sh marker check` finds another header there,
+  and only then. The script writes only into those five regular files, never into a device node,
+  and checks that every range lies inside the file.
 - **wifi-bt**: BB10's Wi-Fi, Bluetooth and GPU files, composed on the phone as for the card
   (`firmware.sh compose`), into `firmware.img`.
-- **emmc-map**: `emmc-map verify` reads every sector of system, vendor and firmware back through
+- **emmc-map**: `emmc-map verify` reads every sector of system, vendor, firmware and marker back through
   the partition and through the whole user area and compares them with the files; userdata only
   at the start and end of each extent (`--sample`: its contents are Android's). The map comes back
   as records, is rebuilt here and accepted only when its CRC-32 and SHA-256 are the phone's. A run
@@ -139,8 +146,9 @@ and leaves the boot bundle for later), `firmware` and `sticky`:
   by `device-install.sh bundle`; the chooser's setting `storage=emmc`, which makes it re-check the
   map before every start of Android.
 
-`uninstall` deletes the four files and `/var/bb2droid` (when the installer made it); BB10 gets the
-space back. `status` says where Android is. `--wipe-android-data` (and `--wipe-data`) zero the start
+`uninstall` deletes the five files and `/var/bb2droid` (when the installer made it); BB10 gets the
+space back. An installation from before the marker file gets it at the next `install`: the file is
+made, the five files are mapped and proved again, and the boot bundle gets the new map. `status` says where Android is. `--wipe-android-data` (and `--wipe-data`) zero the start
 of userdata. A file of another size than the release needs is refused: `uninstall`, then install
 again. The fake phone runs it with a stand-in for `emmc-map` (`hosttest/make_fixture_release.py`,
 class `Emmc` of the tests). The steps were first run by hand on a phone

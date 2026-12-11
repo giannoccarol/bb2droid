@@ -8,8 +8,8 @@
 # and calls it once per operation:
 #	sh /var/addons/bb2droid/stage/emmc.sh <operation> ...
 #
-# It writes only into four regular files of BB10's own data partition, whose names are constants:
-#	/var/bb2droid/emmc/system.img vendor.img userdata.img firmware.img
+# It writes only into five regular files of BB10's own data partition, whose names are constants:
+#	/var/bb2droid/emmc/system.img vendor.img userdata.img firmware.img marker.img
 # Every write first checks that the target is a regular file (never a device node, never a link), and goes through the
 # file system, so BB10 keeps its own view of its partition. The eMMC itself is reached only by emmc-map (the tool the
 # tools step placed as /var/addons/bb2droid/data/emmc-map), which only reads it.
@@ -27,16 +27,25 @@
 #	zero <name> <mib> <count> zero bytes -> the file the same way (the start of userdata, so that Android formats it)
 #	area <sha256>             stage/firmware.area (made on the phone by firmware.sh compose, never sent from the
 #	                          computer) -> firmware.img, read back: emmc-area result=ok only when both have <sha256>
-#	map                       emmc-map verify of system, vendor and firmware (every extent read back through the
+#	marker check              read-only: emmc-marker state=ok when the first sector of marker.img holds the header with
+#	                          the key of state/marker.key, differs when not, absent without the file, missing without
+#	                          the key
+#	marker write              marker.img anew: the header (the line "bb2droid-marker 1" and the line "key <the 64 hex
+#	                          digits of state/marker.key>") followed by zero bytes to 1 MiB, composed in the stage folder
+#	                          and read back. The key is read by awk from its file and written by the shell's own print:
+#	                          it never appears in a process's arguments nor in an answer. Android reads it from there
+#	                          to make the tokens of the boot chooser's markers; the zero sectors after the header are
+#	                          where it writes them (bb10/boot-chooser/README.md, "Markers on the internal storage")
+#	map                       emmc-map verify of system, vendor, firmware and marker (every extent read back through the
 #	                          partition and through the whole user area, and compared with the file) and of userdata
 #	                          with --sample (the start and the end of each extent: its contents are Android's), then
-#	                          emmc-map map of the four files. The map is written to stage/emmc.map and goes back as
+#	                          emmc-map map of the five files. The map is written to stage/emmc.map and goes back as
 #	                          records: emmc-device offset= size=, emmc-mfile name= bytes= inplace=, emmc-extent name=
 #	                          first= sector= sectors=, and emmc-map result=ok crc32= sha256=<of the map> extents=
 #	quickmap                  the same without the read-back, and without the stage folder (its two files go to /tmp,
 #	                          deleted at once; on BB10 /tmp is /dev/shmem, which holds files but no folders): the
 #	                          installer compares it with the recorded map
-#	remove                    delete the four files and the two folders (the uninstaller)
+#	remove                    delete the five files and the two folders (the uninstaller)
 #
 # Sizes in bytes reach past what the phone's shell can count (32 bits): they are compared as text and handed to
 # emmc-map, never computed with here. Offsets and lengths of writes are in MiB.
@@ -48,12 +57,12 @@ EMAP=$DATA/emmc-map
 # user0's first sector on the eMMC (docs/research/emmc.md); emmc-map verify proves it by reading every extent through
 # the whole user area as well
 EOFFSET=2883584
-EFILES="system vendor userdata firmware"
+EFILES="system vendor userdata firmware marker"
 # emmc-map's output and the extracted map: in the stage folder, or for quickmap two files in /tmp
 EOUT=$STG/emmc-map.out
 EMAPF=$STG/emmc.map
 
-em_path() { case $1 in system | vendor | userdata | firmware) print -r - "$ED/$1.img" ;; *) return 1 ;; esac; }
+em_path() { case $1 in system | vendor | userdata | firmware | marker) print -r - "$ED/$1.img" ;; *) return 1 ;; esac; }
 # the first character of ls -ln: - for a regular file
 em_kind() { ls -ln "$1" 2> /dev/null | awk 'NR == 1 { print substr($1, 1, 1) }'; }
 em_tool() { [ -x "$EMAP" ] && $PT -t "$EMAP" > /dev/null 2>&1 < /dev/null; }
@@ -72,6 +81,16 @@ em_range() {
 		"$SUMT" -m "$2" "$3" "$ED/$1.img" 2> /dev/null < /dev/null | awk '$1 == "SHA256FILE" && index($2, "sha256=") == 1 { print substr($2, 8) }'
 	fi
 }
+# the first sector of marker.img holds the header with the key of state/marker.key. awk reads the key from its file, so
+# that it is never in a process's arguments
+em_head_ok() {
+	dd if="$ED/marker.img" bs=512 count=1 2> /dev/null < /dev/null | awk -v kf="$S/marker.key" '
+		BEGIN { if ((getline kl < kf) > 0) { split(kl, f, " "); want = "key " f[1] } }
+		NR == 1 { a = $0 } NR == 2 { b = $0 }
+		END { exit (a == "bb2droid-marker 1" && want ~ /^key [0-9a-f]+$/ && length(want) == 68 && b == want) ? 0 : 1 }'
+}
+# the key file holds 64 hex digits on its first line
+em_key_ok() { awk 'NR == 1 { ok = ($1 ~ /^[0-9a-f]+$/ && length($1) == 64) } END { exit ok ? 0 : 1 }' "$S/marker.key" 2> /dev/null; }
 # run emmc-map with the partition's offset; its output goes to $EMAP_OUT, its verdict line is checked
 em_run() {
 	"$EMAP" --offset $EOFFSET "$@" > "$EOUT" 2>&1 < /dev/null
@@ -92,11 +111,11 @@ em_map_records() {
 			print "B2D emmc-device offset=" $4 " size=" $6; next }
 		$1 == "file" && NF == 6 && $4 ~ /^[0-9]+$/ && $3 == "bytes" && $5 == "inplace" && ($6 == "0" || $6 == "1") {
 			f = $2; sub(/\.img$/, "", f)
-			if ($2 != f ".img" || (f != "system" && f != "vendor" && f != "userdata" && f != "firmware")) { ok = 0; next }
+			if ($2 != f ".img" || (f != "system" && f != "vendor" && f != "userdata" && f != "firmware" && f != "marker")) { ok = 0; next }
 			print "B2D emmc-mfile name=" f " bytes=" $4 " inplace=" $6; next }
 		$1 == "extent" && NF == 5 && $3 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ && $5 ~ /^[0-9]+$/ {
 			f = $2; sub(/\.img$/, "", f)
-			if ($2 != f ".img" || (f != "system" && f != "vendor" && f != "userdata" && f != "firmware")) { ok = 0; next }
+			if ($2 != f ".img" || (f != "system" && f != "vendor" && f != "userdata" && f != "firmware" && f != "marker")) { ok = 0; next }
 			n++; print "B2D emmc-extent name=" f " first=" $3 " sector=" $4 " sectors=" $5; next }
 		$1 == "crc32" && NF == 2 && length($2) == 8 && $2 !~ /[^0-9a-f]/ { crc = $2; next }
 		{ ok = 0 }
@@ -195,6 +214,42 @@ area)
 	[ "$(em_range firmware 0 $FA_MIB)" = "$1" ] || fail readback
 	rec "emmc-area result=ok"
 	;;
+marker)
+	STEP=emmc-marker
+	[ $# = 1 ] || fail usage
+	em_p=$ED/marker.img
+	case $1 in
+	check)
+		if [ ! -f "$S/marker.key" ]; then em_s=missing
+		elif [ "$(em_kind "$em_p")" != - ]; then em_s=absent
+		elif [ "$(size_of "$em_p")" = $MIB ] && em_head_ok; then em_s=ok
+		else em_s=differs; fi
+		rec "emmc-marker result=ok state=$em_s"
+		;;
+	write)
+		tool_ok || fail no-tool
+		em_key_ok || fail no-key
+		[ "$(em_kind "$em_p")" = - ] && [ "$(size_of "$em_p")" = $MIB ] || fail not-file
+		root_dir_ok "$STG" || fail perms
+		# the header and the whole file as it must be, in the stage folder (0700 root); both hold the key and are
+		# deleted again whatever happens
+		em_h=$STG/marker.head
+		em_w=$STG/marker.want
+		em_mfail() { rm -f "$em_h" "$em_w"; fail "$1"; }
+		rm -f "$em_h" "$em_w"
+		{ print -r - "bb2droid-marker 1"; awk 'NR == 1 { print "key " $1; exit }' "$S/marker.key"; } > "$em_h" || em_mfail write
+		dd if=/dev/zero of="$em_w" bs=$MIB count=1 > /dev/null 2>&1 < /dev/null || em_mfail write
+		dd if="$em_h" of="$em_w" conv=notrunc > /dev/null 2>&1 < /dev/null || em_mfail write
+		dd if="$em_w" of="$em_p" bs=$MIB count=1 conv=notrunc > /dev/null 2>&1 < /dev/null || em_mfail write
+		sync
+		em_x=$(sha_of "$em_w")
+		is_hex64 "$em_x" && [ "$(sha_of "$em_p")" = "$em_x" ] && em_head_ok || em_mfail readback
+		rm -f "$em_h" "$em_w"
+		rec "emmc-marker result=ok state=ok"
+		;;
+	*) fail usage ;;
+	esac
+	;;
 map | quickmap)
 	STEP=emmc-map
 	em_tool || fail no-tool
@@ -202,7 +257,7 @@ map | quickmap)
 	for em_n in $EFILES; do [ "$(em_kind "$(em_path $em_n)")" = - ] || fail missing; done
 	if [ $em_op = map ]; then
 		root_dir_ok "$STG" || fail perms
-		em_run verify "$ED/system.img" "$ED/vendor.img" "$ED/firmware.img" || fail map
+		em_run verify "$ED/system.img" "$ED/vendor.img" "$ED/firmware.img" "$ED/marker.img" || fail map
 		em_run --sample $MIB verify "$ED/userdata.img" || fail map
 	else
 		EOUT=/tmp/bb2droid-emmc-map.$$.out
@@ -210,7 +265,7 @@ map | quickmap)
 		rm -f "$EOUT" "$EMAPF"
 	fi
 	em_q=ok
-	em_run map "$ED/system.img" "$ED/vendor.img" "$ED/userdata.img" "$ED/firmware.img" && em_map_records || em_q=map
+	em_run map "$ED/system.img" "$ED/vendor.img" "$ED/userdata.img" "$ED/firmware.img" "$ED/marker.img" && em_map_records || em_q=map
 	em_h=$(sha_of "$EMAPF")
 	[ $em_op = quickmap ] && rm -f "$EOUT" "$EMAPF"
 	[ $em_q = ok ] || fail map

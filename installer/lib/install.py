@@ -35,15 +35,18 @@ in the manifest on the phone. The first step that has to act takes the lock, wri
                status is asked whether the service runs and the run folder is accepted
 
 With --storage emmc (fork; docs/emmc-install.md) Android goes to the internal storage instead of
-the card, as four files in BB10's data partition (/var/bb2droid/emmc), and the steps are:
+the card, as four files in BB10's data partition (/var/bb2droid/emmc) and a fifth for the boot
+chooser's markers, and the steps are:
 
     probe, tools (the BB10 tools and emmc-map; the boot bundle comes later), firmware, sticky
     emmc       the image files: created at their full size by emmc-map prepare, system and vendor
                written through the phone in runs of 64 MiB, each read back (a run already there is
-               not sent again); the start of a new userdata is zeroed, so that Android formats it
+               not sent again); the start of a new userdata is zeroed, so that Android formats it;
+               marker.img gets its header with the key of the markers, composed on the phone (the
+               key never leaves it), whenever the header there is not that one
     wifi-bt    BB10's own Wi-Fi, Bluetooth and GPU files, composed on the phone as for the card,
                into the file firmware.img
-    emmc-map   emmc-map verify: every sector of system, vendor and firmware read back through the
+    emmc-map   emmc-map verify: every sector of system, vendor, firmware and marker read back through the
                partition and the whole user area and compared with the file, and the start and end
                of each extent of userdata; then the map, which comes back as records and is
                accepted only when its CRC-32 and SHA-256 match the phone's
@@ -583,9 +586,11 @@ class Installer:
                                         'with --userdata-gib.' % (free, missing // 1024, emmclib.KEEP_FREE_KIB))
         recorded = phone.must(STEP, 'emmc-state').first('emmc-manifest') or {}
         wipe = options.wipe_android_data or options.wipe_data
+        # the marker file's header: ok, differs, absent, or missing (no key yet: the tools step makes it)
+        marker = (phone.must(EMMC, 'marker', 'check').first('emmc-marker') or {}).get('state')
         if recorded.get('state') == 'written' and recorded.get('system') == hashes['system'] \
                 and recorded.get('vendor') == hashes['vendor'] and recorded.get('userdata') == str(userdata) \
-                and not missing and not wipe:
+                and not missing and not wipe and marker == 'ok':
             return self.outcome('emmc', 'skip')
         if self.dry:
             return self.outcome('emmc', 'would-act')
@@ -614,6 +619,8 @@ class Installer:
                                      emmclib.run_chunks(path, first, mib))
                 sent += mib
                 ui.say('  %s: %d of %d MiB in place' % (name, sent, total))
+        if 'marker' in created or marker != 'ok':
+            self.emmc_staged('marker write')
         if 'userdata' in created or wipe:
             self.emmc_staged('zero userdata 0 1')
             if 'userdata' not in created:
@@ -674,7 +681,8 @@ class Installer:
                 return self.outcome('emmc-map', 'skip')
         self.begin()
         self.emmc_stage()
-        self.ui.say('Proving the map: every sector of system, vendor and firmware is read back (a few minutes) ...')
+        self.ui.say('Proving the map: every sector of system, vendor, firmware and marker is read back (a few minutes) '
+                    '...')
         try:
             text = emmclib.map_from_records(self.emmc_staged('map'))
         except emmclib.MapError as problem:

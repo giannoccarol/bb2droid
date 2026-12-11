@@ -21,6 +21,7 @@ import sys
 import tempfile
 import traceback
 import unittest
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 INSTALLER = os.path.dirname(HERE)
@@ -2135,7 +2136,8 @@ class Emmc(Case):
         self.assertTrue(text.startswith(b'BB2DROID-EMMC-MAP 1\ndevice /dev/emmc/user0 offset 2883584 size 27893760\n'))
         self.assertEqual(emmclib.map_sizes(text), {'system': len(phone.read(EMMC_DIR + '/system.img')),
                                                    'vendor': len(phone.read(EMMC_DIR + '/vendor.img')),
-                                                   'userdata': userdata, 'firmware': 3 * MIB})
+                                                   'userdata': userdata, 'firmware': 3 * MIB, 'marker': MIB})
+        self.assertMarkerFile(phone)
         bundle = phone.read(ADDON + '/state/boot.bundle')
         self.assertEqual(bundle, emmclib.fill_slot(chosen.data('boot-emmc.bundle'), text))
         self.assertEqual(phone.read(ADDON + '/data/emmc-map'), chosen.data('emmc-map'))
@@ -2154,6 +2156,15 @@ class Emmc(Case):
         self.assertFalse(os.path.exists(phone.path(ADDON + '/stage')), 'the stage folder is gone')
         self.assertFalse(os.path.exists(phone.path(ADDON + '/lock')), 'the lock is released')
         return text
+
+    def assertMarkerFile(self, phone):
+        """marker.img: the header with the key of state/marker.key, then zero bytes to 1 MiB (Android writes its
+        tokens there; bb10/boot-chooser/README.md, "Markers on the internal storage")."""
+        key = phone.read(ADDON + '/state/marker.key').split()[0]
+        self.assertRegex(key.decode(), r'\A[0-9a-f]{64}\Z')
+        head = b'bb2droid-marker 1\nkey ' + key + b'\n'
+        self.assertEqual(phone.read(EMMC_DIR + '/marker.img'), head + bytes(MIB - len(head)))
+        return key
 
     def test_installation_on_the_internal_storage(self):
         phone = self.emmc_phone()
@@ -2233,6 +2244,73 @@ class Emmc(Case):
             status, output = self.emmc_install(phone)
             self.assertEqual(status, 0, (mode, output))
             self.assertInstalled(phone)
+
+    def make_old_installation(self, phone):
+        """Turn an installation made here into one from before the marker file: no marker.img, and the map of the four
+        image files in state/emmc.map, in the boot bundle's slot, in data/sums and in the manifest. Returns that map."""
+        text = phone.read(ADDON + '/state/emmc.map')
+        bundle = phone.read(ADDON + '/state/boot.bundle')
+        body = ''.join(line + '\n' for line in text.decode().splitlines()
+                       if 'marker.img' not in line and not line.startswith('crc32 '))
+        old = (body + 'crc32 %08x\n' % (zlib.crc32(body.encode()) & 0xffffffff)).encode()
+        self.assertEqual(sorted(emmclib.map_sizes(old)), ['firmware', 'system', 'userdata', 'vendor'])
+        old_bundle = emmclib.fill_slot(releaselib.Release(W['release-emmc'], 'standard').data('boot-emmc.bundle'), old)
+        os.remove(phone.path(EMMC_DIR + '/marker.img'))
+        sums, manifest = phone.read(ADDON + '/data/sums').decode(), phone.read(ADDON + '/manifest').decode()
+        for name, new, now in (('state/emmc.map', old, text), ('state/boot.bundle', old_bundle, bundle)):
+            phone.write(ADDON + '/' + name, new, 0o600)
+            was, becomes = hashlib.sha256(now).hexdigest(), hashlib.sha256(new).hexdigest()
+            self.assertIn(was, manifest)
+            sums = sums.replace('%s:%d' % (was, len(now)), '%s:%d' % (becomes, len(new)))
+            manifest = manifest.replace(was, becomes)
+        for name, data in (('data/sums', sums), ('manifest', manifest)):
+            phone.write(ADDON + '/' + name, data.encode(), os.stat(phone.path(ADDON + '/' + name)).st_mode & 0o777)
+        return old
+
+    def test_an_installation_without_the_marker_file_gets_one(self):
+        """An installation made before the marker file existed (four files, a map of four): the next run makes
+        marker.img with its header, maps the five files again and puts the new map into the boot bundle."""
+        phone = self.emmc_phone()
+        self.assertEqual(self.emmc_install(phone, '--userdata-gib', '1')[0], 0)
+        old = self.make_old_installation(phone)
+        status, output = self.emmc_install(phone)
+        self.assertEqual(status, 0, output)
+        for line in ('emmc      done', 'emmc-map  done', 'bundle    done', 'rehearsal mode'):
+            self.assertIn(line, output)
+        new = self.assertInstalled(phone)
+        self.assertNotEqual(new, old)
+        self.assertIn(b'file marker.img bytes 1048576 inplace 1\n', new)
+
+    def test_a_marker_header_that_differs_is_written_again(self):
+        phone = self.emmc_phone()
+        self.assertEqual(self.emmc_install(phone, '--userdata-gib', '1')[0], 0)
+        system = phone.read(EMMC_DIR + '/system.img')
+        with open(phone.path(EMMC_DIR + '/marker.img'), 'r+b') as marker:
+            marker.write(b'bb2droid-marker 1\nkey ' + b'0' * 64 + b'\n')
+        phone.knob('calls', '')
+        status, output = self.emmc_install(phone)
+        self.assertEqual(status, 0, output)
+        self.assertIn('emmc      done', output)
+        self.assertInstalled(phone)
+        self.assertEqual(phone.read(EMMC_DIR + '/system.img'), system)
+        self.assertNotIn('emmc.sh put', '\n'.join(phone.calls()), 'system and vendor were already in place')
+
+    def test_the_marker_key_never_leaves_the_phone(self):
+        """The key goes into marker.img on the phone: it is in no answer, no command and nothing on the computer,
+        and no copy of it is left in the stage folder."""
+        phone = self.emmc_phone()
+        phone.knob('record-answers', '')
+        status, output = self.emmc_install(phone, '--userdata-gib', '1')
+        self.assertEqual(status, 0, output)
+        key = self.assertMarkerFile(phone)
+        self.assertIn(b'B2D emmc-marker result=ok state=ok', phone.read('.fake/answers'))
+        here = output.encode() + phone.read('.fake/answers') + '\n'.join(phone.calls()).encode()
+        for folder, _dirs, names in os.walk(phone.config):
+            for name in names:
+                with open(os.path.join(folder, name), 'rb') as data:
+                    here += data.read()
+        self.assertNotIn(key, here)
+        self.assertFalse(os.path.exists(phone.path(ADDON + '/stage')), 'no copy of the header is left')
 
     def test_uninstall_deletes_the_files(self):
         phone = self.emmc_phone()

@@ -48,7 +48,7 @@ _WHY = _words(
     'readback', 'noapp', 'staged-differs', 'exists', 'no-native', 'owner', 'copy', 'external',
     'not-placed', 'moved', 'unverifiable', 'changed', 'unlock',
     # the internal storage (eMMC) of the fork
-    'not-file', 'prepare', 'map', 'beyond-file',
+    'not-file', 'prepare', 'map', 'beyond-file', 'no-key',
     # refusals and failures the installer itself states
     'release', 'autoroot', 'firmware', 'legacy', 'unmanaged', 'flow', 'battery', 'space', 'small-card',
     'not-confirmed', 'transport', 'phone-script', 'usb', 'key', 'cert', 'flavour', 'no-hook-asset',
@@ -69,7 +69,7 @@ GRAMMAR = {
                    'addon', 'channel', 'rundir', 'appdir', 'app', 'hook', 'sticky',
                    'probe', 'tools', 'firmware', 'card', 'finish', 'begin', 'remove', 'dirs', 'final',
                    'wifi-fw', 'wifi-cal', 'bt-patch', 'gpu-pm4p5', 'wifi-bt',
-                   'system', 'vendor', 'userdata', 'emmc', 'emmc-map', 'emmc.map', 'bundle'),
+                   'system', 'vendor', 'userdata', 'emmc', 'emmc-map', 'emmc.map', 'bundle', 'marker'),
     'node': _words('present', 'absent'),
     'found': _words('0', '1', 'noapp', 'absent', 'file'),
     'record': _words('none', 'placing', 'placed', 'external', 'removed'),
@@ -153,6 +153,7 @@ STEPS = {
     'emmc-range': ('id', 'sha256'),
     'emmc-put': _COMMON + ('seek', 'mib'),
     'emmc-area': _COMMON,
+    'emmc-marker': _COMMON + ('state',),
     'emmc-device': ('offset', 'size'),
     'emmc-mfile': ('name', 'bytes', 'inplace'),
     'emmc-extent': ('name', 'first', 'sector', 'sectors'),

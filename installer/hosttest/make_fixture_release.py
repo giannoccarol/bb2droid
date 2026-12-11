@@ -85,7 +85,7 @@ exit 0
 EMMC_MAP = r'''#!@PYTHON@
 import os, sys, zlib
 USER0, SIZE, PIECE = 2883584, 27893760, 253952
-ORDER = ('system.img', 'vendor.img', 'userdata.img', 'firmware.img')
+ORDER = ('system.img', 'vendor.img', 'userdata.img', 'firmware.img', 'marker.img')
 fake = os.path.join(os.environ.get('B2D_FAKE_ROOT', '/nonexistent'), '.fake')
 def knob(name):
     try:
