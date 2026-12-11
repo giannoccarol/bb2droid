@@ -11,6 +11,12 @@ are in UTC.
 
 ## [Unreleased]
 
+## [0.1.0-testkeys] - 2026-12-11
+
+The fork's first release: Android 11 (LineageOS 18.1) on the BlackBerry Classic, on its internal storage, as the `standard`
+flavour signed with the public AOSP test keys. It holds everything below, upstream's work that was never released on its own
+included. It ran on one phone ([README.md](README.md), Status).
+
 ### Added
 
 - Fork: a release for the internal storage says how many entries the write fence of its kernel
@@ -496,4 +502,5 @@ are in UTC.
   configuration fragment recorded a wrong tree state.
 - `bb10/loader/make-boot-bundle.sh` printed the command line cut short.
 
-[Unreleased]: https://github.com/meowingwhitey/bb2droid/commits/main
+[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.1.0-testkeys...main
+[0.1.0-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.1.0-testkeys

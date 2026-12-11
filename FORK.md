@@ -13,7 +13,7 @@ not replace it; the credits in [README.md](README.md) are theirs and stay as the
 
 | Goal | Why | State |
 |---|---|---|
-| **Installation on the internal storage (eMMC)**, no microSD card needed | A Classic without a card, faster storage than the card written through the phone, and a phone that keeps everything in one place | Android 11 has started from the eMMC on a phone, to the launcher; the installer and boot chooser do not do it yet. [docs/emmc-install.md](docs/emmc-install.md) has the design and the state of each step: [bb10/emmc-map](bb10/emmc-map/README.md) maps and proves the image files in `/var` (stored unencrypted), the test kernel reaches the eMMC behind a write fence, and [android/emmc-init](android/emmc-init/README.md) builds the devices Android mounts |
+| **Installation on the internal storage (eMMC)**, no microSD card needed | A Classic without a card, faster storage than the card written through the phone, and a phone that keeps everything in one place | The installer places Android 11 on the eMMC of a phone and the boot chooser starts it; the first release, `0.1.0-testkeys`, is this ([README.md](README.md), Status). [docs/emmc-install.md](docs/emmc-install.md) has the design and the state of each step: [bb10/emmc-map](bb10/emmc-map/README.md) maps and proves the image files in `/var` (stored unencrypted), the test kernel reaches the eMMC behind a write fence, and [android/emmc-init](android/emmc-init/README.md) builds the devices Android mounts |
 | **A desktop installer with a BB10-style interface**, for Linux and Windows | One window that walks through the checks, the installation and the removal, for people who do not use a terminal | Built: [installer/gui/README.md](installer/gui/README.md). Runs the installer of upstream unchanged in its steps; tested against the installer's fake phone, not yet with a phone |
 | **A second way into the phone**: Development Mode and a root helper | Phones rooted with a helper such as `/base/bin/__root` and no root SSH key | In the installer's transport (`login_user`, `root_helper`) and in `tools/host-run/devmode-root.py`. On a phone: `bb2droid status`, and a whole handoff driven from Linux (below). An installation has not run this way yet |
 | **Android 11 (LineageOS 18.1)** in place of Android 12L | Lighter on 2 GB of RAM and an Adreno 225, and Android 11 does not need the eBPF support that 12L needs on a 3.4 kernel; the kernel base was made for LineageOS 18.1 in the first place | Started on a phone: [android/lineage-18.1/README.md](android/lineage-18.1/README.md), device tree in `devices/classic/android-11/device`. System, vendor and ramdisk images of LineageOS 18.1 build, and started from the eMMC they boot to the launcher (`sys.boot_completed=1`) about 2.5 minutes after the handoff on the first boot. The kernel and everything on the BB10 side stay shared with upstream |
@@ -44,7 +44,7 @@ root helper `/base/bin/__root`, reached through Development Mode from a Linux co
   shell, and after 20 s restarted the phone into BB10 through the AP watchdog, as designed. The RAM
   console read back afterwards showed no error.
 
-Not run on that phone: an installation (no microSD card in it), Android.
+Since then the installer has installed Android 11 on the internal storage of that phone and the boot chooser has started it; [README.md](README.md), Status, has what ran and when.
 
 Upstream keeps the eMMC out on purpose: it is not write-protected apart from the boot areas,
 and it holds BB10 itself and the modem calibration data. The eMMC installation here keeps
@@ -55,7 +55,7 @@ otherwise. [docs/emmc-install.md](docs/emmc-install.md) explains the design and 
 
 ## Roadmap
 
-What still does not work, in the order the fork means to take it on. The state and the issue
+What did not work when the fork started, in the order it meant to take it on. Several rows have moved since (charging, the speaker and the microphone, the torch, USB): the state of each today is in [README.md](README.md), Status. The state and the issue
 numbers are those of upstream's hardware table and tracker (meowingwhitey/bb2droid); the fork
 works on them in Android 11 and offers what it finds back upstream.
 
