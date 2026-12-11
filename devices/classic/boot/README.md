@@ -188,6 +188,7 @@ the HAL in the build record) while the last `q20_bt=` word of the command line i
 | `,adoptsat` | With `play`: serves the DSP's SLIMbus satellite at the logical address BB10 gave it (it never reports present again); without it the DSP cannot start its output port |
 | `,slimlog` | With `play`: logs every SLIMbus manager message and the PLL4 state. For debugging only |
 | `q20_audio_amp=pm:18` | The speaker amplifier's enable, PM8921 GPIO 18 (active high). The card switches it with the speaker path (on after the line-out amplifiers, off before them); `/sys/kernel/q20_audio/amp` switches it by hand for tests. Without it nothing switches the amplifier and the speaker stays silent |
+| `q20_audio_voice=on` (not in these files) | The voice of circuit-switched calls through the audio DSP (default off): the DSP's voice services take the commands of such a call, through the card's two AFE ports alone, and the card gets PCM device 3 (`CS-Voice`). Needs `q20_audio=play` and `CONFIG_SND_SOC_VOICE`, which only the test configuration has (kernel patches 0169-0172 from upstream; the release kernel does not read the word, patch 0179). Run on upstream's phone, not on this fork's |
 
 `development.json` carries `q20_audio=play,pll4vote,rebootbus,adoptsat q20_audio_amp=pm:18`, so a `dev`
 image's test kernel brings up the speaker at boot. Since 2026-12-10 (kernel patch 0148) the release
@@ -202,6 +203,9 @@ without a pop (44.1 kHz still underruns); Android has no audio HAL for the card 
 | Switch | What it does |
 |---|---|
 | `q20_camera=state` | Logs what BB10 left of the cameras and the flash: their pins, the GSBI4 and GSBI8 clocks, the camera, CSI and VFE clocks, the RPM words and PMIC control bytes of L11, L12, L16, LVS4 and LVS5, and the PMIC flash sinks; `/proc/q20_camera` (root) reads them again. Reads only. Needs `CONFIG_Q20_CAMERA_PROBE` (test configuration); not in `default.json` or `development.json` |
+| `q20_cam=on` (not in these files) | The camera power and sensor ID probe (`/proc/q20_cam`). Needs `CONFIG_Q20_CAMERA_POWER` (test configuration) |
+| `q20_cam=v4l2` or `v4l2,pll2` (not in these files) | The probe, and upstream's capture driver: two V4L2 capture nodes (`q20-rear`, `q20-front`) for the camera HAL of `dev` images, and `/proc/q20_cam_cap`; `pll2` runs the camera clocks at BB10's rates. Needs `CONFIG_Q20_CAMERA_CAPTURE` (test configuration, kernel patches 0156-0158 and 0166 from upstream). Upstream's development line pairs it with `cma=64M` for the frame buffers. Run on upstream's phone, not on this fork's |
+| `q20_cam=stack` (not in these files) | The fork's msm_camera stack of patches 0127-0139, a path the fork left on 2026-12-10 for upstream's capture driver. One `q20_cam=` value at a time |
 
 [`docs/hardware/camera.md`](../../../docs/hardware/camera.md) has the camera study and the phone test.
 `development.json` carries `q20_audio=play,pll4vote,rebootbus,adoptsat q20_audio_amp=pm:18`, so a `dev`
@@ -214,6 +218,24 @@ upstream's 12L files are not merged into the fork yet), which opens it at 48 kHz
 images carry it too since then (issue #63). `development-emmc.json` carries the same words.
 [`kernel/msm8960/README.md`](../../../kernel/msm8960/README.md),
 "Finding the audio codec", says what the kernel reads and writes.
+
+### Standby and modem (test kernel only, from upstream, not run on this fork's phone)
+
+Neither file carries these words; `make-atags.py` refuses them for a kernel without the option. They
+need the test configuration (kernel patches 0154-0178, upstream's 0108-0134).
+
+| Switch | What it does |
+|---|---|
+| `q20_standby=mmfab` (or `off`, `panel`, `on`) | While the backlight is at 0: `mmfab` rests the multimedia fabric request of `q20_mmfab=` while the GPU sleeps and no camera is held, `panel` sends the panel Display Off. Needs `q20_screenoff=on` and `CONFIG_Q20_STANDBY` |
+| `q20_modem=data` (or `off`, `cntl`, `dataearly`) | Needs `CONFIG_Q20_MODEM`. `cntl`: `/dev/smdcntl0-9`, the QMUX control channels BB10 left open, adopted at their first open; only QMI requests of the kernel's allow-list pass (no voice, SMS, operating mode, SIM PIN or profile writes, except what `q20_modem_allow=` adds). `data`: and `rmnet0` (and `rmnet1`) on the A2 BAM-DMUX channels BB10's packet data call uses, taken over at the first `up`; `dataearly` takes them over during boot. `cat /proc/q20_modem` shows the channels, the A2 state and counters. With any value but `off`, `/dev/mem` refuses the modem's shared memory, its interrupt register page and the A2 BAM |
+| `q20_modem_allow=wms,voice` (or `off`, the default; words `wms`, `voice`, `mode`, `ims`, comma-separated) | Needs a `q20_modem=` other than `off`. Adds messages to the kernel's QMI allow-list: `wms` the RIL's SMS messages, `voice` its call control, `mode` the mode preference until the modem's next power cycle and the low power or online operating mode, for radio tests, `ims` SIM authentication and a non-persistent IMS profile for `tools/ims-probe` |
+
+Upstream's `development.json` of 2026-12-11 carries, for its test kernel, `q20_audio_voice=on
+q20_idle=wfi q20_cam=v4l2,pll2 cma=64M q20_cpufreq=on q20_screenoff=on q20_standby=mmfab
+q20_modem=data` (no `q20_modem_allow=`). The fork's four files are written for the release kernel,
+which reads none of these words, so they stay out; a boot bundle for the test kernel with them is
+made from a copy of `development.json` named in `BB2DROID_BUNDLE_CONFIG`.
+[`kernel/msm8960/README.md`](../../../kernel/msm8960/README.md) says what each part reads and writes.
 
 ### CPU idle (test kernel only, not run on a phone yet)
 

@@ -1,0 +1,134 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 17:03:33 +0100
+Subject: [PATCH 179/179] ARM: msm: Q20: no voice gate in a kernel without the
+ voice driver
+
+Patch 0169 (upstream's 0125) puts the gate of the CS voice into
+apr_tal_q20.c and board-q20-audio.c: the word q20_audio_voice=, the
+variable q20_audio_voice and the table of voice commands the APR
+transport lets through.  Upstream's release configuration has no sound,
+so its release kernel builds none of it.  In this fork the release
+configuration has the speaker and the microphones (patch 0148) and
+builds both files, so the release kernel got the gate too, closed but
+present.
+
+With CONFIG_SND_SOC_VOICE off (q20_android_defconfig), q20_audio_voice
+is now the constant false, the word is not read, q20_au_voice_decide()
+is empty and q20_apr_voice_allowed() returns false without a table: the
+transport refuses the voice services as it did before patch 0169, and
+the release kernel has the audio code it had before.  The test
+configuration, which has CONFIG_SND_SOC_VOICE=y, is unchanged.
+---
+ arch/arm/mach-msm/board-q20-audio.c        | 13 +++++++++++--
+ arch/arm/mach-msm/include/mach/q20_audio.h |  8 +++++++-
+ arch/arm/mach-msm/qdsp6v2/apr_tal_q20.c    | 11 ++++++++++-
+ 3 files changed, 28 insertions(+), 4 deletions(-)
+
+diff --git a/arch/arm/mach-msm/board-q20-audio.c b/arch/arm/mach-msm/board-q20-audio.c
+index b0485a1d..3a5aa535 100644
+--- a/arch/arm/mach-msm/board-q20-audio.c
++++ b/arch/arm/mach-msm/board-q20-audio.c
+@@ -405,12 +405,13 @@ static int __init q20_au_amp_setup(char *p)
+ }
+ early_param("q20_audio_amp", q20_au_amp_setup);
+ 
+-#ifdef CONFIG_Q20_AUDIO_PLAY
++#if defined(CONFIG_Q20_AUDIO_PLAY) && defined(CONFIG_SND_SOC_VOICE)
+ /*
+  * q20_audio_voice=on|off (default off): the voice of circuit-switched calls
+  * through the DSP.  It acts only with q20_audio=play and the voice driver
+  * built (CONFIG_SND_SOC_VOICE): q20_au_voice_decide() then sets
+- * q20_audio_voice before the card's devices are registered.
++ * q20_audio_voice before the card's devices are registered.  A kernel
++ * without the voice driver (q20_android_defconfig) does not read the word.
+  */
+ static bool q20_au_voice_word;
+ bool q20_audio_voice;
+@@ -1528,6 +1529,7 @@ static struct platform_device q20_au_card_device = {
+ 	.id = -1,
+ };
+ 
++#ifdef CONFIG_SND_SOC_VOICE
+ /* q20_audio=play, before the card's devices: open the DSP's voice services, or say why not. */
+ static void __init q20_au_voice_decide(void)
+ {
+@@ -1542,6 +1544,11 @@ static void __init q20_au_voice_decide(void)
+ 	q20_audio_voice = true;
+ 	pr_info("q20: audio: voice: open: the DSP's MVM, CVS and CVP take the commands of a CS call (apr_tal_q20.c), AFE ports 0x4000 and 0x4001 only\n");
+ }
++#else
++static inline void q20_au_voice_decide(void)
++{
++}
++#endif
+ 
+ static void __init q20_au_play_devices(struct slim_device *sb)
+ {
+@@ -1637,8 +1644,10 @@ static int __init q20_au_init(void)
+ 		if (q20_au_dsp())
+ 			return 0;
+ 		if (q20_au_mode == Q20_AU_DSP) {
++#ifdef CONFIG_SND_SOC_VOICE
+ 			if (q20_au_voice_word)
+ 				pr_warn("q20: audio: voice: q20_audio_voice=on ignored: it needs q20_audio=play\n");
++#endif
+ 			pr_info("q20: audio: done (q20_audio=dsp): channel adopted and the DSP answered; no SLIMbus, no codec, no card\n");
+ 			return 0;
+ 		}
+diff --git a/arch/arm/mach-msm/include/mach/q20_audio.h b/arch/arm/mach-msm/include/mach/q20_audio.h
+index 40b71bf4..48782c30 100644
+--- a/arch/arm/mach-msm/include/mach/q20_audio.h
++++ b/arch/arm/mach-msm/include/mach/q20_audio.h
+@@ -79,9 +79,15 @@ int q20_audio_amp_dapm(bool on, bool settle);
+  * the card's devices are about to be registered.  apr_tal_q20.c then lets
+  * the commands of a circuit-switched call through to the DSP's voice
+  * services MVM, CVS and CVP; the card gets its CS-Voice front end.  False
+- * otherwise, and never set again once false at that point.
++ * otherwise, and never set again once false at that point.  A kernel without
++ * the voice driver has no such variable: the constant false keeps the gate,
++ * the word and the voice command table out of it.
+  */
++#ifdef CONFIG_SND_SOC_VOICE
+ extern bool q20_audio_voice;
++#else
++#define q20_audio_voice false
++#endif
+ 
+ /*
+  * apr_tal_q20.c (CONFIG_Q20_AUDIO_PLAY): adopt the shared-memory channel
+diff --git a/arch/arm/mach-msm/qdsp6v2/apr_tal_q20.c b/arch/arm/mach-msm/qdsp6v2/apr_tal_q20.c
+index 2a565ef3..f6c27616 100644
+--- a/arch/arm/mach-msm/qdsp6v2/apr_tal_q20.c
++++ b/arch/arm/mach-msm/qdsp6v2/apr_tal_q20.c
+@@ -290,10 +290,13 @@ static irqreturn_t q20_apr_irq(int irq, void *data)
+ 
+ /* ---- sending ------------------------------------------------------------------ */
+ 
++#ifdef CONFIG_SND_SOC_VOICE
+ /*
+  * The voice commands that may go out with q20_audio_voice (the opcodes of
+  * sound/soc/msm/qdsp6/q6voice.h; for each, the q6voice.c function that sends
+- * it).  ports: the command names AFE ports, which must be the card's.
++ * it).  ports: the command names AFE ports, which must be the card's.  A
++ * kernel without the voice driver has neither this table nor the gate: its
++ * transport refuses the voice services whatever the command line says.
+  */
+ enum { Q20_APR_PORTS_NONE, Q20_APR_PORTS_CREATE, Q20_APR_PORTS_DEVICE };
+ 
+@@ -361,6 +364,12 @@ static bool q20_apr_voice_allowed(const struct apr_hdr *h, int len)
+ 	}
+ 	return false;
+ }
++#else
++static inline bool q20_apr_voice_allowed(const struct apr_hdr *h, int len)
++{
++	return false;
++}
++#endif
+ 
+ static bool q20_apr_allowed(const struct apr_hdr *h, int len)
+ {
+-- 
+2.56.1
+

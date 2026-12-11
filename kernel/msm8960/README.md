@@ -46,6 +46,10 @@ configuration adds what helps bring hardware up and must not be in a kernel for 
 | `CONFIG_Q20_CAMERA_STACK` (with `CONFIG_MSM_CAMERA`, `CONFIG_OV8835`, `CONFIG_MSM_CAMERA_PHYS_ADDR`, `CONFIG_MSM_MULTIMEDIA_USE_ION`) | off | the rear camera's kernel stack (`q20_cam=stack`, `docs/hardware/camera.md` section 7b): the camera server and the OV8835 registered at boot, powered through the probe's tables (patches 0127-0130, run on a phone: the sensor registers); CSI PHY 0, CSID 0, ISPIF and VFE with clocks at the LOW corner and the VFE power domain of `board-q20-camclk.c`, a 64 MiB carve-out ION heap with id 25, the DRV201 lens, Motorola's daemon commands, the sensor clock at 24 MHz and `/proc/q20_camstack` (patches 0132-0139, not run on a phone yet) |
 | `CONFIG_Q20_CPUFREQ_MUX` | off | Krait clock switch between 1512 MHz (HFPLL), 756 MHz (HFPLL/2) and 384 MHz (PLL8) by the clock multiplexer alone (`q20_cpufreq=`), see below. Not run on a phone yet |
 | `CONFIG_Q20_SCREENOFF` | off | slower polls while the screen is blanked (`q20_screenoff=`), see below. Not run on a phone yet |
+| `CONFIG_Q20_CAMERA_CAPTURE` | off | camera capture: V4L2 nodes and a one-frame test node (`q20_cam=v4l2`), see below. From upstream; not run on this fork's phone |
+| `CONFIG_Q20_STANDBY` | off | panel Display Off and multimedia fabric at rest while blanked (`q20_standby=`), see below. From upstream; not run on this fork's phone |
+| `CONFIG_Q20_MODEM` | off | the modem's QMUX control channels as `/dev/smdcntl0-9` and packet data over the A2 BAM-DMUX as `rmnet0` and `rmnet1` (`q20_modem=`), see below; `MSM_SMD_PKT` and `MSM_RMNET` off. From upstream, where it ran on a phone with the RIL (SIM, registration, mobile data, SMS and calls); not run on this fork's phone |
+| `CONFIG_SND_SOC_VOICE` | off | the voice of circuit-switched calls through the audio DSP (`q20_audio_voice=on`), see "Speaker playback" below. From upstream, where a call had audio; not run on this fork's phone |
 | `CONFIG_BCMDHD_FW_PATH`, `CONFIG_BCMDHD_NVRAM_PATH` | `/mnt/vendor/q20-firmware/…`: the tmpfs Android fills at boot with the checked Wi-Fi files from the card's firmware area | `/vendor/etc/wifi/…`, where the Wi-Fi diagnostics ramdisk (`tools/wifi-diagnostics`) puts them |
 
 The torch (`CONFIG_Q20_TORCH` with `CONFIG_Q20_GSBI8_I2C`, `q20_torch=`) and the charge supervisor
@@ -56,6 +60,15 @@ charge again about every 40 s on the full battery; patch 0152 adds a rest after 
 (`mach/q20_charge_rest.h`, host test `charge-rest-test.py`): on the phone on 2026-12-11, 1 start
 in 1919 s on a full battery, where there had been 10 in 405 s. The release
 kernel has not been booted on a phone.
+
+Patches 0154-0178 are upstream's work of 2026-12-09 to 2026-12-11 (its patches 0108, the standby
+half of 0109, 0111-0113 and 0115-0134), taken into this series on 2026-12-11 with upstream's
+`From:` lines: standby while blanked, camera capture, the modem and the voice of calls. They have
+run on upstream's phone, as the sections below say, and not on this fork's; they are in the test
+configuration only. Patch 0179 is this fork's: it keeps the voice code of patch 0169 out of the
+release kernel, which has sound here and not upstream. The release kernel built from patches
+0001-0179 has the symbols of the one built from 0001-0153 (checked with System.map on
+2026-12-11).
 
 ### Finding the audio codec (test configuration)
 
@@ -92,8 +105,26 @@ the modem.
 | `play[,noreset]` | `dsp`, then `probe` with the SLIMbus manager answering the DSP's satellite protocol, then the sound card (`sound/soc/msm/q20-classic.c`): PCM device 0 (MultiMedia1) through the DSP to SLIMBUS_0_RX and the codec's `tabla_rx1`; every gain control is set to its lowest value when the card completes |
 
 Only packets for the DSP's CORE, AFE, ASM and ADM services leave the transport; voice services
-and the modem are refused, and `q6voice.c` is not built. The codec master clock (12.288 MHz)
-is switched on only while a stream runs, and only when BB10 left it set up for that rate.
+and the modem are refused. The codec master clock (12.288 MHz) is switched on only while a
+stream runs, and only when BB10 left it set up for that rate.
+
+Voice of circuit-switched calls (patches 0169-0172, upstream's 0125-0128; on upstream's phone a
+call has audio): the test configuration builds the voice driver (`CONFIG_SND_SOC_VOICE`), but it
+acts only with `q20_audio_voice=on` next to `q20_audio=play` (default off; `make-atags.py`
+refuses the word for a kernel without the option and without `q20_audio=play`). With it the
+transport also lets through the commands of such a call to the DSP's voice services MVM, CVS and
+CVP, and nothing else of them: passive control of the modem's MVM and CVS, the vocproc of CVP,
+start, standby and stop, mute, volume index, TTY, wide voice and user interface properties. The
+two vocproc commands that name AFE ports go out only with the card's ports 0x4000 (SLIMBUS_0_RX)
+and 0x4001 (SLIMBUS_0_TX), and `q6voice.c` refuses every other port, VoIP, VoLTE, the external
+echo reference and in-call music and recording before anything is sent. `check-image.py
+--android --test` reads the list from the image (item 8i). The card then has a fourth PCM
+device, 3 (`CS-Voice`, hostless): open its playback and capture after setting `SLIM_0_RX_Voice
+Mixer CSVoice` and `Voice_Tx Mixer SLIM_0_TX_Voice`; the codec's controls choose the earpiece
+(`RX1 MIX1 INP1` RX1, `DAC1 Switch`, `EAR PA Gain`, `RX1 Digital Volume`) or the speaker.
+Nothing is sent to the modem; the modem's own voice manager in the DSP is joined as a passive
+client. The release configuration has neither `q6voice.c` nor, since patch 0179, the gate in the
+transport: there the voice services are refused whatever the command line says.
 
 The speaker amplifier is not switched by the card. `/sys/kernel/q20_audio/amp` (root only)
 switches it: `echo on` for `amp_ms` milliseconds (default 1000, at most 10000), after which it
@@ -292,6 +323,78 @@ again (no write). The tables `q20_cam_up_rear`, `q20_cam_up_front`, `q20_cam_dow
 `q20_cam_down_front` at the top of the file are where order and delays change; `check-image.py`
 checks the pin, RPM and I2C tables (item 8c).
 
+### Camera capture (test configuration, from upstream, not run on this fork's phone)
+
+`CONFIG_Q20_CAMERA_CAPTURE` (`arch/arm/mach-msm/board-q20-camera-capture.c`, patches 0156-0158)
+takes raw 10-bit Bayer frames from the rear camera (S5K3H7 or OV8835, picked by the ID read at
+power-up) and the front A2030 through CSIPHY, CSID, ISPIF RDI0 and a VFE32 write master into
+memory. It brings in the V4L2 core and videobuf2 and nothing else of `drivers/media`.
+
+| `q20_cam=` | What happens |
+|---|---|
+| `on` | the probe above alone |
+| `stack` | the probe and the camera stack above; the capture driver stays off (one value of `q20_cam=` at a time) |
+| `v4l2` | the probe, and at boot two V4L2 capture nodes (cards `q20-rear`, `q20-front`) and `/proc/q20_cam_cap`, `/proc/q20_cam_frame` (root); nothing powered. Clocks from PLL8 only: CSI and CSIPHY timer 85.33 MHz, VFE 153.6 MHz (rear) / 76.8 MHz (front) |
+| `v4l2,pll2` | the same with BB10's clock rates (CSI 177.78 MHz, rear VFE 228.57 MHz; the development line's choice). PLL2 is started for a stream while a camera is held, only when found off and with the L/M/N/CONFIG found at boot (BB10's: 29/17/27), MODE alone written; stopped with the stream, on an error, at reboot and at a panic. It starts in the order the 8960 tree uses for it (`sr_pll_clk_enable()`, patch 0166): out of reset, 10 us, bypass off, 60 us; its output goes on only once its lock bit (STATUS b0 on the phone; b16 is accepted too) holds for 50 us, at most 5 ms later; otherwise it goes back off and the stream runs on PLL8. `echo var pll2legacy 1` gives the earlier order (bypass off first) for a comparison; the `PLL2 started` line names the order used, how often the lock bit came, and TEST_CTL (read only) |
+
+Power comes from the probe's tables (patch 0121, `board-q20-campower.c`) through `q20_cam_hold()`; this file writes nothing in the
+TLMM, the RPM or the PMIC. Sensor writes go through `q20_cap_i2c_write()` alone, which accepts the
+registers and values of BB10's tables of the fitted sensor (init, modes, stream on/off, colour bars)
+and, at runtime, only the exposure, gain and lens registers BB10 writes at runtime, inside BB10's
+ranges (`q20_cap_rt`, checked by `check-image.py` item 8c2). The SoC side: the camera clocks (found
+off as BB10 leaves them, written back as found afterwards), the VFE footswitch as
+`footswitch-8x60.c` does it, CSIPHY and CSID with BB10's register values, ISPIF and the VFE as the
+vendor VFE32 code sets up an RDI0 dump, and SCTLR.M of the VFE SMMU's context banks when found on.
+The five ISPIF clocks run as `msm_ispif.c` enables them for 8960, and for the front camera CSI0 runs
+beside CSI1 while the pix/rdi muxes point at CSID1 (both inputs of these muxes must run when they
+switch; BB10 does the same). Before the VFE, its SMMU, a CSID, a CSIPHY or the ISPIF is touched (also
+from the interrupt handler, the stop path and the panic notifier), the halt and reset bits of the
+clock controller must show it clocked and out of reset; otherwise it is left alone. The VFE interrupt
+is pinned to CPU0, and every hardware step of a start or stop is logged unthrottled as
+`q20: cap: step N cpuM: ...` (the RAM console names the last step before a hang).
+`echo var <name> 0|1` selects variants of the VFE and ISPIF set-up and of the PLL2 start order, for
+the next start (`cat /proc/q20_cam_cap` lists them); with `var dump 1` (the default) `grab` and `rx`
+add the VFE, ISPIF, CSID and SMMU registers, read 300 ms after the start, to the report. The
+default path is BB10's viewfinder path (ISPIF PIX0 into the CAMIF, raw output), for V4L2 and the
+test node: its frames are QCOM-packed, 6 pixels per 64-bit word, lines padded to 16 bytes (V4L2
+fourccs `QB10`, `QG10`, `Qg10`, `QR10`; `raw2png.py --packing qcom10`). `echo path rdi0|rdi1` gives
+MIPI RAW10 instead; no RDI path has delivered a frame on the phone yet.
+The multimedia fabric needs `q20_mmfab=`. When the first start of a power-up gets no VFE interrupt
+and RPM status word 27 shows the VFE port halted, board-q20-campower.c sends one RPM request (ids
+88/89: `0x00000000 0x00000080`) to un-halt it, checks the answer as for the rails, and halts the port
+again (`0x00000080 0x00000080`) at the power-down; BB10's camera finder read that word 0 in every
+phase, so normally nothing is sent.
+
+Buffers come from the default CMA area (`cma=`; 16 MiB unless the command line asks for more),
+cached, at most 40 MiB together. Patch 0147 (upstream's 0114, in both configurations) removes the extra unlock of
+`cma_mutex` after the allocation loop of `dma_alloc_from_contiguous()`, which let two CMA
+allocations run at once; it changes the release kernel. A stall watchdog (no frame for 1 s, or 8 bus overflows in a row),
+an interrupt limit, close, suspend, reboot and the panic notifier stop the receiver and power down.
+The HAL contract is in the notes (`camera-v4l2-interface.md`); the test node:
+
+    echo clocks > /proc/q20_cam_cap; cat /proc/q20_cam_cap         read only
+    echo smmu > /proc/q20_cam_cap                                  VFE SMMU state (two clocks on and off)
+    echo init front > /proc/q20_cam_cap                            power, tables, read back, power down
+    echo grab front bars > /proc/q20_cam_cap                       one colour-bar frame
+    echo grab rear [bars] [full] > /proc/q20_cam_cap               1640x926, or 3280x2464 with full
+    echo stream front 5 > /proc/q20_cam_cap                        5 s into one buffer, frame rate
+    echo order rear GRBG > /proc/q20_cam_cap                       Bayer order the node reports
+    echo csid df8|df10|bb10|auto > /proc/q20_cam_cap               CSID CID 0 decode (auto: 8-bit RDI, 10-bit pix)
+    echo pll2 > /proc/q20_cam_cap                                  PLL2 started and stopped (lock check)
+    echo fe front [pll8] > /proc/q20_cam_cap                       front end on and off, no receiver
+    echo rx front [bars] [pll8] > /proc/q20_cam_cap                1 s of receiver, no write master
+    echo rdi 734|6fc|auto > /proc/q20_cam_cap                      VFE register for RDI0's configuration
+    echo grab front bars pll8 > /proc/q20_cam_cap                  pll8: this command on PLL8 alone
+    echo var ispifctrl 0|1 > /proc/q20_cam_cap                     a variant of the VFE/ISPIF set-up (cat lists them)
+    echo dump > /proc/q20_cam_cap                                  register dump of a running stream (read only)
+    echo path rdi0|rdi1|pix > /proc/q20_cam_cap                    ISPIF interface and VFE input (pix: the default)
+    echo ispif > /proc/q20_cam_cap                                 ISPIF 0x000-0x2FF of a running stream (read only)
+    echo wmdump > /proc/q20_cam_cap                                write master 0 and CAMIF registers (read only)
+
+The last frame is read from `/proc/q20_cam_frame`; `tools/camera-probe/pull-frame.sh` copies it to
+the host and `tools/camera-probe/raw2png.py` makes a PNG.
+
+
 ### Krait clock switch (test configuration, not run on a phone yet)
 
 `CONFIG_Q20_CPUFREQ_MUX` (`arch/arm/mach-msm/board-q20-cpufreq.c`, patch 0123) moves both cores
@@ -338,6 +441,132 @@ nothing, so those drivers compile to the same code and the release kernel stays 
 same. `cat /proc/q20_screenoff` shows the state, the intervals, the blank/unblank cycles and the
 polls counted per hook with the screen on and blanked; `echo blank` and `echo unblank` test it
 without Android.
+
+### Standby while blanked (test configuration, from upstream, not run on this fork's phone)
+
+`CONFIG_Q20_STANDBY` (patch 0154: `board-q20-standby.c`, and parts at the ends of
+`board-q20-display.c` and `board-q20-clkmeas.c`; patch 0159: the camera) acts on the blank signal
+of `q20_screenoff=on`, one switch per part:
+
+| `q20_standby=` | What happens while the backlight is at 0 |
+|---|---|
+| `off` (default) | nothing |
+| `panel` | Display Off (28h); back with one frame and Display On (29h), the reinit chain's order, through the display's DSI command path under its lock. No Sleep In or Out, no LM3585, rail, DSI PLL or lane change |
+| `mmfab` | the multimedia fabric request of `q20_mmfab=` (patch 0041) to 0 kHz while the GPU sleeps and no camera is held; back to the last value before the GPU wakes, before a camera powers up, and on the unblank |
+| `on` | both; `panel,mmfab` works too |
+
+The first phone test of upstream's patch 0108 had Sleep In/Out in the panel part, a third part `gpu` (the
+GFX3D core clock branch off while kgsl had the clock disabled) and a fabric that rested whatever the
+GPU was doing. The panel showed full-screen noise at every wake, and after about eight quick
+blank/unblank cycles the GPU hung (kgsl fault tolerance, "Device start failed", a BUG). Sleep In/Out
+and the `gpu` part are gone; `make-atags.py` refuses `q20_standby=` with `gpu`, which the kernel
+would ignore whole. kgsl has no msm_bus table on this board, so `q20_mmfab=` is the GPU's only vote
+for the fabric, and Android draws before the backlight comes back: the GPU core clock's prepare and
+unprepare ops (`Q20_SB_GPU_CORE_OPS` on the `.get_rate` line of `board-q20-gpu.c`) tell standby
+when kgsl wakes the GPU from sleep or slumber and when it goes there. A GPU wake while the fabric
+rests brings it back before `clk_prepare()` returns; the fabric rests a second after the GPU sleeps
+(or a held camera is released) if still blanked.
+
+The work runs on its own high-priority workqueue, the last request wins, and every part is timed;
+`q20: standby: awake in N us` gives the unblank's cost before the first picture. A part that fails
+is undone where it can be and switched off until reboot. `/proc/q20_standby` (root only): state,
+times, counters, the GPU and camera state; `echo blank|unblank` acts like the screen-off signal,
+`echo panel=off` (or `mmfab=off`) wakes that part and switches it off, `echo panel=on` (or
+`mmfab=on`) switches it on without another boot. In the files the release builds, the parts sit
+inside `#ifdef CONFIG_Q20_STANDBY` at the end; `board-q20-gpu.c` has an include in place of a blank
+line and an empty macro on its `.get_rate` line, so the release kernel stays byte for byte the same.
+
+
+### Modem control channels and packet data (test configuration, from upstream, not run on this fork's phone)
+
+BB10 leaves the modem running with its QMUX control channels and its A2 BAM-DMUX open; the modem
+keeps BB10's packet data call on DMUX channel 0 (`DATA5_CNTL`). `CONFIG_Q20_MODEM` (patches
+0160-0162) adopts both the way BB10 runs them, without `smd.c`, `smd_pkt.c`, `bam_dmux.c`, SMSM
+writes or PIL:
+
+| `q20_modem=` | What happens |
+|---|---|
+| `off` (default) | nothing |
+| `cntl` | `board-q20-modem.c`: `/dev/smdcntl0-9` = `DATA5_CNTL`-`DATA9_CNTL`, `DATA12_CNTL`-`DATA16_CNTL` and `/proc/q20_modem` (root, read only). The first open of a device adopts its channel as 0074 adopts the DSP's: the fields `smd.c` writes for an open channel, our FIFO half, APCS IPC bit 3; `INT_A9_M2A_0`. Stale packets the modem queued for BB10 are dropped. Every write must be one QMUX message with a QMI request of the allow-list (CTL; WDS start/stop network and reads; WDA data format; DMS, NAS, UIM queries); voice, SMS, operating mode, SIM PIN and profile writes are refused, except what `q20_modem_allow=` adds (below) |
+| `data` | `cntl`, and `board-q20-bamdmux.c`: `rmnet0` on DMUX channel 0 and `rmnet1` on DMUX channel 1 (patch 0175). At the first `up` of either, after read-only checks (modem SMSM `0x2` set and `0x40` clear, applications `0x2` set, the BAM revision and pipes 4/5 as BB10 sets them up), QNX's pipes 4 and 5 are switched off and set up again with Linux's own FIFOs and 32 receive buffers, and the BAM interrupt (SPI 209) is taken. No SMSM write, no global BAM reset, no other pipe; every BAM write goes through `q20_bd_w()` and its register list. `up` sends no OPEN (the modem holds channel 0 open from BB10); OPEN (command 4) goes only in reply to the modem's own OPEN, as BB10 does; `down` only stops the queue (BB10 never sends CLOSE). `rmnet0` starts in Ethernet mode; `RMNET_IOCTL_SET_LLP_IP` and `RMNET_IOCTL_SET_QOS_ENABLE` (msm_rmnet_bam.c semantics) give raw IP with the 6-byte QoS header on uplink; uplink frames are padded to a multiple of 4 bytes with `pad_len` set, as `msm_bam_dmux_write()` frames them |
+| `dataearly` | `data`, with the BAM taken over at arch_initcall, so the A2 stops writing into the buffers QNX had posted (now Linux memory) a few seconds after the handoff instead of at the first `up`, and the takeover is minutes apart from the first uplink frame |
+
+Patch 0163 reserves, at boot and read only, the downlink buffers QNX left posted on pipe 5 and its
+descriptor FIFO (`q20_a2_map_io()` in `q20_map_io()`, before the page allocator runs); the takeover
+is refused unless that succeeded. Patch 0164 cuts the QMI allow-list to what qmi-query and the RIL
+send, restricts the TLVs of the requests that change state, ties client IDs to the open file that
+obtained them (the kernel releases leftovers at the last close), reads every ring index once, keeps
+`/dev/mem` out of shared memory, the APCS IPC page and the A2 BAM while `q20_modem` is not `off`,
+and makes the rmnet SET ioctls need CAP_NET_ADMIN. Patch 0165 reads a packet from the modem that is
+longer than the FIFO half in pieces, as `smd.c` does (the modem answered the RIL with a 1030-byte
+QMUX message on a channel with 1024-byte halves): the part in the FIFO is read, the tail moved and
+the modem interrupted so that it writes the rest. A packet of up to 2048 bytes is queued for the
+reader once complete; one of up to 65535 bytes is read and dropped (the `long` column of
+`/proc/q20_modem`).
+
+Patch 0167 follows the first data attempt on the phone: the modem went into reset
+(its SMSM word gained `0x40`) within 181 ms of the first `up`, after the pipe set-up, an OPEN and
+the first uplink frame had all gone out within about 1 ms. It stops sending OPEN on `up`, pads
+uplink frames as `bam_dmux.c` does (they were not padded), and adds read-only diagnostics:
+
+- the modem's own failure records in SMEM (item 421 SSR reason, 6 DIAG error message, 408 error
+  crash log), read at boot as a baseline and 100 ms and 2 s after a stop. They are read by walking
+  the SMEM table of contents, not through `smem_get_entry()`: once `msm_smd_init()` (a
+  `module_init`) has run, that takes SFPB hardware mutex 3 and spins with interrupts off, and a
+  stopped modem may hold it. Nothing in SMEM is written;
+- an event ring of the last 128 events (takeover steps, `up`/`down`, OPEN, uplink frames with their
+  length, IP version and protocol, interrupts, downlink frames, SMSM changes, the stop) with the
+  printk clock, in `/proc/q20_modem` (`a2 ev` lines) and in the log 100 ms after a stop;
+- a 1 ms sampler of the modem's SMSM word for 10 s after the takeover and after each `up`, which
+  stops the data path at once when `0x2` drops or `0x40` comes;
+- a stop message that says which of the two it was and gives both SMSM words.
+
+Patch 0168 adds the RIL's SMS and call control messages to the allow-list, each with the TLVs it
+may and must carry, behind the boot word `q20_modem_allow=` (`wms`, `voice`, comma-separated;
+default `off`). Patch 0173 adds three NAS reads for qmi-query: get system selection preference
+(0x0034), get system information (0x004D) and get signal information (0x004F); they change
+nothing. Patch 0174 adds the word `mode`, for radio tests: NAS set system selection preference
+with the mode preference (GSM, UMTS and LTE bits only) and the change duration 0x00 (until the
+next power cycle) and nothing else, and DMS set operating mode to low power or online only. The
+modem keeps neither after its next start and writes neither to its settings; a permanent
+preference, band, roaming, network selection, offline, reset and shutdown stay refused.
+`/proc/q20_modem` prints the words in effect.
+
+Patch 0175 adds `rmnet1` on DMUX channel 1, the data channel of `DATA6_CNTL` (`/dev/smdcntl1`):
+`msm_rmnet_bam.c` gives `rmnetN` DMUX channel N, and `smd_pkt.c` and `msm_rmnet.c` pair it with
+the control channel of the same index, so a packet data call a WDS client starts on
+`DATA6_CNTL` (an IMS call, for example) is carried on channel 1. `rmnet1` works as `rmnet0` does,
+with its own mode, QoS header, carrier, OPEN state and counters (a `dmux: rmnet1` line in
+`/proc/q20_modem`): no OPEN on `up`, OPEN (command 4) only in reply to the modem's OPEN for
+channel 1, never CLOSE; the channel counts as open until the modem closes it. Both interfaces
+share pipes 4 and 5 and the uplink buffers; the BAM registers written stay the same. Channel 0
+works as before. Patch 0176 adds the word `ims`: UIM authenticate (0x0034) with the SIM
+application TLV (the USIM, or an application on slot 1 named by its AID such as the ISIM) and
+the authentication data TLV only, the 3G security (USIM AKA) or IMS AKA context only, and the
+RAND/AUTN challenge of TS 31.102. No PIN, no file write, no GBA, no GSM algorithm run. Patch 0177
+refuses any request in which a TLV type comes twice, for every service and message (CTL too),
+before the allow-lists are looked at: the value checks read the first copy, and a second copy
+(a permanent change duration after an allowed one, say) could otherwise reach the modem.
+qmi-query and the RIL never repeat a TLV. Patch 0178 adds to the word `ims` a non-persistent
+IMS profile, made as stock BB10 makes the profile of its IMS PDN so that the network gives the
+P-CSCF by PCO: WDS create profile (0x0027) with exactly the profile type 3GPP (TLV 0x01 = 0) and
+persistent = 0 (TLV 0x8F), both required; the index of a successful answer then belongs to the
+open file that sent the request (read from the answers, as client IDs are). WDS modify profile
+(0x0028) and delete profile (0x0029) pass only for an index the file owns: modify with the PDP
+type (0x11), the APN name (0x14), the P-CSCF address request via PCO (0x1F) and the IM CN flag
+(0x22) only, no authentication, user name, password, QoS or TFT; delete with TLV 0x01 only. A
+file owns at most four. At the close the indexes are forgotten and nothing is sent (the modem
+drops non-persistent profiles at its next start). The modem's persistent profiles, the internet
+APN's among them, can never be named. `/proc/q20_modem` counts the profiles owned, made and
+deleted per channel.
+
+Fail-safe: a channel that leaves the OPENED state or loses its framing (a packet header with a
+length of 0 or above 65535) is stopped until the next boot; the BAM is never touched once the
+modem's SMSM word loses `0x2` or gains `0x40`; a BAM or pipe error switches pipes 4 and 5 off
+and stops the data path. At a panic only the interrupts are disabled; at a restart pipes 4 and 5
+are switched off. The file headers of `board-q20-modem.c` and `board-q20-bamdmux.c` give the
+device semantics, the QMI allow-list and every register written.
+
 
 ### CPU clock survey (`/proc/q20_clk`, read only)
 

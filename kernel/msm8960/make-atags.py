@@ -434,12 +434,15 @@ SWITCH_OPTIONS = {
     'q20_audio': (('Q20_AUDIO_PROBE',), ('off',)),
     'q20_audio_amp': (('Q20_AUDIO_PLAY',), ()),
     'q20_camera': (('Q20_CAMERA_PROBE',), ('off',)),
+    'q20_audio_voice': (('Q20_AUDIO_PLAY',), ('off',)),
     'q20_idle': (('Q20_IDLE',), ('spin',)),
     'q20_torch': (('Q20_TORCH',), ('off',)),
     'q20_cam': (('Q20_CAMERA_POWER',), ('off',)),
     'q20_cpufreq': (('Q20_CPUFREQ_MUX',), ('off',)),
     'q20_screenoff': (('Q20_SCREENOFF',), ('off',)),
     'q20_charge': (('Q20_CHARGE',), ('off',)),
+    'q20_standby': (('Q20_STANDBY',), ('off',)),
+    'q20_modem': (('Q20_MODEM',), ('off',)),
     'kgsl.perprocess': (('KGSL_PER_PROCESS_PAGE_TABLE',), ('0',)),
 }
 # Switches named by a prefix (module parameters): prefix -> options.
@@ -457,6 +460,8 @@ SWITCH_VALUE_OPTIONS = [
     ('q20_audio', 'play', 'Q20_AUDIO_PLAY', 'playback through the audio DSP BB10 left running (the speaker card)'),
     ('q20_suspend', 'test', 'Q20_SUSPEND_TEST', 'the bounded test suspend of the test configuration'),
     ('q20_cam', 'stack', 'Q20_CAMERA_STACK', 'the camera stack of the test configuration (the rear sensor registered at boot, patches 0127-0129)'),
+    ('q20_audio_voice', 'on', 'SND_SOC_VOICE', 'the voice driver of the test configuration (q6voice.c, the CS-Voice front end)'),
+    ('q20_cam', 'v4l2', 'Q20_CAMERA_CAPTURE', 'camera capture and the V4L2 nodes of the test configuration'),
 ]
 
 
@@ -692,6 +697,38 @@ def check(blob, opt):
             errs.append('q20_charge=on needs q20_chg=leave (one charge controller), not q20_chg=%s' % _chg[-1])
         else:
             warns.append("q20_charge=on: writes PMIC 0x216 bit 7, 0x213 and 0x205 (BB10's start and stop of a charge, its 425/1075 mA). Watch the first charge")
+    # q20_standby= (fork patches 0154, 0159, upstream's 0108, 0115): its parts, and the blank signal of q20_screenoff=on.
+    # Upstream's first patch 0108 had a third part, gpu (the GFX3D branch off while kgsl idles); it is gone, and the kernel
+    # ignores a value that names it.
+    _sb = [w.split('=', 1)[1] for w in words if w.startswith('q20_standby=')]
+    if _sb and _sb[-1] != 'off':
+        _parts = ['panel', 'mmfab'] if _sb[-1] == 'on' else _sb[-1].split(',')
+        if 'gpu' in _parts:
+            errs.append('q20_standby=%s: the gpu part is gone (the phone hung the GPU with it); the kernel would ignore the whole '
+                        'value. Use panel, mmfab or both' % _sb[-1])
+        elif not _parts or any(x not in ('panel', 'mmfab') for x in _parts):
+            errs.append('q20_standby must be off, on, or a list of panel,mmfab: q20_standby=%s' % _sb[-1])
+        else:
+            _so = [w.split('=', 1)[1] for w in words if w.startswith('q20_screenoff=')]
+            if not _so or _so[-1] != 'on':
+                errs.append('q20_standby=%s needs q20_screenoff=on (the blank signal)' % _sb[-1])
+            if 'mmfab' in _parts and not any(w.startswith('q20_mmfab=') for w in words):
+                warns.append('q20_standby with mmfab: without q20_mmfab= there is no fabric request to release; that part switches itself off')
+    # q20_modem= (fork patches 0160, 0162, upstream's 0116, 0118): off, cntl (the QMUX control channels as /dev/smdcntl0-9), data (and the packet data path,
+    # the A2 BAM taken over at the first "up" of rmnet0) or dataearly (taken over at arch_initcall).
+    _md = [w.split('=', 1)[1] for w in words if w.startswith('q20_modem=')]
+    if _md and _md[-1] not in ('off', 'cntl', 'data', 'dataearly'):
+        errs.append('q20_modem must be off, cntl, data or dataearly: q20_modem=%s' % _md[-1])
+    # q20_audio_voice= (fork patches 0169-0172, upstream's 0125-0128): on or off; on acts only together with q20_audio=play (the sound card), the kernel
+    # takes the last word of each.
+    _vo = [w.split('=', 1)[1] for w in words if w.startswith('q20_audio_voice=')]
+    if _vo and _vo[-1] not in ('on', 'off'):
+        errs.append('q20_audio_voice must be on or off: q20_audio_voice=%s' % _vo[-1])
+    elif _vo and _vo[-1] == 'on':
+        _au = [w.split('=', 1)[1] for w in words if w.startswith('q20_audio=')]
+        if not _au or _au[-1].split(',')[0] != 'play':
+            errs.append('q20_audio_voice=on needs q20_audio=play (the sound card with the CS-Voice front end): %s'
+                        % ('q20_audio=' + _au[-1] if _au else 'no q20_audio='))
     if opt.get('kernel_cfg') is not None:
         e, w = switch_option_check(words, opt['kernel_cfg'])
         errs.extend(e)
@@ -1374,6 +1411,19 @@ def cmd_selftest(_args):
     ok(len(e) == 1 and 'CONFIG_Q20_CAMERA_PROBE' in e[0], 'q20_camera=state without CONFIG_Q20_CAMERA_PROBE: %r' % (e,))
     ok(errs_of(b, 'q20_camera=state', kernel_cfg=kc('Q20_CAMERA_PROBE')) == [] and
        errs_of(b, 'q20_camera=off', kernel_cfg=kc()) == [], 'q20_camera=state with the option, q20_camera=off without it')
+    _play = kc('Q20_AUDIO_PROBE', 'Q20_AUDIO_PLAY')
+    ok(errs_of(b, 'q20_audio=play,pll4vote q20_audio_voice=on', kernel_cfg=kc('Q20_AUDIO_PROBE', 'Q20_AUDIO_PLAY', 'SND_SOC_VOICE')) == [],
+       'q20_audio_voice=on with q20_audio=play and CONFIG_SND_SOC_VOICE')
+    e = errs_of(b, 'q20_audio=play q20_audio_voice=on', kernel_cfg=_play)
+    ok(len(e) == 1 and 'CONFIG_SND_SOC_VOICE' in e[0], 'q20_audio_voice=on without CONFIG_SND_SOC_VOICE: %r' % (e,))
+    e = errs_of(b, 'q20_audio=off q20_audio_voice=on', kernel_cfg=kc())
+    ok(len(e) == 3 and any('needs q20_audio=play' in x for x in e) and any('CONFIG_Q20_AUDIO_PLAY' in x for x in e)
+       and any('CONFIG_SND_SOC_VOICE' in x for x in e), 'q20_audio_voice=on on a release kernel: %r' % (e,))
+    e = errs_of(b, 'q20_audio=dsp q20_audio_voice=on', kernel_cfg=kc('Q20_AUDIO_PROBE', 'Q20_AUDIO_PLAY', 'SND_SOC_VOICE'))
+    ok(len(e) == 1 and 'needs q20_audio=play' in e[0], 'q20_audio_voice=on with q20_audio=dsp: %r' % (e,))
+    e = errs_of(b, 'q20_audio=play q20_audio_voice=yes', kernel_cfg=kc('Q20_AUDIO_PROBE', 'Q20_AUDIO_PLAY', 'SND_SOC_VOICE'))
+    ok(len(e) == 1 and 'on or off' in e[0], 'q20_audio_voice=yes: %r' % (e,))
+    ok(errs_of(b, 'q20_audio_voice=off', kernel_cfg=kc()) == [], 'q20_audio_voice=off needs nothing')
     e = errs_of(b, 'q20_idle=wfi', kernel_cfg=kc())
     ok(len(e) == 1 and 'CONFIG_Q20_IDLE' in e[0], 'q20_idle=wfi without CONFIG_Q20_IDLE: %r' % (e,))
     ok(errs_of(b, 'q20_idle=survey', kernel_cfg=kc('Q20_IDLE')) == [] and errs_of(b, 'q20_idle=spin', kernel_cfg=kc()) == [],
@@ -1386,21 +1436,37 @@ def cmd_selftest(_args):
     ok(len(e) == 1 and 'CONFIG_Q20_CAMERA_POWER' in e[0], 'q20_cam=on without CONFIG_Q20_CAMERA_POWER: %r' % (e,))
     ok(errs_of(b, 'q20_cam=on', kernel_cfg=kc('Q20_CAMERA_POWER')) == [] and errs_of(b, 'q20_cam=off', kernel_cfg=kc()) == [],
        'q20_cam=on with the option, q20_cam=off without it')
+    e = errs_of(b, 'q20_cam=v4l2,pll2', kernel_cfg=kc('Q20_CAMERA_POWER'))
+    ok(len(e) == 1 and 'CONFIG_Q20_CAMERA_CAPTURE' in e[0], 'q20_cam=v4l2,pll2 without CONFIG_Q20_CAMERA_CAPTURE: %r' % (e,))
+    ok(errs_of(b, 'q20_cam=v4l2', kernel_cfg=kc('Q20_CAMERA_POWER', 'Q20_CAMERA_CAPTURE')) == [],
+       'q20_cam=v4l2 with both camera options')
     e = errs_of(b, 'q20_cpufreq=on q20_screenoff=on', kernel_cfg=kc())
     ok(len(e) == 2 and any('CONFIG_Q20_CPUFREQ_MUX' in x for x in e) and any('CONFIG_Q20_SCREENOFF' in x for x in e),
        'q20_cpufreq=on and q20_screenoff=on without their options: %r' % (e,))
     ok(errs_of(b, 'q20_cpufreq=on q20_screenoff=on', kernel_cfg=kc('Q20_CPUFREQ_MUX', 'Q20_SCREENOFF')) == [] and
        errs_of(b, 'q20_cpufreq=off q20_screenoff=off', kernel_cfg=kc()) == [],
        'q20_cpufreq=on and q20_screenoff=on with the options, off without them')
-    e = errs_of(b, 'q20_batt=on,rt,adc q20_charge=on', kernel_cfg=kc('Q20_BATT'))
-    ok(len(e) == 1 and 'CONFIG_Q20_CHARGE' in e[0], 'q20_charge=on without its option: %r' % (e,))
-    ok(errs_of(b, 'q20_batt=on,rt,adc q20_charge=on', kernel_cfg=kc('Q20_BATT', 'Q20_CHARGE')) == [] and
-       errs_of(b, 'q20_charge=off', kernel_cfg=kc()) == [],
-       'q20_charge=on with the option, off without it')
+    e = errs_of(b, 'q20_batt=on,rt,adc q20_charge=on q20_screenoff=on q20_standby=on', kernel_cfg=kc('Q20_BATT', 'Q20_SCREENOFF'))
+    ok(len(e) == 2 and any('CONFIG_Q20_CHARGE' in x for x in e) and any('CONFIG_Q20_STANDBY' in x for x in e),
+       'q20_charge=on and q20_standby=on without their options: %r' % (e,))
+    ok(errs_of(b, 'q20_batt=on,rt,adc q20_charge=on q20_screenoff=on q20_standby=panel,mmfab',
+               kernel_cfg=kc('Q20_BATT', 'Q20_SCREENOFF', 'Q20_CHARGE', 'Q20_STANDBY')) == [] and
+       errs_of(b, 'q20_charge=off q20_standby=off', kernel_cfg=kc()) == [],
+       'q20_charge=on and q20_standby= with the options, off without them')
     ok(errs_of(b, 'q20_batt=on,rt q20_charge=on') and errs_of(b, 'q20_batt=on,adc q20_charge=on')
        and errs_of(b, 'q20_batt=on,rt,adc q20_chg=stock q20_charge=on') and errs_of(b, 'q20_charge=yes')
        and errs_of(b, 'q20_batt=on,rt,adc q20_chg=leave q20_charge=on') == [],
        'q20_charge=on without rt or adc, with q20_chg=stock, a bad value; with q20_chg=leave')
+    ok(errs_of(b, 'q20_standby=on') and errs_of(b, 'q20_screenoff=on q20_standby=panel,fan')
+       and errs_of(b, 'q20_screenoff=on q20_standby=') and errs_of(b, 'q20_screenoff=on q20_standby=on') == [],
+       'q20_standby without q20_screenoff=on or with an unknown part')
+    ok(errs_of(b, 'q20_modem=cntl', kernel_cfg=kc('Q20_MODEM')) == [] and errs_of(b, 'q20_modem=data', kernel_cfg=kc('Q20_MODEM')) == []
+       and errs_of(b, 'q20_modem=off', kernel_cfg=kc()) == [] and errs_of(b, 'q20_modem=cntl', kernel_cfg=kc())
+       and errs_of(b, 'q20_modem=dataearly', kernel_cfg=kc('Q20_MODEM')) == []
+       and errs_of(b, 'q20_modem=on', kernel_cfg=kc('Q20_MODEM')), 'q20_modem: off, cntl, data, dataearly; needs CONFIG_Q20_MODEM; other values refused')
+    ok(any('gpu part is gone' in x for x in errs_of(b, 'q20_screenoff=on q20_standby=mmfab,gpu'))
+       and errs_of(b, 'q20_screenoff=on q20_standby=gpu'), 'q20_standby naming the removed gpu part')
+    ok(any('mmfab' in w for w in check(encode(b, 'q20_screenoff=on q20_standby=mmfab'), base)[1]), 'q20_standby=mmfab without q20_mmfab= warns')
     ok(errs_of(b, 'board_q20_display.flip=4', kernel_cfg=kc()) and errs_of(b, 'kgsl.mmutype=gpummu', kernel_cfg=kc()),
        'module parameters without their driver')
     ok(errs_of(b, 'androidboot.q20.data=ram', kernel_cfg=kc()) and errs_of(b, 'androidboot.q20.data=sd', kernel_cfg=kc()) == [],
