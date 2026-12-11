@@ -4,3 +4,14 @@
 # BlackBerry Classic (Q20): property contexts.
 # ro.kernel.ebpf.supported is a property read by LineageOS-UL patches. It has no context of its own and is read with
 # the default one (default_prop). If an enforcing policy shows read denials from bpfloader or netd, give it a context here.
+
+# The boot chooser's markers (fork, rootdir/bin/q20-boot.sh "marker", the patch frameworks_base-q20-restart-to-bb10):
+# vendor.q20.marker and vendor.q20.marker.ok are set by the su domain and read by SystemUI (platform_app);
+# sys.q20.bb10next is set by SystemUI and starts q20-marker-next, which answers in sys.q20.bb10next.result. They
+# have no context of their own (the phone boots permissive). An enforcing policy needs, with a type such as
+# q20_marker_prop defined in a .te file first:
+#   vendor.q20.marker      u:object_r:q20_marker_prop:s0
+#   sys.q20.bb10next       u:object_r:q20_marker_prop:s0
+#   set_prop(platform_app, q20_marker_prop) and get_prop(platform_app, q20_marker_prop)
+#   the service's own domain in place of su: read and write of the marker device (/dev/block/dm-*, a block_device
+#   with no label of its own) and set_prop of q20_marker_prop

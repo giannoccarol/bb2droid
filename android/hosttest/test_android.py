@@ -1048,6 +1048,180 @@ class FirmwareImportEmmc(FirmwareImport):
                 '/dev/block/mmcblk0': root + '/not-the-card'}, b''
 
 
+MARKER_RC_11 = os.path.join(DEVICE_11, 'rootdir', 'etc', 'init.classic.rc')
+MARKER_HEAD = 'bb2droid-marker 1'
+
+
+class Marker(unittest.TestCase):
+    """Fork, installation on the internal storage: "q20-boot.sh marker" of the Android 11 tree writes the boot chooser's
+    markers into the device-mapper device named marker (BB10's marker.img; bb10/boot-chooser/README.md, "Markers on
+    the internal storage"). Here the device is a 1 MiB file with the installer's header, among dm devices of other
+    names; getprop, setprop and sleep are stand-ins. Every token is checked against sha256("<K>:<purpose>:<nonce>")."""
+
+    KEY = hashlib.sha256(b'made-up marker key').hexdigest()
+
+    def phone(self, header=True, device=True, props=None):
+        root = scratch('marker-%s-%d' % (self.id().rsplit('.', 1)[-1], len(os.listdir(W['work']))))
+        for n, name in enumerate(('system', 'vendor', 'userdata', 'firmware') + (('marker',) if device else ())):
+            write(os.path.join(root, 'sys', 'block', 'dm-%d' % n, 'dm', 'name'), name + '\n')
+            write(os.path.join(root, 'dev', 'block', 'dm-%d' % n), b'other device' if name != 'marker' else b'')
+        if device:
+            head = (MARKER_HEAD + '\nkey ' + self.KEY + '\n').encode() if header is True else header
+            write(os.path.join(root, 'dev', 'block', 'dm-4'), head + bytes((1 << 20) - len(head)))
+        os.makedirs(os.path.join(root, 'tmp'))
+        write(os.path.join(root, 'getprops'), ''.join('%s=%s\n' % item for item in (props or {}).items()))
+        tool(os.path.join(root, 'bin'), 'setprop', 'echo "$1=$2" >> %s/props\n' % root)
+        tool(os.path.join(root, 'bin'), 'getprop',
+             'awk -v k="$1" \'index($0, k "=") == 1 { v = substr($0, length(k) + 2) } END { print v }\' %s/getprops\n' % root)
+        tool(os.path.join(root, 'bin'), 'sleep', 'echo "$1" >> %s/slept\n' % root)
+        if not shutil.which('sha256sum'):
+            tool(os.path.join(root, 'bin'), 'sha256sum', 'shasum -a 256 "$@"\n')
+        # mksh has sleep built in, so the stand-in is called by its path
+        local_copy(BOOT_SH_11, root, {'> /dev/kmsg': '>> ' + root + '/kmsg', '/sys/block/': root + '/sys/block/',
+                                      '/dev/block/': root + '/dev/block/', '/dev/.q20-marker': root + '/tmp/.q20-marker',
+                                      '\t\tsleep 60\n': '\t\t%s/bin/sleep 60\n' % root},
+                   os.path.join(root, 'q20-boot.sh'))
+        return root
+
+    def run_marker(self, root, shell, action, props=None):
+        if props is not None:
+            write(os.path.join(root, 'getprops'), ''.join('%s=%s\n' % item for item in props.items()))
+        for name in ('props', 'kmsg', 'slept'):
+            if os.path.exists(os.path.join(root, name)):
+                os.remove(os.path.join(root, name))
+        done = subprocess.run([shell, os.path.join(root, 'q20-boot.sh'), 'marker', action], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, env=dict(os.environ, PATH=root + '/bin:' + os.environ['PATH']))
+        out = {}
+        for name in ('props', 'kmsg', 'slept'):
+            try:
+                with open(os.path.join(root, name)) as source:
+                    out[name] = source.read()
+            except OSError:
+                out[name] = ''
+        out['props'] = dict(line.split('=', 1) for line in out['props'].splitlines() if line)
+        out['device'] = b''
+        if os.path.exists(os.path.join(root, 'dev', 'block', 'dm-4')):
+            with open(os.path.join(root, 'dev', 'block', 'dm-4'), 'rb') as device:
+                out['device'] = device.read()
+        self.assertEqual(os.listdir(os.path.join(root, 'tmp')), [], 'no sector file is left')
+        self.assertNotIn(self.KEY, out['kmsg'] + done.stdout.decode('utf-8', 'replace'), 'the key is never printed')
+        return done.returncode, done.stdout.decode('utf-8', 'replace'), out
+
+    def sector(self, data, n):
+        return data[n * 512:(n + 1) * 512]
+
+    def assertMarker(self, data, n, prefix, purpose):
+        """Sector n holds one marker line of that prefix with a valid token, zero bytes after it. Returns the nonce."""
+        sector = self.sector(data, n)
+        line, rest = sector.split(b'\n', 1)
+        self.assertEqual(rest, bytes(len(rest)), 'zero bytes after the line')
+        match = re.match(r'%s n=([0-9a-f]{64}) t=([0-9a-f]{64})\Z' % re.escape(prefix), line.decode())
+        self.assertTrue(match, line)
+        nonce, token = match.groups()
+        self.assertEqual(token, hashlib.sha256(('%s:%s:%s' % (self.KEY, purpose, nonce)).encode()).hexdigest())
+        return nonce
+
+    def test_check(self):
+        for shell in SHELLS:
+            for kwargs, state in (({}, 'ready'), ({'device': False}, 'none'),
+                                  ({'header': (MARKER_HEAD + '\n').encode()}, 'bad'),
+                                  ({'header': b'bb2droid-marker 2\nkey ' + self.KEY.encode() + b'\n'}, 'bad'),
+                                  ({'header': (MARKER_HEAD + '\nkey ' + self.KEY[:63] + '\n').encode()}, 'bad')):
+                root = self.phone(**kwargs)
+                status, output, out = self.run_marker(root, shell, 'check')
+                self.assertEqual((status, out['props']), (0, {'vendor.q20.marker': state}), (shell, kwargs, output))
+                self.assertIn('q20-marker: ', out['kmsg'])
+
+    def test_ok_writes_sector_1_only(self):
+        for shell in SHELLS:
+            root = self.phone()
+            with open(os.path.join(root, 'dev', 'block', 'dm-4'), 'rb') as device:
+                before = device.read()
+            status, output, out = self.run_marker(root, shell, 'ok')
+            self.assertEqual(status, 0, (shell, output))
+            self.assertEqual(out['props'], {'vendor.q20.marker.ok': 'written'})
+            first = self.assertMarker(out['device'], 1, 'b2dok v1', 'ok')
+            self.assertEqual(out['device'][:512], before[:512], 'the header is kept')
+            self.assertEqual(out['device'][1024:], before[1024:], 'nothing past sector 1 is written')
+            status, output, out = self.run_marker(root, shell, 'ok')
+            self.assertNotEqual(self.assertMarker(out['device'], 1, 'b2dok v1', 'ok'), first, 'a new nonce each time')
+            for name in ('dm-0', 'dm-1', 'dm-2', 'dm-3'):
+                with open(os.path.join(root, 'dev', 'block', name), 'rb') as other:
+                    self.assertEqual(other.read(), b'other device', 'only the device named marker is written')
+
+    def test_ok_without_a_header_writes_nothing(self):
+        for shell in SHELLS:
+            for kwargs in ({'device': False}, {'header': (MARKER_HEAD + '\n').encode()}):
+                root = self.phone(**kwargs)
+                status, output, out = self.run_marker(root, shell, 'ok')
+                self.assertEqual((status, out['props']), (1, {'vendor.q20.marker.ok': 'failed'}), (shell, output))
+                if kwargs.get('device', True):
+                    self.assertEqual(out['device'][512:], bytes((1 << 20) - 512))
+
+    def test_ok_later(self):
+        for shell in SHELLS:
+            root = self.phone()
+            status, output, out = self.run_marker(root, shell, 'ok-later', {'sys.boot_completed': '1',
+                                                                             'sys.system_server.start_count': '1'})
+            self.assertEqual((status, out['slept']), (0, '60\n'), (shell, output))
+            self.assertMarker(out['device'], 1, 'b2dok v1', 'ok')
+            root = self.phone()
+            status, output, out = self.run_marker(root, shell, 'ok-later', {'sys.boot_completed': '0'})
+            self.assertEqual((status, out['props']), (0, {}), (shell, output))
+            self.assertIn('not written (the boot did not hold for 60 s)', out['kmsg'])
+            self.assertEqual(out['device'][512:], bytes((1 << 20) - 512))
+
+    def test_next_bbos(self):
+        for shell in SHELLS:
+            root = self.phone()
+            status, output, out = self.run_marker(root, shell, 'next-bbos', {'sys.q20.bb10next': '123456',
+                                                                              'sys.boot_completed': '1'})
+            self.assertEqual(status, 0, (shell, output))
+            self.assertEqual(out['props'], {'vendor.q20.marker.ok': 'written', 'sys.q20.bb10next.result': '123456 ok'})
+            self.assertMarker(out['device'], 1, 'b2dok v1', 'ok')
+            self.assertMarker(out['device'], 2, 'b2dnext v1 bbos', 'next-bbos')
+            self.assertEqual(out['device'][1536:], bytes((1 << 20) - 1536))
+            # this start already has its started-fine marker: only the next-boot marker
+            root = self.phone()
+            status, output, out = self.run_marker(root, shell, 'next-bbos', {'sys.q20.bb10next': '7',
+                                                                              'vendor.q20.marker.ok': 'written',
+                                                                              'sys.boot_completed': '1'})
+            self.assertEqual(out['props'], {'sys.q20.bb10next.result': '7 ok'}, (shell, output))
+            self.assertEqual(self.sector(out['device'], 1), bytes(512))
+            self.assertMarker(out['device'], 2, 'b2dnext v1 bbos', 'next-bbos')
+
+    def test_next_bbos_without_the_device_answers_failed(self):
+        for shell in SHELLS:
+            for kwargs in ({'device': False}, {'header': b'x\n'}):
+                root = self.phone(**kwargs)
+                status, output, out = self.run_marker(root, shell, 'next-bbos', {'sys.q20.bb10next': '9x'})
+                self.assertEqual((status, out['props']), (1, {'sys.q20.bb10next.result': '0 failed'}), (shell, output))
+
+    def test_init_and_overlay(self):
+        """init starts the three steps as the script expects them, and SystemUI's item has its key in the list."""
+        blocks = rc_blocks(MARKER_RC_11)
+        self.assertIn('exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh marker check',
+                      blocks['on post-fs'])
+        for service, action, trigger in (
+                ('q20-marker-ok', 'ok-later', 'on property:sys.boot_completed=1 && property:vendor.q20.marker=ready'),
+                ('q20-marker-next', 'next-bbos', 'on property:sys.q20.bb10next=*')):
+            self.assertEqual(blocks['service %s /system/bin/sh /vendor/bin/q20-boot.sh marker %s' % (service, action)],
+                             ['disabled', 'oneshot', 'user root', 'group root', 'seclabel u:r:su:s0'])
+            self.assertEqual(blocks[trigger], ['start ' + service])
+        overlay = os.path.join(DEVICE_11, 'overlay-lineage', 'lineage-sdk', 'lineage', 'res', 'res', 'values',
+                               'config.xml')
+        with open(overlay, encoding='utf-8') as source:
+            self.assertRegex(source.read(), r'(?s)<string-array name="config_restartActionsList">\s*'
+                                            r'<item>restart</item>\s*<item>restart_bb10</item>\s*</string-array>')
+        with open(os.path.join(ANDROID, 'lineage-18.1', 'series.txt'), encoding='utf-8') as source:
+            self.assertIn('| frameworks_base-q20-restart-to-bb10.patch |', source.read())
+        with open(os.path.join(ANDROID, 'patches', 'frameworks_base-q20-restart-to-bb10.patch'), encoding='utf-8') as patch:
+            text = patch.read()
+        for needed in ('static final String KEY = "restart_bb10";', '"vendor.q20.marker"', '"sys.q20.bb10next"',
+                       '"sys.q20.bb10next.result"'):
+            self.assertIn(needed, text)
+
+
 class BluetoothAddress(unittest.TestCase):
     """bluetooth/q20-bt-addr.sh: the local address made once on this phone (rule B), the command-line one (rule A)."""
 

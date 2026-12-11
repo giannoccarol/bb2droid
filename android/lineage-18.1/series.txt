@@ -23,3 +23,12 @@ required | hardware/qcom-caf/msm8960/audio | patch | (own) | hardware_qcom-caf_m
 # and SystemUI stopped whenever a Quick Settings tile opened an activity (seen on a phone,
 # 2026-12-08). The patch creates it on the main thread in StatusBar.start().
 required | frameworks/base | patch | (own) | frameworks_base-q20-assist-manager-on-the-main-thread.patch | SystemUI: create the assist manager on the main thread
+# SystemUI, fork's installation on the internal storage. "Restart to BB10" in the restart submenu of the
+# power menu: before the restart it has the vendor service q20-marker-next leave BB10's boot chooser a
+# marker that keeps the next start of BB10 on BB10 (a plain restart leaves none, and with the chooser's
+# automatic start Android comes back). The item is offered while vendor.q20.marker is "ready"
+# ("q20-boot.sh marker check" at boot), and the restart submenu is then shown with advanced restart on
+# or off; its key restart_bb10 is in the device's config_restartActionsList (overlay-lineage). Checked
+# with git apply --check on the tree after the patch above, and compiled with the tree's javac against
+# the built SystemUI-core and framework jars. To undo: git -C frameworks/base reset --hard q20-base
+required | frameworks/base | patch | (own) | frameworks_base-q20-restart-to-bb10.patch | SystemUI: Restart to BB10 in the restart submenu

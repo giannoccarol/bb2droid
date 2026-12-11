@@ -34,4 +34,14 @@
          RGB values keeps the hue. -->
     <integer name="config_deviceLightCapabilities">9</integer>
 
+    <!-- The restart submenu of the power menu (fork): Restart and Restart to BB10. On this phone every restart goes to
+         BB10 first, so the recovery and bootloader items of the default list would only restart it too. Restart to BB10
+         (patch frameworks_base-q20-restart-to-bb10 of android/lineage-18.1/series.txt) leaves BB10's boot chooser a
+         marker that keeps that start on BB10; SystemUI shows it, and the submenu, while vendor.q20.marker is "ready"
+         (installation on the internal storage with the marker file). -->
+    <string-array name="config_restartActionsList">
+        <item>restart</item>
+        <item>restart_bb10</item>
+    </string-array>
+
 </resources>

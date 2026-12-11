@@ -31,6 +31,9 @@
 #               NVRAM file carries the same placeholder address on every phone).
 #   firmware-import  check BB10's Wi-Fi, Bluetooth and GPU files in the card's firmware area against
 #               the vendor image's list and put those that match into /mnt/vendor/q20-firmware.
+#   marker check|ok-later|ok|next-bbos  (fork, internal storage) the boot chooser's markers: tell
+#               BB10's boot chooser that this start went fine, or that the next start of BB10 stays on
+#               BB10 ("Restart to BB10" in the power menu). See the action below.
 
 case "$1" in
 stayon)
@@ -389,8 +392,107 @@ firmware-import)
 	[ -e "$par/nvram_path" ] && echo "$dst/nvram_net.txt" > "$par/nvram_path"
 	exit 0
 	;;
+marker)
+	# Fork, installation on the internal storage (bb10/boot-chooser/README.md, "Markers on the internal storage").
+	# BB10's file /var/bb2droid/emmc/marker.img (1 MiB) is mapped by q20-emmc-init as the device-mapper device named
+	# marker, writable: the kernel's write fence lets its sectors through, as it does userdata's. Sector 0 holds the
+	# installer's header, the line "bb2droid-marker 1" and the line "key <K>", K being the boot chooser's secret marker
+	# key (state/marker.key on BB10). A marker is one line at the start of its own sector, zero bytes after it, with a
+	# new nonce each time and the token sha256("<K>:<purpose>:<nonce>"):
+	#   sector 1  b2dok v1 n=<nonce> t=<token of ok>              this start of Android went fine: the chooser sets
+	#             its failure count to 0, so that its automatic start (auto=1) keeps going
+	#   sector 2  b2dnext v1 bbos n=<nonce> t=<token of next-bbos>  the next start of BB10 stays on BB10
+	# The chooser reads them at the next start of BB10 and uses each once (it records the nonce; it never writes the file).
+	#   check      at boot: vendor.q20.marker = ready (the device and a header with a key), none (no such device: the
+	#              card, or an installation from before the marker file) or bad (a header without a key)
+	#   ok-later   sys.boot_completed=1 has held for 60 s and system_server did not start again meanwhile -> ok
+	#   ok         write the ok marker; vendor.q20.marker.ok = written or failed
+	#   next-bbos  "Restart to BB10" of the power menu: SystemUI sets sys.q20.bb10next to a request number and restarts
+	#              only after sys.q20.bb10next.result says "<number> ok". Writes the ok marker first when this start has
+	#              none yet and sys.boot_completed=1 (Android is up, so it started fine), then the next-boot marker
+	# Each write is read back (fsync first). The key stays inside this shell: echo is a builtin, so it is in no
+	# process's arguments, and it is never logged.
+	say() { echo "q20-marker: $*" > /dev/kmsg; }
+	dev=
+	for d in /sys/block/dm-*; do
+		[ "$(cat "$d/dm/name" 2>/dev/null)" = marker ] && dev=/dev/block/${d##*/}
+	done
+	# the header: K, or nothing
+	key() {
+		K=
+		[ -n "$dev" ] || return 1
+		[ "$(dd if="$dev" bs=512 count=1 2>/dev/null | tr -d '\000' | sed -n 1p)" = "bb2droid-marker 1" ] || return 1
+		K=$(dd if="$dev" bs=512 count=1 2>/dev/null | tr -d '\000' | sed -n 's/^key \([0-9a-f]*\)$/\1/p' | head -n 1)
+		[ ${#K} = 64 ] || { K=; return 1; }
+	}
+	# one marker: <sector> <purpose> <line prefix>. The sector is made in a file of /dev (tmpfs, root) and written at once.
+	put() {
+		n=$(od -An -v -N32 -tx1 /dev/urandom | tr -d ' \n')
+		case $n in *[!0-9a-f]*) n= ;; esac
+		[ ${#n} = 64 ] || { say "no nonce"; return 1; }
+		t=$(echo -n "$K:$2:$n" | sha256sum | cut -d' ' -f1)
+		[ ${#t} = 64 ] || { say "no token"; return 1; }
+		line="$3 n=$n t=$t"
+		tmp=/dev/.q20-marker.$$
+		rm -f "$tmp"
+		echo "$line" > "$tmp" || return 1
+		dd if="$tmp" of="$dev" bs=512 seek="$1" count=1 conv=sync,notrunc,fsync 2>/dev/null
+		rm -f "$tmp"
+		[ "$(dd if="$dev" bs=512 skip="$1" count=1 2>/dev/null | tr -d '\000' | sed -n 1p)" = "$line" ] || {
+			say "sector $1 does not read back"; return 1; }
+		say "$2 written"
+	}
+	write_ok() {
+		if key && put 1 ok "b2dok v1"; then setprop vendor.q20.marker.ok written; return 0; fi
+		setprop vendor.q20.marker.ok failed
+		say "started fine: not written"
+		return 1
+	}
+	case "$2" in
+	check)
+		if [ -z "$dev" ]; then state=none; elif key; then state=ready; else state=bad; fi
+		setprop vendor.q20.marker $state
+		say "${dev:-no marker device}: $state"
+		;;
+	ok-later)
+		c0=$(getprop sys.system_server.start_count)
+		sleep 60
+		if [ "$(getprop sys.boot_completed)" != 1 ] || [ "$(getprop sys.system_server.start_count)" != "$c0" ]; then
+			say "started fine: not written (the boot did not hold for 60 s)"
+			exit 0
+		fi
+		write_ok || exit 1
+		;;
+	ok)
+		write_ok || exit 1
+		;;
+	next-bbos)
+		id=$(getprop sys.q20.bb10next)
+		case $id in "" | *[!0-9]*) id=0 ;; esac
+		if ! key; then
+			setprop sys.q20.bb10next.result "$id failed"
+			say "next boot BB10: no marker device or header"
+			exit 1
+		fi
+		if [ "$(getprop vendor.q20.marker.ok)" != written ] && [ "$(getprop sys.boot_completed)" = 1 ]; then
+			write_ok
+		fi
+		if put 2 next-bbos "b2dnext v1 bbos"; then
+			setprop sys.q20.bb10next.result "$id ok"
+		else
+			setprop sys.q20.bb10next.result "$id failed"
+			exit 1
+		fi
+		;;
+	*)
+		echo "usage: q20-boot.sh marker check|ok-later|ok|next-bbos" >&2
+		exit 64
+		;;
+	esac
+	exit 0
+	;;
 *)
-	echo "usage: q20-boot.sh stayon|stayon-off|anim|suw-skip|wdt-guard|data-prep|data-check|acm-guard|wifi-mac|firmware-import|gsf-id" >&2
+	echo "usage: q20-boot.sh stayon|stayon-off|anim|suw-skip|wdt-guard|data-prep|data-check|acm-guard|wifi-mac|firmware-import|marker|gsf-id" >&2
 	exit 64
 	;;
 esac

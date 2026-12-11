@@ -1,0 +1,186 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 10:00:00 +0100
+Subject: [PATCH] SystemUI: Restart to BB10 in the restart submenu
+
+On the BlackBerry Classic (bb2droid) BB10 always starts first, and its
+boot chooser may start Android again by itself, so a plain restart can
+come back to Android. The new item of the restart submenu asks the
+vendor service q20-marker-next to leave the chooser a marker for the
+next start (sys.q20.bb10next, answered in sys.q20.bb10next.result) and
+restarts only once the answer is "ok"; otherwise a toast says why.
+
+The item is offered while vendor.q20.marker is "ready", which the
+device sets at boot when the marker device is there. The restart
+submenu is then shown with advanced restart on or off. The key
+restart_bb10 comes from the device's config_restartActionsList.
+---
+ packages/SystemUI/res/values/q20_strings.xml  | 13 ++++
+ .../globalactions/GlobalActionsDialog.java    | 37 ++++++++-
+ .../globalactions/Q20RestartToBb10.java       | 75 +++++++++++++++++++
+ 3 files changed, 124 insertions(+), 1 deletion(-)
+ create mode 100644 packages/SystemUI/res/values/q20_strings.xml
+ create mode 100644 packages/SystemUI/src/com/android/systemui/globalactions/Q20RestartToBb10.java
+
+diff --git a/packages/SystemUI/res/values/q20_strings.xml b/packages/SystemUI/res/values/q20_strings.xml
+new file mode 100644
+index 0000000..25b5571
+--- /dev/null
++++ b/packages/SystemUI/res/values/q20_strings.xml
+@@ -0,0 +1,13 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++  SPDX-License-Identifier: Apache-2.0
++  Copyright The bb2droid Authors
++-->
++<resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
++    <!-- Power menu, restart submenu (bb2droid fork, BlackBerry Classic): restart the phone and stay on BB10 for that
++         start, instead of letting BB10's boot chooser start Android again. -->
++    <string name="global_action_restart_bb10">Restart to BB10</string>
++    <!-- Shown when the marker for BB10's boot chooser could not be written, so the phone did not restart. %1$s: the
++         reason ("failed" or "no answer"). -->
++    <string name="q20_restart_bb10_failed">Restart to BB10 could not be prepared (<xliff:g id="reason" example="failed">%1$s</xliff:g>). Restart, then choose BB10 in the boot chooser.</string>
++</resources>
+diff --git a/packages/SystemUI/src/com/android/systemui/globalactions/GlobalActionsDialog.java b/packages/SystemUI/src/com/android/systemui/globalactions/GlobalActionsDialog.java
+index 981870c..aa9e3c0 100644
+--- a/packages/SystemUI/src/com/android/systemui/globalactions/GlobalActionsDialog.java
++++ b/packages/SystemUI/src/com/android/systemui/globalactions/GlobalActionsDialog.java
+@@ -579,7 +579,9 @@ public class GlobalActionsDialog implements DialogInterface.OnDismissListener,
+     }
+ 
+     private boolean shouldShowRestartSubmenu() {
+-        return PowerMenuUtils.isAdvancedRestartPossible(mContext);
++        // bb2droid (BlackBerry Classic): "Restart to BB10" is in the restart submenu, so the submenu
++        // is there whenever that item is offered, with advanced restart on or off.
++        return PowerMenuUtils.isAdvancedRestartPossible(mContext) || Q20RestartToBb10.isAvailable();
+     }
+ 
+     /**
+@@ -725,6 +727,8 @@ public class GlobalActionsDialog implements DialogInterface.OnDismissListener,
+                 addIfShouldShowAction(mRestartItems, dlAction);
+             } else if (RESTART_ACTION_KEY_RESTART_FASTBOOT.equals(actionKey)) {
+                 addIfShouldShowAction(mRestartItems, fbAction);
++            } else if (Q20RestartToBb10.KEY.equals(actionKey)) {
++                addIfShouldShowAction(mRestartItems, new RestartBb10Action());
+             }
+             // Add here so we don't add more than one.
+             addedRestartKeys.add(actionKey);
+@@ -1160,6 +1164,37 @@ public class GlobalActionsDialog implements DialogInterface.OnDismissListener,
+         }
+     }
+ 
++    /**
++     * bb2droid (BlackBerry Classic): restart into BB10 and keep the phone on BB10 for that start.
++     * BB10 always starts first on this phone; Q20RestartToBb10 has a marker left for its boot
++     * chooser before the restart, which then does not start Android again by itself.
++     */
++    private final class RestartBb10Action extends SinglePressAction {
++        private RestartBb10Action() {
++            super(R.drawable.ic_restart, com.android.systemui.R.string.global_action_restart_bb10);
++        }
++
++        @Override
++        public boolean shouldShow() {
++            return Q20RestartToBb10.isAvailable();
++        }
++
++        @Override
++        public boolean showDuringKeyguard() {
++            return true;
++        }
++
++        @Override
++        public boolean showBeforeProvisioning() {
++            return true;
++        }
++
++        @Override
++        public void onPress() {
++            Q20RestartToBb10.restart(mContext, () -> mWindowManagerFuncs.reboot(false, null));
++        }
++    }
++
+     @VisibleForTesting
+     class ScreenshotAction extends SinglePressAction implements LongPressAction {
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/globalactions/Q20RestartToBb10.java b/packages/SystemUI/src/com/android/systemui/globalactions/Q20RestartToBb10.java
+new file mode 100644
+index 0000000..dc95e58
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/globalactions/Q20RestartToBb10.java
+@@ -0,0 +1,75 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ * Copyright The bb2droid Authors
++ */
++
++package com.android.systemui.globalactions;
++
++import android.content.Context;
++import android.os.Handler;
++import android.os.Looper;
++import android.os.SystemClock;
++import android.os.SystemProperties;
++import android.util.Log;
++import android.widget.Toast;
++
++/**
++ * "Restart to BB10" of the power menu (bb2droid fork, BlackBerry Classic, Android on the
++ * internal storage). BB10 always starts first on this phone, and its boot chooser may start
++ * Android again by itself. Before the restart, the vendor service q20-marker-next leaves the
++ * chooser a marker that keeps the next start of BB10 on BB10 ("q20-boot.sh marker" of the
++ * device tree). The restart follows only once the service says that the marker is written.
++ */
++final class Q20RestartToBb10 {
++    /** The key of the item in config_restartActionsList (the device's lineage-sdk overlay). */
++    static final String KEY = "restart_bb10";
++
++    private static final String TAG = "Q20RestartToBb10";
++    /** "ready" when the marker device and its header are there ("q20-boot.sh marker check"). */
++    private static final String PROP_STATE = "vendor.q20.marker";
++    /** A request: a new number each time. init starts q20-marker-next when it changes. */
++    private static final String PROP_REQUEST = "sys.q20.bb10next";
++    /** The answer: "<number> ok" or "<number> failed". */
++    private static final String PROP_RESULT = "sys.q20.bb10next.result";
++    private static final long WAIT_MS = 10000;
++    private static final long STEP_MS = 100;
++
++    private Q20RestartToBb10() {
++    }
++
++    static boolean isAvailable() {
++        return "ready".equals(SystemProperties.get(PROP_STATE));
++    }
++
++    /**
++     * Asks for the marker and waits for the answer off the main thread; then, on the main
++     * thread, runs {@code reboot} or says why it did not.
++     */
++    static void restart(Context context, Runnable reboot) {
++        final String id = Long.toString(SystemClock.elapsedRealtime());
++        final Handler main = new Handler(Looper.getMainLooper());
++        SystemProperties.set(PROP_REQUEST, id);
++        new Thread(() -> {
++            String answer = null;
++            for (long waited = 0; answer == null && waited < WAIT_MS; waited += STEP_MS) {
++                String result = SystemProperties.get(PROP_RESULT);
++                if (result.startsWith(id + " ")) {
++                    answer = result.substring(id.length() + 1);
++                } else {
++                    SystemClock.sleep(STEP_MS);
++                }
++            }
++            final String outcome = answer == null ? "no answer" : answer;
++            main.post(() -> {
++                if ("ok".equals(outcome)) {
++                    reboot.run();
++                    return;
++                }
++                Log.w(TAG, "the marker for BB10's boot chooser was not written: " + outcome);
++                Toast.makeText(context, context.getString(
++                        com.android.systemui.R.string.q20_restart_bb10_failed, outcome),
++                        Toast.LENGTH_LONG).show();
++            });
++        }, TAG).start();
++    }
++}
