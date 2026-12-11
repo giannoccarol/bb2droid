@@ -11,7 +11,9 @@
 #
 
 # The phone is Wi-Fi only for now. While there is no RIL the telephony packages are left out.
-# Set to true, this switches to common_mini_phone.mk + aosp_base_telephony.mk.
+# Set to true, this switches to common_mini_phone.mk + aosp_base_telephony.mk, and device.mk and
+# BoardConfig.mk add the RIL, its access and policy ("Telephony" in both); the RIL module itself
+# (libril-q20) is not in the tree yet.
 Q20_WITH_TELEPHONY ?= false
 
 ifeq ($(Q20_WITH_TELEPHONY),true)

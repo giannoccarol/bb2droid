@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): labels for telephony only. BoardConfig.mk adds this directory to
+# BOARD_VENDOR_SEPOLICY_DIRS only with Q20_WITH_TELEPHONY=true. The policy of a build without it does not change.
+#
+# Already labelled by other policy (not repeated):
+#   /(vendor|system/vendor)/bin/hw/rild   rild_exec    system/sepolicy vendor/file_contexts
+#   /dev/smd.*                            smd_device   device/qcom/sepolicy-legacy common/file_contexts
+#
+# [Q20_QMUX] The QMUX control channels the kernel adopts (step K1 of docs/hardware/telephony.md). radio_device,
+# which the radio HAL server (rild, hal_server_domain of hal_telephony) may already read and write
+# (system/sepolicy public/hal_telephony.te), rather than smd_device, which covers every shared-memory channel. This
+# expression is more specific than /dev/smd.*, so it wins for these ten nodes only.
+/dev/smdcntl[0-9]                                   u:object_r:radio_device:s0

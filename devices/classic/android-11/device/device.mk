@@ -220,7 +220,8 @@ PRODUCT_COPY_FILES += \
 # Add these only once the hardware works (declared early, apps try to use a feature that is absent):
 #   android.hardware.wifi.direct.xml
 #   android.hardware.usb.host.xml                                       (after OTG is confirmed)
-#   android.hardware.telephony.gsm.xml, android.hardware.location.gps.xml, camera.*, nfc.* (not supported yet)
+#   android.hardware.location.gps.xml, camera.*, nfc.* (not supported yet); android.hardware.telephony.gsm.xml
+#   comes with Q20_WITH_TELEPHONY ("Telephony" below)
 
 # ---------------------------------------------------------------------------
 # Graphics
@@ -585,6 +586,41 @@ ifneq ($(Q20_WITH_TELEPHONY),true)
 PRODUCT_PACKAGES += \
     Dialer
 endif
+endif
+
+# ---------------------------------------------------------------------------
+# Telephony: off (Q20_WITH_TELEPHONY in lineage_classic.mk, which then makes a telephony product
+# with the Dialer, TeleService and rild of telephony_vendor.mk). Prepared for the port of upstream's
+# QMI RIL, steps T3 and T4 of docs/hardware/telephony.md; nothing of it has run on a phone. A build
+# with it on needs the RIL module libril-q20 in Q20_RIL_DIR (default ril/ next to this file), which
+# is not in the tree yet, and stops without it: a module missing from PRODUCT_PACKAGES is otherwise
+# left out without a word (build/make/core/main.mk checks only with PRODUCT_ENFORCE_PACKAGES_EXIST),
+# and rild would then restart over and over on a failed dlopen.
+#   RIL       rild and libril of hardware/ril with the vendor library /vendor/lib/libril-q20.so
+#             (rild.libpath in telephony/telephony.prop). The ported module is named libril-q20,
+#             or that property changes with it
+#   Access    telephony/init.q20.telephony.rc: the QMUX nodes /dev/smdcntl0-9 to the radio user,
+#             only when the command line has androidboot.q20.modem=on; telephony/sepolicy/
+#             (added by BoardConfig.mk)
+#   VINTF     manifest_telephony.xml (IRadio 1.1 slot1), added by BoardConfig.mk
+#   Feature   android.hardware.telephony.gsm.xml
+#   Defaults  mobile data and data roaming off after a fresh installation (system properties:
+#             vendor_init may not write default_prop). Voice and SMS stay off (config_voice_capable,
+#             config_sms_capable in overlay/) until steps T7 and T8
+# ---------------------------------------------------------------------------
+ifeq ($(Q20_WITH_TELEPHONY),true)
+Q20_RIL_DIR ?= $(LOCAL_PATH)/ril
+ifeq ($(wildcard $(Q20_RIL_DIR)/Android.bp $(Q20_RIL_DIR)/Android.mk),)
+$(error Q20: Q20_WITH_TELEPHONY=true needs the RIL module libril-q20 in $(Q20_RIL_DIR) (not ported yet, docs/hardware/telephony.md step T4))
+endif
+PRODUCT_PACKAGES += \
+    libril-q20
+PRODUCT_COPY_FILES += \
+    frameworks/native/data/etc/android.hardware.telephony.gsm.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.telephony.gsm.xml \
+    $(LOCAL_PATH)/telephony/init.q20.telephony.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.q20.telephony.rc
+PRODUCT_SYSTEM_PROPERTIES += \
+    ro.com.android.mobiledata=false \
+    ro.com.android.dataroaming=false
 endif
 
 # ---------------------------------------------------------------------------

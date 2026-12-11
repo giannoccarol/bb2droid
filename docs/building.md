@@ -312,6 +312,7 @@ BB2DROID_ANDROID_DETACH=1 android/build/run.sh \
 |---|---|---|
 | `Q20_WITH_BLUETOOTH` | on | The Bluetooth HAL, libbt and the address script. The radio is off after a fresh installation (`def_bluetooth_on=false`); the user turns it on. `Q20_WITH_BLUETOOTH=false` leaves Bluetooth out and removes the feature (`configs/q20-no-bluetooth.xml`). An image with the HAL needs `q20_bt=on` on the command line; both boot configurations have it and the release assembly checks it |
 | `Q20_FIRMWARE_IN_IMAGE=true` | off | Puts the staged Wi-Fi and Bluetooth files into the vendor image (bring-up without the installer). `install-device-tree.sh` removes a staged copy from the source tree unless it is run with the same switch. `dev` only: the `standard` flavour fixes it to `false`, the build stops on it and `tools/release/assemble.py` refuses a record that has it or lists one of the four files |
+| `Q20_WITH_TELEPHONY=true` | off | Makes a telephony product: TeleService, the Dialer, `rild` with the vendor RIL `libril-q20`, the QMUX device nodes for the radio user (with `androidboot.q20.modem=on` on the command line), the radio HAL in the VINTF manifest, mobile data and roaming off by default. Prepared for the port of upstream's RIL ([docs/hardware/telephony.md](hardware/telephony.md), step T4): the RIL is not in the tree yet and the build stops on the switch until it is |
 | `Q20_WITH_GMS=true` | off | Adds Google apps, if you staged a package ([`android/gapps/README.md`](../android/gapps/README.md)) |
 
 ### Ramdisk

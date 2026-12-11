@@ -128,6 +128,7 @@ sh tools/audio-probe/hosttest/run.sh                # also needs ksh
 sh tools/modem-probe/hosttest/run.sh                # also needs ksh and dash; about two minutes
 sh tools/modem-sim/hosttest/run.sh                  # the ARM build too when local/android-ndk-r23c is there
 sh tools/cal-check/hosttest/run.sh                  # reads a sparse file of about 15 GB
+python3 -I devices/classic/android-11/device/telephony/hosttest/test_telephony.py
 sh tools/charge-probe/hosttest/run.sh               # ksh used when present
 sh tools/gnss-probe/hosttest/run.sh                 # the GNSS reports; about one minute
 python3 artwork/boot-picture/host-draw-test.py

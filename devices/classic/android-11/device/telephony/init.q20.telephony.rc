@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): telephony. Installed as /vendor/etc/init/init.q20.telephony.rc, in the image only with
+# Q20_WITH_TELEPHONY=true ("Telephony" in device.mk). A build without it does not have this file.
+#
+# The radio interface layer is rild and libril of hardware/ril with the vendor library /vendor/lib/libril-q20.so
+# (rild.libpath, set by telephony/telephony.prop). With PRODUCT_SHIPPING_API_LEVEL 19, PRODUCT_COMPATIBLE_PROPERTY
+# is false, so rild reads rild.libpath (not vendor.rild.libpath) and its service is "ril-daemon", from
+# rild.legacy.rc of the rild module. rild runs as user radio.
+#
+# Kernel side (docs/hardware/telephony.md, step K1): the ten QMUX control channels BB10 left open, adopted as
+# /dev/smdcntl0 to /dev/smdcntl9 when the kernel command line switches the modem path on. A boot configuration that
+# does so also carries androidboot.q20.modem=on, and only then are the nodes given to the radio user below. Without
+# it the nodes, if the kernel made any, stay root only. The label (radio_device) comes from
+# telephony/sepolicy/file_contexts when ueventd creates the node.
+#
+# Mobile data: the kernel's rmnet0 (step K2). The RIL brings it up and hands it to the framework (setupDataCall);
+# nothing is needed here.
+
+on post-fs && property:ro.boot.q20.modem=on
+    chown radio radio /dev/smdcntl0
+    chmod 0660 /dev/smdcntl0
+    chown radio radio /dev/smdcntl1
+    chmod 0660 /dev/smdcntl1
+    chown radio radio /dev/smdcntl2
+    chmod 0660 /dev/smdcntl2
+    chown radio radio /dev/smdcntl3
+    chmod 0660 /dev/smdcntl3
+    chown radio radio /dev/smdcntl4
+    chmod 0660 /dev/smdcntl4
+    chown radio radio /dev/smdcntl5
+    chmod 0660 /dev/smdcntl5
+    chown radio radio /dev/smdcntl6
+    chmod 0660 /dev/smdcntl6
+    chown radio radio /dev/smdcntl7
+    chmod 0660 /dev/smdcntl7
+    chown radio radio /dev/smdcntl8
+    chmod 0660 /dev/smdcntl8
+    chown radio radio /dev/smdcntl9
+    chmod 0660 /dev/smdcntl9

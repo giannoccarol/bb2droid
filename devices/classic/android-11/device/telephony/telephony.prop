@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): telephony properties (/vendor/build.prop). BoardConfig.mk adds this file to
+# TARGET_VENDOR_PROP only with Q20_WITH_TELEPHONY=true. Properties placed here must have a context vendor_init may
+# write (telephony/sepolicy). The defaults that protect the user (mobile data and data roaming off) are system
+# properties of default_prop, which vendor_init may not write: they are in device.mk ("Telephony").
+
+# The vendor library rild loads (hardware/ril rild.c, LIB_PATH_PROPERTY without PRODUCT_COMPATIBLE_PROPERTY). The
+# RIL module installs itself under this name. rild loads it on every boot of a telephony image, also when the boot
+# configuration leaves the modem path off: the RIL must then still register the radio HAL and report the radio as
+# unavailable, because the phone process waits for IRadio/slot1 (declared in manifest_telephony.xml) without a
+# time limit. Context vendor_rild_libpath_prop (telephony/sepolicy/property_contexts).
+rild.libpath=/vendor/lib/libril-q20.so
+
+# This image has telephony. For the release assembly, as ro.vendor.q20.bluetooth=1 is for Bluetooth (not checked
+# there yet: telephony stays out of releases until step T9 of the plan). Context vendor_default_prop.
+ro.vendor.q20.telephony=1

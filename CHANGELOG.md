@@ -22,6 +22,11 @@ are in UTC.
   (calibration, per-phone data, BB10's OS and the modem firmware) taken twice within one Linux
   run and compared on the phone, read-only, printing `same` or the names of the changed areas and
   never a hash. Not yet run on a phone.
+- Fork: the Android 11 tree's telephony switch (`Q20_WITH_TELEPHONY`, off) is wired for the port of
+  upstream's QMI RIL: the RIL module `libril-q20` and its library path, the QMUX device nodes for
+  the radio user only with `androidboot.q20.modem=on`, their SELinux label, the radio HAL in the
+  VINTF manifest without the OEM hook, mobile data and roaming off by default. A build with the
+  switch stops until the RIL is ported. Images without it do not change.
 - Fork: a `standard` release can be signed with the public AOSP test keys when it says so, by the
   maintainer's decision of 2026-12-10 for the project's public releases. It takes two requests:
   `BB2DROID_TEST_KEYS=1` for the Android build (no key folder with it; the images then say

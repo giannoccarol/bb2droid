@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): telephony properties. Added only with Q20_WITH_TELEPHONY=true.
+#
+# rild reads rild.libpath and rild.libargs (hardware/ril rild.c without PRODUCT_COMPATIBLE_PROPERTY). They get the
+# type the legacy qcom policy gives vendor.rild.libpath (device/qcom/sepolicy-legacy common/property_contexts), so
+# that vendor_init may set them from /vendor/build.prop (q20_telephony.te).
+rild.libpath        u:object_r:vendor_rild_libpath_prop:s0
+rild.libargs        u:object_r:vendor_rild_libpath_prop:s0

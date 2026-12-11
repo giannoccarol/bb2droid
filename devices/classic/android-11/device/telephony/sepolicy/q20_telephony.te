@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): policy for telephony only. BoardConfig.mk adds it only with Q20_WITH_TELEPHONY=true.
+# The phone runs permissive for now. This file lists, ahead of time, the allow rules an enforcing policy will need
+# (not yet confirmed against avc denials on the phone, and to be completed when the RIL is ported).
+
+# --- rild (ril-daemon, hal_server_domain of hal_telephony) -------------------------------------------
+# Already allowed: radio_device rw (the QMUX nodes), net_admin and net_raw, netlink route sockets, wake locks, the
+# radio properties (system/sepolicy public/hal_telephony.te); binder and the legacy qcom rules (device/qcom/
+# sepolicy-legacy common/rild.te, legacy-common/rild.te).
+# Missing: the library path property (telephony/sepolicy/property_contexts).
+get_prop(rild, vendor_rild_libpath_prop)
+
+# --- init (vendor_init) ----------------------------------------------------------------------------
+# rild.libpath from /vendor/build.prop (telephony/telephony.prop), and the chown/chmod of the QMUX nodes in
+# init.q20.telephony.rc. For character devices nothing but kmsg is allowed to vendor_init (public/vendor_init.te).
+set_prop(vendor_init, vendor_rild_libpath_prop)
+allow vendor_init radio_device:chr_file { getattr setattr };

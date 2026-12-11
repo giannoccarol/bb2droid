@@ -190,11 +190,89 @@ it is shared.
 
 ### What this plan needs decided
 
-- Who asks upstream for the modem series and the RIL (a comment on #42), or how long to wait for
-  them before the transport is written here.
-- That the test phone has a SIM, and whether its plan may be used for data (T5) and for one SMS
-  and one call (T7, T8).
+- Upstream's answer: on 2026-12-11 the maintainer asked on
+  [#42](https://github.com/meowingwhitey/bb2droid/issues/42) whether the modem patches and the RIL
+  will be pushed. Until then nothing of theirs is rebuilt here.
+- A SIM: there is none for now (2026-12-11); the tests that need one are planned in ["Tests with a
+  SIM"](#tests-with-a-sim-t5-t7-t8). Whether its plan may be used for data, an SMS and a call is
+  asked again when one goes in.
 - Approval for T2, and later for each of T5 to T8, before it runs.
+
+### Without a SIM card
+
+The test phone has no SIM card for now (decided on 2026-12-11). What each early step still says
+without one:
+
+| Read | Meaningful without a SIM? |
+|---|---|
+| Check C (T1) | Fully: it needs no modem at all |
+| `qmi-query channels` (T1) | Yes for the channel states (opened, indexes in range) and for full FIFOs. A count of bytes waiting that does not grow is no sign of a dead modem: without a SIM the modem has little to tell QNX's vanished clients |
+| `modem-probe` after the handoff (T1) | Yes for `CRASHED` and `STOPPED`, which it detects from shared memory. A live modem without a SIM may look `ALIVE-IDLE` or `SILENT`: on BB10 no watched value moved in 36 minutes |
+| `modem-probe` on BB10 with airplane mode on and off (T1) | Yes: switching the radio makes BB10 talk to the modem, so the inventory still shows which channels BB10 uses for control |
+| `bb10-sim-status.sh` (T1) | For the modem and restart state only; the SIM and network objects say "absent" |
+| `qmi-query query version` (T2) | Yes, and it is the main answer of T2: the modem serves a new QMI client on this fork's phone after the handoff, and lists its services and versions |
+| `opmode`, `caps` (T2) | Yes: operating mode and capabilities do not depend on a SIM |
+| `card` (T2) | Yes: the UIM service answers that the card is absent |
+| `serving`, `signal` (T2) | They show whether the NAS service answers. Without a SIM the modem may still camp on a cell in limited service and report its network: the MCC and MNC in the output must then not be passed on |
+
+T2 still writes to a channel and still needs the maintainer's approval. Steps T5 to T8 need a SIM.
+
+### Prepared in this fork for the port (T4)
+
+Upstream's code is not published yet (the question was asked on
+[#42](https://github.com/meowingwhitey/bb2droid/issues/42) on 2026-12-11). Without rebuilding
+it, the Android 11 tree has the wiring the port plugs into, all behind `Q20_WITH_TELEPHONY`,
+which stays off; a build without it does not change:
+
+| Piece | Where | What it does |
+|---|---|---|
+| Product | `lineage_classic.mk` | With the switch: `common_mini_phone.mk` and `aosp_base_telephony.mk` (TeleService, the Dialer, `rild` of `telephony_vendor.mk`, LineageOS's `apns-conf.xml`) |
+| RIL | `device.mk` ("Telephony") | Adds the module `libril-q20` and stops the build when `Q20_RIL_DIR` (default `ril/` in the device tree) holds no `Android.bp` or `Android.mk`: Android 11 leaves a missing package out without a word |
+| Library path | `telephony/telephony.prop` | `rild.libpath=/vendor/lib/libril-q20.so` (this tree has `PRODUCT_COMPATIBLE_PROPERTY` false, so `rild` reads `rild.libpath` and runs as the `ril-daemon` service of `rild.legacy.rc`), `ro.vendor.q20.telephony=1` |
+| Device nodes | `telephony/init.q20.telephony.rc` | `/dev/smdcntl0` to `9` to user and group radio, mode 0660, only when the command line has `androidboot.q20.modem=on` |
+| Policy | `telephony/sepolicy/` | The ten nodes labelled `radio_device` (which `rild` may already use), the library path property, `vendor_init`'s chown |
+| VINTF | `manifest_telephony.xml` | `android.hardware.radio` 1.1 `IRadio/slot1`, what `libril` serves; no `ISap`, and no `IOemHook` (`DISABLE_RILD_OEM_HOOK` in `BoardConfig.mk`) |
+| Feature | `device.mk` | `android.hardware.telephony.gsm.xml` |
+| Defaults | `device.mk` | Mobile data and data roaming off after a fresh installation; `config_voice_capable` and `config_sms_capable` stay false (data only) |
+
+Host test: `devices/classic/android-11/device/telephony/hosttest/test_telephony.py`. Not built:
+the Android build needs the RIL, and a build of the tree as it is would only show the switch
+off.
+
+What the port has to check in upstream's code before T4 is merged:
+
+- **The RIL registers `IRadio/slot1` on every boot of a telephony image**, also when the boot
+  configuration leaves the modem path off, and then reports the radio as unavailable. Android 11's
+  phone process waits for a declared `IRadio` without a time limit (`RIL.java`,
+  `getRadioProxy`), and `rild` loads the library on every boot.
+- **Its module is `libril-q20`** (or `rild.libpath` and the test change with it), it lives in
+  `Q20_RIL_DIR`, and it needs nothing outside AOSP and the tree (no blob: rule 13 then does not
+  apply).
+- **Nothing it sends persists in the modem.** Requests Android makes at every boot must be
+  answered by the RIL without reaching the modem when the QMI message behind them persists:
+  `setPreferredNetworkType` (NAS system selection preference), `setInitialAttachApn` and APN
+  profile changes (WDS profiles), `setCdmaSubscriptionSource`, call waiting and forwarding,
+  facility locks (SIM PIN) and the SMS routes and storage settings (WMS). The kernel's allow-list
+  (K1) refuses them as a second line.
+- **The kernel boot words** that switch K1 and K2 on (upstream names `q20_modem=` and
+  `q20_modem_allow=`), so that a boot configuration can add them with `androidboot.q20.modem=on`.
+- **Its logs** print no identifier of the plan's list.
+
+### Tests with a SIM (T5, T7, T8)
+
+For when a SIM goes in. Each run starts on BB10 with part B of T1 (the SIM present and ready,
+registered, BB10's data connected for T5) and check C's `save` right after the handoff, and ends
+with check C's `compare` before going back to BB10; `changed` stops all modem work. Each run is
+read for the plan's identifiers before anything is passed on: Android's Settings, `dumpsys
+telephony.registry` and the radio log show the operator, the number and the cell, so the report
+holds state words and counts only.
+
+| Test | Steps | Pass | Stop |
+|---|---|---|---|
+| T5 data | Dev image with telephony and the modem words; signal bars in the status bar; switch mobile data on (it is off after installation); `ping -c 20` to a fixed public address, a name lookup, one HTTPS page; one download of about 10 MB; data off, then on; screen off for 10 minutes, then the same ping; 30 minutes with data on | Bars shown; data connected and the mobile network validated; no ping lost; the page loads; after off and on the network comes back within a minute; after standby the ping works; check C `same` | The modem goes into reset (the kernel log of K2, or the radio unavailable); a message refused by the allow-list that data needs; check C `changed`. Data volume per run under about 50 MB, on the SIM's plan |
+| T7 SMS, receive | Someone sends one short message without personal content to the phone | It shows in the messaging app; nothing is stored in the modem or on the SIM (the RIL's route setting, checked in its code) | The message stays in the modem or on the SIM; check C `changed` |
+| T7 SMS, send | One message to a number the owner of the SIM chooses, with approval for that message | Delivered (the recipient confirms) | Any failure: report the RIL's error word only |
+| T8 calls | With the earpiece path of #40 and the SAR back-off driven from the proximity sensor: one call to and one from a number the owner chooses, with approval for each; audio both ways on the earpiece and on the speaker; the screen goes off at the ear; hang up from each side | Both calls connect, audio both ways, the screen and the SAR state follow the proximity sensor | No audio, a call that does not end, the SAR state not set. Never an emergency number |
 
 ## The questions
 

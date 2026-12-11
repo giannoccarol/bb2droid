@@ -205,6 +205,11 @@ ifeq ($(Q20_WITH_SENSORS),true)
 DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/manifest_sensors.xml
 TARGET_VENDOR_PROP += $(DEVICE_PATH)/sensors.prop
 endif
+# Telephony is off (the same default as lineage_classic.mk); see "Telephony" below.
+Q20_WITH_TELEPHONY ?= false
+ifeq ($(Q20_WITH_TELEPHONY),true)
+DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/manifest_telephony.xml
+endif
 # The torch-only camera HAL (Q20_CAMERA_HAL in device.mk, "Camera"; the same default, torch for both
 # flavours): the camera provider's fragment (ICameraProvider 2.4 legacy/0), ro.hardware.camera=q20
 # (camera/camera.prop → /vendor/build.prop) and the policy of camera/sepolicy/ (the "SELinux"
@@ -347,6 +352,20 @@ BOARD_CUSTOM_BT_CONFIG := $(DEVICE_PATH)/bluetooth/vnd_classic.txt
 ifeq ($(Q20_WITH_BLUETOOTH),true)
 BOARD_VENDOR_SEPOLICY_DIRS += $(DEVICE_PATH)/bluetooth/sepolicy
 TARGET_VENDOR_PROP += $(DEVICE_PATH)/bluetooth/bluetooth.prop
+endif
+
+# ---------------------------------------------------------------------------
+# Telephony (Q20_WITH_TELEPHONY, off; device.mk "Telephony" says what it needs)
+# ---------------------------------------------------------------------------
+# Added only with telephony (with it off the policy and properties of the build do not change):
+#   telephony/sepolicy/        the label of the QMUX nodes, the rild library property, vendor_init's chown
+#   telephony/telephony.prop   rild.libpath, ro.vendor.q20.telephony=1 (/vendor/build.prop)
+# DISABLE_RILD_OEM_HOOK builds libril without the IOemHook service (raw OEM requests to the RIL): it is not in
+# manifest_telephony.xml and nothing of the RIL's should be reachable that way.
+ifeq ($(Q20_WITH_TELEPHONY),true)
+BOARD_VENDOR_SEPOLICY_DIRS += $(DEVICE_PATH)/telephony/sepolicy
+TARGET_VENDOR_PROP += $(DEVICE_PATH)/telephony/telephony.prop
+DISABLE_RILD_OEM_HOOK := true
 endif
 
 # ---------------------------------------------------------------------------
