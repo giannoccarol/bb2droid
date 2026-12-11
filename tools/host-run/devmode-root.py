@@ -50,8 +50,10 @@ def main():
 
     def feed():
         try:
-            # In a subshell, so that an `exit` in the command does not skip the status line.
-            process.stdin.write(('( %s ); echo "BB2DROID-ROOT-EXIT $?"\n' % sys.argv[1]).encode())
+            # In a subshell, so that an `exit` in the command does not skip the status line. The `exit` at the end
+            # is the root shell's own: input that the command left unread (it failed before reading its data) must
+            # not be taken for commands.
+            process.stdin.write(('( %s ); echo "BB2DROID-ROOT-EXIT $?"; exit\n' % sys.argv[1]).encode())
             process.stdin.flush()
             while not os.isatty(0):
                 block = os.read(0, 1 << 16)

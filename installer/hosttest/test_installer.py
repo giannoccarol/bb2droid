@@ -30,7 +30,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, INSTALLER)
 import fakephone  # noqa: E402
 import make_fixture_release  # noqa: E402
-from lib import b2dlog, emmc as emmclib, profile, release as releaselib, sdcard_import  # noqa: E402
+from lib import b2dlog, emmc as emmclib, profile, release as releaselib, sdcard_import, transport  # noqa: E402
 
 MIB = 1 << 20
 SHELL = os.environ.get('B2D_FAKE_SH') or shutil.which('ksh') or 'ksh'
@@ -391,7 +391,9 @@ class SecondRun(Case):
 # ssh as the Development Mode way in looks to the installer: checks the login and the helper, takes the command from
 # the first line of standard input as the helper's root shell does (one byte at a time, so the rest stays for the
 # command), runs it on the fake phone, and prints the status line the installer asked for. Its own exit status is
-# always 0: whether the real helper passes its shell's status on is not known.
+# always 0: whether the real helper passes its shell's status on is not known. The line must end with `exit`, and
+# the fake leaves there as the root shell does: a line without it is refused, because a real root shell would
+# read on and take what the command left unread for commands.
 HELPER_SSH = """#!%s
 import os, subprocess, sys
 if sys.argv[-2:] != ['devuser@127.0.0.1', '/base/bin/__root']:
@@ -402,7 +404,7 @@ while True:
     if not byte or byte == b'\\n':
         break
     line += byte
-tail = b'; echo "BB2DROID-ROOT-EXIT $?"'
+tail = b'; echo "BB2DROID-ROOT-EXIT $?"; exit'
 if not line.endswith(tail):
     sys.exit(98)
 done = subprocess.run([%r, line[:-len(tail)].decode()])
@@ -465,11 +467,39 @@ class RootHelper(Case):
         # What the way in relies on, shown for the shell the tests use; on a phone it is still to be seen.
         target = os.path.join(W['work'], 'bytewise-%d' % os.getpid())
         data = bytes(range(256)) * 64
-        done = subprocess.run([SHELL], input=('cat > %s; echo "BB2DROID-ROOT-EXIT $?"\n' % target).encode() + data,
-                              stdout=subprocess.PIPE, check=True)
+        _argv, head = transport.Phone(['ssh'], None, INSTALLER, helper='/base/bin/__root')._remote('cat > %s' % target)
+        self.assertEqual(head, ('cat > %s; echo "BB2DROID-ROOT-EXIT $?"; exit\n' % target).encode())
+        done = subprocess.run([SHELL], input=head + data, stdout=subprocess.PIPE, check=True)
         self.assertEqual(done.stdout, b'BB2DROID-ROOT-EXIT 0\n')
         with open(target, 'rb') as written:
             self.assertEqual(written.read(), data)
+        os.remove(target)
+
+    def test_data_the_command_left_unread_is_not_run(self):
+        # A command that fails before it has read its data leaves the data on standard input. The root shell must
+        # not read on and take it for commands: the line the installer sends ends with `exit`. Shown with the
+        # shell the tests use and data that is a command, one that would make a file.
+        phone = transport.Phone(['ssh'], None, INSTALLER, helper='/base/bin/__root')
+        target = os.path.join(W['work'], 'left-unread-%d' % os.getpid())
+        data = ('\n: > %s\n' % target).encode()
+        for command, want in (('false', 1), ('sh -c "exit 3"', 3),
+                              ('cat > %s/no-such-folder/file' % W['work'], None)):
+            with self.subTest(command=command):
+                argv, head = phone._remote(command)
+                self.assertEqual(argv, ['ssh', '/base/bin/__root'])
+                done = subprocess.run([SHELL], input=head + data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                status, output = phone._status(done.returncode, done.stdout)
+                self.assertEqual(output, b'')
+                self.assertNotIn(status, (0, 255))
+                if want is not None:
+                    self.assertEqual(status, want)
+                self.assertFalse(os.path.exists(target), 'the shell ran what the command left unread')
+        # The same line without its last word: this shell does run the data. That is what the word prevents.
+        tail = b'; exit\n'
+        self.assertTrue(head.endswith(tail))
+        subprocess.run([SHELL], input=head[:-len(tail)] + b'\n' + data, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL)
+        self.assertTrue(os.path.exists(target), 'without exit the shell was expected to read on')
         os.remove(target)
 
 

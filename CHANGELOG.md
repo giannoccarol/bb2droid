@@ -409,6 +409,14 @@ are in UTC.
 
 ### Fixed
 
+- Fork: through Development Mode and a root helper, a command that failed before it had read its
+  data left the data to the helper's root shell, which would read on and take it for commands: up
+  to 64 MiB of an image after a refused `emmc.sh put`, an uploaded file whose target could not be
+  made, the rest of a script. The line the installer sends now ends with `exit`
+  (`installer/lib/transport.py`), and so does the line of `tools/host-run/devmode-root.py`. Root
+  SSH was not affected: there the unread data goes with the connection. Found by reading the code;
+  no run on a phone showed it. The installer's host test shows it with a real shell, with the word
+  and without it. Not run on a phone.
 - Fork, kernel 0152: the charge supervisor rests after an end of charge. On the phone on
   2026-12-11 (test kernel, battery full, USB connected the whole time) that gave 1 start and 1 end
   of charge in 1919 s, `rest_starts 0`, resting for 1878 s with the cell at 4286 mV, above VBATDET;

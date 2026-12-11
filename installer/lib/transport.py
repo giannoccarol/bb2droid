@@ -19,7 +19,10 @@ Two ways into the root shell, chosen in the configuration file:
     POSIX shell reading commands from a pipe reads them one byte at a time, so the command
     finds the rest of standard input untouched. The line ends by printing the command's exit
     status, which is taken out of the output again: whether the helper passes the status of its
-    shell on is not known.
+    shell on is not known. Its last word is `exit`: a command that fails before it has read its
+    data (a script that refuses its arguments, a redirection into a folder that is not there)
+    leaves that data on standard input, and a root shell that went on reading would take it,
+    a piece of an image or the rest of a script, for commands.
 
 BB2DROID_SSH replaces all of that: when it is set, its value is a program that is called with
 one argument, a command for the phone's root shell, and passes standard input and output
@@ -56,6 +59,9 @@ STAGE = '/var/addons/bb2droid/stage'
 # No console window for every ssh started by the desktop installer on Windows (CREATE_NO_WINDOW).
 _QUIET = {'creationflags': 0x08000000} if os.name == 'nt' else {}
 _EXIT = re.compile(rb'BB2DROID-ROOT-EXIT ([0-9]{1,3})\r?\n?\Z')
+# What follows a command on its line for the root helper's shell: the status line, then the end of that shell,
+# so that it reads nothing more from standard input.
+HELPER_TAIL = '; echo "BB2DROID-ROOT-EXIT $?"; exit'
 
 
 def read_config(folder):
@@ -193,7 +199,7 @@ class Phone:
             return self.argv + [command], b''
         if '\n' in command:
             raise ValueError('a command for the root helper is one line')
-        return self.argv + [self.helper], ('%s; echo "BB2DROID-ROOT-EXIT $?"\n' % command).encode()
+        return self.argv + [self.helper], (command + HELPER_TAIL + '\n').encode()
 
     def _status(self, status, output):
         """The command's exit status and output: through the helper, the status is the last line of the output."""
