@@ -433,6 +433,15 @@ emmc-drop)
 	sync
 	rec "emmc-drop result=ok"
 	;;
+armed-state)
+	# read only: what the chooser's settings say, for a run that goes on after an interrupted one
+	STEP=armed
+	case $(kv "$S/settings" armed) in
+	1) rec "armed result=ok state=set" ;;
+	0) rec "armed result=ok state=unset" ;;
+	*) rec "armed result=ok state=none" ;;
+	esac
+	;;
 storage-state)
 	STEP=storage
 	st_v=$(kv "$S/settings" storage)

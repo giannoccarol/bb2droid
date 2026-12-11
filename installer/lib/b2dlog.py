@@ -139,7 +139,7 @@ STEPS = {
     'firmware': _COMMON + ('name', 'sha256', 'size'),
     'sticky': _COMMON + ('state', 'action'),
     'app': _COMMON + ('state',),
-    'disarm': _COMMON, 'app-check': _COMMON, 'app-record': _COMMON, 'card-state': _COMMON,
+    'disarm': _COMMON, 'armed': _COMMON + ('state',), 'armed-state': _COMMON, 'app-check': _COMMON, 'app-record': _COMMON, 'card-state': _COMMON,
     'sticky-check': _COMMON,
     'card-manifest': ('state', 'mbr', 'system', 'vendor', 'cert'),
     'card-begin': _COMMON, 'card-done': _COMMON,

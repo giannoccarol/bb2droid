@@ -2724,6 +2724,49 @@ class Emmc(Case):
         self.assertEqual(status, 0, output)
         self.assertInstalled(phone, userdata=1 << 30)
 
+    def arm(self, phone):
+        """The settings as `boot-chooser.sh set armed 1` leaves them."""
+        path = ADDON + '/state/settings'
+        lines = [line for line in phone.read(path).decode().split('\n') if line and not line.startswith('armed=')]
+        phone.write(path, ('\n'.join(lines + ['armed=1']) + '\n').encode(), os.stat(phone.path(path)).st_mode & 0o777)
+
+    def test_a_run_that_goes_on_after_an_interrupted_one_disarms_too(self):
+        """An interrupted update leaves the manifest state `installing`. The run that goes on from there places a
+        boot bundle that has not run on this phone (here the new map of a growth), so the chooser goes back to
+        rehearsal mode as after any update, also when it was armed. Before, such a run left it armed (a phone on
+        2026-12-11: a start meant as a rehearsal was the handoff)."""
+        phone = self.emmc_phone()
+        status, output = self.emmc_install(phone, '--userdata-gib', '1')
+        self.assertEqual(status, 0, output)
+        self.assertIn('A new installation is in rehearsal mode (armed=0)', output)
+        self.arm(phone)
+        phone.fail(r'emmc\.sh grow userdata', 1, 'before')
+        self.assertEqual(self.emmc_install(phone, '--userdata-gib', '2')[0], 4)
+        self.assertIn(b'\narmed=1\n', phone.read(ADDON + '/state/settings'), 'nothing was placed yet')
+        phone.no_fail()
+        status, output = self.emmc_install(phone, '--userdata-gib', '2')
+        self.assertEqual(status, 0, output)
+        for line in ('bundle    done', 'back to rehearsal mode (armed=0)', 'In rehearsal mode (armed=0) the first start'):
+            self.assertIn(line, output)
+        self.assertNotIn('A new installation is in rehearsal mode', output)
+        settings = phone.read(ADDON + '/state/settings')
+        self.assertIn(b'\narmed=0\n', settings)
+        self.assertNotIn(b'armed=1', settings)
+        self.assertInstalled(phone, userdata=2 << 30)
+
+    def test_the_last_lines_say_rehearsal_mode_only_when_it_is_so(self):
+        """A run that places nothing leaves the chooser's armed setting alone, and its last lines say that and not
+        that the installation is in rehearsal mode."""
+        phone = self.emmc_phone()
+        self.assertEqual(self.emmc_install(phone, '--userdata-gib', '1')[0], 0)
+        self.arm(phone)
+        status, output = self.emmc_install(phone)
+        self.assertEqual(status, 0, output)
+        self.assertIn('Nothing to do', output)
+        self.assertIn('This run left the chooser\'s armed setting as it was', output)
+        self.assertNotIn('rehearsal mode (armed=0)', output)
+        self.assertIn(b'\narmed=1\n', phone.read(ADDON + '/state/settings'))
+
     def test_the_fence_size_is_the_kernel_s(self):
         """emmc.FENCE_ENTRIES, what the installer assumes when a release does not say, is the table of patch 0081,
         the first and smallest of the series: no kernel of the series (Q20_EMMC_MAX_EXTENTS of every patch that sets

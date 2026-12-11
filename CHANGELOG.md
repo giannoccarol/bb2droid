@@ -409,6 +409,14 @@ are in UTC.
 
 ### Fixed
 
+- Fork: a run of the installer that goes on after an interrupted one puts the chooser back to
+  rehearsal mode when it places tools or a boot bundle, as an update does. Such a run finds the
+  manifest state `installing`, did not count as an update, and left an armed chooser armed with a
+  boot bundle that had not run on the phone (a phone on 2026-12-11, after a growth of the user
+  data whose first run lost its connection: a start meant as a rehearsal was the handoff). The
+  last lines of `install` now say rehearsal mode only for a first installation or when this run
+  made it so, and otherwise that the armed setting was left as it was; before, they said
+  `armed=0` after every run.
 - Fork: a grown user data stayed at its old size on the phone. `q20-boot.sh data-grow` checked the
   file system and then `resize2fs` refused it with "Please run 'e2fsck -f' first" (a phone on
   2026-12-11, userdata grown from 6 to 8 GiB: the file system stayed at 1572864 blocks, was

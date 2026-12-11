@@ -94,6 +94,8 @@ _RADIO_STATES = {'missing': 'is not on the phone',
 HOOK = ('phone/common.sh', '../bb10/autostart-hook/device-hook.sh')
 DEVICE_INSTALL = '../bb10/boot-chooser/device-install.sh'
 DEV_PHRASE = 'open to anyone with a cable'
+DISARMED = ('The tools or the boot bundle changed, so the chooser is back to rehearsal mode (armed=0). '
+            'Rehearse once from the app, then arm it again.')
 LOCK_LEFT = 'The lock on the phone could not be released; the next run needs --break-lock.'
 DATA_NOTE = ('Note: user data from a build with a different set of system apps (for example one that had Google '
              'apps) may keep Android from starting; --wipe-android-data erases only the Android user data.')
@@ -254,6 +256,11 @@ class Installer:
         ui.say('Looking at the phone (read-only) ...')
         self.answers = probe(self.phone, 'install', self.options)
         self.update = self.answers['probe-addon']['mstate'] == 'installed'
+        # A run that goes on after an interrupted one finds the state `installing`, whether the interrupted run
+        # was a first installation or an update. What it places has not run on this phone either, and after an
+        # interrupted update the chooser may still be armed from the installation before: was_armed() asks.
+        self.resumed = self.answers['probe-addon']['mstate'] == 'installing'
+        self._armed = None
         others = self.answers.get('probe-others', {}).get('count', '0')
         if others != '0':
             ui.say('Note: %s other add-on(s) in /var/addons also run as root at every boot. They are not touched.'
@@ -315,11 +322,10 @@ class Installer:
                                              'with --show-phone-output to see what the phone-side script said.')
         phone.must(STEP, 'done-files', *self.pairs())
         phone.must(STEP, 'marker-key')
-        if self.update:
+        if self.update or (self.resumed and self.was_armed()):
             # New tools or a new bundle have never run on this phone: the next start is a rehearsal again.
             phone.must(STEP, 'disarm')
-            self.notes.append('The tools or the boot bundle changed, so the chooser is back to rehearsal mode '
-                              '(armed=0). Rehearse once from the app, then arm it again.')
+            self.notes.append(DISARMED)
         self.outcome('tools', 'done')
 
     # ---- the GPU driver (fork) ----
@@ -855,12 +861,10 @@ class Installer:
                                              'with --show-phone-output to see what the phone-side script said.')
         phone.must(STEP, 'done-files', *pairs)
         phone.must(STEP, 'storage', 'emmc')
-        if self.update:
+        if self.update or (self.resumed and self.was_armed()):
             phone.must(STEP, 'disarm')
-            note = ('The tools or the boot bundle changed, so the chooser is back to rehearsal mode (armed=0). '
-                    'Rehearse once from the app, then arm it again.')
-            if note not in self.notes:
-                self.notes.append(note)
+            if DISARMED not in self.notes:
+                self.notes.append(DISARMED)
         self.outcome('bundle', 'done')
 
     # ---- app ----
@@ -979,7 +983,27 @@ class Installer:
                           'run on a phone. Leave automatic start of Android off (the default).')
         self.outcome('hook', 'done')
 
+    def was_armed(self):
+        """Whether the chooser's settings said armed=1 when this run first asked. A first installation that was
+        interrupted has armed=0 (or no settings yet) and is left exactly as an uninterrupted one leaves it."""
+        if self._armed is None:
+            fields = self.phone.must(STEP, 'armed-state').first('armed') or {}
+            self._armed = fields.get('state') == 'set'
+        return self._armed
+
     # ---- end ----
+    def armed_text(self):
+        """What the last lines say about rehearsal mode: only what this run knows. A first installation starts with
+        armed=0, and so does a run that placed tools or a boot bundle; any other run left the setting alone."""
+        rehearsal = ('the first start does everything except the handoff and undoes it. When the rehearsal passed, '
+                     'arm it as root on the phone:')
+        if not self.update and not self.resumed:
+            return 'A new installation is in rehearsal mode (armed=0): ' + rehearsal
+        if DISARMED in self.notes or (self.resumed and self._armed is False):
+            return 'In rehearsal mode (armed=0) ' + rehearsal
+        return ('This run left the chooser\'s armed setting as it was (boot-chooser.sh status shows it): with armed=1 '
+                'a start is the handoff, with armed=0 a rehearsal. To arm it, as root on the phone:')
+
     def report(self):
         ui = self.ui
         ui.say('')
@@ -1010,13 +1034,10 @@ class Installer:
             ui.say('- The Boot Chooser app was left out. At every start of BB10 the chooser asks with its own dialog '
                    '(boot_dialog=1 in its settings); from a root shell on the phone Android is started with:')
             ui.say('    sh /var/addons/bb2droid/data/boot-chooser.sh go')
-            ui.say('- A new installation is in rehearsal mode (armed=0): the first start does everything except the '
-                   'handoff and undoes it. When the rehearsal passed, arm it as root on the phone:')
+            ui.say('- ' + self.armed_text())
         else:
-            ui.say('- Start Android from the Boot Chooser app on the BB10 home screen%s. A new installation is in '
-                   'rehearsal mode (armed=0): the first start does everything except the handoff and undoes it. '
-                   'When the rehearsal passed, arm it as root on the phone:'
-                   % (' (its service is running)' if chooser.get('serve') == 'running' else ''))
+            ui.say('- Start Android from the Boot Chooser app on the BB10 home screen%s. %s'
+                   % (' (its service is running)' if chooser.get('serve') == 'running' else '', self.armed_text()))
         ui.say('    sh /var/addons/bb2droid/data/boot-chooser.sh set armed 1')
         ui.say('- To keep the phone on BB10: sh /var/addons/bb2droid/data/boot-chooser.sh disable')
         ui.say('- To remove everything: bb2droid uninstall')

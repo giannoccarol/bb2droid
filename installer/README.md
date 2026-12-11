@@ -176,7 +176,11 @@ GiB makes it bigger in place, and keeps Android's files:
   the check wants a person, nothing is grown).
 
 A smaller N is refused. An interrupted run continues where it stopped when it is run again with
-the same N. Run again without `--userdata-gib` it keeps the size the file has: if the growth had not
+the same N, and the run that goes on also puts the chooser back to rehearsal mode when it places the
+new boot bundle. BB10 may not answer for minutes while it makes the file bigger (about 3.5 minutes
+for 2 GiB on a phone on 2026-12-11), long enough for the installer's connection to end; the growth
+itself still finishes on the phone, and the next run, with `--break-lock`, does the rest.
+Run again without `--userdata-gib` it keeps the size the file has: if the growth had not
 started, the installation stays as it was. Between the growth and the new boot bundle the chooser
 refuses to start Android (the map no longer matches), so a growth is finished by running the
 installer again.
