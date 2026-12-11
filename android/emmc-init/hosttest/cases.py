@@ -8,6 +8,7 @@ import zlib
 
 USER0, USER0_SIZE, MIB = 2883584, 27893760, 2048          # sectors
 FIRMWARE = 3145728
+MARKER = 1048576
 
 
 def build(files, extents, crc=None, first='BB2DROID-EMMC-MAP 1', device=(USER0, USER0_SIZE), pad=0):
@@ -26,6 +27,13 @@ BASE_EXT = [('system.img', 0, at, 600 * MIB), ('system.img', 600 * MIB, at + 700
             ('vendor.img', 0, at + 1400 * MIB, VEN), ('userdata.img', 0, at + 1600 * MIB, DATA)]
 FW_FILE = [('firmware.img', FIRMWARE)]
 FW_EXT = [('firmware.img', 0, at + 2200 * MIB, FIRMWARE // 512)]
+# the boot chooser's marker file, written by Android: in two extents here, so that both must reach the fence
+MK_FILE = [('marker.img', MARKER)]
+MK_EXT = [('marker.img', 0, at + 2300 * MIB, 1024), ('marker.img', 1024, at + 2400 * MIB, MARKER // 512 - 1024)]
+ALL_FILES, ALL_EXT = BASE_FILES + FW_FILE + MK_FILE, BASE_EXT + FW_EXT + MK_EXT
+# what fence() writes for ALL_EXT: the extents of userdata and of marker, nothing else, then the seal
+FENCE_ALL = ''.join('allow %d %d\n' % (e[2], e[3]) for e in ALL_EXT
+                    if e[0] in ('userdata.img', 'marker.img')) + 'seal\n'
 
 CASES = [
     ('three files', build(BASE_FILES, BASE_EXT), 0, ['map ok: 4 extents', 'firmware 0 bytes']),
@@ -50,6 +58,29 @@ CASES = [
     ('an unknown file', build(BASE_FILES + [('other.img', 512)], BASE_EXT), -1, ['file line refused']),
     ('a line after the crc32 line', build(BASE_FILES, BASE_EXT) + b'extent x 0 0 1\n', -1,
      ['a line after the crc32 line']),
+    ('with the firmware area and the marker file', build(ALL_FILES, ALL_EXT), 0,
+     ['map ok: 7 extents', 'marker %d bytes' % MARKER, 'marker=%d' % MARKER]),
+    ('the marker file without the firmware area', build(BASE_FILES + MK_FILE, BASE_EXT + MK_EXT), 0,
+     ['map ok: 6 extents', 'firmware 0 bytes, marker %d bytes' % MARKER]),
+    ('a marker file of another size', build(BASE_FILES + [('marker.img', MARKER * 2)],
+                                            BASE_EXT + [('marker.img', 0, at + 2300 * MIB, MARKER // 256)]),
+     -1, ['file line refused: file marker.img']),
+    ('a marker file not covered to its end', build(BASE_FILES + MK_FILE, BASE_EXT + MK_EXT[:1]), -1,
+     ['marker: extents cover 1024 sectors']),
+    ('a marker extent overlapping userdata', build(BASE_FILES + MK_FILE,
+                                                   BASE_EXT + [('marker.img', 0, at + 1600 * MIB, MARKER // 512)]),
+     -1, ['overlap']),
+    ('a marker extent past user0', build(BASE_FILES + MK_FILE,
+                                         BASE_EXT + [('marker.img', 0, USER0 + USER0_SIZE - 100, MARKER // 512)]),
+     -1, ['extent line refused: extent marker.img']),
+    ('two marker files', build(ALL_FILES + MK_FILE, ALL_EXT), -1, ['file line refused: file marker.img']),
+]
+
+# The write fence: the lines fence() writes for a map that was read (it then finds no sealed fence on the computer).
+FENCE_CASES = [
+    ('the fence gets userdata and marker only', build(ALL_FILES, ALL_EXT), FENCE_ALL),
+    ('without a marker file the fence gets userdata only', build(BASE_FILES + FW_FILE, BASE_EXT + FW_EXT),
+     ''.join('allow %d %d\n' % (e[2], e[3]) for e in BASE_EXT if e[0] == 'userdata.img') + 'seal\n'),
 ]
 
 
@@ -67,7 +98,21 @@ def main():
         if not good:
             failed += 1
             print('  ' + text.replace('\n', '\n  '))
-    print('emmc-init map reader: %d cases, %d failed' % (len(CASES), failed))
+    for n, (name, data, lines) in enumerate(FENCE_CASES):
+        path, fence = os.path.join(work, 'fmap%d' % n), os.path.join(work, 'fence%d' % n)
+        with open(path, 'wb') as out:
+            out.write(data)
+        open(fence, 'w').close()
+        done = subprocess.run([tool, path, fence], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        text = done.stdout.decode() + done.stderr.decode()
+        with open(fence) as written:
+            got = written.read()
+        good = done.returncode == 0 and 'rc=0 ' in text and got == lines and 'fence=-1' in text
+        print('%s %s' % ('PASS' if good else 'FAIL', name))
+        if not good:
+            failed += 1
+            print('  ' + text.replace('\n', '\n  ') + '  written to the fence:\n  ' + got.replace('\n', '\n  '))
+    print('emmc-init map reader: %d cases, %d failed' % (len(CASES) + len(FENCE_CASES), failed))
     sys.exit(1 if failed else 0)
 
 

@@ -9,13 +9,15 @@
  *   2. waits for mmcblk0 and checks it is the eMMC (type MMC, the size of this phone's user area);
  *   3. reads /emmc.map, the map bb10/emmc-map printed and verified on BB10, and checks it: the
  *      format and its CRC-32, user0 where it is, the three files system, vendor and userdata, and
- *      optionally firmware (the 3 MiB firmware area: BB10's Wi-Fi, Bluetooth and GPU files), each
- *      covered by its extents from the first sector to the last, every extent inside user0, no two
- *      extents overlapping. A map slot the installer never filled is named as such;
- *   4. puts the extents of userdata, and nothing else, into the kernel's write fence
+ *      optionally firmware (the 3 MiB firmware area: BB10's Wi-Fi, Bluetooth and GPU files) and
+ *      marker (1 MiB: the boot chooser's markers, which Android writes), each covered by its
+ *      extents from the first sector to the last, every extent inside user0, no two extents
+ *      overlapping. A map slot the installer never filled is named as such;
+ *   4. puts the extents of userdata and marker, and nothing else, into the kernel's write fence
  *      (/proc/q20_emmc, CONFIG_Q20_EMMC with q20_emmc=rw) and seals it;
  *   5. creates the device-mapper devices from the extents, in this order so that they are dm-0,
- *      dm-1, dm-2 and dm-3: system and vendor read-only, userdata writable, firmware read-only;
+ *      dm-1, dm-2 and dm-3: system and vendor read-only, userdata writable, firmware read-only,
+ *      then marker writable (dm-4, or dm-3 without a firmware file; Android finds it by its name);
  *      and checks that system and vendor start with an ext4 superblock;
  *   6. undoes its mounts and runs Android's init as process 1.
  * When a check fails it says so in the kernel log ("q20-emmc-init: ...") and creates nothing; it
@@ -48,11 +50,19 @@
  * --emmc-map-slot), before the installer has put the phone's map in its place. */
 #define MAP_SLOT_LINE "BB2DROID-EMMC-MAP-SLOT 1"
 #define FIRMWARE_BYTES 3145728ull   /* the firmware area, as installer/phone/firmware.sh makes it */
+#define MARKER_BYTES 1048576ull     /* the boot chooser's marker file, as installer/phone/emmc.sh makes it */
+#ifndef FENCE_PATH
+#define FENCE_PATH "/proc/q20_emmc" /* hosttest/ gives its own */
+#endif
 
-/* system, vendor and userdata are required; firmware is not (Wi-Fi then stays off). */
-#define N_FILES 4
+/* system, vendor and userdata are required; firmware is not (Wi-Fi then stays off), nor is marker (the
+ * boot chooser then gets no word from Android: an installation made before the marker file existed). */
+#define N_FILES 5
 #define N_REQUIRED 3
-static const char *const FILES[N_FILES] = {"system", "vendor", "userdata", "firmware"};
+#define F_USERDATA 2
+#define F_FIRMWARE 3
+#define F_MARKER 4
+static const char *const FILES[N_FILES] = {"system", "vendor", "userdata", "firmware", "marker"};
 
 struct extent {
     int file;
@@ -113,7 +123,7 @@ static int read_map(void)
     char *line, *next;
     uint32_t crc = 0, want_crc = 0;
     int fd, len, header = 0, device = 0, have_crc = 0, i, j;
-    int seen_file[N_FILES] = {0, 0, 0, 0};
+    int seen_file[N_FILES] = {0, 0, 0, 0, 0};
 
     fd = open(MAP_PATH, O_RDONLY);
     if (fd < 0) {
@@ -168,7 +178,8 @@ static int read_map(void)
             device = 1;
         } else if (sscanf(line, "file %31s bytes %llu", name, &a) == 2) {
             i = file_index(name);
-            if (i < 0 || seen_file[i] || !a || a % 512 || (i == 3 && a != FIRMWARE_BYTES)) {
+            if (i < 0 || seen_file[i] || !a || a % 512 || (i == F_FIRMWARE && a != FIRMWARE_BYTES) ||
+                (i == F_MARKER && a != MARKER_BYTES)) {
                 say("file line refused: %.60s", line);
                 return -1;
             }
@@ -231,9 +242,10 @@ static int read_map(void)
                 return -1;
             }
         }
-    say("map ok: %d extents, system %llu, vendor %llu, userdata %llu, firmware %llu bytes, crc32 %08x",
-        n_extents, (unsigned long long)file_bytes[0], (unsigned long long)file_bytes[1],
-        (unsigned long long)file_bytes[2], (unsigned long long)file_bytes[3], crc);
+    say("map ok: %d extents, system %llu, vendor %llu, userdata %llu, firmware %llu bytes, marker %llu bytes, "
+        "crc32 %08x", n_extents, (unsigned long long)file_bytes[0], (unsigned long long)file_bytes[1],
+        (unsigned long long)file_bytes[2], (unsigned long long)file_bytes[3],
+        (unsigned long long)file_bytes[F_MARKER], crc);
     return 0;
 }
 
@@ -276,19 +288,25 @@ static int wait_emmc(void)
     return 0;
 }
 
-/* Allow the extents of userdata in the write fence, then seal it. */
+/* The files Android may write: userdata, and the boot chooser's marker file. */
+static int writable(int file)
+{
+    return file == F_USERDATA || file == F_MARKER;
+}
+
+/* Allow the extents of userdata and marker in the write fence, then seal it. */
 static int fence(void)
 {
     char line[64], status[256];
-    int fd, i, n, allowed = 0;
+    int fd, i, n, allowed = 0, marker = 0;
 
-    fd = open("/proc/q20_emmc", O_WRONLY);
+    fd = open(FENCE_PATH, O_WRONLY);
     if (fd < 0) {
-        say("no /proc/q20_emmc (CONFIG_Q20_EMMC and q20_emmc=rw?)");
+        say("no %s (CONFIG_Q20_EMMC and q20_emmc=rw?)", FENCE_PATH);
         return -1;
     }
     for (i = 0; i < n_extents; i++) {
-        if (extents[i].file != 2)
+        if (!writable(extents[i].file))
             continue;
         n = snprintf(line, sizeof(line), "allow %u %u\n", extents[i].emmc_sector, extents[i].count);
         if (write(fd, line, n) != n) {
@@ -297,6 +315,7 @@ static int fence(void)
             return -1;
         }
         allowed++;
+        marker += extents[i].file == F_MARKER;
     }
     if (write(fd, "seal\n", 5) != 5) {
         say("the fence refused 'seal' (errno %d)", errno);
@@ -304,12 +323,12 @@ static int fence(void)
         return -1;
     }
     close(fd);
-    if (read_text("/proc/q20_emmc", status, sizeof(status)) <= 0 || !strstr(status, "mode rw") ||
+    if (read_text(FENCE_PATH, status, sizeof(status)) <= 0 || !strstr(status, "mode rw") ||
         !strstr(status, "sealed 1")) {
         say("the fence is not rw and sealed: %.80s", status);
         return -1;
     }
-    say("write fence: %d extents of userdata allowed, sealed", allowed);
+    say("write fence: %d extents of userdata and %d of marker allowed, sealed", allowed - marker, marker);
     return 0;
 }
 
@@ -413,7 +432,8 @@ static int setup(void)
         return -1;
     }
     if (dm_create(control, 0, 1) || dm_create(control, 1, 1) || dm_create(control, 2, 0) ||
-        (file_bytes[3] && dm_create(control, 3, 1))) {
+        (file_bytes[F_FIRMWARE] && dm_create(control, F_FIRMWARE, 1)) ||
+        (file_bytes[F_MARKER] && dm_create(control, F_MARKER, 0))) {
         close(control);
         return -1;
     }
@@ -439,8 +459,10 @@ int main(int argc, char **argv)
     if (setup())
         say("FAILED: nothing set up; Android's init will not find /system");
     else
-        say("system, vendor, userdata ready as dm-0, dm-1, dm-2%s",
-            file_bytes[3] ? ", firmware as dm-3" : "; no firmware area (Wi-Fi stays off)");
+        say("system, vendor, userdata ready as dm-0, dm-1, dm-2%s%s",
+            file_bytes[F_FIRMWARE] ? ", firmware as dm-3" : "; no firmware area (Wi-Fi stays off)",
+            file_bytes[F_MARKER] ? (file_bytes[F_FIRMWARE] ? ", marker as dm-4" : ", marker as dm-3")
+                                 : "; no marker file (the boot chooser gets no word from Android)");
 
     if (kmsg >= 0)
         close(kmsg);

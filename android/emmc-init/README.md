@@ -4,9 +4,9 @@
 # q20-emmc-init: the first step of the ramdisk on the internal storage
 
 Fork. For the installation on the internal storage ([docs/emmc-install.md](../../docs/emmc-install.md)),
-Android's `system`, `vendor` and `userdata` images, and the 3 MiB firmware area with BB10's own
-Wi-Fi, Bluetooth and GPU files (`firmware`), are files in BB10's partition user0, each in
-several extents (BB10's file system allocates in pieces of about 124 MiB). This small static
+Android's `system`, `vendor` and `userdata` images, the 3 MiB firmware area with BB10's own
+Wi-Fi, Bluetooth and GPU files (`firmware`) and the boot chooser's 1 MiB marker file (`marker`)
+are files in BB10's partition user0, each in several extents (BB10's file system allocates in pieces of about 124 MiB). This small static
 program runs as `/init` of the ramdisk, before Android's own init (`/init.android`):
 
 1. It mounts a tmpfs on `/dev`, proc and sysfs for itself and makes `/dev/kmsg`, `/dev/mmcblk0`
@@ -14,13 +14,19 @@ program runs as `/init` of the ramdisk, before Android's own init (`/init.androi
 2. It waits for `mmcblk0` and checks that it is the eMMC: type MMC, 30777344 sectors.
 3. It reads `/emmc.map`, the map `bb10/emmc-map verify` printed on BB10, and checks it: the format
    and its CRC-32, user0 at 2883584+27893760, the three files and optionally `firmware` (exactly
-   3 MiB), each covered by its extents from the first sector to the last, every extent inside user0,
-   no two extents overlapping. A map slot that the installer never filled (below) is named as such.
+   3 MiB) and `marker` (exactly 1 MiB), each covered by its extents from the first sector to the
+   last, every extent inside user0, no two extents overlapping. A map slot that the installer never
+   filled (below) is named as such.
 4. It checks that `system` and `vendor` start with an ext4 superblock.
-5. It writes the extents of `userdata`, and nothing else, into the kernel's write fence
-   (`/proc/q20_emmc`, patches 0081 and 0083 of `kernel/msm8960`, `q20_emmc=rw`) and seals it.
+5. It writes the extents of `userdata` and `marker`, and nothing else, into the kernel's write
+   fence (`/proc/q20_emmc`, patches 0081 and 0083 of `kernel/msm8960`, `q20_emmc=rw`) and seals it.
 6. It creates the device-mapper devices `system`, `vendor`, `userdata` and `firmware`, in that
-   order, so that they are `dm-0` to `dm-3`: `userdata` writable, the others read-only. The eMMC
+   order, so that they are `dm-0` to `dm-3`: `userdata` writable, the others read-only. Then
+   `marker`, writable, as the next one (`dm-4`, or `dm-3` without a firmware file):
+   `q20-boot.sh marker` finds it by its name in `/sys/block/dm-*/dm/name` and writes the boot
+   chooser's markers there ([bb10/boot-chooser/README.md](../../bb10/boot-chooser/README.md),
+   "Markers on the internal storage"). Without a `marker` file the chooser gets no word from
+   Android, as before the file existed. The eMMC
    fstab of the Android 11 tree (`devices/classic/android-11/device/rootdir/etc/fstab.classic.emmc`,
    built with `Q20_STORAGE=emmc`) mounts the first three; `q20-boot.sh firmware-import` reads the
    firmware area from `dm-3` (on the microSD card it reads MiB 1 to 3 of the card). Without a
@@ -60,7 +66,11 @@ Builds the unchanged source with the computer's C compiler (`main` renamed) and 
 reader good and bad maps: with and without the firmware area, padded with zero bytes as in the
 slot, an empty slot, a firmware file of another size, a wrong CRC, a missing file, overlapping
 extents, an extent past user0, a gap in a file, another user0, an unknown file, a line after the
-CRC. The device-mapper calls, the write fence and the mounts run only on a phone.
+CRC; with the marker file, with it but no firmware area, a marker file of another size, not
+covered to its end, overlapping userdata, past user0, or listed twice. It also runs `fence()`
+against a plain file in place of `/proc/q20_emmc`: the lines it writes are the extents of
+`userdata` and `marker` and the seal, nothing else (the file is no fence, so the seal check then
+fails, as it should). The device-mapper calls, the real fence and the mounts run only on a phone.
 
 ## Status
 
