@@ -38,7 +38,7 @@ The installer creates, under `/var/bb2droid/emmc/` on the phone (user0, crypto d
 |---|---|---|
 | `system.img` | as built (3 GiB today) | the `system` image |
 | `vendor.img` | as built (256 MiB today) | the `vendor` image |
-| `userdata.img` | chosen at install, at least 1 GiB, at most what user0 can spare with 1 GiB left for BB10 | zero at the start; Android formats it on the first boot |
+| `userdata.img` | chosen at install, at least 1 GiB, at most what user0 can spare with 1 GiB left for BB10 and what the kernel's write fence takes; can be made bigger later | zero at the start; Android formats it on the first boot |
 | `firmware.img` | 3 MiB | BB10's own Wi-Fi, Bluetooth and GPU files, composed on the phone |
 | `marker.img` | 1 MiB | the boot chooser's markers: the installer's header (with the marker key), then what Android writes |
 
@@ -195,6 +195,31 @@ file's place on the eMMC and the map stay as the installer left them. Formats an
 [bb10/boot-chooser/README.md](../bb10/boot-chooser/README.md), "Markers on the internal storage".
 Host-tested (chooser S80 to S84, the installer's `Emmc` class, android/hosttest `Marker`,
 q20-emmc-init's map reader and fence lines); not yet run on a phone.
+
+### Growing the user data (2026-12-11)
+
+`userdata.img` can be made bigger after the installation, keeping Android's files: run the
+installer again with a larger `--userdata-gib` ([installer/README.md](../installer/README.md),
+"Growing the user data"). On BB10, `emmc-map grow` enlarges the file the way `prepare` made it
+(`DCMD_FSYS_PREGROW_FILE`, in-place mode, no data written); the new map is proved with
+`emmc-map verify` and written into the boot bundle's slot as at installation. At Android's next
+start, `q20-boot.sh data-grow` runs before `/data` is mounted: `e2fsck -f -p`, then `resize2fs`
+to the end of dm-2, and nothing when the sizes already match. A check that wants a person grows
+nothing; after a failed `resize2fs` the file system is checked again and mounted at its old size.
+It is never made smaller.
+
+The limit is the kernel's write fence: 64 allow entries (`Q20_EMMC_MAX_EXTENTS`, patch 0081), one
+per extent of userdata and of the marker file. BB10 stores the file in pieces of about 124 MiB
+(53 extents for 6 GiB on the phone), so about 6 GiB is what fits today; the installer plans the
+pieces before it writes anything and counts the proved map before it records it. q20-emmc-init
+reads up to 256 extents in all, emmc-map up to 4096 per file, and the 16 KiB map slot holds about
+300 extent lines, so the fence is the only limit in the way. Raising it is a kernel change (a new
+patch at the end of the series), not made here.
+
+Host-tested: `emmc-map grow` (its cases in `bb10/emmc-map/hosttest`), the installer's growth,
+refusals and resume (class `Emmc`), a grown map in q20-emmc-init's reader, and `data-grow` against a
+real ext4 image grown with the computer's e2fsprogs (android/hosttest `DataGrow`). Not yet run on a
+phone.
 - The installer needs AutoRoot (`/var/addons` and its `btool`), as for the card: on a phone rooted
   only through Development Mode the chooser does not start at boot.
 - The release assembler makes the eMMC files (`tools/release/assemble.py --device-tree android-11

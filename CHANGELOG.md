@@ -27,6 +27,17 @@ are in UTC.
   the radio user only with `androidboot.q20.modem=on`, their SELinux label, the radio HAL in the
   VINTF manifest without the OEM hook, mobile data and roaming off by default. A build with the
   switch stops until the RIL is ported. Images without it do not change.
+- Fork: Android's user data on the internal storage can be made bigger without losing it:
+  `install --storage emmc --userdata-gib N` with a larger N grows `userdata.img` in place
+  (`emmc-map grow`, `DCMD_FSYS_PREGROW_FILE` on the existing file, in-place mode), proves the new map
+  and puts it into the boot bundle; at its next start Android checks its ext4 file system and grows
+  it to the new size before `/data` is mounted (`q20-boot.sh data-grow`: `e2fsck -f -p`, then
+  `resize2fs`). A smaller N is refused, an interrupted run continues. The installer now counts the
+  entries the kernel's write fence needs (one per extent of userdata and the marker file; the fence
+  takes 64): it refuses a plan over that before writing anything, and a proved map over it is not
+  recorded. Before, a userdata above about 7 GiB, which the installer accepted up to 12 GiB, needed
+  more entries than the fence takes, so Android could not start (read from the code, not seen on a
+  phone). Host-tested; not yet run on a phone.
 - Fork: "Android first" on the internal storage. A fifth file, `marker.img` (1 MiB), made and mapped
   by the installer, carries the boot chooser's markers: its header holds the chooser's secret marker
   key, written on the phone. `q20-emmc-init` lets its extents through the write fence next to
