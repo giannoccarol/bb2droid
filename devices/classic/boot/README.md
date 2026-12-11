@@ -13,8 +13,11 @@ payload hands to the Linux kernel after the handoff. There are two:
 | `development.json` | The same with `androidboot.q20.usb=acm` added: Android offers a root shell on the USB port **without any authentication**. For a phone that is only used for development. On 2026-12-09 it had `acm-first` for a few hours (file transfer next to the shell): with the debug ramdisk's `persist.sys.usb.config=adb` the whole gadget, the shell included, stayed disconnected after Android started, because mode 3 waits for adbd, so it is back to `acm` |
 | `default-emmc.json`, `development-emmc.json` | Fork: the same two for the installation on the internal storage ([docs/emmc-install.md](../../../docs/emmc-install.md)): `q20_sd=off q20_emmc=rw` in place of `q20_sd=rw q20_sd_dma=on`, so the kernel registers the eMMC behind its write fence and not the card. For a boot bundle whose ramdisk carries `android/emmc-init` and the map |
 
-The two files differ in that one switch and in nothing else (and the eMMC pair from them only in the
-storage switches). Both are written for the kernel
+A development file differs from its release file in that switch, in `androidboot.q20.logkmsg=1`
+where the release file has `0`, and in `androidboot.q20.stayon=0`, which the release files leave
+out so that a `standard` image leaves the screen time-out as the user sets it (the table below has
+the word). `development.json` is also the only one of the four without `q20_idle=wfi`. The eMMC
+pair differs from the card pair only in the storage switches. Both are written for the kernel
 built from `q20_android_defconfig` (`kernel/msm8960`): every switch in them is read by that
 kernel. The test configuration `q20_android_test_defconfig` reads them all too. Both are JSON and
 therefore carry no licence header; they are covered by the repository's Apache-2.0 licence.
@@ -272,7 +275,7 @@ says what the kernel reads and writes.
 | `q20_rail_pmic=on` | Reads one PMIC regulator setting, used for the 192 MHz GPU clock check |
 | `q20_suspend=` (not in these files) | `never` (default) makes the kernel refuse suspend. `test[,<s>][,auto]`, test kernel only: the bounded test suspend, at most `<s>` seconds per `echo mem > /sys/power/state` ([`kernel/msm8960/README.md`](../../../kernel/msm8960/README.md), [`docs/hardware/suspend.md`](../../../docs/hardware/suspend.md)). `allow` has never been tried |
 | `androidboot.q20.pwrkey=sleep` | The power key turns the screen off and locks; without it the key only wakes the screen |
-| `androidboot.q20.stayon=0` | Normal screen time-out. Without the switch a `dev` image keeps the screen on while powered (`1`) and a `standard` image leaves the user's setting alone (`keep`) |
+| `androidboot.q20.stayon=0` | In the development files only. After every boot it puts the stay-awake settings back to the stock values: no staying awake while powered, screen time-out 60 s. Without the switch a `dev` image keeps the screen on while powered (`1`) and a `standard` image leaves the user's settings alone (`keep`). The release files had the word until 2026-12-11; with it, a time-out chosen in Settings lasted only until the next start |
 
 ### Android identity and set-up
 

@@ -551,6 +551,20 @@ class Implementation(unittest.TestCase):
         unconditional = blocks['on early-init']
         self.assertFalse([line for line in unconditional if 'debugfs' in line or 'stayon' in line or 'suw' in line])
 
+    def test_release_boot_configurations_leave_the_standard_defaults(self):
+        """default.json and default-emmc.json, the standard flavour's boot configurations: no androidboot.q20.
+        word that gives one of the flavour's init defaults another value. A word of the command line wins over
+        the default: androidboot.q20.stayon=0 in these files put the screen time-out back to 60 s after every
+        boot, where the definition says it is left as the user sets it."""
+        standard = flavour.load()['flavours']['standard']
+        self.assertEqual(standard['boot_config'], 'devices/classic/boot/default.json')
+        for name in ('default.json', 'default-emmc.json'):
+            with open(os.path.join(ROOT, 'devices', 'classic', 'boot', name), encoding='utf-8') as source:
+                words = json.load(source)['cmdline'].split()
+            for prop, value in standard['init_defaults'].items():
+                word = 'androidboot.%s=' % prop.split('.', 1)[1]
+                self.assertIn([found for found in words if found.startswith(word)], ([], [word + value]), (name, prop))
+
     def test_dev_only_services(self):
         blocks = dict(rc_blocks(self.rc), **rc_blocks(self.usb_rc))
         starts = {'q20-acm-shell': 0, 'q20-acm-guard': 0, 'q20-logkmsg': 0, 'q20-gltest': 0}

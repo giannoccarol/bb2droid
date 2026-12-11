@@ -417,6 +417,14 @@ are in UTC.
   SSH was not affected: there the unread data goes with the connection. Found by reading the code;
   no run on a phone showed it. The installer's host test shows it with a real shell, with the word
   and without it. Not run on a phone.
+- Fork: the release boot configurations, `default.json` and `default-emmc.json`, no longer carry
+  `androidboot.q20.stayon=0`. The word, in these files since upstream's import, put the screen
+  time-out back to 60 s and staying awake while powered back to off after every boot, so a time-out
+  chosen in Settings lasted only until the next start, where the `standard` flavour's definition
+  says the time-out is left as the user sets it. Without the word a `standard` image takes its
+  default, `keep`. The development configurations keep the word. Of a release only the boot
+  bundles change, not the images. `android/hosttest` now checks that the release configurations
+  give none of the flavour's init defaults another value. Not run on a phone.
 - Fork, kernel 0152: the charge supervisor rests after an end of charge. On the phone on
   2026-12-11 (test kernel, battery full, USB connected the whole time) that gave 1 start and 1 end
   of charge in 1919 s, `rest_starts 0`, resting for 1878 s with the cell at 4286 mV, above VBATDET;
