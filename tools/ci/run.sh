@@ -108,9 +108,11 @@ host-tests)
     step "regdump-compare.py selftest" python3 -I tools/register-dump/regdump-compare.py --selftest
     step "register dump host test" tools/register-dump/host-test.sh
     step "audio probe host test" sh tools/audio-probe/hosttest/run.sh
+    step "camera probe host test" sh tools/camera-probe/hosttest/run.sh
     step "thermal probe host test" sh tools/thermal-probe/hosttest/run.sh
     step "modem probe host test" sh tools/modem-probe/hosttest/run.sh
     step "modem SIM tools host test" sh tools/modem-sim/hosttest/run.sh
+    step "IMS probe host test" sh tools/ims-probe/hosttest/run.sh
     step "calibration check host test" sh tools/cal-check/hosttest/run.sh
     step "charge probe host test" sh tools/charge-probe/hosttest/run.sh
     step "LED probe host test" sh tools/led-probe/hosttest/run.sh
@@ -126,6 +128,7 @@ host-tests)
     step "Android 11 telephony switch host test" python3 -I devices/classic/android-11/device/telephony/hosttest/test_telephony.py
     step "Android 11 WebView change host test" python3 -I devices/classic/android-11/device/webview/hosttest/test_patch_webview.py
     step "perf host test" python3 -I tools/perf/hosttest/test_perf.py
+    step "serial watcher host test" python3 -I tools/serial/hosttest/test_watch.py
     step "installer host test" installer/hosttest/run.sh
     step "desktop installer host test" installer/gui/hosttest/run.sh
     step "release zip and launcher host test" tools/release/hosttest/package-test.sh
