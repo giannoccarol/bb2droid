@@ -25,6 +25,9 @@
 #	                          standard input -> the file at MiB <mib>, without truncating it; then the range is read
 #	                          back: emmc-put result=ok only when it has <sha256>
 #	zero <name> <mib> <count> zero bytes -> the file the same way (the start of userdata, so that Android formats it)
+#	grow userdata <bytes>     userdata.img made bigger in place by emmc-map grow (in-place mode, no data written, what
+#	                          it holds stays where it is): action=grown, or kept when it has that size already. A size
+#	                          below the file's own is refused (why=size): it is never made smaller
 #	area <sha256>             stage/firmware.area (made on the phone by firmware.sh compose, never sent from the
 #	                          computer) -> firmware.img, read back: emmc-area result=ok only when both have <sha256>
 #	marker check              read-only: emmc-marker state=ok when the first sector of marker.img holds the header with
@@ -201,6 +204,25 @@ put | zero)
 	fi
 	sync
 	rec "emmc-put result=ok seek=$2 mib=$3"
+	;;
+grow)
+	STEP=emmc-grow
+	[ $# = 2 ] && [ "$1" = userdata ] && is_uint "$2" && [ ${#2} -le 12 ] || fail usage
+	em_p=$ED/userdata.img
+	em_tool || fail no-tool
+	[ "$(em_kind "$em_p")" = - ] || fail not-file
+	# sizes past 32 bits: compared by awk (exact to 2^53), never by the shell
+	em_c=$(awk -v a="$(size_of "$em_p")" -v b="$2" 'BEGIN { if (a !~ /^[0-9]+$/) print "x"; else if (a + 0 < b + 0) print "less"; else if (a + 0 == b + 0) print "same"; else print "more" }')
+	case $em_c in
+	same) rec "emmc-grow result=ok action=kept" ;;
+	less)
+		em_run grow "$em_p" "$2" || fail grow
+		[ "$(size_of "$em_p")" = "$2" ] || fail size
+		sync
+		rec "emmc-grow result=ok action=grown"
+		;;
+	*) fail size ;;
+	esac
 	;;
 area)
 	STEP=emmc-area

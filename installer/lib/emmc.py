@@ -32,6 +32,14 @@ RUN_MIB = 64
 DEFAULT_USERDATA_GIB = 4
 MIN_USERDATA_GIB = 1
 MAX_USERDATA_GIB = 12
+# The kernel's write fence takes at most this many allow entries (Q20_EMMC_MAX_EXTENTS, kernel/msm8960 patch 0081),
+# and q20-emmc-init writes one for each extent of the files Android writes, userdata and marker. More, and the fence
+# refuses the rest: Android does not start. A host test compares the number with the patch series.
+FENCE_ENTRIES = 64
+WRITABLE = ('userdata', 'marker')
+# BB10's file system stores a large file in pieces of about 124 MiB (6 GiB of userdata made 53 extents on a phone, about
+# 116 MiB each). Plans count with less, so that they do not promise what the phone then does not give.
+PIECE_ESTIMATE_MIB = 112
 # what is left free in BB10's data partition after the files: BB10 needs room of its own
 KEEP_FREE_KIB = 1024 * 1024
 
@@ -97,6 +105,25 @@ def map_from_records(records):
     if len(data) >= MAP_SLOT_BYTES:
         raise MapError('the map is longer than the slot of the boot bundle')
     return data
+
+
+def fence_entries(text):
+    """The allow entries the map needs in the kernel's write fence: the extents of userdata and marker."""
+    names = tuple(name + '.img' for name in WRITABLE)
+    return sum(1 for line in text.decode('ascii').splitlines()
+               if line.startswith('extent ') and line.split()[1] in names)
+
+
+def fence_estimate(userdata, entries_now=None, userdata_now=0):
+    """How many fence entries userdata of <userdata> bytes and the marker file will need, as a plan: the extents there
+    are now (entries_now, counted from the map, userdata_now bytes of userdata) and pieces of PIECE_ESTIMATE_MIB for
+    the rest, plus one when an extent may be cut where the file grows; without a map, the whole file in such pieces
+    and one for the marker file."""
+    piece = PIECE_ESTIMATE_MIB * MIB
+    if entries_now is None:
+        return -(-userdata // piece) + 1
+    added = userdata - userdata_now
+    return entries_now + (-(-added // piece) + 1 if added > 0 else 0)
 
 
 def map_sizes(text):

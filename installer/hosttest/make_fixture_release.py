@@ -81,10 +81,12 @@ exit 0
 # Stand-in for bb10/emmc-map in the installer's host tests. Its output has the form of the real tool's; where a file
 # lies is made up: the files follow each other from a fixed sector, in pieces of 124 MiB with a gap after each, so
 # that a map has several extents per file. Knobs in <root>/.fake: emmc-map-shift (a number of sectors added to every
-# position, as if the file system had moved the files), emmc-verify-fails (verify finds a difference).
+# position, as if the file system had moved the files), emmc-verify-fails (verify finds a difference), emmc-map-piece
+# (the size of a piece in sectors, for a more fragmented file system). "grow" makes an existing file longer (it must
+# be one "prepare" made: the stand-in does not keep in-place modes, so any regular file).
 EMMC_MAP = r'''#!@PYTHON@
 import os, sys, zlib
-USER0, SIZE, PIECE = 2883584, 27893760, 253952
+USER0, SIZE = 2883584, 27893760
 ORDER = ('system.img', 'vendor.img', 'userdata.img', 'firmware.img', 'marker.img')
 fake = os.path.join(os.environ.get('B2D_FAKE_ROOT', '/nonexistent'), '.fake')
 def knob(name):
@@ -104,12 +106,19 @@ def result(rc, verdict):
     print('EMMCMAP RESULT rc=%d %s' % (rc, verdict)); sys.exit(rc)
 print('EMMCMAP begin stand-in args=%s' % ' '.join(sys.argv[1:]))
 if offset != USER0: result(6, 'unknown partition offset')
+PIECE = int(knob('emmc-map-piece') or 253952)
 command, files = args[0], args[1:]
 if command == 'prepare':
     path, size = files[0], int(files[1])
     if os.path.exists(path) or size % 512: result(6, 'refused')
     with open(path, 'wb') as made: made.truncate(size)
     result(0, 'prepared')
+if command == 'grow':
+    path, size = files[0], int(files[1])
+    if not os.path.isfile(path) or os.path.islink(path) or size % 512: result(6, 'refused')
+    if os.path.getsize(path) > size: result(6, 'refused: never made smaller')
+    with open(path, 'r+b') as grown: grown.truncate(size)
+    result(0, 'grown')
 if command not in ('map', 'verify') or not files: result(1, 'usage')
 lines = ['BB2DROID-EMMC-MAP 1', 'device /dev/emmc/user0 offset %d size %d' % (USER0, SIZE)]
 extents = []

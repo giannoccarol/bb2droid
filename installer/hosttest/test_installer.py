@@ -2312,6 +2312,101 @@ class Emmc(Case):
         self.assertNotIn(key, here)
         self.assertFalse(os.path.exists(phone.path(ADDON + '/stage')), 'no copy of the header is left')
 
+    def test_userdata_grows_in_place_and_keeps_android_data(self):
+        """A larger --userdata-gib on an installation: userdata.img is made bigger by emmc-map grow, what Android wrote
+        stays, nothing is zeroed or written again, and the map is proved and put into the boot bundle anew."""
+        phone = self.emmc_phone()
+        self.assertEqual(self.emmc_install(phone, '--userdata-gib', '1')[0], 0)
+        android = hashlib.shake_256(b'the files of Android').digest(3 * MIB)
+        with open(phone.path(EMMC_DIR + '/userdata.img'), 'r+b') as data:
+            data.seek(4 * MIB)
+            data.write(android)
+        old = phone.read(ADDON + '/state/emmc.map')
+        phone.knob('calls', '')
+        status, output = self.emmc_install(phone, '--userdata-gib', '2')
+        self.assertEqual(status, 0, output)
+        self.assertIn('Making Android\'s user data bigger: 1024 MiB -> 2048 MiB', output)
+        for line in ('emmc      done', 'emmc-map  done', 'bundle    done', 'rehearsal mode',
+                     'was made bigger, from 1024 MiB to 2048 MiB, and its files are kept'):
+            self.assertIn(line, output)
+        new = self.assertInstalled(phone, userdata=2 << 30)
+        self.assertNotEqual(new, old)
+        with open(phone.path(EMMC_DIR + '/userdata.img'), 'rb') as data:
+            data.seek(4 * MIB)
+            self.assertEqual(data.read(len(android)), android, 'what Android wrote is kept')
+        calls = '\n'.join(phone.calls())
+        self.assertIn('emmc.sh grow userdata %d' % (2 << 30), calls)
+        for absent in ('emmc.sh put', 'emmc.sh zero', 'emmc.sh marker write', 'emmc.sh create userdata %d' % (2 << 30)):
+            self.assertNotIn(absent, calls)
+        status, output = self.emmc_install(phone, '--userdata-gib', '2')
+        self.assertEqual(status, 0, output)
+        self.assertIn('emmc      already in place', output)
+
+    def test_a_smaller_userdata_is_refused(self):
+        phone = self.emmc_phone()
+        self.assertEqual(self.emmc_install(phone, '--userdata-gib', '2')[0], 0)
+        before = phone.state()
+        self.assertRefused(self.emmc_install(phone, '--userdata-gib', '1'), 'it is never made smaller in place')
+        self.assertSame(before, phone.state(), 'nothing changed')
+
+    def test_more_user_data_than_the_fence_takes_is_refused_first(self):
+        """The plan is counted before anything is written: a new installation and a growth that would need more
+        entries in the kernel's write fence than it takes are refused with nothing changed."""
+        phone = self.emmc_phone(free_kb=20000000)
+        before = phone.state()
+        self.assertRefused(self.emmc_install(phone, '--userdata-gib', '8'), 'the kernel\'s write fence takes 64')
+        self.assertSame(before, phone.state(), 'nothing written for a new installation')
+        self.assertNotIn('emmc.sh create', '\n'.join(phone.calls()))
+        self.assertEqual(self.emmc_install(phone, '--userdata-gib', '1')[0], 0)
+        installed = phone.state()
+        self.assertRefused(self.emmc_install(phone, '--userdata-gib', '12'), 'would lie in about')
+        self.assertSame(installed, phone.state(), 'nothing grown')
+
+    def test_a_map_with_too_many_pieces_is_not_recorded(self):
+        """A file system that cut userdata into more pieces than planned: the exact count of the map is over the
+        fence's table, so the map is not recorded and no boot bundle is placed."""
+        phone = self.emmc_phone()
+        phone.knob('emmc-map-piece', '32768\n')
+        self.assertRefused(self.emmc_install(phone, '--userdata-gib', '1'), 'needs 65 entries in the kernel\'s write fence')
+        self.assertFalse(os.path.exists(phone.path(ADDON + '/state/boot.bundle')), 'no bundle')
+        self.assertFalse(os.path.exists(phone.path(ADDON + '/state/emmc.map')), 'no map')
+        self.assertNotIn(b'storage=emmc', phone.read(ADDON + '/state/settings'))
+        self.assertIn('emmc - state=written', phone.manifest())
+        self.assertRegex(phone.manifest(), r'(?m)^emmc - .* map=none$')
+
+    def test_an_interrupted_growth_resumes_or_is_left(self):
+        for mode in ('before', 'half', 'after'):
+            phone = self.emmc_phone()
+            self.assertEqual(self.emmc_install(phone, '--userdata-gib', '1')[0], 0)
+            phone.fail(r'emmc\.sh grow userdata', 1, mode)
+            status, output = self.emmc_install(phone, '--userdata-gib', '2')
+            self.assertEqual(status, 4, (mode, output))
+            phone.no_fail()
+            status, output = self.emmc_install(phone, '--userdata-gib', '2')
+            self.assertEqual(status, 0, (mode, output))
+            self.assertInstalled(phone, userdata=2 << 30)
+        # a run without --userdata-gib after a growth that never started keeps the size there is
+        phone = self.emmc_phone()
+        self.assertEqual(self.emmc_install(phone, '--userdata-gib', '1')[0], 0)
+        phone.fail(r'emmc\.sh grow userdata', 1, 'before')
+        self.assertEqual(self.emmc_install(phone, '--userdata-gib', '2')[0], 4)
+        phone.no_fail()
+        status, output = self.emmc_install(phone)
+        self.assertEqual(status, 0, output)
+        self.assertInstalled(phone, userdata=1 << 30)
+
+    def test_the_fence_size_is_the_kernel_s(self):
+        """emmc.FENCE_ENTRIES is Q20_EMMC_MAX_EXTENTS of the kernel's patch series (the last patch that defines it)."""
+        folder = os.path.join(os.path.dirname(INSTALLER), 'kernel', 'msm8960', 'patches')
+        found = None
+        for name in sorted(os.listdir(folder)):
+            with open(os.path.join(folder, name), encoding='utf-8', errors='replace') as patch:
+                for line in patch:
+                    match = re.match(r'\+#define Q20_EMMC_MAX_EXTENTS\s+(\d+)', line)
+                    if match:
+                        found = int(match.group(1))
+        self.assertEqual(found, emmclib.FENCE_ENTRIES)
+
     def test_uninstall_deletes_the_files(self):
         phone = self.emmc_phone()
         self.assertEqual(self.emmc_install(phone, '--userdata-gib', '1')[0], 0)
@@ -2379,8 +2474,9 @@ class Emmc(Case):
         self.assertEqual(self.emmc_install(phone, '--userdata-gib', '99')[0], 2)
         self.assertEqual(phone.install('--userdata-gib', '2', stdin=ERASE)[0], 2, '--userdata-gib needs emmc')
         self.assertSame(before, phone.state(), 'a refusal changes nothing')
-        self.assertEqual(self.emmc_install(phone, '--userdata-gib', '1')[0], 0)
-        self.assertRefused(self.emmc_install(phone, '--userdata-gib', '2'), 'cannot be resized')
+        # userdata is made bigger in place (test_userdata_grows_in_place_and_keeps_android_data), never smaller
+        self.assertEqual(self.emmc_install(phone, '--userdata-gib', '2')[0], 0)
+        self.assertRefused(self.emmc_install(phone, '--userdata-gib', '1'), 'never made smaller')
 
 
 class Sources(Case):

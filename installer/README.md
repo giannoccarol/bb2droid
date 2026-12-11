@@ -128,7 +128,8 @@ The phone-side scripts for the boot chooser and the autostart hook are with thos
 ([docs/emmc-install.md](../docs/emmc-install.md)). The release must have the three files for it
 (`emmc-map`, `boot-emmc.bundle`, `vendor-emmc.img`; `lib/release.py`). Nothing of BB10 is changed:
 Android's images are four files in BB10's own data partition, `/var/bb2droid/emmc/system.img`,
-`vendor.img`, `userdata.img` (`--userdata-gib`, 1 to 12, default 4; fixed once made) and
+`vendor.img`, `userdata.img` (`--userdata-gib`, 1 to 12, default 4; it can be made bigger later,
+never smaller: see "Growing the user data") and
 `firmware.img` (the 3 MiB firmware area). A fifth, `marker.img` (1 MiB), carries the boot chooser's
 markers ([bb10/boot-chooser/README.md](../bb10/boot-chooser/README.md), "Markers on the internal
 storage"): Android writes there that it started fine, or that the next start of BB10 stays on BB10.
@@ -155,6 +156,39 @@ The steps, after `tools` (which then brings `emmc-map` and leaves the boot bundl
   (`lib/emmc.py fill_slot`: only the slot and two checksums change), placed together with the map
   by `device-install.sh bundle`; the chooser's setting `storage=emmc`, which makes it re-check the
   map before every start of Android.
+
+### Growing the user data
+
+`install --storage emmc --userdata-gib N` on an installation whose `userdata.img` is smaller than N
+GiB makes it bigger in place, and keeps Android's files:
+
+- the `emmc` step checks the free space (the growth and 1 GiB left for BB10), records the new size
+  in the manifest (`emmc-begin`), and `emmc.sh grow userdata <bytes>` runs `emmc-map grow`
+  (`DCMD_FSYS_PREGROW_FILE`, as `prepare` does for a new file: no data written, in-place mode keeps
+  what the file holds where it is). Nothing of userdata is zeroed and system and vendor are only
+  read back;
+- `emmc-map` proves the new map exactly as at installation (`emmc-map verify`, userdata with
+  `--sample`), and `bundle` puts it into the eMMC boot bundle's slot. A new boot bundle means a
+  rehearsal first (`armed=0`), as for any update;
+- at its next start Android checks its ext4 file system and grows it to the new size before `/data`
+  is mounted (`q20-boot.sh data-grow` of the Android 11 tree: `e2fsck -f -p`, then `resize2fs`; when
+  the check wants a person, nothing is grown).
+
+A smaller N is refused. An interrupted run continues where it stopped when it is run again with
+the same N. Run again without `--userdata-gib` it keeps the size the file has: if the growth had not
+started, the installation stays as it was. Between the growth and the new boot bundle the chooser
+refuses to start Android (the map no longer matches), so a growth is finished by running the
+installer again.
+
+**The kernel's write fence** takes at most 64 entries (`Q20_EMMC_MAX_EXTENTS`, kernel patch 0081),
+one for each extent of the files Android writes, userdata and marker, and BB10 stores a large file in
+pieces of about 124 MiB: 6 GiB of userdata made 53 extents on a phone. With more, the fence refuses the
+rest and Android does not start. So the installer counts first: before anything is written, a new
+userdata or a growth is planned with the extents there are now and pieces of 112 MiB for the rest
+(`emmc.fence_estimate`), and refused when the plan is over 64; that limits userdata to about 6 GiB
+today. The map made on the phone is then counted exactly, and a map over 64 is neither recorded nor
+put into a boot bundle (the run stops and says so). A host test keeps `emmc.FENCE_ENTRIES` equal to the
+kernel's number.
 
 `uninstall` deletes the five files and `/var/bb2droid` (when the installer made it); BB10 gets the
 space back. An installation from before the marker file gets it at the next `install`: the file is

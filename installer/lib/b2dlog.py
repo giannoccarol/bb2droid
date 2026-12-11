@@ -48,18 +48,18 @@ _WHY = _words(
     'readback', 'noapp', 'staged-differs', 'exists', 'no-native', 'owner', 'copy', 'external',
     'not-placed', 'moved', 'unverifiable', 'changed', 'unlock',
     # the internal storage (eMMC) of the fork
-    'not-file', 'prepare', 'map', 'beyond-file', 'no-key',
+    'not-file', 'prepare', 'map', 'beyond-file', 'no-key', 'grow',
     # refusals and failures the installer itself states
     'release', 'autoroot', 'firmware', 'legacy', 'unmanaged', 'flow', 'battery', 'space', 'small-card',
     'not-confirmed', 'transport', 'phone-script', 'usb', 'key', 'cert', 'flavour', 'no-hook-asset',
     'not-bb2droid-card', 'nothing-installed', 'phone-locked',
-    'no-emmc-asset', 'emmc-space', 'emmc-size', 'emmc-map', 'emmc-files')
+    'no-emmc-asset', 'emmc-space', 'emmc-size', 'emmc-map', 'emmc-files', 'emmc-fence')
 
 GRAMMAR = {
     'result': _words('ok', 'fail', 'skip', 'done', 'would-act', 'refused', 'failed'),
     'why': _WHY,
     'action': _words('none', 'kept', 'created', 'set', 'cleared', 'placed', 'removed', 'left',
-                     'noted-external', 'noted-none', 'written', 'verified', 'blanked'),
+                     'noted-external', 'noted-none', 'written', 'verified', 'blanked', 'grown'),
     'state': _words('ok', 'missing', 'differs', 'absent', 'empty', 'managed', 'unmanaged', 'set', 'unset',
                     'current', 'other', 'unrecorded', 'none', 'writing', 'updating', 'written', 'installing', 'installed', 'removing',
                     'unknown', 'locked', 'unlocked', 'present'),
@@ -154,6 +154,7 @@ STEPS = {
     'emmc-put': _COMMON + ('seek', 'mib'),
     'emmc-area': _COMMON,
     'emmc-marker': _COMMON + ('state',),
+    'emmc-grow': _COMMON + ('action',),
     'emmc-device': ('offset', 'size'),
     'emmc-mfile': ('name', 'bytes', 'inplace'),
     'emmc-extent': ('name', 'first', 'sector', 'sectors'),

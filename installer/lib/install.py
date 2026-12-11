@@ -42,6 +42,9 @@ chooser's markers, and the steps are:
     emmc       the image files: created at their full size by emmc-map prepare, system and vendor
                written through the phone in runs of 64 MiB, each read back (a run already there is
                not sent again); the start of a new userdata is zeroed, so that Android formats it;
+               a larger --userdata-gib makes an existing userdata bigger in place (emmc-map grow,
+               Android's files kept; Android grows its file system at its next start), a smaller
+               one is refused;
                marker.img gets its header with the key of the markers, composed on the phone (the
                key never leaves it), whenever the header there is not that one
     wifi-bt    BB10's own Wi-Fi, Bluetooth and GPU files, composed on the phone as for the card,
@@ -230,6 +233,11 @@ class Installer:
             raise Refusal('no-emmc-asset', 'This release has no files for the internal storage (emmc-map, '
                                            'boot-emmc.bundle, vendor-emmc.img). Use a release that has them, or '
                                            'install to the microSD card.')
+        wanted = getattr(self.options, 'userdata_gib', None)
+        if self.storage == 'emmc' and wanted:
+            # the whole userdata in planned pieces, before anything is asked of the phone; step_emmc plans a growth
+            # again with the pieces there are
+            self.fence_refuse(wanted * GIB, emmclib.fence_estimate(wanted * GIB))
         if self.release.flavour == 'dev' and not self.dry:
             cardlib.confirm(ui, ['The dev flavour starts Android with a root shell on the USB port, a debug '
                                  'ramdisk and input logging: the phone is then open to anyone with a cable.'],
@@ -558,12 +566,16 @@ class Installer:
         files = dict((fields['name'], fields) for fields in state.each('emmc-file'))
         free = (state.first('emmc') or {}).get('free_kb', 'unknown')
         wanted = getattr(options, 'userdata_gib', None)
+        grow_from = 0       # the size of an existing userdata that this run makes bigger
         if files.get('userdata', {}).get('state') == 'present':
             userdata = int(files['userdata']['bytes'])
-            if wanted and wanted * GIB != userdata:
-                raise Refusal('emmc-size', 'Android\'s user data on the internal storage already has %d MiB; it cannot '
-                                           'be resized in place. `bb2droid uninstall` deletes it (and everything in '
-                                           'it), then install again with --userdata-gib.' % (userdata // emmclib.MIB))
+            if wanted and wanted * GIB < userdata:
+                raise Refusal('emmc-size', 'Android\'s user data on the internal storage already has %d MiB; it is '
+                                           'never made smaller in place. `bb2droid uninstall` deletes it (and '
+                                           'everything in it), then install again with --userdata-gib.'
+                              % (userdata // emmclib.MIB))
+            if wanted and wanted * GIB > userdata:
+                grow_from, userdata = userdata, wanted * GIB
         else:
             userdata = (wanted or emmclib.DEFAULT_USERDATA_GIB) * GIB
         sizes['userdata'] = userdata
@@ -574,16 +586,20 @@ class Installer:
             if fields['state'] == 'other':
                 raise StepFailed('not-file', '/var/bb2droid/emmc/%s.img is there but is not a plain file. Nothing '
                                              'was written to it.' % name)
-            if fields['state'] == 'present' and int(fields['bytes']) != sizes[name]:
+            if fields['state'] == 'present' and int(fields['bytes']) != sizes[name] \
+                    and not (name == 'userdata' and grow_from):
                 raise Refusal('emmc-size', '/var/bb2droid/emmc/%s.img has another size than this release needs. '
                                            '`bb2droid uninstall` deletes the files (the Android user data with them); '
                                            'then install again.' % name)
         missing = sum(sizes[name] for name in emmclib.FILES if files.get(name, {}).get('state') != 'present')
+        missing += userdata - grow_from if grow_from else 0
         need = missing // 1024 + emmclib.KEEP_FREE_KIB
         if missing and 'space' not in options.skip_check and (free == 'unknown' or int(free) < need):
             raise Refusal('emmc-space', 'BB10\'s data partition has %s KiB free; the image files need %d KiB and '
                                         '%d KiB stay free for BB10. Free space on the phone, or choose less user data '
                                         'with --userdata-gib.' % (free, missing // 1024, emmclib.KEEP_FREE_KIB))
+        if grow_from or files.get('userdata', {}).get('state') != 'present':
+            self.fence_plan(userdata, grow_from)
         recorded = phone.must(STEP, 'emmc-state').first('emmc-manifest') or {}
         wipe = options.wipe_android_data or options.wipe_data
         # the marker file's header: ok, differs, absent, or missing (no key yet: the tools step makes it)
@@ -599,9 +615,18 @@ class Installer:
         phone.must(STEP, 'emmc-begin', hashes['system'], hashes['vendor'], str(userdata))
         created = set()
         for name in emmclib.FILES:
-            records = self.emmc_staged('create %s %d' % (name, sizes[name]))
+            size = grow_from if name == 'userdata' and grow_from else sizes[name]
+            records = self.emmc_staged('create %s %d' % (name, size))
             if (records.first('emmc-create') or {}).get('action') == 'created':
                 created.add(name)
+        if grow_from:
+            ui.say('Making Android\'s user data bigger: %d MiB -> %d MiB ...' % (grow_from // emmclib.MIB,
+                                                                              userdata // emmclib.MIB))
+            self.emmc_staged('grow userdata %d' % userdata)
+            self.notes.append('Android\'s user data on the internal storage was made bigger, from %d MiB to %d MiB, '
+                              'and its files are kept. At its next start Android checks its file system and grows it '
+                              'to the new size, which makes that start longer.'
+                              % (grow_from // emmclib.MIB, userdata // emmclib.MIB))
         for name, role in (('system', 'system.img'), ('vendor', 'vendor-emmc.img')):
             path = self.release.image(role, self.cache, ui.say)
             ui.say('Reading the %s image ...' % name)
@@ -629,6 +654,43 @@ class Installer:
         phone.must(STEP, 'emmc-done', hashes['system'], hashes['vendor'], str(userdata), 'none')
         phone.must(STEP, 'unstage')
         self.outcome('emmc', 'done')
+
+    def fence_plan(self, userdata, grow_from):
+        """Refuse, before anything is written, a userdata that would need more entries in the kernel's write fence than
+        it takes (emmclib.FENCE_ENTRIES): Android would not start. A plan, counted from the map there is now when
+        the phone gives one; the map made later is counted exactly (step_map)."""
+        entries_now = None
+        if grow_from:
+            quick = self.phone.script(EMMC, 'quickmap')
+            try:
+                text = emmclib.map_from_records(quick) if quick.failure() is None else None
+            except emmclib.MapError:
+                text = None
+            if text is not None and emmclib.map_sizes(text).get('userdata') == grow_from:
+                entries_now = emmclib.fence_entries(text)
+        self.fence_refuse(userdata, emmclib.fence_estimate(userdata, entries_now,
+                                                           grow_from if entries_now is not None else 0))
+
+    @staticmethod
+    def fence_refuse(userdata, planned):
+        if planned > emmclib.FENCE_ENTRIES:
+            raise Refusal('emmc-fence', 'Android\'s user data of %d MiB would lie in about %d pieces on the internal '
+                                        'storage, and the kernel\'s write fence takes %d (the pieces of userdata and '
+                                        'of the marker file). Android would not start. Nothing was changed. Choose '
+                                        'less user data with --userdata-gib.'
+                          % (userdata // emmclib.MIB, planned, emmclib.FENCE_ENTRIES))
+
+    def fence_check(self, text):
+        """The map made on the phone, counted exactly against the kernel's write fence, before it is recorded."""
+        entries = emmclib.fence_entries(text)
+        if entries > emmclib.FENCE_ENTRIES:
+            raise Refusal('emmc-fence', 'The map of the image files needs %d entries in the kernel\'s write fence (the '
+                                        'pieces of userdata and of the marker file); it takes %d. Android would not '
+                                        'start, so the map was not recorded and no boot bundle was placed. Until then '
+                                        'the boot chooser keeps the boot bundle it had, and refuses to start Android '
+                                        'when the files no longer match it. `bb2droid uninstall` and an installation '
+                                        'with less user data (--userdata-gib) end this.'
+                          % (entries, emmclib.FENCE_ENTRIES))
 
     def step_radio_emmc(self):
         """BB10's own Wi-Fi, Bluetooth and GPU files into the file firmware.img, copied on the phone."""
@@ -677,6 +739,7 @@ class Installer:
                 text = None
             if text is not None and hashlib.sha256(text).hexdigest() == recorded['map'] \
                     and emmclib.map_sizes(text) == sizes:
+                self.fence_check(text)
                 self.map_text = text
                 return self.outcome('emmc-map', 'skip')
         self.begin()
@@ -689,6 +752,7 @@ class Installer:
             raise StepFailed('emmc-map', 'The map of the image files could not be read: %s.' % problem)
         if emmclib.map_sizes(text) != sizes:
             raise StepFailed('emmc-map', 'The map does not describe the image files at their sizes.')
+        self.fence_check(text)
         digest = hashlib.sha256(text).hexdigest()
         self.phone.must(STEP, 'emmc-done', self.emmc['system'], self.emmc['vendor'], str(sizes['userdata']), digest)
         self.phone.must(STEP, 'unstage')
