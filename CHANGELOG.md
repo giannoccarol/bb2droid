@@ -409,6 +409,14 @@ are in UTC.
 
 ### Fixed
 
+- Fork: a grown user data stayed at its old size on the phone. `q20-boot.sh data-grow` checked the
+  file system and then `resize2fs` refused it with "Please run 'e2fsck -f' first" (a phone on
+  2026-12-11, userdata grown from 6 to 8 GiB: the file system stayed at 1572864 blocks, was
+  checked again and mounted, with its files). The phone has no clock before `/data` is mounted, and
+  `e2fsck` does not record a check made at a time before 2010, so the last check always looked
+  older than the last mount. `resize2fs` now runs with `-f`, right after the check has passed.
+  `android/hosttest` has the case with real e2fsprogs: a check that is not recorded, a refusal
+  without `-f`, and the grown file system with its files.
 - Fork: through Development Mode and a root helper, a command that failed before it had read its
   data left the data to the helper's root shell, which would read on and take it for commands: up
   to 64 MiB of an image after a refused `emmc.sh put`, an uploaded file whose target could not be

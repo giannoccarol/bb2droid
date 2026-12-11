@@ -203,8 +203,10 @@ installer again with a larger `--userdata-gib` ([installer/README.md](../install
 "Growing the user data"). On BB10, `emmc-map grow` enlarges the file the way `prepare` made it
 (`DCMD_FSYS_PREGROW_FILE`, in-place mode, no data written); the new map is proved with
 `emmc-map verify` and written into the boot bundle's slot as at installation. At Android's next
-start, `q20-boot.sh data-grow` runs before `/data` is mounted: `e2fsck -f -p`, then `resize2fs`
-to the end of dm-2, and nothing when the sizes already match. A check that wants a person grows
+start, `q20-boot.sh data-grow` runs before `/data` is mounted: `e2fsck -f -p`, then `resize2fs -f`
+to the end of dm-2, and nothing when the sizes already match. The `-f` is needed on the phone, which
+has no clock before the mount: `e2fsck` does not record a check made at a time before 2010, so
+`resize2fs` would ask for a check right after one. A check that wants a person grows
 nothing; after a failed `resize2fs` the file system is checked again and mounted at its old size.
 It is never made smaller.
 

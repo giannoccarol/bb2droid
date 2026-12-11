@@ -172,7 +172,7 @@ GiB makes it bigger in place, and keeps Android's files:
   `--sample`), and `bundle` puts it into the eMMC boot bundle's slot. A new boot bundle means a
   rehearsal first (`armed=0`), as for any update;
 - at its next start Android checks its ext4 file system and grows it to the new size before `/data`
-  is mounted (`q20-boot.sh data-grow` of the Android 11 tree: `e2fsck -f -p`, then `resize2fs`; when
+  is mounted (`q20-boot.sh data-grow` of the Android 11 tree: `e2fsck -f -p`, then `resize2fs -f`; when
   the check wants a person, nothing is grown).
 
 A smaller N is refused. An interrupted run continues where it stopped when it is run again with

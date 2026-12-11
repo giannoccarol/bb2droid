@@ -39,6 +39,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1464,7 +1465,7 @@ class DataGrow(unittest.TestCase):
 
     TOOLS = ('mke2fs', 'e2fsck', 'resize2fs', 'dumpe2fs', 'debugfs')
 
-    def phone(self, fstab_dev='/dev/block/dm-2', real=False, e2fsck_rc=0, resize_rc=0):
+    def phone(self, fstab_dev='/dev/block/dm-2', real=False, e2fsck_rc=0, resize_rc=0, no_clock=False):
         root = scratch('grow-%s-%d' % (self.id().rsplit('.', 1)[-1], len(os.listdir(W['work']))))
         # the fstab names the device under the scratch folder, as the script's own paths are
         write(os.path.join(root, 'fstab.classic'), '/dev/block/dm-0 /system ext4 ro wait,first_stage_mount\n'
@@ -1475,6 +1476,13 @@ class DataGrow(unittest.TestCase):
         if real:
             for name in ('e2fsck', 'resize2fs'):
                 paths['/system/bin/%s' % name] = shutil.which(name)
+            if no_clock:
+                # e2fsck with a time before 2010 does not record the check (E2F_FLAG_TIME_INSANE): "Last checked"
+                # stays what it was. The computer's clock is right, so the stand-in puts the old value back.
+                tool(os.path.join(root, 'bin'), 'e2fsck', '%s "$@"\nrc=$?\nfor last; do :; done\n'
+                     '%s -w -R "ssv lastcheck 20200101000000" "$last" > /dev/null 2>&1\nexit $rc\n'
+                     % (shutil.which('e2fsck'), shutil.which('debugfs')))
+                paths['/system/bin/e2fsck'] = os.path.join(root, 'bin', 'e2fsck')
         else:
             for name, rc in (('e2fsck', e2fsck_rc), ('resize2fs', resize_rc)):
                 tool(os.path.join(root, 'bin'), name, 'echo "%s $*" >> %s/calls\nexit %d\n' % (name, root, rc))
@@ -1539,6 +1547,43 @@ class DataGrow(unittest.TestCase):
             self.assertEqual(status, 0, (shell, output))
             self.assertIn('the file system fills the device (24576 blocks of 4096 bytes): nothing to do', out['kmsg'])
 
+    def test_real_ext4_is_grown_on_a_phone_without_a_clock(self):
+        """The phone has no clock before the mount: the time starts at zero at every boot. e2fsck does not record
+        a check made at such a time, so "Last checked" stays at the day the file system was made while every boot
+        moves "Last mount time" on, and resize2fs then refuses the file system right after its check ("Please run
+        'e2fsck -f' first"; a phone on 2026-12-11, where userdata stayed at its old size). The file system must
+        grow all the same."""
+        if not all(shutil.which(name) for name in self.TOOLS):
+            self.skipTest('e2fsprogs (%s) not on this computer' % ', '.join(self.TOOLS))
+        for shell in SHELLS:
+            root = self.phone(real=True, no_clock=True)
+            image = self.device(root, 96 << 20)
+            content = scratch('grow-content-%d' % len(os.listdir(W['work'])))
+            write(os.path.join(content, 'kept.txt'), 'the user data of Android\n')
+            subprocess.run(['mke2fs', '-q', '-F', '-t', 'ext4', '-b', '4096', '-d', content, image, '16384'],
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            os.truncate(image, 96 << 20)
+            mounted = time.strftime('%Y%m%d%H%M%S', time.gmtime(time.time() - 60))
+            subprocess.run(['debugfs', '-w', '-R', 'ssv mtime %s' % mounted, image], check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            # what the phone saw, on a copy: after that check, resize2fs without -f refuses the file system
+            control = image + '.control'
+            shutil.copyfile(image, control)
+            check = subprocess.run([os.path.join(root, 'bin', 'e2fsck'), '-f', '-p', control],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.assertIn(check.returncode, (0, 1))
+            refused = subprocess.run(['resize2fs', control], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.assertNotEqual(refused.returncode, 0, 'resize2fs was expected to ask for a check')
+            os.remove(control)
+            status, output, out = self.run_grow(root, shell)
+            self.assertEqual(status, 0, (shell, output, out['kmsg']))
+            self.assertIn('grown from 16384 to 24576 blocks', out['kmsg'], shell)
+            kept = subprocess.run(['debugfs', '-R', 'cat /kept.txt', image], stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, check=True).stdout
+            self.assertEqual(kept, b'the user data of Android\n')
+            self.assertEqual(subprocess.run(['e2fsck', '-f', '-n', image], stdout=subprocess.DEVNULL,
+                                            stderr=subprocess.DEVNULL).returncode, 0, 'clean after the grow')
+
     def test_nothing_to_do(self):
         for shell in SHELLS:
             # the card: data-grow looks at a dm device only
@@ -1582,7 +1627,7 @@ class DataGrow(unittest.TestCase):
             status, output, out = self.run_grow(root, shell)
             self.assertEqual(status, 1, (shell, output))
             dev = '%s/dev/block/dm-2' % root
-            self.assertEqual(out['calls'], 'e2fsck -f -p %s\nresize2fs %s\ne2fsck -f -p %s\n' % (dev, dev, dev))
+            self.assertEqual(out['calls'], 'e2fsck -f -p %s\nresize2fs -f %s\ne2fsck -f -p %s\n' % (dev, dev, dev))
             self.assertIn('resize2fs ended with 1: checking the file system again, it stays at 16384 blocks', out['kmsg'])
 
     def test_init_runs_it_before_the_mount(self):

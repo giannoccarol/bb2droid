@@ -166,7 +166,13 @@ data-grow)
 		say "e2fsck -f -p ended with $rc: not grown, the file system is left as it is"
 		exit 1
 	fi
-	/system/bin/resize2fs "$dev" > /dev/kmsg 2>&1
+	# -f: resize2fs refuses a file system whose last check is older than its last mount ("Please run 'e2fsck -f'
+	# first"), and here that is always so. The phone has no clock before the mount: at every boot the time starts
+	# at zero, and e2fsck does not record a check made at a time before 2010 (E2F_FLAG_TIME_INSANE). So "Last
+	# checked" stays at the moment the file system was made, 13 s into its first boot, while every boot leaves a
+	# "Last mount time" of about 23 s (a phone on 2026-12-11: resize2fs ended with 1 right after the check, and
+	# userdata stayed at its old size). The check above has just passed, which is all that refusal asks for.
+	/system/bin/resize2fs -f "$dev" > /dev/kmsg 2>&1
 	rc=$?
 	if [ "$rc" != 0 ]; then
 		say "resize2fs ended with $rc: checking the file system again, it stays at $blocks blocks"
