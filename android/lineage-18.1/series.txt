@@ -18,6 +18,17 @@
 # it applies unchanged to the 18.1 project (checked with git apply --check). Needed only for
 # images built with Q20_AUDIO_HAL=caf. To undo: git -C hardware/qcom-caf/msm8960/audio reset --hard q20-base
 required | hardware/qcom-caf/msm8960/audio | patch | (own) | hardware_qcom-caf_msm8960_audio-q20-voice-call-switch.patch | hal: msm8960: build switch that leaves voice calls out
+# The second and third patches are upstream's (meowingwhitey/bb2droid, commit ba0e3d7, its 12L series), and apply
+# to the 18.1 project after the first (checked with git apply on a copy of q20-base, 2026-12-11). The second makes
+# the same refusals a run-time decision: unless the vendor property ro.vendor.q20.audio.voice is "true", the voice
+# code does nothing. With it, the HAL starts the voice of a circuit-switched call through the kernel's CS-Voice
+# front end (q20_audio_voice=on), and asks for 1024-frame periods on the voice PCM, the smallest the msm8960
+# kernel accepts. The third applies Android's call volume as the codec's digital gain of the earpiece (RX1) or the
+# speaker (RX5), 64..84 (-20 to 0 dB): without ACDB data the DSP refuses the voice volume index. In this tree
+# BoardConfig.mk keeps the build switch except behind the voice gate (the dev flavour with telephony), where
+# audio/voice.prop sets the property. To undo all three: git -C hardware/qcom-caf/msm8960/audio reset --hard q20-base
+required | hardware/qcom-caf/msm8960/audio | patch | (own) | hardware_qcom-caf_msm8960_audio-q20-voice-call-property.patch | hal: msm8960: voice calls only with ro.vendor.q20.audio.voice=true
+required | hardware/qcom-caf/msm8960/audio | patch | (own) | hardware_qcom-caf_msm8960_audio-q20-voice-call-codec-volume.patch | hal: msm8960: call volume as the codec's digital gain
 # SystemUI. The Classic has no navigation bar, so nothing creates the assist manager at startup,
 # and its first user was a background task of the status bar: its Handler found no Looper there
 # and SystemUI stopped whenever a Quick Settings tile opened an activity (seen on a phone,

@@ -12,6 +12,16 @@
 # unavailable, because the phone process waits for IRadio/slot1 (declared in manifest_telephony.xml) without a
 # time limit. Context vendor_rild_libpath_prop (telephony/sepolicy/property_contexts).
 rild.libpath=/vendor/lib/libril-q20.so
+# Its arguments (upstream's modem/ril/ril.prop, vendor.rild.libargs there): the kernel's QMUX device of DATA5_CNTL
+# (kernel boot word q20_modem=cntl or data, with androidboot.q20.modem=on for the node's owner) and the data
+# interface of BAM-DMUX channel 0. -l auto: rmnet0 (which the kernel starts in 802.3) gets raw IP and the QoS header
+# as WDA reports the port's format. Context vendor_rild_libpath_prop (telephony/sepolicy/property_contexts).
+rild.libargs=-d /dev/smdcntl0 -i rmnet0 -l auto
+# Data held at first (upstream's choice): SETUP_DATA_CALL answers a temporary failure (retry in 60 s) and the modem
+# and rmnet0 are left alone, so the A2 BAM takeover does not happen by itself in the first minute of boot. To let
+# it go ahead on the running phone: setprop vendor.q20.ril.data on (then "svc data disable; svc data enable");
+# setprop vendor.q20.ril.data hold holds new requests again. Context vendor_default_prop.
+ro.vendor.q20.ril.data_default=hold
 
 # This image has telephony. For the release assembly, as ro.vendor.q20.bluetooth=1 is for Bluetooth (not checked
 # there yet: telephony stays out of releases until step T9 of the plan). Context vendor_default_prop.

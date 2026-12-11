@@ -3,7 +3,9 @@
 
 # Calls, SMS and mobile data on the Classic: feasibility study
 
-State: **not working in this fork**, upstream issue
+State: **ported from upstream on 2026-12-11, not run on this fork's phone** (kernel patches
+0160-0178 in the test configuration, the RIL `libril-q20` behind `Q20_WITH_TELEPHONY`, see
+["Ported on 2026-12-11"](#ported-on-2026-12-11)); upstream issue
 [#42](https://github.com/meowingwhitey/bb2droid/issues/42) (modem: data, SMS, calls, GPS). Written
 2026-12-08 for Android 11 (LineageOS 18.1) on the Classic SQC100-1 with BB10 10.3.3.3216; the
 [plan](#plan-for-android-11-2026-12-11) and ["What is known"](#what-is-known-on-2026-12-11) were
@@ -17,8 +19,10 @@ which step T1 of the plan confirms from BB10's own status objects.
 the modem answers QMI after the handoff, that a kernel driver adopts the ten QMUX channels, that a
 QMI RIL written for the project reaches in-service, and that mobile data works over an adopted A2
 BAM-DMUX (ping, DNS, a validated mobile network in Android, about 20 Mbit/s down). SMS and call
-control are written and off by default. None of that code is published yet (upstream `main` ends
-at kernel patch 0115). The [plan](#plan-for-android-11-2026-12-11) is built on porting it.
+control are written and off by default. Upstream published it on 2026-12-11 (commits ba0e3d7,
+99bb252, 39ec40b: kernel patches 0116-0134, the RIL, call voice, an IMS probe), with data, SMS
+and calls run on its phone; this fork ported it the same day, as the
+[plan](#plan-for-android-11-2026-12-11) intended.
 
 ## In short
 
@@ -56,7 +60,7 @@ lists the exact steps.
 | Kernel, this branch | Patch 0096 switches off `CONFIG_MSM_RESET_MODEM` (`/dev/reset_modem`, a modem reset from user space through SMSM or proc_comm; inert today, live as soon as SMSM is set up) | [below](#what-this-branch-implemented) |
 | Read-only probe | [tools/modem-probe](../../tools/modem-probe/README.md) reads SMEM, the SMSM words, the SMD channel table and both half-channel headers on BB10 and after the handoff, and gives a verdict (alive, crashed, stopped, silent). On BB10 without a SIM no watched value changed in 36 minutes ([docs/status.md](../status.md)); the decoded files of that run are not in the repository, so the channel list it saw is not known here. This branch adds `--headers` and `decode.py inventory` | upstream commit 8ad123c |
 | From upstream, in this fork since 2026-12-11 | [tools/modem-sim](../../tools/modem-sim/README.md) (upstream ce4a40c): `bb10-sim-status.sh` reads BB10's radio status objects (SIM, registration, signal, data), identifiers masked; `qmi-query channels` lists the state of BB10's QMUX channels read-only; `qmi-query query` sends six fixed status questions on a QMUX channel (a write; only with the maintainer's approval), against a simulated modem in its host test. Its host build was fixed by this fork's pull request 75 to upstream (merged on 2026-12-09) | upstream commits ce4a40c and 792b838 |
-| Upstream, described on #42, not published | Kernel: a driver that adopts the ten QMUX channels as `/dev/smdcntl0` to `9` with a message allow-list in `write()`; the A2 BAM-DMUX taken over with `rmnet0` (`q20_modem=dataearly` takes over pipes 4 and 5 at boot); SIM file replies read in pieces (upstream patch 0121); no second DMUX OPEN and uplink frames padded to 4 bytes (0123); SMS and call control behind `q20_modem_allow=` (0124); call audio (0125 to 0128). Android: a QMI RIL (`rild`, `libril` and a vendor library), and before it a platform-signed NetworkAgent app. Data runs on upstream's phone; SMS, calls and call audio have not run | [#42](https://github.com/meowingwhitey/bb2droid/issues/42), [#40](https://github.com/meowingwhitey/bb2droid/issues/40) (comment of 2026-12-09) |
+| From upstream, ported on 2026-12-11 (was described on #42 before) | Kernel: a driver that adopts the ten QMUX channels as `/dev/smdcntl0` to `9` with a message allow-list in `write()`; the A2 BAM-DMUX taken over with `rmnet0` (`q20_modem=dataearly` takes over pipes 4 and 5 at boot); SIM file replies read in pieces (upstream patch 0121); no second DMUX OPEN and uplink frames padded to 4 bytes (0123); SMS and call control behind `q20_modem_allow=` (0124); call audio (0125 to 0128). Android: a QMI RIL (`rild`, `libril` and a vendor library), and before it a platform-signed NetworkAgent app. On upstream's phone data, SMS and calls with audio ran on 2026-12-11. In this fork: kernel patches 0160-0178, the RIL in `devices/classic/android-11/device/ril/`, not run on this fork's phone | [#42](https://github.com/meowingwhitey/bb2droid/issues/42), [#40](https://github.com/meowingwhitey/bb2droid/issues/40) (comment of 2026-12-09) |
 | GPS branch (`hw/gps`) | tools/gnss-probe reads tools/modem-probe snapshots taken with BB10's location on and off to find the location channel; docs/hardware/gps.md is the GPS study. GPS needs the modem link this study describes | branch `hw/gps` |
 | Android device tree | No telephony: `Q20_WITH_TELEPHONY ?= false` in [lineage_classic.mk](../../devices/classic/android-11/device/lineage_classic.mk), `config_voice_capable=false`, `TARGET_NO_RADIOIMAGE`, `/dev/smd*` and `/dev/qmi*` kept closed in `ueventd.classic.rc`. The device manifest has `target-level="legacy"` | `devices/classic/android-11/device` |
 | LineageOS 18.1 tree | Radio HAL `android.hardware.radio` 1.0 to 1.5 (HIDL); the framework (`RIL.java`) asks for 1.5 and falls back down to 1.0. `hardware/ril` has `rild`, `libril` (serves `IRadio` 1.0/1.1 to the framework and loads a vendor library through `RIL_Init`) and `reference-ril` (AT commands over a serial port, Apache-2.0) | read in the tree |
@@ -256,6 +260,34 @@ What the port has to check in upstream's code before T4 is merged:
 - **The kernel boot words** that switch K1 and K2 on (upstream names `q20_modem=` and
   `q20_modem_allow=`), so that a boot configuration can add them with `androidboot.q20.modem=on`.
 - **Its logs** print no identifier of the plan's list.
+
+### Ported on 2026-12-11
+
+Upstream published its code on 2026-12-11 and this fork took it in the same day, with no phone
+test (the user's decision: take it as working). What is where:
+
+| Piece | Where | Notes |
+|---|---|---|
+| Kernel K1, K2 | patches 0160-0168 and 0173-0178 (upstream 0116-0124, 0129-0134), test configuration only | `q20_modem=cntl|data|dataearly`, `q20_modem_allow=wms,voice,mode,ims`; `check-image.py --android --test` items 7, 8g, 8h; the release profile refuses the driver. K3 (IPC router) is not part of it |
+| Call voice | patches 0169-0172 (upstream 0125-0128), test configuration only; patch 0179 keeps it out of the release kernel, which has sound here | `q20_audio_voice=on` with `q20_audio=play` |
+| RIL | `devices/classic/android-11/device/ril/` (`libril-q20`, upstream's `libq20-ril` under this tree's name) | the sources equal upstream's (`telephony/hosttest` checks it against the 12L copy, whose host test runs the RIL against the simulated modem); `rild.libargs=-d /dev/smdcntl0 -i rmnet0 -l auto`; data held until `setprop vendor.q20.ril.data on` |
+| SMS and calls | dev flavour with telephony only: `overlay-telephony-dev/`, `telephony/ril-dev.prop` | as upstream; the kernel still refuses them without `q20_modem_allow=wms,voice` |
+| Call audio in Android 11 | `devices/classic/android-11/device/audio/` (earpiece and voice-call paths, `voice.prop`), upstream's two CAF audio HAL patches in `android/lineage-18.1/series.txt` | behind the voice gate, the dev flavour with telephony; see ["Call voice" in audio.md](audio.md#call-voice) |
+| Tools | `tools/modem-sim` (data call, NAS reads, `modem-data.sh`), `tools/ims-probe` | host tests in CI |
+
+A telephony image (`BB2DROID_FLAVOUR=dev Q20_WITH_TELEPHONY=true`) needs the test kernel and a
+boot configuration with `q20_modem=data` and `androidboot.q20.modem=on` (the second gives the
+nodes to the radio user, `telephony/init.q20.telephony.rc`), plus `q20_modem_allow=wms,voice` for
+SMS and calls. The fork's boot configurations are written for the release kernel and carry none of
+these words ([devices/classic/boot/README.md](../../devices/classic/boot/README.md)).
+
+The checklist above, against upstream's code as published: the RIL waits for `/dev/smdcntl0` in
+an inotify watch and keeps the radio unavailable without it (upstream's description; libril
+registers `IRadio/slot1` once `RIL_Init` returns); it refuses radio power off, emergency numbers
+and setting the SMSC, never changes the network preference, and holds data calls by default
+(`ril.prop` of upstream). Whether every persistent request of the list is answered without
+reaching the modem was not checked line by line here; the kernel's allow-list stays the second
+line. Not built for Android 11 yet.
 
 ### Tests with a SIM (T5, T7, T8)
 

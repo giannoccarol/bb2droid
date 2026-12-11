@@ -10,10 +10,10 @@
 #   htc 19.1   htc-msm8960-dev/android_device_htc_msm8960-common@8cf25d2 msm8960.mk (go_defaults.mk, 2 GiB RAM)
 #
 
-# The phone is Wi-Fi only for now. While there is no RIL the telephony packages are left out.
-# Set to true, this switches to common_mini_phone.mk + aosp_base_telephony.mk, and device.mk and
-# BoardConfig.mk add the RIL, its access and policy ("Telephony" in both); the RIL module itself
-# (libril-q20) is not in the tree yet.
+# The phone is Wi-Fi only by default: the telephony packages are left out. Set to true (dev
+# flavour only; standard fixes it false), this switches to common_mini_phone.mk +
+# aosp_base_telephony.mk, and device.mk and BoardConfig.mk add the RIL (libril-q20 in ril/,
+# upstream's QMI RIL), its access and policy ("Telephony" in both). It needs the test kernel.
 Q20_WITH_TELEPHONY ?= false
 
 ifeq ($(Q20_WITH_TELEPHONY),true)

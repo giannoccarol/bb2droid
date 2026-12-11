@@ -404,15 +404,25 @@ endif
 # Q20_AUDIO_HAL picks the primary audio HAL. caf for both flavours since the release kernel has the
 # sound card (kernel patch 0148); before, it was opt-in and the standard flavour fixed the stub.
 # caf  : audio.primary.msm8960, the CAF HAL of hardware/qcom-caf/msm8960/audio (hal/ with the
-#        msm8960 platform), for the kernel's sound card q20-classic-snd. The speaker and the
-#        handset microphone, 48 kHz, fixed codec gains; no voice calls, no calibration library.
+#        msm8960 platform), for the kernel's sound card q20-classic-snd. The speaker, the earpiece
+#        and the handset microphone, 48 kHz, fixed codec gains, no calibration library. Voice of
+#        circuit-switched calls only behind the voice gate: the dev flavour with telephony
+#        (Q20_WITH_TELEPHONY=true; upstream's gate is the dev flavour alone), which adds
+#        ro.vendor.q20.audio.voice=true (audio/voice.prop, BoardConfig.mk "Audio") and needs a
+#        test kernel booted with q20_audio_voice=on (kernel patches 0169-0172).
 #        Files in audio/:
-#          mixer_paths.xml                      codec and DSP settings of the speaker and microphone paths
-#          audio_platform_info.xml              only the primary output and input may open the card
+#          mixer_paths.xml                      codec and DSP settings of the speaker, earpiece
+#                                               ("handset"), microphone and use-case paths
+#                                               ("voice-call" among them)
+#          audio_platform_info.xml              only the primary output and input may open the card,
+#                                               and the voice-call use case PCM device 3
 #          primary_audio_policy_configuration.xml  the policy's primary module (speaker, built-in mic)
-#        Build switches in BoardConfig.mk ("Audio"); the voice-call switch comes from a patch of
-#        android/lineage-18.1/series.txt (apply it first). Host test: audio/hosttest/.
-#        The files are copies of upstream's 12L ones (commits c141f21, c236e73). Needs a kernel
+#          primary_audio_policy_configuration_voice.xml  the same plus the earpiece; installed in
+#                                               its place behind the voice gate (below)
+#          voice.prop                           ro.vendor.q20.audio.voice=true (voice gate only)
+#        Build switches in BoardConfig.mk ("Audio"); the voice-call switches come from patches of
+#        android/lineage-18.1/series.txt (apply them first). Host test: audio/hosttest/.
+#        The files are copies of upstream's 12L ones (commits c141f21, c236e73, ba0e3d7). Needs a kernel
 #        with upstream's audio patches (upstream 0081-0091, 0094, 0095; 0099-0109, 0112, 0113 of the
 #        fork's series; in both Android configurations since 0148) and a command line with
 #        q20_audio=play,pll4vote,rebootbus,adoptsat q20_audio_amp=pm:18, which the four boot
@@ -441,10 +451,19 @@ PRODUCT_PACKAGES += \
 ifeq ($(Q20_AUDIO_HAL),caf)
 PRODUCT_PACKAGES += \
     audio.primary.msm8960
+# The earpiece is in the policy only behind the voice gate: calls and apps in communication mode then
+# play to it. The condition is the one under which BoardConfig.mk ("Audio") adds audio/voice.prop
+# (ro.vendor.q20.audio.voice=true); keep the two the same (audio/hosttest checks it). Without the
+# gate the policy is the speaker and the built-in microphone only, as before voice existed.
+ifeq ($(Q20_WITH_TELEPHONY)-$(or $(BB2DROID_FLAVOUR),dev),true-dev)
+Q20_AUDIO_POLICY := primary_audio_policy_configuration_voice.xml
+else
+Q20_AUDIO_POLICY := primary_audio_policy_configuration.xml
+endif
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/audio/mixer_paths.xml:$(TARGET_COPY_OUT_VENDOR)/etc/mixer_paths.xml \
     $(LOCAL_PATH)/audio/audio_platform_info.xml:$(TARGET_COPY_OUT_VENDOR)/etc/audio_platform_info.xml \
-    $(LOCAL_PATH)/audio/primary_audio_policy_configuration.xml:$(TARGET_COPY_OUT_VENDOR)/etc/primary_audio_policy_configuration.xml
+    $(LOCAL_PATH)/audio/$(Q20_AUDIO_POLICY):$(TARGET_COPY_OUT_VENDOR)/etc/primary_audio_policy_configuration.xml
 else
 PRODUCT_PACKAGES += \
     audio.primary.default
@@ -590,23 +609,30 @@ endif
 
 # ---------------------------------------------------------------------------
 # Telephony: off (Q20_WITH_TELEPHONY in lineage_classic.mk, which then makes a telephony product
-# with the Dialer, TeleService and rild of telephony_vendor.mk). Prepared for the port of upstream's
-# QMI RIL, steps T3 and T4 of docs/hardware/telephony.md; nothing of it has run on a phone. A build
-# with it on needs the RIL module libril-q20 in Q20_RIL_DIR (default ril/ next to this file), which
-# is not in the tree yet, and stops without it: a module missing from PRODUCT_PACKAGES is otherwise
-# left out without a word (build/make/core/main.mk checks only with PRODUCT_ENFORCE_PACKAGES_EXIST),
-# and rild would then restart over and over on a failed dlopen.
+# with the Dialer, TeleService and rild of telephony_vendor.mk). Upstream's QMI RIL, ported on
+# 2026-12-11 (steps T3 and T4 of docs/hardware/telephony.md); it ran on upstream's phone (data, SMS,
+# calls), not on this fork's. A build with it on needs the RIL module libril-q20 in Q20_RIL_DIR
+# (default ril/ next to this file) and stops without it: a module missing from PRODUCT_PACKAGES is
+# otherwise left out without a word (build/make/core/main.mk checks only with
+# PRODUCT_ENFORCE_PACKAGES_EXIST), and rild would then restart over and over on a failed dlopen.
 #   RIL       rild and libril of hardware/ril with the vendor library /vendor/lib/libril-q20.so
-#             (rild.libpath in telephony/telephony.prop). The ported module is named libril-q20,
-#             or that property changes with it
+#             (rild.libpath and rild.libargs in telephony/telephony.prop), ril/: upstream's
+#             libq20-ril under this fork's name. It needs a test kernel booted with q20_modem=data
+#             (and q20_modem_allow=wms,voice for SMS and calls); without /dev/smdcntl0 the radio
+#             stays unavailable
 #   Access    telephony/init.q20.telephony.rc: the QMUX nodes /dev/smdcntl0-9 to the radio user,
 #             only when the command line has androidboot.q20.modem=on; telephony/sepolicy/
 #             (added by BoardConfig.mk)
 #   VINTF     manifest_telephony.xml (IRadio 1.1 slot1), added by BoardConfig.mk
 #   Feature   android.hardware.telephony.gsm.xml
-#   Defaults  mobile data and data roaming off after a fresh installation (system properties:
-#             vendor_init may not write default_prop). Voice and SMS stay off (config_voice_capable,
-#             config_sms_capable in overlay/) until steps T7 and T8
+#   Defaults  mobile data and data roaming off after a fresh installation, LTE/GSM/WCDMA as the
+#             network preference the modem already has, one CALL_RING per incoming call, no
+#             lock-screen prompt without a SIM (system properties: vendor_init may not write
+#             default_prop; upstream's ril.prop)
+#   Dev       SMS and calls (as upstream): config_voice_capable and config_sms_capable true in
+#             overlay-telephony-dev/, put first below, and the RIL's subsets on in
+#             telephony/ril-dev.prop (BoardConfig.mk). The standard flavour has no telephony
+#             (flavours.json fixes Q20_WITH_TELEPHONY=false)
 # ---------------------------------------------------------------------------
 ifeq ($(Q20_WITH_TELEPHONY),true)
 Q20_RIL_DIR ?= $(LOCAL_PATH)/ril
@@ -620,7 +646,13 @@ PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/telephony/init.q20.telephony.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.q20.telephony.rc
 PRODUCT_SYSTEM_PROPERTIES += \
     ro.com.android.mobiledata=false \
-    ro.com.android.dataroaming=false
+    ro.com.android.dataroaming=false \
+    ro.telephony.default_network=9 \
+    ro.telephony.call_ring.multiple=false \
+    keyguard.no_require_sim=true
+ifeq ($(BB2DROID_FLAVOUR),dev)
+DEVICE_PACKAGE_OVERLAYS := $(LOCAL_PATH)/overlay-telephony-dev $(DEVICE_PACKAGE_OVERLAYS)
+endif
 endif
 
 # ---------------------------------------------------------------------------
