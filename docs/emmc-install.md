@@ -39,9 +39,12 @@ The installer creates, under `/var/bb2droid/emmc/` on the phone (user0, crypto d
 | `system.img` | as built (3 GiB today) | the `system` image |
 | `vendor.img` | as built (256 MiB today) | the `vendor` image |
 | `userdata.img` | chosen at install, at least 1 GiB, at most what user0 can spare with 1 GiB left for BB10 | zero at the start; Android formats it on the first boot |
+| `firmware.img` | 3 MiB | BB10's own Wi-Fi, Bluetooth and GPU files, composed on the phone |
+| `marker.img` | 1 MiB | the boot chooser's markers: the installer's header (with the marker key), then what Android writes |
 
 Each file is grown to its full size first (`DCMD_FSYS_PREGROW_FILE`), then written once, then
 never written by BB10 again. Its extended mode must say neither compressed nor encrypted.
+Android writes `userdata.img` and `marker.img`, through the kernel, and nothing else.
 
 ### The extent map
 
@@ -95,8 +98,8 @@ erases, discards and secure erases alike:
    registered at all), and raw commands from user space (`MMC_IOC_CMD` returns `-EPERM`).
 2. **Default deny**: until the allow table is loaded, every write is refused.
 3. **Allow table**: loaded once from user space through a sysfs file by the ramdisk's first
-   step, then sealed; a second load is refused. It holds only the extents of the three files,
-   and each must lie inside user0.
+   step, then sealed; a second load is refused. It holds only the extents of the files Android
+   writes, `userdata.img` and `marker.img`, and each must lie inside user0.
 
 A refused request fails with `-EPERM` and is logged once per range.
 
@@ -104,8 +107,9 @@ A refused request fails with `-EPERM` and is logged once per range.
 
 A first step in the ramdisk, before Android's first-stage init, reads `/emmc.map`, checks its
 checksum and that every extent lies inside user0, loads the allow table into the kernel and
-seals it, and creates three `dm-linear` devices from the extents (`CONFIG_BLK_DEV_DM` is
-already on). `system` and `vendor` are checked for the ext4 magic before they are used.
+seals it, and creates the `dm-linear` devices from the extents (`CONFIG_BLK_DEV_DM` is
+already on): system, vendor and userdata, the firmware area, and the marker file
+(writable, named `marker`). `system` and `vendor` are checked for the ext4 magic before they are used.
 Android's fstab for the eMMC flavour then names the device-mapper devices instead of the
 card's partitions.
 
@@ -113,9 +117,10 @@ card's partitions.
 
 `installer/bb2droid install --storage emmc` ([installer/README.md](../installer/README.md), "The
 internal storage") and the desktop installer's choice "Internal storage (eMMC)": the installer
-checks the free space of user0, creates the four files through the phone (`installer/phone/emmc.sh`
-with `emmc-map prepare`), writes system and vendor in runs that are read back, puts BB10's Wi-Fi,
-Bluetooth and GPU files into `firmware.img`, proves the map with `emmc-map verify`, writes the map
+checks the free space of user0, creates the five files through the phone (`installer/phone/emmc.sh`
+with `emmc-map prepare`), writes system and vendor in runs that are read back, writes the marker
+file's header on the phone, puts BB10's Wi-Fi, Bluetooth and GPU files into `firmware.img`, proves
+the map with `emmc-map verify`, writes the map
 into the slot of the release's eMMC boot bundle and places both; the chooser gets `storage=emmc`
 and re-checks the map before every start of Android (`bb10/boot-chooser`). Removal deletes the files;
 BB10 gets its space back. `tools/release/assemble.py` puts the three files the installer needs for
@@ -161,12 +166,31 @@ of step 1.
 
 Open points of step 6:
 
-- On the internal storage there is no card for the markers, so Android does not yet tell the
-  chooser that a start succeeded: the failure count is reset only from the app (Reset) or with
-  `boot-chooser.sh ok`. A small mapped file in `/var`, written by Android like userdata, would do it
-  (the same mechanism as the "default system" idea in [FORK.md](../FORK.md)).
 - The Boot Chooser app shows "SD card: not found" in this mode; the chooser's info line says
   `storage=emmc` and the map state, which the app does not show yet.
+
+### Android first: the markers (2026-12-11)
+
+With the boot chooser's automatic start (`auto=1`, default Android) the phone behaves as "Android
+first": BB10 starts, the chooser counts down and hands over. Two things make that last:
+
+- **Started fine.** Android tells the chooser that a start went well, so the failure count goes
+  back to 0 and automatic start does not stop after `max_fails` starts. Before, nothing on the
+  internal storage marked a success.
+- **Restart to BB10.** The power menu's restart submenu has "Restart to BB10": it leaves a marker
+  that keeps the next start of BB10 on BB10, then restarts. A plain restart leaves none, so with
+  `auto=1` Android comes back.
+
+The markers live in `marker.img`, the fifth file: a header with the chooser's secret marker key,
+written by the installer on the phone, then one sector per marker, written by Android through the
+dm device `marker` (`q20-boot.sh marker` of the Android 11 tree, SystemUI patch
+`android/patches/frameworks_base-q20-restart-to-bb10.patch`). The kernel's write fence allows the
+file's extents alongside userdata's; its rules are unchanged. The chooser reads the markers at the
+next start of BB10 and uses each once by recording its nonce; it never writes the file, so the
+file's place on the eMMC and the map stay as the installer left them. Formats and checks:
+[bb10/boot-chooser/README.md](../bb10/boot-chooser/README.md), "Markers on the internal storage".
+Host-tested (chooser S80 to S84, the installer's `Emmc` class, android/hosttest `Marker`,
+q20-emmc-init's map reader and fence lines); not yet run on a phone.
 - The installer needs AutoRoot (`/var/addons` and its `btool`), as for the card: on a phone rooted
   only through Development Mode the chooser does not start at boot.
 - The release assembler makes the eMMC files (`tools/release/assemble.py --device-tree android-11

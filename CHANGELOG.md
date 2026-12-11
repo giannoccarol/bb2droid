@@ -27,6 +27,17 @@ are in UTC.
   the radio user only with `androidboot.q20.modem=on`, their SELinux label, the radio HAL in the
   VINTF manifest without the OEM hook, mobile data and roaming off by default. A build with the
   switch stops until the RIL is ported. Images without it do not change.
+- Fork: "Android first" on the internal storage. A fifth file, `marker.img` (1 MiB), made and mapped
+  by the installer, carries the boot chooser's markers: its header holds the chooser's secret marker
+  key, written on the phone. `q20-emmc-init` lets its extents through the write fence next to
+  userdata's (the fence's rules are unchanged) and maps it as the writable dm device `marker`.
+  Android writes a started-fine marker 60 s after `sys.boot_completed=1`, so the chooser's failure
+  count goes back to 0 and its automatic start keeps going, and "Restart to BB10" in the power
+  menu's restart submenu (a SystemUI patch of the Android 11 series) writes a marker that keeps the
+  next start of BB10 on BB10. The chooser reads both at the next start of BB10, uses each once by
+  recording its nonce, and never writes the file. An installation from before gets the file at the
+  next `install`. Host-tested (chooser S80-S84, installer, android `Marker`, emmc-init); not yet run
+  on a phone.
 - Fork: a `standard` release can be signed with the public AOSP test keys when it says so, by the
   maintainer's decision of 2026-12-10 for the project's public releases. It takes two requests:
   `BB2DROID_TEST_KEYS=1` for the Android build (no key folder with it; the images then say
