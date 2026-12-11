@@ -57,6 +57,12 @@ are in UTC.
   the radio user only with `androidboot.q20.modem=on`, their SELinux label, the radio HAL in the
   VINTF manifest without the OEM hook, mobile data and roaming off by default. A build with the
   switch stops until the RIL is ported. Images without it do not change.
+- Fork, kernel 0153: the write fence of the internal storage takes 256 allow entries instead of 64
+  (`Q20_EMMC_MAX_EXTENTS`, 2 KiB of bss), one per extent of userdata and the marker file, so a
+  userdata up to the 12 GiB the installer offers fits. Nothing else in the fence changes: the same
+  checks, the same seal, the same user0 bounds. The installer believes a larger table only when the
+  release says so (`emmc_fence_entries` in `release.json`); otherwise it assumes 64. Not yet run on
+  a phone.
 - Fork: Android's user data on the internal storage can be made bigger without losing it:
   `install --storage emmc --userdata-gib N` with a larger N grows `userdata.img` in place
   (`emmc-map grow`, `DCMD_FSYS_PREGROW_FILE` on the existing file, in-place mode), proves the new map

@@ -208,13 +208,14 @@ to the end of dm-2, and nothing when the sizes already match. A check that wants
 nothing; after a failed `resize2fs` the file system is checked again and mounted at its old size.
 It is never made smaller.
 
-The limit is the kernel's write fence: 64 allow entries (`Q20_EMMC_MAX_EXTENTS`, patch 0081), one
-per extent of userdata and of the marker file. BB10 stores the file in pieces of about 124 MiB
-(53 extents for 6 GiB on the phone), so about 6 GiB is what fits today; the installer plans the
-pieces before it writes anything and counts the proved map before it records it. q20-emmc-init
-reads up to 256 extents in all, emmc-map up to 4096 per file, and the 16 KiB map slot holds about
-300 extent lines, so the fence is the only limit in the way. Raising it is a kernel change (a new
-patch at the end of the series), not made here.
+The limit is the kernel's write fence: one allow entry per extent of userdata and of the marker
+file (`Q20_EMMC_MAX_EXTENTS`). Patch 0081 made the table 64 entries; BB10 stores the file in
+pieces of about 124 MiB (53 extents for 6 GiB on the phone), so about 6 GiB fit. Patch 0153
+(2026-12-11) makes it 256, enough for the 12 GiB the installer offers, and changes nothing else in
+the fence. The installer plans the pieces before it writes anything and counts the proved map before
+it records it, against the table the release says its kernel has (`emmc_fence_entries` in
+`release.json`), or 64 when the release does not say. q20-emmc-init reads up to 256 extents in all,
+emmc-map up to 4096 per file, and the 16 KiB map slot holds about 300 extent lines.
 
 Host-tested: `emmc-map grow` (its cases in `bb10/emmc-map/hosttest`), the installer's growth,
 refusals and resume (class `Emmc`), a grown map in q20-emmc-init's reader, and `data-grow` against a

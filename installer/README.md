@@ -181,15 +181,18 @@ started, the installation stays as it was. Between the growth and the new boot b
 refuses to start Android (the map no longer matches), so a growth is finished by running the
 installer again.
 
-**The kernel's write fence** takes at most 64 entries (`Q20_EMMC_MAX_EXTENTS`, kernel patch 0081),
-one for each extent of the files Android writes, userdata and marker, and BB10 stores a large file in
-pieces of about 124 MiB: 6 GiB of userdata made 53 extents on a phone. With more, the fence refuses the
-rest and Android does not start. So the installer counts first: before anything is written, a new
-userdata or a growth is planned with the extents there are now and pieces of 112 MiB for the rest
-(`emmc.fence_estimate`), and refused when the plan is over 64; that limits userdata to about 6 GiB
-today. The map made on the phone is then counted exactly, and a map over 64 is neither recorded nor
-put into a boot bundle (the run stops and says so). A host test keeps `emmc.FENCE_ENTRIES` equal to the
-kernel's number.
+**The kernel's write fence** takes one entry for each extent of the files Android writes, userdata
+and marker, and BB10 stores a large file in pieces of about 124 MiB: 6 GiB of userdata made 53
+extents on a phone. Its table (`Q20_EMMC_MAX_EXTENTS`) holds 64 entries in kernels before patch 0153
+(patch 0081) and 256 from 0153 on. With more, the fence refuses the rest and Android does not start.
+So the installer counts first: before anything is written, a new userdata or a growth is planned with
+the extents there are now and pieces of 112 MiB for the rest (`emmc.fence_estimate`), and refused when
+the plan is over the table; the map made on the phone is then counted exactly, and a map over it is
+neither recorded nor put into a boot bundle (the run stops and says so). The table is the one the
+release says its kernel has (`emmc_fence_entries` of `release.json`, written by
+`tools/release/assemble.py`); a release that does not say gets 64, the smallest of the series, which
+limits userdata to about 6 GiB. A host test checks that no patch of the series makes the table
+smaller than that.
 
 `uninstall` deletes the five files and `/var/bb2droid` (when the installer made it); BB10 gets the
 space back. An installation from before the marker file gets it at the next `install`: the file is

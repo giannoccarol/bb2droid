@@ -32,9 +32,11 @@ RUN_MIB = 64
 DEFAULT_USERDATA_GIB = 4
 MIN_USERDATA_GIB = 1
 MAX_USERDATA_GIB = 12
-# The kernel's write fence takes at most this many allow entries (Q20_EMMC_MAX_EXTENTS, kernel/msm8960 patch 0081),
-# and q20-emmc-init writes one for each extent of the files Android writes, userdata and marker. More, and the fence
-# refuses the rest: Android does not start. A host test compares the number with the patch series.
+# The kernel's write fence takes at most Q20_EMMC_MAX_EXTENTS allow entries, and q20-emmc-init writes one for each
+# extent of the files Android writes, userdata and marker. More, and the fence refuses the rest: Android does not
+# start. Patch 0081 made the table 64 entries, patch 0153 256. The installer assumes the smallest, 64, unless the
+# release says how many its kernel takes (Installer.fence_entries). A host test checks that no kernel of the series
+# takes fewer.
 FENCE_ENTRIES = 64
 WRITABLE = ('userdata', 'marker')
 # BB10's file system stores a large file in pieces of about 124 MiB (6 GiB of userdata made 53 extents on a phone, about

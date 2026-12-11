@@ -732,26 +732,32 @@ class Installer:
         self.fence_refuse(userdata, emmclib.fence_estimate(userdata, entries_now,
                                                            grow_from if entries_now is not None else 0))
 
-    @staticmethod
-    def fence_refuse(userdata, planned):
-        if planned > emmclib.FENCE_ENTRIES:
+    def fence_entries(self):
+        """How many entries the write fence of the release's kernel takes: what the release says
+        (release.emmc_fence_entries, from release.json), otherwise emmclib.FENCE_ENTRIES, the table of the kernels
+        before patch 0153."""
+        said = getattr(self.release, 'emmc_fence_entries', None)
+        return said if isinstance(said, int) and not isinstance(said, bool) and said > 0 else emmclib.FENCE_ENTRIES
+
+    def fence_refuse(self, userdata, planned):
+        if planned > self.fence_entries():
             raise Refusal('emmc-fence', 'Android\'s user data of %d MiB would lie in about %d pieces on the internal '
                                         'storage, and the kernel\'s write fence takes %d (the pieces of userdata and '
                                         'of the marker file). Android would not start. Nothing was changed. Choose '
                                         'less user data with --userdata-gib.'
-                          % (userdata // emmclib.MIB, planned, emmclib.FENCE_ENTRIES))
+                          % (userdata // emmclib.MIB, planned, self.fence_entries()))
 
     def fence_check(self, text):
         """The map made on the phone, counted exactly against the kernel's write fence, before it is recorded."""
         entries = emmclib.fence_entries(text)
-        if entries > emmclib.FENCE_ENTRIES:
+        if entries > self.fence_entries():
             raise Refusal('emmc-fence', 'The map of the image files needs %d entries in the kernel\'s write fence (the '
                                         'pieces of userdata and of the marker file); it takes %d. Android would not '
                                         'start, so the map was not recorded and no boot bundle was placed. Until then '
                                         'the boot chooser keeps the boot bundle it had, and refuses to start Android '
                                         'when the files no longer match it. `bb2droid uninstall` and an installation '
                                         'with less user data (--userdata-gib) end this.'
-                          % (entries, emmclib.FENCE_ENTRIES))
+                          % (entries, self.fence_entries()))
 
     def step_radio_emmc(self):
         """BB10's own Wi-Fi, Bluetooth and GPU files into the file firmware.img, copied on the phone."""

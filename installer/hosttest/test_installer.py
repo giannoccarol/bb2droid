@@ -2695,16 +2695,37 @@ class Emmc(Case):
         self.assertInstalled(phone, userdata=1 << 30)
 
     def test_the_fence_size_is_the_kernel_s(self):
-        """emmc.FENCE_ENTRIES is Q20_EMMC_MAX_EXTENTS of the kernel's patch series (the last patch that defines it)."""
+        """emmc.FENCE_ENTRIES, what the installer assumes when a release does not say, is the table of patch 0081,
+        the first and smallest of the series: no kernel of the series (Q20_EMMC_MAX_EXTENTS of every patch that sets
+        it) takes fewer, so the assumption never lets a map through that a kernel refuses."""
         folder = os.path.join(os.path.dirname(INSTALLER), 'kernel', 'msm8960', 'patches')
-        found = None
+        found = []
         for name in sorted(os.listdir(folder)):
             with open(os.path.join(folder, name), encoding='utf-8', errors='replace') as patch:
                 for line in patch:
                     match = re.match(r'\+#define Q20_EMMC_MAX_EXTENTS\s+(\d+)', line)
                     if match:
-                        found = int(match.group(1))
-        self.assertEqual(found, emmclib.FENCE_ENTRIES)
+                        found.append((name[:4], int(match.group(1))))
+        self.assertEqual(found[0], ('0081', emmclib.FENCE_ENTRIES))
+        self.assertEqual(min(value for _name, value in found), emmclib.FENCE_ENTRIES, found)
+
+    def test_a_release_that_says_its_fence_size_is_believed(self):
+        """A release whose kernel takes more entries (release.emmc_fence_entries) lets a larger userdata through;
+        nonsense there falls back to emmc.FENCE_ENTRIES."""
+        chosen = releaselib.Release(W['release-emmc'], 'standard')
+        from lib import install as installlib, transport
+        GIB = installlib.GIB
+        options = __import__('types').SimpleNamespace(dry_run=False, storage='emmc')
+        installer = installlib.Installer(None, None, None, chosen, options, None)
+        self.assertEqual(installer.fence_entries(), emmclib.FENCE_ENTRIES)
+        installer.fence_refuse(6 * GIB, emmclib.fence_estimate(6 * GIB))
+        with self.assertRaises(transport.Refusal):
+            installer.fence_refuse(8 * GIB, emmclib.fence_estimate(8 * GIB))
+        for said, takes in ((256, 256), (0, 64), (True, 64), ('256', 64), (None, 64)):
+            chosen.emmc_fence_entries = said
+            self.assertEqual(installer.fence_entries(), takes, said)
+        chosen.emmc_fence_entries = 256
+        installer.fence_refuse(12 * GIB, emmclib.fence_estimate(12 * GIB))
 
     def test_uninstall_deletes_the_files(self):
         phone = self.emmc_phone()

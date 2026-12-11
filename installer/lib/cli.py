@@ -55,7 +55,8 @@ Options
   --userdata-gib N      internal storage: GiB for Android's user data (1 to 12, default 4), taken from
                         BB10's free space. A larger N on an installation makes it bigger in place,
                         keeping Android's files (Android grows its file system at its next start); a
-                        smaller one is refused. The kernel's write fence limits it to about 6 GiB
+                        smaller one is refused. The kernel's write fence limits it to about 6 GiB,
+                        unless the release says its kernel takes more (kernel patch 0153)
   --without-app         leave the Boot Chooser app out: for a phone whose app installer does not take the
                         unsigned app. The chooser then asks with its own dialog at every start of BB10 and
                         is started from a root shell (boot-chooser.sh go)
