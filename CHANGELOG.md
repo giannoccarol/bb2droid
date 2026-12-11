@@ -11,6 +11,14 @@ are in UTC.
 
 ## [Unreleased]
 
+## [0.2.1-testkeys] - 2026-12-11
+
+The Quick Settings and the notifications in the look of Mora 10 Launcher, the default home, and a shade lighter than the
+stock one on this phone, which renders in software. Like 0.2.0, the `standard` flavour for the internal storage, signed
+with the public AOSP test keys; the kernel and the BB10-side tools are those of 0.2.0, the system and vendor images are
+new. It ran on one phone, installed over the 0.2.0 installation whose user data was kept
+([README.md](README.md), Status).
+
 ### Added
 
 - Fork, SystemUI patch `frameworks_base-q20-qs-key-tiles.patch` and the device overlay: the Quick Settings and the
@@ -24,8 +32,8 @@ are in UTC.
   unless the overlay sets `config_q20KeyTiles`. The shade is also lighter than the stock one on this phone, which renders in software: no
   shadows, no ripples, no icon tint animations, no slow brightness glide, no shared notification background. On the
   phone, five pull-downs a run: frame time median 36 ms stock, 22-23 ms with the patch (90th percentile 48 against
-  34-36 ms, 99th percentile 750 ms against 42-93 ms). Tried by putting the built SystemUI over the running system; not
-  yet in an image.
+  34-36 ms, 99th percentile 750 ms against 42-93 ms). Tried by putting each built SystemUI over the running system, then
+  in this release, installed over 0.2.0 with the user data kept (median 22-23 ms, 99th percentile 46-48 ms).
 
 ## [0.2.0-testkeys] - 2026-12-11
 
@@ -593,6 +601,7 @@ included. It ran on one phone ([README.md](README.md), Status).
   configuration fragment recorded a wrong tree state.
 - `bb10/loader/make-boot-bundle.sh` printed the command line cut short.
 
-[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.2.0-testkeys...main
+[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.2.1-testkeys...main
+[0.2.1-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.2.1-testkeys
 [0.2.0-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.2.0-testkeys
 [0.1.0-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.1.0-testkeys

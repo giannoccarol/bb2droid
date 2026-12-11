@@ -56,9 +56,9 @@ Read [Risks](#risks) first. Step 1 wipes the phone.
    take the zip and its `.sha256` file, check it and unpack it:
 
    ```sh
-   sha256sum -c bb2droid-classic-0.2.0-testkeys-standard-test-keys.zip.sha256
-   unzip bb2droid-classic-0.2.0-testkeys-standard-test-keys.zip
-   cd bb2droid-0.2.0-testkeys-standard-test-keys
+   sha256sum -c bb2droid-classic-0.2.1-testkeys-standard-test-keys.zip.sha256
+   unzip bb2droid-classic-0.2.1-testkeys-standard-test-keys.zip
+   cd bb2droid-0.2.1-testkeys-standard-test-keys
    ```
 4. **Look at the phone, then install.** Keep the phone connected, unlocked and with its screen on:
    BB10 installs the Boot Chooser app last, and installs no app while it is locked.
@@ -133,7 +133,7 @@ is this repository.
 | Wi-Fi | working | upstream | Upstream's driver, with BB10's own firmware files that the installer copies. Joins a network and reaches the internet with Android 11. In the fork, `q20_wifi_dma=on` (kernel 0181, on in the internal-storage boot configurations since 0.2.0) moves the SDIO data through the controller's BAM: on the phone uploads went from about 3 to 5-6 MB/s and the CPU load of a transfer fell to a third; downloads stay at 6-7 MB/s |
 | Bluetooth | working | upstream | On, off and pairing tried by hand. Audio over Bluetooth untested ([#60](https://github.com/meowingwhitey/bb2droid/issues/60)) |
 | Quick Settings tiles that open an app | working | fork | System UI stopped on every such tap; fixed by a SystemUI patch |
-| Quick Settings and notifications in the launcher's look | in test | fork | Since 2026-12-11 a SystemUI patch and the device overlay draw the shade as Mora 10 Launcher draws its panels (pictures under "What this fork adds"): a floating panel under the status bar, tiles as keys with their name inside, lit in the system's accent colour (azure by default), Wi-Fi and Bluetooth as wide keys with the network or the device, the brightness bar as a key (under, over, left or right of the tiles, chosen in the editor, where a touch also makes a key wide or narrow), the next alarm and the ringer under the tiles, notifications as separate cards. Light and dark follow the system. Tried on the phone by putting the built SystemUI over the running one (no image built yet; the azure default accent of the framework overlay comes with the next vendor image). Five pull-downs to the open panel, software rendering: frame time median 36 ms stock, 22-23 ms with the patch; the stock shade's worst frames (99th percentile 750 ms) did not come back |
+| Quick Settings and notifications in the launcher's look | working | fork | Since 2026-12-11 a SystemUI patch and the device overlay draw the shade as Mora 10 Launcher draws its panels (pictures under "What this fork adds"): a floating panel under the status bar, tiles as keys with their name inside, lit in the system's accent colour (azure by default), Wi-Fi and Bluetooth as wide keys with the network or the device, the brightness bar as a key (under, over, left or right of the tiles, chosen in the editor, where a touch also makes a key wide or narrow), the next alarm and the ringer under the tiles, notifications as separate cards. Light and dark follow the system. Tried by hand on the phone through many rounds by putting each built SystemUI over the running one, then in the release 0.2.1-testkeys installed over 0.2.0 with the user data kept. Five pull-downs to the open panel, software rendering: frame time median 36 ms stock, 22-23 ms with the patch (the same on the installed release); the stock shade's worst frames (99th percentile 750 ms) did not come back |
 | Media codecs (stock browser, WebView, players) | working | fork | The codec list was empty (OMX service missing from the VINTF manifest) |
 | Stock browser (Jelly) | partly | upstream | Opens pages (example.com in 1.6 s) without crashing, but pages draw badly: Chromium keeps logging that its tile memory limit is exceeded. Since 2026-12-10 the image carries upstream's WebView change, found again in LineageOS 18.1's Chromium 156: its GPU context may fall back to OpenGL ES 2.0, WebGL stays off for pages, and only the system WebView may be used ([webview/](devices/classic/android-11/device/webview/patch-webview.py)); not yet tried |
 | Lock screen | working | | Swipe tried |
@@ -265,7 +265,7 @@ Read this before you do anything to a phone.
   charging unattended while it runs Android.
 - **Security is weak, on both sides.** A phone rooted with AutoRoot lets any BB10 app become
   root, and it stays that way. The Android image is a `userdebug` build, SELinux is permissive,
-  and user data is not encrypted. `dev` images are signed with the public AOSP test keys, and so are the releases so far, `0.1.0-testkeys` and `0.2.0-testkeys`: anyone can sign an app or an update that it takes as its own. The
+  and user data is not encrypted. `dev` images are signed with the public AOSP test keys, and so are the releases so far, `0.1.0-testkeys`, `0.2.0-testkeys` and `0.2.1-testkeys`: anyone can sign an app or an update that it takes as its own. The
   development boot configuration opens a root shell on the USB port without authentication. See
   [docs/security.md](docs/security.md).
 - **Not reversible by this project:** rooting. Returning to an unrooted phone means reflashing
@@ -289,9 +289,10 @@ Read this before you do anything to a phone.
 
 ## Project state
 
-Latest release: `0.2.0-testkeys` (2026-12-11), the `standard` flavour for the internal storage, signed with the public AOSP
-test keys, as one zip with the installer inside ([releases](https://github.com/giannoccarol/bb2droid/releases)). It moves the
-eMMC's and the Wi-Fi's data by DMA; the first release, `0.1.0-testkeys`, came out the same day. Each ran on one phone,
+Latest release: `0.2.1-testkeys` (2026-12-11), the `standard` flavour for the internal storage, signed with the public AOSP
+test keys, as one zip with the installer inside ([releases](https://github.com/giannoccarol/bb2droid/releases)). It draws the
+Quick Settings and the notifications in the look of the home screen; `0.2.0-testkeys` before it moved the eMMC's and the
+Wi-Fi's data by DMA, and the first release, `0.1.0-testkeys`, came out the same day. Each ran on one phone,
 installed over a development installation whose user data was kept. What was tried and what was not is in the status
 table above and in the release notes; [docs/android11-emmc-test.md](docs/android11-emmc-test.md) has the earlier runs.
 
