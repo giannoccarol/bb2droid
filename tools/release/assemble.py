@@ -81,6 +81,11 @@ Inputs
                      when a bundle carries no ramdisk; a release bundle always carries one, which
                      the kernel unpacks over it. The fact is recorded in release-info.txt.
 
+With the files of the internal storage, release.json also gets emmc_fence_entries: how many allow
+entries the write fence of the kernel takes, read from the patch series the kernel was built from
+(the last Q20_EMMC_MAX_EXTENTS a patch defines). The installer refuses a user data that would
+need more.
+
 Output: FOLDER (must not exist yet) with one file per role, release.json, release-info.txt (what
 went in: hashes, kernel record, command line; no path of this computer) and, when the kernel has
 the GPU microcode built in, LICENSE.qcom and NOTICE.qcom. One folder holds one flavour.
@@ -249,6 +254,8 @@ NAMES = {'autostart-hook': 'libslog2.so.1'}
 GPU_DRIVER_LIST = os.path.join('gpu-driver', 'q20-gpu-driver.txt')
 GPU_DRIVER_SWITCH = 'Q20_GPU_DRIVER_IN_IMAGE'
 SHA256 = re.compile(r'[0-9a-f]{64}\Z')
+# Fork: the line of a kernel patch that sets the size of the write fence's allow table (the internal storage).
+FENCE_DEFINE = re.compile(r'\+#define[ \t]+Q20_EMMC_MAX_EXTENTS[ \t]+([0-9]{1,5})[ \t]*\Z')
 VERSION = re.compile(r'[0-9]{1,4}(\.[0-9]{1,4}){1,2}(-[a-z][a-z0-9]{0,11})?\Z')
 # A release signed with the public AOSP test keys (--test-keys) says so in its version and in its folder's name.
 TEST_KEYS_VERSION = re.compile(r'-testkeys[a-z0-9]*\Z')
@@ -367,6 +374,21 @@ def series_state(root):
         with open(os.path.join(folder, name), 'rb') as patch:
             digest.update(patch.read())
     return 'patched-' + digest.hexdigest()[:16]
+
+
+def fence_entries(root):
+    """How many allow entries the write fence of this series' kernel takes (the internal storage): the last value
+    a patch of kernel/msm8960/patches gives Q20_EMMC_MAX_EXTENTS, None when no patch defines it. check_kernel has
+    made sure that the kernel given was built from exactly this series, so this is the table of that kernel."""
+    folder = os.path.join(root, 'kernel', 'msm8960', 'patches')
+    value = None
+    for name in sorted(name for name in (os.listdir(folder) if os.path.isdir(folder) else []) if name.endswith('.patch')):
+        with open(os.path.join(folder, name), 'rb') as patch:
+            for line in patch.read().decode('utf-8', 'replace').splitlines():
+                found = FENCE_DEFINE.match(line)
+                if found:
+                    value = int(found.group(1))
+    return value
 
 
 def pinned_base(root):
@@ -1162,6 +1184,14 @@ def assemble(options, root=ROOT):
 
         description = {'schema': 1, 'release': version, 'device': 'classic',
                        'platform_cert_sha256': {flavour: certificate}, 'assets': assets}
+        # Fork: a release for the internal storage says how many entries its kernel's write fence takes, so that
+        # the installer can refuse a user data that would need more (installer/lib/release.py).
+        fence = fence_entries(root) if emmc else None
+        if emmc and fence is None:
+            raise Refused('no patch of kernel/msm8960/patches defines Q20_EMMC_MAX_EXTENTS, the size of the write '
+                          'fence\'s table: a release for the internal storage has to say it')
+        if fence is not None:
+            description['emmc_fence_entries'] = fence
         with open(os.path.join(part, 'release.json'), 'w', encoding='ascii') as target:
             json.dump(description, target, indent=1)
             target.write('\n')
@@ -1225,6 +1255,7 @@ def assemble(options, root=ROOT):
             lines.append('build_record=none')
         if emmc:
             lines += [
+                'emmc_fence_entries=%d' % fence,
                 'emmc_boot_config=%s sha256=%s' % (os.path.basename(emmc_boot_config),
                                                    sha256_bytes(read(emmc_boot_config, 'eMMC boot configuration'))),
                 'emmc_command_line=%s' % emmc_bundle['command_line'],

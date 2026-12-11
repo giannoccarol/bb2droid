@@ -13,6 +13,14 @@ are in UTC.
 
 ### Added
 
+- Fork: a release for the internal storage says how many entries the write fence of its kernel
+  takes. `tools/release/assemble.py` writes `emmc_fence_entries` into `release.json` (and
+  `release-info.txt`), read from the patch series the kernel was built from: the last value a
+  patch gives `Q20_EMMC_MAX_EXTENTS`, 64 today. `installer/lib/release.py` takes the key as an
+  optional one (a number from 1 to 4096; anything else refuses the release) and offers it as
+  `Release.emmc_fence_entries`. The installer's own count of a user data's pieces still uses 64,
+  the smallest table of the series; reading the release's number comes with the kernel patch
+  that makes the table larger. A release for the card alone does not carry the key.
 - Fork: the Adreno user-space driver is out of the images that are published, and the installer
   brings it. Its ten files come from a repository that states no licence for them, so a `standard`
   image is now built without them (`Q20_GPU_DRIVER_IN_IMAGE=false`, fixed for the flavour;

@@ -1697,6 +1697,33 @@ class ReleaseChecks(Case):
         with open(path, 'w') as target:
             json.dump(description, target)
 
+    def test_emmc_fence_entries(self):
+        """Fork: release.json may say how many entries the write fence of the release's kernel takes. A number in
+        range is taken and the release installs as before; anything else, and any other new key, refuses it."""
+        self.assertIsNone(releaselib.Release(W['release'], 'standard').emmc_fence_entries, 'a release that does not say')
+        for value in (1, 64, 256, releaselib.MAX_FENCE_ENTRIES):
+            folder = os.path.join(W['work'], 'fence-%d' % value)
+            shutil.copytree(W['release'], folder)
+            self.addCleanup(shutil.rmtree, folder, True)
+            self.edit_json(folder, lambda d, value=value: d.update(emmc_fence_entries=value))
+            self.assertEqual(releaselib.Release(folder, 'standard').emmc_fence_entries, value)
+            self.assertEqual(releaselib.Release(folder, 'dev').emmc_fence_entries, value)
+        phone = self.phone()
+        status, output = phone.install(release='release', stdin=ERASE)
+        self.assertEqual(status, 0, output)
+        W['fence-256'] = folder = os.path.join(W['work'], 'fence-256')
+        status, output = phone.install(release='fence-256', stdin=UPDATE)
+        self.assertEqual(status, 0, output)
+        self.assertIn('Nothing to do', output, 'the same files: the new key changes nothing on a card')
+        # (the changes are kept in a list: broken() names its folder after the function it is given)
+        values = (0, -1, releaselib.MAX_FENCE_ENTRIES + 1, True, '256', 64.0, None, [64])
+        changes = [lambda folder, value=value: self.edit_json(folder, lambda d: d.update(emmc_fence_entries=value))
+                   for value in values]
+        for value, change in zip(values, changes):
+            self.assertIn('emmc_fence_entries is not a number of entries', self.broken(change), repr(value))
+        output = self.broken(lambda folder: self.edit_json(folder, lambda d: d.update(emmc_fence=64)))
+        self.assertIn('does not have exactly the keys of schema 1', output)
+
     def test_asset_hash_mismatch(self):
         def flip(folder):
             with open(os.path.join(folder, 'handoff-loader'), 'r+b') as asset:

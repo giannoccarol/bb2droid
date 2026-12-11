@@ -17,12 +17,19 @@ release.json (schema 1):
       "assets": [
         {"file": "<name in the folder>", "role": "<role>", "flavours": ["standard", "dev"],
          "size": <bytes>, "sha256": "<sha256>"}
-      ]
+      ],
+      "emmc_fence_entries": 64                optional (fork)
     }
 
   platform_cert_sha256   per flavour, the SHA-256 of the certificate the Android images are signed
                          with. The installer records it and refuses to put images signed with
                          another certificate over existing Android user data.
+  emmc_fence_entries     optional (fork; a release with the files for the internal storage): how many
+                         allow entries the write fence of the release's kernel takes, one per extent
+                         of the files Android writes (Q20_EMMC_MAX_EXTENTS of the kernel series;
+                         tools/release/assemble.py writes it). The installer refuses a user data
+                         that would need more. A release that does not say is taken to have the
+                         smallest table of the series (installer/lib/emmc.py, FENCE_ENTRIES)
   assets[].file          a plain file name (letters, digits, `.`, `_`, `-`); no folders
   assets[].flavours      which flavours use the file. A flavour is complete when it has exactly one
                          asset for every required role.
@@ -92,6 +99,12 @@ def file_hash(path):
     return digest.hexdigest(), size
 
 
+REQUIRED_KEYS = {'schema', 'release', 'device', 'platform_cert_sha256', 'assets'}
+OPTIONAL_KEYS = {'emmc_fence_entries'}
+# No kernel of the series has a table near this; a larger number is a mistake, not a kernel.
+MAX_FENCE_ENTRIES = 4096
+
+
 class Release:
     def __init__(self, folder, flavour):
         self.folder = folder
@@ -102,8 +115,15 @@ class Release:
                 data = json.load(description)
         except (OSError, ValueError):
             raise _bad('release.json is missing from the folder or is not JSON')
-        if not isinstance(data, dict) or set(data) != {'schema', 'release', 'device', 'platform_cert_sha256', 'assets'}:
+        if not isinstance(data, dict) or not REQUIRED_KEYS <= set(data) or not set(data) <= REQUIRED_KEYS | OPTIONAL_KEYS:
             raise _bad('release.json does not have exactly the keys of schema 1')
+        # Fork: the table of the kernel's write fence, for the installation on the internal storage. None when
+        # the release does not say.
+        self.emmc_fence_entries = data.get('emmc_fence_entries')
+        if 'emmc_fence_entries' in data and (isinstance(self.emmc_fence_entries, bool)
+                                             or not isinstance(self.emmc_fence_entries, int)
+                                             or not 1 <= self.emmc_fence_entries <= MAX_FENCE_ENTRIES):
+            raise _bad('emmc_fence_entries is not a number of entries (1 to %d)' % MAX_FENCE_ENTRIES)
         if data['schema'] != 1 or data['device'] != 'classic':
             raise _bad('release.json is for another schema or device')
         if not isinstance(data['release'], str) or not _RELEASE.match(data['release']):

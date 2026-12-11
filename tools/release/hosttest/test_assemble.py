@@ -1181,6 +1181,40 @@ class Refused(unittest.TestCase):
         self.assertIn('exists already', output)
         self.assertEqual(os.listdir(out), [])
 
+    def test_emmc_fence_entries(self):
+        """Fork: a release for the internal storage says how many entries the write fence of its kernel takes,
+        read from the series the kernel was built from; a release for the card alone does not."""
+        # the series of this repository, read here on its own: the last value a patch gives the constant
+        values = []
+        patches = os.path.join(ROOT, 'kernel', 'msm8960', 'patches')
+        for name in sorted(os.listdir(patches)):
+            with open(os.path.join(patches, name), encoding='utf-8', errors='replace') as patch:
+                values += [int(found.group(1)) for found in re.finditer(
+                    r'(?m)^\+#define[ \t]+Q20_EMMC_MAX_EXTENTS[ \t]+([0-9]+)[ \t]*$', patch.read())]
+        self.assertTrue(values and values[0] == 64, values)
+        self.assertEqual(assemble.fence_entries(ROOT), values[-1])
+        for flavour_name in ('dev', 'standard'):
+            status, output, out = run(flavour_name, emmc=True)
+            self.assertEqual(status, 0, output)
+            files = folder_bytes(out)
+            self.assertEqual(json.loads(files['release.json'])['emmc_fence_entries'], values[-1], flavour_name)
+            self.assertEqual(releaselib.Release(out, flavour_name).emmc_fence_entries, values[-1])
+            self.assertIn('\nemmc_fence_entries=%d\n' % values[-1], files['release-info.txt'].decode())
+        status, output, out = run('dev')
+        self.assertEqual(status, 0, output)
+        self.assertNotIn('emmc_fence_entries', json.loads(folder_bytes(out)['release.json']))
+        self.assertIsNone(releaselib.Release(out, 'dev').emmc_fence_entries)
+        self.assertNotIn('emmc_fence_entries', folder_bytes(out)['release-info.txt'].decode())
+        # a made-up series: the last definition counts, context and removed lines do not, none gives nothing
+        root = os.path.join(W['work'], 'fence-series')
+        for name, text in (('0001-a.patch', '+#define Q20_EMMC_MAX_EXTENTS\t64\n'),
+                           ('0002-b.patch', '-#define Q20_EMMC_MAX_EXTENTS\t64\n+#define Q20_EMMC_MAX_EXTENTS\t256\n'),
+                           ('0003-c.patch', ' #define Q20_EMMC_MAX_EXTENTS\t512\n-#define Q20_EMMC_MAX_EXTENTS 1024\n'
+                                            '+#define Q20_EMMC_MAX_EXTENTS_OTHER 9\n')):
+            write(os.path.join(root, 'kernel', 'msm8960', 'patches', name), text.encode())
+        self.assertEqual(assemble.fence_entries(root), 256)
+        self.assertIsNone(assemble.fence_entries(os.path.join(W['work'], 'no-series')))
+
     def test_release_json_form(self):
         status, output, out = run('dev')
         self.assertEqual(status, 0, output)

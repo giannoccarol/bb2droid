@@ -127,6 +127,13 @@ becomes the modification time of the files. Next to the assets the folder holds 
 went in, the kernel's build record, the command line; no path of the computer) and, when the kernel has GPU
 microcode built in, `LICENSE.qcom` and `NOTICE.qcom`. Intermediates are in `tools/release/out/work/`.
 
+A release with the files of the internal storage also says, in `release.json`, how many allow entries the write
+fence of its kernel takes (`emmc_fence_entries`; `release-info.txt` has the same line). The number is read from the
+patch series the kernel was built from, which the kernel check has tied to the image: the last value a patch gives
+`Q20_EMMC_MAX_EXTENTS` (64 since patch 0081). The installer refuses a user data that would lie in more pieces than
+that; for a release that does not say it assumes the smallest table of the series
+([`installer/lib/release.py`](../../installer/lib/release.py)).
+
 ## Release zip
 
 `package.py` packs a finished release folder, the installer and a launcher for macOS into one zip, the file to
