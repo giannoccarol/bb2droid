@@ -89,8 +89,13 @@
       "forbidden_command_line": [
         {"pattern": "androidboot\\.q20\\.usb=.*", "why": "a root shell on the USB port without authentication"},
         {"pattern": "androidboot\\.q20\\.logkmsg=1", "why": "logcat copied into the kernel log, which BB10 can read after a reset"},
-        {"pattern": "q20_(touch|tpad)=.*debug.*", "why": "touch and trackpad positions written to the kernel log"},
-        {"pattern": "q20_wdt_max=0", "why": "no watchdog deadline: a hung Android never returns to BB10 by itself"}
+        {"pattern": "q20_(touch|tpad)=.*debug.*", "why": "touch and trackpad positions written to the kernel log"}
+      ],
+      "required_command_line": [
+        {"word": "q20_wdt=takeover", "why": "the kernel pets the AP watchdog itself, so that a kernel that stops is reset within 45 s and the phone starts BB10 again"},
+        {"word": "q20_wdt_max=0", "why": "the word is a maximum uptime, not a hang detector: after that many seconds the kernel stops petting and a healthy phone is reset; without the word the limit is 240 s"},
+        {"word": "q20_tz=pet", "why": "the kernel pets the TrustZone watchdog from CPU0, which resets the phone about 10 minutes after the last pet"},
+        {"word": "q20_tft=pet", "why": "the kernel kicks the PMIC watchdog from a work item, which resets the phone 53 s after the last kick"}
       ]
     },
     "dev": {
@@ -119,7 +124,8 @@
       },
       "forbidden_files": [],
       "kernel_config": [],
-      "forbidden_command_line": []
+      "forbidden_command_line": [],
+      "required_command_line": []
     }
   },
   "signing": {

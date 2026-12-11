@@ -162,6 +162,12 @@ class Definition(unittest.TestCase):
         self.assertTrue(standard['release_kernel'])
         self.assertEqual(standard['fixed_switches'], {'Q20_CAMERA_HAL': 'torch', 'Q20_FIRMWARE_IN_IMAGE': 'false'})
         self.assertEqual((dev['ramdisk'], dev['signing']), ('debug', 'any'))
+        # Item 11 of the minimum bar: the kernel pets the three watchdogs itself and for ever. q20_wdt_max=0 is
+        # required, not forbidden: the word is a maximum uptime.
+        self.assertEqual([rule['word'] for rule in standard['required_command_line']],
+                         ['q20_wdt=takeover', 'q20_wdt_max=0', 'q20_tz=pet', 'q20_tft=pet'])
+        self.assertEqual(dev['required_command_line'], [])
+        self.assertFalse([rule for rule in standard['forbidden_command_line'] if 'wdt' in rule['pattern']])
         for name in data['flavours']:
             self.assertTrue(os.path.isfile(os.path.join(ROOT, data['flavours'][name]['boot_config'])), name)
         signing = data['signing']
@@ -177,6 +183,11 @@ class Definition(unittest.TestCase):
             lambda d: d['flavours']['standard'].update(release_kernel='yes'),
             lambda d: d['flavours']['standard'].pop('boot_config'),
             lambda d: d['flavours']['standard']['forbidden_command_line'].append({'pattern': '(', 'why': 'x'}),
+            lambda d: d['flavours']['standard'].pop('required_command_line'),
+            lambda d: d['flavours']['standard']['required_command_line'].append({'word': 'q20_wdt_max', 'why': 'x'}),
+            lambda d: d['flavours']['standard']['required_command_line'].append({'word': 'q20_tz=pet now', 'why': 'x'}),
+            lambda d: d['flavours']['standard']['required_command_line'].append({'word': 'q20_tz=off', 'why': 'x'}),
+            lambda d: d['flavours']['standard']['required_command_line'].append({'word': 'q20_new=1'}),
             lambda d: d['flavours']['standard']['forbidden_files'].append({'path': '/x'}),
             lambda d: d['flavours']['standard']['kernel_config'].append({'option': 'CONFIG_X', 'why': 'x'}),
             lambda d: d['flavours']['dev'].update(release_kernel='false'),

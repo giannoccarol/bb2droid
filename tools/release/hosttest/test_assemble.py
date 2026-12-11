@@ -185,17 +185,18 @@ def image(path, label, certificate=None, hwtest=False, properties=(), ext4=True,
     return write(path, bytes(data))
 
 
-def standard_boot_config(path, extra=(), source_name='default.json'):
-    """default.json (or default-emmc.json) with the switches the standard flavour refuses taken out (as a release
-    configuration would)."""
+def standard_boot_config(path, extra=(), source_name='default.json', change=None):
+    """default.json (or default-emmc.json) with plain touch and trackpad words, then extra added and the words
+    passed through change(words) -> words."""
     with open(os.path.join(ROOT, 'devices', 'classic', 'boot', source_name), encoding='utf-8') as source:
         data = json.load(source)
     words = []
     for word in data['cmdline'].split():
         if word.startswith('q20_touch=') or word.startswith('q20_tpad='):
             word = word.split('=')[0] + '=on'
-        words.append('q20_wdt_max=7200' if word == 'q20_wdt_max=0' else word)
-    data['cmdline'] = ' '.join(words + list(extra))
+        words.append(word)
+    words += list(extra)
+    data['cmdline'] = ' '.join(change(words) if change else words)
     return write(path, json.dumps(data, indent=2).encode())
 
 
@@ -471,6 +472,20 @@ class Accepted(unittest.TestCase):
             self.assertEqual(sorted(assemble.cpio_names(source.read())),
                              sorted(assemble.cpio_names(open(os.path.join(W['work'], 'work-%d' % W['count'],
                                                                         'ramdisk.img'), 'rb').read())))
+
+    def test_standard_from_the_release_boot_configurations(self):
+        """default.json and default-emmc.json as they are in the repository make a standard release."""
+        boot = os.path.join(ROOT, 'devices', 'classic', 'boot')
+        status, output, out = run('standard', boot=os.path.join(boot, 'default.json'))
+        self.assertEqual(status, 0, output)
+        info = folder_bytes(out)['release-info.txt'].decode()
+        self.assertIn('boot_config=default.json ', info)
+        for word in ('q20_wdt=takeover', 'q20_wdt_max=0', 'q20_tz=pet', 'q20_tft=pet', 'androidboot.q20.logkmsg=0'):
+            self.assertIn(' %s ' % word, info.split('command_line=', 1)[1].split('\n', 1)[0] + ' ')
+        status, output, out = run('standard', emmc=True, boot=os.path.join(boot, 'default.json'),
+                                  emmc_boot=os.path.join(boot, 'default-emmc.json'))
+        self.assertEqual(status, 0, output)
+        self.assertIn('emmc_boot_config=default-emmc.json ', folder_bytes(out)['release-info.txt'].decode())
 
     def test_standard_with_test_keys_on_request(self):
         """--test-keys: a standard release signed with the public AOSP test keys, which says so."""
@@ -776,7 +791,6 @@ class Refused(unittest.TestCase):
         self.refused('has q20_sd=rw: an eMMC boot configuration has q20_sd=off', 'dev', emmc=True,
                      emmc_boot=dev_boot_config(os.path.join(W['in'], 'boot', 'emmc-sd.json'),
                                                lambda words: words + ['q20_sd=rw'], 'development-emmc.json'))
-        self.refused('q20_wdt_max=0', 'standard', emmc=True, emmc_boot=os.path.join(boot, 'default-emmc.json'))
         self.refused('androidboot.q20.usb=acm', 'standard', emmc=True,
                      emmc_boot=os.path.join(boot, 'development-emmc.json'))
         self.refused('the command line in the eMMC bundle has no q20_bt= instead of q20_bt=on', 'dev', emmc=True,
@@ -845,12 +859,46 @@ class Refused(unittest.TestCase):
                              ['androidboot.q20.logkmsg=0'], name)
 
     def test_standard_command_line_rules(self):
-        self.refused('q20_wdt_max=0', 'standard',
-                     boot=os.path.join(ROOT, 'devices', 'classic', 'boot', 'default.json'))
-        for word, why in (('q20_touch=on,debug', 'touch and trackpad'), ('q20_wdt_max=0', 'watchdog deadline'),
+        for word, why in (('q20_touch=on,debug', 'touch and trackpad'),
                           ('androidboot.q20.logkmsg=1', 'kernel log'), ('androidboot.q20.usb=acm', 'USB port')):
             boot = standard_boot_config(os.path.join(W['in'], 'boot', word.replace('=', '-') + '.json'), [word])
             self.refused(why, 'standard', boot=boot)
+
+    def test_standard_watchdog_words(self):
+        """Item 11 of the minimum bar: the kernel pets the three watchdogs itself and for ever. Each of the four
+        words is there exactly once; q20_wdt_max is a maximum uptime, so no word (240 s) and a finite value are
+        refused as much as a switched-off watchdog."""
+        def without(name):
+            return lambda words: [word for word in words if not word.startswith(name + '=')]
+
+        def instead(name, value):
+            return lambda words: [name + '=' + value if word.startswith(name + '=') else word for word in words]
+        cases = [
+            ('no-max', without('q20_wdt_max'), 'has no q20_wdt_max= word where it must have q20_wdt_max=0, once'),
+            ('max-finite', instead('q20_wdt_max', '7200'), 'has q20_wdt_max=7200 where it must have q20_wdt_max=0, once'),
+            ('max-other-zero', instead('q20_wdt_max', '00'), 'has q20_wdt_max=00 where it must have q20_wdt_max=0, once'),
+            ('max-twice', lambda words: words + ['q20_wdt_max=0'], 'has q20_wdt_max=0 q20_wdt_max=0 where it must have'),
+            ('max-then-finite', lambda words: words + ['q20_wdt_max=600'], 'has q20_wdt_max=0 q20_wdt_max=600 where'),
+            ('deadman', instead('q20_wdt', 'deadman'), 'has q20_wdt=deadman where it must have q20_wdt=takeover, once'),
+            ('no-wdt', without('q20_wdt'), 'has no q20_wdt= word where it must have q20_wdt=takeover, once'),
+            ('tz-off', instead('q20_tz', 'off'), 'has q20_tz=off where it must have q20_tz=pet, once'),
+            ('no-tz', without('q20_tz'), 'has no q20_tz= word'),
+            ('tft-leave', instead('q20_tft', 'leave'), 'has q20_tft=leave where it must have q20_tft=pet, once'),
+            ('tft-off', instead('q20_tft', 'off'), 'has q20_tft=off where it must have q20_tft=pet, once'),
+            ('no-tft', without('q20_tft'), 'has no q20_tft= word'),
+        ]
+        for name, change, why in cases:
+            boot = standard_boot_config(os.path.join(W['in'], 'boot', 'watchdog-%s.json' % name), change=change)
+            self.refused(why, 'standard', boot=boot)
+        # The eMMC bundle's command line is held to the same words.
+        self.refused('standard-emmc-finite.json has q20_wdt_max=7200 where it must have q20_wdt_max=0, once',
+                     'standard', emmc=True, emmc_boot=standard_boot_config(
+                         os.path.join(W['in'], 'boot', 'standard-emmc-finite.json'), source_name='default-emmc.json',
+                         change=instead('q20_wdt_max', '7200')))
+        # dev has no such rule.
+        status, output, _ = run('dev', boot=dev_boot_config(os.path.join(W['in'], 'boot', 'dev-finite.json'),
+                                                           instead('q20_wdt_max', '7200')))
+        self.assertEqual(status, 0, output)
 
     def test_standard_debug_ramdisk(self):
         self.refused('a debug file', 'standard', replace={'ramdisk': 'ramdisk-debug.img'})

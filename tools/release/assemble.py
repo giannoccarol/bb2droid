@@ -119,8 +119,11 @@ What is checked. Any failure refuses the whole release (exit status 3) and leave
     - the folder is accepted by installer/lib/release.py for its flavour
   standard only
     - no word of the command line in the bundle matches a forbidden_command_line pattern of the
-      flavour (root shell on the USB port, logcat or touch positions in the kernel log, no
-      watchdog deadline)
+      flavour (root shell on the USB port, logcat or touch positions in the kernel log)
+    - the command line in the bundle has each word of required_command_line exactly once, and no
+      other word of that name: the kernel pets the three watchdogs itself and for ever
+      (q20_wdt=takeover, q20_wdt_max=0, q20_tz=pet, q20_tft=pet). q20_wdt_max is a maximum
+      uptime: a finite value, or no word (240 s), resets a healthy phone
     - the ramdisk in the bundle is not a debug ramdisk (no /force_debuggable, /adb_debug.prop,
       /userdebug_plat_sepolicy.cil)
     - system.img and vendor.img are raw ext4 images, so that the searches of their bytes for the
@@ -559,11 +562,20 @@ def make_bundle(kernel, boot_config, ramdisk, pmem, park, identity, work, root):
 
 
 def check_command_line(words, rules, where):
-    """The flavour's forbidden_command_line patterns against the words of a command line."""
+    """The flavour's rules for a command line: no word matches a forbidden_command_line pattern, and every word
+    of required_command_line is there exactly once, as the only word of its name (the kernel takes the last
+    word of a name, and takes its own default when there is none)."""
     for rule in rules['forbidden_command_line']:
         hits = [word for word in words if re.fullmatch(rule['pattern'], word)]
         if hits:
             raise Refused('%s: %s has %s (%s)' % (rules['name'], where, hits[0], rule['why']))
+    for rule in rules['required_command_line']:
+        name = rule['word'].split('=', 1)[0] + '='
+        found = [word for word in words if word.startswith(name)]
+        if found != [rule['word']]:
+            raise Refused('%s: %s has %s where it must have %s, once (%s)'
+                          % (rules['name'], where, ' '.join(found) if found else 'no %s word' % name, rule['word'],
+                             rule['why']))
 
 
 def check_bluetooth(command_line, has_hal, where='the bundle'):

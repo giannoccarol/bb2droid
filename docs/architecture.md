@@ -236,8 +236,9 @@ MBR partition table with a fixed disk signature that the boot chooser checks.
 - **Restart from Android.** The kernel programs a short AP watchdog timeout and lets it bite.
   The SoC resets and the stock boot chain boots BB10.
 - **Hang.** If the kernel stops, a watchdog resets the phone into BB10. A hang in Android
-  user space with a live kernel is not caught when `q20_wdt_max=0`, which both shipped boot
-  configurations set.
+  user space with a live kernel is not caught. The boot configurations set `q20_wdt_max=0`
+  because that word is a maximum uptime: a number would end such a run, and every healthy one
+  too.
 - **By hand.** Holding the power key for about 15 seconds forces a reset.
 
 On the next BB10 boot the chooser runs again. The marker files on the card's first partition

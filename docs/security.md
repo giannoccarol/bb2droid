@@ -111,9 +111,18 @@ kernel log is kept in preserved memory and can be read from BB10 after a reset, 
 kernel a passcode typed right after boot can end up readable there. The release kernel lets only
 privileged readers see the kernel log (`CONFIG_SECURITY_DMESG_RESTRICT`).
 
-Both set `q20_wdt_max=0`: a hung Android whose kernel still runs is never reset by the AP
-watchdog. `tools/release/assemble.py` refuses that, the USB shell switch, `logkmsg=1` and the
-`debug` words for a `standard` release, so `default.json` cannot be used for one as it is.
+All of them set `q20_wdt_max=0`, and a `standard` release must: the word is a maximum uptime,
+not a hang detector. With a number N the kernel stops petting N seconds after boot and the phone
+is reset within 45 s, healthy or not; without the word N is 240. What brings the phone back to
+BB10 is the kernel petting its three watchdogs itself (the AP watchdog from a timer, the PMIC's
+from a work item, TrustZone's from CPU0): a panic or an oops within seconds, a soft lockup after
+about 20 s (it panics), a CPU that holds the pet timer with interrupts off within 45 s, work items
+that no longer run within about 55 s. This is read from the kernel source; a panic's return to
+BB10 has been seen on the phone. **A hung Android whose kernel still runs is not covered: nothing
+resets the phone, and the way out is to hold the power key for about 15 seconds.** A hard lockup
+of the CPU that holds none of the pet timers is not covered either (no hard-lockup detector is
+built). `tools/release/assemble.py` requires the four watchdog words for a `standard` release
+(item 11 below) and refuses the USB shell switch, `logkmsg=1` and the `debug` words.
 
 ### User data
 
@@ -350,7 +359,7 @@ made yet.**
 | 8 | SELinux enforcing | Documented weakness. Permissive; no policy written |
 | 9 | A `user` build | Documented weakness. `userdebug` only |
 | 10 | A stated position on unencrypted user data: an encryption option, or a prominent warning | Unencrypted, documented here. Whether the installer must state it is open |
-| 11 | A finite watchdog deadline so that a hung Android returns to BB10 | Required. Tooling: `assemble.py` refuses `q20_wdt_max=0`. No value has been chosen; both boot configurations have `0` |
+| 11 | The kernel's watchdogs armed and petted by the kernel for the whole run, with no uptime limit, so that a kernel that stops returns the phone to BB10 | Required. Tooling: `assemble.py` requires `q20_wdt=takeover`, `q20_wdt_max=0`, `q20_tz=pet` and `q20_tft=pet` on the command line, each exactly once and with no other word of that name (`required_command_line` of `flavours.json`); `default.json` and `default-emmc.json` have them. What it gives: BB10 again within about a minute after a panic, an oops, a soft lockup or a kernel whose timers or work items stop ([above](#the-two-boot-configurations-and-the-usb-port)). **What it does not give: a hung Android with a live kernel is reset by nothing; hold the power key for about 15 seconds.** Until 2026-12-11 this item asked for a finite `q20_wdt_max`. That word is a maximum uptime (240 s when it is absent): a finite value resets a healthy phone and catches a hang only by that scheduled reset. A deadline that Android has to renew is on the fork's roadmap ([FORK.md](../FORK.md)) |
 | 12 | Root-only modes and input limits on the `/proc/q20_*` control files; debugfs not mounted | debugfs: a `standard` image does not mount it. The `/proc/q20_*` modes are a documented weakness |
 | 13 | Tool hashes pinned by the release, checked by the installer | Required. `release.json` lists every file of a release with its SHA-256, and the installer checks them |
 | 14 | The app package not world-writable during installation, or the window closed | Documented weakness. Mode `0666` |

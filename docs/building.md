@@ -353,10 +353,11 @@ do not publish it.
 
 A `standard` folder takes the release kernel (`--kernel kernel/msm8960/out/q20_android_defconfig`),
 images built with `BB2DROID_FLAVOUR=standard` and their build record (`--build-record`), and a
-boot configuration without the switches the flavour refuses (the USB root shell, the logcat copy,
-the `debug` words of `q20_touch=` and `q20_tpad=`, `q20_wdt_max=0`). `default.json` still has
-`q20_wdt_max=0`, so `assemble.py` refuses it for `standard`: with
-the files of this repository only a `dev` folder can be made today. The README of
+boot configuration that meets the flavour's rules for the command line: none of the switches it
+refuses (the USB root shell, the logcat copy, the `debug` words of `q20_touch=` and `q20_tpad=`)
+and the four watchdog words it requires (`q20_wdt=takeover`, `q20_wdt_max=0`, `q20_tz=pet`,
+`q20_tft=pet`, each once). `default.json` and `default-emmc.json` meet them, so a `standard`
+folder is made from them without `--boot-config`. The README of
 `tools/release` lists every check.
 
 ### Writing a card

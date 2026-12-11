@@ -72,6 +72,7 @@ works on them in Android 11 and offers what it finds back upstream.
 | 9 | GPS | not working | depends on the modem | [#42](https://github.com/meowingwhitey/bb2droid/issues/42) |
 | 10 | Camera, flash | not working | no support | [#43](https://github.com/meowingwhitey/bb2droid/issues/43) |
 | 11 | NFC, FM radio, video out | untested | no support written | |
+| | Hang watchdog | not there | A hung Android with a live kernel is reset by nothing: the kernel pets its three watchdogs itself, and `q20_wdt_max` is a maximum uptime, not a hang detector ([docs/security.md](docs/security.md), item 11 of the minimum bar). Wanted after the first release: a deadline in the kernel that a small Android service renews while `system_server` answers, with a grace period for the boot, so that pets stop when Android stops; and the hard-lockup detector, which `CONFIG_MSM_WATCHDOG` switches off although its driver never runs on this board. Both need runs on a phone before a release carries them | |
 | | Internal storage (eMMC) | fork: Android 11 starts from it | upstream leaves it out by design. In the fork the kernel reaches it behind a write fence; the installer and boot chooser integration is under way ([docs/emmc-install.md](docs/emmc-install.md)) | |
 
 ## Ideas for later

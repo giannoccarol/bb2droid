@@ -89,10 +89,10 @@ The image decides part of what a switch may do. A `standard` image
 (`devices/classic/android/flavours.json`) ignores `androidboot.q20.usb` and
 `androidboot.q20.logkmsg=1`: the USB root shell and the logcat copy start only in a `dev`
 image. `tools/release/assemble.py` refuses a `standard` release whose command line has either
-of them, a `debug` word in `q20_touch=` or `q20_tpad=`, or `q20_wdt_max=0`. `default.json` and
-`default-emmc.json` name the logcat copy as off (`androidboot.q20.logkmsg=0`) but still have
-`q20_wdt_max=0`, so a `standard` release needs a boot configuration with that changed; none has
-been written yet.
+of them or a `debug` word in `q20_touch=` or `q20_tpad=`, and requires the four watchdog words
+`q20_wdt=takeover`, `q20_wdt_max=0`, `q20_tz=pet` and `q20_tft=pet`, each exactly once.
+`default.json` and `default-emmc.json` meet these rules: they name the logcat copy as off
+(`androidboot.q20.logkmsg=0`) and have the four words.
 
 `default.json` has not been run on a phone yet, and neither has the kernel of
 `q20_android_defconfig` with the Classic's drivers. Every recorded boot used the test kernel and
@@ -118,7 +118,7 @@ is acted on by init (`devices/classic/android/device/rootdir/etc/init.classic*.r
 | `androidboot.verifiedbootstate=orange` | Reports the device as unlocked. Nothing verifies the images on this phone. Init then also accepts the debug properties of a debug ramdisk (`android/ramdisk/mk-q20-ramdisk.py`) | No verified boot; enables the debug ramdisk's weakenings |
 | `androidboot.q20.data=sd` | `/data` is partition 4 of the microSD card (formatted on first use when its first 4 KiB are zero). `ram` would use a tmpfs | User data is **not encrypted**, on a removable card |
 | `q20_sd=rw` | Registers the microSD slot and allows writes. Accepted: `off`, `on` (read-only), `debug`, `rw`, `rw-debug` | The whole card is writable from Linux, including the first partition that BB10 uses |
-| `q20_wdt_max=0` | The kernel pets the AP watchdog without a time limit. With a number N the pets stop after N seconds and the watchdog returns the phone to BB10 | A hung Android whose kernel timers still run is never reset; only a kernel that stops entirely is |
+| `q20_wdt_max=0` | The kernel pets the AP watchdog without a time limit. With a number N the pets stop N seconds after boot and the watchdog returns the phone to BB10 within 45 s, healthy or not; without the word N is 240. A maximum uptime, not a hang detector: a `standard` release must have `0` | A hung Android whose kernel timers still run is never reset (hold the power key for about 15 seconds); a kernel that stops is, by one of the three watchdogs it pets |
 | `q20_kbd=full` | Keyboard, power key and side keys. Accepted: `off`, `ro`, `on`, `full` | With the test kernel only (`CONFIG_Q20_INPUT_LOG`): the first key events after boot are printed to the kernel log (which lands in the preserved RAM console); may include a passcode |
 | `q20_touch=on` | Touch screen. A further word `debug` (not in these files) prints the coordinates of the first contacts; only the test kernel has that log, and `make-atags.py` refuses the word for another kernel | With the test kernel: the first touch reports in the kernel log, and with `debug` touch coordinates (possibly lock-screen input) |
 | `q20_tpad=on` | Optical trackpad. `debug` (not in these files) prints the first motion reports, test kernel only | Minor, test kernel only: relative movement in the kernel log |
@@ -126,8 +126,9 @@ is acted on by init (`devices/classic/android/device/rootdir/etc/init.classic*.r
 | `ignore_loglevel` | Standard kernel switch: every kernel message reaches the consoles | Nothing by itself; makes the lines above more complete |
 
 For a phone in daily use, start from `default.json` with the kernel of
-`q20_android_defconfig`, and at least set `q20_wdt_max` to a
-finite value together with `androidboot.q20.wdtguard=1`. SELinux enforcing, encryption of
+`q20_android_defconfig`. Leave `q20_wdt_max=0`: a finite value resets the phone after that many
+seconds whether Android is healthy or not, and `androidboot.q20.wdtguard=1` only turns that reset
+into a clean reboot shortly before it. SELinux enforcing, encryption of
 `/data` and verified boot are not available in this port yet.
 
 ### Handoff, watchdogs and logging

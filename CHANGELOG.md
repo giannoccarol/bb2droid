@@ -225,6 +225,22 @@ are in UTC.
 
 ### Changed
 
+- Fork: item 11 of the minimum bar for a `standard` image is rewritten, and `assemble.py` now
+  requires what it refused. The item asked for "a finite watchdog deadline so that a hung Android
+  returns to BB10", and `assemble.py` refused `q20_wdt_max=0`. But `q20_wdt_max` is a maximum
+  uptime: with a number N the kernel stops petting N seconds after boot and the phone is reset
+  within 45 s, healthy or not, and a command line without the word gets the kernel's default of
+  240 s. So the old wording asked for a setting that resets every healthy phone, and accepted a
+  command line that resets it after five minutes. Now a `standard` command line must have
+  `q20_wdt=takeover`, `q20_wdt_max=0`, `q20_tz=pet` and `q20_tft=pet`, each exactly once
+  (`required_command_line` in `flavours.json`): the kernel pets its three watchdogs itself and for
+  ever, and a kernel that stops (panic, oops, soft lockup, stopped timers or work items) returns
+  the phone to BB10 within about a minute. `default.json` and `default-emmc.json` already had the
+  four words, so a `standard` release now assembles from them. What the item does not give is
+  said in `docs/security.md` in plain words: a hung Android with a live kernel is reset by
+  nothing, and the way out is the power key held for about 15 seconds. A watchdog that Android
+  has to renew is on the roadmap in `FORK.md`.
+
 - Fork: `default.json` and `default-emmc.json` name the copy of logcat into the kernel log as off
   (`androidboot.q20.logkmsg=0`). A `standard` image never started it, but `assemble.py` refuses the
   word `=1` for `standard`, so no release could be assembled from the two files. A host test

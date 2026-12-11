@@ -70,6 +70,7 @@ FILE_LISTS = {'system.img': 'installed-files.txt', 'vendor.img': 'installed-file
               'ramdisk.img': 'installed-files-ramdisk.txt'}
 SHA256 = re.compile(r'[0-9a-f]{64}\Z')
 NAME = re.compile(r'[a-z][a-z0-9_]{0,31}\Z')
+COMMAND_LINE_WORD = re.compile(r'[A-Za-z0-9_.]+=[!-~]+\Z')
 BLOCK = 1 << 24
 
 
@@ -125,6 +126,17 @@ def load(path=None):
                         re.compile(entry['pattern'])
                     except re.error:
                         raise Refused('%s: bad pattern %r' % (where, entry['pattern']))
+        # Words the command line must have, each exactly once and as the only word of its name.
+        entries = flavour.get('required_command_line')
+        if not isinstance(entries, list) or not all(
+                isinstance(entry, dict) and set(entry) == {'word', 'why'} and isinstance(entry['why'], str)
+                and entry['why'] and isinstance(entry['word'], str) and COMMAND_LINE_WORD.match(entry['word'])
+                for entry in entries):
+            raise Refused('%s: required_command_line must be a list of {word, why}, each word of the form name=value'
+                          % where)
+        names = [entry['word'].split('=', 1)[0] for entry in entries]
+        if len(set(names)) != len(names):
+            raise Refused('%s: required_command_line names a word twice' % where)
     signing = data.get('signing')
     if not isinstance(signing, dict):
         raise Refused('%s: no signing section' % path)
