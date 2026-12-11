@@ -100,6 +100,16 @@ The phone-side scripts for the boot chooser and the autostart hook are with thos
   so the `app` step first reads `isDeviceLocked` of `/pps/services/navigator/state`. When it is
   locked the run stops (exit status 3) before the app, with everything done so far kept; the
   next run continues there.
+- **The app installer's job object** (`/pps/system/installer/upd/current/job.boot-chooser.bar`,
+  written by `device-install.sh app`) is mode 0666 from the moment it exists: it is written with
+  umask 000. The stock installer service takes a job up when the object appears, and one it cannot
+  open then gets no answer; a chmod afterwards comes too late. Until 2026-12-11 the object was made
+  0600 and chmodded right after. That worked on upstream's phone, but on the Classic of
+  [docs/emmc-install-guide.md](../docs/emmc-install-guide.md) the app got no answer in 180 s, twice,
+  with the phone unlocked, which is why `--without-app` exists. The same phone had answered a job
+  made with umask 000 ([docs/research/bb10-boot.md](../docs/research/bb10-boot.md)). The fake phone
+  plays it the same way: its `chmod` notes a job object that was not writable by others before,
+  and the service never answers it. Not yet run on the phone.
 - **The chooser's app service** is started by the `finish` step, detached, the way `start.sh`
   starts it at every start of BB10; the installer then reads the chooser's own `status` and
   reports whether the service runs and whether the chooser accepts its run folder.
@@ -156,8 +166,9 @@ class `Emmc` of the tests). The steps were first run by hand on a phone
 2026-12-08 through the desktop installer
 ([docs/emmc-install-guide.md](../docs/emmc-install-guide.md)): every step placed, the map proved
 on the phone, and two repeated runs that changed nothing. That phone's app installer did not take
-the unsigned app, hence `--without-app`; and BB10's `/tmp` (`/dev/shmem`) holds no folders, which
-the quick map check had assumed.
+the unsigned app, hence `--without-app` (the cause, the job object's mode when it appeared, is
+fixed: see "The app installer's job object" above); and BB10's `/tmp` (`/dev/shmem`) holds no
+folders, which the quick map check had assumed.
 
 ## Tests
 

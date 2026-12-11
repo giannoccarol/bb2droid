@@ -49,10 +49,11 @@ if [ -f "$S/app" ]; then
 		print -r - "msg::terminateApp
 dat::$dn
 id::bb2droid" >> /pps/system/navigator/control 2>/dev/null
-		# same way as the installation: the whole job in one write, then mode 666
+		# same way as the installation: the whole job in one write, mode 666 from the moment it exists (umask 000;
+		# device-install.sh, job_run, says why)
 		rm -f "$J"
-		print -r - "action::uninstall
-package_id::$pkg" > "$J"; chmod 666 "$J"
+		( umask 000; print -r - "action::uninstall
+package_id::$pkg" > "$J" ); chmod 666 "$J"
 		n=0; res=
 		while [ $n -lt 60 ] && [ -z "$res" ]; do
 			/usr/bin/sleep 1

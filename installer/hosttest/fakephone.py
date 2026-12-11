@@ -15,6 +15,10 @@ differs from the computer's:
   ls         numeric owner and group come from .fake/owners (default 0 0, as for root); the card
              file is shown as a block device; /proc/<pid>/as is owned by root unless .fake/notroot
   chown      records the owner in .fake/owners
+  chmod      as the computer's, and plays a part of the stock installer service: a job object under
+             pps/system/installer/upd/current that was not writable by others before a chmod made it so was there
+             already, and the service took it up when it appeared and could not open it. It goes to
+             .fake/jobs-missed (path, inode, modification time), and sleep never answers it
   pathtrust  `!path` registers, `-t path` asks (.fake/trusted)
   mount, umount   .fake/mounts; umount fails while .fake/umount-fails exists
   df         free space from .fake/df-free-kb; no output while .fake/df-fails exists
@@ -115,6 +119,17 @@ case $flags in *d*) single=1 ;; esac
 	}
 	{ print }'
 ''',
+    'chmod': r'''#!/bin/sh
+@HOST@R='@ROOT@'
+for a in "$@"; do
+	case $a in "$R"/pps/system/installer/upd/current/job.*)
+		[ -f "$a" ] || continue
+		case $(LC_ALL=C stat -c %A "$a") in ????????w?) ;; *) echo "$a $(LC_ALL=C stat -c '%i %.9Y' "$a")" >> "$R/.fake/jobs-missed" ;; esac
+		;;
+	esac
+done
+exec chmod "$@"
+''',
     'chown': r'''#!/bin/sh
 @HOST@R='@ROOT@'
 own=$1; shift
@@ -211,7 +226,15 @@ import glob, os, shutil, zipfile
 R = '@ROOT@'
 LIMIT = @LIMIT@
 STATE = R + '/pps/services/navigator/state'
+try:
+    with open(R + '/.fake/jobs-missed') as f:
+        MISSED = set(f.read().splitlines())
+except OSError:
+    MISSED = set()
 for job in glob.glob(R + '/pps/system/installer/upd/current/job.*'):
+    st = os.stat(job)
+    if '%s %d %d.%09d' % (job, st.st_ino, st.st_mtime_ns // 10**9, st.st_mtime_ns % 10**9) in MISSED:
+        continue        # it was not writable by the service when it appeared: never answered (see chmod)
     with open(job) as f:
         fields = dict(line.rstrip('\n').split('::', 1) for line in f if '::' in line)
     if 'result' in fields:

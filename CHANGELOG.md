@@ -373,6 +373,12 @@ are in UTC.
   later, or with the cell below 4220 mV, until USB is removed. The 30 minutes are the fork's own
   guard. No new register write. `kernel/msm8960/charge-rest-test.py` checks the decision on the
   host (53 items) and runs in CI; `/proc/q20_charge` shows the rest and counts `rest_starts`.
+- Fork: the Boot Chooser app could not be installed on the Classic of the eMMC installation.
+  `device-install.sh` now writes the stock installer's job object with umask 000, so it is mode 0666
+  from the moment it exists. Made 0600 and chmodded right after, it got no answer from the installer
+  service on that phone (180 s, twice), which is why `--without-app` was used there; the same phone
+  had answered a job made with umask 000. `device-remove.sh` does the same for its uninstall job.
+  The installer's fake phone now plays that behaviour. Not yet run on the phone.
 - Fork, kernel 0149: the test kernel panicked 0.29 s into every boot whose command line had no
   `q20_cam=stack` (a phone on 2026-12-10, the first boot after that word left the development
   configurations). The camera core's gesture subdevice registers from a plain initcall; since

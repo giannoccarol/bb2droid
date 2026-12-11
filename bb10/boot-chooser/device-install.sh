@@ -30,7 +30,7 @@
 #   bundle.
 # What app does: compares boot-chooser.bar in the stage folder by sha256 -> puts it directly under /var/rootdata/bb2droid-install as
 #   one file, mode 0666 -> writes the installer job object /pps/system/installer/upd/current/job.boot-chooser.bar in one
-#   go and chmods it 666 -> waits for the result -> records the gid of /apps/<dname> in state/app -> restarts serve. An
+#   go, mode 0666 from the moment it exists (umask 000) -> waits for the result -> records the gid of /apps/<dname> in state/app -> restarts serve. An
 #   installed app is overwritten under the same Package-Id. The version comes from bar-descriptor.xml.
 # This script does not run the boot flow. Success: last line "CHOOSER install OK ..." / "CHOOSER app OK ...".
 #   Failure: "CHOOSER install FAIL ..." and exit code 1.
@@ -138,10 +138,15 @@ if [ "$mode" = app ] || [ "$mode" = app-remove ]; then
 	J=$JOBD/job.boot-chooser.bar
 	# write the installer job object and wait for the result line
 	job_run() { # job text -> JOB_RES
-		# The whole job is written in one go and the object is made mode 666: writing an empty line first, setting 0:88 660
+		# The whole job is written in one go and the object is mode 666: writing an empty line first, setting 0:88 660
 		# and appending afterwards got no result within 60 s on the phone.
+		# It is 666 from the moment it exists (umask 000 for this one write). The stock installer service takes a job
+		# object up when it appears; one that it cannot open then gets no answer, and a chmod afterwards does not bring
+		# it back. On a Classic (10.3.3.3216) an install job made with umask 000 was answered (docs/research/bb10-boot.md);
+		# the same app as an object made 0600 by umask 077 and chmodded to 666 right after got no answer in 180 s,
+		# twice, with the phone unlocked (docs/emmc-install-guide.md). On another phone the chmod had come in time.
 		rm -f "$J"
-		print -r - "$1" > "$J" || die "could not create $J"
+		( umask 000; print -r - "$1" > "$J" ) || die "could not create $J"
 		chmod 666 "$J"
 		n=0; JOB_RES=
 		while [ $n -lt 180 ]; do
@@ -150,7 +155,7 @@ if [ "$mode" = app ] || [ "$mode" = app-remove ]; then
 			[ -n "$JOB_RES" ] && break
 			n=$((n + 1))
 		done
-		say "$mode installer job($n s): $(cat "$J" 2>/dev/null | awk '{ printf "%s | ", $0 }')"
+		say "$mode installer job($n s, $(perm_of "$J")): $(cat "$J" 2>/dev/null | awk '{ printf "%s | ", $0 }')"
 		rm -f "$J"
 	}
 	if [ "$mode" = app-remove ]; then

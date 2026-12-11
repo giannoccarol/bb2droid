@@ -168,6 +168,10 @@ Open points of step 6:
 
 - The Boot Chooser app shows "SD card: not found" in this mode; the chooser's info line says
   `storage=emmc` and the map state, which the app does not show yet.
+- The installer had to leave the Boot Chooser app out on the first phone (`--without-app`): the
+  stock installer service gave no answer. The cause found since, the job object's mode when it
+  appeared, is fixed in `device-install.sh` ([installer/README.md](../installer/README.md), "The
+  app installer's job object"); the app has not yet been installed on that phone with the fix.
 
 ### Android first: the markers (2026-12-11)
 

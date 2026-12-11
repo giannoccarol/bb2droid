@@ -72,6 +72,7 @@ All add-on folders are `0700` root. Nothing trusted is kept under `/var/rootdata
 | `/pps/services/bb2droid/` | `request` (root:<app gid> `0620`) and `status` (root:<app gid> `0640`), created without persistence by `serve` at every boot |
 | `/var/rootdata/bb2droid/chooser-tzwdt.txt` | Output of `tzwdt-state export` (the only folder `tzwdt-state` accepts); copied to `state/tzwdt.txt` and deleted at once |
 | `/var/rootdata/bb2droid-install/bc.<pid>.bar` | The app package while the BB10 installer reads it; deleted afterwards. The path is kept short (at most 47 characters): the stock installer gave no result for a 61-character path |
+| `/pps/system/installer/upd/current/job.boot-chooser.bar` | The install or uninstall job for the stock installer service (`device-install.sh app`, `app-remove`, `device-remove.sh`). Written in one go and mode 0666 from the moment it exists (umask 000): the service takes a job up when it appears, and on a Classic a job that was 0600 at first and chmodded right after got no answer. Deleted once answered |
 | `/var/rootdata/bb2droid-autostart-hook.count` | The [autostart hook](../autostart-hook/)'s start count. Written by the hook; only deleted here (`hook-confirm`, the launch, `reset`), never written or trusted |
 | SD card, partition 1 | Marker files `B2DTRY.TXT` (written), `B2DOK.TXT`, `B2DNEXT.TXT` (read and deleted). Only with `storage=sd` |
 | `/var/bb2droid/emmc/` | With `storage=emmc`: `system.img`, `vendor.img`, `userdata.img`, `firmware.img` and `marker.img`, placed by the installer. Only mapped here (`emmc-map map`) and `marker.img` only read, never opened for writing |
@@ -276,7 +277,8 @@ No phone is involved. It needs a C compiler, Docker and network access (the `alp
 `loksh`, `mksh` and `procps`). It runs:
 
 - `hosttest/sum-test.sh`: `sha256-file.c` built for the host, compared with `shasum -a 256`;
-- `hosttest/install-test.sh`: `device-install.sh` with the phone's paths inside the container, once per shell;
+- `hosttest/install-test.sh`: `device-install.sh` with the phone's paths inside the container, once per shell (its stand-in
+  for the stock installer service answers a job object only when it was 0666 from the moment it existed);
 - `hosttest/start-test.sh`: `start.sh` with the phone's paths inside the container and a stand-in `boot-chooser.sh`,
   once per shell: what it starts with the chooser on, turned off, with folders that are not root-only;
 - `hosttest/run.sh`: a syntax check of the scripts, then `boot-chooser.sh` in a fake phone tree (dialogs, PPS objects, tools, card and clock are stand-ins),
