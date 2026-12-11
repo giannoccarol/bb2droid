@@ -31,6 +31,13 @@ FW_EXT = [('firmware.img', 0, at + 2200 * MIB, FIRMWARE // 512)]
 MK_FILE = [('marker.img', MARKER)]
 MK_EXT = [('marker.img', 0, at + 2300 * MIB, 1024), ('marker.img', 1024, at + 2400 * MIB, MARKER // 512 - 1024)]
 ALL_FILES, ALL_EXT = BASE_FILES + FW_FILE + MK_FILE, BASE_EXT + FW_EXT + MK_EXT
+# userdata after the installer made it bigger in place (emmc-map grow): its first extent where it was, then 74 more
+# pieces of 124 MiB with gaps between them, after the marker file
+PIECE = 124 * MIB
+GROWN = DATA + 74 * PIECE
+GROWN_FILES = BASE_FILES[:2] + [('userdata.img', GROWN * 512)] + FW_FILE + MK_FILE
+GROWN_EXT = BASE_EXT[:3] + [('userdata.img', 0, at + 1600 * MIB, DATA)] + \
+    [('userdata.img', DATA + n * PIECE, at + 2500 * MIB + n * (PIECE + MIB), PIECE) for n in range(74)] + FW_EXT + MK_EXT
 # what fence() writes for ALL_EXT: the extents of userdata and of marker, nothing else, then the seal
 FENCE_ALL = ''.join('allow %d %d\n' % (e[2], e[3]) for e in ALL_EXT
                     if e[0] in ('userdata.img', 'marker.img')) + 'seal\n'
@@ -74,6 +81,8 @@ CASES = [
                                          BASE_EXT + [('marker.img', 0, USER0 + USER0_SIZE - 100, MARKER // 512)]),
      -1, ['extent line refused: extent marker.img']),
     ('two marker files', build(ALL_FILES + MK_FILE, ALL_EXT), -1, ['file line refused: file marker.img']),
+    ('a grown userdata in 75 extents', build(GROWN_FILES, GROWN_EXT), 0,
+     ['map ok: 81 extents', 'userdata=%d' % (GROWN * 512)]),
 ]
 
 # The write fence: the lines fence() writes for a map that was read (it then finds no sealed fence on the computer).
@@ -81,6 +90,10 @@ FENCE_CASES = [
     ('the fence gets userdata and marker only', build(ALL_FILES, ALL_EXT), FENCE_ALL),
     ('without a marker file the fence gets userdata only', build(BASE_FILES + FW_FILE, BASE_EXT + FW_EXT),
      ''.join('allow %d %d\n' % (e[2], e[3]) for e in BASE_EXT if e[0] == 'userdata.img') + 'seal\n'),
+    # every extent of a grown userdata reaches the fence, in the map's order; how many it takes is the kernel's
+    # limit (Q20_EMMC_MAX_EXTENTS), which the installer counts before it records a map
+    ('a grown userdata: all 77 writable extents (75 of userdata, 2 of marker)', build(GROWN_FILES, GROWN_EXT),
+     ''.join('allow %d %d\n' % (e[2], e[3]) for e in GROWN_EXT if e[0] in ('userdata.img', 'marker.img')) + 'seal\n'),
 ]
 
 

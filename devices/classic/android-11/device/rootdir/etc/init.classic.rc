@@ -276,7 +276,11 @@ on late-fs && property:vendor.q20.data=sd && property:vendor.q20.mkfs=nodiscard
 #   ram-fallback-trigger = fell back to tmpfs and init had not raised nonencrypted (mount_all
 #   failed), so the action below raises it instead.
 # init carries on with the next command of an action even when mount_all returns an error.
+# Fork, internal storage: before the mount, data-grow grows the ext4 file system of dm-2 to the
+# device when the installer has made userdata.img bigger (once; then nothing is done). On the card
+# it does nothing.
 on late-fs && property:vendor.q20.data=sd
+    exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh data-grow
     mount_all /vendor/etc/fstab.classic --late
     exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh data-check
 

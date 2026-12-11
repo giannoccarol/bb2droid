@@ -1222,6 +1222,140 @@ class Marker(unittest.TestCase):
             self.assertIn(needed, text)
 
 
+class DataGrow(unittest.TestCase):
+    """Fork, internal storage: "q20-boot.sh data-grow" of the Android 11 tree grows the ext4 file system of dm-2 to the
+    device after the installer has made userdata.img bigger. With e2fsprogs on the computer a real ext4 image is
+    grown and its contents checked; the other cases use stand-ins for e2fsck and resize2fs."""
+
+    TOOLS = ('mke2fs', 'e2fsck', 'resize2fs', 'dumpe2fs', 'debugfs')
+
+    def phone(self, fstab_dev='/dev/block/dm-2', real=False, e2fsck_rc=0, resize_rc=0):
+        root = scratch('grow-%s-%d' % (self.id().rsplit('.', 1)[-1], len(os.listdir(W['work']))))
+        # the fstab names the device under the scratch folder, as the script's own paths are
+        write(os.path.join(root, 'fstab.classic'), '/dev/block/dm-0 /system ext4 ro wait,first_stage_mount\n'
+              '%s%s /data ext4 noatime latemount,wait,check,formattable\n' % (root, fstab_dev))
+        os.makedirs(os.path.join(root, 'dev', 'block'))
+        paths = {'> /dev/kmsg': '>> ' + root + '/kmsg', '/vendor/etc/fstab.classic': root + '/fstab.classic',
+                 '/dev/block/': root + '/dev/block/', '/sys/block/': root + '/sys/block/'}
+        if real:
+            for name in ('e2fsck', 'resize2fs'):
+                paths['/system/bin/%s' % name] = shutil.which(name)
+        else:
+            for name, rc in (('e2fsck', e2fsck_rc), ('resize2fs', resize_rc)):
+                tool(os.path.join(root, 'bin'), name, 'echo "%s $*" >> %s/calls\nexit %d\n' % (name, root, rc))
+                paths['/system/bin/%s' % name] = os.path.join(root, 'bin', name)
+        local_copy(BOOT_SH_11, root, paths, os.path.join(root, 'q20-boot.sh'))
+        return root
+
+    def device(self, root, size, name='dm-2'):
+        """The device's size, as /sys/block/<name>/size gives it in sectors."""
+        write(os.path.join(root, 'sys', 'block', name, 'size'), '%d\n' % (size // 512))
+        return os.path.join(root, 'dev', 'block', name)
+
+    def run_grow(self, root, shell):
+        for name in ('kmsg', 'calls'):
+            if os.path.exists(os.path.join(root, name)):
+                os.remove(os.path.join(root, name))
+        done = subprocess.run([shell, os.path.join(root, 'q20-boot.sh'), 'data-grow'], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT)
+        out = {}
+        for name in ('kmsg', 'calls'):
+            try:
+                with open(os.path.join(root, name)) as source:
+                    out[name] = source.read()
+            except OSError:
+                out[name] = ''
+        return done.returncode, done.stdout.decode('utf-8', 'replace'), out
+
+    def ext4(self, path, blocks):
+        """A made-up ext4 superblock of <blocks> blocks of 4096 bytes: enough for the script's reading of it."""
+        data = bytearray(blocks * 4096 if blocks * 4096 < (1 << 20) else 1 << 20)
+        struct_pack = __import__('struct').pack_into
+        struct_pack('<I', data, 1028, blocks)
+        struct_pack('<I', data, 1048, 2)
+        struct_pack('<H', data, 1080, 0xef53)
+        write(path, bytes(data))
+
+    def test_real_ext4_is_grown_and_keeps_its_files(self):
+        if not all(shutil.which(name) for name in self.TOOLS):
+            self.skipTest('e2fsprogs (%s) not on this computer' % ', '.join(self.TOOLS))
+        for shell in SHELLS:
+            root = self.phone(real=True)
+            image = self.device(root, 96 << 20)
+            content = scratch('grow-content-%d' % len(os.listdir(W['work'])))
+            write(os.path.join(content, 'kept.txt'), 'the user data of Android\n')
+            subprocess.run(['mke2fs', '-q', '-F', '-t', 'ext4', '-b', '4096', '-d', content, image, '16384'],
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            os.truncate(image, 96 << 20)
+            status, output, out = self.run_grow(root, shell)
+            self.assertEqual(status, 0, (shell, output, out['kmsg']))
+            self.assertIn('q20-data-grow: %s: 24576 blocks on the device, 16384 in the file system' % image,
+                          out['kmsg'], shell)
+            self.assertIn('grown from 16384 to 24576 blocks', out['kmsg'], shell)
+            info = subprocess.run(['dumpe2fs', '-h', image], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  check=True).stdout.decode()
+            self.assertIn('Block count:              24576', info)
+            kept = subprocess.run(['debugfs', '-R', 'cat /kept.txt', image], stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, check=True).stdout
+            self.assertEqual(kept, b'the user data of Android\n')
+            self.assertEqual(subprocess.run(['e2fsck', '-f', '-n', image], stdout=subprocess.DEVNULL,
+                                            stderr=subprocess.DEVNULL).returncode, 0, 'clean after the grow')
+            status, output, out = self.run_grow(root, shell)
+            self.assertEqual(status, 0, (shell, output))
+            self.assertIn('the file system fills the device (24576 blocks of 4096 bytes): nothing to do', out['kmsg'])
+
+    def test_nothing_to_do(self):
+        for shell in SHELLS:
+            # the card: data-grow looks at a dm device only
+            root = self.phone(fstab_dev='/dev/block/mmcblk0p4')
+            self.assertEqual(self.run_grow(root, shell)[:1] + (self.run_grow(root, shell)[2]['kmsg'],), (0, ''))
+            # sizes that match, a blank device, superblock values it does not know
+            for blocks, size, said in ((16384, 64 << 20, 'fills the device'), (16384, (64 << 20) + 2048, 'fills'),
+                                       (0, 96 << 20, 'holds no ext4 file system')):
+                root = self.phone()
+                path = self.device(root, size)
+                if blocks:
+                    self.ext4(path, blocks)
+                else:
+                    write(path, bytes(4096))
+                status, output, out = self.run_grow(root, shell)
+                self.assertEqual((status, out['calls']), (0, ''), (shell, output))
+                self.assertIn(said, out['kmsg'], shell)
+            root = self.phone()
+            path = self.device(root, 96 << 20)
+            self.ext4(path, 16384)
+            with open(path, 'r+b') as device:
+                device.seek(1048)
+                device.write(b'\x07\x00\x00\x00')
+            status, output, out = self.run_grow(root, shell)
+            self.assertEqual((status, out['calls']), (0, ''), (shell, output))
+            self.assertIn('superblock values not understood', out['kmsg'])
+
+    def test_a_check_that_wants_a_person_grows_nothing(self):
+        for shell in SHELLS:
+            root = self.phone(e2fsck_rc=4)
+            self.ext4(self.device(root, 96 << 20), 16384)
+            status, output, out = self.run_grow(root, shell)
+            self.assertEqual(status, 1, (shell, output))
+            self.assertEqual(out['calls'], 'e2fsck -f -p %s/dev/block/dm-2\n' % root)
+            self.assertIn('e2fsck -f -p ended with 4: not grown, the file system is left as it is', out['kmsg'])
+
+    def test_a_failed_resize_is_checked_again(self):
+        for shell in SHELLS:
+            root = self.phone(resize_rc=1)
+            self.ext4(self.device(root, 96 << 20), 16384)
+            status, output, out = self.run_grow(root, shell)
+            self.assertEqual(status, 1, (shell, output))
+            dev = '%s/dev/block/dm-2' % root
+            self.assertEqual(out['calls'], 'e2fsck -f -p %s\nresize2fs %s\ne2fsck -f -p %s\n' % (dev, dev, dev))
+            self.assertIn('resize2fs ended with 1: checking the file system again, it stays at 16384 blocks', out['kmsg'])
+
+    def test_init_runs_it_before_the_mount(self):
+        blocks = rc_blocks(MARKER_RC_11)['on late-fs && property:vendor.q20.data=sd']
+        self.assertEqual(blocks[:2], ['exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh data-grow',
+                                      'mount_all /vendor/etc/fstab.classic --late'])
+
+
 class BluetoothAddress(unittest.TestCase):
     """bluetooth/q20-bt-addr.sh: the local address made once on this phone (rule B), the command-line one (rule A)."""
 

@@ -23,6 +23,8 @@
 #               not run with androidboot.q20.mkfs=fsmgr).
 #   data-check  after the mount_all of data=sd, verify /data and fall back to tmpfs when the card
 #               did not mount.
+#   data-grow   (fork, internal storage) before that mount_all: when the installer has made
+#               userdata.img bigger, check the ext4 file system and grow it to the device.
 #   gsf-id      (by hand) show the Google Services Framework ID as a notification on the phone's
 #               screen only. The value is not printed to the shell or the log.
 #   acm-guard   restore the ACM serial gadget configuration when it changes or is disabled (started
@@ -118,6 +120,61 @@ data-prep)
 	}
 	/system/bin/e2fsdroid -e -a /data "$dev"
 	echo "q20-data-prep: done rc=$?" > /dev/kmsg
+	;;
+data-grow)
+	# Fork, installation on the internal storage. The installer can make BB10's userdata.img bigger in place
+	# (installer/README.md, "Growing the user data"); the device-mapper device of /data (dm-2) is then longer than the
+	# ext4 file system on it. Before /data is mounted (init.classic.rc runs this right before the mount_all of data=sd),
+	# the file system is checked (e2fsck -f -p) and grown to the end of the device (resize2fs), once: afterwards the
+	# sizes match and nothing is done. Only a dm device is looked at (the card's p4 never changes size), and only an
+	# ext4 file system (a blank device is left to data-prep and mount_all). When the check finds more than it may repair
+	# on its own, nothing is grown. When resize2fs fails, the file system is checked again and mounted as it is: until
+	# then resize2fs has written nothing that the old size needs. One kernel log line says what was done.
+	# Sizes are counted in sectors and blocks: the shell's arithmetic is 32 bits wide.
+	dev=$(awk '$2 == "/data" { print $1; exit }' /vendor/etc/fstab.classic)
+	say() { echo "q20-data-grow: $*" > /dev/kmsg; }
+	case "$dev" in /dev/block/dm-[0-9]*) ;; *) exit 0 ;; esac
+	[ -e "$dev" ] || { say "no $dev"; exit 0; }
+	# the ext4 superblock, at byte 1024: block count (low and high 32 bits) at 1028 and 1360, the block size as
+	# 1024 << n at 1048, the magic 0xef53 at 1080
+	rd32() { od -An -v -t u4 -j "$1" -N 4 "$dev" 2>/dev/null | tr -d ' \n'; }
+	if [ "$(od -An -v -t x2 -j 1080 -N 2 "$dev" 2>/dev/null | tr -d ' \n')" != ef53 ]; then
+		say "$dev holds no ext4 file system: nothing to grow"
+		exit 0
+	fi
+	blocks=$(rd32 1028)
+	hi=$(rd32 1360)
+	lbs=$(rd32 1048)
+	case "$blocks:$hi:$lbs" in
+	[1-9]*:0:[012]) ;;
+	*) say "$dev: superblock values not understood (blocks=$blocks hi=$hi log_block_size=$lbs): nothing done"; exit 0 ;;
+	esac
+	# sectors per block: (1024 << n) / 512
+	spb=$((2 << lbs))
+	sectors=$(cat "/sys/block/${dev##*/}/size" 2>/dev/null)
+	case "$sectors" in "" | *[!0-9]*) say "no size for $dev: nothing done"; exit 0 ;; esac
+	want=$((sectors / spb))
+	if [ "$want" -le "$blocks" ]; then
+		say "$dev: the file system fills the device ($blocks blocks of $((spb * 512)) bytes): nothing to do"
+		exit 0
+	fi
+	say "$dev: $want blocks on the device, $blocks in the file system: e2fsck -f -p, then resize2fs"
+	/system/bin/e2fsck -f -p "$dev" > /dev/kmsg 2>&1
+	rc=$?
+	# 0: clean, 1: repaired on its own; anything else wants a person
+	if [ "$rc" -gt 1 ]; then
+		say "e2fsck -f -p ended with $rc: not grown, the file system is left as it is"
+		exit 1
+	fi
+	/system/bin/resize2fs "$dev" > /dev/kmsg 2>&1
+	rc=$?
+	if [ "$rc" != 0 ]; then
+		say "resize2fs ended with $rc: checking the file system again, it stays at $blocks blocks"
+		/system/bin/e2fsck -f -p "$dev" > /dev/kmsg 2>&1
+		say "e2fsck -f -p after the failed resize ended with $?"
+		exit 1
+	fi
+	say "$dev: grown from $blocks to $(rd32 1028) blocks"
 	;;
 data-check)
 	# Runs right after mount_all in "on late-fs && property:vendor.q20.data=sd" of init.classic.rc.
@@ -492,7 +549,7 @@ marker)
 	exit 0
 	;;
 *)
-	echo "usage: q20-boot.sh stayon|stayon-off|anim|suw-skip|wdt-guard|data-prep|data-check|acm-guard|wifi-mac|firmware-import|marker|gsf-id" >&2
+	echo "usage: q20-boot.sh stayon|stayon-off|anim|suw-skip|wdt-guard|data-prep|data-grow|data-check|acm-guard|wifi-mac|firmware-import|marker|gsf-id" >&2
 	exit 64
 	;;
 esac
