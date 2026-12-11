@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 13:00:00 +0100
+Subject: [PATCH 153/153] ARM: msm: Q20: eMMC: an allow table of 256 entries
+
+The write fence of SDCC1 (patch 0081) takes 64 allow entries, and
+q20-emmc-init writes one for each extent of the files Android writes on
+the internal storage: userdata and, since the boot chooser's markers,
+marker.img. BB10 stores a large file in pieces of about 124 MiB; on a
+Classic 6 GiB of userdata made 53 extents, so 64 entries end at about
+7 GiB, and the installer offers up to 12 GiB and can now make userdata
+bigger in place. With more extents the table refuses the rest
+(-ENOSPC), q20-emmc-init sets nothing up and Android does not start.
+
+The table now holds 256 entries (2 KiB of bss). Nothing else changes:
+every request is still checked against the table, which is loaded once
+and sealed, every entry must lie inside user0, and writes outside it,
+below user0, to the boot areas and RPMB are refused as before.
+---
+ arch/arm/mach-msm/board-q20-emmc.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm/mach-msm/board-q20-emmc.c b/arch/arm/mach-msm/board-q20-emmc.c
+index 7eea39b..164e1e2 100644
+--- a/arch/arm/mach-msm/board-q20-emmc.c
++++ b/arch/arm/mach-msm/board-q20-emmc.c
+@@ -117,7 +117,10 @@
+ #define Q20_USER0_FIRST		2883584u	/* sectors from the start of the user area */
+ #define Q20_USER0_SECTORS	27893760u
+ #define Q20_USER0_END		(Q20_USER0_FIRST + Q20_USER0_SECTORS)
+-#define Q20_EMMC_MAX_EXTENTS	64
++/* Entries of the allow table: one for each extent of the files Android writes (userdata and the boot
++ * chooser's marker file). BB10 stores a file in pieces of about 124 MiB, so 256 covers far more than the
++ * 12 GiB of userdata the installer offers; the table is 2 KiB of bss. */
++#define Q20_EMMC_MAX_EXTENTS	256
+ 
+ /* ---- PMIC: read only ------------------------------------------------------ */
+ #define Q20_PM_REG_L5_CTRL	0x0B6	/* eMMC card supply */
+-- 
+2.56.1
+
