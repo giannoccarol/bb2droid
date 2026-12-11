@@ -19,6 +19,87 @@ A desktop installer with a BB10-style interface does the installation from Linux
 How the handoff works: [docs/architecture.md](docs/architecture.md). How the installation on the
 internal storage works: [docs/emmc-install.md](docs/emmc-install.md).
 
+## Installing, step by step
+
+From a stock phone to Android, in order. What you need:
+
+- a BlackBerry Classic (Q20), model SQC100-1, with BB10 10.3.3.3216;
+- a computer with Linux or macOS, Python 3.8 or later and `ssh`;
+- a USB **data** cable: with a charge-only cable the computer does not see the phone at all;
+- about 5.5 GiB free on the phone for the files (system, vendor and a 4 GiB user data), besides the 1 GiB
+  the installer leaves to BB10.
+
+Read [Risks](#risks) first. Step 1 wipes the phone.
+
+1. **Root the phone with AutoRoot.** Everything here starts from a rooted phone, and bb2droid does
+   not root it. Use the AutoRoot autoloader for the Classic that the AutoRoot authors publish in
+   their Telegram channel, [t.me/bb10root](https://t.me/bb10root) (their site is
+   [bb10.root.sx](https://bb10.root.sx)), and follow their instructions. The autoloader, the
+   channel and AutoRoot are their work, not this project's: nothing of it is in this repository
+   or in a release, and questions about rooting belong there. After every start of BB10, AutoRoot's
+   root chain needs about two and a half minutes to come up; wait for it before the next steps.
+2. **Give the computer a way into the phone.** Connect the phone by USB. One of:
+   - Development Mode with AutoRoot's root helper, the way the release was installed. On the phone:
+     Settings, Security and Privacy, Development Mode, on (it goes off at every restart). On the
+     computer, run `blackberry-connect 169.254.0.1 -password <device password> -sshPublicKey ~/.ssh/id_rsa.pub`
+     from the BlackBerry 10 Native SDK and leave it running (it needs an old Java; 1.7 works). Then
+     put these lines into the file `~/.config/bb2droid/config` (`chmod 600` it):
+
+     ```
+     ssh_key=~/.ssh/id_rsa
+     login_user=devuser
+     root_helper=/base/bin/__root
+     ```
+   - root's SSH key, where your AutoRoot image accepts one: `--ssh-key PATH` on every command, or
+     `ssh_key=PATH` in that file.
+3. **Get the release.** From the [releases page](https://github.com/giannoccarol/bb2droid/releases)
+   take the zip and its `.sha256` file, check it and unpack it:
+
+   ```sh
+   sha256sum -c bb2droid-classic-0.1.0-testkeys-standard-test-keys.zip.sha256
+   unzip bb2droid-classic-0.1.0-testkeys-standard-test-keys.zip
+   cd bb2droid-0.1.0-testkeys-standard-test-keys
+   ```
+4. **Look at the phone, then install.** Keep the phone connected, unlocked and with its screen on:
+   BB10 installs the Boot Chooser app last, and installs no app while it is locked.
+
+   ```sh
+   installer/bb2droid status                                      # reads only
+   installer/bb2droid install --release release --storage emmc    # about ten minutes
+   ```
+
+   `status` must say `root shell: yes` and `AutoRoot: found`. When it says `AutoRoot: NOT FOUND` on
+   a rooted phone, the folder `/var/addons` is missing; [the walkthrough](docs/emmc-install-guide.md)
+   says what to do. `--userdata-gib N` sets Android's user data (1 to 12 GiB, 4 without it); it can
+   be made bigger later. The installer fetches the GPU driver itself and checks it. A run that
+   stops can be run again: it goes on from where it was.
+5. **Rehearse, then arm.** A new installation is in rehearsal mode. Open **Boot Chooser** on BB10's
+   home screen and choose Start Android: the first start does every step up to the handoff and
+   undoes it. When it says the rehearsal passed, arm the chooser from a root shell on the phone:
+
+   ```sh
+   sh /var/addons/bb2droid/data/boot-chooser.sh set armed 1
+   ```
+
+   Through Development Mode a root shell is `ssh devuser@169.254.0.1 /base/bin/__root` with the
+   options the phone's old SSH server needs (`-o HostKeyAlgorithms=ssh-rsa
+   -o PubkeyAcceptedAlgorithms=ssh-rsa -o KexAlgorithms=diffie-hellman-group14-sha1
+   -o Ciphers=aes128-ctr -o MACs=hmac-sha1`); it reads its commands from standard input. In a
+   checkout of this repository `tools/host-run/devmode-root.py '<command>'` does that in one call.
+6. **Start Android.** From the Boot Chooser app, Start Android: BB10 closes and Android is up two
+   to three minutes later. To come back, restart Android. For Android at every power-on, set
+   `auto 1` the same way as `armed`; then a plain restart of Android comes back to Android, and
+   "Restart to BB10" in the power menu's restart submenu keeps the next start on BB10. BB10 still
+   starts first every time, and the chooser acts about three minutes after it.
+7. **To remove everything** bb2droid placed: `installer/bb2droid uninstall`. BB10 gets its space
+   back. Rooting is not undone ([docs/removal.md](docs/removal.md)).
+
+The same with more detail: [docs/emmc-install-guide.md](docs/emmc-install-guide.md) (a real run
+with pictures, through the desktop installer) and [docs/install.md](docs/install.md) (every
+command, and what the installer checks before it changes anything). The desktop installer
+([installer/gui/README.md](installer/gui/README.md)) does step 4 in a window, on Linux and Windows; it has
+not been run with this release.
+
 ## Status
 
 Android 11 from the internal storage, as run on one Classic SQC100-1 with BB10 10.3.3.3216 in
@@ -273,8 +354,9 @@ bb2droid stands on the work of many others. Thank you to:
 
 **BlackBerry 10 groundwork**
 
-- **AutoRoot ([bb10.root.sx](https://bb10.root.sx))** – root access on BB10, which everything
-  here starts from, and its add-on start mechanism that the boot chooser uses.
+- **AutoRoot ([bb10.root.sx](https://bb10.root.sx), Telegram channel [t.me/bb10root](https://t.me/bb10root))** –
+  root access on BB10, which everything here starts from: the autoloader that roots the phone, published
+  by its authors in that channel, and its add-on start mechanism that the boot chooser uses.
 - **[`bb10mt`](https://github.com/bb10root/bb10mt)** – the flashing tool used to root the phone.
 - **Preservers of the BlackBerry 10 Native SDK** – the SDK is no longer offered by its maker; the
   BB10-side programs are built against its headers and libraries.

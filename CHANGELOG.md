@@ -11,6 +11,13 @@ are in UTC.
 
 ## [Unreleased]
 
+### Changed
+
+- README: a step-by-step guide at the top, from rooting the phone to starting Android. Its first
+  step names where the AutoRoot autoloader comes from, the AutoRoot authors' Telegram channel
+  (<https://t.me/bb10root>), which is their work and not this project's; `docs/install.md` and the
+  credits name it too.
+
 ## [0.1.0-testkeys] - 2026-12-11
 
 The fork's first release: Android 11 (LineageOS 18.1) on the BlackBerry Classic, on its internal storage, as the `standard`

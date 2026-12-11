@@ -77,8 +77,10 @@ What it places on the phone is listed in [removal.md](removal.md).
 
 ### A rooted phone
 
-The phone must be rooted with **AutoRoot** (<https://bb10.root.sx>). Follow its own instructions.
-bb2droid does not include AutoRoot or anything made with it.
+The phone must be rooted with **AutoRoot** (<https://bb10.root.sx>). Its authors publish the
+autoloader that roots the phone in their Telegram channel, <https://t.me/bb10root>; follow their
+instructions. bb2droid does not include AutoRoot or anything made with it, and neither the
+autoloader nor the channel is this project's.
 
 Notes from rooting the one phone this project was developed on. They are taken from the records
 made at the time. **As performed once, not re-verified**: an already rooted phone cannot be
