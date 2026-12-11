@@ -11,6 +11,14 @@ are in UTC.
 
 ## [Unreleased]
 
+## [0.2.0-testkeys] - 2026-12-11
+
+The internal storage and the Wi-Fi move their data by DMA (the BAM of their controllers) instead of through the CPU,
+which removes the lag of app installations: the first two entries below. Like 0.1.0, the `standard` flavour for the
+internal storage, signed with the public AOSP test keys; it ran on one phone, installed over a development installation
+whose user data was kept ([README.md](README.md), Status). Upstream's newer work that this release carries is in the test
+kernel and the `dev` flavour only, and off here.
+
 ### Added
 
 - Fork, kernel 0180: the eMMC's data through the controller's BAM (`q20_emmc_dma=on`, off by default). The kernel moved
@@ -569,5 +577,6 @@ included. It ran on one phone ([README.md](README.md), Status).
   configuration fragment recorded a wrong tree state.
 - `bb10/loader/make-boot-bundle.sh` printed the command line cut short.
 
-[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.1.0-testkeys...main
+[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.2.0-testkeys...main
+[0.2.0-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.2.0-testkeys
 [0.1.0-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.1.0-testkeys

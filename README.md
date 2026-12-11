@@ -56,9 +56,9 @@ Read [Risks](#risks) first. Step 1 wipes the phone.
    take the zip and its `.sha256` file, check it and unpack it:
 
    ```sh
-   sha256sum -c bb2droid-classic-0.1.0-testkeys-standard-test-keys.zip.sha256
-   unzip bb2droid-classic-0.1.0-testkeys-standard-test-keys.zip
-   cd bb2droid-0.1.0-testkeys-standard-test-keys
+   sha256sum -c bb2droid-classic-0.2.0-testkeys-standard-test-keys.zip.sha256
+   unzip bb2droid-classic-0.2.0-testkeys-standard-test-keys.zip
+   cd bb2droid-0.2.0-testkeys-standard-test-keys
    ```
 4. **Look at the phone, then install.** Keep the phone connected, unlocked and with its screen on:
    BB10 installs the Boot Chooser app last, and installs no app while it is locked.
@@ -114,7 +114,7 @@ is this repository.
 | Handoff from BB10 to Linux, both CPU cores | working | upstream | Upstream's loader, payload and the TrustZone watchdog state export |
 | AP, PMIC and TrustZone watchdogs serviced by Linux | working | upstream | |
 | Installation on the internal storage (installer and desktop installer) | working | fork, on upstream's installer | Android's images are files in BB10's own data partition; BB10 is not changed. A second run changes nothing. Since 2026-12-11 the Boot Chooser app installs on the test phone too (the installer's job object fix), through Development Mode and a root helper; the phone must be unlocked while the app is installed. `--without-app` is still there for a phone whose app installer refuses the unsigned app |
-| Internal storage (eMMC) under Linux | working | fork | Only the extents of Android's image files are writable from Linux (kernel 0081-0084, `/proc/q20_emmc`, sealed at boot; 256 allow entries since kernel 0153, 74 of them in use on the phone with an 8 GiB user data). The kernel drives the eMMC in PIO by default: 6.4 MB/s read and 3.3 MB/s written on the phone (2026-12-11), which is what makes app installations slow. Kernel 0180 moves the data through the controller's BAM with `q20_emmc_dma=on`, behind the same fence: 26-40 MB/s read and 19 MB/s written in the same boot, no failed transfer in more than 30000, system and vendor read back byte for byte, Android booted in 61 s instead of about 100 (on in the internal-storage boot configurations since 0.2.0; the release kernel read 64 MiB in 1.6 s and wrote it in 3.1 s; [docs/performance-research.md](docs/performance-research.md)) |
+| Internal storage (eMMC) under Linux | working | fork | Only the extents of Android's image files are writable from Linux (kernel 0081-0084, `/proc/q20_emmc`, sealed at boot; 256 allow entries since kernel 0153, 74 of them in use on the phone with an 8 GiB user data). Up to 0.1.0 the kernel drove the eMMC in PIO: 6.4 MB/s read and 3.3 MB/s written on the phone (2026-12-11), which made app installations lag. Since 0.2.0, kernel 0180 moves the data through the controller's BAM with `q20_emmc_dma=on`, behind the same fence: 26-40 MB/s read and 19 MB/s written in the same boot, no failed transfer in more than 30000, system and vendor read back byte for byte, Android booted in 61 s instead of about 100 (on in the internal-storage boot configurations since 0.2.0; the release kernel read 64 MiB in 1.6 s and wrote it in 3.1 s; [docs/performance-research.md](docs/performance-research.md)) |
 | Starting Android through the boot chooser | working | upstream, fork | Upstream's boot chooser with the fork's internal-storage mode. AutoRoot's root chain starts 2 min 20 s to 2 min 40 s after BB10 starts, and only then can the chooser ask: since 2026-12-09 (`settle_s=3`) its dialog comes about 20 s after its first line, 3 min 23 s and 3 min 34 s after BB10's boot time in the last two starts. Upstream's autostart hook brings nothing on this phone, where BlackBerry World's service starts by itself ([docs/boot-time.md](docs/boot-time.md)). Since 2026-12-09 the chooser no longer waits for the TrustZone watchdog's pet: with an H verified at an earlier start it exports at once and switches 22-24 s after the choice, in two starts (before: 0 to 8 minutes, 4 on average). The map of the image files is checked before the start and right before the switch |
 | Android 11 boots to the launcher | working | fork | 99-143 s after the switch; in the last measured boot `sys.boot_completed` at 103 s and the launcher on the screen at 143 s |
 | Speed with the first performance settings | working | fork | Cold app start 0.5-1.5 s (home 0.5 s, Settings 1.5 s), warm 0.2-0.3 s; 0.3 % late frames scrolling Settings ([docs/performance-research.md](docs/performance-research.md)) |
@@ -247,7 +247,7 @@ Read this before you do anything to a phone.
   charging unattended while it runs Android.
 - **Security is weak, on both sides.** A phone rooted with AutoRoot lets any BB10 app become
   root, and it stays that way. The Android image is a `userdebug` build, SELinux is permissive,
-  and user data is not encrypted. `dev` images are signed with the public AOSP test keys, and so is the first release, `0.1.0-testkeys`: anyone can sign an app or an update that it takes as its own. The
+  and user data is not encrypted. `dev` images are signed with the public AOSP test keys, and so are the releases so far, `0.1.0-testkeys` and `0.2.0-testkeys`: anyone can sign an app or an update that it takes as its own. The
   development boot configuration opens a root shell on the USB port without authentication. See
   [docs/security.md](docs/security.md).
 - **Not reversible by this project:** rooting. Returning to an unrooted phone means reflashing
@@ -271,9 +271,10 @@ Read this before you do anything to a phone.
 
 ## Project state
 
-First release: `0.1.0-testkeys` (2026-12-11), the `standard` flavour for the internal storage, signed with the public AOSP
-test keys, as one zip with the installer inside ([releases](https://github.com/giannoccarol/bb2droid/releases)). It ran on one
-phone, installed over a development installation whose user data was kept. What was tried and what was not is in the status
+Latest release: `0.2.0-testkeys` (2026-12-11), the `standard` flavour for the internal storage, signed with the public AOSP
+test keys, as one zip with the installer inside ([releases](https://github.com/giannoccarol/bb2droid/releases)). It moves the
+eMMC's and the Wi-Fi's data by DMA; the first release, `0.1.0-testkeys`, came out the same day. Each ran on one phone,
+installed over a development installation whose user data was kept. What was tried and what was not is in the status
 table above and in the release notes; [docs/android11-emmc-test.md](docs/android11-emmc-test.md) has the earlier runs.
 
 ## Repository layout
