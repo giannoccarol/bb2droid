@@ -16,6 +16,19 @@ Linux 3.4 kernel, and Android starts from image files kept in BB10's own data pa
 is flashed: the boot chain, the firmware and BB10 stay as they are, and a restart brings BB10 back.
 A desktop installer with a BB10-style interface does the installation from Linux or Windows.
 
+<p align="center">
+  <img src="docs/images/quick-settings/light-closed.png" width="240" alt="Quick Settings collapsed: a row of six keys and the brightness key over the home screen">
+  <img src="docs/images/quick-settings/light-open.png" width="240" alt="Quick Settings open: date, wide Wi-Fi and Bluetooth keys, smaller keys, brightness, alarm and ringer">
+  <img src="docs/images/quick-settings/light-brightness-right.png" width="240" alt="Quick Settings open with the brightness key upright on the right of the tiles">
+</p>
+<p align="center">
+  <img src="docs/images/quick-settings/dark-closed.png" width="240" alt="Quick Settings collapsed in the dark theme, with a notification card">
+  <img src="docs/images/quick-settings/dark-open.png" width="240" alt="Quick Settings open in the dark theme">
+  <img src="docs/images/quick-settings/light-editor.png" width="240" alt="The Quick Settings editor: brightness position and wide keys">
+</p>
+<p align="center"><sub>The Quick Settings and the notifications in the look of the home screen (0.2.1): collapsed, open,
+brightness on the right; the dark theme and the editor.</sub></p>
+
 How the handoff works: [docs/architecture.md](docs/architecture.md). How the installation on the
 internal storage works: [docs/emmc-install.md](docs/emmc-install.md).
 
@@ -133,7 +146,7 @@ is this repository.
 | Wi-Fi | working | upstream | Upstream's driver, with BB10's own firmware files that the installer copies. Joins a network and reaches the internet with Android 11. In the fork, `q20_wifi_dma=on` (kernel 0181, on in the internal-storage boot configurations since 0.2.0) moves the SDIO data through the controller's BAM: on the phone uploads went from about 3 to 5-6 MB/s and the CPU load of a transfer fell to a third; downloads stay at 6-7 MB/s |
 | Bluetooth | working | upstream | On, off and pairing tried by hand. Audio over Bluetooth untested ([#60](https://github.com/meowingwhitey/bb2droid/issues/60)) |
 | Quick Settings tiles that open an app | working | fork | System UI stopped on every such tap; fixed by a SystemUI patch |
-| Quick Settings and notifications in the launcher's look | working | fork | Since 2026-12-11 a SystemUI patch and the device overlay draw the shade as Mora 10 Launcher draws its panels (pictures under "What this fork adds"): a floating panel under the status bar, tiles as keys with their name inside, lit in the system's accent colour (azure by default), Wi-Fi and Bluetooth as wide keys with the network or the device, the brightness bar as a key (under, over, left or right of the tiles, chosen in the editor, where a touch also makes a key wide or narrow), the next alarm and the ringer under the tiles, notifications as separate cards. Light and dark follow the system. Tried by hand on the phone through many rounds by putting each built SystemUI over the running one, then in the release 0.2.1-testkeys installed over 0.2.0 with the user data kept. Five pull-downs to the open panel, software rendering: frame time median 36 ms stock, 22-23 ms with the patch (the same on the installed release); the stock shade's worst frames (99th percentile 750 ms) did not come back |
+| Quick Settings and notifications in the launcher's look | working | fork | Since 2026-12-11 a SystemUI patch and the device overlay draw the shade as Mora 10 Launcher draws its panels (pictures at the top of this page): a floating panel under the status bar, tiles as keys with their name inside, lit in the system's accent colour (azure by default), Wi-Fi and Bluetooth as wide keys with the network or the device, the brightness bar as a key (under, over, left or right of the tiles, chosen in the editor, where a touch also makes a key wide or narrow), the next alarm and the ringer under the tiles, notifications as separate cards. Light and dark follow the system. Tried by hand on the phone through many rounds by putting each built SystemUI over the running one, then in the release 0.2.1-testkeys installed over 0.2.0 with the user data kept. Five pull-downs to the open panel, software rendering: frame time median 36 ms stock, 22-23 ms with the patch (the same on the installed release); the stock shade's worst frames (99th percentile 750 ms) did not come back |
 | Media codecs (stock browser, WebView, players) | working | fork | The codec list was empty (OMX service missing from the VINTF manifest) |
 | Stock browser (Jelly) | partly | upstream | Opens pages (example.com in 1.6 s) without crashing, but pages draw badly: Chromium keeps logging that its tile memory limit is exceeded. Since 2026-12-10 the image carries upstream's WebView change, found again in LineageOS 18.1's Chromium 156: its GPU context may fall back to OpenGL ES 2.0, WebGL stays off for pages, and only the system WebView may be used ([webview/](devices/classic/android-11/device/webview/patch-webview.py)); not yet tried |
 | Lock screen | working | | Swipe tried |
@@ -202,18 +215,7 @@ build it.
   inside, Wi-Fi and Bluetooth as wide keys, a brightness key under, over or beside the tiles, the
   next alarm and the ringer under them, notifications as cards. Lit keys take the system's accent
   colour, the launcher's azure unless another accent is picked in the settings. Lighter than the
-  stock shade on this phone, which renders in software.
-
-  <p>
-    <img src="docs/images/quick-settings/light-closed.png" width="240" alt="Quick Settings collapsed: a row of six keys and the brightness key over the home screen">
-    <img src="docs/images/quick-settings/light-open.png" width="240" alt="Quick Settings open: date, wide Wi-Fi and Bluetooth keys, smaller keys, brightness, alarm and ringer">
-    <img src="docs/images/quick-settings/light-brightness-right.png" width="240" alt="Quick Settings open with the brightness key upright on the right of the tiles">
-  </p>
-  <p>
-    <img src="docs/images/quick-settings/dark-closed.png" width="240" alt="Quick Settings collapsed in the dark theme, with a notification card">
-    <img src="docs/images/quick-settings/dark-open.png" width="240" alt="Quick Settings open in the dark theme">
-    <img src="docs/images/quick-settings/light-editor.png" width="240" alt="The Quick Settings editor: brightness position and wide keys">
-  </p>
+  stock shade on this phone, which renders in software. Pictures at the top of this page.
 - **Hardware groundwork** not yet run on a phone: charge control, TSENS calibration, a test
   suspend, USB fixes, the notification LED (kernel 0085-0098, `docs/hardware/`).
 - **Boot time** and **performance** work ([docs/boot-time.md](docs/boot-time.md),
