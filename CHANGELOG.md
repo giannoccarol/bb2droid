@@ -11,6 +11,22 @@ are in UTC.
 
 ## [Unreleased]
 
+### Added
+
+- Fork, SystemUI patch `frameworks_base-q20-qs-key-tiles.patch` and the device overlay: the Quick Settings and the
+  notifications in the look of Mora 10 Launcher. A panel floating under the status bar (28 dp from the top instead of
+  48), tiles drawn as keys with their name inside, a collapsed row of six keys over a brightness key, Wi-Fi and
+  Bluetooth as wide keys showing the network or the device, a brightness key that goes under, over, left or right of
+  the tiles, a row with the next alarm and the ringer modes, notifications as separate rounded cards without the
+  section titles and the Manage button. The editor picks the brightness position and makes a key wide or narrow with a
+  touch (settings `q20_qs_brightness_position`, `q20_qs_wide_tiles`). Lit keys take the system's accent colour; the
+  framework overlay makes the launcher's azure the default accent in place of LineageOS's teal. Everything is off
+  unless the overlay sets `config_q20KeyTiles`. The shade is also lighter than the stock one on this phone, which renders in software: no
+  shadows, no ripples, no icon tint animations, no slow brightness glide, no shared notification background. On the
+  phone, five pull-downs a run: frame time median 36 ms stock, 22-23 ms with the patch (90th percentile 48 against
+  34-36 ms, 99th percentile 750 ms against 42-93 ms). Tried by putting the built SystemUI over the running system; not
+  yet in an image.
+
 ## [0.2.0-testkeys] - 2026-12-11
 
 The internal storage and the Wi-Fi move their data by DMA (the BAM of their controllers) instead of through the CPU,

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright The bb2droid Authors
+-->
+<resources>
+    <!-- Keys: 64 dp tall with 8 dp between them, a 22 dp icon and a 13 sp name inside. -->
+    <dimen name="qs_tile_height">64dp</dimen>
+    <dimen name="qs_tile_margin_horizontal">8dp</dimen>
+    <dimen name="qs_tile_margin_vertical">8dp</dimen>
+    <dimen name="qs_tile_icon_size">22dp</dimen>
+    <dimen name="qs_tile_text_size">13sp</dimen>
+
+    <!-- The title row at the top of the panel (the stock footer, moved): 44 dp. -->
+    <dimen name="qs_footer_height">44dp</dimen>
+
+    <!-- The panel and the notifications float 10 dp clear of the screen edges. -->
+    <dimen name="notification_side_paddings">10dp</dimen>
+
+    <!-- Notifications are cards with the panel's corners and 10 dp between them. -->
+    <dimen name="notification_divider_height">10dp</dimen>
+    <dimen name="notification_shadow_radius">20dp</dimen>
+
+    <!-- The brightness bar is a key as tall as its row. -->
+    <dimen name="seek_bar_height">46dp</dimen>
+    <dimen name="seek_bar_corner_radius">13dp</dimen>
+
+    <!-- A lighter scrim, so the home stays in view around the panel (stock: 0.85). -->
+    <item name="q20_shade_scrim_alpha" format="float" type="dimen">0.5</item>
+</resources>

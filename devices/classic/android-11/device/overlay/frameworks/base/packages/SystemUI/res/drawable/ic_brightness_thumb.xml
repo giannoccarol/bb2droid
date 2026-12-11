@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright The bb2droid Authors
+-->
+<!-- The grip at the end of the brightness fill: a short line in the ink of a lit key. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:width="4dp" android:height="22dp" android:gravity="center">
+        <shape android:shape="rectangle">
+            <solid android:color="#73041218" />
+            <corners android:radius="2dp" />
+        </shape>
+    </item>
+</layer-list>

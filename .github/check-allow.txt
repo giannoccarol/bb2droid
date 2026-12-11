@@ -30,6 +30,12 @@ docs/images/emmc-guide/5-dev-phrase.png no-header 1
 docs/images/emmc-guide/6-running.png no-header 1
 docs/images/emmc-guide/7-done.png no-header 1
 docs/images/emmc-guide/8-status.png no-header 1
+docs/images/quick-settings/dark-closed.png no-header 1
+docs/images/quick-settings/dark-open.png no-header 1
+docs/images/quick-settings/light-brightness-right.png no-header 1
+docs/images/quick-settings/light-closed.png no-header 1
+docs/images/quick-settings/light-editor.png no-header 1
+docs/images/quick-settings/light-open.png no-header 1
 # Patch files carry the licence of the project they change.
 kernel/msm8960/patches/*.patch no-header 1
 android/patches/*.patch no-header 1

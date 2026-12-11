@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright The bb2droid Authors
+-->
+<resources>
+    <!-- The system's default accent colour: the azure of Mora 10 Launcher, the default home, in
+         place of LineageOS's teal. The Quick Settings keys take it (and follow any accent the user
+         picks in the settings). -->
+    <color name="accent_device_default_light">#19B8F0</color>
+    <color name="accent_device_default_dark">#19B8F0</color>
+    <color name="accent_device_default_700">#0A7DBB</color>
+</resources>

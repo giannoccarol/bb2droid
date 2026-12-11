@@ -1,0 +1,2986 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 19:53:13 +0100
+Subject: [PATCH] SystemUI: Quick Settings tiles drawn as keys
+
+On the BlackBerry Classic (bb2droid) the shade takes the look of the
+fork's launcher: a tile is a rounded key that holds its icon and its
+name, lit with the accent while the tile is on, instead of an icon in
+a circle with the name under it. The collapsed row becomes a row of
+keys that shares the width of the panel.
+
+The phone renders in software, so the look is also meant to cost less
+than the stock one: a flat fill instead of a ripple, no icon tint
+animation, one 150 ms colour change per key and a small press scale;
+the panel loses its shadows, the gradient and the black strip under
+the status bar. The scrim behind the shade over an unlocked phone
+comes from q20_shade_scrim_alpha (stock value 0.85).
+
+Everything is off unless a device overlay sets config_q20KeyTiles; the
+colours and sizes are resources of this change, the grid and the
+brightness bar are set by the overlay through the stock resources.
+
+Change-Id: Ie61fe553c9112f084954605518780db6f73c8fc4
+---
+ packages/SystemUI/res/values-it/q20_qs.xml    |  15 +
+ packages/SystemUI/res/values-night/q20_qs.xml |  12 +
+ packages/SystemUI/res/values/q20_qs.xml       |  85 ++++++
+ .../android/systemui/qs/PagedTileLayout.java  |  66 ++++
+ .../com/android/systemui/qs/Q20ActionRow.java | 231 ++++++++++++++
+ .../android/systemui/qs/QSContainerImpl.java  |  22 +-
+ .../src/com/android/systemui/qs/QSDetail.java |   3 +-
+ .../com/android/systemui/qs/QSFooterImpl.java |  57 +++-
+ .../src/com/android/systemui/qs/QSPanel.java  | 185 +++++++++++-
+ .../com/android/systemui/qs/QuickQSPanel.java |  39 ++-
+ .../systemui/qs/QuickStatusBarHeader.java     | 133 +++++++-
+ .../com/android/systemui/qs/TileLayout.java   |  71 ++++-
+ .../qs/customize/Q20BrightnessPicker.java     | 208 +++++++++++++
+ .../systemui/qs/customize/QSCustomizer.java   |  21 +-
+ .../systemui/qs/customize/TileAdapter.java    |  55 +++-
+ .../systemui/qs/tileimpl/Q20KeyTiles.java     | 272 +++++++++++++++++
+ .../systemui/qs/tileimpl/QSIconViewImpl.java  |   8 +-
+ .../systemui/qs/tileimpl/QSTileBaseView.java  |  94 +++++-
+ .../systemui/qs/tileimpl/QSTileView.java      | 122 +++++++-
+ .../settings/BrightnessController.java        |  21 +-
+ .../systemui/settings/Q20BrightnessKey.java   | 285 ++++++++++++++++++
+ .../systemui/settings/ToggleSliderView.java   |   9 +
+ .../row/ExpandableOutlineView.java            |   9 +
+ .../notification/row/FooterView.java          |   5 +
+ .../stack/NotificationRoundnessManager.java   |   9 +
+ .../stack/NotificationSectionsManager.kt      |   5 +-
+ .../statusbar/phone/ScrimController.java      |   9 +-
+ 27 files changed, 2011 insertions(+), 40 deletions(-)
+ create mode 100644 packages/SystemUI/res/values-it/q20_qs.xml
+ create mode 100644 packages/SystemUI/res/values-night/q20_qs.xml
+ create mode 100644 packages/SystemUI/res/values/q20_qs.xml
+ create mode 100644 packages/SystemUI/src/com/android/systemui/qs/Q20ActionRow.java
+ create mode 100644 packages/SystemUI/src/com/android/systemui/qs/customize/Q20BrightnessPicker.java
+ create mode 100644 packages/SystemUI/src/com/android/systemui/qs/tileimpl/Q20KeyTiles.java
+ create mode 100644 packages/SystemUI/src/com/android/systemui/settings/Q20BrightnessKey.java
+
+diff --git a/packages/SystemUI/res/values-it/q20_qs.xml b/packages/SystemUI/res/values-it/q20_qs.xml
+new file mode 100644
+index 00000000..83e10fde
+--- /dev/null
++++ b/packages/SystemUI/res/values-it/q20_qs.xml
+@@ -0,0 +1,15 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++  SPDX-License-Identifier: Apache-2.0
++  Copyright The bb2droid Authors
++-->
++<resources>
++    <string name="q20_qs_alarm">Sveglia %1$s</string>
++    <string name="q20_qs_no_alarm">Nessuna sveglia</string>
++    <string name="q20_qs_brightness_title">Luminosità</string>
++    <string name="q20_qs_brightness_bottom">Sotto</string>
++    <string name="q20_qs_brightness_top">Sopra</string>
++    <string name="q20_qs_brightness_start">Sinistra</string>
++    <string name="q20_qs_brightness_end">Destra</string>
++    <string name="q20_qs_edit_hint">Tieni premuto e trascina per spostare un tasto. Toccalo per farlo largo o normale.</string>
++</resources>
+diff --git a/packages/SystemUI/res/values-night/q20_qs.xml b/packages/SystemUI/res/values-night/q20_qs.xml
+new file mode 100644
+index 00000000..50ab2e79
+--- /dev/null
++++ b/packages/SystemUI/res/values-night/q20_qs.xml
+@@ -0,0 +1,12 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++  SPDX-License-Identifier: Apache-2.0
++  Copyright The bb2droid Authors
++-->
++<resources>
++    <color name="q20_qs_key_off">#ff232939</color>
++    <color name="q20_qs_key_ink_off">#ffeef1f7</color>
++    <color name="q20_qs_panel">#ff141822</color>
++    <color name="q20_qs_panel_line">#16ffffff</color>
++    <item name="q20_qs_tonal_amount" format="float" type="dimen">0.28</item>
++</resources>
+diff --git a/packages/SystemUI/res/values/q20_qs.xml b/packages/SystemUI/res/values/q20_qs.xml
+new file mode 100644
+index 00000000..00794393
+--- /dev/null
++++ b/packages/SystemUI/res/values/q20_qs.xml
+@@ -0,0 +1,85 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++  SPDX-License-Identifier: Apache-2.0
++  Copyright The bb2droid Authors
++
++  bb2droid (BlackBerry Classic): Quick Settings tiles drawn as keys. Off unless a device overlay
++  sets config_q20KeyTiles. See Q20KeyTiles.java.
++-->
++<resources>
++    <bool name="config_q20KeyTiles">false</bool>
++    <!-- Defaults of the settings q20_qs_wide_tiles and q20_qs_brightness_position. -->
++    <string name="config_q20QsWideTiles" translatable="false">wifi,bt</string>
++    <string name="config_q20QsBrightnessPosition" translatable="false">bottom</string>
++
++    <!-- Key fills and the ink on them (the ink on a lit key is chosen for contrast with the
++         accent). The pressed fills are the same colours 14% darker. -->
++    <color name="q20_qs_key_on">#ff19b8f0</color>
++    <color name="q20_qs_key_off">#ffe4e8f0</color>
++    <color name="q20_qs_key_ink_on">#ff04121a</color>
++    <color name="q20_qs_key_ink_off">#ff10131a</color>
++    <!-- The floating panel and its hairline, for a device overlay of qs_background_primary. -->
++    <color name="q20_qs_panel">#ffffffff</color>
++    <color name="q20_qs_panel_line">#17000000</color>
++    <!-- Lit keys take the system's accent colour. This build's stock accent (LineageOS's teal)
++         counts as no choice and gives q20_qs_key_on, the launcher's azure. -->
++    <color name="q20_qs_stock_accent">#ff167c80</color>
++    <!-- How much accent the quiet fill of the current choice (the ringer mode) takes. -->
++    <item name="q20_qs_tonal_amount" format="float" type="dimen">0.18</item>
++
++    <dimen name="q20_qs_key_radius">13dp</dimen>
++    <!-- A narrow face for the names on the keys. -->
++    <string name="q20_qs_key_font" translatable="false">sans-serif-condensed-medium</string>
++    <dimen name="q20_qs_wide_key_padding">12dp</dimen>
++    <dimen name="q20_qs_wide_key_gap">10dp</dimen>
++    <dimen name="q20_qs_wide_key_text">15sp</dimen>
++    <dimen name="q20_qs_key_icon_frame">24dp</dimen>
++    <dimen name="q20_qs_key_label_gap">3dp</dimen>
++    <dimen name="q20_qs_key_label_side">4dp</dimen>
++    <dimen name="q20_qs_key_focus_ring">2dp</dimen>
++    <dimen name="q20_qs_quick_key_height">44dp</dimen>
++    <dimen name="q20_qs_quick_key_gap">8dp</dimen>
++    <!-- Round keys in the 48 dp buttons under the tiles: 40 dp discs. -->
++    <dimen name="q20_qs_round_key_inset">2dp</dimen>
++    <!-- Keys narrower than this make the panel take one column less. -->
++    <dimen name="q20_qs_key_min_width">80dp</dimen>
++    <!-- The brightness key: height when horizontal, width when vertical, its sun and grip, and
++         the automatic-brightness button inside it. -->
++    <dimen name="q20_qs_brightness_height">46dp</dimen>
++    <dimen name="q20_qs_brightness_width">64dp</dimen>
++    <dimen name="q20_qs_brightness_sun">9dp</dimen>
++    <dimen name="q20_qs_brightness_grip">22dp</dimen>
++    <dimen name="q20_qs_brightness_auto">32dp</dimen>
++    <dimen name="q20_qs_brightness_auto_pad">6dp</dimen>
++    <dimen name="q20_qs_brightness_auto_margin">7dp</dimen>
++    <!-- Room above the panel's first row (the stock value leaves room for the header chips). -->
++    <dimen name="q20_qs_panel_padding_top">4dp</dimen>
++    <!-- The row of the clock and status icons over the panel (stock quick_qs_offset_height is
++         48 dp), and the room over the collapsed row of keys. -->
++    <dimen name="q20_qs_offset_height">28dp</dimen>
++    <dimen name="q20_qs_header_gap">10dp</dimen>
++    <!-- The thin brightness key under the collapsed row, and the room left for the handle. -->
++    <dimen name="q20_qs_quick_brightness_height">44dp</dimen>
++    <dimen name="q20_qs_quick_brightness_bottom">14dp</dimen>
++    <dimen name="q20_qs_row_gap">10dp</dimen>
++    <dimen name="q20_qs_action_height">46dp</dimen>
++    <dimen name="q20_qs_date_text">16sp</dimen>
++    <dimen name="q20_qs_picker_glyph">18dp</dimen>
++    <!-- Space between the ends of the brightness bar and the slider's range. -->
++    <dimen name="q20_qs_brightness_side">0dp</dimen>
++
++    <!-- How dark the scrim behind the open shade gets over an unlocked phone (stock: 0.85). -->
++    <item name="q20_shade_scrim_alpha" format="float" type="dimen">0.85</item>
++
++    <!-- The alarm key under the tiles. -->
++    <string name="q20_qs_alarm">Alarm %1$s</string>
++    <string name="q20_qs_no_alarm">No alarm</string>
++
++    <!-- The Quick Settings editor: where the brightness bar goes, and what a touch does. -->
++    <string name="q20_qs_brightness_title">Brightness</string>
++    <string name="q20_qs_brightness_bottom">Bottom</string>
++    <string name="q20_qs_brightness_top">Top</string>
++    <string name="q20_qs_brightness_start">Left</string>
++    <string name="q20_qs_brightness_end">Right</string>
++    <string name="q20_qs_edit_hint">Hold and drag to move a key. Touch it to make it wide or narrow.</string>
++</resources>
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/PagedTileLayout.java b/packages/SystemUI/src/com/android/systemui/qs/PagedTileLayout.java
+index 44803aed..13b7b839 100644
+--- a/packages/SystemUI/src/com/android/systemui/qs/PagedTileLayout.java
++++ b/packages/SystemUI/src/com/android/systemui/qs/PagedTileLayout.java
+@@ -27,6 +27,7 @@ import com.android.systemui.R;
+ import com.android.systemui.plugins.qs.QSTile;
+ import com.android.systemui.qs.QSPanel.QSTileLayout;
+ import com.android.systemui.qs.QSPanel.TileRecord;
++import com.android.systemui.qs.tileimpl.Q20KeyTiles;
+ 
+ import java.util.ArrayList;
+ import java.util.Set;
+@@ -284,9 +285,40 @@ public class PagedTileLayout extends ViewPager implements QSTileLayout {
+         mPageListener = listener;
+     }
+ 
++    /**
++     * bb2droid: as many columns as fit keys of at least q20_qs_key_min_width, up to the
++     * resource's number: the brightness key beside the tiles takes one column on a small screen.
++     * Returns whether the columns changed.
++     */
++    private boolean q20FitColumns(int width) {
++        final TilePage first = mPages.get(0);
++        final int margin = first.mCellMarginHorizontal;
++        final int min = getResources().getDimensionPixelSize(R.dimen.q20_qs_key_min_width);
++        final int available = width - first.getPaddingStart() - first.getPaddingEnd();
++        if (available <= 0) {
++            return false;
++        }
++        final int fit = Math.max(1, available / (min + margin));
++        boolean changed = false;
++        for (TilePage page : mPages) {
++            changed |= page.setMaxColumns(fit);
++        }
++        return changed;
++    }
++
++    /** bb2droid: the set of wide keys changed; spread the tiles over the pages again. */
++    public void q20Redistribute() {
++        mDistributeTiles = true;
++        requestLayout();
++    }
++
+     private void distributeTiles() {
+         emptyAndInflateOrRemovePages();
+ 
++        if (mPages.get(0).mUseSpans) {
++            distributeSpannedTiles();
++            return;
++        }
+         final int tileCount = mPages.get(0).maxTiles();
+         if (DEBUG) Log.d(TAG, "Distributing tiles");
+         int index = 0;
+@@ -302,6 +334,33 @@ public class PagedTileLayout extends ViewPager implements QSTileLayout {
+         }
+     }
+ 
++    /** bb2droid: the page each tile goes to when wide keys take two cells. */
++    private int[] pageOfTiles() {
++        final TilePage first = mPages.get(0);
++        final int columns = Math.max(first.mColumns, 1);
++        final int rows = Math.max(first.mRows, 1);
++        final int[] pages = new int[mTiles.size()];
++        final ArrayList<Integer> spans = new ArrayList<>();
++        int page = 0;
++        for (int i = 0; i < mTiles.size(); i++) {
++            spans.add(Q20KeyTiles.span(mTiles.get(i).tile.getTileSpec(), columns));
++            if (spans.size() > 1 && Q20KeyTiles.pack(spans, columns, rows, null) < spans.size()) {
++                page++;
++                spans.clear();
++                spans.add(Q20KeyTiles.span(mTiles.get(i).tile.getTileSpec(), columns));
++            }
++            pages[i] = page;
++        }
++        return pages;
++    }
++
++    private void distributeSpannedTiles() {
++        final int[] pages = pageOfTiles();
++        for (int i = 0; i < mTiles.size(); i++) {
++            mPages.get(Math.min(pages[i], mPages.size() - 1)).addTile(mTiles.get(i));
++        }
++    }
++
+     private void emptyAndInflateOrRemovePages() {
+         final int numPages = getNumPages();
+         final int NP = mPages.size();
+@@ -392,6 +451,9 @@ public class PagedTileLayout extends ViewPager implements QSTileLayout {
+     @Override
+     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+ 
++        if (mPages.get(0).mUseSpans && q20FitColumns(MeasureSpec.getSize(widthMeasureSpec))) {
++            mDistributeTiles = true;
++        }
+         final int nTiles = mTiles.size();
+         // If we have no reason to recalculate the number of rows, skip this step. In particular,
+         // if the height passed by its parent is the same as the last time, we try not to remeasure.
+@@ -440,6 +502,10 @@ public class PagedTileLayout extends ViewPager implements QSTileLayout {
+      */
+     public int getNumPages() {
+         final int nTiles = mTiles.size();
++        if (mPages.get(0).mUseSpans) {
++            final int[] pages = pageOfTiles();
++            return nTiles == 0 ? 1 : pages[nTiles - 1] + 1;
++        }
+         // We should always have at least one page, even if it's empty.
+         int numPages = Math.max(nTiles / mPages.get(0).maxTiles(), 1);
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/Q20ActionRow.java b/packages/SystemUI/src/com/android/systemui/qs/Q20ActionRow.java
+new file mode 100644
+index 00000000..b16ee4a7
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/qs/Q20ActionRow.java
+@@ -0,0 +1,231 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ * Copyright The bb2droid Authors
++ */
++
++package com.android.systemui.qs;
++
++import android.app.AlarmManager;
++import android.content.BroadcastReceiver;
++import android.content.Context;
++import android.content.Intent;
++import android.content.IntentFilter;
++import android.content.res.ColorStateList;
++import android.graphics.Typeface;
++import android.graphics.drawable.GradientDrawable;
++import android.graphics.drawable.StateListDrawable;
++import android.media.AudioManager;
++import android.provider.AlarmClock;
++import android.service.quicksettings.Tile;
++import android.text.format.DateFormat;
++import android.util.TypedValue;
++import android.view.Gravity;
++import android.view.View;
++import android.widget.ImageView;
++import android.widget.LinearLayout;
++import android.widget.TextView;
++
++import com.android.systemui.Dependency;
++import com.android.systemui.R;
++import com.android.systemui.plugins.ActivityStarter;
++import com.android.systemui.qs.tileimpl.Q20KeyTiles;
++
++import java.util.Calendar;
++import java.util.Locale;
++
++/**
++ * bb2droid (BlackBerry Classic): the row under the Quick Settings tiles, as on BB10's menu:
++ * the next alarm as a wide key that opens the clock, and three round keys for the ringer:
++ * sound, vibration, silence. Updated only while the panel is open.
++ */
++public class Q20ActionRow extends LinearLayout {
++    private static final int[] MODES = {
++            AudioManager.RINGER_MODE_NORMAL,
++            AudioManager.RINGER_MODE_VIBRATE,
++            AudioManager.RINGER_MODE_SILENT,
++    };
++    private static final int[] ICONS = {
++            R.drawable.ic_volume_ringer,
++            R.drawable.ic_volume_ringer_vibrate,
++            R.drawable.ic_volume_ringer_mute,
++    };
++    private static final int[] NAMES = {
++            R.string.volume_ringer_status_normal,
++            R.string.volume_ringer_status_vibrate,
++            R.string.volume_ringer_status_silent,
++    };
++
++    private final AudioManager mAudio;
++    private final AlarmManager mAlarms;
++    private final LinearLayout mAlarmKey;
++    private final TextView mAlarmText;
++    private final TextView mAlarmDay;
++    private final ImageView[] mRinger = new ImageView[MODES.length];
++    private final int mKeyColor;
++    private final int mInk;
++    private final int mTonal;
++    private final int mTonalInk;
++    private boolean mListening;
++
++    private final BroadcastReceiver mReceiver = new BroadcastReceiver() {
++        @Override
++        public void onReceive(Context context, Intent intent) {
++            refresh();
++        }
++    };
++
++    public Q20ActionRow(Context context) {
++        super(context);
++        setOrientation(HORIZONTAL);
++        setGravity(Gravity.CENTER_VERTICAL);
++        mAudio = context.getSystemService(AudioManager.class);
++        mAlarms = context.getSystemService(AlarmManager.class);
++        mKeyColor = context.getColor(R.color.q20_qs_key_off);
++        mInk = Q20KeyTiles.inkColor(context, Tile.STATE_INACTIVE);
++        mTonal = Q20KeyTiles.tonal(context);
++        mTonalInk = Q20KeyTiles.tonalInk(context);
++        final int height = getResources().getDimensionPixelSize(R.dimen.q20_qs_action_height);
++        final int gap = getResources().getDimensionPixelSize(R.dimen.q20_qs_quick_key_gap);
++        final int pad = getResources().getDimensionPixelSize(R.dimen.q20_qs_wide_key_padding);
++        final float radius = getResources().getDimension(R.dimen.q20_qs_key_radius);
++        final Typeface face = Typeface.create(
++                getResources().getString(R.string.q20_qs_key_font), Typeface.NORMAL);
++
++        mAlarmKey = new LinearLayout(context);
++        mAlarmKey.setOrientation(HORIZONTAL);
++        mAlarmKey.setGravity(Gravity.CENTER_VERTICAL);
++        mAlarmKey.setPaddingRelative(pad, 0, pad, 0);
++        mAlarmKey.setBackground(key(radius, false));
++        mAlarmKey.setFocusable(true);
++        mAlarmKey.setOnClickListener(v -> openClock());
++        ImageView clock = new ImageView(context);
++        clock.setImageResource(R.drawable.ic_alarm);
++        clock.setImageTintList(ColorStateList.valueOf(mInk));
++        int icon = getResources().getDimensionPixelSize(R.dimen.qs_tile_icon_size);
++        mAlarmKey.addView(clock, new LayoutParams(icon, icon));
++        mAlarmText = new TextView(context);
++        mAlarmText.setTypeface(face);
++        mAlarmText.setTextColor(mInk);
++        mAlarmText.setTextSize(TypedValue.COMPLEX_UNIT_PX,
++                getResources().getDimension(R.dimen.q20_qs_wide_key_text));
++        mAlarmText.setSingleLine(true);
++        LayoutParams textLp = new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1);
++        textLp.setMarginStart(getResources().getDimensionPixelSize(R.dimen.q20_qs_wide_key_gap));
++        mAlarmKey.addView(mAlarmText, textLp);
++        mAlarmDay = new TextView(context);
++        mAlarmDay.setTextColor(Q20KeyTiles.secondInk(context, Tile.STATE_INACTIVE));
++        mAlarmDay.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
++        mAlarmDay.setSingleLine(true);
++        mAlarmKey.addView(mAlarmDay, new LayoutParams(LayoutParams.WRAP_CONTENT,
++                LayoutParams.WRAP_CONTENT));
++        addView(mAlarmKey, new LayoutParams(0, height, 1));
++
++        for (int i = 0; i < MODES.length; i++) {
++            final int mode = MODES[i];
++            ImageView key = new ImageView(context);
++            key.setImageResource(ICONS[i]);
++            key.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
++            int p = (height - icon) / 2;
++            key.setPadding(p, p, p, p);
++            key.setFocusable(true);
++            key.setContentDescription(context.getString(NAMES[i]));
++            key.setOnClickListener(v -> {
++                mAudio.setRingerModeInternal(mode);
++                refresh();
++            });
++            LayoutParams lp = new LayoutParams(height, height);
++            lp.setMarginStart(gap);
++            addView(key, lp);
++            mRinger[i] = key;
++        }
++    }
++
++    private StateListDrawable key(float radius, boolean round) {
++        StateListDrawable d = new StateListDrawable();
++        d.addState(new int[] {android.R.attr.state_pressed},
++                fill(Q20KeyTiles.pressed(mKeyColor), radius, round));
++        d.addState(new int[] {android.R.attr.state_focused},
++                fill(Q20KeyTiles.pressed(mKeyColor), radius, round));
++        d.addState(new int[0], fill(mKeyColor, radius, round));
++        return d;
++    }
++
++    private static GradientDrawable fill(int color, float radius, boolean round) {
++        GradientDrawable g = new GradientDrawable();
++        if (round) {
++            g.setShape(GradientDrawable.OVAL);
++        } else {
++            g.setCornerRadius(radius);
++        }
++        g.setColor(color);
++        return g;
++    }
++
++    @Override
++    public boolean hasOverlappingRendering() {
++        return false;
++    }
++
++    /** Called by QSPanel as the panel opens and closes. */
++    public void setListening(boolean listening) {
++        if (listening == mListening) {
++            return;
++        }
++        mListening = listening;
++        if (listening) {
++            IntentFilter filter = new IntentFilter();
++            filter.addAction(AudioManager.INTERNAL_RINGER_MODE_CHANGED_ACTION);
++            filter.addAction(AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED);
++            getContext().registerReceiver(mReceiver, filter);
++            refresh();
++        } else {
++            getContext().unregisterReceiver(mReceiver);
++        }
++    }
++
++    private void refresh() {
++        final int current = mAudio.getRingerModeInternal();
++        for (int i = 0; i < MODES.length; i++) {
++            boolean on = MODES[i] == current;
++            ImageView key = mRinger[i];
++            if (key.getTag() == null || (Boolean) key.getTag() != on) {
++                key.setTag(on);
++                if (on) {
++                    GradientDrawable g = fill(mTonal, 0, true);
++                    key.setBackground(g);
++                } else {
++                    key.setBackground(key(0, true));
++                }
++                key.setImageTintList(ColorStateList.valueOf(on ? mTonalInk : mInk));
++                key.setSelected(on);
++            }
++        }
++
++        final AlarmManager.AlarmClockInfo next = mAlarms.getNextAlarmClock();
++        if (next == null) {
++            mAlarmText.setText(R.string.q20_qs_no_alarm);
++            mAlarmDay.setText(null);
++            return;
++        }
++        final Calendar when = Calendar.getInstance();
++        when.setTimeInMillis(next.getTriggerTime());
++        final boolean is24 = DateFormat.is24HourFormat(getContext());
++        final String time = DateFormat.format(
++                DateFormat.getBestDateTimePattern(Locale.getDefault(), is24 ? "Hm" : "hm"),
++                when).toString();
++        mAlarmText.setText(getContext().getString(R.string.q20_qs_alarm, time));
++        final long hours = (next.getTriggerTime() - System.currentTimeMillis()) / 3600000L;
++        mAlarmDay.setText(hours < 24 ? null : DateFormat.format("EEE", when));
++    }
++
++    private void openClock() {
++        final ActivityStarter starter = Dependency.get(ActivityStarter.class);
++        final AlarmManager.AlarmClockInfo next = mAlarms.getNextAlarmClock();
++        if (next != null && next.getShowIntent() != null) {
++            starter.postStartActivityDismissingKeyguard(next.getShowIntent());
++        } else {
++            starter.postStartActivityDismissingKeyguard(
++                    new Intent(AlarmClock.ACTION_SHOW_ALARMS), 0);
++        }
++    }
++}
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/QSContainerImpl.java b/packages/SystemUI/src/com/android/systemui/qs/QSContainerImpl.java
+index eba44650..31b3b2d4 100644
+--- a/packages/SystemUI/src/com/android/systemui/qs/QSContainerImpl.java
++++ b/packages/SystemUI/src/com/android/systemui/qs/QSContainerImpl.java
+@@ -31,6 +31,7 @@ import androidx.dynamicanimation.animation.SpringForce;
+ 
+ import com.android.systemui.R;
+ import com.android.systemui.qs.customize.QSCustomizer;
++import com.android.systemui.qs.tileimpl.Q20KeyTiles;
+ import com.android.systemui.util.animation.PhysicsAnimator;
+ 
+ /**
+@@ -73,6 +74,8 @@ public class QSContainerImpl extends FrameLayout {
+     private int mContentPaddingStart = -1;
+     private int mContentPaddingEnd = -1;
+     private boolean mAnimateBottomOnNextLayout;
++    // bb2droid: the light shade that goes with the key tiles (Q20KeyTiles).
++    private boolean mKeyTiles;
+ 
+     public QSContainerImpl(Context context, AttributeSet attrs) {
+         super(context, attrs);
+@@ -90,6 +93,17 @@ public class QSContainerImpl extends FrameLayout {
+         mBackground = findViewById(R.id.quick_settings_background);
+         mStatusBarBackground = findViewById(R.id.quick_settings_status_bar_background);
+         mBackgroundGradient = findViewById(R.id.quick_settings_gradient_view);
++        mKeyTiles = Q20KeyTiles.enabled(mContext);
++        if (mKeyTiles) {
++            // A panel that floats over the home: no shadows, which a phone rendering in software
++            // draws on the CPU every frame of the pull-down, no gradient and no black strip
++            // under the status bar.
++            mBackground.setElevation(0);
++            mQSPanelContainer.setElevation(0);
++            mHeader.setElevation(0);
++            mDragHandle.setElevation(0);
++            setBackgroundGradientVisibility(getResources().getConfiguration());
++        }
+         updateResources();
+         mHeader.getHeaderQsPanel().setMediaVisibilityChangedListener((visible) -> {
+             if (mHeader.getHeaderQsPanel().isShown()) {
+@@ -199,8 +213,7 @@ public class QSContainerImpl extends FrameLayout {
+ 
+     private void updateResources() {
+         LayoutParams layoutParams = (LayoutParams) mQSPanelContainer.getLayoutParams();
+-        layoutParams.topMargin = mContext.getResources().getDimensionPixelSize(
+-                com.android.internal.R.dimen.quick_qs_offset_height);
++        layoutParams.topMargin = Q20KeyTiles.qsOffset(mContext);
+         mQSPanelContainer.setLayoutParams(layoutParams);
+ 
+         mSideMargins = getResources().getDimensionPixelSize(R.dimen.notification_side_paddings);
+@@ -262,6 +275,11 @@ public class QSContainerImpl extends FrameLayout {
+     }
+ 
+     private void setBackgroundGradientVisibility(Configuration newConfig) {
++        if (mKeyTiles) {
++            mBackgroundGradient.setVisibility(View.GONE);
++            mStatusBarBackground.setVisibility(View.GONE);
++            return;
++        }
+         if (newConfig.orientation == ORIENTATION_LANDSCAPE) {
+             mBackgroundGradient.setVisibility(View.INVISIBLE);
+             mStatusBarBackground.setVisibility(View.INVISIBLE);
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/QSDetail.java b/packages/SystemUI/src/com/android/systemui/qs/QSDetail.java
+index 47a6ee04..7e048933 100644
+--- a/packages/SystemUI/src/com/android/systemui/qs/QSDetail.java
++++ b/packages/SystemUI/src/com/android/systemui/qs/QSDetail.java
+@@ -95,8 +95,7 @@ public class QSDetail extends LinearLayout {
+ 
+         // Update top space height in orientation change
+         mQsDetailTopSpace.getLayoutParams().height =
+-                mContext.getResources().getDimensionPixelSize(
+-                        com.android.internal.R.dimen.quick_qs_offset_height);
++                com.android.systemui.qs.tileimpl.Q20KeyTiles.qsOffset(mContext);
+         mQsDetailTopSpace.setLayoutParams(mQsDetailTopSpace.getLayoutParams());
+     }
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/QSFooterImpl.java b/packages/SystemUI/src/com/android/systemui/qs/QSFooterImpl.java
+index 6e4ab9a3..5b20b12d 100644
+--- a/packages/SystemUI/src/com/android/systemui/qs/QSFooterImpl.java
++++ b/packages/SystemUI/src/com/android/systemui/qs/QSFooterImpl.java
+@@ -25,6 +25,7 @@ import android.content.Intent;
+ import android.content.res.Configuration;
+ import android.database.ContentObserver;
+ import android.graphics.PorterDuff.Mode;
++import android.graphics.Typeface;
+ import android.graphics.drawable.Drawable;
+ import android.graphics.drawable.RippleDrawable;
+ import android.net.Uri;
+@@ -34,12 +35,18 @@ import android.os.Handler;
+ import android.os.UserHandle;
+ import android.os.UserManager;
+ import android.provider.Settings;
++import android.text.TextUtils;
++import android.text.format.DateFormat;
+ import android.util.AttributeSet;
++import android.util.TypedValue;
+ import android.view.View;
++import android.view.ViewGroup;
+ import android.view.View.OnClickListener;
+ import android.view.accessibility.AccessibilityNodeInfo;
+ import android.widget.FrameLayout;
+ import android.widget.ImageView;
++import android.widget.LinearLayout;
++import android.widget.TextClock;
+ import android.widget.TextView;
+ import android.widget.Toast;
+ 
+@@ -57,6 +64,7 @@ import com.android.systemui.R;
+ import com.android.systemui.R.dimen;
+ import com.android.systemui.plugins.ActivityStarter;
+ import com.android.systemui.qs.TouchAnimator.Builder;
++import com.android.systemui.qs.tileimpl.Q20KeyTiles;
+ import com.android.systemui.statusbar.phone.MultiUserSwitch;
+ import com.android.systemui.statusbar.phone.SettingsButton;
+ import com.android.systemui.statusbar.policy.DeviceProvisionedController;
+@@ -64,6 +72,8 @@ import com.android.systemui.statusbar.policy.UserInfoController;
+ import com.android.systemui.statusbar.policy.UserInfoController.OnUserInfoChangedListener;
+ import com.android.systemui.tuner.TunerService;
+ 
++import java.util.Locale;
++
+ import javax.inject.Inject;
+ import javax.inject.Named;
+ 
+@@ -155,6 +165,10 @@ public class QSFooterImpl extends FrameLayout implements QSFooter,
+         // settings), so disable it for this view
+         ((RippleDrawable) mSettingsButton.getBackground()).setForceSoftware(true);
+ 
++        if (Q20KeyTiles.enabled(mContext)) {
++            makeQ20TitleRow();
++        }
++
+         updateResources();
+ 
+         addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight,
+@@ -164,6 +178,45 @@ public class QSFooterImpl extends FrameLayout implements QSFooter,
+         setBuildText();
+     }
+ 
++    /**
++     * bb2droid: with the key tiles this row is the panel's title row, at the top (QSPanel puts
++     * it there): today's date on the left, then the page dots, then edit and settings as round
++     * keys. The build number is not shown.
++     */
++    private void makeQ20TitleRow() {
++        roundKey(mEdit);
++        roundKey(mSettingsButton);
++        ViewGroup actions = (ViewGroup) mActionsContainer;
++        ((ViewGroup) mEdit.getParent()).removeView(mEdit);
++        actions.addView(mEdit, actions.indexOfChild(mSettingsContainer));
++        mBuildText.setVisibility(View.GONE);
++        mBuildText = null;
++
++        TextClock date = new TextClock(mContext);
++        String pattern = DateFormat.getBestDateTimePattern(Locale.getDefault(), "EEEEdMMM");
++        date.setFormat12Hour(pattern);
++        date.setFormat24Hour(pattern);
++        date.setTextSize(TypedValue.COMPLEX_UNIT_PX,
++                getResources().getDimension(R.dimen.q20_qs_date_text));
++        date.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
++        date.setTextColor(Utils.getColorAttrDefaultColor(mContext,
++                android.R.attr.textColorPrimary));
++        date.setSingleLine(true);
++        date.setEllipsize(TextUtils.TruncateAt.END);
++        ((ViewGroup) mEditContainer).addView(date, 0, new LinearLayout.LayoutParams(
++                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
++    }
++
++    /** bb2droid: a round key behind a footer button, keeping the button's padding. */
++    private void roundKey(View v) {
++        int l = v.getPaddingLeft();
++        int t = v.getPaddingTop();
++        int r = v.getPaddingRight();
++        int b = v.getPaddingBottom();
++        v.setBackground(Q20KeyTiles.roundKey(mContext));
++        v.setPadding(l, t, r, b);
++    }
++
+     private void setBuildText() {
+         if (mBuildText == null) return;
+         if (DevelopmentSettingsEnabler.isDevelopmentSettingsEnabled(mContext)) {
+@@ -328,7 +381,9 @@ public class QSFooterImpl extends FrameLayout implements QSFooter,
+         mEditContainer.setVisibility(isDemo || !mExpanded ? View.INVISIBLE : View.VISIBLE);
+         mSettingsButton.setVisibility(isDemo || !mExpanded ? View.INVISIBLE : View.VISIBLE);
+ 
+-        mBuildText.setVisibility(mExpanded && mShouldShowBuildText ? View.VISIBLE : View.GONE);
++        if (mBuildText != null) {
++            mBuildText.setVisibility(mExpanded && mShouldShowBuildText ? View.VISIBLE : View.GONE);
++        }
+     }
+ 
+     private boolean showUserSwitcher() {
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/QSPanel.java b/packages/SystemUI/src/com/android/systemui/qs/QSPanel.java
+index 4424e3e3..a07b9912 100644
+--- a/packages/SystemUI/src/com/android/systemui/qs/QSPanel.java
++++ b/packages/SystemUI/src/com/android/systemui/qs/QSPanel.java
+@@ -56,7 +56,9 @@ import com.android.systemui.qs.QSHost.Callback;
+ import com.android.systemui.qs.customize.QSCustomizer;
+ import com.android.systemui.qs.external.CustomTile;
+ import com.android.systemui.qs.logging.QSLogger;
++import com.android.systemui.qs.tileimpl.Q20KeyTiles;
+ import com.android.systemui.settings.BrightnessController;
++import com.android.systemui.settings.Q20BrightnessKey;
+ import com.android.systemui.settings.ToggleSliderView;
+ import com.android.systemui.statusbar.policy.BrightnessMirrorController;
+ import com.android.systemui.statusbar.policy.BrightnessMirrorController.BrightnessMirrorListener;
+@@ -128,6 +130,15 @@ public class QSPanel extends LinearLayout implements Tunable, Callback, Brightne
+ 
+     @Nullable
+     protected View mFooter;
++
++    // bb2droid: the panel laid out as the fork's launcher draws it (Q20KeyTiles): the footer
++    // becomes the title row, the brightness key goes under, over or beside the tiles, and a row
++    // with the alarm and the ringer closes the panel.
++    private boolean mQ20Layout;
++    private Q20BrightnessKey mQ20Brightness;
++    private LinearLayout mQ20Body;
++    private Q20ActionRow mQ20Actions;
++    private String mQ20Position = Q20KeyTiles.POSITION_BOTTOM;
+     @Nullable
+     protected View mDivider;
+ 
+@@ -168,6 +179,7 @@ public class QSPanel extends LinearLayout implements Tunable, Callback, Brightne
+             UiEventLogger uiEventLogger
+     ) {
+         super(context, attrs);
++        mQ20Layout = Q20KeyTiles.enabled(context) && !(this instanceof QuickQSPanel);
+         mUsingMediaPlayer = useQsMediaPlayer(context);
+         mMediaTotalBottomMargin = getResources().getDimensionPixelSize(
+                 R.dimen.quick_settings_bottom_margin_media);
+@@ -233,6 +245,10 @@ public class QSPanel extends LinearLayout implements Tunable, Callback, Brightne
+     }
+ 
+     protected void addViewsAboveTiles() {
++        if (mQ20Layout) {
++            addQ20Views();
++            return;
++        }
+         mBrightnessView = LayoutInflater.from(mContext).inflate(
+             R.layout.quick_settings_brightness_dialog, this, false);
+         addView(mBrightnessView);
+@@ -245,6 +261,140 @@ public class QSPanel extends LinearLayout implements Tunable, Callback, Brightne
+                 com.android.internal.R.bool.config_automatic_brightness_available);
+     }
+ 
++    /**
++     * bb2droid: the brightness key in place of the stock bar, and the alarm and ringer row.
++     * The stock bar stays in the panel, hidden, for the brightness mirror, which looks it up.
++     */
++    private void addQ20Views() {
++        View stock = LayoutInflater.from(mContext).inflate(
++                R.layout.quick_settings_brightness_dialog, this, false);
++        stock.setVisibility(View.GONE);
++        addView(stock);
++        mQ20Brightness = new Q20BrightnessKey(mContext);
++        mBrightnessView = mQ20Brightness;
++        mAutoBrightnessView = mQ20Brightness.getAutoButton();
++        mBrightnessController = new BrightnessController(getContext(), mAutoBrightnessView,
++                mQ20Brightness, mBroadcastDispatcher);
++        mIsAutomaticBrightnessAvailable = getResources().getBoolean(
++                com.android.internal.R.bool.config_automatic_brightness_available);
++        mQ20Body = new LinearLayout(mContext);
++        mQ20Body.setOrientation(LinearLayout.HORIZONTAL);
++        mQ20Body.setClipChildren(false);
++        mQ20Body.setClipToPadding(false);
++        mQ20Actions = new Q20ActionRow(mContext);
++        mQ20Position = Q20KeyTiles.brightnessPosition(mContext, null);
++        Q20KeyTiles.setWideSpecs(mContext, null);
++    }
++
++    /** bb2droid: puts the title row, the tiles, the brightness key and the action row in order. */
++    private void arrangeQ20(View tiles) {
++        final boolean vertical = Q20KeyTiles.POSITION_START.equals(mQ20Position)
++                || Q20KeyTiles.POSITION_END.equals(mQ20Position);
++        final int keyHeight = getResources().getDimensionPixelSize(
++                R.dimen.q20_qs_brightness_height);
++        final int keyWidth = getResources().getDimensionPixelSize(
++                R.dimen.q20_qs_brightness_width);
++        mQ20Brightness.setVertical(vertical);
++        int index = mMovableContentStartIndex;
++        if (mFooter != null) {
++            switchToParent(mFooter, this, index++);
++        }
++        if (Q20KeyTiles.POSITION_TOP.equals(mQ20Position)) {
++            switchToParent(mQ20Brightness, this, index++);
++            size(mQ20Brightness, LayoutParams.MATCH_PARENT, keyHeight, 0);
++        }
++        switchToParent(mQ20Body, this, index++);
++        size(mQ20Body, LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, 0);
++        if (vertical) {
++            boolean start = Q20KeyTiles.POSITION_START.equals(mQ20Position);
++            if (mQ20Brightness.getParent() != null) {
++                ((ViewGroup) mQ20Brightness.getParent()).removeView(mQ20Brightness);
++            }
++            switchToParent(tiles, mQ20Body, 0);
++            mQ20Body.addView(mQ20Brightness, start ? 0 : 1);
++            size(mQ20Brightness, keyWidth, LayoutParams.MATCH_PARENT, 0);
++        } else {
++            switchToParent(tiles, mQ20Body, 0);
++            if (Q20KeyTiles.POSITION_BOTTOM.equals(mQ20Position)) {
++                switchToParent(mQ20Brightness, this, index++);
++                size(mQ20Brightness, LayoutParams.MATCH_PARENT, keyHeight, 0);
++            }
++        }
++        size(tiles, 0, LayoutParams.WRAP_CONTENT, 1);
++        switchToParent(mQ20Actions, this, index++);
++        if (mSecurityFooter != null) {
++            switchToParent(mSecurityFooter.getView(), this, index);
++        }
++        updateQ20Margins();
++    }
++
++    /** bb2droid: sets a child's size, keeping its margins. */
++    private static void size(View v, int width, int height, float weight) {
++        ViewGroup.LayoutParams old = v.getLayoutParams();
++        LayoutParams lp = old instanceof LayoutParams ? (LayoutParams) old
++                : old instanceof ViewGroup.MarginLayoutParams
++                ? new LayoutParams((ViewGroup.MarginLayoutParams) old)
++                : new LayoutParams(width, height);
++        lp.width = width;
++        lp.height = height;
++        lp.weight = weight;
++        v.setLayoutParams(lp);
++    }
++
++    /** bb2droid: brightness and action row line up with the edges of the keys. */
++    private void updateQ20Margins() {
++        if (!mQ20Layout || mQ20Brightness == null || mQ20Brightness.getParent() == null
++                || mQ20Actions.getParent() == null) {
++            return;
++        }
++        final int half = getResources().getDimensionPixelSize(
++                R.dimen.qs_tile_margin_horizontal) / 2;
++        final int gap = getResources().getDimensionPixelSize(R.dimen.q20_qs_row_gap);
++        final int start = mVisualMarginStart + half;
++        final int end = mVisualMarginEnd + half;
++        LayoutParams b = (LayoutParams) mQ20Brightness.getLayoutParams();
++        if (mQ20Brightness.getParent() == mQ20Body) {
++            // Beside the tiles: the gap to the nearest key is one cell margin.
++            boolean atStart = Q20KeyTiles.POSITION_START.equals(mQ20Position);
++            b.setMarginStart(atStart ? start : half);
++            b.setMarginEnd(atStart ? half : end);
++            b.topMargin = mCellMarginTop();
++            b.bottomMargin = 0;
++            if (mTileLayout != null && ((View) mTileLayout).getParent() == mQ20Body) {
++                LayoutParams t = (LayoutParams) ((View) mTileLayout).getLayoutParams();
++                if (atStart) {
++                    t.setMarginStart(0);
++                } else {
++                    t.setMarginEnd(0);
++                }
++                ((View) mTileLayout).setLayoutParams(t);
++            }
++        } else {
++            b.setMarginStart(start);
++            b.setMarginEnd(end);
++            b.topMargin = Q20KeyTiles.POSITION_TOP.equals(mQ20Position) ? 0 : gap;
++            b.bottomMargin = Q20KeyTiles.POSITION_TOP.equals(mQ20Position) ? gap / 2 : 0;
++        }
++        mQ20Brightness.setLayoutParams(b);
++        if (mFooter != null && mFooter.getParent() == this) {
++            // The title row: the date starts at the edge of the keys, the round keys (40 dp
++            // discs in 48 dp buttons) end there.
++            final int inset = getResources().getDimensionPixelSize(
++                    R.dimen.q20_qs_round_key_inset);
++            mFooter.setPaddingRelative(start, 0, Math.max(0, end - inset), 0);
++        }
++        LayoutParams a = (LayoutParams) mQ20Actions.getLayoutParams();
++        a.setMarginStart(start);
++        a.setMarginEnd(end);
++        a.topMargin = gap;
++        a.bottomMargin = gap;
++        mQ20Actions.setLayoutParams(a);
++    }
++
++    private int mCellMarginTop() {
++        return getResources().getDimensionPixelSize(R.dimen.qs_tile_margin_top);
++    }
++
+     protected QSTileLayout createRegularTileLayout() {
+         if (mRegularTileLayout == null) {
+             mRegularTileLayout = (QSTileLayout) LayoutInflater.from(mContext).inflate(
+@@ -350,6 +500,10 @@ public class QSPanel extends LinearLayout implements Tunable, Callback, Brightne
+         final TunerService tunerService = Dependency.get(TunerService.class);
+         tunerService.addTunable(this, QS_SHOW_AUTO_BRIGHTNESS);
+         tunerService.addTunable(this, QS_SHOW_BRIGHTNESS_SLIDER);
++        if (mQ20Layout) {
++            tunerService.addTunable(this, Q20KeyTiles.WIDE_TILES,
++                    Q20KeyTiles.BRIGHTNESS_POSITION);
++        }
+ 
+         if (mHost != null) {
+             setTiles(mHost.getTiles());
+@@ -395,6 +549,22 @@ public class QSPanel extends LinearLayout implements Tunable, Callback, Brightne
+             updateViewVisibilityForTuningValue(mAutoBrightnessView, newValue);
+         } else if (QS_SHOW_BRIGHTNESS_SLIDER.equals(key) && mBrightnessView != null) {
+             updateViewVisibilityForTuningValue(mBrightnessView, newValue);
++        } else if (mQ20Layout && Q20KeyTiles.WIDE_TILES.equals(key)) {
++            if (Q20KeyTiles.setWideSpecs(mContext, newValue)
++                    && mRegularTileLayout instanceof PagedTileLayout) {
++                ((PagedTileLayout) mRegularTileLayout).q20Redistribute();
++            }
++        } else if (mQ20Layout && Q20KeyTiles.BRIGHTNESS_POSITION.equals(key)) {
++            String position = Q20KeyTiles.brightnessPosition(mContext, newValue);
++            if (!position.equals(mQ20Position)) {
++                mQ20Position = position;
++                if (!mUsingHorizontalLayout && mTileLayout != null) {
++                    arrangeQ20((View) mTileLayout);
++                    if (mRegularTileLayout instanceof PagedTileLayout) {
++                        ((PagedTileLayout) mRegularTileLayout).q20Redistribute();
++                    }
++                }
++            }
+         }
+     }
+ 
+@@ -504,7 +674,8 @@ public class QSPanel extends LinearLayout implements Tunable, Callback, Brightne
+ 
+     protected void updatePadding() {
+         final Resources res = mContext.getResources();
+-        int padding = res.getDimensionPixelSize(R.dimen.qs_panel_padding_top);
++        int padding = res.getDimensionPixelSize(mQ20Layout
++                ? R.dimen.q20_qs_panel_padding_top : R.dimen.qs_panel_padding_top);
+         if (mUsingHorizontalLayout) {
+             // When using the horizontal layout, our space is quite constrained. We therefore
+             // reduce some of the padding on the top, which makes the brightness bar overlapp,
+@@ -621,6 +792,13 @@ public class QSPanel extends LinearLayout implements Tunable, Callback, Brightne
+     }
+ 
+     private void switchAllContentToParent(ViewGroup parent, QSTileLayout newLayout) {
++        if (mQ20Layout && parent == this) {
++            arrangeQ20((View) newLayout);
++            return;
++        }
++        if (mQ20Layout && ((View) newLayout).getParent() == mQ20Body) {
++            mQ20Body.removeView((View) newLayout);
++        }
+         int index = parent == this ? mMovableContentStartIndex : 0;
+ 
+         // Let's first move the tileLayout to the new parent, since that should come first.
+@@ -746,6 +924,9 @@ public class QSPanel extends LinearLayout implements Tunable, Callback, Brightne
+         if (mListening) {
+             refreshAllTiles();
+         }
++        if (mQ20Actions != null) {
++            mQ20Actions.setListening(listening);
++        }
+     }
+ 
+     private String getTilesSpecs() {
+@@ -1063,6 +1244,7 @@ public class QSPanel extends LinearLayout implements Tunable, Callback, Brightne
+         updateMediaHostContentMargins();
+         updateFooterMargin();
+         updateDividerMargin();
++        updateQ20Margins();
+     }
+ 
+     private void updateFooterMargin() {
+@@ -1102,6 +1284,7 @@ public class QSPanel extends LinearLayout implements Tunable, Callback, Brightne
+             marginEnd = 0;
+         }
+         updateMargins((View) mTileLayout, mVisualMarginStart, marginEnd);
++        updateQ20Margins();
+     }
+ 
+     private void updateDividerMargin() {
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/QuickQSPanel.java b/packages/SystemUI/src/com/android/systemui/qs/QuickQSPanel.java
+index 164b3fa7..676b81e3 100644
+--- a/packages/SystemUI/src/com/android/systemui/qs/QuickQSPanel.java
++++ b/packages/SystemUI/src/com/android/systemui/qs/QuickQSPanel.java
+@@ -38,6 +38,7 @@ import com.android.systemui.plugins.qs.QSTile.SignalState;
+ import com.android.systemui.plugins.qs.QSTile.State;
+ import com.android.systemui.qs.customize.QSCustomizer;
+ import com.android.systemui.qs.logging.QSLogger;
++import com.android.systemui.qs.tileimpl.Q20KeyTiles;
+ import com.android.systemui.tuner.TunerService;
+ import com.android.systemui.tuner.TunerService.Tunable;
+ 
+@@ -78,7 +79,9 @@ public class QuickQSPanel extends QSPanel {
+     }
+ 
+     private void applyBottomMargin(View view) {
+-        int margin = getResources().getDimensionPixelSize(R.dimen.qs_header_tile_margin_bottom);
++        // bb2droid: with the key tiles the thin brightness key follows the row closely.
++        int margin = Q20KeyTiles.enabled(getContext()) ? 0
++                : getResources().getDimensionPixelSize(R.dimen.qs_header_tile_margin_bottom);
+         MarginLayoutParams layoutParams = (MarginLayoutParams) view.getLayoutParams();
+         layoutParams.bottomMargin = margin;
+         view.setLayoutParams(layoutParams);
+@@ -274,9 +277,16 @@ public class QuickQSPanel extends QSPanel {
+ 
+         private Rect mClippingBounds = new Rect();
+ 
++        // bb2droid: the collapsed row as a row of keys that fills the width (Q20KeyTiles).
++        private final boolean mKeyTiles;
++
+         public HeaderTileLayout(Context context, UiEventLogger uiEventLogger) {
+             super(context);
++            mKeyTiles = Q20KeyTiles.enabled(context);
++            // The collapsed row has keys of one size.
++            mUseSpans = false;
+             mUiEventLogger = uiEventLogger;
++            updateResources();
+             setClipChildren(false);
+             setClipToPadding(false);
+             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT,
+@@ -313,7 +323,9 @@ public class QuickQSPanel extends QSPanel {
+             mClippingBounds.set(0, 0, r - l, 10000);
+             setClipBounds(mClippingBounds);
+ 
+-            calculateColumns();
++            if (!mKeyTiles) {
++                calculateColumns();
++            }
+ 
+             for (int i = 0; i < mRecords.size(); i++) {
+                 mRecords.get(i).tileView.setVisibility( i < mColumns ? View.VISIBLE : View.GONE);
+@@ -325,12 +337,32 @@ public class QuickQSPanel extends QSPanel {
+ 
+         @Override
+         public boolean updateResources() {
++            if (mKeyTiles) {
++                mCellHeight = mContext.getResources().getDimensionPixelSize(
++                        R.dimen.q20_qs_quick_key_height);
++                mCellMarginHorizontal = mContext.getResources().getDimensionPixelSize(
++                        R.dimen.q20_qs_quick_key_gap);
++                return false;
++            }
+             mCellWidth = mContext.getResources().getDimensionPixelSize(R.dimen.qs_quick_tile_size);
+             mCellHeight = mCellWidth;
+ 
+             return false;
+         }
+ 
++        /** bb2droid: every tile of the row is shown, as keys that share the width. */
++        private void measureKeys(int widthMeasureSpec) {
++            final int count = mRecords.size();
++            mColumns = count;
++            if (count == 0) {
++                return;
++            }
++            final int availableWidth = MeasureSpec.getSize(widthMeasureSpec)
++                    - getPaddingStart() - getPaddingEnd();
++            // getColumnStart() puts half a gap before the first key and after the last one.
++            mCellWidth = Math.max(0, (availableWidth - count * mCellMarginHorizontal) / count);
++        }
++
+         private boolean calculateColumns() {
+             int prevNumColumns = mColumns;
+             int maxTiles = mRecords.size();
+@@ -377,6 +409,9 @@ public class QuickQSPanel extends QSPanel {
+ 
+         @Override
+         protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
++            if (mKeyTiles) {
++                measureKeys(widthMeasureSpec);
++            }
+             // Measure each QS tile.
+             for (TileRecord record : mRecords) {
+                 if (record.tileView.getVisibility() == GONE) continue;
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/QuickStatusBarHeader.java b/packages/SystemUI/src/com/android/systemui/qs/QuickStatusBarHeader.java
+index b1c3782c..623658f4 100644
+--- a/packages/SystemUI/src/com/android/systemui/qs/QuickStatusBarHeader.java
++++ b/packages/SystemUI/src/com/android/systemui/qs/QuickStatusBarHeader.java
+@@ -75,8 +75,10 @@ import com.android.systemui.privacy.PrivacyChipEvent;
+ import com.android.systemui.privacy.PrivacyItem;
+ import com.android.systemui.privacy.PrivacyItemController;
+ import com.android.systemui.qs.QSDetail.Callback;
++import com.android.systemui.qs.tileimpl.Q20KeyTiles;
+ import com.android.systemui.qs.carrier.QSCarrierGroup;
+ import com.android.systemui.settings.BrightnessController;
++import com.android.systemui.settings.Q20BrightnessKey;
+ import com.android.systemui.statusbar.CommandQueue;
+ import com.android.systemui.statusbar.phone.StatusBarIconController;
+ import com.android.systemui.statusbar.phone.StatusBarIconController.TintedIconManager;
+@@ -145,6 +147,11 @@ public class QuickStatusBarHeader extends RelativeLayout implements
+     private View mSystemIconsView;
+     private View mQuickQsStatusIcons;
+     private View mHeaderTextContainerView;
++    // bb2droid: the key tiles' panel (Q20KeyTiles) has its own title row; the status icons
++    // sit beside the clock and a thin brightness key closes the collapsed row.
++    private boolean mQ20KeyTiles;
++    private Q20BrightnessKey mQ20Brightness;
++    private BrightnessController mQ20BrightnessController;
+ 
+     private int mRingerMode = AudioManager.RINGER_MODE_NORMAL;
+     private AlarmManager.AlarmClockInfo mNextAlarm;
+@@ -261,6 +268,7 @@ public class QuickStatusBarHeader extends RelativeLayout implements
+ 
+         // Views corresponding to the header info section (e.g. ringer and next alarm).
+         mHeaderTextContainerView = findViewById(R.id.header_text_container);
++        mQ20KeyTiles = Q20KeyTiles.enabled(mContext);
+         mStatusSeparator = findViewById(R.id.status_separator);
+         mNextAlarmIcon = findViewById(R.id.next_alarm_icon);
+         mNextAlarmTextView = findViewById(R.id.next_alarm_text);
+@@ -287,13 +295,16 @@ public class QuickStatusBarHeader extends RelativeLayout implements
+         applyDarkness(R.id.clock, tintArea, 0, DarkIconDispatcher.DEFAULT_ICON_TINT);
+ 
+         // Set the correct tint for the status icons so they contrast
+-        mIconManager.setTint(fillColor);
++        mIconManager.setTint(mQ20KeyTiles ? mDualToneHandler.getSingleColor(0f) : fillColor);
+         mNextAlarmIcon.setImageTintList(ColorStateList.valueOf(fillColor));
+         mRingerModeIcon.setImageTintList(ColorStateList.valueOf(fillColor));
+ 
+         mClockView = findViewById(R.id.clock);
+         mClockView.setOnClickListener(this);
+         mDateView = findViewById(R.id.date);
++        if (mQ20KeyTiles) {
++            makeQ20Header();
++        }
+         mSpace = findViewById(R.id.space);
+ 
+         // Tint for the battery icons are handled in setupHost()
+@@ -441,7 +452,8 @@ public class QuickStatusBarHeader extends RelativeLayout implements
+                     R.dimen.qs_tile_margin_top);
+         }
+ 
+-        setMinimumHeight(sbHeight + qqsHeight);
++        // bb2droid: the collapsed panel of keys is as tall as its rows.
++        setMinimumHeight(mQ20KeyTiles ? 0 : sbHeight + qqsHeight);
+     }
+ 
+     private void updateResources() {
+@@ -454,14 +466,14 @@ public class QuickStatusBarHeader extends RelativeLayout implements
+ 
+         // Update height for a few views, especially due to landscape mode restricting space.
+         mHeaderTextContainerView.getLayoutParams().height =
+-                resources.getDimensionPixelSize(R.dimen.qs_header_tooltip_height);
++                resources.getDimensionPixelSize(mQ20KeyTiles
++                        ? R.dimen.q20_qs_header_gap : R.dimen.qs_header_tooltip_height);
+         mHeaderTextContainerView.setLayoutParams(mHeaderTextContainerView.getLayoutParams());
+ 
+-        mSystemIconsView.getLayoutParams().height = resources.getDimensionPixelSize(
+-                com.android.internal.R.dimen.quick_qs_offset_height);
++        mSystemIconsView.getLayoutParams().height = Q20KeyTiles.qsOffset(mContext);
+         mSystemIconsView.setLayoutParams(mSystemIconsView.getLayoutParams());
+ 
+-        if (mIsQuickQsBrightnessEnabled) {
++        if (mIsQuickQsBrightnessEnabled && !mQ20KeyTiles) {
+             if (mIsQsAutoBrightnessEnabled && resources.getBoolean(
+                     com.android.internal.R.bool.config_automatic_brightness_available)) {
+                 mQuickQsBrightness.findViewById(R.id.brightness_icon).setVisibility(View.VISIBLE);
+@@ -523,7 +535,16 @@ public class QuickStatusBarHeader extends RelativeLayout implements
+     public void setExpansion(boolean forceExpanded, float expansionFraction,
+                              float panelTranslationY) {
+         final float keyguardExpansionFraction = forceExpanded ? 1f : expansionFraction;
+-        if (mStatusIconsAlphaAnimator != null) {
++        if (mQ20KeyTiles) {
++            // The collapsed brightness key and the status icons fade out in the first part of
++            // the pull-down, and the icons stay away while the panel is open, as on the stock
++            // shade: drawn over the open panel, every update of an icon redraws the shade, which
++            // cost about 5 ms a frame on a phone that renders in software (measured, 2026-12-11).
++            float alpha = Math.max(0f, 1f - keyguardExpansionFraction * 3f);
++            mQ20Brightness.setAlpha(alpha);
++            mQ20Brightness.setVisibility(alpha > 0f ? VISIBLE : INVISIBLE);
++            mQuickQsStatusIcons.setAlpha(Math.max(0f, 1f - keyguardExpansionFraction * 4f));
++        } else if (mStatusIconsAlphaAnimator != null) {
+             mStatusIconsAlphaAnimator.setPosition(keyguardExpansionFraction);
+         }
+ 
+@@ -535,7 +556,11 @@ public class QuickStatusBarHeader extends RelativeLayout implements
+             mHeaderTextContainerView.setTranslationY(0f);
+         }
+ 
+-        if (mHeaderTextContainerAlphaAnimator != null) {
++        if (mQ20KeyTiles) {
++            // bb2droid: the panel's own title row takes this place; the ringer and alarm are
++            // in the row under the tiles.
++            mHeaderTextContainerView.setVisibility(INVISIBLE);
++        } else if (mHeaderTextContainerAlphaAnimator != null) {
+             mHeaderTextContainerAlphaAnimator.setPosition(keyguardExpansionFraction);
+             if (keyguardExpansionFraction > 0) {
+                 mHeaderTextContainerView.setVisibility(VISIBLE);
+@@ -567,7 +592,8 @@ public class QuickStatusBarHeader extends RelativeLayout implements
+         if (disabled == mQsDisabled) return;
+         mQsDisabled = disabled;
+         mHeaderQsPanel.setDisabledByPolicy(disabled);
+-        mHeaderTextContainerView.setVisibility(mQsDisabled ? View.GONE : View.VISIBLE);
++        mHeaderTextContainerView.setVisibility(mQsDisabled ? View.GONE
++                : mQ20KeyTiles ? View.INVISIBLE : View.VISIBLE);
+         mQuickQsStatusIcons.setVisibility(mQsDisabled ? View.GONE : View.VISIBLE);
+         mQuickQsBrightness.setVisibility(mQsDisabled ? View.GONE : View.VISIBLE);
+         updateResources();
+@@ -678,6 +704,9 @@ public class QuickStatusBarHeader extends RelativeLayout implements
+             mZenController.addCallback(this);
+             mAlarmController.addCallback(this);
+             mBrightnessController.registerCallbacks();
++            if (mQ20BrightnessController != null) {
++                mQ20BrightnessController.registerCallbacks();
++            }
+             mLifecycle.setCurrentState(Lifecycle.State.RESUMED);
+             // Get the most up to date info
+             mAllIndicatorsEnabled = mPrivacyItemController.getAllIndicatorsAvailable();
+@@ -687,6 +716,9 @@ public class QuickStatusBarHeader extends RelativeLayout implements
+             mZenController.removeCallback(this);
+             mAlarmController.removeCallback(this);
+             mBrightnessController.unregisterCallbacks();
++            if (mQ20BrightnessController != null) {
++                mQ20BrightnessController.unregisterCallbacks();
++            }
+             mLifecycle.setCurrentState(Lifecycle.State.CREATED);
+             mPrivacyItemController.removeCallback(mPICCallback);
+             mPrivacyChipLogged = false;
+@@ -762,11 +794,84 @@ public class QuickStatusBarHeader extends RelativeLayout implements
+         Rect tintArea = new Rect(0, 0, 0, 0);
+         int colorForeground = Utils.getColorAttrDefaultColor(getContext(),
+                 android.R.attr.colorForeground);
+-        float intensity = getColorIntensity(colorForeground);
++        float intensity = mQ20KeyTiles ? 0f : getColorIntensity(colorForeground);
+         int fillColor = mDualToneHandler.getSingleColor(intensity);
+         mBatteryRemainingIcon.onDarkChanged(tintArea, intensity, fillColor);
+     }
+ 
++    /**
++     * bb2droid: the status icons move up beside the clock, light on the wallpaper, the date row
++     * goes, and a thin brightness key follows the collapsed row of keys.
++     */
++    private void makeQ20Header() {
++        mDateView.setVisibility(View.GONE);
++        RelativeLayout.LayoutParams row =
++                (RelativeLayout.LayoutParams) mQuickQsStatusIcons.getLayoutParams();
++        row.removeRule(RelativeLayout.BELOW);
++        row.addRule(RelativeLayout.ALIGN_TOP, R.id.quick_status_bar_system_icons);
++        row.addRule(RelativeLayout.ALIGN_BOTTOM, R.id.quick_status_bar_system_icons);
++        mQuickQsStatusIcons.setLayoutParams(row);
++        mQuickQsStatusIcons.setPadding(0, mSystemIconsView.getPaddingTop(), 0, 0);
++
++        mQ20Brightness = new Q20BrightnessKey(mContext);
++        // As in the open panel: a key as tall as the keys above it, 8 dp under them.
++        mHeaderQsPanel.setPaddingRelative(mHeaderQsPanel.getPaddingStart(),
++                mHeaderQsPanel.getPaddingTop(), mHeaderQsPanel.getPaddingEnd(),
++                getResources().getDimensionPixelSize(R.dimen.q20_qs_quick_key_gap));
++        RelativeLayout.LayoutParams lp = new RelativeLayout.LayoutParams(
++                LayoutParams.MATCH_PARENT, getResources().getDimensionPixelSize(
++                        R.dimen.q20_qs_quick_brightness_height));
++        lp.addRule(RelativeLayout.BELOW, R.id.quick_qs_panel);
++        lp.bottomMargin = getResources().getDimensionPixelSize(
++                R.dimen.q20_qs_quick_brightness_bottom);
++        addView(mQ20Brightness, lp);
++        mQ20BrightnessController = new BrightnessController(getContext(),
++                mQ20Brightness.getAutoButton(), mQ20Brightness, mBroadcastDispatcher);
++    }
++
++    @Override
++    protected void onLayout(boolean changed, int l, int t, int r, int b) {
++        super.onLayout(changed, l, t, r, b);
++        if (mQ20Brightness != null) {
++            alignQ20Brightness();
++        }
++    }
++
++    /**
++     * bb2droid: the collapsed brightness key runs exactly from the first key to the last; the
++     * keys' own rounding of their widths decides where those edges are.
++     */
++    private void alignQ20Brightness() {
++        final ViewGroup keys = (ViewGroup) mHeaderQsPanel.getTileLayout();
++        View first = null;
++        View last = null;
++        for (int i = 0; i < keys.getChildCount(); i++) {
++            View key = keys.getChildAt(i);
++            if (key.getVisibility() != VISIBLE) {
++                continue;
++            }
++            if (first == null) {
++                first = key;
++            }
++            last = key;
++        }
++        if (first == null) {
++            return;
++        }
++        final int offset = mHeaderQsPanel.getLeft() + keys.getLeft();
++        final boolean rtl = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
++        final int left = offset + (rtl ? last.getLeft() : first.getLeft());
++        final int right = getWidth() - (offset + (rtl ? first.getRight() : last.getRight()));
++        final MarginLayoutParams lp = (MarginLayoutParams) mQ20Brightness.getLayoutParams();
++        final int start = rtl ? right : left;
++        final int end = rtl ? left : right;
++        if (lp.getMarginStart() != start || lp.getMarginEnd() != end) {
++            lp.setMarginStart(start);
++            lp.setMarginEnd(end);
++            mQ20Brightness.setLayoutParams(lp);
++        }
++    }
++
+     public void setCallback(Callback qsPanelCallback) {
+         mHeaderQsPanel.setCallback(qsPanelCallback);
+     }
+@@ -800,6 +905,14 @@ public class QuickStatusBarHeader extends RelativeLayout implements
+             if (view == mHeaderQsPanel) {
+                 // QS panel doesn't lays out some of its content full width
+                 mHeaderQsPanel.setContentMargins(marginStart, marginEnd);
++            } else if (mQ20Brightness != null && view == mQ20Brightness) {
++                // In line with the collapsed keys, which start half a gap inside the margin.
++                int half = getResources().getDimensionPixelSize(
++                        R.dimen.q20_qs_quick_key_gap) / 2;
++                MarginLayoutParams lp = (MarginLayoutParams) view.getLayoutParams();
++                lp.setMarginStart(marginStart + half);
++                lp.setMarginEnd(marginEnd + half);
++                view.setLayoutParams(lp);
+             } else if (view != mQuickQsBrightness) {
+                 MarginLayoutParams lp = (MarginLayoutParams) view.getLayoutParams();
+                 lp.setMarginStart(marginStart);
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/TileLayout.java b/packages/SystemUI/src/com/android/systemui/qs/TileLayout.java
+index 0a296bc0..8499a1c3 100644
+--- a/packages/SystemUI/src/com/android/systemui/qs/TileLayout.java
++++ b/packages/SystemUI/src/com/android/systemui/qs/TileLayout.java
+@@ -12,6 +12,8 @@ import android.view.ViewGroup;
+ import com.android.systemui.R;
+ import com.android.systemui.qs.QSPanel.QSTileLayout;
+ import com.android.systemui.qs.QSPanel.TileRecord;
++import com.android.systemui.qs.tileimpl.Q20KeyTiles;
++import com.android.systemui.qs.tileimpl.QSTileView;
+ 
+ import java.util.ArrayList;
+ 
+@@ -41,12 +43,18 @@ public class TileLayout extends ViewGroup implements QSTileLayout {
+     private int mMaxColumns = NO_MAX_COLUMNS;
+     private int mResourceColumns;
+ 
++    // bb2droid: wide keys take two cells of a row (Q20KeyTiles). Off for the collapsed row.
++    protected boolean mUseSpans;
++    private final ArrayList<Integer> mSpans = new ArrayList<>();
++    private int[] mCells = new int[0];
++
+     public TileLayout(Context context) {
+         this(context, null);
+     }
+ 
+     public TileLayout(Context context, AttributeSet attrs) {
+         super(context, attrs);
++        mUseSpans = Q20KeyTiles.enabled(context);
+         setFocusableInTouchMode(true);
+         mLessRows = (Settings.System.getInt(context.getContentResolver(), "qs_less_rows", 0) != 0);
+         updateResources();
+@@ -139,17 +147,30 @@ public class TileLayout extends ViewGroup implements QSTileLayout {
+         final int width = MeasureSpec.getSize(widthMeasureSpec);
+         final int availableWidth = width - getPaddingStart() - getPaddingEnd();
+         final int heightMode = MeasureSpec.getMode(heightMeasureSpec);
++        if (mUseSpans) {
++            updateSpans();
++        }
+         if (heightMode == MeasureSpec.UNSPECIFIED) {
+-            mRows = (numTiles + mColumns - 1) / mColumns;
++            mRows = mUseSpans ? Q20KeyTiles.rowsFor(mSpans, mColumns)
++                    : (numTiles + mColumns - 1) / mColumns;
+         }
+         mCellWidth =
+                 (availableWidth - (mCellMarginHorizontal * mColumns)) / mColumns;
+ 
+         // Measure each QS tile.
+         View previousView = this;
+-        for (TileRecord record : mRecords) {
++        for (int i = 0; i < mRecords.size(); i++) {
++            TileRecord record = mRecords.get(i);
+             if (record.tileView.getVisibility() == GONE) continue;
+-            record.tileView.measure(exactly(mCellWidth), exactly(mCellHeight));
++            int tileWidth = mCellWidth;
++            if (mUseSpans) {
++                int span = mSpans.get(i);
++                tileWidth = spanWidth(span);
++                if (record.tileView instanceof QSTileView) {
++                    ((QSTileView) record.tileView).setQ20Wide(span > 1);
++                }
++            }
++            record.tileView.measure(exactly(tileWidth), exactly(mCellHeight));
+             previousView = record.tileView.updateAccessibilityOrder(previousView);
+         }
+ 
+@@ -196,7 +217,51 @@ public class TileLayout extends ViewGroup implements QSTileLayout {
+     }
+ 
+ 
++    /** bb2droid: the spans of the tiles and the cell each one starts in. */
++    private void updateSpans() {
++        mSpans.clear();
++        for (TileRecord record : mRecords) {
++            mSpans.add(Q20KeyTiles.span(record.tile.getTileSpec(), mColumns));
++        }
++        if (mCells.length < mSpans.size()) {
++            mCells = new int[mSpans.size()];
++        }
++        Q20KeyTiles.pack(mSpans, mColumns, 0, mCells);
++    }
++
++    private int spanWidth(int span) {
++        return span * mCellWidth + (span - 1) * mCellMarginHorizontal;
++    }
++
++    /** bb2droid: lays out the tiles on their cells, wide keys over two of them. */
++    private void layoutSpannedRecords(int numRecords) {
++        final boolean isRtl = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
++        if (mSpans.size() != mRecords.size()) {
++            updateSpans();
++        }
++        final int count = Math.min(numRecords, mRecords.size());
++        final int limit = mRows * mColumns;
++        for (int i = 0; i < count; i++) {
++            final int span = mSpans.get(i);
++            final int cell = mCells[i];
++            if (cell + span > limit) {
++                break;
++            }
++            final int row = cell / mColumns;
++            final int column = cell % mColumns;
++            final int top = getRowTop(row);
++            final int left = getColumnStart(isRtl ? mColumns - column - span : column);
++            final TileRecord record = mRecords.get(i);
++            record.tileView.layout(left, top, left + spanWidth(span),
++                    top + record.tileView.getMeasuredHeight());
++        }
++    }
++
+     protected void layoutTileRecords(int numRecords) {
++        if (mUseSpans) {
++            layoutSpannedRecords(numRecords);
++            return;
++        }
+         final boolean isRtl = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
+         int row = 0;
+         int column = 0;
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/customize/Q20BrightnessPicker.java b/packages/SystemUI/src/com/android/systemui/qs/customize/Q20BrightnessPicker.java
+new file mode 100644
+index 00000000..8ddd3786
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/qs/customize/Q20BrightnessPicker.java
+@@ -0,0 +1,208 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ * Copyright The bb2droid Authors
++ */
++
++package com.android.systemui.qs.customize;
++
++import android.content.Context;
++import android.database.ContentObserver;
++import android.graphics.Canvas;
++import android.graphics.ColorFilter;
++import android.graphics.Paint;
++import android.graphics.PixelFormat;
++import android.graphics.Rect;
++import android.graphics.Typeface;
++import android.graphics.drawable.Drawable;
++import android.graphics.drawable.GradientDrawable;
++import android.os.Handler;
++import android.os.Looper;
++import android.provider.Settings;
++import android.service.quicksettings.Tile;
++import android.util.TypedValue;
++import android.view.Gravity;
++import android.widget.LinearLayout;
++import android.widget.TextView;
++
++import com.android.systemui.R;
++import com.android.systemui.qs.tileimpl.Q20KeyTiles;
++
++/**
++ * bb2droid (BlackBerry Classic): the row of the Quick Settings editor that says where the
++ * brightness bar goes: under the tiles, over them, or upright on their left or right. Writes
++ * the setting q20_qs_brightness_position, which the panel follows.
++ */
++public class Q20BrightnessPicker extends LinearLayout {
++    private static final String[] POSITIONS = {
++            Q20KeyTiles.POSITION_BOTTOM, Q20KeyTiles.POSITION_TOP,
++            Q20KeyTiles.POSITION_START, Q20KeyTiles.POSITION_END,
++    };
++    private static final int[] NAMES = {
++            R.string.q20_qs_brightness_bottom, R.string.q20_qs_brightness_top,
++            R.string.q20_qs_brightness_start, R.string.q20_qs_brightness_end,
++    };
++
++    private final TextView[] mKeys = new TextView[POSITIONS.length];
++    private final ContentObserver mObserver = new ContentObserver(
++            new Handler(Looper.getMainLooper())) {
++        @Override
++        public void onChange(boolean selfChange) {
++            refresh();
++        }
++    };
++
++    public Q20BrightnessPicker(Context context) {
++        super(context);
++        setOrientation(VERTICAL);
++        final int side = getResources().getDimensionPixelSize(R.dimen.qs_tile_layout_margin_side)
++                + getResources().getDimensionPixelSize(R.dimen.qs_tile_margin_horizontal) / 2;
++        final int gap = getResources().getDimensionPixelSize(R.dimen.q20_qs_quick_key_gap);
++        setPaddingRelative(side, gap, side, gap);
++
++        TextView title = new TextView(context);
++        title.setText(R.string.q20_qs_brightness_title);
++        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
++        title.setTypeface(Typeface.create(getResources().getString(R.string.q20_qs_key_font),
++                Typeface.NORMAL));
++        title.setTextColor(Q20KeyTiles.inkColor(context, Tile.STATE_INACTIVE));
++        addView(title);
++
++        LinearLayout row = new LinearLayout(context);
++        row.setOrientation(HORIZONTAL);
++        final int height = getResources().getDimensionPixelSize(R.dimen.q20_qs_quick_key_height);
++        LayoutParams rowLp = new LayoutParams(LayoutParams.MATCH_PARENT, height);
++        rowLp.topMargin = gap;
++        addView(row, rowLp);
++        for (int i = 0; i < POSITIONS.length; i++) {
++            final String position = POSITIONS[i];
++            TextView key = new TextView(context);
++            key.setText(NAMES[i]);
++            key.setGravity(Gravity.CENTER);
++            key.setSingleLine(true);
++            key.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
++            key.setTypeface(title.getTypeface());
++            key.setFocusable(true);
++            key.setClickable(true);
++            int glyph = getResources().getDimensionPixelSize(R.dimen.q20_qs_picker_glyph);
++            PositionGlyph d = new PositionGlyph(position, getResources().getDisplayMetrics().density);
++            d.setBounds(0, 0, glyph, glyph);
++            key.setCompoundDrawablesRelative(d, null, null, null);
++            key.setCompoundDrawablePadding(gap / 2);
++            key.setPaddingRelative(gap / 2, 0, gap / 2, 0);
++            key.setOnClickListener(v -> {
++                Q20KeyTiles.setBrightnessPosition(getContext(), position);
++                refresh();
++            });
++            LayoutParams lp = new LayoutParams(0, height, 1);
++            if (i > 0) {
++                lp.setMarginStart(gap);
++            }
++            row.addView(key, lp);
++            mKeys[i] = key;
++        }
++        refresh();
++    }
++
++    @Override
++    protected void onAttachedToWindow() {
++        super.onAttachedToWindow();
++        getContext().getContentResolver().registerContentObserver(
++                Settings.Secure.getUriFor(Q20KeyTiles.BRIGHTNESS_POSITION), false, mObserver);
++        refresh();
++    }
++
++    @Override
++    protected void onDetachedFromWindow() {
++        getContext().getContentResolver().unregisterContentObserver(mObserver);
++        super.onDetachedFromWindow();
++    }
++
++    private void refresh() {
++        final String current = Q20KeyTiles.brightnessPosition(getContext(),
++                Settings.Secure.getString(getContext().getContentResolver(),
++                        Q20KeyTiles.BRIGHTNESS_POSITION));
++        final float radius = getResources().getDimension(R.dimen.q20_qs_key_radius);
++        for (int i = 0; i < POSITIONS.length; i++) {
++            boolean on = POSITIONS[i].equals(current);
++            int fill = on ? Q20KeyTiles.tonal(getContext())
++                    : getContext().getColor(R.color.q20_qs_key_off);
++            int ink = on ? Q20KeyTiles.tonalInk(getContext())
++                    : Q20KeyTiles.inkColor(getContext(), Tile.STATE_INACTIVE);
++            GradientDrawable bg = new GradientDrawable();
++            bg.setCornerRadius(radius);
++            bg.setColor(fill);
++            mKeys[i].setBackground(bg);
++            mKeys[i].setTextColor(ink);
++            Drawable glyph = mKeys[i].getCompoundDrawablesRelative()[0];
++            if (glyph instanceof PositionGlyph) {
++                ((PositionGlyph) glyph).setColor(ink);
++            }
++            mKeys[i].setSelected(on);
++        }
++    }
++
++    /** A small screen with the bar drawn where it would go. */
++    private static final class PositionGlyph extends Drawable {
++        private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
++        private final String mPosition;
++        private final float mDensity;
++
++        PositionGlyph(String position, float density) {
++            mPosition = position;
++            mDensity = density;
++            mPaint.setStrokeCap(Paint.Cap.ROUND);
++        }
++
++        void setColor(int color) {
++            mPaint.setColor(color);
++            invalidateSelf();
++        }
++
++        @Override
++        public void draw(Canvas canvas) {
++            Rect b = getBounds();
++            float s = b.width();
++            float in = s * 0.12f;
++            mPaint.setStyle(Paint.Style.STROKE);
++            mPaint.setStrokeWidth(1.6f * mDensity);
++            canvas.drawRoundRect(b.left + in, b.top + in, b.right - in, b.bottom - in,
++                    s * 0.12f, s * 0.12f, mPaint);
++            mPaint.setStrokeWidth(3f * mDensity);
++            float a = s * 0.32f;
++            float z = s * 0.68f;
++            float near = s * 0.3f;
++            float far = s * 0.7f;
++            boolean rtl = getLayoutDirection() == android.util.LayoutDirection.RTL;
++            String p = mPosition;
++            if (rtl && Q20KeyTiles.POSITION_START.equals(p)) {
++                p = Q20KeyTiles.POSITION_END;
++            } else if (rtl && Q20KeyTiles.POSITION_END.equals(p)) {
++                p = Q20KeyTiles.POSITION_START;
++            }
++            if (Q20KeyTiles.POSITION_TOP.equals(p)) {
++                canvas.drawLine(b.left + a, b.top + near, b.left + z, b.top + near, mPaint);
++            } else if (Q20KeyTiles.POSITION_BOTTOM.equals(p)) {
++                canvas.drawLine(b.left + a, b.top + far, b.left + z, b.top + far, mPaint);
++            } else if (Q20KeyTiles.POSITION_START.equals(p)) {
++                canvas.drawLine(b.left + near, b.top + a, b.left + near, b.top + z, mPaint);
++            } else {
++                canvas.drawLine(b.left + far, b.top + a, b.left + far, b.top + z, mPaint);
++            }
++        }
++
++        @Override
++        public void setAlpha(int alpha) {
++            mPaint.setAlpha(alpha);
++        }
++
++        @Override
++        public void setColorFilter(ColorFilter colorFilter) {
++            mPaint.setColorFilter(colorFilter);
++        }
++
++        @Override
++        public int getOpacity() {
++            return PixelFormat.TRANSLUCENT;
++        }
++    }
++}
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/customize/QSCustomizer.java b/packages/SystemUI/src/com/android/systemui/qs/customize/QSCustomizer.java
+index e5ed88c1..3727c292 100644
+--- a/packages/SystemUI/src/com/android/systemui/qs/customize/QSCustomizer.java
++++ b/packages/SystemUI/src/com/android/systemui/qs/customize/QSCustomizer.java
+@@ -28,6 +28,7 @@ import android.view.LayoutInflater;
+ import android.view.Menu;
+ import android.view.MenuItem;
+ import android.view.View;
++import android.view.ViewGroup;
+ import android.widget.LinearLayout;
+ import android.widget.Toolbar;
+ import android.widget.Toolbar.OnMenuItemClickListener;
+@@ -122,7 +123,8 @@ public class QSCustomizer extends LinearLayout implements OnMenuItemClickListene
+         mTileQueryHelper.setListener(mTileAdapter);
+         mRecyclerView.setAdapter(mTileAdapter);
+         mTileAdapter.getItemTouchHelper().attachToRecyclerView(mRecyclerView);
+-        GridLayoutManager layout = new GridLayoutManager(getContext(), 3) {
++        GridLayoutManager layout = new GridLayoutManager(getContext(),
++                mTileAdapter.getNumColumns()) {
+             @Override
+             public void onInitializeAccessibilityNodeInfoForItem(RecyclerView.Recycler recycler,
+                     RecyclerView.State state, View host, AccessibilityNodeInfoCompat info) {
+@@ -131,6 +133,13 @@ public class QSCustomizer extends LinearLayout implements OnMenuItemClickListene
+         };
+         layout.setSpanSizeLookup(mTileAdapter.getSizeLookup());
+         mRecyclerView.setLayoutManager(layout);
++        if (com.android.systemui.qs.tileimpl.Q20KeyTiles.enabled(getContext())) {
++            // bb2droid: where the brightness bar goes, under the toolbar.
++            ViewGroup container = findViewById(R.id.customize_container);
++            container.addView(new Q20BrightnessPicker(getContext()),
++                    container.indexOfChild(mRecyclerView));
++            updateResources();
++        }
+         mRecyclerView.addItemDecoration(mTileAdapter.getItemDecoration());
+         DefaultItemAnimator animator = new DefaultItemAnimator();
+         animator.setMoveDuration(TileAdapter.MOVE_DURATION);
+@@ -150,15 +159,17 @@ public class QSCustomizer extends LinearLayout implements OnMenuItemClickListene
+ 
+     private void updateResources() {
+         LayoutParams lp = (LayoutParams) mTransparentView.getLayoutParams();
+-        lp.height = mContext.getResources().getDimensionPixelSize(
+-                com.android.internal.R.dimen.quick_qs_offset_height);
++        lp.height = com.android.systemui.qs.tileimpl.Q20KeyTiles.qsOffset(mContext);
+         mTransparentView.setLayoutParams(lp);
+     }
+ 
+     private void updateNavBackDrop(Configuration newConfig) {
+         View navBackdrop = findViewById(R.id.nav_bar_background);
+-        mIsShowingNavBackdrop = newConfig.smallestScreenWidthDp >= 600
+-                || newConfig.orientation != Configuration.ORIENTATION_LANDSCAPE;
++        mIsShowingNavBackdrop = (newConfig.smallestScreenWidthDp >= 600
++                || newConfig.orientation != Configuration.ORIENTATION_LANDSCAPE)
++                // bb2droid: the key tiles' editor runs to the bottom of a phone without a
++                // navigation bar.
++                && !com.android.systemui.qs.tileimpl.Q20KeyTiles.enabled(mContext);
+         if (navBackdrop != null) {
+             navBackdrop.setVisibility(mIsShowingNavBackdrop ? View.VISIBLE : View.GONE);
+         }
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/customize/TileAdapter.java b/packages/SystemUI/src/com/android/systemui/qs/customize/TileAdapter.java
+index bffeb3ec..679c21b8 100644
+--- a/packages/SystemUI/src/com/android/systemui/qs/customize/TileAdapter.java
++++ b/packages/SystemUI/src/com/android/systemui/qs/customize/TileAdapter.java
+@@ -46,6 +46,7 @@ import com.android.systemui.qs.customize.TileAdapter.Holder;
+ import com.android.systemui.qs.customize.TileQueryHelper.TileInfo;
+ import com.android.systemui.qs.customize.TileQueryHelper.TileStateListener;
+ import com.android.systemui.qs.external.CustomTile;
++import com.android.systemui.qs.tileimpl.Q20KeyTiles;
+ import com.android.systemui.qs.tileimpl.QSIconViewImpl;
+ 
+ import java.util.ArrayList;
+@@ -92,7 +93,14 @@ public class TileAdapter extends RecyclerView.Adapter<Holder> implements TileSta
+     private final AccessibilityDelegateCompat mAccessibilityDelegate;
+     private RecyclerView mRecyclerView;
+ 
++    // bb2droid: keys in four columns, wide ones over two; a touch makes a key wide or narrow.
++    private final boolean mKeyTiles;
++    private final int mColumns;
++
+     public TileAdapter(Context context, UiEventLogger uiEventLogger) {
++        mKeyTiles = Q20KeyTiles.enabled(context);
++        mColumns = mKeyTiles ? Math.max(1, context.getResources().getInteger(
++                R.integer.quick_settings_num_columns)) : 3;
+         mContext = context;
+         mUiEventLogger = uiEventLogger;
+         mItemTouchHelper = new ItemTouchHelper(mCallbacks);
+@@ -256,9 +264,26 @@ public class TileAdapter extends RecyclerView.Adapter<Holder> implements TileSta
+         view.setFocusableInTouchMode(selectable);
+     }
+ 
++    /** bb2droid: columns of the editing grid. */
++    public int getNumColumns() {
++        return mColumns;
++    }
++
++    private boolean isWideAt(int position) {
++        return mKeyTiles && position < mEditIndex && position < mTiles.size()
++                && mTiles.get(position) != null
++                && Q20KeyTiles.isWide(mTiles.get(position).spec);
++    }
++
+     @Override
+     public void onBindViewHolder(final Holder holder, int position) {
+         if (holder.getItemViewType() == TYPE_HEADER) {
++            if (mKeyTiles) {
++                TextView hint = holder.itemView.findViewById(android.R.id.title);
++                if (hint != null) {
++                    hint.setText(R.string.q20_qs_edit_hint);
++                }
++            }
+             setSelectableForHeaders(holder.itemView);
+             return;
+         }
+@@ -315,6 +340,7 @@ public class TileAdapter extends RecyclerView.Adapter<Holder> implements TileSta
+         }
+         info.state.expandedAccessibilityClassName = "";
+ 
++        holder.mTileView.setQ20Wide(isWideAt(position));
+         holder.mTileView.handleStateChanged(info.state);
+         holder.mTileView.setShowAppLabel(position > mEditIndex && !info.isSystem);
+         holder.mTileView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+@@ -322,6 +348,16 @@ public class TileAdapter extends RecyclerView.Adapter<Holder> implements TileSta
+         holder.mTileView.setOnClickListener(null);
+         holder.mTileView.setFocusable(true);
+         holder.mTileView.setFocusableInTouchMode(true);
++        if (mKeyTiles && 0 < position && position < mEditIndex) {
++            // bb2droid: a touch makes the key wide or narrow at once; the trackpad still
++            // focuses it first.
++            final String spec = info.spec;
++            holder.mTileView.setFocusableInTouchMode(false);
++            holder.mTileView.setOnClickListener(v -> {
++                Q20KeyTiles.toggleWide(mContext, spec);
++                notifyDataSetChanged();
++            });
++        }
+ 
+         if (mAccessibilityAction != ACTION_NONE) {
+             holder.mTileView.setClickable(selectable);
+@@ -499,7 +535,19 @@ public class TileAdapter extends RecyclerView.Adapter<Holder> implements TileSta
+             super(itemView);
+             if (itemView instanceof FrameLayout) {
+                 mTileView = (CustomizeTileView) ((FrameLayout) itemView).getChildAt(0);
+-                mTileView.setBackground(null);
++                if (mKeyTiles) {
++                    // bb2droid: the key stays; frames get the gaps of the panel's grid.
++                    int gap = mContext.getResources().getDimensionPixelSize(
++                            R.dimen.qs_tile_margin_horizontal) / 2;
++                    ViewGroup.MarginLayoutParams lp =
++                            (ViewGroup.MarginLayoutParams) itemView.getLayoutParams();
++                    if (lp != null) {
++                        lp.setMargins(gap, gap, gap, gap);
++                        itemView.setLayoutParams(lp);
++                    }
++                } else {
++                    mTileView.setBackground(null);
++                }
+                 mTileView.getIcon().disableAnimation();
+                 mTileView.setTag(this);
+                 ViewCompat.setAccessibilityDelegate(mTileView, mAccessibilityDelegate);
+@@ -585,7 +633,10 @@ public class TileAdapter extends RecyclerView.Adapter<Holder> implements TileSta
+         @Override
+         public int getSpanSize(int position) {
+             final int type = getItemViewType(position);
+-            return type == TYPE_EDIT || type == TYPE_DIVIDER || type == TYPE_HEADER ? 3 : 1;
++            if (type == TYPE_EDIT || type == TYPE_DIVIDER || type == TYPE_HEADER) {
++                return mColumns;
++            }
++            return isWideAt(position) ? 2 : 1;
+         }
+     };
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/tileimpl/Q20KeyTiles.java b/packages/SystemUI/src/com/android/systemui/qs/tileimpl/Q20KeyTiles.java
+new file mode 100644
+index 00000000..36129a5f
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/qs/tileimpl/Q20KeyTiles.java
+@@ -0,0 +1,272 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ * Copyright The bb2droid Authors
++ */
++
++package com.android.systemui.qs.tileimpl;
++
++import android.content.Context;
++import android.graphics.Color;
++import android.graphics.drawable.Drawable;
++import android.graphics.drawable.GradientDrawable;
++import android.graphics.drawable.InsetDrawable;
++import android.graphics.drawable.StateListDrawable;
++import android.service.quicksettings.Tile;
++import android.text.TextUtils;
++
++import com.android.internal.graphics.ColorUtils;
++import com.android.settingslib.Utils;
++import com.android.systemui.R;
++
++import java.util.Collections;
++import java.util.HashSet;
++import java.util.List;
++import java.util.Set;
++
++/**
++ * bb2droid (BlackBerry Classic): Quick Settings tiles drawn as keys.
++ *
++ * When config_q20KeyTiles is true, a tile is a rounded key that holds its icon and its name, lit
++ * with the accent while the tile is on, in place of an icon in a circle with the name under it.
++ * The look is meant to cost less than the stock one on a phone that renders in software: a flat
++ * fill instead of a ripple, no icon tint animation, one short colour change per key.
++ */
++public final class Q20KeyTiles {
++    /** Length of the colour change when a key turns on or off. */
++    public static final long COLOR_MS = 150;
++    /** Pressed keys sink a little, as a key does. */
++    public static final float PRESSED_SCALE = 0.96f;
++    public static final long PRESS_MS = 70;
++    public static final long RELEASE_MS = 140;
++
++    /** Settings.Secure: the tiles drawn as wide keys, as a list of tile specs ("wifi,bt"). */
++    public static final String WIDE_TILES = "q20_qs_wide_tiles";
++    /** Settings.Secure: where the brightness bar goes: bottom, top, start or end. */
++    public static final String BRIGHTNESS_POSITION = "q20_qs_brightness_position";
++    public static final String POSITION_BOTTOM = "bottom";
++    public static final String POSITION_TOP = "top";
++    public static final String POSITION_START = "start";
++    public static final String POSITION_END = "end";
++
++    private static volatile Set<String> sWideSpecs = Collections.emptySet();
++
++    private static final float UNAVAILABLE_ALPHA = 0.4f;
++    private static final float PRESSED_DARKEN = 0.14f;
++
++    private Q20KeyTiles() {
++    }
++
++    public static boolean enabled(Context context) {
++        return context.getResources().getBoolean(R.bool.config_q20KeyTiles);
++    }
++
++    /**
++     * Height of the row over the panel (the clock and the status icons): with the key tiles the
++     * panel starts right under the status bar instead of the stock quick_qs_offset_height.
++     */
++    public static int qsOffset(Context context) {
++        return context.getResources().getDimensionPixelSize(enabled(context)
++                ? R.dimen.q20_qs_offset_height
++                : com.android.internal.R.dimen.quick_qs_offset_height);
++    }
++
++    /** Sets the wide tiles from the setting's value; null takes the device default. */
++    public static boolean setWideSpecs(Context context, String value) {
++        if (value == null) {
++            value = context.getString(R.string.config_q20QsWideTiles);
++        }
++        Set<String> specs = new HashSet<>();
++        for (String spec : value.split(",")) {
++            spec = spec.trim();
++            if (!spec.isEmpty()) {
++                specs.add(spec);
++            }
++        }
++        boolean changed = !specs.equals(sWideSpecs);
++        sWideSpecs = Collections.unmodifiableSet(specs);
++        return changed;
++    }
++
++    /**
++     * Makes a tile wide or narrow: writes the setting (read back by QSPanel) and applies it at
++     * once here.
++     */
++    public static void toggleWide(Context context, String spec) {
++        Set<String> specs = new HashSet<>(sWideSpecs);
++        if (!specs.remove(spec)) {
++            specs.add(spec);
++        }
++        String value = TextUtils.join(",", specs);
++        android.provider.Settings.Secure.putString(context.getContentResolver(), WIDE_TILES,
++                value);
++        setWideSpecs(context, value);
++    }
++
++    /** Stores where the brightness bar goes; QSPanel follows the setting. */
++    public static void setBrightnessPosition(Context context, String position) {
++        android.provider.Settings.Secure.putString(context.getContentResolver(),
++                BRIGHTNESS_POSITION, position);
++    }
++
++    public static boolean isWide(String spec) {
++        return spec != null && sWideSpecs.contains(spec);
++    }
++
++    /** The cells a tile takes in a row: 2 for a wide key, unless the row is too narrow. */
++    public static int span(String spec, int columns) {
++        return columns > 1 && isWide(spec) ? 2 : 1;
++    }
++
++    /**
++     * Packs tiles of the given spans into rows of {@code columns} cells, a wide key never split
++     * across two rows: each tile takes the first free place it fits in, so a narrow key fills the
++     * hole a wide one leaves at the end of a row. Fills {@code cells} (may be null) with the
++     * first cell of each tile and returns how many tiles fit in {@code rows} rows (all of them
++     * when rows is 0).
++     */
++    public static int pack(List<Integer> spans, int columns, int rows, int[] cells) {
++        final int limit = rows > 0 ? rows * columns : Integer.MAX_VALUE;
++        final java.util.BitSet used = new java.util.BitSet();
++        for (int i = 0; i < spans.size(); i++) {
++            final int span = Math.min(spans.get(i), columns);
++            int cell = 0;
++            while (true) {
++                if (cell % columns + span > columns) {
++                    cell += columns - cell % columns;
++                    continue;
++                }
++                if (used.get(cell, cell + span).isEmpty()) {
++                    break;
++                }
++                cell++;
++            }
++            if (cell + span > limit) {
++                return i;
++            }
++            used.set(cell, cell + span);
++            if (cells != null) {
++                cells[i] = cell;
++            }
++        }
++        return spans.size();
++    }
++
++    /** Rows needed for tiles of the given spans. */
++    public static int rowsFor(List<Integer> spans, int columns) {
++        if (spans.isEmpty()) {
++            return 0;
++        }
++        final int[] cells = new int[spans.size()];
++        pack(spans, columns, 0, cells);
++        int end = 0;
++        for (int i = 0; i < spans.size(); i++) {
++            end = Math.max(end, cells[i] + Math.min(spans.get(i), columns));
++        }
++        return (end + columns - 1) / columns;
++    }
++
++    /** The brightness position from the setting's value; null or unknown takes the default. */
++    public static String brightnessPosition(Context context, String value) {
++        if (POSITION_TOP.equals(value) || POSITION_BOTTOM.equals(value)
++                || POSITION_START.equals(value) || POSITION_END.equals(value)) {
++            return value;
++        }
++        String fallback = context.getString(R.string.config_q20QsBrightnessPosition);
++        return TextUtils.isEmpty(fallback) ? POSITION_BOTTOM : fallback;
++    }
++
++    /**
++     * The colour of a lit key: the system's accent colour, which the user picks in the settings.
++     * The stock accent of the build (q20_qs_stock_accent, LineageOS's teal) counts as no choice
++     * and gives the launcher's azure (q20_qs_key_on).
++     */
++    public static int accent(Context context) {
++        int accent = Utils.getColorAttrDefaultColor(context, android.R.attr.colorAccent);
++        if (accent == 0 || accent == context.getColor(R.color.q20_qs_stock_accent)) {
++            return context.getColor(R.color.q20_qs_key_on);
++        }
++        return accent;
++    }
++
++    /** The ink on the accent: dark or light, whichever reads better on it. */
++    public static int onAccent(Context context) {
++        int accent = accent(context) | 0xff000000;
++        int dark = context.getColor(R.color.q20_qs_key_ink_on);
++        return ColorUtils.calculateContrast(dark, accent)
++                >= ColorUtils.calculateContrast(Color.WHITE, accent) ? dark : Color.WHITE;
++    }
++
++    /** A quiet accent for the current choice (the ringer mode), and its ink. */
++    public static int tonal(Context context) {
++        return ColorUtils.blendARGB(context.getColor(R.color.q20_qs_panel), accent(context),
++                context.getResources().getFloat(R.dimen.q20_qs_tonal_amount));
++    }
++
++    public static int tonalInk(Context context) {
++        boolean night = (context.getResources().getConfiguration().uiMode
++                & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
++                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
++        return ColorUtils.blendARGB(accent(context), night ? Color.WHITE : Color.BLACK, 0.4f);
++    }
++
++    /** The fill of a key for a tile state. */
++    public static int keyColor(Context context, int state) {
++        switch (state) {
++            case Tile.STATE_ACTIVE:
++                return accent(context);
++            case Tile.STATE_UNAVAILABLE:
++                return withAlpha(context.getColor(R.color.q20_qs_key_off), UNAVAILABLE_ALPHA);
++            default:
++                return context.getColor(R.color.q20_qs_key_off);
++        }
++    }
++
++    /** The colour of the icon and the name on a key for a tile state. */
++    public static int inkColor(Context context, int state) {
++        switch (state) {
++            case Tile.STATE_ACTIVE:
++                return onAccent(context);
++            case Tile.STATE_UNAVAILABLE:
++                return withAlpha(context.getColor(R.color.q20_qs_key_ink_off), UNAVAILABLE_ALPHA);
++            default:
++                return context.getColor(R.color.q20_qs_key_ink_off);
++        }
++    }
++
++    /** The second line of a wide key: the ink, a little fainter. */
++    public static int secondInk(Context context, int state) {
++        return withAlpha(inkColor(context, state), 0.72f);
++    }
++
++    /** A key's fill while it is held down. */
++    public static int pressed(int color) {
++        float keep = 1f - PRESSED_DARKEN;
++        return Color.argb(Color.alpha(color), Math.round(Color.red(color) * keep),
++                Math.round(Color.green(color) * keep), Math.round(Color.blue(color) * keep));
++    }
++
++    /**
++     * A round key for the buttons around the tiles (edit, settings): a disc in the colour of a
++     * key at rest, inset in the button, darker while pressed. No ripple.
++     */
++    public static Drawable roundKey(Context context) {
++        int inset = context.getResources().getDimensionPixelSize(R.dimen.q20_qs_round_key_inset);
++        int color = context.getColor(R.color.q20_qs_key_off);
++        StateListDrawable keys = new StateListDrawable();
++        keys.addState(new int[] {android.R.attr.state_pressed}, disc(pressed(color)));
++        keys.addState(new int[] {android.R.attr.state_focused}, disc(pressed(color)));
++        keys.addState(new int[0], disc(color));
++        return new InsetDrawable(keys, inset);
++    }
++
++    private static Drawable disc(int color) {
++        GradientDrawable d = new GradientDrawable();
++        d.setShape(GradientDrawable.OVAL);
++        d.setColor(color);
++        return d;
++    }
++
++    private static int withAlpha(int color, float alpha) {
++        return (Math.round(Color.alpha(color) * alpha) << 24) | (color & 0x00ffffff);
++    }
++}
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/tileimpl/QSIconViewImpl.java b/packages/SystemUI/src/com/android/systemui/qs/tileimpl/QSIconViewImpl.java
+index 31526bf8..78dc1b76 100644
+--- a/packages/SystemUI/src/com/android/systemui/qs/tileimpl/QSIconViewImpl.java
++++ b/packages/SystemUI/src/com/android/systemui/qs/tileimpl/QSIconViewImpl.java
+@@ -48,12 +48,15 @@ public class QSIconViewImpl extends QSIconView {
+     private int mState = -1;
+     private int mTint;
+     private QSTile.Icon mLastIcon;
++    // bb2droid: the icon sits on a key (Q20KeyTiles) and takes the key's ink, without animation.
++    private final boolean mKeyTile;
+ 
+     public QSIconViewImpl(Context context) {
+         super(context);
+ 
+         final Resources res = context.getResources();
+         mIconSizePx = res.getDimensionPixelSize(R.dimen.qs_tile_icon_size);
++        mKeyTile = Q20KeyTiles.enabled(context);
+ 
+         mIcon = createIcon();
+         addView(mIcon);
+@@ -150,7 +153,7 @@ public class QSIconViewImpl extends QSIconView {
+         if (state.state != mState) {
+             int color = getColor(state.state);
+             mState = state.state;
+-            if (mTint != 0 && allowAnimations && shouldAnimate(iv)) {
++            if (mTint != 0 && allowAnimations && shouldAnimate(iv) && !mKeyTile) {
+                 animateGrayScale(mTint, color, iv, () -> updateIcon(iv, state, allowAnimations));
+                 mTint = color;
+             } else {
+@@ -169,6 +172,9 @@ public class QSIconViewImpl extends QSIconView {
+     }
+ 
+     protected int getColor(int state) {
++        if (mKeyTile) {
++            return Q20KeyTiles.inkColor(getContext(), state);
++        }
+         return getColorForState(getContext(), state);
+     }
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/tileimpl/QSTileBaseView.java b/packages/SystemUI/src/com/android/systemui/qs/tileimpl/QSTileBaseView.java
+index 9e2bb984..7243a4bf 100644
+--- a/packages/SystemUI/src/com/android/systemui/qs/tileimpl/QSTileBaseView.java
++++ b/packages/SystemUI/src/com/android/systemui/qs/tileimpl/QSTileBaseView.java
+@@ -25,6 +25,7 @@ import android.graphics.Paint;
+ import android.graphics.Path;
+ import android.graphics.drawable.AdaptiveIconDrawable;
+ import android.graphics.drawable.Drawable;
++import android.graphics.drawable.GradientDrawable;
+ import android.graphics.drawable.RippleDrawable;
+ import android.graphics.drawable.ShapeDrawable;
+ import android.graphics.drawable.shapes.PathShape;
+@@ -74,6 +75,15 @@ public class QSTileBaseView extends com.android.systemui.plugins.qs.QSTileView {
+     private int mCircleColor;
+     private int mBgSize;
+ 
++    // bb2droid: the tile drawn as a key (Q20KeyTiles).
++    protected final boolean mKeyTile;
++    private GradientDrawable mKeyBg;
++    private int mKeyColor;
++    private int mKeyRing;
++    private ValueAnimator mKeyAnimator;
++    /** The tile this view shows; a key is labelled with the tile's own name. */
++    protected QSTile mQ20Tile;
++
+ 
+     public QSTileBaseView(Context context, QSIconView icon) {
+         this(context, icon, false);
+@@ -88,7 +98,9 @@ public class QSTileBaseView extends com.android.systemui.plugins.qs.QSTileView {
+                 .getDimension(com.android.internal.R.dimen.config_qsTileStrokeWidthActive);
+         mStrokeWidthInactive = context.getResources()
+                 .getDimension(com.android.internal.R.dimen.config_qsTileStrokeWidthInactive);
+-        int size = context.getResources().getDimensionPixelSize(R.dimen.qs_quick_tile_size);
++        mKeyTile = Q20KeyTiles.enabled(context);
++        int size = context.getResources().getDimensionPixelSize(mKeyTile
++                ? R.dimen.q20_qs_key_icon_frame : R.dimen.qs_quick_tile_size);
+         addView(mIconFrame, new LayoutParams(size, size));
+         mBg = new ImageView(getContext());
+         Path path = new Path(PathParser.createPathFromPathData(
+@@ -104,6 +116,10 @@ public class QSTileBaseView extends com.android.systemui.plugins.qs.QSTileView {
+         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(bgSize, bgSize, Gravity.CENTER);
+         mIconFrame.addView(mBg, lp);
+         mBg.setLayoutParams(lp);
++        if (mKeyTile) {
++            // The key is the background of the whole tile; the circle is not drawn.
++            mBg.setVisibility(View.GONE);
++        }
+         mIcon = icon;
+         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
+                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+@@ -118,6 +134,17 @@ public class QSTileBaseView extends com.android.systemui.plugins.qs.QSTileView {
+         }
+         setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+         setBackground(mTileBackground);
++        if (mKeyTile) {
++            mRipple = null;
++            mKeyBg = new GradientDrawable();
++            mKeyBg.setCornerRadius(
++                    context.getResources().getDimension(R.dimen.q20_qs_key_radius));
++            mKeyColor = Q20KeyTiles.keyColor(context, Tile.STATE_INACTIVE);
++            mKeyBg.setColor(mKeyColor);
++            mKeyRing = context.getResources().getDimensionPixelSize(R.dimen.q20_qs_key_focus_ring);
++            setBackground(mKeyBg);
++            setGravity(Gravity.CENTER);
++        }
+ 
+         mColorActive = Utils.getColorAttrDefaultColor(context, android.R.attr.colorAccent);
+         mColorDisabled = Utils.getDisabled(context,
+@@ -160,6 +187,7 @@ public class QSTileBaseView extends com.android.systemui.plugins.qs.QSTileView {
+ 
+     @Override
+     public void init(QSTile tile) {
++        mQ20Tile = tile;
+         init(v -> tile.click(), v -> tile.secondaryClick(), view -> {
+             tile.longClick();
+             return true;
+@@ -225,9 +253,18 @@ public class QSTileBaseView extends com.android.systemui.plugins.qs.QSTileView {
+     }
+ 
+     protected void handleStateChanged(QSTile.State state) {
++        boolean allowAnimations = animationsEnabled();
++        if (mKeyTile) {
++            updateKeyColor(Q20KeyTiles.keyColor(mContext, state.state), allowAnimations);
++        } else {
++            handleCircleStateChanged(state, allowAnimations);
++        }
++        handleCommonStateChanged(state, allowAnimations);
++    }
++
++    private void handleCircleStateChanged(QSTile.State state, boolean allowAnimations) {
+         updateStrokeShapeWidth(state);
+         int circleColor = getCircleColor(state.state);
+-        boolean allowAnimations = animationsEnabled();
+         if (circleColor != mCircleColor) {
+             if (allowAnimations) {
+                 ValueAnimator animator = ValueAnimator.ofArgb(mCircleColor, circleColor)
+@@ -240,7 +277,9 @@ public class QSTileBaseView extends com.android.systemui.plugins.qs.QSTileView {
+             }
+             mCircleColor = circleColor;
+         }
++    }
+ 
++    private void handleCommonStateChanged(QSTile.State state, boolean allowAnimations) {
+         mShowRippleEffect = state.showRippleEffect;
+         setClickable(state.state != Tile.STATE_UNAVAILABLE);
+         setLongClickable(state.handlesLongClick);
+@@ -309,9 +348,60 @@ public class QSTileBaseView extends com.android.systemui.plugins.qs.QSTileView {
+     @Override
+     public void setClickable(boolean clickable) {
+         super.setClickable(clickable);
++        if (mKeyTile) {
++            // A key stays drawn when it cannot be pressed; its colour says so.
++            return;
++        }
+         setBackground(clickable && mShowRippleEffect ? mRipple : null);
+     }
+ 
++    /** bb2droid: turns the key to a new colour, briefly animated when the tile is on screen. */
++    private void updateKeyColor(int color, boolean animate) {
++        if (color == mKeyColor) {
++            return;
++        }
++        if (mKeyAnimator != null) {
++            mKeyAnimator.cancel();
++            mKeyAnimator = null;
++        }
++        final int from = mKeyColor;
++        mKeyColor = color;
++        if (animate && !isPressed()) {
++            mKeyAnimator = ValueAnimator.ofArgb(from, color).setDuration(Q20KeyTiles.COLOR_MS);
++            mKeyAnimator.addUpdateListener(
++                    animation -> mKeyBg.setColor((Integer) animation.getAnimatedValue()));
++            mKeyAnimator.start();
++        } else {
++            applyKeyState();
++        }
++    }
++
++    /** bb2droid: the key's fill and focus ring for its pressed and focused state. */
++    private void applyKeyState() {
++        mKeyBg.setColor(isPressed() ? Q20KeyTiles.pressed(mKeyColor) : mKeyColor);
++        mKeyBg.setStroke(isFocused() ? mKeyRing : 0,
++                Q20KeyTiles.inkColor(mContext, Tile.STATE_INACTIVE));
++    }
++
++    @Override
++    protected void drawableStateChanged() {
++        super.drawableStateChanged();
++        if (!mKeyTile || mKeyBg == null) {
++            return;
++        }
++        if (mKeyAnimator != null) {
++            mKeyAnimator.cancel();
++            mKeyAnimator = null;
++        }
++        applyKeyState();
++        float scale = isPressed() ? Q20KeyTiles.PRESSED_SCALE : 1f;
++        if (getScaleX() != scale) {
++            animate().scaleX(scale).scaleY(scale)
++                    .setDuration(isPressed() ? Q20KeyTiles.PRESS_MS : Q20KeyTiles.RELEASE_MS)
++                    .start();
++        }
++    }
++
+     @Override
+     public int getDetailY() {
+         return getTop() + getHeight() / 2;
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/tileimpl/QSTileView.java b/packages/SystemUI/src/com/android/systemui/qs/tileimpl/QSTileView.java
+index 972d6f18..8f21b1a0 100644
+--- a/packages/SystemUI/src/com/android/systemui/qs/tileimpl/QSTileView.java
++++ b/packages/SystemUI/src/com/android/systemui/qs/tileimpl/QSTileView.java
+@@ -17,6 +17,7 @@ package com.android.systemui.qs.tileimpl;
+ import android.content.Context;
+ import android.content.res.ColorStateList;
+ import android.content.res.Configuration;
++import android.graphics.Typeface;
+ import android.service.quicksettings.Tile;
+ import android.text.TextUtils;
+ import android.view.Gravity;
+@@ -24,6 +25,8 @@ import android.view.LayoutInflater;
+ import android.view.View;
+ import android.view.ViewGroup;
+ import android.widget.ImageView;
++import android.widget.LinearLayout;
++import android.widget.RelativeLayout;
+ import android.widget.TextView;
+ 
+ import com.android.settingslib.Utils;
+@@ -48,6 +51,9 @@ public class QSTileView extends QSTileBaseView {
+     private View mExpandSpace;
+     private ColorStateList mColorLabelDefault;
+     private ColorStateList mColorLabelUnavailable;
++    // bb2droid: a wide key (two cells) shows its icon on the left and a second line.
++    private boolean mQ20Wide;
++    private QSTile.State mQ20LastState;
+ 
+     public QSTileView(Context context, QSIconView icon) {
+         this(context, icon, false);
+@@ -69,6 +75,95 @@ public class QSTileView extends QSTileBaseView {
+         // contrast purposes
+         mColorLabelUnavailable = Utils.getColorAttr(getContext(),
+                 android.R.attr.textColorSecondary);
++        if (mKeyTile) {
++            // bb2droid: icon and name inside the key, in a narrow face so names fit.
++            Typeface face = Typeface.create(getResources().getString(R.string.q20_qs_key_font),
++                    Typeface.NORMAL);
++            mLabel.setTypeface(face);
++            mSecondLine.setTypeface(Typeface.create(face, Typeface.NORMAL));
++            mLabelContainer.setMinimumHeight(0);
++            applyQ20Layout();
++        }
++    }
++
++    /** bb2droid: a wide key takes two cells; TileLayout calls this before measuring. */
++    public void setQ20Wide(boolean wide) {
++        if (!mKeyTile || wide == mQ20Wide) {
++            return;
++        }
++        mQ20Wide = wide;
++        applyQ20Layout();
++        if (mQ20LastState != null) {
++            applyQ20Labels(mQ20LastState);
++        }
++    }
++
++    private void applyQ20Layout() {
++        final int side = getResources().getDimensionPixelSize(R.dimen.q20_qs_key_label_side);
++        final View labelGroup = mLabelContainer.findViewById(R.id.label_group);
++        final RelativeLayout.LayoutParams second =
++                (RelativeLayout.LayoutParams) mSecondLine.getLayoutParams();
++        final LinearLayout.LayoutParams container =
++                (LinearLayout.LayoutParams) mLabelContainer.getLayoutParams();
++        if (mQ20Wide) {
++            setOrientation(HORIZONTAL);
++            setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
++            setPaddingRelative(getResources().getDimensionPixelSize(
++                    R.dimen.q20_qs_wide_key_padding), 0, side, 0);
++            mLabelContainer.setPaddingRelative(getResources().getDimensionPixelSize(
++                    R.dimen.q20_qs_wide_key_gap), 0, 0, 0);
++            container.width = 0;
++            container.weight = 1;
++            ((LinearLayout) labelGroup).setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
++            second.removeRule(RelativeLayout.ALIGN_END);
++            second.width = RelativeLayout.LayoutParams.MATCH_PARENT;
++            mSecondLine.setGravity(Gravity.START);
++            mLabel.setGravity(Gravity.START);
++            mLabel.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,
++                    getResources().getDimension(R.dimen.q20_qs_wide_key_text));
++        } else {
++            setOrientation(VERTICAL);
++            setGravity(Gravity.CENTER);
++            setPaddingRelative(0, 0, 0, 0);
++            mLabelContainer.setPaddingRelative(side,
++                    getResources().getDimensionPixelSize(R.dimen.q20_qs_key_label_gap), side, 0);
++            container.width = LayoutParams.MATCH_PARENT;
++            container.weight = 0;
++            ((LinearLayout) labelGroup).setGravity(Gravity.CENTER);
++            second.addRule(RelativeLayout.ALIGN_END, R.id.label_group);
++            second.width = RelativeLayout.LayoutParams.WRAP_CONTENT;
++            mSecondLine.setGravity(Gravity.CENTER);
++            mLabel.setGravity(Gravity.CENTER);
++            FontSizeUtils.updateFontSize(mLabel, R.dimen.qs_tile_text_size);
++        }
++        mLabelContainer.setLayoutParams(container);
++        mSecondLine.setLayoutParams(second);
++    }
++
++    /**
++     * bb2droid: a key is labelled with the tile's own name ("Wi-Fi", not the network); a wide
++     * key adds what the tile says beyond it (the network, the device) as a second line.
++     */
++    private void applyQ20Labels(QSTile.State state) {
++        final CharSequence name = mQ20Tile != null && !TextUtils.isEmpty(mQ20Tile.getTileLabel())
++                ? mQ20Tile.getTileLabel() : state.label;
++        if (!TextUtils.equals(mLabel.getText(), name)) {
++            mLabel.setText(name);
++        }
++        CharSequence second = null;
++        if (mQ20Wide) {
++            second = !TextUtils.isEmpty(state.label) && !TextUtils.equals(state.label, name)
++                    ? state.label : state.secondaryLabel;
++        }
++        if (!TextUtils.equals(mSecondLine.getText(), second)) {
++            mSecondLine.setText(second);
++        }
++        mSecondLine.setVisibility(TextUtils.isEmpty(second) ? View.GONE : View.VISIBLE);
++        final int ink = Q20KeyTiles.inkColor(mContext, state.state);
++        if (mLabel.getCurrentTextColor() != ink) {
++            mLabel.setTextColor(ink);
++            mSecondLine.setTextColor(Q20KeyTiles.secondInk(mContext, state.state));
++        }
+     }
+ 
+     TextView getLabel() {
+@@ -117,18 +212,35 @@ public class QSTileView extends QSTileBaseView {
+     @Override
+     protected void handleStateChanged(QSTile.State state) {
+         super.handleStateChanged(state);
++        if (mKeyTile) {
++            mQ20LastState = state;
++            applyQ20Labels(state);
++            mState = state.state;
++            mExpandIndicator.setVisibility(View.GONE);
++            mExpandSpace.setVisibility(View.GONE);
++            mLabel.setEnabled(!state.disabledByPolicy);
++            mPadLock.setVisibility(state.disabledByPolicy ? View.VISIBLE : View.GONE);
++            return;
++        }
+         if (!Objects.equals(mLabel.getText(), state.label) || mState != state.state) {
+-            mLabel.setTextColor(state.state == Tile.STATE_UNAVAILABLE ? mColorLabelUnavailable
+-                    : mColorLabelDefault);
++            if (mKeyTile) {
++                mLabel.setTextColor(Q20KeyTiles.inkColor(mContext, state.state));
++            } else {
++                mLabel.setTextColor(state.state == Tile.STATE_UNAVAILABLE
++                        ? mColorLabelUnavailable : mColorLabelDefault);
++            }
+             mState = state.state;
+             mLabel.setText(state.label);
+         }
+         if (!Objects.equals(mSecondLine.getText(), state.secondaryLabel)) {
+             mSecondLine.setText(state.secondaryLabel);
+-            mSecondLine.setVisibility(TextUtils.isEmpty(state.secondaryLabel) ? View.GONE
+-                    : View.VISIBLE);
++            // bb2droid: a key has room for its name only.
++            mSecondLine.setVisibility(TextUtils.isEmpty(state.secondaryLabel) || mKeyTile
++                    ? View.GONE : View.VISIBLE);
+         }
+-        boolean dualTarget = DUAL_TARGET_ALLOWED && state.dualTarget;
++        // bb2droid: on a key a touch toggles and a long touch opens the details, so the name is
++        // not a second target.
++        boolean dualTarget = DUAL_TARGET_ALLOWED && state.dualTarget && !mKeyTile;
+         mExpandIndicator.setVisibility(dualTarget ? View.VISIBLE : View.GONE);
+         mExpandSpace.setVisibility(dualTarget ? View.VISIBLE : View.GONE);
+         mLabelContainer.setContentDescription(dualTarget ? state.dualLabelContentDescription
+diff --git a/packages/SystemUI/src/com/android/systemui/settings/BrightnessController.java b/packages/SystemUI/src/com/android/systemui/settings/BrightnessController.java
+index 4275df52..fb7397f3 100644
+--- a/packages/SystemUI/src/com/android/systemui/settings/BrightnessController.java
++++ b/packages/SystemUI/src/com/android/systemui/settings/BrightnessController.java
+@@ -295,8 +295,13 @@ public class BrightnessController implements ToggleSlider.Listener {
+                         updateVrMode(msg.arg1 != 0);
+                         break;
+                     case MSG_BRIGHTNESS_RESTRICTION:
+-                        ((ToggleSliderView)mControl).setEnforcedAdmin(
+-                                (RestrictedLockUtils.EnforcedAdmin) msg.obj);
++                        if (mControl instanceof ToggleSliderView) {
++                            ((ToggleSliderView) mControl).setEnforcedAdmin(
++                                    (RestrictedLockUtils.EnforcedAdmin) msg.obj);
++                        } else if (mControl instanceof View) {
++                            // bb2droid: the brightness key (Q20BrightnessKey).
++                            ((View) mControl).setEnabled(msg.obj == null);
++                        }
+                         break;
+                     default:
+                         super.handleMessage(msg);
+@@ -486,6 +491,18 @@ public class BrightnessController implements ToggleSlider.Listener {
+     }
+ 
+     private void animateSliderTo(int target) {
++        if (mControl instanceof Q20BrightnessKey) {
++            // bb2droid: the brightness key goes straight to the level. The stock slider glides
++            // there for up to three seconds, a redraw every frame each time the shade opens.
++            if (mSliderAnimator != null && mSliderAnimator.isStarted()) {
++                mSliderAnimator.cancel();
++            }
++            mExternalChange = true;
++            mControl.setValue(target);
++            mExternalChange = false;
++            mControlValueInitialized = true;
++            return;
++        }
+         if (!mControlValueInitialized) {
+             // Don't animate the first value since its default state isn't meaningful to users.
+             mControl.setValue(target);
+diff --git a/packages/SystemUI/src/com/android/systemui/settings/Q20BrightnessKey.java b/packages/SystemUI/src/com/android/systemui/settings/Q20BrightnessKey.java
+new file mode 100644
+index 00000000..fb5cb9c0
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/settings/Q20BrightnessKey.java
+@@ -0,0 +1,285 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ * Copyright The bb2droid Authors
++ */
++
++package com.android.systemui.settings;
++
++import android.content.Context;
++import android.graphics.Canvas;
++import android.graphics.Paint;
++import android.graphics.RectF;
++import android.graphics.drawable.GradientDrawable;
++import android.view.Gravity;
++import android.view.KeyEvent;
++import android.view.MotionEvent;
++import android.view.View;
++import android.view.accessibility.AccessibilityNodeInfo;
++import android.widget.FrameLayout;
++import android.widget.ImageView;
++import android.widget.SeekBar;
++
++import com.android.systemui.R;
++import com.android.systemui.qs.tileimpl.Q20KeyTiles;
++
++/**
++ * bb2droid (BlackBerry Classic): the brightness bar of the Quick Settings drawn as a key.
++ *
++ * A key in the colour of a key at rest, filled with the accent up to the level, a grip at the
++ * end of the fill and the automatic-brightness button inside the far end.
++ * Horizontal under or over the tiles, or vertical beside them, filling from the bottom. It is
++ * drawn here, in one pass, rather than with a SeekBar and its drawables: cheap on a phone that
++ * renders in software. The trackpad moves it a step at a time.
++ */
++public class Q20BrightnessKey extends FrameLayout implements ToggleSlider {
++    private static final int STEPS = 20;
++
++    private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final RectF mRect = new RectF();
++    private final float mRadius;
++    private final float mSunRadius;
++    private final float mGripLength;
++    private final int mKeyColor;
++    private final int mFillColor;
++    private final int mInk;
++    private final ImageView mAuto;
++
++    private Listener mListener;
++    private boolean mVertical;
++    private boolean mTracking;
++    private int mMax = 100;
++    private int mValue;
++
++    public Q20BrightnessKey(Context context) {
++        super(context);
++        setWillNotDraw(false);
++        setFocusable(true);
++        setClickable(true);
++        mRadius = getResources().getDimension(R.dimen.q20_qs_key_radius);
++        mSunRadius = getResources().getDimension(R.dimen.q20_qs_brightness_sun);
++        mGripLength = getResources().getDimension(R.dimen.q20_qs_brightness_grip);
++        mKeyColor = context.getColor(R.color.q20_qs_key_off);
++        mFillColor = Q20KeyTiles.accent(context);
++        mInk = Q20KeyTiles.onAccent(context);
++        setContentDescription(context.getString(R.string.accessibility_brightness));
++
++        // The automatic-brightness button: a round key inside the bar. BrightnessController
++        // sets its icon and its click.
++        mAuto = new ImageView(context);
++        int size = getResources().getDimensionPixelSize(R.dimen.q20_qs_brightness_auto);
++        int pad = getResources().getDimensionPixelSize(R.dimen.q20_qs_brightness_auto_pad);
++        mAuto.setPadding(pad, pad, pad, pad);
++        GradientDrawable disc = new GradientDrawable();
++        disc.setShape(GradientDrawable.OVAL);
++        disc.setColor(context.getColor(R.color.q20_qs_panel));
++        mAuto.setBackground(disc);
++        mAuto.setImageTintList(android.content.res.ColorStateList.valueOf(
++                Q20KeyTiles.inkColor(context, android.service.quicksettings.Tile.STATE_INACTIVE)));
++        mAuto.setContentDescription(context.getString(
++                R.string.status_bar_settings_auto_brightness_label));
++        addView(mAuto, new LayoutParams(size, size));
++        placeAuto();
++    }
++
++    /** The automatic-brightness button, for BrightnessController. */
++    public ImageView getAutoButton() {
++        return mAuto;
++    }
++
++    public void setVertical(boolean vertical) {
++        if (vertical != mVertical) {
++            mVertical = vertical;
++            placeAuto();
++            invalidate();
++        }
++    }
++
++    public boolean isVertical() {
++        return mVertical;
++    }
++
++    /** Hides the automatic-brightness button, for the thin bar of the collapsed panel. */
++    public void setShowAuto(boolean show) {
++        mAuto.setVisibility(show ? View.VISIBLE : View.GONE);
++    }
++
++    private void placeAuto() {
++        LayoutParams lp = (LayoutParams) mAuto.getLayoutParams();
++        int margin = getResources().getDimensionPixelSize(R.dimen.q20_qs_brightness_auto_margin);
++        lp.gravity = mVertical ? (Gravity.TOP | Gravity.CENTER_HORIZONTAL)
++                : (Gravity.END | Gravity.CENTER_VERTICAL);
++        lp.setMargins(margin, margin, margin, margin);
++        mAuto.setLayoutParams(lp);
++    }
++
++    @Override
++    public void setOnChangedListener(Listener l) {
++        mListener = l;
++    }
++
++    @Override
++    public void setMax(int max) {
++        mMax = Math.max(1, max);
++        invalidate();
++    }
++
++    @Override
++    public void setValue(int value) {
++        if (value != mValue) {
++            mValue = Math.max(0, Math.min(mMax, value));
++            invalidate();
++        }
++    }
++
++    @Override
++    public int getValue() {
++        return mValue;
++    }
++
++    @Override
++    protected void onAttachedToWindow() {
++        super.onAttachedToWindow();
++        if (mListener != null) {
++            mListener.onInit(this);
++        }
++    }
++
++    /** Where the fill ends, from 0 to 1. */
++    private float level() {
++        return mValue / (float) mMax;
++    }
++
++    @Override
++    protected void onDraw(Canvas canvas) {
++        final float w = getWidth();
++        final float h = getHeight();
++        mPaint.setStyle(Paint.Style.FILL);
++        mPaint.setColor(mKeyColor);
++        mRect.set(0, 0, w, h);
++        canvas.drawRoundRect(mRect, mRadius, mRadius, mPaint);
++
++        // The fill never gets smaller than a square at its start.
++        final float level = level();
++        mPaint.setColor(mFillColor);
++        if (mVertical) {
++            float top = Math.min(h - w, h - level * h);
++            mRect.set(0, Math.max(0, top), w, h);
++        } else {
++            float right = Math.max(h, level * w);
++            mRect.set(0, 0, Math.min(w, right), h);
++        }
++        canvas.drawRoundRect(mRect, mRadius, mRadius, mPaint);
++
++        final float across = mVertical ? w : h;
++        final float sun = Math.min(mSunRadius, across * 0.22f);
++
++        // The grip, a short line across the end of the fill.
++        mPaint.setColor((mInk & 0x00ffffff) | 0x73000000);
++        mPaint.setStrokeCap(Paint.Cap.ROUND);
++        mPaint.setStrokeWidth(sun / 2.5f);
++        mPaint.setStyle(Paint.Style.STROKE);
++        final float inset = Math.min(mGripLength, across * 0.48f) / 2f;
++        if (mVertical) {
++            float y = mRect.top + inset;
++            if (y < h - w) {
++                canvas.drawLine(w / 2f - inset, y, w / 2f + inset, y, mPaint);
++            }
++        } else {
++            float x = mRect.right - inset;
++            if (x > h) {
++                canvas.drawLine(x, h / 2f - inset, x, h / 2f + inset, mPaint);
++            }
++        }
++        mPaint.setStyle(Paint.Style.FILL);
++    }
++
++    private int valueAt(MotionEvent e) {
++        float f;
++        if (mVertical) {
++            float span = getHeight() - getWidth();
++            f = span <= 0 ? 0 : (getHeight() - getWidth() / 2f - e.getY()) / span;
++        } else {
++            float span = getWidth() - getHeight();
++            f = span <= 0 ? 0 : (e.getX() - getHeight() / 2f) / span;
++        }
++        return Math.round(Math.max(0f, Math.min(1f, f)) * mMax);
++    }
++
++    @Override
++    public boolean onTouchEvent(MotionEvent e) {
++        switch (e.getActionMasked()) {
++            case MotionEvent.ACTION_DOWN:
++                getParent().requestDisallowInterceptTouchEvent(true);
++                mTracking = true;
++                change(valueAt(e), true, false);
++                return true;
++            case MotionEvent.ACTION_MOVE:
++                if (mTracking) {
++                    change(valueAt(e), true, false);
++                }
++                return true;
++            case MotionEvent.ACTION_UP:
++            case MotionEvent.ACTION_CANCEL:
++                if (mTracking) {
++                    mTracking = false;
++                    change(valueAt(e), false, true);
++                }
++                getParent().requestDisallowInterceptTouchEvent(false);
++                return true;
++            default:
++                return super.onTouchEvent(e);
++        }
++    }
++
++    private void change(int value, boolean tracking, boolean stop) {
++        setValue(value);
++        if (mListener != null) {
++            mListener.onChanged(this, tracking, false, mValue, stop);
++        }
++    }
++
++    @Override
++    public boolean onKeyDown(int keyCode, KeyEvent event) {
++        final int step = Math.max(1, mMax / STEPS);
++        final int up = mVertical ? KeyEvent.KEYCODE_DPAD_UP : KeyEvent.KEYCODE_DPAD_RIGHT;
++        final int down = mVertical ? KeyEvent.KEYCODE_DPAD_DOWN : KeyEvent.KEYCODE_DPAD_LEFT;
++        if (keyCode == up || keyCode == down) {
++            change(Math.max(0, Math.min(mMax, mValue + (keyCode == up ? step : -step))),
++                    false, true);
++            return true;
++        }
++        return super.onKeyDown(keyCode, event);
++    }
++
++    @Override
++    public boolean hasOverlappingRendering() {
++        // Faded with the panel: no offscreen layer for a key and its button.
++        return false;
++    }
++
++    @Override
++    public CharSequence getAccessibilityClassName() {
++        return SeekBar.class.getName();
++    }
++
++    @Override
++    public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
++        super.onInitializeAccessibilityNodeInfo(info);
++        info.setRangeInfo(AccessibilityNodeInfo.RangeInfo.obtain(
++                AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_INT, 0, mMax, mValue));
++        info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD);
++        info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD);
++    }
++
++    @Override
++    public boolean performAccessibilityAction(int action, android.os.Bundle arguments) {
++        final int step = Math.max(1, mMax / STEPS);
++        if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
++                || action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) {
++            int delta = action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD ? step : -step;
++            change(Math.max(0, Math.min(mMax, mValue + delta)), false, true);
++            return true;
++        }
++        return super.performAccessibilityAction(action, arguments);
++    }
++}
+diff --git a/packages/SystemUI/src/com/android/systemui/settings/ToggleSliderView.java b/packages/SystemUI/src/com/android/systemui/settings/ToggleSliderView.java
+index 90744a62..0e4a63d2 100644
+--- a/packages/SystemUI/src/com/android/systemui/settings/ToggleSliderView.java
++++ b/packages/SystemUI/src/com/android/systemui/settings/ToggleSliderView.java
+@@ -31,6 +31,7 @@ import android.widget.TextView;
+ 
+ import com.android.settingslib.RestrictedLockUtils;
+ import com.android.systemui.R;
++import com.android.systemui.qs.tileimpl.Q20KeyTiles;
+ import com.android.systemui.statusbar.policy.BrightnessMirrorController;
+ 
+ public class ToggleSliderView extends RelativeLayout implements ToggleSlider {
+@@ -73,6 +74,14 @@ public class ToggleSliderView extends RelativeLayout implements ToggleSlider {
+         mSlider.setAccessibilityLabel(getContentDescription().toString());
+ 
+         a.recycle();
++
++        if (Q20KeyTiles.enabled(context)) {
++            // bb2droid: the bar is a key as tall as the row (seek_bar_height in the device
++            // overlay), so the slider gives up the padding around its track.
++            final int side = res.getDimensionPixelSize(R.dimen.q20_qs_brightness_side);
++            mSlider.setPaddingRelative(side, 0, side, 0);
++            mSlider.setThumbOffset(0);
++        }
+     }
+ 
+     public void setMirror(ToggleSliderView toggleSlider) {
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/ExpandableOutlineView.java b/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/ExpandableOutlineView.java
+index bb78f616..c483000b 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/ExpandableOutlineView.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/ExpandableOutlineView.java
+@@ -161,6 +161,11 @@ public abstract class ExpandableOutlineView extends ExpandableView {
+         super(context, attrs);
+         setOutlineProvider(mProvider);
+         initDimens();
++        if (getResources().getBoolean(R.bool.config_q20KeyTiles)) {
++            // bb2droid: with the Quick Settings keys each notification is a card of its own.
++            mTopRoundness = mBottomRoundness = 1f;
++            mCurrentTopRoundness = mCurrentBottomRoundness = 1f;
++        }
+     }
+ 
+     @Override
+@@ -242,6 +247,10 @@ public abstract class ExpandableOutlineView extends ExpandableView {
+             mOutlineRadius = res.getDimensionPixelSize(
+                     Utils.getThemeAttr(mContext, android.R.attr.dialogCornerRadius));
+         }
++        if (res.getBoolean(R.bool.config_q20KeyTiles)) {
++            // bb2droid: the cards take the corners of the Quick Settings panel.
++            mOutlineRadius = res.getDimension(R.dimen.notification_shadow_radius);
++        }
+         setClipToOutline(mAlwaysRoundBothCorners);
+     }
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/FooterView.java b/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/FooterView.java
+index 3ec8c237..c15eb465 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/FooterView.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/FooterView.java
+@@ -51,6 +51,11 @@ public class FooterView extends StackScrollerDecorView {
+         super.onFinishInflate();
+         mDismissButton = (FooterViewButton) findSecondaryView();
+         mManageButton = findViewById(R.id.manage_text);
++        if (getResources().getBoolean(R.bool.config_q20KeyTiles)) {
++            // bb2droid: the notifications follow the key tiles' panel without the Manage
++            // button; the notification settings stay a long touch away.
++            mManageButton.setVisibility(View.GONE);
++        }
+     }
+ 
+     public void setTextColor(@ColorInt int color) {
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/notification/stack/NotificationRoundnessManager.java b/packages/SystemUI/src/com/android/systemui/statusbar/notification/stack/NotificationRoundnessManager.java
+index 2c3239a4..ec22ee46 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/notification/stack/NotificationRoundnessManager.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/notification/stack/NotificationRoundnessManager.java
+@@ -47,6 +47,9 @@ public class NotificationRoundnessManager implements OnHeadsUpChangedListener {
+     private ExpandableNotificationRow mTrackedHeadsUp;
+     private float mAppearFraction;
+ 
++    // bb2droid: notifications drawn as separate cards (config_q20KeyTiles).
++    private final boolean mQ20Cards;
++
+     @Inject
+     NotificationRoundnessManager(
+             KeyguardBypassController keyguardBypassController,
+@@ -57,6 +60,8 @@ public class NotificationRoundnessManager implements OnHeadsUpChangedListener {
+         mTmpFirstInSectionViews = new ExpandableView[numberOfSections];
+         mTmpLastInSectionViews = new ExpandableView[numberOfSections];
+         mBypassController = keyguardBypassController;
++        mQ20Cards = sectionsFeatureManager.getContext().getResources().getBoolean(
++                com.android.systemui.R.bool.config_q20KeyTiles);
+     }
+ 
+     @Override
+@@ -126,6 +131,10 @@ public class NotificationRoundnessManager implements OnHeadsUpChangedListener {
+     }
+ 
+     private float getRoundness(ExpandableView view, boolean top) {
++        if (mQ20Cards) {
++            // bb2droid: every notification is a card with all its corners round.
++            return 1.0f;
++        }
+         if ((view.isPinned() || view.isHeadsUpAnimatingAway()) && !mExpanded) {
+             return 1.0f;
+         }
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/notification/stack/NotificationSectionsManager.kt b/packages/SystemUI/src/com/android/systemui/statusbar/notification/stack/NotificationSectionsManager.kt
+index 4699ace9..a529ad85 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/notification/stack/NotificationSectionsManager.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/notification/stack/NotificationSectionsManager.kt
+@@ -295,7 +295,10 @@ class NotificationSectionsManager @Inject internal constructor(
+         // the section header, adjusted for the case where existing headers are in front of that
+         // target, but won't be once they are moved / removed after the pass has completed.
+ 
+-        val showHeaders = statusBarStateController.state != StatusBarState.KEYGUARD
++        // bb2droid: with the Quick Settings keys (config_q20KeyTiles) the notifications follow
++        // the panel as cards, without the section titles.
++        val showHeaders = statusBarStateController.state != StatusBarState.KEYGUARD &&
++                !parent.context.resources.getBoolean(R.bool.config_q20KeyTiles)
+         val usingPeopleFiltering = sectionsFeatureManager.isFilteringEnabled()
+         val usingMediaControls = sectionsFeatureManager.isMediaControlsEnabled()
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/phone/ScrimController.java b/packages/SystemUI/src/com/android/systemui/statusbar/phone/ScrimController.java
+index 686b8712..422e8392 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/phone/ScrimController.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/phone/ScrimController.java
+@@ -155,6 +155,8 @@ public class ScrimController implements ViewTreeObserver.OnPreDrawListener, OnCo
+ 
+     private float mScrimBehindAlphaKeyguard = KEYGUARD_SCRIM_ALPHA;
+     private final float mDefaultScrimAlpha;
++    // bb2droid: the scrim behind the shade pulled down over an unlocked phone.
++    private float mShadeScrimAlpha;
+ 
+     // Assuming the shade is expanded during initialization
+     private float mExpansionFraction = 1f;
+@@ -205,6 +207,7 @@ public class ScrimController implements ViewTreeObserver.OnPreDrawListener, OnCo
+         mScrimStateListener = lightBarController::setScrimState;
+         mDefaultScrimAlpha = blurUtils.supportsBlursOnWindows()
+                 ? BLUR_SCRIM_ALPHA : BUSY_SCRIM_ALPHA;
++        mShadeScrimAlpha = mDefaultScrimAlpha;
+ 
+         mKeyguardStateController = keyguardStateController;
+         mDarkenWhileDragging = !mKeyguardStateController.canDismissLockScreen();
+@@ -240,6 +243,10 @@ public class ScrimController implements ViewTreeObserver.OnPreDrawListener, OnCo
+         mScrimBehind = scrimBehind;
+         mScrimInFront = scrimInFront;
+         mScrimForBubble = scrimForBubble;
++        if (mDefaultScrimAlpha == BUSY_SCRIM_ALPHA) {
++            mShadeScrimAlpha = scrimBehind.getContext().getResources()
++                    .getFloat(R.dimen.q20_shade_scrim_alpha);
++        }
+ 
+         final ScrimState[] states = ScrimState.values();
+         for (int i = 0; i < states.length; i++) {
+@@ -475,7 +482,7 @@ public class ScrimController implements ViewTreeObserver.OnPreDrawListener, OnCo
+             // Darken scrim as you pull down the shade when unlocked
+             float behindFraction = getInterpolatedFraction();
+             behindFraction = (float) Math.pow(behindFraction, 0.8f);
+-            mBehindAlpha = behindFraction * mDefaultScrimAlpha;
++            mBehindAlpha = behindFraction * mShadeScrimAlpha;
+             mInFrontAlpha = 0;
+         } else if (mState == ScrimState.KEYGUARD || mState == ScrimState.PULSING) {
+             // Either darken of make the scrim transparent when you
+-- 
+2.56.1
+

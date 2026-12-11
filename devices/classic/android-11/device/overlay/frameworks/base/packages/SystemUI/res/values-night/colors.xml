@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright The bb2droid Authors
+-->
+<resources>
+    <!-- Notification cards in the dark theme take the colour of the Quick Settings panel
+         (q20_qs_panel) instead of black. -->
+    <color name="notification_material_background_color">#ff141822</color>
+</resources>

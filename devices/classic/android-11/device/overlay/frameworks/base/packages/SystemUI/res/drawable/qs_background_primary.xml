@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright The bb2droid Authors
+-->
+<!-- The Quick Settings panel: a sheet with wide corners and a hairline, no shadow. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android">
+    <shape>
+        <solid android:color="@color/q20_qs_panel" />
+        <stroke android:width="1dp" android:color="@color/q20_qs_panel_line" />
+        <corners android:radius="20dp" />
+    </shape>
+</inset>

@@ -43,3 +43,11 @@ required | frameworks/base | patch | (own) | frameworks_base-q20-assist-manager-
 # with git apply --check on the tree after the patch above, and compiled with the tree's javac against
 # the built SystemUI-core and framework jars. To undo: git -C frameworks/base reset --hard q20-base
 required | frameworks/base | patch | (own) | frameworks_base-q20-restart-to-bb10.patch | SystemUI: Restart to BB10 in the restart submenu
+# SystemUI. Quick Settings and notifications in the look of the fork's launcher (Mora 10): a
+# panel floating under the status bar, tiles drawn as keys that hold their icon and name (wide
+# keys for Wi-Fi and Bluetooth), a brightness key under, over or beside the tiles, the next alarm
+# and the ringer under them, notifications as separate cards; the editor sets the brightness
+# position and the wide keys. Meant to cost less than the stock shade on a phone that renders in
+# software (no shadows, ripples or tint animations). Off unless the device overlay sets
+# config_q20KeyTiles (devices/classic/android-11/device/overlay/frameworks/base/packages/SystemUI).
+required | frameworks/base | patch | (own) | frameworks_base-q20-qs-key-tiles.patch | SystemUI: Quick Settings tiles drawn as keys

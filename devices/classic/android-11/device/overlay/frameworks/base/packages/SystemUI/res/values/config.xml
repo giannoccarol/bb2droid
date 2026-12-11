@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright The bb2droid Authors
+-->
+<resources>
+    <!-- Quick Settings tiles drawn as keys: frameworks_base-q20-qs-key-tiles.patch. -->
+    <bool name="config_q20KeyTiles">true</bool>
+
+    <!-- Four keys a row. The Classic's 720 px at 280 dpi are 411 dp: keys of about 85 dp. -->
+    <integer name="quick_settings_num_columns">4</integer>
+    <!-- Two rows on the square screen; values-h700dp gives tall screens three. -->
+    <integer name="quick_settings_max_rows">2</integer>
+    <integer name="quick_qs_panel_max_columns">6</integer>
+
+    <!-- No shared background behind the notifications: each card draws its own, one layer less
+         for a phone that renders in software. -->
+    <bool name="config_drawNotificationBackground">false</bool>
+
+    <string name="quick_settings_tiles_default" translatable="false">
+        wifi,bt,flashlight,airplane,rotation,dnd,battery,location,dark,hotspot,cell,screenrecord
+    </string>
+</resources>
