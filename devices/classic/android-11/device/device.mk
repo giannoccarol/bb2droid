@@ -524,9 +524,27 @@ PRODUCT_COPY_FILES += \
 #         (q20_cam=stack, kernel patches 0132-0139) and the ION gralloc (androidboot.q20.gfx=adreno or sw-ion). The
 #         torch keeps working: the wrapper camera.msm8960 drives the same node as camera.q20.
 # BoardConfig.mk computes the same default (product and board configuration must agree).
+# camera: dev flavour only, never a default. Upstream's camera HAL3 (meowingwhitey/bb2droid, the 12L
+#         tree's camera/, taken on 2026-12-11; not run on this fork's phone), as camera.q20v4l2 in
+#         camera/v4l2/: rear (S5K3H7 or OV8835, lens) and front (A2030) cameras through the test
+#         kernel's V4L2 capture nodes (kernel patches 0156-0158, 0166, q20_cam=v4l2), raw Bayer
+#         turned into preview, YUV and JPEG on the CPU, a small 3A; the torch as the rear camera's
+#         flash unit and the flashlight tile's torch. Without capture nodes (the release kernel) it
+#         offers the torch-only camera of before. What it brings in:
+#           HAL      camera.q20v4l2 (ro.hardware.camera=q20v4l2, camera/v4l2/camera.prop, added by
+#                    BoardConfig.mk; gralloc.q20ion gives such an image upstream's YUV buffers)
+#           Service  android.hardware.camera.provider@2.4-service (32-bit) and -impl
+#           Nodes    camera/v4l2/init.q20.camera.rc (the torch node's owner); the capture nodes' owner
+#                    in rootdir/etc/ueventd.classic.rc; camera/v4l2/sepolicy/ (added by BoardConfig.mk)
+#           VINTF    manifest_camera.xml, added by BoardConfig.mk
+#           Features camera/v4l2/q20-camera.xml: camera, camera.any, camera.autofocus, camera.flash,
+#                    camera.front
+#           Media    camera/v4l2/media_profiles_V1_0.xml: camcorder profiles up to 720x480
+#         For a dev build for the test kernel with q20_cam=v4l2: export Q20_CAMERA_HAL=camera.
+#         Host test: camera/v4l2/hosttest/.
 Q20_CAMERA_HAL ?= torch
-ifeq ($(filter torch none donor,$(Q20_CAMERA_HAL)),)
-$(error Q20: Q20_CAMERA_HAL must be torch, none or donor, not '$(Q20_CAMERA_HAL)')
+ifeq ($(filter torch camera none donor,$(Q20_CAMERA_HAL)),)
+$(error Q20: Q20_CAMERA_HAL must be torch, camera, none or donor, not '$(Q20_CAMERA_HAL)')
 endif
 ifeq ($(Q20_CAMERA_HAL),torch)
 PRODUCT_PACKAGES += \
@@ -536,6 +554,19 @@ PRODUCT_PACKAGES += \
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/camera/init.q20.camera.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.q20.camera.rc \
     $(LOCAL_PATH)/camera/q20-camera-flash.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/q20-camera-flash.xml
+endif
+ifeq ($(Q20_CAMERA_HAL),camera)
+ifneq ($(or $(BB2DROID_FLAVOUR),dev),dev)
+$(error Q20: Q20_CAMERA_HAL=camera is for the dev flavour only: the release kernel has no camera driver)
+endif
+PRODUCT_PACKAGES += \
+    android.hardware.camera.provider@2.4-impl \
+    android.hardware.camera.provider@2.4-service \
+    camera.q20v4l2
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/camera/v4l2/init.q20.camera.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.q20.camera.rc \
+    $(LOCAL_PATH)/camera/v4l2/q20-camera.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/q20-camera.xml \
+    $(LOCAL_PATH)/camera/v4l2/media_profiles_V1_0.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_profiles_V1_0.xml
 endif
 ifeq ($(Q20_CAMERA_HAL),donor)
 include $(LOCAL_PATH)/camera/donor/donor.mk

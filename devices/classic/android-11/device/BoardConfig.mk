@@ -221,6 +221,12 @@ TARGET_VENDOR_PROP += $(DEVICE_PATH)/camera/camera.prop
 endif
 # The donor HAL1 stack (dev only; device.mk, "Camera"): its VINTF fragment (passthrough provider), properties, SELinux
 # directories, the process SDK overrides and the shims are in camera/donor/BoardConfigDonor.mk.
+# Upstream's camera HAL3 (Q20_CAMERA_HAL=camera, dev only): the same fragment, ro.hardware.camera=q20v4l2
+# (camera/v4l2/camera.prop) and the policy of camera/v4l2/sepolicy/ (the "SELinux" section).
+ifeq ($(Q20_CAMERA_HAL),camera)
+DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/manifest_camera.xml
+TARGET_VENDOR_PROP += $(DEVICE_PATH)/camera/v4l2/camera.prop
+endif
 ifeq ($(Q20_CAMERA_HAL),donor)
 include $(DEVICE_PATH)/camera/donor/BoardConfigDonor.mk
 endif
@@ -390,6 +396,9 @@ include device/qcom/sepolicy-legacy/sepolicy.mk
 BOARD_VENDOR_SEPOLICY_DIRS += $(DEVICE_PATH)/sepolicy/vendor
 # The torch node's type and the camera HAL's access to it, only with the torch-only camera HAL (Q20_CAMERA_HAL=donor
 # adds the same directory with its own in camera/donor/BoardConfigDonor.mk).
+ifeq ($(Q20_CAMERA_HAL),camera)
+BOARD_VENDOR_SEPOLICY_DIRS += $(DEVICE_PATH)/camera/v4l2/sepolicy
+endif
 ifeq ($(Q20_CAMERA_HAL),torch)
 BOARD_VENDOR_SEPOLICY_DIRS += $(DEVICE_PATH)/camera/sepolicy
 endif

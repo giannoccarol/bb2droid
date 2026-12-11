@@ -283,7 +283,13 @@ def check_build(device_mk, board, flavours):
         if needed not in block:
             raise Refused('the torch block of device.mk lacks %s' % needed)
     code = '\n'.join(line for line in device_mk.splitlines() if not line.lstrip().startswith('#'))
-    if re.search(r'camera\.provider|camera\.q20|android\.hardware\.camera[\w.-]*\.xml', code.replace(block, '')):
+    # The block of upstream's camera HAL3 (Q20_CAMERA_HAL=camera, camera/v4l2/, checked by its own host test) has
+    # the provider too: it ends where the donor's block starts.
+    hal3 = device_mk.index('ifeq ($(Q20_CAMERA_HAL),camera)\n')
+    hal3_block = device_mk[hal3:device_mk.index('\nendif\nifeq ($(Q20_CAMERA_HAL),donor)\n', hal3)]
+    hal3_code = '\n'.join(line for line in hal3_block.splitlines() if not line.lstrip().startswith('#'))
+    if re.search(r'camera\.provider|camera\.q20|android\.hardware\.camera[\w.-]*\.xml',
+                 code.replace(block, '').replace(hal3_code, '')):
         raise Refused('device.mk adds camera pieces outside the torch block')
     for needed in ('DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/manifest_camera.xml',
                    'TARGET_VENDOR_PROP += $(DEVICE_PATH)/camera/camera.prop',
@@ -578,7 +584,7 @@ def check_flavours_donor(flavours, mk):
 
 
 def check_device_hooks(device_mk, board):
-    for needed, where in (('ifeq ($(filter torch none donor,$(Q20_CAMERA_HAL)),)\n', 'device.mk'),
+    for needed, where in (('ifeq ($(filter torch camera none donor,$(Q20_CAMERA_HAL)),)\n', 'device.mk'),
                           ('ifeq ($(Q20_CAMERA_HAL),donor)\ninclude $(LOCAL_PATH)/camera/donor/donor.mk\nendif\n', 'device.mk')):
         if needed not in device_mk:
             raise Refused('%s lacks %r' % (where, needed))
@@ -607,7 +613,8 @@ def check_gralloc(ion_h, priv_h, gralloc):
         if bit in usage:
             raise Refused('the camera heap must not be chosen by %s alone' % bit)
     alloc = function(code, 'gralloc_alloc')
-    if not re.search(r'if \(!scanout && q20_camera_usage\(usage\)\) \{\s*err = ion_alloc_mapped\(size, cached, &fd, &base, '
+    # An image with upstream's camera HAL3 (hal3) keeps its camera buffers on the system heap.
+    if not re.search(r'if \(!scanout && !hal3 && q20_camera_usage\(usage\)\) \{\s*err = ion_alloc_mapped\(size, cached, &fd, &base, '
                      r'Q20_ION_HEAP\(Q20_ION_CAMERA_HEAP_ID\), true\);\s*contiguous = err == 0;', alloc):
         raise Refused('camera buffers must be allocated from Q20_ION_CAMERA_HEAP_ID')
     if 'if (!scanout && !contiguous) flags |= private_handle_t::PRIV_FLAGS_NONCONTIGUOUS_MEM;' not in alloc:
@@ -916,7 +923,7 @@ class Donor(Base):
     def test_hooks_and_flavours(self):
         device_mk, board = text(DEVICE, 'device.mk'), text(DEVICE, 'BoardConfig.mk')
         check_device_hooks(device_mk, board)
-        self.refused(check_device_hooks, [device_mk, board], 0, 'filter torch none donor,', 'filter torch none,')
+        self.refused(check_device_hooks, [device_mk, board], 0, 'filter torch camera none donor,', 'filter torch camera none,')
         self.refused(check_device_hooks, [device_mk, board], 1, 'ifeq ($(Q20_CAMERA_HAL),donor)\ninclude',
                      'ifeq ($(Q20_CAMERA_HAL),torch)\ninclude')
         flavours = text(ROOT, 'devices', 'classic', 'android', 'flavours.json')

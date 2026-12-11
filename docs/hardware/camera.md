@@ -21,6 +21,29 @@ labels:
 | **unknown** | nobody has looked, or the evidence disagrees |
 | **guess** | a value or plan that rests on an assumption; it must not be written to hardware unchecked |
 
+## Update of 2026-12-11: upstream's capture driver and camera HAL3
+
+On 2026-12-10 the fork chose upstream's open path (V4L2 capture in the kernel, a HAL3 that
+processes the raw frames on the CPU) over the donor's HAL1 of section 7b, which stays in the tree
+for reference. On 2026-12-11 upstream's work came in, **not run on this fork's phone**:
+
+- Kernel, test configuration: patches 0156-0158 and 0166 (upstream 0111-0113, 0122), the capture
+  driver behind `q20_cam=v4l2` (or `v4l2,pll2`), with the hold for capture in
+  `board-q20-campower.c` (this fork's name for upstream's probe file); patch 0159 keeps the
+  multimedia fabric up while a camera is held. `q20_cam=stack` (the msm_camera stack of section
+  7b) remains, one value of `q20_cam=` at a time.
+  [kernel/msm8960/README.md](../../kernel/msm8960/README.md), "Camera capture", has the details.
+- Android 11: `Q20_CAMERA_HAL=camera` (dev flavour only, never a default) builds upstream's HAL3 as
+  `camera.q20v4l2` from `devices/classic/android-11/device/camera/v4l2/` (upstream's sources as
+  they are; `ro.hardware.camera=q20v4l2`). Without capture nodes it offers the torch-only camera
+  of before. In such an image gralloc.q20ion gives upstream's YUV buffers (CPU use only) and
+  `lock_ycbcr`; every other image keeps the msm8960 layouts the donor needs. The standard flavour
+  stays on the torch-only HAL. Host test: `camera/v4l2/hosttest/run.sh` (the part against AOSP's
+  camera metadata library did not run against LineageOS 18.1's: its `camera_metadata.c` needs
+  `android_errorWriteLog`, which the test's stub does not have).
+- Tools: `tools/camera-probe` (the read-only camera finder for BB10, `raw2png.py`,
+  `pull-frame.sh` for the test node's frames).
+
 ## Summary
 
 - **Parts.** Rear camera: an 8 MP autofocus sensor that BB10 knows as either a Samsung

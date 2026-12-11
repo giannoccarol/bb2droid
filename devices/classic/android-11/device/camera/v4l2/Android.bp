@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright The bb2droid Authors
+//
+// BlackBerry Classic (Q20): camera.q20v4l2, upstream's camera HAL3 (meowingwhitey/bb2droid,
+// devices/classic/android/device/camera, module camera.q20 there), for Q20_CAMERA_HAL=camera of this
+// tree (dev flavour only). The module has its own name because camera/ builds camera.q20, the
+// torch-only HAL of the standard flavour, and Soong takes one module per name: hw_get_module("camera")
+// finds this one through ro.hardware.camera=q20v4l2 (camera.prop here). The sources are upstream's as
+// they are; the comments in them name camera.q20 and ro.hardware.camera=q20. Host test: hosttest/run.sh.
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+cc_library_shared {
+    name: "camera.q20v4l2",
+    vendor: true,
+    relative_install_path: "hw",
+    srcs: [
+        "aaa.c",
+        "camera.c",
+        "engine.c",
+        "hal3.c",
+        "isp.c",
+        "jpeg.c",
+        "metadata.c",
+        "streams.c",
+        "torch.c",
+        "torch_node.c",
+        "v4l2.c",
+    ],
+    // C11: hardware/camera_common.h and system/camera_metadata.h both declare the typedef camera_metadata_t,
+    // which C99 refuses (-Wtypedef-redefinition).
+    c_std: "gnu11",
+    header_libs: ["libhardware_headers"],
+    shared_libs: [
+        "libcamera_metadata",
+        "libcutils",
+        "libhardware",
+        "libjpeg",
+        "liblog",
+    ],
+    cflags: [
+        "-DLOG_TAG=\"camera.q20\"",
+        // The pixel loops are the CPU cost of every preview frame.
+        "-O3",
+        "-Wall",
+        "-Werror",
+        "-Wextra",
+        "-Wno-unused-parameter",
+    ],
+}

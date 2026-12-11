@@ -132,6 +132,8 @@ host-tests)
     step "Android 11 audio HAL configuration host test" sh devices/classic/android-11/device/audio/hosttest/run.sh
     step "Android 11 telephony switch host test" python3 -I devices/classic/android-11/device/telephony/hosttest/test_telephony.py
     step "Android 11 WebView change host test" python3 -I devices/classic/android-11/device/webview/hosttest/test_patch_webview.py
+    step "Android 11 camera HAL host test" sh devices/classic/android-11/device/camera/hosttest/run.sh
+    step "Android 11 camera HAL3 host test" sh devices/classic/android-11/device/camera/v4l2/hosttest/run.sh
     step "perf host test" python3 -I tools/perf/hosttest/test_perf.py
     step "serial watcher host test" python3 -I tools/serial/hosttest/test_watch.py
     step "installer host test" installer/hosttest/run.sh

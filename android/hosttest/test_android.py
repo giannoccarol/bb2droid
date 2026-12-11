@@ -220,9 +220,9 @@ class Definition(unittest.TestCase):
         with self.assertRaises(flavour.Refused):
             flavour.switches(data, 'standard', {'Q20_GPU_DRIVER_IN_IMAGE': 'true'})
         self.assertEqual(flavour.switches(data, 'dev', {'Q20_GPU_DRIVER_IN_IMAGE': 'true'}), {})
-        # The standard flavour has the torch HAL (the release kernel has the torch, kernel patch 0150): no HAL and the
-        # donor's are refused.
-        for hal in ('none', 'donor'):
+        # The standard flavour has the torch HAL (the release kernel has the torch, kernel patch 0150): no HAL, the
+        # donor's and upstream's HAL3 (camera, which needs the test kernel's capture driver) are refused.
+        for hal in ('none', 'donor', 'camera'):
             with self.assertRaises(flavour.Refused, msg=hal):
                 flavour.switches(data, 'standard', {'Q20_CAMERA_HAL': hal})
         self.assertEqual(flavour.switches(data, 'dev', {'Q20_FIRMWARE_IN_IMAGE': 'true'}), {})
