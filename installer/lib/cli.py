@@ -13,6 +13,7 @@ from .transport import Refusal, StepFailed
 USAGE = """\
 bb2droid install   --release FOLDER|ZIP [--flavour standard|dev] [--with-autostart] [--dry-run]
                    [--wipe-android-data | --wipe-data] [--storage sd|emmc] [--userdata-gib N] [--without-app]
+                   [--gpu-driver FOLDER | --without-gpu-driver]
 bb2droid guided    --release FOLDER|ZIP [--flavour standard|dev]
 bb2droid uninstall [--keep-hook] [--blank-card] [--dry-run]
 bb2droid status
@@ -58,6 +59,15 @@ Options
   --without-app         leave the Boot Chooser app out: for a phone whose app installer does not take the
                         unsigned app. The chooser then asks with its own dialog at every start of BB10 and
                         is started from a root shell (boot-chooser.sh go)
+  --gpu-driver FOLDER   take the Adreno GPU driver's files from FOLDER instead of fetching them (by name, or
+                        in the source's layout vendor/lib/...; each is checked against the installer's
+                        SHA-256 values). No release image carries the driver: for the standard flavour the
+                        installer fetches its ten files from github.com/AdrianDC/proprietary_vendor_sony, at
+                        the commits the build uses, keeps them in cache/gpu-driver/ of the configuration
+                        folder, and has BB10 put them into the firmware area. A file that cannot be had
+                        refuses the installation before the phone is changed. For the dev flavour, whose
+                        images usually carry the driver, nothing is fetched unless this option is given
+  --without-gpu-driver  take no GPU driver: Android then renders in software (slow)
   --keep-hook           uninstall: leave an autostart hook the installer placed
   --blank-card          uninstall: overwrite the partition table of the card (typed confirmation)
   --dry-run             look and report what would be done; change nothing
@@ -134,6 +144,8 @@ def _parser():
     parser.add_argument('--storage', choices=('sd', 'emmc'), default='sd')
     parser.add_argument('--userdata-gib', type=int)
     parser.add_argument('--without-app', action='store_true')
+    parser.add_argument('--gpu-driver')
+    parser.add_argument('--without-gpu-driver', action='store_true')
     parser.add_argument('--keep-hook', action='store_true')
     parser.add_argument('--blank-card', action='store_true')
     parser.add_argument('--dry-run', action='store_true')
@@ -211,6 +223,10 @@ def main(arguments=None, ui=None, outcome=None):
             return 3
     if options.command in ('install', 'guided') and not options.release:
         sys.stderr.write('%s needs --release FOLDER or --release ZIP\n\n' % options.command + USAGE)
+        return 2
+    if options.gpu_driver and options.without_gpu_driver:
+        sys.stderr.write('--gpu-driver FOLDER (take the driver from there) and --without-gpu-driver (take none) '
+                         'exclude each other\n\n' + USAGE)
         return 2
     if options.wipe_data and options.wipe_android_data:
         sys.stderr.write('--wipe-android-data (only the Android user data) and --wipe-data (the whole card) '

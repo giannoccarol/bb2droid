@@ -45,4 +45,7 @@ def make(work):
                       BB2DROID_SSH=os.path.join(TESTS, 'fake-phone', 'ssh'))
     profile.FIRMWARE = fakephone.firmware_profile()
     profile.RADIO = fakephone.radio_profile()
+    # No GPU driver file: the real ones are fetched from the network, which a host test does not touch
+    # (installer/hosttest tests the fetch with stand-ins).
+    profile.GPU_DRIVER = ()
     return release, phone, config

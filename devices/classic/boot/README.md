@@ -168,7 +168,7 @@ the HAL in the build record) while the last `q20_bt=` word of the command line i
 | `board_q20_display.flip=4` | Reserves four scan-out buffers so that the composer can page-flip instead of copying |
 | `q20_mmfab=76800` | Requests 76.8 MHz for the multimedia bus clock at boot; without it the display and the GPU reach memory through a bus at 3.375 MHz. It also makes the root-only `/proc/q20_clk`, with which clocks can be measured (`q20_clkmeas=on` makes that file alone) |
 | `q20_bl=on` | Display backlight control |
-| `androidboot.q20.gfx=adreno` | Renderer: `sw` (software, the default), `sw-ion`, or `adreno` (GPU; needs the driver described in `devices/classic/android/graphics`). Use `sw` with an image built without that driver |
+| `androidboot.q20.gfx=adreno` | Renderer: `sw` (software, the default), `sw-ion`, or `adreno` (GPU; needs the driver described in `devices/classic/android/graphics`). Fork, Android 11 images: when the phone has no complete driver (an image without it, and none put into the firmware area by the installer), `adreno` falls back to `sw` at boot and the kernel log says so. With a 12L image built without the driver, use `sw` |
 | `androidboot.q20.fps=60` | Refresh rate the graphics HAL reports (10 to 60) |
 | `androidboot.q20.headless=0` | `1` would boot without the display services |
 | `androidboot.q20.bootanim=1` | Shows the boot animation |

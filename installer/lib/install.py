@@ -8,6 +8,11 @@ lets an interrupted run be continued), the action, a verification, and a record 
 in the manifest on the phone. The first step that has to act takes the lock, writes
 `state=installing` and makes the off file; the last sets `state=installed`.
 
+    gpu-drv    fork, on the computer only, before anything on the phone changes: the Adreno
+               user-space driver, which no release carries, from --gpu-driver FOLDER, from the
+               cache, or fetched from the source the build uses; each file checked against the
+               profile (lib/gpudriver.py). Standard flavour by default; --without-gpu-driver takes
+               none. The firmware step (wifi-bt) puts it into the firmware area with BB10's files
     probe      read-only: root shell, AutoRoot, firmware file sizes, card present, battery, free
                space, state of an earlier installation. Any refusal ends the run before a write.
     tools      the BB10 tools, the boot chooser scripts and the boot bundle (device-install.sh),
@@ -61,7 +66,7 @@ import hashlib
 
 from . import card as cardlib
 from . import emmc as emmclib
-from . import profile, release as releaselib, sdcard_import
+from . import gpudriver, profile, release as releaselib, sdcard_import
 from .transport import STAGE, Refusal, StepFailed
 
 STEP = ('phone/common.sh', 'phone/step.sh')
@@ -179,6 +184,10 @@ class Installer:
         self.acted = []
         self.chooser = None         # what chooser-check answered, when finish ran
         self.radio = None           # Wi-Fi, Bluetooth and GPU files: {slot: state} as the phone answered
+        # The Adreno user-space driver for the firmware area (fork): [(slot, compressed bytes)], empty when this run
+        # takes none, None when a dry run found that it would have to be fetched.
+        self.gpu = []
+        self.gpu_how = gpudriver.NONE
         self.unmounted = False      # this run unmounted the card's BB10 partition
         self.storage = getattr(options, 'storage', 'sd') or 'sd'
         self.emmc = None            # internal storage: {'sizes': {name: bytes}, 'system': sha256, 'vendor': sha256}
@@ -252,11 +261,11 @@ class Installer:
         try:
             self.hook_precheck()
             if self.storage == 'emmc':
-                steps = (self.step_tools, self.step_firmware, self.step_sticky, self.step_emmc, self.step_radio_emmc,
-                         self.step_map, self.step_bundle, self.step_app, self.step_hook)
+                steps = (self.step_gpu_driver, self.step_tools, self.step_firmware, self.step_sticky, self.step_emmc,
+                         self.step_radio_emmc, self.step_map, self.step_bundle, self.step_app, self.step_hook)
             else:
-                steps = (self.step_tools, self.step_firmware, self.step_sticky, self.step_card, self.step_radio,
-                         self.step_app, self.step_hook)
+                steps = (self.step_gpu_driver, self.step_tools, self.step_firmware, self.step_sticky, self.step_card,
+                         self.step_radio, self.step_app, self.step_hook)
             for step in steps:
                 step()
             if self.begun or self.answers['probe-addon']['mstate'] != 'installed':
@@ -312,6 +321,57 @@ class Installer:
             self.notes.append('The tools or the boot bundle changed, so the chooser is back to rehearsal mode '
                               '(armed=0). Rehearse once from the app, then arm it again.')
         self.outcome('tools', 'done')
+
+    # ---- the GPU driver (fork) ----
+    def step_gpu_driver(self):
+        """The Adreno user-space driver for the firmware area, made ready on this computer before anything on the
+        phone changes (installer/lib/gpudriver.py): from a folder, from the cache, or fetched from the source the
+        build fetches it from. Every file is checked against the profile; one that cannot be had refuses the run."""
+        self.gpu_how = gpudriver.wanted(self.options, self.release.flavour)
+        if not profile.GPU_DRIVER:
+            self.gpu_how = gpudriver.NONE       # a profile that names no driver file
+        if self.gpu_how == gpudriver.NONE:
+            self.gpu = []
+            return
+        if self.gpu_how == gpudriver.FOLDER:
+            self.gpu = gpudriver.packed(gpudriver.from_folder(self.options.gpu_driver))
+            return self.outcome('gpu-drv', 'skip')
+        files = gpudriver.cached(self.cache)
+        if files is not None:
+            self.gpu = gpudriver.packed(files)
+            return self.outcome('gpu-drv', 'skip')
+        if self.dry:
+            self.gpu = None
+            return self.outcome('gpu-drv', 'would-act')
+        self.ui.say('Fetching the GPU driver (%d files) ...' % len(profile.GPU_DRIVER))
+        files, _fetched = gpudriver.fetch(self.cache, self.ui.say)
+        self.gpu = gpudriver.packed(files)
+        self.outcome('gpu-drv', 'done')
+
+    def radio_pins(self):
+        """The pins for firmware.sh: BB10's own files, and the compressed files of the GPU driver this run has."""
+        return profile.radio_pins() + gpudriver.pins(self.gpu or [])
+
+    def gpu_upload(self):
+        """The compressed driver files into the stage folder, where firmware.sh compose takes them from."""
+        for slot, data in self.gpu or []:
+            self.phone.upload('gpu.' + slot, data)
+
+    def gpu_notes(self, acted):
+        where = 'the file firmware.img' if self.storage == 'emmc' else 'the card\'s firmware area'
+        if self.gpu_how == gpudriver.NONE:
+            if getattr(self.options, 'without_gpu_driver', False):
+                return ['GPU: no driver was installed (--without-gpu-driver). Android renders in software, which is '
+                        'slow. A later run without that option adds the driver.']
+            return []
+        if not acted or not self.gpu:
+            return []
+        source = ('taken from %s' % self.options.gpu_driver if self.gpu_how == gpudriver.FOLDER else
+                  'fetched from github.com/AdrianDC/proprietary_vendor_sony (kept in %s/%s)'
+                  % (self.cache, gpudriver.CACHE))
+        return ['GPU: the Adreno driver (%d files) was %s, checked against the installer\'s SHA-256 values, and '
+                'written into %s. It is not part of the release: its source states no licence that allows passing '
+                'it on (docs/install.md).' % (len(self.gpu), source, where)]
 
     # ---- firmware ----
     def step_firmware(self):
@@ -457,7 +517,7 @@ class Installer:
     # ---- Wi-Fi, Bluetooth and GPU files ----
     def step_radio(self):
         """BB10's own Wi-Fi, Bluetooth and GPU files into the card's firmware area, copied on the phone."""
-        pins = profile.radio_pins()
+        pins = self.radio_pins()
         records = self.phone.script(RADIO, 'check', *pins)
         why = records.failure()
         if why == 'no-tool' and self.dry:
@@ -469,7 +529,7 @@ class Installer:
         recorded = self.phone.must(STEP, 'fw-state').first('fw-manifest') or {}
         # The image is made only of files that match the profile, so equal headers mean equal images; the card's
         # area read back now must still be the image written then.
-        if recorded.get('state') == 'written' and recorded.get('header') == found.get('header') \
+        if self.gpu is not None and recorded.get('state') == 'written' and recorded.get('header') == found.get('header') \
                 and recorded.get('area') == found.get('area'):
             return self.outcome('wifi-bt', 'skip')
         if self.dry:
@@ -485,6 +545,7 @@ class Installer:
             raise StepFailed('not-bb2droid-card', 'The card does not have the bb2droid layout, so its firmware area '
                                                   'was not written. Run the command again.')
         card.stage()
+        self.gpu_upload()
         composed = self.phone.must(RADIO, 'compose', *pins)
         self.radio = dict((fields['name'], fields['state']) for fields in composed.each('fw-file'))
         image = composed.first('fw-compose')
@@ -694,7 +755,7 @@ class Installer:
 
     def step_radio_emmc(self):
         """BB10's own Wi-Fi, Bluetooth and GPU files into the file firmware.img, copied on the phone."""
-        pins = profile.radio_pins()
+        pins = self.radio_pins()
         records = self.phone.script(RADIO, 'check', *pins)
         why = records.failure()
         if why == 'no-tool' and self.dry:
@@ -708,13 +769,14 @@ class Installer:
         if recorded.get('state') == 'written':
             hashed = self.phone.script(EMMC, 'hash', 'firmware', '0', '0', str(AREA[1]))
             area = (hashed.first('emmc-range') or {}).get('sha256') if hashed.failure() is None else None
-        if recorded.get('state') == 'written' and recorded.get('header') == found.get('header') \
+        if self.gpu is not None and recorded.get('state') == 'written' and recorded.get('header') == found.get('header') \
                 and recorded.get('area') == area:
             return self.outcome('wifi-bt', 'skip')
         if self.dry:
             return self.outcome('wifi-bt', 'would-act')
         self.begin()
         self.emmc_stage()
+        self.gpu_upload()
         composed = self.phone.must(RADIO, 'compose', *pins)
         self.radio = dict((fields['name'], fields['state']) for fields in composed.each('fw-file'))
         image = composed.first('fw-compose')
@@ -916,7 +978,7 @@ class Installer:
         ui = self.ui
         ui.say('')
         if self.dry:
-            for note in self.radio_notes(False) + self.notes:
+            for note in self.radio_notes(False) + self.gpu_notes(False) + self.notes:
                 ui.say('- ' + note)
             ui.say('Dry run: nothing was changed on the phone or the card.')
             return
@@ -924,7 +986,7 @@ class Installer:
             ui.say('Nothing to do: release %s (%s) is installed and unchanged.' % (self.release.id, self.release.flavour))
         else:
             ui.say('Installed release %s (%s).' % (self.release.id, self.release.flavour))
-        for note in self.radio_notes('wifi-bt' in self.acted) + self.notes:
+        for note in self.radio_notes('wifi-bt' in self.acted) + self.gpu_notes('wifi-bt' in self.acted) + self.notes:
             ui.say('- ' + note)
         chooser = self.chooser or {}
         if chooser.get('rundir') == 'bad':

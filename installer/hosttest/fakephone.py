@@ -307,6 +307,50 @@ def radio_profile(variants=('classicrow_7',)):
             'gpu-pm4p5': (entry(GPU + 'pm4_microcode_a225_v2.fw'),)}
 
 
+# Fork: stand-ins for the Adreno user-space driver's files, which the installer fetches. Slots, names and source
+# paths are those of the real profile; the bytes, and so sizes and hashes, are made up.
+GPU_COMMIT = 'c0ffee00' * 5
+GPU_DRIVER = (('adreno-egl', 'libEGL_adreno.so', 'vendor/lib/egl/libEGL_adreno.so'),
+              ('adreno-gles2', 'libGLESv2_adreno.so', 'vendor/lib/egl/libGLESv2_adreno.so'),
+              ('adreno-gles1', 'libGLESv1_CM_adreno.so', 'vendor/lib/egl/libGLESv1_CM_adreno.so'),
+              ('adreno-eglsub', 'eglsubAndroid.so', 'vendor/lib/egl/eglsubAndroid.so'),
+              ('adreno-q3d', 'libq3dtools_adreno.so', 'vendor/lib/egl/libq3dtools_adreno.so'),
+              ('adreno-s3d', 'libGLESv2S3D_adreno.so', 'vendor/lib/egl/libGLESv2S3D_adreno.so'),
+              ('adreno-gsl', 'libgsl.so', 'vendor/lib/libgsl.so'),
+              ('adreno-utils', 'libadreno_utils.so', 'vendor/lib/libadreno_utils.so'),
+              ('adreno-sc', 'libsc-a2xx.so', 'vendor/lib/libsc-a2xx.so'),
+              ('adreno-stl', 'libstlport.so', 'vendor/lib/libstlport.so'))
+
+
+def gpu_driver_files():
+    """{slot: bytes} of the stand-ins (they compress, as the real files do)."""
+    return dict((slot, (hashlib.shake_256(('gpu driver ' + slot).encode()).digest(900) + bytes(1100)) * (4 + number))
+                for number, (slot, _name, _path) in enumerate(GPU_DRIVER))
+
+
+def gpu_driver_profile():
+    """The installer's profile.GPU_DRIVER for the stand-ins."""
+    files = gpu_driver_files()
+    return tuple((slot, name, len(files[slot]), hashlib.sha256(files[slot]).hexdigest(), GPU_COMMIT, path)
+                 for slot, name, path in GPU_DRIVER)
+
+
+def gpu_driver_source(folder, change=None):
+    """A folder laid out as the source the installer fetches from, holding the stand-ins (change(files) may alter
+    the {slot: bytes} first, or delete from it). Returns the value for profile.GPU_DRIVER_SOURCE: a file URL with
+    the two places for the commit and the path."""
+    files = gpu_driver_files()
+    if change:
+        change(files)
+    for slot, _name, path in GPU_DRIVER:
+        if slot in files:
+            target = os.path.join(folder, GPU_COMMIT, 'blue-common', 'proprietary', path)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(target, 'wb') as out:
+                out.write(files[slot])
+    return 'file://' + folder + '/%s/blue-common/proprietary/%s'
+
+
 def _write(path, text, mode=0o644):
     with open(path, 'w') as target:
         target.write(text)

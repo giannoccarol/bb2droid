@@ -96,6 +96,13 @@ android/build/export.sh <new folder>
 
 Variables for the scripts inside the container go inside the quoted command, as above;
 for example `'BB2DROID_WITHOUT_GPU_DRIVER=1 /bb2droid/android/install-device-tree.sh /lineage --tree-only'`.
+
+Fork, Android 11 tree: `Q20_GPU_DRIVER_IN_IMAGE=false` builds a vendor image without the files of
+the Adreno user-space driver, with a link at each file's path instead; the `standard` flavour
+fixes it, since those files may not be passed on. The installer then fetches them for the phone
+([docs/install.md](../docs/install.md), "The GPU driver"), and an image whose phone has none falls
+back to software rendering at boot. The default `true` (the `dev` flavour) keeps the files in the
+image, for the builder's own phone.
 Each script documents its variables in the comment at its top and prints that comment when
 called without arguments.
 

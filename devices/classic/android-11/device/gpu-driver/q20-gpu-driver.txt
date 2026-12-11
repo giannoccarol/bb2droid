@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# The files of the Adreno 225 user-space driver, for an image that does not carry them (fork).
+# A published image holds none of them: their source states no licence that allows passing them
+# on. The installer fetches them (installer/lib/gpudriver.py: the same pinned source and values
+# as the build's devices/classic/android/graphics), compresses each with gzip and has BB10 put
+# them into the firmware area next to BB10's own Wi-Fi and Bluetooth files. At every boot
+# "q20-boot.sh firmware-import" unpacks them into the tmpfs /mnt/vendor/q20-gpu and keeps them
+# only when every file here is there with this sha256 and size; the vendor image has a link
+# /vendor/<path> -> /mnt/vendor/q20-gpu/<file name> for each (gpu-driver/Android.mk).
+# installer/lib/profile.py (GPU_DRIVER) and proprietary-files-graphics.txt hold the same values;
+# host tests compare the three.
+#
+# Format: <slot of the firmware area> <sha256> <size> <path under /vendor>
+adreno-egl 67c2403531305cbcae9992c3ea7b347c33a4254c48c14c3b2d09631f75e4728d 153724 lib/egl/libEGL_adreno.so
+adreno-gles2 e517b3cfb189c504caf6d66f04ffe22808d7f756f302fc7c757dbb2d5ff707a0 1009168 lib/egl/libGLESv2_adreno.so
+adreno-gles1 ccf713b8608fbe82174102ab5354323cb3b34f13ca009551bbb8929c65bc282f 202132 lib/egl/libGLESv1_CM_adreno.so
+adreno-eglsub f5fafdd1d7ba712d321083accd90ded4e0889f59758a934a9e191ff0d7984873 38128 lib/egl/eglsubAndroid.so
+adreno-q3d 079a0360cfd1dbbdb7946acba008208befdc6d86311fd32c5daeb03b8fcb5cbc 558712 lib/egl/libq3dtools_adreno.so
+adreno-s3d eba2b41d2205fcb5a793eac20e7237dac0efab64e721bcae0897e95b308c740d 66756 lib/egl/libGLESv2S3D_adreno.so
+adreno-gsl 33c4dc4fe91785091df6ad5ba35aae923ddc5d79463facedcb54d42dbfe051bb 63060 lib/libgsl.so
+adreno-utils ee7ff1371b107ffb3031c566ee61e87e4a1feadc4949fae05bb2979c388d0461 5252 lib/libadreno_utils.so
+adreno-sc 7651483b696c22396f3886e1c10c61549c278017b3fd83046ba9f8a33b1e3847 1555644 lib/libsc-a2xx.so
+adreno-stl 977a9eb08e014b6c67f8f79778e81ff2a6705c8397ac6290faf21bc67739e119 243260 lib/libstlport.so

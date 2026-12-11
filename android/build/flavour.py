@@ -68,6 +68,10 @@ IMAGE_GOALS = {'systemimage': ('system.img',), 'vendorimage': ('vendor.img',), '
                'droidcore': ('system.img', 'vendor.img', 'ramdisk.img')}
 FILE_LISTS = {'system.img': 'installed-files.txt', 'vendor.img': 'installed-files-vendor.txt',
               'ramdisk.img': 'installed-files-ramdisk.txt'}
+# Fork: the build's list of the vendor image's files with the SHA-256 of each, for the record. tools/release/
+# assemble.py looks there for the files of the Adreno user-space driver, which a standard image must not carry
+# (the paths alone do not tell: such an image has links at them).
+FILE_HASHES = {'vendor.img': 'installed-files-vendor.json'}
 SHA256 = re.compile(r'[0-9a-f]{64}\Z')
 NAME = re.compile(r'[a-z][a-z0-9_]{0,31}\Z')
 COMMAND_LINE_WORD = re.compile(r'[A-Za-z0-9_.]+=[!-~]+\Z')
@@ -385,6 +389,17 @@ def apk_certificates(product_out, installed=None):
     return result
 
 
+def file_hashes(path):
+    """{path in the image: sha256} of an installed-files*.json ([{"Name", "SHA256", "Size"}, ...]); None when
+    the file is not such a list."""
+    try:
+        with open(path, encoding='utf-8') as source:
+            data = json.load(source)
+        return dict((str(entry['Name']), str(entry['SHA256'])) for entry in data if SHA256.match(str(entry['SHA256'])))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def installed_apks(images):
     """File names of the apps in the file lists of the images."""
     return set(os.path.basename(path) for entry in images.values() for path in (entry['files'] or [])
@@ -403,6 +418,9 @@ def record(definition, name, root, product_out, keys, lunch, targets, environ):
                 listed = os.path.join(product_out, FILE_LISTS[image])
                 images[image] = {'sha256': sha256, 'size': size,
                                  'files': file_list(listed) if os.path.isfile(listed) else None}
+                hashed = os.path.join(product_out, FILE_HASHES.get(image, ''))
+                if image in FILE_HASHES and os.path.isfile(hashed):
+                    images[image]['file_sha256'] = file_hashes(hashed)
     system = read_properties(os.path.join(product_out, 'system', 'build.prop'))
     vendor = read_properties(os.path.join(product_out, 'vendor', 'build.prop'))
     properties = dict((key, system[key]) for key in ('ro.build.type', 'ro.build.tags') if key in system)
@@ -441,6 +459,10 @@ def read_record(path):
         if not isinstance(entry, dict) or not SHA256.match(str(entry.get('sha256', ''))) \
                 or not isinstance(entry.get('size'), int):
             raise Refused('the build record %s has a malformed entry for %s' % (path, image))
+        hashes = entry.get('file_sha256')
+        if hashes is not None and not (isinstance(hashes, dict) and all(
+                isinstance(name, str) and isinstance(value, str) and SHA256.match(value) for name, value in hashes.items())):
+            raise Refused('the build record %s has malformed file hashes for %s' % (path, image))
     return data
 
 

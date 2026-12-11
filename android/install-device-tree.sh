@@ -272,7 +272,7 @@ else
     # BB2DROID_WITHOUT_GPU_DRIVER=1 (checked above). Remove an earlier copy so that the image
     # really is built without the driver.
     rm -rf "$GFX_BLOBS_DEST"
-    echo "GPU driver: left out on request (BB2DROID_WITHOUT_GPU_DRIVER=1). The image renders in software only; boot it with androidboot.q20.gfx=sw."
+    echo "GPU driver: left out on request (BB2DROID_WITHOUT_GPU_DRIVER=1). An Android 11 image then uses the GPU only when the installer put the driver into the phone's firmware area, and renders in software otherwise; boot a 12L image with androidboot.q20.gfx=sw."
 fi
 
 # Wi-Fi and Bluetooth firmware, only with Q20_FIRMWARE_IN_IMAGE=true. Same place as Q20_WIFI_BLOBS

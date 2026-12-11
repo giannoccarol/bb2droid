@@ -11,6 +11,7 @@ clock, on process numbers or on how fast the computer is. Log file names and the
 start of each log line come from the clock and are not compared.
 """
 import concurrent.futures
+import gzip
 import hashlib
 import itertools
 import os
@@ -187,6 +188,8 @@ def card_differences(root, folder, flavour='standard'):
 
 
 SLOTS = ('wifi-fw', 'wifi-cal', 'bt-patch', 'gpu-pm4p5')
+# Fork: the slots of the Adreno user-space driver, after BB10's own files
+GPU_SLOTS = tuple(slot for slot, _name, _path in fakephone.GPU_DRIVER)
 SLOT_PATHS = {'wifi-fw': 'lib/firmware/bcm/firmware_bcm4334.bin', 'wifi-cal': fakephone.CAL,
               'bt-patch': 'lib/firmware/bluetooth/BCM_BCM4334_R044_Nevada.hcd',
               'gpu-pm4p5': fakephone.GPU + 'pm4_microcode_a225_v2.fw'}
@@ -222,7 +225,7 @@ def read_area(root, where=('dev/emmc/sd0', MIB)):
         offset = start + (size + 4095) // 4096 * 4096
         assert area[start + size:offset] == bytes(offset - start - size), 'zeros up to the next file'
         slots.append(slot)
-    assert slots == [slot for slot in SLOTS if slot in files], 'files in slot order'
+    assert slots == [slot for slot in SLOTS + GPU_SLOTS if slot in files], 'files in slot order, the driver last'
     assert area[offset:] == bytes(len(area) - offset), 'zeros to the end of the area'
     return files
 
@@ -1180,6 +1183,275 @@ class RadioFiles(Case):
                                             for _variant, size, sha256 in profile.RADIO[slot]))
             checked += 1
         self.assertGreater(checked, 0, 'the device tree lists the files')
+
+
+class GpuDriver(Case):
+    """Fork: the Adreno user-space driver. No release carries its files; the installer fetches them from the
+    build's pinned source, checks them against its profile, and has the phone put them, compressed, into the
+    firmware area after BB10's own files. Removing bb2droid removes them with the area."""
+    numbers = itertools.count(1)
+
+    def source(self, change=None):
+        """A fake source of its own (a folder), as the value of profile.GPU_DRIVER_SOURCE."""
+        return fakephone.gpu_driver_source(os.path.join(W['work'], 'gpu-source-%d' % next(GpuDriver.numbers)), change)
+
+    def env(self, source=None):
+        return {'B2D_TEST_GPU_DRIVER': '1', 'B2D_TEST_GPU_SOURCE': source or self.source()}
+
+    NOWHERE = 'file:///no/such/source/%s/%s'
+
+    @staticmethod
+    def driver_of(area):
+        """{slot: bytes} of the driver in an area as read_area gives it: each slot unpacked."""
+        return dict((slot, gzip.decompress(data)) for slot, data in (area or {}).items() if slot in GPU_SLOTS)
+
+    def cache(self, phone):
+        return os.path.join(phone.config, 'cache', 'gpu-driver')
+
+    def test_fetched_checked_and_in_the_area(self):
+        phone = self.phone()
+        status, output = phone.install(env=self.env())
+        self.assertEqual(status, 0, output)
+        area = read_area(phone.root)
+        self.assertEqual(dict((slot, area[slot]) for slot in SLOTS), radio(*SLOTS), "BB10's files are where they were")
+        self.assertEqual(self.driver_of(area), fakephone.gpu_driver_files())
+        self.assertEqual(list(area), list(SLOTS + GPU_SLOTS), 'the driver after BB10\'s files, in the order of the profile')
+        self.assertIn('Fetching the GPU driver (10 files)', output)
+        self.assertIn('GPU: the Adreno driver (10 files) was fetched from github.com/AdrianDC/proprietary_vendor_sony',
+                      output)
+        self.assertIn("its source states no licence that allows passing it on", output)
+        log = [line.split(' ', 1)[1] for line in phone.logs()]
+        text = '\n'.join(log)
+        for slot in GPU_SLOTS:
+            self.assertIn('fw-file name=%s state=offered' % slot, text)
+            self.assertIn('fw-file name=%s state=ok' % slot, text)
+        # the files are at hand before the first change on the phone
+        steps = [line for line in log if line.startswith('step ') or line.startswith('lock ')]
+        self.assertEqual(steps[0], 'step name=gpu-drv result=done', steps[:3])
+        # kept on the computer, as fetched
+        files = fakephone.gpu_driver_files()
+        for slot, name, _path in fakephone.GPU_DRIVER:
+            with open(os.path.join(self.cache(phone), name), 'rb') as kept:
+                self.assertEqual(kept.read(), files[slot], name)
+        self.assertFalse(os.path.exists(phone.path(ADDON + '/stage')), 'the uploads on the phone are gone')
+        # again, with no source to fetch from: the cache serves, and nothing is to do
+        status, output = phone.install(env=self.env(self.NOWHERE))
+        self.assertEqual(status, 0, output)
+        self.assertIn('Nothing to do', output)
+        self.assertNotIn('Fetching', output)
+        self.assertEqual(self.driver_of(read_area(phone.root)), files)
+
+    def emmc_phone(self):
+        phone = self.phone()
+        os.remove(phone.path('dev/emmc/sd0'))
+        phone.knob('df-free-kb', '9000000\n')
+        return phone
+
+    def test_on_the_internal_storage(self):
+        phone = self.emmc_phone()
+        status, output = phone.install('--storage', 'emmc', stdin='', release='release-emmc', env=self.env())
+        self.assertEqual(status, 0, output)
+        area = read_area(phone.root, (EMMC_DIR + '/firmware.img', 0))
+        self.assertEqual(self.driver_of(area), fakephone.gpu_driver_files())
+        self.assertEqual(dict((slot, area[slot]) for slot in SLOTS), radio(*SLOTS))
+        self.assertIn('written into the file firmware.img', output)
+
+    def test_not_fetched_when_not_wanted(self):
+        # --without-gpu-driver: no source is asked, the area holds BB10's files only, and the run says what that means
+        phone = self.phone()
+        status, output = phone.install('--without-gpu-driver', env=self.env(self.NOWHERE))
+        self.assertEqual(status, 0, output)
+        self.assertEqual(read_area(phone.root), radio(*SLOTS))
+        self.assertIn('GPU: no driver was installed (--without-gpu-driver). Android renders in software', output)
+        self.assertFalse(os.path.exists(self.cache(phone)))
+        self.assertNotIn('gpu-drv', '\n'.join(phone.logs()))
+        # a later run without the option adds the driver to the same area
+        status, output = phone.install(env=self.env(), stdin=UPDATE)
+        self.assertEqual(status, 0, output)
+        self.assertEqual(self.driver_of(read_area(phone.root)), fakephone.gpu_driver_files())
+        self.assertIn('wifi-bt   done', output)
+        # the dev flavour, whose images usually carry the driver: nothing is fetched unless a folder is given
+        phone = self.phone()
+        status, output = phone.install('--flavour', 'dev', stdin='open to anyone with a cable\n' + ERASE,
+                                       env=self.env(self.NOWHERE))
+        self.assertEqual(status, 0, output)
+        self.assertEqual(read_area(phone.root), radio(*SLOTS))
+        self.assertNotIn('Adreno driver', output)
+        self.assertNotIn('no driver was installed', output)
+        self.assertNotIn('gpu-drv', output)
+        # the two options together are a usage error
+        status, output = phone.install('--without-gpu-driver', '--gpu-driver', W['work'], env=self.env())
+        self.assertEqual(status, 2, output)
+
+    def test_from_a_folder(self):
+        files = fakephone.gpu_driver_files()
+        for layout in ('names', 'source'):
+            folder = os.path.join(W['work'], 'gpu-folder-%d' % next(GpuDriver.numbers))
+            for slot, name, path in fakephone.GPU_DRIVER:
+                target = os.path.join(folder, name if layout == 'names' else path)
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                with open(target, 'wb') as out:
+                    out.write(files[slot])
+            phone = self.phone()
+            status, output = phone.install('--gpu-driver', folder, env=self.env(self.NOWHERE))
+            self.assertEqual(status, 0, (layout, output))
+            self.assertEqual(self.driver_of(read_area(phone.root)), files, layout)
+            self.assertIn('GPU: the Adreno driver (10 files) was taken from %s' % folder, output)
+            self.assertFalse(os.path.exists(self.cache(phone)), 'a folder given is not copied into the cache')
+        # the dev flavour takes a folder too
+        phone = self.phone()
+        status, output = phone.install('--flavour', 'dev', '--gpu-driver', folder,
+                                       stdin='open to anyone with a cable\n' + ERASE, env=self.env(self.NOWHERE))
+        self.assertEqual(status, 0, output)
+        self.assertEqual(self.driver_of(read_area(phone.root)), files)
+        # a folder with a file that is not the expected one, or without one: refused, the phone untouched
+        with open(os.path.join(folder, fakephone.GPU_DRIVER[3][2]), 'r+b') as out:
+            out.write(b'x')
+        phone = self.phone()
+        before = phone.state()
+        self.assertRefused(phone.install('--gpu-driver', folder, env=self.env(self.NOWHERE)),
+                           'has no eglsubAndroid.so with the expected size and SHA-256')
+        self.assertSame(before, phone.state(), 'a refused run changes nothing on the phone')
+
+    def test_refused_before_the_phone_is_changed(self):
+        def changed(files):
+            files['adreno-sc'] = files['adreno-sc'][:-1] + b'!'
+
+        def shorter(files):
+            files['adreno-gsl'] = files['adreno-gsl'][:-10]
+
+        def gone(files):
+            del files['adreno-stl']
+        cases = (('no source', self.NOWHERE, 'libEGL_adreno.so could not be fetched'),
+                 ('a changed file', self.source(changed), 'libsc-a2xx.so fetched from'),
+                 ('a shorter file', self.source(shorter), 'libgsl.so fetched from'),
+                 ('a missing file', self.source(gone), 'libstlport.so could not be fetched'))
+        for name, source, text in cases:
+            with self.subTest(name):
+                phone = self.phone()
+                before = phone.state()
+                result = phone.install(env=self.env(source))
+                self.assertRefused(result, text)
+                for advice in ('Nothing was changed on the phone', '--gpu-driver FOLDER', '--without-gpu-driver'):
+                    self.assertIn(advice, result[1])
+                self.assertSame(before, phone.state(), 'a refused run changes nothing on the phone')
+                self.assertFalse(any(call.startswith('sh -s lock') or call.startswith('sh -s stage')
+                                     for call in phone.calls()), 'no step that changes the phone began')
+                kept = os.listdir(self.cache(phone)) if os.path.isdir(self.cache(phone)) else []
+                self.assertFalse([entry for entry in kept if entry.endswith('.part')], kept)
+                with open(os.path.join(phone.config, 'logs', sorted(os.listdir(os.path.join(phone.config, 'logs')))[-1])) as log:
+                    self.assertIn('end result=refused why=gpu-driver', log.read())
+        # a file that differs is not kept: the cache holds only files that match
+        files = fakephone.gpu_driver_files()
+        phone = self.phone()
+        phone.install(env=self.env(self.source(changed)))
+        for entry in os.listdir(self.cache(phone)):
+            slot = next(slot for slot, name, _path in fakephone.GPU_DRIVER if name == entry)
+            with open(os.path.join(self.cache(phone), entry), 'rb') as kept:
+                self.assertEqual(kept.read(), files[slot], entry)
+        self.assertNotIn('libsc-a2xx.so', os.listdir(self.cache(phone)))
+
+    def test_dry_run_fetches_nothing(self):
+        phone = self.phone()
+        before = phone.state()
+        status, output = phone.install('--dry-run', env=self.env())
+        self.assertEqual(status, 0, output)
+        self.assertIn('gpu-drv   would be done (dry run)', output)
+        self.assertFalse(os.path.exists(self.cache(phone)), 'a dry run fetches nothing')
+        self.assertSame(before, phone.state(), 'a dry run changes nothing')
+        # on an installed phone whose area has no driver, a dry run says the firmware step would act
+        phone = self.phone('installed')
+        status, output = phone.install('--dry-run', env=self.env())
+        self.assertEqual(status, 0, output)
+        self.assertIn('gpu-drv   would be done (dry run)', output)
+        self.assertIn('wifi-bt   would be done (dry run)', output)
+
+    def test_uninstall_removes_the_driver(self):
+        phone = self.phone()
+        status, output = phone.install(env=self.env())
+        self.assertEqual(status, 0, output)
+        self.assertEqual(self.driver_of(read_area(phone.root)), fakephone.gpu_driver_files())
+        status, output = phone.run('uninstall')
+        self.assertEqual(status, 0, output)
+        self.assertIsNone(read_area(phone.root), 'the firmware area is cleared')
+        with open(phone.path('dev/emmc/sd0'), 'rb') as card:
+            card.seek(MIB)
+            self.assertEqual(card.read(3 * MIB), bytes(3 * MIB), 'nothing of the driver is left on the card')
+        self.assertNotIn('firmware', phone.read(ADDON + '/manifest').decode() if os.path.exists(phone.path(ADDON + '/manifest')) else '')
+        # the internal storage: the file that held it is gone
+        phone = self.emmc_phone()
+        status, output = phone.install('--storage', 'emmc', stdin='', release='release-emmc', env=self.env())
+        self.assertEqual(status, 0, output)
+        status, output = phone.run('uninstall')
+        self.assertEqual(status, 0, output)
+        self.assertFalse(os.path.exists(phone.path(EMMC_DIR + '/firmware.img')))
+
+    def test_an_upload_that_is_not_the_file_stops_the_step(self):
+        """The phone composes the area only from uploads that match the values the installer gave."""
+        phone = self.phone('installed')
+        slot = 'adreno-gsl'
+        good = gzip.compress(fakephone.gpu_driver_files()[slot], 9, mtime=0)
+        pin = '%s=%s:%d' % (slot, hashlib.sha256(good).hexdigest(), len(good))
+        script = Sources('text').text('phone/common.sh') + Sources('text').text('phone/firmware.sh')
+
+        def compose(upload):
+            stage = phone.path(ADDON + '/stage')
+            shutil.rmtree(stage, ignore_errors=True)
+            os.makedirs(stage, mode=0o700)
+            if upload is not None:
+                with open(os.path.join(stage, 'gpu.' + slot), 'wb') as out:
+                    out.write(upload)
+            done = subprocess.run([sys.executable, os.path.join(HERE, 'fake-phone', 'ssh'), 'sh -s compose ' + pin],
+                                  input=script.encode(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  env=dict(os.environ, B2D_FAKE_ROOT=phone.root, B2D_FAKE_SH=SHELL))
+            return done.stdout.decode('utf-8', 'replace'), os.path.exists(os.path.join(stage, 'firmware.area'))
+        output, image = compose(good)
+        self.assertIn('B2D fw-file name=%s state=ok' % slot, output)
+        self.assertIn('B2D fw-compose result=ok', output)
+        self.assertTrue(image)
+        for name, upload in (('differs', good[:-1] + bytes([good[-1] ^ 1])), ('missing', None)):
+            output, image = compose(upload)
+            self.assertIn('B2D fw-file name=%s state=%s' % (slot, name), output, name)
+            self.assertIn('B2D fw-compose result=fail why=staged-differs', output, name)
+            self.assertFalse(image, 'no image is made: ' + name)
+
+    def test_the_lists_agree(self):
+        """One set of files and values: the installer's profile, the list Android checks the files against at
+        boot (the device tree), the build's own list, and the build's pinned source."""
+        tree = os.path.join(INSTALLER, '..', 'devices', 'classic')
+        with open(os.path.join(tree, 'android-11', 'device', 'gpu-driver', 'q20-gpu-driver.txt'), encoding='utf-8') as source:
+            listed = [line.split() for line in source if line.strip() and not line.startswith('#')]
+        self.assertEqual([(slot, sha256, int(size), path) for slot, sha256, size, path in listed],
+                         [(slot, sha256, size, path[len('vendor/'):]) for slot, _name, size, sha256, _commit, path
+                          in profile.GPU_DRIVER])
+        for slot, name, _size, _sha256, _commit, path in profile.GPU_DRIVER:
+            self.assertEqual(name, os.path.basename(path), slot)
+        with open(os.path.join(tree, 'android', 'graphics', 'proprietary-files-graphics.txt'), encoding='utf-8') as source:
+            built = dict(line.strip().split('|') for line in source if '|' in line and not line.startswith('#'))
+        for slot, _name, _size, sha256, _commit, path in profile.GPU_DRIVER:
+            self.assertEqual(built.get(path), sha256, slot)
+        # the source and its commits are those of fetch-blobs.sh; eglsubAndroid.so and libstlport.so come from
+        # the later one, where the first is published with the build's own change already made
+        with open(os.path.join(tree, 'android', 'graphics', 'fetch-blobs.sh'), encoding='utf-8') as source:
+            fetch = source.read()
+        self.assertEqual(profile.GPU_DRIVER_SOURCE,
+                         '%s/%s/%%s/blue-common/proprietary/%%s' % (re.search(r'(?m)^RAW=(\S+)$', fetch).group(1),
+                                                                   re.search(r'(?m)^SONY=(\S+)$', fetch).group(1)))
+        original, later = (re.search(r'(?m)^%s=([0-9a-f]{40})$' % name, fetch).group(1) for name in ('C_ORIG', 'C_18'))
+        for slot, name, _size, _sha256, commit, path in profile.GPU_DRIVER:
+            want = later if name in ('eglsubAndroid.so', 'libstlport.so') else original
+            self.assertEqual(commit, want, slot)
+            if name != 'eglsubAndroid.so':
+                self.assertIn('\n$%s %s\n' % ('C_18' if commit == later else 'C_ORIG', path), fetch, slot)
+        self.assertIn('"$RAW/$SONY/$C_18/blue-common/proprietary/vendor/lib/egl/eglsubAndroid.so"', fetch)
+        # the slots: the phone-side script, the log grammar and the fake phone name the same ones in the same order
+        slots = tuple(entry[0] for entry in profile.GPU_DRIVER)
+        self.assertIn('\nGPU_SLOTS="%s"\n' % ' '.join(slots), Sources('text').text('phone/firmware.sh'))
+        self.assertEqual(slots, GPU_SLOTS)
+        for slot in slots:
+            self.assertTrue(b2dlog.valid('fw-file', {'name': slot, 'state': 'offered'}), slot)
+        # the area holds them next to BB10's files: compressed as they are, within its 3 MiB with room to spare
+        self.assertLess(sum(entry[2] for entry in profile.GPU_DRIVER), 4 * MIB)
 
 
 class PhoneLock(Case):

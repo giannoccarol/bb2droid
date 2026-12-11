@@ -24,6 +24,17 @@
 #	           into the kernel). BB10's other microcode files in that folder are not taken
 # The slots are in the order of the area; a new slot goes at the end, so that the files before it keep their offsets.
 #
+# Fork, the Adreno user-space driver: ten more slots after those four (GPU_SLOTS below). These files are not
+# BB10's: no release image carries them, the installer fetches them on the computer, checks them against its
+# profile, compresses each with gzip and uploads it into the stage folder as gpu.<slot> before "compose". The values
+# given for such a slot are those of the compressed file, and only one may be given. A slot without a value is left
+# out of the area (a run without the driver); Android then renders in software. Android unpacks each file and
+# checks it against its own list (q20-boot.sh firmware-import), as it does with the others.
+#	check      fw-file name=<slot> state=offered for a slot with a value: nothing is looked at (the file is
+#	           uploaded only for compose); the header counts it, so that it is the header compose will write
+#	compose    the uploaded file must be there and match (state=ok); otherwise the step fails with staged-differs
+#	           and writes no image
+#
 # Operations
 #	check      read-only. For each slot: fw-file name=<slot> state=ok|missing|differs|unknown
 #	           then: fw-check result=ok header=<sha256> area=<sha256>|unknown
@@ -48,13 +59,19 @@
 FWD=/lib/firmware
 GFX=/usr/lib/graphics/msm8960
 SLOTS="wifi-fw wifi-cal bt-patch gpu-pm4p5"
+GPU_SLOTS="adreno-egl adreno-gles2 adreno-gles1 adreno-eglsub adreno-q3d adreno-s3d adreno-gsl adreno-utils adreno-sc adreno-stl"
 HEAD_BYTES=4096
 FW_PINS=
 
 # the arguments: <slot>=<sha256>:<size> ...
 fw_pins() {
 	for fp_a in "$@"; do
-		case ${fp_a%%=*} in wifi-fw | wifi-cal | bt-patch | gpu-pm4p5) ;; *) fail usage ;; esac
+		case ${fp_a%%=*} in
+		wifi-fw | wifi-cal | bt-patch | gpu-pm4p5) ;;
+		*)	is_gpu_slot "${fp_a%%=*}" || fail usage
+			# one value per driver slot: its uploaded file
+			case $FW_PINS in *" ${fp_a%%=*}="*) fail usage ;; esac ;;
+		esac
 		fp_v=${fp_a#*=}
 		is_hex64 "${fp_v%%:*}" && is_uint "${fp_v#*:}" || fail usage
 		FW_PINS="$FW_PINS $fp_a "
@@ -63,6 +80,15 @@ fw_pins() {
 }
 # fw_pinned <slot> <sha256>:<size>: does it match one of the slot's values
 fw_pinned() { case $FW_PINS in *" $1=$2 "*) return 0 ;; esac; return 1; }
+# is it a slot of the GPU driver
+is_gpu_slot() { case " $GPU_SLOTS " in *" $1 "*) return 0 ;; esac; return 1; }
+# fw_given <slot>: the <sha256>:<size> given for a driver slot, in FS_KEY; fails when none was given
+fw_given() {
+	FS_KEY=
+	case $FW_PINS in *" $1="*) ;; *) return 1 ;; esac
+	fg_r=${FW_PINS#*" $1="}
+	FS_KEY=${fg_r%% *}
+}
 
 # The name of the calibration file BB10 uses: the one file in /lib/firmware/bcm/ named bcm_cfg_bcm4334_<variant>.ini
 # that BB10's links in /var/wlan/ point to. Nothing when there is no such link, or links to two different files.
@@ -129,6 +155,23 @@ if [ "$fw_op" = compose ]; then
 	rm -f "$FA_IMG" "$STG/fw.head"
 fi
 fw_in=
+fw_gpu=
+for fw_s in $GPU_SLOTS; do
+	# the driver's files come from the installer, not from BB10: only the slots it gave values for
+	fw_given "$fw_s" || continue
+	if [ "$fw_op" = check ]; then
+		rec "fw-file name=$fw_s state=offered"
+		fw_gpu="$fw_gpu $fw_s=$FS_KEY"
+		continue
+	fi
+	fw_c=$STG/fw.$fw_s
+	rm -f "$fw_c"
+	[ -f "$STG/gpu.$fw_s" ] && [ ! -h "$STG/gpu.$fw_s" ] && cp "$STG/gpu.$fw_s" "$fw_c" 2> /dev/null
+	fw_check "$fw_s" "$STG/gpu.$fw_s" "$fw_c"
+	rec "fw-file name=$fw_s state=$FS_STATE"
+	[ "$FS_STATE" = ok ] || fail staged-differs
+	fw_gpu="$fw_gpu $fw_s=$FS_KEY"
+done
 for fw_s in $SLOTS; do
 	fw_f=$(fw_source "$fw_s")
 	fw_c=$fw_f
@@ -142,6 +185,8 @@ for fw_s in $SLOTS; do
 	rec "fw-file name=$fw_s state=$FS_STATE"
 	if [ "$FS_STATE" = ok ]; then fw_in="$fw_in $fw_s=$FS_KEY"; elif [ "$fw_op" = compose ]; then rm -f "$fw_c"; fi
 done
+# the driver's slots come after BB10's
+fw_in="$fw_in$fw_gpu"
 # shellcheck disable=SC2086
 fw_h=$(fw_head $fw_in | sha_in)
 is_hex64 "$fw_h" || fail unreadable
@@ -172,7 +217,7 @@ fw_zeros $((FA_MIB * 1048576 - fw_z)) >> "$FA_IMG" || fail write
 chmod 600 "$FA_IMG"
 fw_a=$(sha_of "$FA_IMG")
 is_hex64 "$fw_a" || fail unreadable
-rm -f "$STG"/fw.*
+rm -f "$STG"/fw.* "$STG"/gpu.*
 rec "fw-compose result=ok header=$fw_h area=$fw_a"
 exit 0
 }

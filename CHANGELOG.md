@@ -13,6 +13,28 @@ are in UTC.
 
 ### Added
 
+- Fork: the Adreno user-space driver is out of the images that are published, and the installer
+  brings it. Its ten files come from a repository that states no licence for them, so a `standard`
+  image is now built without them (`Q20_GPU_DRIVER_IN_IMAGE=false`, fixed for the flavour;
+  `assemble.py` refuses a `standard` vendor image that holds one, told by the SHA-256 values of
+  the image's files in the build record). Not run on a phone yet in either state.
+  - The installer (`lib/gpudriver.py`) fetches the files for the `standard` flavour from the
+    source and commits the build uses, takes each only with the size and SHA-256 of
+    `lib/profile.py`, keeps them in `cache/gpu-driver/`, and has BB10 write them, compressed, into
+    the firmware area after its own Wi-Fi and Bluetooth files (3 MiB as before; the driver takes
+    1.9 MB of the 2.6 MB that were free). `--gpu-driver FOLDER` takes them from a folder,
+    `--without-gpu-driver` takes none. A file that cannot be had refuses the run before the phone
+    is changed; a dry run fetches nothing; `uninstall` clears the area and the driver with it.
+  - Android 11 tree: the vendor image has a link at each file's path into a tmpfs;
+    `q20-boot.sh firmware-import` unpacks the files there at boot and keeps them only when all ten
+    match `/vendor/etc/q20-gpu-driver.txt`. Without a complete driver
+    `androidboot.q20.gfx=adreno` falls back to `sw` (SwiftShader) with the software path's
+    settings, and the kernel log says so. init's graphics actions moved from early-init, init and
+    post-fs to late-fs and act on `vendor.q20.gfx`, the path in use.
+  - One set of values in three places, compared by host tests: `installer/lib/profile.py`, the
+    device tree's `gpu-driver/q20-gpu-driver.txt`, and the build's
+    `proprietary-files-graphics.txt`. `docs/install.md` ("The GPU driver") says what is fetched
+    and from where; `THIRD-PARTY-NOTICES.md` (D1) says where the files end up.
 - Fork: upstream's `tools/modem-sim` (BB10's SIM and network status with identifiers masked, a
   read-only list of the modem's QMUX channels, a status client that writes only when approved),
   with its host test in CI. Developer tools for the telephony plan in

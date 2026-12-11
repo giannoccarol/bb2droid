@@ -669,8 +669,21 @@ there, not because the LineageOS build does. None of them is committed to this r
 - **Modified by bb2droid:** **yes, one file.** The build overwrites one 21-byte string in
   `eglsubAndroid.so` (`EGL_KHR_gl_colorspace` becomes `DIS_ABL_ED_colorspace`,
   `patch-blobs.sh`), so the file in an image is not the file its vendor shipped. The other
-  nine are unmodified.
-- **Where it ends up:** fetched at build time; inside the vendor image of a release.
+  nine are unmodified. The installer does not modify anything: it takes `eglsubAndroid.so` from
+  the third commit above, where the vendor repository itself publishes it with that string
+  changed (the same bytes).
+- **Where it ends up (fork):** in no image the project publishes, and in no release folder or
+  zip. A `standard` image is built without the files (`Q20_GPU_DRIVER_IN_IMAGE=false`, fixed for
+  that flavour; `tools/release/assemble.py` refuses a `standard` vendor image that holds one of
+  them). The installer fetches the ten files on the user's computer, from the repository and
+  commits above, checks each against the SHA-256 values of `installer/lib/profile.py` (the
+  build's values), keeps them in its cache folder, and has BB10 write them, compressed with
+  gzip, into the firmware area of the card or of the internal storage; Android unpacks them
+  into memory at every boot. `installer/bb2droid uninstall` clears that area. With
+  `--without-gpu-driver` nothing is fetched and Android renders in software. A `dev` image
+  built with the default `Q20_GPU_DRIVER_IN_IMAGE=true` carries the files, fetched at build
+  time; such an image is for the builder's own phone and is not for publication
+  (`release-info.txt` says so).
 
 These files remain the property of their vendors. bb2droid grants no right to them.
 

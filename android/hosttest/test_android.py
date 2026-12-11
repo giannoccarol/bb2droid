@@ -160,7 +160,8 @@ class Definition(unittest.TestCase):
         standard, dev = data['flavours']['standard'], data['flavours']['dev']
         self.assertEqual((standard['ramdisk'], standard['signing'], standard['build_record']), ('plain', 'own-keys', 'required'))
         self.assertTrue(standard['release_kernel'])
-        self.assertEqual(standard['fixed_switches'], {'Q20_CAMERA_HAL': 'torch', 'Q20_FIRMWARE_IN_IMAGE': 'false'})
+        self.assertEqual(standard['fixed_switches'], {'Q20_CAMERA_HAL': 'torch', 'Q20_FIRMWARE_IN_IMAGE': 'false',
+                                                      'Q20_GPU_DRIVER_IN_IMAGE': 'false'})
         self.assertEqual((dev['ramdisk'], dev['signing']), ('debug', 'any'))
         # Item 11 of the minimum bar: the kernel pets the three watchdogs itself and for ever. q20_wdt_max=0 is
         # required, not forbidden: the word is a maximum uptime.
@@ -208,11 +209,15 @@ class Definition(unittest.TestCase):
 
     def test_switches(self):
         data = flavour.load()
-        fixed = {'Q20_CAMERA_HAL': 'torch', 'Q20_FIRMWARE_IN_IMAGE': 'false'}
+        fixed = {'Q20_CAMERA_HAL': 'torch', 'Q20_FIRMWARE_IN_IMAGE': 'false', 'Q20_GPU_DRIVER_IN_IMAGE': 'false'}
         self.assertEqual(flavour.switches(data, 'standard', {}), fixed)
         self.assertEqual(flavour.switches(data, 'standard', {'Q20_FIRMWARE_IN_IMAGE': 'false'}), fixed)
         with self.assertRaises(flavour.Refused):
             flavour.switches(data, 'standard', {'Q20_FIRMWARE_IN_IMAGE': 'true'})
+        # Fork: a standard image carries no file of the Adreno user-space driver (the installer fetches them).
+        with self.assertRaises(flavour.Refused):
+            flavour.switches(data, 'standard', {'Q20_GPU_DRIVER_IN_IMAGE': 'true'})
+        self.assertEqual(flavour.switches(data, 'dev', {'Q20_GPU_DRIVER_IN_IMAGE': 'true'}), {})
         # The standard flavour has the torch HAL (the release kernel has the torch, kernel patch 0150): no HAL and the
         # donor's are refused.
         for hal in ('none', 'donor'):
@@ -224,7 +229,8 @@ class Definition(unittest.TestCase):
 
     def test_command_line(self):
         status, output = run([FLAVOUR_PY, 'switches', 'standard'], {'Q20_FIRMWARE_IN_IMAGE': 'false'})
-        self.assertEqual((status, output), (0, 'Q20_CAMERA_HAL=torch\nQ20_FIRMWARE_IN_IMAGE=false\n'))
+        self.assertEqual((status, output), (0, 'Q20_CAMERA_HAL=torch\nQ20_FIRMWARE_IN_IMAGE=false\n'
+                                               'Q20_GPU_DRIVER_IN_IMAGE=false\n'))
         status, output = run([FLAVOUR_PY, 'switches', 'standard'], {'Q20_FIRMWARE_IN_IMAGE': 'true'})
         self.assertEqual(status, 3, output)
         self.assertIn('Q20_FIRMWARE_IN_IMAGE', output)
@@ -792,6 +798,21 @@ SLOT_NAMES = {'wifi-fw': ('bcmdhd_sta.bin', 'bcmdhd_apsta.bin'), 'wifi-cal': ('n
 IMAGE_COPY = {'wifi-fw': 'etc/wifi/bcmdhd_sta.bin', 'wifi-cal': 'etc/wifi/nvram_net.txt',
               'bt-patch': 'firmware/BCM4334B0.hcd', 'gpu-pm4p5': 'firmware/a225p5_pm4.fw'}
 TMPFS = '/mnt/vendor/q20-firmware'
+# Fork: the Adreno user-space driver of an image that does not carry it (Android 11 tree).
+GPU_TMPFS = '/mnt/vendor/q20-gpu'
+GPU_LIST = os.path.join(ROOT, 'devices', 'classic', 'android-11', 'device', 'gpu-driver', 'q20-gpu-driver.txt')
+
+
+def gpu_list():
+    """[(slot, sha256, size, path under /vendor)] of the device tree's list."""
+    with open(GPU_LIST, encoding='utf-8') as source:
+        rows = [line.split() for line in source if line.strip() and not line.startswith('#')]
+    return [(slot, value, int(size), path) for slot, value, size, path in rows]
+
+
+def gpu_stand_in(slot):
+    """Made-up bytes in place of a driver file (they compress, as the real ones do)."""
+    return (noise('gpu driver ' + slot, 700) + bytes(900)) * (3 + len(slot) % 4)
 
 
 def sha256(data):
@@ -804,14 +825,14 @@ def stand_in(slot, variant=''):
                  {'wifi-fw': 40000, 'wifi-cal': 1831, 'bt-patch': 5529, 'gpu-pm4p5': 9220}[slot])
 
 
-def firmware_area(files, lines=None, first='bb2droid-firmware-area 1'):
-    """MiB 1-3 of a card as installer/phone/firmware.sh composes them: a text header, each file at a 4 KiB boundary."""
+def firmware_area(files, lines=None, first='bb2droid-firmware-area 1', more=()):
+    """MiB 1-3 of a card as installer/phone/firmware.sh composes them: a text header, each file at a 4 KiB boundary.
+    more: (slot, bytes) of further slots after the four (the compressed files of the GPU driver)."""
     body, header, at = bytearray(3 << 20), [], 4096
-    for slot in SLOTS:
-        if slot in files:
-            body[at:at + len(files[slot])] = files[slot]
-            header.append('%s %d %d %s' % (slot, at, len(files[slot]), sha256(files[slot])))
-            at += -(-len(files[slot]) // 4096) * 4096
+    for slot, data in [(slot, files[slot]) for slot in SLOTS if slot in files] + list(more):
+        body[at:at + len(data)] = data
+        header.append('%s %d %d %s' % (slot, at, len(data), sha256(data)))
+        at += -(-len(data) // 4096) * 4096
     text = '\n'.join([first] + (header if lines is None else lines) + ['end']) + '\n'
     body[:len(text)] = text.encode()
     return bytes(body)
@@ -835,12 +856,15 @@ class FirmwareImport(unittest.TestCase):
     """q20-boot.sh firmware-import: what lands in the tmpfs, the properties, the driver paths."""
     SCRIPT = BOOT_SH
     NO_AREA = 'no firmware area on the card'
+    GPU = False                 # does this copy of the script also import the GPU driver (the Android 11 one does)
 
     def devices(self, root):
         """Where the firmware area is read from: MiB 1 to 3 of the card."""
         return {'/dev/block/mmcblk0': root + '/card.img'}, bytes(1 << 20)
 
-    def phone(self, card=None, image=None, pins=None, tmpfs=True):
+    def phone(self, card=None, image=None, pins=None, tmpfs=True, gpu_pins=None, gfx='sw'):
+        """gpu_pins: the text of /vendor/etc/q20-gpu-driver.txt (None: the image has no such list). gfx: what
+        getprop vendor.q20.gfx answers, the graphics path the command line asked for."""
         root = scratch('fw-%s-%d' % (self.id().rsplit('.', 1)[-1], len(os.listdir(W['work']))))
         devices, before = self.devices(root)
         if card is not None:
@@ -856,12 +880,19 @@ class FirmwareImport(unittest.TestCase):
         for name, value in (('firmware_path', '/vendor/etc/wifi/bcmdhd_sta.bin'), ('nvram_path', '/vendor/etc/wifi/nvram_net.txt')):
             write(os.path.join(root, 'sys', name), value + '\n')
         tool(os.path.join(root, 'bin'), 'setprop', 'echo "$1=$2" >> %s/props\n' % root)
+        tool(os.path.join(root, 'bin'), 'getprop', '[ "$1" = vendor.q20.gfx ] && cat %s/gfx\n' % root)
+        write(os.path.join(root, 'gfx'), gfx + '\n')
+        os.makedirs(os.path.join(root, 'gputmpfs'))
+        if gpu_pins is not None:
+            write(os.path.join(root, 'vendor', 'etc', 'q20-gpu-driver.txt'), '# pins\n' + gpu_pins)
         if not shutil.which('sha256sum'):
             tool(os.path.join(root, 'bin'), 'sha256sum', 'shasum -a 256 "$@"\n')
         local_copy(self.SCRIPT, root, dict(devices, **{
             # each write to /dev/kmsg is a record of its own; to a file it has to append
             '> /dev/kmsg': '>> ' + root + '/kmsg',
             '/vendor/etc/q20-firmware.txt': root + '/vendor/etc/q20-firmware.txt', TMPFS: root + '/tmpfs',
+            '/vendor/etc/q20-gpu-driver.txt': root + '/vendor/etc/q20-gpu-driver.txt', GPU_TMPFS: root + '/gputmpfs',
+            '/vendor/lib/egl/libEGL_adreno.so': root + '/vendor/lib/egl/libEGL_adreno.so',
             '/vendor/etc/wifi/': root + '/vendor/etc/wifi/', '/vendor/firmware/': root + '/vendor/firmware/',
             '/sys/module/bcmdhd/parameters': root + '/sys'}), os.path.join(root, 'q20-boot.sh'))
         return root
@@ -885,12 +916,15 @@ class FirmwareImport(unittest.TestCase):
                     placed[name] = (source.read(), os.stat(os.path.join(root, 'tmpfs', name)).st_mode & 0o777)
         return done.returncode, done.stdout.decode('utf-8', 'replace'), props, kmsg, placed
 
-    def expect(self, root, states, files=None):
+    def expect(self, root, states, files=None, gpu='absent', gpu_files=None, fallback=False):
         """Every shell: exit 0, the property and kernel line of each slot, exactly the files of the slots that are
-        ok (read-only, the given bytes), the driver paths pointing into the tmpfs."""
+        ok (read-only, the given bytes), the driver paths pointing into the tmpfs. For a script that imports the
+        GPU driver: its state, exactly gpu_files ({name: bytes}) in its tmpfs, and whether the graphics path fell
+        back to sw."""
         for shell in SHELLS:
-            for name in os.listdir(os.path.join(root, 'tmpfs')):
-                os.remove(os.path.join(root, 'tmpfs', name))
+            for folder in ('tmpfs', 'gputmpfs'):
+                for name in os.listdir(os.path.join(root, folder)):
+                    os.remove(os.path.join(root, folder, name))
             status, output, props, kmsg, placed = self.run_import(root, shell)
             where = '%s: %s' % (shell, output)
             self.assertEqual(status, 0, where)
@@ -902,6 +936,19 @@ class FirmwareImport(unittest.TestCase):
                 if state == 'ok':
                     for name in SLOT_NAMES[slot]:
                         want_files[name] = ((files or {}).get(slot, stand_in(slot)), 0o444)
+            if self.GPU:
+                want_props['vendor.q20.gpu.driver'] = gpu
+                self.assertIn('q20-firmware: gpu driver %s\n' % gpu, kmsg, where)
+                if fallback:
+                    want_props.update({'vendor.q20.gfx': 'sw', 'vendor.q20.gfx.fallback': '1'})
+                    self.assertIn('GPU driver %s: graphics fall back to sw' % gpu, kmsg, where)
+                else:
+                    self.assertNotIn('fall back', kmsg, where)
+                found = {}
+                for name in os.listdir(os.path.join(root, 'gputmpfs')):
+                    with open(os.path.join(root, 'gputmpfs', name), 'rb') as source:
+                        found[name] = (source.read(), os.stat(os.path.join(root, 'gputmpfs', name)).st_mode & 0o777)
+                self.assertEqual(found, dict((name, (data, 0o644)) for name, data in (gpu_files or {}).items()), where)
             self.assertEqual(props, want_props, where)
             self.assertEqual(placed, want_files, where)
             for name, value in (('firmware_path', 'bcmdhd_sta.bin'), ('nvram_path', 'nvram_net.txt')):
@@ -1039,6 +1086,7 @@ class FirmwareImportEmmc(FirmwareImport):
     on dm-2). Every case of FirmwareImport runs again this way."""
     SCRIPT = BOOT_SH_11
     NO_AREA = 'no firmware area in the eMMC file (dm-3)'
+    GPU = True
 
     def devices(self, root):
         fstab = write(os.path.join(root, 'fstab.classic'), '/dev/block/dm-0 /system ext4 ro wait,first_stage_mount\n'
@@ -1046,6 +1094,179 @@ class FirmwareImportEmmc(FirmwareImport):
         return {'/dev/block/dm-3': root + '/card.img', '/vendor/etc/fstab.classic': fstab,
                 # never read on this path: an unchanged path would name the computer's own device
                 '/dev/block/mmcblk0': root + '/not-the-card'}, b''
+
+    # ---- the Adreno user-space driver of an image that does not carry it
+    def driver(self):
+        """Stand-ins for the driver's files, with the slots and names of the device tree's list:
+        (pins text, [(slot, compressed bytes)], {file name: bytes})."""
+        files = [(slot, path, gpu_stand_in(slot)) for slot, _sha256, _size, path in gpu_list()]
+        pins = ''.join('%s %s %d %s\n' % (slot, sha256(data), len(data), path) for slot, path, data in files)
+        packed = [(slot, gzip.compress(data, 9, mtime=0)) for slot, _path, data in files]
+        return pins, packed, dict((os.path.basename(path), data) for _slot, path, data in files)
+
+    def test_gpu_driver_from_the_area(self):
+        pins, packed, files = self.driver()
+        area = firmware_area(self.all_files(), more=packed)
+        for gfx in ('adreno', 'sw'):
+            self.expect(self.phone(area, gpu_pins=pins, gfx=gfx), ('ok', 'ok', 'ok', 'ok'), gpu='ok', gpu_files=files)
+        # The driver alone, with none of BB10's files before it.
+        self.expect(self.phone(firmware_area({}, more=packed), gpu_pins=pins, gfx='adreno'),
+                    ('absent', 'absent', 'absent', 'absent'), gpu='ok', gpu_files=files)
+
+    def test_gpu_driver_absent_falls_back_to_sw(self):
+        pins, _packed, _files = self.driver()
+        area = firmware_area(self.all_files())
+        # adreno asked, no driver in the area: sw, and the kernel log says why
+        self.expect(self.phone(area, gpu_pins=pins, gfx='adreno'), ('ok', 'ok', 'ok', 'ok'), gpu='absent', fallback=True)
+        # no area at all
+        self.expect(self.phone(None, gpu_pins=pins, gfx='adreno'), ('absent', 'absent', 'absent', 'absent'),
+                    gpu='absent', fallback=True)
+        # an image without the list (the 12L one, or an older build) and adreno asked
+        self.expect(self.phone(area, gfx='adreno'), ('ok', 'ok', 'ok', 'ok'), gpu='absent', fallback=True)
+        # sw or sw-ion asked: nothing to fall back from
+        for gfx in ('sw', 'sw-ion'):
+            self.expect(self.phone(area, gpu_pins=pins, gfx=gfx), ('ok', 'ok', 'ok', 'ok'), gpu='absent')
+
+    def test_gpu_driver_incomplete_is_not_kept(self):
+        pins, packed, _files = self.driver()
+        changed = gzip.compress(gpu_stand_in(packed[2][0])[:-1] + b'\x01', 9, mtime=0)
+        cases = {
+            'one file missing': packed[:3] + packed[4:],
+            'only the first': packed[:1],
+            'one file with another content': packed[:2] + [(packed[2][0], changed)] + packed[3:],
+            'one file that is not gzip': packed[:5] + [(packed[5][0], noise('not gzip', 5000))] + packed[6:],
+            'one file cut short': packed[:1] + [(packed[1][0], packed[1][1][:len(packed[1][1]) // 2])] + packed[2:],
+        }
+        for name, slots in cases.items():
+            with self.subTest(name):
+                self.expect(self.phone(firmware_area(self.all_files(), more=slots), gpu_pins=pins, gfx='adreno'),
+                            ('ok', 'ok', 'ok', 'ok'), gpu='incomplete', fallback=True)
+        # every slot is there, with values the image does not list (other files than this image was built for)
+        other = ''.join('%s %s %d %s\n' % (slot, sha256(b'other' + slot.encode()), 5 + len(slot), path)
+                        for slot, _sha256, _size, path in gpu_list())
+        self.expect(self.phone(firmware_area(self.all_files(), more=packed), gpu_pins=other, gfx='adreno'),
+                    ('ok', 'ok', 'ok', 'ok'), gpu='absent', fallback=True)
+
+    def test_gpu_driver_in_the_image(self):
+        """A development image that carries the files: nothing is unpacked, and adreno stays adreno."""
+        pins, packed, _files = self.driver()
+        for area in (firmware_area(self.all_files()), firmware_area(self.all_files(), more=packed)):
+            root = self.phone(area, gpu_pins=pins, gfx='adreno')
+            write(os.path.join(root, 'vendor', 'lib', 'egl', 'libEGL_adreno.so'), b'the driver itself')
+            self.expect(root, ('ok', 'ok', 'ok', 'ok'), gpu='image')
+
+    def test_gpu_driver_links_of_the_image(self):
+        """An image without the files has links into the tmpfs at their paths: a link is not the driver."""
+        pins, packed, files = self.driver()
+        for more, state in ((packed, 'ok'), ((), 'absent')):
+            root = self.phone(firmware_area(self.all_files(), more=more), gpu_pins=pins, gfx='adreno')
+            os.makedirs(os.path.join(root, 'vendor', 'lib', 'egl'))
+            os.symlink(os.path.join(root, 'gputmpfs', 'libEGL_adreno.so'),
+                       os.path.join(root, 'vendor', 'lib', 'egl', 'libEGL_adreno.so'))
+            self.expect(root, ('ok', 'ok', 'ok', 'ok'), gpu=state, gpu_files=files if state == 'ok' else None,
+                        fallback=state != 'ok')
+
+
+class GpuDriverOutsideTheImage(unittest.TestCase):
+    """Fork, Android 11 tree: an image for publication carries no file of the Adreno user-space driver. The
+    list of the files, the links at their paths, the build switch and the order of init's graphics actions."""
+    tree = os.path.join(ROOT, 'devices', 'classic', 'android-11', 'device')
+
+    def text(self, *parts):
+        with open(os.path.join(self.tree, *parts), encoding='utf-8') as source:
+            return source.read()
+
+    def test_the_list(self):
+        rows = gpu_list()
+        self.assertEqual(len(rows), 10)
+        for slot, value, size, path in rows:
+            self.assertRegex(slot, r'adreno-[a-z0-9]{1,8}\Z')
+            self.assertRegex(value, r'[0-9a-f]{64}\Z')
+            self.assertTrue(0 < size < 2 << 20, slot)
+            self.assertRegex(path, r'lib/(egl/)?[A-Za-z0-9_-]+\.so\Z')
+        for column in (0, 1, 3):
+            self.assertEqual(len(set(row[column] for row in rows)), len(rows), 'column %d repeats a value' % column)
+        # every file goes flat into the tmpfs: no two with the same name
+        self.assertEqual(len(set(os.path.basename(row[3]) for row in rows)), len(rows))
+
+    def test_the_list_is_the_build_s(self):
+        """The same files with the same values as devices/classic/android/graphics/proprietary-files-graphics.txt,
+        from which install-device-tree.sh checks what a build with the driver copies into its image."""
+        built = {}
+        with open(os.path.join(ROOT, 'devices', 'classic', 'android', 'graphics', 'proprietary-files-graphics.txt'),
+                  encoding='utf-8') as source:
+            for line in source:
+                if '|' in line and not line.startswith('#'):
+                    path, value = line.strip().split('|')
+                    built[path] = value
+        for slot, value, _size, path in gpu_list():
+            self.assertEqual(built.get('vendor/' + path), value, slot)
+        # ...and exactly the files gfx-sw.mk copies with Q20_GPU_DRIVER_IN_IMAGE=true
+        copied = re.findall(r'\$\(Q20_GFX_BLOBS\)/vendor/(lib/\S+\.so):\$\(TARGET_COPY_OUT_VENDOR\)/(lib/\S+\.so)', self.text('gfx-sw.mk'))
+        self.assertEqual(sorted(copied), sorted((path, path) for _slot, _value, _size, path in gpu_list()))
+
+    def test_links_where_the_files_are_not(self):
+        rules = self.text('gpu-driver', 'Android.mk')
+        links = re.search(r'Q20_GPU_DRIVER_LINKS := \$\(addprefix \$\(TARGET_OUT_VENDOR\)/, \\\n((?:    \S+ \\\n)*    \S+)\)', rules)
+        self.assertIsNotNone(links, rules)
+        self.assertEqual(sorted(links.group(1).replace('\\', '').split()), sorted(row[3] for row in gpu_list()))
+        # made only when the image does not get the file itself, as a link into the tmpfs the import fills
+        self.assertIn('ifeq ($(filter %:$(TARGET_COPY_OUT_VENDOR)/lib/egl/libEGL_adreno.so,$(PRODUCT_COPY_FILES)),)\n', rules)
+        self.assertIn('\t$(hide) ln -sf %s/$(notdir $@) $@\n' % GPU_TMPFS, rules)
+        self.assertIn('ALL_DEFAULT_INSTALLED_MODULES += $(Q20_GPU_DRIVER_LINKS)\n', rules)
+
+    def test_build_switch(self):
+        rules = self.text('gfx-sw.mk')
+        # the default follows the flavour: standard never carries the files, dev does
+        self.assertIn('ifeq ($(BB2DROID_FLAVOUR),standard)\nQ20_GPU_DRIVER_IN_IMAGE ?= false\nelse\n'
+                      'Q20_GPU_DRIVER_IN_IMAGE ?= true\nendif\n', rules)
+        self.assertIn('device/blackberry/classic/gpu-driver/q20-gpu-driver.txt:$(TARGET_COPY_OUT_VENDOR)/etc/q20-gpu-driver.txt\n',
+                      rules)
+        # every copy rule of a driver file is inside the switch, and standard stops the build when it is true
+        start = rules.index('ifeq ($(Q20_GPU_DRIVER_IN_IMAGE),true)\n')
+        end = rules.index('else ifneq ($(Q20_GPU_DRIVER_IN_IMAGE),false)\n')
+        self.assertEqual([at for at in (found.start() for found in re.finditer(r'\$\(Q20_GFX_BLOBS\)/vendor/lib/', rules))
+                          if not start < at < end and not rules.rfind('\n', 0, at) < rules.rfind('\n#', 0, at) + 1
+                          and 'wildcard' not in rules[rules.rfind('\n', 0, at):at]], [])
+        self.assertRegex(rules[start:end], r'\Aifeq \(\$\(Q20_GPU_DRIVER_IN_IMAGE\),true\)\n'
+                                           r'ifeq \(\$\(BB2DROID_FLAVOUR\),standard\)\n\$\(error [^\n]*\)\nendif\n')
+        self.assertEqual(flavour.flavour(flavour.load(), 'standard')['fixed_switches']['Q20_GPU_DRIVER_IN_IMAGE'], 'false')
+
+    def test_init_acts_on_the_path_in_use(self):
+        """The import at post-fs decides whether adreno stays adreno; every graphics action comes after it and
+        takes the path from vendor.q20.gfx, never from the command line's ro.boot.q20.gfx."""
+        rc = os.path.join(self.tree, 'rootdir', 'etc', 'init.classic.rc')
+        blocks = rc_blocks(rc)
+        self.assertEqual([trigger for trigger in blocks if 'ro.boot.q20.gfx' in trigger], [])
+        self.assertEqual(sorted(trigger for trigger in blocks if 'vendor.q20.gfx' in trigger), sorted([
+            'on late-fs && property:vendor.q20.gfx=adreno', 'on late-fs && property:vendor.q20.gfx=sw',
+            'on late-fs && property:vendor.q20.gfx=sw-ion', 'on early-boot && property:vendor.q20.gfx=adreno',
+            'on early-boot && property:vendor.q20.gfx=sw-ion', 'on early-boot && property:vendor.q20.gfx.fallback=1']))
+        adreno = blocks['on late-fs && property:vendor.q20.gfx=adreno']
+        self.assertEqual(adreno[0], 'setprop ro.hardware.gralloc q20ion')
+        for name in ('libEGL', 'libGLESv1_CM', 'libGLESv2'):
+            self.assertIn('mount none /vendor/lib/egl/%s_adreno.so /vendor/lib/egl/%s_swiftshader.so bind' % (name, name), adreno)
+        self.assertEqual(blocks['on late-fs && property:vendor.q20.gfx=sw'],
+                         ['setprop ro.config.avoid_gfx_accel true', 'setprop ro.zygote.disable_gl_preload true'])
+        self.assertEqual(blocks['on early-boot && property:vendor.q20.gfx.fallback=1'], ['setprop debug.q20.fb.fps 15'])
+        # the fallback's rate is set after the command line's
+        with open(rc, encoding='utf-8') as source:
+            text = source.read()
+        self.assertLess(text.index('on early-boot && property:ro.boot.q20.fps=*'),
+                        text.index('on early-boot && property:vendor.q20.gfx.fallback=1'))
+        # post-fs: both tmpfs, the import, both read-only; the driver's tmpfs allows execution
+        post = blocks['on post-fs']
+        self.assertEqual(post[:7], [
+            'mkdir %s 0755 root root' % TMPFS,
+            'mount tmpfs tmpfs %s nosuid nodev noexec mode=0755,uid=0,gid=0,size=8m,context=u:object_r:firmware_file:s0' % TMPFS,
+            'mkdir %s 0755 root root' % GPU_TMPFS,
+            'mount tmpfs tmpfs %s nosuid nodev mode=0755,uid=0,gid=0,size=8m,context=u:object_r:same_process_hal_file:s0' % GPU_TMPFS,
+            'exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh firmware-import',
+            'mount tmpfs tmpfs %s remount nosuid nodev noexec ro' % TMPFS,
+            'mount tmpfs tmpfs %s remount nosuid nodev ro' % GPU_TMPFS])
+        script = self.text('rootdir', 'bin', 'q20-boot.sh')
+        self.assertIn('\tgdst=%s\n' % GPU_TMPFS, script)
+        self.assertIn('\tgpins=/vendor/etc/q20-gpu-driver.txt\n', script)
 
 
 MARKER_RC_11 = os.path.join(DEVICE_11, 'rootdir', 'etc', 'init.classic.rc')

@@ -10,7 +10,8 @@
       "build_record": "required",
       "fixed_switches": {
         "Q20_CAMERA_HAL": "torch",
-        "Q20_FIRMWARE_IN_IMAGE": "false"
+        "Q20_FIRMWARE_IN_IMAGE": "false",
+        "Q20_GPU_DRIVER_IN_IMAGE": "false"
       },
       "image_properties": {
         "ro.vendor.q20.flavour": "standard"

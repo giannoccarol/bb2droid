@@ -139,6 +139,11 @@ What is checked. Any failure refuses the whole release (exit status 3) and leave
       record says the images were signed with the build's default keys, the AOSP test folder;
       the version ends in -testkeys (letters or digits may follow) and the name of the folder
       contains test-keys
+    - no file of the Adreno user-space driver in the vendor images: the build record says
+      Q20_GPU_DRIVER_IN_IMAGE=false (a fixed switch), it has the SHA-256 of every file of vendor.img,
+      and none of them is a value of the device tree's gpu-driver/q20-gpu-driver.txt (a tree with
+      that list; the paths themselves are links in such an image). An installed phone gets the
+      files from the installer, which fetches them and has them put into the firmware area
     - no BlackBerry Wi-Fi or Bluetooth file and no GPU microcode a225p5_pm4.fw: the build record says
       Q20_FIRMWARE_IN_IMAGE=false (a fixed switch) and its file lists name none of the five
       (forbidden_files); an installed phone gets them from its own BB10, copied by the installer
@@ -239,6 +244,11 @@ EMPTY_SLOT = emmclib.MAP_SLOT_LINE + bytes(emmclib.MAP_SLOT_BYTES - len(emmclib.
 MIB = 1 << 20
 # The name each role gets in the release folder.
 NAMES = {'autostart-hook': 'libslog2.so.1'}
+# Fork: the Adreno user-space driver. The device tree's list of its files, and the build switch that keeps them
+# out of an image.
+GPU_DRIVER_LIST = os.path.join('gpu-driver', 'q20-gpu-driver.txt')
+GPU_DRIVER_SWITCH = 'Q20_GPU_DRIVER_IN_IMAGE'
+SHA256 = re.compile(r'[0-9a-f]{64}\Z')
 VERSION = re.compile(r'[0-9]{1,4}(\.[0-9]{1,4}){1,2}(-[a-z][a-z0-9]{0,11})?\Z')
 # A release signed with the public AOSP test keys (--test-keys) says so in its version and in its folder's name.
 TEST_KEYS_VERSION = re.compile(r'-testkeys[a-z0-9]*\Z')
@@ -716,6 +726,23 @@ def clone(source, target):
 
 # ---------------------------------------------------------------- the release
 
+def gpu_driver_files(root, tree):
+    """{sha256: path under /vendor} of the Adreno user-space driver's files, from the device tree's list
+    (gpu-driver/q20-gpu-driver.txt, the list Android checks the files against at boot). Empty for a tree that
+    has no such list."""
+    path = os.path.join(root, tree, GPU_DRIVER_LIST)
+    if not os.path.isfile(path):
+        return {}
+    files = {}
+    for line in read(path, 'the list of GPU driver files').decode('utf-8', 'replace').splitlines():
+        parts = line.split()
+        if len(parts) == 4 and not line.startswith('#') and SHA256.match(parts[1]):
+            files[parts[1]] = parts[3]
+    if not files:
+        raise Refused('%s names no file' % path)
+    return files
+
+
 def record_files(record):
     """Every path of the build record's file lists (images whose list is missing add nothing)."""
     files = []
@@ -781,6 +808,15 @@ def check_record(record, rules, definition, images, ramdisk_source, certificate,
         if hits:
             raise Refused('%s: the image holds %s (%s)' % (name, hits[0], rule['why']))
     unpublishable = sorted(set(rule['why'] for rule in definition['not_for_publication'] if listed(files, rule['path'])))
+    # The Adreno user-space driver: no licence lets anyone pass its files on. An image for publication has links
+    # at their paths and the installer fetches the files, so the paths do not tell; the SHA-256 of each file of
+    # the vendor image does (build.sh records them).
+    driver = gpu_driver_files(root, tree)
+    hashes = built.get('vendor.img', {}).get('file_sha256')
+    carried = sorted(path for path, value in (hashes or {}).items() if value in driver)
+    if carried:
+        unpublishable = sorted(unpublishable + ['Adreno user-space driver files, fetched at build time, with no '
+                                                'licence to pass them on (%d)' % len(carried)])
     installed = set(os.path.basename(path) for path in files if path.endswith('.apk'))
     apps = dict((app, cert) for app, cert in (record.get('apk_certificates') or {}).items() if app in installed)
     test_folder = definition['signing']['aosp_test_folder'].rstrip('/') + '/'
@@ -812,6 +848,15 @@ def check_record(record, rules, definition, images, ramdisk_source, certificate,
             raise Refused('%s: the %simages were built from another device tree than %s of this repository (%s %s, '
                           'repository %s)' % (name, 'eMMC ' if emmc else '', os.path.dirname(tree),
                                               what[len('the '):], record.get('device_tree_sha256'), repository_tree))
+    if driver and rules['fixed_switches'].get(GPU_DRIVER_SWITCH) == 'false':
+        if carried:
+            raise Refused('%s: the %s holds %s, a file of the Adreno user-space driver: an image of this flavour '
+                          'carries none of them (%s=false), the installer fetches them'
+                          % (name, given['vendor.img'], carried[0], GPU_DRIVER_SWITCH))
+        if hashes is None and strict:
+            raise Refused('%s: %s has no SHA-256 values of the files of vendor.img, so it cannot be told whether '
+                          'the image carries the Adreno user-space driver (a record of an older build.sh?)'
+                          % (name, what))
     return {'kind': signing.get('kind'), 'folder': signing.get('folder'), 'tree_matches': tree_matches,
             'unpublishable': unpublishable, 'apps': len(apps), 'apps_elsewhere': elsewhere,
             'apps_on_test_keys': on_test_keys, 'switches': record.get('switches', {})}

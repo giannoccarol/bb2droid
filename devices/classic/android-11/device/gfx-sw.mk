@@ -50,12 +50,33 @@ PRODUCT_PACKAGES += \
 
 # Blobs (Adreno 225 user-space driver V@45.0; list and sha256 in graphics/proprietary-files-graphics.txt).
 # install-device-tree.sh checks the sha256 and puts them in $(Q20_GFX_BLOBS); they are copied from
-# there. When they are absent no rule is made (the image builds and only the adreno path is missing).
+# there. When they are absent no rule is made.
+#
+# Q20_GPU_DRIVER_IN_IMAGE (fork). true (the default of the dev flavour): the files go into the vendor
+# image, as above; such an image is for the builder's own phone, since the files' source states no
+# licence that allows passing them on. false, the default of the standard flavour and fixed for it
+# (flavours.json; true stops the build): the image carries none of them. It has a link per file into /mnt/vendor/q20-gpu instead (gpu-driver/Android.mk), and the
+# installer fetches the files and puts them into the firmware area, from where
+# "q20-boot.sh firmware-import" unpacks them at boot and checks each against
+# /vendor/etc/q20-gpu-driver.txt. Without them androidboot.q20.gfx=adreno falls back to sw
+# (init.classic.rc, "Graphics path switch"). An image without the files in the source tree gets the
+# links too.
 # Not included: libC2D2 and libc2d2_z180 (the z180 2D core is not in the kernel; there is no copybit either),
 #               the microcode (a225_pm4.fw and a225_pfp.fw are built into the kernel; a225p5_pm4.fw see below).
 # The location cannot change: the blobs open /vendor/lib/egl/eglsubAndroid.so,
 # /vendor/lib/egl/libGLESv2_adreno.so and /vendor/lib/libsc-a2xx.so by absolute path.
 Q20_GFX_BLOBS ?= vendor/blackberry/q20/proprietary
+ifeq ($(BB2DROID_FLAVOUR),standard)
+Q20_GPU_DRIVER_IN_IMAGE ?= false
+else
+Q20_GPU_DRIVER_IN_IMAGE ?= true
+endif
+PRODUCT_COPY_FILES += \
+    device/blackberry/classic/gpu-driver/q20-gpu-driver.txt:$(TARGET_COPY_OUT_VENDOR)/etc/q20-gpu-driver.txt
+ifeq ($(Q20_GPU_DRIVER_IN_IMAGE),true)
+ifeq ($(BB2DROID_FLAVOUR),standard)
+$(error Q20: the standard flavour carries no file of the Adreno driver (Q20_GPU_DRIVER_IN_IMAGE=true); the installer fetches them)
+endif
 ifneq ($(wildcard $(Q20_GFX_BLOBS)/vendor/lib/egl/libEGL_adreno.so),)
 PRODUCT_COPY_FILES += \
     $(Q20_GFX_BLOBS)/vendor/lib/egl/libEGL_adreno.so:$(TARGET_COPY_OUT_VENDOR)/lib/egl/libEGL_adreno.so \
@@ -69,7 +90,10 @@ PRODUCT_COPY_FILES += \
     $(Q20_GFX_BLOBS)/vendor/lib/libsc-a2xx.so:$(TARGET_COPY_OUT_VENDOR)/lib/libsc-a2xx.so \
     $(Q20_GFX_BLOBS)/vendor/lib/libstlport.so:$(TARGET_COPY_OUT_VENDOR)/lib/libstlport.so
 else
-$(warning Q20: no Adreno blobs in $(Q20_GFX_BLOBS). Run install-device-tree.sh first (androidboot.q20.gfx=adreno will not work))
+$(warning Q20: no Adreno blobs in $(Q20_GFX_BLOBS). The image gets links instead; androidboot.q20.gfx=adreno works only with the driver in the phone's firmware area)
+endif
+else ifneq ($(Q20_GPU_DRIVER_IN_IMAGE),false)
+$(error Q20: Q20_GPU_DRIVER_IN_IMAGE is true or false, not $(Q20_GPU_DRIVER_IN_IMAGE))
 endif
 
 # GPU microcode. a225_pm4.fw and a225_pfp.fw, which the Classic's chip id (2.2.0.6) selects, are built into

@@ -114,9 +114,12 @@ class Guide:
     def install_words(self):
         options, words = self.options, ['install', '--release', self.folder, '--flavour', self.flavour]
         for flag, word in ((options.with_autostart, '--with-autostart'), (options.wipe_data, '--wipe-data'),
-                           (options.wipe_android_data, '--wipe-android-data')):
+                           (options.wipe_android_data, '--wipe-android-data'),
+                           (getattr(options, 'without_gpu_driver', False), '--without-gpu-driver')):
             if flag:
                 words.append(word)
+        if getattr(options, 'gpu_driver', None):
+            words += ['--gpu-driver', options.gpu_driver]
         return words + self.extra()
 
     # ---- 1. the release ----

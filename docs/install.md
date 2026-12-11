@@ -162,6 +162,9 @@ the tool's own help and add them here once checked.
   The card stays in the phone the whole time: it is written through the phone, never in a card
   reader.
 - **A USB cable** that carries data.
+- **A network connection on the computer, the first time**, for the `standard` flavour: the
+  installer fetches the GPU driver, which no release contains
+  ([The GPU driver](#the-gpu-driver) says from where, and how to install without one).
 - **Your SSH key for the phone's root account**, the one you put on the phone when you rooted
   it. The installer never reads the key file; it passes its path to `ssh`. It never asks for the
   device passcode.
@@ -513,6 +516,45 @@ please report it ([Filing an issue](#filing-an-issue)). For the GPU microcode, s
 
 An update leaves the area alone when the files are unchanged. `uninstall` overwrites the area
 with zeros ([removal.md](removal.md)).
+
+### The GPU driver
+
+*Fork. Not yet run on a phone: checked against the fake phone only.*
+
+Android draws with the phone's GPU through ten library files of Qualcomm's Adreno 225 driver.
+They are proprietary, and the place they come from states no licence that allows passing them
+on, so **no release of this project contains them**. For the `standard` flavour the installer
+fetches them on your computer instead, before it changes anything on the phone:
+
+- **From where:** <https://github.com/AdrianDC/proprietary_vendor_sony>, folder
+  `blue-common/proprietary`, at the commits `d982f4e25dee89e48dd6f3f1705a970b2c084107` (eight
+  files) and `9f5a81ba2ec1a3f95e5869678ee7ea0fedbc794a` (`eglsubAndroid.so`, `libstlport.so`),
+  through `raw.githubusercontent.com`. This is the source the build uses
+  (`devices/classic/android/graphics/fetch-blobs.sh`).
+- **Which files:** `libEGL_adreno.so`, `libGLESv2_adreno.so`, `libGLESv1_CM_adreno.so`,
+  `eglsubAndroid.so`, `libq3dtools_adreno.so`, `libGLESv2S3D_adreno.so`, `libgsl.so`,
+  `libadreno_utils.so`, `libsc-a2xx.so`, `libstlport.so`; 3.9 MB in all.
+- **Checked:** each file is taken only when its size and SHA-256 are the values in
+  `installer/lib/profile.py`, which are the build's. A file that differs is not kept.
+- **Kept on the computer:** in `cache/gpu-driver/` of the configuration folder
+  (`~/.config/bb2droid`), so a later run needs no network.
+- **On the phone:** the installer compresses each file and uploads it; BB10 writes them into the
+  firmware area, after its own Wi-Fi and Bluetooth files (on the internal storage: into the file
+  `firmware.img`). At every boot Android unpacks them into memory, checks each against the list
+  in its vendor image, and uses the GPU only when all ten are there. Nothing of them is written
+  to Android's partitions.
+- **Removed:** [`uninstall`](#removal) clears the firmware area, and the driver with it. To
+  remove the copy on the computer, delete `cache/gpu-driver/`.
+
+If a file cannot be fetched (no network, or the source has changed), the installer stops before
+the phone is changed and says so. Then either run it again when the computer is online; or fetch
+the files elsewhere and give their folder with `--gpu-driver FOLDER` (the files by name, or laid
+out as in the source; they are checked the same way); or install with `--without-gpu-driver`.
+Without the driver Android starts and renders in software, which is slow; a later run without
+that option adds the driver and changes nothing else. A dry run fetches nothing.
+
+For the `dev` flavour, whose images usually carry the driver themselves, nothing is fetched
+unless `--gpu-driver FOLDER` is given.
 
 ### The GPU microcode
 

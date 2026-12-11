@@ -53,7 +53,9 @@ _WHY = _words(
     'release', 'autoroot', 'firmware', 'legacy', 'unmanaged', 'flow', 'battery', 'space', 'small-card',
     'not-confirmed', 'transport', 'phone-script', 'usb', 'key', 'cert', 'flavour', 'no-hook-asset',
     'not-bb2droid-card', 'nothing-installed', 'phone-locked',
-    'no-emmc-asset', 'emmc-space', 'emmc-size', 'emmc-map', 'emmc-files', 'emmc-fence')
+    'no-emmc-asset', 'emmc-space', 'emmc-size', 'emmc-map', 'emmc-files', 'emmc-fence',
+    # the Adreno user-space driver of the fork: a file that cannot be had, or is not the expected one
+    'gpu-driver')
 
 GRAMMAR = {
     'result': _words('ok', 'fail', 'skip', 'done', 'would-act', 'refused', 'failed'),
@@ -62,13 +64,16 @@ GRAMMAR = {
                      'noted-external', 'noted-none', 'written', 'verified', 'blanked', 'grown'),
     'state': _words('ok', 'missing', 'differs', 'absent', 'empty', 'managed', 'unmanaged', 'set', 'unset',
                     'current', 'other', 'unrecorded', 'none', 'writing', 'updating', 'written', 'installing', 'installed', 'removing',
-                    'unknown', 'locked', 'unlocked', 'present'),
+                    'unknown', 'locked', 'unlocked', 'present', 'offered'),
     'mstate': _words('installing', 'installed', 'removing', 'none', 'bad'),
     'name': _words('bide-msm8x60', 'trustzone-msm8x60', 'sha256-file', 'boot-chooser.sh', 'start.sh',
                    'handoff-loader', 'pmem-object', 'tzwdt-state', 'physmem-read', 'boot.bundle',
                    'addon', 'channel', 'rundir', 'appdir', 'app', 'hook', 'sticky',
                    'probe', 'tools', 'firmware', 'card', 'finish', 'begin', 'remove', 'dirs', 'final',
                    'wifi-fw', 'wifi-cal', 'bt-patch', 'gpu-pm4p5', 'wifi-bt',
+                   # the Adreno user-space driver of the fork: the installer's step and the slots of the area
+                   'gpu-drv', 'adreno-egl', 'adreno-gles2', 'adreno-gles1', 'adreno-eglsub', 'adreno-q3d',
+                   'adreno-s3d', 'adreno-gsl', 'adreno-utils', 'adreno-sc', 'adreno-stl',
                    'system', 'vendor', 'userdata', 'emmc', 'emmc-map', 'emmc.map', 'bundle', 'marker'),
     'node': _words('present', 'absent'),
     'found': _words('0', '1', 'noapp', 'absent', 'file'),

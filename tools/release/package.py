@@ -160,6 +160,16 @@ def readme(release, flavour, top, reasons, info=None):
         '%s/blob/main/docs/install.md' % REPOSITORY,
         '',
     ]
+    if flavour != 'dev':
+        lines += [
+            'The GPU driver is not in this zip. Its ten files (Qualcomm\'s Adreno 225 driver) come from a place that',
+            'states no licence for them, so the installer fetches them on this computer, from',
+            'https://github.com/AdrianDC/proprietary_vendor_sony at the commits the build uses, checks each',
+            'against its own SHA-256 values, and has the phone store them next to its own Wi-Fi files. That needs',
+            'a network connection the first time. With  --without-gpu-driver  nothing is fetched and Android',
+            'renders in software; docs/install.md, "The GPU driver".',
+            '',
+        ]
     if info.get('signing') == TEST_KEYS_SIGNING:
         lines += [
             'This release is signed with the public AOSP test keys (release-info.txt: signing=%s).' % TEST_KEYS_SIGNING,

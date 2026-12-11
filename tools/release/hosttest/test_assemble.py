@@ -53,6 +53,8 @@ FILES = {'system.img': ['/system/app/OsuLogin/OsuLogin.apk', '/system/app/Prebui
          'ramdisk.img': ['/ramdisk/fstab.classic', '/ramdisk/init']}
 W = {}
 TREE_11 = 'devices/classic/android-11/device'
+# {sha256: path under /vendor} of the Adreno user-space driver's files, as the Android 11 tree lists them
+GPU_DRIVER = assemble.gpu_driver_files(ROOT, TREE_11)
 CARD_FSTAB = os.path.join(ROOT, 'devices', 'classic', 'android', 'device', 'rootdir', 'etc', 'fstab.classic')
 EMMC_FSTAB = os.path.join(ROOT, TREE_11, 'rootdir', 'etc', 'fstab.classic.emmc')
 # The card fstab of the Android 11 tree: its own (zram size) since the fork's performance settings.
@@ -217,6 +219,13 @@ def build_record(path, flavour_name='standard', system='system-std.img', vendor=
         with open(os.path.join(W['in'], name), 'rb') as source:
             data = source.read()
         images[role] = {'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data), 'files': list(FILES[role])}
+    if tree == TREE_11:
+        # The Android 11 build records the SHA-256 of the vendor image's files; the paths of the Adreno driver are
+        # links in an image without it.
+        images['vendor.img']['file_sha256'] = dict(
+            [('/vendor/build.prop', hashlib.sha256(b'build.prop').hexdigest())] +
+            [('/vendor/' + path, hashlib.sha256(b'/mnt/vendor/q20-gpu/' + os.path.basename(path).encode()).hexdigest())
+             for path in GPU_DRIVER.values()])
     keys = 'vendor/bb2droid-keys'
     record = {
         'schema': 1, 'flavour': flavour_name, 'lunch': 'lineage_classic-userdebug',
@@ -955,6 +964,39 @@ class Refused(unittest.TestCase):
         self.refused('signed with a key of build/make/target/product/security/', 'standard', record=self.record(
             'app-on-test-key', change=lambda r: r['apk_certificates'].update(
                 {'Shell.apk': 'build/make/target/product/security/testkey.x509.pem'})))
+
+    def test_standard_carries_no_gpu_driver_file(self):
+        """Fork: a standard image of the Android 11 tree has links where the Adreno driver's files go; the build
+        record's SHA-256 values of the vendor image's files show a file that is one of them."""
+        value, path = sorted(GPU_DRIVER.items())[0]
+
+        def carried(record):
+            record['images']['vendor.img']['file_sha256']['/vendor/' + path] = value
+
+        def renamed(record):
+            record['images']['vendor.img']['file_sha256']['/vendor/lib/some-other-name.so'] = value
+
+        def no_hashes(record):
+            del record['images']['vendor.img']['file_sha256']
+        card = dict(system='system-std-mib.img', ramdisk_name='ramdisk-11.img', tree=TREE_11)
+        for name, change in (('carried', carried), ('renamed', renamed)):
+            self.refused('a file of the Adreno user-space driver', 'standard', emmc=True,
+                         record=self.record('gpu-' + name, change=change, **card))
+            self.refused('the vendor-emmc.img holds', 'standard', emmc=True, emmc_record=emmc_record(
+                os.path.join(W['in'], 'records', 'gpu-emmc-%s.json' % name), change=change))
+        self.refused('has no SHA-256 values of the files of vendor.img', 'standard', emmc=True,
+                     record=self.record('gpu-no-hashes', change=no_hashes, **card))
+        self.refused('the eMMC build record has no SHA-256 values of the files of vendor.img', 'standard', emmc=True,
+                     emmc_record=emmc_record(os.path.join(W['in'], 'records', 'gpu-emmc-no-hashes.json'), change=no_hashes))
+        self.refused('says Q20_GPU_DRIVER_IN_IMAGE=true', 'standard', emmc=True, record=self.record(
+            'gpu-switch', change=lambda r: r['switches'].update(Q20_GPU_DRIVER_IN_IMAGE='true'), **card))
+        # A dev release may carry the driver; release-info.txt then says it is not for publication.
+        dev = build_record(os.path.join(W['in'], 'records', 'gpu-dev.json'), flavour_name='dev', system='system-mib.img',
+                           vendor='vendor.img', ramdisk_name='ramdisk-11.img', change=carried, tree=TREE_11)
+        status, output, out = run('dev', record=dev, tree='android-11', replace={'system': 'system-mib.img'})
+        self.assertEqual(status, 0, output)
+        self.assertIn('not_for_publication=Adreno user-space driver files, fetched at build time, with no licence to '
+                      'pass them on (1)\n', folder_bytes(out)['release-info.txt'].decode())
 
     def test_build_record_with_another_certificate(self):
         self.refused('the build record says the platform certificate', 'standard', record=self.record(

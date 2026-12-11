@@ -59,7 +59,8 @@ builds nothing.
 | `lib/card.py` | Writing the card through the phone |
 | `lib/emmc.py` | Fork: the internal storage, the parts on the computer: sizes, the map rebuilt from the phone's records and checked, the map put into the boot bundle's slot |
 | `lib/b2dlog.py` | The record lines the phone-side scripts answer in, and the log |
-| `lib/profile.py` | The one supported phone and firmware build, and the sizes and SHA-256 of BB10's Wi-Fi, Bluetooth and GPU files |
+| `lib/profile.py` | The one supported phone and firmware build, the sizes and SHA-256 of BB10's Wi-Fi, Bluetooth and GPU files, and the source, sizes and SHA-256 of the Adreno driver's files |
+| `lib/gpudriver.py` | Fork: the Adreno user-space driver, which no release carries: fetched from the build's pinned source (or taken from `--gpu-driver FOLDER`), checked against the profile, kept in `cache/gpu-driver/`, compressed for the firmware area. `--without-gpu-driver` takes none |
 | `phone/` | Scripts that run in the phone's root shell: `probe.sh` (read-only), `step.sh`, `card.sh`, `firmware.sh`, `emmc.sh` (fork), with `common.sh` in front of each |
 | `sdcard/` | Card layout and write plan (`sdcard.py`), used by `lib/card.py` |
 | `hosttest/` | The fake phone and the tests |

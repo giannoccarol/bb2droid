@@ -57,6 +57,43 @@ def radio_pins():
     return ['%s=%s:%d' % (slot, sha256, size) for slot in RADIO_SLOTS for _variant, size, sha256 in RADIO[slot]]
 
 
+# The Adreno 225 user-space driver (fork): the ten files Android's GPU path needs. Their source states no licence
+# that allows passing them on, so no published image carries them: the installer fetches each from the source and
+# commit the build fetches it from (devices/classic/android/graphics/fetch-blobs.sh) and takes it only with the
+# size and SHA-256 below, which are those of the build's list (proprietary-files-graphics.txt) and of the list
+# Android checks the files against at boot (the device tree's gpu-driver/q20-gpu-driver.txt); host tests compare
+# the three. eglsubAndroid.so is taken from the later commit, where the source publishes it with the one string
+# changed that the build changes itself (patch-blobs.sh): the same bytes.
+# The files go into the firmware area after the slots above, each compressed with gzip
+# (installer/lib/gpudriver.py); a slot is added at the end only.
+GPU_DRIVER_SOURCE = 'https://raw.githubusercontent.com/AdrianDC/proprietary_vendor_sony/%s/blue-common/proprietary/%s'
+_C_ORIG = 'd982f4e25dee89e48dd6f3f1705a970b2c084107'
+_C_18 = '9f5a81ba2ec1a3f95e5869678ee7ea0fedbc794a'
+# (slot, file name, size, sha256, commit of the source, path in the source)
+GPU_DRIVER = (
+    ('adreno-egl', 'libEGL_adreno.so', 153724,
+     '67c2403531305cbcae9992c3ea7b347c33a4254c48c14c3b2d09631f75e4728d', _C_ORIG, 'vendor/lib/egl/libEGL_adreno.so'),
+    ('adreno-gles2', 'libGLESv2_adreno.so', 1009168,
+     'e517b3cfb189c504caf6d66f04ffe22808d7f756f302fc7c757dbb2d5ff707a0', _C_ORIG, 'vendor/lib/egl/libGLESv2_adreno.so'),
+    ('adreno-gles1', 'libGLESv1_CM_adreno.so', 202132,
+     'ccf713b8608fbe82174102ab5354323cb3b34f13ca009551bbb8929c65bc282f', _C_ORIG, 'vendor/lib/egl/libGLESv1_CM_adreno.so'),
+    ('adreno-eglsub', 'eglsubAndroid.so', 38128,
+     'f5fafdd1d7ba712d321083accd90ded4e0889f59758a934a9e191ff0d7984873', _C_18, 'vendor/lib/egl/eglsubAndroid.so'),
+    ('adreno-q3d', 'libq3dtools_adreno.so', 558712,
+     '079a0360cfd1dbbdb7946acba008208befdc6d86311fd32c5daeb03b8fcb5cbc', _C_ORIG, 'vendor/lib/egl/libq3dtools_adreno.so'),
+    ('adreno-s3d', 'libGLESv2S3D_adreno.so', 66756,
+     'eba2b41d2205fcb5a793eac20e7237dac0efab64e721bcae0897e95b308c740d', _C_ORIG, 'vendor/lib/egl/libGLESv2S3D_adreno.so'),
+    ('adreno-gsl', 'libgsl.so', 63060,
+     '33c4dc4fe91785091df6ad5ba35aae923ddc5d79463facedcb54d42dbfe051bb', _C_ORIG, 'vendor/lib/libgsl.so'),
+    ('adreno-utils', 'libadreno_utils.so', 5252,
+     'ee7ff1371b107ffb3031c566ee61e87e4a1feadc4949fae05bb2979c388d0461', _C_ORIG, 'vendor/lib/libadreno_utils.so'),
+    ('adreno-sc', 'libsc-a2xx.so', 1555644,
+     '7651483b696c22396f3886e1c10c61549c278017b3fd83046ba9f8a33b1e3847', _C_ORIG, 'vendor/lib/libsc-a2xx.so'),
+    ('adreno-stl', 'libstlport.so', 243260,
+     '977a9eb08e014b6c67f8f79778e81ff2a6705c8397ac6290faf21bc67739e119', _C_18, 'vendor/lib/libstlport.so'),
+)
+
+
 # Refusal thresholds. Both are estimates, not measured limits.
 MIN_BATTERY_PCT = 30
 MIN_FREE_KB = 32 * 1024

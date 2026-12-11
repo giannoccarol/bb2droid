@@ -178,7 +178,8 @@ def with_fake_profile(top):
     SHA256SUMS says so (installer/bb2droid itself has no way to change its profile)."""
     path = os.path.join(top, 'installer', 'lib', 'profile.py')
     with open(path, 'a') as profile:
-        profile.write('\n# host test: the stand-ins of the fake phone\nFIRMWARE = %r\nRADIO = %r\n'
+        # (No GPU driver file: the real ones are fetched from the network, which a host test does not touch.)
+        profile.write('\n# host test: the stand-ins of the fake phone\nFIRMWARE = %r\nRADIO = %r\nGPU_DRIVER = ()\n'
                       % (fakephone.firmware_profile(), fakephone.radio_profile()))
     sums_path = os.path.join(top, packagelib.SUMS)
     with open(sums_path) as listing:
@@ -263,6 +264,7 @@ class Packing(unittest.TestCase):
         with zipfile.ZipFile(target) as archive:
             readme = archive.read('bb2droid-%s-dev/%s' % (RELEASE, packagelib.README)).decode()
         self.assertTrue(readme.startswith('NOT FOR PUBLICATION.'), readme[:200])
+        self.assertNotIn('The GPU driver is not in this zip', readme)
 
     def test_test_keys_release_says_so(self):
         """Fork: a standard release that says it is signed with the public AOSP test keys is packed for
@@ -306,6 +308,9 @@ class Packing(unittest.TestCase):
             readme = archive.read('%s/%s' % (top, packagelib.README)).decode()
         self.assertFalse(readme.startswith('NOT FOR PUBLICATION.'), readme[:200])
         self.assertIn('This release is signed with the public AOSP test keys', readme)
+        # rule 13: the zip says what the installer fetches, and from where
+        self.assertIn('The GPU driver is not in this zip', readme)
+        self.assertIn('https://github.com/AdrianDC/proprietary_vendor_sony', readme)
         self.assertIn('https://github.com/giannoccarol/bb2droid/blob/main/docs/install.md', readme)
         # the installer takes it as any zip
         opened = packagelib.Package(target)

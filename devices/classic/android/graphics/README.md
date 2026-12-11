@@ -30,9 +30,14 @@ with their checksums, and the board flags for the build.
   licence for the binaries.
 - **The files are proprietary to their vendors.** This project does not own them and cannot
   grant any right to them. This repository contains none of them; the scripts here download
-  them to the git-ignored `local/` folder. Release images published by the project will
-  contain the driver, and their kernels the microcode `a225_pm4.fw` and `a225_pfp.fw`; the
-  maintainer has accepted the licensing risk of doing so, and [THIRD-PARTY-NOTICES.md](../../../../THIRD-PARTY-NOTICES.md) lists each file
+  them to the git-ignored `local/` folder. Fork: release images published by the project
+  contain none of the driver's files. A `standard` image of the Android 11 tree is built without
+  them (`Q20_GPU_DRIVER_IN_IMAGE=false`) and has a link at each file's path; the installer
+  fetches the files on the user's computer from the same source and commits, checks them against
+  the same SHA-256 values, and has the phone put them into its firmware area, from where Android
+  unpacks them at boot ([docs/install.md](../../../../docs/install.md), "The GPU driver"). The
+  release kernels carry the microcode `a225_pm4.fw` and `a225_pfp.fw`, which linux-firmware lets
+  anyone pass on. [THIRD-PARTY-NOTICES.md](../../../../THIRD-PARTY-NOTICES.md) lists each file
   with its source. No licence that allows redistributing `a225p5_pm4.fw` is known: no kernel
   builds it in and no release image carries it (a phone takes its own copy from its BB10;
   THIRD-PARTY-NOTICES.md, F5). Whether you may download and use the files is for you to
@@ -101,9 +106,20 @@ renderer's files.
 ### Building without the driver
 
 `android/install-device-tree.sh` stops when `local/gpu-driver/patched` is missing. To
-build an image without the driver on purpose, run it with `BB2DROID_WITHOUT_GPU_DRIVER=1`. Such
-an image renders in software only and must be booted with `androidboot.q20.gfx=sw`; the
-default boot configuration selects `adreno`.
+build an image without the driver on purpose, run it with `BB2DROID_WITHOUT_GPU_DRIVER=1`, or
+build with `Q20_GPU_DRIVER_IN_IMAGE=false` (Android 11 tree; fixed for the `standard` flavour),
+which leaves the files out of the image whether they are in the source tree or not.
+
+Fork, Android 11 tree: such an image has a link at each of the driver's paths into the tmpfs
+`/mnt/vendor/q20-gpu` (`gpu-driver/Android.mk`). When the installer put the driver into the
+phone's firmware area, `q20-boot.sh firmware-import` unpacks it there at boot, checks every file
+against `/vendor/etc/q20-gpu-driver.txt` (`gpu-driver/q20-gpu-driver.txt`, the values of
+`proprietary-files-graphics.txt`), and the boot goes on with `adreno`. When the phone has no
+complete driver, the same step turns `androidboot.q20.gfx=adreno` into `sw`: the image renders
+in software, with the software path's settings, and the kernel log says so
+(`vendor.q20.gpu.driver`, `vendor.q20.gfx`, `vendor.q20.gfx.fallback`). The boot configurations
+keep `adreno`. Neither state has been run on a phone yet. The 12L tree has none of this: an
+image of it without the driver must be booted with `androidboot.q20.gfx=sw`.
 
 ### Optional symbol check
 

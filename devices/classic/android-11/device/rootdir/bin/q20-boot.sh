@@ -367,6 +367,22 @@ firmware-import)
 	# nvram_path at its per-phone copy of the checked file.
 	# Runs once per boot and retries nothing. Result per slot: vendor.q20.firmware.<slot> = ok, absent or differs,
 	# and one kernel log line.
+	#
+	# The Adreno user-space driver (fork). An image built with Q20_GPU_DRIVER_IN_IMAGE=false (every standard image)
+	# carries none of its files: their source states no licence that allows passing them on. The installer fetches
+	# them, compresses each with gzip and has BB10 put them into further slots of the same area (adreno-*, after
+	# the four above). Here each is unpacked into $gdst, an exec tmpfs that init.classic.rc makes read-only after
+	# this step, and the driver is kept only when every file of $gpins is there with its sha256 and size;
+	# otherwise $gdst is left empty. The vendor image has a link per file into $gdst (gpu-driver/Android.mk).
+	# vendor.q20.gpu.driver says what was found:
+	#   image       the image carries the files itself (a development build); nothing is unpacked
+	#   ok          all files came from the area and match
+	#   absent      the area has none of them (installed with --without-gpu-driver, or no installer ran)
+	#   incomplete  some are missing or differ; none is kept
+	# The graphics path: androidboot.q20.gfx=adreno needs the driver. Without it (absent or incomplete) the copy
+	# of the switch that init acts on, vendor.q20.gfx, is set to sw here, vendor.q20.gfx.fallback to 1, and the
+	# kernel log says so: the phone then renders with SwiftShader, as an image without the driver always did.
+	# init.classic.rc takes its graphics actions from vendor.q20.gfx after this step (late-fs and later).
 	disk=/dev/block/mmcblk0
 	skip=1
 	where="on the card"
@@ -443,6 +459,51 @@ firmware-import)
 		setprop "vendor.q20.firmware.${slot%-*}_${slot#*-}" "$state"
 		say "$slot $state"
 	done
+	gpins=/vendor/etc/q20-gpu-driver.txt
+	gdst=/mnt/vendor/q20-gpu
+	gpu=absent
+	if [ -f /vendor/lib/egl/libEGL_adreno.so ] && [ ! -L /vendor/lib/egl/libEGL_adreno.so ]; then
+		gpu=image
+	elif [ -d "$gdst" ] && [ -f "$gpins" ]; then
+		got=0
+		bad=0
+		while read -r slot sum size path; do
+			case $slot in adreno-*) ;; *) continue ;; esac
+			name=${path##*/}
+			state=absent
+			line=
+			[ -f "$area" ] &&
+				line=$(head -c 4096 "$area" 2>/dev/null | grep -a -E "^$slot [1-9][0-9]{3,6} [1-9][0-9]{0,6} [0-9a-f]{64}\$" | head -n 1)
+			if [ -n "$line" ]; then
+				set -- $line
+				state=differs
+				if [ $(($2 % 4096)) = 0 ] && [ $(($2 + $3)) -le 3145728 ]; then
+					tail -c +$(($2 + 1)) "$area" 2>/dev/null | head -c "$3" | gzip -d -c > "$gdst/.part" 2>/dev/null
+					if [ "$(wc -c < "$gdst/.part")" = "$size" ] &&
+					   [ "$(sha256sum "$gdst/.part" | cut -d' ' -f1)" = "$sum" ] &&
+					   mv "$gdst/.part" "$gdst/$name"; then
+						state=ok
+					fi
+				fi
+			fi
+			rm -f "$gdst/.part"
+			if [ "$state" = ok ]; then got=$((got + 1)); else bad=$((bad + 1)); say "gpu driver $slot $state"; fi
+		done < "$gpins"
+		if [ $got -gt 0 ] && [ $bad = 0 ]; then
+			gpu=ok
+			for f in "$gdst"/*; do [ -f "$f" ] && chmod 0644 "$f"; done
+		else
+			[ $got -gt 0 ] && gpu=incomplete
+			for f in "$gdst"/*; do [ -f "$f" ] && rm -f "$f"; done
+		fi
+	fi
+	setprop vendor.q20.gpu.driver "$gpu"
+	say "gpu driver $gpu"
+	if [ "$(getprop vendor.q20.gfx)" = adreno ] && [ "$gpu" != ok ] && [ "$gpu" != image ]; then
+		setprop vendor.q20.gfx sw
+		setprop vendor.q20.gfx.fallback 1
+		say "androidboot.q20.gfx=adreno asked, GPU driver $gpu: graphics fall back to sw (SwiftShader)"
+	fi
 	rm -f "$area"
 	for f in "$dst"/*; do [ -f "$f" ] && chmod 0444 "$f"; done
 	[ -e "$par/firmware_path" ] && echo "$dst/bcmdhd_sta.bin" > "$par/firmware_path"
