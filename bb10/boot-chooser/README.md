@@ -34,8 +34,9 @@ and BB10 stays on.
    happens. `start.sh` first starts `hook-confirm`: if BB10 is still running ten minutes later, this start was a
    healthy one for the [autostart hook](../autostart-hook/)'s failsafe, and its start count is deleted. That runs
    also when the chooser is turned off: it is about BB10 and the boot chain, not about Android.
-2. `boot` judges the previous attempt (the `attempt` record and the card marker `B2DOK.TXT`), reads the card marker
-   `B2DNEXT.TXT`, and waits while the phone is locked (not with `locked_ok=1`, see
+2. `boot` judges the previous attempt (the `attempt` record and the card marker `B2DOK.TXT`, or with `storage=emmc` the
+   started-fine marker of `marker.img`), reads the card marker `B2DNEXT.TXT` (or the next-boot marker of `marker.img`, see
+   [Markers on the internal storage](#markers-on-the-internal-storage)), and waits while the phone is locked (not with `locked_ok=1`, see
    [Settings for test phones](#settings-for-test-phones)). If the lock state is unknown it never proceeds automatically.
 3. Preflight: sha256 of the tools and the bundle against `data/sums`, trust registration, the SD card's disk
    signature (with `storage=emmc`: the map of the image files, see below), battery level. Then the chooser. Staying on
@@ -66,14 +67,14 @@ All add-on folders are `0700` root. Nothing trusted is kept under `/var/rootdata
 |---|---|
 | `/var/addons/bb2droid/data/` | `boot-chooser.sh`, `sha256-file`, `handoff-loader`, `pmem-object`, `tzwdt-state`, `physmem-read`, `emmc-map` (only with `storage=emmc`), `sums` (expected sha256, written only by the installer), `trusted`, `trusted.full` |
 | `/var/addons/bb2droid/init/` | `start.sh` |
-| `/var/addons/bb2droid/state/` | `settings`, `boot.bundle`, `marker.key`, `app`, `fails`, `attempt`, `attempt.prev`, `last`, `history`, `boot.log`, `steps.log`, `handoff.log`, `tzwdt.txt`, `out.*`, `disable`, `cancel`, `run.pid`, `serve.pid`, `flow.cur`, `app.fg`, `choose.on`, `choice`; with `storage=emmc` also `emmc.map`, `emmc.check`, `emmc.map.now` |
+| `/var/addons/bb2droid/state/` | `settings`, `boot.bundle`, `marker.key`, `app`, `fails`, `attempt`, `attempt.prev`, `last`, `history`, `boot.log`, `steps.log`, `handoff.log`, `tzwdt.txt`, `out.*`, `disable`, `cancel`, `run.pid`, `serve.pid`, `flow.cur`, `app.fg`, `choose.on`, `choice`; with `storage=emmc` also `emmc.map`, `emmc.check`, `emmc.map.now`, `marker.seen` |
 | `/var/addons/bb2droid/stage/` | Upload area of the installer; deleted when the installation ends |
 | `/pps/services/bb2droid/` | `request` (root:<app gid> `0620`) and `status` (root:<app gid> `0640`), created without persistence by `serve` at every boot |
 | `/var/rootdata/bb2droid/chooser-tzwdt.txt` | Output of `tzwdt-state export` (the only folder `tzwdt-state` accepts); copied to `state/tzwdt.txt` and deleted at once |
 | `/var/rootdata/bb2droid-install/bc.<pid>.bar` | The app package while the BB10 installer reads it; deleted afterwards. The path is kept short (at most 47 characters): the stock installer gave no result for a 61-character path |
 | `/var/rootdata/bb2droid-autostart-hook.count` | The [autostart hook](../autostart-hook/)'s start count. Written by the hook; only deleted here (`hook-confirm`, the launch, `reset`), never written or trusted |
 | SD card, partition 1 | Marker files `B2DTRY.TXT` (written), `B2DOK.TXT`, `B2DNEXT.TXT` (read and deleted). Only with `storage=sd` |
-| `/var/bb2droid/emmc/` | With `storage=emmc`: `system.img`, `vendor.img`, `userdata.img`, `firmware.img`, placed by the installer. Only mapped here (`emmc-map map`), never opened for writing |
+| `/var/bb2droid/emmc/` | With `storage=emmc`: `system.img`, `vendor.img`, `userdata.img`, `firmware.img` and `marker.img`, placed by the installer. Only mapped here (`emmc-map map`) and `marker.img` only read, never opened for writing |
 
 The executables listed in `data/trusted` are registered with `pathtrust` by `btool` at every boot. The boot areas, OS
 slots, `qcnv` and the eMMC are never written, and no stock file is modified.
@@ -89,8 +90,9 @@ root) holds the same map; `data/sums` has `emmc.map=<sha256>:<size>` and `emmc-m
 [map tool](../emmc-map/). QNX6 should never move the files, but that is not relied on. The full check is:
 
 1. `emmc-map` and `state/emmc.map` against their sha256 in `data/sums` (as for the other tools), `emmc-map` trusted;
-2. the four image files in `/var/bb2droid/emmc/` exist;
-3. `emmc-map --offset 2883584 map system.img vendor.img userdata.img firmware.img` (full paths, in this order) exits 0,
+2. the files the installed map lists exist in `/var/bb2droid/emmc/`: the four image files, and `marker.img` when the
+   installation has the marker file (a map that lists anything else is refused);
+3. `emmc-map --offset 2883584 map system.img vendor.img userdata.img firmware.img [marker.img]` (full paths, in this order) exits 0,
    its last line is `EMMCMAP RESULT rc=0 ...`, and the lines strictly between its only `MAP BEGIN` and `MAP END` are byte
    for byte `state/emmc.map` (their sha256 and size against `emmc.map=` in `data/sums`). `map` reads only file-system
    metadata and never writes to a device; the image contents are not read again.
@@ -114,9 +116,11 @@ and the app and `status` show the reason:
 After a mismatch the new map is kept in `state/emmc.map.now` and the tool's output in `state/out.emmc-map`. Each full
 check writes its verdict (`ok`, `changed`, `failed`) with the installed map's sums value to `state/emmc.check`.
 
-There is no card in this mode: no card markers are read or written and the card is not read before the launch. The
-attempt record still counts failures, but nothing marks a success: the failure count goes back to 0 only with Reset in the
-app or `boot-chooser.sh ok`.
+There is no card in this mode: no card markers are read or written and the card is not read before the launch. With the
+marker file, Android's markers come from `marker.img` instead
+([Markers on the internal storage](#markers-on-the-internal-storage)). Without it (an installation made before it existed)
+nothing marks a success: the failure count goes back to 0 only with Reset in the app or `boot-chooser.sh ok`, and the next
+`install` of the installer adds the file.
 
 `status` prints `storage:` and `map:` (the full check, unless a flow is running) instead of the card. The app's info line
 gets `card=none` (the current app shows it as "not found") and `;storage=emmc;map=<state>` at the end, which the app
@@ -138,6 +142,40 @@ new for every attempt and is written to the card as `B2DTRY.TXT` (`b2dtry v1 n=<
 
 The card's first partition is writable by BB10 apps, which is why a marker without a valid token is ignored (except
 `bbos`, which can only keep the phone on BB10).
+
+## Markers on the internal storage
+
+Only with `storage=emmc`, when the installed map lists `marker.img` (installations from 2026-12-11 on).
+
+`/var/bb2droid/emmc/marker.img` is 1 MiB, made and mapped by the installer like the image files and listed in the map, so
+it is in the boot bundle's ramdisk too. [q20-emmc-init](../../android/emmc-init/) lets its extents through the kernel's
+write fence, like those of userdata, and maps it as the writable device-mapper device `marker`. Each line below starts a
+512-byte sector, with zero bytes after it:
+
+| Sector | Line | Written by |
+|---|---|---|
+| 0 | `bb2droid-marker 1`, then `key <K>` (K = `state/marker.key`) | the installer, on the phone (`installer/phone/emmc.sh marker write`) |
+| 1 | `b2dok v1 n=<nonce> t=<sha256(K:ok:nonce)>` | Android, once `sys.boot_completed=1` has held for 60 s without a restart of system_server, and before "Restart to BB10" when that start has none yet |
+| 2 | `b2dnext v1 bbos n=<nonce> t=<sha256(K:next-bbos:nonce)>` | Android's "Restart to BB10" in the power menu, before the restart |
+
+Android makes a new nonce for every marker (`q20-boot.sh marker` of the Android 11 device tree). At the next start of
+BB10 the boot flow reads both:
+
+- the started-fine marker counts as success when the previous attempt reached the launch: the failure count goes to 0, so
+  automatic start (`auto=1`) keeps going after `max_fails` starts;
+- the next-boot marker keeps that start on BB10: no chooser, a toast, `last` says `bbos: chosen in Android (Restart to BB10
+  in Android, marker on the internal storage)`. A plain restart in Android leaves no such marker, so with `auto=1` Android
+  comes back after the countdown.
+
+The chooser never writes `marker.img`. Each marker is used once: its nonce goes to `state/marker.seen` (`ok=`, `next=`), and
+a marker whose nonce is recorded there is an old one ("already used" in the log). A marker without a valid token is ignored
+and its nonce recorded. Writing nothing keeps the file's place on the eMMC and its contents as the installer left them, and
+nothing has to reach the eMMC before a handoff. Only root on BB10 can write the file (`/var/bb2droid` is `0700` root), and on
+Android only root through the device, so the token mainly keeps a marker made without the key from counting.
+
+`status` prints the marker key's state and one line: the header against `state/marker.key`, and each marker as `none`,
+`new` (not used yet), `old` or `bad (<reason>)`. `go` judges the previous attempt the same way but leaves the next-boot
+marker for the boot flow. Host tests S80 to S84.
 
 ## Turning off and removal
 
@@ -246,7 +284,9 @@ No phone is involved. It needs a C compiler, Docker and network access (the `alp
   launch, a changed map in the preflight and right before the launch, the tool failing, a missing image file, sums that
   differ, `storage=sd` written out, an unknown value, `status` and the app's info line; S69 a boot map that is not done
   when the dialog comes (unchanged, changed, BB10 chosen, longer than 30 s, `boot_dialog=0`). S74 to S74f cover `locked_ok`,
-  S75 to S75e `devmode_on`, S76 and S76b the end of `go` over SSH, S77 `restart`, S78 to S78c `cancel` and the final notice.
+  S75 to S75e `devmode_on`, S76 and S76b the end of `go` over SSH, S77 `restart`, S78 to S78c `cancel` and the final notice,
+  S80 to S84 the markers on the internal storage (five files mapped, the started-fine marker, used once, forged ones refused,
+  the next-boot marker, a missing `marker.img`, `status` and the app's info line).
 
 Success is `FAIL=0` on every summary line and exit code 0. `SHELLS=ksh ONLY="S40 S42" SHOW=1` narrows the run and
 prints the captured output.

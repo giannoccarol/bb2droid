@@ -236,24 +236,38 @@ navst() { # lock state object. No argument = no attribute (unknown)
 }
 # storage=emmc. The map lines as emmc-map prints them between MAP BEGIN and MAP END (the format of bb10/emmc-map/README.md;
 # the boot chooser compares bytes, so the crc32 value is not computed here). $1 = eMMC sector of vendor.img's extent (line 8)
+# $2 = marker: the map of an installation with the marker file (a fifth file, 1 MiB)
 emmc_map_text() {
 	echo "BB2DROID-EMMC-MAP 1"
 	echo "device /dev/emmc/user0 offset 2883584 size 27893760"
 	for f in system vendor userdata firmware; do echo "file $f.img bytes 4096 inplace 1"; done
+	[ "${2:-}" = marker ] && echo "file marker.img bytes 1048576 inplace 1"
 	echo "extent system.img 0 19398656 8"
 	echo "extent vendor.img 0 $1 8"
 	echo "extent userdata.img 0 19660800 8"
 	echo "extent firmware.img 0 19791872 8"
+	[ "${2:-}" = marker ] && echo "extent marker.img 0 19922944 2048"
 	echo "crc32 85f78a8c"
 }
+# one line at the start of a sector of marker.img, zero bytes after it (as Android writes a marker: q20-boot.sh marker)
+mslot() { # sector line
+	{ printf '%s\n' "$2"; head -c $((511 - ${#2})) /dev/zero; } | dd of="$T/emmc/marker.img" bs=512 seek="$1" count=1 conv=notrunc 2>/dev/null
+}
+newnonce() { head -c 32 /dev/urandom | sha256sum | awk '{print $1}'; }
 # The phone as the installer leaves it for storage=emmc: the four image files, data/emmc-map, state/emmc.map (0600) and both in
 # data/sums, storage=emmc in the settings, and no card at all (so any use of the card fails the test).
 # The emmc-map stand-in prints $S/emmc_now as the map (the layout now). $S/emmc_rc: fails with that code. $S/emmc_nomap: success
 # without a map. $S/emmc_later from call number $S/emmc_change_at on: the layout changed during a flow. $S/emmc_delay: the first
 # call (the boot flow's map, made in the background) ends only once the virtual clock has moved on that many seconds.
+# emmc_setup marker: an installation with the marker file: marker.img as the installer makes it (the header with the key of
+# state/marker.key, zero bytes to 1 MiB) and in the map.
 emmc_setup() {
 	mkdir -p "$T/emmc"
 	for f in system vendor userdata firmware; do head -c 4096 /dev/urandom > "$T/emmc/$f.img"; done
+	if [ "${1:-}" = marker ]; then
+		head -c 1048576 /dev/zero > "$T/emmc/marker.img"
+		{ echo "bb2droid-marker 1"; echo "key $(cat "$R/marker.key")"; } | dd of="$T/emmc/marker.img" conv=notrunc 2>/dev/null
+	fi
 	cat > "$T/addon/data/emmc-map" <<'EOF'
 #!/bin/sh
 S=/tmp/chooser-test/s
@@ -274,13 +288,14 @@ if [ ! -f $S/emmc_nomap ]; then echo "MAP BEGIN"; cat $m; echo "MAP END"; fi
 echo "EMMCMAP RESULT rc=0 map"
 EOF
 	chmod 755 "$T/addon/data/emmc-map"
-	emmc_map_text 19529728 > "$S/emmc_now"
+	emmc_map_text 19529728 "${1:-}" > "$S/emmc_now"
 	cp "$S/emmc_now" "$R/emmc.map"; chmod 600 "$R/emmc.map"
 	echo "storage=emmc" >> "$R/settings"
 	rm -f "$T/sd0"
 	mk_sums
 }
 EMMC_CMD="emmc-map --offset 2883584 map $T/emmc/system.img $T/emmc/vendor.img $T/emmc/userdata.img $T/emmc/firmware.img"
+EMMC_CMD5="$EMMC_CMD $T/emmc/marker.img"
 # line number of the last line with the first string comes after the first line with the second one
 last_after() { # description file last-of first-of
 	if awk -v a="$3" -v b="$4" 'index($0, a) { la = NR } index($0, b) && !lb { lb = NR } END { exit !(la && lb && la > lb) }' "$2"; then ok "$1"; else bad "$1 (last $3 not after $4)"; fi
@@ -1763,6 +1778,164 @@ for SH in $SHELLS; do
 	CMD=go run_boot $SH
 	check "rehearsal finished" "$T/out" "armed=0: rehearsal finished"
 	check_not "not cancelled" "$T/out" "cancelled (cancel-file)"
+	teardown
+
+	fi
+	if want S80; then
+	echo "== $SH S80: storage=emmc with the marker file, armed=1 -> launch: emmc-map maps the five files; BB10 does not write marker.img"
+	setup; emmc_setup marker; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	echo "armed=1" >> "$R/settings"
+	echo "pass mmucycle1 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" > "$R/steps.log"
+	echo "pass mmucycle5 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" >> "$R/steps.log"
+	m0=$(sha "$T/emmc/marker.img")
+	run_boot $SH
+	check "launch" "$S/calls" "LAUNCHED"
+	check "emmc-map called with the five files in order" "$S/calls" "^$EMMC_CMD5$"
+	check_not "never with four files" "$S/calls" "^$EMMC_CMD$"
+	check "the map names the marker file" "$T/out" "the map of the four image files and the marker file is the installed one"
+	check "no marker yet" "$T/out" "internal storage marker (next boot): none"
+	eqv "marker.img unchanged by BB10" "$m0" "$(sha "$T/emmc/marker.img")"
+	eqv "fails=1 (raised before the launch)" 1 "$(val "$R/fails")"
+	echo "== $SH S80b: next boot: Android's started-fine marker (a new nonce, the right token) -> fails 0, automatic start; its nonce recorded, the file not written"
+	NA=$(newnonce)
+	mslot 1 "b2dok v1 n=$NA t=$(token ok "$NA")"
+	m1=$(sha "$T/emmc/marker.img")
+	RESP_CHOICE=bbos; : > "$S/calls"; : > "$T/mock/req"
+	run_boot $SH
+	check "success verdict (token)" "$T/out" "android-ok (marker on the internal storage, token verified)"
+	eqv "fails=0" 0 "$(val "$R/fails")"
+	check "nonce recorded as used" "$R/marker.seen" "^ok=$NA$"
+	eqv "marker.img unchanged by BB10" "$m1" "$(sha "$T/emmc/marker.img")"
+	check_not "automatic start not stopped" "$T/mock/req" "won't start on its own"
+	echo "== $SH S80c: the same marker at a later boot after another launch -> already used: no success (quick failure)"
+	{ echo "stage=launch"; echo "launch_epoch=$(cat "$S/epoch")"; echo "fails_before=0"; echo "nonce=$(newnonce)"; } > "$R/attempt"
+	echo 1 > "$R/fails"
+	RESP_CHOICE=none; : > "$S/calls"; : > "$T/mock/req"
+	run_boot $SH
+	check "said already used" "$T/out" "internal storage marker (started fine): already used"
+	check_not "no success verdict" "$T/out" "android-ok"
+	check "quick failure verdict" "$T/out" "quick-fail"
+	eqv "fails kept (1)" 1 "$(val "$R/fails")"
+	teardown
+
+	fi
+	if want S81; then
+	echo "== $SH S81: a forged started-fine marker is not accepted (wrong token, a token of another purpose, plain text, the last attempt not at the launch, no attempt record)"
+	for kind in wrongtok purpose plain notlaunch norecord; do
+		setup; emmc_setup marker; RESP_CHOICE=bbos RESP_CHK=false RESP_WAIT=none
+		echo 1 > "$R/fails"
+		NA=$(newnonce)
+		st=launch; [ $kind = notlaunch ] && st=risk:dry
+		[ $kind = norecord ] || { echo "stage=$st"; echo "launch_epoch=1"; echo "nonce=$(newnonce)"; echo "fails_before=0"; } > "$R/attempt"
+		case $kind in
+		wrongtok) mslot 1 "b2dok v1 n=$NA t=$(newnonce)" ;;
+		purpose) mslot 1 "b2dok v1 n=$NA t=$(token next-bbos "$NA")" ;;
+		plain) mslot 1 "ok" ;;
+		notlaunch | norecord) mslot 1 "b2dok v1 n=$NA t=$(token ok "$NA")" ;;
+		esac
+		m0=$(sha "$T/emmc/marker.img")
+		run_boot $SH
+		case $kind in
+		wrongtok | purpose) check "$kind: rejected" "$T/out" "internal storage marker (started fine) rejected: token does not match"
+			check "$kind: its nonce recorded (not logged again)" "$R/marker.seen" "^ok=$NA$" ;;
+		plain) check "$kind: rejected" "$T/out" "internal storage marker (started fine) rejected: wrong format" ;;
+		notlaunch) check "$kind: not used" "$T/out" "not used: the last attempt did not reach launch (stage=risk:dry)" ;;
+		norecord) check "$kind: not used" "$T/out" "internal storage marker (started fine) not used: no attempt record"
+			check "$kind: its nonce recorded" "$R/marker.seen" "^ok=$NA$" ;;
+		esac
+		check_not "$kind: no success verdict" "$T/out" "android-ok"
+		[ "$(val "$R/fails")" != 0 ] && ok "$kind: fails not set to 0 ($(val "$R/fails"))" || bad "$kind: fails=0"
+		eqv "$kind: marker.img unchanged by BB10" "$m0" "$(sha "$T/emmc/marker.img")"
+		teardown
+	done
+
+	fi
+	if want S82; then
+	echo "== $SH S82: Android's next-boot marker (Restart to BB10) -> BB10 without the chooser, once; then the automatic start again"
+	setup; emmc_setup marker; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	NB=$(newnonce)
+	mslot 2 "b2dnext v1 bbos n=$NB t=$(token next-bbos "$NB")"
+	m0=$(sha "$T/emmc/marker.img")
+	run_boot $SH
+	check "marker read" "$T/out" "internal storage marker (next boot): bbos"
+	check "result names it" "$R/last" "bbos: chosen in Android (Restart to BB10 in Android, marker on the internal storage)"
+	check "toast" "$T/mock/req" "Staying on BB10, as chosen in Android."
+	check_not "no chooser" "$T/mock/req" "chooser_choice"
+	check_not "handoff-loader not called" "$S/calls" "^handoff-loader "
+	check "nonce recorded as used" "$R/marker.seen" "^next=$NB$"
+	eqv "marker.img unchanged by BB10" "$m0" "$(sha "$T/emmc/marker.img")"
+	echo "== $SH S82b: the next boot with the same marker -> already used: the chooser and the automatic start (rehearsal)"
+	: > "$S/calls"; : > "$T/mock/req"
+	run_boot $SH
+	check "said already used" "$T/out" "internal storage marker (next boot): already used"
+	check "chooser shown" "$T/mock/req" "chooser_choice"
+	check "rehearsal finished" "$T/out" "armed=0: rehearsal finished"
+	teardown
+	for kind in wrongtok purpose plain; do
+		echo "== $SH S82c: a forged next-boot marker ($kind) is refused: the chooser runs as usual"
+		setup; emmc_setup marker; RESP_CHOICE=bbos RESP_CHK=false RESP_WAIT=none
+		NB=$(newnonce)
+		case $kind in
+		wrongtok) mslot 2 "b2dnext v1 bbos n=$NB t=$(newnonce)" ;;
+		purpose) mslot 2 "b2dnext v1 bbos n=$NB t=$(token ok "$NB")" ;;
+		plain) mslot 2 "bbos" ;;
+		esac
+		run_boot $SH
+		check "$kind: rejected" "$T/out" "internal storage marker (next boot) rejected"
+		check "$kind: none taken" "$T/out" "internal storage marker (next boot): none"
+		check "$kind: chooser shown" "$T/mock/req" "chooser_choice"
+		check_not "$kind: no Android-chosen result" "$R/last" "chosen in Android"
+		teardown
+	done
+
+	fi
+	if want S83; then
+	echo "== $SH S83: the marker file missing -> refused in the preflight; a map that lists another file -> refused; status shows the markers"
+	setup; emmc_setup marker; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	rm -f "$T/emmc/marker.img"
+	run_boot $SH
+	check "reason" "$R/last" "internal storage: image file $T/emmc/marker.img is missing"
+	check_not "emmc-map not run" "$S/calls" "^emmc-map "
+	teardown
+	setup; emmc_setup marker; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	sed -i 's/^file marker.img /file other.img /' "$R/emmc.map"; mk_sums
+	run_boot $SH
+	check "another file refused" "$R/last" "internal storage: the installed map lists other files than the four image files and the marker file"
+	check_not "emmc-map not run" "$S/calls" "^emmc-map "
+	teardown
+	setup; emmc_setup marker; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	NA=$(newnonce); mslot 1 "b2dok v1 n=$NA t=$(token ok "$NA")"
+	CMD=status TMO=20 run_boot $SH
+	check "status: marker key" "$T/out" "marker key: present (state/marker.key; markers on the internal storage)"
+	check "status: markers" "$T/out" "markers: marker.img header ok; started fine: new; next boot BB10: none"
+	check "status: map OK with five files" "$T/out" "map: OK, unchanged"
+	[ ! -f "$R/marker.seen" ] && ok "status uses no marker" || bad "status recorded a marker"
+	head -c 32 /dev/urandom | sha256sum | awk '{print $1}' > "$R/marker.key"; chmod 600 "$R/marker.key"
+	CMD=status TMO=20 run_boot $SH
+	check "status: another key" "$T/out" "markers: marker.img header differs from state/marker.key"
+	check "status: the token no longer matches" "$T/out" "started fine: bad (token does not match)"
+	teardown
+	setup; emmc_setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	CMD=status TMO=20 run_boot $SH
+	check "status: an installation without the marker file" "$T/out" "markers: none (the installed map has no marker.img; the installer makes it)"
+	teardown
+
+	fi
+	if want S84; then
+	echo "== $SH S84: the app's info line with the marker file: map=ok after a check, missing without marker.img"
+	setup; emmc_setup marker; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	CMD=status TMO=20 run_boot $SH
+	: > "$T/ch/status"
+	req_arg_later 0.3 hello 6801 ""
+	stop_serve_later 1.2
+	CMD=serve TMO=20 run_boot $SH
+	check "info after a passed check" "$T/ch/status" "ready=1;storage=emmc;map=ok"
+	rm -f "$R/disable" "$T/emmc/marker.img"
+	: > "$T/ch/status"
+	req_arg_later 0.3 hello 6802 ""
+	stop_serve_later 1.2
+	CMD=serve TMO=20 run_boot $SH
+	check "info without marker.img" "$T/ch/status" "ready=0;storage=emmc;map=missing"
 	teardown
 
 	fi

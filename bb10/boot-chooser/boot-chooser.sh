@@ -47,7 +47,9 @@
 #   The preflight and the recheck right before the launch (or the rehearsal's end) run emmc-map and compare its map with
 #   state/emmc.map; the rechecks before the check and the dry run, which write nothing to the eMMC, compare only the
 #   sha256 values (about 10 s each saved). At boot the preflight's map is made in the background from the first line on and
-#   its verdict is taken before any step towards Android (emmc_bg_start). There are no card markers and no card read.
+#   its verdict is taken before any step towards Android (emmc_bg_start). There are no card markers and no card read. When the
+#   installed map lists marker.img (installer/phone/emmc.sh), Android's markers are read from it instead (see "markers on the
+#   internal storage"); BB10 only reads that file.
 # App (serve): the boot chooser app (uid 100, its own gid) writes requests to /pps/services/bb2droid/request
 #   (root:<app gid> 0620). Requests of the full-screen app: hello refresh seen go cancel set reset choose. Each is checked
 #   here for format, allow-list and value range; for go, the detached "go app" process takes the Android path only after
@@ -60,7 +62,8 @@
 #   is copied to state/ and deleted at once), with storage=sd the markers on card partition 1 (writes B2DTRY.TXT; deletes
 #   B2DOK.TXT, B2DNEXT.TXT, B2DTRY.TXT); deletes the autostart hook's start count /var/rootdata/bb2droid-autostart-hook.count.
 #   Test phones only: with devmode_on=1 one enable command to /pps/system/development/control at boot (Development Mode on).
-#   With storage=emmc the image files in /var/bb2droid/emmc are only mapped (emmc-map map reads file-system metadata).
+#   With storage=emmc the image files in /var/bb2droid/emmc are only mapped (emmc-map map reads file-system metadata), and
+#   marker.img is only read (state/marker.seen records which of its markers were used).
 #   Nothing trusted is kept under the mode-777 /var/rootdata.
 #   Never writes to the boot areas, OS slots, qcnv or the eMMC. What handoff-loader, pmem-object and physmem-read do is described in
 #   their own READMEs.
@@ -155,6 +158,12 @@ APPF=$S/app
 EMAP=$DATA/emmc-map
 EMAPF=$S/emmc.map
 EMCHK=$S/emmc.check
+# storage=emmc: the files of the installed map (emmc_files) and the marker file Android writes (BB10 only reads it), and the
+#   nonces of the markers already used
+EMMC_FILES="system vendor userdata firmware"
+EMMC_MARKER=0
+EMARK=$EMMC_DIR/marker.img
+MSEEN=$S/marker.seen
 # the boot flow's map made in the background (emmc_bg_start): its output, the tool's pid and its exit status
 EBG_OUT=$S/out.emmc-map.bg
 EBG_PID=$S/.emappid
@@ -793,6 +802,57 @@ try_marker() {
 	print -r - "b2dtry v1 n=$ATT_NONCE" > "$SDMNT/B2DTRY.TXT" 2>/dev/null && sync && say "card: wrote B2DTRY.TXT (nonce ${ATT_NONCE%${ATT_NONCE#????????}}...)"
 }
 
+# ---------------------------------------------------------------- markers on the internal storage
+# storage=emmc, when the installed map lists marker.img (1 MiB in /var/bb2droid/emmc, made and mapped by the installer like the
+#   image files, and writable by Android through the kernel's write fence: android/emmc-init). One line at the start of a sector:
+#     sector 0  "bb2droid-marker 1", then "key <K>": written by the installer on the phone (K = state/marker.key)
+#     sector 1  "b2dok v1 n=<nonce> t=<sha256("<K>:ok:<nonce>")>": written by Android once sys.boot_completed=1 has held for
+#               a while. Counts as success when the previous attempt reached the launch
+#     sector 2  "b2dnext v1 bbos n=<nonce> t=<sha256("<K>:next-bbos:<nonce>")>": written by Android's "Restart to BB10" right
+#               before the restart. This boot stays on BB10
+#   Android makes a new nonce for each marker. BB10 never writes the file: its map and the installer's header stay as they are,
+#   and nothing needs to reach the eMMC before a handoff. A marker counts once: its nonce goes to state/marker.seen (ok=,
+#   next=), and a marker whose nonce is recorded there is an old one. Only a process that can write the file can leave a
+#   marker (root on BB10, the fence's file on Android); the token keeps a marker made without the key from counting.
+em_marker_on() { [ "$STORAGE" = emmc ] && [ -f "$EMAPF" ] && emmc_files && [ "$EMMC_MARKER" = 1 ]; }
+# the first line of a sector of marker.img -> MSLOT (empty when the file is missing or the sector holds no line)
+em_slot() {
+	MSLOT=
+	[ -f "$EMARK" ] || return 1
+	MSLOT=$(dd if="$EMARK" bs=512 skip="$1" count=1 2>/dev/null < /dev/null | awk 'NR == 1 { gsub(/[^ -~]/, ""); print; exit }')
+	return 0
+}
+# a slot's line: purpose prefix -> MS_ST = none (no marker), new (valid, not used before), old (valid, used before), bad (MS_WHY);
+#   MS_N = its nonce when it has one
+em_marker() {
+	MS_ST=none; MS_N=; MS_WHY=
+	case $3 in 1) em_k=ok ;; *) em_k=next ;; esac
+	em_slot "$3" || return 0
+	case $MSLOT in "") return 0 ;; esac
+	MS_ST=bad
+	case $MSLOT in "$2 n="*" t="*) ;; *) MS_WHY="wrong format"; return 0 ;; esac
+	MS_N=$(field "$MSLOT" n=); em_t=$(field "$MSLOT" t=)
+	is_hex64 "$MS_N" || { MS_N=; MS_WHY="no nonce"; return 0; }
+	em_w=$(mk_token "$1" "$MS_N") || { MS_WHY="no marker.key or sha256-file to compute the token"; return 0; }
+	[ "$em_t" = "$em_w" ] || { MS_WHY="token does not match"; return 0; }
+	if [ "$(kv "$MSEEN" $em_k)" = "$MS_N" ]; then MS_ST=old; else MS_ST=new; fi
+	return 0
+}
+em_ok_marker() { em_marker ok "b2dok v1" 1; }
+em_next_marker() { em_marker next-bbos "b2dnext v1 bbos" 2; }
+# record a marker's nonce as used (ok=, next=)
+em_seen() {
+	{ awk -v k="$1" 'index($0, k "=") != 1' "$MSEEN" 2>/dev/null; print -r - "$1=$2"; } > "$MSEEN.new" && mv -f "$MSEEN.new" "$MSEEN"
+	sync
+}
+# the header of marker.img holds the key of state/marker.key (awk reads both files: the key is never in an argument)
+em_head_ok() {
+	dd if="$EMARK" bs=512 count=1 2>/dev/null < /dev/null | awk -v kf="$MKEY" '
+		BEGIN { if ((getline kl < kf) > 0) { split(kl, f, " "); want = "key " f[1] } }
+		NR == 1 { a = $0 } NR == 2 { b = $0 }
+		END { exit (a == "bb2droid-marker 1" && length(want) == 68 && b == want) ? 0 : 1 }'
+}
+
 # ---------------------------------------------------------------- preflight
 tools_ok() {
 	TOOLS_WHY=
@@ -836,10 +896,26 @@ emmc_verdict() {
 }
 emmc_check() {
 	emmc_pre || return 1
-	run_tool 30 emmc-map "$EMAP" --offset "$EMMC_OFFSET" map "$EMMC_DIR/system.img" "$EMMC_DIR/vendor.img" "$EMMC_DIR/userdata.img" "$EMMC_DIR/firmware.img"
+	set --
+	for ec_f in $EMMC_FILES; do set -- "$@" "$EMMC_DIR/$ec_f.img"; done
+	run_tool 30 emmc-map "$EMAP" --offset "$EMMC_OFFSET" map "$@"
 	emmc_cmp
 }
-# everything that is checked before emmc-map may run: the tool (sha256, trusted), the installed map (sha256), the four files
+# The files of the installed map, in its order: the four image files, and marker.img when the installation has the marker
+#   file (an installation made before it existed has none). EMMC_FILES, EMMC_MARKER=0|1. Fails on a map that lists anything
+#   else. The callers that trust the result have checked the map's sha256 first (emmc_pre).
+emmc_files() {
+	ef_l=$(awk '$1 == "file" { n = $2; sub(/[.]img$/, "", n); printf "%s%s", s, n; s = " " }' "$EMAPF" 2>/dev/null)
+	case $ef_l in
+	"system vendor userdata firmware") EMMC_MARKER=0 ;;
+	"system vendor userdata firmware marker") EMMC_MARKER=1 ;;
+	*) return 1 ;;
+	esac
+	EMMC_FILES=$ef_l
+	return 0
+}
+emmc_what() { if [ "$EMMC_MARKER" = 1 ]; then print -r - "the four image files and the marker file"; else print -r - "the four image files"; fi; }
+# everything that is checked before emmc-map may run: the tool (sha256, trusted), the installed map (sha256), the files it lists
 emmc_pre() {
 	[ -f "$EMAP" ] || { EMMC_WHY="internal storage: tool emmc-map is missing"; return 1; }
 	vf emmc-map "$EMAP" || { EMMC_WHY="internal storage: tool check failed: $VF_WHY"; return 1; }
@@ -848,8 +924,9 @@ emmc_pre() {
 	[ "$ec_t" = 0 ] || { EMMC_WHY="internal storage: tool emmc-map is not trusted (pathtrust $ec_t: btool did not register it at boot)"; return 1; }
 	[ -f "$EMAPF" ] || { EMMC_WHY="internal storage: the installed map state/${EMAPF##*/} is missing"; return 1; }
 	vf emmc.map "$EMAPF" || { EMMC_WHY="internal storage: installed map check failed: $VF_WHY"; return 1; }
-	for ec_f in system.img vendor.img userdata.img firmware.img; do
-		[ -f "$EMMC_DIR/$ec_f" ] || { EMMC_WHY="internal storage: image file $EMMC_DIR/$ec_f is missing"; return 1; }
+	emmc_files || { EMMC_WHY="internal storage: the installed map lists other files than the four image files and the marker file"; return 1; }
+	for ec_f in $EMMC_FILES; do
+		[ -f "$EMMC_DIR/$ec_f.img" ] || { EMMC_WHY="internal storage: image file $EMMC_DIR/$ec_f.img is missing"; return 1; }
 	done
 	return 0
 }
@@ -885,7 +962,7 @@ emmc_cmp() {
 		return 1
 	fi
 	rm -f "$S/emmc.map.now"
-	say "emmc-map: the map of the four image files is the installed one ($ec_n lines)"
+	say "emmc-map: the map of $(emmc_what) is the installed one ($ec_n lines)"
 	return 0
 }
 # Boot flow only (fork): the preflight's map is made in the background from the chooser's first line on, so the dialog does
@@ -898,8 +975,10 @@ emmc_bg_start() {
 	rm -f "$EBG_RC" "$EBG_PID" "$EBG_OUT"
 	EMMC_WHY=
 	emmc_pre || return 0
+	set --
+	for eb_f in $EMMC_FILES; do set -- "$@" "$EMMC_DIR/$eb_f.img"; done
 	(
-		"$EMAP" --offset "$EMMC_OFFSET" map "$EMMC_DIR/system.img" "$EMMC_DIR/vendor.img" "$EMMC_DIR/userdata.img" "$EMMC_DIR/firmware.img" > "$EBG_OUT" 2>&1 < /dev/null &
+		"$EMAP" --offset "$EMMC_OFFSET" map "$@" > "$EBG_OUT" 2>&1 < /dev/null &
 		eb_cp=$!
 		print -r - "$eb_cp" > "$EBG_PID"
 		wait $eb_cp
@@ -907,7 +986,7 @@ emmc_bg_start() {
 	) 5<&- 6<&- < /dev/null > /dev/null 2>&1 &
 	EBG_SP=$!
 	EBG=1; EBG_T0=$(epoch); EBG_W=0
-	say "emmc-map: making the map of the four image files in the background"
+	say "emmc-map: making the map of $(emmc_what) in the background"
 }
 emmc_bg_done() { [ -s "$EBG_RC" ]; }
 # waits for the background map (until 30 s after its start, then it is killed: exit 137) and gives emmc_ok's verdict
@@ -940,7 +1019,8 @@ emmc_state() {
 	EMMC_STATE=missing
 	es_w=$(kv "$SUMS" emmc.map)
 	[ -f "$EMAP" ] && [ -f "$EMAPF" ] && [ -n "$es_w" ] && [ -n "$(kv "$SUMS" emmc-map)" ] || return 0
-	for es_f in system.img vendor.img userdata.img firmware.img; do [ -f "$EMMC_DIR/$es_f" ] || return 0; done
+	emmc_files || return 0
+	for es_f in $EMMC_FILES; do [ -f "$EMMC_DIR/$es_f.img" ] || return 0; done
 	EMMC_STATE=unchecked
 	es_l=$(awk 'NR == 1 { print; exit }' "$EMCHK" 2>/dev/null)
 	[ -n "$es_l" ] && [ "$(field "$es_l" sum=)" = "$es_w" ] || return 0
@@ -994,11 +1074,20 @@ recheck() {
 #   stage=risk:*  -> reset during a masked step on the QNX side: quick failure (QUICK=1).
 #   stage=launch  -> the handoff happened. Less than quick_fail_s from launch until now: quick failure; otherwise "unconfirmed" (count kept).
 #   The card markers count only with storage=sd: otherwise there is no card, and the card is neither read nor written.
+#   storage=emmc with the marker file: its "started fine" marker (sector 1) in place of B2DOK.TXT, when it is new and valid.
 eval_prev() {
 	QUICK=0; PREV_NOTE=none
 	ep_ok=0
 	ep_okm=
+	ep_em=none
 	if [ "$STORAGE" = sd ]; then ep_okm=$(card_marker B2DOK.TXT) || ep_okm=; fi
+	if em_marker_on; then
+		em_ok_marker; ep_em=$MS_ST; ep_emn=$MS_N
+		case $ep_em in
+		bad) say "internal storage marker (started fine) rejected: $MS_WHY" ;;
+		old) say "internal storage marker (started fine): already used (an Android start before the last one)" ;;
+		esac
+	fi
 	if [ -f "$S/attempt" ]; then
 		ep_st=$(kv "$S/attempt" stage)
 		ep_le=$(kv "$S/attempt" launch_epoch)
@@ -1012,9 +1101,15 @@ eval_prev() {
 				say "card B2DOK.TXT rejected: $OKM_WHY"
 			fi
 		fi
+		if [ "$ep_em" = new ]; then
+			if [ "$ep_st" = launch ]; then ep_ok=2
+			else say "internal storage marker (started fine) not used: the last attempt did not reach launch (stage=$ep_st)"; fi
+		fi
 		mv -f "$S/attempt" "$S/attempt.prev"
 		if [ $ep_ok = 1 ]; then
 			put_fails 0; PREV_NOTE="android-ok (card marker, token verified)"
+		elif [ $ep_ok = 2 ]; then
+			put_fails 0; PREV_NOTE="android-ok (marker on the internal storage, token verified)"
 		else
 			case $ep_st in
 			safe:*)
@@ -1042,7 +1137,11 @@ eval_prev() {
 		say "previous attempt: $PREV_NOTE stage=$ep_st, reset cause codes: $(reset_codes)"
 	elif [ -n "$ep_okm" ]; then
 		say "card B2DOK.TXT rejected: no attempt record"
+	elif [ "$ep_em" = new ]; then
+		say "internal storage marker (started fine) not used: no attempt record"
 	fi
+	# a marker of the internal storage is used once, whatever the verdict: its nonce is recorded (the file is not written)
+	case $ep_em in new | bad) [ -n "$ep_emn" ] && em_seen ok "$ep_emn" ;; esac
 	[ -n "$ep_okm" ] && rm -f "$ep_okm"
 	if [ "$STORAGE" = sd ]; then ep_tm=$(card_marker B2DTRY.TXT) && rm -f "$ep_tm"; fi
 	sync
@@ -1050,13 +1149,25 @@ eval_prev() {
 }
 # card B2DNEXT.TXT (the "next time" left by Android). Read and deleted (once only). NEXT=bbos|android|empty
 read_next() {
-	NEXT=
+	NEXT=; NEXT_SRC=B2DNEXT.TXT=bbos
 	[ "$STORAGE" = sd ] && read_next_file
+	em_marker_on && read_next_emmc
 	# the previous attempt's nonce is used only for this boot's marker verdict (so a copied marker cannot be replayed later)
 	if [ -f "$S/attempt.prev" ]; then
 		awk 'index($0, "nonce=") != 1' "$S/attempt.prev" > "$S/attempt.prev.new" && mv -f "$S/attempt.prev.new" "$S/attempt.prev"
 	fi
 	if [ "$STORAGE" = sd ]; then say "card marker B2DNEXT.TXT: ${NEXT:-(none or rejected)}"; else say "card markers not used (storage=$STORAGE: no card)"; fi
+}
+# the "next boot" marker of the internal storage (sector 2 of marker.img): bbos, used once (its nonce is recorded)
+read_next_emmc() {
+	em_next_marker
+	case $MS_ST in
+	new) NEXT=bbos; NEXT_SRC="Restart to BB10 in Android, marker on the internal storage" ;;
+	old) say "internal storage marker (next boot): already used" ;;
+	bad) say "internal storage marker (next boot) rejected: $MS_WHY" ;;
+	esac
+	case $MS_ST in new | bad) [ -n "$MS_N" ] && em_seen next "$MS_N" ;; esac
+	say "internal storage marker (next boot): ${NEXT:-none}"
 }
 read_next_file() {
 	nm=$(card_marker B2DNEXT.TXT) || return 0
@@ -1825,7 +1936,7 @@ do_boot() {
 	if [ -n "$bpct" ] && [ "$bpct" -lt "$MIN_BATTERY" ]; then AUTO=0; WHY="battery is at ${bpct}%"; fi
 	[ "$LOCK" = unknown ] && { AUTO=0; WHY="the lock state is unknown"; }
 	if [ "$NEXT" = bbos ]; then
-		result "bbos: chosen in Android (B2DNEXT.TXT=bbos)"
+		result "bbos: chosen in Android ($NEXT_SRC)"
 		toast "Staying on BB10, as chosen in Android."
 		finish 6
 	fi
@@ -1951,7 +2062,17 @@ do_status() {
 	esac
 	ds_b=$(batt_pct)
 	if [ -n "$ds_b" ]; then say "battery: ${ds_b}% (min_battery=$MIN_BATTERY)"; else say "battery: unreadable ($BATT) - the battery check is skipped"; fi
-	if [ "$STORAGE" != sd ]; then say "card marker key: not used (storage=$STORAGE)"
+	if em_marker_on; then
+		if mk_key; then say "marker key: present (state/marker.key; markers on the internal storage)"; else say "marker key: missing (markers on the internal storage are not accepted)"; fi
+		if [ ! -f "$EMARK" ]; then say "markers: marker.img is missing"
+		else
+			if em_head_ok; then ds_h=ok; else ds_h="differs from state/marker.key (Android's markers will be refused: run the installer again)"; fi
+			em_ok_marker; ds_o=$MS_ST; [ "$MS_ST" = bad ] && ds_o="bad ($MS_WHY)"
+			em_next_marker; ds_n=$MS_ST; [ "$MS_ST" = bad ] && ds_n="bad ($MS_WHY)"
+			say "markers: marker.img header $ds_h; started fine: $ds_o; next boot BB10: $ds_n (new = not used yet)"
+		fi
+	elif [ "$STORAGE" != sd ]; then say "card marker key: not used (storage=$STORAGE)"
+		[ "$STORAGE" = emmc ] && say "markers: none (the installed map has no marker.img; the installer makes it)"
 	elif mk_key; then say "card marker key: present (state/marker.key)"; else say "card marker key: missing (token markers are not accepted)"; fi
 	if rundir_safe; then say "run folder (tzwdt state): OK"; else say "run folder (tzwdt state): $SEC_WHY - as it is, the Android path stops at the export"; fi
 	MK=
