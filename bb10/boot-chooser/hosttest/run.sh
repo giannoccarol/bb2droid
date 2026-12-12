@@ -778,6 +778,17 @@ for SH in $SHELLS; do
 	eqv "two exports" 2 "$(grep -c 'tzwdt-state export' "$S/calls")"
 	check "rehearsal finished" "$T/out" "armed=0: rehearsal finished"
 	teardown
+	echo "== $SH S13b: the status says MATCH with time left, the export after it does not -> status again, the next pet, export at it"
+	setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	{ echo "478 MATCH"; echo "470 MATCH"; } > "$S/bide_plan"
+	{ echo "477 UNVERIFIED"; echo "476 MATCH"; } > "$S/export_plan"
+	run_boot $SH
+	check "said that the export after the status failed" "$T/out" "export conditions not met"
+	eqv "two statuses: before the export, after it" 2 "$(grep -c 'tzwdt-state status' "$S/calls")"
+	eqv "two exports: after the status, at the next pet" 2 "$(grep -c 'tzwdt-state export' "$S/calls")"
+	eqv "one wait" 1 "$(grep -c 'waiting .* for the next stock watchdog pet' "$T/out")"
+	check "rehearsal finished" "$T/out" "armed=0: rehearsal finished"
+	teardown
 
 	fi
 	if want S14; then
