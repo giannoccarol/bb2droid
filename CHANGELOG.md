@@ -282,5 +282,8 @@ are in UTC.
   the status 2 s after the pet first. On a phone the status came 3 s after the pet, found the
   shared buffer already reused (token `UNVERIFIED`) and the chooser waited a whole period of
   480 s more. `tools/perf` reads both forms of the wait in the chooser's log.
+- Switching USB debugging on or off could make the android gadget's FunctionFS callbacks
+  dereference a NULL device while adb was not in the function list, and Android's
+  `panic_on_oops` would restart the phone (patch 0136). Not yet run on a phone.
 
 [Unreleased]: https://github.com/meowingwhitey/bb2droid/commits/main
