@@ -914,6 +914,43 @@ for SH in $SHELLS; do
 	teardown
 
 	fi
+	if want S43b; then
+	# serve is ended when the flow's "go stopped" is in boot.log (stop_serve_when), not after a fixed delay
+	for nc in "absent:SD card not found" "foreign:not the Android SD card (disk signature is not A02Q)"; do
+		echo "== $SH S43b: full-screen app go, card ${nc%%:*} -> refused at the check step with the status text, no handoff-loader"
+		setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+		case $nc in
+		absent:*) rm -f "$T/sd0" ;;
+		*) printf 'XXXX' | dd of="$T/sd0" bs=1 seek=440 conv=notrunc 2>/dev/null ;;
+		esac
+		hb_start
+		req_arg_later 0.3 hello 5311 ""
+		req_arg_later 0.7 go 5312 ""
+		stop_serve_when "go stopped"
+		CMD=serve TMO=30 run_boot $SH
+		wait_flow_end "go stopped"
+		hb_stop
+		check "hello: card missing, not ready" "$T/ch/status" ";card=missing;.*;ready=0$"
+		check "hello: why not ready" "$T/ch/status" "^readywhy::The Android SD card was not found. Insert it.$"
+		check "go app started detached" "$T/out" "starting detached go app"
+		check "go stopped (card ${nc%%:*})" "$R/boot.log" "go stopped: ${nc#*:}"
+		check "result line" "$R/last" "aborted (app): ${nc#*:}"
+		eqv "final flow" done "$(st_last flow)"
+		eqv "result fail" fail "$(st_last result)"
+		eqv "cause" "The Android SD card was not found." "$(st_last why)"
+		eqv "what to do" "Insert the Android card and try again." "$(st_last todo)"
+		case $(st_last steps) in check:fail:*) ok "check step failed" ;; *) bad "steps: $(st_last steps)" ;; esac
+		check "log: stopped" "$T/ch/status" "Stopped: ${nc#*:}"
+		check_not "log: card not reported as found" "$T/ch/status" "Android SD card found"
+		check_not "handoff-loader not called" "$S/calls" "^handoff-loader "
+		check_not "no reservation" "$S/calls" "pmem-object reserve"
+		check_not "no export" "$S/calls" "tzwdt-state export"
+		check_not "no failure dialog while the app is in front" "$T/mock/req" "Can't start Android"
+		[ ! -f "$R/run.pid" ] && [ ! -f "$R/flow.cur" ] && ok "run.pid and flow.cur deleted" || bad "run.pid or flow.cur left"
+		teardown
+	done
+
+	fi
 	if want S44; then
 	echo "== $SH S44: full-screen app go, then the app goes to the background (seen bg) -> progress window and final notice as system dialogs"
 	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
