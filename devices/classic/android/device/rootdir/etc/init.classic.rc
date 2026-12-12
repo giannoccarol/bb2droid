@@ -223,7 +223,7 @@ on fs
 # Actions of the same late-fs trigger run in file order. This action must stay above the mount_all
 # below.
 on late-fs && property:vendor.q20.data=sd && property:vendor.q20.mkfs=nodiscard
-    exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh data-prep
+    exec u:r:q20_data:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh data-prep
 
 # Which fstab. "q20-boot.sh data-fstab" reads p4 and names the file in vendor.q20.data_fstab:
 # fstab.classic (/data with encryptable=footer) when p4 holds a crypto footer, has room for one
@@ -246,9 +246,9 @@ on late-fs && property:vendor.q20.data=sd && property:vendor.q20.mkfs=nodiscard
 #   own tmpfs on /data): data-check mounts nothing then; encrypted-no-footer = see q20-boot.sh.
 # init carries on with the next command of an action even when mount_all returns an error.
 on late-fs && property:vendor.q20.data=sd
-    exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh data-fstab
+    exec u:r:q20_data:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh data-fstab
     mount_all /vendor/etc/${vendor.q20.data_fstab:-fstab.classic.plain} --late
-    exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh data-check
+    exec u:r:q20_data:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh data-check
 
 # The condition of zygote-start (ro.crypto.state=unsupported) has been set by data-check inside
 # late-fs. class_start main and late_start are in "on nonencrypted" of init.rc. This value is not
@@ -351,7 +351,7 @@ on post-fs && property:ro.boot.q20.gfx=adreno
 # the Adreno blobs whatever the switch above says.
 # early-boot: the /dev nodes and logd exist; surfaceflinger and zygote do not yet. -k: also write
 # each line to /dev/kmsg. dev flavour only.
-# userdebug only (seclabel su).
+# Dev flavour only; su domain (sepolicy/dev).
 service q20-gltest /vendor/bin/q20-gltest -k -t 120
     disabled
     oneshot
@@ -375,8 +375,8 @@ on post-fs
     # every partition). "q20-boot.sh firmware-import" checks each against /vendor/etc/q20-firmware.txt
     # and puts only those that match into this tmpfs, which is then made read-only. Nothing of them is
     # kept in /data. Before /data and before any HAL starts. A missing or wrong file leaves Wi-Fi off
-    # and Bluetooth on the chip's ROM firmware; vendor.q20.firmware.* say which. userdebug only (su
-    # domain).
+    # and Bluetooth on the chip's ROM firmware; vendor.q20.firmware.* say which. Domain q20_firmware
+    # (sepolicy/vendor/q20_boot.te).
     # GPU: ueventd serves this folder to the kernel (firmware_directories in ueventd.classic.rc). kgsl
     # asks for microcode at the first open of /dev/kgsl-3d0, and every opener starts after this action
     # has finished (exec waits): q20-gltest at early-boot, the composer, allocator and surfaceflinger at
@@ -384,8 +384,8 @@ on post-fs
     # after the kernel started (board_q20_gpu.delay_ms). The files the Classic's chip id selects are
     # built into the kernel; only a225p5_pm4.fw (chip id of patch level 5) can come from here.
     mkdir /mnt/vendor/q20-firmware 0755 root root
-    mount tmpfs tmpfs /mnt/vendor/q20-firmware nosuid nodev noexec mode=0755,uid=0,gid=0,size=8m,context=u:object_r:firmware_file:s0
-    exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh firmware-import
+    mount tmpfs tmpfs /mnt/vendor/q20-firmware nosuid nodev noexec mode=0755,uid=0,gid=0,size=8m,context=u:object_r:q20_firmware_file:s0
+    exec u:r:q20_firmware:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh firmware-import
     mount tmpfs tmpfs /mnt/vendor/q20-firmware remount nosuid nodev noexec ro
 
     # ZRAM
@@ -406,8 +406,9 @@ on post-fs-data
     # Wi-Fi address: the macaddr= of the NVRAM file is a placeholder that is the same on every
     # phone. A copy with only that line changed is kept in /data/vendor/wifi/ and the nvram_path of
     # bcmdhd is pointed at it. This must happen before Wi-Fi is turned on (wlan0 up).
-    # userdebug only (su domain). The value is not logged.
-    exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh wifi-mac
+    # Domain q20_firmware; group wifi, so that root needs no DAC override for /data/vendor/wifi (0770 wifi wifi).
+    # The value is not logged.
+    exec u:r:q20_firmware:s0 root wifi -- /system/bin/sh /vendor/bin/q20-boot.sh wifi-mac
 
     # Bluetooth
     mkdir /data/vendor/bluetooth 0770 bluetooth bluetooth
@@ -496,13 +497,13 @@ on early-boot && property:ro.boot.q20.fps=*
 # Animation scales 0 (the same as "Animation off" in the developer options). These are settings and
 # cannot be given as properties, so they are written after boot.
 # Avoids drawing dozens of frames for every window transition while the CPU does the rendering.
-# userdebug only (seclabel su). Not verified on the device.
+# Domain q20_settings (sepolicy/vendor/q20_boot.te). Not verified on the device.
 service q20-anim-off /system/bin/sh -c "cmd settings put global window_animation_scale 0; cmd settings put global transition_animation_scale 0; cmd settings put global animator_duration_scale 0"
     disabled
     oneshot
     user root
     group root
-    seclabel u:r:su:s0
+    seclabel u:r:q20_settings:s0
 
 on property:sys.boot_completed=1 && property:vendor.q20.anim=0
     start q20-anim-off
@@ -510,20 +511,20 @@ on property:sys.boot_completed=1 && property:vendor.q20.anim=0
 # Stay awake (default). With no working input device there is no way to wake a screen that has
 # turned off. These are settings, written after boot.
 # The 60 seconds of PowerManagerService (default screen_off_timeout) count from boot completion.
-# userdebug only (seclabel su).
+# Domain q20_settings.
 service q20-stayon /system/bin/sh /vendor/bin/q20-boot.sh stayon
     disabled
     oneshot
     user root
     group root
-    seclabel u:r:su:s0
+    seclabel u:r:q20_settings:s0
 
 service q20-stayon-off /system/bin/sh /vendor/bin/q20-boot.sh stayon-off
     disabled
     oneshot
     user root
     group root
-    seclabel u:r:su:s0
+    seclabel u:r:q20_settings:s0
 
 on property:sys.boot_completed=1 && property:vendor.q20.stayon=1
     start q20-stayon
@@ -539,7 +540,7 @@ service q20-suw-skip /system/bin/sh /vendor/bin/q20-boot.sh suw-skip
     oneshot
     user root
     group root
-    seclabel u:r:su:s0
+    seclabel u:r:q20_settings:s0
 
 on property:sys.boot_completed=1 && property:vendor.q20.suw=skip
     start q20-suw-skip
@@ -554,7 +555,7 @@ service q20-wdt-guard /system/bin/sh /vendor/bin/q20-boot.sh wdt-guard
     oneshot
     user root
     group root
-    seclabel u:r:su:s0
+    seclabel u:r:q20_wdt_guard:s0
 
 on post-fs-data && property:vendor.q20.data=sd && property:vendor.q20.wdtguard=1
     start q20-wdt-guard
@@ -562,7 +563,7 @@ on post-fs-data && property:vendor.q20.data=sd && property:vendor.q20.wdtguard=1
 # ACM gadget watcher (only with usb=acm, dev flavour only). When the gadget configuration stops being acm or is
 # disabled, it is restored ("q20-boot.sh acm-guard", at most five times).
 # The shell process itself is restarted by init (q20-acm-shell is not oneshot).
-# userdebug only (seclabel su).
+# Dev flavour only; su domain (sepolicy/dev).
 service q20-acm-guard /system/bin/sh /vendor/bin/q20-boot.sh acm-guard
     disabled
     oneshot
@@ -587,8 +588,8 @@ on post-fs && property:ro.boot.q20.usb=acm && property:vendor.q20.acmguard=1 && 
 #                   out dial, close, keycode:N and app:<package>. It calls cmd (activity, package,
 #                   input), so it is started after boot. It exits at once when the device is absent.
 #                   Android does not open that device (/vendor/etc/excluded-input-devices.xml).
-# Both run as root (sysfs writes, key injection, permission to close tasks). userdebug only
-# (seclabel su). Security weakening: one resident root process.
+# Both run as root (sysfs writes, key injection, permission to close tasks) in the domain q20_keys
+# (sepolicy/vendor/q20_keys.te). Security weakening: one resident root process.
 # To stop at run time: /vendor/bin/q20-keys.sh stop (or setprop q20.keys.stop 1). `stop q20-keys`
 # does not bring it down: this kernel has no cgroup v2, so init cannot find the processes of the
 # service (see the top of the script). To start again: start q20-keys.
@@ -600,14 +601,14 @@ service q20-keys-apply /vendor/bin/q20-keys.sh apply
     oneshot
     user root
     group root
-    seclabel u:r:su:s0
+    seclabel u:r:q20_keys:s0
 
 service q20-keys /vendor/bin/q20-keys.sh daemon
     disabled
     oneshot
     user root
     group root input
-    seclabel u:r:su:s0
+    seclabel u:r:q20_keys:s0
 
 on boot
     start q20-keys-apply
@@ -655,7 +656,7 @@ service q20-keys-stop /vendor/bin/q20-keys.sh stop
     oneshot
     user root
     group root
-    seclabel u:r:su:s0
+    seclabel u:r:q20_keys:s0
 
 on property:q20.keys.stop=1
     start q20-keys-stop
@@ -665,7 +666,7 @@ on property:q20.keys.stop=1
 # next handoff is the only record of how far the boot got.
 # ram_console is a 256 KiB ring, so the tags are narrow: boot progress events, the information lines
 # of zygote (begin/end preload are D) and system_server, fatal errors.
-# userdebug only (seclabel su). Security weakening: log lines are copied into the kernel log (only
+# Dev flavour only; su domain (sepolicy/dev). Security weakening: log lines are copied into the kernel log (only
 # when switched on from the command line, and only in the dev flavour).
 service q20-logkmsg /system/bin/logcat -b main,system,crash,events -v brief -f /dev/kmsg Zygote:D SystemServer:I SystemServiceManager:I AndroidRuntime:E boot_progress_start:I boot_progress_preload_start:I boot_progress_preload_end:I boot_progress_system_run:I boot_progress_pms_start:I boot_progress_ams_ready:I boot_progress_enable_screen:I *:F
     disabled

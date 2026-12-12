@@ -262,6 +262,27 @@ are in UTC.
 
 ### Changed
 
+- SELinux device policy, as preparation for enforcing mode. The phone still boots permissive and
+  **the policy has not run on a phone**
+  ([#35](https://github.com/meowingwhitey/bb2droid/issues/35),
+  [#34](https://github.com/meowingwhitey/bb2droid/issues/34)).
+  - The nodes the HAL services use get labels (battery, backlight, sensors, card statistics, GPU
+    clock, Wi-Fi driver parameters, memory tunables); the software gatekeeper and the clearkey DRM
+    service, which ran in init's domain, get the domains of AOSP's default services.
+  - `persist.q20.key.*` has a property type that only system-UID apps and init may set;
+    `q20.keys.stop` and the boot helpers' results have types too.
+  - The root helpers of `init.classic.rc` leave the `su` domain for domains of their own
+    (`q20_data`, `q20_firmware`, `q20_settings`, `q20_wdt_guard`, `q20_keys`). These are
+    permissive in `userdebug` builds until their denial log from a phone is clean. The `dev`
+    flavour's serial root shell and its companions stay in `su`; their rules are in a policy
+    folder that only a `dev` image includes.
+  - `/mnt/vendor/q20-firmware` is mounted with the new type `q20_firmware_file`, and the Wi-Fi
+    address helper runs with group `wifi`.
+  - `tools/selinux/denials.sh` lists the denials of a running phone, deduplicated;
+    `docs/security.md` ("Moving to enforcing") has the steps from permissive to enforcing and
+    the way back from each. The neverallow checks stay off: the legacy qcom policy the build
+    includes fails them by itself.
+
 - The BB10-side programs are linked with the project's own start-up code
   (`bb10/common/start.S`, `start-libc.c`) instead of start-up objects of the BlackBerry SDK.
   Every build checks its link map and fails when SDK code is linked in.

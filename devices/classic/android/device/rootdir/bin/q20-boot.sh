@@ -4,7 +4,7 @@
 #
 # BlackBerry Classic (Q20): boot helper script. Installed as /vendor/bin/q20-boot.sh
 # The q20-* services of init.classic.rc call it as "/system/bin/sh /vendor/bin/q20-boot.sh <action>"
-# (userdebug, seclabel su).
+# (each action in the domain init.classic.rc names: sepolicy/vendor/q20_boot.te; the dev flavour's acm-guard in su).
 # Why a script file: init expands '$' inside service arguments as a property reference, so shell
 # variables and command substitution cannot be written directly in an rc file.
 #

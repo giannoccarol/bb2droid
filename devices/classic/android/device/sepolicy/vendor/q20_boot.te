@@ -1,0 +1,109 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): domains of the boot helper rootdir/bin/q20-boot.sh. Until now every action ran as
+# root in the su domain, which exists only in userdebug builds and may do anything.
+#
+# init starts each action as "/system/bin/sh /vendor/bin/q20-boot.sh <action>" with the domain named in
+# init.classic.rc (exec u:r:<domain>:s0 ..., or seclabel), so the entry point of every domain is the shell.
+# One domain per kind of work:
+#   q20_data       data-prep, data-check              the card's data partition
+#   q20_firmware   firmware-import, wifi-mac          BB10's firmware files and the Wi-Fi address
+#   q20_settings   stayon, stayon-off, suw-skip and the q20-anim-off service   settings through system_server
+#   q20_wdt_guard  wdt-guard                          a clean reboot before the watchdog deadline
+# The dev flavour's helpers (acm-guard, the serial root shell, q20-logkmsg, q20-gltest) stay in su: sepolicy/dev.
+#
+# STAGING. No rule below has run on a phone: they are written from the script. Each domain is therefore
+# permissive in userdebug builds (the only kind this project builds): a missing rule is logged, not refused, so
+# that the phone still boots while the audit log is collected (docs/security.md, "Moving to enforcing").
+# Remove a domain's "permissive" line when its log is clean. A user build has no permissive domains.
+
+# q20_boot_domain(domain): what all of them need
+define(`q20_boot_domain', `
+type $1, domain;
+userdebug_or_eng(`permissive $1;')
+domain_trans(init, shell_exec, $1)
+# the script, the shell that reads it, toybox and toolbox
+allow $1 vendor_file:file r_file_perms;
+allow $1 shell_exec:file rx_file_perms;
+allow $1 { toolbox_exec system_file }:file rx_file_perms;
+# one line per result in the kernel log (echo > /dev/kmsg)
+allow $1 kmsg_device:chr_file w_file_perms;
+# the command-line switches (ro.boot.q20.*, bootloader_prop: readable by every domain) and vendor.q20.*
+get_prop($1, vendor_default_prop)
+')
+
+# --- q20_data: data-prep (before mount_all) and data-check (after it) ---------------------------------------
+q20_boot_domain(q20_data)
+# data-prep: look at the first 4096 bytes of /dev/block/mmcblk0p4; when they are zero, mke2fs and e2fsdroid,
+# which run in AOSP's e2fs domain (it may already write userdata_block_device).
+allow q20_data block_device:dir search;
+allow q20_data userdata_block_device:blk_file r_file_perms;
+domain_auto_trans(q20_data, e2fs_exec, e2fs)
+# data-check: read /proc/mounts, report vendor.q20.data_state.
+allow q20_data proc_mounts:file r_file_perms;
+set_prop(q20_data, q20_state_prop)
+get_prop(q20_data, vold_status_prop)
+# data-check, only when the card did not mount: a tmpfs on /data, restorecon /data, ro.crypto.state so that
+# init goes on. A security weakening that stays as long as this fallback exists: a vendor domain that may
+# mount over /data and set a property of vold.
+# The mount itself (tmpfs:filesystem mount) is NOT allowed: AOSP forbids it to all but a few domains
+# (neverallow in private/domain.te). The fallback therefore works only while this domain is permissive; before
+# that line goes, the mount has to move into init.classic.rc.
+allow q20_data self:capability sys_admin;
+allow q20_data system_data_root_file:dir { mounton getattr relabelto };
+allow q20_data tmpfs:dir { getattr relabelfrom };
+allow q20_data file_contexts_file:file r_file_perms;
+allow q20_data selinuxfs:dir r_dir_perms;
+allow q20_data selinuxfs:file rw_file_perms;
+allow q20_data kernel:security check_context;
+set_prop(q20_data, vold_status_prop)
+
+# --- q20_firmware: firmware-import (post-fs) and wifi-mac (post-fs-data, group wifi) ------------------------
+q20_boot_domain(q20_firmware)
+# firmware-import: read MiB 1 to 3 of the whole card (/dev/block/mmcblk0, root_block_device). The type covers
+# the whole device, so the domain can read every partition of the card: a weakening that stays until the
+# firmware area has a node of its own.
+allow q20_firmware block_device:dir search;
+allow q20_firmware root_block_device:blk_file r_file_perms;
+# the list of accepted files (/vendor/etc/q20-firmware.txt) and a development image's own copies
+allow q20_firmware vendor_configs_file:dir r_dir_perms;
+allow q20_firmware vendor_configs_file:file r_file_perms;
+# /mnt/vendor/q20-firmware: the checked files
+allow q20_firmware mnt_vendor_file:dir search;
+allow q20_firmware q20_firmware_file:dir rw_dir_perms;
+allow q20_firmware q20_firmware_file:file create_file_perms;
+# a development image's own copies in /vendor/firmware (firmware_file in the legacy qcom policy)
+r_dir_file(q20_firmware, firmware_file)
+# bcmdhd's firmware_path and nvram_path
+allow q20_firmware sysfs_wlan_fwpath:file rw_file_perms;
+# vendor.q20.firmware.<slot>
+set_prop(q20_firmware, q20_state_prop)
+# wifi-mac: the per-phone copy of the calibration file in /data/vendor/wifi (0770 wifi wifi; the action runs
+# with group wifi so that it needs no dac_override), owned by wifi afterwards (chown, then chmod).
+allow q20_firmware wifi_vendor_data_file:dir rw_dir_perms;
+allow q20_firmware wifi_vendor_data_file:file create_file_perms;
+allow q20_firmware self:capability { chown fowner };
+# wifi-mac: the address comes from /dev/urandom (every domain may read it) or, when /data does not persist,
+# from the hash of the card's CID.
+allow q20_firmware q20_sysfs_card_id:file r_file_perms;
+
+# --- q20_settings: settings, package and input commands through system_server ------------------------------
+# "cmd settings put ...", "cmd package disable-user ...", "cmd input keyevent ..." as root: system_server
+# accepts them because the caller's UID is root. A security weakening that stays: these are a root shell's
+# powers over the framework, held by a fixed script. The domain can reach only these three services.
+q20_boot_domain(q20_settings)
+binder_use(q20_settings)
+binder_call(q20_settings, system_server)
+binder_call(system_server, q20_settings)
+allow q20_settings { settings_service package_service input_service }:service_manager find;
+# cmd hands its standard input, output and error to system_server (pipes of the script's $(...))
+allow system_server q20_settings:fd use;
+allow system_server q20_settings:fifo_file { getattr read write };
+
+# --- q20_wdt_guard: reboot through init before the kernel stops petting the AP watchdog ---------------------
+q20_boot_domain(q20_wdt_guard)
+allow q20_wdt_guard proc_cmdline:file r_file_perms;
+allow q20_wdt_guard proc_uptime:file r_file_perms;
+# setprop sys.powerctl reboot
+set_prop(q20_wdt_guard, powerctl_prop)

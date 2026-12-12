@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): policy for telephony only (BoardConfigRil.mk adds this directory with
+# Q20_WITH_TELEPHONY=true).
+# Audit log of a phone (2026-12-13, permissive): rild reads vendor.rild.libpath, which the legacy qcom
+# policy gives a type of its own without letting AOSP's rild domain read it.
+get_prop(rild, vendor_rild_libpath_prop)

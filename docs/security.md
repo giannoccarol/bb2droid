@@ -18,7 +18,7 @@ To report a vulnerability, see [Reporting a vulnerability](#reporting-a-vulnerab
 |---|---|
 | Android build type | `userdebug` |
 | Image signing | `dev`: public AOSP test keys. `standard`: the builder's own keys, required by the build (no `standard` image has been built yet) |
-| SELinux | Permissive; neverallow checks ignored at build time |
+| SELinux | Permissive. A device policy is written and builds, but has not run on a phone; neverallow checks ignored at build time |
 | Verified boot | None. Boot state reported as `orange` |
 | User data | Unencrypted ext4 on a removable card. Encryption is optional and has not been tried on a phone |
 | Key storage, lock-screen credential check | Software only, no hardware backing |
@@ -53,10 +53,87 @@ the release kernel is read from the source and checked by host tests only.
 
 ### SELinux
 
-- Both boot configurations pass `androidboot.selinux=permissive`. Nothing is enforced.
-- `BoardConfig.mk` sets `SELINUX_IGNORE_NEVERALLOWS := true`.
-- An enforcing policy has not been written. Under permissive mode, the SELinux labels mentioned
-  below restrict nothing.
+- Both boot configurations pass `androidboot.selinux=permissive`. Nothing is enforced, and the
+  SELinux labels mentioned below restrict nothing.
+- A device policy exists (`devices/classic/android/device/sepolicy/`). It is written from the
+  denial log of one phone (permissive, five hours after boot, the first minutes of the log
+  already gone) and from the sources, and it builds. **It has not run on a phone**, neither
+  permissive nor enforcing.
+  - Labels for the nodes the HAL services use (battery, backlight, sensors, card statistics, GPU
+    clock, Wi-Fi driver parameters, memory tunables) in place of access to all of `sysfs` and
+    `proc`.
+  - Property types for `persist.q20.key.*`, `q20.keys.stop` and the boot helpers' results.
+  - The two HAL services that ran in init's domain (software gatekeeper, clearkey DRM) get the
+    domains of AOSP's default services.
+  - The project's root helpers leave the `su` domain. Each kind of work has a domain of its own:
+    `q20_data` (the card's data partition), `q20_firmware` (BB10's firmware files, the Wi-Fi
+    address), `q20_settings` (settings through `system_server`), `q20_wdt_guard` (the reboot
+    before the watchdog deadline), `q20_keys` (the key helper).
+- **These five domains are permissive** in `userdebug` builds, the only kind built: their rules
+  come from reading the scripts, and a helper that is refused at boot can leave a phone that
+  does not start. A missing rule is logged and not refused. Each `permissive` line is to go
+  when that domain's log from a phone is clean.
+- What stays a weakening under this policy, by design of the helpers:
+  - `q20_settings` and `q20_keys` are root processes that `system_server` obeys because their
+    user id is root (settings, package state, key injection, starting activities).
+  - `q20_firmware` may read the whole card (`root_block_device`), not only the firmware area.
+  - `q20_data` mounts a tmpfs over `/data` and sets `ro.crypto.state` when the card did not
+    mount. AOSP forbids such a mount to all but a few domains, so the policy does not allow it:
+    the fallback works only while `q20_data` is permissive.
+- The `dev` flavour's helpers stay in `su` (the serial root shell, its gadget watcher, the
+  logcat copy, the GL test). `su` is a permissive domain of `userdebug` builds: a process in it
+  is not restricted and can switch enforcement off. Their two extra rules are in
+  `sepolicy/dev`, which only a `dev` image's policy includes (`BB2DROID_FLAVOUR` in
+  `BoardConfig.mk`); the services start only with `ro.vendor.q20.flavour=dev`, and a `standard`
+  image has neither.
+- `BoardConfig.mk` sets `SELINUX_IGNORE_NEVERALLOWS := true`, and so does the legacy qcom
+  policy the build includes (`device/qcom/sepolicy-legacy`, in `userdebug` and `eng` builds).
+  With the checks on, the policy has 1263 violations. 1258 are there without this device
+  tree's policy: the legacy qcom policy's app domains and its `userdebug`-only test rules, and
+  LineageOS' additions. The other five are one rule of that policy (ioctl and lock on
+  `debug_gralloc_prop`, forbidden by AOSP's `private/property.te`) applied to each of the five
+  helper domains. The switch cannot go before the legacy policy is replaced or trimmed.
+- Denials of the collected log that the policy leaves open:
+
+  | Denial | Why it is left |
+  |---|---|
+  | `init` changes the owner of `/proc/last_kmsg` and of the mass-storage gadget's `file` node | Lines of AOSP's own `init.rc` for nodes this kernel has under a general label. Refused, the nodes keep their owner |
+  | `zygote` reads a Bluetooth property | AOSP forbids it by name. Refused, the reader gets its default |
+  | `mediaprovider` lists a `recovery` folder on the data partition (`cache_recovery_file`) | Not a device matter; the listing is skipped |
+  | `vendor_init` reads `init.svc.q20-acm-shell` (`dev` only) | The type is private to the platform policy. The trigger that restarts the serial shell does not fire; init restarts the service by itself |
+  | every app domain, `getopt` on zygote's socket; `vold` asks for the boot control HAL | Not logged any more (`dontaudit`): the first is libcore asking whether a descriptor it closes is a socket, the second a HAL this phone does not have |
+
+#### Moving to enforcing
+
+Not done yet. The steps, each of which can be undone:
+
+1. **Install the policy and `init.classic.rc` together**, in an image or as files
+   (`/vendor/etc/selinux/precompiled_sepolicy`, `vendor_sepolicy.cil`, `vendor_file_contexts`,
+   `vendor_property_contexts`, `/vendor/etc/init/hw/init.classic.rc`). The new `init.classic.rc`
+   names domains only the new policy has; with the old policy its boot helpers do not start.
+   The old `init.classic.rc` works with the new policy as long as the phone is permissive.
+   Reboot: labels of properties, of files in `/data` and of the HAL services are applied at
+   boot.
+2. **Collect, still permissive.** After a full boot use each feature once (Wi-Fi, Bluetooth,
+   sensors, a call, the camera, each special key, a reboot through the watchdog guard), then run
+   [`tools/selinux/denials.sh`](../tools/selinux/README.md) and add what is missing. Repeat
+   until the log has only lines of the table above. Check its process list: nothing in the
+   `su` domain except the `dev` helpers, nothing but init in the `init` domain.
+3. **Try it at run time.** In the serial root shell of a `dev` image: `setenforce 1`, use the
+   phone, read the log. `setenforce 0` goes back; so does any reboot, because the boot
+   parameter still says permissive. The shell is in `su` and keeps working while the phone
+   enforces. If the shell is lost: hold the power key for about 15 seconds; the phone resets
+   and boots BB10. This trial covers a running system only, not what happens during boot.
+4. **Remove the `permissive` lines** of the helper domains whose log is clean, rebuild, repeat
+   step 2. The tmpfs fallback of `q20_data` has to move into `init.classic.rc` first.
+5. **Enforce from boot**, first with the `dev` flavour: make a boot bundle from a copy of
+   `devices/classic/boot/development.json` without `androidboot.selinux=permissive` and keep
+   the previous bundle. A `userdebug` image enforces when the word is absent. If Android does
+   not come up, the serial root shell may still answer (`setenforce 0`); otherwise hold the
+   power key for about 15 seconds, let BB10 start, and put the previous boot bundle back.
+   Nothing on the card has to be changed to go back.
+6. Only then change `default.json` and `BOARD_KERNEL_CMDLINE`, and drop the weakening from this
+   page.
 
 ### Verified boot and the ramdisk
 
@@ -122,20 +199,24 @@ watchdog. `tools/release/assemble.py` refuses that, the USB shell switch, `logkm
   and runs as the **system user** (`android.uid.system`), so that it can set the properties
   `persist.q20.key.*`.
 - Changing any of those properties starts `/vendor/bin/q20-keys.sh`, an init service that runs as
-  **root with `seclabel u:r:su:s0`**. A resident instance of the same script reads key events
+  **root in the domain `q20_keys`** (until now `su`; the domain is permissive in `userdebug`
+  builds, see "SELinux"). A resident instance of the same script reads key events
   and acts on them: it sends key codes, starts the launcher activity of a named package, closes
   the focused task, or toggles the ringer mode.
-- **`persist.q20.key.*` has no entry in the device's `property_contexts`.** The properties take
-  the default label, and with SELinux permissive any process allowed to set properties can write
-  them. The helper validates each value against a fixed list (16 action words, a key code, or
-  `app:` plus a package name), which limits the result to "send a key" or "open an installed
-  app".
-- A root shell script in the `su` domain as a permanent service can exist only in a `userdebug`
-  build.
+- `persist.q20.key.*` has a property type of its own (`q20_keys_prop`), which only the domain
+  of system-UID apps (`system_app`, the key-settings app among them) and init may set and the
+  helper reads. **With SELinux permissive that restricts nothing**: any process allowed to set
+  properties can write them. The helper validates each value against a fixed list (16 action
+  words, a key code, or `app:` plus a package name), which limits the result to "send a key" or
+  "open an installed app".
+- A resident root script that `system_server` obeys stays a weakening whatever its domain; the
+  framework should handle the keys
+  ([#36](https://github.com/meowingwhitey/bb2droid/issues/36)).
 
-Other init services in the device tree also run as root in the `su` domain: the boot helper
-`q20-boot.sh` in several roles, the USB shell and its guard, the log copier, a GPU test started
-only by a boot switch; the last four start only in a `dev` image. The sensors service is given the `input` group, so it can read every
+Other init services in the device tree also run as root: the boot helper `q20-boot.sh` in
+several roles, each in a domain of its own (see "SELinux"), and, in the `su` domain, the USB
+shell and its guard, the log copier and a GPU test started only by a boot switch; these four
+start only in a `dev` image. The sensors service is given the `input` group, so it can read every
 input device, keyboard and touch screen included.
 
 ### The hardware test app
@@ -213,8 +294,8 @@ alternative manifest for the official LineageOS base, which was never built.
   partition; only root (BB10 or Android) can write there (on BB10, that the card's device node is
   root-only has not been checked on a phone). Android takes a file only when its SHA-256 and
   size are in the vendor image's list, and keeps the copies in a read-only tmpfs. The import runs
-  in the `su` domain (userdebug); an enforcing policy needs a domain of its own with read access
-  to the whole card (`root_block_device`). Not verified on a phone.
+  in the domain `q20_firmware`, which has read access to the whole card (`root_block_device`)
+  and is permissive in `userdebug` builds for now (see "SELinux"). Not verified on a phone.
 
 ### Google apps
 
@@ -341,9 +422,9 @@ made yet.**
 | 3 | Non-debug ramdisk by default; adb requires host authorisation | Required. The ramdisk tool makes the plain ramdisk by default; `assemble.py` makes the plain one for `standard` and refuses a debug ramdisk. adb as in stock LineageOS `userdebug`. Never booted with it |
 | 4 | A kernel configuration without `/dev/mem`, without the built-in shell and without input logging | Required. `q20_android_defconfig`; `assemble.py` checks the kernel's configuration. Never booted |
 | 5 | No key or touch events in the kernel log; logcat not copied to the kernel log | Required. The release kernel has no input event log and restricts the kernel log; a `standard` image never starts the logcat copy; `assemble.py` refuses `androidboot.q20.logkmsg=1` and the `debug` words of `q20_touch=`/`q20_tpad=`. Both boot configurations still carry `logkmsg=1` |
-| 6 | A property context for `persist.q20.key.*`; the key helper in its own SELinux domain | Documented weakness. Default label; `su` domain |
+| 6 | A property context for `persist.q20.key.*`; the key helper in its own SELinux domain | Written, not run on a phone: type `q20_keys_prop`, domain `q20_keys` (permissive in `userdebug` until its log is clean). Without effect while SELinux is permissive |
 | 7 | The key-mapping app without the system user id | Documented weakness. Runs as system |
-| 8 | SELinux enforcing | Documented weakness. Permissive; no policy written |
+| 8 | SELinux enforcing | Documented weakness. Permissive; a policy is written but has not run on a phone ("Moving to enforcing") |
 | 9 | A `user` build | Documented weakness. `userdebug` only |
 | 10 | A stated position on unencrypted user data: an encryption option, or a prominent warning | Unencrypted by default, documented here. An encryption option is prepared and untested ([data-encryption.md](data-encryption.md)). Whether the installer must state it is open |
 | 11 | A finite watchdog deadline so that a hung Android returns to BB10 | Required. Tooling: `assemble.py` refuses `q20_wdt_max=0`. No value has been chosen; both boot configurations have `0` |

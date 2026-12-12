@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): what vendor_init does for init.classic.rc (write, chown, chmod, wait, setprop and
+# the property triggers of an rc file below /vendor run in this domain).
+
+# "on post-fs" and "on property:sys.boot_completed=1": swappiness, dirty_background_bytes, dirty_bytes,
+# dirty_expire_centisecs (audit log, 2026-12-13). page-cluster is already allowed.
+allow vendor_init proc_dirty:file w_file_perms;
+allow vendor_init q20_proc_swappiness:file w_file_perms;
+
+# "wait /dev/kgsl-3d0 15" with androidboot.q20.gfx=adreno (audit log). The chown and chmod that follow are
+# already allowed (setattr on device nodes).
+allow vendor_init gpu_device:chr_file getattr;
+allow vendor_init ion_device:chr_file getattr;
+
+# Properties init.classic.rc sets from the kernel command line that vendor_init may not set in AOSP. Not in
+# the audit log (the boot-time part was gone); found by comparing the rc files with the policy.
+#   debug.sf.nobootanimation     androidboot.q20.bootanim=1
+#   ro.config.avoid_gfx_accel    androidboot.q20.gfx=sw or sw-ion
+#   qemu.sf.lcd_density          androidboot.q20.density=<N>
+set_prop(vendor_init, boot_animation_prop)
+set_prop(vendor_init, config_prop)
+set_prop(vendor_init, qemu_sf_lcd_density_prop)

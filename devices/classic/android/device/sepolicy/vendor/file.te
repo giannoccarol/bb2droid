@@ -3,24 +3,34 @@
 #
 # BlackBerry Classic (Q20): file types. New types are defined with the q20_ prefix
 # (so that they do not clash with names of the legacy qcom policy or the AOSP policy).
-# Example:
-#type q20_wifi_firmware_file, vendor_file_type, file_type;
+# Where a node fits a type of the AOSP or legacy qcom policy, that type is used instead (see
+# genfs_contexts and file_contexts); a type of its own is for nodes that only one domain should reach.
+
+# Sensor nodes: the inputN directory of each sensor's I2C client (enable, poll_delay, name, range, ...).
+# Written by the sensors HAL (sensors.q20), read by the key helper when it looks for its input device.
+type q20_sysfs_sensors, sysfs_type, fs_type;
+
+# /data/vendor/sensors: the magnetometer calibration the sensors HAL keeps.
+type q20_sensors_data_file, file_type, data_file_type;
+
+# /sys/devices/platform/q20-keypad/special: the action of the six special keys. Written by the key helper only.
+type q20_sysfs_keypad, sysfs_type, fs_type;
+
+# The card's CID. It identifies the card, so it gets a type of its own: only the firmware helper reads it
+# (wifi-mac derives a Wi-Fi address from its hash when /data does not persist).
+type q20_sysfs_card_id, sysfs_type, fs_type;
+
+# /proc/sys/vm/swappiness. AOSP 12L has no type for it (the file is plain "proc", which vendor_init may not write).
+type q20_proc_swappiness, fs_type, proc_type;
+
+# /dev/q20-keys.pid: the pid of the running key daemon.
+type q20_keys_runtime_file, file_type;
 
 # Wi-Fi and Bluetooth firmware and GPU microcode of the user's phone: /mnt/vendor/q20-firmware, a tmpfs mounted with
-# context=u:object_r:firmware_file:s0 (init.classic.rc), so it needs no file_contexts line. What an
-# enforcing policy will need (not yet checked against avc denials on the phone):
-#   allow vendor_init firmware_file:filesystem { mount remount relabelto };
-#   allow vendor_init mnt_vendor_file:dir mounton;
-#   allow { hal_wifi_default hal_bluetooth_default } mnt_vendor_file:dir search;
-#   r_dir_file(hal_wifi_default, firmware_file)       bcmdhd reads the files as the process bringing wlan0 up
-#   allow ueventd mnt_vendor_file:dir search;          ueventd hands the GPU microcode a225p5_pm4.fw to the kernel
-#                                                      (firmware_directories in ueventd.classic.rc); reading
-#                                                      firmware_file itself is in the AOSP policy of ueventd
-#   the import itself runs in su (userdebug); its own domain would need read of root_block_device
-#   (/dev/block/mmcblk0, the whole card), write of firmware_file and of the bcmdhd parameters
-#   (sysfs), set of vendor_default_prop
-
-# Sensors (commented out; to be enabled with an enforcing policy. Their users are in the sensor notes of
-# genfs_contexts and file_contexts):
-#type q20_sysfs_sensors, sysfs_type, fs_type;
-#type q20_sensors_data_file, file_type, data_file_type;
+# context=u:object_r:q20_firmware_file:s0 (init.classic.rc), so it needs no file_contexts line. Not firmware_file,
+# the type the legacy qcom policy gives /vendor/firmware: that one is a vendor image type, which AOSP lets no
+# domain write (neverallow in public/domain.te), and the import writes here. Its rules are in init.te (the
+# mount), q20_boot.te (the import), hal.te and bluetooth/sepolicy (the readers).
+type q20_firmware_file, file_type;
+# Files in a filesystem whose own label is q20_firmware_file:
+allow q20_firmware_file self:filesystem associate;

@@ -1380,8 +1380,8 @@ class DeviceTree(unittest.TestCase):
         block = rc_blocks(os.path.join(DEVICE, 'rootdir', 'etc', 'init.classic.rc'))['on post-fs']
         self.assertEqual(block[:4], [
             'mkdir %s 0755 root root' % TMPFS,
-            'mount tmpfs tmpfs %s nosuid nodev noexec mode=0755,uid=0,gid=0,size=8m,context=u:object_r:firmware_file:s0' % TMPFS,
-            'exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh firmware-import',
+            'mount tmpfs tmpfs %s nosuid nodev noexec mode=0755,uid=0,gid=0,size=8m,context=u:object_r:q20_firmware_file:s0' % TMPFS,
+            'exec u:r:q20_firmware:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh firmware-import',
             'mount tmpfs tmpfs %s remount nosuid nodev noexec ro' % TMPFS])
 
     def test_firmware_in_the_image_only_with_its_switch(self):

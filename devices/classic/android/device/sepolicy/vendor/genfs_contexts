@@ -1,26 +1,36 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright The bb2droid Authors
 #
-# BlackBerry Classic (Q20): genfs_contexts.
-# sysfs paths are to be filled in from `ls -lZ` and the audit log on the phone.
-# Examples (3.4 CAF paths, not confirmed):
-#genfscon sysfs /devices/platform/msm_sdcc.3/mmc_host                 u:object_r:sysfs_mmc_host:s0
-#genfscon sysfs /module/dhd/parameters                                 u:object_r:sysfs_wifi:s0
+# BlackBerry Classic (Q20): genfs_contexts. Only fixed paths are here; a path with a number that can change
+# (inputN, the card's address on the bus) is a regular expression in file_contexts.
+# The paths are those of the audit log of a phone (2026-12-13) or of the kernel sources (kernel/msm8960/patches);
+# which one is noted per line. None has been checked with `ls -Z` under this policy yet.
 
-# Sensors (kernel q20_sensors=on; commented out, to be enabled with an enforcing policy):
-#   sensors.q20 writes enable and poll_delay in the inputN directory of each sensor's I2C client and reads
-#   name, min_delay_us, max_delay_us, range, resolution, power_ua and chip (following the /sys/class/input/inputN link).
-#   The real path on the phone is /sys/devices/i2c-12/12-00XX/input/inputN (see rootdir/etc/ueventd.classic.rc);
-#   the line below still has the platform/qup_i2c.12 form and must be corrected before it is enabled.
-#   A label on the whole bus would open the other attributes of the I2C chips as well, so narrow the range with
-#   `ls -lZ` on the phone at that point.
-#   The type q20_sysfs_sensors must first be enabled in file.te.
-#genfscon sysfs /devices/platform/qup_i2c.12/i2c-12                   u:object_r:q20_sysfs_sensors:s0
-# Allow rules needed (to go into a new vendor/hal_sensors_default.te at the same time):
-#   allow hal_sensors_default q20_sysfs_sensors:dir r_dir_perms;
-#   allow hal_sensors_default q20_sysfs_sensors:file rw_file_perms;
-#   allow hal_sensors_default sysfs:dir r_dir_perms;                  # walking /sys/class/input
-#   allow hal_sensors_default q20_sensors_data_file:dir create_dir_perms;
-#   allow hal_sensors_default q20_sensors_data_file:file create_file_perms;
-#   Reading /dev/input/event* (input_device) is already in AOSP system/sepolicy/vendor/hal_sensors_default.te.
-#   The label of the service executable (hal_sensors_default_exec) is in AOSP vendor/file_contexts as well.
+# Battery and charger readings (board-q20-batt.c, platform device q20-batt). Audit log: hal_health_default
+# reads battery/present, usb/type. sysfs_batteryinfo is what AOSP's health HAL policy asks vendors to use.
+genfscon sysfs /devices/platform/q20-batt/power_supply                u:object_r:sysfs_batteryinfo:s0
+
+# LEDs registered without a parent device (led_classdev_register(NULL, ...) in the board files): the display
+# backlight lcd-backlight and the keyboard backlight. /sys/class/leds (links) is already sysfs_leds in AOSP.
+# Audit log: hal_light_default writes "brightness". The torch is below its own platform device and keeps its
+# own type (camera/sepolicy).
+genfscon sysfs /devices/virtual/leds                                  u:object_r:sysfs_leds:s0
+
+# GPU clock, read by every process that loads the Adreno libraries (audit log: surfaceflinger, platform_app,
+# priv_app). The legacy qcom policy has the type and lets every domain read it, but labels only the device-tree
+# path of later kernels.
+genfscon sysfs /devices/platform/kgsl-3d0.0/kgsl/kgsl-3d0/gpuclk      u:object_r:sysfs_kgsl_gpuclk:s0
+
+# bcmdhd's firmware and calibration file names. AOSP's Wi-Fi HAL policy may write sysfs_wlan_fwpath
+# (WIFI_DRIVER_FW_PATH_PARAM in BoardConfig.mk is firmware_path); the firmware helper writes both.
+genfscon sysfs /module/bcmdhd/parameters/firmware_path                u:object_r:sysfs_wlan_fwpath:s0
+genfscon sysfs /module/bcmdhd/parameters/nvram_path                   u:object_r:sysfs_wlan_fwpath:s0
+
+# The action of the special keys (board-q20-kbd.c). The other files of q20-keypad stay sysfs.
+genfscon sysfs /devices/platform/q20-keypad/special                   u:object_r:q20_sysfs_keypad:s0
+
+# Memory tunables init.classic.rc writes. Audit log: vendor_init writes swappiness, dirty_background_bytes
+# (both "proc") and dirty_expire_centisecs (already proc_dirty in AOSP).
+genfscon proc /sys/vm/dirty_background_bytes                          u:object_r:proc_dirty:s0
+genfscon proc /sys/vm/dirty_bytes                                     u:object_r:proc_dirty:s0
+genfscon proc /sys/vm/swappiness                                      u:object_r:q20_proc_swappiness:s0

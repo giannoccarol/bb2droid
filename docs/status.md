@@ -163,7 +163,7 @@ telephony and the test kernel. No other row needs a SIM.
 
 | Feature | State | Observed | Notes |
 |---|---|---|---|
-| SELinux | not working | device | Permissive. The build ignores neverallow checks |
+| SELinux | not working | device | Permissive. A device policy with domains for the project's helpers is written and builds, but has not run on a phone ([security.md](security.md), "Moving to enforcing"). The build ignores neverallow checks |
 | Verified boot | not working | | None. The boot state is reported as `orange` |
 | Build type | | | `userdebug`. `dev` images are signed with the public AOSP test keys; `standard` images with the builder's own keys, which the build requires. No `standard` image has been built yet |
 | Google apps (MindTheGapps) | untested | device (earlier builds) | Sign-in, Play Store and app installs worked, and the account survived restarts. Off by default; you supply the package |

@@ -5,10 +5,11 @@
 #
 # The phone boots permissive for now (androidboot.selinux=permissive). The labels must be right all the same: vold,
 # fs_mgr and init act on block device types, and the audit log of an enforcing policy is based on labels.
-# Only types that already exist in the public AOSP policy are used here. Nodes labelled by the legacy qcom policy
-# (device/qcom/sepolicy-legacy: /dev/kgsl-3d0, /dev/ion, /dev/smd* and so on) are not repeated (the same regular
-# expression written twice is a conflict).
+# Types of the AOSP policy and of the legacy qcom policy are used where one fits. Nodes labelled by the legacy
+# qcom policy (device/qcom/sepolicy-legacy: /dev/kgsl-3d0, /dev/ion, /dev/smd* and so on) are not repeated (the
+# same regular expression written twice is a conflict).
 # An entry that needs a new type is added after defining the type with the q20_ prefix in file.te or device.te.
+# Paths without a number that can change are in genfs_contexts.
 
 # The Android partitions on the microSD card (SDCC3). The card has an MBR, so there are no by-name links
 # (see the head of rootdir/etc/fstab.classic).
@@ -18,13 +19,32 @@
 /dev/block/mmcblk0p3      u:object_r:system_block_device:s0
 /dev/block/mmcblk0p4      u:object_r:userdata_block_device:s0
 
+# The two HAL services of the image that AOSP's vendor/file_contexts does not name. Without a label init
+# refuses to start them under an enforcing policy (no domain transition; audit log: both ran as u:r:init:s0).
+# The software gatekeeper gets AOSP's domain of the default gatekeeper service. The clearkey DRM service gets
+# AOSP's domain of the default DRM service: 12L has no clearkey domain of its own, and hal_drm_default has the
+# rules a DRM HAL needs.
+/(vendor|system/vendor)/bin/hw/android\.hardware\.gatekeeper@1\.0-service\.software   u:object_r:hal_gatekeeper_default_exec:s0
+/(vendor|system/vendor)/bin/hw/android\.hardware\.drm@1\.4-service\.clearkey          u:object_r:hal_drm_default_exec:s0
+
+# The key helper and its event reader (q20_keys.te)
+/(vendor|system/vendor)/bin/q20-keys\.sh              u:object_r:q20_keys_exec:s0
+/(vendor|system/vendor)/bin/q20-evread                u:object_r:q20_keys_exec:s0
+/dev/q20-keys\.pid                                    u:object_r:q20_keys_runtime_file:s0
+
+# Sensors (kernel q20_sensors=on): the inputN directory of each sensor's I2C client. ueventd runs restorecon on
+# the device path at coldboot and on its uevents (system/core/init devices.cpp). The path is the one of
+# rootdir/etc/ueventd.classic.rc; the audit log shows the file names (poll_delay, enable, name) only.
+/sys/devices/i2c-12/12-[0-9a-f]+/input/input[0-9]+(/.*)?    u:object_r:q20_sysfs_sensors:s0
+/data/vendor/sensors(/.*)?                                  u:object_r:q20_sensors_data_file:s0
+
+# The card (SDCC3). Audit log: storaged reads .../mmc1/mmc1:<address>/block/mmcblk0/stat. The address is the
+# card's own, so it is matched, not written out. The legacy qcom policy labels the same file for other kernels'
+# paths only.
+/sys/devices/platform/msm_sdcc\.3/mmc_host/mmc[0-9]/mmc[0-9]:[0-9a-f]+/block/mmcblk0/stat   u:object_r:sysfs_disk_stat:s0
+/sys/devices/platform/msm_sdcc\.3/mmc_host/mmc[0-9]/mmc[0-9]:[0-9a-f]+/cid                  u:object_r:q20_sysfs_card_id:s0
+
 # Still to be added (each needs its type defined first):
-#   Wi-Fi/Bluetooth  /vendor/etc/wifi/bcmdhd_.*\.bin, nvram_net\.txt, /vendor/firmware/BCM4334B0\.hcd
-#         /sys/module/bcmdhd/parameters/(firmware|nvram)_path  → genfs_contexts
-#   LEDs  /sys/class/leds/(red|green|blue|lcd-backlight)/…  → sysfs_leds (genfs_contexts)
-#         /sys/class/timed_output/vibrator/enable           → sysfs_vibrator (nothing to add: private/genfs_contexts of
-#           device/lineage/sepolicy/common already labels all of /sys/devices/virtual/timed_output/vibrator, and its
-#           vendor/file_contexts labels vibrator@1.0-service.lineage as hal_vibrator_default_exec)
 #   Audio /dev/snd/…, /dev/msm_acdb                          → audio_device
 #   Graphics blobs (/vendor/lib/egl/…)                       → same_process_hal_file
-#   Sensors /data/vendor/sensors(/.*)?                       → q20_sensors_data_file (magnetometer calibration; see the note in file.te)
+#   RGB LED (PM8922): its real path below /sys/devices, once the kernel has the driver → sysfs_leds
