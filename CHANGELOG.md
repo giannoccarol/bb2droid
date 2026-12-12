@@ -284,6 +284,6 @@ are in UTC.
   480 s more. `tools/perf` reads both forms of the wait in the chooser's log.
 - Switching USB debugging on or off could make the android gadget's FunctionFS callbacks
   dereference a NULL device while adb was not in the function list, and Android's
-  `panic_on_oops` would restart the phone (patch 0136). Not yet run on a phone.
+  `panic_on_oops` would restart the phone (patches 0136, 0137). Not yet run on a phone.
 
 [Unreleased]: https://github.com/meowingwhitey/bb2droid/commits/main
