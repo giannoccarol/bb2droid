@@ -796,18 +796,19 @@ on boot
     chown system graphics /sys/class/graphics/fb0/idle_time
     chmod 0664 /sys/class/graphics/fb0/idle_time
 
-    # --- Notification LED (PM8922 RGB; kernel q20_led=on, board-q20-led.c) -------------------------
-    # The nodes exist only with q20_led=on. lights.msm8960 writes each colour's brightness and, for
-    # a blinking light, lock, grpfreq, grppwm and blink through /sys/class/leds/red/device/, which is
-    # the platform device q20-led (the attributes of leds-pm8xxx boards; the LED class devices have
-    # no blink file of their own).
+    # --- Notification LED (PM8922 RGB; kernel q20_led=on, board-q20-led.c) ------------------------
+    # The files lights.msm8960 opens for writing, as user system: the brightness of the three
+    # colours and, for a blinking light, the four group files of red's parent device
+    # (/sys/class/leds/red/device = /sys/devices/platform/q20-led). The kernel makes each 0644 root,
+    # so the owner is all that changes. Without q20_led=on (the default) none of them exists and
+    # each line only logs that. (Upstream's lines, 69d1467.)
     chown system system /sys/class/leds/red/brightness
     chown system system /sys/class/leds/green/brightness
     chown system system /sys/class/leds/blue/brightness
-    chown system system /sys/devices/platform/q20-led/lock
-    chown system system /sys/devices/platform/q20-led/grpfreq
-    chown system system /sys/devices/platform/q20-led/grppwm
-    chown system system /sys/devices/platform/q20-led/blink
+    chown system system /sys/class/leds/red/device/lock
+    chown system system /sys/class/leds/red/device/grpfreq
+    chown system system /sys/class/leds/red/device/grppwm
+    chown system system /sys/class/leds/red/device/blink
 
     # --- Vibrator (PM8922, timed_output; kernel q20_vib=on, board-q20-vib.c) ----------------------
     # The rc of vibrator@1.0-service.lineage also chowns the strength node (vtg_level, 25–30 =

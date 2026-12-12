@@ -24,8 +24,19 @@
 #
 # Modelled on: followmsi/android_device_asus_flo@309119c1 rootdir/etc/fstab.flo (3.4.113, 19.1, first_stage_mount)
 #
-# Encryption: none (no encryptable/fileencryption flag, no metadata partition). Security weakening:
-# with the card pulled out, the data can be read.
+# Encryption: off unless the user starts it. userdata carries encryptable=footer: Android's
+# full-disk encryption (dm-crypt, aes-cbc-essiv:sha256) with its key data in the last 16 KiB of p4.
+# Not forceencrypt: nothing is encrypted until "Encrypt phone" is chosen in Settings, and until
+# then, with the card pulled out, the data can be read. No fileencryption flag (the 3.4 kernel has
+# no ext4 encryption) and no metadata partition (the MBR has no free slot). Not tried on a phone:
+# docs/data-encryption.md in the repository.
+# What the flag changes while nothing is encrypted (system/core/fs_mgr/fs_mgr.cpp
+# fs_mgr_mount_all, init/builtins.cpp queue_fs_event): a /data that mounts gives
+# ro.crypto.state=unencrypted in place of unsupported, and a /data that does not mount is taken
+# for an encrypted one (tmpfs on /data, ro.crypto.state=encrypted, vold) where it used to be a
+# mount error. Because of the second point the late mount_all of init.classic.rc reads this file
+# only when p4 holds a crypto footer or has room for one, and fstab.classic.plain, the same lines
+# without the flag, otherwise ("q20-boot.sh data-fstab"). vold always reads this file.
 # dm-verity/AVB: none (no avb or verify flag → first-stage init does not look for vbmeta).
 # errors=remount-ro on userdata: flo has errors=panic. While the SD driver is not proven on the
 # phone, staying up read-only after an ext4 error, where the cause can be examined over adb or the
@@ -33,17 +44,18 @@
 # proven.
 #
 # This file is installed in two places: /fstab.classic in the ramdisk (first stage) and
-# /vendor/etc/fstab.classic (second-stage mount_all, vold).
+# /vendor/etc/fstab.classic (second-stage mount_all, vold). Every line but the one of /data must
+# stay the same as in fstab.classic.plain (android/hosttest checks it).
 # For the test configuration with userdata in RAM (tmpfs), see vendor.q20.data=ram in
 # init.classic.rc and fstab.classic.ram.
 #
 #<src>                  <mnt_point>  <type>  <mnt_flags and options>                                                         <fs_mgr_flags>
 /dev/block/mmcblk0p2    /system      ext4    ro,barrier=1                                                                    wait,first_stage_mount
 /dev/block/mmcblk0p3    /vendor      ext4    ro,barrier=1                                                                    wait,first_stage_mount
-/dev/block/mmcblk0p4    /data        ext4    noatime,nosuid,nodev,barrier=1,data=ordered,noauto_da_alloc,errors=remount-ro   latemount,wait,check,formattable
+/dev/block/mmcblk0p4    /data        ext4    noatime,nosuid,nodev,barrier=1,data=ordered,noauto_da_alloc,errors=remount-ro   latemount,wait,check,formattable,encryptable=footer
 # For a switch to f2fs (after measuring random writes on SD). Kept together with the ext4 line
 # above, fs_mgr tries them in turn [flo].
-#/dev/block/mmcblk0p4   /data        f2fs    rw,nosuid,nodev,noatime,inline_xattr                                            latemount,wait,check,formattable
+#/dev/block/mmcblk0p4   /data        f2fs    rw,nosuid,nodev,noatime,inline_xattr                                            latemount,wait,check,formattable,encryptable=footer
 
 # ZRAM. The size is provisional (512 MiB) until measured. Needs CONFIG_ZRAM and LZ4 in the kernel.
 /dev/block/zram0        none         swap    defaults                                                                        zramsize=536870912

@@ -4,7 +4,7 @@
 #
 # BlackBerry Classic (Q20): boot helper script. Installed as /vendor/bin/q20-boot.sh
 # The q20-* services of init.classic.rc call it as "/system/bin/sh /vendor/bin/q20-boot.sh <action>"
-# (userdebug, seclabel su).
+# (each action in the domain init.classic.rc names: sepolicy/vendor/q20_boot.te; the dev flavour's acm-guard in su).
 # Why a script file: init expands '$' inside service arguments as a property reference, so shell
 # variables and command substitution cannot be written directly in an rc file.
 #
@@ -18,9 +18,13 @@
 #   wdt-guard   reboot cleanly before q20_wdt_max seconds of the command line have passed. Started
 #               only when /data is the card (ext4).
 #   data-prep   format p4 as ext4 without BLKDISCARD when it is blank (default with data=sd; does
-#               not run with androidboot.q20.mkfs=fsmgr).
+#               not run with androidboot.q20.mkfs=fsmgr). The file system ends 16 KiB before the
+#               end of p4 (room for a crypto footer).
+#   data-fstab  before the mount_all of data=sd, choose the fstab it reads: fstab.classic (/data
+#               with encryptable=footer) when p4 holds a crypto footer or has room for one,
+#               fstab.classic.plain (no encryption flag) otherwise.
 #   data-check  after the mount_all of data=sd, verify /data and fall back to tmpfs when the card
-#               did not mount.
+#               did not mount. Never when p4 holds a crypto footer.
 #   gsf-id      (by hand) show the Google Services Framework ID as a notification on the phone's
 #               screen only. The value is not printed to the shell or the log.
 #   acm-guard   restore the ACM serial gadget configuration when it changes or is disabled (started
@@ -29,6 +33,68 @@
 #               NVRAM file carries the same placeholder address on every phone).
 #   firmware-import  check BB10's Wi-Fi, Bluetooth and GPU files in the card's firmware area against
 #               the vendor image's list and put those that match into /mnt/vendor/q20-firmware.
+
+# --- userdata on card p4: shared by data-prep, data-fstab and data-check ---------------------------
+# The crypto footer of Android's full-disk encryption (fstab flag encryptable=footer) is the last
+# 16 KiB of the partition (system/vold/cryptfs.cpp CRYPT_FOOTER_OFFSET 0x4000); it starts with the
+# magic 0xD0B5B1C4 and the major version 1, both little-endian. Sizes are counted in 512-byte
+# sectors: the shell on the phone (mksh) computes in 32 bits, and a byte count does not fit.
+Q20_DATA_DEV=/dev/block/mmcblk0p4
+# Size of p4 in sectors. Nothing (status 1) when it cannot be read or is 2 140 000 000 sectors
+# (about 1020 GiB) or more: the callers then leave the footer out of their decisions.
+data_sectors() {
+	q20_s=$(cat /sys/class/block/mmcblk0p4/size 2>/dev/null)
+	case "$q20_s" in
+	'' | 0* | *[!0-9]*) return 1 ;;
+	? | ?? | ??? | ???? | ????? | ?????? | ??????? | ???????? | ?????????) ;;
+	1????????? | 20???????? | 21[0-3]???????) ;;
+	*) return 1 ;;
+	esac
+	[ "$q20_s" -gt 64 ] || return 1
+	echo "$q20_s"
+}
+# Hex digits of <count> bytes of p4 from 512-byte sector <sector> on (count at most 512).
+data_hex() {
+	dd if="$Q20_DATA_DEV" bs=512 skip="$1" count=1 2>/dev/null | head -c "$2" | od -An -v -tx1 | tr -d ' \n'
+}
+# Status 0 when the last 16 KiB of p4 start with a crypto footer that vold would read.
+data_has_footer() {
+	q20_n=$(data_sectors) || return 1
+	[ "$(data_hex $((q20_n - 32)) 6)" = c4b1b5d00100 ]
+}
+# Status 0 when the first 4 KiB of p4 are zero (what data-prep and fs_mgr format).
+data_is_blank() {
+	[ -z "$(head -c 4096 "$Q20_DATA_DEV" | od -An -v -tx1 | tr -d ' \n0')" ]
+}
+# Status 0 when p4 holds an ext4 superblock whose file system ends at least 16 KiB before the end
+# of the partition: the condition of vold for encrypting in place ("Orig filesystem overlaps
+# crypto footer region" otherwise).
+data_has_room() {
+	q20_n=$(data_sectors) || return 1
+	# The superblock is the 1024 bytes at offset 1024: s_blocks_count_lo at 0x04, s_log_block_size
+	# at 0x18, s_magic at 0x38 (53 ef), s_feature_incompat at 0x60 (bit 0x80 = 64bit), and with
+	# that feature s_blocks_count_hi at 0x150. Two hex digits per byte, counted from 1.
+	q20_sb=$(data_hex 2 512)
+	[ "${#q20_sb}" = 1024 ] || return 1
+	[ "$(echo "$q20_sb" | cut -c113-116)" = 53ef ] || return 1
+	case "$(echo "$q20_sb" | cut -c49-56)" in
+	00000000) q20_spb=2 ;;
+	01000000) q20_spb=4 ;;
+	02000000) q20_spb=8 ;;
+	*) return 1 ;;
+	esac
+	case "$(echo "$q20_sb" | cut -c193-194)" in
+	[89abcdef]?) [ "$(echo "$q20_sb" | cut -c673-680)" = 00000000 ] || return 1 ;;
+	esac
+	# Little-endian to a number; a count of 2^31 blocks or more is not taken.
+	q20_be=$(echo "$q20_sb" | cut -c15-16)$(echo "$q20_sb" | cut -c13-14)$(echo "$q20_sb" | cut -c11-12)$(echo "$q20_sb" | cut -c9-10)
+	case "$q20_be" in
+	[0-7]???????) ;;
+	*) return 1 ;;
+	esac
+	q20_blocks=$(printf '%d' "0x$q20_be")
+	[ "$q20_blocks" -gt 0 ] && [ "$q20_blocks" -le $(((q20_n - 32) / q20_spb)) ]
+}
 
 case "$1" in
 stayon)
@@ -89,37 +155,112 @@ data-prep)
 	# The commands of the formattable path of fs_mgr (fs_mgr_format.cpp), plus -E nodiscard.
 	# By default mke2fs issues BLKDISCARD over the whole device (mke2fs.c). SD erase has never been
 	# exercised on this board.
-	dev=/dev/block/mmcblk0p4
+	dev=$Q20_DATA_DEV
 	[ -b "$dev" ] || exit 0
 	# Format only when the first 4096 bytes are all zero. partition_wiped() of fs_mgr (libcutils
 	# partition_utils.cpp) also counts all-0xff as blank. That case is skipped here and left to the
 	# mount_all that follows.
-	if [ -n "$(head -c 4096 "$dev" | od -An -v -tx1 | tr -d ' \n0')" ]; then
-		exit 0
+	data_is_blank || exit 0
+	# Room for a crypto footer: the block count fs_mgr gives mke2fs for encryptable=footer,
+	# (partition size - 16 KiB) / 4096. Only a partition that is blank gets here; a file system
+	# that exists is never resized by this script. A footer left from an earlier, encrypted use of
+	# the partition is zeroed first: its key opens nothing once the partition is formatted.
+	if sectors=$(data_sectors); then
+		blocks=$(((sectors - 32) / 8))
+		echo "q20-data-prep: $dev is blank, mke2fs -E nodiscard, $blocks blocks of 4 KiB (16 KiB left for a crypto footer)" > /dev/kmsg
+		dd if=/dev/zero of="$dev" bs=512 seek=$((sectors - 32)) count=32 conv=notrunc 2>/dev/null ||
+			echo "q20-data-prep: could not zero the footer area" > /dev/kmsg
+		set -- "$dev" "$blocks"
+	else
+		echo "q20-data-prep: $dev is blank, mke2fs -E nodiscard over the whole partition (its size is not known: no room for a crypto footer)" > /dev/kmsg
+		set -- "$dev"
 	fi
-	echo "q20-data-prep: $dev is blank, mke2fs -E nodiscard" > /dev/kmsg
-	/system/bin/mke2fs -t ext4 -b 4096 -E nodiscard "$dev" || {
+	/system/bin/mke2fs -t ext4 -b 4096 -E nodiscard "$@" || {
 		echo "q20-data-prep: mke2fs failed" > /dev/kmsg
 		exit 1
 	}
 	/system/bin/e2fsdroid -e -a /data "$dev"
 	echo "q20-data-prep: done rc=$?" > /dev/kmsg
 	;;
+data-fstab)
+	# Runs before mount_all in "on late-fs && property:vendor.q20.data=sd" of init.classic.rc and
+	# names the fstab it reads in vendor.q20.data_fstab. Reads p4, writes nothing to it.
+	#   fstab.classic        /data has encryptable=footer. A file system that mounts gives
+	#                        ro.crypto.state=unencrypted and Settings offers "Encrypt phone". One
+	#                        that does not mount is taken for an encrypted one: fs_mgr mounts a
+	#                        tmpfs on /data and hands over to vold (fs_mgr.cpp fs_mgr_mount_all,
+	#                        FS_MGR_MNTALL_DEV_MIGHT_BE_ENCRYPTED).
+	#   fstab.classic.plain  no encryption flag: ro.crypto.state=unsupported, and a file system
+	#                        that does not mount ends in the tmpfs fallback of data-check.
+	# The first is chosen only where encryption exists or can be started: a crypto footer, a blank
+	# partition (fs_mgr formats it with room for the footer; data-prep has already formatted it
+	# unless androidboot.q20.mkfs=fsmgr), or an ext4 that ends 16 KiB before the end of p4. A file
+	# system that fills the partition (every install made before data-prep left the room) and
+	# anything unreadable get the second, which is what mount_all read before the flag existed.
+	say() { echo "q20-data-fstab: $*" > /dev/kmsg; }
+	pick=fstab.classic.plain
+	if [ ! -b "$Q20_DATA_DEV" ]; then
+		why="no $Q20_DATA_DEV"
+	elif data_has_footer; then
+		pick=fstab.classic
+		why="crypto footer at the end of p4"
+	elif data_is_blank; then
+		pick=fstab.classic
+		why="p4 is blank"
+	elif data_has_room; then
+		pick=fstab.classic
+		why="ext4 ends at least 16 KiB before the end of p4"
+	else
+		why="no crypto footer and no ext4 that leaves room for one"
+	fi
+	setprop vendor.q20.data_fstab "$pick"
+	say "$pick ($why)"
+	;;
 data-check)
-	# Runs right after mount_all in "on late-fs && property:vendor.q20.data=sd" of init.classic.rc.
-	# sd when card p4 is mounted read-write on /data. Otherwise the same tmpfs as data=ram is
-	# mounted (the data of that boot is lost at reboot).
-	dev=/dev/block/mmcblk0p4
+	# Runs right after mount_all in "on late-fs && property:vendor.q20.data=sd" of init.classic.rc,
+	# and again when vold has mounted a decrypted /data (vold.decrypt=trigger_post_fs_data).
+	# vendor.q20.data_state:
+	#   sd                 card p4 is mounted read-write on /data
+	#   sd-encrypted       a dm-crypt device over p4 is mounted read-write on /data
+	#   encrypted-pending  p4 holds a crypto footer and /data is not the card yet: vold is to map
+	#                      and mount it (default password), is waiting for the password (its
+	#                      tmpfs is on /data meanwhile) or is encrypting. Nothing is mounted here
+	#   encrypted-no-footer  fs_mgr took a file system that does not mount for an encrypted one
+	#                      (ro.crypto.state=encrypted) but p4 has no crypto footer. Nothing is
+	#                      mounted here; vold will report the damage
+	#   ram-fallback, ram-fallback-trigger  the same tmpfs as data=ram was mounted (the data of
+	#                      that boot is lost at reboot)
+	dev=$Q20_DATA_DEV
 	say() { echo "q20-data-check: $*" > /dev/kmsg; }
+	# A value that is already there is not written again: every write wakes the init action that
+	# runs this step a second time, also one that changes nothing.
+	state() { [ "$(getprop vendor.q20.data_state)" = "$1" ] || setprop vendor.q20.data_state "$1"; }
 	# The fourth field of /proc/mounts holds the options. The line must start with rw there.
 	line=$(grep " /data " /proc/mounts | tail -n 1)
 	case "$line" in
 	"$dev /data ext4 rw"*)
-		setprop vendor.q20.data_state sd
+		state sd
 		say "/data = $dev ext4 rw"
 		exit 0
 		;;
+	/dev/block/dm-[0-9]*" /data ext4 rw"*)
+		state sd-encrypted
+		say "/data = ${line%% *} ext4 rw (dm-crypt over $dev)"
+		exit 0
+		;;
 	esac
+	# An encrypted /data is never covered with the fallback tmpfs: the data is there, and what is
+	# missing is the key or vold's turn.
+	if data_has_footer; then
+		state encrypted-pending
+		say "$dev holds a crypto footer and /data is '${line:-not mounted}': left to vold, no fallback (ro.crypto.state=$(getprop ro.crypto.state))"
+		exit 0
+	fi
+	if [ "$(getprop ro.crypto.state)" = encrypted ]; then
+		state encrypted-no-footer
+		say "$dev did not mount and has no crypto footer, but init has set ro.crypto.state=encrypted: no fallback is possible in this boot"
+		exit 1
+	fi
 	say "/data is not the card ($dev) read-write: '${line:-not mounted}'. falling back to tmpfs; this boot's data is lost at reboot"
 	mount -t tmpfs -o nosuid,nodev,noatime,mode=0771,uid=1000,gid=1000,size=640m tmpfs /data || {
 		say "tmpfs mount failed"
@@ -129,13 +270,13 @@ data-check)
 	if [ -n "$(getprop ro.crypto.state)" ]; then
 		# init has already raised nonencrypted (for example the device is absent, so mount_all
 		# skipped it and ended in success).
-		setprop vendor.q20.data_state ram-fallback
+		state ram-fallback
 	else
 		# mount_all failed, so init raised neither ro.crypto.state nor nonencrypted. Satisfy the
 		# condition of zygote-start; the property action of init.classic.rc then raises
 		# nonencrypted (class_start main and late_start).
 		setprop ro.crypto.state unsupported
-		setprop vendor.q20.data_state ram-fallback-trigger
+		state ram-fallback-trigger
 	fi
 	say "fallback done: data_state=$(getprop vendor.q20.data_state) ro.crypto.state=$(getprop ro.crypto.state)"
 	;;
@@ -232,10 +373,14 @@ wifi-mac)
 	fi
 	if [ -z "$mac" ]; then
 		h=
-		# With data=ram, or on a data=sd boot that fell back to tmpfs (data-check), /data does not
-		# persist, so the address is derived from the card's CID.
-		if { [ "$(getprop vendor.q20.data)" = ram ] || [ "$(getprop vendor.q20.data_state)" != sd ]; } &&
-		   [ -r /sys/block/mmcblk0/device/cid ]; then
+		# With data=ram, on a data=sd boot that fell back to tmpfs (data-check), or while an
+		# encrypted /data waits for its password (vold's tmpfs), /data does not persist, so the
+		# address is derived from the card's CID.
+		persists=0
+		case "$(getprop vendor.q20.data_state)" in
+		sd | sd-encrypted) [ "$(getprop vendor.q20.data)" = ram ] || persists=1 ;;
+		esac
+		if [ "$persists" = 0 ] && [ -r /sys/block/mmcblk0/device/cid ]; then
 			h=$( (echo q20-wifi-mac-v1; cat /sys/block/mmcblk0/device/cid) | sha256sum | cut -c1-12)
 			how=card
 		fi
@@ -368,7 +513,7 @@ firmware-import)
 	exit 0
 	;;
 *)
-	echo "usage: q20-boot.sh stayon|stayon-off|suw-skip|wdt-guard|data-prep|data-check|acm-guard|wifi-mac|firmware-import|gsf-id" >&2
+	echo "usage: q20-boot.sh stayon|stayon-off|suw-skip|wdt-guard|data-prep|data-fstab|data-check|acm-guard|wifi-mac|firmware-import|gsf-id" >&2
 	exit 64
 	;;
 esac

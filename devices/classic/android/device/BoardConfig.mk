@@ -371,9 +371,21 @@ endif
 ifeq ($(Q20_WITH_TELEPHONY),true)
 include $(DEVICE_PATH)/modem/ril/BoardConfigRil.mk
 endif
+# Rules that only the dev flavour's root helpers need (the serial root shell's console). A standard image's
+# policy does not have them.
+ifeq ($(BB2DROID_FLAVOUR),dev)
+BOARD_VENDOR_SEPOLICY_DIRS += $(DEVICE_PATH)/sepolicy/dev
+endif
 # The phone boots permissive for now (androidboot.selinux=permissive, honoured only by userdebug
-# builds). Turning the neverallow checks off is the same as [flo]. Both are security weakenings, to
-# be undone when the policy is made enforcing.
+# builds): a security weakening, to be undone as docs/security.md describes ("Moving to enforcing").
+#
+# The neverallow checks stay off, as in [flo]: a second security weakening. It cannot be undone in this
+# device tree alone. device/qcom/sepolicy-legacy/sepolicy.mk sets the switch itself in userdebug and eng
+# builds, and with the checks on (2026-12-13, a build with the line below set to false) the policy has 1263
+# violations, 1258 of them before any rule of this device tree's sepolicy/vendor: the legacy qcom policy
+# (its app domains, its userdebug-only test directory) and LineageOS' own additions. The five that this
+# tree adds are one rule of that policy applied to each of its five helper domains (ioctl and lock on
+# debug_gralloc_prop, private/property.te line 90). docs/security.md lists what the check reports.
 SELINUX_IGNORE_NEVERALLOWS := true
 
 # ---------------------------------------------------------------------------

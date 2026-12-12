@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): policy of the dev flavour only. BoardConfig.mk adds this directory with
+# BB2DROID_FLAVOUR=dev; a standard image's policy does not have these rules.
+#
+# The dev flavour's root helpers keep the su domain (seclabel u:r:su:s0 in init.classic.rc and
+# init.classic.usb.rc; each is started only with ro.vendor.q20.flavour=dev and its command-line switch):
+#   q20-acm-shell   the root shell on the USB serial port (androidboot.q20.usb=acm)
+#   q20-acm-guard   keeps that port's gadget configuration
+#   q20-logkmsg     copies logcat into the kernel log (androidboot.q20.logkmsg=1)
+#   q20-gltest      the GL test at boot (androidboot.q20.gltest=1)
+# su exists only in userdebug and eng builds and is a permissive domain there: a process in it is not
+# restricted even when the phone enforces, and it can switch enforcement off (setenforce 0). That is what the
+# serial root shell is for, and why none of this is in a standard image.
+
+# The console of q20-acm-shell: init opens /dev/ttyGS0 before it starts the shell (audit log, 2026-12-13).
+allow init gadget_serial_device:chr_file rw_file_perms;
+# "wait /dev/ttyGS0 5" (audit log)
+allow vendor_init gadget_serial_device:chr_file getattr;

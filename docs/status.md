@@ -132,7 +132,7 @@ data) has been tried.
 | Feature | State | Observed | Notes |
 |---|---|---|---|
 | microSD: system, vendor, user data | working | device | DMA transfers with a fallback to programmed I/O. User data persists across boots |
-| Encryption of user data | not working | | Plain ext4. The kernel has no support for file-based encryption |
+| Encryption of user data | untested | not verified | 12L tree only (upstream's; the Android 11 images of this fork do not have it, their `data-grow` step fills the partition the footer would need). Plain ext4 unless the user starts encryption. Prepared and checked on the computer only: Android's full-disk encryption (dm-crypt, `encryptable=footer`), offered in Settings on a card formatted by an image that leaves the 16 KiB footer room; a card formatted earlier is left as it is and behaves as before. Nothing has been encrypted on a phone. [data-encryption.md](data-encryption.md) has the limits, the maintainer procedure and the open questions ([#38](https://github.com/meowingwhitey/bb2droid/issues/38)). The kernel has no support for file-based encryption |
 | Internal eMMC | not used | | By design, not a defect. The controller is never registered |
 | Card written by the installer, through the phone | partly | device, host test | One phone, once: an update that replaced system and vendor on a card that already had the layout. A first installation that erases a whole card has run only against the fake phone of the host test. Cards are not written through a card reader on the computer |
 | TRIM / discard | untested | not verified | |
@@ -159,7 +159,7 @@ data) has been tried.
 
 | Feature | State | Observed | Notes |
 |---|---|---|---|
-| SELinux | not working | device | Permissive. The build ignores neverallow checks |
+| SELinux | not working | device | Permissive. A device policy with domains for the project's helpers is written and builds, but has not run on a phone ([security.md](security.md), "Moving to enforcing"). The build ignores neverallow checks |
 | Verified boot | not working | | None. The boot state is reported as `orange` |
 | Build type | | | `userdebug`. `dev` images are signed with the public AOSP test keys; `standard` images with the builder's own keys, which the build requires. No `standard` image has been built yet |
 | Google apps (MindTheGapps) | untested | device (earlier builds) | Sign-in, Play Store and app installs worked, and the account survived restarts. Off by default; you supply the package |

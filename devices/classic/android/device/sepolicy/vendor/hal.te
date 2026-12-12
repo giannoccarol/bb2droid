@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): what the HAL services and a few platform services need on this phone beyond the
+# AOSP and legacy qcom policy. Each rule names the audit-log line of a phone (2026-12-13, permissive) it
+# answers, or says that it is derived from the sources. The labels are in genfs_contexts and file_contexts.
+# Needing no rule here once the node has its label: hal_health_default (sysfs_batteryinfo), hal_light_default
+# (sysfs_leds), storaged (sysfs_disk_stat), the GPU clock (sysfs_kgsl_gpuclk), the two HAL services that ran
+# in the init domain.
+
+# --- Sensors HAL (sensors.q20 in android.hardware.sensors@1.0-service) ---------------------------------------
+# Audit log: writes poll_delay and enable, reads name, lists a directory named "input".
+# It finds its devices by listing /sys/class/input (sysfs: every domain may search it, listing is extra).
+allow hal_sensors_default sysfs:dir r_dir_perms;
+allow hal_sensors_default q20_sysfs_sensors:dir r_dir_perms;
+allow hal_sensors_default q20_sysfs_sensors:file rw_file_perms;
+allow hal_sensors_default q20_sysfs_sensors:lnk_file read;
+# The magnetometer calibration in /data/vendor/sensors (from the sources, magcal.c; not in the audit log).
+allow hal_sensors_default q20_sensors_data_file:dir create_dir_perms;
+allow hal_sensors_default q20_sensors_data_file:file create_file_perms;
+
+# --- Wi-Fi HAL ----------------------------------------------------------------------------------------------
+# bcmdhd reads its firmware and calibration file as the process that brings wlan0 up. The files are in
+# /mnt/vendor/q20-firmware (q20_firmware_file) or, with a per-phone address, /data/vendor/wifi (already
+# allowed). From the sources; not in the audit log. A read the driver started from a kernel thread would have
+# the kernel's domain, which AOSP keeps out of /mnt/vendor (neverallow in public/domain.te): not allowed here.
+r_dir_file(hal_wifi_default, q20_firmware_file)
+allow hal_wifi_default mnt_vendor_file:dir search;
+
+# --- ueventd: firmware_directories /mnt/vendor/q20-firmware/ (ueventd.classic.rc) ----------------------------
+# ueventd hands a file of that folder to the kernel when a driver asks for it (the GPU microcode
+# a225p5_pm4.fw). From the sources.
+allow ueventd mnt_vendor_file:dir search;
+r_dir_file(ueventd, q20_firmware_file)
+
+# --- Graphics allocator (gralloc with the Adreno libraries) -------------------------------------------------
+# Audit log: reads a graphics_config_prop property (ro.opengles.version and the ro.gfx.* names).
+get_prop(hal_graphics_allocator_default, graphics_config_prop)
+
+# --- Audio --------------------------------------------------------------------------------------------------
+# Audit log: hal_audio_default reads default_prop. The qcom audio HAL of this platform reads properties from
+# before the vendor namespace (ro.qc.sdk.audio.fluencetype, ro.qc.sdk.audio.ssr, qcom.bluetooth.soc,
+# ro.baseband.arch), which have no context. Read access to the properties nobody labelled, not to any other.
+get_prop(hal_audio_default, default_prop)
+# Audit log: audioserver reads vendor_default_prop (the vendor.audio.* and persist.vendor.audio.* names).
+get_prop(audioserver, vendor_default_prop)
+
+# --- Platform services: stock behaviour that AOSP's policy does not allow -----------------------------------
+# Audit log: system_server reads ro.bootimage.build.* (build_bootimage_prop): a read of build values, allowed
+# so that the result stays what it is under the permissive policy.
+get_prop(system_server, build_bootimage_prop)
+# Audit log: zygote reads a bluetooth_prop property. Not allowed here: AOSP forbids it by name (neverallow in
+# private/zygote.te). Under an enforcing policy the read fails and the caller gets its default value.
+# Audit log: vold writes read_ahead_kb of the FUSE backing device (/sys/devices/virtual/bdi/<n>:<n>), which
+# the legacy qcom policy labels sysfs_mmc_host.
+allow vold sysfs_mmc_host:file w_file_perms;
+# Audit log: vold asks for the boot control HAL. The phone has none (no A/B slots); the lookup fails either way.
+dontaudit vold hal_bootctl_hwservice:hwservice_manager find;
+# Audit log: every app domain, "zygote unix_stream_socket getopt". Not special to the 3.4 kernel: an app
+# closes the zygote socket it inherited, and libcore first asks with getsockopt() whether the descriptor is a
+# socket (FileDescriptor.isSocket$). AOSP allows it for system_server only. Refused, the answer is "no" and the
+# close goes ahead without a shutdown(), which the child's copy of that socket does not need.
+dontaudit appdomain zygote:unix_stream_socket getopt;

@@ -123,18 +123,21 @@ endif
 #   - /fstab.classic in the ramdisk root: read by first-stage init (androidboot.hardware=classic,
 #     the "/fstab." candidates of GetFstabPath in system/core/fs_mgr/fs_mgr_fstab.cpp).
 #   - /vendor/etc/fstab.classic: read by the second-stage mount_all and by vold.
+#   - /vendor/etc/fstab.classic.plain: the same lines without the encryption flag of /data, for
+#     the late mount_all when userdata cannot be encrypted ("q20-boot.sh data-fstab" chooses).
 #   - /vendor/etc/fstab.classic.ram: for mount_all in the configuration that keeps userdata in
 #     tmpfs (androidboot.q20.data=ram).
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/rootdir/etc/fstab.classic:$(TARGET_COPY_OUT_RAMDISK)/fstab.classic \
     $(LOCAL_PATH)/rootdir/etc/fstab.classic:$(TARGET_COPY_OUT_VENDOR)/etc/fstab.classic \
+    $(LOCAL_PATH)/rootdir/etc/fstab.classic.plain:$(TARGET_COPY_OUT_VENDOR)/etc/fstab.classic.plain \
     $(LOCAL_PATH)/rootdir/etc/fstab.classic.ram:$(TARGET_COPY_OUT_VENDOR)/etc/fstab.classic.ram \
     $(LOCAL_PATH)/rootdir/etc/init.classic.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/hw/init.classic.rc \
     $(LOCAL_PATH)/rootdir/etc/init.classic.usb.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/hw/init.classic.usb.rc \
     $(LOCAL_PATH)/rootdir/etc/ueventd.classic.rc:$(TARGET_COPY_OUT_VENDOR)/etc/ueventd.rc
 
 # Boot helper script (the q20-stayon, q20-suw-skip, q20-wdt-guard services and the firmware-import,
-# data-prep, data-check and wifi-mac steps of init.classic.rc).
+# data-prep, data-fstab, data-check and wifi-mac steps of init.classic.rc).
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/rootdir/bin/q20-boot.sh:$(TARGET_COPY_OUT_VENDOR)/bin/q20-boot.sh
 

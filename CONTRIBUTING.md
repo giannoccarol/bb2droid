@@ -76,6 +76,7 @@ bb10/autostart-hook/hosttest/run.sh                 # the autostart hook's boot-
 android/hosttest/run.sh                             # flavour definition, flavour.py, ramdisk tool,
                                                     # firmware import, Bluetooth address script
 python3 -I tools/perf/hosttest/test_perf.py         # the performance scripts against a fake phone
+sh tools/selinux/hosttest/run.sh                    # the SELinux denial list on made-up logs
 ```
 
 These need more:

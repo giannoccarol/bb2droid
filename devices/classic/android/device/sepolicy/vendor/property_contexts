@@ -1,6 +1,24 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright The bb2droid Authors
 #
-# BlackBerry Classic (Q20): property contexts.
+# BlackBerry Classic (Q20): property contexts. The types are in property.te.
 # ro.kernel.ebpf.supported is a property read by LineageOS-UL patches. It has no context of its own and is read with
 # the default one (default_prop). If an enforcing policy shows read denials from bpfloader or netd, give it a context here.
+
+# The special keys (rootdir/bin/q20-keys.sh, keysapp/). The names are outside the vendor namespace and stay as
+# they are: the app, the script and their tests use them, and this build does not enforce the namespace
+# (PRODUCT_SHIPPING_API_LEVEL is below 30).
+persist.q20.key.            u:object_r:q20_keys_prop:s0
+q20.keys.stop               u:object_r:q20_keys_ctl_prop:s0 exact string
+
+# Results of rootdir/bin/q20-boot.sh. The other vendor.q20.* properties are set by init.classic.rc itself and
+# keep vendor_default_prop.
+vendor.q20.data_state       u:object_r:q20_state_prop:s0 exact string
+vendor.q20.data_fstab       u:object_r:q20_state_prop:s0 exact string
+vendor.q20.firmware.        u:object_r:q20_state_prop:s0
+
+# adbd's FunctionFS switches that init.classic.usb.rc sets next to sys.usb.ffs.aio_compat. AOSP gives only
+# that one a type (ffs_config_prop: vendor_init may set it, adbd may read it); the other two were default_prop,
+# which vendor_init may not set.
+persist.adb.nonblocking_ffs u:object_r:ffs_config_prop:s0 exact bool
+ro.adb.nonblocking_ffs      u:object_r:ffs_config_prop:s0 exact bool

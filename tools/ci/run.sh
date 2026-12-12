@@ -136,6 +136,7 @@ host-tests)
     step "Android 11 camera HAL3 host test" sh devices/classic/android-11/device/camera/v4l2/hosttest/run.sh
     step "camera test app host test" sh tools/camera-test-app/hosttest/run.sh
     step "perf host test" python3 -I tools/perf/hosttest/test_perf.py
+    step "SELinux denial list host test" sh tools/selinux/hosttest/run.sh
     step "serial watcher host test" python3 -I tools/serial/hosttest/test_watch.py
     step "installer host test" installer/hosttest/run.sh
     step "desktop installer host test" installer/gui/hosttest/run.sh

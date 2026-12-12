@@ -84,7 +84,7 @@ to rule it out.
 | Kernel driver, `q20_led=off\|probe\|on[,cntl1\|,cntl2]` | patch 0094 (`arch/arm/mach-msm/board-q20-led.c`), `CONFIG_Q20_LED` in both Android configurations: patch 0095. Replaced by upstream's driver in patch 0186 (`q20_led=off\|probe\|on`) |
 | Switch known to `make-atags.py`, option recommended by `check-android-config.py`, the file's functions made call-graph roots in `check-image.py` | `kernel/msm8960/` |
 | Read-only BB10 probe and its host test | [tools/led-probe](../../tools/led-probe/README.md) |
-| `init.classic.rc`: the four blink attributes to the system user; SELinux label `sysfs_leds` for `/sys/devices/platform/q20-led`; `config_deviceLightCapabilities` 9 | both device trees (`devices/classic/android-11/device`, `devices/classic/android/device`) |
+| `init.classic.rc`: the three brightness files and the four blink attributes to the system user; SELinux label `sysfs_leds` for the LED class devices and the four attributes (`genfs_contexts`, upstream's way since 69d1467; `state` and `regs` keep `sysfs`); `config_deviceLightCapabilities` 9 | both device trees (`devices/classic/android-11/device`, `devices/classic/android/device`) |
 
 Kernel interface with `q20_led=on` (with `probe` only `stats` and `regs` exist):
 

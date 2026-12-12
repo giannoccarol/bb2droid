@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): property contexts for Bluetooth only (see file_contexts in this directory).
+# libbt-vendor (hardware/broadcom/libbt, upio.c) reads ro.rfkilldisabled, which has no context in AOSP; the
+# audit log of a phone (2026-12-13) shows the Bluetooth HAL reading default_prop, and this is the one such name
+# in its sources. exported_bluetooth_prop is a type the HAL may already read. The property is not set.
+ro.rfkilldisabled           u:object_r:exported_bluetooth_prop:s0 exact string

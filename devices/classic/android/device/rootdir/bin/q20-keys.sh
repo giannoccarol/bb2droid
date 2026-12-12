@@ -5,7 +5,7 @@
 # BlackBerry Classic (Q20): action assignment for the six special keys (call, BlackBerry, end, back,
 # trackpad click, middle side key).
 # Installed as /vendor/bin/q20-keys.sh (root; called by the q20-keys-apply and q20-keys services of
-# init.classic.rc; userdebug, seclabel su)
+# init.classic.rc; domain q20_keys, sepolicy/vendor/q20_keys.te)
 #
 # The user's choice: properties persist.q20.key.<call|bb|end|back|click|mute>. Values (a value
 # outside this list makes that key fall back to its default, with a log line):
