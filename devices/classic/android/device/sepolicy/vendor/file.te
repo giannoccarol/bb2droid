@@ -52,3 +52,13 @@ type q20_keys_runtime_file, file_type;
 type q20_firmware_file, file_type;
 # Files in a filesystem whose own label is q20_firmware_file:
 allow q20_firmware_file self:filesystem associate;
+
+# /data/vendor/q20-marker: the key of the card markers that the boot chooser and Android share. A secret of the
+# phone, so it gets a type of its own: only the marker helper reads it (q20_boot.te).
+type q20_marker_data_file, file_type, data_file_type;
+
+# The card's first partition (the FAT that BB10 reads) while init has it mounted on /mnt/vendor/q20-card with
+# context=u:object_r:q20_card_file:s0 for the success marker. A type of its own, so that the mount opens the
+# partition to the marker helper alone and not to the domains that may use an SD card (vfat, sdcard_type).
+type q20_card_file, file_type;
+allow q20_card_file self:filesystem associate;

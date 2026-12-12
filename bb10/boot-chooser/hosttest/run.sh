@@ -12,10 +12,13 @@
 #   output via busybox sha256sum - the real sha256-file.c is compared with shasum by hosttest/sum-test.sh on the host),
 #   pathtrust, watchdog (-e never returns), the card (a sparse file with A02Q at offset 440), date -t, pidin, the clock
 #   (a virtual clock: sleep advances date -t).
+# Android's side of the card markers is not faked: q20-boot.sh boot-ok of the Android device tree (/a/q20-boot.sh, the file
+#   the vendor image carries) runs under mksh, the shell Android has, with its paths moved into the fake tree (android_boot_ok).
 # Not faked (visible only on a phone): how the real dialog server and PPS server react, permissions of chowned PPS
 #   objects, trust registration, the masked sections, TrustZone, the panel, the installer service.
 set -u
 Q=/w/boot-chooser.sh
+AQ=/a/q20-boot.sh
 SHELLS=${SHELLS:-"ksh mksh"}
 T=/tmp/chooser-test
 R=$T/addon/state
@@ -203,6 +206,22 @@ battery() { # the battery object as it is on a phone (/pps/services/BattMgr/stat
 navst() { # lock state object. No argument = no attribute (unknown)
 	{ echo "@state"; echo "backlightTimeoutSeconds::30"; if [ -n "${1:-}" ]; then echo "[n]isDeviceLocked::$1"; fi; } > "$T/pps/navst.t"
 	mv "$T/pps/navst.t" "$T/pps/navst"
+}
+# Android after a boot: its helper answers the attempt marker on the card folder, with the key file given. What is moved:
+# the key file, the mount point, /proc/mounts (one line: the partition mounted read-write), the kernel log, setprop.
+android_boot_ok() { # key file -> $T/android/props (vendor.q20.boot_ok=<state>), $T/android/kmsg, $T/android/out
+	rm -rf "$T/android"; mkdir -p "$T/android/bin"
+	sed -e "s|/data/vendor/q20-marker/marker.key|$1|g" -e "s|/mnt/vendor/q20-card|$T/sdmnt|g" -e "s|/dev/block/mmcblk0p1|$T/p1|g" \
+		-e "s|/proc/mounts|$T/android/mounts|g" -e "s|> /dev/kmsg|>> $T/android/kmsg|g" "$AQ" > "$T/android/q20-boot.sh"
+	echo "$T/p1 $T/sdmnt vfat rw,nosuid,nodev,noexec 0 0" > "$T/android/mounts"
+	printf '#!/bin/sh\necho "$1=$2" >> %s/android/props\n' "$T" > "$T/android/bin/setprop"
+	chmod 755 "$T/android/bin/setprop"
+	PATH="$T/android/bin:$PATH" mksh "$T/android/q20-boot.sh" boot-ok > "$T/android/out" 2>&1
+}
+armed_once_tested() { # armed=1 with the record of the loader self-tests, as after a first real start
+	echo "armed=1" >> "$R/settings"
+	echo "pass mmucycle1 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" > "$R/steps.log"
+	echo "pass mmucycle5 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" >> "$R/steps.log"
 }
 teardown() {
 	if [ -s "$T/mock/req" ]; then
@@ -469,6 +488,46 @@ for SH in $SHELLS; do
 	run_boot $SH
 	check "bbos marker -> BB10" "$R/last" "B2DNEXT.TXT=bbos"
 	check_not "no chooser" "$T/mock/req" "chooser_choice"
+	teardown
+
+	fi
+	if want S52; then
+	echo "== $SH S52: the success marker written by Android's helper (q20-boot.sh boot-ok) -> accepted with the phone's key, rejected with another key"
+	for kind in samekey otherkey; do
+		setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+		armed_once_tested
+		run_boot $SH
+		check "$kind: launch" "$S/calls" "LAUNCHED"
+		N=$(awk -F= '$1 == "nonce" { print $2 }' "$R/attempt")
+		check "$kind: attempt marker on the card" "$T/sdmnt/B2DTRY.TXT" "b2dtry v1 n=$N"
+		if [ $kind = samekey ]; then cp "$R/marker.key" "$T/akey"; else head -c 32 /dev/urandom | sha256sum | awk '{print $1}' > "$T/akey"; fi
+		android_boot_ok "$T/akey"
+		check "$kind: Android's helper wrote the marker" "$T/android/props" "vendor.q20.boot_ok=written"
+		eqv "$kind: the helper printed nothing" "" "$(val "$T/android/out")"
+		check "$kind: B2DOK.TXT on the card for this nonce" "$T/sdmnt/B2DOK.TXT" "^b2dok v1 n=$N t=[0-9a-f]\{64\}\$"
+		check_not "$kind: the key is not in Android's kernel log line" "$T/android/kmsg" "$(cat "$T/akey")"
+		[ "$(ls "$T/sdmnt" | sort | tr '\n' ' ')" = "B2DOK.TXT B2DTRY.TXT " ] && ok "$kind: nothing else on the card" || bad "$kind: card holds $(ls "$T/sdmnt" | tr '\n' ' ')"
+		RESP_CHOICE=bbos; : > "$S/calls"; : > "$T/mock/req"
+		run_boot $SH
+		if [ $kind = samekey ]; then
+			check "samekey: success verdict" "$T/out" "android-ok (card marker, token verified)"
+			eqv "samekey: fails=0" 0 "$(val "$R/fails")"
+			check_not "samekey: automatic start not stopped" "$T/mock/req" "won't start on its own"
+		else
+			check "otherkey: rejected" "$T/out" "card B2DOK.TXT rejected: token does not match"
+			check_not "otherkey: no success verdict" "$T/out" "android-ok"
+			eqv "otherkey: fails kept (1)" 1 "$(val "$R/fails")"
+		fi
+		[ ! -f "$T/sdmnt/B2DOK.TXT" ] && [ ! -f "$T/sdmnt/B2DTRY.TXT" ] && ok "$kind: both markers deleted" || bad "$kind: a marker is left"
+		teardown
+	done
+	echo "== $SH S52b: Android's helper without an attempt marker (a rehearsal writes none) -> nothing on the card"
+	setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	run_boot $SH
+	check "rehearsal finished" "$T/out" "armed=0: rehearsal finished"
+	android_boot_ok "$R/marker.key"
+	check "nothing to answer" "$T/android/props" "vendor.q20.boot_ok=no-attempt"
+	[ -z "$(ls "$T/sdmnt")" ] && ok "card empty" || bad "card holds $(ls "$T/sdmnt" | tr '\n' ' ')"
 	teardown
 
 	fi

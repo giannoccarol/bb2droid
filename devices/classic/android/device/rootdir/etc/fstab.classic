@@ -8,7 +8,8 @@
 # partition table
 #   p1  FAT32 (type 0x0C)  small partition that BB10 reads. It must exist so that QNX's read of the
 #                          card keeps the card's supply rail on at the moment of the handoff. Not
-#                          used by Android
+#                          in this file: init mounts it only while the success marker for the
+#                          boot chooser is written (init.classic.rc)
 #   p2  system    3 GiB    ext4 (type 0x83)
 #   p3  vendor    256 MiB  ext4
 #   p4  userdata  the rest ext4. Formatted on first boot when its first 4 KiB are zero (formattable)

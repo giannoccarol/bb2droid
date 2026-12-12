@@ -12,7 +12,7 @@ vendor_public_prop(q20_keys_prop)
 # q20.keys.stop: asks init to take the key daemon down (init.classic.rc sets it back to 0).
 vendor_internal_prop(q20_keys_ctl_prop)
 
-# vendor.q20.data_state and vendor.q20.firmware.*: results the boot helpers report. Set by those helpers,
+# vendor.q20.data_state, vendor.q20.firmware.* and vendor.q20.boot_ok: results the boot helpers report. Set by those helpers,
 # read by init.classic.rc's triggers, by the helpers and by a shell.
 vendor_restricted_prop(q20_state_prop)
 

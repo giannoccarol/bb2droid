@@ -11,6 +11,7 @@
 #   q20_firmware   firmware-import, wifi-mac          BB10's firmware files and the Wi-Fi address
 #   q20_settings   stayon, stayon-off, suw-skip and the q20-anim-off service   settings through system_server
 #   q20_wdt_guard  wdt-guard                          a clean reboot before the watchdog deadline
+#   q20_marker     boot-ok-check, boot-ok             the success marker for the boot chooser
 # The dev flavour's helpers (acm-guard, the serial root shell, q20-logkmsg, q20-gltest) stay in su: sepolicy/dev.
 #
 # STAGING. No rule below has run on a phone: they are written from the script. Each domain is therefore
@@ -120,3 +121,20 @@ allow q20_wdt_guard proc_cmdline:file r_file_perms;
 allow q20_wdt_guard proc_uptime:file r_file_perms;
 # setprop sys.powerctl reboot
 set_prop(q20_wdt_guard, powerctl_prop)
+
+# --- q20_marker: boot-ok-check and boot-ok, after boot has completed ----------------------------------------
+# The domain that reads the marker key. It can read that key, write files on the card's first partition while
+# init has it mounted, and report its result; it opens no block device and mounts nothing (init does).
+q20_boot_domain(q20_marker)
+# the marker key: /data/vendor/q20-marker/marker.key (0600 root in a 0700 root folder). Read only.
+allow q20_marker vendor_data_file:dir search;
+allow q20_marker q20_marker_data_file:dir search;
+allow q20_marker q20_marker_data_file:file r_file_perms;
+# does Android run from the card, and is the first partition mounted read-write: /proc/mounts
+allow q20_marker proc_mounts:file r_file_perms;
+# the card's first partition on /mnt/vendor/q20-card: read B2DTRY.TXT, replace B2DOK.TXT
+allow q20_marker mnt_vendor_file:dir search;
+allow q20_marker q20_card_file:dir rw_dir_perms;
+allow q20_marker q20_card_file:file create_file_perms;
+# vendor.q20.boot_ok
+set_prop(q20_marker, q20_state_prop)

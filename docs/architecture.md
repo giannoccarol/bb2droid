@@ -226,7 +226,7 @@ MBR partition table with a fixed disk signature that the boot chooser checks.
 
 | Partition | Size | Contents |
 |---|---|---|
-| 1 | 256 MiB, FAT32 | The partition BB10 sees. It must exist: BB10 reading the card is what keeps the card powered at the moment of the handoff. Also carries the chooser's marker files |
+| 1 | 256 MiB, FAT32 | The partition BB10 sees. It must exist: BB10 reading the card is what keeps the card powered at the moment of the handoff. Also carries the chooser's marker files; Android mounts it only while it writes the success marker |
 | 2 | 3 GiB, ext4 | `system` |
 | 3 | 256 MiB, ext4 | `vendor` |
 | 4 | the rest, ext4 | `/data`, formatted by Android on first boot, 16 KiB short of the partition's end. Not encrypted unless the user starts it ([data-encryption.md](data-encryption.md), untested) |
@@ -241,10 +241,12 @@ MBR partition table with a fixed disk signature that the boot chooser checks.
 - **By hand.** Holding the power key for about 15 seconds forces a reset.
 
 On the next BB10 boot the chooser runs again. The marker files on the card's first partition
-connect the two systems: the chooser writes a nonce before each launch; Android is meant to
-answer with a keyed token after a successful boot, and can request the system for the next boot.
-The Android side of this is not implemented yet, so the chooser currently counts every launch as
-unconfirmed.
+connect the two systems: the chooser writes a nonce before each launch, and Android answers with
+a keyed token once it has booted (`q20-boot.sh boot-ok`: the first partition is mounted for that
+moment only, and one file is written). Android can do so only when it holds the phone's marker
+key, which nothing places there yet; without the key the chooser counts the launch as
+unconfirmed. A marker with which Android requests the system for the next boot is defined on the
+BB10 side and not written by Android. The Android side has not run on a phone.
 
 ## Glossary
 

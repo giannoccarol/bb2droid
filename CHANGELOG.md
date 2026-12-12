@@ -13,6 +13,22 @@ are in UTC.
 
 ### Added
 
+- Android's side of the boot-success marker (#3), **checked on the computer only: it has not
+  run on a phone**. Once Android has booted, `q20-boot.sh boot-ok-check` looks for the phone's
+  marker key in `/data/vendor/q20-marker/marker.key` (root, `0600`; in no image) and checks
+  that Android runs from the card. Only then init mounts the card's first partition (root
+  only, its own SELinux label), `q20-boot.sh boot-ok` answers the boot chooser's `B2DTRY.TXT`
+  with `B2DOK.TXT` (`b2dok v1 n=<nonce> t=<sha256(K:ok:nonce)>`), and init unmounts the
+  partition. That one file is all it writes; a missing or read-only mount, no attempt marker
+  or one in another format write nothing. The key is read by `head` into the hash and is never
+  a shell variable, an argument or a log line. New helper domain `q20_marker` (permissive in
+  `userdebug` like the others; the policy has not been rebuilt with it); result in
+  `vendor.q20.boot_ok`. **Nothing puts the key into Android yet**: the installer creates it on
+  the BB10 side and the value never leaves the phone, so until it is copied by hand no marker
+  is written and automatic start still stops after `max_fails` starts. Host tests: the helper
+  under every shell found (`android/hosttest`), and the boot chooser's host test now takes the
+  marker Android's helper writes (accepted with the phone's key, rejected with another).
+
 - One command from a prepared phone in BB10 to Android booting: `installer/bb2droid go`
   (**run against the fake phone only, not on a phone**). It finds the release (`--release`, the
   current folder, its folder `release`, the one beside the installer, or the newest release

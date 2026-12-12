@@ -406,6 +406,9 @@ on post-fs
     mount tmpfs tmpfs /mnt/vendor/q20-firmware nosuid nodev noexec mode=0755,uid=0,gid=0,size=8m,context=u:object_r:q20_firmware_file:s0
     exec u:r:q20_firmware:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh firmware-import
     mount tmpfs tmpfs /mnt/vendor/q20-firmware remount nosuid nodev noexec ro
+    # Where the card's first partition is mounted for the moment the success marker is written
+    # ("Success marker for the boot chooser" below). Nothing is mounted here during boot.
+    mkdir /mnt/vendor/q20-card 0700 root root
 
     # ZRAM
     write /sys/block/zram0/comp_algorithm lz4
@@ -431,6 +434,10 @@ on post-fs-data
 
     # Bluetooth
     mkdir /data/vendor/bluetooth 0770 bluetooth bluetooth
+
+    # The folder of the marker key ("Success marker for the boot chooser" below). The key itself is
+    # put there by hand; no image and no script of this tree carries or creates it.
+    mkdir /data/vendor/q20-marker 0700 root root
 
     # For an encrypted /data: vold waits for this value after it has asked for post-fs-data
     # (system/vold/cryptfs.cpp prep_data_fs; the note at the end of "on post-fs-data" in init.rc).
@@ -563,6 +570,31 @@ service q20-suw-skip /system/bin/sh /vendor/bin/q20-boot.sh suw-skip
 
 on property:sys.boot_completed=1 && property:vendor.q20.suw=skip
     start q20-suw-skip
+
+# Success marker for the boot chooser. Just before it hands over, the BB10 side writes the nonce of
+# the attempt to B2DTRY.TXT on the card's first partition (p1, the FAT that BB10 reads). Once Android
+# has booted, B2DOK.TXT with that nonce and a token keyed with the marker key is written next to it;
+# at the next BB10 boot the boot chooser takes it as proof that the start succeeded and sets its
+# failure count to 0. Without it every start counts as unconfirmed and automatic start stops after
+# max_fails of them (bb10/boot-chooser/README.md in the repository, "Card markers").
+#   1. "q20-boot.sh boot-ok-check": is there a marker key (/data/vendor/q20-marker/marker.key, 0600
+#      root) and does Android run from the card. If not, nothing more happens: p1 is not mounted.
+#   2. init mounts p1 (owner root, no access for others, its own label), "q20-boot.sh boot-ok" writes
+#      B2DOK.TXT when B2DTRY.TXT is there, and init unmounts p1 again. p1 is mounted for that moment
+#      only; when the mount fails or is read-only (no q20_sd=rw on the command line) the helper
+#      writes nothing, and the umount of a folder that is not mounted only logs an error.
+# The mount is init's own (a helper domain may not mount under an enforcing policy). The kernel needs
+# a FAT driver that answers to the name vfat (CONFIG_SDFAT_FS with CONFIG_SDFAT_USE_FOR_VFAT, or
+# CONFIG_VFAT_FS); without one the mount fails and no marker is written.
+# Result: vendor.q20.boot_ok (the values are listed in q20-boot.sh) and one kernel log line.
+# Domain q20_marker (sepolicy/vendor/q20_boot.te). Not verified on the device.
+on property:sys.boot_completed=1
+    exec u:r:q20_marker:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh boot-ok-check
+
+on property:vendor.q20.boot_ok=mount
+    mount vfat /dev/block/mmcblk0p1 /mnt/vendor/q20-card nosuid nodev noexec uid=0,gid=0,fmask=0177,dmask=0077,context=u:object_r:q20_card_file:s0
+    exec u:r:q20_marker:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh boot-ok
+    umount /mnt/vendor/q20-card
 
 # Clean reboot before the watchdog deadline. The kernel stops petting the watchdog q20_wdt_max
 # seconds after start (→ bite within 45 seconds → back to BB10).

@@ -1970,6 +1970,252 @@ def made_up(first, rest='11'):
     return ':'.join([first] + [rest] * 5)
 
 
+class SuccessMarker(unittest.TestCase):
+    """q20-boot.sh boot-ok-check and boot-ok: the answer to the boot chooser's attempt marker on the card's first
+    partition. The partition is a folder here, /proc/mounts a file, setprop and sync stand-ins that record."""
+
+    KEY = sha256(b'made-up marker key')
+    NONCE = sha256(b'made-up nonce')
+    FROM_CARD = '/dev/block/mmcblk0p3 /vendor ext4 ro,seclabel,relatime 0 0\n'
+
+    def token(self, nonce=None, key=None, purpose='ok'):
+        """bb10/boot-chooser/README.md, "Card markers": sha256("<K>:<purpose>:<nonce>")."""
+        return sha256(('%s:%s:%s' % (key or self.KEY, purpose, nonce or self.NONCE)).encode())
+
+    def phone(self, key='default', attempt='default', mounted='rw', from_card=True, name='B2DTRY.TXT'):
+        root = scratch('marker-%s-%d' % (self.id().rsplit('.', 1)[-1], len(os.listdir(W['work']))))
+        os.makedirs(os.path.join(root, 'card'))
+        os.makedirs(os.path.join(root, 'data'))
+        if key == 'default':
+            key = self.KEY + '\n'
+        if key is not None:
+            write(os.path.join(root, 'data', 'marker.key'), key)
+        if attempt == 'default':
+            attempt = 'b2dtry v1 n=%s\n' % self.NONCE
+        if attempt is not None:
+            write(os.path.join(root, 'card', name), attempt)
+        mounts = self.FROM_CARD if from_card else '/dev/block/mmcblk1p3 /vendor ext4 ro 0 0\n'
+        if mounted:
+            mounts += '%s/p1 %s/card vfat %s,nosuid,nodev,noexec,uid=0,gid=0,fmask=0177,dmask=0077 0 0\n' % (root, root, mounted)
+        write(os.path.join(root, 'mounts'), mounts)
+        tool(os.path.join(root, 'bin'), 'setprop', 'echo "$1=$2" >> %s/props\n' % root)
+        tool(os.path.join(root, 'bin'), 'sync', 'echo sync >> %s/calls\n' % root)
+        if not shutil.which('sha256sum'):
+            tool(os.path.join(root, 'bin'), 'sha256sum', 'shasum -a 256 "$@"\n')
+        local_copy(BOOT_SH, root, {
+            '/data/vendor/q20-marker/marker.key': root + '/data/marker.key', '/mnt/vendor/q20-card': root + '/card',
+            '/dev/block/mmcblk0p1': root + '/p1', '/proc/mounts': root + '/mounts',
+            '> /dev/kmsg': '>> ' + root + '/kmsg'}, os.path.join(root, 'q20-boot.sh'))
+        return root
+
+    def read(self, root, name):
+        path = os.path.join(root, name)
+        if not os.path.exists(path):
+            return ''
+        with open(path) as source:
+            return source.read()
+
+    def card(self, root):
+        return dict((name, self.read(root, os.path.join('card', name))) for name in os.listdir(os.path.join(root, 'card')))
+
+    def role(self, root, shell, role, trace=False):
+        for name in ('props', 'kmsg', 'calls'):
+            if os.path.exists(os.path.join(root, name)):
+                os.remove(os.path.join(root, name))
+        done = subprocess.run([shell] + (['-x'] if trace else []) + [os.path.join(root, 'q20-boot.sh'), role],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              env=dict(os.environ, PATH=root + '/bin:' + os.environ['PATH']))
+        output = done.stdout.decode('utf-8', 'replace')
+        where = '%s %s: %s' % (shell, role, output)
+        self.assertEqual(done.returncode, 0, where)
+        if not trace:
+            self.assertEqual(output, '', where)
+        states = [line.split('=', 1) for line in self.read(root, 'props').splitlines()]
+        self.assertEqual([name for name, _ in states], ['vendor.q20.boot_ok'], where)
+        kmsg = self.read(root, 'kmsg')
+        self.assertEqual(len(kmsg.splitlines()), 0 if states[0][1] == 'mount' else 1, where)
+        for secret in (self.KEY, self.token()):
+            self.assertNotIn(secret, kmsg, where)
+        return states[0][1], kmsg, output, where
+
+    def refused(self, root, state, said, role='boot-ok'):
+        """Every shell: that state, that kernel line, and the card as it was."""
+        before = self.card(root)
+        for shell in SHELLS:
+            got, kmsg, _, where = self.role(root, shell, role)
+            self.assertEqual(got, state, where)
+            self.assertIn(said, kmsg, where)
+            self.assertEqual(self.card(root), before, where)
+            self.assertEqual(self.read(root, 'calls'), '', where)
+
+    # ---- boot-ok-check
+
+    def test_check_with_a_key_on_the_card(self):
+        root = self.phone()
+        for shell in SHELLS:
+            got, _, _, where = self.role(root, shell, 'boot-ok-check')
+            self.assertEqual(got, 'mount', where)
+            self.assertEqual(sorted(self.card(root)), ['B2DTRY.TXT'], where)
+
+    def test_check_without_a_usable_key(self):
+        self.refused(self.phone(key=None), 'no-key', 'no usable marker key', 'boot-ok-check')
+        for key in ('', self.KEY[:63] + '\n', self.KEY[:63] + 'g\n', self.KEY.upper() + '\n', self.KEY[:32] + '\n' + self.KEY[:32],
+                    ' ' + self.KEY + '\n'):
+            self.refused(self.phone(key=key), 'no-key', 'no usable marker key', 'boot-ok-check')
+        root = self.phone(key=None)
+        write(os.path.join(root, 'elsewhere'), self.KEY + '\n')
+        os.symlink(os.path.join(root, 'elsewhere'), os.path.join(root, 'data', 'marker.key'))
+        self.refused(root, 'no-key', 'no usable marker key', 'boot-ok-check')
+
+    def test_check_when_android_does_not_run_from_the_card(self):
+        self.refused(self.phone(from_card=False), 'no-card', "the card's first partition is left alone", 'boot-ok-check')
+
+    # ---- boot-ok
+
+    def test_answer(self):
+        want = 'b2dok v1 n=%s t=%s\n' % (self.NONCE, self.token())
+        for old in (None, 'b2dok v1 n=%s t=%s\n' % (sha256(b'older'), self.token(sha256(b'older')))):
+            root = self.phone()
+            for shell in SHELLS:
+                if old:
+                    write(os.path.join(root, 'card', 'B2DOK.TXT'), old)
+                elif os.path.exists(os.path.join(root, 'card', 'B2DOK.TXT')):
+                    os.remove(os.path.join(root, 'card', 'B2DOK.TXT'))
+                got, kmsg, _, where = self.role(root, shell, 'boot-ok')
+                self.assertEqual(got, 'written', where)
+                self.assertEqual(self.card(root), {'B2DTRY.TXT': 'b2dtry v1 n=%s\n' % self.NONCE, 'B2DOK.TXT': want}, where)
+                self.assertEqual(self.read(root, 'calls'), 'sync\n', where)
+                self.assertIn('wrote B2DOK.TXT for the attempt %s...\n' % self.NONCE[:8], kmsg, where)
+                self.assertNotIn(self.NONCE[:9], kmsg, where)
+
+    def test_answer_to_a_lower_case_name_and_a_key_file_without_a_line_end(self):
+        root = self.phone(key=self.KEY, name='b2dtry.txt')
+        for shell in SHELLS:
+            got, _, _, where = self.role(root, shell, 'boot-ok')
+            self.assertEqual(got, 'written', where)
+            self.assertEqual(self.read(root, 'card/B2DOK.TXT'), 'b2dok v1 n=%s t=%s\n' % (self.NONCE, self.token()), where)
+
+    def test_the_key_is_not_in_the_trace_of_the_shell(self):
+        # What a shell prints with -x is what it holds in variables and passes as arguments.
+        root = self.phone()
+        for shell in SHELLS:
+            got, _, output, where = self.role(root, shell, 'boot-ok', trace=True)
+            self.assertEqual(got, 'written', where)
+            self.assertIn(self.NONCE, output, where)
+            self.assertNotIn(self.KEY, output, where)
+
+    def test_nothing_written_without_a_read_write_mount(self):
+        self.refused(self.phone(mounted=None), 'not-mounted', 'is not mounted on')
+        self.refused(self.phone(mounted='ro'), 'read-only', 'is mounted read-only')
+        self.refused(self.phone(mounted='ro,rw'), 'read-only', 'is mounted read-only')
+
+    def test_nothing_written_without_a_key_or_an_attempt(self):
+        self.refused(self.phone(key=None), 'no-key', 'no usable marker key')
+        self.refused(self.phone(attempt=None), 'no-attempt', 'no B2DTRY.TXT on the card')
+        for attempt in ('', 'ok\n', 'b2dtry v1 n=%s\n' % self.NONCE[:63], 'b2dtry v1 n=%sa\n' % self.NONCE,
+                        'b2dtry v1 n=%s\n' % self.NONCE.upper(), 'b2dtry v2 n=%s\n' % self.NONCE, 'b2dtry v1 n=%s x\n' % self.NONCE,
+                        ' b2dtry v1 n=%s\n' % self.NONCE, 'b2dtry v1 n=%s\r\n' % self.NONCE, '\nb2dtry v1 n=%s\n' % self.NONCE,
+                        'b2dtry v1 n=%s; echo x\n' % self.NONCE[:56], 'b2dtry v1 n=$(echo x)\n', 'x' * 5000):
+            self.refused(self.phone(attempt=attempt), 'bad-attempt', 'B2DTRY.TXT is not a b2dtry v1 line with a nonce of 64 hex digits')
+
+    @unittest.skipIf(os.geteuid() == 0, 'root writes to a read-only folder')
+    def test_a_card_that_cannot_be_written(self):
+        root = self.phone()
+        os.chmod(os.path.join(root, 'card'), 0o555)
+        try:
+            for shell in SHELLS:
+                got, kmsg, _, where = self.role(root, shell, 'boot-ok')
+                self.assertEqual(got, 'failed', where)
+                self.assertIn('could not write B2DOK.TXT', kmsg, where)
+                self.assertEqual(sorted(self.card(root)), ['B2DTRY.TXT'], where)
+        finally:
+            os.chmod(os.path.join(root, 'card'), 0o755)
+
+    # ---- the files around the helper
+
+    def text(self, *parts):
+        with open(os.path.join(DEVICE, *parts), encoding='utf-8') as source:
+            return source.read()
+
+    def test_init_script(self):
+        helper = 'exec u:r:q20_marker:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh '
+        blocks = rc_blocks(os.path.join(DEVICE, 'rootdir', 'etc', 'init.classic.rc'))
+        self.assertIn(helper + 'boot-ok-check', blocks['on property:sys.boot_completed=1'])
+        # p1 is mounted only on the helper's word, for root alone, under its own label, and unmounted right after.
+        self.assertEqual(blocks['on property:vendor.q20.boot_ok=mount'], [
+            'mount vfat /dev/block/mmcblk0p1 /mnt/vendor/q20-card nosuid nodev noexec '
+            'uid=0,gid=0,fmask=0177,dmask=0077,context=u:object_r:q20_card_file:s0',
+            helper + 'boot-ok',
+            'umount /mnt/vendor/q20-card'])
+        rc = self.text('rootdir', 'etc', 'init.classic.rc')
+        self.assertEqual(len(re.findall(r'^\s*mount\s.*mmcblk0p1', rc, re.M)), 1)
+        self.assertEqual(len(re.findall(r'q20-boot\.sh boot-ok\b', rc.replace('boot-ok-check', ''))), 2)  # one comment, one exec
+        self.assertIn('mkdir /mnt/vendor/q20-card 0700 root root', blocks['on post-fs'])
+        action = re.search(r'\non post-fs-data\n((?:(?: .*)?\n)*)', rc).group(1)
+        self.assertIn('\n    mkdir /data/vendor/q20-marker 0700 root root\n', action)
+        # No fstab names p1: nothing else mounts it.
+        for name in ('fstab.classic', 'fstab.classic.plain', 'fstab.classic.ram'):
+            self.assertFalse([line for line in self.text('rootdir', 'etc', name).splitlines()
+                              if line.strip() and not line.startswith('#') and 'mmcblk0p1' in line], name)
+
+    def test_the_helper_writes_one_file_and_opens_no_device(self):
+        script = self.text('rootdir', 'bin', 'q20-boot.sh')
+        start = script.index('\nboot-ok)\n')
+        # up to the next action (the dev flavour's cpu-rate follows boot-ok)
+        action = script[start:script.index('\ncpu-rate)\n', start)]
+        code = '\n'.join(line for line in action.splitlines() if not line.strip().startswith('#'))
+        # every redirection to a file: the kernel log (say), nothing, or the marker
+        targets = set(re.findall(r'(?<![0-9&])>>?\s*(\S+)', code))
+        self.assertEqual(targets, {'/dev/kmsg;', '"$mnt/B2DOK.TXT";'})
+        self.assertEqual(set(re.findall(r'\brm -f (\S+)', code)), {'"$f";', '"$mnt/B2DOK.TXT"'})
+        self.assertIn('for f in "$mnt/B2DOK.TXT" "$mnt/b2dok.txt"; do', code)
+        for word in ('dd ', 'mount ', 'umount', 'mke2fs', '/dev/block/', 'Q20_DATA_DEV', 'mkdir', 'mv ', 'cp '):
+            self.assertNotIn(word, code, word)
+        # The only use of the device name is the comparison with /proc/mounts.
+        self.assertEqual(code.count('Q20_CARD_DEV'), 3)
+        self.assertEqual(len(re.findall(r'Q20_CARD_DEV', script)), 4)
+        # The key file is only ever read by head.
+        uses = [line.strip() for line in script.splitlines() if '$Q20_MARKER_KEY' in line and not line.strip().startswith('#')]
+        self.assertEqual(len(uses), 4)
+        for line in uses[1:]:
+            self.assertIn('head -c 64 "$Q20_MARKER_KEY"', line)
+        self.assertEqual(uses[0], '[ -f "$Q20_MARKER_KEY" ] && [ ! -L "$Q20_MARKER_KEY" ] || return 1')
+
+    def test_policy_and_images(self):
+        policy = dict((name, self.text('sepolicy', 'vendor', name))
+                      for name in ('q20_boot.te', 'file.te', 'file_contexts', 'init.te', 'property_contexts'))
+        self.assertIn('\nq20_boot_domain(q20_marker)\n', policy['q20_boot.te'])
+        self.assertIn("userdebug_or_eng(`permissive $1;')", policy['q20_boot.te'])
+        rules = [line for line in policy['q20_boot.te'].splitlines() if 'q20_marker' in line and not line.startswith('#')]
+        self.assertEqual(rules, [
+            'q20_boot_domain(q20_marker)',
+            'allow q20_marker vendor_data_file:dir search;',
+            'allow q20_marker q20_marker_data_file:dir search;',
+            'allow q20_marker q20_marker_data_file:file r_file_perms;',
+            'allow q20_marker proc_mounts:file r_file_perms;',
+            'allow q20_marker mnt_vendor_file:dir search;',
+            'allow q20_marker q20_card_file:dir rw_dir_perms;',
+            'allow q20_marker q20_card_file:file create_file_perms;',
+            'set_prop(q20_marker, q20_state_prop)'])
+        # Nobody else is given the key or the mounted partition.
+        for top, _, names in os.walk(DEVICE):
+            for name in names:
+                if name.endswith('.te') and name != 'file.te':
+                    for line in self.text(os.path.relpath(os.path.join(top, name), DEVICE)).splitlines():
+                        if ('q20_marker_data_file' in line or 'q20_card_file' in line) and not line.startswith('#'):
+                            self.assertRegex(line, r'^allow (q20_marker q20_|init q20_card_file:filesystem )', name)
+        self.assertIn('\ntype q20_marker_data_file, file_type, data_file_type;\n', policy['file.te'])
+        self.assertIn('\ntype q20_card_file, file_type;\nallow q20_card_file self:filesystem associate;\n', policy['file.te'])
+        self.assertRegex(policy['file_contexts'], r'\n/data/vendor/q20-marker\(/\.\*\)\?\s+u:object_r:q20_marker_data_file:s0\n')
+        self.assertIn('\nallow init q20_card_file:filesystem { mount unmount relabelfrom relabelto };\n', policy['init.te'])
+        self.assertRegex(policy['property_contexts'], r'\nvendor\.q20\.boot_ok\s+u:object_r:q20_state_prop:s0 exact string\n')
+        # The key is in no image: nothing that is built or copied names its file.
+        for top, _, names in os.walk(DEVICE):
+            for name in names:
+                if name.endswith(('.mk', '.bp', '.prop')):
+                    self.assertNotIn('marker.key', self.text(os.path.relpath(os.path.join(top, name), DEVICE)), name)
+
+
 class BluetoothAddress(unittest.TestCase):
     """bluetooth/q20-bt-addr.sh: the local address made once on this phone (rule B), the command-line one (rule A)."""
 

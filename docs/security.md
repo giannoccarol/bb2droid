@@ -76,8 +76,9 @@ the release kernel is read from the source and checked by host tests only.
   - The project's root helpers leave the `su` domain. Each kind of work has a domain of its own:
     `q20_data` (the card's data partition), `q20_firmware` (BB10's firmware files, the Wi-Fi
     address), `q20_settings` (settings through `system_server`), `q20_wdt_guard` (the reboot
-    before the watchdog deadline), `q20_keys` (the key helper).
-- **These five domains are permissive** in `userdebug` builds, the only kind built: their rules
+    before the watchdog deadline), `q20_keys` (the key helper), `q20_marker` (the success
+    marker for the boot chooser; added later, from the script alone, and not built yet).
+- **These six domains are permissive** in `userdebug` builds, the only kind built: their rules
   come from reading the scripts, and a helper that is refused at boot can leave a phone that
   does not start. A missing rule is logged and not refused. Each `permissive` line is to go
   when that domain's log from a phone is clean.
@@ -88,6 +89,10 @@ the release kernel is read from the source and checked by host tests only.
   - `q20_data` mounts a tmpfs over `/data` and sets `ro.crypto.state` when the card did not
     mount. AOSP forbids such a mount to all but a few domains, so the policy does not allow it:
     the fallback works only while `q20_data` is permissive.
+  - Once Android has booted, and only when it holds the marker key, init mounts the card's
+    first partition (the FAT that BB10 reads) read-write for the moment `q20_marker` writes
+    the success marker, with access for root alone and a label of its own. Until then Android
+    did not mount that partition at all.
 - The `dev` flavour's helpers stay in `su` (the serial root shell, its gadget watcher, the
   logcat copy, the GL test). `su` is a permissive domain of `userdebug` builds: a process in it
   is not restricted and can switch enforcement off. Their extra rules are in
@@ -112,7 +117,8 @@ the release kernel is read from the source and checked by host tests only.
   tree's policy: the legacy qcom policy's app domains and its `userdebug`-only test rules, and
   LineageOS' additions. The other five are one rule of that policy (ioctl and lock on
   `debug_gralloc_prop`, forbidden by AOSP's `private/property.te`) applied to each of the five
-  helper domains. The switch cannot go before the legacy policy is replaced or trimmed.
+  helper domains (counted before `q20_marker` was added). The switch cannot go before the
+  legacy policy is replaced or trimmed.
 - Denials of the collected log that the policy leaves open:
 
   | Denial | Why it is left |
@@ -432,7 +438,12 @@ bb2droid:
   not closed.
 - The card markers are protected by a keyed hash. The key (`state/marker.key`) is a secret of
   that phone. A marker without a valid token is ignored, except the one that can only keep the
-  phone on BB10.
+  phone on BB10. Android needs the same key to write the success marker and keeps it in
+  `/data/vendor/q20-marker/marker.key` (root, `0600`, in no image). The user-data partition is
+  not encrypted by default, so whoever can read the card in another device can read that key.
+  With it a BB10 app could forge the success marker, which keeps automatic start going after
+  starts that failed, or the request to start Android at the next boot; it gives no access to
+  either system.
 
 ### TrustZone watchdog state
 

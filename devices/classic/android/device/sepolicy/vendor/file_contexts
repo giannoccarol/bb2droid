@@ -13,8 +13,9 @@
 
 # The Android partitions on the microSD card (SDCC3). The card has an MBR, so there are no by-name links
 # (see the head of rootdir/etc/fstab.classic).
-# p1 is the FAT32 for BB10 and is not labelled (default block_device). The whole device /dev/block/mmcblk0 is
-# labelled root_block_device by the legacy qcom policy.
+# p1 is the FAT32 for BB10 and is not labelled (default block_device): only init touches the node, when it mounts
+# the partition for the success marker (init.te). The whole device /dev/block/mmcblk0 is labelled
+# root_block_device by the legacy qcom policy.
 /dev/block/mmcblk0p2      u:object_r:system_block_device:s0
 /dev/block/mmcblk0p3      u:object_r:system_block_device:s0
 /dev/block/mmcblk0p4      u:object_r:userdata_block_device:s0
@@ -43,6 +44,9 @@
 # the sensors' own name files the longer expression above is the one that applies; both readers may read both
 # types.
 /sys/devices/.*/input/input[0-9]+/name                      u:object_r:q20_sysfs_input_name:s0
+
+# The key of the card markers (q20_boot.te, q20_marker)
+/data/vendor/q20-marker(/.*)?                               u:object_r:q20_marker_data_file:s0
 
 # The card (SDCC3). Audit log: storaged reads .../mmc1/mmc1:<address>/block/mmcblk0/stat. The address is the
 # card's own, so it is matched, not written out. The legacy qcom policy labels the same file for other kernels'

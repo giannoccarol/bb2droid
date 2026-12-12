@@ -33,6 +33,11 @@
 #               NVRAM file carries the same placeholder address on every phone).
 #   firmware-import  check BB10's Wi-Fi, Bluetooth and GPU files in the card's firmware area against
 #               the vendor image's list and put those that match into /mnt/vendor/q20-firmware.
+#   boot-ok-check  after boot has completed: decide whether init mounts the card's first partition
+#               for the success marker (vendor.q20.boot_ok=mount). Only with a marker key in /data
+#               and only when Android runs from the card.
+#   boot-ok     answer the boot chooser's attempt marker B2DTRY.TXT on the card's first partition
+#               with the keyed success marker B2DOK.TXT. Writes that one file and nothing else.
 #   gpu-rate    (dev flavour) set the GPU's clock to the rate of persist.vendor.q20.gpu_mhz through
 #               the test kernel's /proc/q20_gpu, and drop the request when the phone does not run
 #               GPU_RATE_HOLD seconds at that rate.
@@ -245,6 +250,32 @@ gpu_unset() {
 	else
 		gpu_say "no request in $GPU_RATE_PROP, but the kernel did not take the rate of the boot (write status $gpu_wrc, last_rc=${gpu_rc:-unknown}): the clock runs at ${gpu_mhz:-an unknown rate} MHz until the next boot"
 	fi
+}
+
+# --- success marker for the boot chooser: shared by boot-ok-check and boot-ok ------------------------
+# The BB10 side (bb10/boot-chooser in the repository) writes "b2dtry v1 n=<nonce>" to B2DTRY.TXT on
+# the card's first partition just before it hands over, and at the next BB10 boot takes
+# "b2dok v1 n=<nonce> t=<sha256("<K>:ok:<nonce>")>" in B2DOK.TXT as proof that Android came up. K is
+# the marker key, 64 hex digits: state/marker.key on the BB10 side, the file below here (0600 root in
+# a 0700 root folder of /data, so it is in no image). It is put there once, by hand
+# (bb10/boot-chooser/README.md in the repository, "Card markers").
+# The key is never held in a shell variable, passed as an argument or printed: head copies it from
+# the file into the pipe that sha256sum reads.
+Q20_MARKER_KEY=/data/vendor/q20-marker/marker.key
+Q20_CARD_DEV=/dev/block/mmcblk0p1
+Q20_CARD_MNT=/mnt/vendor/q20-card
+# Status 0 when the key file is a regular file whose first 64 bytes are lowercase hex digits.
+marker_key_ok() {
+	[ -f "$Q20_MARKER_KEY" ] && [ ! -L "$Q20_MARKER_KEY" ] || return 1
+	[ "$(head -c 64 "$Q20_MARKER_KEY" 2>/dev/null | wc -c | tr -d ' ')" = 64 ] || return 1
+	[ "$(head -c 64 "$Q20_MARKER_KEY" 2>/dev/null | tr -d '0-9a-f' | wc -c | tr -d ' ')" = 0 ]
+}
+# Status 0 when the value is 64 lowercase hex digits.
+is_hex64() {
+	case "$1" in
+	'' | *[!0-9a-f]*) return 1 ;;
+	esac
+	[ "${#1}" = 64 ]
 }
 
 case "$1" in
@@ -663,6 +694,85 @@ firmware-import)
 	[ -e "$par/nvram_path" ] && echo "$dst/nvram_net.txt" > "$par/nvram_path"
 	exit 0
 	;;
+boot-ok-check)
+	# Runs once sys.boot_completed=1 (init.classic.rc). Mounts and writes nothing. Its result,
+	# vendor.q20.boot_ok:
+	#   no-key   no usable marker key in /data: this phone's Android was not given one, or /data
+	#            is not the card's (tmpfs fallback, an encrypted /data that is not open)
+	#   no-card  Android does not run from the card (the vendor image is not mmcblk0p3), so
+	#            mmcblk0p1 is not known to be the partition the boot chooser reads
+	#   mount    init mounts mmcblk0p1 and runs boot-ok
+	say() { echo "q20-boot-ok: $*" > /dev/kmsg; }
+	if ! marker_key_ok; then
+		setprop vendor.q20.boot_ok no-key
+		say "no usable marker key in /data: no success marker is written (the boot chooser counts this start as unconfirmed)"
+		exit 0
+	fi
+	if ! grep -q "^/dev/block/mmcblk0p3 /vendor " /proc/mounts; then
+		setprop vendor.q20.boot_ok no-card
+		say "/vendor is not /dev/block/mmcblk0p3: the card's first partition is left alone"
+		exit 0
+	fi
+	setprop vendor.q20.boot_ok mount
+	;;
+boot-ok)
+	# Runs between init's mount and umount of the card's first partition (the FAT that BB10 reads)
+	# on $Q20_CARD_MNT. The only thing written there is B2DOK.TXT (an older one is replaced);
+	# nothing else is created, changed or deleted, and no block device is opened. A missing or
+	# read-only mount, no attempt marker, or one that is not in the boot chooser's format: nothing
+	# is written. vendor.q20.boot_ok:
+	#   not-mounted, read-only  the partition is not mounted there, or not read-write (the kernel
+	#                           command line lacks q20_sd=rw, or the mount failed)
+	#   no-attempt              no B2DTRY.TXT: not started by an armed boot chooser, or its write
+	#                           to the card failed. Nothing to answer
+	#   bad-attempt             B2DTRY.TXT is not "b2dtry v1 n=<64 hex digits>"
+	#   failed                  the token could not be computed or the file could not be written
+	#   written                 B2DOK.TXT holds the answer to this attempt
+	# Neither the key nor the token is logged; of the nonce (which BB10 apps can read on the card
+	# anyway) the first eight digits are.
+	say() { echo "q20-boot-ok: $*" > /dev/kmsg; }
+	state() { setprop vendor.q20.boot_ok "$1"; }
+	mnt=$Q20_CARD_MNT
+	marker_key_ok || { state no-key; say "no usable marker key in /data"; exit 0; }
+	# device, mount point, type, options: the options must start with rw
+	line=$(grep "^$Q20_CARD_DEV $mnt " /proc/mounts | tail -n 1)
+	[ -n "$line" ] || { state not-mounted; say "$Q20_CARD_DEV is not mounted on $mnt: nothing written"; exit 0; }
+	set -- $line
+	case "$4" in
+	rw | rw,*) ;;
+	*) state read-only; say "$Q20_CARD_DEV is mounted read-only: nothing written"; exit 0 ;;
+	esac
+	# The boot chooser reads both spellings of a name; so does this.
+	try=
+	for f in "$mnt/B2DTRY.TXT" "$mnt/b2dtry.txt"; do
+		if [ -f "$f" ] && [ ! -L "$f" ]; then try=$f; break; fi
+	done
+	[ -n "$try" ] || { state no-attempt; say "no B2DTRY.TXT on the card: nothing to answer"; exit 0; }
+	first=$(head -c 256 "$try" 2>/dev/null | head -n 1)
+	nonce=${first#"b2dtry v1 n="}
+	if [ "$first" = "$nonce" ] || ! is_hex64 "$nonce"; then
+		state bad-attempt
+		say "B2DTRY.TXT is not a b2dtry v1 line with a nonce of 64 hex digits: nothing written"
+		exit 0
+	fi
+	token=$({ head -c 64 "$Q20_MARKER_KEY"; echo ":ok:$nonce"; } 2>/dev/null | tr -d '\n' | sha256sum | cut -c1-64)
+	is_hex64 "$token" || { state failed; say "could not compute the token: nothing written"; exit 0; }
+	answer="b2dok v1 n=$nonce t=$token"
+	for f in "$mnt/B2DOK.TXT" "$mnt/b2dok.txt"; do
+		if [ -e "$f" ] || [ -L "$f" ]; then rm -f "$f"; fi
+	done
+	# (the braces: a redirection that fails would otherwise put the shell's own message on standard error)
+	if ! { echo "$answer" > "$mnt/B2DOK.TXT"; } 2>/dev/null || [ "$(head -n 1 "$mnt/B2DOK.TXT" 2>/dev/null)" != "$answer" ]; then
+		rm -f "$mnt/B2DOK.TXT"
+		sync
+		state failed
+		say "could not write B2DOK.TXT"
+		exit 0
+	fi
+	sync
+	state written
+	say "wrote B2DOK.TXT for the attempt $(echo "$nonce" | cut -c1-8)..."
+	;;
 cpu-rate)
 	# Started by init.classic.rc in the dev flavour once sys.boot_completed is 1, and again when
 	# persist.vendor.q20.cpu_mhz changes after that. Every start publishes the clock the cores run
@@ -871,7 +981,7 @@ gpu-rate)
 	done
 	;;
 *)
-	echo "usage: q20-boot.sh stayon|stayon-off|suw-skip|wdt-guard|data-prep|data-fstab|data-check|acm-guard|wifi-mac|firmware-import|gsf-id|cpu-rate|gpu-rate" >&2
+	echo "usage: q20-boot.sh stayon|stayon-off|suw-skip|wdt-guard|data-prep|data-fstab|data-check|acm-guard|wifi-mac|firmware-import|boot-ok-check|boot-ok|gsf-id|cpu-rate|gpu-rate" >&2
 	exit 64
 	;;
 esac

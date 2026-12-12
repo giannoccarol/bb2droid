@@ -84,6 +84,17 @@ new for every attempt and is written to the card as `B2DTRY.TXT` (`b2dtry v1 n=<
 The card's first partition is writable by BB10 apps, which is why a marker without a valid token is ignored (except
 `bbos`, which can only keep the phone on BB10).
 
+Android's side of `B2DOK.TXT` is in the Android device tree (`devices/classic/android/device/`, `q20-boot.sh boot-ok`
+and the two actions of `init.classic.rc` that run it once Android has booted). It mounts the first partition for that
+moment only, reads the nonce from `B2DTRY.TXT`, writes `B2DOK.TXT` and nothing else, and does nothing at all unless
+Android has the key: one line of 64 hex digits in `/data/vendor/q20-marker/marker.key`, owner root, mode `0600`
+(the folder exists after the first boot). The file is in `/data`, so no image holds it and it is gone after a reset
+of Android's data. **Nothing places it yet:** the installer makes `state/marker.key` on the phone and the value never
+leaves BB10, so the same value has to be put into Android's file by hand from a root shell of each system, without
+passing through a command line or a log that is kept. Until then the failure count is not reset and automatic start
+stops after `max_fails` starts ([#3](https://github.com/meowingwhitey/bb2droid/issues/3)). Android does not write
+`B2DNEXT.TXT`. None of this has run on a phone.
+
 ## Turning off and removal
 
 - Off: `boot-chooser.sh disable` creates `state/disable`, reduces `data/trusted` to `boot-chooser.sh` alone and stops `serve`.
@@ -127,7 +138,8 @@ No phone is involved. It needs a C compiler, Docker and network access (the `alp
 - `hosttest/start-test.sh`: `start.sh` with the phone's paths inside the container and a stand-in `boot-chooser.sh`,
   once per shell: what it starts with the chooser on, turned off, with folders that are not root-only;
 - `hosttest/run.sh`: a syntax check of the scripts, then `boot-chooser.sh` in a fake phone tree (dialogs, PPS objects, tools, card and clock are stand-ins),
-  once per shell.
+  once per shell. The success marker of scenario S52 is written by Android's own helper (`q20-boot.sh boot-ok`, run
+  under `mksh` on the fake card).
 
 Success is `FAIL=0` on every summary line and exit code 0. `SHELLS=ksh ONLY="S40 S42" SHOW=1` narrows the run and
 prints the captured output.
