@@ -249,7 +249,7 @@ class QueryTest(unittest.TestCase):
         self.assertNotIn(0x21, sent)
         for line in ('STATE=up', 'PORT=DATA5_CNTL', 'IFACE=rmnet0', 'MODE=bound', 'PROFILE=2', 'APN=internet.example',
                      'FAMILY=4', 'MTU=1500', 'IPV4=10.123.45.17', 'PREFIX4=30', 'GATEWAY4=10.123.45.18',
-                     'DNS4=210.220.163.82,210.220.163.83'):
+                     'DNS4=192.0.2.82,192.0.2.83'):
             self.assertIn(line + '\n', up)
         self.assertIn('STATE=down\n', final)
         self.assertIn('QMIQ release service=wds', out)
