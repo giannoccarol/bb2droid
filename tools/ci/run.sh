@@ -123,6 +123,7 @@ host-tests)
     step "device performance properties host test" python3 -I devices/classic/android/device/perf/hosttest/test_perf_props.py
     step "WebView change host test" python3 -I devices/classic/android/device/webview/hosttest/test_patch_webview.py
     step "perf host test" python3 -I tools/perf/hosttest/test_perf.py
+    step "SELinux denial list host test" sh tools/selinux/hosttest/run.sh
     step "serial watcher host test" python3 -I tools/serial/hosttest/test_watch.py
     step "installer host test" installer/hosttest/run.sh
     step "release zip and launcher host test" tools/release/hosttest/package-test.sh
