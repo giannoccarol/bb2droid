@@ -71,6 +71,29 @@ are in UTC.
   P-CSCF lines also for a call on a stored profile. The outcome of setting the IP family is
   always one line, and a start that fails prints the call end reason with its name where one
   is known.
+- `ims-reg` (`tools/ims-probe`), the one-registration probe: `-P PORT` for a P-CSCF that comes
+  without a port, `-A TEXT` for a User-Agent, `-D DOMAIN` in place of the card's home domain,
+  `-N` for P-Access-Network-Info with the serving LTE cell, `-6` or an IPv6 `-p` for a first
+  REGISTER over IPv6, and `-v` with the status line and the values that explain a refusal. When
+  the P-CSCF has closed the TCP connection after its answer, the de-REGISTER goes over a new
+  connection between the protected ports instead of failing, and a request that could not be
+  sent says at which step and why. The registration code is now `ims-common.h`, shared with
+  the two programs below.
+- `ims-call` (`tools/ims-probe`): registers as `ims-reg` does, keeps the registration (REGISTER
+  again inside the SAs, with new SAs when the network asks for them; the reg event) and places
+  one voice call: INVITE with AMR-WB and AMR, PRACK, the timer of the call, RTP and RTCP in both
+  payload formats of RFC 4867. Speech comes from an AMR or AMR-WB file sent as it is or from a
+  WAV file the program encodes; what the other side sends is written as frames or decoded to a
+  WAV file; `-a` uses the phone's microphone and earpiece through the sound card (ALSA) instead.
+  The codecs are opencore-amr 0.1.6 and vo-amrwbenc 0.1.3, as source under
+  `tools/ims-probe/third_party/` (`THIRD-PARTY-NOTICES.md` A9), with one marked change: a lost
+  AMR-WB frame is decoded as a fading repeat of the last sound, where upstream gives silence.
+- `imsd` (`tools/ims-probe`): `ims-call` made to stay. It registers and registers again when the
+  registration is lost, places and takes voice calls one at a time, and is driven over a Unix
+  socket (`dial`, `answer`, `hangup`, DTMF, hold, earpiece or loudspeaker, volume, `register`
+  and `deregister`, `status`); the README section "imsd: the daemon" is the contract of that
+  socket. A developer tool like the other two: no image contains it and nothing in Android
+  talks to it yet.
 - Telephony note (`android/README.md`): on BB10, set the mobile network APN to your carrier's
   LTE APN (Settings > Network Connections > Mobile Network > APN) before starting Android. The
   modem's LTE attach uses it; with an APN the network does not know, the network refuses LTE and
