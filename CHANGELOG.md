@@ -236,8 +236,8 @@ are in UTC.
   stopping the kernel (patch 0070), and a successful read logs the names, sizes and versions of
   the microcode. Not yet run on a phone.
 - With `q20_kbl=auto` a touch on the screen lights the keyboard as a key does, at most twice a
-  second, so the keys are lit before the first key press (patch 0140); `q20_kbl_touch=off`
-  leaves the touches out. Not yet run on a phone.
+  second, so the keys are lit before the first key press (patches 0140, 0141);
+  `q20_kbl_touch=off` leaves the touches out. Not yet run on a phone.
 
 ### Removed
 
