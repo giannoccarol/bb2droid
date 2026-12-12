@@ -428,6 +428,7 @@ SWITCH_OPTIONS = {
     'q20_tsens_cal': (('Q20_BATT',), ()),
     'q20_chg': (('Q20_BATT',), ('leave',)),
     'q20_vib': (('Q20_VIB',), ('off',)),
+    'q20_led': (('Q20_LED',), ('off',)),
     'q20_sensors': (('Q20_SENSORS',), ('off',)),
     'q20_bt': (('Q20_BT',), ('off',)),
     'q20_audio': (('Q20_AUDIO_PROBE',), ('off',)),
@@ -629,6 +630,9 @@ def check(blob, opt):
                     or not all(x.startswith('mv=') and x[3:].isdigit() and 2500 <= int(x[3:]) <= 3000
                                for x in _v[1:])):
                 errs.append('q20_vib must be off or on[,mv=2500..3000]: %s' % w)
+        # board-q20-led.c.
+        if w.startswith('q20_led=') and w.split('=', 1)[1] not in ('off', 'probe', 'on'):
+            errs.append('q20_led must be one of off, probe, on: %s' % w)
         # board-q20-sensors.c, board-q20-sensor-chips.c.
         if w.startswith('q20_sensors='):
             _v = w.split('=', 1)[1].split(',')
@@ -1333,6 +1337,9 @@ def cmd_selftest(_args):
        and errs_of(b, 'nosmp q20_vib=on,mv=3000') == [] and errs_of(b, 'nosmp q20_vib=off') == [], 'good q20_vib')
     ok(errs_of(b, 'nosmp q20_vib=on,mv=3100') and errs_of(b, 'nosmp q20_vib=on,mv=2400') and errs_of(b, 'nosmp q20_vib=yes')
        and errs_of(b, 'nosmp q20_vib=off,mv=2800') and errs_of(b, 'nosmp q20_vib='), 'bad q20_vib (above 3.0 V and so on)')
+    ok(errs_of(b, 'nosmp q20_led=off') == [] and errs_of(b, 'nosmp q20_led=probe') == [] and errs_of(b, 'nosmp q20_led=on') == [],
+       'good q20_led')
+    ok(errs_of(b, 'nosmp q20_led=yes') and errs_of(b, 'nosmp q20_led=on,probe') and errs_of(b, 'nosmp q20_led='), 'bad q20_led')
     ok(errs_of(b, 'nosmp q20_sensors=probe') == [] and errs_of(b, 'nosmp q20_sensors=probe,hz=400000,nohall') == []
        and errs_of(b, 'nosmp q20_sensors=off') == [], 'good q20_sensors')
     ok(errs_of(b, 'nosmp q20_sensors=probe,hz=1000000')
@@ -1408,6 +1415,10 @@ def cmd_selftest(_args):
     ok(len(e) == 1 and 'CONFIG_Q20_TORCH' in e[0], 'q20_torch=on without CONFIG_Q20_TORCH: %r' % (e,))
     ok(errs_of(b, 'q20_torch=on', kernel_cfg=kc('Q20_TORCH')) == [] and errs_of(b, 'q20_torch=off', kernel_cfg=kc()) == [],
        'q20_torch=on with the option, q20_torch=off without it')
+    e = errs_of(b, 'q20_led=probe', kernel_cfg=kc())
+    ok(len(e) == 1 and 'CONFIG_Q20_LED' in e[0], 'q20_led=probe without CONFIG_Q20_LED: %r' % (e,))
+    ok(errs_of(b, 'q20_led=on', kernel_cfg=kc('Q20_LED')) == [] and errs_of(b, 'q20_led=off', kernel_cfg=kc()) == [],
+       'q20_led=on with the option, q20_led=off without it')
     e = errs_of(b, 'q20_cam=on', kernel_cfg=kc())
     ok(len(e) == 1 and 'CONFIG_Q20_CAMERA_PROBE' in e[0], 'q20_cam=on without CONFIG_Q20_CAMERA_PROBE: %r' % (e,))
     ok(errs_of(b, 'q20_cam=on', kernel_cfg=kc('Q20_CAMERA_PROBE')) == [] and errs_of(b, 'q20_cam=off', kernel_cfg=kc()) == [],

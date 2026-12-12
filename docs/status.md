@@ -146,7 +146,7 @@ telephony and the test kernel. No other row needs a SIM.
 | Light, proximity | partly | device | Values move. The proximity threshold is not calibrated |
 | Holster (hall) switch | untested | not verified | The input device registers |
 | Vibration | working | device | |
-| Notification LED | not working | | No kernel driver in the series |
+| Notification LED | untested | not verified | The kernel has a driver for the PM8922 RGB outputs (patches 0142-0143), off unless the command line has `q20_led=probe` (reads and logs the registers) or `q20_led=on`; no boot configuration sets it. The register use comes from BB10's driver and has not lit an LED under Linux yet; the steps to try it are in `kernel/msm8960/README.md`. The lights HAL's blink files are not handed to it yet ([#26](https://github.com/meowingwhitey/bb2droid/issues/26)) |
 
 ## Audio and camera
 

@@ -24,7 +24,7 @@ from a boot configuration (`devices/classic/boot/default.json`, or `development.
 | defconfig | What it is for |
 |---|---|
 | `q20_defconfig` | The minimal configuration. Only what is needed to prove a handoff: the board, the watchdogs, the RAM console and breadcrumbs, and a built-in first-stage `/init` (`initramfs/q20-init.c`) that logs that user space was reached and then restarts into BB10. No USB, storage, display or radio. |
-| `q20_android_defconfig` | The kernel Android runs on. The board, what Android 12L needs from the kernel, and every Classic driver of the series: USB gadget, PMIC and TrustZone watchdogs, Wi-Fi, microSD, display, keyboard, touch screen and trackpad, second core, GPU, battery and thermal, vibrator, sensors, Bluetooth UART. No built-in initramfs: the Android ramdisk comes from the boot bundle as `ATAG_INITRD2`. No test aids (below), and the kernel log is for readers with `CAP_SYSLOG` only. The boot configurations in `devices/classic/boot` are written for it, and `bb10/loader/make-boot-bundle.sh` takes it by default. It builds the Adreno 225 microcode into the kernel (see "GPU microcode"). |
+| `q20_android_defconfig` | The kernel Android runs on. The board, what Android 12L needs from the kernel, and every Classic driver of the series: USB gadget, PMIC and TrustZone watchdogs, Wi-Fi, microSD, display, keyboard, touch screen and trackpad, second core, GPU, battery and thermal, vibrator, notification LED (off unless `q20_led=` says otherwise, see below), sensors, Bluetooth UART. No built-in initramfs: the Android ramdisk comes from the boot bundle as `ATAG_INITRD2`. No test aids (below), and the kernel log is for readers with `CAP_SYSLOG` only. The boot configurations in `devices/classic/boot` are written for it, and `bb10/loader/make-boot-bundle.sh` takes it by default. It builds the Adreno 225 microcode into the kernel (see "GPU microcode"). |
 | `q20_android_test_defconfig` | For development: `q20_android_defconfig` plus the test aids below. A ramdisk passed by the loader is unpacked over the built-in one. |
 
 The two Android configurations have the same driver options with the same values (apart from the default Wi-Fi file paths below). The test
@@ -490,6 +490,66 @@ S8, L23 and L24 registers over SSBI. `cat /proc/q20_clk` shows the results after
 The measurement writes only the debug multiplexer and counter registers (CLK_TEST, PDM_CLK_NS,
 RINGOSC_NS, RINGOSC_TCXO_CTL, GCC_APCS_CLK_DIAG), each saved first and put back; no PLL, mux,
 SAW2, PMIC or RPM write.
+
+### Notification LED (both Android configurations, not run on a phone yet)
+
+The red, green and blue LED above the screen hang off the RGB outputs of the PM8922, each fed by
+one bank of the PMIC's light pulse generator (LPG). `CONFIG_Q20_LED`
+(`arch/arm/mach-msm/board-q20-led.c`, patches 0142-0143) is off unless the command line says so:
+
+| `q20_led=` | What happens |
+|---|---|
+| `off` (default) | nothing is read or written |
+| `probe` | read only: the PMIC model, 0x12D, 0x12E, 0x130, 0x143, 0x144, 0x14D and 0x13C-0x142 of whichever bank is selected, logged at boot (lines starting `q20: led: probe:`) and again on every read of `/sys/devices/platform/q20-led/regs` (root). No LED devices |
+| `on` | the same lines, then the LED class devices `red`, `green` and `blue` (0-255), the names `lights.msm8960` writes to, and that HAL's group files on their parent device (`/sys/class/leds/red/device/` = `/sys/devices/platform/q20-led/`): `lock`, `blink`, `grpfreq` (the blink period in 50 ms) and `grppwm` (the lit part of the period, 0-255). Refused unless the PMIC is a PM8922 and 0x12D has only bits 2:0. Gate bits found set at the handoff are cleared; nothing else is written until a light is asked for |
+
+Where the register use comes from:
+
+| Fact | Source |
+|---|---|
+| LPG bank 5 is red, 4 green, 3 blue; 0x12D gates the outputs with bit 2 red, bit 1 green, bit 0 blue | BB10's LED driver for this board, its PM8922 branch run on a computer against a made-up SSBI bus |
+| Setting a bank up: 0x143 = bank, 0x13C bits 3:0 cleared, 0x14D bits 3:2 set, 0x13D bit 6 set, 0x140 = `6A`, 0x13F = 0, the bank's bit of 0x130 and 0x144 set. A light: 0x13F = the PWM value, 0x13C bits 3:2, the gate bit | the same run |
+| The PWM value of a colour at full: red `DC`, green `50`, blue `B4` | BB10's LED configuration for this board |
+| 0x13C-0x142 are the LPG controls of the bank 0x143 selects, 0x130/0x144 the bank enables, 0x12D/0x12E `RGB_CNTL1/2` | `pm8xxx-pwm.c` and `leds-pm8xxx.c` of the base tree, which drive the same PMIC family |
+| 0x12D = `00` and 0x12E = `06` under BB10 with the LED dark | read on a phone |
+| A read of 0x13C-0x140 and 0x14D shows the selected bank; 0x12E needs no write (only read here); the order of the writes inside a step; Android's 0-255 scales linearly onto 0 to the value at full | inference, not confirmed |
+
+Every PMIC write goes through one function that lets through only: 0x143 = 3, 4 or 5; 0x13F up to
+the value at full of the bank selected; 0x140 = `6A`; changes of 0x13C bits 3:0, 0x13D bit 6, 0x14D
+bits 3:2, 0x12D bits 2:0 and 0x130/0x144 bits 5:3. No regulator, charger or boot area; LPG banks
+0-2 and the keyboard light's block (0x270-0x27F) are not touched. Blinking is done by the gate bits
+on a timer, all lit colours together. The lights go off at reboot, halt and power off; at a panic
+or a hang a lit LED stays lit. `/sys/devices/platform/q20-led/state` shows what was asked for, what
+was written and the counters without touching the bus.
+
+To try it on a phone, with a test kernel and a `dev` image (root shell), one step at a time:
+
+1. Boot with `q20_led=probe` added to the command line of a copy of
+   `devices/classic/boot/development.json` (`BB2DROID_BUNDLE_CONFIG` names the copy when the boot
+   bundle is made; a new kernel or command line reaches the phone as a new boot bundle, installed
+   from BB10). Expect three
+   lines `q20: led: probe:` in the kernel log: the PMIC model `0x0a`; 0x12D `0x00` when BB10 left
+   the LED dark (a bit of 2:0 set if it was lit) and 0x12E (`0x06` when read under BB10); the bank
+   enables, the bank select and 0x14D; seven bytes for 0x13C-0x142; then `nothing written, no LED
+   devices`. A model other than `0x0a`, a read failure or 0x12D with a bit above bit 2 means stop:
+   `on` would refuse too. Keep the lines; they are the first reading of these registers under
+   Linux.
+2. Boot with `q20_led=on`. Expect the same lines and `q20: led: /sys/class/leds/red, green, blue
+   on LPG banks 5, 4, 3 ...`. The LED must stay dark.
+3. `echo 255 > /sys/class/leds/red/brightness`: the log shows `q20: led: red: bank 5 as found ...`
+   once, and the LED should light red. `cat /sys/devices/platform/q20-led/state` must show
+   `errors=0 refused=0`, `value=220` for red and `gates=4`. `echo 0` switches it off. Repeat with
+   `green` (`value=80`, `gates=2`) and `blue` (`value=180`, `gates=1`). A colour that lights the
+   wrong LED, or none, is the finding: note it with the `state` and `regs` output.
+4. Blink: `echo 255 > /sys/class/leds/green/brightness`, then in `/sys/devices/platform/q20-led`
+   `echo 40 > grpfreq; echo 64 > grppwm; echo 1 > blink` gives 0.5 s lit every 2 s; `echo 0 >
+   blink` makes it steady again.
+5. Restart into BB10 with a colour lit: the LED must go dark at the restart, and BB10's own LED
+   must still work afterwards.
+
+Android does not reach the blink files yet: `init.classic.rc` gives the lights HAL
+`/sys/class/leds/<colour>/blink`, which neither this driver nor `lights.msm8960` uses; the HAL
+writes `/sys/class/leds/red/device/{lock,grpfreq,grppwm,blink}`, which are still root's.
 
 A defconfig of the base tree (for example `blue_mint_defconfig`) builds the
 unpatched base commit, which is useful for checking the toolchain.

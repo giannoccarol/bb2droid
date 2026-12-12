@@ -1,0 +1,925 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: notification LED on the PM8922 RGB outputs,
+ off by default
+
+The series had no driver for the red, green and blue LED above the
+screen.  board-q20-led.c (CONFIG_Q20_LED) registers the LED class devices
+red, green and blue, the names lights.msm8960 writes to, and the group
+files that HAL writes for a blinking light on their parent device
+(/sys/class/leds/red/device/ = /sys/devices/platform/q20-led/): lock,
+blink, grpfreq (the period in 50 ms) and grppwm (the lit part, 0-255).
+
+What is known, and from where:
+
+ - From BB10's LED driver (pmic8921_led.so with led-classic.conf), its
+   PM8922 branch run on a computer against a made-up SSBI bus: LPG bank 5
+   is red, 4 green, 3 blue; PMIC 0x12D gates the outputs with bit 2 red,
+   bit 1 green, bit 0 blue; a bank is set up with 0x143 = bank, 0x13C
+   bits 3:0 cleared, 0x14D bits 3:2 set, 0x13D bit 6 set, 0x140 = 0x6A,
+   0x13F = 0 and its bit of 0x130 and 0x144 set; a light is 0x13F = the
+   PWM value, 0x13C bits 3:2 and the gate bit; the PWM value of a colour
+   at full is 0xDC red, 0x50 green, 0xB4 blue.
+ - From pm8xxx-pwm.c and leds-pm8xxx.c of this tree, which name the same
+   registers for this PMIC family: 0x13C-0x142 are the LPG controls of
+   the bank 0x143 selects, 0x130/0x144 the bank enables, 0x12D/0x12E
+   RGB_CNTL1/2 with red, green, blue on bits 2, 1, 0.
+ - Read on a phone under BB10 with the LED dark: 0x12D 0x00, 0x12E 0x06.
+
+Inference, not confirmed on a phone: that a read of 0x13C-0x140 and 0x14D
+shows the selected bank (the driver reads before it changes bits there);
+what 0x14D is; that 0x12E needs no write (BB10's driver wrote 0x12D only,
+so 0x12E is only read; a fork wrote bits 2:0 of both and marked the
+addresses a guess); the order of the writes inside a step; the linear
+scale of Android's 0-255 onto 0-<value at full>.  Blinking is done by the
+gate bits on a delayed work, not by the LPG's ramp.
+
+Because none of it has lit an LED yet, q20_led= chooses:
+
+  off    (default) nothing is read or written
+  probe  reads and logs the PMIC model, 0x12D, 0x12E, 0x130, 0x143,
+         0x144, 0x14D and 0x13C-0x142 of the bank selected; again on a
+         read of /sys/devices/platform/q20-led/regs; no write, no LEDs
+  on     the same lines, then the three LEDs; refused unless the PMIC is
+         a PM8922 (0x0E8 = 0x0A) and 0x12D has only bits 2:0; gate bits
+         found set at the handoff are cleared, nothing else is written
+         until a light is asked for
+
+Every write goes through q20l_wr(), which lets through 0x143 = 3..5,
+0x13F up to the value at full of the bank selected, 0x140 = 0x6A, and
+changes of 0x13C bits 3:0, 0x13D bit 6, 0x14D bits 3:2, 0x12D bits 2:0
+and 0x130/0x144 bits 5:3 only.  No regulator, charger, 0x129/0x12A, boot
+or calibration area; the LPG banks 0-2 and the keypad backlight block
+(0x270-0x27F) are not touched.  The lights go off at reboot, halt and
+power off; at a panic a lit LED stays lit.
+
+Compiled; not run on a phone.
+---
+ arch/arm/mach-msm/Kconfig         |  18 +
+ arch/arm/mach-msm/Makefile        |   1 +
+ arch/arm/mach-msm/board-q20-led.c | 814 ++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 833 insertions(+)
+ create mode 100644 arch/arm/mach-msm/board-q20-led.c
+
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index 7698d4d..34a2598 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1393,6 +1393,24 @@ config Q20_VIB
+ 	  command themselves).  Hidden while the q20_defconfig initramfs is
+ 	  built in, like Q20_USB.
+ 
++config Q20_LED
++	bool "Q20: notification LED, PM8922 RGB outputs on LPG banks 5, 4, 3"
++	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on MACH_BB_CLASSIC && Q20_TFT_WDT && MSM_SSBI && LEDS_CLASS
++	help
++	  Builds board-q20-led.c: the LED class devices red, green and
++	  blue on the RGB outputs of the PM8922 (LPG banks 5, 4, 3, gates
++	  in PMIC 0x12D), with the group blink files lights.msm8960 writes.
++	  The banks and the gate register come from BB10's LED driver; not
++	  run on a phone yet.
++
++	  Off unless the command line says so: q20_led=probe only reads
++	  and logs the registers, q20_led=on registers the LEDs.  Writes
++	  0x12D bits 2:0, 0x130 and 0x144 bits 5:3, 0x143 and, of banks
++	  3-5, 0x13C bits 3:0, 0x13D bit 6, 0x13F, 0x140 and 0x14D bits
++	  3:2; nothing else.  Hidden while the q20_defconfig initramfs is
++	  built in, like Q20_USB.
++
+ config Q20_SENSORS
+ 	bool "Q20: sensor bus GSBI12, sensor chips, holster switch"
+ 	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+diff --git a/arch/arm/mach-msm/Makefile b/arch/arm/mach-msm/Makefile
+index 75ef134..bf8ce6c 100644
+--- a/arch/arm/mach-msm/Makefile
++++ b/arch/arm/mach-msm/Makefile
+@@ -366,6 +366,7 @@ obj-$(CONFIG_Q20_CPUFREQ_MUX) += board-q20-cpufreq.o
+ obj-$(CONFIG_Q20_SCREENOFF) += board-q20-screenoff.o
+ obj-$(CONFIG_Q20_STANDBY) += board-q20-standby.o
+ obj-$(CONFIG_Q20_MODEM) += board-q20-modem.o board-q20-bamdmux.o
++obj-$(CONFIG_Q20_LED) += board-q20-led.o
+ 
+ CFLAGS_msm_vibrator.o += -Idrivers/staging/android
+ CFLAGS_board-9615.o += -Idrivers/usb/gadget
+diff --git a/arch/arm/mach-msm/board-q20-led.c b/arch/arm/mach-msm/board-q20-led.c
+new file mode 100644
+index 0000000..51d28ed
+--- /dev/null
++++ b/arch/arm/mach-msm/board-q20-led.c
+@@ -0,0 +1,814 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): notification LED (CONFIG_Q20_LED).
++ *
++ * The red, green and blue LED above the screen hang off the RGB outputs of
++ * the PM8922, each fed by one bank of the PMIC's light pulse generator
++ * (LPG).  Not run on a phone yet: what is known and where it comes from.
++ *
++ * From BB10's LED driver (pmic8921_led.so with led-classic.conf; its PM8922
++ * branch run on a computer against a made-up SSBI bus):
++ *   - LPG bank 5 is red, 4 green, 3 blue;
++ *   - 0x12D gates the outputs: bit 2 red, bit 1 green, bit 0 blue;
++ *   - setting a bank up: 0x143 = bank; 0x13C bits 3:0 cleared; 0x14D bits
++ *     3:2 set; 0x13D bit 6 set (PWM value from 0x13F, no ramp table);
++ *     0x140 = 0x6A; 0x13F = 0; bit <bank> of 0x130 and of 0x144 set;
++ *   - lighting: 0x13F = the PWM value, 0x13C bits 3:2 set, the gate bit;
++ *   - the PWM value of a colour at full: red 0xDC, green 0x50, blue 0xB4.
++ * From this tree's drivers for the same PMIC family (pm8xxx-pwm.c,
++ * leds-pm8xxx.c), which name the same registers: 0x13C-0x142 LPG control
++ * 0-6 of the bank 0x143 selects (0x13C b3 output on, b2 PWM on, b1:0 ramp;
++ * 0x13D b6 bypass the table; 0x13F the value; 0x140 b6:5 clock 19.2 MHz,
++ * b4:3 pre-divider 3, b2:0 exponent 2), 0x130/0x144 the bank enables,
++ * 0x12D/0x12E RGB_CNTL1/2 with red, green, blue on bits 2, 1, 0.
++ * Read on a phone under BB10 with the LED dark: 0x12D 0x00, 0x12E 0x06.
++ *
++ * Inference, not confirmed: that a read of 0x13C-0x140 and 0x14D shows the
++ * selected bank (the bits around the ones set here are kept by a read
++ * before each write); what 0x14D is (the tree's drivers do not name it);
++ * that 0x12E needs no write (BB10's driver wrote 0x12D only, so this file
++ * only reads 0x12E); the order of the writes inside each step; that
++ * Android's 0-255 scales linearly onto 0-<the colour's value at full>.
++ * Blinking is done here by the gate bits on a timer, not by the LPG.
++ *
++ *   q20_led=off     (default) nothing is read or written
++ *   q20_led=probe   read only: the PMIC model, 0x12D, 0x12E, 0x130, 0x143,
++ *                   0x144, 0x14D and 0x13C-0x142 of whichever bank is
++ *                   selected, logged at boot and again on every read of
++ *                   /sys/devices/platform/q20-led/regs.  No LED devices.
++ *   q20_led=on      the same lines, then the LED class devices red, green
++ *                   and blue.  Nothing is written until a light is asked
++ *                   for, except that gate bits found set at the handoff
++ *                   are cleared.
++ *
++ * It refuses to start (and writes nothing) when the PMIC is not a PM8922
++ * (0x0E8 != 0x0A), a read fails or 0x12D has a bit above bit 2 set.
++ *
++ * Every PMIC write of this file goes through q20l_wr(), which lets through
++ * only (anything else is refused before it reaches the bus):
++ *   0x143  3, 4 or 5
++ *   0x13F  0..the value at full of the colour of the bank selected
++ *   0x140  0x6A
++ *   0x13C  a change of bits 3:0        0x13D  a change of bit 6
++ *   0x14D  a change of bits 3:2        0x12D  a change of bits 2:0
++ *   0x130, 0x144  a change of bits 5:3
++ * Nothing here writes PMIC 0x129/0x12A, a regulator, the charger, IMEM,
++ * SDCC1, a boot or calibration area.  The LPG banks 0-2 and the keypad
++ * backlight block (0x270-0x27F, board-q20-input.c) are not touched; the
++ * screen's backlight is an I2C chip.
++ *
++ * /sys/class/leds/{red,green,blue}/brightness   0-255
++ * /sys/devices/platform/q20-led/ (= /sys/class/leds/red/device/, the files
++ * lights.msm8960 of hardware/qcom-caf/msm8960 writes):
++ *   lock      1 holds changes back, 0 applies them together (a lock older
++ *             than a second is dropped)
++ *   blink     0 steady, 1 blink the lit colours together
++ *   grpfreq   the blink period in 50 ms (1-1200)
++ *   grppwm    the lit part of the period, 0-255
++ *   state     what was asked for, what was written, counters (no bus)
++ *   regs      (root) the registers of q20_led=probe read now
++ * The lights go off at reboot, halt and power off.  At a panic or a hang a
++ * lit LED stays lit.  The kernel does not suspend (board-q20-awake.c), so
++ * the blink timer has no sleep to stop for.
++ *
++ * Hidden while the q20_defconfig initramfs is built in.
++ */
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/module.h>
++#include <linux/device.h>
++#include <linux/platform_device.h>
++#include <linux/err.h>
++#include <linux/string.h>
++#include <linux/spinlock.h>
++#include <linux/mutex.h>
++#include <linux/workqueue.h>
++#include <linux/jiffies.h>
++#include <linux/ratelimit.h>
++#include <linux/notifier.h>
++#include <linux/reboot.h>
++#include <linux/leds.h>
++#include <linux/msm_ssbi.h>
++
++#include <asm/mach-types.h>
++
++#define Q20L_SSBI_BUS_NAME	"msm_ssbi.0"	/* board-q20-tft.c */
++#define Q20L_PM_MODEL		0x0E8
++#define Q20L_PM_MODEL_PM8922	0x0A
++
++#define Q20L_RGB_CNTL1		0x12D	/* the gates: b2 red, b1 green, b0 blue */
++#define Q20L_RGB_CNTL2		0x12E	/* read only here */
++#define Q20L_LPG_EN_LO		0x130	/* bit n: bank n */
++#define Q20L_LPG_CTL0		0x13C	/* b3 output, b2 PWM, b1:0 ramp */
++#define Q20L_LPG_CTL1		0x13D	/* b6: value from 0x13F */
++#define Q20L_LPG_VALUE		0x13F	/* PWM value, low 8 bits */
++#define Q20L_LPG_CLK		0x140	/* b7 value bit 8, clock, dividers */
++#define Q20L_LPG_CTL_LAST	0x142
++#define Q20L_LPG_BANK_SEL	0x143
++#define Q20L_LPG_EN_HI		0x144	/* bit n: bank n */
++#define Q20L_LPG_MODE		0x14D	/* bits 3:2 set by BB10 */
++
++#define Q20L_GATES		0x07
++#define Q20L_CTL0_BITS		0x0F
++#define Q20L_CTL0_RUN		0x0C	/* output and PWM on */
++#define Q20L_CTL1_BYPASS	0x40
++#define Q20L_CLK_VAL		0x6A	/* 19.2 MHz, /3, 2^2, value bit 8 clear */
++#define Q20L_MODE_BITS		0x0C
++#define Q20L_BANK_MIN		3
++#define Q20L_BANK_MAX		5
++#define Q20L_EN_BITS		0x38	/* banks 3-5 */
++
++#define Q20L_FREQ_MAX		1200	/* 60 s */
++#define Q20L_PHASE_MIN_MS	20
++#define Q20L_LOCK_JIFFIES	HZ
++
++enum { Q20L_OFF, Q20L_PROBE, Q20L_ON };
++static int q20l_mode = Q20L_OFF;
++
++static int __init q20l_setup(char *p)
++{
++	if (!p)
++		return -EINVAL;
++	if (!strcmp(p, "off"))
++		q20l_mode = Q20L_OFF;
++	else if (!strcmp(p, "probe"))
++		q20l_mode = Q20L_PROBE;
++	else if (!strcmp(p, "on"))
++		q20l_mode = Q20L_ON;
++	else
++		pr_warn("q20: led: q20_led=%s ignored: off, probe or on\n", p);
++	return 0;
++}
++early_param("q20_led", q20l_setup);
++
++/* ======================================================================== */
++/* State                                                                    */
++/* ======================================================================== */
++
++struct q20l_led {
++	struct led_classdev cdev;
++	u8 bank;		/* LPG bank */
++	u8 gate;		/* bit of 0x12D */
++	u8 full;		/* BB10's PWM value of the colour at full */
++	/* q20l_lock */
++	u8 want;		/* 0-255 as asked for */
++	/* q20l_io */
++	bool ready;		/* the bank was set up */
++	int value;		/* 0x13F as last written, -1 unknown */
++};
++
++static void q20l_set(struct led_classdev *cdev, enum led_brightness b);
++
++#define Q20L_LED(_name, _bank, _full) {				\
++	.cdev = {						\
++		.name = _name,					\
++		.max_brightness = 255,				\
++		.brightness_set = q20l_set,			\
++	},							\
++	.bank = _bank,						\
++	.gate = 1 << ((_bank) - Q20L_BANK_MIN),			\
++	.full = _full,						\
++	.value = -1,						\
++}
++
++static struct q20l_led q20l_leds[] = {
++	Q20L_LED("red", 5, 0xDC),
++	Q20L_LED("green", 4, 0x50),
++	Q20L_LED("blue", 3, 0xB4),
++};
++
++static DEFINE_SPINLOCK(q20l_lock);	/* what was asked for; the LED core may call with interrupts off */
++static bool q20l_locked;
++static unsigned long q20l_lock_end;
++static bool q20l_blink;
++static int q20l_freq, q20l_pwm;
++
++static DEFINE_MUTEX(q20l_io);		/* the bus sequences and everything below */
++static struct device *q20l_bus;
++static struct platform_device *q20l_pdev;
++static bool q20l_dead;			/* reboot, halt, power off: never again */
++static int q20l_bank = -1;		/* 0x143 as last written, -1 unknown */
++static int q20l_gates = -1;		/* bits 2:0 of 0x12D as last written */
++static bool q20l_phase_on;
++static bool q20l_blinking;
++static unsigned long q20l_phase_end;
++static int q20l_on_ms, q20l_off_ms;
++static u8 q20l_found_cntl1, q20l_found_cntl2;
++
++static struct {
++	unsigned long applies, toggles, setups, writes, errors, refused;
++} q20l_st;
++
++static void q20l_apply_fn(struct work_struct *work);
++static void q20l_blink_fn(struct work_struct *work);
++static DECLARE_WORK(q20l_apply_work, q20l_apply_fn);
++static DECLARE_DELAYED_WORK(q20l_blink_work, q20l_blink_fn);
++
++/* ======================================================================== */
++/* The bus                                                                  */
++/* ======================================================================== */
++
++static int q20l_rd(u16 reg, u8 *v)
++{
++	int rc = msm_ssbi_read(q20l_bus, reg, v, 1);
++
++	if (rc)
++		q20l_st.errors++;
++	return rc;
++}
++
++static u8 q20l_full_of_bank(int bank)
++{
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(q20l_leds); i++)
++		if (q20l_leds[i].bank == bank)
++			return q20l_leds[i].full;
++	return 0;
++}
++
++/*
++ * The only write of this file to the PMIC.  old is the register as just
++ * read for the registers of which only some bits may change, and ignored
++ * for the others.  q20l_io held.
++ */
++static int q20l_wr(u16 reg, u8 old, u8 v)
++{
++	bool banked = false;
++	u8 mask = 0;
++	bool ok;
++	int rc;
++
++	switch (reg) {
++	case Q20L_LPG_BANK_SEL:
++		ok = v >= Q20L_BANK_MIN && v <= Q20L_BANK_MAX;
++		break;
++	case Q20L_LPG_VALUE:
++		banked = true;
++		ok = v <= q20l_full_of_bank(q20l_bank);
++		break;
++	case Q20L_LPG_CLK:
++		banked = true;
++		ok = v == Q20L_CLK_VAL;
++		break;
++	case Q20L_LPG_CTL0:
++		banked = true;
++		mask = Q20L_CTL0_BITS;
++		ok = true;
++		break;
++	case Q20L_LPG_CTL1:
++		banked = true;
++		mask = Q20L_CTL1_BYPASS;
++		ok = true;
++		break;
++	case Q20L_LPG_MODE:
++		banked = true;
++		mask = Q20L_MODE_BITS;
++		ok = true;
++		break;
++	case Q20L_RGB_CNTL1:
++		mask = Q20L_GATES;
++		ok = true;
++		break;
++	case Q20L_LPG_EN_LO:
++	case Q20L_LPG_EN_HI:
++		mask = Q20L_EN_BITS;
++		ok = true;
++		break;
++	default:
++		ok = false;
++		break;
++	}
++	if (mask && ((old ^ v) & ~mask))
++		ok = false;
++	if (banked && (q20l_bank < Q20L_BANK_MIN || q20l_bank > Q20L_BANK_MAX))
++		ok = false;
++	if (!ok) {
++		q20l_st.refused++;
++		return -EPERM;
++	}
++	rc = msm_ssbi_write(q20l_bus, reg, &v, 1);
++	q20l_st.writes++;
++	if (rc)
++		q20l_st.errors++;
++	if (reg == Q20L_LPG_BANK_SEL)
++		q20l_bank = rc ? -1 : v;
++	return rc;
++}
++
++/* Read, change the bits of mask to set, write if that changes anything. */
++static int q20l_rmw(u16 reg, u8 mask, u8 set, u8 *now)
++{
++	u8 old = 0, v;
++	int rc = q20l_rd(reg, &old);
++
++	if (rc)
++		return rc;
++	v = (old & ~mask) | (set & mask);
++	if (v != old)
++		rc = q20l_wr(reg, old, v);
++	if (!rc && now)
++		*now = v;
++	return rc;
++}
++
++static int q20l_select(struct q20l_led *led)
++{
++	if (q20l_bank == led->bank)
++		return 0;
++	return q20l_wr(Q20L_LPG_BANK_SEL, 0, led->bank);
++}
++
++/* Bits 2:0 of 0x12D. */
++static int q20l_gate(u8 gates)
++{
++	u8 now = 0;
++	int rc = q20l_rmw(Q20L_RGB_CNTL1, Q20L_GATES, gates, &now);
++
++	q20l_gates = rc ? -1 : (now & Q20L_GATES);
++	return rc;
++}
++
++/* ======================================================================== */
++/* What is read and logged (q20_led=probe and on)                           */
++/* ======================================================================== */
++
++/* Reads only.  Fills cntl[2] with 0x12D and 0x12E when given. */
++static int q20l_dump(const char *why, u8 *cntl)
++{
++	u8 model = 0, c1 = 0, c2 = 0, lo = 0, hi = 0, sel = 0, mode = 0;
++	u8 ctl[Q20L_LPG_CTL_LAST - Q20L_LPG_CTL0 + 1];
++	int i, rc;
++
++	rc = q20l_rd(Q20L_PM_MODEL, &model);
++	if (!rc)
++		rc = q20l_rd(Q20L_RGB_CNTL1, &c1);
++	if (!rc)
++		rc = q20l_rd(Q20L_RGB_CNTL2, &c2);
++	if (!rc)
++		rc = q20l_rd(Q20L_LPG_EN_LO, &lo);
++	if (!rc)
++		rc = q20l_rd(Q20L_LPG_EN_HI, &hi);
++	if (!rc)
++		rc = q20l_rd(Q20L_LPG_BANK_SEL, &sel);
++	if (!rc)
++		rc = q20l_rd(Q20L_LPG_MODE, &mode);
++	for (i = 0; !rc && i < ARRAY_SIZE(ctl); i++)
++		rc = q20l_rd(Q20L_LPG_CTL0 + i, &ctl[i]);
++	if (rc) {
++		pr_err("q20: led: %s: PMIC read failed (%d)\n", why, rc);
++		return rc;
++	}
++	pr_info("q20: led: %s: PMIC model 0x%02x (PM8922 is 0x0a); gates 0x12D 0x%02x (b2 red, b1 green, b0 blue), 0x12E 0x%02x\n",
++		why, model, c1, c2);
++	pr_info("q20: led: %s: LPG bank enables 0x130 0x%02x, 0x144 0x%02x (red b5, green b4, blue b3); bank select 0x143 0x%02x; 0x14D 0x%02x\n",
++		why, lo, hi, sel, mode);
++	pr_info("q20: led: %s: LPG 0x13C-0x142 as read with that bank selected: %02x %02x %02x %02x %02x %02x %02x\n",
++		why, ctl[0], ctl[1], ctl[2], ctl[3], ctl[4], ctl[5], ctl[6]);
++	if (cntl) {
++		cntl[0] = c1;
++		cntl[1] = c2;
++	}
++	if (model != Q20L_PM_MODEL_PM8922)
++		return -ENODEV;
++	return 0;
++}
++
++/* ======================================================================== */
++/* Lighting                                                                 */
++/* ======================================================================== */
++
++/* BB10's set-up of one bank, once, before its first light. */
++static int q20l_setup_bank(struct q20l_led *led)
++{
++	u8 ctl[Q20L_LPG_CTL_LAST - Q20L_LPG_CTL0 + 1];
++	u8 bit = 1 << led->bank;
++	int i, rc;
++
++	rc = q20l_gate(q20l_gates < 0 ? 0 : (q20l_gates & ~led->gate));
++	if (!rc)
++		rc = q20l_select(led);
++	for (i = 0; !rc && i < ARRAY_SIZE(ctl); i++)
++		rc = q20l_rd(Q20L_LPG_CTL0 + i, &ctl[i]);
++	if (rc)
++		return rc;
++	pr_info("q20: led: %s: bank %d as found, 0x13C-0x142: %02x %02x %02x %02x %02x %02x %02x\n",
++		led->cdev.name, led->bank, ctl[0], ctl[1], ctl[2], ctl[3],
++		ctl[4], ctl[5], ctl[6]);
++	rc = q20l_rmw(Q20L_LPG_CTL0, Q20L_CTL0_BITS, 0, NULL);
++	if (!rc)
++		rc = q20l_rmw(Q20L_LPG_MODE, Q20L_MODE_BITS, Q20L_MODE_BITS, NULL);
++	if (!rc)
++		rc = q20l_rmw(Q20L_LPG_CTL1, Q20L_CTL1_BYPASS, Q20L_CTL1_BYPASS, NULL);
++	if (!rc)
++		rc = q20l_wr(Q20L_LPG_CLK, 0, Q20L_CLK_VAL);
++	if (!rc)
++		rc = q20l_wr(Q20L_LPG_VALUE, 0, 0);
++	if (!rc)
++		rc = q20l_rmw(Q20L_LPG_EN_LO, bit, bit, NULL);
++	if (!rc)
++		rc = q20l_rmw(Q20L_LPG_EN_HI, bit, bit, NULL);
++	if (rc)
++		return rc;
++	led->value = 0;
++	led->ready = true;
++	q20l_st.setups++;
++	return 0;
++}
++
++/* The PWM of one bank; its gate is closed here when the value is 0. */
++static int q20l_set_value(struct q20l_led *led, u8 value)
++{
++	int rc;
++
++	if (value > led->full)
++		value = led->full;
++	if (led->value == value)
++		return 0;
++	if (!led->ready) {
++		if (!value)
++			return 0;
++		rc = q20l_setup_bank(led);
++		if (rc)
++			return rc;
++	}
++	if (!value) {
++		rc = q20l_gate(q20l_gates < 0 ? 0 : (q20l_gates & ~led->gate));
++		if (rc)
++			return rc;
++	}
++	led->value = -1;
++	rc = q20l_select(led);
++	if (!rc)
++		rc = q20l_wr(Q20L_LPG_VALUE, 0, value);
++	if (!rc)
++		rc = q20l_rmw(Q20L_LPG_CTL0, Q20L_CTL0_RUN,
++			      value ? Q20L_CTL0_RUN : 0, NULL);
++	if (!rc)
++		led->value = value;
++	return rc;
++}
++
++/* Everything dark, as well as the bus allows.  q20l_io held. */
++static void q20l_dark(void)
++{
++	int i;
++
++	q20l_gate(0);
++	for (i = 0; i < ARRAY_SIZE(q20l_leds); i++)
++		if (q20l_leds[i].ready)
++			q20l_set_value(&q20l_leds[i], 0);
++}
++
++/*
++ * Bring the PMIC to what was asked for; restart is false for the blink
++ * timer's turn.  q20l_io held.
++ */
++static void q20l_program(bool restart)
++{
++	unsigned long flags;
++	u8 want[ARRAY_SIZE(q20l_leds)];
++	bool blink, any = false;
++	int freq, pwm, i, rc = 0;
++	u8 gates = 0;
++
++	spin_lock_irqsave(&q20l_lock, flags);
++	for (i = 0; i < ARRAY_SIZE(q20l_leds); i++) {
++		want[i] = q20l_leds[i].want;
++		any |= want[i] != 0;
++	}
++	blink = q20l_blink;
++	freq = q20l_freq;
++	pwm = q20l_pwm;
++	spin_unlock_irqrestore(&q20l_lock, flags);
++
++	if (restart) {
++		int period = freq * 50;
++
++		q20l_on_ms = period * pwm / 255;
++		if (q20l_on_ms < Q20L_PHASE_MIN_MS)
++			q20l_on_ms = Q20L_PHASE_MIN_MS;
++		q20l_off_ms = period - q20l_on_ms;
++		q20l_blinking = blink && any && freq > 0 && pwm > 0 &&
++				q20l_off_ms >= Q20L_PHASE_MIN_MS;
++		q20l_phase_on = true;
++	} else {
++		if (!q20l_blinking)
++			return;
++		q20l_phase_on = !q20l_phase_on;
++		q20l_st.toggles++;
++	}
++
++	/* Close the gates that go dark first, open the others last. */
++	for (i = 0; i < ARRAY_SIZE(q20l_leds); i++)
++		if (want[i] && q20l_phase_on)
++			gates |= q20l_leds[i].gate;
++	if (q20l_gates < 0 || (q20l_gates & ~gates))
++		rc = q20l_gate(q20l_gates < 0 ? 0 : (q20l_gates & gates));
++	if (restart) {
++		for (i = 0; !rc && i < ARRAY_SIZE(q20l_leds); i++)
++			rc = q20l_set_value(&q20l_leds[i],
++					    DIV_ROUND_UP(want[i] * q20l_leds[i].full, 255));
++	}
++	if (!rc && q20l_gates != gates)
++		rc = q20l_gate(gates);
++	if (rc) {
++		pr_err_ratelimited("q20: led: PMIC access failed or refused (%d): lights off\n",
++				   rc);
++		q20l_blinking = false;
++		q20l_dark();
++		return;
++	}
++	if (q20l_blinking) {
++		int ms = q20l_phase_on ? q20l_on_ms : q20l_off_ms;
++
++		q20l_phase_end = jiffies + msecs_to_jiffies(ms);
++		schedule_delayed_work(&q20l_blink_work, msecs_to_jiffies(ms));
++	}
++}
++
++static void q20l_apply_fn(struct work_struct *work)
++{
++	mutex_lock(&q20l_io);
++	if (!q20l_dead) {
++		cancel_delayed_work(&q20l_blink_work);
++		q20l_st.applies++;
++		q20l_program(true);
++	}
++	mutex_unlock(&q20l_io);
++}
++
++static void q20l_blink_fn(struct work_struct *work)
++{
++	mutex_lock(&q20l_io);
++	/* A turn that waited for q20l_apply_fn() is stale: the next one is queued. */
++	if (!q20l_dead && q20l_blinking && !time_before(jiffies, q20l_phase_end))
++		q20l_program(false);
++	mutex_unlock(&q20l_io);
++}
++
++/* Something asked for changed.  q20l_lock held. */
++static void q20l_kick_locked(void)
++{
++	if (q20l_locked && time_before(jiffies, q20l_lock_end))
++		return;
++	q20l_locked = false;
++	schedule_work(&q20l_apply_work);
++}
++
++static void q20l_set(struct led_classdev *cdev, enum led_brightness b)
++{
++	struct q20l_led *led = container_of(cdev, struct q20l_led, cdev);
++	unsigned long flags;
++
++	spin_lock_irqsave(&q20l_lock, flags);
++	led->want = b > 255 ? 255 : b;
++	q20l_kick_locked();
++	spin_unlock_irqrestore(&q20l_lock, flags);
++}
++
++/* ======================================================================== */
++/* sysfs (on the platform device, the "device" of each LED)                 */
++/* ======================================================================== */
++
++enum { Q20L_A_LOCK, Q20L_A_BLINK, Q20L_A_FREQ, Q20L_A_PWM };
++
++static int q20l_attr_id(struct device_attribute *attr)
++{
++	const char *n = attr->attr.name;
++
++	return !strcmp(n, "lock") ? Q20L_A_LOCK : !strcmp(n, "blink") ? Q20L_A_BLINK :
++	       !strcmp(n, "grpfreq") ? Q20L_A_FREQ : Q20L_A_PWM;
++}
++
++static ssize_t q20l_attr_show(struct device *dev, struct device_attribute *attr,
++			      char *buf)
++{
++	unsigned long flags;
++	int v;
++
++	spin_lock_irqsave(&q20l_lock, flags);
++	switch (q20l_attr_id(attr)) {
++	case Q20L_A_LOCK:
++		v = q20l_locked && time_before(jiffies, q20l_lock_end);
++		break;
++	case Q20L_A_BLINK:
++		v = q20l_blink;
++		break;
++	case Q20L_A_FREQ:
++		v = q20l_freq;
++		break;
++	default:
++		v = q20l_pwm;
++		break;
++	}
++	spin_unlock_irqrestore(&q20l_lock, flags);
++	return scnprintf(buf, PAGE_SIZE, "%d\n", v);
++}
++
++static ssize_t q20l_attr_store(struct device *dev, struct device_attribute *attr,
++			       const char *buf, size_t count)
++{
++	unsigned long flags;
++	int v;
++
++	if (kstrtoint(buf, 0, &v) || v < 0)
++		return -EINVAL;
++	spin_lock_irqsave(&q20l_lock, flags);
++	switch (q20l_attr_id(attr)) {
++	case Q20L_A_LOCK:
++		q20l_locked = v != 0;
++		q20l_lock_end = jiffies + Q20L_LOCK_JIFFIES;
++		break;
++	case Q20L_A_BLINK:
++		q20l_blink = v != 0;
++		break;
++	case Q20L_A_FREQ:
++		q20l_freq = v > Q20L_FREQ_MAX ? Q20L_FREQ_MAX : v;
++		break;
++	default:
++		q20l_pwm = v > 255 ? 255 : v;
++		break;
++	}
++	q20l_kick_locked();
++	spin_unlock_irqrestore(&q20l_lock, flags);
++	return count;
++}
++
++static ssize_t q20l_state_show(struct device *dev, struct device_attribute *attr,
++			       char *buf)
++{
++	unsigned long flags;
++	u8 want[ARRAY_SIZE(q20l_leds)];
++	int blink, freq, pwm, locked, i;
++	ssize_t n;
++
++	spin_lock_irqsave(&q20l_lock, flags);
++	for (i = 0; i < ARRAY_SIZE(q20l_leds); i++)
++		want[i] = q20l_leds[i].want;
++	blink = q20l_blink;
++	freq = q20l_freq;
++	pwm = q20l_pwm;
++	locked = q20l_locked && time_before(jiffies, q20l_lock_end);
++	spin_unlock_irqrestore(&q20l_lock, flags);
++
++	mutex_lock(&q20l_io);
++	n = scnprintf(buf, PAGE_SIZE,
++		      "mode=%s state=%s found_12d=0x%02x found_12e=0x%02x gates=%d bank=%d\n",
++		      q20l_mode == Q20L_ON ? "on" : "probe",
++		      q20l_dead ? "dead" : q20l_mode != Q20L_ON ? "read-only" :
++		      q20l_blinking ? "blinking" : "steady",
++		      q20l_found_cntl1, q20l_found_cntl2, q20l_gates, q20l_bank);
++	for (i = 0; i < ARRAY_SIZE(q20l_leds); i++)
++		n += scnprintf(buf + n, PAGE_SIZE - n,
++			       "%s: bank=%d gate=0x%02x full=0x%02x want=%d value=%d ready=%d\n",
++			       q20l_leds[i].cdev.name, q20l_leds[i].bank,
++			       q20l_leds[i].gate, q20l_leds[i].full, want[i],
++			       q20l_leds[i].value, q20l_leds[i].ready);
++	n += scnprintf(buf + n, PAGE_SIZE - n,
++		       "lock=%d blink=%d grpfreq=%d grppwm=%d on_ms=%d off_ms=%d phase=%s\n",
++		       locked, blink, freq, pwm, q20l_on_ms, q20l_off_ms,
++		       q20l_phase_on ? "on" : "off");
++	n += scnprintf(buf + n, PAGE_SIZE - n,
++		       "applies=%lu toggles=%lu setups=%lu writes=%lu errors=%lu refused=%lu\n",
++		       q20l_st.applies, q20l_st.toggles, q20l_st.setups,
++		       q20l_st.writes, q20l_st.errors, q20l_st.refused);
++	mutex_unlock(&q20l_io);
++	return n;
++}
++
++/* The lines of q20_led=probe again, in the kernel log.  Reads only. */
++static ssize_t q20l_regs_show(struct device *dev, struct device_attribute *attr,
++			      char *buf)
++{
++	u8 cntl[2] = { 0, 0 };
++	int rc;
++
++	mutex_lock(&q20l_io);
++	rc = q20l_dump("regs", cntl);
++	mutex_unlock(&q20l_io);
++	if (rc && rc != -ENODEV)
++		return rc;
++	return scnprintf(buf, PAGE_SIZE,
++			 "0x12D 0x%02x 0x12E 0x%02x (the other registers are in the kernel log)\n",
++			 cntl[0], cntl[1]);
++}
++
++static struct device_attribute q20l_hal_attrs[] = {
++	__ATTR(lock, S_IRUGO | S_IWUSR, q20l_attr_show, q20l_attr_store),
++	__ATTR(blink, S_IRUGO | S_IWUSR, q20l_attr_show, q20l_attr_store),
++	__ATTR(grpfreq, S_IRUGO | S_IWUSR, q20l_attr_show, q20l_attr_store),
++	__ATTR(grppwm, S_IRUGO | S_IWUSR, q20l_attr_show, q20l_attr_store),
++};
++
++static struct device_attribute q20l_info_attrs[] = {
++	__ATTR(state, S_IRUGO, q20l_state_show, NULL),
++	__ATTR(regs, S_IRUSR, q20l_regs_show, NULL),
++};
++
++/* ======================================================================== */
++/* Reboot, halt, power off                                                  */
++/* ======================================================================== */
++
++static int q20l_reboot_event(struct notifier_block *nb, unsigned long ev,
++			     void *p)
++{
++	cancel_work_sync(&q20l_apply_work);
++	cancel_delayed_work_sync(&q20l_blink_work);
++	mutex_lock(&q20l_io);
++	q20l_dead = true;
++	q20l_blinking = false;
++	q20l_dark();
++	mutex_unlock(&q20l_io);
++	return NOTIFY_DONE;
++}
++
++static struct notifier_block q20l_reboot_nb = {
++	.notifier_call = q20l_reboot_event,
++};
++
++/* ======================================================================== */
++/* Start                                                                    */
++/* ======================================================================== */
++
++/* late_initcall: after the SSBI bus of board-q20-tft.c and the LED class. */
++static int __init q20l_init(void)
++{
++	u8 cntl[2] = { 0, 0 };
++	int i, rc;
++
++	if (!machine_is_bb_classic())
++		return 0;
++	if (q20l_mode == Q20L_OFF) {
++		pr_info("q20: led: off (q20_led=probe reads the PM8922 LED registers, q20_led=on drives the notification LED)\n");
++		return 0;
++	}
++	q20l_bus = bus_find_device_by_name(&platform_bus_type, NULL,
++					   Q20L_SSBI_BUS_NAME);
++	if (!q20l_bus || !q20l_bus->driver || !dev_get_drvdata(q20l_bus)) {
++		pr_err("q20: led: no SSBI bus (q20_tft=none?): nothing read\n");
++		return 0;
++	}
++	mutex_lock(&q20l_io);
++	rc = q20l_dump("probe", cntl);
++	mutex_unlock(&q20l_io);
++	q20l_found_cntl1 = cntl[0];
++	q20l_found_cntl2 = cntl[1];
++	if (rc == -ENODEV) {
++		pr_err("q20: led: the PMIC is not a PM8922: no LED, nothing written\n");
++		return 0;
++	}
++	if (rc)
++		return 0;
++
++	q20l_pdev = platform_device_register_simple("q20-led", -1, NULL, 0);
++	if (IS_ERR(q20l_pdev)) {
++		pr_err("q20: led: device = %ld\n", PTR_ERR(q20l_pdev));
++		q20l_pdev = NULL;
++		return 0;
++	}
++	for (i = 0; i < ARRAY_SIZE(q20l_info_attrs); i++)
++		if (device_create_file(&q20l_pdev->dev, &q20l_info_attrs[i]))
++			pr_err("q20: led: no sysfs %s\n", q20l_info_attrs[i].attr.name);
++
++	if (q20l_mode != Q20L_ON) {
++		pr_info("q20: led: probe: nothing written, no LED devices; q20_led=on drives the LED\n");
++		return 0;
++	}
++	if (cntl[0] & ~Q20L_GATES) {
++		pr_err("q20: led: 0x12D has bits above bit 2 set, not the register as BB10 leaves it: no LED, nothing written\n");
++		return 0;
++	}
++	if (cntl[0] & Q20L_GATES) {
++		mutex_lock(&q20l_io);
++		rc = q20l_gate(0);
++		mutex_unlock(&q20l_io);
++		pr_warn("q20: led: lit at the handoff (0x12D 0x%02x): gates cleared %s\n",
++			cntl[0], rc ? "FAILED" : "ok");
++		if (rc)
++			return 0;
++	} else {
++		q20l_gates = 0;
++	}
++
++	for (i = 0; i < ARRAY_SIZE(q20l_leds); i++) {
++		rc = led_classdev_register(&q20l_pdev->dev, &q20l_leds[i].cdev);
++		if (rc) {
++			pr_err("q20: led: %s = %d: no LED\n",
++			       q20l_leds[i].cdev.name, rc);
++			while (--i >= 0)
++				led_classdev_unregister(&q20l_leds[i].cdev);
++			return 0;
++		}
++	}
++	for (i = 0; i < ARRAY_SIZE(q20l_hal_attrs); i++)
++		if (device_create_file(&q20l_pdev->dev, &q20l_hal_attrs[i]))
++			pr_err("q20: led: no sysfs %s\n", q20l_hal_attrs[i].attr.name);
++	register_reboot_notifier(&q20l_reboot_nb);
++
++	pr_info("q20: led: /sys/class/leds/red, green, blue on LPG banks 5, 4, 3 (PWM value at full 0x%02x, 0x%02x, 0x%02x), gates 0x12D bits 2:0; blink by the gates through /sys/devices/platform/q20-led; nothing more is written until a light is asked for\n",
++		q20l_leds[0].full, q20l_leds[1].full, q20l_leds[2].full);
++	return 0;
++}
++late_initcall(q20l_init);

@@ -13,6 +13,14 @@ are in UTC.
 
 ### Added
 
+- Kernel driver for the notification LED (patches 0142-0143, in both Android kernels; compiled, not
+  run on a phone): the LED class devices `red`, `green` and `blue` on the PM8922 RGB outputs with
+  the blink files `lights.msm8960` writes. Off by default: the boot word `q20_led=probe` only reads
+  and logs the PMIC registers, `q20_led=on` registers the LEDs. No boot configuration sets the
+  word, so nothing changes on a phone until the registers are confirmed there; the steps are in
+  `kernel/msm8960/README.md`. `make-atags.py` knows the word and `check-image.py` checks that the
+  driver's PMIC writes go through its one checked function.
+
 - Q20 Camera Test (`tools/camera-test-app`, `org.bb2droid.camtest`), in every image as
   `/vendor/app/Q20CamTest`: a camera test app for the square screen and the keyboard. It shows
   each camera's preview with a manual rotation override, takes JPEG stills at the largest or a
