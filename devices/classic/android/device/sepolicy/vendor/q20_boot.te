@@ -38,7 +38,9 @@ q20_boot_domain(q20_data)
 # data-prep: look at the first 4096 bytes of /dev/block/mmcblk0p4; when they are zero, mke2fs and e2fsdroid,
 # which run in AOSP's e2fs domain (it may already write userdata_block_device).
 allow q20_data block_device:dir search;
-allow q20_data userdata_block_device:blk_file r_file_perms;
+# Read for the superblock and the crypto footer (data-fstab, data-check); write for data-prep, which clears a
+# stale footer behind a new file system.
+allow q20_data userdata_block_device:blk_file rw_file_perms;
 domain_auto_trans(q20_data, e2fs_exec, e2fs)
 # data-check: read /proc/mounts, report vendor.q20.data_state.
 allow q20_data proc_mounts:file r_file_perms;

@@ -14,6 +14,7 @@ q20.keys.stop               u:object_r:q20_keys_ctl_prop:s0 exact string
 # Results of rootdir/bin/q20-boot.sh. The other vendor.q20.* properties are set by init.classic.rc itself and
 # keep vendor_default_prop.
 vendor.q20.data_state       u:object_r:q20_state_prop:s0 exact string
+vendor.q20.data_fstab       u:object_r:q20_state_prop:s0 exact string
 vendor.q20.firmware.        u:object_r:q20_state_prop:s0
 
 # adbd's FunctionFS switches that init.classic.usb.rc sets next to sys.usb.ffs.aio_compat. AOSP gives only

@@ -1508,7 +1508,7 @@ class DeviceTree(unittest.TestCase):
                     text = self.text(os.path.relpath(os.path.join(top, name), DEVICE))
                     for word in ('ro.crypto.fde_algorithm', 'ro.crypto.fde_sector_size', 'ro.vold.forceencryption'):
                         self.assertNotIn(word, text, name)
-        helper = 'exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh '
+        helper = 'exec u:r:q20_data:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh '
         blocks = rc_blocks(os.path.join(DEVICE, 'rootdir', 'etc', 'init.classic.rc'))
         self.assertEqual(blocks['on late-fs && property:vendor.q20.data=sd'], [
             helper + 'data-fstab',
