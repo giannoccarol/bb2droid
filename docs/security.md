@@ -59,9 +59,9 @@ the release kernel is read from the source and checked by host tests only.
   denial log of one phone (permissive, five hours after boot, the first minutes of the log
   already gone) and from the sources, and it builds. **It has not run on a phone**, neither
   permissive nor enforcing.
-  - Labels for the nodes the HAL services use (battery, backlight, sensors, card statistics, GPU
-    clock, Wi-Fi driver parameters, memory tunables) in place of access to all of `sysfs` and
-    `proc`.
+  - Labels for the nodes the HAL services use (battery, backlight, notification LED, sensors,
+    card statistics, GPU clock, Wi-Fi driver parameters, memory tunables) in place of access to
+    all of `sysfs` and `proc`.
   - Property types for `persist.q20.key.*`, `q20.keys.stop` and the boot helpers' results.
   - The two HAL services that ran in init's domain (software gatekeeper, clearkey DRM) get the
     domains of AOSP's default services.

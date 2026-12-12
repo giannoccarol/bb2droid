@@ -526,6 +526,41 @@ class Implementation(unittest.TestCase):
                 self.assertIn('property:ro.vendor.q20.flavour=dev', trigger)
         self.assertTrue(all(starts.values()), starts)
 
+    def test_notification_led_nodes(self):
+        # What lights.msm8960 (hardware/qcom-caf/msm8960/display/liblight/lights.c) opens for the RGB LED,
+        # and where the kernel driver (board-q20-led.c) puts each file below /sys/devices.
+        group = ['lock', 'grpfreq', 'grppwm', 'blink']
+        nodes = ['/sys/class/leds/%s/brightness' % colour for colour in ('red', 'green', 'blue')]
+        nodes += ['/sys/class/leds/red/device/%s' % name for name in group]
+        real = ['/devices/platform/q20-led/leds/%s/brightness' % colour for colour in ('red', 'green', 'blue')]
+        real += ['/devices/platform/q20-led/%s' % name for name in group]
+        with open(self.rc, encoding='utf-8') as source:  # every command of the file, whatever its trigger
+            commands = [line.strip() for line in source if not line.strip().startswith('#')]
+        touched = [line for line in commands if re.search(r' /sys/class/leds/(red|green|blue|white)/', line)]
+        self.assertEqual(touched, ['chown system system %s' % node for node in nodes])
+        labels = {}
+        with open(os.path.join(DEVICE, 'sepolicy', 'vendor', 'genfs_contexts'), encoding='utf-8') as source:
+            for line in source:
+                fields = line.split()
+                if fields[:2] == ['genfscon', 'sysfs']:
+                    labels[fields[2]] = fields[3]
+
+        def label(path):  # the kernel takes the longest genfscon path that is a prefix
+            hits = [prefix for prefix in labels if path.startswith(prefix)]
+            return labels[max(hits, key=len)] if hits else None
+        for path in real:
+            self.assertEqual(label(path), 'u:object_r:sysfs_leds:s0', path)
+        for name in ('state', 'regs', 'uevent', 'power/control'):
+            self.assertIsNone(label('/devices/platform/q20-led/' + name), name)
+        patches = os.path.join(ROOT, 'kernel', 'msm8960', 'patches')
+        for patch in [name for name in os.listdir(patches) if name.startswith('0142-') and 'notification-LED' in name]:
+            with open(os.path.join(patches, patch), encoding='utf-8') as source:
+                driver = source.read()
+            self.assertIn('platform_device_register_simple("q20-led", -1, NULL, 0)', driver)
+            self.assertIn('led_classdev_register(&q20l_pdev->dev, ', driver)
+            for name in group:
+                self.assertIn('__ATTR(%s, S_IRUGO | S_IWUSR, ' % name, driver)
+
     def test_device_makefile(self):
         with open(os.path.join(DEVICE, 'device.mk'), encoding='utf-8') as source:
             text = source.read()

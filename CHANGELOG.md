@@ -278,6 +278,11 @@ are in UTC.
     folder that only a `dev` image includes.
   - `/mnt/vendor/q20-firmware` is mounted with the new type `q20_firmware_file`, and the Wi-Fi
     address helper runs with group `wifi`.
+  - Notification LED, for a kernel with the LED driver (patches 0142-0143, `q20_led=on`):
+    `init.classic.rc` gives the lights HAL the files it writes for a blinking light,
+    `/sys/class/leds/red/device/{lock,grpfreq,grppwm,blink}`, instead of
+    `/sys/class/leds/<colour>/blink`, which nothing has; these four and the three LED devices
+    under `/sys/devices/platform/q20-led` are labelled `sysfs_leds`. Not run on a phone.
   - `tools/selinux/denials.sh` lists the denials of a running phone, deduplicated;
     `docs/security.md` ("Moving to enforcing") has the steps from permissive to enforcing and
     the way back from each. The neverallow checks stay off: the legacy qcom policy the build

@@ -16,6 +16,19 @@ genfscon sysfs /devices/platform/q20-batt/power_supply                u:object_r
 # own type (camera/sepolicy).
 genfscon sysfs /devices/virtual/leds                                  u:object_r:sysfs_leds:s0
 
+# Notification LED (board-q20-led.c, kernel patches 0142-0143, present only with q20_led=on): the platform
+# device q20-led, the LED class devices red, green and blue below it (led_classdev_register() with that device
+# as parent, so /sys/devices/platform/q20-led/leds/<colour>) and, on the device itself, the four files
+# lights.msm8960 writes for a blinking light through /sys/class/leds/red/device/. From the kernel source; not
+# in the audit log (that phone had no driver). hal_light may read and write sysfs_leds in AOSP, vendor_init may
+# chown it. The device's other files keep the type sysfs, which the lights HAL may not open: state (what was
+# asked for and written, world-readable by mode) and regs (root only; a read makes the driver read the PMIC).
+genfscon sysfs /devices/platform/q20-led/leds                         u:object_r:sysfs_leds:s0
+genfscon sysfs /devices/platform/q20-led/lock                         u:object_r:sysfs_leds:s0
+genfscon sysfs /devices/platform/q20-led/grpfreq                      u:object_r:sysfs_leds:s0
+genfscon sysfs /devices/platform/q20-led/grppwm                       u:object_r:sysfs_leds:s0
+genfscon sysfs /devices/platform/q20-led/blink                        u:object_r:sysfs_leds:s0
+
 # GPU clock, read by every process that loads the Adreno libraries (audit log: surfaceflinger, platform_app,
 # priv_app). The legacy qcom policy has the type and lets every domain read it, but labels only the device-tree
 # path of later kernels.

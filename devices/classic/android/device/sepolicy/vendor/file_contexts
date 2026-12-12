@@ -47,4 +47,3 @@
 # Still to be added (each needs its type defined first):
 #   Audio /dev/snd/…, /dev/msm_acdb                          → audio_device
 #   Graphics blobs (/vendor/lib/egl/…)                       → same_process_hal_file
-#   RGB LED (PM8922): its real path below /sys/devices, once the kernel has the driver → sysfs_leds
