@@ -571,6 +571,15 @@ endif
 ifeq ($(Q20_CAMERA_HAL),donor)
 include $(LOCAL_PATH)/camera/donor/donor.mk
 endif
+# Q20 Camera Test (org.bb2droid.camtest, upstream's): preview of each camera with a rotation
+#   override, stills, the reported orientation, as /vendor/app/Q20CamTest. Its source is
+#   tools/camera-test-app; install-device-tree.sh copies it to camera-test-app/ of this tree and the
+#   build compiles it there, as for Q20HwTest. Only with the HAL3 (Q20_CAMERA_HAL=camera, dev): the
+#   torch-only HAL has no camera for it to show. It asks for its one runtime permission (camera) itself.
+ifeq ($(Q20_CAMERA_HAL),camera)
+PRODUCT_PACKAGES += \
+    Q20CamTest
+endif
 # Camera app: LineageOS's Snap from the 18.1 tree (packages/apps/Snap, package org.lineageos.snap),
 #   the app that the LineageOS 18.1 HAL1 precedents ship (docs/hardware/camera-sources.md). It
 #   replaces AOSP's Camera2 (LOCAL_OVERRIDES_PACKAGES) and brings its own privileged permission list,
