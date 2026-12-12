@@ -1872,6 +1872,10 @@ RAMTOP_OK = [
     (lambda v, ma: v == 0xBF800000, r'^a2xx_drawctxt_create$',
      '-1.0f. A floating-point constant put into the GPU command stream (adreno_a2xx.c lines 789, 1024). Not an address'),
     (lambda v, ma: v == 0xBF597FC7, r'^sha256_transform$', 'SHA-256 round constant K[23] (crypto/sha256_generic.c, built for CRYPTO_SHA256). Not an address'),
+    (lambda v, ma: v == 0xBFD2D26D, r'^AES_Te$',
+     '(patch 0144) a word of the AES encryption table of arch/arm/crypto/aes-armv4.S, built for CRYPTO_AES_ARM (data inside .text). Not an address'),
+    (lambda v, ma: v == 0xBF6D7AEB, r'^AES_Td$',
+     '(patch 0144) a word of the AES decryption table of arch/arm/crypto/aes-armv4.S, built for CRYPTO_AES_ARM (data inside .text). Not an address'),
     (lambda v, ma: v == 0xBFFB9E9C, r'^acdb_ioctl$',
      'test (patch 0074, qdsp6v2/audio_acdb.c): a negated audio ioctl number, the addend for the range comparison of its switch. Not an address'),
 ]
