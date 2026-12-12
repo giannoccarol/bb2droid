@@ -63,6 +63,14 @@ are in UTC.
   sets up such a profile, starts the call with it, writes the P-CSCF addresses the network gives
   (`PCSCF4`, `PCSCF6`, `PCSCF_FQDN`) to the settings file only, and deletes the profile at the
   end. `ims-reg` takes those addresses first (`pcscf source=pco`), before the ISIM and DNS.
+- `qmi-query data` (`tools/modem-sim`) for IMS packet data calls: without `-f` and with `-I`,
+  `-K` or `-6` it reads the settings of both IP families once the call is up, the IPv6 ones on a
+  second WDS client bound to IPv6, and writes an IPv6 address, gateway, DNS and P-CSCF list to
+  the settings file beside the IPv4 ones. `-6` lets that second client start the network too
+  when it has no call, `-D` makes the profile of `-I` ask for IPv4v6, and `-K` writes the
+  P-CSCF lines also for a call on a stored profile. The outcome of setting the IP family is
+  always one line, and a start that fails prints the call end reason with its name where one
+  is known.
 - Telephony note (`android/README.md`): on BB10, set the mobile network APN to your carrier's
   LTE APN (Settings > Network Connections > Mobile Network > APN) before starting Android. The
   modem's LTE attach uses it; with an APN the network does not know, the network refuses LTE and
