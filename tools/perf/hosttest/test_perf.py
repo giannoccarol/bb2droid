@@ -633,15 +633,14 @@ def fake_phone(root):
         'sys/class/thermal/thermal_zone0/type': 'tsens_tz_sensor0\n',
         'sys/class/thermal/thermal_zone0/temp': '44\n',
         'sys/power/wake_lock': 'q20_android_no_suspend\n',
+        # what the screen driver counted before the measurement; the ui script clears it
         'sys/devices/platform/q20-fb/flip_hist':
             'gap_ms    <13 13-15.5 15.5-18   18-21   21-29   29-37   37-54  54-104   >=104\n'
-            'count       1     300     253      40      20      10       5       3       7\n'
-            'moving=632 late=78 (18 ms and more, 12.3%) max_us=212000 idle_gaps=7\n',
+            'count       9       9       9       9       9       9       9       9       9\n'
+            'moving=81 late=54 (18 ms and more, 66.7%) max_us=999000 idle_gaps=99\n',
     }
     for name, text in files.items():
         write(os.path.join(root, name), text)
-    # read-only, so that the ui script does not clear it (on the phone root may)
-    os.chmod(os.path.join(root, 'sys/devices/platform/q20-fb/flip_hist'), 0o444)
     os.makedirs(os.path.join(root, 'data', 'local', 'tmp'), exist_ok=True)
 
 
@@ -895,6 +894,19 @@ class PhoneScriptTest(unittest.TestCase):
                   'echo "300 (surfaceflinger) S 1 300 0 0 -1 0 0 0 0 0 220 50 0 0 20 0 1 0 50 0 0" > $r/proc/300/stat\n'
                   'echo "4500 (m.example.privateapp) S 1 3 0 0 -1 0 0 0 0 0 75 10 0 0 20 0 1 0 50 0 0" > $r/proc/4500/stat\n'
                   'printf "cpu  200 0 150 1650 0 0 0 0 0 0\\ncpu0 100 0 100 800 0 0 0 0 0 0\\n" > $r/proc/stat\n', 0o755)
+        if measurement == 'ui':
+            # The screen driver counts again from zero after the script has written to the file,
+            # as on the phone. The fake file is an ordinary one, so the hook stands in for the
+            # driver: once the file holds the script's 0, the swipes' counts are there. No file
+            # mode keeps the script from writing, so the test is the same for root.
+            write(os.path.join(state, 'on_sleep'), '#!/bin/sh\n'
+                  'h=$PERF_ROOT/sys/devices/platform/q20-fb/flip_hist\n'
+                  'read -r first < "$h"\n'
+                  '[ "$first" = 0 ] || exit 0\n'
+                  'printf "%s\\n" '
+                  '"gap_ms    <13 13-15.5 15.5-18   18-21   21-29   29-37   37-54  54-104   >=104" '
+                  '"count       1     300     253      40      20      10       5       3       7" '
+                  '"moving=632 late=78 (18 ms and more, 12.3%) max_us=212000 idle_gaps=7" > "$h"\n', 0o755)
         script = os.path.join(root, 'composed.sh')
         composed = subprocess.run(['sh', os.path.join(PERF, 'run.sh'), '--print', measurement] + list(settings),
                                   capture_output=True, text=True, check=True).stdout
@@ -974,7 +986,8 @@ class PhoneScriptTest(unittest.TestCase):
                 self.assertEqual(m['cpu.all_busy_pct'], 18.8)
             with self.subTest(shell=shell, measurement='ui'):
                 out, m = self.run_measurement(shell, 'ui', ['PERF_UI_SWIPES=2'])
-                self.assertEqual(m['ui.late_pct'], 12.3)
+                self.assertEqual(m['ui.late_pct'], 12.3)         # the swipes' counts, not the older ones
+                self.assertEqual(m['ui.frames'], 632)
                 self.assertEqual(m['ui.gfx_frames'], 0)
             with self.subTest(shell=shell, measurement='battery'):
                 out, m = self.run_measurement(shell, 'battery', ['PERF_BATT_MODE=start', 'PERF_BATT_SECONDS=3',
