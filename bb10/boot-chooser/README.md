@@ -40,8 +40,8 @@ and BB10 stays on.
    signature, battery level. Then the chooser. Staying on BB10 ends the flow.
 4. Android: the failure count is raised and synced first; then `handoff-loader info` and self-tests, the two preserved-memory
    reservations, `handoff-loader --check handoff`, the wait for the TrustZone watchdog pet, `tzwdt-state export` (at the pet itself and again
-   each second for a few seconds: the token check needs the buffer the pet shares with TrustZone before the next TrustZone
-   command reuses it),
+   right after a failed try, six tries in all: the token check needs the buffer that TrustZone commands share before the next
+   TrustZone command reuses it; a cancel is taken between tries),
    `handoff-loader --dry handoff`, waking the screen, `watchdog -d 4`, reading the card, and (only when `armed=1`) `handoff-loader handoff`
    with the boot bundle. The bundle and `handoff-loader` are compared against their sha256 again before the check, the dry run
    and the launch. Just before the launch the autostart hook's start count is deleted: BB10 got as far as a deliberate

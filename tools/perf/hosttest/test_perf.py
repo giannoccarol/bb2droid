@@ -408,7 +408,7 @@ class ChooserTest(unittest.TestCase):
             '2026-12-08 10:00:00 ==== boot-chooser go(ssh) pid=7 boot=Dec_08_09:50:00_2026\n'
             '2026-12-08 10:00:01 Android path begin: fails 0 -> 1, armed=0\n'
             '2026-12-08 10:00:02 bide status left_s=30 token=MATCH pets_waited=0\n'
-            '2026-12-08 10:00:03 export rc=1 left_s=29 TZWDT RESULT rc=1 EXPORTED token=UNVERIFIED\n'
+            '2026-12-08 10:00:03 export rc=0 left_s=29 TZWDT RESULT rc=0 EXPORTED token=UNVERIFIED\n'
             '2026-12-08 10:00:03 waiting 29 s for the next stock watchdog pet, then exporting at once\n'
             '2026-12-08 10:00:32 export rc=0 left_s=478 TZWDT RESULT rc=0 EXPORTED token=MATCH\n'
             '2026-12-08 10:00:38 wake 1: brightness=100 panel reset line=0x00000003\n'

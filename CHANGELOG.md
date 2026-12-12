@@ -277,10 +277,10 @@ are in UTC.
   dark (issue #7): after the dry run it asks for a key press, waits about 20 s for the screen and
   stops before anything is started if it stays off. It says so, and shows the display register,
   before the wait for the watchdog as well. `BB2DROID_PANEL_OFF=go` hands over anyway.
-- The boot chooser exports the TrustZone watchdog state at the pet itself, and tries again each
-  second for a few seconds, instead of asking for the status 2 s after the pet first. On a phone
-  the status came 3 s after the pet, found the shared buffer already reused (token
-  `UNVERIFIED`) and the chooser waited a whole period of 480 s more. `tools/perf` reads both
-  forms of the wait in the chooser's log.
+- The boot chooser exports the TrustZone watchdog state at the pet itself, and tries again right
+  after a failed try (six tries in all, with a cancel taken between them), instead of asking for
+  the status 2 s after the pet first. On a phone the status came 3 s after the pet, found the
+  shared buffer already reused (token `UNVERIFIED`) and the chooser waited a whole period of
+  480 s more. `tools/perf` reads both forms of the wait in the chooser's log.
 
 [Unreleased]: https://github.com/meowingwhitey/bb2droid/commits/main
