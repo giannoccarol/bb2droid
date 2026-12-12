@@ -285,5 +285,10 @@ are in UTC.
 - Switching USB debugging on or off could make the android gadget's FunctionFS callbacks
   dereference a NULL device while adb was not in the function list, and Android's
   `panic_on_oops` would restart the phone (patches 0136, 0137). Not yet run on a phone.
+- Microphone capture through the copy callback: a read of more or less than one period got
+  one DSP buffer at most while ALSA counted every frame as read, and a short read handed the
+  rest of a buffer back to the DSP unread. The copy now fills every frame it is asked for, in
+  order, and returns an error when no buffer comes within 5 s (patch 0138, test configuration).
+  Not yet run on a phone with this series.
 
 [Unreleased]: https://github.com/meowingwhitey/bb2droid/commits/main
