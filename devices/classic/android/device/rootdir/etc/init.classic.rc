@@ -225,6 +225,13 @@ on fs
 on late-fs && property:vendor.q20.data=sd && property:vendor.q20.mkfs=nodiscard
     exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh data-prep
 
+# Which fstab. "q20-boot.sh data-fstab" reads p4 and names the file in vendor.q20.data_fstab:
+# fstab.classic (/data with encryptable=footer) when p4 holds a crypto footer, has room for one
+# behind its ext4, or is blank; fstab.classic.plain (the same lines without the flag) otherwise,
+# and when the helper set nothing. With the flag, fs_mgr takes a /data that does not mount for an
+# encrypted one and hands it to vold, so the flag is kept away from a card that cannot be encrypted
+# (a file system that fills p4: every install made before data-prep left the 16 KiB).
+#
 # Fallback to RAM. When mount_all cannot mount /data (card read-only, p4 damaged, format failed, no
 # device), init would otherwise try to reboot into recovery and hang because there is no misc
 # partition (builtins.cpp reboot_into_recovery), or, with no device, go on booting without /data (on
@@ -233,10 +240,14 @@ on late-fs && property:vendor.q20.data=sd && property:vendor.q20.mkfs=nodiscard
 # which case applies:
 #   sd = card p4; ram-fallback = fell back to tmpfs (init had already raised nonencrypted);
 #   ram-fallback-trigger = fell back to tmpfs and init had not raised nonencrypted (mount_all
-#   failed), so the action below raises it instead.
+#   failed), so the action below raises it instead;
+#   sd-encrypted = a dm-crypt device over p4; encrypted-pending = p4 holds a crypto footer and
+#   /data is not mounted from it yet (vold maps and mounts it, or asks for the password with its
+#   own tmpfs on /data): data-check mounts nothing then; encrypted-no-footer = see q20-boot.sh.
 # init carries on with the next command of an action even when mount_all returns an error.
 on late-fs && property:vendor.q20.data=sd
-    mount_all /vendor/etc/fstab.classic --late
+    exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh data-fstab
+    mount_all /vendor/etc/${vendor.q20.data_fstab:-fstab.classic.plain} --late
     exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh data-check
 
 # The condition of zygote-start (ro.crypto.state=unsupported) has been set by data-check inside
@@ -244,6 +255,12 @@ on late-fs && property:vendor.q20.data=sd
 # set when init has already raised nonencrypted.
 on property:vendor.q20.data_state=ram-fallback-trigger
     trigger nonencrypted
+
+# An encrypted /data. vold mounts the dm-crypt device and then asks for post-fs-data
+# (cryptfs.cpp prep_data_fs): data-check runs again and sets vendor.q20.data_state=sd-encrypted
+# before the post-fs-data actions below run on the decrypted /data.
+on property:vold.decrypt=trigger_post_fs_data && property:vendor.q20.data_state=encrypted-pending
+    exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh data-check
 
 # userdata = RAM (test configuration). Nothing is written to the card; lost at reboot.
 # The tmpfs of 3.4 does not accept user.* extended attributes, which makes 12L wipe the data of
@@ -394,6 +411,11 @@ on post-fs-data
 
     # Bluetooth
     mkdir /data/vendor/bluetooth 0770 bluetooth bluetooth
+
+    # For an encrypted /data: vold waits for this value after it has asked for post-fs-data
+    # (system/vold/cryptfs.cpp prep_data_fs; the note at the end of "on post-fs-data" in init.rc).
+    # Nothing reads it while /data is not encrypted.
+    setprop vold.post_fs_data_done 1
 
 # Boot without a display. On a kernel without panel, MDP or KGSL drivers, surfaceflinger dies in EGL
 # initialisation, and each death takes zygote and system_server down with it through

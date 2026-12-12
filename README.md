@@ -70,7 +70,7 @@ microcode built in.
 | Notification LED | not working | ([#26](https://github.com/meowingwhitey/bb2droid/issues/26)) |
 | NFC, FM radio, video out | untested | No support written |
 | SELinux enforcing | not working | Permissive ([#35](https://github.com/meowingwhitey/bb2droid/issues/35)) |
-| Encryption of user data | not working | `/data` is plain ext4 on the card ([#38](https://github.com/meowingwhitey/bb2droid/issues/38)) |
+| Encryption of user data | untested | `/data` is plain ext4 on the card unless you start encryption; the option is prepared and has not been tried on a phone ([docs/data-encryption.md](docs/data-encryption.md), [#38](https://github.com/meowingwhitey/bb2droid/issues/38)) |
 | Google apps | untested | Optional, from a package you supply. Worked in earlier builds; not rebuilt from this tree |
 
 ## Risks

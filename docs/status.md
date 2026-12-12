@@ -133,7 +133,7 @@ telephony and the test kernel. No other row needs a SIM.
 | Feature | State | Observed | Notes |
 |---|---|---|---|
 | microSD: system, vendor, user data | working | device | DMA transfers with a fallback to programmed I/O. User data persists across boots |
-| Encryption of user data | not working | | Plain ext4. The kernel has no support for file-based encryption |
+| Encryption of user data | untested | not verified | Plain ext4 unless the user starts encryption. Prepared and checked on the computer only: Android's full-disk encryption (dm-crypt, `encryptable=footer`), offered in Settings on a card formatted by an image that leaves the 16 KiB footer room; a card formatted earlier is left as it is and behaves as before. Nothing has been encrypted on a phone. [data-encryption.md](data-encryption.md) has the limits, the maintainer procedure and the open questions ([#38](https://github.com/meowingwhitey/bb2droid/issues/38)). The kernel has no support for file-based encryption |
 | Internal eMMC | not used | | By design, not a defect. The controller is never registered |
 | Card written by the installer, through the phone | partly | device, host test | One phone, once: an update that replaced system and vendor on a card that already had the layout. A first installation that erases a whole card has run only against the fake phone of the host test. Cards are not written through a card reader on the computer |
 | TRIM / discard | untested | not verified | |

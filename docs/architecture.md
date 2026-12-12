@@ -229,7 +229,7 @@ MBR partition table with a fixed disk signature that the boot chooser checks.
 | 1 | 256 MiB, FAT32 | The partition BB10 sees. It must exist: BB10 reading the card is what keeps the card powered at the moment of the handoff. Also carries the chooser's marker files |
 | 2 | 3 GiB, ext4 | `system` |
 | 3 | 256 MiB, ext4 | `vendor` |
-| 4 | the rest, ext4 | `/data`, formatted by Android on first boot. Not encrypted |
+| 4 | the rest, ext4 | `/data`, formatted by Android on first boot, 16 KiB short of the partition's end. Not encrypted unless the user starts it ([data-encryption.md](data-encryption.md), untested) |
 
 ## Returning to BB10
 

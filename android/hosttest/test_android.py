@@ -16,7 +16,9 @@ adds it outside any condition, and that its source has no logging, file, process
 app (tools/camera-test-app) goes into the device tree the same way (its own checks are in its hosttest/).
 
 Runs boot scripts of the device tree on the computer, under every POSIX shell found (sh, dash, ksh, mksh,
-bash): "q20-boot.sh firmware-import" against card images with a firmware area made here, and
+bash): "q20-boot.sh firmware-import" against card images with a firmware area made here, "q20-boot.sh
+data-prep", "data-fstab" and "data-check" against small userdata partition images made here (an ext4
+superblock or a crypto footer of a few made-up fields; nothing is formatted, mounted or encrypted), and
 q20-bt-addr.sh. A copy of each script has its device paths pointed into a scratch folder; setprop,
 getprop and log are stand-ins. The files in the firmware area are made-up bytes with a pin list of
 their own; no BlackBerry file is used. Also runs install-device-tree.sh against a fake source tree.
@@ -31,6 +33,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -816,6 +819,278 @@ class FirmwareImport(unittest.TestCase):
         self.assertNotIn(dict((slot, digest) for slot, digest, _ in pins)['gpu-pm4p5'], built_in)
 
 
+P4_SECTORS = 2048
+FOOTER = 16384
+
+
+def ext4_head(blocks, log_block_size=2, incompat=0x2c2, blocks_hi=0):
+    """The first 4 KiB of a partition with an ext4 superblock: only the fields q20-boot.sh reads (the block
+    count, the block size, the magic, the incompatible features, the high half of the count)."""
+    superblock = bytearray(1024)
+    superblock[0x04:0x08] = struct.pack('<I', blocks)
+    superblock[0x18:0x1c] = struct.pack('<I', log_block_size)
+    superblock[0x38:0x3a] = b'\x53\xef'
+    superblock[0x60:0x64] = struct.pack('<I', incompat)
+    superblock[0x150:0x154] = struct.pack('<I', blocks_hi)
+    return bytes(1024) + bytes(superblock) + bytes(2048)
+
+
+def crypto_footer(magic=0xD0B5B1C4, major=1, minor=3):
+    """The start of vold's crypt_mnt_ftr (magic, major and minor version, little-endian), then made-up bytes."""
+    return struct.pack('<IHH', magic, major, minor) + noise('footer', 200)
+
+
+def partition(head=b'', footer=b'', sectors=P4_SECTORS, fill=False):
+    """A partition image: head at its start, footer 16 KiB before its end, zeros or made-up bytes between."""
+    body = bytearray(noise('ciphertext', sectors * 512) if fill else bytes(sectors * 512))
+    body[:len(head)] = head
+    if footer:
+        body[len(body) - FOOTER:len(body) - FOOTER + len(footer)] = footer
+    return bytes(body)
+
+
+class UserData(unittest.TestCase):
+    """q20-boot.sh data-prep, data-fstab and data-check against partition images made here: the size given to
+    mke2fs, which fstab the late mount_all gets, and that a partition with a crypto footer never gets the tmpfs
+    fallback. mke2fs, e2fsdroid, mount, restorecon, setprop and getprop are stand-ins that record their arguments."""
+
+    def phone(self, image=None, size='image', mounts='', props='', failing=()):
+        root = scratch('data-%s-%d' % (self.id().rsplit('.', 1)[-1], len(os.listdir(W['work']))))
+        if image is not None:
+            write(os.path.join(root, 'p4.img'), image)
+        if size == 'image' and image is not None:
+            size = '%d\n' % (len(image) // 512)
+        if size not in (None, 'image'):
+            write(os.path.join(root, 'size'), size)
+        write(os.path.join(root, 'mounts'), mounts.replace('P4', os.path.join(root, 'p4.img')))
+        write(os.path.join(root, 'props'), props)
+        tool(os.path.join(root, 'bin'), 'setprop', 'echo "$1=$2" >> %s/props\n' % root)
+        tool(os.path.join(root, 'bin'), 'getprop', 'sed -n "s/^$1=//p" %s/props | tail -n 1\n' % root)
+        for name in ('mke2fs', 'e2fsdroid', 'mount', 'restorecon'):
+            tool(os.path.join(root, 'bin'), name, 'echo "%s $*" >> %s/calls\nexit %d\n' % (name, root, name in failing))
+        local_copy(BOOT_SH, root, {
+            '/dev/block/mmcblk0p4': root + '/p4.img', '/sys/class/block/mmcblk0p4/size': root + '/size',
+            '> /dev/kmsg': '>> ' + root + '/kmsg', '/proc/mounts': root + '/mounts',
+            '/system/bin/mke2fs': root + '/bin/mke2fs', '/system/bin/e2fsdroid': root + '/bin/e2fsdroid',
+            # the stand-in for the block device is a file
+            '[ -b "$dev" ]': '[ -f "$dev" ]', '[ ! -b "$Q20_DATA_DEV" ]': '[ ! -f "$Q20_DATA_DEV" ]'},
+            os.path.join(root, 'q20-boot.sh'))
+        with open(os.path.join(root, 'q20-boot.sh'), encoding='utf-8') as source:
+            self.assertNotIn('-b "$', source.read())
+        return root
+
+    def read(self, root, name, binary=False):
+        path = os.path.join(root, name)
+        if not os.path.exists(path):
+            return b'' if binary else ''
+        with open(path, 'rb') as source:
+            data = source.read()
+        return data if binary else data.decode()
+
+    def role(self, root, shell, role, image=None, props=''):
+        """One run from the same start: the image, the properties, no calls and no kernel lines."""
+        for name in ('calls', 'kmsg'):
+            if os.path.exists(os.path.join(root, name)):
+                os.remove(os.path.join(root, name))
+        write(os.path.join(root, 'props'), props)
+        if image is not None:
+            write(os.path.join(root, 'p4.img'), image)
+        done = subprocess.run([shell, os.path.join(root, 'q20-boot.sh'), role], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, env=dict(os.environ, PATH=root + '/bin:' + os.environ['PATH']))
+        where = '%s %s: %s' % (shell, role, done.stdout.decode('utf-8', 'replace'))
+        self.assertEqual(done.stdout, b'', where)
+        after = self.read(root, 'props')
+        self.assertTrue(after.startswith(props), where)
+        set_now = after[len(props):].splitlines()
+        self.assertEqual(len(set_now), len(set(set_now)), where)
+        return done.returncode, self.read(root, 'calls').splitlines(), dict(line.split('=', 1) for line in set_now), \
+            self.read(root, 'kmsg'), where
+
+    # ---- data-prep
+
+    def test_prep_formats_a_blank_partition_with_room_for_the_footer(self):
+        for sectors in (P4_SECTORS, P4_SECTORS + 5, 2 * P4_SECTORS + 7):
+            # A footer of an earlier use is in the image: it is zeroed, and nothing else is written.
+            image = partition(footer=crypto_footer(), sectors=sectors)
+            root = self.phone(image)
+            blocks = (sectors * 512 - FOOTER) // 4096
+            for shell in SHELLS:
+                status, calls, props, kmsg, where = self.role(root, shell, 'data-prep', image)
+                self.assertEqual(status, 0, where)
+                self.assertEqual(calls, ['mke2fs -t ext4 -b 4096 -E nodiscard %s/p4.img %d' % (root, blocks),
+                                         'e2fsdroid -e -a /data %s/p4.img' % root], where)
+                self.assertEqual(self.read(root, 'p4.img', True), bytes(sectors * 512), where)
+                self.assertEqual(props, {}, where)
+                self.assertIn('%d blocks of 4 KiB (16 KiB left for a crypto footer)' % blocks, kmsg, where)
+                self.assertLessEqual(blocks * 4096 + FOOTER, sectors * 512)
+                self.assertGreater((blocks + 1) * 4096 + FOOTER, sectors * 512)
+
+    def test_prep_leaves_a_partition_that_is_not_blank(self):
+        full = P4_SECTORS // 8
+        for image in (partition(ext4_head(full)), partition(ext4_head(full - 4)),
+                      partition(noise('head', 4096), crypto_footer(), fill=True),
+                      partition(bytes(4095) + b'\x01'), partition(b'\x01')):
+            root = self.phone(image)
+            for shell in SHELLS:
+                status, calls, props, kmsg, where = self.role(root, shell, 'data-prep')
+                self.assertEqual((status, calls, props, kmsg), (0, [], {}, ''), where)
+                self.assertEqual(self.read(root, 'p4.img', True), image, where)
+
+    def test_prep_without_a_usable_size_formats_as_before(self):
+        image = partition(footer=crypto_footer())
+        for size in (None, '', 'x\n', '0\n', '64\n', '2140000000\n', '4294967296\n', '08192\n'):
+            root = self.phone(image, size=size)
+            for shell in SHELLS:
+                status, calls, _, kmsg, where = self.role(root, shell, 'data-prep', image)
+                self.assertEqual(status, 0, where)
+                self.assertEqual(calls, ['mke2fs -t ext4 -b 4096 -E nodiscard %s/p4.img' % root,
+                                         'e2fsdroid -e -a /data %s/p4.img' % root], where)
+                self.assertEqual(self.read(root, 'p4.img', True), image, where)
+                self.assertIn('no room for a crypto footer', kmsg, where)
+
+    def test_prep_failures(self):
+        root = self.phone(partition(), failing=('mke2fs',))
+        for shell in SHELLS:
+            status, calls, _, kmsg, where = self.role(root, shell, 'data-prep')
+            self.assertEqual(status, 1, where)
+            self.assertEqual(len(calls), 1, where)
+            self.assertIn('q20-data-prep: mke2fs failed\n', kmsg, where)
+        root = self.phone(None)
+        for shell in SHELLS:
+            status, calls, props, kmsg, where = self.role(root, shell, 'data-prep')
+            self.assertEqual((status, calls, props, kmsg), (0, [], {}, ''), where)
+
+    # ---- data-fstab
+
+    def fstab(self, image, want, size='image'):
+        root = self.phone(image, size=size)
+        for shell in SHELLS:
+            status, calls, props, kmsg, where = self.role(root, shell, 'data-fstab')
+            self.assertEqual(status, 0, where)
+            self.assertEqual(calls, [], where)
+            self.assertEqual(props, {'vendor.q20.data_fstab': want}, where)
+            self.assertIn('q20-data-fstab: %s (' % want, kmsg, where)
+            if image is not None:
+                self.assertEqual(self.read(root, 'p4.img', True), image, where)
+
+    def test_fstab_of_a_file_system_that_fills_the_partition(self):
+        """Every install made before data-prep left the room: the fstab without the flag, as before."""
+        full = P4_SECTORS // 8
+        for blocks in (full, full - 1, full - 3):
+            self.fstab(partition(ext4_head(blocks)), 'fstab.classic.plain')
+        self.fstab(partition(ext4_head(full * 4, log_block_size=0)), 'fstab.classic.plain')
+        self.fstab(partition(ext4_head(full * 4 - 15, log_block_size=0)), 'fstab.classic.plain')
+
+    def test_fstab_of_a_file_system_with_room(self):
+        full = P4_SECTORS // 8
+        for blocks in (full - 4, full - 5, 1):
+            self.fstab(partition(ext4_head(blocks)), 'fstab.classic')
+        self.fstab(partition(ext4_head(full * 4 - 16, log_block_size=0)), 'fstab.classic')
+        self.fstab(partition(ext4_head(full * 2 - 8, log_block_size=1)), 'fstab.classic')
+        # the 64bit feature: the high half of the count is read
+        self.fstab(partition(ext4_head(full - 4, incompat=0x2c2 | 0x80)), 'fstab.classic')
+        self.fstab(partition(ext4_head(full - 4, incompat=0x2c2 | 0x80, blocks_hi=1)), 'fstab.classic.plain')
+        # a partition whose size is not a multiple of 4 KiB
+        self.fstab(partition(ext4_head(full - 3), sectors=P4_SECTORS + 8), 'fstab.classic')
+        self.fstab(partition(ext4_head(full - 3), sectors=P4_SECTORS + 7), 'fstab.classic.plain')
+
+    def test_fstab_with_a_crypto_footer_or_a_blank_partition(self):
+        self.fstab(partition(noise('head', 4096), crypto_footer(), fill=True), 'fstab.classic')
+        self.fstab(partition(noise('head', 4096), crypto_footer(minor=0), fill=True), 'fstab.classic')
+        # the footer of an encryption that was asked for and has not run yet: the file system is still plain
+        self.fstab(partition(ext4_head(P4_SECTORS // 8 - 4), crypto_footer()), 'fstab.classic')
+        self.fstab(partition(), 'fstab.classic')
+        self.fstab(partition(footer=b'\x01'), 'fstab.classic')
+
+    def test_fstab_of_anything_else(self):
+        self.fstab(partition(noise('head', 4096), fill=True), 'fstab.classic.plain')
+        self.fstab(partition(noise('head', 4096), crypto_footer(magic=0xD0B5B1C5), fill=True), 'fstab.classic.plain')
+        self.fstab(partition(noise('head', 4096), crypto_footer(major=2), fill=True), 'fstab.classic.plain')
+        self.fstab(partition(noise('head', 4096), bytes(8) + crypto_footer(), fill=True), 'fstab.classic.plain')
+        head = bytearray(ext4_head(P4_SECTORS // 8 - 4))
+        for change in ((0x438, b'\x53\xee'), (0x418, b'\x03'), (0x404, struct.pack('<I', 0)),
+                       (0x404, struct.pack('<I', 0x80000000)), (0x404, struct.pack('<I', 0xffffffff))):
+            damaged = bytearray(head)
+            damaged[change[0]:change[0] + len(change[1])] = change[1]
+            self.fstab(partition(bytes(damaged)), 'fstab.classic.plain')
+        self.fstab(None, 'fstab.classic.plain')
+        # Without a usable size neither the footer nor the room can be told. (A blank partition still gets
+        # the flag: fs_mgr formats it.)
+        for size in (None, 'x\n', '2140000000\n'):
+            self.fstab(partition(ext4_head(P4_SECTORS // 8 - 4), crypto_footer()), 'fstab.classic.plain', size=size)
+            self.fstab(partition(), 'fstab.classic', size=size)
+
+    # ---- data-check
+
+    def check(self, image, mounts, props, want_status, want_props, mounted, size='image', failing=()):
+        root = self.phone(image, size=size, mounts=mounts, failing=failing)
+        tmpfs = 'mount -t tmpfs -o nosuid,nodev,noatime,mode=0771,uid=1000,gid=1000,size=640m tmpfs /data'
+        for shell in SHELLS:
+            status, calls, set_props, kmsg, where = self.role(root, shell, 'data-check', props=props)
+            self.assertEqual(status, want_status, where)
+            self.assertEqual(set_props, want_props, where)
+            self.assertEqual(calls, ([tmpfs] + ([] if 'mount' in failing else ['restorecon /data'])) if mounted else [], where)
+            self.assertIn('q20-data-check: ', kmsg, where)
+            if image is not None:
+                self.assertEqual(self.read(root, 'p4.img', True), image, where)
+        return kmsg
+
+    def test_check_card_mounted(self):
+        plain = partition(ext4_head(P4_SECTORS // 8))
+        for state in ('unsupported', 'unencrypted'):
+            self.check(plain, 'tmpfs /dev tmpfs rw 0 0\nP4 /data ext4 rw,nosuid,nodev,noatime 0 0\n',
+                       'ro.crypto.state=%s\n' % state, 0, {'vendor.q20.data_state': 'sd'}, False)
+        # A footer that is there while the plain file system mounts changes nothing.
+        self.check(partition(ext4_head(P4_SECTORS // 8 - 4), crypto_footer()), 'P4 /data ext4 rw,noatime 0 0\n',
+                   'ro.crypto.state=unencrypted\n', 0, {'vendor.q20.data_state': 'sd'}, False)
+
+    def test_check_decrypted_device_mounted(self):
+        encrypted = partition(noise('head', 4096), crypto_footer(), fill=True)
+        for name in ('dm-0', 'dm-12'):
+            kmsg = self.check(encrypted, 'tmpfs /data tmpfs rw 0 0\n/dev/block/%s /data ext4 rw,noatime 0 0\n' % name,
+                              'ro.crypto.state=encrypted\nvendor.q20.data_state=encrypted-pending\n', 0,
+                              {'vendor.q20.data_state': 'sd-encrypted'}, False)
+            self.assertIn('/data = /dev/block/%s ext4 rw (dm-crypt over ' % name, kmsg)
+
+    def test_check_never_covers_an_encrypted_partition(self):
+        encrypted = partition(noise('head', 4096), crypto_footer(), fill=True)
+        pending = {'vendor.q20.data_state': 'encrypted-pending'}
+        # the tmpfs of fs_mgr or vold is on /data while vold maps the device or waits for the password
+        self.check(encrypted, 'tmpfs /data tmpfs rw,nosuid,nodev,noexec,noatime,size=524288k 0 0\n',
+                   'ro.crypto.state=encrypted\nro.crypto.type=block\n', 0, pending, False)
+        # nothing on /data and no state: the boot that encrypts (fs_mgr unmounted /data for vold), or a mount
+        # error on a partition that has a footer
+        self.check(encrypted, '', '', 0, pending, False)
+        self.check(partition(ext4_head(P4_SECTORS // 8 - 4), crypto_footer()), '', '', 0, pending, False)
+        # The second run, which vold's request for post-fs-data starts, while the tmpfs is still there (the
+        # boot that encrypts): the value is not written again, so the init action is not woken again.
+        self.check(encrypted, 'tmpfs /data tmpfs rw,noexec 0 0\n',
+                   'ro.crypto.state=encrypted\nvendor.q20.data_state=encrypted-pending\n', 0, {}, False)
+        # mounted read-only, a dm device mounted read-only, another device on /data
+        for mounts in ('P4 /data ext4 ro,noatime 0 0\n', '/dev/block/dm-0 /data ext4 ro,noatime 0 0\n',
+                       '/dev/block/loop0 /data ext4 rw 0 0\n'):
+            self.check(encrypted, mounts, 'ro.crypto.state=unsupported\n', 0, pending, False)
+
+    def test_check_taken_for_encrypted_without_a_footer(self):
+        kmsg = self.check(partition(ext4_head(P4_SECTORS // 8 - 4)), 'tmpfs /data tmpfs rw,noexec 0 0\n',
+                          'ro.crypto.state=encrypted\nro.crypto.type=block\n', 1,
+                          {'vendor.q20.data_state': 'encrypted-no-footer'}, False)
+        self.assertIn('no fallback is possible in this boot', kmsg)
+
+    def test_check_falls_back_to_tmpfs_without_a_footer(self):
+        """The cases the fallback exists for, unchanged: no card mount, and no crypto footer on the partition."""
+        full = partition(ext4_head(P4_SECTORS // 8))
+        trigger = {'ro.crypto.state': 'unsupported', 'vendor.q20.data_state': 'ram-fallback-trigger'}
+        for image, size in ((full, 'image'), (partition(noise('head', 4096), fill=True), 'image'), (None, None),
+                            (partition(noise('head', 4096), crypto_footer(magic=1), fill=True), 'image'),
+                            (full, None)):
+            for mounts in ('', 'P4 /data ext4 ro,noatime 0 0\n', 'tmpfs /dev tmpfs rw 0 0\n'):
+                self.check(image, mounts, '', 0, trigger, True, size=size)
+                self.check(image, mounts, 'ro.crypto.state=unsupported\n', 0, {'vendor.q20.data_state': 'ram-fallback'},
+                           True, size=size)
+        self.check(full, '', '', 1, {}, True, failing=('mount',))
+
+
 def made_up(first, rest='11'):
     """A made-up address of six pairs (put together here, so that the file holds no address-shaped text)."""
     return ':'.join([first] + [rest] * 5)
@@ -1167,6 +1442,59 @@ class DeviceTree(unittest.TestCase):
             with open(os.path.join(ROOT, 'devices', 'classic', 'boot', name), encoding='utf-8') as source:
                 words = [word for word in json.load(source)['cmdline'].split() if word.startswith('q20_bt=')]
             self.assertEqual(words[-1:], ['q20_bt=on'], name)
+
+    def test_userdata_encryption_is_opt_in(self):
+        """fstab.classic offers encryption of /data and forces none; fstab.classic.plain is the same file without
+        the flag; init.classic.rc lets "q20-boot.sh data-fstab" choose between them and never falls back to tmpfs
+        on its own."""
+        def lines(name):
+            return [' '.join(line.split()) for line in self.text('rootdir', 'etc', name).splitlines()
+                    if line.strip() and not line.startswith('# ') and line != '#']
+        flagged, plain = lines('fstab.classic'), lines('fstab.classic.plain')
+        data = [line for line in flagged if ' /data ' in line]
+        self.assertEqual(data, [
+            '/dev/block/mmcblk0p4 /data ext4 noatime,nosuid,nodev,barrier=1,data=ordered,noauto_da_alloc,'
+            'errors=remount-ro latemount,wait,check,formattable,encryptable=footer',
+            '#/dev/block/mmcblk0p4 /data f2fs rw,nosuid,nodev,noatime,inline_xattr '
+            'latemount,wait,check,formattable,encryptable=footer'])
+        self.assertEqual([line.replace(',encryptable=footer', '') for line in flagged], plain)
+        for name in ('fstab.classic', 'fstab.classic.plain', 'fstab.classic.ram'):
+            for line in lines(name):
+                for word in ('forceencrypt', 'forcefdeorfbe', 'fileencryption', 'metadata_encryption', 'keydirectory'):
+                    self.assertNotIn(word, line, name)
+        self.assertNotIn('encrypt', ' '.join(plain + lines('fstab.classic.ram')))
+        device = self.text('device.mk')
+        for name in ('fstab.classic', 'fstab.classic.plain', 'fstab.classic.ram'):
+            self.assertIn('$(LOCAL_PATH)/rootdir/etc/%s:$(TARGET_COPY_OUT_VENDOR)/etc/%s \\\n' % (name, name), device)
+        # vold's defaults are kept: the kernel has neither Adiantum nor the sector-size option of dm-crypt.
+        for top, _, names in os.walk(DEVICE):
+            for name in names:
+                if name.endswith(('.mk', '.prop', '.rc')):
+                    text = self.text(os.path.relpath(os.path.join(top, name), DEVICE))
+                    for word in ('ro.crypto.fde_algorithm', 'ro.crypto.fde_sector_size', 'ro.vold.forceencryption'):
+                        self.assertNotIn(word, text, name)
+        helper = 'exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh '
+        blocks = rc_blocks(os.path.join(DEVICE, 'rootdir', 'etc', 'init.classic.rc'))
+        self.assertEqual(blocks['on late-fs && property:vendor.q20.data=sd'], [
+            helper + 'data-fstab',
+            'mount_all /vendor/etc/${vendor.q20.data_fstab:-fstab.classic.plain} --late',
+            helper + 'data-check'])
+        self.assertEqual(blocks['on late-fs && property:vendor.q20.data=sd && property:vendor.q20.mkfs=nodiscard'],
+                         [helper + 'data-prep'])
+        order = list(blocks)
+        self.assertLess(order.index('on late-fs && property:vendor.q20.data=sd && property:vendor.q20.mkfs=nodiscard'),
+                        order.index('on late-fs && property:vendor.q20.data=sd'))
+        self.assertEqual(blocks['on property:vold.decrypt=trigger_post_fs_data && '
+                                'property:vendor.q20.data_state=encrypted-pending'], [helper + 'data-check'])
+        # vold waits for this value once it has mounted a decrypted /data: the last command of the action.
+        action = re.search(r'\non post-fs-data\n((?:(?: .*)?\n)*)', self.text('rootdir', 'etc', 'init.classic.rc')).group(1)
+        commands = [line.strip() for line in action.splitlines() if line.strip() and not line.strip().startswith('#')]
+        self.assertEqual(commands[-1], 'setprop vold.post_fs_data_done 1')
+        self.assertEqual(commands[0], 'mkdir /data/vendor/wifi 0770 wifi wifi')
+        self.assertEqual(blocks['on property:vendor.q20.data_state=ram-fallback-trigger'], ['trigger nonencrypted'])
+        # The names the helper can set are the names of installed files.
+        script = self.text('rootdir', 'bin', 'q20-boot.sh')
+        self.assertEqual(sorted(set(re.findall(r'pick=(\S+)', script))), ['fstab.classic', 'fstab.classic.plain'])
 
     def test_sensor_features(self):
         device = self.text('device.mk')

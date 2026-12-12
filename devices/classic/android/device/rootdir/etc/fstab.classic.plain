@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): the fstab the late mount_all reads when userdata cannot be encrypted.
+# Installed as /vendor/etc/fstab.classic.plain. The lines of fstab.classic (see the notes at its
+# head) with no encryption flag on /data: what fstab.classic was before it got encryptable=footer.
+#
+# init.classic.rc hands this file to "mount_all --late" unless "q20-boot.sh data-fstab" found a
+# crypto footer on p4, room for one behind the file system, or a blank p4. With it, a /data that
+# mounts gives ro.crypto.state=unsupported (Settings offers no encryption, which vold would refuse
+# on a file system that fills the partition), and a /data that does not mount is a mount error,
+# which "q20-boot.sh data-check" answers with the tmpfs fallback.
+# First-stage init and vold do not read this file (they read /fstab.classic and
+# /vendor/etc/fstab.classic). Every line below must stay the same as in fstab.classic, the
+# encryption flag of /data apart (android/hosttest checks it).
+#
+#<src>                  <mnt_point>  <type>  <mnt_flags and options>                                                         <fs_mgr_flags>
+/dev/block/mmcblk0p2    /system      ext4    ro,barrier=1                                                                    wait,first_stage_mount
+/dev/block/mmcblk0p3    /vendor      ext4    ro,barrier=1                                                                    wait,first_stage_mount
+/dev/block/mmcblk0p4    /data        ext4    noatime,nosuid,nodev,barrier=1,data=ordered,noauto_da_alloc,errors=remount-ro   latemount,wait,check,formattable
+# For a switch to f2fs (after measuring random writes on SD). Kept together with the ext4 line
+# above, fs_mgr tries them in turn [flo].
+#/dev/block/mmcblk0p4   /data        f2fs    rw,nosuid,nodev,noatime,inline_xattr                                            latemount,wait,check,formattable
+
+# ZRAM. The size is provisional (512 MiB) until measured. Needs CONFIG_ZRAM and LZ4 in the kernel.
+/dev/block/zram0        none         swap    defaults                                                                        zramsize=536870912
+
+# USB OTG storage. To be opened once host mode is confirmed.
+#/devices/platform/msm_hsusb_host/usb*   auto   auto   defaults   voldmanaged=usb:auto

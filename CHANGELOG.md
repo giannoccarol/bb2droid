@@ -13,6 +13,24 @@ are in UTC.
 
 ### Added
 
+- Preparation for optional encryption of `/data` (#38), **checked on the computer only: nothing
+  has been encrypted on a phone**. Android's full-disk encryption (dm-crypt,
+  `aes-cbc-essiv:sha256`, key data in a footer at the end of the partition): `fstab.classic`
+  carries `encryptable=footer` (never `forceencrypt`), kernel patch 0144 turns on the ARM
+  assembler AES in both Android kernels, `q20-boot.sh data-prep` formats a blank user-data
+  partition 16 KiB short of its end, and `init.classic.rc` sets `vold.post_fs_data_done`, which
+  vold waits for. A new step, `q20-boot.sh data-fstab`, gives the late `mount_all` the flagged
+  fstab only when the partition holds a crypto footer, has room for one or is blank, and
+  `fstab.classic.plain` (the lines as they were) otherwise: with the flag Android takes a
+  `/data` that does not mount for an encrypted one, which would replace the RAM fallback.
+  `q20-boot.sh data-check` knows a `/data` on a `dm-*` device and never mounts the RAM fallback
+  over a partition with a crypto footer (`vendor.q20.data_state`: `sd-encrypted`,
+  `encrypted-pending`, `encrypted-no-footer`). `docs/data-encryption.md` has what the
+  encryption does and does not protect, a maintainer procedure for an existing installation
+  (back up, shrink the file system by 16 KiB by hand, start from Settings) and the open
+  questions. `check-android-config.py` lists what dm-crypt needs; host tests for the three
+  steps.
+
 - Kernel driver for the notification LED (patches 0142-0143, in both Android kernels; compiled, not
   run on a phone): the LED class devices `red`, `green` and `blue` on the PM8922 RGB outputs with
   the blink files `lights.msm8960` writes. Off by default: the boot word `q20_led=probe` only reads

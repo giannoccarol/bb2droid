@@ -20,7 +20,7 @@ To report a vulnerability, see [Reporting a vulnerability](#reporting-a-vulnerab
 | Image signing | `dev`: public AOSP test keys. `standard`: the builder's own keys, required by the build (no `standard` image has been built yet) |
 | SELinux | Permissive; neverallow checks ignored at build time |
 | Verified boot | None. Boot state reported as `orange` |
-| User data | Unencrypted ext4 on a removable card |
+| User data | Unencrypted ext4 on a removable card. Encryption is optional and has not been tried on a phone |
 | Key storage, lock-screen credential check | Software only, no hardware backing |
 | adb | Unauthenticated with the debug ramdisk of the `dev` flavour. The plain ramdisk, the default, keeps stock adb authorisation (not verified on a phone) |
 | USB root shell | Only a `dev` image opens it, with `development.json`. The test kernel opens one when no ramdisk is passed |
@@ -102,8 +102,14 @@ watchdog. `tools/release/assemble.py` refuses that, the USB shell switch, `logkm
 
 ### User data
 
-- `/data` is plain ext4 on partition 4 of the microSD card. The `fstab` has no encryption flag
-  and the 3.4 kernel has no file-based encryption. Whoever holds the card can read everything.
+- `/data` is plain ext4 on partition 4 of the microSD card. Whoever holds the card can read
+  everything. The 3.4 kernel has no file-based encryption.
+- Full-disk encryption is prepared as an option (`encryptable=footer` in the `fstab`, started
+  from Settings; never forced) and **has not been tried on a phone**. Without hardware-backed
+  keys it protects only a card that was taken out or a phone that is off, and only as far as a
+  password asked for at start-up is strong; with Android's default password the key material is
+  on the card. An installation made before the option existed keeps an `fstab` without the flag
+  until its file system is shrunk by hand. [data-encryption.md](data-encryption.md).
 - The card's first partition is writable from BB10 apps and from Android.
 - KeyMint and Gatekeeper are the AOSP software implementations. Keys and the lock-screen
   credential verifier are not protected by hardware.
@@ -339,7 +345,7 @@ made yet.**
 | 7 | The key-mapping app without the system user id | Documented weakness. Runs as system |
 | 8 | SELinux enforcing | Documented weakness. Permissive; no policy written |
 | 9 | A `user` build | Documented weakness. `userdebug` only |
-| 10 | A stated position on unencrypted user data: an encryption option, or a prominent warning | Unencrypted, documented here. Whether the installer must state it is open |
+| 10 | A stated position on unencrypted user data: an encryption option, or a prominent warning | Unencrypted by default, documented here. An encryption option is prepared and untested ([data-encryption.md](data-encryption.md)). Whether the installer must state it is open |
 | 11 | A finite watchdog deadline so that a hung Android returns to BB10 | Required. Tooling: `assemble.py` refuses `q20_wdt_max=0`. No value has been chosen; both boot configurations have `0` |
 | 12 | Root-only modes and input limits on the `/proc/q20_*` control files; debugfs not mounted | debugfs: a `standard` image does not mount it. The `/proc/q20_*` modes are a documented weakness |
 | 13 | Tool hashes pinned by the release, checked by the installer | Required. `release.json` lists every file of a release with its SHA-256, and the installer checks them |
