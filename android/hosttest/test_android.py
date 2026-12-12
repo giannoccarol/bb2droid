@@ -2112,6 +2112,11 @@ class HardwareTestApp(unittest.TestCase):
             run = source.read()
         self.assertIn('-v "$REPO/tools/hwtest-app":/bb2droid/tools/hwtest-app:ro\n', run)
         self.assertIn('-v "$REPO/tools/camera-test-app":/bb2droid/tools/camera-test-app:ro\n', run)
+        # Fork: the LineageOS 18.1 runner mounts both apps too, or install-device-tree.sh stops.
+        with open(os.path.join(ANDROID, 'lineage-18.1', 'run.sh'), encoding='utf-8') as source:
+            run18 = source.read()
+        self.assertIn('-v "$repo/tools/hwtest-app:/bb2droid/tools/hwtest-app:ro"', run18)
+        self.assertIn('-v "$repo/tools/camera-test-app:/bb2droid/tools/camera-test-app:ro"', run18)
 
     def test_in_every_image(self):
         """device.mk adds the module outside any condition."""

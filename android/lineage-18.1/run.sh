@@ -16,7 +16,7 @@
 #   BB2DROID_LOS18_CCACHE  ccache folder (default ~/.cache/ccache-bb2droid-los18)
 #   BB2DROID_ANDROID_IMAGE build image (default bb2droid-android-build, from android/build/Dockerfile)
 # Read-only mounts from this repository, as in android/build/run.sh: android/, devices/,
-# tools/hwtest-app/ and local/ under /bb2droid.
+# tools/hwtest-app/, tools/camera-test-app/ and local/ under /bb2droid.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -28,7 +28,8 @@ case $tree in *' '*) echo "the source tree path must not contain spaces: $tree" 
 mkdir -p "$tree/out" "$ccache"
 mounts=(-v "$tree:/lineage" -v "$tree/out:/lineage/out" -v "$ccache:/ccache"
         -v "$repo/android:/bb2droid/android:ro" -v "$repo/devices:/bb2droid/devices:ro"
-        -v "$repo/tools/hwtest-app:/bb2droid/tools/hwtest-app:ro")
+        -v "$repo/tools/hwtest-app:/bb2droid/tools/hwtest-app:ro"
+        -v "$repo/tools/camera-test-app:/bb2droid/tools/camera-test-app:ro")
 [ -d "$repo/local" ] && mounts+=(-v "$repo/local:/bb2droid/local:ro")
 tty=()
 [ -t 0 ] && tty=(-it)
