@@ -95,6 +95,38 @@ passing through a command line or a log that is kept. Until then the failure cou
 stops after `max_fails` starts ([#3](https://github.com/meowingwhitey/bb2droid/issues/3)). Android does not write
 `B2DNEXT.TXT`. None of this has run on a phone.
 
+## Verifying unattended start on a phone
+
+Automatic start (`auto=1`) is off after installation and has not been proven end to end
+([#4](https://github.com/meowingwhitey/bb2droid/issues/4)). The host test plays the sequence below against the fake
+phone tree (scenarios S53 and S53b); this is the same sequence on a phone. `C` stands for
+`sh /var/addons/bb2droid/data/boot-chooser.sh` in a BB10 root shell.
+
+Before: a real start from the app has succeeded with this installation (`armed=1`), Android holds the marker key
+("Card markers" above), and the phone has no device password: while BB10 reports itself locked the chooser waits for
+the unlock, which is a touch. If a phone without a password is reported locked after boot as well, the log says
+`locked (...): waiting`, and that is a result for the issue.
+
+1. `C set default android`, `C set auto 1`, `C reset`, then `C status`: `fails=0`, the card and the marker key are
+   reported present.
+2. Restart the phone and touch nothing. BB10 boots, the chooser counts down and Android starts. In Android, once the
+   launcher is up, `getprop vendor.q20.boot_ok` in a root shell says `written` (any other value names the reason; the
+   values are listed in `q20-boot.sh`), and the kernel log has one `q20-boot-ok:` line.
+3. Restart Android (this returns to BB10) and touch nothing; Android starts again. Do this until Android has started
+   three times in a row.
+4. Restart Android once more and hold Volume Down while BB10 comes up, until the toast says the start was skipped.
+   The phone stays on BB10.
+5. `C log 400`. Each of the three later boots has `previous attempt: android-ok (card marker, token verified)` and
+   `fails=0`, the three starts have `choice: android (how=timeout`, and the last boot has `the skip key is held down`.
+   `unconfirmed`, `quick-fail` or `card B2DOK.TXT rejected: <reason>` in place of `android-ok` means Android's marker
+   did not arrive or was not accepted.
+
+Attach the log to the issue. The chooser copies no serial number into it (of the reset information only the cause
+codes), but read it before attaching and replace anything that identifies the phone, as `CONTRIBUTING.md` describes.
+To stop a phone that starts Android at every boot: Volume Down during the countdown, then `C set auto 0`.
+
+The default in `settings.example` stays `auto=0` until this has passed on a phone.
+
 ## Turning off and removal
 
 - Off: `boot-chooser.sh disable` creates `state/disable`, reduces `data/trusted` to `boot-chooser.sh` alone and stops `serve`.

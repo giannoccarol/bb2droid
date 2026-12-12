@@ -13,6 +13,14 @@ are in UTC.
 
 ### Added
 
+- Unattended start (#4), **on the computer only**: the boot chooser's host test plays three
+  power-on starts in a row with nothing pressed, each confirmed by the marker Android's own
+  helper writes, then a power-on with Volume Down held that stays on BB10 (scenario S53), and
+  the same power-ons without an answer from Android, where the third only asks (S53b).
+  `bb10/boot-chooser/README.md` has the same sequence as a procedure for a phone, with what the
+  chooser's log must show. The shipped default stays `auto=0`: the run on a phone is still to
+  be done.
+
 - Android's side of the boot-success marker (#3), **checked on the computer only: it has not
   run on a phone**. Once Android has booted, `q20-boot.sh boot-ok-check` looks for the phone's
   marker key in `/data/vendor/q20-marker/marker.key` (root, `0600`; in no image) and checks

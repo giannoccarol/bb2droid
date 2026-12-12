@@ -218,6 +218,15 @@ android_boot_ok() { # key file -> $T/android/props (vendor.q20.boot_ok=<state>),
 	chmod 755 "$T/android/bin/setprop"
 	PATH="$T/android/bin:$PATH" mksh "$T/android/q20-boot.sh" boot-ok > "$T/android/out" 2>&1
 }
+next_power_on() { # name: the same phone at its next boot
+	# The reader of the card of the boot before is gone with that boot. The stand-in card is made again as setup makes it:
+	# a second or third read of the same file sometimes ended within the prefetch pause here ("SD card read stopped at
+	# once"), and with a new file it did not. Why was not looked into.
+	pkill -f "cat $T/sd0" 2>/dev/null
+	rm -f "$T/sd0"; truncate -s 4G "$T/sd0"
+	printf 'A02Q' | dd of="$T/sd0" bs=1 seek=440 conv=notrunc 2>/dev/null
+	: > "$S/calls"; : > "$T/mock/req"; echo "$1" > "$S/boottime"
+}
 armed_once_tested() { # armed=1 with the record of the loader self-tests, as after a first real start
 	echo "armed=1" >> "$R/settings"
 	echo "pass mmucycle1 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" > "$R/steps.log"
@@ -528,6 +537,58 @@ for SH in $SHELLS; do
 	android_boot_ok "$R/marker.key"
 	check "nothing to answer" "$T/android/props" "vendor.q20.boot_ok=no-attempt"
 	[ -z "$(ls "$T/sdmnt")" ] && ok "card empty" || bad "card holds $(ls "$T/sdmnt" | tr '\n' ' ')"
+	teardown
+
+	fi
+	if want S53; then
+	echo "== $SH S53: three power-on starts in a row with nothing pressed (auto=1, armed=1), each confirmed by Android's helper -> each goes by itself; then Volume Down held -> BB10"
+	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	armed_once_tested
+	b=1
+	while [ $b -le 3 ]; do
+		next_power_on "boot53-$b"
+		run_boot $SH
+		[ $b -gt 1 ] && check "start $b: the start before it is confirmed" "$T/out" "android-ok (card marker, token verified)"
+		check "start $b: Android after the countdown, nothing pressed" "$T/out" "choice: android (how=timeout"
+		check_not "start $b: automatic start not stopped" "$T/mock/req" "won't start on its own"
+		check "start $b: launch" "$S/calls" "LAUNCHED"
+		eqv "start $b: fails=1 until Android confirms" 1 "$(val "$R/fails")"
+		android_boot_ok "$R/marker.key"
+		check "start $b: Android's helper wrote the marker" "$T/android/props" "vendor.q20.boot_ok=written"
+		# Android runs for an hour, then the phone is restarted
+		echo $(($(cat "$S/epoch") + 3600)) > "$S/epoch"
+		b=$((b + 1))
+	done
+	{ echo "@status"; echo "bid_minus::b_down"; } > "$T/pps/buttons"
+	next_power_on boot53-4
+	run_boot $SH
+	check "fourth power-on: the third start is confirmed" "$T/out" "android-ok (card marker, token verified)"
+	eqv "fourth power-on: fails=0" 0 "$(val "$R/fails")"
+	check "fourth power-on: Volume Down held -> BB10" "$R/last" "skip key"
+	check_not "fourth power-on: chooser not shown" "$T/mock/req" "chooser_choice"
+	check_not "fourth power-on: no launch" "$S/calls" "LAUNCHED"
+	teardown
+	echo "== $SH S53b: the same power-ons without an answer from Android -> two starts, the third power-on only asks and stays on BB10"
+	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	armed_once_tested
+	b=1
+	while [ $b -le 3 ]; do
+		next_power_on "boot53b-$b"
+		run_boot $SH
+		if [ $b -le 2 ]; then
+			check "start $b: Android after the countdown" "$T/out" "choice: android (how=timeout"
+			check "start $b: launch" "$S/calls" "LAUNCHED"
+			eqv "start $b: fails=$b" $b "$(val "$R/fails")"
+		else
+			check "third power-on: the start before it is unconfirmed" "$T/out" "unconfirmed (3600 s after launch, no success marker)"
+			check "third power-on: automatic start stopped" "$T/mock/req" "the last 2 Android attempts were not confirmed"
+			check "third power-on: the question times out -> BB10" "$T/out" "choice: bbos (how=timeout"
+			check_not "third power-on: no launch" "$S/calls" "LAUNCHED"
+			eqv "third power-on: fails kept (2)" 2 "$(val "$R/fails")"
+		fi
+		echo $(($(cat "$S/epoch") + 3600)) > "$S/epoch"
+		b=$((b + 1))
+	done
 	teardown
 
 	fi
