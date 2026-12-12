@@ -108,8 +108,8 @@ is a GPIO output as BB10 left it; it writes only the pin's output value.
 
 Through the copy callback (`read`/`write` on the PCM device, not `mmap`) the card moves every
 frame a call asks for, from as many DSP buffers as that needs: playback since patch 0090,
-capture since patch 0138. A capture buffer goes back to the DSP only once all of its data was
-read; a partly read one is kept for the next call.
+capture since patches 0138 and 0139. A capture buffer goes back to the DSP only once all of its
+data was read; a partly read one is kept for the next call.
 
 ### WFI in the idle loop (test configuration, not run on a phone yet)
 
