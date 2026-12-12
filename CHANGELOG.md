@@ -273,5 +273,8 @@ are in UTC.
   threads, about 1500 rescheduling IPIs a second). From #71 by Lorenzo Giannoccaro.
 - `tools/host-run/serial-push.sh` checks the copy with `md5sum` where `md5` is missing (Linux),
   and stops when the computer gives no sum instead of comparing two empty ones.
+- `tools/host-run/handoff.sh` no longer hands over with the screen off, where the panel stays
+  dark (issue #7): after the dry run it asks for a key press, waits 20 s for the screen and stops
+  before anything is started if it stays off. `BB2DROID_PANEL_OFF=go` hands over anyway.
 
 [Unreleased]: https://github.com/meowingwhitey/bb2droid/commits/main
