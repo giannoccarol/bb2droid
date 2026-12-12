@@ -271,6 +271,7 @@ are in UTC.
   3.4 kernel's ION refused the buffers, so software decoders stopped at start (no ringtone,
   notification sound or media on Android 11; on 12L a wake-up loop of SoundPool's decoder
   threads, about 1500 rescheduling IPIs a second). From #71 by Lorenzo Giannoccaro.
-- `tools/host-run/serial-push.sh` checks the copy with `md5sum` where `md5` is missing (Linux).
+- `tools/host-run/serial-push.sh` checks the copy with `md5sum` where `md5` is missing (Linux),
+  and stops when the computer gives no sum instead of comparing two empty ones.
 
 [Unreleased]: https://github.com/meowingwhitey/bb2droid/commits/main
