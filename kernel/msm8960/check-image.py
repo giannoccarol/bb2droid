@@ -516,6 +516,13 @@ def check_config(cfg):
         # Patches 0054, 0055: vibrator, sensor bus, chip detection, holster switch
         extra.append(('Q20_VIB', 'y', '(patch 0054): board-q20-vib.c. Default q20_vib=off (no read, no write). '
                                       'The only PMIC write is 0x04A, with the values 0x00 and 0xC8-0xF0 (2.5-3.0 V)'))
+        # Patch 0186 (upstream 0142) in place of the fork's 0094, configurations of patch 0095: notification LED
+        extra.append(('Q20_LED', 'y', '(patch 0186): board-q20-led.c. Default q20_led=off (no read, no write); probe reads only. '
+                                      'on: the PMIC writes are 0x143 = 3..5, 0x13F up to the colour\'s value at full, 0x140 = 0x6A and changes of '
+                                      '0x13C bits 3:0, 0x13D bit 6, 0x14D bits 3:2, 0x12D bits 2:0, 0x130/0x144 bits 5:3 (q20l_wr refuses anything else). '
+                                      'Not run on a phone yet'))
+        extra.append(('LEDS_PM8XXX', 'n', 'the leds-pm8xxx of the tree needs pm8921-core. board-q20-led.c drives the RGB outputs itself'))
+        extra.append(('PM8XXX_PWM', 'n', 'the pm8xxx-pwm of the tree needs pm8921-core. board-q20-led.c writes the LPG banks 3-5 itself'))
         extra.append(('PM8XXX_VIBRATOR', 'n', 'the pm8xxx-vibrator of the tree needs pm8921-core. board-q20-vib.c writes 0x04A only'))
         extra.append(('Q20_SENSORS', 'y', '(patches 0055, 0056): board-q20-sensors.c, board-q20-sensor-chips.c. Default q20_sensors=off (no read, no write). '
                                           'With probe: registers the GSBI12 I2C bus, reads the chip identification registers (two writes to 0x69 PWR_MGM only with wake), reads TLMM 58. '
@@ -754,6 +761,9 @@ PRESENT_DRIVERS = ['q20_secondary_entry', 'q20_smp_boot', 'q20_smp_release', 'q2
                    # patches 0054, 0055: vibrator, sensor bus, chip detection, holster switch
                    'q20v_init', 'q20v_setup', 'q20v_enable', 'q20v_timer_fn', 'q20v_check_fn', 'q20v_emergency_stop',
                    'q20v_restart', 'q20v_power_off', 'q20v_panic_event', 'q20v_reboot_event', 'q20v_arb_cmd',
+                   # patch 0186: notification LED
+                   'q20l_init', 'q20l_setup', 'q20l_wr', 'q20l_rmw', 'q20l_dump', 'q20l_program', 'q20l_apply_fn', 'q20l_blink_fn',
+                   'q20l_reboot_event',
                    'q20s_init', 'q20s_setup', 'q20s_bus_up', 'q20s_probe', 'q20s_hall_init', 'q20s_hall_fn',
                    'q20s_pll8_enable', 'q20s_gsbi12_resources',
                    # patch 0056: sensor chip drivers (board-q20-sensor-chips.c), gyroscope detection
@@ -864,6 +874,9 @@ ABSENT_NO_DRIVERS = ['q20_secondary_entry', 'q20_smp_boot', 'q20_smp_release',
                 # patches 0054, 0055: vibrator, sensor bus, chip detection, holster switch
                 'q20v_init', 'q20v_setup', 'q20v_enable', 'q20v_timer_fn', 'q20v_check_fn', 'q20v_emergency_stop',
                 'q20v_restart', 'q20v_power_off', 'q20v_panic_event', 'q20v_reboot_event', 'q20v_arb_cmd',
+                # patch 0186: notification LED
+                'q20l_init', 'q20l_setup', 'q20l_wr', 'q20l_rmw', 'q20l_dump', 'q20l_program', 'q20l_apply_fn', 'q20l_blink_fn',
+                'q20l_reboot_event',
                 'q20s_init', 'q20s_setup', 'q20s_bus_up', 'q20s_probe', 'q20s_hall_init', 'q20s_hall_fn',
                 'q20s_pll8_enable', 'q20s_gsbi12_resources',
                 # patch 0056: sensor chip drivers (board-q20-sensor-chips.c), gyroscope detection
@@ -1571,6 +1584,9 @@ def check_callgraph(elf):
         # msm-pcm-q6.c (patch 0090): the playback copy that takes every frame and the pointer that counts what was played.
         row('OK' if 'q20_pcm_playback_copy' in elf.by_name else 'FAIL', 'playback copy of the speaker card',
             'q20_pcm_playback_copy present (every frame copied, buffer lengths kept, the pointer moved by what the DSP played)')
+        # msm-pcm-q6.c (patches 0114, 0184): the capture copy that fills every frame it is asked for.
+        row('OK' if 'q20_pcm_capture_copy' in elf.by_name else 'FAIL', 'capture copy of the speaker card',
+            'q20_pcm_capture_copy present (every frame filled, a DSP buffer given back only when read out, lengths kept within the buffer)')
         kick = [f for f, nm in start.items() if nm == 'q20_apr_kick']
         callers = sorted(start[f] for f, ts in edges.items() if any(x in ts for x in kick))
         row('OK' if callers and all(re.match(r'^(q20_apr_.*|apr_tal_write)$', c) for c in callers) else 'FAIL', 'IPC interrupt to the DSP',
@@ -1624,6 +1640,7 @@ def check_callgraph(elf):
         check_standby_calls(start, edges)
         check_modem_calls(start, edges)
     if ANDROID:
+        check_led_calls(start, edges)
         # u_serial.c (patch 0142): the hangup of ttyGS* discards what the host has not taken (flush_buffer), and
         # gs_chars_in_buffer() reports nothing while the tty is hung up, so a shell in tcsetattr(TCSADRAIN) cannot hold it up.
         row('OK' if 'gs_flush_buffer' in elf.by_name or 'gs_tty_ops' not in elf.by_name else 'FAIL', 'ttyGS hangup with output pending',
@@ -1910,6 +1927,10 @@ RAMTOP_OK = [
     (lambda v, ma: v == 0xBF800000, r'^a2xx_drawctxt_create$',
      '-1.0f. A floating-point constant put into the GPU command stream (adreno_a2xx.c lines 789, 1024). Not an address'),
     (lambda v, ma: v == 0xBF597FC7, r'^sha256_transform$', 'SHA-256 round constant K[23] (crypto/sha256_generic.c, built for CRYPTO_SHA256). Not an address'),
+    (lambda v, ma: v == 0xBFD2D26D, r'^AES_Te$',
+     '(patch 0187) a word of the AES encryption table of arch/arm/crypto/aes-armv4.S, built for CRYPTO_AES_ARM (data inside .text). Not an address'),
+    (lambda v, ma: v == 0xBF6D7AEB, r'^AES_Td$',
+     '(patch 0187) a word of the AES decryption table of arch/arm/crypto/aes-armv4.S, built for CRYPTO_AES_ARM (data inside .text). Not an address'),
     (lambda v, ma: v == 0xBFFB9E9C, r'^acdb_ioctl$',
      'patch 0074, qdsp6v2/audio_acdb.c: a negated audio ioctl number, the addend for the range comparison of its switch. Not an address'),
 ]
@@ -2726,9 +2747,9 @@ DRIVER_ROOTS_BATT = r'|q20b_.*|q20t_.*|q20g_.*|q20p_.*|q20a_.*|q20c_.*'
 # Patches 0054, 0055: board-q20-vib.c and board-q20-sensors.c. timed_output, hrtimer, work, notifiers, the
 # arm_pm_restart and pm_power_off wrappers, proc and the clock operations are called through function pointers. Made roots by name.
 DRIVER_ROOTS_VIB_SENSORS = r'|q20v_.*|q20s_.*'
-# Fork, patch 0094: board-q20-led.c. LED class callbacks, work items, sysfs and the reboot notifier
-# are called through function pointers. Made roots by name so that item 7 sees any sensitive call below them (it has none).
-DRIVER_ROOTS_LED = r'|q20led_.*'
+# Patch 0186: board-q20-led.c. The LED class callback, the sysfs files, the two works and the reboot notifier are called through
+# function pointers. Made roots by name.
+DRIVER_ROOTS_LED = r'|q20l_.*'
 # Patch 0057: board-q20-bt.c (rfkill set_block, clock operations, proc) and msm_serial_hs_lite (probe, the tty
 # operations and runtime PM are called through function pointers). Made roots by name to see the clock, GPIO and ioremap calls and the register accesses below them.
 DRIVER_ROOTS_BT = r'|q20bt_.*|msm_hsl_.*|msm_serial_hsl_.*'
@@ -3485,6 +3506,35 @@ def apply_modem_notes():
         if key in CALL_OK_ANDROID:
             raise SystemExit('MODEM_CALL_OK: entry exists already %r' % (key,))
         CALL_OK_ANDROID[key] = why
+
+
+LED_FORBIDDEN_CALLS = ('i2c_transfer', 'set_l2_indirect_reg', '__arm_ioremap', 'regulator_enable', 'regulator_disable',
+                       'regulator_set_voltage', 'msm_rpm_set', 'msm_rpm_set_noirq', 'gpio_tlmm_config', 'clk_enable', 'clk_set_rate')
+
+
+def check_led_calls(start, edges):
+    """Android profiles, item 7 part: the PMIC accesses of the notification LED (board-q20-led.c, patch 0186)."""
+    def callers_of(name):
+        # gcc's .part/.isra/.constprop copies count as the function
+        fs = [f for f, nm in start.items() if nm.split('.')[0] == name]
+        return sorted(set(start[f].split('.')[0] for f, ts in edges.items() if any(x in ts for x in fs)))
+
+    if not any(nm.split('.')[0] == 'q20l_init' for nm in start.values()):
+        row('FAIL', 'PMIC writes of board-q20-led.c', 'q20l_init is not in this image')
+        return
+    w = [c for c in callers_of('msm_ssbi_write') if c.startswith('q20l_')]
+    k = [c for c in callers_of('q20l_wr') if c != 'q20l_wr']
+    k_ok = ('q20l_rmw', 'q20l_select', 'q20l_gate', 'q20l_setup_bank', 'q20l_set_value')
+    r = [c for c in callers_of('msm_ssbi_read') if c.startswith('q20l_')]
+    row('OK' if w == ['q20l_wr'] and k and all(c in k_ok for c in k) and r == ['q20l_rd'] else 'FAIL', 'PMIC writes of board-q20-led.c',
+        'msm_ssbi_write is called by %s (must be q20l_wr alone: 0x143 = 3..5, 0x13F up to the value at full of the bank selected, 0x140 = 0x6A, '
+        'changes of 0x13C bits 3:0, 0x13D bit 6, 0x14D bits 3:2, 0x12D bits 2:0, 0x130/0x144 bits 5:3, refused otherwise); q20l_wr by %s '
+        '(the read-change-write, the bank select, the bank set-up and the PWM value); msm_ssbi_read by %s (must be q20l_rd alone)'
+        % (', '.join(w) or 'nothing', ', '.join(k) or 'nothing', ', '.join(r) or 'nothing'))
+    bad = sorted('%s <- %s' % (name, c) for name in LED_FORBIDDEN_CALLS for c in callers_of(name) if c.startswith('q20l_'))
+    row('OK' if not bad else 'FAIL', 'other hardware calls of board-q20-led.c',
+        'none (no I2C, ioremap, L2 accessor, regulator, RPM, TLMM or clock call: SSBI through q20l_rd and q20l_wr only)' if not bad
+        else ', '.join(bad))
 
 
 def check_modem_calls(start, edges):

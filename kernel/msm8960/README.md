@@ -134,6 +134,11 @@ goes off by itself, `echo off` at once. Its pin is not known yet, so it is a par
 through the codec since boot (the digital path ran with the amplifier off) and unless the pin
 is a GPIO output as BB10 left it; it writes only the pin's output value.
 
+Through the copy callback (`read`/`write` on the PCM device, not `mmap`) the card moves every
+frame a call asks for, from as many DSP buffers as that needs: playback since patch 0108,
+capture since patches 0114 and 0184. A capture buffer goes back to the DSP only once all of its
+data was read; a partly read one is kept for the next call.
+
 ### Charge control (both Android configurations)
 
 `CONFIG_Q20_BATT` (`arch/arm/mach-msm/board-q20-batt.c`) reads the battery gauge and the
@@ -187,21 +192,69 @@ line in the kernel log. Nothing is saved in power: the CPU spins. `make-atags.py
 `q20_suspend=test` for a kernel without the option. [`docs/hardware/suspend.md`](../../docs/hardware/suspend.md)
 has the analysis and the phone test.
 
-### Notification LED (both Android configurations)
+### Notification LED (both Android configurations, not run on a phone yet)
 
-`CONFIG_Q20_LED` (`arch/arm/mach-msm/board-q20-led.c`, fork, patches 0094 and 0095) drives the
-RGB notification LED through the PM8922's RGB driver. The register addresses and bits are
-taken from `leds-pm8xxx.c` and are **not yet confirmed on a phone**, so the file does nothing
-unless the command line asks for it, and the boot configurations do not:
+The red, green and blue LED above the screen hang off the RGB outputs of the PM8922, each fed by
+one bank of the PMIC's light pulse generator (LPG). `CONFIG_Q20_LED`
+(`arch/arm/mach-msm/board-q20-led.c`, patch 0186 from upstream in place of the
+fork's driver of patch 0094, built by both Android configurations since patch 0095) is off unless the command line says so:
 
 | `q20_led=` | What happens |
 |---|---|
 | `off` (default) | nothing is read or written |
-| `probe` | read only: the PMIC model, `0x12D`, `0x12E` and the LPG registers (`0x130`-`0x147`, only the bank BB10 left selected) are logged as `q20: led:` lines; `/sys/devices/platform/q20-led/regs` (root) reads them again |
-| `on[,cntl1\|,cntl2]` | `probe`, then LED class devices `red`, `green` and `blue` and the `lock`, `grpfreq`, `grppwm` and `blink` attributes `lights.msm8960` writes. The only PMIC writes are bits 2:0 of `0x12D` and `0x12E` (`cntl1` or `cntl2`: only that one); colours are on or off, blinking is done in software |
+| `probe` | read only: the PMIC model, 0x12D, 0x12E, 0x130, 0x143, 0x144, 0x14D and 0x13C-0x142 of whichever bank is selected, logged at boot (lines starting `q20: led: probe:`) and again on every read of `/sys/devices/platform/q20-led/regs` (root). No LED devices |
+| `on` | the same lines, then the LED class devices `red`, `green` and `blue` (0-255), the names `lights.msm8960` writes to, and that HAL's group files on their parent device (`/sys/class/leds/red/device/` = `/sys/devices/platform/q20-led/`): `lock`, `blink`, `grpfreq` (the blink period in 50 ms) and `grppwm` (the lit part of the period, 0-255). Refused unless the PMIC is a PM8922 and 0x12D has only bits 2:0. Gate bits found set at the handoff are cleared; nothing else is written until a light is asked for |
 
-[docs/hardware/notification-led.md](../../docs/hardware/notification-led.md) has the evidence,
-the read-only probe for BB10 and the test steps on the phone.
+Where the register use comes from:
+
+| Fact | Source |
+|---|---|
+| LPG bank 5 is red, 4 green, 3 blue; 0x12D gates the outputs with bit 2 red, bit 1 green, bit 0 blue | BB10's LED driver for this board, its PM8922 branch run on a computer against a made-up SSBI bus |
+| Setting a bank up: 0x143 = bank, 0x13C bits 3:0 cleared, 0x14D bits 3:2 set, 0x13D bit 6 set, 0x140 = `6A`, 0x13F = 0, the bank's bit of 0x130 and 0x144 set. A light: 0x13F = the PWM value, 0x13C bits 3:2, the gate bit | the same run |
+| The PWM value of a colour at full: red `DC`, green `50`, blue `B4` | BB10's LED configuration for this board |
+| 0x13C-0x142 are the LPG controls of the bank 0x143 selects, 0x130/0x144 the bank enables, 0x12D/0x12E `RGB_CNTL1/2` | `pm8xxx-pwm.c` and `leds-pm8xxx.c` of the base tree, which drive the same PMIC family |
+| 0x12D = `00` and 0x12E = `06` under BB10 with the LED dark | read on a phone |
+| A read of 0x13C-0x140 and 0x14D shows the selected bank; 0x12E needs no write (only read here); the order of the writes inside a step; Android's 0-255 scales linearly onto 0 to the value at full | inference, not confirmed |
+
+Every PMIC write goes through one function that lets through only: 0x143 = 3, 4 or 5; 0x13F up to
+the value at full of the bank selected; 0x140 = `6A`; changes of 0x13C bits 3:0, 0x13D bit 6, 0x14D
+bits 3:2, 0x12D bits 2:0 and 0x130/0x144 bits 5:3. No regulator, charger or boot area; LPG banks
+0-2 and the keyboard light's block (0x270-0x27F) are not touched. Blinking is done by the gate bits
+on a timer, all lit colours together. The lights go off at reboot, halt and power off; at a panic
+or a hang a lit LED stays lit. `/sys/devices/platform/q20-led/state` shows what was asked for, what
+was written and the counters without touching the bus.
+
+To try it on a phone, with a test kernel and a `dev` image (root shell), one step at a time:
+
+1. Boot with `q20_led=probe` added to the command line of a copy of
+   `devices/classic/boot/development.json` (`BB2DROID_BUNDLE_CONFIG` names the copy when the boot
+   bundle is made; a new kernel or command line reaches the phone as a new boot bundle, installed
+   from BB10). Expect three
+   lines `q20: led: probe:` in the kernel log: the PMIC model `0x0a`; 0x12D `0x00` when BB10 left
+   the LED dark (a bit of 2:0 set if it was lit) and 0x12E (`0x06` when read under BB10); the bank
+   enables, the bank select and 0x14D; seven bytes for 0x13C-0x142; then `nothing written, no LED
+   devices`. A model other than `0x0a`, a read failure or 0x12D with a bit above bit 2 means stop:
+   `on` would refuse too. Keep the lines; they are the first reading of these registers under
+   Linux.
+2. Boot with `q20_led=on`. Expect the same lines and `q20: led: /sys/class/leds/red, green, blue
+   on LPG banks 5, 4, 3 ...`. The LED must stay dark.
+3. `echo 255 > /sys/class/leds/red/brightness`: the log shows `q20: led: red: bank 5 as found ...`
+   once, and the LED should light red. `cat /sys/devices/platform/q20-led/state` must show
+   `errors=0 refused=0`, `value=220` for red and `gates=4`. `echo 0` switches it off. Repeat with
+   `green` (`value=80`, `gates=2`) and `blue` (`value=180`, `gates=1`). A colour that lights the
+   wrong LED, or none, is the finding: note it with the `state` and `regs` output.
+4. Blink: `echo 255 > /sys/class/leds/green/brightness`, then in `/sys/devices/platform/q20-led`
+   `echo 40 > grpfreq; echo 64 > grppwm; echo 1 > blink` gives 0.5 s lit every 2 s; `echo 0 >
+   blink` makes it steady again.
+5. Restart into BB10 with a colour lit: the LED must go dark at the restart, and BB10's own LED
+   must still work afterwards.
+
+Android does not reach the blink files yet: `init.classic.rc` gives the lights HAL
+`/sys/class/leds/<colour>/blink`, which neither this driver nor `lights.msm8960` uses; the HAL
+writes `/sys/class/leds/red/device/{lock,grpfreq,grppwm,blink}`, which are still root's.
+
+[docs/hardware/notification-led.md](../../docs/hardware/notification-led.md) has the earlier
+evidence and the read-only probe for BB10.
 
 ### Camera and flash state (test configuration, not run on a phone yet)
 

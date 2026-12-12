@@ -13,7 +13,15 @@ this page has been tried on a phone yet.
 |---|---|
 | Before this work | No kernel driver. The device trees already ship `lights.msm8960` and set `config_intrusiveNotificationLed`, and `init.classic.rc` already handed `/sys/class/leds/{red,green,blue}/brightness` to the system user, but nothing created those nodes |
 | This branch | A kernel driver behind `q20_led=` (off by default), a read-only probe for BB10, the Android permissions and labels for the driver's nodes |
+| Since patch 0186 | Upstream's driver in place of this branch's: LPG banks 5, 4 and 3 with the gates in `0x12D`, taken from BB10's own LED driver run on a computer, with levels and blinking by the gates. `q20_led=` takes `off`, `probe` or `on` |
 | Missing | Confirmation on the phone of which registers drive the LED; brightness levels and hardware blinking (both need the LPG channel of each colour); a battery or charging light (the lights HAL has none) |
+
+Patch 0186 replaced the driver this page describes (patch 0094) with upstream's
+`board-q20-led.c` (meowingwhitey/bb2droid, patch 0142 of the branch next/1213). Its register use,
+its write filter and the steps to try it on a phone are in
+[kernel/msm8960/README.md](../../kernel/msm8960/README.md), section "Notification LED". What
+follows about `on,cntl1`, `on,cntl2`, the `path` attribute and the manual path of `0x12D`/`0x12E`
+is the earlier driver's and no longer exists; the evidence and the BB10 probe still hold.
 
 ## Which hardware drives it
 
@@ -73,7 +81,7 @@ to rule it out.
 
 | Part | Where |
 |---|---|
-| Kernel driver, `q20_led=off\|probe\|on[,cntl1\|,cntl2]` | patch 0094 (`arch/arm/mach-msm/board-q20-led.c`), `CONFIG_Q20_LED` in both Android configurations: patch 0095 |
+| Kernel driver, `q20_led=off\|probe\|on[,cntl1\|,cntl2]` | patch 0094 (`arch/arm/mach-msm/board-q20-led.c`), `CONFIG_Q20_LED` in both Android configurations: patch 0095. Replaced by upstream's driver in patch 0186 (`q20_led=off\|probe\|on`) |
 | Switch known to `make-atags.py`, option recommended by `check-android-config.py`, the file's functions made call-graph roots in `check-image.py` | `kernel/msm8960/` |
 | Read-only BB10 probe and its host test | [tools/led-probe](../../tools/led-probe/README.md) |
 | `init.classic.rc`: the four blink attributes to the system user; SELinux label `sysfs_leds` for `/sys/devices/platform/q20-led`; `config_deviceLightCapabilities` 9 | both device trees (`devices/classic/android-11/device`, `devices/classic/android/device`) |
