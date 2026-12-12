@@ -34,3 +34,6 @@ THIRD-PARTY-NOTICES.md email 4
 # AOSP's RIL headers (copied unchanged, THIRD-PARTY-NOTICES.md A8): two example mail addresses of a
 # CDMA SMS comment (TIA/EIA-637A), not a person's.
 devices/classic/android/device/modem/ril/hosttest/include/telephony/ril_cdma_sms.h email 2
+# The address of the author of a snprintf implementation, inside the notice file of opencore-amr
+# (kept whole, THIRD-PARTY-NOTICES.md A9).
+tools/ims-probe/third_party/opencore-amr/opencore/NOTICE email 1
