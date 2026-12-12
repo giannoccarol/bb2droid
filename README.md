@@ -182,6 +182,8 @@ Everything the fork's results stand on was written upstream, in
 | USB serial fix, torch without the chip timer, charging, CMA fix | Upstream's 0105-0107, 0109, 0110 and 0114 (here 0142-0147; 0145 without the standby option), with their checks in `check-image.py`, `check-android-config.py` and `make-atags.py` | `kernel/msm8960/patches/` (0142-0147) |
 | Standby, camera capture, modem, call voice (2026-12-11, not tried on this fork's phone) | Upstream's 0108, the standby half of 0109, 0111-0113 and 0115-0134 (here 0154-0178, test kernel only): standby while blanked, the V4L2 capture driver, the modem's QMUX channels and BAM-DMUX data path with SMS, call and IMS messages behind an allow-list, the voice of calls through the audio DSP; with upstream's rules in the three check scripts. The fork's 0179 keeps the voice gate out of its release kernel | `kernel/msm8960/patches/` (0154-0179) |
 | QMI RIL, call audio, camera HAL3 (2026-12-11, not tried on this fork's phone) | Upstream's RIL (here `libril-q20`), its CAF audio HAL patches and voice paths, and its camera HAL3 (here `camera.q20v4l2`, with upstream's YUV buffers in gralloc), all for `dev` images and the test kernel | `devices/classic/android-11/device/ril/`, `audio/`, `camera/v4l2/` |
+| Fixes, LED driver, AES (2026-12-12, not tried on this fork's phone) | Upstream's 0135, 0137, 0139, 0141 (here 0182-0185): fixes on top of the fork's own patches 0092, 0114 and 0115 that upstream took from the fork's pull requests, and bounded CMA allocations for the capture. Upstream's notification LED driver from its branch `next/1213` (0142, here 0186, in place of the fork's 0094) and ARM assembler AES (0144, here 0187) | `kernel/msm8960/patches/` (0182-0187) |
+| Camera test app, IMS calls, SELinux tools (2026-12-12, not tried on this fork's phone) | Upstream's Q20 Camera Test (in `dev` images with the camera HAL3), `ims-call` and `imsd` with the AMR codecs, `tools/selinux/denials.sh`; its device SELinux policy and optional `/data` encryption stay in the 12L tree copy | `tools/camera-test-app`, `tools/ims-probe`, `tools/selinux`, `devices/classic/android/device` |
 | Camera finder, IMS probe, modem data tools, wakeup measurement | Upstream's `tools/camera-probe`, `tools/ims-probe`, the data call of `tools/modem-sim`, `tools/perf/phone/wakeups.sh`, and the serial watcher that reopens a stalled port | `tools/` |
 | Modem SIM and QMI status tools | Upstream's `tools/modem-sim` (ce4a40c, with the fork's host-build fix 792b838): BB10's SIM and network status with identifiers masked, a read-only list of the modem's QMUX channels after the handoff, and a client that asks six fixed status questions, only when approved | `tools/modem-sim` |
 | WebView on the GPU | Upstream's `patch-webview.py` and provider overlay (2a59e11), with the four changed instructions found again in Chromium 156 | `devices/classic/android-11/device/webview/` |
@@ -361,7 +363,10 @@ bb2droid stands on the work of many others. Thank you to:
   timer fix, charging the way BB10 does, the USB serial and CMA fixes and the WebView change,
   the analysis of BB10's radio stack with the modem SIM and QMI status tools, and since
   2026-12-11 the modem driver, the QMI RIL, the voice of calls, the IMS probe, standby while
-  blanked, the camera capture driver, the camera HAL3 and the camera finder
+  blanked, the camera capture driver, the camera HAL3 and the camera finder; and since
+  2026-12-12 the fixes on the fork's own pull requests, the notification LED driver from BB10's
+  own, the camera test app, IMS calls with the AMR codecs, the SELinux device policy and the
+  `/data` encryption option of the 12L tree
   ([What comes from upstream](#what-comes-from-upstream)).
 
 **Foundations**
@@ -374,6 +379,9 @@ bb2droid stands on the work of many others. Thank you to:
   MSM8960 platform, PMIC, display, kgsl and bcmdhd drivers the Classic board support builds on.
 - **followmsi** – the Nexus 7 (flo) trees for LineageOS 18.1 and 19.1, the reference for many
   settings of the Android 11 device tree, and the `sys.use_fifo_ui` choice of the performance work.
+- **PacketVideo, VisualOn and Martin Storsjo** – the AMR and AMR-WB codecs of
+  [opencore-amr and vo-amrwbenc](https://sourceforge.net/projects/opencore-amr/), which upstream's IMS call tools carry
+  (THIRD-PARTY-NOTICES.md A9).
 
 **Authors of carried patches**
 

@@ -11,6 +11,47 @@ are in UTC.
 
 ## [Unreleased]
 
+Upstream's work of 2026-12-11 and 12-12 (meowingwhitey/bb2droid, its `main` up to 3c89f06 and its branch `next/1213`
+up to 23ad43d, by meowingwhitey), taken into `main` on 2026-12-12 and adapted where the fork differs. Part of it is
+upstream's fixes on this fork's own pull requests #68-#70 and #72-#74. The kernels were built and checked on the
+computer; none of it has run on this fork's phone.
+
+### Added
+
+- Kernel, both Android configurations: upstream's notification LED driver (patch 0186, upstream 0142 of `next/1213`)
+  in place of the fork's of patch 0094: LPG banks 5, 4 and 3 with the gates in PMIC 0x12D, taken from BB10's own
+  driver, levels and blinking. Still off unless the command line has `q20_led=probe` or `q20_led=on`; no boot
+  configuration has it. ARM assembler AES for dm-crypt (patch 0187, upstream 0144).
+- Q20 Camera Test (`tools/camera-test-app`, upstream aa98ee8): preview of each camera with a rotation override, JPEG
+  stills and what the camera service reports. Built into `dev` images with the camera HAL3 (`Q20_CAMERA_HAL=camera`),
+  with a minimum SDK of 30 here.
+- Tools: `ims-call` (one voice call over IMS) and `imsd` (stays registered, places and takes calls) with the AMR and
+  AMR-WB codecs of opencore-amr and vo-amrwbenc (THIRD-PARTY-NOTICES.md A9), more `ims-reg` options, both IP families
+  in `qmi-query data`, and `tools/selinux/denials.sh`, the denial list of a running phone.
+- The Android 12L tree the fork keeps: upstream's device SELinux policy and its optional, untried encryption of
+  `/data`. The Android 11 images do not have either: their `q20-boot.sh` has more steps for the policy to cover, and
+  their `data-grow` step fills the partition the encryption footer needs.
+
+### Changed
+
+- Camera HAL3 (`dev` images with the test kernel): both cameras report sensor orientation 0, so previews are upright
+  (upstream measured 90 and 270 turning them).
+- Boot chooser: the button, the key and the cancel file are read between the export tries at the TrustZone pet
+  (upstream cfbfbff). `handoff.sh` says at its start that the screen must stay on and reports an unreadable display
+  register as such (upstream 625ccb9). `serial-push.sh` stops when the computer gives no MD5 sum (upstream f9b3cea).
+  `tools/perf` reads the chooser's export-at-the-pet log line.
+- Android 11: the lights HAL's seven LED files are given to the system user through `/sys/class/leds/red/device`, and
+  only the LED class devices and the four blink files get the label `sysfs_leds` (upstream 69d1467).
+
+### Fixed
+
+- Kernel, release and test configurations: the capture copy keeps a read within the room of the DSP buffer (patch
+  0184, upstream 0139, a fix on patch 0114): a length the DSP reported past the buffer made the copy read beyond it
+  into user space. The FunctionFS closed callback takes the mutex of the device it was bound to (0183, upstream 0137,
+  on 0092). A touch lights the keyboard from boot, not only after the first five minutes, and the touch thread takes
+  no keypad lock (0185, upstream 0141, on 0115). `free_one_page()` reads the pageblock type again under the zone lock
+  (0182, upstream 0135, whose bounded CMA allocations for the camera capture are in the test configuration only).
+
 ## [0.2.1-testkeys] - 2026-12-11
 
 The Quick Settings and the notifications in the look of Mora 10 Launcher, the default home, and a shade lighter than the
