@@ -69,9 +69,9 @@ Read [Risks](#risks) first. Step 1 wipes the phone.
    take the zip and its `.sha256` file, check it and unpack it:
 
    ```sh
-   sha256sum -c bb2droid-classic-0.2.1-testkeys-standard-test-keys.zip.sha256
-   unzip bb2droid-classic-0.2.1-testkeys-standard-test-keys.zip
-   cd bb2droid-0.2.1-testkeys-standard-test-keys
+   sha256sum -c bb2droid-classic-0.2.2-testkeys-standard-test-keys.zip.sha256
+   unzip bb2droid-classic-0.2.2-testkeys-standard-test-keys.zip
+   cd bb2droid-0.2.2-testkeys-standard-test-keys
    ```
 4. **Look at the phone, then install.** Keep the phone connected, unlocked and with its screen on:
    BB10 installs the Boot Chooser app last, and installs no app while it is locked.
@@ -137,7 +137,7 @@ is this repository.
 | Growing the user data | working | fork | `install --storage emmc --userdata-gib N` with a larger N: from 6 to 8 GiB on the phone on 2026-12-11, files kept. BB10 did not answer for about 3.5 minutes while it made the file bigger and the installer's connection ended; the next run, with `--break-lock`, did the rest. Android grew its file system at the next start, after the `resize2fs -f` fix of that day |
 | `standard` flavour (the release, signed with the AOSP test keys) | working | upstream, fork | Installed on the phone on 2026-12-11 over a `dev` installation, keeping the user data, and started by the boot chooser: the launcher, the GPU driver brought by the installer, the markers, and the screen time-out left as set. The tester found nothing that did not work, the speaker and the torch among what was asked. Not tried: a first installation with an empty user data (the setup wizard), and the software rendering of an installation without the GPU driver |
 | Display, backlight | working | upstream, fork | Upstream's display driver. The screen must be on at the handoff ([#7](https://github.com/meowingwhitey/bb2droid/issues/7)); the boot chooser lights it itself. Density 280 since 2026-12-09 (240 was too small) |
-| GPU (Adreno 225) | working | upstream | 60 Hz. Needs the proprietary driver, which you fetch yourself |
+| GPU (Adreno 225) | working | upstream | 60 Hz. Needs the proprietary driver, which you fetch yourself. Once in three starts of the 0.2.2 candidate the GPU did not start and the kernel panicked back to BB10; since kernel patch 0188 that is no longer a panic, and why the GPU did not start is not known |
 | Touch screen, keyboard, trackpad, keys | working | upstream, fork | Upstream's input drivers; every hardware key tried by hand. The end key goes to the home screen as on BB10 (fork, 2026-12-09) |
 | Keyboard light | working | upstream, fork | Upstream's driver lights it with a key. A touch on the screen lighting it too (fork, kernel 0115) is not yet tried on a phone |
 | Speaker | working | upstream, fork | Upstream's audio kernel work (fork 0099-0113) and CAF HAL configuration, with the fork's capture fix (0114) and Codec2 buffers from shared memory (without them nothing decoded was heard). Run on the phone with the test kernel and `dev` images (2026-12-08 and since; tried again by hand on 2026-12-10 with release-final2). Since 2026-12-10 the release kernel builds the same sound code (0148), the release boot configurations carry its words and the `standard` flavour carries the HAL; that kernel and flavour ran on the phone on 2026-12-11 ([#40](https://github.com/meowingwhitey/bb2droid/issues/40)) |
@@ -160,7 +160,7 @@ is this repository.
 | Camera | not working | upstream, fork | No picture yet on this fork's phone. Upstream's probe (kernel 0121-0122, `q20_cam=on`) read the sensors on the test phone: rear OmniVision OV8835 with a DRV201 lens driver, front Aptina MT9D015 (BB10's "A2030"). Upstream's capture driver (test kernel 0156-0158, 0166, `q20_cam=v4l2`) and camera HAL3 (`Q20_CAMERA_HAL=camera`, `dev` only) came in on 2026-12-11, not tried here ([docs/hardware/camera.md](docs/hardware/camera.md), [#43](https://github.com/meowingwhitey/bb2droid/issues/43)). LineageOS's Snap is the camera app since 2026-12-09 and opens; it shows in the app list a minute after boot, once it has found a camera |
 | Calls, SMS, mobile data | not yet tried | upstream | Upstream's modem driver (test kernel 0160-0168, 0173-0178, `q20_modem=data`) and QMI RIL (`libril-q20`, `dev` images with `Q20_WITH_TELEPHONY=true`) came in on 2026-12-11. On upstream's phone mobile data, SMS and calls with audio worked that day; on this fork's phone nothing of it has run, and the release kernel and the `standard` flavour have none of it ([docs/hardware/telephony.md](docs/hardware/telephony.md), [#42](https://github.com/meowingwhitey/bb2droid/issues/42)) |
 | GPS | not working | | Needs the modem's IPC router, which nobody has written ([#42](https://github.com/meowingwhitey/bb2droid/issues/42)) |
-| Notification LED | not working | | The fork's driver (0094-0095) is off unless `q20_led=on` and not yet tried ([#26](https://github.com/meowingwhitey/bb2droid/issues/26)) |
+| Notification LED | not working | | Upstream's driver (patch 0186, in place of the fork's 0094) is off unless `q20_led=on` and not yet tried ([#26](https://github.com/meowingwhitey/bb2droid/issues/26)) |
 | NFC, FM radio, video out | untested | | No support written |
 | SELinux enforcing | not working | | Permissive ([#35](https://github.com/meowingwhitey/bb2droid/issues/35)) |
 | Encryption of user data | not working | | `/data` is plain ext4 in its image file ([#38](https://github.com/meowingwhitey/bb2droid/issues/38)) |
@@ -182,7 +182,7 @@ Everything the fork's results stand on was written upstream, in
 | USB serial fix, torch without the chip timer, charging, CMA fix | Upstream's 0105-0107, 0109, 0110 and 0114 (here 0142-0147; 0145 without the standby option), with their checks in `check-image.py`, `check-android-config.py` and `make-atags.py` | `kernel/msm8960/patches/` (0142-0147) |
 | Standby, camera capture, modem, call voice (2026-12-11, not tried on this fork's phone) | Upstream's 0108, the standby half of 0109, 0111-0113 and 0115-0134 (here 0154-0178, test kernel only): standby while blanked, the V4L2 capture driver, the modem's QMUX channels and BAM-DMUX data path with SMS, call and IMS messages behind an allow-list, the voice of calls through the audio DSP; with upstream's rules in the three check scripts. The fork's 0179 keeps the voice gate out of its release kernel | `kernel/msm8960/patches/` (0154-0179) |
 | QMI RIL, call audio, camera HAL3 (2026-12-11, not tried on this fork's phone) | Upstream's RIL (here `libril-q20`), its CAF audio HAL patches and voice paths, and its camera HAL3 (here `camera.q20v4l2`, with upstream's YUV buffers in gralloc), all for `dev` images and the test kernel | `devices/classic/android-11/device/ril/`, `audio/`, `camera/v4l2/` |
-| Fixes, LED driver, AES (2026-12-12, not tried on this fork's phone) | Upstream's 0135, 0137, 0139, 0141 (here 0182-0185): fixes on top of the fork's own patches 0092, 0114 and 0115 that upstream took from the fork's pull requests, and bounded CMA allocations for the capture. Upstream's notification LED driver from its branch `next/1213` (0142, here 0186, in place of the fork's 0094) and ARM assembler AES (0144, here 0187) | `kernel/msm8960/patches/` (0182-0187) |
+| Fixes, LED driver, AES (2026-12-12, in the release kernel since 0.2.2; the LED is off) | Upstream's 0135, 0137, 0139, 0141 (here 0182-0185): fixes on top of the fork's own patches 0092, 0114 and 0115 that upstream took from the fork's pull requests, and bounded CMA allocations for the capture. Upstream's notification LED driver from its branch `next/1213` (0142, here 0186, in place of the fork's 0094) and ARM assembler AES (0144, here 0187) | `kernel/msm8960/patches/` (0182-0187) |
 | Camera test app, IMS calls, SELinux tools (2026-12-12, not tried on this fork's phone) | Upstream's Q20 Camera Test (in `dev` images with the camera HAL3), `ims-call` and `imsd` with the AMR codecs, `tools/selinux/denials.sh`; its device SELinux policy and optional `/data` encryption stay in the 12L tree copy | `tools/camera-test-app`, `tools/ims-probe`, `tools/selinux`, `devices/classic/android/device` |
 | Camera finder, IMS probe, modem data tools, wakeup measurement | Upstream's `tools/camera-probe`, `tools/ims-probe`, the data call of `tools/modem-sim`, `tools/perf/phone/wakeups.sh`, and the serial watcher that reopens a stalled port | `tools/` |
 | Modem SIM and QMI status tools | Upstream's `tools/modem-sim` (ce4a40c, with the fork's host-build fix 792b838): BB10's SIM and network status with identifiers masked, a read-only list of the modem's QMUX channels after the handoff, and a client that asks six fixed status questions, only when approved | `tools/modem-sim` |
@@ -269,7 +269,7 @@ Read this before you do anything to a phone.
   charging unattended while it runs Android.
 - **Security is weak, on both sides.** A phone rooted with AutoRoot lets any BB10 app become
   root, and it stays that way. The Android image is a `userdebug` build, SELinux is permissive,
-  and user data is not encrypted. `dev` images are signed with the public AOSP test keys, and so are the releases so far, `0.1.0-testkeys`, `0.2.0-testkeys` and `0.2.1-testkeys`: anyone can sign an app or an update that it takes as its own. The
+  and user data is not encrypted. `dev` images are signed with the public AOSP test keys, and so are the releases so far, `0.1.0-testkeys`, `0.2.0-testkeys`, `0.2.1-testkeys` and `0.2.2-testkeys`: anyone can sign an app or an update that it takes as its own. The
   development boot configuration opens a root shell on the USB port without authentication. See
   [docs/security.md](docs/security.md).
 - **Not reversible by this project:** rooting. Returning to an unrooted phone means reflashing
@@ -293,11 +293,12 @@ Read this before you do anything to a phone.
 
 ## Project state
 
-Latest release: `0.2.1-testkeys` (2026-12-11), the `standard` flavour for the internal storage, signed with the public AOSP
-test keys, as one zip with the installer inside ([releases](https://github.com/giannoccarol/bb2droid/releases)). It draws the
-Quick Settings and the notifications in the look of the home screen; `0.2.0-testkeys` before it moved the eMMC's and the
-Wi-Fi's data by DMA, and the first release, `0.1.0-testkeys`, came out the same day. Each ran on one phone,
-installed over a development installation whose user data was kept. What was tried and what was not is in the status
+Latest release: `0.2.2-testkeys` (2026-12-13), the `standard` flavour for the internal storage, signed with the public AOSP
+test keys, as one zip with the installer inside ([releases](https://github.com/giannoccarol/bb2droid/releases)). It brings
+upstream's kernel fixes and LED driver, a fix for a GPU start that ended in a kernel panic, and a boot chooser that waits
+longer for the map of the internal storage. `0.2.1-testkeys` before it drew the Quick Settings in the look of the home
+screen, `0.2.0-testkeys` moved the eMMC's and the Wi-Fi's data by DMA, and the first release, `0.1.0-testkeys`, came out on
+2026-12-11. Each ran on one phone, installed over the installation before it with the user data kept. What was tried and what was not is in the status
 table above and in the release notes; [docs/android11-emmc-test.md](docs/android11-emmc-test.md) has the earlier runs.
 
 ## Repository layout

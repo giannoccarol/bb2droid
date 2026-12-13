@@ -11,10 +11,20 @@ are in UTC.
 
 ## [Unreleased]
 
+## [0.2.2-testkeys] - 2026-12-13
+
+The kernel fixes upstream made on this fork's own patches, upstream's notification LED driver, a fix for a GPU start
+that ended in a kernel panic, and a boot chooser that no longer refuses Android when BB10 is slow right after its start.
+Like 0.2.1, the `standard` flavour for the internal storage, signed with the public AOSP test keys; the kernel, the
+BB10-side tools and the system and vendor images are new. It ran on one phone, installed over 0.2.1 with the user data
+kept ([README.md](README.md), Status).
+
 Upstream's work of 2026-12-11 and 12-12 (meowingwhitey/bb2droid, its `main` up to 3c89f06 and its branch `next/1213`
-up to 23ad43d, by meowingwhitey), taken into `main` on 2026-12-12 and adapted where the fork differs. Part of it is
-upstream's fixes on this fork's own pull requests #68-#70 and #72-#74. The kernels were built and checked on the
-computer; none of it has run on this fork's phone.
+up to 23ad43d, by meowingwhitey) was taken into `main` on 2026-12-12 and adapted where the fork differs. Part of it is
+upstream's fixes on this fork's own pull requests #68-#70 and #72-#74. Of that work, this release runs the kernel
+fixes, the LED driver (off unless the command line has `q20_led=`, which the release's does not) and the ARM AES; the
+camera HAL3 with its test app and the IMS tools are for `dev` images and the test kernel, and did not run on this
+fork's phone.
 
 ### Added
 
@@ -651,7 +661,8 @@ included. It ran on one phone ([README.md](README.md), Status).
   configuration fragment recorded a wrong tree state.
 - `bb10/loader/make-boot-bundle.sh` printed the command line cut short.
 
-[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.2.1-testkeys...main
+[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.2.2-testkeys...main
+[0.2.2-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.2.2-testkeys
 [0.2.1-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.2.1-testkeys
 [0.2.0-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.2.0-testkeys
 [0.1.0-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.1.0-testkeys
