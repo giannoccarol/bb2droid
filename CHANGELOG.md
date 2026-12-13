@@ -262,8 +262,9 @@ are in UTC.
 
 ### Changed
 
-- SELinux device policy, as preparation for enforcing mode. The phone still boots permissive and
-  **the policy has not run on a phone**
+- SELinux device policy, as preparation for enforcing mode. The phone still boots permissive.
+  One phone has booted with the policy and was switched to enforcing at run time for a few
+  minutes; **the rules written after that trial (the last item below) have not run on a phone**
   ([#35](https://github.com/meowingwhitey/bb2droid/issues/35),
   [#34](https://github.com/meowingwhitey/bb2droid/issues/34)).
   - The nodes the HAL services use get labels (battery, backlight, sensors, card statistics, GPU
@@ -287,6 +288,15 @@ are in UTC.
     `docs/security.md` ("Moving to enforcing") has the steps from permissive to enforcing and
     the way back from each. The neverallow checks stay off: the legacy qcom policy the build
     includes fails them by itself.
+  - After the first boot and a run-time enforcing trial on a phone: the Wi-Fi HAL may read the
+    per-phone calibration file, which gets a type of its own (`q20_wifi_nvram_file`; under
+    enforcement Wi-Fi did not come up). In a `dev` image, services may write to the serial port
+    a shell command hands them (`input`, `am`, `svc` and `cmd` failed there). The serial shell
+    service is now `vendor.q20-acm-shell`: init accepts the trigger that starts a stopped shell
+    again only for a service with a vendor name. `ro.bluetooth.library_name` gets a type zygote
+    may read. Labels for the data partition's size file, the input devices' name files (the
+    key helper no longer reads plain `sysfs` files), `/proc/last_kmsg` and the mass-storage
+    gadget's file.
 
 - The BB10-side programs are linked with the project's own start-up code
   (`bb10/common/start.S`, `start-libc.c`) instead of start-up objects of the BlackBerry SDK.

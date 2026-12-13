@@ -15,17 +15,26 @@ allow hal_sensors_default sysfs:dir r_dir_perms;
 allow hal_sensors_default q20_sysfs_sensors:dir r_dir_perms;
 allow hal_sensors_default q20_sysfs_sensors:file rw_file_perms;
 allow hal_sensors_default q20_sysfs_sensors:lnk_file read;
+# Audit log (first boot with this policy): reads "name" of the other input devices, plain sysfs. It looks at
+# the name of every input device to find its own (sensors.c discover()).
+allow hal_sensors_default q20_sysfs_input_name:file r_file_perms;
 # The magnetometer calibration in /data/vendor/sensors (from the sources, magcal.c; not in the audit log).
 allow hal_sensors_default q20_sensors_data_file:dir create_dir_perms;
 allow hal_sensors_default q20_sensors_data_file:file create_file_perms;
 
 # --- Wi-Fi HAL ----------------------------------------------------------------------------------------------
-# bcmdhd reads its firmware and calibration file as the process that brings wlan0 up. The files are in
-# /mnt/vendor/q20-firmware (q20_firmware_file) or, with a per-phone address, /data/vendor/wifi (already
-# allowed). From the sources; not in the audit log. A read the driver started from a kernel thread would have
-# the kernel's domain, which AOSP keeps out of /mnt/vendor (neverallow in public/domain.te): not allowed here.
+# bcmdhd reads its firmware and calibration file as the process that brings wlan0 up (dhd_open: the files
+# named by firmware_path and nvram_path). The firmware is in /mnt/vendor/q20-firmware (q20_firmware_file); the
+# calibration file is there too or, with a per-phone address, /data/vendor/wifi/q20-nvram_net.txt
+# (q20_wifi_nvram_file, written by "wifi-mac").
+# Seen on a phone (2026-12-13, enforcing at run time): Wi-Fi did not come up, "hal_wifi_default
+# wifi_vendor_data_file dir search" refused and nothing refused for the firmware before it. So both reads have
+# the HAL's domain, not the kernel's (which AOSP keeps out of /mnt/vendor: neverallow in public/domain.te),
+# and /data/vendor/wifi was not "already allowed" as this file said before.
 r_dir_file(hal_wifi_default, q20_firmware_file)
 allow hal_wifi_default mnt_vendor_file:dir search;
+allow hal_wifi_default wifi_vendor_data_file:dir search;
+allow hal_wifi_default q20_wifi_nvram_file:file r_file_perms;
 
 # --- ueventd: firmware_directories /mnt/vendor/q20-firmware/ (ueventd.classic.rc) ----------------------------
 # ueventd hands a file of that folder to the kernel when a driver asks for it (the GPU microcode
@@ -49,8 +58,16 @@ get_prop(audioserver, vendor_default_prop)
 # Audit log: system_server reads ro.bootimage.build.* (build_bootimage_prop): a read of build values, allowed
 # so that the result stays what it is under the permissive policy.
 get_prop(system_server, build_bootimage_prop)
-# Audit log: zygote reads a bluetooth_prop property. Not allowed here: AOSP forbids it by name (neverallow in
-# private/zygote.te). Under an enforcing policy the read fails and the caller gets its default value.
+# Audit log: zygote reads a bluetooth_prop property. No rule: AOSP forbids it by name (neverallow in
+# private/zygote.te). The property is ro.bluetooth.library_name, which gets a readable type in
+# property_contexts instead.
+# Seen on a phone (2026-12-13, enforcing at run time, Settings open): "system_app shell_data_file dir search".
+# Not the test's own doing (its output file in /data/local/tmp reaches a service as an open descriptor, which
+# searches no directory). The Adreno libraries look for debugging files below /data/local/tmp
+# (adreno_config.txt and others: the strings of libgsl.so and libGLESv2_adreno.so), in every process that
+# draws with the GPU; AOSP lets platform_app, priv_app and untrusted apps search that directory, system_app
+# not. Refused, the driver finds no such file, which is the normal case. Not logged.
+dontaudit system_app shell_data_file:dir search;
 # Audit log: vold writes read_ahead_kb of the FUSE backing device (/sys/devices/virtual/bdi/<n>:<n>), which
 # the legacy qcom policy labels sysfs_mmc_host.
 allow vold sysfs_mmc_host:file w_file_perms;

@@ -84,7 +84,11 @@ on property:sys.usb.config=mtp,adb && property:sys.usb.configfs=0
 # In this mode adbd does not start and no other USB configuration such as MTP works. For testing only.
 # Security weakening (only when switched on from the command line in a dev image; userdebug only):
 # an unauthenticated root shell is open on USB.
-service q20-acm-shell /system/bin/sh
+# The name starts with "vendor.": init lets an rc file of the vendor image use only its own services' state
+# (init.svc.vendor.*) as a property trigger, see (2) below. With the name q20-acm-shell that trigger was a read
+# of a property type private to the platform policy (audit log of a phone, 2026-12-13: "vendor_init
+# init_service_status_private_prop file read"), which an enforcing init answers by dropping the action.
+service vendor.q20-acm-shell /system/bin/sh
     console ttyGS0
     disabled
     user root
@@ -105,7 +109,7 @@ on init && property:ro.boot.q20.usb=acm && property:ro.vendor.q20.flavour=dev
     write /sys/class/android_usb/android0/functions acm
     write /sys/class/android_usb/android0/enable 1
     wait /dev/ttyGS0 5
-    start q20-acm-shell
+    start vendor.q20-acm-shell
 
 # A service gets init's environment as it is when the service starts. At "on init" it lacks what
 # init exports later: BOOTCLASSPATH, DEX2OATBOOTCLASSPATH and SYSTEMSERVERCLASSPATH come from
@@ -114,7 +118,7 @@ on init && property:ro.boot.q20.usb=acm && property:ro.vendor.q20.flavour=dev
 # post-fs-data, so the shell started again here has init's full environment, as any later service
 # does. A shell opened before this point ends here once; the terminal gets a fresh one.
 on zygote-start && property:ro.boot.q20.usb=acm && property:ro.vendor.q20.flavour=dev
-    restart q20-acm-shell
+    restart vendor.q20-acm-shell
 
 # The two actions below exist because, in this mode, the screen turned off and the shell froze
 # around the time a key was pressed.
@@ -128,6 +132,6 @@ on property:sys.usb.config=* && property:sys.usb.configfs=2
 
 # (2) When the shell ends (a USB re-enumeration hangs the tty up and sh exits), init starts it again
 #     (the default for a service that is not oneshot, at 5-second intervals). A shell stopped with
-#     "stop q20-acm-shell" is not covered by that, so it is started again here.
-on property:init.svc.q20-acm-shell=stopped && property:ro.boot.q20.usb=acm && property:ro.vendor.q20.flavour=dev
-    start q20-acm-shell
+#     "stop vendor.q20-acm-shell" is not covered by that, so it is started again here.
+on property:init.svc.vendor.q20-acm-shell=stopped && property:ro.boot.q20.usb=acm && property:ro.vendor.q20.flavour=dev
+    start vendor.q20-acm-shell

@@ -38,11 +38,24 @@
 /sys/devices/i2c-12/12-[0-9a-f]+/input/input[0-9]+(/.*)?    u:object_r:q20_sysfs_sensors:s0
 /data/vendor/sensors(/.*)?                                  u:object_r:q20_sensors_data_file:s0
 
+# The name of every input device, which the sensors HAL and the key helper read to find their own (audit log:
+# hal_sensors_default and q20_keys read "name", plain sysfs). Relabelled by ueventd like the lines above. For
+# the sensors' own name files the longer expression above is the one that applies; both readers may read both
+# types.
+/sys/devices/.*/input/input[0-9]+/name                      u:object_r:q20_sysfs_input_name:s0
+
 # The card (SDCC3). Audit log: storaged reads .../mmc1/mmc1:<address>/block/mmcblk0/stat. The address is the
 # card's own, so it is matched, not written out. The legacy qcom policy labels the same file for other kernels'
 # paths only.
 /sys/devices/platform/msm_sdcc\.3/mmc_host/mmc[0-9]/mmc[0-9]:[0-9a-f]+/block/mmcblk0/stat   u:object_r:sysfs_disk_stat:s0
 /sys/devices/platform/msm_sdcc\.3/mmc_host/mmc[0-9]/mmc[0-9]:[0-9a-f]+/cid                  u:object_r:q20_sysfs_card_id:s0
+# Audit log: q20_data reads "size" (cat /sys/class/block/mmcblk0p4/size in q20-boot.sh).
+/sys/devices/platform/msm_sdcc\.3/mmc_host/mmc[0-9]/mmc[0-9]:[0-9a-f]+/block/mmcblk0/mmcblk0p4/size   u:object_r:q20_sysfs_data_size:s0
+
+# The per-phone copy of the Wi-Fi calibration file and the name it has while "wifi-mac" writes it. The legacy
+# qcom policy labels the rest of /data/vendor/wifi wifi_vendor_data_file. A new file gets the type by the
+# type_transition in q20_boot.te; this line is for init's restorecon of /data (a copy made by an older image).
+/data/vendor/wifi/q20-nvram_net\.txt(\.tmp)?                u:object_r:q20_wifi_nvram_file:s0
 
 # Still to be added (each needs its type defined first):
 #   Audio /dev/snd/…, /dev/msm_acdb                          → audio_device

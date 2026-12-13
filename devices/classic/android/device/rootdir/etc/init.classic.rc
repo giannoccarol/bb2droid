@@ -562,7 +562,7 @@ on post-fs-data && property:vendor.q20.data=sd && property:vendor.q20.wdtguard=1
 
 # ACM gadget watcher (only with usb=acm, dev flavour only). When the gadget configuration stops being acm or is
 # disabled, it is restored ("q20-boot.sh acm-guard", at most five times).
-# The shell process itself is restarted by init (q20-acm-shell is not oneshot).
+# The shell process itself is restarted by init (vendor.q20-acm-shell is not oneshot).
 # Dev flavour only; su domain (sepolicy/dev).
 service q20-acm-guard /system/bin/sh /vendor/bin/q20-boot.sh acm-guard
     disabled

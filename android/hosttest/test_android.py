@@ -514,7 +514,7 @@ class Implementation(unittest.TestCase):
 
     def test_dev_only_services(self):
         blocks = dict(rc_blocks(self.rc), **rc_blocks(self.usb_rc))
-        starts = {'q20-acm-shell': 0, 'q20-acm-guard': 0, 'q20-logkmsg': 0, 'q20-gltest': 0}
+        starts = {'vendor.q20-acm-shell': 0, 'q20-acm-guard': 0, 'q20-logkmsg': 0, 'q20-gltest': 0}
         for trigger, commands in blocks.items():
             if not trigger.startswith('on '):
                 continue
@@ -525,6 +525,61 @@ class Implementation(unittest.TestCase):
             if any(command.startswith('mount debugfs') for command in commands):
                 self.assertIn('property:ro.vendor.q20.flavour=dev', trigger)
         self.assertTrue(all(starts.values()), starts)
+
+    def test_service_state_triggers_use_vendor_names(self):
+        # init accepts "property:init.svc.<service>" in an rc file of the vendor image without asking the policy
+        # only for a service named vendor.* (system/core/init/action_parser.cpp, IsActionableProperty). Any other
+        # name is a read of a platform-private property type by vendor_init: logged while permissive, and the
+        # action is dropped when the phone enforces.
+        blocks = dict(rc_blocks(self.rc), **rc_blocks(self.usb_rc))
+        names = [name for trigger in blocks for name in re.findall(r'property:(init\.svc\.[^= ]+)=', trigger)]
+        self.assertEqual(names, ['init.svc.vendor.q20-acm-shell'])
+        self.assertIn('service vendor.q20-acm-shell /system/bin/sh', blocks)
+        self.assertFalse([trigger for trigger in blocks if trigger.startswith('service q20-acm-shell')])
+
+    def test_policy_labels_from_the_first_phone_run(self):
+        # The nodes whose denials the first boot with the device policy showed, and the label each gets.
+        policy = os.path.join(DEVICE, 'sepolicy', 'vendor')
+        expressions, genfs = [], {}
+        with open(os.path.join(policy, 'file_contexts'), encoding='utf-8') as source:
+            for line in source:
+                fields = line.split()
+                if len(fields) == 2 and fields[0].startswith('/'):
+                    expressions.append((re.compile(fields[0]), fields[1].split(':')[2]))
+        with open(os.path.join(policy, 'genfs_contexts'), encoding='utf-8') as source:
+            for line in source:
+                fields = line.split()
+                if fields[:1] == ['genfscon']:
+                    genfs[(fields[1], fields[2])] = fields[3].split(':')[2]
+
+        def types(path):
+            return {name for expression, name in expressions if expression.fullmatch(path)}
+        card = '/sys/devices/platform/msm_sdcc.3/mmc_host/mmc1/mmc1:0001'
+        self.assertEqual(types(card + '/block/mmcblk0/mmcblk0p4/size'), {'q20_sysfs_data_size'})
+        self.assertEqual(types(card + '/block/mmcblk0/mmcblk0p3/size'), set())
+        self.assertEqual(types(card + '/block/mmcblk0/size'), set())
+        for path in ('/sys/devices/virtual/input/input3/name', '/sys/devices/platform/q20-keypad/input/input0/name'):
+            self.assertEqual(types(path), {'q20_sysfs_input_name'}, path)
+        self.assertEqual(types('/sys/devices/i2c-12/12-001d/input/input6/name'),
+                         {'q20_sysfs_input_name', 'q20_sysfs_sensors'})
+        self.assertEqual(types('/sys/devices/virtual/input/input3/uevent'), set())
+        for name in ('q20-nvram_net.txt', 'q20-nvram_net.txt.tmp'):
+            self.assertEqual(types('/data/vendor/wifi/' + name), {'q20_wifi_nvram_file'}, name)
+        self.assertEqual(types('/data/vendor/wifi/wpa/wpa_supplicant.conf'), set())
+        self.assertEqual(genfs[('proc', '/last_kmsg')], 'q20_proc_last_kmsg')
+        for gadget in ('/devices/platform/msm_otg/msm_hsusb/gadget', '/devices/platform/msm_hsusb/gadget'):
+            self.assertEqual(genfs[('sysfs', gadget + '/lun')], 'sysfs_android_usb', gadget)
+        # The copy "wifi-mac" writes is the file the policy names, and the helper makes it with that type.
+        with open(os.path.join(DEVICE, 'rootdir', 'bin', 'q20-boot.sh'), encoding='utf-8') as source:
+            script = source.read()
+        self.assertIn('dir=/data/vendor/wifi\n\tdst=$dir/q20-nvram_net.txt\n', script)
+        self.assertIn('> "$dst.tmp"', script)
+        self.assertIn('cat /sys/class/block/mmcblk0p4/size', script)
+        with open(os.path.join(policy, 'q20_boot.te'), encoding='utf-8') as source:
+            self.assertIn('type_transition q20_firmware wifi_vendor_data_file:file q20_wifi_nvram_file;', source.read())
+        with open(os.path.join(policy, 'property_contexts'), encoding='utf-8') as source:
+            self.assertIn(['ro.bluetooth.library_name', 'u:object_r:exported_default_prop:s0', 'exact', 'string'],
+                          [line.split() for line in source])
 
     def test_notification_led_nodes(self):
         # What lights.msm8960 (hardware/qcom-caf/msm8960/display/liblight/lights.c) opens for the RGB LED,

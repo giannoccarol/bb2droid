@@ -57,8 +57,16 @@ the release kernel is read from the source and checked by host tests only.
   SELinux labels mentioned below restrict nothing.
 - A device policy exists (`devices/classic/android/device/sepolicy/`). It is written from the
   denial log of one phone (permissive, five hours after boot, the first minutes of the log
-  already gone) and from the sources, and it builds. **It has not run on a phone**, neither
-  permissive nor enforcing.
+  already gone) and from the sources. **One phone has booted with it, permissive**
+  (2026-12-13), and was switched to enforcing at run time for a few minutes (`setenforce 1`
+  in the serial root shell, step 3 below): the system services stayed up, Settings opened,
+  the screen went off and on, the sensors were listed. Wi-Fi did not come up, and commands
+  typed into the serial shell could not reach `system_server`. **The rules written after
+  that trial have not run on a phone**: the Wi-Fi HAL reading the per-phone calibration file
+  (new type `q20_wifi_nvram_file`), services writing to the serial port (`dev` only), labels
+  for the partition size file, the input devices' name files, `/proc/last_kmsg` and the
+  mass-storage gadget's file, a readable type for `ro.bluetooth.library_name`, and the new
+  name of the serial shell service. No phone has booted enforcing.
   - Labels for the nodes the HAL services use (battery, backlight, notification LED, sensors,
     card statistics, GPU clock, Wi-Fi driver parameters, memory tunables) in place of access to
     all of `sysfs` and `proc`.
@@ -82,7 +90,7 @@ the release kernel is read from the source and checked by host tests only.
     the fallback works only while `q20_data` is permissive.
 - The `dev` flavour's helpers stay in `su` (the serial root shell, its gadget watcher, the
   logcat copy, the GL test). `su` is a permissive domain of `userdebug` builds: a process in it
-  is not restricted and can switch enforcement off. Their two extra rules are in
+  is not restricted and can switch enforcement off. Their extra rules are in
   `sepolicy/dev`, which only a `dev` image's policy includes (`BB2DROID_FLAVOUR` in
   `BoardConfig.mk`); the services start only with `ro.vendor.q20.flavour=dev`, and a `standard`
   image has neither.
@@ -97,20 +105,28 @@ the release kernel is read from the source and checked by host tests only.
 
   | Denial | Why it is left |
   |---|---|
-  | `init` changes the owner of `/proc/last_kmsg` and of the mass-storage gadget's `file` node | Lines of AOSP's own `init.rc` for nodes this kernel has under a general label. Refused, the nodes keep their owner |
-  | `zygote` reads a Bluetooth property | AOSP forbids it by name. Refused, the reader gets its default |
   | `mediaprovider` lists a `recovery` folder on the data partition (`cache_recovery_file`) | Not a device matter; the listing is skipped |
-  | `vendor_init` reads `init.svc.q20-acm-shell` (`dev` only) | The type is private to the platform policy. The trigger that restarts the serial shell does not fire; init restarts the service by itself |
   | every app domain, `getopt` on zygote's socket; `vold` asks for the boot control HAL | Not logged any more (`dontaudit`): the first is libcore asking whether a descriptor it closes is a socket, the second a HAL this phone does not have |
+  | `system_app` searches `/data/local/tmp` (`shell_data_file`) | Not logged any more (`dontaudit`). Seen with Settings open while enforcing. The Adreno libraries look there for debugging files in every process that draws with the GPU; refused, they find none, which is the normal case. The cause is read from the libraries' strings, not traced on the phone |
+
+  Denials of the first boot with the policy that are answered without a rule for the domain
+  that was refused (none of these answers has run on a phone):
+
+  | Denial | Answer |
+  |---|---|
+  | `zygote` reads a Bluetooth property | The property is `ro.bluetooth.library_name`, read once by LineageOS' `AudioSystem` class when zygote preloads it; the legacy qcom policy labels the prefix `ro.bluetooth.` as a Bluetooth property, which AOSP forbids zygote to read. The name now has the type every domain may read |
+  | `vendor_init` reads `init.svc.q20-acm-shell` (`dev` only) | Init checks a property trigger of a vendor rc file against what `vendor_init` may read, except for `init.svc.vendor.*`. The service is now `vendor.q20-acm-shell`. Under enforcement the old name made init drop the action that starts a stopped shell again |
+  | `init` changes the owner of `/proc/last_kmsg` and of the mass-storage gadget's `file` node | Both nodes get a label init may chown (`q20_proc_last_kmsg`, `sysfs_android_usb`). The gadget's path is taken from the kernel sources, not seen on the phone |
 
 #### Moving to enforcing
 
 Not done yet. The steps, each of which can be undone:
 
-1. **Install the policy and `init.classic.rc` together**, in an image or as files
+1. **Install the policy and the rc files together**, in an image or as files
    (`/vendor/etc/selinux/precompiled_sepolicy`, `vendor_sepolicy.cil`, `vendor_file_contexts`,
-   `vendor_property_contexts`, `/vendor/etc/init/hw/init.classic.rc`). The new `init.classic.rc`
-   names domains only the new policy has; with the old policy its boot helpers do not start.
+   `vendor_property_contexts`, `/vendor/etc/init/hw/init.classic.rc`, `init.classic.usb.rc`).
+   The new `init.classic.rc` names domains only the new policy has; with the old policy its
+   boot helpers do not start.
    The old `init.classic.rc` works with the new policy as long as the phone is permissive.
    Reboot: labels of properties, of files in `/data` and of the HAL services are applied at
    boot.
@@ -124,6 +140,11 @@ Not done yet. The steps, each of which can be undone:
    parameter still says permissive. The shell is in `su` and keeps working while the phone
    enforces. If the shell is lost: hold the power key for about 15 seconds; the phone resets
    and boots BB10. This trial covers a running system only, not what happens during boot.
+   A newer policy can be tried the same way without installing it: `load_policy <file>` with
+   the build's `precompiled_sepolicy` replaces the rules of the running kernel until the next
+   boot. Rules for types the phone already uses apply at once. Labels do not: a file keeps its
+   type until `restorecon` or `chcon` (in `/data`) or the next boot (`sysfs`, `proc`,
+   properties, the service name in the rc file).
 4. **Remove the `permissive` lines** of the helper domains whose log is clean, rebuild, repeat
    step 2. The tmpfs fallback of `q20_data` has to move into `init.classic.rc` first.
 5. **Enforce from boot**, first with the `dev` flavour: make a boot bundle from a copy of

@@ -22,3 +22,11 @@ vendor.q20.firmware.        u:object_r:q20_state_prop:s0
 # which vendor_init may not set.
 persist.adb.nonblocking_ffs u:object_r:ffs_config_prop:s0 exact bool
 ro.adb.nonblocking_ffs      u:object_r:ffs_config_prop:s0 exact bool
+
+# ro.bluetooth.library_name: which Bluetooth stack library the phone runs. LineageOS' android.media.AudioSystem
+# reads it in a static initialiser (IS_QTI_BT), so the read happens once, in zygote, when it preloads the class.
+# The legacy qcom policy gives the whole prefix ro.bluetooth. the type bluetooth_prop, which AOSP forbids zygote
+# to read by name (neverallow in private/zygote.te): audit log, "zygote bluetooth_prop file read open getattr".
+# This phone does not set the property (AOSP's stack). The name gets the type every domain may read, so that
+# the read is allowed without a rule for zygote.
+ro.bluetooth.library_name   u:object_r:exported_default_prop:s0 exact string

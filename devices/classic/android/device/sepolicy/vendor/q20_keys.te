@@ -28,12 +28,14 @@ get_prop(q20_keys, q20_keys_prop)
 # apply: one line to /sys/devices/platform/q20-keypad/special
 allow q20_keys q20_sysfs_keypad:file rw_file_perms;
 
-# daemon: find the q20-hotkeys device by the names in /sys/class/input, then read its events.
-# The name files are those of every input device, so plain sysfs and the sensors' directories are read.
+# daemon: find the q20-hotkeys device by the names in /sys/class/input (event*/device/name), then read its
+# events. The name files are those of every input device (q20_sysfs_input_name; inside a sensor's directory
+# q20_sysfs_sensors, where the "device" link has that type too: audit log, "q20_sysfs_sensors lnk_file read").
 allow q20_keys sysfs:dir r_dir_perms;
-allow q20_keys sysfs:file r_file_perms;
+allow q20_keys q20_sysfs_input_name:file r_file_perms;
 allow q20_keys q20_sysfs_sensors:dir r_dir_perms;
 allow q20_keys q20_sysfs_sensors:file r_file_perms;
+allow q20_keys q20_sysfs_sensors:lnk_file r_file_perms;
 allow q20_keys input_device:dir r_dir_perms;
 allow q20_keys input_device:chr_file r_file_perms;
 
