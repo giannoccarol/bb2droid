@@ -281,6 +281,7 @@ are in UTC.
     longer text; `abx2xml <file> -` prints one.
   - ueventd shares the relabelling of `/sys` at boot among its handler processes
     (`parallel_restorecon`).
+  - `tools/perf` records these settings with every measurement.
 
 - SELinux device policy, as preparation for enforcing mode. The phone still boots permissive.
   One phone has booted with the policy and was switched to enforcing at run time for a few
