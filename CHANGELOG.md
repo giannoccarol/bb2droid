@@ -279,6 +279,8 @@ are in UTC.
   - `system_server` keeps its state files in binary XML again, the Android 12 default
     (`persist.sys.binary_xml` is no longer set to `false`). Files under `/data/system` are then no
     longer text; `abx2xml <file> -` prints one.
+  - ueventd shares the relabelling of `/sys` at boot among its handler processes
+    (`parallel_restorecon`).
 
 - SELinux device policy, as preparation for enforcing mode. The phone still boots permissive.
   One phone has booted with the policy and was switched to enforcing at run time for a few
