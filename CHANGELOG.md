@@ -11,6 +11,15 @@ are in UTC.
 
 ## [Unreleased]
 
+### Changed
+
+- Fork: with LineageOS's "Pure black" (the black theme of dark mode, `berry_black_theme`) the shade turns black too:
+  SystemUI turns the new overlay `Q20BlackShade` (`devices/classic/android-11/device/blackshade/`) on and off with
+  LineageOS's own black theme overlay (`frameworks_base-q20-black-shade.patch`), and it gives the Quick Settings panel,
+  the notification cards and the brightness bar black, with neutral grey keys. Mora 10 Launcher (a0dbb29) does the
+  same for its Hub, menus and search. Until now both stayed dark blue. Tried on the phone by putting the new SystemUI,
+  the overlay and the launcher over the running 0.2.2 system.
+
 ## [0.2.2-testkeys] - 2026-12-13
 
 The kernel fixes upstream made on this fork's own patches, upstream's notification LED driver, a fix for a GPU start

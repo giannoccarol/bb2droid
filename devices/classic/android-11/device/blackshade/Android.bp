@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright The bb2droid Authors
+// BlackBerry Classic (Q20) — Q20BlackShade: a runtime resource overlay of SystemUI
+// (/vendor/overlay/Q20BlackShade.apk) with the black colours of the key-tile shade
+// (frameworks_base-q20-qs-key-tiles.patch and overlay/frameworks/base/packages/SystemUI): the
+// panel, its keys and hairline, and the notification cards, in the dark theme only.
+// LineageOS's black theme for dark mode (the switch "Pure black" of its settings, berry_black_theme)
+// enables org.lineageos.overlay.customization.blacktheme, which darkens framework colours the
+// shade does not use. frameworks_base-q20-black-shade.patch makes SystemUI's
+// ThemeOverlayController enable and disable this overlay together with that one. Not static,
+// off until then.
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+runtime_resource_overlay {
+    name: "Q20BlackShade",
+    vendor: true,
+    sdk_version: "current",
+    resource_dirs: ["res"],
+}

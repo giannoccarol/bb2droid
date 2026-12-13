@@ -51,3 +51,4 @@ required | frameworks/base | patch | (own) | frameworks_base-q20-restart-to-bb10
 # software (no shadows, ripples or tint animations). Off unless the device overlay sets
 # config_q20KeyTiles (devices/classic/android-11/device/overlay/frameworks/base/packages/SystemUI).
 required | frameworks/base | patch | (own) | frameworks_base-q20-qs-key-tiles.patch | SystemUI: Quick Settings tiles drawn as keys
+required | frameworks/base | patch | (own) | frameworks_base-q20-black-shade.patch | SystemUI: the black theme also turns the key-tile shade black

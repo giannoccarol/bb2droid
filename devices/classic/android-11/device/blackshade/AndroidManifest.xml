@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright The bb2droid Authors -->
+<!-- Not static: SystemUI's ThemeOverlayController turns it on and off with LineageOS's black
+     theme (frameworks_base-q20-black-shade.patch). See Android.bp. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.bb2droid.overlay.blackshade">
+    <application android:hasCode="false" />
+    <overlay
+        android:targetPackage="com.android.systemui"
+        android:isStatic="false"
+        android:priority="1" />
+</manifest>

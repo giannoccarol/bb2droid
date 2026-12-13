@@ -208,6 +208,12 @@ PRODUCT_PACKAGES += \
 PRODUCT_PACKAGES += \
     Q20HwTest
 
+# Q20BlackShade (blackshade/): overlay of SystemUI with the black colours of the key-tile shade,
+# turned on and off by SystemUI together with LineageOS's black theme
+# (frameworks_base-q20-black-shade.patch). Off until the black theme is chosen.
+PRODUCT_PACKAGES += \
+    Q20BlackShade
+
 # ---------------------------------------------------------------------------
 # Feature declarations
 # ---------------------------------------------------------------------------

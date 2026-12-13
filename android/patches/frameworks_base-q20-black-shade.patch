@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 15:51:29 +0100
+Subject: [PATCH] SystemUI: the black theme also turns the key-tile shade black
+
+On the BlackBerry Classic (bb2droid) the Quick Settings and the
+notification cards take their colours from q20_qs.xml and the device
+overlay, a dark blue in the dark theme. LineageOS's black theme ("Pure
+black", berry_black_theme) only enables an overlay of framework-res,
+whose colours the shade does not use, so the shade stayed blue.
+
+ThemeOverlayController now enables and disables the device's overlay
+org.bb2droid.overlay.blackshade (black panel and cards, grey keys) with
+LineageOS's black theme overlay. A build without it only logs that the
+overlay could not be switched.
+
+Change-Id: I423053310bf22f3a5ea84dcb6d6af98ae842d101
+---
+ .../systemui/theme/ThemeOverlayController.java    | 15 ++++++++++++---
+ 1 file changed, 12 insertions(+), 3 deletions(-)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/theme/ThemeOverlayController.java b/packages/SystemUI/src/com/android/systemui/theme/ThemeOverlayController.java
+index 76e74334..6f187c6e 100644
+--- a/packages/SystemUI/src/com/android/systemui/theme/ThemeOverlayController.java
++++ b/packages/SystemUI/src/com/android/systemui/theme/ThemeOverlayController.java
+@@ -86,6 +86,10 @@ public class ThemeOverlayController extends SystemUI {
+             "lineagesystem:" + LineageSettings.System.BERRY_BLACK_THEME;
+     static final String OVERLAY_BERRY_BLACK_THEME =
+             "org.lineageos.overlay.customization.blacktheme";
++    // bb2droid (BlackBerry Classic): the black colours of the key-tile shade, an overlay of
++    // SystemUI in the device tree (blackshade/). Turned on and off with the black theme; a build
++    // without it only logs the failure.
++    static final String OVERLAY_Q20_BLACK_SHADE = "org.bb2droid.overlay.blackshade";
+     private final TunerService.Tunable mTunable =
+             new TunerService.Tunable() {
+                 @Override
+@@ -99,16 +103,21 @@ public class ThemeOverlayController extends SystemUI {
+     private OverlayManager mOverlayManager;
+ 
+     private void applyBlackTheme(boolean state) {
++        applyBlackOverlay(OVERLAY_BERRY_BLACK_THEME, state);
++        applyBlackOverlay(OVERLAY_Q20_BLACK_SHADE, state);
++    }
++
++    private void applyBlackOverlay(String overlay, boolean state) {
+         UserHandle userId = UserHandle.of(ActivityManager.getCurrentUser());
+         try {
+-            mOverlayManager.setEnabled(OVERLAY_BERRY_BLACK_THEME, state, userId);
++            mOverlayManager.setEnabled(overlay, state, userId);
+             if (DEBUG) {
+                 Log.d(TAG, "applyBlackTheme: overlayPackage="
+-                        + OVERLAY_BERRY_BLACK_THEME + " userId=" + userId);
++                        + overlay + " userId=" + userId);
+             }
+         } catch (Exception e) {
+             Log.e(TAG, "Failed to " + (state ? "enable" : "disable")
+-                    + " overlay " + OVERLAY_BERRY_BLACK_THEME + " for user " + userId);
++                    + " overlay " + overlay + " for user " + userId);
+         }
+     }
+ 

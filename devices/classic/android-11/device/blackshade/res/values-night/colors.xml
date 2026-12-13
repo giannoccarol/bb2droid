@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright The bb2droid Authors -->
+<!-- The shade with LineageOS's black theme: a black panel and black notification cards instead
+     of the dark blue of q20_qs.xml, neutral grey keys, a stronger hairline so that the panel's
+     edge still shows. The same values as Mora 10 Launcher's black look (Look.java). -->
+<resources>
+    <color name="q20_qs_panel">#ff000000</color>
+    <color name="q20_qs_panel_line">#24ffffff</color>
+    <color name="q20_qs_key_off">#ff1a1a1a</color>
+    <color name="q20_qs_key_ink_off">#ffeeeeee</color>
+    <color name="notification_material_background_color">#ff000000</color>
+</resources>
