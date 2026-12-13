@@ -37,9 +37,41 @@ TARGET_SCREEN_WIDTH := 720
 # unknown. Only the Go build settings that help memory and storage are taken
 # (build/make/target/product/go_defaults_common.mk, [flo] device-common.mk).
 $(call inherit-product, frameworks/native/build/phone-xhdpi-2048-dalvik-heap.mk)
-PRODUCT_SYSTEM_SERVER_COMPILER_FILTER := speed-profile
+# system_server is compiled in full (speed, the AOSP default; build/soong/dexpreopt/dexpreopt.go),
+# not from its profile as the Go settings and this file did before (speed-profile). With the
+# profile only the methods a reference phone found hot are compiled; everything else starts in the
+# interpreter after every boot until the JIT has seen it often enough, and system_server takes
+# part in every app start, window change and key press. The profile's saving is memory and image
+# size (some tens of MiB of services.odex), which this phone has. Not measured on a phone: judge
+# it with tools/perf launch and boot against an image built with speed-profile.
+PRODUCT_SYSTEM_SERVER_COMPILER_FILTER := speed
 PRODUCT_ALWAYS_PREOPT_EXTRACTED_APK := true
-PRODUCT_DEXPREOPT_SPEED_APPS += SystemUI
+# Apps compiled in full in the image. 12L compiles an app of the image only when it is listed here
+# or brings a profile; every other one gets the filter "quicken", which leaves all its code to the
+# interpreter and the JIT (build/soong/dexpreopt/dexpreopt.go; in an image built before this list
+# Settings.odex is 92 KiB next to a 67 MiB APK, SystemUI.odex 21 MiB). Compiled code made on the
+# phone later (the idle job, a night on the charger) is thrown away by every new system image.
+# LineageOS lists SystemUI and the launcher; this adds the apps a user touches most and the
+# providers behind them: Settings and its search, the input method (it runs in front of every text
+# field, also with the physical keyboard), the file picker, the installer dialogs, contacts and
+# their provider, clock, calculator, the browser and the WebView's Java part, the LineageOS
+# settings, the Bluetooth stack's app. Telephony apps (Dialer, TeleService, messaging) are left as
+# they are. Price: about 150 MiB more in the system image (it uses 1.1 of 3 GiB) and a longer build.
+# Not measured on a phone: tools/perf launch (cold) shows it on the first boot of a new image.
+PRODUCT_DEXPREOPT_SPEED_APPS += \
+    SystemUI \
+    Settings \
+    SettingsIntelligence \
+    LatinIME \
+    DocumentsUI \
+    PackageInstaller \
+    Contacts \
+    ContactsProvider \
+    DeskClock \
+    ExactCalculator \
+    Jelly Q20WebView \
+    LineageParts \
+    Bluetooth
 PRODUCT_MINIMIZE_JAVA_DEBUG_INFO := true
 PRODUCT_ART_TARGET_INCLUDE_DEBUG_BUILD := false
 

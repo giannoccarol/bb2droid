@@ -262,6 +262,15 @@ are in UTC.
 
 ### Changed
 
+- Speed of the Android image, **built and checked on the computer only: nothing of this has been
+  measured on a phone** ([#48](https://github.com/meowingwhitey/bb2droid/issues/48)).
+  - The apps used most are compiled ahead of time in the image: Settings and its search, the input
+    method, the file picker, the installer dialogs, contacts, clock, calculator, the browser, the
+    WebView's Java part, the LineageOS settings and the Bluetooth app. Until now only the system
+    UI and the launcher were; the others ran in the interpreter after every new system image until
+    the phone had spent a night idle on the charger. The system image grows by about 150 MiB.
+  - `system_server` is compiled in full (`speed`) instead of from its profile.
+
 - SELinux device policy, as preparation for enforcing mode. The phone still boots permissive.
   One phone has booted with the policy and was switched to enforcing at run time for a few
   minutes; **the rules written after that trial (the last item below) have not run on a phone**
