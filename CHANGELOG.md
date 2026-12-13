@@ -45,6 +45,15 @@ computer; none of it has run on this fork's phone.
 
 ### Fixed
 
+- Fork, kernel patch 0188: when the GPU did not start at the first open of `/dev/kgsl-3d0` (its ring buffer never went
+  idle, seen once on the phone with the 0.2.2 candidate), kgsl's fault snapshot took the head of the process list for a
+  process and spun on a word of `kgsl_driver` until the soft lockup detector panicked the kernel and the phone went back
+  to BB10. The snapshot now leaves out the memory list when no process owns the page table. Why the GPU did not start
+  that time is not known.
+- Fork, boot chooser: the map of the image files on the internal storage (`emmc-map`) has 60 s instead of 30, and a map
+  killed for taking too long is made once more before the storage counts as failed. Six minutes after a start of BB10
+  the automatic start had refused Android with "Android's files on the internal storage failed their check" while the
+  files were fine.
 - Kernel, release and test configurations: the capture copy keeps a read within the room of the DSP buffer (patch
   0184, upstream 0139, a fix on patch 0114): a length the DSP reported past the buffer made the copy read beyond it
   into user space. The FunctionFS closed callback takes the mutex of the device it was bound to (0183, upstream 0137,
