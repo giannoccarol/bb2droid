@@ -258,7 +258,8 @@ newnonce() { head -c 32 /dev/urandom | sha256sum | awk '{print $1}'; }
 # data/sums, storage=emmc in the settings, and no card at all (so any use of the card fails the test).
 # The emmc-map stand-in prints $S/emmc_now as the map (the layout now). $S/emmc_rc: fails with that code. $S/emmc_nomap: success
 # without a map. $S/emmc_later from call number $S/emmc_change_at on: the layout changed during a flow. $S/emmc_delay: the first
-# call (the boot flow's map, made in the background) ends only once the virtual clock has moved on that many seconds.
+# call (the boot flow's map, made in the background) ends only once the virtual clock has moved on that many seconds; with
+# $S/emmc_delay_calls the first that many calls do.
 # emmc_setup marker: an installation with the marker file: marker.img as the installer makes it (the header with the key of
 # state/marker.key, zero bytes to 1 MiB) and in the map.
 emmc_setup() {
@@ -273,7 +274,7 @@ emmc_setup() {
 S=/tmp/chooser-test/s
 echo "emmc-map $*" >> $S/calls
 n=$(( $(cat $S/emmc_n 2>/dev/null || echo 0) + 1 )); echo $n > $S/emmc_n
-if [ "$n" = 1 ] && [ -f $S/emmc_delay ]; then
+if [ "$n" -le "$(cat $S/emmc_delay_calls 2>/dev/null || echo 1)" ] && [ -f $S/emmc_delay ]; then
 	t0=$(cat $S/epoch); d=$(cat $S/emmc_delay); k=0
 	while [ "$(cat $S/epoch)" -lt $((t0 + d)) ] && [ $k -lt 3000 ]; do /bin/sleep 0.01; k=$((k + 1)); done
 fi
@@ -1395,13 +1396,35 @@ for SH in $SHELLS; do
 	check_not "handoff-loader not called" "$S/calls" "^handoff-loader "
 	teardown
 
-	echo "== $SH S69d: the map takes longer than 30 s from its start -> killed, refused after the choice of Android"
+	echo "== $SH S69d: the map takes 45 s from its start (within the 60 s limit) -> Android"
 	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
 	echo 45 > "$S/emmc_delay"
 	run_boot $SH
+	check "rehearsal finished" "$T/out" "armed=0: rehearsal finished"
+	check_not "no second try" "$T/out" "mapping once more"
+	check "verdict ok recorded" "$R/emmc.check" "^ok sum="
+	teardown
+
+	echo "== $SH S69f: the map takes longer than 60 s from its start -> killed, made once more, Android"
+	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	echo 75 > "$S/emmc_delay"
+	run_boot $SH
+	check "second try said" "$T/out" "emmc-map: no map within 60 s (killed, exit 137): mapping once more"
+	check "the second map is the installed one" "$T/out" "emmc-map: the map of the four image files is the installed one"
+	check "rehearsal finished" "$T/out" "armed=0: rehearsal finished"
+	eqv "map made 3 times (background, its second try, rehearsal launch)" 3 "$(grep -c '^emmc-map ' "$S/calls")"
+	check "verdict ok recorded" "$R/emmc.check" "^ok sum="
+	teardown
+
+	echo "== $SH S69g: the map and its second try both take longer than 60 s -> refused after the choice of Android"
+	setup; emmc_setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	echo 75 > "$S/emmc_delay"; echo 2 > "$S/emmc_delay_calls"
+	run_boot $SH
+	check "second try said" "$T/out" "mapping once more"
 	check "reason" "$R/last" "bbos: not ready: internal storage: emmc-map map failed (exit 137"
 	check "notice: cause" "$T/mock/req" "Android's files on the internal storage failed their check."
 	check_not "handoff-loader not called" "$S/calls" "^handoff-loader "
+	eqv "map made 2 times" 2 "$(grep -c '^emmc-map ' "$S/calls")"
 	check "verdict failed recorded" "$R/emmc.check" "^failed sum="
 	teardown
 

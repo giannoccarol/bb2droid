@@ -163,10 +163,16 @@ with its own start). The SHA-256 checks are not worth cutting. So the chooser no
 starts the preflight's map at its first line, in the background, once the map tool, the installed map and
 the image files have passed their checks, and takes the map's verdict before any step towards Android:
 in the preflight when the map is done by then, otherwise right after a choice of Android, with a toast
-while it waits and the same 30 s limit counted from the start. A map that changed or failed still stops
+while it waits and the same limit counted from the start. A map that changed or failed still stops
 the flow before the Android path, with the same notice; the full map right before the launch is
 unchanged (`bb10/boot-chooser/boot-chooser.sh`, `emmc_bg_start`; host test S69). The dialog should come
 10 to 18 s earlier; not yet measured on the phone.
+
+On 2026-12-13 the automatic start six minutes after a start of BB10 refused Android: the map took longer
+than the 30 s it had then, was killed (exit 137) and counted as a failed check, while the files were fine
+(a map a minute later took 10 s). Since then a map has 60 s (`EMMC_MAP_S`), and a map that was killed is
+made once more before the internal storage counts as failed, in the background map's verdict and in every
+full check (host tests S69d, S69f, S69g).
 
 **After**: `settle_s=3` (`boot-chooser.sh set settle_s 3`; the default of new installations since
 d027823), and the autostart hook ([bb10/autostart-hook](../bb10/autostart-hook/README.md)) placed with the

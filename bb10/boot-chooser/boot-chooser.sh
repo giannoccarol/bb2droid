@@ -166,6 +166,10 @@ EMARK=$EMMC_DIR/marker.img
 MSEEN=$S/marker.seen
 # the boot flow's map made in the background (emmc_bg_start): its output, the tool's pid and its exit status
 EBG_OUT=$S/out.emmc-map.bg
+# How long one `emmc-map map` may take before it is killed (exit 137), and a killed map is made once more before the
+#   internal storage counts as failed (fork, 2026-12-13): the map takes 7 to 18 s at boot, but six minutes after one start
+#   of BB10 it took longer than the 30 s it had until then, and the automatic start refused Android with files that were fine.
+EMMC_MAP_S=60
 EBG_PID=$S/.emappid
 EBG_RC=$S/.emaprc
 EBG=0
@@ -896,10 +900,21 @@ emmc_verdict() {
 }
 emmc_check() {
 	emmc_pre || return 1
-	set --
-	for ec_f in $EMMC_FILES; do set -- "$@" "$EMMC_DIR/$ec_f.img"; done
-	run_tool 30 emmc-map "$EMAP" --offset "$EMMC_OFFSET" map "$@"
+	emmc_map_try
+	[ "$RC" = 137 ] && emmc_map_again
 	emmc_cmp
+}
+# one `emmc-map map` of the installed files (EMMC_FILES, set by emmc_pre), at most EMMC_MAP_S seconds: OUTF, RC
+emmc_map_try() {
+	set --
+	for em_f in $EMMC_FILES; do set -- "$@" "$EMMC_DIR/$em_f.img"; done
+	run_tool "$EMMC_MAP_S" emmc-map "$EMAP" --offset "$EMMC_OFFSET" map "$@"
+}
+# the second and last try after a map that was killed for taking too long. emmc-map only reads file-system metadata, so a
+#   first run that did not die yet does no harm.
+emmc_map_again() {
+	say "emmc-map: no map within $EMMC_MAP_S s (killed, exit 137): mapping once more"
+	emmc_map_try
 }
 # The files of the installed map, in its order: the four image files, and marker.img when the installation has the marker
 #   file (an installation made before it existed has none). EMMC_FILES, EMMC_MARKER=0|1. Fails on a map that lists anything
@@ -967,8 +982,8 @@ emmc_cmp() {
 }
 # Boot flow only (fork): the preflight's map is made in the background from the chooser's first line on, so the dialog does
 #   not wait for it (7 to 18 s at boot on a phone, docs/boot-time.md). emmc_pre runs first, and when it fails nothing is
-#   started (the preflight then finds the same reason as before). The verdict is emmc_ok's, with the same 30 s limit counted
-#   from the start. It is taken in the preflight when the map is done by then, otherwise after a choice of Android and before
+#   started (the preflight then finds the same reason as before). The verdict is emmc_ok's, with the same limit (EMMC_MAP_S)
+#   counted from the start and the same second try after a kill. It is taken in the preflight when the map is done by then, otherwise after a choice of Android and before
 #   any step towards it (EMMC_LATE). The full map right before the launch is unchanged.
 emmc_bg_start() {
 	EBG=0
@@ -989,13 +1004,14 @@ emmc_bg_start() {
 	say "emmc-map: making the map of $(emmc_what) in the background"
 }
 emmc_bg_done() { [ -s "$EBG_RC" ]; }
-# waits for the background map (until 30 s after its start, then it is killed: exit 137) and gives emmc_ok's verdict
+# waits for the background map (until EMMC_MAP_S seconds after its start, then it is killed: exit 137, and the map is made
+#   once more in the foreground) and gives emmc_ok's verdict
 emmc_bg_wait() {
 	EMMC_WHY=; EMMC_STATE=failed
 	while ! emmc_bg_done; do
 		ew_n=$(epoch)
 		if is_epoch "$EBG_T0" && is_epoch "$ew_n"; then ew_e=$((ew_n - EBG_T0)); else ew_e=$EBG_W; fi
-		[ "$ew_e" -lt 30 ] || break
+		[ "$ew_e" -lt "$EMMC_MAP_S" ] || break
 		$SLEEP 1
 		EBG_W=$((EBG_W + 1))
 	done
@@ -1010,6 +1026,7 @@ emmc_bg_wait() {
 	fi
 	rm -f "$EBG_RC" "$EBG_PID"
 	EBG=0
+	[ "$RC" = 137 ] && emmc_map_again
 	emmc_cmp
 	emmc_verdict $?
 }
