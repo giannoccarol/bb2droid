@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 14:54:48 +0100
+Subject: [PATCH] msm: kgsl: snapshot: no spin on kgsl_driver when no process
+ has the page table
+
+snapshot_capture_mem_list() looks for the process whose GPU page table
+is the current one with list_for_each_entry() and then tests the cursor
+for NULL. When no process matches, the cursor is not NULL but the list
+head kgsl_driver.process_list taken for a process, and spin_lock() on
+its mem_lock spins on a word inside kgsl_driver that is not a lock.
+
+On the phone, with the release kernel of 0001-0187: the first open of
+/dev/kgsl-3d0 by surfaceflinger loaded the microcode, the ring buffer
+never went idle (RPTR 0x20, WPTR 0x91c), adreno_idle() started the
+fault handling, and its snapshot spun in _raw_spin_lock() at
+kgsl_driver+0x184 until the soft lockup detector panicked the kernel
+22 s later and the phone restarted into BB10. The next start of
+Android went through.
+
+The search now uses a separate cursor and keeps private NULL when no
+process matches, so the snapshot leaves out the memory list ("Failed to
+get pointer to process private structure") and the fault handling goes
+on. The other searches of process_list in kgsl (kgsl.c, kgsl_iommu.c,
+kgsl_sharedmem.c) do not use the cursor after the loop.
+
+Why the ring buffer did not go idle is not known; this only keeps that
+failure from becoming a kernel panic.
+---
+ drivers/gpu/msm/adreno_snapshot.c | 15 +++++++++++----
+ 1 file changed, 11 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/msm/adreno_snapshot.c b/drivers/gpu/msm/adreno_snapshot.c
+index 967e4abc..4fa3d050 100644
+--- a/drivers/gpu/msm/adreno_snapshot.c
++++ b/drivers/gpu/msm/adreno_snapshot.c
+@@ -822,7 +822,7 @@ static int snapshot_capture_mem_list(struct kgsl_device *device, void *snapshot,
+ 			int remain, void *priv)
+ {
+ 	struct kgsl_snapshot_replay_mem_list *header = snapshot;
+-	struct kgsl_process_private *private;
++	struct kgsl_process_private *private = NULL, *p;
+ 	unsigned int ptbase;
+ 	struct rb_node *node;
+ 	struct kgsl_mem_entry *entry = NULL;
+@@ -830,11 +830,18 @@ static int snapshot_capture_mem_list(struct kgsl_device *device, void *snapshot,
+ 	unsigned int *data = snapshot + sizeof(*header);
+ 
+ 	ptbase = kgsl_mmu_get_current_ptbase(&device->mmu);
++	/*
++	 * Q20: a separate cursor. After a list_for_each_entry() that found
++	 * nothing the cursor is not NULL but the list head taken for an
++	 * entry, inside kgsl_driver, and the spin_lock() below then spins on
++	 * a word of kgsl_driver for ever.
++	 */
+ 	mutex_lock(&kgsl_driver.process_mutex);
+-	list_for_each_entry(private, &kgsl_driver.process_list, list) {
+-		if (kgsl_mmu_pt_equal(&device->mmu, private->pagetable,
+-			ptbase))
++	list_for_each_entry(p, &kgsl_driver.process_list, list) {
++		if (kgsl_mmu_pt_equal(&device->mmu, p->pagetable, ptbase)) {
++			private = p;
+ 			break;
++		}
+ 	}
+ 	mutex_unlock(&kgsl_driver.process_mutex);
+ 	if (!private) {
