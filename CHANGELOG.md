@@ -270,6 +270,15 @@ are in UTC.
     UI and the launcher were; the others ran in the interpreter after every new system image until
     the phone had spent a night idle on the charger. The system image grows by about 150 MiB.
   - `system_server` is compiled in full (`speed`) instead of from its profile.
+  - Installed apps whose compiled code a new system image has made stale are compiled again from
+    their profiles ten minutes to an hour after the boot (`pm.dexopt.post-boot=speed-profile`),
+    not only by the idle job.
+  - No mini debug information for code compiled on the phone (`dalvik.vm.minidebuginfo`,
+    `dalvik.vm.dex2oat-minidebuginfo`): the native backtrace of a tombstone no longer names Java
+    methods that the JIT or the phone's dex2oat compiled.
+  - `system_server` keeps its state files in binary XML again, the Android 12 default
+    (`persist.sys.binary_xml` is no longer set to `false`). Files under `/data/system` are then no
+    longer text; `abx2xml <file> -` prints one.
 
 - SELinux device policy, as preparation for enforcing mode. The phone still boots permissive.
   One phone has booted with the policy and was switched to enforcing at run time for a few

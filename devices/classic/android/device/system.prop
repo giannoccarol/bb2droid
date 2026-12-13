@@ -11,8 +11,13 @@
 # partitions is replaced).
 ro.kernel.ebpf.supported=false
 
-# Binary XML off [flo][htc]. Text XML instead of the ABX of 12L (debugging, compatibility with old tools).
-persist.sys.binary_xml=false
+# persist.sys.binary_xml is not set: the 12L default (true) holds, and system_server keeps its state
+# files (packages.xml, the settings, jobs, app-ops and the rest of /data/system) in binary XML, which
+# it writes and reads several times faster than text (frameworks/base Xml.java, BinaryXmlSerializer).
+# [flo][htc] turn it off for old tools that read those files as text; here it cost system_server CPU
+# on every change of a package or a setting. A file written as text by an earlier image is still
+# read (the reader looks at the first bytes) and becomes binary at its next write. To read a binary
+# file in a shell: abx2xml <file> -.
 
 # iorapd and perfetto read-ahead off [htc]. 3.4 lacks the perfetto trace sources.
 ro.iorapd.enable=false
