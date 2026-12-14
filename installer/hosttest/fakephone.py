@@ -238,6 +238,44 @@ for job in glob.glob(R + '/pps/system/installer/upd/current/job.*'):
 '''
 
 
+# For `bb2droid go` in the host tests: put into installer/lib/go.py by driver.py (and, in an unzipped release zip,
+# appended to the file by the release zip's tests). The waits do not wait and are four looks long. The file that
+# B2D_TEST_GO_EVENTS names holds what happens to the phone meanwhile, one event a line, carried out at the n-th look
+# of the wait named (phone, unlock, restart, rehearsal, handoff, android):
+#   <wait> <n> copy <from> <to>  |  <wait> <n> touch <path>  |  <wait> <n> remove <path>
+# B2D_TEST_SERIAL_GLOB is the pattern under which the serial port of Android's root shell shows.
+GO_TEST_SOURCE = '''
+
+# host test (installer/hosttest/fakephone.py): no waiting, events from a file, the serial port's place
+_LOOKS = {}
+LIMIT = dict((name, 4 * POLL.get(name, POLL['android'])) for name in LIMIT)
+
+
+def pause(tag, seconds):
+    import shutil
+    del seconds
+    _LOOKS[tag] = _LOOKS.get(tag, 0) + 1
+    listing = os.environ.get('B2D_TEST_GO_EVENTS')
+    if not listing or not os.path.exists(listing):
+        return
+    with open(listing) as events:
+        for line in events:
+            words = line.split()
+            if len(words) < 4 or words[0] != tag or int(words[1]) != _LOOKS[tag]:
+                continue
+            if words[2] == 'copy':
+                shutil.copyfile(words[3], words[4])
+            elif words[2] == 'touch':
+                open(words[3], 'w').close()
+            elif words[2] == 'remove' and os.path.exists(words[3]):
+                os.unlink(words[3])
+
+
+if os.environ.get('B2D_TEST_SERIAL_GLOB'):
+    SERIAL_GLOBS = (os.environ['B2D_TEST_SERIAL_GLOB'],)
+'''
+
+
 def firmware_files():
     """Stand-ins for the two stock programs: {name: bytes}."""
     return {name: hashlib.shake_256(('firmware ' + name).encode()).digest(size)
@@ -423,6 +461,7 @@ def clone(source, target):
 # gone at the next restart of a real phone (trust registrations, mounts, /tmp, the navigator's control object), the
 # secret key (random), the stand-in chooser's call record and the text of the chooser's log.
 _IGNORED = ('.fake/calls', '.fake/trusted', '.fake/mounts', '.fake/fail', '.fake/fail-count', '.fake/noise',
+            '.fake/gone',
             '.fake/staged-run.sh', '.fake/owners.new', '.fake/answers', '.fake/record-answers',
             'pps/system/navigator/control', 'var/addons/bb2droid/state/chooser-calls')
 _IGNORED_FOLDERS = ('proc/boot', 'bin', 'fakebin', 'tmp')

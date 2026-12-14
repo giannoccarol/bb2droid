@@ -17,8 +17,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 import fakephone  # noqa: E402
-from lib import cli, profile  # noqa: E402
+from lib import cli, go, profile  # noqa: E402
 
 profile.FIRMWARE = fakephone.firmware_profile()
 profile.RADIO = fakephone.radio_profile(tuple(os.environ.get('B2D_TEST_CAL_VARIANTS', 'classicrow_7').split(',')))
+exec(fakephone.GO_TEST_SOURCE, go.__dict__)     # the waits of `go` do not wait (fakephone.py says what else)
 sys.exit(cli.main())

@@ -11,6 +11,7 @@ from . import VERSION, b2dlog, install, package, release as releaselib, transpor
 from .transport import Refusal, StepFailed
 
 USAGE = """\
+bb2droid go        [--release FOLDER|ZIP] [--flavour standard|dev] [--dry-run]
 bb2droid install   --release FOLDER|ZIP [--flavour standard|dev] [--with-autostart] [--dry-run]
                    [--wipe-android-data | --wipe-data]
 bb2droid guided    --release FOLDER|ZIP [--flavour standard|dev]
@@ -22,6 +23,16 @@ Installs bb2droid on a BlackBerry Classic (SQC100-1, BB10 10.3.3.3216) that is r
 connected by USB, from a release folder or a release zip, and removes it again. The microSD card stays in
 the phone and is written through it.
 
+  go          everything in one run, from a phone that is plugged in, running BB10 and unlocked, to Android
+              booting: finds the release (--release, else the current folder, its folder `release`, the folder
+              `release` beside the installer, or the newest release folder in the current folder), waits for
+              the phone, reads from the phone whether this is a first installation or an update, and shows ONE
+              screen with what will be written, erased and kept. The phrases `install` asks for are typed
+              there, once (the dev flavour's, and the card's, which says what is erased). Then it runs
+              `install`, waits while you restart BB10 when the card was written, rehearses a start, arms the
+              boot chooser if the rehearsal passed, starts Android and waits for it. --dry-run ends after the
+              screen and changes nothing. Run again after a stop, it continues from what the phone says.
+              It takes the options of install as well.
   install     checks the release files against release.json, looks at the phone (read-only) and refuses
               what it does not know, then places the boot chooser, its tools and the boot bundle, writes
               the card (after you type a phrase that says what is erased), and installs the Boot Chooser
@@ -51,7 +62,8 @@ Options
   --blank-card          uninstall: overwrite the partition table of the card (typed confirmation)
   --dry-run             look and report what would be done; change nothing
   --skip-check NAME     continue although the battery level or the free space cannot be read or is low
-                        (NAME: battery, space; may be given twice)
+                        (NAME: battery, space; may be given twice). go also takes restart: do not wait for a
+                        restart of BB10 although the card's BB10 partition is not mounted
   --break-lock          take over the installer lock left by an interrupted run
   --ssh-key PATH        your private key for the phone's root account (or ssh_key=PATH in the file
                         `config` of the configuration folder). The file is only passed to ssh.
@@ -114,7 +126,7 @@ def _parser():
     parser.add_argument('--keep-hook', action='store_true')
     parser.add_argument('--blank-card', action='store_true')
     parser.add_argument('--dry-run', action='store_true')
-    parser.add_argument('--skip-check', action='append', default=[], choices=('battery', 'space'))
+    parser.add_argument('--skip-check', action='append', default=[], choices=('battery', 'space', 'restart'))
     parser.add_argument('--break-lock', action='store_true')
     parser.add_argument('--ssh-key')
     parser.add_argument('--show-phone-output', action='store_true')
@@ -173,7 +185,7 @@ def main(arguments=None, outcome=None):
     if options.version:
         print('bb2droid installer %s' % VERSION)
         return 0
-    if options.command not in ('install', 'guided', 'uninstall', 'status', 'logs'):
+    if options.command not in ('go', 'install', 'guided', 'uninstall', 'status', 'logs'):
         sys.stderr.write(USAGE)
         return 2
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -192,9 +204,15 @@ def main(arguments=None, outcome=None):
         sys.stderr.write('--wipe-android-data (only the Android user data) and --wipe-data (the whole card) '
                          'exclude each other\n\n' + USAGE)
         return 2
+    if 'restart' in options.skip_check and options.command != 'go':
+        sys.stderr.write('--skip-check restart belongs to go\n\n' + USAGE)
+        return 2
     if options.command == 'guided':
         from . import guide
         return guide.run(options, config_dir, here, ui)
+    if options.command == 'go':
+        from . import go
+        return go.run(options, config_dir, here, ui, sys.argv[1:] if arguments is None else arguments)
     options.flavour = options.flavour or 'standard'
     outcome = {} if outcome is None else outcome
     log = b2dlog.Log(os.path.join(config_dir, 'logs'), options.command)
