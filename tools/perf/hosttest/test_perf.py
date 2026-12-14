@@ -241,6 +241,36 @@ class UiTest(unittest.TestCase):
         self.assertIn(('flip_gap_ms', '18-21', '40'), rows)
 
 
+class GpuRatesTest(unittest.TestCase):
+    def test_metrics(self):
+        text = ('PERF gpurate mhz=266 phase=set status=ok write_rc=0 hz=266667000 bank=1 last_rc=0 done=3 refused=0 '
+                'failed=0 stock_khz=166000 fabric_khz=222000\n'
+                'PERF gpugfx mhz=266 gesture=shade key=Total_frames_rendered value=120\n'
+                'PERF gpugfx mhz=266 gesture=shade key=Janky_pct value=41.67\n'
+                'PERF gpugfx mhz=266 gesture=shade key=50th_percentile value=34ms\n'
+                'PERF gpugfx mhz=266 gesture=shade key=90th_gpu_percentile value=28ms\n'
+                'PERF gpubusy mhz=266 gesture=shade busy_us=600000 total_us=1000000\n'
+                'PERF gpubusy mhz=266 gesture=shade busy_us=810000 total_us=1000000\n'
+                'PERF gpubusy mhz=266 gesture=drawer busy_us=0 total_us=0\n'
+                'PERF gputemp mhz=266 sensor=tsens1 c=61.500\nPERF gputemp mhz=266 sensor=max c=61 limit=75 hot=0\n'
+                'PERF gpufault mhz=266 lines=0\n'
+                'PERF gpurate mhz=320 phase=set status=refused write_rc=1 hz=266667000 bank=1 last_rc=-1 done=3 '
+                'refused=1 failed=0 stock_khz=166000 fabric_khz=222000\n'
+                'PERF gpusweep status=end reason=refused last_mhz=266 back_mhz=192 back_hz=192000000\n')
+        rows, m = perf.gpu_rates_file(recs(text))
+        self.assertEqual(m['gpurates.266.accepted'], 1)
+        self.assertEqual(m['gpurates.320.accepted'], 0)
+        self.assertEqual(m['gpurates.266.shade_p50_ms'], 34)
+        self.assertEqual(m['gpurates.266.shade_gpu_p90_ms'], 28)
+        self.assertEqual(m['gpurates.266.shade_janky_pct'], 41.67)
+        self.assertEqual(m['gpurates.266.shade_gpubusy_max_pct'], 81.0)
+        self.assertNotIn('gpurates.266.drawer_gpubusy_max_pct', m)
+        self.assertEqual(m['gpurates.266.temp_max_c'], 61)
+        self.assertEqual(m['gpurates.266.fabric_khz'], 222000)
+        self.assertEqual((m['gpurates.completed'], m['gpurates.last_mhz']), (0, 266))
+        self.assertIn(('266', 'shade', '50th_percentile', '34ms'), rows)
+
+
 WK_SNAPS = 'PERF snap phase=start t0=100.00 t1=100.20\nPERF snap phase=end t0=105.00 t1=105.20\n'
 
 
@@ -560,7 +590,8 @@ esac
 case $1 in
 power) echo '  mWakefulness=Awake' ;;
 meminfo) printf '%s\n' 'time,100,200' 'proc,native,surfaceflinger,300,20000,N/A,e' 'proc,cached,com.example.privateapp,4500,90000,N/A,e' 'proc,cached,org.lineageos.jelly,4501,50000,N/A,e' 'ram,1834000,600000,1200000' 'lostram,30000' 'oom,cached,140000' ;;
-gfxinfo) printf '%s\n' 'Total frames rendered: 0' 'Janky frames: 0 (0.00%)' '90th percentile: 24ms' ;;
+gfxinfo) printf '%s\n' 'Total frames rendered: 0' 'Janky frames: 0 (0.00%)' '50th percentile: 18ms' '90th percentile: 24ms' \
+	'50th gpu percentile: 12ms' '90th gpu percentile: 20ms' ;;
 package) [ "$2" = dexopt ] && printf '  [%s]\n    path: /x/base.apk\n      arm: [status=speed-profile] [reason=install]\n' "$3" ;;
 esac
 ''',
@@ -863,6 +894,68 @@ def tracing_state(root):
         'events/sched/sched_wakeup/enable', 'events/irq/irq_handler_entry/enable', 'tracing_on', 'trace'))
 
 
+GPU_HZ = {128: 128000000, 192: 192000000, 200: 200000000, 228: 228571000, 266: 266667000, 320: 320000000,
+          400: 400000000}
+GPU_BATT = ('tsens: ok cntl=0003a0b9 threshold=ffb2b4ff int=00000000 config=0000009b cal=fuse reads=40 bad=0 jumps=0 '
+            'max=%(max)s.300C\n'
+            'tsens0: code=150 boot_code=140 cal=120 valid 47.250C fuse=7a spare=00\n'
+            'tsens1: code=155 boot_code=141 cal=121 valid %(max)s.300C fuse=7b spare=00\n'
+            'tsens2: code=0 boot_code=0 cal=120 INVALID 99.000C fuse=7a spare=00\n'
+            'thermal: soc=normal (changes 0) battery=normal (changes 0) shutdown_asked=0 on\n')
+# The stand-in for the kernel behind the fake /proc/q20_gpu, a FIFO: it answers the script's first
+# read, then takes a write and answers a read, in turn, as gpu-rates.sh does them. A rate above
+# sys.argv[2] is refused.
+GPU_SERVER = r'''
+import sys
+path, top = sys.argv[1], int(sys.argv[2])
+hz = {128: 128000000, 192: 192000000, 200: 200000000, 228: 228571000, 266: 266667000, 320: 320000000, 400: 400000000}
+state = {'mhz': 192, 'bank': 1, 'done': 0, 'refused': 0, 'last_mhz': 0, 'last_rc': 0, 'last': 'none yet'}
+def text():
+    return ('mode: kgsl\n'
+            'rate: q20_gpu_mhz=192, gfx3d_clk is programmed for %d Hz (row; as asked); PLL2 started here; refused: nothing\n'
+            'pll2: started here; MODE 0x7 L 29 M 17 N 27 CONFIG 0x0 STATUS 0x1 (running, locked); camera streams on it: 0\n'
+            'switch: bank=%d hz=%d done=%d same=0 refused=%d failed=0 busy=0 last_mhz=%d last_rc=%d last: %s\n'
+            'bank0: idle, source PLL8, N-M field 0xe, MD0 0x1d, mode 2, counter off, reset 0: 384000000 Hz\n'
+            'bank1: in use, source PLL2, N-M field 0xd, MD1 0x1c, mode 2, counter on, reset 0: 266666666 Hz\n'
+            'bus: stock_khz=128000 fabric_khz=222000 (enough): what the stock bus table asks, hz=1 last_rc=9\n'
+            'state: idle, last step register rc 0, aborts 0\n'
+            'steps: found=ok bus=ok core=ok power=ok reset=ok id=ok smmu=ok register=ok\n'
+            % (hz[state['mhz']], state['bank'], hz[state['mhz']], state['done'], state['refused'],
+               state['last_mhz'], state['last_rc'], state['last']))
+def answer():
+    with open(path, 'w') as handle:
+        handle.write(text())
+answer()
+while True:
+    with open(path) as handle:
+        words = handle.read().split()
+    mhz = int(words[1]) if len(words) == 2 and words[0] == 'rate' and words[1].isdigit() else 0
+    state['last_mhz'] = mhz
+    if mhz in hz and mhz <= top:
+        if mhz != state['mhz']:
+            state['bank'] ^= 1
+            state['done'] += 1
+        state.update(mhz=mhz, last_rc=0, last='ok: bank switched, hz=7 last_rc=5 in 14 us')
+    else:
+        state['refused'] += 1
+        state.update(last_rc=-1, last='refused: VDD_DIG is not known for the 1150000 uV of %d MHz' % mhz)
+    answer()
+'''
+
+
+def fake_gpu(root, state, top=228, temp=52):
+    """/proc/q20_gpu as a FIFO with its server, /proc/q20_batt and kgsl's gpubusy. Returns the server."""
+    path = os.path.join(root, 'proc', 'q20_gpu')
+    if os.path.lexists(path):
+        os.remove(path)
+    os.mkfifo(path)
+    write(os.path.join(root, 'proc', 'q20_batt'), GPU_BATT % {'max': temp})
+    write(os.path.join(root, 'sys', 'class', 'kgsl', 'kgsl-3d0', 'gpubusy'), ' 350000 1000000\n')
+    server = os.path.join(state, 'gpu-server.py')
+    write(server, GPU_SERVER)
+    return subprocess.Popen([sys.executable, '-I', server, path, str(top)])
+
+
 def shells():
     wanted = os.environ.get('PERF_TEST_SHELLS', 'sh ksh dash mksh').split()
     return [s for s in wanted if shutil.which(s)]
@@ -887,6 +980,10 @@ class PhoneScriptTest(unittest.TestCase):
         os.makedirs(state, exist_ok=True)
         if measurement == 'wakeups':
             fake_wakeups(root, state, **(fake or {}))
+        server = None
+        if measurement == 'gpu-rates' and fake is not None:
+            server = fake_gpu(root, state, **fake)
+            fake = None
         if measurement == 'cpu':
             # during the window: surfaceflinger and the app use CPU time, so does cpu0
             write(os.path.join(state, 'on_sleep'), '#!/bin/sh\n'
@@ -914,7 +1011,12 @@ class PhoneScriptTest(unittest.TestCase):
             handle.write(composed)
         env = dict(os.environ, PERF_ROOT=root, FAKE_STATE=state, PERF_SLEEP=os.path.join(self.bin, 'sleep'),
                    PATH=self.bin + os.pathsep + os.environ['PATH'])
-        done = subprocess.run([shell, script], capture_output=True, text=True, env=env, timeout=120)
+        try:
+            done = subprocess.run([shell, script], capture_output=True, text=True, env=env, timeout=120)
+        finally:
+            if server:
+                server.kill()
+                server.wait()
         self.assertEqual(done.returncode, rc, done.stderr)
         output = done.stdout
         if wait_for:
@@ -989,6 +1091,8 @@ class PhoneScriptTest(unittest.TestCase):
                 self.assertEqual(m['ui.late_pct'], 12.3)         # the swipes' counts, not the older ones
                 self.assertEqual(m['ui.frames'], 632)
                 self.assertEqual(m['ui.gfx_frames'], 0)
+            with self.subTest(shell=shell, measurement='gpu-rates'):
+                self.check_gpu_rates(shell)
             with self.subTest(shell=shell, measurement='battery'):
                 out, m = self.run_measurement(shell, 'battery', ['PERF_BATT_MODE=start', 'PERF_BATT_SECONDS=3',
                                                                  'PERF_BATT_INTERVAL=1'], wait_for='state=done')
@@ -998,6 +1102,50 @@ class PhoneScriptTest(unittest.TestCase):
                 self.assertEqual(m['battery.usb_online_samples'], 0)
             with self.subTest(shell=shell, measurement='wakeups'):
                 self.check_wakeups(shell)
+
+    def check_gpu_rates(self, shell):
+        few = ['PERF_GPU_SHADE=2', 'PERF_GPU_DRAWER=1']
+        # the kernel takes 192, 200 and 228 and refuses 266: the sweep stops there and goes back
+        out, m = self.run_measurement(shell, 'gpu-rates', few, fake={})
+        lines = out.splitlines()
+        self.assertIn('PERF gpusweep status=end reason=refused last_mhz=228 back_mhz=192 back_hz=192000000', lines)
+        self.assertEqual([(l.split()[2], l.split()[3], l.split()[4]) for l in lines if l.startswith('PERF gpurate ')],
+                         [('mhz=192', 'phase=set', 'status=ok'), ('mhz=200', 'phase=set', 'status=ok'),
+                          ('mhz=228', 'phase=set', 'status=ok'), ('mhz=266', 'phase=set', 'status=refused'),
+                          ('mhz=192', 'phase=back', 'status=ok')])
+        self.assertIn('PERF gpurate mhz=228 phase=set status=ok write_rc=0 hz=228571000 bank=1 last_rc=0 done=2 '
+                      'refused=0 failed=0 stock_khz=128000 fabric_khz=222000', lines)
+        self.assertNotIn('kgsl_not_registered', out)
+        self.assertEqual((m['gpurates.228.accepted'], m['gpurates.266.accepted']), (1, 0))
+        self.assertEqual((m['gpurates.completed'], m['gpurates.last_mhz']), (0, 228))
+        self.assertEqual(m['gpurates.200.shade_p90_ms'], 24)
+        self.assertEqual(m['gpurates.200.drawer_gpu_p50_ms'], 12)
+        self.assertEqual(m['gpurates.228.shade_janky_pct'], 0)
+        self.assertEqual(m['gpurates.192.shade_gpubusy_max_pct'], 35.0)
+        self.assertEqual(m['gpurates.228.temp_max_c'], 52)
+        self.assertEqual(m['gpurates.228.fault_lines'], 0)
+        self.assertNotIn('gpurates.266.shade_p90_ms', m)
+        swipes = read(os.path.join(self.root, 'state', 'input.log')).splitlines()
+        self.assertEqual(swipes.count('swipe 360 5 360 600 200'), 6)     # 2 pulls at each of 3 rates
+        self.assertEqual(swipes.count('swipe 360 650 360 50 200'), 6)
+        self.assertEqual(swipes.count('swipe 360 600 360 150 200'), 3)
+        self.assertTrue(os.path.exists(os.path.join(self.root, 'result', 'gpu-rates.csv')))
+        # every rate taken
+        out, m = self.run_measurement(shell, 'gpu-rates', few + ['PERF_GPU_RATES=192 400'], fake={'top': 400},
+                                      tag='-all')
+        self.assertIn('PERF gpusweep status=end reason=done last_mhz=400 back_mhz=192 back_hz=192000000',
+                      out.splitlines())
+        self.assertEqual(m['gpurates.completed'], 1)
+        # too warm after the first rate: 76 C against the limit of 75
+        out, m = self.run_measurement(shell, 'gpu-rates', few, fake={'top': 400, 'temp': 76}, tag='-warm')
+        self.assertIn('PERF gputemp mhz=start sensor=max c=76 limit=75 hot=1', out.splitlines())
+        self.assertIn('PERF gpusweep status=end reason=temperature last_mhz=none back_mhz=192 back_hz=192000000',
+                      out.splitlines())
+        self.assertNotIn('PERF gpugfx', out)
+        # a kernel without the switch: nothing is written
+        out, m = self.run_measurement(shell, 'gpu-rates', few, tag='-none')
+        self.assertIn('PERF gpusweep status=unsupported reason=no_rate_switch_in_proc_q20_gpu', out.splitlines())
+        self.assertFalse(os.path.exists(os.path.join(self.root, 'state', 'input.log')))
 
     def scratch_left(self):
         folder = os.path.join(self.root, 'data', 'local', 'tmp', 'bb2droid-perf', 'tmp')
