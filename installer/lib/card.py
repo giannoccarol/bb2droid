@@ -27,6 +27,7 @@ MIB = 1 << 20
 CARD_SCRIPT = ('phone/common.sh', 'phone/card.sh')
 STEP_SCRIPT = ('phone/common.sh', 'phone/step.sh')
 ZERO_MIB_SHA256 = hashlib.sha256(bytes(MIB)).hexdigest()
+PROMPT = 'To continue, type exactly:  '      # what confirm() says before it reads; `bb2droid go` looks for it
 _STAGED = 'sh %s/card.sh ' % STAGE
 
 
@@ -34,7 +35,7 @@ def confirm(ui, lines, phrase):
     """Show what is about to be erased and read the phrase. No option and no variable skips this."""
     for line in lines:
         ui.say(line)
-    ui.say('To continue, type exactly:  %s' % phrase)
+    ui.say(PROMPT + phrase)
     if ui.ask() != phrase:
         raise Refusal('not-confirmed', 'Not confirmed. Nothing was written to the card.')
 

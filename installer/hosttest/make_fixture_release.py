@@ -11,7 +11,9 @@ for both flavours. The files are stand-ins:
     because the phone-side scripts run it;
   - the four other tools, start.sh and the boot chooser are short shell scripts; the boot chooser
     stand-in implements `enable`, `disable` and `set` the way the real one changes the files,
-    `serve` and `status` as far as the installer uses them, and appends every call to
+    `serve` and `status` as far as the installer uses them, `go` as far as `bb2droid go` reads its
+    result (the record state/last: a rehearsal that passed while armed=0, the handoff when
+    armed=1, after which the fake phone answers no more), and appends every call to
     state/chooser-calls;
   - the app package is a zip with the manifest lines the stock installer reads;
   - the images are a few MiB of fixed pseudo-random bytes (not file systems; the card writer then
@@ -56,6 +58,18 @@ serve)
 	print -r - "2147483646 $BOOT" > "$S/serve.pid"
 	mkdir -p "$R/pps/services/bb2droid"
 	print -r - "==== boot-chooser serve"
+	;;
+go)
+	# The real one runs for minutes and leaves "t=<date> <time> boot=<boot> <what> ..." in state/last. Here it ends at
+	# once: .fake/go-stops = it stops in its first checks and records nothing; .fake/flow-fails = a step fails; else
+	# a rehearsal that passed (armed=0) or the handoff (armed=1), after which this phone is gone (.fake/gone).
+	[ -f "$R/.fake/go-stops" ] && { print -r - "go stopped: host test"; exit 1; }
+	a=$(awk 'index($0, "armed=") == 1 { v = substr($0, 7) } END { print v }' "$S/settings")
+	if [ -f "$R/.fake/flow-fails" ]; then w="aborted: host test"
+	elif [ "$a" = 1 ]; then w="launch bundle=fixture"; : > "$R/.fake/gone"
+	else w="rehearsal-ok bundle=fixture"; fi
+	print -r - "t=2000-01-01 00:00:00 boot=$BOOT $w" >> "$S/history"
+	print -r - "t=2000-01-01 00:00:00 boot=$BOOT $w n=$(awk 'END { print NR }' "$S/history")" > "$S/last"
 	;;
 serve-restart) rm -f "$S/serve.pid"; sh "$0" serve >> "$S/boot.log" 2>&1 ;;
 status)

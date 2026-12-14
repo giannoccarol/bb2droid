@@ -63,6 +63,19 @@ def read_config(folder):
     return values
 
 
+def usb_network(host):
+    """Does this computer have the address BB10 gives it on the phone's USB network. The address is the same
+    whatever name the computer gives that network interface, so no interface is named or listed."""
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.bind((host, 0))
+    except OSError:
+        return False
+    finally:
+        probe.close()
+    return True
+
+
 def ssh_command(config_dir, key=None):
     """The argument list that, with one more argument, runs a command in the phone's root shell.
 
@@ -84,16 +97,11 @@ def ssh_command(config_dir, key=None):
         raise Refusal('key', 'The SSH key file given does not exist.')
     phone = config.get('phone_address', profile.PHONE_ADDRESS)
     host = config.get('host_address', profile.HOST_ADDRESS)
-    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        probe.bind((host, 0))
-    except OSError:
+    if not usb_network(host):
         raise Refusal('usb', 'This computer has no address on the phone\'s USB network. Connect the phone with a '
                              'data cable and wait until BB10 has started. On macOS also check: the "Allow accessory to '
                              'connect" prompt was accepted; the terminal program has the "Local Network" permission; '
                              'another USB port.')
-    finally:
-        probe.close()
     os.makedirs(config_dir, mode=0o700, exist_ok=True)
     argv = ['ssh', '-i', key,
             '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes',

@@ -49,7 +49,9 @@ _WHY = _words(
     # refusals and failures the installer itself states
     'release', 'autoroot', 'firmware', 'legacy', 'unmanaged', 'flow', 'battery', 'space', 'small-card',
     'not-confirmed', 'transport', 'phone-script', 'usb', 'key', 'cert', 'flavour', 'no-hook-asset',
-    'not-bb2droid-card', 'nothing-installed', 'phone-locked')
+    'not-bb2droid-card', 'nothing-installed', 'phone-locked',
+    # `bb2droid go`
+    'no-phone', 'restart', 'chooser-off', 'rehearsal', 'start', 'no-android', 'interrupted')
 
 GRAMMAR = {
     'result': _words('ok', 'fail', 'skip', 'done', 'would-act', 'refused', 'failed'),
@@ -64,16 +66,23 @@ GRAMMAR = {
                    'handoff-loader', 'pmem-object', 'tzwdt-state', 'physmem-read', 'boot.bundle',
                    'addon', 'channel', 'rundir', 'appdir', 'app', 'hook', 'sticky',
                    'probe', 'tools', 'firmware', 'card', 'finish', 'begin', 'remove', 'dirs', 'final',
-                   'wifi-fw', 'wifi-cal', 'bt-patch', 'gpu-pm4p5', 'wifi-bt'),
+                   'wifi-fw', 'wifi-cal', 'bt-patch', 'gpu-pm4p5', 'wifi-bt',
+                   # the stages of `bb2droid go`
+                   'release', 'phone', 'plan', 'confirm', 'install', 'restart', 'rehearsal', 'arm', 'start',
+                   'handoff', 'android'),
     'node': _words('present', 'absent'),
     'found': _words('0', '1', 'noapp', 'absent', 'file'),
     'record': _words('none', 'placing', 'placed', 'external', 'removed'),
     'same': _words('0', '1', 'unknown'),
     'class': _words('same', 'other-layout', 'blank', 'foreign'),
-    'command': _words('install', 'uninstall', 'status', 'logs'),
+    'command': _words('install', 'uninstall', 'status', 'logs', 'go'),
     'flavour': _words('standard', 'dev'),
     'usb': _words('ok', 'override'),
     'serve': _words('running', 'stopped', 'off'),
+    'last': _words('none', 'rehearsal-ok', 'launch', 'android-ok', 'stopped'),
+    'seq': _number(10),
+    'boot': _number(10),
+    'seconds': _number(6),
     'rundir': _words('ok', 'bad'),
     'release': lambda value: bool(_release.match(value)),
     'version': lambda value: bool(_release.match(value)),
@@ -96,7 +105,7 @@ GRAMMAR = {
     'id': _number(6),
     'seek': _number(7),
     'mib': _number(7),
-    'autoroot': _bit, 'flow': _bit, 'lock': _bit, 'mounted': _bit, 'present': _bit, 'dry': _bit,
+    'autoroot': _bit, 'flow': _bit, 'lock': _bit, 'mounted': _bit, 'present': _bit, 'dry': _bit, 'armed': _bit,
 }
 
 _COMMON = ('result', 'why')
@@ -134,6 +143,8 @@ STEPS = {
     'hook': _COMMON + ('found', 'record', 'same', 'action'),
     'finish': _COMMON,
     'chooser': _COMMON + ('serve', 'rundir'), 'chooser-check': _COMMON,
+    'chooser-state': _COMMON + ('armed', 'flow', 'serve', 'last', 'seq', 'boot'),
+    'arm': _COMMON, 'chooser-go': _COMMON,
     'manifest': _COMMON + ('state',), 'manifest-check': _COMMON,
     'un-begin': _COMMON, 'un-dirs': _COMMON, 'un-final': _COMMON, 'un-empty': _COMMON, 'un-sticky': _COMMON,
     'leftover': ('name', 'present'),
@@ -142,7 +153,7 @@ STEPS = {
     'run': ('command', 'version', 'dry', 'flavour'),
     'transport': ('usb',),
     'release': ('result', 'why', 'release', 'flavour', 'assets'),
-    'step': ('name', 'result', 'why'),
+    'step': ('name', 'result', 'why', 'seconds'),
     'card-found': ('class', 'bytes'),
     'card-plan': ('runs', 'mib'),
     'dropped': ('lines',),

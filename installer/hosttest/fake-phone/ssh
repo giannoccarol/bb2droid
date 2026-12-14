@@ -28,6 +28,8 @@ Knobs, all files in <root>/.fake:
   fail     three lines: a regular expression, a number N, a mode. The N-th command that matches
            fails like a lost connection (exit status 255): `before` it runs, `after` it ran
            (its answer is lost), or `half` way through its standard input.
+  gone     while present, every command fails like a lost connection, before it runs: BB10 has stopped (the
+           stand-in boot chooser makes it when it is asked for the handoff) or has not started yet
   noise    text printed before and after every answer, on both output streams
   calls    (written here) one line per command
   record-answers   when present, everything the phone sends back (both streams) is appended to
@@ -90,6 +92,8 @@ def main():
     with open(os.path.join(FAKE, 'calls'), 'a') as calls:
         calls.write(command.replace('\n', ' ')[:300] + '\n')
 
+    if knob('gone') is not None:
+        return 255
     mode = None
     spec = knob('fail')
     if spec:

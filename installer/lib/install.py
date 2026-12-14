@@ -61,6 +61,8 @@ _RADIO_STATES = {'missing': 'is not on the phone',
 HOOK = ('phone/common.sh', '../bb10/autostart-hook/device-hook.sh')
 DEVICE_INSTALL = '../bb10/boot-chooser/device-install.sh'
 DEV_PHRASE = 'open to anyone with a cable'
+DEV_LINES = ['The dev flavour starts Android with a root shell on the USB port, a debug ramdisk and input logging: '
+             'the phone is then open to anyone with a cable.']
 LOCK_LEFT = 'The lock on the phone could not be released; the next run needs --break-lock.'
 DATA_NOTE = ('Note: user data from a build with a different set of system apps (for example one that had Google '
              'apps) may keep Android from starting; --wipe-android-data erases only the Android user data.')
@@ -153,6 +155,8 @@ class Installer:
         self.radio = None           # Wi-Fi, Bluetooth and GPU files: {slot: state} as the phone answered
         self.unmounted = False      # this run unmounted the card's BB10 partition
         self.card_phrase = None     # the phrase the card step asks for (also known after a dry run that saw the card)
+        self.card_lines = None      # what the card step shows before it asks for that phrase (known when the phrase is)
+        self.followed = False       # `bb2droid go` goes on after this run: the advice on what to do next is left out
 
     # ---- bookkeeping ----
     def outcome(self, name, result):
@@ -192,9 +196,7 @@ class Installer:
     def run(self):
         ui = self.ui
         if self.release.flavour == 'dev' and not self.dry:
-            cardlib.confirm(ui, ['The dev flavour starts Android with a root shell on the USB port, a debug '
-                                 'ramdisk and input logging: the phone is then open to anyone with a cable.'],
-                            DEV_PHRASE)
+            cardlib.confirm(ui, DEV_LINES, DEV_PHRASE)
         ui.say('Looking at the phone (read-only) ...')
         self.answers = probe(self.phone, 'install', self.options)
         self.update = self.answers['probe-addon']['mstate'] == 'installed'
@@ -357,6 +359,25 @@ class Installer:
             self.card_phrase = 'update card %d MiB' % mib
         else:
             self.card_phrase = 'erase card %d MiB' % mib
+        if erase_data:
+            self.card_lines = [
+                'The microSD card in the phone: %d MiB, %s.' % (mib, card.describe(found)),
+                'ERASED: the Android user data (partition 4, %d MiB): the apps installed in Android, their data, '
+                'accounts and settings, and the files kept in Android. Android formats the partition at its next '
+                'start.' % data_part['mib'],
+                'REPLACED: the Android system and vendor partitions (%d MiB are written).' % replaced,
+                'KEPT: the partition table and the BB10 partition of the card with the files BB10 stored there.']
+        elif keep_table:
+            self.card_lines = [
+                'The microSD card in the phone: %d MiB, %s.' % (mib, card.describe(found)),
+                'REPLACED: the Android system and vendor partitions (%d MiB are written).' % replaced,
+                'KEPT: the BB10 partition of the card and the Android user data.'] + ([DATA_NOTE] if holds_data else [])
+        else:
+            self.card_lines = [
+                'The microSD card in the phone: %d MiB, %s.' % (mib, card.describe(found)),
+                'ERASED: THE WHOLE CARD. Every partition and every file on it is lost, including photos and '
+                'other files BB10 stored there and the user data of an earlier Android installation.',
+                'Copy anything you need off the card before you continue.']
         if self.dry:
             ui.say('  card: %s; %d MiB would be written%s' % (
                 card.describe(found), sum(run['mib'] for run in need),
@@ -364,27 +385,7 @@ class Installer:
             if holds_data:
                 ui.say('  ' + DATA_NOTE)
             return self.outcome('card', 'would-act')
-        if erase_data:
-            cardlib.confirm(ui, [
-                'The microSD card in the phone: %d MiB, %s.' % (mib, card.describe(found)),
-                'ERASED: the Android user data (partition 4, %d MiB): the apps installed in Android, their data, '
-                'accounts and settings, and the files kept in Android. Android formats the partition at its next '
-                'start.' % data_part['mib'],
-                'REPLACED: the Android system and vendor partitions (%d MiB are written).' % replaced,
-                'KEPT: the partition table and the BB10 partition of the card with the files BB10 stored there.'],
-                self.card_phrase)
-        elif keep_table:
-            cardlib.confirm(ui, [
-                'The microSD card in the phone: %d MiB, %s.' % (mib, card.describe(found)),
-                'REPLACED: the Android system and vendor partitions (%d MiB are written).' % replaced,
-                'KEPT: the BB10 partition of the card and the Android user data.']
-                + ([DATA_NOTE] if holds_data else []), self.card_phrase)
-        else:
-            cardlib.confirm(ui, [
-                'The microSD card in the phone: %d MiB, %s.' % (mib, card.describe(found)),
-                'ERASED: THE WHOLE CARD. Every partition and every file on it is lost, including photos and '
-                'other files BB10 stored there and the user data of an earlier Android installation.',
-                'Copy anything you need off the card before you continue.'], self.card_phrase)
+        cardlib.confirm(ui, self.card_lines, self.card_phrase)
         self.begin()
         card.stage()
         self.phone.must(STEP, 'card-begin', *(hashes + (('update',) if keep_table else ())))
@@ -611,6 +612,8 @@ class Installer:
         elif chooser.get('serve') == 'stopped':
             ui.say('- The service the Boot Chooser app talks to did not start now. It starts at every start of BB10: '
                    'restart the phone before you use the app.')
+        if self.followed:
+            return
         ui.say('- Start Android from the Boot Chooser app on the BB10 home screen%s. A new installation is in '
                'rehearsal mode (armed=0): the first start does everything except the handoff and undoes it. When '
                'the rehearsal passed, arm it as root on the phone:'
