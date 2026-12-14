@@ -13,6 +13,24 @@ are in UTC.
 
 ### Added
 
+- One command from a prepared phone in BB10 to Android booting: `installer/bb2droid go`
+  (**run against the fake phone only, not on a phone**). It finds the release (`--release`, the
+  current folder, its folder `release`, the one beside the installer, or the newest release
+  folder in the current folder; nothing is downloaded), waits for the phone to answer and be
+  unlocked, reads from the phone and the card whether this is a first installation or an update,
+  and shows one screen with what will be written, erased and kept. The phrases `install` asks for
+  are typed there, once, under the lines the installer shows for them: for an update of the
+  `standard` flavour that is `update card <size> MiB` and nothing else; erasing a card and the
+  `dev` flavour keep their own phrases, and no option answers for the person. Then it runs
+  `install`, waits while the person restarts and unlocks the phone when the card was written,
+  has the boot chooser rehearse a start, arms it only after a rehearsal that passed, starts
+  Android, and for the `dev` flavour waits for the USB serial port of Android's root shell and
+  says how long it took. `--dry-run` ends after the screen and changes nothing. After a stop it
+  says where it stopped, that the phone is still in BB10 or how to get back, and how to run it
+  again; run again, it reads the phone and goes on. Three new phone-side steps
+  (`chooser-state`, `chooser-go`, `arm`); a log per run, of the installer's fixed form.
+  `docs/install.md` starts with it ("Quick start").
+
 - Preparation for optional encryption of `/data` (#38), **checked on the computer only: nothing
   has been encrypted on a phone**. Android's full-disk encryption (dm-crypt,
   `aes-cbc-essiv:sha256`, key data in a footer at the end of the partition): `fstab.classic`
@@ -326,6 +344,10 @@ are in UTC.
   and runs `check-android-config.py` and the second core's entry test on it.
 
 ### Changed
+
+- The macOS launcher of a release zip (`Install bb2droid.command`) runs `installer/bb2droid go`
+  in place of `guided`: after the double-click, the key and the one confirmation, it goes all the
+  way to the start of Android. `guided`, which ends after the installation, stays as a command.
 
 - Speed of the Android image, **built and checked on the computer only: nothing of this has been
   measured on a phone** ([#48](https://github.com/meowingwhitey/bb2droid/issues/48)).
