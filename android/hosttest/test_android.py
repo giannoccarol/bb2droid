@@ -23,6 +23,8 @@ q20-bt-addr.sh. A copy of each script has its device paths pointed into a scratc
 getprop and log are stand-ins. The files in the firmware area are made-up bytes with a pin list of
 their own; no BlackBerry file is used. Also runs install-device-tree.sh against a fake source tree.
 
+Checks what the device tree does to keep full-screen layers and passes away from the GPU (class FillRate): the
+overlay values SystemUI and the framework read.
 No sleeps, no timeouts, nothing from the clock.
 """
 import base64
@@ -1593,6 +1595,82 @@ class DeviceTree(unittest.TestCase):
         for feature in ('accelerometer', 'compass', 'gyroscope', 'light', 'proximity'):
             self.assertIn('frameworks/native/data/etc/android.hardware.sensor.%s.xml:$(TARGET_COPY_OUT_VENDOR)/etc/'
                           'permissions/android.hardware.sensor.%s.xml' % (feature, feature), block, feature)
+
+
+def overlay_values(root):
+    """{(resource type, name): [(file relative to root, text), ...]} of the values files under root."""
+    import xml.etree.ElementTree as ElementTree
+    found = {}
+    for top, _, names in os.walk(root):
+        if not os.path.basename(top).startswith('values'):
+            continue
+        for name in sorted(names):
+            if not name.endswith('.xml'):
+                continue
+            path = os.path.join(top, name)
+            for element in ElementTree.parse(path).getroot():
+                kind = element.get('type') if element.tag == 'item' else element.tag
+                found.setdefault((kind, element.get('name')), []).append(
+                    (os.path.relpath(path, root), (element.text or '').strip()))
+    return found
+
+
+class FillRate(unittest.TestCase):
+    """What keeps full-screen layers and passes away from a GPU that composes everything itself: the overlay
+    values, each in the place its reader has."""
+
+    SYSTEMUI = os.path.join('overlay', 'frameworks', 'base', 'packages', 'SystemUI', 'res', 'values')
+    FRAMEWORK = os.path.join('overlay', 'frameworks', 'base', 'core', 'res', 'res', 'values', 'config.xml')
+    # What makes SystemUI's ScreenDecorations create its two full-screen windows, besides the privacy dot
+    # (ScreenDecorations.java hasRoundedCorners, shouldDrawCutout, DisplayCutout.java): none may be overlaid.
+    DECORATION_NAMES = ('rounded_corner_radius', 'rounded_corner_radius_top', 'rounded_corner_radius_bottom',
+                        'config_roundedCornerMultipleRadius', 'config_roundedCornerMultipleRadiusArray',
+                        'config_roundedCornerRadiusArray', 'config_roundedCornerTopRadiusArray',
+                        'config_roundedCornerBottomRadiusArray', 'config_fillMainBuiltInDisplayCutout',
+                        'config_fillBuiltInDisplayCutoutArray', 'config_mainBuiltInDisplayCutout',
+                        'config_displayCutoutPathArray')
+
+    def text(self, *path):
+        with open(os.path.join(DEVICE, *path), encoding='utf-8') as source:
+            return source.read()
+
+    def test_overlay_reader_finds_every_kind(self):
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, 'a', 'res', 'values'))
+            os.makedirs(os.path.join(root, 'a', 'res', 'xml'))
+            write(os.path.join(root, 'a', 'res', 'values', 'x.xml'),
+                  b'<resources><bool name="b">false</bool><dimen name="d"> 0dp </dimen>'
+                  b'<item name="f" format="float" type="dimen">1</item></resources>')
+            write(os.path.join(root, 'a', 'res', 'xml', 'y.xml'), b'<resources><bool name="no">true</bool></resources>')
+            found = overlay_values(root)
+        where = os.path.join('a', 'res', 'values', 'x.xml')
+        self.assertEqual(found, {('bool', 'b'): [(where, 'false')], ('dimen', 'd'): [(where, '0dp')],
+                                 ('dimen', 'f'): [(where, '1')]})
+
+    def test_no_screen_decoration_windows(self):
+        values = overlay_values(DEVICE)
+        self.assertEqual(values.get(('bool', 'config_enablePrivacyDot')),
+                         [(os.path.join(self.SYSTEMUI, 'config.xml'), 'false')])
+        overlaid = sorted(name for _, name in values if name in self.DECORATION_NAMES)
+        self.assertEqual(overlaid, [], 'a value that brings the ScreenDecorations windows back')
+        # A SystemUI overlay reaches SystemUI only as a static overlay: the folder is among the package
+        # overlays of every flavour, and SystemUI is not turned into a runtime overlay that might not load.
+        device = self.text('device.mk')
+        self.assertIn('DEVICE_PACKAGE_OVERLAYS += \\\n    $(LOCAL_PATH)/overlay \\\n', device)
+        self.assertEqual(re.findall(r'^PRODUCT_ENFORCE_RRO_TARGETS\s*[:+]?=\s*(.*)$', device, re.M), ['framework-res'])
+
+    def test_wallpaper_is_never_scaled(self):
+        values = overlay_values(DEVICE)
+        self.assertEqual(values.get(('dimen', 'config_wallpaperMaxScale')), [(self.FRAMEWORK, '1')])
+        self.assertIn('<item name="config_wallpaperMaxScale" format="float" type="dimen">1</item>',
+                      self.text(self.FRAMEWORK))
+
+    def test_notification_panel_clip_is_a_rectangle(self):
+        values = overlay_values(DEVICE)
+        self.assertEqual(values.get(('dimen', 'notification_scrim_corner_radius')),
+                         [(os.path.join(self.SYSTEMUI, 'dimens.xml'), '0dp')])
+        # SystemUI divides by this one (NotificationShelf, NotificationRoundnessManager): never zero it.
+        self.assertNotIn(('dimen', 'notification_corner_radius'), values)
 
 
 if __name__ == '__main__':

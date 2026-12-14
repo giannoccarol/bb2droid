@@ -283,6 +283,24 @@ are in UTC.
     (`parallel_restorecon`).
   - `tools/perf` records these settings with every measurement.
 
+- Less work for the GPU in the system UI. Measured on a phone before these changes (2026-12-14,
+  the image without them): pulling the notification shade took 46 ms a frame (median; 97 % of
+  the frames late, GPU 86 % busy), opening the app drawer 23 ms; at a quarter of the pixels the
+  shade took 18 ms, so the limit is the GPU's fill rate (Adreno 225 at 192 MHz, which also
+  composes every layer). **The changes themselves were built and checked on the computer only
+  and have not run on a phone.**
+  - No `ScreenDecorOverlay` windows: two full-screen translucent layers that SurfaceFlinger
+    blended into every frame, on a panel without rounded corners or a cutout
+    (`config_enablePrivacyDot` is `false` in a SystemUI overlay). The green corner dot that
+    stays on while the microphone or the camera is in use is gone; the privacy chip of the status
+    bar and of the quick settings still appears.
+  - The wallpaper is never scaled (`config_wallpaperMaxScale` is 1): it no longer zooms while the
+    shade or the app drawer opens, and it is shown at its own size instead of 10 % larger.
+  - The panel of the notification shade has square top corners
+    (`notification_scrim_corner_radius` is 0), so that the notification list is clipped by a
+    rectangle. The notifications keep their rounded corners.
+  - `android/hosttest` checks the overlay values.
+
 - SELinux device policy, as preparation for enforcing mode. The phone still boots permissive.
   One phone has booted with the policy and was switched to enforcing at run time for a few
   minutes; **the rules written after that trial (the last item below) have not run on a phone**

@@ -15,8 +15,9 @@ and the known defects. The short form is the table in the [README](../README.md)
 - **not working**: no support written, or written and not functional.
 - **untested**: code exists, but its behaviour has not been observed.
 
-Two rows fall outside these four. "not used" (the internal eMMC) marks something left out by
-design. A row with an empty state cell states a fact and is not a feature.
+Three rows fall outside these four. "not used" (the internal eMMC, the corner dot of the
+privacy indicators) marks something left out by design. A row with an empty state cell states
+a fact and is not a feature.
 
 **Observed**
 
@@ -84,6 +85,7 @@ telephony and the test kernel. No other row needs a SIM.
 | Backlight | working | device | Through the lights HAL |
 | GPU rendering (Adreno 225) | working | device | With the proprietary user-space driver, which is not in this repository, and microcode built into the kernel (observed with the test kernel). The kernels no longer build in `a225p5_pm4.fw`, which the Classic's chip id does not select; such a kernel has not run on a phone yet. Per-process GPU page tables are on. GPU clock 192 MHz |
 | Software rendering | working | device | The fallback without the driver. Slow |
+| Corner dot while the microphone or the camera is in use | not used | | Switched off by a SystemUI overlay (`config_enablePrivacyDot`): its two full-screen windows cost GPU time in every frame. The privacy chip in the status bar and in the quick settings remains |
 | WebView on the GPU (browser, web pages in apps, video) | untested | host test | The stock WebView (Chromium 158) refuses an OpenGL ES 2.0 context for its GPU information, so every WebView draws in software and video stays black while its sound plays (seen on the phone). The image's WebView is changed to allow ES 2.0 and is the only WebView provider, so Google's WebView cannot replace it (`devices/classic/android/device/webview`). WebGL, WebGL 2 and WebGPU are off for web pages. Not yet run on a phone. Each WebView update needs the change made again |
 | Display and GPU IOMMU | not working | device | Switched off; the GPU uses its own MMU |
 | Display interrupt masks | partly | not verified | Written without a lock on SMP. Found by review; no failure observed |

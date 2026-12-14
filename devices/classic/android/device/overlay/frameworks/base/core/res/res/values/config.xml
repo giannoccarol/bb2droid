@@ -44,6 +44,15 @@
     <!-- config_disableLockscreenByDefault is not set here: the stock default (the lock screen is shown) holds
          for the standard flavour. The dev flavour turns it off in overlay-dev/. -->
 
+    <!-- The wallpaper is never scaled. The framework default is 1.10: WallpaperController.java (zoomOutToScale) shows
+         the wallpaper magnified by that factor on the home screen and shrinks it towards 1 while the notification
+         shade or the app drawer opens (SystemUI NotificationShadeDepthController and the launcher's DepthController
+         call setWallpaperZoomOut on every frame of the gesture, with or without window blur). SurfaceFlinger then
+         draws the wallpaper layer scaled and filtered, with a new transform on every frame of exactly the two gestures
+         that are slowest on this phone. With 1 the layer is drawn one to one and stays as it is.
+         On screen: the wallpaper no longer zooms when the shade or the app drawer opens, and it is shown at its own
+         size instead of 10 % larger. WallpaperController reads the value once, when system_server starts. -->
+    <item name="config_wallpaperMaxScale" format="float" type="dimen">1</item>
     <!-- Which physical keys wake the phone while the screen is off is set by the WAKE flag of the key layouts. -->
 
 </resources>
