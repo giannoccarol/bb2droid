@@ -620,6 +620,10 @@ def check_config(cfg):
             extra.append(('Q20_STANDBY', 'y', 'test (patches 0108, 0115): board-q20-standby.c and the ends of board-q20-display.c, -clkmeas.c. '
                                               'Default q20_standby=off. on: panel Display Off (28h/29h), MM fabric request 0 while the GPU '
                                               'sleeps and no camera is held, while blanked (items 7, 8e)'))
+            extra.append(('Q20_GPU_RATE', 'y', 'test (patches 0146-0147): "echo rate <MHz> > /proc/q20_gpu" in board-q20-gpu.c and kgsl_q20_core_rate in '
+                                               'kgsl_pwrctrl.c. Nothing happens until root writes it. Then gfx3d_clk goes to another row of q20_gpu_mhz= by '
+                                               'programming the bank not in use and switching the glitch-free mux (set_rate_mnd_banked), under the gates of the boot: '
+                                               'the VDD_DIG readings read again (no RPM request, no PMIC write) and PLL2 started as in patch 0145'))
             extra.append(('Q20_MODEM', 'y', 'test (patches 0116-0117): board-q20-modem.c. Default q20_modem=off (nothing). cntl: /dev/smdcntl0-9 '
                                             'adopt the ten QMUX control channels at their first open (SMEM fields of an open channel, our FIFO '
                                             'half, APCS IPC bit 3), QMI allow-list (item 8g)'))
@@ -628,6 +632,7 @@ def check_config(cfg):
             extra.append(('MSM_BAM_DMUX', 'n', 'test (patch 0118): bam_dmux.c would reset the whole A2 BAM; board-q20-bamdmux.c runs it as BB10 does'))
         else:
             extra.append(('Q20_MODEM', 'n', 'the QMUX control channels (patch 0116) belong to the test configuration'))
+            extra.append(('Q20_GPU_RATE', 'n', 'the GPU clock rate switch without a boot (patch 0146) belongs to the test configuration'))
             extra.append(('Q20_CHARGE', 'n', 'the charge supervisor (patch 0107) belongs to the test configuration'))
             extra.append(('Q20_STANDBY', 'n', 'standby while blanked (patch 0108) belongs to the test configuration'))
         if TEST:
@@ -812,6 +817,11 @@ PRESENT_NIGHT4 = ['q20_charge_step', 'q20_charge_check', 'q20_charge_fast_poll',
                   'q20_clk_sb_mmfab_last', 'q20_sb_gpu_prepare', 'q20_sb_gpu_unprepare', 'q20_sb_rest_work_fn', 'q20_so_active',
                   'q20_sb_camera']
 ABSENT_NO_NIGHT4 = r'^(q20k_.*|q20_charge_.*|q20_sb_.*|q20_fb_sb_.*|q20_clk_sb_.*|q20_gpu_sb_.*)$'
+# Test aid of the test configuration (patches 0146-0147, CONFIG_Q20_GPU_RATE): the GPU clock rate switch without a boot.
+PRESENT_GPU_RATE = ['q20_gpu_rate_switch', 'q20_gpu_rate_flip', 'q20_gpu_rpm_peek', 'q20_gpu_clk_core_enable_locked',
+                    'kgsl_q20_core_rate']
+ABSENT_NO_GPU_RATE = r'^(q20_gpu_rate_(switch|flip|show)|q20_gpu_rpm_peek|q20_gpu_vdd_now|q20_gpu_clk_core_enable_locked|q20_gpu_sw|' \
+                     r'q20_gpu_cc_lock|kgsl_q20_core_rate)(\.(constprop|part|isra)\.\d+)*$'
 # Test aid of the test configuration (patches 0065-0067: CONFIG_Q20_AUDIO_PROBE): the codec probe over SLIMbus.
 PRESENT_AUDIO_PROBE = ['q20_au_init', 'q20_au_setup', 'q20_au_slim_clk_enable', 'q20_au_pm_write', 'msm_slim_probe',
                        'wcd9xxx_slim_probe']
@@ -1124,7 +1134,7 @@ def check_vmlinux(elf, cfg):
             row('WARN', 'GPU microcode', 'none built in (CONFIG_EXTRA_FIRMWARE is empty): the GPU cannot start. A build check, not a kernel for a phone')
         if TEST:
             for nm in PRESENT_TEST_AIDS + PRESENT_AUDIO_PROBE + PRESENT_AUDIO_PLAY + PRESENT_IDLE + PRESENT_TORCH + PRESENT_CAMERA + PRESENT_POWER \
-                    + PRESENT_NIGHT4 + PRESENT_CAPTURE + PRESENT_MODEM + PRESENT_AUDIO_VOICE:
+                    + PRESENT_NIGHT4 + PRESENT_CAPTURE + PRESENT_MODEM + PRESENT_AUDIO_VOICE + PRESENT_GPU_RATE:
                 row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else 'missing (not the test configuration)')
             found = [nm for nm in ABSENT_AUDIO_PLAY if nm in names]
             row('OK' if not found else 'FAIL', 'no DSP NMI, no smd.c APR transport, no DSP loader, no lpass-8960.c, no ADSP RPC, no codec devices',
@@ -1156,6 +1166,9 @@ def check_vmlinux(elf, cfg):
                 'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
             found = sorted(n for n in names if re.match(ABSENT_NO_NIGHT4, n))
             row('OK' if not found else 'FAIL', 'charge supervisor, standby while blanked (patches 0107-0109)',
+                'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
+            found = sorted(n for n in names if re.match(ABSENT_NO_GPU_RATE, n))
+            row('OK' if not found else 'FAIL', 'GPU clock rate switch without a boot (patches 0146-0147)',
                 'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
     else:
         found = [nm for nm in ABSENT_MINIMAL + ABSENT_NO_DRIVERS if nm in names]
@@ -2587,6 +2600,14 @@ DRIVER_CALL_OK = {
                                                'The PLL2 rates of patch 0145 pass the same gate, 320 and 400 MHz with 1.15 V in place of 1.05 V; a rate that fails it is refused and the highest '
                                                'lower rate whose voltage is shown runs. No rate makes it send a request or write a regulator. '
                                                'By default (no q20_gpu_mhz, or 128) nothing is mapped'),
+    ('__arm_ioremap', 'q20_gpu_rpm_peek'): ('test (patch 0146, CONFIG_Q20_GPU_RATE): maps one RPM page, 0x00108000, reads four words and unmaps at once: the status, '
+                                            'request and ACK words of PM8921 S3 (0x0010808C, 0x001087E4, 0x00108BE4: what q20_gpu_rate_decide reads at boot) and the '
+                                            'status word of the multimedia fabric clock (0x00108034, kHz). No write, no RPM request. Called when root writes '
+                                            '"rate <MHz>" to /proc/q20_gpu for a row that needs a voltage, and when /proc/q20_gpu is read (its "bus:" line)'),
+    ('__arm_ioremap', 'q20_gpu_vdd_now'): ('test (patch 0146, CONFIG_Q20_GPU_RATE): the PMIC half of q20_gpu_rate_decide again, for a rate switch without a boot: '
+                                           'only with q20_rail_pmic=on, after the seven PM8922 registers were read over SSBI (no write, no bank select), maps one page of '
+                                           'SAW2 0x02089000, reads VCTL alone and unmaps at once. The readings gate the switch as they gate the boot: a row whose '
+                                           'voltage is not shown is refused and nothing is written'),
     ('__arm_ioremap', 'platform_smp_prepare_cpus'): ('second core: one page, the park page of q20_park= (CPU1 becomes possible only when it is inside the trace window and outside the banks: '
                                                      'smp_init_cpus -> q20_smp_park_ok). The only writes are the release word (+0x208) and the trace block (+0x800, 0x40 bytes)'),
     ('__arm_ioremap', 'qup_i2c_probe'): ('q20_in_gsbi11_resources and q20_in_gsbi2_resources: 0x1000 bytes of QUP 0x12460000 and 0x16180000 and '

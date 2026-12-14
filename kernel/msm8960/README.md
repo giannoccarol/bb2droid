@@ -37,6 +37,7 @@ configuration adds what helps bring hardware up and must not be in a kernel for 
 | `CONFIG_Q20_INPUT_LOG` | off | the first key, touch and trackpad events in the kernel log (and so in the RAM console), the `debug` words of `q20_touch=` and `q20_tpad=`, and `/proc/q20_input_trace` |
 | `CONFIG_Q20_TMPFS_USER_XATTR` | off | `user.*` attributes on tmpfs, for `/data` on tmpfs (`androidboot.q20.data=ram`) |
 | `CONFIG_SECURITY_DMESG_RESTRICT` | on | off |
+| `CONFIG_Q20_GPU_RATE` | off | `echo rate <MHz> > /proc/q20_gpu`: the GPU's clock rate changed without a boot, see "GPU clock rate without a boot" |
 | `CONFIG_Q20_AUDIO_PROBE` (with `CONFIG_SLIMBUS`, `CONFIG_SLIMBUS_MSM_CTRL`, `CONFIG_WCD9310_CODEC`) | off | finding the WCD9310 codec over SLIMbus, see below |
 | `CONFIG_Q20_AUDIO_PLAY` (with `CONFIG_SND_SOC`, `CONFIG_SND_SOC_Q20_CLASSIC`) | off | speaker playback through the audio DSP BB10 left running, see below |
 | `CONFIG_Q20_IDLE` | off | WFI in the idle loop after a check of the SPMs (`q20_idle=`), see below. Not run on a phone yet |
@@ -544,6 +545,73 @@ A refused rate reads `(<the row that runs>; the rate asked for REFUSED)` with th
 drawing errors, a GPU that stops (`kgsl` lines in the log) and the temperature; a phone that
 hangs restarts into BB10 through its watchdogs, and the boot bundle with the earlier value starts
 Android again.
+
+### GPU clock rate without a boot (test configuration, not run on a phone yet)
+
+`CONFIG_Q20_GPU_RATE` (patches 0146-0147; a test aid, absent from the release configuration,
+where the rate stays the boot's) lets root try the rows of the table above in one boot:
+
+    echo rate 266 > /proc/q20_gpu
+
+The same rows and the same two gates as at boot apply: the voltage readings are taken again and
+must show the row's voltage, and PLL2 is started at the first PLL2 rate, as described above, and
+never stopped. A refused write returns an error and changes nothing; `/proc/q20_gpu` says why.
+
+**The sequence** is the vendor kernel's for this clock (`set_rate_mnd_banked()`,
+`arch/arm/mach-msm/clock-local.c` lines 113-188; gfx3d is a banked clock, `bmnd_info_gfx3d` in
+`clock-8960.c`). The clock has two sets of divider fields and a glitch-free multiplexer between
+them. Only the set that is not in use is written: its counter is held in reset, its source, N and
+M/D fields and mode are written, the counter is enabled and released, the three registers are
+read back, and then the one bank-select bit of `GFX3D_CC` is flipped. The vendor code's comment
+at lines 179-183 says the multiplexer needs six cycles of the slower bank's clock to change over
+without a glitch (it waits 1 us; this code 10 us). The running bank is never written. Afterwards
+the clock's halt bit is read: if the clock stopped, or the select bit did not take, the select is
+flipped back to the bank that ran before and the write fails with `-EIO`. Then the old bank's
+counter is switched off, as the vendor code does.
+
+**Locking.** A second write while one is in flight is refused (`-EBUSY`), as is a write while
+the bring-up runs. The change itself runs inside kgsl (`kgsl_q20_core_rate()` in
+`kgsl_pwrctrl.c`) under the GPU device's mutex, which every kgsl power transition holds, and
+under a spinlock shared with the clock's enable callback, the only other writer of `GFX3D_CC`.
+Under the same mutex kgsl's record of the rate (`pwrlevels[0].gpu_freq`, what `gpuclk` and
+`max_gpuclk` in sysfs print) is set to the new rate. kgsl's time-outs are wall-clock constants
+and do not depend on the rate. The GPU is not idled first: the vendor's 8960 board data does not
+ask for that (`idle_needed` is not set), which is what the glitch-free multiplexer is for. kgsl
+never gates this clock on this board: the clock's operations have no `disable`.
+
+**What can go wrong.** The multiplexer waits for an edge of both clocks, so a bank whose source
+is not running would hang it: both sources are checked before and the halt bit after. A rate
+above what the core voltage carries gives drawing errors or a GPU that stops; the gate reads the
+rail again but nothing raises it. A PLL2 that does not lock at its first start leaves the rate as
+it was. Heat rises with the rate. None of this has run on a phone.
+
+`/proc/q20_gpu` gains:
+
+    switch: bank=1 hz=266666666 done=1 same=0 refused=0 failed=0 busy=0 last_mhz=266 last_rc=0 last: <what the last write did>
+    bank0: idle, source PLL8, ...
+    bank1: in use, source PLL2, ...
+    bus: stock_khz=166000 fabric_khz=222000 (enough): ...
+
+**The GPU's memory bus.** The vendor board data votes for the multimedia fabric with each GPU
+rate (`grp3d_*_vectors` in `devices-8960.c`: 1000, 2048, 2656 and 3968 MB/s for 128, 200, 300
+and 400 MHz); over the fabric's 16-byte gateway that is a fabric clock request of 62.5, 128, 166
+and 248 MHz. This kernel has no bus driver; every request for the fabric's clock goes through
+`board-q20-clkmeas.c` (the boot's `q20_mmfab=76800`, the standby's rest and wake, the camera). On
+the phone the RPM answers the 76.8 MHz request with 222 MHz, measured and in its status word. So
+the fabric already runs above the stock request of every rate up to 266 MHz, and below it only
+for 320 and 400 MHz, which fall under the stock 400 MHz level (248 MHz). The standby lowers the fabric only while the screen is blanked and the GPU
+sleeps, and restores it before the GPU's clock is prepared again, so it does not drop while the
+GPU draws. The rate switch therefore sends no request: one above 177.78 MHz is refused by that
+file's limit, and which steps the RPM has above 222 MHz is not known. The `bus:` line shows the
+stock request for the running rate next to the RPM's status word, so that a sweep shows whether
+the two top rates are short of bus. `tools/perf`'s `gpu-rates` measurement runs the sweep.
+
+**Looked at in kgsl and not changed** (candidates, each with the measurement that decides it):
+the idle timer of 80 ms after which kgsl puts the GPU to sleep (first-frame latency against idle
+current); the empty page-table command kgsl sends before every submission on this GPU
+(`kgsl_setstate` with no flags: frame time and `gpubusy` with and without, then a soak); memory
+pages allocated, zeroed and flushed per allocation without a pool (an allocation trace during
+app start); the bus fraction `io_fraction` (unused without a bus driver).
 
 ### Notification LED (both Android configurations, not run on a phone yet)
 

@@ -40,6 +40,17 @@ are in UTC.
   camera's `pll2` clock plan shares a PLL2 the GPU code started. The clock is not gated, so a
   higher rate costs power also while nothing is drawn. `make-atags.py` accepts the new values;
   "GPU core clock" in `kernel/msm8960/README.md` has the table.
+- GPU clock rate without a boot, in the test kernel only (kernel patches 0146-0147; **compiled,
+  not run on a phone**). `echo rate <MHz> > /proc/q20_gpu` moves the GPU's clock to another row
+  of the `q20_gpu_mhz=` table with the vendor kernel's sequence for this clock: the divider bank
+  that is not in use is programmed and the glitch-free multiplexer is switched to it; a clock
+  that stops is switched back. The voltage and PLL2 gates are the boot's. The release kernel
+  keeps the boot-only rate. `/proc/q20_gpu` shows both banks, a switch counter and the
+  multimedia fabric's clock next to what the stock bus table would ask for the rate: the phone's
+  222 MHz covers every rate up to 266 MHz (the stock level of 320 and 400 asks 248 MHz), and no
+  bus request is added.
+  `tools/perf/run.sh <label> gpu-rates` steps through the rates and times the notification shade
+  and the app list at each, stopping at a refusal, a kgsl fault line or 75 C.
 - Kernel driver for the notification LED (patches 0142-0143, in both Android kernels; compiled, not
   run on a phone): the LED class devices `red`, `green` and `blue` on the PM8922 RGB outputs with
   the blink files `lights.msm8960` writes. Off by default: the boot word `q20_led=probe` only reads
