@@ -24,7 +24,7 @@ getprop and log are stand-ins. The files in the firmware area are made-up bytes 
 their own; no BlackBerry file is used. Also runs install-device-tree.sh against a fake source tree.
 
 Checks what the device tree does to keep full-screen layers and passes away from the GPU (class FillRate): the
-overlay values SystemUI and the framework read.
+overlay values SystemUI and the framework read and the renderer property of the GPU path.
 No sleeps, no timeouts, nothing from the clock.
 """
 import base64
@@ -1617,7 +1617,7 @@ def overlay_values(root):
 
 class FillRate(unittest.TestCase):
     """What keeps full-screen layers and passes away from a GPU that composes everything itself: the overlay
-    values, each in the place its reader has."""
+    values and the renderer property of the GPU path, each in the place its reader has."""
 
     SYSTEMUI = os.path.join('overlay', 'frameworks', 'base', 'packages', 'SystemUI', 'res', 'values')
     FRAMEWORK = os.path.join('overlay', 'frameworks', 'base', 'core', 'res', 'res', 'values', 'config.xml')
@@ -1671,6 +1671,18 @@ class FillRate(unittest.TestCase):
                          [(os.path.join(self.SYSTEMUI, 'dimens.xml'), '0dp')])
         # SystemUI divides by this one (NotificationShelf, NotificationRoundnessManager): never zero it.
         self.assertNotIn(('dimen', 'notification_corner_radius'), values)
+
+    def test_whole_window_redraw_on_the_gpu_path_only(self):
+        blocks = rc_blocks(os.path.join(DEVICE, 'rootdir', 'etc', 'init.classic.rc'))
+        key = 'debug.hwui.use_partial_updates'
+        setters = {header: [command for command in commands if command.split()[:2] == ['setprop', key]]
+                   for header, commands in blocks.items()}
+        setters = {header: commands for header, commands in setters.items() if commands}
+        self.assertEqual(setters, {'on init && property:ro.boot.q20.gfx=adreno': ['setprop %s false' % key]})
+        for name in sorted(os.listdir(DEVICE)):
+            if name.endswith('.prop'):
+                self.assertNotIn(key, [line.split('=')[0] for line in self.text(name).split('\n')
+                                       if not line.startswith('#')], name)
 
 
 if __name__ == '__main__':

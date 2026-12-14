@@ -333,13 +333,30 @@ on init && property:vendor.q20.gfx=sw-ion
 
 # debug.hwui.use_buffer_age: the false of gfx-sw.prop is overridden with true on adreno only.
 #   The present blobs (Adreno 225, V@45.0) offer neither EGL_EXT_buffer_age nor
-#   EGL_KHR_partial_update. HWUI then chooses the Preserved swap behaviour whatever this value is
-#   (EglManager.cpp). If the blobs or the EGL wrapper change and the extension appears, BufferAge is
-#   used from then on.
-#   The value that really changes the swap behaviour is debug.hwui.use_partial_updates=false
-#   (Discard: the whole window is redrawn), set at run time.
+#   EGL_KHR_partial_update. With partial updates on, HWUI then chooses the Preserved swap behaviour
+#   whatever this value is (EglManager.cpp). If the blobs or the EGL wrapper change and the
+#   extension appears, this value decides again, but only once use_partial_updates below is true.
+#
+# debug.hwui.use_partial_updates: false on adreno only (the HWUI default is true).
+#   With true and no buffer-age extension HWUI asks EGL to keep the previous frame
+#   (EGL_BUFFER_PRESERVED, EglManager.cpp setPreserveBuffer) and redraws only what changed. A window
+#   surface is a queue of buffers, so to keep the frame the driver copies the whole previous buffer
+#   into the next one before anything is drawn: one more pass over every pixel of the window in
+#   every frame of every app, on a GPU that is limited by fill rate (measured on the phone,
+#   2026-12-14: the notification shade 46 ms a frame at 720x720 and 18 ms at 360x360). In a scroll
+#   or a transition nearly everything changes anyway and the copy buys nothing.
+#   With false HWUI uses the Discard behaviour: no copy, and every frame redraws the whole window.
+#   Price: a frame that changes a small part of a window (a blinking cursor, a progress wheel) is
+#   no longer cheaper than a full one.
+#   Not measured on a phone. To compare on a running phone: setprop debug.hwui.use_partial_updates
+#   true (or false), then restart the framework (stop; start); a process reads it when it first
+#   starts its renderer. If logcat shows "Failed to choose config with EGL_SWAP_BEHAVIOR_PRESERVED"
+#   the driver never kept the buffer and the value changes nothing.
+#   The SwiftShader paths keep the default: there the frame is drawn by the CPU and redrawing
+#   only what changed matters most.
 on init && property:ro.boot.q20.gfx=adreno
     setprop debug.hwui.use_buffer_age true
+    setprop debug.hwui.use_partial_updates false
 
 on post-fs && property:ro.boot.q20.gfx=adreno
     mount none /vendor/lib/egl/libEGL_adreno.so /vendor/lib/egl/libEGL_swiftshader.so bind

@@ -296,10 +296,14 @@ are in UTC.
     bar and of the quick settings still appears.
   - The wallpaper is never scaled (`config_wallpaperMaxScale` is 1): it no longer zooms while the
     shade or the app drawer opens, and it is shown at its own size instead of 10 % larger.
+  - On the GPU path apps and the system UI redraw the whole window in every frame
+    (`debug.hwui.use_partial_updates=false`, `init.classic.rc`) instead of asking the driver to
+    keep the previous frame, which costs a copy of the whole window per frame with this driver. A
+    frame that changes little is no longer cheaper than a full one.
   - The panel of the notification shade has square top corners
     (`notification_scrim_corner_radius` is 0), so that the notification list is clipped by a
     rectangle. The notifications keep their rounded corners.
-  - `android/hosttest` checks the overlay values.
+  - `android/hosttest` checks the overlay values and the property.
 
 - SELinux device policy, as preparation for enforcing mode. The phone still boots permissive.
   One phone has booted with the policy and was switched to enforcing at run time for a few
