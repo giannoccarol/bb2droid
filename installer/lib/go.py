@@ -46,7 +46,6 @@ import argparse
 import glob
 import os
 import shlex
-import sys
 import time
 
 from . import VERSION, b2dlog, card as cardlib, guide, install, package, profile, release as releaselib, transport

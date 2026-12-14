@@ -11,7 +11,6 @@ network. What a fake phone cannot show is listed in installer/README.md.
 """
 import hashlib
 import importlib.util
-import io
 import os
 import re
 import shutil
