@@ -606,6 +606,41 @@ file's limit, and which steps the RPM has above 222 MHz is not known. The `bus:`
 stock request for the running rate next to the RPM's status word, so that a sweep shows whether
 the two top rates are short of bus. `tools/perf`'s `gpu-rates` measurement runs the sweep.
 
+**GPU clock rate kept across boots** (`dev` flavour of the Android image, not run on a phone
+yet). The boot bundle fixes the rate of the boot (`q20_gpu_mhz=`), and one bundle is on the phone
+at a time. To try a higher rate over several boots without another bundle, the `dev` image has a
+property:
+
+    setprop persist.vendor.q20.gpu_mhz 266      # root; "" takes the request back
+
+`q20-boot.sh gpu-rate` (service `q20-gpu-rate` of `init.classic.rc`) runs once
+`sys.boot_completed` is 1 and when the property changes after that, and writes `rate <MHz>` to
+`/proc/q20_gpu`. A rate that hangs the phone would otherwise be written again at every boot, so:
+
+1. Before the write the helper sets `persist.vendor.q20.gpu_mhz_trying` to the rate and reads it
+   back. init keeps both properties in `/data/property`.
+2. It writes the rate; the `switch:` line must then show the clock at that rate. If not, the
+   request and the mark are cleared.
+3. For 120 seconds it looks every ten seconds. At the end the clock must still run at the rate,
+   and kgsl must have taken no snapshot of a hung GPU (`snapshot/timestamp` of the kgsl device
+   unchanged). A snapshot ends the try at once: the rate from before is written back and the
+   request cleared.
+4. Only then the mark is cleared. The request stays, and the next boot goes through the same
+   steps.
+
+A helper that finds the mark when it starts concludes that the try before did not reach step 4:
+it clears the request and the mark, writes nothing and logs one line. The phone then stays at the
+boot's rate until the property is set again. A restart or power-off on purpose within the 120
+seconds has the same effect. Every outcome is one `q20-gpu-rate:` line in the kernel log. With a
+kernel that has no rate switch (the release configuration) the helper logs that and sets and
+writes nothing; the `standard` image does not start it at all.
+
+What the guard does not see: a rate that draws wrongly without a hang, and heat. Look at the
+screen and at `/proc/q20_batt` before leaving a rate set; `tools/perf`'s `gpu-rates` measures
+both and sets the property itself with `PERF_GPU_KEEP=<MHz>`. `/data` in RAM
+(`androidboot.q20.data=ram`) keeps no property across a boot, so there the request lasts one
+boot and the guard has nothing to protect.
+
 **Looked at in kgsl and not changed** (candidates, each with the measurement that decides it):
 the idle timer of 80 ms after which kgsl puts the GPU to sleep (first-frame latency against idle
 current); the empty page-table command kgsl sends before every submission on this GPU

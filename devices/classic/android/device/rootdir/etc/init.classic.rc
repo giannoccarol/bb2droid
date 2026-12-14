@@ -19,7 +19,8 @@ import /vendor/etc/init/hw/init.classic.usb.rc
 #             mounted; the USB root shell (init.classic.usb.rc), the logcat copy into the kernel log
 #             and the GL test never start, whatever the command line says
 #   dev       stay awake: 1; setup wizard: skip; debugfs mounted; the three above start when the
-#             command line asks for them
+#             command line asks for them; the GPU clock rate of persist.vendor.q20.gpu_mhz is
+#             applied after boot (q20-gpu-rate below)
 # An image without the property behaves like standard (no default is set, so nothing is changed
 # after boot, and none of the dev-only services starts).
 # The androidboot.q20.stayon and androidboot.q20.suw values of the command line win over the
@@ -576,6 +577,32 @@ service q20-wdt-guard /system/bin/sh /vendor/bin/q20-boot.sh wdt-guard
 
 on post-fs-data && property:vendor.q20.data=sd && property:vendor.q20.wdtguard=1
     start q20-wdt-guard
+
+# The GPU's clock rate kept across boots (dev flavour only; needs the test kernel's rate switch,
+# "echo rate <MHz> > /proc/q20_gpu", kernel patches 0146-0147). The boot bundle fixes the rate of
+# the boot (q20_gpu_mhz=); persist.vendor.q20.gpu_mhz=<MHz> asks for another one from then on:
+#   setprop persist.vendor.q20.gpu_mhz 266     (root; "" takes the request back)
+# "q20-boot.sh gpu-rate" writes it once the boot has completed and whenever the property changes
+# after that. Before the write it records the try in persist.vendor.q20.gpu_mhz_trying and clears
+# that only after 120 seconds at the rate; a helper that finds the record at its start (the phone
+# hung or restarted during the try) clears the request and writes nothing. On a kernel without the
+# switch it logs one line. Its domain q20_gpu_rate and the two properties' type exist only in the
+# dev flavour's policy (sepolicy/dev), so the service is started only there.
+service q20-gpu-rate /system/bin/sh /vendor/bin/q20-boot.sh gpu-rate
+    disabled
+    oneshot
+    user root
+    group root
+    seclabel u:r:q20_gpu_rate:s0
+
+# Always after boot, also without a request: a record left by a try has to be found.
+on property:sys.boot_completed=1 && property:ro.vendor.q20.flavour=dev
+    start q20-gpu-rate
+
+# A request set or changed while the phone runs. No effect while the helper is still in a try: it
+# reads the property itself every ten seconds.
+on property:persist.vendor.q20.gpu_mhz=* && property:sys.boot_completed=1 && property:ro.vendor.q20.flavour=dev
+    start q20-gpu-rate
 
 # ACM gadget watcher (only with usb=acm, dev flavour only). When the gadget configuration stops being acm or is
 # disabled, it is restored ("q20-boot.sh acm-guard", at most five times).

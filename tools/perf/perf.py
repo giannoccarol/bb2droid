@@ -543,6 +543,11 @@ def gpu_rates_file(records):
             if f.get('status') == 'end':
                 m['gpurates.completed'] = 1 if f.get('reason') == 'done' else 0
                 m['gpurates.last_mhz'] = num(f.get('last_mhz'))
+        elif kind == 'gpukeep':
+            rows.append(('', 'keep', 'status', f.get('status', '')))
+            rows.append(('', 'keep', 'mhz', f.get('mhz', '')))
+            # the rate handed to persist.vendor.q20.gpu_mhz for the next boots; 0 when none was
+            m['gpurates.keep_asked_mhz'] = num(f.get('mhz')) if f.get('status') == 'asked' else 0
     for (mhz, gesture), values in busy.items():
         # the busiest window seen while the gesture drew
         m['gpurates.%s.%s_gpubusy_max_pct' % (mhz, gesture)] = round(max(values), 1)

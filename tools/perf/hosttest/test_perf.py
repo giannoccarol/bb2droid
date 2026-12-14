@@ -596,6 +596,7 @@ package) [ "$2" = dexopt ] && printf '  [%s]\n    path: /x/base.apk\n      arm: 
 esac
 ''',
     'input': 'echo "$*" >> "$FAKE_STATE/input.log"\n',
+    'setprop': 'echo "$1=$2" >> "$FAKE_STATE/setprop.log"\n',
     'wm': ':\n',
     # Sleeps take no time; a measurement may leave a hook that changes the fake phone instead. The
     # hook learns the measurement's shell from SLEEP_CALLER.
@@ -1130,12 +1131,25 @@ class PhoneScriptTest(unittest.TestCase):
         self.assertEqual(swipes.count('swipe 360 650 360 50 200'), 6)
         self.assertEqual(swipes.count('swipe 360 600 360 150 200'), 3)
         self.assertTrue(os.path.exists(os.path.join(self.root, 'result', 'gpu-rates.csv')))
-        # every rate taken
-        out, m = self.run_measurement(shell, 'gpu-rates', few + ['PERF_GPU_RATES=192 400'], fake={'top': 400},
-                                      tag='-all')
-        self.assertIn('PERF gpusweep status=end reason=done last_mhz=400 back_mhz=192 back_hz=192000000',
-                      out.splitlines())
+        # no rate to keep was named: the line names the property and nothing is set
+        self.assertIn('PERF gpukeep status=off mhz=none prop=persist.vendor.q20.gpu_mhz', lines)
+        self.assertEqual(m['gpurates.keep_asked_mhz'], 0)
+        self.assertFalse(os.path.exists(os.path.join(self.root, 'state', 'setprop.log')))
+        # a rate to keep that the kernel refused in this sweep is not asked for
+        out, m = self.run_measurement(shell, 'gpu-rates', few + ['PERF_GPU_KEEP=266'], fake={}, tag='-keep-refused')
+        self.assertIn('PERF gpukeep status=not_drawn_clean mhz=266 prop=persist.vendor.q20.gpu_mhz', out.splitlines())
+        self.assertEqual(m['gpurates.keep_asked_mhz'], 0)
+        self.assertFalse(os.path.exists(os.path.join(self.root, 'state', 'setprop.log')))
+        # every rate taken, and one of them handed to the helper's property after the clock is back
+        out, m = self.run_measurement(shell, 'gpu-rates', few + ['PERF_GPU_RATES=192 400', 'PERF_GPU_KEEP=400'],
+                                      fake={'top': 400}, tag='-all')
+        lines = out.splitlines()
+        self.assertIn('PERF gpusweep status=end reason=done last_mhz=400 back_mhz=192 back_hz=192000000', lines)
         self.assertEqual(m['gpurates.completed'], 1)
+        self.assertEqual(lines.index('PERF gpukeep status=asked mhz=400 prop=persist.vendor.q20.gpu_mhz'),
+                         lines.index('PERF gpusweep status=end reason=done last_mhz=400 back_mhz=192 back_hz=192000000') + 1)
+        self.assertEqual(read(os.path.join(self.root, 'state', 'setprop.log')), 'persist.vendor.q20.gpu_mhz=400\n')
+        self.assertEqual(m['gpurates.keep_asked_mhz'], 400)
         # too warm after the first rate: 76 C against the limit of 75
         out, m = self.run_measurement(shell, 'gpu-rates', few, fake={'top': 400, 'temp': 76}, tag='-warm')
         self.assertIn('PERF gputemp mhz=start sensor=max c=76 limit=75 hot=1', out.splitlines())

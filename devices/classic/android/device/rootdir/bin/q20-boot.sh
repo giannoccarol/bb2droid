@@ -33,6 +33,9 @@
 #               NVRAM file carries the same placeholder address on every phone).
 #   firmware-import  check BB10's Wi-Fi, Bluetooth and GPU files in the card's firmware area against
 #               the vendor image's list and put those that match into /mnt/vendor/q20-firmware.
+#   gpu-rate    (dev flavour) set the GPU's clock to the rate of persist.vendor.q20.gpu_mhz through
+#               the test kernel's /proc/q20_gpu, and drop the request when the phone does not run
+#               GPU_RATE_HOLD seconds at that rate.
 
 # --- userdata on card p4: shared by data-prep, data-fstab and data-check ---------------------------
 # The crypto footer of Android's full-disk encryption (fstab flag encryptable=footer) is the last
@@ -94,6 +97,54 @@ data_has_room() {
 	esac
 	q20_blocks=$(printf '%d' "0x$q20_be")
 	[ "$q20_blocks" -gt 0 ] && [ "$q20_blocks" -le $(((q20_n - 32) / q20_spb)) ]
+}
+
+# --- gpu-rate: the GPU clock rate kept across boots ------------------------------------------------
+# The request and the mark of a try that has not finished. Both are kept in /data/property by init.
+GPU_RATE_PROP=persist.vendor.q20.gpu_mhz
+GPU_RATE_MARK=persist.vendor.q20.gpu_mhz_trying
+# Seconds the phone has to run at a rate before the mark is cleared, and how often the helper looks.
+GPU_RATE_HOLD=120
+GPU_RATE_STEP=10
+gpu_say() { echo "q20-gpu-rate: $*" > /dev/kmsg; }
+# The "switch:" line of /proc/q20_gpu, which only a kernel with CONFIG_Q20_GPU_RATE prints (the test
+# configuration): gpu_mhz is the rate the clock runs at, gpu_rc the status of the last write.
+# Status 1 without the line.
+gpu_read() {
+	gpu_sw=
+	gpu_mhz=
+	gpu_rc=
+	[ -r /proc/q20_gpu ] || return 1
+	while IFS= read -r gpu_l; do
+		case $gpu_l in "switch: "*) gpu_sw=${gpu_l%% last: *} ;; esac
+	done < /proc/q20_gpu
+	[ -n "$gpu_sw" ] || return 1
+	for gpu_w in $gpu_sw; do
+		case $gpu_w in
+		hz=*) gpu_mhz=${gpu_w#hz=} ;;
+		last_rc=*) gpu_rc=${gpu_w#last_rc=} ;;
+		esac
+	done
+	case $gpu_mhz in
+	"" | *[!0-9]*) gpu_mhz= ;;
+	*) gpu_mhz=$((gpu_mhz / 1000000)) ;;
+	esac
+	return 0
+}
+# The time of kgsl's last snapshot of a GPU that stopped answering (0 before the first): it changes
+# when the GPU hangs. Empty when the file cannot be read; a hang is then not noticed here.
+gpu_snap() {
+	gpu_s=
+	[ -r /sys/devices/platform/kgsl-3d0.0/kgsl/kgsl-3d0/snapshot/timestamp ] &&
+		read -r gpu_s < /sys/devices/platform/kgsl-3d0.0/kgsl/kgsl-3d0/snapshot/timestamp
+	printf '%s' "$gpu_s"
+}
+# A rate as the kernel takes it: one to four digits, no leading zero.
+gpu_is_rate() {
+	case $1 in
+	"" | 0* | *[!0-9]* | ?????*) return 1 ;;
+	esac
+	return 0
 }
 
 case "$1" in
@@ -512,8 +563,109 @@ firmware-import)
 	[ -e "$par/nvram_path" ] && echo "$dst/nvram_net.txt" > "$par/nvram_path"
 	exit 0
 	;;
+gpu-rate)
+	# Started by init.classic.rc in the dev flavour once sys.boot_completed is 1, and again when
+	# persist.vendor.q20.gpu_mhz changes after that. Unset or empty: the rate of the boot stays
+	# (q20_gpu_mhz= of the command line) and nothing is written.
+	#
+	# A rate that hangs the phone must not be written again at the next boot, so a try is recorded
+	# before the write and the record is cleared only when the try ends:
+	#   1. persist.vendor.q20.gpu_mhz_trying=<rate> is set and read back. init returns from the
+	#      set once the value is in /data/property.
+	#   2. "rate <rate>" goes to /proc/q20_gpu; the kernel's "switch:" line must then show the
+	#      clock at that rate.
+	#   3. For GPU_RATE_HOLD seconds the helper looks every GPU_RATE_STEP seconds. Then the clock
+	#      must still run at the rate and kgsl must have taken no snapshot of a hung GPU.
+	#   4. Only then the mark is cleared. The request stays and is tried again at the next boot.
+	# A helper that starts and finds the mark knows that the try before it did not get to step 4:
+	# the phone hung, was restarted or was switched off during the hold time. It clears the request
+	# and the mark and writes nothing. A restart on purpose within the hold time therefore drops
+	# the request as well; set it again.
+	# The request is also cleared when the kernel does not take the rate and when the GPU hung
+	# during the hold time (the clock then goes back to the rate from before the try).
+	# A kernel without the switch (the release configuration): one line, nothing set, nothing written.
+	want=$(getprop $GPU_RATE_PROP)
+	mark=$(getprop $GPU_RATE_MARK)
+	[ -n "$want" ] || [ -n "$mark" ] || exit 0
+	if [ -n "$mark" ]; then
+		setprop $GPU_RATE_PROP ""
+		setprop $GPU_RATE_MARK ""
+		gpu_say "the try of $mark MHz did not finish (the phone hung or restarted within $GPU_RATE_HOLD s of it): $GPU_RATE_PROP cleared, the clock stays at the rate of the boot"
+		exit 0
+	fi
+	if ! gpu_read; then
+		gpu_say "no rate switch in /proc/q20_gpu (not the test kernel): $GPU_RATE_PROP=$want not applied"
+		exit 0
+	fi
+	while :; do
+		want=$(getprop $GPU_RATE_PROP)
+		if [ -z "$want" ]; then
+			gpu_say "$GPU_RATE_PROP cleared: the clock stays at $gpu_mhz MHz until the next boot"
+			exit 0
+		fi
+		if ! gpu_is_rate "$want"; then
+			setprop $GPU_RATE_PROP ""
+			gpu_say "$GPU_RATE_PROP is not a rate in MHz: cleared, nothing written"
+			exit 0
+		fi
+		if [ "$gpu_mhz" = "$want" ]; then
+			gpu_say "the clock already runs at $want MHz: nothing written"
+			exit 0
+		fi
+		before=$gpu_mhz
+		snap=$(gpu_snap)
+		setprop $GPU_RATE_MARK "$want"
+		if [ "$(getprop $GPU_RATE_MARK)" != "$want" ]; then
+			gpu_say "cannot record the try in $GPU_RATE_MARK: $want MHz not written"
+			exit 0
+		fi
+		wrc=0
+		echo "rate $want" > /proc/q20_gpu 2>/dev/null || wrc=$?
+		gpu_read
+		if [ "$wrc" != 0 ] || [ "$gpu_mhz" != "$want" ]; then
+			setprop $GPU_RATE_PROP ""
+			setprop $GPU_RATE_MARK ""
+			gpu_say "the kernel did not take $want MHz (write status $wrc, last_rc=${gpu_rc:-unknown}, the clock runs at ${gpu_mhz:-an unknown rate} MHz): $GPU_RATE_PROP cleared"
+			exit 0
+		fi
+		gpu_say "trying $want MHz (was ${before:-unknown} MHz): kept when the phone runs $GPU_RATE_HOLD s at it"
+		left=$GPU_RATE_HOLD
+		now=$want
+		while [ "$left" -gt 0 ]; do
+			sleep $GPU_RATE_STEP
+			left=$((left - GPU_RATE_STEP))
+			now=$(getprop $GPU_RATE_PROP)
+			[ "$now" = "$want" ] || break
+			[ "$(gpu_snap)" = "$snap" ] || break
+		done
+		gpu_read
+		if [ "$(gpu_snap)" != "$snap" ]; then
+			back=failed
+			if gpu_is_rate "$before"; then
+				echo "rate $before" > /proc/q20_gpu 2>/dev/null && back=written
+			fi
+			setprop $GPU_RATE_PROP ""
+			setprop $GPU_RATE_MARK ""
+			gpu_say "the GPU hung at $want MHz (kgsl took a snapshot): $GPU_RATE_PROP cleared, the rate from before, ${before:-unknown} MHz, $back"
+			exit 0
+		fi
+		setprop $GPU_RATE_MARK ""
+		if [ "$now" != "$want" ]; then
+			# The request changed during the hold time: this try ends without a verdict and the
+			# new value is looked at from the start.
+			gpu_say "$GPU_RATE_PROP changed during the try of $want MHz"
+			continue
+		fi
+		if [ "$gpu_mhz" = "$want" ]; then
+			gpu_say "$want MHz ran $GPU_RATE_HOLD s: kept, and written again at the next boot"
+		else
+			gpu_say "the clock runs at ${gpu_mhz:-an unknown rate} MHz after $GPU_RATE_HOLD s, not the $want MHz written (another writer): not confirmed, $GPU_RATE_PROP stays"
+		fi
+		exit 0
+	done
+	;;
 *)
-	echo "usage: q20-boot.sh stayon|stayon-off|suw-skip|wdt-guard|data-prep|data-fstab|data-check|acm-guard|wifi-mac|firmware-import|gsf-id" >&2
+	echo "usage: q20-boot.sh stayon|stayon-off|suw-skip|wdt-guard|data-prep|data-fstab|data-check|acm-guard|wifi-mac|firmware-import|gsf-id|gpu-rate" >&2
 	exit 64
 	;;
 esac

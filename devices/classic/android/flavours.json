@@ -28,7 +28,8 @@
         "usb_root_shell": "never, whatever the command line says",
         "logcat_to_kernel_log": "never, whatever the command line says",
         "debugfs": "not mounted",
-        "gl_test_at_boot": "never"
+        "gl_test_at_boot": "never",
+        "gpu_clock_rate_property": "never applied (persist.vendor.q20.gpu_mhz has no helper, policy or kernel switch here)"
       },
       "forbidden_files": [
         {"path": "/vendor/etc/wifi/bcmdhd_sta.bin", "why": "BB10's Wi-Fi firmware: the installer copies it from the phone to the card"},
@@ -77,7 +78,8 @@
         "usb_root_shell": "with androidboot.q20.usb=acm",
         "logcat_to_kernel_log": "with androidboot.q20.logkmsg=1",
         "debugfs": "mounted at /sys/kernel/debug",
-        "gl_test_at_boot": "with androidboot.q20.gltest=1"
+        "gl_test_at_boot": "with androidboot.q20.gltest=1",
+        "gpu_clock_rate_property": "persist.vendor.q20.gpu_mhz is written to the test kernel's rate switch after boot, and dropped when the phone does not run 120 seconds at that rate"
       },
       "forbidden_files": [],
       "kernel_config": [],

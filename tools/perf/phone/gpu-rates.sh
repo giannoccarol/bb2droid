@@ -13,7 +13,8 @@
 # back to PERF_GPU_BASE, as it does at the end and when the script is stopped by a signal.
 # A kernel without the switch gives "gpusweep status=unsupported" and nothing is written.
 #
-# What it writes: "rate <MHz>" to /proc/q20_gpu, and "reset" to gfxinfo. Nothing else.
+# What it writes: "rate <MHz>" to /proc/q20_gpu, and "reset" to gfxinfo. With PERF_GPU_KEEP also the
+# property persist.vendor.q20.gpu_mhz. Nothing else.
 # Settings:
 #   PERF_GPU_RATES   rates to try, in this order (default "192 200 228 266 320 400")
 #   PERF_GPU_BASE    rate to return to (default 192)
@@ -24,6 +25,12 @@
 #   PERF_GPU_DRAWER  app list openings per rate (default 6)
 #   PERF_GPU_PAUSE   seconds after each swipe (default 1)
 #   PERF_GPU_SETTLE  seconds after a rate change before drawing (default 2)
+#   PERF_GPU_KEEP    a rate to keep across boots (default none). When the sweep drew at that rate
+#                    without a fault line and without reaching the temperature limit, the script
+#                    ends with "setprop persist.vendor.q20.gpu_mhz <MHz>": the dev flavour's helper
+#                    (q20-boot.sh gpu-rate) then writes the rate now and after every boot, and drops
+#                    the request when the phone does not run two minutes at it. Without the
+#                    setting the "gpukeep" line names the property, to set by hand.
 
 PERF_GPU_RATES=${PERF_GPU_RATES:-192 200 228 266 320 400}
 PERF_GPU_BASE=${PERF_GPU_BASE:-192}
@@ -32,6 +39,7 @@ PERF_GPU_SHADE=${PERF_GPU_SHADE:-8}
 PERF_GPU_DRAWER=${PERF_GPU_DRAWER:-6}
 PERF_GPU_PAUSE=${PERF_GPU_PAUSE:-1}
 PERF_GPU_SETTLE=${PERF_GPU_SETTLE:-2}
+PERF_GPU_KEEP=${PERF_GPU_KEEP:-}
 G=$R/proc/q20_gpu
 B=$R/proc/q20_batt
 K=$R/sys/class/kgsl/kgsl-3d0
@@ -209,6 +217,7 @@ trap 'gr_back; exit 1' HUP INT TERM
 gr_temps start
 gr_reason=done
 gr_last=none
+gr_good=
 if [ "$GR_HOT" = 1 ]; then
 	gr_reason=temperature
 else
@@ -236,9 +245,22 @@ else
 			gr_reason=temperature
 			break
 		fi
+		gr_good="$gr_good $gr_r"
 	done
 fi
 gr_back
 trap - HUP INT TERM
 emit gpusweep status=end reason="$gr_reason" last_mhz="$gr_last" back_mhz="$PERF_GPU_BASE" back_hz="$(sp "$GR_HZ")"
+# Keeping a rate across boots is the helper's work: it writes the rate with its own guard.
+gr_keep=off
+if [ -n "$PERF_GPU_KEEP" ]; then
+	case " $gr_good " in
+	*" $PERF_GPU_KEEP "*)
+		gr_keep=failed
+		setprop persist.vendor.q20.gpu_mhz "$PERF_GPU_KEEP" </dev/null 2>/dev/null && gr_keep=asked
+		;;
+	*) gr_keep=not_drawn_clean ;;
+	esac
+fi
+emit gpukeep status="$gr_keep" mhz="$(sp "${PERF_GPU_KEEP:-none}")" prop=persist.vendor.q20.gpu_mhz
 home

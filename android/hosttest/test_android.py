@@ -19,7 +19,9 @@ Runs boot scripts of the device tree on the computer, under every POSIX shell fo
 bash): "q20-boot.sh firmware-import" against card images with a firmware area made here, "q20-boot.sh
 data-prep", "data-fstab" and "data-check" against small userdata partition images made here (an ext4
 superblock or a crypto footer of a few made-up fields; nothing is formatted, mounted or encrypted), and
-q20-bt-addr.sh. A copy of each script has its device paths pointed into a scratch folder; setprop,
+q20-bt-addr.sh, and "q20-boot.sh gpu-rate" against a made-up /proc/q20_gpu (a file that a stand-in for
+the kernel rewrites when the script writes a rate; sleep is a stand-in that returns at once). A copy of
+each script has its device paths pointed into a scratch folder; setprop,
 getprop and log are stand-ins. The files in the firmware area are made-up bytes with a pin list of
 their own; no BlackBerry file is used. Also runs install-device-tree.sh against a fake source tree.
 
@@ -517,7 +519,8 @@ class Implementation(unittest.TestCase):
 
     def test_dev_only_services(self):
         blocks = dict(rc_blocks(self.rc), **rc_blocks(self.usb_rc))
-        starts = {'vendor.q20-acm-shell': 0, 'q20-acm-guard': 0, 'q20-logkmsg': 0, 'q20-gltest': 0}
+        starts = {'vendor.q20-acm-shell': 0, 'q20-acm-guard': 0, 'q20-logkmsg': 0, 'q20-gltest': 0,
+                  'q20-gpu-rate': 0}
         for trigger, commands in blocks.items():
             if not trigger.startswith('on '):
                 continue
@@ -583,6 +586,66 @@ class Implementation(unittest.TestCase):
         with open(os.path.join(policy, 'property_contexts'), encoding='utf-8') as source:
             self.assertIn(['ro.bluetooth.library_name', 'u:object_r:exported_default_prop:s0', 'exact', 'string'],
                           [line.split() for line in source])
+
+    def test_gpu_rate_helper_files(self):
+        # The service, its two triggers, and the dev flavour's policy for it: the node labels are the paths
+        # the script uses, both properties have the helper's type, and the domain is not permissive.
+        blocks = rc_blocks(self.rc)
+        self.assertEqual(blocks['service q20-gpu-rate /system/bin/sh /vendor/bin/q20-boot.sh gpu-rate'],
+                         ['disabled', 'oneshot', 'user root', 'group root', 'seclabel u:r:q20_gpu_rate:s0'])
+        triggers = sorted(trigger for trigger, commands in blocks.items() if 'start q20-gpu-rate' in commands)
+        self.assertEqual(triggers, [
+            'on property:persist.vendor.q20.gpu_mhz=* && property:sys.boot_completed=1 && '
+            'property:ro.vendor.q20.flavour=dev',
+            'on property:sys.boot_completed=1 && property:ro.vendor.q20.flavour=dev'])
+        dev = os.path.join(DEVICE, 'sepolicy', 'dev')
+        with open(BOOT_SH, encoding='utf-8') as source:
+            script = source.read()
+        genfs = {}
+        with open(os.path.join(dev, 'genfs_contexts'), encoding='utf-8') as source:
+            for line in source:
+                fields = line.split()
+                if fields[:1] == ['genfscon']:
+                    genfs['/%s%s' % ({'proc': 'proc', 'sysfs': 'sys'}[fields[1]], fields[2])] = fields[3]
+        self.assertEqual(genfs, {
+            '/proc/q20_gpu': 'u:object_r:q20_proc_gpu:s0',
+            '/sys/devices/platform/kgsl-3d0.0/kgsl/kgsl-3d0/snapshot/timestamp': 'u:object_r:q20_sysfs_gpu_snapshot:s0'})
+        action = script[script.index('\ngpu-rate)\n'):script.index('\n*)\n\techo "usage:')]
+        helpers = script[script.index('# --- gpu-rate:'):script.index('\ncase "$1" in\n')]
+        used = set(re.findall(r'/(?:proc|sys)/[\w./-]+', re.sub(r'(?m)^\s*#.*$', '', helpers + action)))
+        self.assertEqual(used, set(genfs))
+        self.assertIn('echo "rate $want" > /proc/q20_gpu 2>/dev/null', action)
+        with open(os.path.join(dev, 'property_contexts'), encoding='utf-8') as source:
+            contexts = [line.split() for line in source if line.strip() and not line.startswith('#')]
+        self.assertEqual(contexts, [[name, 'u:object_r:q20_gpu_rate_prop:s0', 'exact', 'uint']
+                                    for name in ('persist.vendor.q20.gpu_mhz', 'persist.vendor.q20.gpu_mhz_trying')])
+        self.assertIn('GPU_RATE_PROP=persist.vendor.q20.gpu_mhz\nGPU_RATE_MARK=persist.vendor.q20.gpu_mhz_trying\n',
+                      helpers)
+        with open(os.path.join(dev, 'q20_gpu_rate.te'), encoding='utf-8') as source:
+            rules = [line.strip() for line in source if line.strip() and not line.startswith('#')]
+        self.assertEqual(rules, [
+            'type q20_proc_gpu, fs_type, proc_type;',
+            'type q20_sysfs_gpu_snapshot, sysfs_type, fs_type;',
+            'vendor_internal_prop(q20_gpu_rate_prop)',
+            'type q20_gpu_rate, domain;',
+            'domain_trans(init, shell_exec, q20_gpu_rate)',
+            'allow q20_gpu_rate vendor_file:file r_file_perms;',
+            'allow q20_gpu_rate shell_exec:file rx_file_perms;',
+            'allow q20_gpu_rate toolbox_exec:file rx_file_perms;',
+            'allow q20_gpu_rate kmsg_device:chr_file w_file_perms;',
+            'allow q20_gpu_rate q20_proc_gpu:file rw_file_perms;',
+            'allow q20_gpu_rate q20_sysfs_gpu_snapshot:file r_file_perms;',
+            'set_prop(q20_gpu_rate, q20_gpu_rate_prop)',
+            'get_prop(vendor_init, q20_gpu_rate_prop)'])
+        # The standard flavour's policy has none of it: the directory is added for the dev flavour alone.
+        with open(os.path.join(DEVICE, 'BoardConfig.mk'), encoding='utf-8') as source:
+            self.assertIn('ifeq ($(BB2DROID_FLAVOUR),dev)\nBOARD_VENDOR_SEPOLICY_DIRS += $(DEVICE_PATH)/sepolicy/dev\nendif\n',
+                          source.read())
+        for name in os.listdir(os.path.join(DEVICE, 'sepolicy', 'vendor')):
+            with open(os.path.join(DEVICE, 'sepolicy', 'vendor', name), encoding='utf-8') as source:
+                self.assertNotIn('q20_gpu_rate', source.read(), name)
+        for name, entry in flavour.load()['flavours'].items():
+            self.assertEqual(entry['on_the_phone']['gpu_clock_rate_property'].startswith('never'), name != 'dev', name)
 
     def test_notification_led_nodes(self):
         # What lights.msm8960 (hardware/qcom-caf/msm8960/display/liblight/lights.c) opens for the RGB LED,
@@ -1182,6 +1245,245 @@ class UserData(unittest.TestCase):
                 self.check(image, mounts, 'ro.crypto.state=unsupported\n', 0, {'vendor.q20.data_state': 'ram-fallback'},
                            True, size=size)
         self.check(full, '', '', 1, {}, True, failing=('mount',))
+
+
+# The stand-in for the kernel behind the made-up /proc/q20_gpu: the script's "echo rate <MHz> >" is a pipe
+# into this. It takes the rows up to the number in the file "top" and rewrites the file as the kernel's
+# "switch:" line would read; the word in the file "kernel" makes it fail in one of two other ways.
+GPU_KERNEL = r"""
+read -r word mhz
+echo "write $word $mhz" >> ROOT/journal
+[ "$word" = rate ] || exit 1
+case $mhz in
+128) hz=128000000 ;; 192) hz=192000000 ;; 200) hz=200000000 ;; 228) hz=228571428 ;;
+266) hz=266666666 ;; 320) hz=320000000 ;; 400) hz=400000000 ;;
+*) exit 1 ;;
+esac
+case $(cat ROOT/kernel 2>/dev/null) in
+deaf) exit 0 ;;
+esac
+if [ "$mhz" -gt "$(cat ROOT/top)" ]; then
+	sed -i.bak "s/last_mhz=[0-9]* last_rc=[-0-9]*/last_mhz=$mhz last_rc=-1/" ROOT/q20_gpu
+	exit 1
+fi
+printf 'mode: kgsl\nrate: q20_gpu_mhz=192, gfx3d_clk is programmed for 192000000 Hz (as asked); refused: nothing\nswitch: bank=1 hz=%s done=1 same=0 refused=0 failed=0 busy=0 last_mhz=%s last_rc=0 last: ok: bank switched, hz=7 last_rc=5 in 14 us\nbus: stock_khz=128000 fabric_khz=222000 (enough): hz=1 last_rc=9\n' "$hz" "$mhz" > ROOT/q20_gpu
+"""
+
+
+class GpuRate(unittest.TestCase):
+    """q20-boot.sh gpu-rate: the rate of persist.vendor.q20.gpu_mhz written to /proc/q20_gpu, and the mark
+    persist.vendor.q20.gpu_mhz_trying that keeps a rate the phone did not survive from being written again.
+    The journal has every setprop, every write to the node and every sleep, in order."""
+    WANT, MARK = 'persist.vendor.q20.gpu_mhz', 'persist.vendor.q20.gpu_mhz_trying'
+    HZ = {192: 192000000, 228: 228571428, 266: 266666666}
+
+    def phone(self, switch=True, top=400):
+        root = scratch('gpu-%s-%d' % (self.id().rsplit('.', 1)[-1], len(os.listdir(W['work']))))
+        tool(os.path.join(root, 'bin'), 'setprop',
+             'echo "set $1=$2" >> %(r)s/journal\n[ -e %(r)s/readonly ] || echo "$1=$2" >> %(r)s/props\n' % {'r': root})
+        tool(os.path.join(root, 'bin'), 'getprop', 'sed -n "s/^$1=//p" %s/props 2>/dev/null | tail -n 1\n' % root)
+        # sleep returns at once; the file "on_sleep" is run with the number of sleeps so far in n
+        tool(os.path.join(root, 'bin'), 'sleep',
+             'echo "sleep $*" >> %(r)s/journal\nn=$(grep -c "^sleep " %(r)s/journal)\n'
+             '[ ! -e %(r)s/on_sleep ] || . %(r)s/on_sleep\n' % {'r': root})
+        tool(os.path.join(root, 'bin'), 'q20-gpu-kernel', GPU_KERNEL.replace('ROOT', root))
+        write(os.path.join(root, 'top'), '%d\n' % top)
+        self.clock(root, 192, switch)
+        write(os.path.join(root, 'snapshot'), '0\n')
+        local_copy(BOOT_SH, root, {
+            '> /proc/q20_gpu': '| ' + root + '/bin/q20-gpu-kernel', '/proc/q20_gpu': root + '/q20_gpu',
+            '/sys/devices/platform/kgsl-3d0.0/kgsl/kgsl-3d0/snapshot/timestamp': root + '/snapshot',
+            '> /dev/kmsg': '>> ' + root + '/kmsg',
+            # by its path: sleep is built into some shells (ksh93), which would really wait
+            'sleep $GPU_RATE_STEP': root + '/bin/sleep $GPU_RATE_STEP'}, os.path.join(root, 'q20-boot.sh'))
+        return root
+
+    def clock(self, root, mhz, switch=True):
+        """/proc/q20_gpu as after a boot at this rate; without the "switch:" line it is the release kernel's."""
+        text = 'mode: kgsl\nrate: q20_gpu_mhz=%d, gfx3d_clk is programmed for %d Hz (as asked); refused: nothing\n' % (
+            mhz, self.HZ[mhz])
+        if switch:
+            text += ('switch: bank=0 hz=%d done=0 same=0 refused=0 failed=0 busy=0 last_mhz=0 last_rc=0 last: none yet\n'
+                     'bank0: in use, source PLL8, N-M field 0xe, MD0 0x1d, mode 2, counter on, reset 0: %d Hz\n'
+                     % (self.HZ[mhz], self.HZ[mhz]))
+        write(os.path.join(root, 'q20_gpu'), text + 'state: idle, last step register rc 0, aborts 0\n')
+
+    def text(self, root, name):
+        path = os.path.join(root, name)
+        if not os.path.exists(path):
+            return ''
+        with open(path, encoding='utf-8') as source:
+            return source.read()
+
+    def boot(self, root, shell, props, expect_rc=0):
+        """One start of the helper with these persistent properties. Returns (journal lines, the properties
+        as they are afterwards, kernel log lines, the rate of the "switch:" line)."""
+        for name in ('journal', 'kmsg'):
+            if os.path.exists(os.path.join(root, name)):
+                os.remove(os.path.join(root, name))
+        write(os.path.join(root, 'props'), ''.join('%s=%s\n' % item for item in props.items()))
+        done = subprocess.run([shell, os.path.join(root, 'q20-boot.sh'), 'gpu-rate'], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, env=dict(os.environ, PATH=root + '/bin:' + os.environ['PATH']))
+        where = '%s: %s' % (shell, done.stdout.decode('utf-8', 'replace'))
+        self.assertEqual(done.returncode, expect_rc, where)
+        if expect_rc == 0:
+            self.assertEqual(done.stdout, b'', where)
+        after = dict(line.split('=', 1) for line in self.text(root, 'props').splitlines())
+        kmsg = self.text(root, 'kmsg').splitlines()
+        self.assertTrue(all(line.startswith('q20-gpu-rate: ') for line in kmsg), kmsg)
+        found = re.search(r'^switch: bank=\d hz=(\d+) ', self.text(root, 'q20_gpu'), re.M)
+        return self.text(root, 'journal').splitlines(), after, kmsg, int(found.group(1)) // 1000000 if found else None
+
+    def every_shell(self, **phone):
+        """(shell, a new made-up phone) for every shell found."""
+        return [(shell, self.phone(**phone)) for shell in SHELLS]
+
+    def test_shells(self):
+        self.assertTrue(SHELLS)
+
+    def test_no_request(self):
+        for shell, root in self.every_shell():
+            self.assertEqual(self.boot(root, shell, {}), ([], {}, [], 192))
+            # a request taken back earlier
+            self.assertEqual(self.boot(root, shell, {self.WANT: '', self.MARK: ''}),
+                             ([], {self.WANT: '', self.MARK: ''}, [], 192))
+
+    def test_a_rate_that_holds(self):
+        for shell, root in self.every_shell():
+            journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '266'})
+            # the mark before the write, 120 seconds in steps of ten, the mark cleared last
+            self.assertEqual(journal, ['set %s=266' % self.MARK, 'write rate 266'] + ['sleep 10'] * 12
+                             + ['set %s=' % self.MARK])
+            self.assertEqual((props, mhz), ({self.WANT: '266', self.MARK: ''}, 266))
+            self.assertEqual(len(kmsg), 2, kmsg)
+            self.assertIn('trying 266 MHz (was 192 MHz)', kmsg[0])
+            self.assertIn('266 MHz ran 120 s: kept', kmsg[1])
+            # started again in the same boot (a framework restart sets sys.boot_completed again): nothing to do
+            journal, props, kmsg, mhz = self.boot(root, shell, props)
+            self.assertEqual((journal, props, mhz), ([], {self.WANT: '266', self.MARK: ''}, 266))
+            self.assertEqual(kmsg, ['q20-gpu-rate: the clock already runs at 266 MHz: nothing written'])
+            # the next boot: the kernel starts at the bundle's rate and the request is tried again
+            self.clock(root, 192)
+            journal, props, kmsg, mhz = self.boot(root, shell, props)
+            self.assertEqual(journal[:2], ['set %s=266' % self.MARK, 'write rate 266'])
+            self.assertEqual((props, mhz), ({self.WANT: '266', self.MARK: ''}, 266))
+
+    def test_a_228_mhz_row(self):
+        # 228.571 MHz reads as 228
+        for shell, root in self.every_shell():
+            journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '228'})
+            self.assertEqual((props, mhz, len(journal)), ({self.WANT: '228', self.MARK: ''}, 228, 15))
+
+    def test_the_phone_dies_during_the_try(self):
+        for shell, root in self.every_shell():
+            # the third sleep never returns: the helper is killed as a hang or a restart would end it
+            write(os.path.join(root, 'on_sleep'), '[ "$n" -lt 3 ] || kill -9 $PPID\n')
+            journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '320'}, expect_rc=-9)
+            self.assertEqual(journal, ['set %s=320' % self.MARK, 'write rate 320'] + ['sleep 10'] * 3)
+            self.assertEqual(props, {self.WANT: '320', self.MARK: '320'})
+            # the boot after it: nothing is written, the request is gone, one line
+            os.remove(os.path.join(root, 'on_sleep'))
+            self.clock(root, 192)
+            journal, props, kmsg, mhz = self.boot(root, shell, props)
+            self.assertEqual(journal, ['set %s=' % self.WANT, 'set %s=' % self.MARK])
+            self.assertEqual((props, mhz), ({self.WANT: '', self.MARK: ''}, 192))
+            self.assertEqual(len(kmsg), 1, kmsg)
+            self.assertIn('the try of 320 MHz did not finish', kmsg[0])
+            self.assertIn('persist.vendor.q20.gpu_mhz cleared', kmsg[0])
+            # and the boot after that one is quiet
+            self.assertEqual(self.boot(root, shell, props), ([], props, [], 192))
+
+    def test_a_mark_without_a_request(self):
+        # the request was taken back during a try that the phone did not survive
+        for shell, root in self.every_shell():
+            journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '', self.MARK: '400'})
+            self.assertEqual((props, mhz, len(kmsg)), ({self.WANT: '', self.MARK: ''}, 192, 1))
+            self.assertFalse([line for line in journal if line.startswith('write')])
+
+    def test_a_kernel_without_the_switch(self):
+        for shell, root in self.every_shell(switch=False):
+            journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '266'})
+            self.assertEqual((journal, props), ([], {self.WANT: '266'}))
+            self.assertEqual(kmsg, ['q20-gpu-rate: no rate switch in /proc/q20_gpu (not the test kernel): '
+                                    'persist.vendor.q20.gpu_mhz=266 not applied'.replace('/proc/q20_gpu', root + '/q20_gpu')])
+            # no file at all
+            os.remove(os.path.join(root, 'q20_gpu'))
+            journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '266'})
+            self.assertEqual((journal, props, len(kmsg)), ([], {self.WANT: '266'}, 1))
+
+    def test_a_rate_the_kernel_refuses(self):
+        for shell, root in self.every_shell(top=228):
+            journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '266'})
+            self.assertEqual(journal, ['set %s=266' % self.MARK, 'write rate 266', 'set %s=' % self.WANT,
+                                       'set %s=' % self.MARK])
+            self.assertEqual((props, mhz), ({self.WANT: '', self.MARK: ''}, 192))
+            self.assertEqual(len(kmsg), 1, kmsg)
+            self.assertIn('the kernel did not take 266 MHz (write status 1, last_rc=-1, the clock runs at 192 MHz)', kmsg[0])
+            # a number that is no row
+            journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '250'})
+            self.assertEqual((props, mhz), ({self.WANT: '', self.MARK: ''}, 192))
+            # a write that succeeds and changes nothing
+            write(os.path.join(root, 'kernel'), 'deaf\n')
+            journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '200'})
+            self.assertEqual((props, mhz, len(kmsg)), ({self.WANT: '', self.MARK: ''}, 192, 1))
+            self.assertIn('write status 0', kmsg[0])
+            self.assertFalse([line for line in journal if line.startswith('sleep')])
+
+    def test_values_that_are_no_rate(self):
+        for shell, root in self.every_shell():
+            for value in ('fast', '266MHz', '0266', '12345', '-1', '2 66', '0'):
+                journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: value})
+                self.assertEqual(journal, ['set %s=' % self.WANT], value)
+                self.assertEqual((props, mhz), ({self.WANT: ''}, 192), value)
+                # the value itself is not put into the log
+                self.assertEqual(kmsg, ['q20-gpu-rate: persist.vendor.q20.gpu_mhz is not a rate in MHz: cleared, '
+                                        'nothing written'], value)
+
+    def test_the_mark_cannot_be_kept(self):
+        # without the mark there is no guard, so nothing is written
+        for shell, root in self.every_shell():
+            write(os.path.join(root, 'readonly'), '')
+            journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '266'})
+            self.assertEqual((journal, props, mhz), (['set %s=266' % self.MARK], {self.WANT: '266'}, 192))
+            self.assertEqual(len(kmsg), 1, kmsg)
+            self.assertIn('cannot record the try', kmsg[0])
+
+    def test_the_gpu_hangs_during_the_hold_time(self):
+        for shell, root in self.every_shell():
+            write(os.path.join(root, 'on_sleep'), '[ "$n" != 4 ] || echo 1797300000 > %s/snapshot\n' % root)
+            journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '266'})
+            self.assertEqual(journal, ['set %s=266' % self.MARK, 'write rate 266'] + ['sleep 10'] * 4
+                             + ['write rate 192', 'set %s=' % self.WANT, 'set %s=' % self.MARK])
+            self.assertEqual((props, mhz), ({self.WANT: '', self.MARK: ''}, 192))
+            self.assertIn('the GPU hung at 266 MHz', kmsg[-1])
+            self.assertIn('192 MHz, written', kmsg[-1])
+
+    def test_the_request_changes_during_the_hold_time(self):
+        for shell, root in self.every_shell():
+            write(os.path.join(root, 'on_sleep'), '[ "$n" != 2 ] || echo "%s=228" >> %s/props\n' % (self.WANT, root))
+            journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '266'})
+            self.assertEqual(journal, ['set %s=266' % self.MARK, 'write rate 266'] + ['sleep 10'] * 2
+                             + ['set %s=' % self.MARK, 'set %s=228' % self.MARK, 'write rate 228'] + ['sleep 10'] * 12
+                             + ['set %s=' % self.MARK])
+            self.assertEqual((props, mhz), ({self.WANT: '228', self.MARK: ''}, 228))
+            # taken back during the hold time: the clock stays where it is, nothing more is written
+            self.clock(root, 192)
+            write(os.path.join(root, 'on_sleep'), '[ "$n" != 1 ] || echo "%s=" >> %s/props\n' % (self.WANT, root))
+            journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '266'})
+            self.assertEqual(journal, ['set %s=266' % self.MARK, 'write rate 266', 'sleep 10', 'set %s=' % self.MARK])
+            self.assertEqual((props, mhz), ({self.WANT: '', self.MARK: ''}, 266))
+            self.assertIn('the clock stays at 266 MHz until the next boot', kmsg[-1])
+
+    def test_another_writer_during_the_hold_time(self):
+        # a rate sweep of tools/perf at the same time: neither kept nor dropped
+        for shell, root in self.every_shell():
+            write(os.path.join(root, 'on_sleep'),
+                  '[ "$n" != 5 ] || echo "rate 200" | %s/bin/q20-gpu-kernel\n' % root)
+            journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '266'})
+            self.assertEqual(len([line for line in journal if line == 'sleep 10']), 12)
+            self.assertEqual(journal[-1], 'set %s=' % self.MARK)
+            self.assertEqual((props, mhz), ({self.WANT: '266', self.MARK: ''}, 200))
+            self.assertIn('not confirmed', kmsg[-1])
 
 
 def made_up(first, rest='11'):

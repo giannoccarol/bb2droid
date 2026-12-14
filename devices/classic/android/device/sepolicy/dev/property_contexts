@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20), dev flavour only: property contexts. The type is in q20_gpu_rate.te.
+
+# The GPU clock rate kept across boots (rootdir/bin/q20-boot.sh gpu-rate). A number of MHz or empty;
+# init refuses anything else at the set.
+persist.vendor.q20.gpu_mhz          u:object_r:q20_gpu_rate_prop:s0 exact uint
+persist.vendor.q20.gpu_mhz_trying   u:object_r:q20_gpu_rate_prop:s0 exact uint

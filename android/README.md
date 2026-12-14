@@ -36,6 +36,7 @@ Every image is built as one of two flavours. The definition is
 | USB root shell (`androidboot.q20.usb=acm`) | never starts, whatever the command line says | starts when the command line asks |
 | Logcat copied into the kernel log, GL test at boot | never | when the command line asks |
 | debugfs | not mounted | mounted |
+| GPU clock rate from `persist.vendor.q20.gpu_mhz` | never applied | written to the test kernel's rate switch after boot and dropped when the phone does not run 120 seconds at it (`q20-boot.sh gpu-rate`; "GPU clock rate kept across boots" in [`kernel/msm8960/README.md`](../kernel/msm8960/README.md)) |
 | Lock screen | stock (shown) | off by default (`overlay-dev/`) |
 | Setup wizard, screen timeout | stock (wizard shown, timeout left alone) | wizard skipped, screen kept on while powered; `androidboot.q20.suw` and `.stayon` change both |
 | Hardware test app (`/vendor/app/Q20HwTest`, built from `tools/hwtest-app`) | included | included |

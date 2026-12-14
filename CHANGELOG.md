@@ -51,6 +51,22 @@ are in UTC.
   bus request is added.
   `tools/perf/run.sh <label> gpu-rates` steps through the rates and times the notification shade
   and the app list at each, stopping at a refusal, a kgsl fault line or 75 C.
+- A GPU clock rate kept across boots without another boot bundle, in the `dev` flavour with the
+  test kernel (**checked on the computer only, not run on a phone**).
+  `setprop persist.vendor.q20.gpu_mhz <MHz>` (root) asks for a rate; unset or empty leaves the
+  rate of the boot. Once the boot has completed, and when the property changes later, the new
+  helper `q20-boot.sh gpu-rate` writes the rate to `/proc/q20_gpu`. So that a rate the phone
+  does not survive is not written at every boot, the helper first records the try in
+  `persist.vendor.q20.gpu_mhz_trying` and clears that only after 120 seconds at the rate with
+  the clock still there and no kgsl snapshot of a hung GPU. A helper that finds the record when
+  it starts clears the request, writes nothing and logs one line; this also happens after a
+  restart on purpose during those 120 seconds. A rate the kernel refuses clears the request as
+  well. On a kernel without the rate switch the helper logs one line and does nothing. The
+  helper has a SELinux domain of its own without a `permissive` line (`q20_gpu_rate`, in the
+  `dev` flavour's policy only), `/proc/q20_gpu` and kgsl's snapshot time get labels, and the two
+  properties a type. `tools/perf` `gpu-rates` takes `PERF_GPU_KEEP=<MHz>` and sets the property
+  when the sweep drew cleanly at that rate. "GPU clock rate kept across boots" in
+  `kernel/msm8960/README.md` has the steps.
 - Kernel driver for the notification LED (patches 0142-0143, in both Android kernels; compiled, not
   run on a phone): the LED class devices `red`, `green` and `blue` on the PM8922 RGB outputs with
   the blink files `lights.msm8960` writes. Off by default: the boot word `q20_led=probe` only reads

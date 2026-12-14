@@ -94,6 +94,17 @@ the release kernel is read from the source and checked by host tests only.
   `sepolicy/dev`, which only a `dev` image's policy includes (`BB2DROID_FLAVOUR` in
   `BoardConfig.mk`); the services start only with `ro.vendor.q20.flavour=dev`, and a `standard`
   image has neither.
+- One `dev` helper has a domain of its own instead of `su`: `q20_gpu_rate`
+  (`sepolicy/dev/q20_gpu_rate.te`), for `q20-boot.sh gpu-rate`, which writes the GPU clock rate
+  of `persist.vendor.q20.gpu_mhz` to the test kernel's `/proc/q20_gpu`. It has no `permissive`
+  line. It may read and write that file (new type `q20_proc_gpu`), read the time of kgsl's last
+  snapshot (`q20_sysfs_gpu_snapshot`), set its two properties (`q20_gpu_rate_prop`, which only
+  it and `vendor_init` may read) and write to the kernel log. Written from the script, **not run
+  on a phone**: a rule that is missing shows as a denial of `q20_gpu_rate`, and when the phone
+  enforces the helper then does nothing and the clock keeps the boot's rate. A weakening that
+  comes with it: `/proc/q20_gpu` also takes the names of the GPU bring-up steps, so the domain
+  could run those; the script writes `rate <MHz>` only. Setting the property takes root in the
+  serial shell.
 - `BoardConfig.mk` sets `SELINUX_IGNORE_NEVERALLOWS := true`, and so does the legacy qcom
   policy the build includes (`device/qcom/sepolicy-legacy`, in `userdebug` and `eng` builds).
   With the checks on, the policy has 1263 violations. 1258 are there without this device
