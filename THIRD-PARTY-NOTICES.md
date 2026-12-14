@@ -390,7 +390,7 @@ It remains under its original licence.
 
 ### B3. `frameworks/base` (LineageOS-UL fork)
 
-- **Purpose here:** the Android framework. Five changes are applied to the fork
+- **Purpose here:** the Android framework. Six changes are applied to the fork
   (`android/patches/series.txt`):
 
   | Change | Author | Taken from | Carried as |
@@ -400,6 +400,7 @@ It remains under its original licence.
   | "Add support for app signature spoofing" | Danny Lin (the commit says it was forward-ported from the Android 10 patch by gudenau) | same repository, commit `31b4f34647f222235b99b6cfb74781c67484a736` | patch file, unmodified; **applied in reverse**, which removes the feature from the fork |
   | "Add bracket checking support to SQLiteTokenizer" | Duy Truong | <https://github.com/LineageOS/android_frameworks_base>, commit `0f3ec8472a097d18cb05d4a94996d64c2c8f594d` (branch `lineage-19.1`) | patch file, unmodified |
   | merge of the official LineageOS branch | LineageOS contributors | <https://github.com/LineageOS/android_frameworks_base>, commit `3676eb651a39b95dda31807c3af644fedc9fe7ce` | fetched and merged at build time |
+  | "SystemUI: opaque scrim for the whole shade pull, by property" | bb2droid | written for this project | patch file `frameworks_base-q20-opaque-shade-scrim.patch` |
 
 - **Upstream:** <https://github.com/LineageOS-UL/android_frameworks_base>, branch
   `lineage-19.1` (commit `f4467403550e61f7e6cc05698aff538d4f4150ec`).
@@ -458,7 +459,10 @@ It remains under its original licence.
 ### B6. Trebuchet (LineageOS launcher)
 
 - **Purpose here:** `android/patches/packages_apps_Trebuchet-q20-type-to-search.patch`,
-  written for this project: typing on the home screen searches the installed apps.
+  written for this project: typing on the home screen searches the installed apps; and
+  `android/patches/packages_apps_Trebuchet-q20-opaque-surface-without-blur.patch`, written
+  for this project: the launcher marks its surface opaque under a full scrim on devices
+  without window blur too.
 - **Upstream:** <https://github.com/LineageOS/android_packages_apps_Trebuchet>, branch
   `lineage-19.1` (commit `9b3b6b4040c9f007c11186c9b96efc729ac62df4`).
 - **Licence:** `Apache-2.0`, <https://www.apache.org/licenses/LICENSE-2.0> (`NOTICE`).
@@ -466,7 +470,7 @@ It remains under its original licence.
 
   > Copyright (c) 2005-2008, The Android Open Source Project
 
-- **Modified by bb2droid:** yes, by that patch, and by the overlay file in A4.
+- **Modified by bb2droid:** yes, by those patches, and by the overlay file in A4.
 - **Where it ends up:** patch file in this repository; the patched launcher is in release
   images.
 

@@ -97,6 +97,8 @@ RULES = {
     # Symbols for native unwinders in JIT and on-device dex2oat output.
     'dalvik.vm.minidebuginfo': boolean,
     'dalvik.vm.dex2oat-minidebuginfo': boolean,
+    # The switch of android/patches/frameworks_base-q20-opaque-shade-scrim.patch (SystemUI).
+    'persist.sysui.opaque_shade_scrim': boolean,
 }
 
 # Keys decided against (see the head of perf/product.prop). A name ending in "." is a prefix.
@@ -352,6 +354,7 @@ class Checks(unittest.TestCase):
             ('forbidden', add + ['pm.dexopt.boot-after-ota=speed-profile', '']),
             ('range', add + ['pm.dexopt.post-boot=speed', '']),
             ('range', add + ['dalvik.vm.minidebuginfo=0', '']),
+            ('range', add + ['persist.sysui.opaque_shade_scrim=1', '']),
             ('duplicate', add + ['dalvik.vm.madvise.vdexfile.size=0', '']),
             ('usap', add + [USAP + 'usap_pool_enabled=true', '']),
             ('usap', add + [USAP + 'usap_pool_size_max=2', USAP + 'usap_pool_size_min=2', '']),

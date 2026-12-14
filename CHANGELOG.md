@@ -294,6 +294,15 @@ are in UTC.
     (`config_enablePrivacyDot` is `false` in a SystemUI overlay). The green corner dot that
     stays on while the microphone or the camera is in use is gone; the privacy chip of the status
     bar and of the quick settings still appears.
+  - The notification shade is opaque for the whole pull, so SurfaceFlinger composes nothing
+    underneath it: what is behind the shade turns black at once instead of darkening gradually.
+    A SystemUI patch (`frameworks_base-q20-opaque-shade-scrim.patch`) behind the property
+    `persist.sysui.opaque_shade_scrim`, which the image sets to `true`;
+    `setprop persist.sysui.opaque_shade_scrim false` and a restart of SystemUI bring the fade
+    back.
+  - The launcher marks its window opaque while All apps covers the screen, as it already did on
+    devices with window blur, so the wallpaper underneath is no longer composed
+    (`packages_apps_Trebuchet-q20-opaque-surface-without-blur.patch`).
   - The wallpaper is never scaled (`config_wallpaperMaxScale` is 1): it no longer zooms while the
     shade or the app drawer opens, and it is shown at its own size instead of 10 % larger.
   - On the GPU path apps and the system UI redraw the whole window in every frame
@@ -303,7 +312,7 @@ are in UTC.
   - The panel of the notification shade has square top corners
     (`notification_scrim_corner_radius` is 0), so that the notification list is clipped by a
     rectangle. The notifications keep their rounded corners.
-  - `android/hosttest` checks the overlay values and the property.
+  - `android/hosttest` checks the overlay values, the property and the two patches.
 
 - SELinux device policy, as preparation for enforcing mode. The phone still boots permissive.
   One phone has booted with the policy and was switched to enforcing at run time for a few

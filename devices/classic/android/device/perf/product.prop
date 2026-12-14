@@ -31,6 +31,15 @@
 # debug.composition.type, persist.sys.ui.hw, video.accelerate.hw, debug.performance.tuning,
 # windowsmgr.max_events_per_sec, ro.max.fling_velocity, ro.min.fling_velocity,
 # persist.sys.purgeable_assets, ro.sys.fw.bg_apps_limit, ro.vendor.qti.*.
+# Not set, although 12L reads it: ro.surface_flinger.enable_layer_caching (SurfaceFlinger.cpp; also
+# debug.sf.enable_layer_caching, both read once when SurfaceFlinger starts, and at run time
+# "service call SurfaceFlinger 1040 i32 1"). It makes SurfaceFlinger draw layers that have not
+# changed for 150 ms into one buffer and compose that instead (CompositionEngine planner/), which
+# also works when every layer is composed by the GPU (Output.cpp generateClientCompositionRequests
+# takes the override buffer). With the two idle full-screen windows of ScreenDecorations gone
+# (overlay/ of SystemUI) and the shade opaque (below), what is left to merge during a gesture is
+# nothing, and it costs three to four screen-sized buffers and an extra pass whenever a layer
+# comes to rest. To be measured at run time on a phone before it is set here.
 
 # --- App start: a small pool of pre-forked app processes (USAP) -------------------------------------
 # zygote keeps processes forked ahead of time, and the start of an app that has no process yet (a
@@ -109,3 +118,21 @@ pm.dexopt.post-boot=speed-profile
 # At run time: setprop both, then restart the framework (stop; start) for the JIT part.
 dalvik.vm.minidebuginfo=false
 dalvik.vm.dex2oat-minidebuginfo=false
+
+# --- Notification shade: nothing composed underneath while it is pulled ------------------------------
+# Read by SystemUI's ScrimController through the change
+# android/patches/frameworks_base-q20-opaque-shade-scrim.patch; without that patch nothing reads it.
+# 12L fades the black scrim behind the shade in with the pull, so for the whole gesture
+# SurfaceFlinger blends the shade window over the wallpaper, the launcher or app and the status bar:
+# full-screen passes of a GPU that composes everything itself and is limited by fill rate (measured
+# on the phone, 2026-12-14: shade frames 46 ms median, 97 % late, GPU 86 % busy; 18 ms at a quarter
+# of the pixels). With true the scrim is opaque from the first step. ScrimController then reports
+# OPAQUE, NotificationShadeDepthController and BlurUtils.applyBlur mark the window's surface opaque
+# (12L does that for the fully open shade already, blur or no blur), and SurfaceFlinger leaves out
+# every layer below it: one opaque layer is composed instead of three or four blended ones.
+# On screen: what is behind the shade turns black as soon as the pull starts instead of darkening
+# gradually. The lock screen and the launch of an app from a notification are unchanged.
+# Expected: fewer late frames and less GPU time per frame in the shade gesture (to be measured).
+# At run time (an image with the patch): setprop persist.sysui.opaque_shade_scrim false, then
+# restart SystemUI (pkill -f com.android.systemui); the value is read when SystemUI starts.
+persist.sysui.opaque_shade_scrim=true

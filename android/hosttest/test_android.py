@@ -24,7 +24,8 @@ getprop and log are stand-ins. The files in the firmware area are made-up bytes 
 their own; no BlackBerry file is used. Also runs install-device-tree.sh against a fake source tree.
 
 Checks what the device tree does to keep full-screen layers and passes away from the GPU (class FillRate): the
-overlay values SystemUI and the framework read and the renderer property of the GPU path.
+overlay values SystemUI and the framework read, the renderer property of the GPU path, and that the two source
+patches of android/patches are listed, name the files they change and agree with perf/product.prop.
 No sleeps, no timeouts, nothing from the clock.
 """
 import base64
@@ -1615,12 +1616,22 @@ def overlay_values(root):
     return found
 
 
+def series_lines(text):
+    """The entries of a patch series: lists of the six fields, in order."""
+    lines = []
+    for line in text.split('\n'):
+        if line.strip() and not line.lstrip().startswith('#'):
+            lines.append([field.strip() for field in line.split('|')])
+    return lines
+
+
 class FillRate(unittest.TestCase):
     """What keeps full-screen layers and passes away from a GPU that composes everything itself: the overlay
-    values and the renderer property of the GPU path, each in the place its reader has."""
+    values, the renderer property of the GPU path and the two source patches, each in the place its reader has."""
 
     SYSTEMUI = os.path.join('overlay', 'frameworks', 'base', 'packages', 'SystemUI', 'res', 'values')
     FRAMEWORK = os.path.join('overlay', 'frameworks', 'base', 'core', 'res', 'res', 'values', 'config.xml')
+    PATCHES = os.path.join(ANDROID, 'patches')
     # What makes SystemUI's ScreenDecorations create its two full-screen windows, besides the privacy dot
     # (ScreenDecorations.java hasRoundedCorners, shouldDrawCutout, DisplayCutout.java): none may be overlaid.
     DECORATION_NAMES = ('rounded_corner_radius', 'rounded_corner_radius_top', 'rounded_corner_radius_bottom',
@@ -1683,6 +1694,44 @@ class FillRate(unittest.TestCase):
             if name.endswith('.prop'):
                 self.assertNotIn(key, [line.split('=')[0] for line in self.text(name).split('\n')
                                        if not line.startswith('#')], name)
+
+    def test_source_patches(self):
+        with open(os.path.join(self.PATCHES, 'series.txt'), encoding='utf-8') as source:
+            lines = series_lines(source.read())
+        self.assertTrue(all(len(line) == 6 for line in lines), 'a series line without six fields')
+        position = {line[4]: index for index, line in enumerate(lines)}
+        expected = {
+            'frameworks_base-q20-opaque-shade-scrim.patch':
+                ('frameworks/base', ['packages/SystemUI/src/com/android/systemui/statusbar/phone/ScrimController.java']),
+            'packages_apps_Trebuchet-q20-opaque-surface-without-blur.patch':
+                ('packages/apps/Trebuchet', ['quickstep/src/com/android/launcher3/statehandlers/DepthController.java']),
+        }
+        for name, (project, files) in expected.items():
+            with self.subTest(patch=name):
+                self.assertIn(name, position)
+                line = lines[position[name]]
+                self.assertEqual(line[:4], ['recommended', project, 'patch', '(own)'])
+                with open(os.path.join(self.PATCHES, name), encoding='utf-8') as source:
+                    patch = source.read()
+                # apply-patches.sh knows an applied patch by its subject.
+                self.assertIn('\nSubject: [PATCH] %s\n' % line[5], patch)
+                self.assertNotIn('Signed-off-by', patch)
+                self.assertEqual(re.findall(r'^diff --git a/(\S+) b/\S+$', patch, re.M), files)
+                self.assertEqual(re.findall(r'^\+\+\+ b/(\S+)$', patch, re.M), files)
+        # The framework patch was made against the merged tree.
+        merge = [index for index, line in enumerate(lines) if line[1] == 'frameworks/base' and line[2] == 'merge']
+        self.assertEqual(len(merge), 1)
+        self.assertGreater(position['frameworks_base-q20-opaque-shade-scrim.patch'], merge[0])
+
+    def test_shade_switch_has_one_name(self):
+        with open(os.path.join(self.PATCHES, 'frameworks_base-q20-opaque-shade-scrim.patch'), encoding='utf-8') as source:
+            patch = source.read()
+        read = re.findall(r'^\+.*SystemProperties\.getBoolean\("([^"]+)", (\w+)\)', patch, re.M)
+        self.assertEqual(read, [('persist.sysui.opaque_shade_scrim', 'false')])
+        product = [line for line in self.text('perf', 'product.prop').split('\n') if line.startswith(read[0][0] + '=')]
+        self.assertEqual(product, ['persist.sysui.opaque_shade_scrim=true'])
+        # The comment of the property names the patch that reads it.
+        self.assertIn('android/patches/frameworks_base-q20-opaque-shade-scrim.patch', self.text('perf', 'product.prop'))
 
 
 if __name__ == '__main__':
