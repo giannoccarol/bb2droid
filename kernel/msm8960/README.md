@@ -223,7 +223,7 @@ memory. It brings in the V4L2 core and videobuf2 and nothing else of `drivers/me
 |---|---|
 | `on` | the probe above alone |
 | `v4l2` | the probe, and at boot two V4L2 capture nodes (cards `q20-rear`, `q20-front`) and `/proc/q20_cam_cap`, `/proc/q20_cam_frame` (root); nothing powered. Clocks from PLL8 only: CSI and CSIPHY timer 85.33 MHz, VFE 153.6 MHz (rear) / 76.8 MHz (front) |
-| `v4l2,pll2` | the same with BB10's clock rates (CSI 177.78 MHz, rear VFE 228.57 MHz; the development line's choice). PLL2 is started for a stream while a camera is held, only when found off and with the L/M/N/CONFIG found at boot (BB10's: 29/17/27), MODE alone written; stopped with the stream, on an error, at reboot and at a panic. It starts in the order the 8960 tree uses for it (`sr_pll_clk_enable()`, patch 0122): out of reset, 10 us, bypass off, 60 us; its output goes on only once its lock bit (STATUS b0 on the phone; b16 is accepted too) holds for 50 us, at most 5 ms later; otherwise it goes back off and the stream runs on PLL8. `echo var pll2legacy 1` gives the earlier order (bypass off first) for a comparison; the `PLL2 started` line names the order used, how often the lock bit came, and TEST_CTL (read only) |
+| `v4l2,pll2` | the same with BB10's clock rates (CSI 177.78 MHz, rear VFE 228.57 MHz; the development line's choice). PLL2 is started for a stream while a camera is held, only when found off and with the L/M/N/CONFIG found at boot (BB10's: 29/17/27), MODE alone written; stopped with the stream, on an error, at reboot and at a panic. It starts in the order the 8960 tree uses for it (`sr_pll_clk_enable()`, patch 0122): out of reset, 10 us, bypass off, 60 us; its output goes on only once its lock bit (STATUS b0 on the phone; b16 is accepted too) holds for 50 us, at most 5 ms later; otherwise it goes back off and the stream runs on PLL8. `echo var pll2legacy 1` gives the earlier order (bypass off first) for a comparison; the `PLL2 started` line names the order used, how often the lock bit came, and TEST_CTL (read only). With a GPU clock rate from PLL2 (`q20_gpu_mhz=200` and above, patch 0145) the GPU code has started PLL2 and keeps it running: a stream then checks that it runs locked with BB10's L/M/N, uses it, and neither starts nor stops it |
 
 Power comes from patch 0100's tables through `q20_cam_hold()`; this file writes nothing in the
 TLMM, the RPM or the PMIC. Sensor writes go through `q20_cap_i2c_write()` alone, which accepts the
@@ -490,6 +490,60 @@ S8, L23 and L24 registers over SSBI. `cat /proc/q20_clk` shows the results after
 The measurement writes only the debug multiplexer and counter registers (CLK_TEST, PDM_CLK_NS,
 RINGOSC_NS, RINGOSC_TCXO_CTL, GCC_APCS_CLK_DIAG), each saved first and put back; no PLL, mux,
 SAW2, PMIC or RPM write.
+
+### GPU core clock (`q20_gpu_mhz=`; the PLL2 rates not run on a phone yet)
+
+The GPU's core clock has one fixed rate while the phone is on; kgsl has no power levels to move
+between. `board-q20-gpu.c` (both Android configurations) takes it from the command line:
+
+| `q20_gpu_mhz=` | Source | VDD_DIG the kernel wants to see | State |
+|---|---|---|---|
+| none or `128` | PLL8 x 1/3 | any | ran on a phone |
+| `192` | PLL8 x 1/2 | 1.05 V | ran on a phone; the boot configurations' value |
+| `200` | PLL2 x 1/4 | 1.05 V | compiled only. The rate BB10 left in the clock's registers |
+| `228` | PLL2 x 2/7 (228.571 MHz) | 1.05 V | compiled only |
+| `266` | PLL2 x 1/3 (266.667 MHz) | 1.05 V | compiled only. BB10's other rate |
+| `320` | PLL2 x 2/5 | 1.15 V | compiled only |
+| `400` | PLL2 x 1/2 | 1.15 V | compiled only. The top rate of the vendor kernel for this SoC |
+
+The PLL2 rows and their M/N values are those of `clk_tbl_gfx3d_8960` in `clock-8960.c`, and the
+voltages are that file's limits for the clock (128 MHz at the low corner of VDD_DIG, 300 MHz at
+1.05 V, 400 MHz at 1.15 V). `make-atags.py` refuses any other value; the kernel would ignore it
+and run 128 MHz.
+
+**Voltage.** The kernel asks nobody for the rail. It reads what BB10 left: the applications
+processor's last request for PM8921 S3 in the RPM's message RAM and its acknowledgement, and with
+`q20_rail_pmic=on` the regulator's register in the PMIC. On the phone these say 1.15 V. A rate is
+taken only when a reading shows the voltage of its row and none contradicts it; otherwise the
+highest lower row whose voltage is shown runs, and the log and `/proc/q20_gpu` say why. No RPM
+request is sent and no regulator is written, so a phone whose rail reads lower cannot have the
+higher rates; that would take a request to the RPM for S3, which this series does not make.
+
+**PLL2.** It is off after the handoff and keeps BB10's settings (L 29, M 17, N 27: 800 MHz). For
+a PLL2 rate the core step of the bring-up starts it once, writing its MODE register alone in the
+order the vendor code uses (out of reset, bypass off, wait for the lock, output on), and only
+when it is found off with those settings. This is the start the camera code has used on a phone.
+It then stays on: the GPU's clock is never gated. If PLL2 is in use, has other settings or does
+not lock, its MODE goes back as found and the GPU runs at 192 MHz from PLL8. The camera's `pll2`
+clock plan (test configuration) is the other user of PLL2: it uses a PLL2 the GPU code keeps
+running as it is, and neither starts nor stops it.
+
+**Power and heat.** The clock runs at the chosen rate also while the GPU has nothing to draw and
+while the screen is blanked, and PLL2 with it, so a higher rate costs power all the time. Nothing
+gates the clock: an earlier attempt to stop it while blanked hung the GPU (see "Standby while
+blanked"). `q20_thermal=on` restarts the phone on over-temperature as before.
+
+`/proc/q20_gpu` (root) shows the outcome, and the `gfx3d` line of `/proc/q20_clk` measures the
+clock:
+
+    rate: q20_gpu_mhz=400, gfx3d_clk is programmed for 400000000 Hz (PLL2 x 1/2 = 400 MHz; as asked); PLL2 started here and kept running; needs VDD_DIG 1150000 uV; VDD_DIG <the readings>; refused: nothing
+    pll2: started here (...): locked and held 50 us after <n> us; kept running; MODE 0x7 L 29 M 17 N 27 CONFIG <value> STATUS <value> (running, locked); camera streams on it: 0
+
+A refused rate reads `(<the row that runs>; the rate asked for REFUSED)` with the reason after
+`refused:`. A first try on a phone goes up one row at a time (200, 266, 320, 400) and looks for
+drawing errors, a GPU that stops (`kgsl` lines in the log) and the temperature; a phone that
+hangs restarts into BB10 through its watchdogs, and the boot bundle with the earlier value starts
+Android again.
 
 ### Notification LED (both Android configurations, not run on a phone yet)
 

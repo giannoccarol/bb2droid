@@ -475,9 +475,11 @@ def check_config(cfg):
         extra.append(('HOTPLUG_CPU', 'y', 'brought up late through /sys/devices/system/cpu/cpu1/online. platsmp-q20.c refuses to take it down'))
         # Adreno 225 bring-up and kgsl
         extra.append(('Q20_GPU', 'y', 'GPU bus and core clock (PLL8 128 MHz), power domain, reset, chip ID, GPU SMMU (board-q20-gpu.c). '
-                                      'Default q20_gpu=off: no mapping, read or write, and kgsl is not initialised either. No PLL2, RPM, TZ or PMIC write. '
+                                      'Default q20_gpu=off: no mapping, read or write, and kgsl is not initialised either. No RPM, TZ or PMIC write. '
                                       'Only with q20_gpu_mhz=192 (patch 0049, default 128) PLL8 1/2 = 192 MHz: VDD_DIG is read (patch 0052: the S3 word of the RPM status, request and ACK pages; '
-                                      'with q20_rail_pmic=on the PM8922 S3 register over SSBI, read only) and the rate is refused without evidence of 1.05 V or more'))
+                                      'with q20_rail_pmic=on the PM8922 S3 register over SSBI, read only) and the rate is refused without evidence of 1.05 V or more. '
+                                      'Only with q20_gpu_mhz=200|228|266|320|400 (patch 0145) the rate comes from PLL2, which is then started (MODE alone) and kept running; '
+                                      '320 and 400 need evidence of 1.15 V. Without such a value PLL2 is not written'))
         extra.append(('MSM_KGSL', 'y', 'kgsl and adreno. kgsl_core_init and kgsl_3d_init go ahead only with q20_gpu=kgsl|manual-kgsl'))
         extra.append(('MSM_KGSL_2D', 'n', 'z180 (the 2D core) is not used'))
         extra.append(('Q20_CLK_MEASURE', 'y', 'clock measurement (board-q20-clkmeas.c). Maps and creates /proc/q20_clk (root) only with q20_clkmeas=on or q20_mmfab= on the command line. '
@@ -741,6 +743,8 @@ PRESENT_DRIVERS = ['q20_secondary_entry', 'q20_smp_boot', 'q20_smp_release', 'q2
                    'q20_clk_init', 'q20_clk_show',
                    # CPU clock and rail read-out, flip interval histogram, q20_gpu_mhz=
                    'q20_cpu_peek', 'q20_cpu_measure_locked', 'q20_fb_flip_hist_show', 'q20_gpu_rate_decide', 'q20_gpu_mhz_setup',
+                   # patch 0145: the GPU's clock from PLL2, and the camera's side of that PLL
+                   'q20_gpu_pll2_start', 'q20_gpu_pll2_camera', 'q20_gpu_rates',
                    # patch 0050: gauge, charger state, TSENS, thermal protection
                    'q20b_init', 'q20b_setup', 'q20t_setup', 'q20c_setup', 'q20b_work_fn', 'q20t_work_fn', 'q20t_read', 'q20g_read',
                    'q20b_pm_wr', 'q20c_masked_write', 'q20a_convert', 'q20b_gsbi3_resources', 'q20_pmic_irq_blk_lock',
@@ -844,7 +848,7 @@ ABSENT_NO_DRIVERS = ['q20_secondary_entry', 'q20_smp_boot', 'q20_smp_release',
                      'q20_kgsl_3d0', 'q20_gpu_ion_device', '_fw_a225_pm4_fw_bin', '_fw_a225_pfp_fw_bin',
                      'q20_clk_init', 'q20_clk_show', 'q20_clk_list',
                      'q20_cpu_peek', 'q20_cpu_measure_locked', 'q20_cpu_dom', 'q20_fb_flip_hist_show', 'q20_fb_flip_edge',
-                     'q20_gpu_rate_decide', 'q20_gpu_mhz_setup',
+                     'q20_gpu_rate_decide', 'q20_gpu_mhz_setup', 'q20_gpu_pll2_start', 'q20_gpu_pll2_camera', 'q20_gpu_rates',
                      'q20b_init', 'q20b_setup', 'q20t_setup', 'q20c_setup', 'q20b_work_fn', 'q20t_work_fn', 'q20t_read', 'q20g_read',
                      'q20b_pm_wr', 'q20c_masked_write', 'q20a_convert', 'q20b_gsbi3_resources', 'q20_pmic_irq_blk_lock',
                 # patch 0051: SDC3 BAM
@@ -2559,7 +2563,12 @@ DRIVER_CALL_OK = {
     ('__arm_ioremap', 'q20_gpu_map'): ('GPU bring-up: only when q20_gpu= is not off. MMCC 0x04000000 (0x1000), GCC 0x00903000 (0x1000: BB_PLL8_STATUS, '
                                        'BB_PLL_ENA_SC0), GPU 0x04300000 (0x2000), GPU SMMU 0x07C00000 (0x100000). The only writes are those in the per-step list in the header of board-q20-gpu.c, '
                                        'and /proc/q20_gpu keeps the value before and after each write. GPU and SMMU accesses are made with external aborts caught. '
-                                       'The MAXI_EN5 and PLL2 registers are only read'),
+                                       'MAXI_EN5 and PLL2\'s L, M, N, CONFIG and STATUS are only read. PLL2\'s MODE (MMCC +0x31C) is written only with '
+                                       'q20_gpu_mhz=200|228|266|320|400 on the command line (patch 0145, q20_gpu_pll2_start, from the core step): found with b3:0 clear and L/M/N 29/17/27 '
+                                       '(BB10\'s, 800 MHz), then b2 (out of reset), 10 us, b1 (bypass off), 60 us, the lock bit of STATUS held 50 us within 5 ms, b0 (output on), the lock once more, '
+                                       'as sr_pll_clk_enable() and as the camera code has started it on the phone (patch 0122); without the lock MODE goes back to the value found and '
+                                       'the GPU runs at 192 MHz from PLL8. It is never stopped afterwards (the GPU\'s clock is never gated). The camera code (test configuration) asks '
+                                       'q20_gpu_pll2_camera before it touches PLL2 and leaves a PLL2 started here alone'),
     ('__arm_ioremap', 'q20_cpu_peek'): ('(patch 0048): only with q20_clkmeas=on and after cpu was written to /proc/q20_clk. Maps one page, reads one word and '
                                         'unmaps at once. It reads only the AUX source selection of the ACC 0x02088014, 0x02098014, 0x02011028, '
                                         'ID, STS0, STS1 and VCTL of SAW2 0x02089000 and 0x02099000, and the PTE fuse word 0x007000C0 (QFPROM). No write. Linux reads the SAW2, ACC and fuse '
@@ -2569,12 +2578,14 @@ DRIVER_CALL_OK = {
                                                   'GCC_APCS_CLK_DIAG alone (+0x1C, the debug multiplexer of the CPU clocks: TEST_CPUL2 of clock-8960.c) and restores the previous value '
                                                   'after measuring. The remaining writes go to the measurement registers of the GCC mapped by q20_clk_init (CLK_TEST, PDM_CLK_NS, RINGOSC_NS, '
                                                   'RINGOSC_TCXO_CTL) and are restored too. No HFPLL, mux, SAW, PMIC or RPM request write'),
-    ('__arm_ioremap', 'q20_gpu_rate_decide'): ('(patches 0049, 0052): once only, with q20_gpu_mhz=192 on the command line and when the core step of the GPU runs. Maps one RPM page, '
+    ('__arm_ioremap', 'q20_gpu_rate_decide'): ('(patches 0049, 0052, 0145): once only, with q20_gpu_mhz=192 or more on the command line and when the core step of the GPU runs. Maps one RPM page, '
                                                '0x00108000, reads the status word 0x0010808C, the request word 0x001087E4 and the ACK word 0x00108BE4 of PM8921 S3 (VDD_DIG) '
                                                'and unmaps at once (mach/q20_rails.h). No write (no RPM request is sent). With q20_rail_pmic=on on the command line it only reads seven PM8922 registers '
                                                'over SSBI (0x0E8, S3 0x1E0, S8 0x1F8, S5 0x025, S6 0x036, L23 0x0DA, L24 0x0DC. No bank select write either) and '
                                                'maps one page of SAW2 0x02089000, reads VCTL alone and unmaps at once (an address echo cpu has already read on the phone). '
                                                'Without any evidence of 1.05-1.3 V, or with a single value saying it is lower, 192 MHz is refused and 128 MHz stays. '
+                                               'The PLL2 rates of patch 0145 pass the same gate, 320 and 400 MHz with 1.15 V in place of 1.05 V; a rate that fails it is refused and the highest '
+                                               'lower rate whose voltage is shown runs. No rate makes it send a request or write a regulator. '
                                                'By default (no q20_gpu_mhz, or 128) nothing is mapped'),
     ('__arm_ioremap', 'platform_smp_prepare_cpus'): ('second core: one page, the park page of q20_park= (CPU1 becomes possible only when it is inside the trace window and outside the banks: '
                                                      'smp_init_cpus -> q20_smp_park_ok). The only writes are the release word (+0x208) and the trace block (+0x800, 0x40 bytes)'),
@@ -3000,13 +3011,15 @@ CAM_IOMAP_OK = [
      'only with pll2 (q20_cap_pll2_on below). Every register is written back to the value found when the stream ends (the muxes switch '
      'back while both CSI clocks still run). "echo clocks" only reads; "echo smmu" switches vfe_axi and smmu_p on to read the VFE SMMU and '
      'back'),
-    ('MMSS_CLK_CTL', r'^q20_cap_pll2_(on|off|check)(\.(constprop|part|isra)\.\d+)*$', 'test (patch 0112): PLL2 = MM_PLL1, only with '
+    ('MMSS_CLK_CTL', r'^q20_cap_pll2_(on|start|off|check)(\.(constprop|part|isra)\.\d+)*$', 'test (patch 0112): PLL2 = MM_PLL1, only with '
      'q20_cam=v4l2,pll2 (and "echo pll2", which starts and stops it with nothing switched to it): L/M/N/CONFIG (0x320-0x32C) read and '
      'compared with 29/17/27 and the CONFIG found at boot, MODE (0x31C) found 0 (nothing else uses PLL2; it has no vote register); MODE '
      'b2 (out of reset), 10 us, b1 (bypass off), 60 us, as the 8960 tree\'s sr_pll_clk_enable() (patch 0122; "var pll2legacy 1": b1, 10 us, '
      'b2, 50 us, the earlier order), then STATUS (0x334) b0 or b16 (lock; the phone sets b0) held 50 us within at most 5 ms: seen -> '
      '10 us, b0 (output on); not seen -> MODE back to the value found (the stream runs on PLL8). Stop: MODE bits 3:0 cleared. TEST_CTL '
-     '(0x330) only read, for the log. BB10\'s L/M/N/CONFIG never written'),
+     '(0x330) only read, for the log. BB10\'s L/M/N/CONFIG never written. Since patch 0145 board-q20-gpu.c is asked first '
+     '(q20_gpu_pll2_camera): a PLL2 it keeps running for the GPU\'s clock (q20_gpu_mhz=200 and above) is only read (MODE, STATUS, L/M/N) and used, '
+     'neither started nor stopped here'),
     ('MMSS_CLK_CTL', r'^(q20_cap_ready|q20_cap_clocks_report)$', 'test (patch 0112): reads only. q20_cap_ready: before the VFE, its SMMU, a '
      'CSID, a CSIPHY or the ISPIF is touched (start, stop, the VFE interrupt, the panic notifier), the halt vectors B/E/F/I (0x1CC, 0x1D8, '
      '0x1DC, 0x1E8), SW_RESET AXI/AHB/CORE (0x208-0x210), GFS_CTL (0x198) and MISC_CC/MISC_CC3 show that its clocks run and its resets are '

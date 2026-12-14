@@ -31,6 +31,15 @@ are in UTC.
   questions. `check-android-config.py` lists what dm-crypt needs; host tests for the three
   steps.
 
+- Higher GPU clock rates as a boot switch (kernel patch 0145; **compiled, not run on a phone**).
+  `q20_gpu_mhz=` now also takes `200`, `228`, `266`, `320` and `400`: the rows of the vendor
+  kernel's table that come from PLL2, which the kernel then starts and keeps running. Each rate
+  is taken only when the core voltage BB10 left reads high enough for it (1.05 V, 1.15 V for
+  320 and 400; the phone reads 1.15 V); otherwise a lower rate runs and `/proc/q20_gpu` says
+  why. The kernel sends no request for the voltage. The boot configurations keep `192`. The
+  camera's `pll2` clock plan shares a PLL2 the GPU code started. The clock is not gated, so a
+  higher rate costs power also while nothing is drawn. `make-atags.py` accepts the new values;
+  "GPU core clock" in `kernel/msm8960/README.md` has the table.
 - Kernel driver for the notification LED (patches 0142-0143, in both Android kernels; compiled, not
   run on a phone): the LED class devices `red`, `green` and `blue` on the PM8922 RGB outputs with
   the blink files `lights.msm8960` writes. Off by default: the boot word `q20_led=probe` only reads

@@ -1,0 +1,951 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: q20_gpu_mhz=200 to 400, the GPU's clock from
+ PLL2
+
+gfx3d_clk ran at 128 MHz, or at 192 MHz with q20_gpu_mhz=192, both from
+PLL8.  The interface is fill-rate bound at 192 MHz, and the rows of
+clk_tbl_gfx3d_8960 above it are on PLL2, which was never started here.
+q20_gpu_mhz now also takes 200, 228, 266, 320 and 400: PLL2 (800 MHz) x
+1/4, 2/7, 1/3, 2/5 and 1/2, with the MD and NS values F_GFX3D() gives
+(MD 0x1B, 0x28, 0x1C, 0x2A, 0x1D; N field 0xC, 0xA, 0xD, 0xC, 0xE; dual
+edge).  The default stays 128, and a value outside the table is ignored
+as before.
+
+Voltage.  gfx3d_clk's fmax in clock-8960.c is 128 MHz at the LOW corner
+of VDD_DIG, 300 MHz at NOMINAL (1.05 V) and 400 MHz at HIGH (1.15 V);
+kgsl_3d0_pdata of devices-8960.c runs the 8960 at 400 MHz.  Nothing here
+asks the RPM for the rail.  The gate of q20_gpu_mhz=192 reads what BB10
+left (the RPM's request and acknowledge words of PM8921 S3, and with
+q20_rail_pmic=on the PM8922's S3 register); it now asks for the voltage
+of the rate: 1.05 V up to 266, 1.15 V for 320 and 400
+(q20_vdd_dig_judge_min() in mach/q20_rails.h).  On the phone those
+readings were 1150000 uV, requested and acknowledged, and 1.15 V in the
+register.  A rate whose voltage is not shown is refused, and the highest
+row below it whose voltage is shown runs instead.  No request is sent
+and no regulator is written.
+
+PLL2.  It is off after the handoff, with BB10's L 29, M 17, N 27, and has
+no vote register.  For a PLL2 rate the core step starts it with MODE
+alone, in sr_pll_clk_enable()'s order (out of reset, 10 us, bypass off,
+60 us), waits for the lock bit of STATUS to hold for 50 us within 5 ms,
+switches the output on and looks at the lock again: the start
+board-q20-camera-capture.c has used on the phone since the reset-first
+change.  It is started only when found with MODE b3:0 clear and those L,
+M and N, and then stays on, because the GPU's clock is never gated here.
+If it cannot be had, MODE is put back as found and the rate is 192 MHz
+from PLL8.
+
+The camera's pll2 clock plan is PLL2's other user; it started PLL2 for a
+stream, refused a PLL2 it found in use, and stopped it afterwards.  It now
+asks q20_gpu_pll2_camera() (mach/q20_gpu.h) first: a PLL2 this file keeps
+running is checked (output on, locked, L/M/N) and used, and is neither
+started nor stopped by the camera code; while a stream runs on a PLL2 the
+camera started itself, the GPU code does not start it.
+
+/proc/q20_gpu: the rate line has the rate asked for, the rate programmed
+and its row, whether PLL2 was started here, the voltage the asked rate
+needs, the VDD_DIG readings and why a rate was refused; a pll2 line has
+the registers and the lock.  The gfx3d line of /proc/q20_clk measures
+the result.
+
+The clock runs at the chosen rate whenever the phone is on, also while
+kgsl sleeps and the screen is blanked, and PLL2 with it: a higher rate
+costs power all the time.
+
+Compiled; not run on a phone.
+---
+ arch/arm/mach-msm/Kconfig                    |   7 +-
+ arch/arm/mach-msm/board-q20-camera-capture.c |  59 +++-
+ arch/arm/mach-msm/board-q20-clkmeas.c        |   6 +-
+ arch/arm/mach-msm/board-q20-gpu.c            | 425 ++++++++++++++++++++++-----
+ arch/arm/mach-msm/include/mach/q20_gpu.h     |  22 ++
+ arch/arm/mach-msm/include/mach/q20_rails.h   |  38 ++-
+ 6 files changed, 465 insertions(+), 92 deletions(-)
+
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index 34a2598..f2e45da 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1318,7 +1318,12 @@ config Q20_GPU
+ 	  fixed clocks, no regulator, no bus scaling and the GPU's own MMU.
+ 
+ 	  With this option kgsl has no "trustzone" power scale policy (no
+-	  SCM call).  PLL2, the RPM, TrustZone and the PMIC are not touched.
++	  SCM call).  The RPM, TrustZone and the PMIC are not written.
++	  q20_gpu_mhz=192 takes the core clock to 192 MHz from PLL8, and
++	  q20_gpu_mhz=200, 228, 266, 320 or 400 to that rate from PLL2,
++	  which is then started and kept running; each only when VDD_DIG
++	  reads the voltage clock-8960.c wants for it (1.05 V, 1.15 V
++	  above 300 MHz).  Without such a rate PLL2 is not touched.
+ 	  See arch/arm/mach-msm/board-q20-gpu.c.
+ 	  Hidden while the q20_defconfig initramfs is built in, like Q20_USB.
+ 
+diff --git a/arch/arm/mach-msm/board-q20-camera-capture.c b/arch/arm/mach-msm/board-q20-camera-capture.c
+index 01e4827..d0980bf 100644
+--- a/arch/arm/mach-msm/board-q20-camera-capture.c
++++ b/arch/arm/mach-msm/board-q20-camera-capture.c
+@@ -44,7 +44,9 @@
+  * Clock plans (q20_cap_plans[]): by default only PLL8 is used (CSI and
+  * CSIPHY timer 85.33 MHz, VFE 153.6 / 76.8 MHz); ",pll2" gives BB10's
+  * rates (177.78 / 228.57 MHz) and starts PLL2, which is off after the
+- * handoff.  The VFE's bus port halt (an RPM request) is never sent; its RPM
++ * handoff; when board-q20-gpu.c keeps PLL2 running for the GPU's clock
++ * (q20_gpu_mhz=200 and above) the stream uses it as it is and neither
++ * starts nor stops it.  The VFE's bus port halt (an RPM request) is never sent; its RPM
+  * words are only read.  The multimedia fabric must have a vote
+  * (q20_mmfab= on the command line).
+  *
+@@ -104,6 +106,7 @@
+ #include <mach/msm_iomap.h>
+ 
+ #include <mach/q20_standby.h>
++#include <mach/q20_gpu.h>
+ 
+ #include "board-q20-camera.h"
+ 
+@@ -1779,6 +1782,7 @@ static struct {
+ 	int csi;
+ 	bool csi0_on;
+ 	bool pll2_started;
++	bool pll2_shared;	/* the GPU code keeps PLL2 running: not ours to stop */
+ 	u32 vfe_version;
+ } q20_cap_found;
+ 
+@@ -2053,7 +2057,7 @@ static void q20_cap_rcg_rate(u32 cc, u32 md, u32 ns, u32 md_val, u32 ns_val, boo
+  */
+ #define Q20_PLL2_LOCK	(BIT(0) | BIT(16))
+ 
+-static int q20_cap_pll2_on(char *why, size_t len)
++static int q20_cap_pll2_start(char *why, size_t len)
+ {
+ 	u32 mode = mm_r(MM_PLL2_MODE), l = mm_r(MM_PLL2_L), m = mm_r(MM_PLL2_M), n = mm_r(MM_PLL2_N);
+ 	u32 cfg = mm_r(MM_PLL2_CONFIG), tc = mm_r(MM_PLL2_TEST_CTL);
+@@ -2127,14 +2131,60 @@ static int q20_cap_pll2_on(char *why, size_t len)
+ 	return 0;
+ }
+ 
++/*
++ * PLL2 for a stream.  board-q20-gpu.c is asked first (mach/q20_gpu.h): when
++ * it keeps PLL2 running for the GPU's clock, PLL2 is only looked at (output
++ * on, locked, BB10's L, M and N) and used; q20_cap_pll2_off() then leaves
++ * it alone.  Otherwise it is started as before, and the GPU code will not
++ * start it until q20_cap_pll2_off() has stopped it.
++ */
++static int q20_cap_pll2_on(char *why, size_t len)
++{
++	int rc = q20_gpu_pll2_camera(true);
++
++	q20_cap_found.pll2_started = false;
++	q20_cap_found.pll2_shared = false;
++	if (rc < 0) {
++		snprintf(why, len, "the GPU code is starting PLL2 at this moment");
++		return -EBUSY;
++	}
++	if (rc > 0) {
++		u32 mode = mm_r(MM_PLL2_MODE), st = mm_r(MM_PLL2_STATUS);
++		u32 l = mm_r(MM_PLL2_L), m = mm_r(MM_PLL2_M), n = mm_r(MM_PLL2_N);
++
++		if ((mode & 7) != 7 || !(st & Q20_PLL2_LOCK) || l != 29 || m != 17 || n != 27) {
++			q20_gpu_pll2_camera(false);
++			snprintf(why, len, "PLL2 is the GPU's (q20_gpu_mhz) but does not run locked at 800 MHz (MODE 0x%x STATUS 0x%x L/M/N %u/%u/%u)",
++				 mode, st, l, m, n);
++			return -EIO;
++		}
++		q20_cap_found.pll2_shared = true;
++		q20_cap_note("PLL2 runs for the GPU's clock (q20_gpu_mhz): used as it is, not started and not stopped here (MODE 0x%x STATUS 0x%x)",
++			     mode, st);
++		return 0;
++	}
++	rc = q20_cap_pll2_start(why, len);
++	if (rc)
++		q20_gpu_pll2_camera(false);
++	return rc;
++}
++
+ static void q20_cap_pll2_off(void)
+ {
+ 	int i;
+ 
++	if (q20_cap_found.pll2_shared) {
++		q20_cap_found.pll2_shared = false;
++		q20_gpu_pll2_camera(false);
++		q20_cap_note("PLL2 left running for the GPU's clock: MODE 0x%x, STATUS 0x%x", mm_r(MM_PLL2_MODE),
++			     mm_r(MM_PLL2_STATUS));
++		return;
++	}
+ 	if (!q20_cap_found.pll2_started)
+ 		return;
+ 	mm_clr(MM_PLL2_MODE, 0xF);
+ 	q20_cap_found.pll2_started = false;
++	q20_gpu_pll2_camera(false);
+ 	/* the lock bit lingers after the stop; the next start waits for it too */
+ 	for (i = 0; i < 2000 && (mm_r(MM_PLL2_STATUS) & Q20_PLL2_LOCK); i++)
+ 		udelay(1);
+@@ -4585,8 +4635,9 @@ static int q20_cap_pll2_check(void)
+ 			 why, rc);
+ 	} else {
+ 		snprintf(q20_cap.grab_result, sizeof(q20_cap.grab_result),
+-			 "pll2: locked (MODE 0x%x STATUS 0x%x); stopped again", mm_r(MM_PLL2_MODE),
+-			 mm_r(MM_PLL2_STATUS));
++			 "pll2: locked (MODE 0x%x STATUS 0x%x); %s", mm_r(MM_PLL2_MODE),
++			 mm_r(MM_PLL2_STATUS), q20_cap_found.pll2_shared ?
++			 "it runs for the GPU's clock and stays on" : "stopped again");
+ 		q20_cap_pll2_off();
+ 	}
+ 	if (sb)
+diff --git a/arch/arm/mach-msm/board-q20-clkmeas.c b/arch/arm/mach-msm/board-q20-clkmeas.c
+index 478e8cd..5ebf3dc 100644
+--- a/arch/arm/mach-msm/board-q20-clkmeas.c
++++ b/arch/arm/mach-msm/board-q20-clkmeas.c
+@@ -117,7 +117,7 @@
+  * of the request page (0x00108600 + 4 * MSM_RPM_8960_ID_*: what BB10 last
+  * asked the RPM for) and of the acknowledge page (0x00108A00 + 4 * id),
+  * the supported-resource words, every non-zero status word, and the
+- * VDD_DIG verdict the q20_gpu_mhz=192 gate of board-q20-gpu.c goes by
++ * VDD_DIG verdict the q20_gpu_mhz= gate of board-q20-gpu.c goes by for 1.05 V
+  * (mach/q20_rails.h).  The whole RPM page (0x1000) is mapped for that and
+  * read only; it is written only with q20_mmfab= as before.
+  * With q20_rail_pmic=on, "echo cpu" also reads the PM8922 control registers
+@@ -192,7 +192,7 @@ static struct q20_clk_sel {
+ 	u32 hz, raw_short, raw_full;
+ } q20_clk_list[] = {
+ 	/* what the two slow paths run on */
+-	{ "gfx3d",	T_MM_HS, 0x09, "128.0 MHz (PLL8 x 1/3); 192.0 MHz with q20_gpu_mhz=192 (PLL8 x 1/2)" },
++	{ "gfx3d",	T_MM_HS, 0x09, "128.0 MHz (PLL8 x 1/3); q20_gpu_mhz=192: 192.0 (PLL8 x 1/2); =200, 228, 266, 320, 400: 200.0, 228.6, 266.7, 320.0, 400.0 (PLL2 x 1/4, 2/7, 1/3, 2/5, 1/2)" },
+ 	{ "gmem_axi",	T_MM_HS, 0x11, "the GPU's bus clock = mmfab" },
+ 	{ "mdp",	T_MM_HS, 0x1A, "76.8 MHz (PLL8 / 5, as BB10 left it)" },
+ 	{ "mdp_axi",	T_MM_HS, 0x15, "MDP's bus clock = mmfab" },
+@@ -826,7 +826,7 @@ static const struct q20_clk_reg {
+ 	{ 1, 0x1DC, "DBG_BUS_VEC_F",	"" },
+ 	{ 1, 0x1E8, "DBG_BUS_VEC_I",	"" },
+ 	{ 1, 0x240, "DBG_BUS_VEC_J",	"" },
+-	{ 1, 0x31C, "MM_PLL1_MODE",	"PLL2, 800 MHz: never written here" },
++	{ 1, 0x31C, "MM_PLL1_MODE",	"PLL2, 800 MHz: never written here (board-q20-gpu.c starts it for q20_gpu_mhz=200 and above)" },
+ 	{ 1, 0x334, "MM_PLL1_STATUS",	"" },
+ 	{ 1, 0x320, "MM_PLL1_L_VAL",	"800 MHz from 27 MHz: L 29, M 17, N 27" },
+ 	{ 1, 0x324, "MM_PLL1_M_VAL",	"" },
+diff --git a/arch/arm/mach-msm/board-q20-gpu.c b/arch/arm/mach-msm/board-q20-gpu.c
+index 5056d4c..c0f9876 100644
+--- a/arch/arm/mach-msm/board-q20-gpu.c
++++ b/arch/arm/mach-msm/board-q20-gpu.c
+@@ -39,7 +39,8 @@
+  *           when VDD_DIG reads 1.05 V or more by mach/q20_rails.h (the
+  *           RPM's request, acknowledge and status words of PM8921 S3, and
+  *           with q20_rail_pmic=on the PM8922's S3 register; read only);
+- *           otherwise 128 MHz and a line in the log.  The
++ *           otherwise 128 MHz and a line in the log.  With q20_gpu_mhz=200,
++ *           228, 266, 320 or 400: PLL2, see "Rates" below.  The
+  *           bank BB10 left selected is the one programmed: the glitch-free
+  *           mux does not switch away from a bank whose source (PLL2) is
+  *           stopped.  A core clock found running is moved by programming
+@@ -85,8 +86,8 @@
+  *               checks the branch and switches it on again if it is off;
+  *               disabling does nothing, so the GPU is never clock gated and
+  *               "nap" and "sleep" are states of the driver only.  The rate
+- *               is the one the core step programmed (128 MHz, or 192 MHz
+- *               with q20_gpu_mhz=192) whatever is asked for.
++ *               is the one the core step programmed (128 MHz, or the
++ *               rate of q20_gpu_mhz=) whatever is asked for.
+  *   power       no "vdd" regulator: kgsl then leaves the rail alone.  The
+  *               domain stays on.
+  *   bus         no msm_bus table, no bus_clk.
+@@ -110,12 +111,59 @@
+  *               oopses without an ION device, so one is registered with the
+  *               system (vmalloc) heap and nothing else.
+  *
+- * Not touched: PLL2 (never switched on: 128 MHz is the most PLL8 gives this
+- * table and the most the LOW corner of VDD_DIG allows; 192 MHz is PLL8 too),
+- * the RPM (three words of its message RAM are read for q20_gpu_mhz=192; no
+- * request), TrustZone, the PMIC (for q20_gpu_mhz=192 with q20_rail_pmic=on
+- * seven registers are read over SSBI, and SAW2 VCTL of CPU0; nothing is
+- * written), IMEM 0x2A03F000, SDCC1.
++ * Rates (q20_gpu_rates[]; q20_gpu_mhz= on the command line, 128 without):
++ *
++ *   128  PLL8 x 1/3   any VDD_DIG
++ *   192  PLL8 x 1/2   1.05 V   a row of clk_tbl_gfx3d (8064, 8930), not of
++ *                              clk_tbl_gfx3d_8960; measured on the phone
++ *   200  PLL2 x 1/4   1.05 V   what BB10 left in the selected bank
++ *   228  PLL2 x 2/7   1.05 V   228.571 MHz
++ *   266  PLL2 x 1/3   1.05 V   266.667 MHz, BB10's other rate
++ *   320  PLL2 x 2/5   1.15 V
++ *   400  PLL2 x 1/2   1.15 V
++ *
++ *   The PLL2 rows are those of clk_tbl_gfx3d_8960 (MD4(4, m, 0, n), ~(n - m)
++ *   in the NS, dual edge), the voltages the fmax of gfx3d_clk in
++ *   clock-8960.c: 128 MHz at the LOW corner of VDD_DIG (0.945 V), 300 MHz at
++ *   NOMINAL (1.05 V), 400 MHz at HIGH (1.15 V); 400 MHz is also the top
++ *   power level of kgsl_3d0_pdata in devices-8960.c.
++ *
++ *   Voltage.  Nothing here asks the RPM for the rail: it is what BB10 left
++ *   (on the phone the applications processor's request of 1.15 V,
++ *   acknowledged, and 1.15 V in the PM8922's S3 register).  A rate is taken
++ *   only when mach/q20_rails.h has evidence of the voltage it needs and no
++ *   reading against it; otherwise the highest rate of the table below it
++ *   whose voltage is shown, and a line in the log.  Nothing in this tree
++ *   lowers the rail afterwards; code that one day does has to ask here
++ *   first.
++ *
++ *   PLL2 (MM_PLL1, 800 MHz from the 27 MHz PXO, L 29 M 17 N 27 as BB10 left
++ *   it) is off after the handoff and has no vote register.  For a PLL2 rate
++ *   the core step starts it when it finds MODE b3:0 clear and BB10's L, M
++ *   and N: only MODE is written, in the order of sr_pll_clk_enable()
++ *   (clock-pll.c; what msm8960_clock_pre_init() gives this PLL): out of
++ *   reset, 10 us, bypass off, 60 us, the lock bit of STATUS held for 50 us
++ *   within 5 ms, output on, the lock bit once more.  This is the start
++ *   board-q20-camera-capture.c has used on the phone since patch 0122.  It
++ *   then stays on until the phone restarts: the GPU's clock is never gated
++ *   (below), so its source may not stop.  When PLL2 is in use by someone
++ *   else, has other values or does not lock, MODE is put back as found and
++ *   the rate is 192 MHz from PLL8 (whose voltage was shown), with a line in
++ *   the log.  The camera's pll2 clock plan is the other user: it asks
++ *   q20_gpu_pll2_camera() (mach/q20_gpu.h) and uses a PLL2 this file keeps
++ *   running without starting or stopping it; while a stream runs on a PLL2
++ *   the camera started itself, this file does not start it.
++ *
++ *   Idle.  The core clock runs at the chosen rate whenever the phone is on,
++ *   also while kgsl naps or sleeps and while the screen is blanked (see
++ *   "clocks" above), and with a PLL2 rate PLL2 runs too.  A higher rate
++ *   therefore costs power all the time, not only while drawing.
++ *
++ * Not touched: the RPM (three words of its message RAM are read for
++ * q20_gpu_mhz=192 and above; no request), TrustZone, the PMIC (for
++ * q20_gpu_mhz=192 and above with q20_rail_pmic=on seven registers are read
++ * over SSBI, and SAW2 VCTL of CPU0; nothing is written), IMEM 0x2A03F000,
++ * SDCC1.  PLL2 is not touched without a PLL2 rate on the command line.
+  */
+ #define pr_fmt(fmt) "q20: gpu: " fmt
+ 
+@@ -176,11 +224,19 @@
+ #define MM_SW_RESET_AHB		0x20C	/* b10 gfx3d_p, b8 imem_p */
+ #define MM_SW_RESET_CORE	0x210	/* b12 gfx3d */
+ #define MM_MAXI_EN5		0x244	/* 8064/8960AB only (b25 gfx3d_axi).  Read only */
+-#define MM_PLL1_MODE		0x31C	/* "PLL2".  Read only */
+-#define MM_PLL1_L		0x320
++#define MM_PLL1_MODE		0x31C	/* "PLL2": b0 OUTCTRL, b1 BYPASSNL, b2 RESET_N.  Written only for a PLL2 rate */
++#define MM_PLL1_L		0x320	/* L, M, N, CONFIG, STATUS: read only */
+ #define MM_PLL1_M		0x324
+ #define MM_PLL1_N		0x328
+-#define MM_PLL1_STATUS		0x334
++#define MM_PLL1_CONFIG		0x32C
++#define MM_PLL1_STATUS		0x334	/* b0 lock on the phone (b16 accepted too, as in the camera code) */
++#define PLL2_OUTCTRL		BIT(0)
++#define PLL2_BYPASSNL		BIT(1)
++#define PLL2_RESET_N		BIT(2)
++#define PLL2_LOCK		(BIT(0) | BIT(16))
++#define PLL2_L_BB10		29	/* 27 MHz x (29 + 17/27) = 800 MHz */
++#define PLL2_M_BB10		17
++#define PLL2_N_BB10		27
+ 
+ #define AHB_GFX3D		BIT(3)
+ #define AHB_IMEM		BIT(6)
+@@ -213,21 +269,54 @@
+ #define MM_SRC_PXO		0u
+ #define MM_SRC_PLL2		1u
+ #define MM_SRC_PLL8		2u
+-/* F_GFX3D(128000000, pll8, 1, 3): MD4(4, 1, 0, 3), ~(n - m) in the NS */
+ #define Q20_GPU_HZ		128000000
+-#define MD_128			0x1Cu
+-#define NS_N_128		0xDu
+-/* F_GFX3D(192000000, pll8, 1, 2): a row of clk_tbl_gfx3d (8064, 8930), not of clk_tbl_gfx3d_8960 */
+-#define Q20_GPU_HZ_192		192000000
+-#define MD_192			0x1Du
+-#define NS_N_192		0xEu
++
++/*
++ * F_GFX3D(hz, source, m, n) of clock-8960.c: MD = MD4(4, m, 0, n) =
++ * m << 4 | (~n & 0xF), the NS field ~(n - m) & 0xF, dual-edge mode.  In
++ * rising order; the first row needs no voltage evidence.  See "Rates" at the
++ * top.
++ */
++static const struct q20_gpu_rate {
++	unsigned int mhz;	/* q20_gpu_mhz= */
++	unsigned long hz;
++	u32 src, md, ns_n;
++	u32 need_uv;		/* VDD_DIG the rate needs; 0: any */
++	const char *what;
++} q20_gpu_rates[] = {
++	{ 128, 128000000, MM_SRC_PLL8, 0x1C, 0xD, 0,			"PLL8 x 1/3 = 128 MHz" },
++	{ 192, 192000000, MM_SRC_PLL8, 0x1D, 0xE, Q20_VDD_DIG_NOMINAL,	"PLL8 x 1/2 = 192 MHz" },
++	{ 200, 200000000, MM_SRC_PLL2, 0x1B, 0xC, Q20_VDD_DIG_NOMINAL,	"PLL2 x 1/4 = 200 MHz" },
++	{ 228, 228571000, MM_SRC_PLL2, 0x28, 0xA, Q20_VDD_DIG_NOMINAL,	"PLL2 x 2/7 = 228.571 MHz" },
++	{ 266, 266667000, MM_SRC_PLL2, 0x1C, 0xD, Q20_VDD_DIG_NOMINAL,	"PLL2 x 1/3 = 266.667 MHz" },
++	{ 320, 320000000, MM_SRC_PLL2, 0x2A, 0xC, Q20_VDD_DIG_HIGH,	"PLL2 x 2/5 = 320 MHz" },
++	{ 400, 400000000, MM_SRC_PLL2, 0x1D, 0xE, Q20_VDD_DIG_HIGH,	"PLL2 x 1/2 = 400 MHz" },
++};
++#define Q20_GPU_RATE_128	0
++#define Q20_GPU_RATE_192	1
+ 
+ static unsigned int q20_gpu_mhz_want = 128;		/* q20_gpu_mhz= */
+-static unsigned long q20_gpu_hz = Q20_GPU_HZ;		/* what the core step programs */
+-static u32 q20_gpu_md = MD_128, q20_gpu_ns_n = NS_N_128;
+-static struct q20_vdd_dig q20_gpu_vdd;			/* q20_gpu_mhz=192: what the gate saw */
++/* what the core step programs: a row of q20_gpu_rates[] */
++static unsigned long q20_gpu_hz = Q20_GPU_HZ;
++static u32 q20_gpu_src = MM_SRC_PLL8, q20_gpu_md = 0x1C, q20_gpu_ns_n = 0xD;
++static const char *q20_gpu_what = "PLL8 x 1/3 = 128 MHz";
++static struct q20_vdd_dig q20_gpu_vdd;			/* q20_gpu_mhz=192 and above: what the gate saw */
++static u32 q20_gpu_need_uv;				/* the voltage the asked rate needs */
+ static bool q20_gpu_rail_pmic;				/* q20_rail_pmic=on */
+-static int q20_gpu_rate_state;	/* 0 not decided, 1 as asked, 2 192 MHz refused */
++static int q20_gpu_rate_state;	/* 0 not decided, 1 as asked, 2 the asked rate refused */
++static char q20_gpu_refusal[320];			/* state 2: why */
++
++/*
++ * PLL2 and its two users (mach/q20_gpu.h).  The lock guards the three
++ * fields; the registers are written by the one who has the word: this file
++ * while q20_gpu_pll2_starting, the camera code while q20_gpu_pll2_cam and
++ * not q20_gpu_pll2_kept.
++ */
++static DEFINE_SPINLOCK(q20_gpu_pll2_lock);
++static bool q20_gpu_pll2_starting;	/* the core step is in q20_gpu_pll2_start() */
++static bool q20_gpu_pll2_kept;		/* started here; never stopped */
++static int q20_gpu_pll2_cam;		/* camera streams on the pll2 plan */
++static char q20_gpu_pll2_why[200] = "not asked for";
+ 
+ #define GCC_BB_PLL8_STATUS	0x158
+ #define GCC_BB_PLL_ENA_SC0	0x4C0
+@@ -298,7 +387,8 @@ static const struct q20_gpu_reg q20_gpu_mm_regs[] = {
+ 	{ "SW_RESET_AXI", MM_SW_RESET_AXI }, { "SW_RESET_AHB", MM_SW_RESET_AHB },
+ 	{ "SW_RESET_CORE", MM_SW_RESET_CORE }, { "MAXI_EN5", MM_MAXI_EN5 },
+ 	{ "PLL2_MODE", MM_PLL1_MODE }, { "PLL2_L", MM_PLL1_L }, { "PLL2_M", MM_PLL1_M },
+-	{ "PLL2_N", MM_PLL1_N }, { "PLL2_STATUS", MM_PLL1_STATUS },
++	{ "PLL2_N", MM_PLL1_N }, { "PLL2_CONFIG", MM_PLL1_CONFIG },
++	{ "PLL2_STATUS", MM_PLL1_STATUS },
+ };
+ #define Q20_GPU_NREGS	ARRAY_SIZE(q20_gpu_mm_regs)
+ 
+@@ -332,7 +422,7 @@ static struct q20_gpu_dev {
+ 	bool running;
+ 
+ 	bool domain_switched;	/* the power step ran the footswitch sequence */
+-	bool core_ready;	/* gfx3d_clk runs at q20_gpu_hz from PLL8 */
++	bool core_ready;	/* gfx3d_clk runs at q20_gpu_hz from its PLL */
+ 	bool id_ok, smmu_ok, registered, clocks_added, ion_added;
+ 	u32 periphid1, periphid2, patch_release, rbbm_status, chipid_raw;
+ 	u32 mh_mmu_config;
+@@ -610,13 +700,13 @@ static bool q20_gpu_core_running(void)
+ 	       !(mm_r(MM_VEC_A) & HALT_A_GFX3D);
+ }
+ 
+-/* Is the selected bank PLL8 with the M/N of q20_gpu_hz (1/3 or 1/2), counter on? */
+-static bool q20_gpu_core_is_128(void)
++/* Is the selected bank the source and the M/N of q20_gpu_hz, counter on? */
++static bool q20_gpu_core_is_rate(void)
+ {
+ 	u32 cc = mm_r(MM_GFX3D_CC), ns = mm_r(MM_GFX3D_NS);
+ 	int bank = !!(cc & CC_BANK_SEL);
+ 
+-	return ((ns >> NS_SRC_SHIFT(bank)) & 7) == MM_SRC_PLL8 &&
++	return ((ns >> NS_SRC_SHIFT(bank)) & 7) == q20_gpu_src &&
+ 	       ((ns >> NS_N_SHIFT(bank)) & 0xF) == q20_gpu_ns_n &&
+ 	       !(ns & NS_RST(bank)) &&
+ 	       mm_r(bank ? MM_GFX3D_MD1 : MM_GFX3D_MD0) == q20_gpu_md &&
+@@ -625,8 +715,8 @@ static bool q20_gpu_core_is_128(void)
+ }
+ 
+ /*
+- * Program one bank: PLL8 with the M/N of q20_gpu_hz (1/3 = 128 MHz, or
+- * 1/2 = 192 MHz after q20_gpu_rate_decide()), or PXO undivided (27 MHz,
++ * Program one bank: the source and the M/N of q20_gpu_hz (PLL8 x 1/3 =
++ * 128 MHz, or the row q20_gpu_rate_decide() took), or PXO undivided (27 MHz,
+  * the reset rate of gfx3d_fs_data).  With @counter the NS source and the
+  * MN counter enable are written too (the clock is, or is about to be,
+  * running); otherwise that is left to q20_gpu_core_enable().
+@@ -640,9 +730,9 @@ static void q20_gpu_core_program(int bank, bool pxo, bool counter)
+ 	if (counter) {
+ 		ns &= ~NS_MASK(bank);
+ 		ns |= pxo ? (MM_SRC_PXO << NS_SRC_SHIFT(bank))
+-			  : (q20_gpu_ns_n << NS_N_SHIFT(bank)) | (MM_SRC_PLL8 << NS_SRC_SHIFT(bank));
++			  : (q20_gpu_ns_n << NS_N_SHIFT(bank)) | (q20_gpu_src << NS_SRC_SHIFT(bank));
+ 		mm_w(ns, MM_GFX3D_NS, pxo ? "core: bank source PXO, no divider"
+-					  : "core: bank source PLL8, N-M of the rate");
++					  : "core: bank source of the rate (1 PLL2, 2 PLL8), N-M of the rate");
+ 	}
+ 	mm_w(pxo ? 0 : q20_gpu_md, bank ? MM_GFX3D_MD1 : MM_GFX3D_MD0,
+ 	     pxo ? "core: MD 0" : "core: MD of the rate");
+@@ -666,8 +756,9 @@ static void q20_gpu_core_enable(int bank, bool pxo)
+ 
+ 	ns = mm_r(MM_GFX3D_NS) & ~NS_MASK(bank);
+ 	ns |= pxo ? (MM_SRC_PXO << NS_SRC_SHIFT(bank))
+-		  : (q20_gpu_ns_n << NS_N_SHIFT(bank)) | (MM_SRC_PLL8 << NS_SRC_SHIFT(bank));
+-	mm_w(ns, MM_GFX3D_NS, pxo ? "core: bank source PXO" : "core: bank source PLL8, N-M of the rate");
++		  : (q20_gpu_ns_n << NS_N_SHIFT(bank)) | (q20_gpu_src << NS_SRC_SHIFT(bank));
++	mm_w(ns, MM_GFX3D_NS, pxo ? "core: bank source PXO"
++				  : "core: bank source of the rate (1 PLL2, 2 PLL8), N-M of the rate");
+ 	cc = mm_r(MM_GFX3D_CC);
+ 	if (!pxo) {
+ 		cc |= CC_MND_EN(bank);
+@@ -697,7 +788,7 @@ static void q20_gpu_core_stop(void)
+ 	}
+ }
+ 
+-/* gfx3d_clk at q20_gpu_hz from PLL8, or at 27 MHz from PXO. */
++/* gfx3d_clk at q20_gpu_hz from its PLL, or at 27 MHz from PXO. */
+ static int q20_gpu_core_set(bool pxo)
+ {
+ 	u32 cc = mm_r(MM_GFX3D_CC);
+@@ -729,43 +820,69 @@ static int q20_gpu_core_set(bool pxo)
+ 	}
+ 	if (!q20_gpu_runs(MM_VEC_A, HALT_A_GFX3D, 20)) {
+ 		pr_err("core: gfx3d_clk does not start on bank %d (%s): GFX3D_CC 0x%08x NS 0x%08x MD0 0x%x MD1 0x%x VEC_A 0x%08x\n",
+-		       bank, pxo ? "PXO" : q20_gpu_hz == Q20_GPU_HZ_192 ? "PLL8 1/2" : "PLL8 1/3",
++		       bank, pxo ? "PXO" : q20_gpu_what,
+ 		       mm_r(MM_GFX3D_CC), mm_r(MM_GFX3D_NS),
+ 		       mm_r(MM_GFX3D_MD0), mm_r(MM_GFX3D_MD1), mm_r(MM_VEC_A));
+ 		return -EIO;
+ 	}
+ 	pr_info("core: gfx3d_clk runs on bank %d, %s: GFX3D_CC 0x%08x NS 0x%08x MD0 0x%x MD1 0x%x VEC_A 0x%08x\n",
+-		bank, pxo ? "PXO 27 MHz" : q20_gpu_hz == Q20_GPU_HZ_192 ?
+-		"PLL8 1/2 = 192 MHz" : "PLL8 1/3 = 128 MHz", mm_r(MM_GFX3D_CC),
++		bank, pxo ? "PXO 27 MHz" : q20_gpu_what, mm_r(MM_GFX3D_CC),
+ 		mm_r(MM_GFX3D_NS), mm_r(MM_GFX3D_MD0), mm_r(MM_GFX3D_MD1),
+ 		mm_r(MM_VEC_A));
+ 	return 0;
+ }
+ 
++static const struct q20_gpu_rate *q20_gpu_rate_find(unsigned int mhz)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(q20_gpu_rates); i++)
++		if (q20_gpu_rates[i].mhz == mhz)
++			return &q20_gpu_rates[i];
++	return NULL;
++}
++
++static void q20_gpu_rate_take(const struct q20_gpu_rate *r)
++{
++	q20_gpu_hz = r->hz;
++	q20_gpu_src = r->src;
++	q20_gpu_md = r->md;
++	q20_gpu_ns_n = r->ns_n;
++	q20_gpu_what = r->what;
++}
++
+ /*
+- * q20_gpu_mhz=192.  clock-8960.c lets gfx3d_clk run above 128 MHz only from
+- * VDD_DIG nominal on, and nothing on this board asks the RPM for that rail:
+- * it is what BB10 left.  Read it every way mach/q20_rails.h knows (the
+- * RPM's status, request and acknowledge words of PM8921 S3; with
+- * q20_rail_pmic=on the PM8922's S3 register, its map checked by S5 against
+- * SAW2 of CPU0) and stay at 128 MHz unless one of them says 1.05-1.3 V and
+- * none says otherwise.  Read only, once.  The status word alone
+- * reads 0 on this phone: its RPM firmware does not report regulators there.
++ * q20_gpu_mhz=192 and above.  clock-8960.c lets gfx3d_clk run above 128 MHz
++ * only from VDD_DIG nominal (1.05 V) on and above 300 MHz only at high
++ * (1.15 V), and nothing on this board asks the RPM for that rail: it is what
++ * BB10 left.  Read it every way mach/q20_rails.h knows (the RPM's status,
++ * request and acknowledge words of PM8921 S3; with q20_rail_pmic=on the
++ * PM8922's S3 register, its map checked by S5 against SAW2 of CPU0) and take
++ * the asked rate only when one of them says the voltage it needs (up to
++ * 1.3 V) and none says otherwise; else the highest rate below it whose
++ * voltage is shown, 128 MHz when none is.  Read only, once.  The status
++ * word alone reads 0 on this phone: its RPM firmware does not report
++ * regulators there.
+  */
+ static noinline void q20_gpu_rate_decide(void)
+ {
++	const struct q20_gpu_rate *want = q20_gpu_rate_find(q20_gpu_mhz_want), *r;
+ 	struct q20_vdd_dig *v = &q20_gpu_vdd;
+ 	void __iomem *p;
+ 
+ 	if (q20_gpu_rate_state)
+ 		return;
+ 	q20_gpu_rate_state = 1;
+-	if (q20_gpu_mhz_want != 192)
++	if (!want || !want->need_uv)
+ 		return;
++	q20_gpu_need_uv = want->need_uv;
+ 	p = ioremap(Q20_RPM_PHYS, PAGE_SIZE);
+ 	if (!p) {
+ 		q20_gpu_rate_state = 2;
+-		pr_err("rate: q20_gpu_mhz=192 refused: cannot map the RPM's message RAM: gfx3d_clk stays at 128 MHz\n");
++		snprintf(q20_gpu_refusal, sizeof(q20_gpu_refusal),
++			 "cannot map the RPM's message RAM: 128 MHz");
++		pr_err("rate: q20_gpu_mhz=%u refused: cannot map the RPM's message RAM: gfx3d_clk stays at 128 MHz\n",
++		       want->mhz);
+ 		return;
+ 	}
+ 	v->status = readl_relaxed(p + Q20_RPM_ST_S3_0 * 4);
+@@ -783,19 +900,160 @@ static noinline void q20_gpu_rate_decide(void)
+ 			}
+ 		}
+ 	}
+-	q20_vdd_dig_judge(v);
+-	if (v->verdict <= 0) {
+-		q20_gpu_rate_state = 2;
+-		pr_err("rate: q20_gpu_mhz=192 refused: VDD_DIG %s (%s): gfx3d_clk stays at 128 MHz\n",
+-		       v->verdict < 0 ? "is below 1.05 V or the readings disagree" : "is not known",
+-		       v->why);
+-		return;
++	/*
++	 * The asked row, then each row below it, until the readings carry one;
++	 * the first row needs none.
++	 */
++	for (r = want; r->need_uv; r--) {
++		q20_vdd_dig_judge_min(v, r->need_uv);
++		if (v->verdict > 0)
++			break;
++		if (r == want) {
++			q20_gpu_rate_state = 2;
++			snprintf(q20_gpu_refusal, sizeof(q20_gpu_refusal),
++				 "VDD_DIG %s for the %u uV of %u MHz (%s)",
++				 v->verdict < 0 ? "is too low or the readings disagree" : "is not known",
++				 r->need_uv, r->mhz, v->why);
++			pr_err("rate: q20_gpu_mhz=%u refused: %s\n", want->mhz, q20_gpu_refusal);
++		}
++	}
++	q20_gpu_rate_take(r);
++	if (r != want)
++		pr_err("rate: gfx3d_clk will be %s instead (MD 0x%x, N field 0x%x)\n",
++		       q20_gpu_what, q20_gpu_md, q20_gpu_ns_n);
++	else
++		pr_info("rate: q20_gpu_mhz=%u: VDD_DIG %u uV or more (%s): gfx3d_clk will be %s (MD 0x%x, N field 0x%x)\n",
++			want->mhz, r->need_uv, v->why, q20_gpu_what, q20_gpu_md, q20_gpu_ns_n);
++}
++
++/*
++ * The camera's side of PLL2 (mach/q20_gpu.h): begin, or done.  Returns 1
++ * when this file keeps PLL2 running, 0 when it does not use it (and then
++ * will not start it before the matching done), -EBUSY while the core step
++ * is starting it.
++ */
++int q20_gpu_pll2_camera(bool begin)
++{
++	unsigned long flags;
++	int rc = 0;
++
++	spin_lock_irqsave(&q20_gpu_pll2_lock, flags);
++	if (!begin) {
++		if (q20_gpu_pll2_cam > 0)
++			q20_gpu_pll2_cam--;
++	} else if (q20_gpu_pll2_starting) {
++		rc = -EBUSY;
++	} else {
++		q20_gpu_pll2_cam++;
++		rc = q20_gpu_pll2_kept;
++	}
++	spin_unlock_irqrestore(&q20_gpu_pll2_lock, flags);
++	return rc;
++}
++
++static bool q20_gpu_pll2_runs(void)
++{
++	return (mm_r(MM_PLL1_MODE) & 7) == 7 && (mm_r(MM_PLL1_STATUS) & PLL2_LOCK);
++}
++
++/*
++ * PLL2 for a PLL2 rate ("Rates" at the top).  Started once, with MODE
++ * alone, in sr_pll_clk_enable()'s order, when it is found off with BB10's
++ * L, M and N; put back as found when it does not lock.  0: it runs, locked,
++ * and is kept; otherwise q20_gpu_pll2_why says why not.
++ */
++static noinline int q20_gpu_pll2_start(void)
++{
++	u32 mode, l, m, n, cfg, st;
++	int i, held, stale, rc = 0;
++	unsigned long flags;
++	bool kept;
++
++	spin_lock_irqsave(&q20_gpu_pll2_lock, flags);
++	kept = q20_gpu_pll2_kept;
++	if (!kept && q20_gpu_pll2_cam)
++		rc = -EBUSY;
++	else if (!kept)
++		q20_gpu_pll2_starting = true;
++	spin_unlock_irqrestore(&q20_gpu_pll2_lock, flags);
++	if (kept) {
++		if (q20_gpu_pll2_runs())
++			return 0;
++		snprintf(q20_gpu_pll2_why, sizeof(q20_gpu_pll2_why),
++			 "started here, but it no longer runs locked (MODE 0x%x STATUS 0x%x)",
++			 mm_r(MM_PLL1_MODE), mm_r(MM_PLL1_STATUS));
++		return -EIO;
++	}
++	if (rc) {
++		snprintf(q20_gpu_pll2_why, sizeof(q20_gpu_pll2_why),
++			 "a camera stream runs on a PLL2 the camera code started and will stop");
++		return rc;
++	}
++	mode = mm_r(MM_PLL1_MODE);
++	l = mm_r(MM_PLL1_L);
++	m = mm_r(MM_PLL1_M);
++	n = mm_r(MM_PLL1_N);
++	cfg = mm_r(MM_PLL1_CONFIG);
++	if (mode & 0xF) {
++		snprintf(q20_gpu_pll2_why, sizeof(q20_gpu_pll2_why),
++			 "found in use, not started here (MODE 0x%x)", mode);
++		rc = -EBUSY;
++		goto out;
++	}
++	if (l != PLL2_L_BB10 || m != PLL2_M_BB10 || n != PLL2_N_BB10) {
++		snprintf(q20_gpu_pll2_why, sizeof(q20_gpu_pll2_why),
++			 "L/M/N %u/%u/%u, not BB10's %u/%u/%u (800 MHz)", l, m, n,
++			 PLL2_L_BB10, PLL2_M_BB10, PLL2_N_BB10);
++		rc = -EINVAL;
++		goto out;
+ 	}
+-	q20_gpu_hz = Q20_GPU_HZ_192;
+-	q20_gpu_md = MD_192;
+-	q20_gpu_ns_n = NS_N_192;
+-	pr_info("rate: q20_gpu_mhz=192: VDD_DIG 1.05 V or more (%s): gfx3d_clk will be PLL8 x 1/2 = 192 MHz (MD 0x%x, N field 0x%x)\n",
+-		v->why, q20_gpu_md, q20_gpu_ns_n);
++	/* a lock bit left from an earlier run says nothing: wait for it to clear */
++	for (stale = 0; stale < 2000 && (mm_r(MM_PLL1_STATUS) & PLL2_LOCK); stale++)
++		udelay(1);
++	pr_info("pll2: start: MODE 0x%x L %u M %u N %u CONFIG 0x%x STATUS 0x%x (lock bit clear after %d us)\n",
++		mode, l, m, n, cfg, mm_r(MM_PLL1_STATUS), stale);
++	mm_w(mode | PLL2_RESET_N, MM_PLL1_MODE, "pll2: out of reset (b2)");
++	udelay(10);
++	mm_w(mode | PLL2_RESET_N | PLL2_BYPASSNL, MM_PLL1_MODE, "pll2: bypass off (b1)");
++	udelay(60);
++	for (i = 0, held = 0; i < 5000 && held < 50; i++) {
++		held = (mm_r(MM_PLL1_STATUS) & PLL2_LOCK) ? held + 1 : 0;
++		udelay(1);
++	}
++	if (held < 50) {
++		st = mm_r(MM_PLL1_STATUS);
++		mm_w(mode, MM_PLL1_MODE, "pll2: no lock: MODE as found");
++		snprintf(q20_gpu_pll2_why, sizeof(q20_gpu_pll2_why),
++			 "not locked (the bit held 50 us) 5 ms after the bypass went off (STATUS 0x%x): stopped, MODE 0x%x",
++			 st, mm_r(MM_PLL1_MODE));
++		rc = -ETIMEDOUT;
++		goto out;
++	}
++	if (stale >= 2000)
++		udelay(200);	/* the bit never cleared and says nothing: 4x clock-pll.c's lock time */
++	mm_w(mode | PLL2_RESET_N | PLL2_BYPASSNL | PLL2_OUTCTRL, MM_PLL1_MODE, "pll2: output on (b0)");
++	udelay(10);
++	if (!q20_gpu_pll2_runs()) {
++		st = mm_r(MM_PLL1_STATUS);
++		mm_w(mode, MM_PLL1_MODE, "pll2: lock lost: MODE as found");
++		snprintf(q20_gpu_pll2_why, sizeof(q20_gpu_pll2_why),
++			 "lost its lock when its output went on (STATUS 0x%x): stopped, MODE 0x%x",
++			 st, mm_r(MM_PLL1_MODE));
++		rc = -EIO;
++		goto out;
++	}
++	snprintf(q20_gpu_pll2_why, sizeof(q20_gpu_pll2_why),
++		 "started here (L %u M %u N %u CONFIG 0x%x as found): locked and held 50 us after %d us; kept running",
++		 l, m, n, cfg, 60 + i);
++out:
++	spin_lock_irqsave(&q20_gpu_pll2_lock, flags);
++	q20_gpu_pll2_starting = false;
++	q20_gpu_pll2_kept = !rc;
++	spin_unlock_irqrestore(&q20_gpu_pll2_lock, flags);
++	if (!rc)
++		pr_info("pll2: %s: MODE 0x%x STATUS 0x%x\n", q20_gpu_pll2_why,
++			mm_r(MM_PLL1_MODE), mm_r(MM_PLL1_STATUS));
++	return rc;
+ }
+ 
+ static int q20_gpu_step_core(void)
+@@ -813,9 +1071,28 @@ static int q20_gpu_step_core(void)
+ 	if (rc)
+ 		return rc;
+ 	q20_gpu_rate_decide();
+-	if (q20_gpu_core_running() && q20_gpu_core_is_128()) {
+-		pr_info("core: gfx3d_clk already runs at %lu MHz from PLL8: GFX3D_CC 0x%08x NS 0x%08x\n",
+-			q20_gpu_hz / 1000000, mm_r(MM_GFX3D_CC), mm_r(MM_GFX3D_NS));
++	if (q20_gpu_src == MM_SRC_PLL2) {
++		bool was_kept = q20_gpu_pll2_kept;
++
++		rc = q20_gpu_pll2_start();
++		if (rc && was_kept) {
++			/* The clock may be running from it: no bank can be switched away. */
++			pr_err("core: PLL2 %s: nothing written\n", q20_gpu_pll2_why);
++			return rc;
++		}
++		if (rc) {
++			/* PLL8 x 1/2 needs 1.05 V, which the PLL2 rate's gate has shown. */
++			q20_gpu_rate_state = 2;
++			snprintf(q20_gpu_refusal, sizeof(q20_gpu_refusal), "PLL2 %s (%d)",
++				 q20_gpu_pll2_why, rc);
++			q20_gpu_rate_take(&q20_gpu_rates[Q20_GPU_RATE_192]);
++			pr_err("rate: q20_gpu_mhz=%u refused: %s: gfx3d_clk will be %s instead\n",
++			       q20_gpu_mhz_want, q20_gpu_refusal, q20_gpu_what);
++		}
++	}
++	if (q20_gpu_core_running() && q20_gpu_core_is_rate()) {
++		pr_info("core: gfx3d_clk already runs at %s: GFX3D_CC 0x%08x NS 0x%08x\n",
++			q20_gpu_what, mm_r(MM_GFX3D_CC), mm_r(MM_GFX3D_NS));
+ 	} else {
+ 		rc = q20_gpu_core_set(false);
+ 		if (rc)
+@@ -1499,15 +1776,25 @@ static int q20_gpu_proc_show(struct seq_file *m, void *v)
+ 	unsigned int i;
+ 
+ 	seq_printf(m, "mode: %s\n", q->mode);
+-	seq_printf(m, "rate: q20_gpu_mhz=%u, gfx3d_clk is programmed for %lu Hz (%s); VDD_DIG %s\n",
+-		   q20_gpu_mhz_want, q20_gpu_hz,
++	seq_printf(m, "rate: q20_gpu_mhz=%u, gfx3d_clk is programmed for %lu Hz (%s; %s); PLL2 %s; needs VDD_DIG %u uV; VDD_DIG %s; refused: %s\n",
++		   q20_gpu_mhz_want, q20_gpu_hz, q20_gpu_what,
+ 		   q20_gpu_rate_state == 0 ? "the core step has not run" :
+-		   q20_gpu_rate_state == 2 ? "192 MHz REFUSED" : "as asked",
+-		   q20_gpu_vdd.why[0] ? q20_gpu_vdd.why : "not read (only for 192)");
++		   q20_gpu_rate_state == 2 ? "the rate asked for REFUSED" : "as asked",
++		   q20_gpu_pll2_kept ? "started here and kept running" :
++		   q20_gpu_pll2_starting ? "being started" : "not started here",
++		   q20_gpu_need_uv,
++		   q20_gpu_vdd.why[0] ? q20_gpu_vdd.why : "not read (only for 192 and above)",
++		   q20_gpu_refusal[0] ? q20_gpu_refusal : "nothing");
+ 	if (!q->mapped) {
+ 		seq_printf(m, "state: off (q20_gpu=probe|kgsl|manual on the kernel command line)\n");
+ 		return 0;
+ 	}
++	seq_printf(m, "pll2: %s; MODE 0x%x L %u M %u N %u CONFIG 0x%x STATUS 0x%x (%s); camera streams on it: %d\n",
++		   q20_gpu_pll2_why, mm_r(MM_PLL1_MODE), mm_r(MM_PLL1_L), mm_r(MM_PLL1_M),
++		   mm_r(MM_PLL1_N), mm_r(MM_PLL1_CONFIG), mm_r(MM_PLL1_STATUS),
++		   (mm_r(MM_PLL1_MODE) & 7) != 7 ? "off" :
++		   (mm_r(MM_PLL1_STATUS) & PLL2_LOCK) ? "running, locked" : "on, NOT LOCKED",
++		   q20_gpu_pll2_cam);
+ 	seq_printf(m, "state: %s, last step %s rc %d, aborts %d\n",
+ 		   q->running ? "running" : "idle",
+ 		   q->last_step[0] ? q->last_step : "none", q->last_rc, q20_gpu_aborted);
+@@ -1608,10 +1895,10 @@ static int __init q20_gpu_mhz_setup(char *p)
+ {
+ 	unsigned int v;
+ 
+-	if (p && !kstrtouint(p, 10, &v) && (v == 128 || v == 192))
++	if (p && !kstrtouint(p, 10, &v) && q20_gpu_rate_find(v))
+ 		q20_gpu_mhz_want = v;
+ 	else
+-		pr_warn("q20_gpu_mhz=%s ignored: 128 or 192\n", p ? p : "");
++		pr_warn("q20_gpu_mhz=%s ignored: 128, 192, 200, 228, 266, 320 or 400\n", p ? p : "");
+ 	return 0;
+ }
+ early_param("q20_gpu_mhz", q20_gpu_mhz_setup);
+diff --git a/arch/arm/mach-msm/include/mach/q20_gpu.h b/arch/arm/mach-msm/include/mach/q20_gpu.h
+index ee75608..fc62738 100644
+--- a/arch/arm/mach-msm/include/mach/q20_gpu.h
++++ b/arch/arm/mach-msm/include/mach/q20_gpu.h
+@@ -31,4 +31,26 @@ int q20_fb_abort_async(unsigned long addr, unsigned int fsr, struct pt_regs *reg
+ #define Q20_FB_SCAN_MAX	4
+ int q20_fb_scanout_chunk(int i, unsigned long *phys, unsigned long *size);
+ 
++/*
++ * PLL2 (MM_PLL1, 800 MHz) has no vote register and two users on this board:
++ * the GPU's core clock with q20_gpu_mhz=200 and above (board-q20-gpu.c
++ * starts it once and never stops it) and the camera's pll2 clock plan
++ * (board-q20-camera-capture.c starts it for a stream and stops it after).
++ * The camera code calls this before it looks at PLL2 and after it is done
++ * with it:
++ *   q20_gpu_pll2_camera(true)   1: the GPU code keeps PLL2 running; use it,
++ *                               do not start it and do not stop it.
++ *                               0: the GPU code does not use PLL2, and will
++ *                               not start it before the matching (false).
++ *                               -EBUSY: the GPU code is starting it at this
++ *                               moment; nothing was counted, no (false).
++ *   q20_gpu_pll2_camera(false)  the camera is done with PLL2.
++ * Any context.
++ */
++#ifdef CONFIG_Q20_GPU
++int q20_gpu_pll2_camera(bool begin);
++#else
++static inline int q20_gpu_pll2_camera(bool begin) { return 0; }
++#endif
++
+ #endif
+diff --git a/arch/arm/mach-msm/include/mach/q20_rails.h b/arch/arm/mach-msm/include/mach/q20_rails.h
+index 80727c6..ea7f267 100644
+--- a/arch/arm/mach-msm/include/mach/q20_rails.h
++++ b/arch/arm/mach-msm/include/mach/q20_rails.h
+@@ -3,7 +3,7 @@
+ /*
+  * BlackBerry Classic (Q20): what the rails are set to, read without writing
+  * anything.  Used by board-q20-clkmeas.c ("echo cpu" and
+- * cat of /proc/q20_clk) and board-q20-gpu.c (the q20_gpu_mhz=192 gate).
++ * cat of /proc/q20_clk) and board-q20-gpu.c (the q20_gpu_mhz= gate).
+  *
+  * 1. The RPM's message RAM at 0x00108000 (msm8960_rpm_data in devices-8960.c,
+  *    the enums of rpm-8960.h, msm_rpm_read() of rpm.c: word n of a page is
+@@ -86,6 +86,7 @@
+ #define Q20_VDD_DIG_RUN_MIN	900000
+ #define Q20_VDD_DIG_RUN_MAX	1300000
+ #define Q20_VDD_DIG_NOMINAL	1050000	/* clock-8960.c: gfx3d above 128 MHz */
++#define Q20_VDD_DIG_HIGH	1150000	/* clock-8960.c: gfx3d above 300 MHz */
+ #define Q20_VDD_DIG_SANE	1300000
+ 
+ /* An SMPS control byte read in advanced mode; 0: band off. */
+@@ -166,16 +167,18 @@ static inline void q20_rails_pmic_read(struct q20_rails_pmic *p)
+ }
+ 
+ /*
+- * VDD_DIG from every source there is, and the verdict the q20_gpu_mhz=192
+- * gate goes by: 1 = at least 1.05 V, -1 = some source says less (or says
+- * something a running SoC cannot have), 0 = nothing says.
++ * VDD_DIG from every source there is, and the verdict the q20_gpu_mhz=
++ * gate goes by: 1 = at least the voltage asked about (1.05 V for
++ * q20_vdd_dig_judge(), @need for q20_vdd_dig_judge_min(): 1.15 V for the
++ * GPU rates above 300 MHz), -1 = some source says less (or says something
++ * a running SoC cannot have), 0 = nothing says.
+  *   RPM status word: counts when not 0.
+- *   RPM request word: counts when not 0; it says "at least 1.05 V" only when
+- *     the acknowledge word holds the same value (the RPM took it).
++ *   RPM request word: counts when not 0; it says "at least" only when the
++ *     acknowledge word holds the same value (the RPM took it).
+  *   PMIC S3 (q20_rail_pmic=on): the readings a running SoC can have; it
+- *     says "at least 1.05 V" only when every such reading is 1.05-1.3 V and
+- *     S5 reads what SAW2 holds (the register map is the one assumed).  A
+- *     reading below 1.05 V always counts against.
++ *     says "at least" only when every such reading is in the range up to
++ *     1.3 V and S5 reads what SAW2 holds (the register map is the one
++ *     assumed).  A reading below always counts against.
+  */
+ struct q20_vdd_dig {
+ 	u32 status, req, ack;		/* the three RPM words of PM8921 S3 */
+@@ -188,12 +191,12 @@ struct q20_vdd_dig {
+ 	char why[200];
+ };
+ 
+-static inline bool q20_vdd_dig_ok(u32 uv)
++static inline bool q20_vdd_dig_ok(u32 uv, u32 need)
+ {
+-	return uv >= Q20_VDD_DIG_NOMINAL && uv <= Q20_VDD_DIG_SANE;
++	return uv >= need && uv <= Q20_VDD_DIG_SANE;
+ }
+ 
+-static inline void q20_vdd_dig_judge(struct q20_vdd_dig *v)
++static inline void q20_vdd_dig_judge_min(struct q20_vdd_dig *v, u32 need)
+ {
+ 	u32 st = Q20_RPM_UV(v->status), rq = Q20_RPM_UV(v->req), ak = Q20_RPM_UV(v->ack);
+ 	int yes = 0, no = 0, len = 0, i;
+@@ -206,7 +209,7 @@ static inline void q20_vdd_dig_judge(struct q20_vdd_dig *v)
+ 	v->why[0] = 0;
+ #define Q20_WHY(...) (len += scnprintf(v->why + len, sizeof(v->why) - len, __VA_ARGS__))
+ 	if (st) {
+-		if (q20_vdd_dig_ok(st)) {
++		if (q20_vdd_dig_ok(st, need)) {
+ 			yes++;
+ 			Q20_WHY("status %u ok; ", st);
+ 		} else {
+@@ -217,7 +220,7 @@ static inline void q20_vdd_dig_judge(struct q20_vdd_dig *v)
+ 		Q20_WHY("status 0 (not reported); ");
+ 	}
+ 	if (rq) {
+-		if (!q20_vdd_dig_ok(rq)) {
++		if (!q20_vdd_dig_ok(rq, need)) {
+ 			no++;
+ 			Q20_WHY("request %u OUT; ", rq);
+ 		} else if (ak == rq) {
+@@ -248,7 +251,7 @@ static inline void q20_vdd_dig_judge(struct q20_vdd_dig *v)
+ 			Q20_WHY("pmic S3 0x%02x no running reading (map %s)%s; ", v->pm.s3,
+ 				v->pm_map_ok ? "ok" : "unconfirmed",
+ 				v->pm_map_ok ? " OUT" : ": not counted");
+-		} else if (v->pm_lo < Q20_VDD_DIG_NOMINAL || v->pm_hi > Q20_VDD_DIG_SANE) {
++		} else if (v->pm_lo < (int)need || v->pm_hi > Q20_VDD_DIG_SANE) {
+ 			no++;
+ 			Q20_WHY("pmic S3 0x%02x %d..%d OUT; ", v->pm.s3, v->pm_lo, v->pm_hi);
+ 		} else if (v->pm_map_ok) {
+@@ -267,4 +270,9 @@ static inline void q20_vdd_dig_judge(struct q20_vdd_dig *v)
+ 	v->verdict = no ? -1 : yes ? 1 : 0;
+ }
+ 
++static inline void q20_vdd_dig_judge(struct q20_vdd_dig *v)
++{
++	q20_vdd_dig_judge_min(v, Q20_VDD_DIG_NOMINAL);
++}
++
+ #endif
