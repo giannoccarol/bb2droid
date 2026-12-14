@@ -5,10 +5,12 @@
 # The macOS launcher of a release zip. tools/release/package.py puts it at the top of the zip as
 # "Install bb2droid.command", next to the folders release/ and installer/; it runs only from there.
 # Double-clicked in Finder it opens in Terminal. It checks for python3 (3.8 or later), then runs
-#   installer/bb2droid guided --release release
-# which asks for the SSH key once, shows the phone's state and what will be done, and installs
-# after you type yes (installer/lib/guide.py). Its exit status is that of the installer. It uses
-# shell built-ins only, so that it can explain a missing python3 whatever PATH holds.
+#   installer/bb2droid go --release release
+# which asks for the SSH key once, waits for the phone, shows on one screen what will be written,
+# erased and kept, and after the phrase typed there installs, rehearses, arms and starts Android
+# (installer/lib/go.py). Arguments given to this file are passed on (--dry-run ends after the
+# screen). Its exit status is that of the installer. It uses shell built-ins only, so that it can
+# explain a missing python3 whatever PATH holds.
 case $0 in
 */*) here=${0%/*} ;;
 *) here=. ;;
@@ -51,5 +53,5 @@ if [ ! -f "$here/installer/bb2droid" ] || [ ! -d "$here/release" ]; then
 	echo "installer and release. Unzip the release zip again and double-click the launcher in that folder."
 	finish 1
 fi
-"$python" -I -B "$here/installer/bb2droid" guided --release "$here/release" "$@"
+"$python" -I -B "$here/installer/bb2droid" go --release "$here/release" "$@"
 finish $?
