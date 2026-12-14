@@ -312,7 +312,8 @@ are in UTC.
   - The panel of the notification shade has square top corners
     (`notification_scrim_corner_radius` is 0), so that the notification list is clipped by a
     rectangle. The notifications keep their rounded corners.
-  - `android/hosttest` checks the overlay values, the property and the two patches.
+  - `tools/perf` records the new switches; `android/hosttest` checks the overlay values, the
+    property and the two patches.
 
 - SELinux device policy, as preparation for enforcing mode. The phone still boots permissive.
   One phone has booted with the policy and was switched to enforcing at run time for a few
