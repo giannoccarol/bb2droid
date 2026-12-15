@@ -1676,6 +1676,17 @@ class FillRate(unittest.TestCase):
         self.assertIn('<item name="config_wallpaperMaxScale" format="float" type="dimen">1</item>',
                       self.text(self.FRAMEWORK))
 
+    def test_task_snapshots_are_written_once(self):
+        # 0 is the value TaskSnapshotPersister takes as "no low-resolution copy"; the full-size scale is
+        # left alone, so the recents screen still has a sharp picture.
+        values = overlay_values(DEVICE)
+        self.assertEqual(values.get(('dimen', 'config_lowResTaskSnapshotScale')), [(self.FRAMEWORK, '0')])
+        self.assertIn('<item name="config_lowResTaskSnapshotScale" format="float" type="dimen">0</item>',
+                      self.text(self.FRAMEWORK))
+        self.assertNotIn(('dimen', 'config_highResTaskSnapshotScale'), values)
+        # RGB 565 snapshots need a 16-bit render target from this phone's allocator: not shown to work.
+        self.assertNotIn(('bool', 'config_use16BitTaskSnapshotPixelFormat'), values)
+
     def test_notification_panel_clip_is_a_rectangle(self):
         values = overlay_values(DEVICE)
         self.assertEqual(values.get(('dimen', 'notification_scrim_corner_radius')),

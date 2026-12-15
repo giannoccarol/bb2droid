@@ -334,6 +334,9 @@ are in UTC.
     rectangle. The notifications keep their rounded corners.
   - `tools/perf` records the new switches; `android/hosttest` checks the overlay values, the
     property and the two patches.
+  - One picture per task snapshot instead of two (`config_lowResTaskSnapshotScale` is 0): leaving
+    an app no longer scales its snapshot to half size and writes a second JPEG file to the card.
+    Nothing changes on screen; the recents screen loads the full picture.
 
 - SELinux device policy, as preparation for enforcing mode. The phone still boots permissive.
   One phone has booted with the policy and was switched to enforcing at run time for a few

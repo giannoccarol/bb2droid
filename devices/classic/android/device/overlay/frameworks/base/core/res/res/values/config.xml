@@ -55,4 +55,12 @@
     <item name="config_wallpaperMaxScale" format="float" type="dimen">1</item>
     <!-- Which physical keys wake the phone while the screen is off is set by the WAKE flag of the key layouts. -->
 
+    <!-- One picture per task snapshot, not two. When an app leaves the screen WindowManager keeps a picture of it
+         for the recents screen and for the starting window of a warm start. The framework default (0.5) makes
+         TaskSnapshotPersister.java (WriteQueueItem.writeBuffer) scale every picture to half size as well and
+         write that second JPEG file next to the full one: a filtered scale and an encode on a CPU with two
+         cores, and a second write to the card, each time an app is left. 0 turns the second copy off
+         (TaskSnapshotPersister.java: "mEnableLowResSnapshots = false"); the recents screen then loads the
+         full picture, which at 720x720 is already small. Nothing changes on screen. -->
+    <item name="config_lowResTaskSnapshotScale" format="float" type="dimen">0</item>
 </resources>
