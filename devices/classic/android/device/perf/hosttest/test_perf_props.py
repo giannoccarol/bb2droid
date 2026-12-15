@@ -119,6 +119,19 @@ FORBIDDEN = (
     ('persist.sys.purgeable_assets', 'no reader in 12L'),
     ('ro.sys.fw.bg_apps_limit', "read only by Qualcomm's framework changes, which LineageOS does not have"),
     ('ro.vendor.qti.', "read only by Qualcomm's framework changes, which LineageOS does not have"),
+    # Checked for the second round (2026-12-15): no reader in SurfaceFlinger, libgui, RenderEngine,
+    # the EGL wrapper, HWUI or the framework of 12L.
+    ('ro.sf.disable_triple_buffer', 'no reader in 12L'),
+    ('debug.sf.auto_latch_unsignaled', 'no reader in 12L'),
+    ('debug.hwui.render_dirty_regions', 'no reader in 12L'),
+    ('debug.hwui.disable_vsync', 'no reader in 12L'),
+    ('debug.egl.swapinterval', 'no reader in 12L'),
+    ('debug.gr.swapinterval', 'no reader in 12L'),
+    ('persist.sys.composition.type', 'no reader in 12L'),
+    ('debug.mdpcomp.enable', 'no reader in 12L'),
+    ('ro.MAX_HIDDEN_APPS', 'no reader in 12L'),
+    ('persist.sys.usap_pool_enabled', 'no reader in 12L'),
+    ('persist.sys.scrollingcache', 'no reader in 12L'),
     # Decided against for boot safety: a compilation of every app during the first boot after an
     # update makes that boot minutes longer, with the watchdog deadlines running.
     ('pm.dexopt.boot-after-ota', 'compiling during the first boot after an update makes it minutes longer'),
@@ -350,6 +363,8 @@ class Checks(unittest.TestCase):
             ('forbidden', add + ['ro.lmk.kill_heaviest_task=true', '']),
             ('forbidden', add + ['ro.hwui.texture_cache_size=48', '']),
             ('forbidden', add + ['debug.sf.hw=1', '']),
+            ('forbidden', add + ['ro.sf.disable_triple_buffer=1', '']),
+            ('forbidden', add + ['ro.MAX_HIDDEN_APPS=24', '']),
             ('forbidden', add + ['ro.vendor.qti.sys.fw.bservice_enable=true', '']),
             ('forbidden', add + ['pm.dexopt.boot-after-ota=speed-profile', '']),
             ('range', add + ['pm.dexopt.post-boot=speed', '']),

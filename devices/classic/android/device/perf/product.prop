@@ -31,6 +31,18 @@
 # debug.composition.type, persist.sys.ui.hw, video.accelerate.hw, debug.performance.tuning,
 # windowsmgr.max_events_per_sec, ro.max.fling_velocity, ro.min.fling_velocity,
 # persist.sys.purgeable_assets, ro.sys.fw.bg_apps_limit, ro.vendor.qti.*.
+# The same for ro.sf.disable_triple_buffer, debug.sf.auto_latch_unsignaled,
+# debug.hwui.render_dirty_regions, debug.hwui.disable_vsync, debug.egl.swapinterval,
+# debug.gr.swapinterval, persist.sys.composition.type, debug.mdpcomp.enable, ro.MAX_HIDDEN_APPS,
+# persist.sys.usap_pool_enabled (the pool's switch is persist.device_config.runtime_native.*, below)
+# and persist.sys.scrollingcache.
+# Not set, although 12L reads them, because they change when a frame is shown and not how much the
+# GPU draws (SurfaceFlinger.cpp, Scheduler/VsyncConfiguration.cpp): debug.sf.latch_unsignaled,
+# debug.sf.disable_backpressure, the debug.sf.*.duration and *phase_offset_ns values. The client
+# target stays RGBA 8888: RenderSurface.cpp sets that format itself and fb_post of gralloc.q20ion
+# takes 32-bit buffers only; RGBX would cost the GPU the same. This driver offers
+# EGL_ANDROID_native_fence_sync, EGL_KHR_fence_sync and EGL_KHR_wait_sync (its extension strings);
+# where a fence cannot be made, GLESRenderEngine.cpp drawLayers falls back to finish().
 # Not set, although 12L reads it: ro.surface_flinger.enable_layer_caching (SurfaceFlinger.cpp; also
 # debug.sf.enable_layer_caching, both read once when SurfaceFlinger starts, and at run time
 # "service call SurfaceFlinger 1040 i32 1"). It makes SurfaceFlinger draw layers that have not
