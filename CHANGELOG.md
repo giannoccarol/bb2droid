@@ -337,6 +337,10 @@ are in UTC.
   - One picture per task snapshot instead of two (`config_lowResTaskSnapshotScale` is 0): leaving
     an app no longer scales its snapshot to half size and writes a second JPEG file to the card.
     Nothing changes on screen; the recents screen loads the full picture.
+  - `tools/perf` records the StrictMode switch `persist.sys.strictmode.disable` (LineageOS
+    already sets it to `true` in every build that is not an `eng` build, so nothing changes in
+    the image) and three run-time trial switches: `persist.debug.shell_starting_surface`,
+    `ro.logd.kernel`, `debug.sf.latch_unsignaled`.
 
 - SELinux device policy, as preparation for enforcing mode. The phone still boots permissive.
   One phone has booted with the policy and was switched to enforcing at run time for a few

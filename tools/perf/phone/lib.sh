@@ -86,6 +86,8 @@ perf_env() {
 		sys.use_fifo_ui persist.traced.enable dalvik.vm.heapminfree dalvik.vm.heapmaxfree \
 		debug.hwui.use_partial_updates debug.hwui.use_buffer_age persist.sysui.opaque_shade_scrim \
 		debug.disable_screen_decorations debug.sf.enable_layer_caching \
+		persist.sys.strictmode.disable persist.debug.shell_starting_surface ro.logd.kernel \
+		debug.sf.latch_unsignaled \
 		ro.lmk.use_minfree_levels sys.lmk.minfree_levels ro.sys.fw.bg_apps_limit sys.boot_completed; do
 		v=$(getprop "$p" 2>/dev/null)
 		[ -n "$v" ] && emit env key="$p" value="$(sp "$v")"
