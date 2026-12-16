@@ -663,6 +663,47 @@ current); the empty page-table command kgsl sends before every submission on thi
 pages allocated, zeroed and flushed per allocation without a pool (an allocation trace during
 app start); the bus fraction `io_fraction` (unused without a bus driver).
 
+### GPU busy at the handoff (both Android configurations, not run on a phone yet)
+
+BB10 normally stops the GPU's clock before the handoff. Once a phone was handed over with the
+GPU drawing: `GFX3D_CC 0x80ff08a5` (branch on) in the `found:` line, `FSR 0x4000000a` in context
+0 of the GPU's SMMU (a fault with the access stalled: QNX's driver, like `msm_iommu.c`, makes a
+faulting access wait until `RESUME` is written) and `RBBM_STATUS 0x80050110` instead of the idle
+`0x110`, through the core reset. kgsl waited 20 s for an idle GPU at the first open of
+`/dev/kgsl-3d0`, went into its hang handling and locked up in the snapshot; the panic took the
+phone back to BB10. Patches 0148 to 0150:
+
+- **The smmu step** (0148) ends what BB10 left. For a context whose `FSR` is not 0 it writes
+  `FSR` back to itself and 1 to `RESUME` (terminate, no retry; the two writes of
+  `msm_iommu_fault_handler()`), before it switches translation off. After such a fault, or when
+  `RBBM_STATUS` is not `0x110`, it pulses the core reset once more and reads `RBBM_STATUS` for up
+  to 50 ms. A GPU that is still busy fails the step: the chain stops, `kgsl-3d0` is not
+  registered, and the boot goes on without a GPU (Android then gets no picture, since
+  surfaceflinger cannot start; the serial console and `/proc/q20_gpu` work). A handoff with an idle GPU and no fault gets one more read.
+- **kgsl's first start** (0149) reads `RBBM_STATUS` for up to 200 ms and fails the open with
+  `-EBUSY` when the GPU is not idle, instead of the 20 s wait and the hang handling. Later starts
+  are unchanged.
+- **The snapshot** (0150) took the process list's head for a process when no process matched,
+  and its memory for a lock: the lock-up. It now writes an empty section.
+
+Lines to look for (`q20: gpu:` in the kernel log):
+
+| Line | Meaning |
+|---|---|
+| `smmu: the GPU is idle (RBBM_STATUS 0x00000110), no context had a fault` | the usual handoff; nothing new was written |
+| `smmu: gfx3d ctx 0 has a fault BB10 left: FSR 0x… (an access is STALLED) FAR … FSYNR0 … FSYNR1 … ACTLR …: cleared and terminated 1 time(s), FSR now 0x00000000` | the fault was found and ended |
+| `smmu: the GPU BB10 left busy is idle: RBBM_STATUS 0x… -> 0x00000110 … after a second core reset, …` | recovered; kgsl is registered |
+| `smmu: the GPU BB10 left busy does not get idle: RBBM_STATUS … FSR found … now … SCTLR … GFX3D_CC …: kgsl-3d0 is not registered` | not recovered; the chain stops with `-EBUSY` |
+| `kgsl kgsl-3d0: \|adreno_start\| q20: the GPU is busy before its first start (RBBM_STATUS 0x…, idle is 0x110): the open fails` | the second line (0149) |
+
+`/proc/q20_gpu` has the same in its `smmu:` line (`fsr_found`, `fsr_now`, `faults_cleared`,
+`rbbm_status`, `reset_again`) and the writes in its write list.
+
+**Not known**: whether the terminated access and the second reset bring the GPU back to `0x110`.
+The state came up once in 17 recorded kernel logs and nothing here makes it at will. If the
+"does not get idle" line appears, its register values say what to try next (a soft reset through
+`RBBM_SOFT_RESET`, the reset of the GPU's bus port).
+
 ### Notification LED (both Android configurations, not run on a phone yet)
 
 The red, green and blue LED above the screen hang off the RGB outputs of the PM8922, each fed by

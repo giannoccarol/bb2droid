@@ -1,0 +1,352 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: a GPU BB10 left busy: end the access stalled
+ in its SMMU
+
+BB10 normally stops the GPU's clock before the handoff: in the 16 kernel
+logs kept from a phone GFX3D_CC has the branch off, FSR of both contexts
+of the GPU's SMMU reads 0 and RBBM_STATUS reads 0x110 (idle) in the id
+step.  One handoff found the GPU drawing:
+
+  found: ... GFX3D_CC 0x80ff08a5 ... (branch on, bank 1, PLL2)
+  id: ... RBBM_STATUS 0x80050110 ...        (after the reset step's pulse)
+  smmu: gfx3d ctx 0 SCTLR 0x00000003 ... FSR 0x4000000a ...
+  kgsl kgsl-3d0: |adreno_idle| spun too long waiting for RB to idle
+  kgsl kgsl-3d0: STATUS 80050110 | ...
+  BUG: soft lockup - CPU#1 stuck for 22s! [surfaceflinger:353]
+  Kernel panic - not syncing: softlockup: hung tasks
+
+FSR 0x4000000a is SS (b30), APF (b3) and TF (b1): a fault with the access
+stalled.  QNX's driver, like msm_iommu.c, sets "stall on a context
+fault", and the access then waits in the SMMU until RESUME is written.
+The smmu step switched translation off (SCTLR.M) and wrote neither FSR
+nor RESUME, so the access waited for ever and the GPU's memory interface
+with it: RBBM_STATUS kept MH busy (b18), CP busy (b16) and GUI active
+(b31) through the core reset, and still had them 31 s later.  kgsl's first
+start waits for 0x110 (kgsl_mh_start(), adreno_idle()): 20 s, then its
+hang handling, which locked up.
+
+The smmu step now
+
+- for a context whose FSR is not 0, before it switches translation off:
+  reads FAR, FSYNR0, FSYNR1 and ACTLR for the log, writes FSR back to
+  itself (the bits clear when written 1) and writes 1 to RESUME (TNR:
+  terminate, no retry).  These are the two writes of
+  msm_iommu_fault_handler().  Up to 4 times while FSR reads non-zero, and
+  FSR is looked at once more after translation is off.  Before, so that
+  the access is ended and never let through untranslated;
+- when a fault was found or RBBM_STATUS is not 0x110: pulses the gfx3d
+  core reset once more, as the reset step does (not with
+  board_q20_gpu.core_reset=0), checks that both contexts still have
+  translation off and no fault, and reads RBBM_STATUS for up to 50 ms;
+- fails with -EBUSY and one line with RBBM_STATUS before and after, FSR as
+  found and now, SCTLR and GFX3D_CC when the GPU is still not idle.  The
+  chain stops there, kgsl-3d0 is not registered
+  (board_q20_gpu.smmu_must=1) and the boot goes on without a GPU.
+
+A handoff with the GPU idle and no fault gets one more read of
+RBBM_STATUS, one more line in the log ("the GPU is idle ..., no context
+had a fault") and no new write.
+
+/proc/q20_gpu: the "smmu:" line also has fsr_found, fsr_now,
+faults_cleared, rbbm_status and reset_again; the new writes are in the
+write list.
+
+Whether the terminated access and the second reset bring this GPU back to
+0x110 is not known: the state came up once and cannot be made at will.
+
+Compiled; not run on a phone.
+---
+ arch/arm/mach-msm/board-q20-gpu.c | 192 +++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 187 insertions(+), 5 deletions(-)
+
+diff --git a/arch/arm/mach-msm/board-q20-gpu.c b/arch/arm/mach-msm/board-q20-gpu.c
+index 0a70a6c..3a31edf 100644
+--- a/arch/arm/mach-msm/board-q20-gpu.c
++++ b/arch/arm/mach-msm/board-q20-gpu.c
+@@ -59,7 +59,9 @@
+  *   smmu    smmu_p on, then the GPU's SMMU (0x07C00000, clocked by gfx3d_clk)
+  *           is read; a context with translation on (pointing at page tables
+  *           of the dead QNX) is switched off, as for MDP.  0x07D00000 is the
+- *           gfx2d0 SMMU on this SoC and is not touched.
++ *           gfx2d0 SMMU on this SoC and is not touched.  A fault BB10 left
++ *           in a context is cleared first and the GPU has to read idle at
++ *           the end; see "GPU live at the handoff" below.
+  *   register (kgsl) the clocks, an ION device with the system heap and the
+  *           kgsl-3d0 platform device; see below.
+  *
+@@ -214,6 +216,39 @@
+  *   covers every level but the last, and a request above 177780 kHz is one
+  *   board-q20-clkmeas.c refuses.
+  *
++ * GPU live at the handoff.  BB10 usually stops the GPU's clock before the
++ * handoff (GFX3D_CC branch off, each SMMU context's FSR 0, and RBBM_STATUS
++ * 0x110 = idle after the reset step).  Once a phone was handed over with the
++ * GPU drawing: GFX3D_CC 0x80ff08a5 (branch on, bank 1, PLL2), context 0 FSR
++ * 0x4000000a (SS b30, APF b3, TF b1) and RBBM_STATUS 0x80050110 (GUI active
++ * b31, MH busy b18, CP busy b16) after the reset step's pulse and for as
++ * long as the kernel lived.  QNX's driver, like msm_iommu.c, sets "stall on a
++ * context fault": the access that faulted waits in the SMMU until RESUME is
++ * written, and nobody was left to write it.  The GPU's memory interface
++ * waits with it, through the core reset; kgsl's first start then waits 20 s
++ * for an idle GPU and goes into its hang handling.  So the smmu step:
++ *
++ *   - for a context with FSR != 0, before translation goes off: FAR, FSYNR0,
++ *     FSYNR1 and ACTLR are read for the log, FSR is written back (its bits
++ *     clear when written 1) and RESUME gets 1 (TNR: terminate, no retry),
++ *     the two writes of msm_iommu_fault_handler(), at most
++ *     Q20_GPU_SMMU_TRIES times while FSR reads non-zero.  Before, because
++ *     the access is to be ended, never let through untranslated.  FSR is
++ *     looked at once more after translation is off;
++ *   - when a fault was found or RBBM_STATUS is not 0x110: pulses the core
++ *     reset once more, as the reset step did (not with core_reset=0), checks
++ *     that both contexts still have translation off, and reads RBBM_STATUS
++ *     for up to Q20_GPU_IDLE_MS;
++ *   - fails (-EBUSY, one line with the registers) when RBBM_STATUS is still
++ *     not 0x110 or a context keeps its fault.  kgsl-3d0 is then not
++ *     registered (board_q20_gpu.smmu_must) and Android has no GPU, but the
++ *     kernel lives.  With smmu_must=0 kgsl's own check of the first start
++ *     (adreno_start(), CONFIG_Q20_GPU) fails the open instead.
++ *
++ *   A handoff with the GPU idle and no fault gets one more read of
++ *   RBBM_STATUS and no write.  /proc/q20_gpu: the "smmu:" line also has
++ *   fsr_found, fsr_now, faults_cleared, rbbm_status and reset_again.
++ *
+  * Not touched: the RPM (three words of its message RAM are read for
+  * q20_gpu_mhz=192 and above; no request), TrustZone, the PMIC (for
+  * q20_gpu_mhz=192 and above with q20_rail_pmic=on seven registers are read
+@@ -393,13 +428,19 @@ static char q20_gpu_pll2_why[200] = "not asked for";
+ #define A2_RBBM_PERIPHID1	(0x03F9 << 2)
+ #define A2_RBBM_PERIPHID2	(0x03FA << 2)
+ #define A2_RBBM_STATUS		(0x05D0 << 2)
++#define A2_RBBM_STATUS_IDLE	0x110	/* is_adreno_rbbm_status_idle() of adreno.c */
+ 
+ /* ---- MSM SMMU v0 (msm_iommu_hw-8xxx.h), as in board-q20-display.c -------- */
+ #define SMMU_CTX(n)		((n) << 12)
+ #define SMMU_SCTLR		0x000
++#define SMMU_ACTLR		0x004	/* b14 CFCFG: stall on a context fault */
+ #define SMMU_TTBR0		0x010
+ #define SMMU_TTBCR		0x018
+-#define SMMU_FSR		0x020
++#define SMMU_FSR		0x020	/* b1 TF, b2 AFF, b3 APF, b30 SS (stalled), b31 MULTI */
++#define SMMU_FAR		0x028
++#define SMMU_FSYNR0		0x02C
++#define SMMU_FSYNR1		0x030	/* b8 AWRITE */
++#define SMMU_RESUME		0x820	/* b0 TNR: 1 terminates the stalled access */
+ #define SMMU_M2VCBR(n)		(0xFF000 + 4 * (n))
+ #define SMMU_CBACR(n)		(0xFF800 + 4 * (n))
+ #define SMMU_CR			0xFFF80
+@@ -407,6 +448,10 @@ static char q20_gpu_pll2_why[200] = "not asked for";
+ #define SMMU_REV		0xFFFF4
+ #define SMMU_IDR		0xFFFF8
+ #define SMMU_SCTLR_M		BIT(0)
++#define SMMU_FSR_SS		BIT(30)
++#define SMMU_RESUME_TNR		BIT(0)
++#define Q20_GPU_SMMU_TRIES	4	/* clear and terminate, per look at a context */
++#define Q20_GPU_IDLE_MS		50	/* RBBM_STATUS idle after the second reset pulse */
+ 
+ /* ---- parameters ---------------------------------------------------------- */
+ 
+@@ -487,6 +532,10 @@ static struct q20_gpu_dev {
+ 	u32 mh_mmu_config;
+ 	int smmu_on;		/* contexts found with translation on */
+ 	u32 smmu_sctlr[2];
++	u32 smmu_fsr[2], smmu_fsr_now[2];	/* FSR as found and as left */
++	int smmu_faults;	/* looks at a context that found FSR != 0 */
++	u32 settle_status;	/* RBBM_STATUS at the end of the smmu step */
++	bool settle_reset;	/* the smmu step pulsed the core reset again */
+ 
+ 	/* clock side (kgsl) */
+ 	unsigned int clk_en[3], clk_refix[3], clk_fail[3];
+@@ -1361,6 +1410,125 @@ static int q20_gpu_step_id(void)
+ 
+ /* ---- step: smmu ----------------------------------------------------------- */
+ 
++/*
++ * A context with a fault recorded (see "GPU live at the handoff" above).
++ * The two writes of msm_iommu_fault_handler(): FSR back to itself, RESUME 1.
++ * Returns what FSR reads afterwards.
++ */
++static u32 q20_gpu_smmu_fault(int c, u32 fsr, bool *bad)
++{
++	void __iomem *x = q20gpu.smmu + SMMU_CTX(c);
++	u32 far, syn0, syn1, actlr, now = fsr;
++	int i;
++
++	far = q20_gpu_guarded_read(x + SMMU_FAR, bad);
++	syn0 = q20_gpu_guarded_read(x + SMMU_FSYNR0, bad);
++	syn1 = q20_gpu_guarded_read(x + SMMU_FSYNR1, bad);
++	actlr = q20_gpu_guarded_read(x + SMMU_ACTLR, bad);
++	for (i = 0; i < Q20_GPU_SMMU_TRIES && now && !*bad; i++) {
++		u32 before = now;
++
++		q20_gpu_guarded_write(before, x + SMMU_FSR, bad);
++		q20_gpu_guarded_write(SMMU_RESUME_TNR, x + SMMU_RESUME, bad);
++		udelay(50);
++		now = q20_gpu_guarded_read(x + SMMU_FSR, bad);
++		q20_gpu_note(Q20_SMMU_GFX3D_PHYS + SMMU_CTX(c) + SMMU_FSR, before, before,
++			     now, "smmu: fault cleared (FSR written back)");
++		q20_gpu_note(Q20_SMMU_GFX3D_PHYS + SMMU_CTX(c) + SMMU_RESUME, 0,
++			     SMMU_RESUME_TNR, 0,
++			     "smmu: stalled access terminated (RESUME.TNR; write only, not read)");
++	}
++	pr_info("smmu: gfx3d ctx %d has a fault BB10 left: FSR 0x%08x (%s) FAR 0x%08x FSYNR0 0x%08x FSYNR1 0x%08x ACTLR 0x%08x: cleared and terminated %d time(s), FSR now 0x%08x\n",
++		c, fsr, (fsr & SMMU_FSR_SS) ? "an access is STALLED" : "not stalled",
++		far, syn0, syn1, actlr, i, now);
++	return now;
++}
++
++static void q20_gpu_smmu_look(int c, bool *bad)
++{
++	struct q20_gpu_dev *q = &q20gpu;
++	u32 fsr = q20_gpu_guarded_read(q->smmu + SMMU_CTX(c) + SMMU_FSR, bad);
++
++	if (*bad)
++		return;
++	if (fsr) {
++		q->smmu_faults++;
++		fsr = q20_gpu_smmu_fault(c, fsr, bad);
++	}
++	q->smmu_fsr_now[c] = fsr;
++}
++
++/*
++ * The end of the smmu step: the GPU has to be where kgsl's first start wants
++ * it, RBBM_STATUS 0x110.  With no fault found and that value: one read.
++ */
++static int q20_gpu_settle(void)
++{
++	struct q20_gpu_dev *q = &q20gpu;
++	void __iomem *b = q->smmu;
++	bool bad = false;
++	u32 st0, st, s0, s1;
++	int i;
++
++	q->settle_reset = false;
++	st0 = st = q20_gpu_guarded_read(q->gpu + A2_RBBM_STATUS, &bad);
++	if (bad)
++		goto abort;
++	q->settle_status = st;
++	if (st == A2_RBBM_STATUS_IDLE && !q->smmu_faults) {
++		pr_info("smmu: the GPU is idle (RBBM_STATUS 0x%08x), no context had a fault\n", st);
++		return 0;
++	}
++
++	if (q20_gpu_core_reset && q20_gpu_core_running()) {
++		mm_w(mm_r(MM_SW_RESET_CORE) | RST_CORE_GFX3D, MM_SW_RESET_CORE,
++		     "smmu: gfx3d core reset asserted again (b12)");
++		udelay(10);
++		mm_w(mm_r(MM_SW_RESET_CORE) & ~RST_CORE_GFX3D, MM_SW_RESET_CORE,
++		     "smmu: gfx3d core reset released again");
++		udelay(10);
++		q->settle_reset = true;
++		if ((mm_r(MM_SW_RESET_CORE) & RST_CORE_GFX3D) ||
++		    !q20_gpu_runs(MM_VEC_A, HALT_A_GFX3D, 10)) {
++			pr_err("smmu: after the second core reset: SW_RESET_CORE 0x%08x VEC_A 0x%08x: the reset or the clock does not follow\n",
++			       mm_r(MM_SW_RESET_CORE), mm_r(MM_VEC_A));
++			return -EIO;
++		}
++	}
++	/* The SMMU is not in the core's reset: translation stays off. */
++	s0 = q20_gpu_guarded_read(b + SMMU_CTX(0) + SMMU_SCTLR, &bad);
++	s1 = q20_gpu_guarded_read(b + SMMU_CTX(1) + SMMU_SCTLR, &bad);
++	q20_gpu_smmu_look(0, &bad);
++	q20_gpu_smmu_look(1, &bad);
++	for (i = 0; i < Q20_GPU_IDLE_MS && !bad; i++) {
++		st = q20_gpu_guarded_read(q->gpu + A2_RBBM_STATUS, &bad);
++		if (bad || st == A2_RBBM_STATUS_IDLE)
++			break;
++		usleep_range(1000, 1500);
++	}
++	if (bad)
++		goto abort;
++	q->settle_status = st;
++	if (st != A2_RBBM_STATUS_IDLE || ((s0 | s1) & SMMU_SCTLR_M) ||
++	    q->smmu_fsr_now[0] || q->smmu_fsr_now[1]) {
++		pr_err("smmu: the GPU BB10 left busy does not get idle: RBBM_STATUS 0x%08x -> 0x%08x (idle is 0x%x) %d ms after %s, %d fault(s) cleared, FSR found 0x%08x 0x%08x now 0x%08x 0x%08x, SCTLR 0x%08x 0x%08x, GFX3D_CC found 0x%08x now 0x%08x: kgsl-3d0 is not registered\n",
++		       st0, st, A2_RBBM_STATUS_IDLE, i,
++		       q->settle_reset ? "a second core reset" : "no second core reset",
++		       q->smmu_faults, q->smmu_fsr[0], q->smmu_fsr[1],
++		       q->smmu_fsr_now[0], q->smmu_fsr_now[1], s0, s1,
++		       q20_gpu_found(MM_GFX3D_CC), mm_r(MM_GFX3D_CC));
++		return -EBUSY;
++	}
++	pr_info("smmu: the GPU BB10 left busy is idle: RBBM_STATUS 0x%08x -> 0x%08x %d ms after %s, %d fault(s) cleared (FSR found 0x%08x 0x%08x)\n",
++		st0, st, i, q->settle_reset ? "a second core reset" : "no second core reset",
++		q->smmu_faults, q->smmu_fsr[0], q->smmu_fsr[1]);
++	return 0;
++abort:
++	pr_err("smmu: external abort (%d so far) while the GPU's state was checked. State unknown, nothing more written\n",
++	       q20_gpu_aborted);
++	return -EACCES;
++}
++
+ static int q20_gpu_step_smmu(void)
+ {
+ 	struct q20_gpu_dev *q = &q20gpu;
+@@ -1371,6 +1539,7 @@ static int q20_gpu_step_smmu(void)
+ 
+ 	q->smmu_ok = false;
+ 	q->smmu_on = 0;
++	q->smmu_faults = 0;
+ 	/* msm_iommu.9: iface_clk smmu_p_clk, core_clk gfx3d_clk (clock-8960.c). */
+ 	rc = q20_gpu_ready("smmu");
+ 	if (rc)
+@@ -1394,16 +1563,21 @@ static int q20_gpu_step_smmu(void)
+ 			q20_gpu_guarded_read(b + SMMU_M2VCBR(1), &bad));
+ 	for (c = 0; c < 2 && !bad; c++) {
+ 		u32 sctlr = q20_gpu_guarded_read(b + SMMU_CTX(c) + SMMU_SCTLR, &bad);
++		u32 fsr = q20_gpu_guarded_read(b + SMMU_CTX(c) + SMMU_FSR, &bad);
+ 		u32 after;
+ 
+ 		q->smmu_sctlr[c] = sctlr;
++		q->smmu_fsr[c] = q->smmu_fsr_now[c] = fsr;
+ 		pr_info("smmu: gfx3d ctx %d SCTLR 0x%08x TTBR0 0x%08x TTBCR 0x%08x FSR 0x%08x CBACR 0x%08x%s\n",
+ 			c, sctlr,
+ 			q20_gpu_guarded_read(b + SMMU_CTX(c) + SMMU_TTBR0, &bad),
+ 			q20_gpu_guarded_read(b + SMMU_CTX(c) + SMMU_TTBCR, &bad),
+-			q20_gpu_guarded_read(b + SMMU_CTX(c) + SMMU_FSR, &bad),
++			fsr,
+ 			q20_gpu_guarded_read(b + SMMU_CBACR(c), &bad),
+ 			(sctlr & SMMU_SCTLR_M) ? " TRANSLATION ON" : "");
++		/* Before translation goes off: the access is ended, not let through. */
++		if (!bad && fsr)
++			q20_gpu_smmu_look(c, &bad);
+ 		if (bad || !(sctlr & SMMU_SCTLR_M))
+ 			continue;
+ 		on++;
+@@ -1420,6 +1594,9 @@ static int q20_gpu_step_smmu(void)
+ 			q->smmu_on = on;
+ 			return -EIO;
+ 		}
++		/* An access that faulted between the two writes waits again. */
++		if (fsr)
++			q20_gpu_smmu_look(c, &bad);
+ 	}
+ 	q->smmu_on = on;
+ 	if (bad) {
+@@ -1429,6 +1606,9 @@ static int q20_gpu_step_smmu(void)
+ 	}
+ 	pr_info("smmu: %d context(s) had translation on%s\n", on,
+ 		on ? ", now off" : ": the GPU's bus addresses are physical addresses");
++	rc = q20_gpu_settle();
++	if (rc)
++		return rc;
+ 	q->smmu_ok = true;
+ 	return 0;
+ }
+@@ -2214,9 +2394,11 @@ static int q20_gpu_proc_show(struct seq_file *m, void *v)
+ 			   q->chipid_raw, q->periphid1, q->periphid2, q->patch_release,
+ 			   q->rbbm_status, q->mh_mmu_config, q20_gpu_chipid);
+ 	if (q->step_state[Q20_GPU_STEP_SMMU] != ST_NOT_RUN)
+-		seq_printf(m, "smmu: %s sctlr_found=0x%08x,0x%08x translation_on=%d\n",
++		seq_printf(m, "smmu: %s sctlr_found=0x%08x,0x%08x translation_on=%d fsr_found=0x%08x,0x%08x fsr_now=0x%08x,0x%08x faults_cleared=%d rbbm_status=0x%08x reset_again=%d\n",
+ 			   q->smmu_ok ? "ok" : "FAILED", q->smmu_sctlr[0], q->smmu_sctlr[1],
+-			   q->smmu_on);
++			   q->smmu_on, q->smmu_fsr[0], q->smmu_fsr[1], q->smmu_fsr_now[0],
++			   q->smmu_fsr_now[1], q->smmu_faults, q->settle_status,
++			   q->settle_reset);
+ 	seq_printf(m, "kgsl: core_initialised=%d registered=%d domain_switched=%d clk_enable=%u/%u/%u reenabled=%u/%u/%u failed=%u/%u/%u\n",
+ 		   q->kgsl_boot, q->registered, q->domain_switched,
+ 		   q->clk_en[0], q->clk_en[1], q->clk_en[2],

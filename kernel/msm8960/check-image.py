@@ -2581,7 +2581,12 @@ DRIVER_CALL_OK = {
                                        '(BB10\'s, 800 MHz), then b2 (out of reset), 10 us, b1 (bypass off), 60 us, the lock bit of STATUS held 50 us within 5 ms, b0 (output on), the lock once more, '
                                        'as sr_pll_clk_enable() and as the camera code has started it on the phone (patch 0122); without the lock MODE goes back to the value found and '
                                        'the GPU runs at 192 MHz from PLL8. It is never stopped afterwards (the GPU\'s clock is never gated). The camera code (test configuration) asks '
-                                       'q20_gpu_pll2_camera before it touches PLL2 and leaves a PLL2 started here alone'),
+                                       'q20_gpu_pll2_camera before it touches PLL2 and leaves a PLL2 started here alone. '
+                                       'GPU SMMU writes: SCTLR of a context with translation on (the M bit off), and since patch 0148, only for a context whose FSR reads non-zero '
+                                       '(a fault BB10 left; an access stalled in the SMMU keeps the GPU busy), FSR written back to itself and RESUME (+0x820) = 1 (terminate, no retry), '
+                                       'the two writes of msm_iommu_fault_handler(), at most 4 times a look. After such a fault, or when RBBM_STATUS is not 0x110, the gfx3d core '
+                                       'reset (SW_RESET_CORE b12) is pulsed once more as in the reset step, and the step fails when the GPU does not read idle within 50 ms. '
+                                       'A handoff without a fault and with an idle GPU gets one more read of RBBM_STATUS and no new write'),
     ('__arm_ioremap', 'q20_cpu_peek'): ('(patch 0048): only with q20_clkmeas=on and after cpu was written to /proc/q20_clk. Maps one page, reads one word and '
                                         'unmaps at once. It reads only the AUX source selection of the ACC 0x02088014, 0x02098014, 0x02011028, '
                                         'ID, STS0, STS1 and VCTL of SAW2 0x02089000 and 0x02099000, and the PTE fuse word 0x007000C0 (QFPROM). No write. Linux reads the SAW2, ACC and fuse '

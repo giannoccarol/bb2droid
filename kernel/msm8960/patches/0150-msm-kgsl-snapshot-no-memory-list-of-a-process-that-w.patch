@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 00:00:00 +0000
+Subject: [PATCH] msm: kgsl: snapshot: no memory list of a process that was not
+ found
+
+snapshot_capture_mem_list() looks for the process whose page table the
+GPU uses:
+
+	list_for_each_entry(private, &kgsl_driver.process_list, list) {
+		if (kgsl_mmu_pt_equal(&device->mmu, private->pagetable,
+			ptbase))
+			break;
+	}
+	...
+	if (!private) {
+
+The cursor of list_for_each_entry() is never NULL.  After a walk without
+a match (an empty list too) it is the list head taken for an entry, that
+is, an address inside kgsl_driver, and spin_lock(&private->mem_lock)
+takes whatever lies there for a lock.  On the phone, with a GPU that was
+busy at its first open (no process yet):
+
+  BUG: soft lockup - CPU#1 stuck for 22s! [surfaceflinger:353]
+  PC is at _raw_spin_lock+0x70/0x94
+  LR is at kgsl_driver+0x185/0x260
+  r0 : c0b4b08c  (the "lock": kgsl_driver+0x184)
+  (_raw_spin_lock) from (snapshot_capture_mem_list+0xcc/0x1ec)
+  (snapshot_capture_mem_list) from (adreno_snapshot+0xc8/0x414)
+  (adreno_snapshot) from (kgsl_device_snapshot+0x16c/0x250)
+  (kgsl_device_snapshot) from (adreno_dump_and_exec_ft+0xbd0/0xc68)
+  (adreno_dump_and_exec_ft) from (adreno_idle+0xd8/0x1e8)
+  Kernel panic - not syncing: softlockup: hung tasks
+
+The walk now has a cursor of its own and "private" stays NULL unless a
+process matched, so the existing "Failed to get pointer to process
+private structure" branch is taken and the section stays empty.  Not
+behind CONFIG_Q20_GPU: the function is wrong for every board, and a
+snapshot of a hang whose page table belongs to a process is as before.
+
+Compiled; not run on a phone.
+---
+ drivers/gpu/msm/adreno_snapshot.c | 16 ++++++++++++----
+ 1 file changed, 12 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/msm/adreno_snapshot.c b/drivers/gpu/msm/adreno_snapshot.c
+index 967e4ab..b88c786 100644
+--- a/drivers/gpu/msm/adreno_snapshot.c
++++ b/drivers/gpu/msm/adreno_snapshot.c
+@@ -822,7 +822,8 @@ static int snapshot_capture_mem_list(struct kgsl_device *device, void *snapshot,
+ 			int remain, void *priv)
+ {
+ 	struct kgsl_snapshot_replay_mem_list *header = snapshot;
+-	struct kgsl_process_private *private;
++	struct kgsl_process_private *private = NULL;
++	struct kgsl_process_private *tmp_private;
+ 	unsigned int ptbase;
+ 	struct rb_node *node;
+ 	struct kgsl_mem_entry *entry = NULL;
+@@ -830,11 +831,18 @@ static int snapshot_capture_mem_list(struct kgsl_device *device, void *snapshot,
+ 	unsigned int *data = snapshot + sizeof(*header);
+ 
+ 	ptbase = kgsl_mmu_get_current_ptbase(&device->mmu);
++	/*
++	 * The cursor of list_for_each_entry() is never NULL: after a walk
++	 * without a match it is the list head taken for an entry
++	 * (kgsl_driver itself), and its "mem_lock" is whatever lies there.
++	 */
+ 	mutex_lock(&kgsl_driver.process_mutex);
+-	list_for_each_entry(private, &kgsl_driver.process_list, list) {
+-		if (kgsl_mmu_pt_equal(&device->mmu, private->pagetable,
+-			ptbase))
++	list_for_each_entry(tmp_private, &kgsl_driver.process_list, list) {
++		if (kgsl_mmu_pt_equal(&device->mmu, tmp_private->pagetable,
++			ptbase)) {
++			private = tmp_private;
+ 			break;
++		}
+ 	}
+ 	mutex_unlock(&kgsl_driver.process_mutex);
+ 	if (!private) {

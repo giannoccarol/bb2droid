@@ -475,6 +475,21 @@ are in UTC.
 
 ### Fixed
 
+- Kernel, GPU (patches 0148-0150; **compiled, not run on a phone**): a handoff with the GPU
+  still drawing ended in a panic about a minute later and the phone went back to BB10. BB10 had
+  left a fault in the GPU's SMMU with the faulting access stalled (`FSR 0x4000000a`), which kept
+  the GPU busy (`RBBM_STATUS 0x80050110`) through its reset; kgsl waited 20 s for an idle GPU at
+  the first open of `/dev/kgsl-3d0` and its hang snapshot then spun on a lock that was not one.
+  The bring-up's smmu step now clears such a fault and terminates the stalled access (`FSR`
+  written back, `RESUME` = 1) before it switches translation off, pulses the core reset once
+  more and waits up to 50 ms for `RBBM_STATUS 0x110`; when the GPU stays busy it stops with one
+  line naming the registers, kgsl is not registered and the boot goes on without a GPU (and
+  without a picture). kgsl
+  fails the first open of a busy GPU with `-EBUSY` instead of waiting and dumping, and the
+  snapshot no longer takes the head of the process list for a process. A handoff with an idle
+  GPU gets one more register read. Whether the GPU recovers is not known until the state comes
+  up again on a phone; "GPU busy at the handoff" in `kernel/msm8960/README.md` has the lines to
+  look for.
 - Kernel, camera (patch 0135): opening a still capture after the preview could panic the
   kernel. The CMA allocator retried a busy range one page further on hundreds of times; each try
   isolated and migrated pageblocks; a race in `free_one_page()` then miscounted the free pages
