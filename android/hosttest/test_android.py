@@ -883,6 +883,15 @@ class Implementation(unittest.TestCase):
         self.assertEqual(data['flavours']['standard']['fixed_switches']['Q20_CAMERA_HAL'], 'none')
         self.assertNotIn('Q20_CAMERA_HAL', data['flavours']['dev']['fixed_switches'])
 
+    def test_optional_libraries_of_the_compiled_apps(self):
+        # An app compiled in the image against an optional library that the image lacks loses its compiled
+        # code at run time. Settings is the one app of the speed list that names optional libraries.
+        with open(os.path.join(DEVICE, 'device.mk'), encoding='utf-8') as source:
+            text = re.sub(r'(?m)^#.*$', '', source.read())
+        speed = re.search(r'PRODUCT_DEXPREOPT_SPEED_APPS \+= \\\n((?:.*\\\n)*.*)\n', text).group(1).replace('\\', '').split()
+        self.assertIn('Settings', speed)
+        self.assertIn('PRODUCT_PACKAGES += \\\n    androidx.window.extensions \\\n    androidx.window.sidecar\n', text)
+
     def test_lock_screen_overlay_is_dev_only(self):
         found = []
         for top, _, names in os.walk(DEVICE):

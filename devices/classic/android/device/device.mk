@@ -75,6 +75,20 @@ PRODUCT_DEXPREOPT_SPEED_APPS += \
     Jelly Q20WebView \
     LineageParts \
     Bluetooth
+# The two window libraries Settings names as optional (packages/apps/Settings Android.bp,
+# optional_uses_libs; frameworks/base/libs/WindowManager/Jetpack). The build compiles Settings
+# against a class loader context with both, whether the image has them or not: Soong leaves an
+# optional library out only when it is on the fixed list of build/make/core/config.mk
+# (INTERNAL_PLATFORM_MISSING_USES_LIBRARIES), which a product cannot extend. LineageOS installs
+# androidx.window.extensions for tablets only, so the phone had neither library, gave Settings a
+# context with org.apache.http.legacy alone and refused Settings.odex at every start
+# ("ClassLoaderContext shared library size mismatch. Expected=3, found=1": 3 in the odex, 1 on the
+# phone), running Settings from its APK. With the libraries in the image the two contexts agree.
+# Each brings its permissions file (required: in its module). No other compiled app of the image
+# names them.
+PRODUCT_PACKAGES += \
+    androidx.window.extensions \
+    androidx.window.sidecar
 PRODUCT_MINIMIZE_JAVA_DEBUG_INFO := true
 PRODUCT_ART_TARGET_INCLUDE_DEBUG_BUILD := false
 
