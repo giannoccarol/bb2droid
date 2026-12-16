@@ -892,6 +892,15 @@ class Implementation(unittest.TestCase):
         speed = re.search(r'PRODUCT_DEXPREOPT_SPEED_APPS \+= \\\n((?:.*\\\n)*.*)\n', text).group(1).replace('\\', '').split()
         self.assertIn('Settings', speed)
         self.assertIn('PRODUCT_PACKAGES += \\\n    androidx.window.extensions \\\n    androidx.window.sidecar\n', text)
+        # The phone must name the jars as the build records them in Settings.odex: system_ext is a folder of
+        # the system image (no partition of its own in BoardConfig.mk), and ART compares the paths as strings.
+        with open(os.path.join(DEVICE, 'BoardConfig.mk'), encoding='utf-8') as source:
+            self.assertNotIn('TARGET_COPY_OUT_SYSTEM_EXT', source.read())
+        with open(os.path.join(ANDROID, 'patches', 'frameworks_base-q20-window-library-paths.patch'), encoding='utf-8') as source:
+            patch = source.read()
+        self.assertEqual(re.findall(r'^\+ +file="(\S+)"/>$', patch, re.M),
+                         ['/system/system_ext/framework/androidx.window.extensions.jar',
+                          '/system/system_ext/framework/androidx.window.sidecar.jar'])
 
     def test_lock_screen_overlay_is_dev_only(self):
         found = []
@@ -2486,6 +2495,9 @@ class FillRate(unittest.TestCase):
         expected = {
             'frameworks_base-q20-opaque-shade-scrim.patch':
                 ('frameworks/base', ['packages/SystemUI/src/com/android/systemui/statusbar/phone/ScrimController.java']),
+            'frameworks_base-q20-window-library-paths.patch':
+                ('frameworks/base', ['libs/WindowManager/Jetpack/androidx.window.extensions.xml',
+                                     'libs/WindowManager/Jetpack/androidx.window.sidecar.xml']),
             'packages_apps_Trebuchet-q20-opaque-surface-without-blur.patch':
                 ('packages/apps/Trebuchet', ['quickstep/src/com/android/launcher3/statehandlers/DepthController.java']),
         }

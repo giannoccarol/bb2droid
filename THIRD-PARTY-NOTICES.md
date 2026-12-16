@@ -401,6 +401,7 @@ It remains under its original licence.
   | "Add bracket checking support to SQLiteTokenizer" | Duy Truong | <https://github.com/LineageOS/android_frameworks_base>, commit `0f3ec8472a097d18cb05d4a94996d64c2c8f594d` (branch `lineage-19.1`) | patch file, unmodified |
   | merge of the official LineageOS branch | LineageOS contributors | <https://github.com/LineageOS/android_frameworks_base>, commit `3676eb651a39b95dda31807c3af644fedc9fe7ce` | fetched and merged at build time |
   | "SystemUI: opaque scrim for the whole shade pull, by property" | bb2droid | written for this project | patch file `frameworks_base-q20-opaque-shade-scrim.patch` |
+  | "WindowManager Jetpack: library paths as the build records them" | bb2droid | written for this project | patch file `frameworks_base-q20-window-library-paths.patch` |
 
 - **Upstream:** <https://github.com/LineageOS-UL/android_frameworks_base>, branch
   `lineage-19.1` (commit `f4467403550e61f7e6cc05698aff538d4f4150ec`).

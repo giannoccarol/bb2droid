@@ -108,6 +108,15 @@ required | build/soong | patch | (own) | build_soong-q20-shard-own-header-jar-fi
 # Generated against frameworks/base after the merge above, so it stays below it.
 recommended | frameworks/base | patch | (own) | frameworks_base-q20-opaque-shade-scrim.patch | SystemUI: opaque scrim for the whole shade pull, by property
 
+# Settings' compiled code. device.mk installs androidx.window.extensions and androidx.window.sidecar
+# because Settings is compiled against them. Their permissions files name the jars under
+# /system_ext, while the build records them in Settings.odex under /system/system_ext (system_ext
+# is a folder of the system image here), and ART compares the paths as strings: the phone would
+# refuse Settings.odex with "ClassLoaderContext classpath element mismatch". The patch writes the
+# recorded paths into the two files. Not seen on a phone: taken from the ART and Soong sources and
+# from the context in the built Settings.odex. No upstream commit; written for this project.
+recommended | frameworks/base | patch | (own) | frameworks_base-q20-window-library-paths.patch | WindowManager Jetpack: library paths as the build records them
+
 # Launcher. Typing on the home screen opens the app drawer search, and the hardware Enter
 # key launches the first result. Without a global search app (the default Google apps set
 # has none, and a build without Google apps has none either) the launcher's original path

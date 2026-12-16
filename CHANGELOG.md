@@ -333,10 +333,13 @@ are in UTC.
     WebView's Java part, the LineageOS settings and the Bluetooth app. Until now only the system
     UI and the launcher were; the others ran in the interpreter after every new system image until
     the phone had spent a night idle on the charger. The system image grows by about 150 MiB.
-  - Settings' compiled code is taken at run time (**not built into an image yet, not run on a
+  - Settings' compiled code is taken at run time (**built into an image, not run on a
     phone**). The build compiled Settings for a class loader with the two optional window
     libraries (`androidx.window.extensions`, `androidx.window.sidecar`), the image had neither,
-    and the phone refused `Settings.odex` at every start. The image now carries both libraries.
+    and the phone refused `Settings.odex` at every start. The image now carries both libraries,
+    and a source patch (`frameworks_base-q20-window-library-paths.patch`) makes their permissions
+    files name the jars under `/system/system_ext`, the path the build records in the compiled
+    code: ART compares the two paths as strings.
   - `services.jar` is compiled in full (`speed`) in the image. The phone-side filter for the
     other system server jars is left unset: with `speed` there the phone booted once and then
     looped ("Executing untrusted code from /data/dalvik-cache").

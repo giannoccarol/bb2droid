@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 00:00:00 +0000
+Subject: [PATCH] WindowManager Jetpack: library paths as the build records them
+
+The two permissions files give the libraries' jars under /system_ext.
+Where system_ext is a folder of the system partition
+(TARGET_COPY_OUT_SYSTEM_EXT := system/system_ext), Soong records the
+jars in the class loader context of every app compiled against them
+under /system/system_ext (android.InstallPathToOnDevicePath), and ART
+compares the two paths as strings (AreDexNameMatching in
+class_loader_context.cc). The contexts then never agree and the app's
+compiled code is refused at every start.
+
+Give the paths the build records. /system_ext is a link to
+/system/system_ext on such a device, so both name the same file. A
+device with a system_ext partition of its own must not take this patch.
+
+---
+ libs/WindowManager/Jetpack/androidx.window.extensions.xml | 2 +-
+ libs/WindowManager/Jetpack/androidx.window.sidecar.xml    | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/libs/WindowManager/Jetpack/androidx.window.extensions.xml b/libs/WindowManager/Jetpack/androidx.window.extensions.xml
+index 34264aa..1a42612 100644
+--- a/libs/WindowManager/Jetpack/androidx.window.extensions.xml
++++ b/libs/WindowManager/Jetpack/androidx.window.extensions.xml
+@@ -17,5 +17,5 @@
+ <permissions>
+     <library
+         name="androidx.window.extensions"
+-        file="/system_ext/framework/androidx.window.extensions.jar"/>
++        file="/system/system_ext/framework/androidx.window.extensions.jar"/>
+ </permissions>
+diff --git a/libs/WindowManager/Jetpack/androidx.window.sidecar.xml b/libs/WindowManager/Jetpack/androidx.window.sidecar.xml
+index 359e69f..17d1cb6 100644
+--- a/libs/WindowManager/Jetpack/androidx.window.sidecar.xml
++++ b/libs/WindowManager/Jetpack/androidx.window.sidecar.xml
+@@ -17,5 +17,5 @@
+ <permissions>
+     <library
+         name="androidx.window.sidecar"
+-        file="/system_ext/framework/androidx.window.sidecar.jar"/>
++        file="/system/system_ext/framework/androidx.window.sidecar.jar"/>
+ </permissions>
+-- 
+2.34.1
+

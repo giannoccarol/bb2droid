@@ -85,7 +85,8 @@ PRODUCT_DEXPREOPT_SPEED_APPS += \
 # ("ClassLoaderContext shared library size mismatch. Expected=3, found=1": 3 in the odex, 1 on the
 # phone), running Settings from its APK. With the libraries in the image the two contexts agree.
 # Each brings its permissions file (required: in its module). No other compiled app of the image
-# names them.
+# names them. The permissions files must name the jars as Settings.odex does, under
+# /system/system_ext: android/patches/frameworks_base-q20-window-library-paths.patch.
 PRODUCT_PACKAGES += \
     androidx.window.extensions \
     androidx.window.sidecar
