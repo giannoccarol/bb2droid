@@ -37,14 +37,17 @@ TARGET_SCREEN_WIDTH := 720
 # unknown. Only the Go build settings that help memory and storage are taken
 # (build/make/target/product/go_defaults_common.mk, [flo] device-common.mk).
 $(call inherit-product, frameworks/native/build/phone-xhdpi-2048-dalvik-heap.mk)
-# system_server is compiled in full (speed, the AOSP default; build/soong/dexpreopt/dexpreopt.go),
-# not from its profile as the Go settings and this file did before (speed-profile). With the
-# profile only the methods a reference phone found hot are compiled; everything else starts in the
-# interpreter after every boot until the JIT has seen it often enough, and system_server takes
-# part in every app start, window change and key press. The profile's saving is memory and image
-# size (some tens of MiB of services.odex), which this phone has. Not measured on a phone: judge
-# it with tools/perf launch and boot against an image built with speed-profile.
-PRODUCT_SYSTEM_SERVER_COMPILER_FILTER := speed
+# PRODUCT_SYSTEM_SERVER_COMPILER_FILTER is not set. The build then compiles services.jar in full
+# (speed, the default of build/soong/dexpreopt/dexpreopt.go) and puts no
+# dalvik.vm.systemservercompilerfilter on the phone (build/make/core/main.mk writes the property
+# only for a set variable), so the system server jars the image has no code for (the ones in
+# APEXes) are only verified when the phone compiles them at boot.
+# Do not set it to an AOT filter (speed, everything): system_server then writes real code to
+# /data/dalvik-cache at the end of a boot (ZygoteInit.performSystemServerDexOpt) and aborts at the
+# next one, in a loop: "Executing untrusted code from /data/dalvik-cache/...", because it may only
+# run code from /system (art/runtime/oat_file_manager.cc SetOnlyUseTrustedOatFiles). Seen on the
+# phone with speed. speed-profile is harmless only because dex2oat lowers it to verify when
+# there is no profile.
 PRODUCT_ALWAYS_PREOPT_EXTRACTED_APK := true
 # Apps compiled in full in the image. 12L compiles an app of the image only when it is listed here
 # or brings a profile; every other one gets the filter "quicken", which leaves all its code to the

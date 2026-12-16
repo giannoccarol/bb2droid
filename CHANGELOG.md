@@ -305,7 +305,9 @@ are in UTC.
     WebView's Java part, the LineageOS settings and the Bluetooth app. Until now only the system
     UI and the launcher were; the others ran in the interpreter after every new system image until
     the phone had spent a night idle on the charger. The system image grows by about 150 MiB.
-  - `system_server` is compiled in full (`speed`) instead of from its profile.
+  - `services.jar` is compiled in full (`speed`) in the image. The phone-side filter for the
+    other system server jars is left unset: with `speed` there the phone booted once and then
+    looped ("Executing untrusted code from /data/dalvik-cache").
   - Installed apps whose compiled code a new system image has made stale are compiled again from
     their profiles ten minutes to an hour after the boot (`pm.dexopt.post-boot=speed-profile`),
     not only by the idle job.
