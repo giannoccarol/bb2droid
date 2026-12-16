@@ -116,7 +116,7 @@ CPU_RATE_STATE=vendor.q20.tuner.cpu_state
 CPU_RATES="384 756 1512"
 CPU_RATE_BOOT=1512
 CPU_RATE_HOLD=120
-CPU_RATE_STEP=10
+CPU_RATE_STEP=2
 cpu_say() { echo "q20-cpu-rate: $*" > /dev/kmsg; }
 # /proc/q20_cpufreq, which only a kernel with CONFIG_Q20_CPUFREQ_MUX started with q20_cpufreq=on has
 # (the test configuration): cpu_state from its "state:" line, cpu_mhz the clock of the online cores
@@ -168,8 +168,9 @@ GPU_RATE_MARK=persist.vendor.q20.gpu_mhz_trying
 # a kernel without q20_gpu_mhz= starts at. Anything else is cleared without a write.
 GPU_RATES="192 200 228 266 320 400"
 # Seconds the phone has to run at a rate before the mark is cleared, and how often the helper looks.
+# The step is also how long a change made during a try waits (the tuner app): 2 s, was 10.
 GPU_RATE_HOLD=120
-GPU_RATE_STEP=10
+GPU_RATE_STEP=2
 gpu_say() { echo "q20-gpu-rate: $*" > /dev/kmsg; }
 # The "switch:" line of /proc/q20_gpu, which only a kernel with CONFIG_Q20_GPU_RATE prints (the test
 # configuration): gpu_mhz is the rate the clock runs at, gpu_rc the status of the last write.

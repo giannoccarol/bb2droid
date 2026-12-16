@@ -1546,7 +1546,7 @@ class GpuRate(unittest.TestCase):
         for shell, root in self.every_shell():
             journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '266'})
             # the mark before the write, 120 seconds in steps of ten, the mark cleared last
-            self.assertEqual(journal, ['set %s=266' % self.MARK, 'write rate 266'] + ['sleep 10'] * 12
+            self.assertEqual(journal, ['set %s=266' % self.MARK, 'write rate 266'] + ['sleep 2'] * 60
                              + ['set %s=' % self.MARK])
             self.assertEqual((props, mhz), ({self.WANT: '266', self.MARK: ''}, 266))
             self.assertEqual(len(kmsg), 2, kmsg)
@@ -1566,14 +1566,14 @@ class GpuRate(unittest.TestCase):
         # 228.571 MHz reads as 228
         for shell, root in self.every_shell():
             journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '228'})
-            self.assertEqual((props, mhz, len(journal)), ({self.WANT: '228', self.MARK: ''}, 228, 15))
+            self.assertEqual((props, mhz, len(journal)), ({self.WANT: '228', self.MARK: ''}, 228, 63))
 
     def test_the_phone_dies_during_the_try(self):
         for shell, root in self.every_shell():
             # the third sleep never returns: the helper is killed as a hang or a restart would end it
             write(os.path.join(root, 'on_sleep'), '[ "$n" -lt 3 ] || kill -9 $PPID\n')
             journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '320'}, expect_rc=-9)
-            self.assertEqual(journal, ['set %s=320' % self.MARK, 'write rate 320'] + ['sleep 10'] * 3)
+            self.assertEqual(journal, ['set %s=320' % self.MARK, 'write rate 320'] + ['sleep 2'] * 3)
             self.assertEqual(props, {self.WANT: '320', self.MARK: '320'})
             # the boot after it: nothing is written, the request is gone, one line
             os.remove(os.path.join(root, 'on_sleep'))
@@ -1680,7 +1680,7 @@ class GpuRate(unittest.TestCase):
         for shell, root in self.every_shell():
             write(os.path.join(root, 'on_sleep'), '[ "$n" != 4 ] || echo 1797300000 > %s/snapshot\n' % root)
             journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '266'})
-            self.assertEqual(journal, ['set %s=266' % self.MARK, 'write rate 266'] + ['sleep 10'] * 4
+            self.assertEqual(journal, ['set %s=266' % self.MARK, 'write rate 266'] + ['sleep 2'] * 4
                              + ['write rate 192', 'set %s=' % self.WANT, 'set %s=' % self.MARK])
             self.assertEqual((props, mhz), ({self.WANT: '', self.MARK: ''}, 192))
             self.assertIn('the GPU hung at 266 MHz', kmsg[-1])
@@ -1690,15 +1690,15 @@ class GpuRate(unittest.TestCase):
         for shell, root in self.every_shell():
             write(os.path.join(root, 'on_sleep'), '[ "$n" != 2 ] || echo "%s=228" >> %s/props\n' % (self.WANT, root))
             journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '266'})
-            self.assertEqual(journal, ['set %s=266' % self.MARK, 'write rate 266'] + ['sleep 10'] * 2
-                             + ['set %s=' % self.MARK, 'set %s=228' % self.MARK, 'write rate 228'] + ['sleep 10'] * 12
+            self.assertEqual(journal, ['set %s=266' % self.MARK, 'write rate 266'] + ['sleep 2'] * 2
+                             + ['set %s=' % self.MARK, 'set %s=228' % self.MARK, 'write rate 228'] + ['sleep 2'] * 60
                              + ['set %s=' % self.MARK])
             self.assertEqual((props, mhz), ({self.WANT: '228', self.MARK: ''}, 228))
             # taken back during the hold time: the try ends and the clock goes back to the rate of the boot
             self.clock(root, 192)
             write(os.path.join(root, 'on_sleep'), '[ "$n" != 1 ] || echo "%s=" >> %s/props\n' % (self.WANT, root))
             journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '266'})
-            self.assertEqual(journal, ['set %s=266' % self.MARK, 'write rate 266', 'sleep 10', 'set %s=' % self.MARK,
+            self.assertEqual(journal, ['set %s=266' % self.MARK, 'write rate 266', 'sleep 2', 'set %s=' % self.MARK,
                                        'write rate 192'])
             self.assertEqual((props, mhz), ({self.WANT: '', self.MARK: ''}, 192))
             self.assertIn('back from 266 MHz to the rate of the boot, 192 MHz', kmsg[-1])
@@ -1709,7 +1709,7 @@ class GpuRate(unittest.TestCase):
             write(os.path.join(root, 'on_sleep'),
                   '[ "$n" != 5 ] || echo "rate 200" | %s/bin/q20-gpu-kernel\n' % root)
             journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '266'})
-            self.assertEqual(len([line for line in journal if line == 'sleep 10']), 12)
+            self.assertEqual(len([line for line in journal if line == 'sleep 2']), 60)
             self.assertEqual(journal[-1], 'set %s=' % self.MARK)
             self.assertEqual((props, mhz), ({self.WANT: '266', self.MARK: ''}, 200))
             self.assertIn('not confirmed', kmsg[-1])
@@ -1840,7 +1840,7 @@ class CpuRate(unittest.TestCase):
             journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '384'})
             # the mark before the write, 120 seconds in steps of ten, the mark cleared last
             self.assertEqual(journal, self.published(1512) + ['set %s=384' % self.MARK, 'write 384']
-                             + self.published(384) + ['sleep 10'] * 12 + self.published(384) + ['set %s=' % self.MARK])
+                             + self.published(384) + ['sleep 2'] * 60 + self.published(384) + ['set %s=' % self.MARK])
             self.assertEqual((props[self.WANT], props[self.MARK], props[self.NOW], mhz), ('384', '', '384', 384))
             self.assertEqual(len(kmsg), 2, kmsg)
             self.assertIn('trying 384 MHz (was 1512 MHz)', kmsg[0])
@@ -1881,7 +1881,7 @@ class CpuRate(unittest.TestCase):
         for shell, root in self.every_shell():
             write(os.path.join(root, 'on_sleep'), '[ "$n" -lt 3 ] || kill -9 $PPID\n')
             journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '756'}, expect_rc=-9)
-            self.assertEqual(journal[2:], ['set %s=756' % self.MARK, 'write 756'] + self.published(756) + ['sleep 10'] * 3)
+            self.assertEqual(journal[2:], ['set %s=756' % self.MARK, 'write 756'] + self.published(756) + ['sleep 2'] * 3)
             self.assertEqual((props[self.WANT], props[self.MARK]), ('756', '756'))
             # the boot after it: nothing is written, the request is gone, one line
             os.remove(os.path.join(root, 'on_sleep'))
@@ -1936,8 +1936,8 @@ class CpuRate(unittest.TestCase):
             write(os.path.join(root, 'on_sleep'), '[ "$n" != 2 ] || echo "%s=756" >> %s/props\n' % (self.WANT, root))
             journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '384'})
             self.assertEqual([line for line in journal if not line.startswith('set vendor.')],
-                             ['set %s=384' % self.MARK, 'write 384'] + ['sleep 10'] * 2
-                             + ['set %s=' % self.MARK, 'set %s=756' % self.MARK, 'write 756'] + ['sleep 10'] * 12
+                             ['set %s=384' % self.MARK, 'write 384'] + ['sleep 2'] * 2
+                             + ['set %s=' % self.MARK, 'set %s=756' % self.MARK, 'write 756'] + ['sleep 2'] * 60
                              + ['set %s=' % self.MARK])
             self.assertEqual((props[self.WANT], props[self.MARK], props[self.NOW], mhz), ('756', '', '756', 756))
             # taken back during the hold time: back to 1512 MHz
@@ -1945,7 +1945,7 @@ class CpuRate(unittest.TestCase):
             write(os.path.join(root, 'on_sleep'), '[ "$n" != 1 ] || echo "%s=" >> %s/props\n' % (self.WANT, root))
             journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '384'})
             self.assertEqual([line for line in journal if not line.startswith('set vendor.')],
-                             ['set %s=384' % self.MARK, 'write 384', 'sleep 10', 'set %s=' % self.MARK, 'write 1512'])
+                             ['set %s=384' % self.MARK, 'write 384', 'sleep 2', 'set %s=' % self.MARK, 'write 1512'])
             self.assertEqual((props[self.WANT], props[self.NOW], mhz), ('', '1512', 1512))
 
     def test_cores_that_cannot_be_read_as_one_clock(self):

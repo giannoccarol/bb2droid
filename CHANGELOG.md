@@ -52,7 +52,8 @@ are in UTC.
   `tools/perf/run.sh <label> gpu-rates` steps through the rates and times the notification shade
   and the app list at each, stopping at a refusal, a kgsl fault line or 75 C.
 - "Q20 Tuner", an app for the GPU and CPU clocks, in the `dev` flavour with the test kernel
-  (**checked on the computer and compiled into a `dev` image; not run on a phone**). It shows the
+  (**on a phone the app starts and its two properties moved the CPU through 384, 756 and 1512 MHz
+  and the GPU to 320 MHz and back; its screens were not looked at**). It shows the
   rate the GPU runs at, the rate asked for, a try in progress, the bus figure of the kernel's
   `bus:` line, the hottest SoC sensor and the `rate:`, `pll2:`, `switch:`, `bank` and `bus:`
   lines of `/proc/q20_gpu`, and offers 192, 200, 228, 266, 320 and 400 MHz and "rate of the
