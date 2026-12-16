@@ -51,6 +51,35 @@ are in UTC.
   bus request is added.
   `tools/perf/run.sh <label> gpu-rates` steps through the rates and times the notification shade
   and the app list at each, stopping at a refusal, a kgsl fault line or 75 C.
+- "Q20 Tuner", an app for the GPU and CPU clocks, in the `dev` flavour with the test kernel
+  (**checked on the computer and compiled into a `dev` image; not run on a phone**). It shows the
+  rate the GPU runs at, the rate asked for, a try in progress, the bus figure of the kernel's
+  `bus:` line, the hottest SoC sensor and the `rate:`, `pll2:`, `switch:`, `bank` and `bus:`
+  lines of `/proc/q20_gpu`, and offers 192, 200, 228, 266, 320 and 400 MHz and "rate of the
+  boot", each rate with a line of what is known about it. A choice sets
+  `persist.vendor.q20.gpu_mhz`; `q20-boot.sh gpu-rate` applies it at once and at every boot,
+  with its 120-second guard as before. The helper now takes only those six rates, and an empty
+  request puts the clock back on the rate of the boot at once instead of leaving it until the
+  next boot.
+  For the CPU the app shows what this kernel has: the cores that are online, and the clock of
+  the test kernel's switch (`/proc/q20_cpufreq`, `q20_cpufreq=on`): 384, 756 or 1512 MHz for
+  both cores together. There is no governor and no minimum or maximum frequency, because the
+  kernel registers no cpufreq driver, and the app says so; if such files exist it shows them
+  read only. The new helper `q20-boot.sh cpu-rate` (service `q20-cpu-rate`) applies
+  `persist.vendor.q20.cpu_mhz` at once and at every boot, with the same guard
+  (`persist.vendor.q20.cpu_mhz_trying`, 120 seconds), puts the cores back on 1512 MHz when the
+  request is emptied, and publishes the clock and the state of the switch in
+  `vendor.q20.tuner.cpu_mhz` and `vendor.q20.tuner.cpu_state`, since the kernel's file is for
+  root only. On a kernel without a switch the app says "not supported by this kernel" for that
+  clock and offers no choice.
+  The app needs no root and no permission: it is an ordinary app with its own SELinux domain
+  (`q20_tuner_app`, given to the package `org.q20.tuner` signed with the platform key), which
+  may set the two request properties and read the helpers' marks, `/proc/q20_gpu` and the
+  thermal zones. The helpers check every value against their fixed lists. New in the `dev`
+  policy: the domains `q20_tuner_app` and `q20_cpu_rate`, the types `q20_tuner_gpu_prop`,
+  `q20_tuner_cpu_prop`, `q20_cpu_rate_prop` and `q20_proc_cpufreq`, and the label
+  `sysfs_thermal` for `/sys/devices/virtual/thermal`. `docs/security.md`, "The clock tuner app
+  and its helpers", lists what this weakens. English and Korean.
 - A GPU clock rate kept across boots without another boot bundle, in the `dev` flavour with the
   test kernel (**checked on the computer only, not run on a phone**).
   `setprop persist.vendor.q20.gpu_mhz <MHz>` (root) asks for a rate; unset or empty leaves the

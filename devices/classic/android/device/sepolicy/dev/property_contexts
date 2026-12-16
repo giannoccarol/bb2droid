@@ -1,9 +1,19 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright The bb2droid Authors
 #
-# BlackBerry Classic (Q20), dev flavour only: property contexts. The type is in q20_gpu_rate.te.
+# BlackBerry Classic (Q20), dev flavour only: property contexts. The types are in q20_gpu_rate.te,
+# q20_cpu_rate.te and q20_tuner_app.te.
 
 # The GPU clock rate kept across boots (rootdir/bin/q20-boot.sh gpu-rate). A number of MHz or empty;
-# init refuses anything else at the set.
-persist.vendor.q20.gpu_mhz          u:object_r:q20_gpu_rate_prop:s0 exact uint
+# init refuses anything else at the set, and the helper anything but its six rates. The request is
+# set by the tuner app (and by root in the serial shell); the mark of a try by the helper alone.
+persist.vendor.q20.gpu_mhz          u:object_r:q20_tuner_gpu_prop:s0 exact uint
 persist.vendor.q20.gpu_mhz_trying   u:object_r:q20_gpu_rate_prop:s0 exact uint
+
+# The CPU clock kept across boots (q20-boot.sh cpu-rate): the request, the helper's mark, and what
+# the helper publishes for the tuner app (the clock the cores run at; whether the kernel has the
+# switch).
+persist.vendor.q20.cpu_mhz          u:object_r:q20_tuner_cpu_prop:s0 exact uint
+persist.vendor.q20.cpu_mhz_trying   u:object_r:q20_cpu_rate_prop:s0 exact uint
+vendor.q20.tuner.cpu_mhz            u:object_r:q20_cpu_rate_prop:s0 exact uint
+vendor.q20.tuner.cpu_state          u:object_r:q20_cpu_rate_prop:s0 exact enum ok locked none

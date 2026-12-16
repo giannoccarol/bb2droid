@@ -573,6 +573,18 @@ PRODUCT_PACKAGES += \
 endif
 
 # ---------------------------------------------------------------------------
+# tunerapp/: Q20Tuner, "Q20 Tuner" in the launcher (/vendor/app/Q20Tuner). Shows the GPU and CPU
+# clocks and sets persist.vendor.q20.gpu_mhz and persist.vendor.q20.cpu_mhz; "q20-boot.sh gpu-rate"
+# and "cpu-rate" (init.classic.rc) apply them through the test kernel's switches. An ordinary app
+# UID and no permission: the two properties are settable from its SELinux domain q20_tuner_app,
+# which sepolicy/dev/seapp_contexts gives to the package signed with the platform key. dev only:
+# the helpers, the policy and the kernel switches exist only there.
+ifeq ($(BB2DROID_FLAVOUR),dev)
+PRODUCT_PACKAGES += \
+    Q20Tuner
+endif
+
+# ---------------------------------------------------------------------------
 # Telephony (Q20_WITH_TELEPHONY=true, from the environment; see lineage_classic.mk and
 # BoardConfig.mk): rild with modem/ril/'s libq20-ril on the kernel's /dev/smdcntl0 (needs the boot word
 # q20_modem=data for mobile data). The RIL configures rmnet0 itself and answers data calls; SMS and

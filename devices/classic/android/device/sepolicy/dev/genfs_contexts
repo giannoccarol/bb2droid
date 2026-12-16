@@ -2,7 +2,7 @@
 # Copyright The bb2droid Authors
 #
 # BlackBerry Classic (Q20), dev flavour only: genfs_contexts. The paths are those of the kernel
-# sources (kernel/msm8960/patches); neither has been checked with `ls -Z` on a phone.
+# sources (kernel/msm8960/patches); none has been checked with `ls -Z` on a phone.
 
 # The GPU bring-up file with the test kernel's rate switch (proc_create("q20_gpu", ...) in
 # board-q20-gpu.c). The kernel matches the start of a path, and no other /proc entry starts with
@@ -12,3 +12,12 @@ genfscon proc /q20_gpu                                                u:object_r
 # kgsl's snapshot time, next to gpuclk of sepolicy/vendor/genfs_contexts (the kobject "snapshot" of
 # the kgsl device, kgsl_snapshot.c).
 genfscon sysfs /devices/platform/kgsl-3d0.0/kgsl/kgsl-3d0/snapshot/timestamp u:object_r:q20_sysfs_gpu_snapshot:s0
+
+# The CPU clock switch of the test kernel (proc_create("q20_cpufreq", ...) in board-q20-cpufreq.c,
+# mode 0600, only with q20_cpufreq=on). Until now plain "proc".
+genfscon proc /q20_cpufreq                                            u:object_r:q20_proc_cpufreq:s0
+
+# The thermal zones (tsens_tz_sensor0..4 and q20_battery of board-q20-batt.c; whole degrees C in
+# "temp"). The type is AOSP's for these files; no rule of the image labelled them, so they were
+# plain "sysfs". The tuner app reads them (q20_tuner_app.te).
+genfscon sysfs /devices/virtual/thermal                               u:object_r:sysfs_thermal:s0

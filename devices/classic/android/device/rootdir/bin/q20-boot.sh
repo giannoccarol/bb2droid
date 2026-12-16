@@ -36,6 +36,9 @@
 #   gpu-rate    (dev flavour) set the GPU's clock to the rate of persist.vendor.q20.gpu_mhz through
 #               the test kernel's /proc/q20_gpu, and drop the request when the phone does not run
 #               GPU_RATE_HOLD seconds at that rate.
+#   cpu-rate    (dev flavour) the same for the two CPU cores' clock, persist.vendor.q20.cpu_mhz and
+#               the test kernel's /proc/q20_cpufreq, and publish the clock they run at in
+#               vendor.q20.tuner.cpu_mhz (the file is for root only).
 
 # --- userdata on card p4: shared by data-prep, data-fstab and data-check ---------------------------
 # The crypto footer of Android's full-disk encryption (fstab flag encryptable=footer) is the last
@@ -99,25 +102,96 @@ data_has_room() {
 	[ "$q20_blocks" -gt 0 ] && [ "$q20_blocks" -le $(((q20_n - 32) / q20_spb)) ]
 }
 
+# --- cpu-rate: the CPU clock kept across boots -----------------------------------------------------
+# The request and the mark of a try that has not finished (kept in /data/property by init), and what
+# the helper publishes for the tuner app, which cannot read the root-only file itself: the clock the
+# cores run at, and "ok" (the kernel takes a switch), "locked" (the kernel takes none until the next
+# boot) or "none" (no switch in this kernel).
+CPU_RATE_PROP=persist.vendor.q20.cpu_mhz
+CPU_RATE_MARK=persist.vendor.q20.cpu_mhz_trying
+CPU_RATE_NOW=vendor.q20.tuner.cpu_mhz
+CPU_RATE_STATE=vendor.q20.tuner.cpu_state
+# The clocks the kernel's switch has (board-q20-cpufreq.c): PLL8, HFPLL/2, and the HFPLL every boot
+# starts on.
+CPU_RATES="384 756 1512"
+CPU_RATE_BOOT=1512
+CPU_RATE_HOLD=120
+CPU_RATE_STEP=10
+cpu_say() { echo "q20-cpu-rate: $*" > /dev/kmsg; }
+# /proc/q20_cpufreq, which only a kernel with CONFIG_Q20_CPUFREQ_MUX started with q20_cpufreq=on has
+# (the test configuration): cpu_state from its "state:" line, cpu_mhz the clock of the online cores
+# from their "cpuN: L2CPMR ... -> <MHz> MHz" lines, empty when they differ or a core's secondary
+# source is not PLL8. Status 1 without the file or its "state:" line.
+cpu_read() {
+	cpu_mhz=
+	cpu_state=
+	cpu_odd=
+	[ -r /proc/q20_cpufreq ] || return 1
+	while IFS= read -r cpu_l; do
+		case $cpu_l in
+		"state: switches allowed"*) cpu_state=ok ;;
+		"state: "*) cpu_state=locked ;;
+		cpu[0-9]": L2CPMR "*"(offline:"*) ;;
+		cpu[0-9]": L2CPMR "*"NOT PLL8"*) cpu_odd=1 ;;
+		cpu[0-9]": L2CPMR "*" -> "*" MHz"*)
+			cpu_r=${cpu_l##*" -> "}
+			cpu_r=${cpu_r%% MHz*}
+			case $cpu_r in "" | *[!0-9]*) cpu_odd=1 ;; esac
+			[ -z "$cpu_mhz" ] || [ "$cpu_mhz" = "$cpu_r" ] || cpu_odd=1
+			cpu_mhz=$cpu_r
+			;;
+		esac
+	done < /proc/q20_cpufreq
+	[ -n "$cpu_state" ] || return 1
+	[ -z "$cpu_odd" ] || cpu_mhz=
+	return 0
+}
+cpu_publish() {
+	setprop $CPU_RATE_NOW "$cpu_mhz"
+	setprop $CPU_RATE_STATE "$cpu_state"
+}
+cpu_is_rate() {
+	case $1 in
+	"" | *[!0-9]*) return 1 ;;
+	esac
+	case " $CPU_RATES " in
+	*" $1 "*) return 0 ;;
+	esac
+	return 1
+}
+
 # --- gpu-rate: the GPU clock rate kept across boots ------------------------------------------------
 # The request and the mark of a try that has not finished. Both are kept in /data/property by init.
 GPU_RATE_PROP=persist.vendor.q20.gpu_mhz
 GPU_RATE_MARK=persist.vendor.q20.gpu_mhz_trying
+# The rates a request may name: the rows of the kernel's table (board-q20-gpu.c) above the 128 MHz
+# a kernel without q20_gpu_mhz= starts at. Anything else is cleared without a write.
+GPU_RATES="192 200 228 266 320 400"
 # Seconds the phone has to run at a rate before the mark is cleared, and how often the helper looks.
 GPU_RATE_HOLD=120
 GPU_RATE_STEP=10
 gpu_say() { echo "q20-gpu-rate: $*" > /dev/kmsg; }
 # The "switch:" line of /proc/q20_gpu, which only a kernel with CONFIG_Q20_GPU_RATE prints (the test
 # configuration): gpu_mhz is the rate the clock runs at, gpu_rc the status of the last write.
-# Status 1 without the line.
+# gpu_boot is the rate of the boot, q20_gpu_mhz= of the command line, from the "rate:" line when
+# that line says the clock was programmed as asked; empty otherwise.
+# Status 1 without the "switch:" line.
 gpu_read() {
 	gpu_sw=
 	gpu_mhz=
 	gpu_rc=
+	gpu_boot=
 	[ -r /proc/q20_gpu ] || return 1
 	while IFS= read -r gpu_l; do
-		case $gpu_l in "switch: "*) gpu_sw=${gpu_l%% last: *} ;; esac
+		case $gpu_l in
+		"switch: "*) gpu_sw=${gpu_l%% last: *} ;;
+		"rate: q20_gpu_mhz="*"as asked)"*)
+			gpu_boot=${gpu_l#rate: q20_gpu_mhz=}
+			gpu_boot=${gpu_boot%%,*}
+			;;
+		esac
 	done < /proc/q20_gpu
+	gpu_is_row "$gpu_boot" || gpu_boot=
 	[ -n "$gpu_sw" ] || return 1
 	for gpu_w in $gpu_sw; do
 		case $gpu_w in
@@ -139,12 +213,37 @@ gpu_snap() {
 		read -r gpu_s < /sys/devices/platform/kgsl-3d0.0/kgsl/kgsl-3d0/snapshot/timestamp
 	printf '%s' "$gpu_s"
 }
-# A rate as the kernel takes it: one to four digits, no leading zero.
+# A rate a request may name: one of GPU_RATES.
 gpu_is_rate() {
 	case $1 in
-	"" | 0* | *[!0-9]* | ?????*) return 1 ;;
+	"" | *[!0-9]*) return 1 ;;
 	esac
-	return 0
+	case " $GPU_RATES " in
+	*" $1 "*) return 0 ;;
+	esac
+	return 1
+}
+# A rate the helper may write back without a try (the rate of the boot, the rate from before a
+# try): a row of the kernel's table.
+gpu_is_row() {
+	[ "$1" = 128 ] || gpu_is_rate "$1"
+}
+# The request is empty: the clock goes back to the rate of the boot. That rate needs no try, the
+# phone booted with it. Nothing is written, and nothing logged, when the clock is there already
+# (every boot without a request) or the rate of the boot is not known.
+gpu_unset() {
+	if [ -z "$gpu_boot" ] || [ -z "$gpu_mhz" ] || [ "$gpu_boot" = "$gpu_mhz" ]; then
+		return 0
+	fi
+	gpu_was=$gpu_mhz
+	gpu_wrc=0
+	echo "rate $gpu_boot" > /proc/q20_gpu 2>/dev/null || gpu_wrc=$?
+	gpu_read
+	if [ "$gpu_wrc" = 0 ] && [ "$gpu_mhz" = "$gpu_boot" ]; then
+		gpu_say "no request in $GPU_RATE_PROP: back from $gpu_was MHz to the rate of the boot, $gpu_boot MHz"
+	else
+		gpu_say "no request in $GPU_RATE_PROP, but the kernel did not take the rate of the boot (write status $gpu_wrc, last_rc=${gpu_rc:-unknown}): the clock runs at ${gpu_mhz:-an unknown rate} MHz until the next boot"
+	fi
 }
 
 case "$1" in
@@ -563,6 +662,107 @@ firmware-import)
 	[ -e "$par/nvram_path" ] && echo "$dst/nvram_net.txt" > "$par/nvram_path"
 	exit 0
 	;;
+cpu-rate)
+	# Started by init.classic.rc in the dev flavour once sys.boot_completed is 1, and again when
+	# persist.vendor.q20.cpu_mhz changes after that. Every start publishes the clock the cores run
+	# at and the state of the kernel's switch (cpu_publish), for the tuner app.
+	#
+	# The kernel's switch (board-q20-cpufreq.c, q20_cpufreq=on) moves every online core to 384, 756
+	# or 1512 MHz with the core's clock multiplexer alone; the voltage stays where BB10 left it. No
+	# cpufreq driver is registered, so there is no governor and no minimum or maximum to set. Every
+	# boot starts at 1512 MHz. Unset or empty: 1512 MHz, written at once when the cores run at
+	# another clock (it is the clock of the boot and needs no try).
+	#
+	# A try of another clock is guarded like a GPU rate (gpu-rate below): the mark
+	# persist.vendor.q20.cpu_mhz_trying is set and read back before the write and cleared only after
+	# CPU_RATE_HOLD seconds; a helper that finds the mark at its start clears the request and the
+	# mark and writes nothing. The request is also cleared when the kernel does not take the clock.
+	# A kernel without the switch: "none" is published, one line when there is a request, nothing
+	# written.
+	want=$(getprop $CPU_RATE_PROP)
+	mark=$(getprop $CPU_RATE_MARK)
+	if ! cpu_read; then
+		cpu_mhz=
+		cpu_state=none
+		cpu_publish
+		[ -z "$want" ] || cpu_say "no /proc/q20_cpufreq (not the test kernel, or no q20_cpufreq=on): $CPU_RATE_PROP=$want not applied"
+		exit 0
+	fi
+	cpu_publish
+	if [ -n "$mark" ]; then
+		setprop $CPU_RATE_PROP ""
+		setprop $CPU_RATE_MARK ""
+		cpu_say "the try of $mark MHz did not finish (the phone hung or restarted within $CPU_RATE_HOLD s of it): $CPU_RATE_PROP cleared, the cores stay at the clock of the boot"
+		exit 0
+	fi
+	while :; do
+		want=$(getprop $CPU_RATE_PROP)
+		if [ -n "$want" ] && ! cpu_is_rate "$want"; then
+			setprop $CPU_RATE_PROP ""
+			cpu_say "$CPU_RATE_PROP is not one of $CPU_RATES: cleared, nothing written"
+			exit 0
+		fi
+		if [ "$cpu_mhz" = "${want:-$CPU_RATE_BOOT}" ]; then
+			[ -z "$want" ] || cpu_say "the cores already run at $want MHz: nothing written"
+			exit 0
+		fi
+		before=$cpu_mhz
+		if [ -z "$want" ]; then
+			# back to the clock of the boot: no mark, no hold time. Not when the cores' clock
+			# could not be read as one figure: nothing is known that a write would correct.
+			[ -n "$cpu_mhz" ] || exit 0
+			wrc=0
+			echo "$CPU_RATE_BOOT" > /proc/q20_cpufreq 2>/dev/null || wrc=$?
+			cpu_read
+			cpu_publish
+			if [ "$wrc" = 0 ] && [ "$cpu_mhz" = "$CPU_RATE_BOOT" ]; then
+				cpu_say "no request in $CPU_RATE_PROP: back from $before MHz to the clock of the boot, $CPU_RATE_BOOT MHz"
+			else
+				cpu_say "no request in $CPU_RATE_PROP, but the kernel did not take $CPU_RATE_BOOT MHz (write status $wrc, switch state ${cpu_state:-unknown}): the cores run at ${cpu_mhz:-an unknown clock} MHz until the next boot"
+			fi
+			exit 0
+		fi
+		setprop $CPU_RATE_MARK "$want"
+		if [ "$(getprop $CPU_RATE_MARK)" != "$want" ]; then
+			cpu_say "cannot record the try in $CPU_RATE_MARK: $want MHz not written"
+			exit 0
+		fi
+		wrc=0
+		echo "$want" > /proc/q20_cpufreq 2>/dev/null || wrc=$?
+		cpu_read
+		cpu_publish
+		if [ "$wrc" != 0 ] || [ "$cpu_mhz" != "$want" ]; then
+			setprop $CPU_RATE_PROP ""
+			setprop $CPU_RATE_MARK ""
+			cpu_say "the kernel did not take $want MHz (write status $wrc, switch state ${cpu_state:-unknown}, the cores run at ${cpu_mhz:-an unknown clock} MHz): $CPU_RATE_PROP cleared"
+			exit 0
+		fi
+		cpu_say "trying $want MHz (was ${before:-unknown} MHz): kept when the phone runs $CPU_RATE_HOLD s at it"
+		left=$CPU_RATE_HOLD
+		now=$want
+		while [ "$left" -gt 0 ]; do
+			sleep $CPU_RATE_STEP
+			left=$((left - CPU_RATE_STEP))
+			now=$(getprop $CPU_RATE_PROP)
+			[ "$now" = "$want" ] || break
+		done
+		cpu_read
+		cpu_publish
+		setprop $CPU_RATE_MARK ""
+		if [ "$now" != "$want" ]; then
+			# The request changed during the hold time: this try ends without a verdict and the
+			# new value is looked at from the start.
+			cpu_say "$CPU_RATE_PROP changed during the try of $want MHz"
+			continue
+		fi
+		if [ "$cpu_mhz" = "$want" ]; then
+			cpu_say "$want MHz ran $CPU_RATE_HOLD s: kept, and written again at the next boot"
+		else
+			cpu_say "the cores run at ${cpu_mhz:-an unknown clock} MHz after $CPU_RATE_HOLD s, not the $want MHz written (another writer): not confirmed, $CPU_RATE_PROP stays"
+		fi
+		exit 0
+	done
+	;;
 gpu-rate)
 	# Started by init.classic.rc in the dev flavour once sys.boot_completed is 1, and again when
 	# persist.vendor.q20.gpu_mhz changes after that. Unset or empty: the rate of the boot stays
@@ -584,9 +784,14 @@ gpu-rate)
 	# The request is also cleared when the kernel does not take the rate and when the GPU hung
 	# during the hold time (the clock then goes back to the rate from before the try).
 	# A kernel without the switch (the release configuration): one line, nothing set, nothing written.
+	# A request that is taken back (set to empty, as the tuner app's "rate of the boot" does) puts
+	# the clock back on the rate of the boot at once (gpu_unset).
 	want=$(getprop $GPU_RATE_PROP)
 	mark=$(getprop $GPU_RATE_MARK)
-	[ -n "$want" ] || [ -n "$mark" ] || exit 0
+	if [ -z "$want" ] && [ -z "$mark" ]; then
+		gpu_read && gpu_unset
+		exit 0
+	fi
 	if [ -n "$mark" ]; then
 		setprop $GPU_RATE_PROP ""
 		setprop $GPU_RATE_MARK ""
@@ -600,12 +805,12 @@ gpu-rate)
 	while :; do
 		want=$(getprop $GPU_RATE_PROP)
 		if [ -z "$want" ]; then
-			gpu_say "$GPU_RATE_PROP cleared: the clock stays at $gpu_mhz MHz until the next boot"
+			gpu_unset
 			exit 0
 		fi
 		if ! gpu_is_rate "$want"; then
 			setprop $GPU_RATE_PROP ""
-			gpu_say "$GPU_RATE_PROP is not a rate in MHz: cleared, nothing written"
+			gpu_say "$GPU_RATE_PROP is not one of $GPU_RATES: cleared, nothing written"
 			exit 0
 		fi
 		if [ "$gpu_mhz" = "$want" ]; then
@@ -641,7 +846,7 @@ gpu-rate)
 		gpu_read
 		if [ "$(gpu_snap)" != "$snap" ]; then
 			back=failed
-			if gpu_is_rate "$before"; then
+			if gpu_is_row "$before"; then
 				echo "rate $before" > /proc/q20_gpu 2>/dev/null && back=written
 			fi
 			setprop $GPU_RATE_PROP ""
@@ -665,7 +870,7 @@ gpu-rate)
 	done
 	;;
 *)
-	echo "usage: q20-boot.sh stayon|stayon-off|suw-skip|wdt-guard|data-prep|data-fstab|data-check|acm-guard|wifi-mac|firmware-import|gsf-id|gpu-rate" >&2
+	echo "usage: q20-boot.sh stayon|stayon-off|suw-skip|wdt-guard|data-prep|data-fstab|data-check|acm-guard|wifi-mac|firmware-import|gsf-id|cpu-rate|gpu-rate" >&2
 	exit 64
 	;;
 esac

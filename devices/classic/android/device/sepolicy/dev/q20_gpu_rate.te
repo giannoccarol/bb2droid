@@ -21,10 +21,13 @@ type q20_proc_gpu, fs_type, proc_type;
 # it before and after a try. Only this file gets the type; the snapshot itself ("dump") stays sysfs.
 type q20_sysfs_gpu_snapshot, sysfs_type, fs_type;
 
-# persist.vendor.q20.gpu_mhz (the rate asked for) and persist.vendor.q20.gpu_mhz_trying (the try
-# that has not finished). Set by the helper and by root in the serial shell (su); no other domain
-# reads or sets them, apart from vendor_init for the trigger.
+# persist.vendor.q20.gpu_mhz_trying, the try that has not finished. Set by the helper (and by root
+# in the serial shell, su); the tuner app reads it to say that a try is running (q20_tuner_app.te).
 vendor_internal_prop(q20_gpu_rate_prop)
+# persist.vendor.q20.gpu_mhz, the rate asked for. A type of its own, because one more domain sets
+# it: the tuner app (q20_tuner_app.te). The helper clears it when a try fails; vendor_init reads
+# it for the trigger. The helper refuses every value but its six rates.
+vendor_internal_prop(q20_tuner_gpu_prop)
 
 type q20_gpu_rate, domain;
 # init starts "/system/bin/sh /vendor/bin/q20-boot.sh gpu-rate" with seclabel u:r:q20_gpu_rate:s0.
@@ -38,9 +41,10 @@ allow q20_gpu_rate kmsg_device:chr_file w_file_perms;
 # the rate switch: the "switch:" line read, "rate <MHz>" written
 allow q20_gpu_rate q20_proc_gpu:file rw_file_perms;
 allow q20_gpu_rate q20_sysfs_gpu_snapshot:file r_file_perms;
-# the request and the mark
+# the mark and the request
 set_prop(q20_gpu_rate, q20_gpu_rate_prop)
+set_prop(q20_gpu_rate, q20_tuner_gpu_prop)
 
 # "on property:persist.vendor.q20.gpu_mhz=*" in init.classic.rc: init asks whether vendor_init may
 # read a property before it accepts a trigger on it in an rc file of the vendor image.
-get_prop(vendor_init, q20_gpu_rate_prop)
+get_prop(vendor_init, q20_tuner_gpu_prop)

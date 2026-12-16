@@ -37,6 +37,7 @@ Every image is built as one of two flavours. The definition is
 | Logcat copied into the kernel log, GL test at boot | never | when the command line asks |
 | debugfs | not mounted | mounted |
 | GPU clock rate from `persist.vendor.q20.gpu_mhz` | never applied | written to the test kernel's rate switch after boot and dropped when the phone does not run 120 seconds at it (`q20-boot.sh gpu-rate`; "GPU clock rate kept across boots" in [`kernel/msm8960/README.md`](../kernel/msm8960/README.md)) |
+| Clock tuner app (`/vendor/app/Q20Tuner`, "Q20 Tuner") and the CPU clock from `persist.vendor.q20.cpu_mhz` | not in the image | the app sets the GPU and CPU requests without root; `q20-boot.sh gpu-rate` and `cpu-rate` apply them through the test kernel's switches ([`docs/security.md`](../docs/security.md), "The clock tuner app and its helpers") |
 | Lock screen | stock (shown) | off by default (`overlay-dev/`) |
 | Setup wizard, screen timeout | stock (wizard shown, timeout left alone) | wizard skipped, screen kept on while powered; `androidboot.q20.suw` and `.stayon` change both |
 | Hardware test app (`/vendor/app/Q20HwTest`, built from `tools/hwtest-app`) | included | included |

@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright The bb2droid Authors -->
+<resources>
+    <string name="app_name">Q20 Tuner</string>
+
+    <string name="gpu_heading">GPU clock</string>
+    <string name="gpu_button">Change the GPU rate (G)</string>
+    <string name="gpu_unsupported">Not supported by this kernel: no rate switch in /proc/q20_gpu. Only the test kernel of the dev flavour has it.</string>
+    <string name="gpu_boot_only">The boot asked for %1$d MHz.</string>
+
+    <string name="cpu_heading">CPU clock</string>
+    <string name="cpu_button">Change the CPU clock (C)</string>
+    <string name="cpu_online">Cores online: %1$s</string>
+    <string name="cpu_unsupported">Clock: not supported by this kernel. The switch needs the test kernel and q20_cpufreq=on.</string>
+    <string name="cpu_locked">The kernel takes no switch until the next boot.</string>
+    <string name="cpu_no_governor">No cpufreq driver in this kernel: there is no governor and no minimum or maximum frequency to set. Both cores change together.</string>
+    <string name="cpu_governor">Governor: %1$s, %2$s to %3$s MHz (read only)</string>
+    <string name="cpu_frequencies">Frequencies (kHz): %1$s</string>
+
+    <string name="now_mhz">Now: %1$d MHz</string>
+    <string name="now_unknown">Now: not known</string>
+    <string name="asked_mhz">Asked for: %1$s MHz, also after a restart</string>
+    <string name="asked_boot_mhz">Asked for: nothing (the rate of the boot, %1$d MHz)</string>
+    <string name="asked_boot">Asked for: nothing (the rate of the boot)</string>
+    <string name="trying">Trying %1$s MHz: kept once the phone has run 120 s at it. A restart before that drops it.</string>
+    <string name="dropped">%1$s MHz was dropped (kernel log: %2$s).</string>
+    <string name="bus_enough">Bus: %1$d MHz, the stock table asks %2$d MHz</string>
+    <string name="bus_below">Bus: %1$d MHz, below the %2$d MHz the stock table asks at this rate</string>
+    <string name="soc_temperature">SoC: %1$d °C (hottest of %2$d sensors)</string>
+    <string name="soc_temperature_unknown">SoC temperature: not readable</string>
+
+    <string name="choice_boot_mhz">Rate of the boot (%1$d MHz)</string>
+    <string name="choice_boot">Rate of the boot</string>
+    <string name="choice_mhz">%1$d MHz</string>
+    <string name="choice_mhz_hint">%1$d MHz: %2$s</string>
+    <string name="set_failed">The setting could not be saved</string>
+
+    <!-- One per rate of Status.GPU_RATES, in that order. The frame times are the median frame of the notification
+         shade, measured on one phone on 2026-12-16. -->
+    <string-array name="gpu_hints">
+        <item>shade frame 44 ms</item>
+        <item></item>
+        <item></item>
+        <item>BB10\'s own top rate; shade frame 29 ms</item>
+        <item>above what BB10 used; shade frame 26 ms</item>
+        <item>limited by the bus; shade frame 32 ms</item>
+    </string-array>
+    <!-- One per clock of Status.CPU_RATES, in that order. -->
+    <string-array name="cpu_hints">
+        <item>PLL8</item>
+        <item>half of the 1512 MHz</item>
+        <item>what BB10 ran at</item>
+    </string-array>
+
+    <string name="note">A choice is applied at once and again at every boot. Frame times: median frame of the notification shade on one phone. A slower CPU clock saves little: only the clock changes, the voltage stays. Heat and battery are not watched here.</string>
+</resources>

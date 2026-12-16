@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright The bb2droid Authors -->
+<resources>
+    <string name="app_name">Q20 튜너</string>
+
+    <string name="gpu_heading">GPU 클럭</string>
+    <string name="gpu_button">GPU 클럭 바꾸기 (G)</string>
+    <string name="gpu_unsupported">이 커널에서는 지원하지 않습니다. /proc/q20_gpu에 클럭 전환 기능이 없습니다. dev 빌드의 테스트 커널에만 있습니다.</string>
+    <string name="gpu_boot_only">부팅 때 요청한 클럭: %1$d MHz</string>
+
+    <string name="cpu_heading">CPU 클럭</string>
+    <string name="cpu_button">CPU 클럭 바꾸기 (C)</string>
+    <string name="cpu_online">켜진 코어: %1$s</string>
+    <string name="cpu_unsupported">클럭: 이 커널에서는 지원하지 않습니다. 테스트 커널과 q20_cpufreq=on이 필요합니다.</string>
+    <string name="cpu_locked">다음 부팅까지 커널이 클럭 전환을 받지 않습니다.</string>
+    <string name="cpu_no_governor">이 커널에는 cpufreq 드라이버가 없습니다. 거버너도, 설정할 최소·최대 주파수도 없습니다. 두 코어가 함께 바뀝니다.</string>
+    <string name="cpu_governor">거버너: %1$s, %2$s~%3$s MHz (읽기 전용)</string>
+    <string name="cpu_frequencies">주파수 (kHz): %1$s</string>
+
+    <string name="now_mhz">현재: %1$d MHz</string>
+    <string name="now_unknown">현재: 알 수 없음</string>
+    <string name="asked_mhz">요청: %1$s MHz, 재시작 뒤에도 유지</string>
+    <string name="asked_boot_mhz">요청: 없음 (부팅 클럭 %1$d MHz)</string>
+    <string name="asked_boot">요청: 없음 (부팅 클럭)</string>
+    <string name="trying">%1$s MHz 시험 중: 120초 동안 문제없이 돌면 유지합니다. 그 전에 재시작하면 요청을 지웁니다.</string>
+    <string name="dropped">%1$s MHz 요청이 지워졌습니다 (커널 로그: %2$s).</string>
+    <string name="bus_enough">버스: %1$d MHz, 순정 표의 요구는 %2$d MHz</string>
+    <string name="bus_below">버스: %1$d MHz, 이 클럭에서 순정 표가 요구하는 %2$d MHz보다 낮음</string>
+    <string name="soc_temperature">SoC: %1$d °C (센서 %2$d개 중 최고)</string>
+    <string name="soc_temperature_unknown">SoC 온도: 읽을 수 없음</string>
+
+    <string name="choice_boot_mhz">부팅 클럭 (%1$d MHz)</string>
+    <string name="choice_boot">부팅 클럭</string>
+    <string name="choice_mhz">%1$d MHz</string>
+    <string name="choice_mhz_hint">%1$d MHz: %2$s</string>
+    <string name="set_failed">설정을 저장하지 못했습니다</string>
+
+    <string-array name="gpu_hints">
+        <item>알림 창 프레임 44 ms</item>
+        <item></item>
+        <item></item>
+        <item>BB10의 최고 클럭, 알림 창 프레임 29 ms</item>
+        <item>BB10이 쓰던 것보다 높음, 알림 창 프레임 26 ms</item>
+        <item>버스가 한계, 알림 창 프레임 32 ms</item>
+    </string-array>
+    <string-array name="cpu_hints">
+        <item>PLL8</item>
+        <item>1512 MHz의 절반</item>
+        <item>BB10이 쓰던 클럭</item>
+    </string-array>
+
+    <string name="note">고른 값은 바로 적용되고 부팅할 때마다 다시 적용됩니다. 프레임 시간은 폰 한 대에서 잰 알림 창 프레임의 중앙값입니다. CPU 클럭을 낮춰도 절약은 작습니다. 클럭만 바뀌고 전압은 그대로입니다. 발열과 배터리는 여기서 감시하지 않습니다.</string>
+</resources>

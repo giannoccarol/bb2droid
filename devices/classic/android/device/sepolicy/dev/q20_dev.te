@@ -10,7 +10,8 @@
 #   q20-acm-guard          keeps that port's gadget configuration
 #   q20-logkmsg            copies logcat into the kernel log (androidboot.q20.logkmsg=1)
 #   q20-gltest             the GL test at boot (androidboot.q20.gltest=1)
-# The GPU clock rate helper (q20-gpu-rate) is the exception: its own domain, in q20_gpu_rate.te.
+# The GPU and CPU clock helpers (q20-gpu-rate, q20-cpu-rate) are the exception: domains of their own, in
+# q20_gpu_rate.te and q20_cpu_rate.te. The tuner app that sets their requests has q20_tuner_app.te.
 # su exists only in userdebug and eng builds and is a permissive domain there: a process in it is not
 # restricted even when the phone enforces, and it can switch enforcement off (setenforce 0). That is what the
 # serial root shell is for, and why none of this is in a standard image.

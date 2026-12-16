@@ -310,6 +310,16 @@ idle loop keep their times. `cat` shows each core's mux state and clock, the che
 counts, the time at each clock and the last switches; a reboot puts the cores back on 1512 MHz.
 `echo cpu > /proc/q20_clk` measures the real core clocks independently.
 
+The `dev` flavour of the Android image keeps a clock across boots (not run on a phone yet):
+`persist.vendor.q20.cpu_mhz=<384|756|1512>`, set by root or by the app "Q20 Tuner", is written by
+`q20-boot.sh cpu-rate` (service `q20-cpu-rate`) once the boot has completed and when the property
+changes. The guard is the one of the GPU rate below: the mark
+`persist.vendor.q20.cpu_mhz_trying` before the write, cleared after 120 seconds; a helper that
+finds the mark at its start clears the request. An empty request writes 1512 MHz at once. The
+helper publishes the cores' clock (`vendor.q20.tuner.cpu_mhz`) and `ok`, `locked` or `none` for
+the switch (`vendor.q20.tuner.cpu_state`), because the file is for root only. This switch is all
+the kernel offers for the CPU: no governor, no minimum or maximum frequency.
+
 ### Slower polls while the screen is blanked (test configuration, not run on a phone yet)
 
 `CONFIG_Q20_SCREENOFF` (`arch/arm/mach-msm/board-q20-screenoff.c`, patch 0103) lengthens the
@@ -640,6 +650,11 @@ screen and at `/proc/q20_batt` before leaving a rate set; `tools/perf`'s `gpu-ra
 both and sets the property itself with `PERF_GPU_KEEP=<MHz>`. `/data` in RAM
 (`androidboot.q20.data=ram`) keeps no property across a boot, so there the request lasts one
 boot and the guard has nothing to protect.
+
+The request is one of 192, 200, 228, 266, 320 and 400; the helper clears any other value without
+a write. An empty request puts the clock back on the rate of the boot at once (the `rate:` line
+names it), without a try. The `dev` image's app "Q20 Tuner"
+(`devices/classic/android/device/tunerapp`) shows the state and sets the property without root.
 
 **Looked at in kgsl and not changed** (candidates, each with the measurement that decides it):
 the idle timer of 80 ms after which kgsl puts the GPU to sleep (first-frame latency against idle

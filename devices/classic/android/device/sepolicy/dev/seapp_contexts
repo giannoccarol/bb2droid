@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20), dev flavour only: the tuner app's domain (q20_tuner_app.te). seinfo
+# "platform" is given to packages signed with the image's platform key (mac_permissions.xml), so
+# a package of this name from anywhere else does not match.
+user=_app seinfo=platform name=org.q20.tuner domain=q20_tuner_app type=app_data_file levelFrom=all

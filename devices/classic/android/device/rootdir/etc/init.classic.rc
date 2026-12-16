@@ -19,8 +19,9 @@ import /vendor/etc/init/hw/init.classic.usb.rc
 #             mounted; the USB root shell (init.classic.usb.rc), the logcat copy into the kernel log
 #             and the GL test never start, whatever the command line says
 #   dev       stay awake: 1; setup wizard: skip; debugfs mounted; the three above start when the
-#             command line asks for them; the GPU clock rate of persist.vendor.q20.gpu_mhz is
-#             applied after boot (q20-gpu-rate below)
+#             command line asks for them; the GPU clock rate of persist.vendor.q20.gpu_mhz and
+#             the CPU clock of persist.vendor.q20.cpu_mhz are applied after boot (q20-gpu-rate
+#             and q20-cpu-rate below)
 # An image without the property behaves like standard (no default is set, so nothing is changed
 # after boot, and none of the dev-only services starts).
 # The androidboot.q20.stayon and androidboot.q20.suw values of the command line win over the
@@ -586,8 +587,10 @@ on post-fs-data && property:vendor.q20.data=sd && property:vendor.q20.wdtguard=1
 # after that. Before the write it records the try in persist.vendor.q20.gpu_mhz_trying and clears
 # that only after 120 seconds at the rate; a helper that finds the record at its start (the phone
 # hung or restarted during the try) clears the request and writes nothing. On a kernel without the
-# switch it logs one line. Its domain q20_gpu_rate and the two properties' type exist only in the
+# switch it logs one line. Its domain q20_gpu_rate and the two properties' types exist only in the
 # dev flavour's policy (sepolicy/dev), so the service is started only there.
+# The request is one of 192, 200, 228, 266, 320 and 400; the tuner app (tunerapp/, "Q20 Tuner" in
+# the launcher) sets it without root. An empty request puts the clock back on the rate of the boot.
 service q20-gpu-rate /system/bin/sh /vendor/bin/q20-boot.sh gpu-rate
     disabled
     oneshot
@@ -599,10 +602,34 @@ service q20-gpu-rate /system/bin/sh /vendor/bin/q20-boot.sh gpu-rate
 on property:sys.boot_completed=1 && property:ro.vendor.q20.flavour=dev
     start q20-gpu-rate
 
-# A request set or changed while the phone runs. No effect while the helper is still in a try: it
-# reads the property itself every ten seconds.
+# A request set, changed or taken back while the phone runs: applied at once. No effect while the
+# helper is still in a try: it reads the property itself every ten seconds.
 on property:persist.vendor.q20.gpu_mhz=* && property:sys.boot_completed=1 && property:ro.vendor.q20.flavour=dev
     start q20-gpu-rate
+
+# The CPU cores' clock kept across boots, the same way (dev flavour only; needs the test kernel's
+# clock switch, "echo 384|756|1512 > /proc/q20_cpufreq", kernel patch 0102, and q20_cpufreq=on on
+# the command line). Every boot starts at 1512 MHz; persist.vendor.q20.cpu_mhz=<384|756|1512> asks
+# for another clock from then on, empty for 1512 MHz again. That is all this kernel can change: it
+# registers no cpufreq driver, so there is no governor and no minimum or maximum frequency.
+# "q20-boot.sh cpu-rate" also publishes what the cores run at (vendor.q20.tuner.cpu_mhz) and
+# whether the kernel has the switch (vendor.q20.tuner.cpu_state: ok, locked or none), because
+# /proc/q20_cpufreq is for root only and the tuner app shows both. A try is recorded in
+# persist.vendor.q20.cpu_mhz_trying for 120 seconds, as for the GPU. Domain q20_cpu_rate
+# (sepolicy/dev).
+service q20-cpu-rate /system/bin/sh /vendor/bin/q20-boot.sh cpu-rate
+    disabled
+    oneshot
+    user root
+    group root
+    seclabel u:r:q20_cpu_rate:s0
+
+# Always after boot, also without a request: the state is published and a record left by a try found.
+on property:sys.boot_completed=1 && property:ro.vendor.q20.flavour=dev
+    start q20-cpu-rate
+
+on property:persist.vendor.q20.cpu_mhz=* && property:sys.boot_completed=1 && property:ro.vendor.q20.flavour=dev
+    start q20-cpu-rate
 
 # ACM gadget watcher (only with usb=acm, dev flavour only). When the gadget configuration stops being acm or is
 # disabled, it is restored ("q20-boot.sh acm-guard", at most five times).

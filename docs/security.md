@@ -98,13 +98,14 @@ the release kernel is read from the source and checked by host tests only.
   (`sepolicy/dev/q20_gpu_rate.te`), for `q20-boot.sh gpu-rate`, which writes the GPU clock rate
   of `persist.vendor.q20.gpu_mhz` to the test kernel's `/proc/q20_gpu`. It has no `permissive`
   line. It may read and write that file (new type `q20_proc_gpu`), read the time of kgsl's last
-  snapshot (`q20_sysfs_gpu_snapshot`), set its two properties (`q20_gpu_rate_prop`, which only
-  it and `vendor_init` may read) and write to the kernel log. Written from the script, **not run
+  snapshot (`q20_sysfs_gpu_snapshot`), set its mark (`q20_gpu_rate_prop`) and the request
+  (`q20_tuner_gpu_prop`, which `vendor_init` reads for the trigger) and write to the kernel log. Written from the script, **not run
   on a phone**: a rule that is missing shows as a denial of `q20_gpu_rate`, and when the phone
   enforces the helper then does nothing and the clock keeps the boot's rate. A weakening that
   comes with it: `/proc/q20_gpu` also takes the names of the GPU bring-up steps, so the domain
-  could run those; the script writes `rate <MHz>` only. Setting the property takes root in the
-  serial shell.
+  could run those; the script writes `rate <MHz>` only. The request is set by root in the
+  serial shell or by the tuner app, which has a domain of its own, as has the CPU clock helper
+  ("The clock tuner app and its helpers" below).
 - `BoardConfig.mk` sets `SELINUX_IGNORE_NEVERALLOWS := true`, and so does the legacy qcom
   policy the build includes (`device/qcom/sepolicy-legacy`, in `userdebug` and `eng` builds).
   With the checks on, the policy has 1263 violations. 1258 are there without this device
@@ -244,6 +245,41 @@ watchdog. `tools/release/assemble.py` refuses that, the USB shell switch, `logkm
 - A resident root script that `system_server` obeys stays a weakening whatever its domain; the
   framework should handle the keys
   ([#36](https://github.com/meowingwhitey/bb2droid/issues/36)).
+
+### The clock tuner app and its helpers
+
+`dev` images only; a `standard` image has neither the app nor the helpers, their policy or the
+kernel switches. **Compiled into a `dev` image; not run on a phone.**
+
+- The app `Q20Tuner` (`devices/classic/android/device/tunerapp`, package `org.q20.tuner`,
+  `/vendor/app/Q20Tuner`) is an ordinary app: its own user id, no `sharedUserId`, no permission,
+  not privileged. It writes no device file and starts no program. It sets two properties,
+  `persist.vendor.q20.gpu_mhz` and `persist.vendor.q20.cpu_mhz`.
+- It is signed with the platform key for one reason: `sepolicy/dev/seapp_contexts` gives the
+  SELinux domain `q20_tuner_app` to the package of that name with that signature. The domain
+  has no `permissive` line. Beyond what every app may do it may set the two request properties
+  (`q20_tuner_gpu_prop`, `q20_tuner_cpu_prop`), read the helpers' marks and the published CPU
+  state (`q20_gpu_rate_prop`, `q20_cpu_rate_prop`), read `/proc/q20_gpu` (`q20_proc_gpu`) and
+  read the thermal zones (`sysfs_thermal`). No other app domain may set the two properties.
+- A change of either property starts a root helper, `q20-boot.sh gpu-rate` (domain
+  `q20_gpu_rate`) or `q20-boot.sh cpu-rate` (domain `q20_cpu_rate`, new, no `permissive` line:
+  `/proc/q20_cpufreq` read and written, its properties, the kernel log). Each helper takes a
+  value of its fixed list (192, 200, 228, 266, 320, 400; 384, 756, 1512) or the empty value and
+  clears anything else without a write; init already refuses a value that is not a number.
+- What this weakens, against a `dev` image without the app:
+  - A program that needs no root now decides the GPU and CPU clock: until now only root in the
+    serial shell could set the GPU request, and nothing set a CPU clock. The reach is the two
+    fixed lists. A rate the phone does not survive is dropped by the helpers' 120-second marks;
+    a rate that draws wrongly, heat and battery drain are not guarded.
+  - The app reads `/proc/q20_gpu` (clock registers, the PLL and bus state of the GPU; nothing of
+    the user) and the SoC and battery temperatures of `/sys/devices/virtual/thermal`, which no
+    app could read before. Those files change label from `sysfs` to `sysfs_thermal` in a `dev`
+    image; a `dev` and a `standard` image now differ in that label.
+  - The CPU helper publishes the cores' clock and the state of the kernel's switch in two
+    properties that only it sets and only the app reads.
+  - **With SELinux permissive** (the `dev` boot configuration starts the phone that way) none of
+    the domain limits holds: any process that may reach init's property socket can set the two
+    requests. The helpers' value checks still hold.
 
 Other init services in the device tree also run as root: the boot helper `q20-boot.sh` in
 several roles, each in a domain of its own (see "SELinux"), and, in the `su` domain, the USB

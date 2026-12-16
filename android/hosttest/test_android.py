@@ -19,8 +19,10 @@ Runs boot scripts of the device tree on the computer, under every POSIX shell fo
 bash): "q20-boot.sh firmware-import" against card images with a firmware area made here, "q20-boot.sh
 data-prep", "data-fstab" and "data-check" against small userdata partition images made here (an ext4
 superblock or a crypto footer of a few made-up fields; nothing is formatted, mounted or encrypted), and
-q20-bt-addr.sh, and "q20-boot.sh gpu-rate" against a made-up /proc/q20_gpu (a file that a stand-in for
-the kernel rewrites when the script writes a rate; sleep is a stand-in that returns at once). A copy of
+q20-bt-addr.sh, and "q20-boot.sh gpu-rate" and "cpu-rate" against a made-up /proc/q20_gpu and
+/proc/q20_cpufreq (files that a stand-in for the kernel rewrites when the script writes a rate; sleep is a
+stand-in that returns at once). Checks the tuner app (tunerapp/) as text: its lists of rates against the
+helpers' and the kernel's, its manifest, its strings in both languages and its policy. A copy of
 each script has its device paths pointed into a scratch folder; setprop,
 getprop and log are stand-ins. The files in the firmware area are made-up bytes with a pin list of
 their own; no BlackBerry file is used. Also runs install-device-tree.sh against a fake source tree.
@@ -520,7 +522,7 @@ class Implementation(unittest.TestCase):
     def test_dev_only_services(self):
         blocks = dict(rc_blocks(self.rc), **rc_blocks(self.usb_rc))
         starts = {'vendor.q20-acm-shell': 0, 'q20-acm-guard': 0, 'q20-logkmsg': 0, 'q20-gltest': 0,
-                  'q20-gpu-rate': 0}
+                  'q20-gpu-rate': 0, 'q20-cpu-rate': 0}
         for trigger, commands in blocks.items():
             if not trigger.startswith('on '):
                 continue
@@ -589,7 +591,8 @@ class Implementation(unittest.TestCase):
 
     def test_gpu_rate_helper_files(self):
         # The service, its two triggers, and the dev flavour's policy for it: the node labels are the paths
-        # the script uses, both properties have the helper's type, and the domain is not permissive.
+        # the script uses, the mark has the helper's type and the request the type the tuner app may set, and
+        # the domain is not permissive.
         blocks = rc_blocks(self.rc)
         self.assertEqual(blocks['service q20-gpu-rate /system/bin/sh /vendor/bin/q20-boot.sh gpu-rate'],
                          ['disabled', 'oneshot', 'user root', 'group root', 'seclabel u:r:q20_gpu_rate:s0'])
@@ -609,16 +612,21 @@ class Implementation(unittest.TestCase):
                     genfs['/%s%s' % ({'proc': 'proc', 'sysfs': 'sys'}[fields[1]], fields[2])] = fields[3]
         self.assertEqual(genfs, {
             '/proc/q20_gpu': 'u:object_r:q20_proc_gpu:s0',
-            '/sys/devices/platform/kgsl-3d0.0/kgsl/kgsl-3d0/snapshot/timestamp': 'u:object_r:q20_sysfs_gpu_snapshot:s0'})
+            '/sys/devices/platform/kgsl-3d0.0/kgsl/kgsl-3d0/snapshot/timestamp': 'u:object_r:q20_sysfs_gpu_snapshot:s0',
+            '/proc/q20_cpufreq': 'u:object_r:q20_proc_cpufreq:s0',
+            '/sys/devices/virtual/thermal': 'u:object_r:sysfs_thermal:s0'})
         action = script[script.index('\ngpu-rate)\n'):script.index('\n*)\n\techo "usage:')]
         helpers = script[script.index('# --- gpu-rate:'):script.index('\ncase "$1" in\n')]
         used = set(re.findall(r'/(?:proc|sys)/[\w./-]+', re.sub(r'(?m)^\s*#.*$', '', helpers + action)))
-        self.assertEqual(used, set(genfs))
+        self.assertEqual(used, {'/proc/q20_gpu', '/sys/devices/platform/kgsl-3d0.0/kgsl/kgsl-3d0/snapshot/timestamp'})
         self.assertIn('echo "rate $want" > /proc/q20_gpu 2>/dev/null', action)
-        with open(os.path.join(dev, 'property_contexts'), encoding='utf-8') as source:
-            contexts = [line.split() for line in source if line.strip() and not line.startswith('#')]
-        self.assertEqual(contexts, [[name, 'u:object_r:q20_gpu_rate_prop:s0', 'exact', 'uint']
-                                    for name in ('persist.vendor.q20.gpu_mhz', 'persist.vendor.q20.gpu_mhz_trying')])
+        # every write: the rate asked for (one of the list), the rate from before a try, the rate of the boot
+        self.assertEqual(sorted(set(re.findall(r'echo "?([^>|"]*)"? > /proc/q20_gpu', helpers + action))),
+                         ['rate $before', 'rate $gpu_boot', 'rate $want'])
+        self.assertIn('\nGPU_RATES="192 200 228 266 320 400"\n', helpers)
+        self.assertEqual(self.property_contexts()[:2], [
+            ['persist.vendor.q20.gpu_mhz', 'u:object_r:q20_tuner_gpu_prop:s0', 'exact', 'uint'],
+            ['persist.vendor.q20.gpu_mhz_trying', 'u:object_r:q20_gpu_rate_prop:s0', 'exact', 'uint']])
         self.assertIn('GPU_RATE_PROP=persist.vendor.q20.gpu_mhz\nGPU_RATE_MARK=persist.vendor.q20.gpu_mhz_trying\n',
                       helpers)
         with open(os.path.join(dev, 'q20_gpu_rate.te'), encoding='utf-8') as source:
@@ -627,6 +635,7 @@ class Implementation(unittest.TestCase):
             'type q20_proc_gpu, fs_type, proc_type;',
             'type q20_sysfs_gpu_snapshot, sysfs_type, fs_type;',
             'vendor_internal_prop(q20_gpu_rate_prop)',
+            'vendor_internal_prop(q20_tuner_gpu_prop)',
             'type q20_gpu_rate, domain;',
             'domain_trans(init, shell_exec, q20_gpu_rate)',
             'allow q20_gpu_rate vendor_file:file r_file_perms;',
@@ -636,16 +645,182 @@ class Implementation(unittest.TestCase):
             'allow q20_gpu_rate q20_proc_gpu:file rw_file_perms;',
             'allow q20_gpu_rate q20_sysfs_gpu_snapshot:file r_file_perms;',
             'set_prop(q20_gpu_rate, q20_gpu_rate_prop)',
-            'get_prop(vendor_init, q20_gpu_rate_prop)'])
+            'set_prop(q20_gpu_rate, q20_tuner_gpu_prop)',
+            'get_prop(vendor_init, q20_tuner_gpu_prop)'])
         # The standard flavour's policy has none of it: the directory is added for the dev flavour alone.
         with open(os.path.join(DEVICE, 'BoardConfig.mk'), encoding='utf-8') as source:
             self.assertIn('ifeq ($(BB2DROID_FLAVOUR),dev)\nBOARD_VENDOR_SEPOLICY_DIRS += $(DEVICE_PATH)/sepolicy/dev\nendif\n',
                           source.read())
         for name in os.listdir(os.path.join(DEVICE, 'sepolicy', 'vendor')):
             with open(os.path.join(DEVICE, 'sepolicy', 'vendor', name), encoding='utf-8') as source:
-                self.assertNotIn('q20_gpu_rate', source.read(), name)
+                text = source.read()
+            for word in ('q20_gpu_rate', 'q20_cpu_rate', 'q20_tuner'):
+                self.assertNotIn(word, text, name)
         for name, entry in flavour.load()['flavours'].items():
             self.assertEqual(entry['on_the_phone']['gpu_clock_rate_property'].startswith('never'), name != 'dev', name)
+            self.assertEqual(entry['on_the_phone']['clock_tuner_app'].startswith('not in the image'), name != 'dev', name)
+
+    def property_contexts(self):
+        with open(os.path.join(DEVICE, 'sepolicy', 'dev', 'property_contexts'), encoding='utf-8') as source:
+            return [line.split() for line in source if line.strip() and not line.startswith('#')]
+
+    def policy_rules(self, name):
+        with open(os.path.join(DEVICE, 'sepolicy', 'dev', name), encoding='utf-8') as source:
+            return [line.strip() for line in source if line.strip() and not line.startswith('#')]
+
+    def test_cpu_rate_helper_files(self):
+        # The CPU clock helper: service, triggers, the one node it touches, its properties and its domain.
+        blocks = rc_blocks(self.rc)
+        self.assertEqual(blocks['service q20-cpu-rate /system/bin/sh /vendor/bin/q20-boot.sh cpu-rate'],
+                         ['disabled', 'oneshot', 'user root', 'group root', 'seclabel u:r:q20_cpu_rate:s0'])
+        triggers = sorted(trigger for trigger, commands in blocks.items() if 'start q20-cpu-rate' in commands)
+        self.assertEqual(triggers, [
+            'on property:persist.vendor.q20.cpu_mhz=* && property:sys.boot_completed=1 && '
+            'property:ro.vendor.q20.flavour=dev',
+            'on property:sys.boot_completed=1 && property:ro.vendor.q20.flavour=dev'])
+        with open(BOOT_SH, encoding='utf-8') as source:
+            script = source.read()
+        action = script[script.index('\ncpu-rate)\n'):script.index('\ngpu-rate)\n')]
+        helpers = script[script.index('# --- cpu-rate:'):script.index('# --- gpu-rate:')]
+        used = set(re.findall(r'/(?:proc|sys)/[\w./-]+', re.sub(r'(?m)^\s*#.*$', '', helpers + action)))
+        self.assertEqual(used, {'/proc/q20_cpufreq'})
+        # every write is a clock of the list or the clock of the boot
+        self.assertEqual(sorted(set(re.findall(r'echo "?([^>|"]*)"? > /proc/q20_cpufreq', action))),
+                         ['$CPU_RATE_BOOT', '$want'])
+        self.assertIn('\nCPU_RATES="384 756 1512"\nCPU_RATE_BOOT=1512\n', helpers)
+        self.assertIn('CPU_RATE_PROP=persist.vendor.q20.cpu_mhz\nCPU_RATE_MARK=persist.vendor.q20.cpu_mhz_trying\n'
+                      'CPU_RATE_NOW=vendor.q20.tuner.cpu_mhz\nCPU_RATE_STATE=vendor.q20.tuner.cpu_state\n', helpers)
+        # the clocks are the kernel's (patch 0102), and its file is for root only: hence the published state
+        patch = [name for name in os.listdir(os.path.join(ROOT, 'kernel', 'msm8960', 'patches'))
+                 if name.startswith('0102-')]
+        with open(os.path.join(ROOT, 'kernel', 'msm8960', 'patches', patch[0]), encoding='utf-8') as source:
+            kernel = source.read()
+        self.assertIn('switches allowed (echo 384|756|1512)', kernel)
+        self.assertIn('proc_create("q20_cpufreq", S_IRUSR | S_IWUSR, NULL', kernel)
+        self.assertEqual(self.property_contexts()[2:], [
+            ['persist.vendor.q20.cpu_mhz', 'u:object_r:q20_tuner_cpu_prop:s0', 'exact', 'uint'],
+            ['persist.vendor.q20.cpu_mhz_trying', 'u:object_r:q20_cpu_rate_prop:s0', 'exact', 'uint'],
+            ['vendor.q20.tuner.cpu_mhz', 'u:object_r:q20_cpu_rate_prop:s0', 'exact', 'uint'],
+            ['vendor.q20.tuner.cpu_state', 'u:object_r:q20_cpu_rate_prop:s0', 'exact', 'enum', 'ok', 'locked', 'none']])
+        self.assertEqual(self.policy_rules('q20_cpu_rate.te'), [
+            'type q20_proc_cpufreq, fs_type, proc_type;',
+            'vendor_internal_prop(q20_cpu_rate_prop)',
+            'vendor_internal_prop(q20_tuner_cpu_prop)',
+            'type q20_cpu_rate, domain;',
+            'domain_trans(init, shell_exec, q20_cpu_rate)',
+            'allow q20_cpu_rate vendor_file:file r_file_perms;',
+            'allow q20_cpu_rate shell_exec:file rx_file_perms;',
+            'allow q20_cpu_rate toolbox_exec:file rx_file_perms;',
+            'allow q20_cpu_rate kmsg_device:chr_file w_file_perms;',
+            'allow q20_cpu_rate q20_proc_cpufreq:file rw_file_perms;',
+            'set_prop(q20_cpu_rate, q20_cpu_rate_prop)',
+            'set_prop(q20_cpu_rate, q20_tuner_cpu_prop)',
+            'get_prop(vendor_init, q20_tuner_cpu_prop)'])
+
+    def test_tuner_app(self):
+        app = os.path.join(DEVICE, 'tunerapp')
+
+        def text(*parts):
+            with open(os.path.join(app, *parts), encoding='utf-8') as source:
+                return source.read()
+
+        # Its lists are the helpers' lists and its properties the helpers' properties.
+        status = text('src', 'org', 'q20', 'tuner', 'Status.java')
+        with open(BOOT_SH, encoding='utf-8') as source:
+            script = source.read()
+
+        def java_list(name):
+            return re.search(r'static final int\[\] %s = \{([\d, ]+)\};' % name, status).group(1).replace(',', '')
+
+        def shell(name):
+            return re.search(r'^%s="?([^"\n]*)"?$' % name, script, re.M).group(1)
+
+        self.assertEqual(java_list('GPU_RATES'), shell('GPU_RATES'))
+        self.assertEqual(java_list('CPU_RATES'), shell('CPU_RATES'))
+        self.assertIn('static final int CPU_BOOT = %s;' % shell('CPU_RATE_BOOT'), status)
+        strings = dict(re.findall(r'static final String (\w+) = "([^"]*)";', status))
+        self.assertEqual({strings[name] for name in ('GPU_PROP', 'GPU_MARK', 'CPU_PROP', 'CPU_MARK', 'CPU_NOW', 'CPU_STATE')},
+                         {shell(name) for name in ('GPU_RATE_PROP', 'GPU_RATE_MARK', 'CPU_RATE_PROP', 'CPU_RATE_MARK',
+                                                   'CPU_RATE_NOW', 'CPU_RATE_STATE')})
+        # The GPU rates are rows of the kernel's table (patch 0146 names them in its refusal).
+        patch = [name for name in os.listdir(os.path.join(ROOT, 'kernel', 'msm8960', 'patches'))
+                 if name.startswith('0146-')]
+        with open(os.path.join(ROOT, 'kernel', 'msm8960', 'patches', patch[0]), encoding='utf-8') as source:
+            rows = re.search(r'is not a row: ([\d, or]+)\\n', source.read()).group(1)
+        self.assertEqual(re.findall(r'\d+', rows), ['128'] + shell('GPU_RATES').split())
+        # What it reads, all of it: the GPU file, the thermal zones, the CPU files of every kernel. It writes no
+        # file, starts no program and uses no network; the only thing it sets is one of the two requests.
+        sources = ''.join(text('src', 'org', 'q20', 'tuner', name)
+                          for name in sorted(os.listdir(os.path.join(app, 'src', 'org', 'q20', 'tuner'))))
+        code = re.sub(r'(?s)/\*.*?\*/|//[^\n]*', '', sources)
+        self.assertEqual(sorted(set(re.findall(r'"(/[\w./-]*)"', code))),
+                         ['/proc/q20_gpu', '/sys/devices/system/cpu/', '/sys/devices/virtual/thermal/thermal_zone',
+                          '/temp', '/type'])
+        for word in ('FileWriter', 'OutputStream', 'RandomAccessFile', 'Runtime', 'ProcessBuilder', 'java.net',
+                     'Socket', 'telephony', 'android.util.Log', 'System.out', 'SharedPreferences'):
+            self.assertNotIn(word, code, word)
+        self.assertEqual(re.findall(r'Props\.set\(([^)]*)\)', code), ['prop, value'])
+        self.assertEqual(sorted(set(re.findall(r'\bask\((Status\.\w+|prop), ', code))), ['prop'])
+        self.assertEqual(sorted(set(re.findall(r'Status\.(\w+_PROP)\b', code))), ['CPU_PROP', 'GPU_PROP'])
+        # An ordinary app: no shared UID, no permission, not privileged; the platform key only selects the domain.
+        manifest = text('AndroidManifest.xml')
+        self.assertIn('package="org.q20.tuner"', manifest)
+        for word in ('sharedUserId', 'uses-permission', 'android:persistent', '<service', '<receiver', '<provider'):
+            self.assertNotIn(word, re.sub(r'(?s)<!--.*?-->', '', manifest), word)
+        module = re.sub(r'(?m)^//.*$', '', text('Android.bp'))
+        self.assertIn('name: "Q20Tuner"', module)
+        self.assertIn('certificate: "platform"', module)
+        self.assertIn('vendor: true', module)
+        self.assertIn('sdk_version: "current"', module)
+        for word in ('privileged', 'static_libs', 'libs:', 'platform_apis'):
+            self.assertNotIn(word, module, word)
+        # In the dev image only.
+        with open(os.path.join(DEVICE, 'device.mk'), encoding='utf-8') as source:
+            makefile = source.read()
+        self.assertEqual(makefile.count('Q20Tuner\n'), 1)
+        self.assertIn('ifeq ($(BB2DROID_FLAVOUR),dev)\nPRODUCT_PACKAGES += \\\n    Q20Tuner\nendif\n', makefile)
+        # Its domain: the package with the platform signature, and exactly these rules.
+        with open(os.path.join(DEVICE, 'sepolicy', 'dev', 'seapp_contexts'), encoding='utf-8') as source:
+            contexts = [line.strip() for line in source if line.strip() and not line.startswith('#')]
+        self.assertEqual(contexts, ['user=_app seinfo=platform name=org.q20.tuner domain=q20_tuner_app '
+                                    'type=app_data_file levelFrom=all'])
+        self.assertEqual(self.policy_rules('q20_tuner_app.te'), [
+            'type q20_tuner_app, domain;',
+            'app_domain(q20_tuner_app)',
+            'allow q20_tuner_app app_api_service:service_manager find;',
+            'set_prop(q20_tuner_app, q20_tuner_gpu_prop)',
+            'set_prop(q20_tuner_app, q20_tuner_cpu_prop)',
+            'get_prop(q20_tuner_app, q20_gpu_rate_prop)',
+            'get_prop(q20_tuner_app, q20_cpu_rate_prop)',
+            'allow q20_tuner_app q20_proc_gpu:file r_file_perms;',
+            'allow q20_tuner_app sysfs_thermal:dir search;',
+            'allow q20_tuner_app sysfs_thermal:file r_file_perms;'])
+        # No other domain of the dev policy may set a request, apart from the helper that clears it.
+        setters = []
+        for name in sorted(os.listdir(os.path.join(DEVICE, 'sepolicy', 'dev'))):
+            if name.endswith('.te'):
+                setters += re.findall(r'set_prop\((\w+), q20_tuner_(?:gpu|cpu)_prop\)', '\n'.join(self.policy_rules(name)))
+        self.assertEqual(sorted(setters), ['q20_cpu_rate', 'q20_gpu_rate', 'q20_tuner_app', 'q20_tuner_app'])
+        # Both languages have every string, with the same arguments, and one hint per rate.
+        def resources(folder):
+            xml = re.sub(r'(?s)<!--.*?-->', '', text('res', folder, 'strings.xml'))
+            plain = dict(re.findall(r'<string name="(\w+)">(.*?)</string>', xml))
+            arrays = {name: re.findall(r'<item>(.*?)</item>', body)
+                      for name, body in re.findall(r'(?s)<string-array name="(\w+)">(.*?)</string-array>', xml)}
+            return plain, arrays
+        english, english_arrays = resources('values')
+        korean, korean_arrays = resources('values-ko')
+        self.assertEqual(sorted(english), sorted(korean))
+        for name in english:
+            self.assertEqual(sorted(re.findall(r'%\d\$[ds]', english[name])),
+                             sorted(re.findall(r'%\d\$[ds]', korean[name])), name)
+            self.assertTrue(re.search(r'[\uac00-\ud7a3]', korean[name]) or name in ('choice_mhz', 'choice_mhz_hint'), name)
+        self.assertEqual(sorted(set(re.findall(r'(?<!android\.)R\.(?:string|array)\.(\w+)', code)) | {'app_name'}),
+                         sorted(list(english) + list(english_arrays)))
+        self.assertIn('android:label="@string/app_name"', manifest)
+        for arrays in (english_arrays, korean_arrays):
+            self.assertEqual({name: len(items) for name, items in arrays.items()},
+                             {'gpu_hints': len(shell('GPU_RATES').split()), 'cpu_hints': len(shell('CPU_RATES').split())})
 
     def test_notification_led_nodes(self):
         # What lights.msm8960 (hardware/qcom-caf/msm8960/display/liblight/lights.c) opens for the RGB LED,
@@ -1419,9 +1594,6 @@ class GpuRate(unittest.TestCase):
             self.assertEqual((props, mhz), ({self.WANT: '', self.MARK: ''}, 192))
             self.assertEqual(len(kmsg), 1, kmsg)
             self.assertIn('the kernel did not take 266 MHz (write status 1, last_rc=-1, the clock runs at 192 MHz)', kmsg[0])
-            # a number that is no row
-            journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '250'})
-            self.assertEqual((props, mhz), ({self.WANT: '', self.MARK: ''}, 192))
             # a write that succeeds and changes nothing
             write(os.path.join(root, 'kernel'), 'deaf\n')
             journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '200'})
@@ -1431,13 +1603,50 @@ class GpuRate(unittest.TestCase):
 
     def test_values_that_are_no_rate(self):
         for shell, root in self.every_shell():
-            for value in ('fast', '266MHz', '0266', '12345', '-1', '2 66', '0'):
+            # also numbers that are no row of the kernel's table, and 128, a row no request may name
+            for value in ('fast', '266MHz', '0266', '12345', '-1', '2 66', '0', '250', '128', '999', '192 200'):
                 journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: value})
                 self.assertEqual(journal, ['set %s=' % self.WANT], value)
                 self.assertEqual((props, mhz), ({self.WANT: ''}, 192), value)
                 # the value itself is not put into the log
-                self.assertEqual(kmsg, ['q20-gpu-rate: persist.vendor.q20.gpu_mhz is not a rate in MHz: cleared, '
-                                        'nothing written'], value)
+                self.assertEqual(kmsg, ['q20-gpu-rate: persist.vendor.q20.gpu_mhz is not one of 192 200 228 266 320 '
+                                        '400: cleared, nothing written'], value)
+
+    def test_every_rate_of_the_list(self):
+        shell, root = self.every_shell()[0]
+        for rate in (192, 200, 228, 266, 320, 400):
+            self.clock(root, 192 if rate != 192 else 266)
+            journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: str(rate)})
+            self.assertEqual((journal[:2], mhz), (['set %s=%d' % (self.MARK, rate), 'write rate %d' % rate], rate))
+
+    def test_a_request_taken_back(self):
+        # "Rate of the boot" in the tuner app: the property is emptied, and the clock goes back at once.
+        for shell, root in self.every_shell():
+            journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '266'})
+            self.assertEqual(mhz, 266)
+            journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '', self.MARK: ''})
+            self.assertEqual((journal, props, mhz), (['write rate 192'], {self.WANT: '', self.MARK: ''}, 192))
+            self.assertEqual(kmsg, ['q20-gpu-rate: no request in persist.vendor.q20.gpu_mhz: back from 266 MHz to the '
+                                    'rate of the boot, 192 MHz'])
+            # the clock is there already: quiet
+            self.assertEqual(self.boot(root, shell, props), ([], props, [], 192))
+            # a kernel that does not take the write
+            self.boot(root, shell, {self.WANT: '266'})
+            write(os.path.join(root, 'kernel'), 'deaf\n')
+            journal, props, kmsg, mhz = self.boot(root, shell, {})
+            self.assertEqual((journal, mhz, len(kmsg)), (['write rate 192'], 266, 1))
+            self.assertIn('the kernel did not take the rate of the boot', kmsg[0])
+            self.assertIn('the clock runs at 266 MHz until the next boot', kmsg[0])
+            os.remove(os.path.join(root, 'kernel'))
+            # the boot's own rate was refused by the kernel: it is not known, nothing is written
+            text = self.text(root, 'q20_gpu').replace('(as asked)', '(the rate asked for REFUSED)')
+            write(os.path.join(root, 'q20_gpu'), text)
+            self.assertEqual(self.boot(root, shell, {}), ([], {}, [], 266))
+            # a boot at 128 MHz (no q20_gpu_mhz= on the command line)
+            write(os.path.join(root, 'q20_gpu'), text.replace('(the rate asked for REFUSED)', '(as asked)')
+                  .replace('q20_gpu_mhz=192,', 'q20_gpu_mhz=128,'))
+            journal, props, kmsg, mhz = self.boot(root, shell, {})
+            self.assertEqual((journal, mhz), (['write rate 128'], 128))
 
     def test_the_mark_cannot_be_kept(self):
         # without the mark there is no guard, so nothing is written
@@ -1466,13 +1675,14 @@ class GpuRate(unittest.TestCase):
                              + ['set %s=' % self.MARK, 'set %s=228' % self.MARK, 'write rate 228'] + ['sleep 10'] * 12
                              + ['set %s=' % self.MARK])
             self.assertEqual((props, mhz), ({self.WANT: '228', self.MARK: ''}, 228))
-            # taken back during the hold time: the clock stays where it is, nothing more is written
+            # taken back during the hold time: the try ends and the clock goes back to the rate of the boot
             self.clock(root, 192)
             write(os.path.join(root, 'on_sleep'), '[ "$n" != 1 ] || echo "%s=" >> %s/props\n' % (self.WANT, root))
             journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '266'})
-            self.assertEqual(journal, ['set %s=266' % self.MARK, 'write rate 266', 'sleep 10', 'set %s=' % self.MARK])
-            self.assertEqual((props, mhz), ({self.WANT: '', self.MARK: ''}, 266))
-            self.assertIn('the clock stays at 266 MHz until the next boot', kmsg[-1])
+            self.assertEqual(journal, ['set %s=266' % self.MARK, 'write rate 266', 'sleep 10', 'set %s=' % self.MARK,
+                                       'write rate 192'])
+            self.assertEqual((props, mhz), ({self.WANT: '', self.MARK: ''}, 192))
+            self.assertIn('back from 266 MHz to the rate of the boot, 192 MHz', kmsg[-1])
 
     def test_another_writer_during_the_hold_time(self):
         # a rate sweep of tools/perf at the same time: neither kept nor dropped
@@ -1484,6 +1694,256 @@ class GpuRate(unittest.TestCase):
             self.assertEqual(journal[-1], 'set %s=' % self.MARK)
             self.assertEqual((props, mhz), ({self.WANT: '266', self.MARK: ''}, 200))
             self.assertIn('not confirmed', kmsg[-1])
+
+
+def cpufreq_text(mhz, other=None, state='switches allowed (echo 384|756|1512)', second='online'):
+    """/proc/q20_cpufreq as board-q20-cpufreq.c prints it, with core 0 at mhz and core 1 at other (default: the same)."""
+    names = {384: ('0x00000008', '0 secondary, secondary 2 AUX'), 756: ('0x0000000a', '2 HFPLL/2, secondary 2 AUX'),
+             1512: ('0x00000001', '1 HFPLL, secondary 0 QSB')}
+    lines = ['state: %s' % state, 'last refusal: none']
+    for cpu, rate in ((0, mhz), (1, mhz if other is None else other)):
+        if cpu == 1 and second == 'not read':
+            lines.append('cpu1: offline, not read')
+            continue
+        lines.append('cpu%d: L2CPMR %s (boot 0x00000001): primary %s, div2 bits 0, SECCLKAGD 0 -> %s MHz%s' % (
+            cpu, names.get(rate, ('0x00000000', '0 secondary, secondary 0 QSB'))[0],
+            names.get(rate, ('', '0 secondary, secondary 0 QSB'))[1], 'NOT PLL8, 384' if rate == 'odd' else rate,
+            ' (offline: as last read)' if cpu == 1 and second == 'offline' else ''))
+        lines.append('cpu%d: AUX_CLK_SEL 0x3, HFPLL MODE 0x7 L 0x38, SAW2 VCTL 0xa4; switches 2 (to 384: 1, 1512: 1, '
+                     '756: 0); ms at 384 1000, 1512 90000, 756 0' % cpu)
+    lines += ['l2: HFPLL MODE 0x7 L 0x38 (read only, never switched)',
+              'pll8: BB_PLL8_STATUS 0x00010000 (running 1), apps vote 1',
+              'counters: requests 2 refused 0 switches 4 writes 6 verify_fail 0',
+              'switch at 60000 ms: cpu0 1512 -> 384 MHz: ok, L2CPMR 0x00000008',
+              'switch at 61000 ms: cpu0 384 -> 1512 MHz: ok, L2CPMR 0x00000001']
+    return '\n'.join(lines) + '\n'
+
+
+# The kernel's side of a write to /proc/q20_cpufreq: every core at the clock written. The file "kernel" changes
+# that: "deaf" takes the write and changes nothing, "locked" refuses it as after a read-back that differed.
+CPU_KERNEL = r"""
+read -r mhz
+echo "write $mhz" >> ROOT/journal
+case $mhz in
+384 | 756 | 1512) ;;
+*) exit 1 ;;
+esac
+case $(cat ROOT/kernel 2>/dev/null) in
+deaf) exit 0 ;;
+locked)
+	sed -i.bak "s/^state: .*/state: NO SWITCH until the next boot (a read-back differed)/" ROOT/q20_cpufreq
+	exit 1
+	;;
+esac
+sed -i.bak "s/ -> [0-9]* MHz/ -> $mhz MHz/" ROOT/q20_cpufreq
+"""
+
+
+class CpuRate(unittest.TestCase):
+    """q20-boot.sh cpu-rate: the clock of persist.vendor.q20.cpu_mhz written to /proc/q20_cpufreq, the mark
+    persist.vendor.q20.cpu_mhz_trying, and the state published for the tuner app at every start.
+    The journal has every setprop, every write to the node and every sleep, in order."""
+    WANT, MARK = 'persist.vendor.q20.cpu_mhz', 'persist.vendor.q20.cpu_mhz_trying'
+    NOW, STATE = 'vendor.q20.tuner.cpu_mhz', 'vendor.q20.tuner.cpu_state'
+
+    def phone(self, text=None):
+        root = scratch('cpu-%s-%d' % (self.id().rsplit('.', 1)[-1], len(os.listdir(W['work']))))
+        tool(os.path.join(root, 'bin'), 'setprop',
+             'echo "set $1=$2" >> %(r)s/journal\n[ -e %(r)s/readonly ] || echo "$1=$2" >> %(r)s/props\n' % {'r': root})
+        tool(os.path.join(root, 'bin'), 'getprop', 'sed -n "s/^$1=//p" %s/props 2>/dev/null | tail -n 1\n' % root)
+        tool(os.path.join(root, 'bin'), 'sleep',
+             'echo "sleep $*" >> %(r)s/journal\nn=$(grep -c "^sleep " %(r)s/journal)\n'
+             '[ ! -e %(r)s/on_sleep ] || . %(r)s/on_sleep\n' % {'r': root})
+        tool(os.path.join(root, 'bin'), 'q20-cpu-kernel', CPU_KERNEL.replace('ROOT', root))
+        if text is not False:
+            write(os.path.join(root, 'q20_cpufreq'), cpufreq_text(1512) if text is None else text)
+        local_copy(BOOT_SH, root, {
+            '> /proc/q20_cpufreq': '| ' + root + '/bin/q20-cpu-kernel', '/proc/q20_cpufreq': root + '/q20_cpufreq',
+            '> /dev/kmsg': '>> ' + root + '/kmsg',
+            'sleep $CPU_RATE_STEP': root + '/bin/sleep $CPU_RATE_STEP'}, os.path.join(root, 'q20-boot.sh'))
+        return root
+
+    def text(self, root, name):
+        path = os.path.join(root, name)
+        if not os.path.exists(path):
+            return ''
+        with open(path, encoding='utf-8') as source:
+            return source.read()
+
+    def boot(self, root, shell, props, expect_rc=0):
+        """One start of the helper with these properties. Returns (journal lines, the properties as they are
+        afterwards, kernel log lines, the clock of core 0 in the made-up file)."""
+        for name in ('journal', 'kmsg'):
+            if os.path.exists(os.path.join(root, name)):
+                os.remove(os.path.join(root, name))
+        write(os.path.join(root, 'props'), ''.join('%s=%s\n' % item for item in props.items()))
+        done = subprocess.run([shell, os.path.join(root, 'q20-boot.sh'), 'cpu-rate'], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, env=dict(os.environ, PATH=root + '/bin:' + os.environ['PATH']))
+        where = '%s: %s' % (shell, done.stdout.decode('utf-8', 'replace'))
+        self.assertEqual(done.returncode, expect_rc, where)
+        if expect_rc == 0:
+            self.assertEqual(done.stdout, b'', where)
+        after = dict(line.split('=', 1) for line in self.text(root, 'props').splitlines())
+        kmsg = self.text(root, 'kmsg').splitlines()
+        self.assertTrue(all(line.startswith('q20-cpu-rate: ') for line in kmsg), kmsg)
+        found = re.search(r'^cpu0: L2CPMR .* -> (\d+) MHz', self.text(root, 'q20_cpufreq'), re.M)
+        return self.text(root, 'journal').splitlines(), after, kmsg, int(found.group(1)) if found else None
+
+    def published(self, mhz, state='ok'):
+        return ['set %s=%s' % (self.NOW, mhz), 'set %s=%s' % (self.STATE, state)]
+
+    def every_shell(self, **phone):
+        return [(shell, self.phone(**phone)) for shell in SHELLS]
+
+    def test_no_request(self):
+        # every boot: the state is published, nothing is written, nothing is logged
+        for shell, root in self.every_shell():
+            journal, props, kmsg, mhz = self.boot(root, shell, {})
+            self.assertEqual((journal, kmsg, mhz), (self.published(1512), [], 1512))
+            self.assertEqual(props, {self.NOW: '1512', self.STATE: 'ok'})
+
+    def test_a_kernel_without_the_switch(self):
+        for shell, root in self.every_shell(text=False):
+            journal, props, kmsg, mhz = self.boot(root, shell, {})
+            self.assertEqual((journal, kmsg), (self.published('', 'none'), []))
+            # a request stays and is not applied; one line
+            journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '384'})
+            self.assertEqual(journal, self.published('', 'none'))
+            self.assertEqual(props[self.WANT], '384')
+            self.assertEqual(len(kmsg), 1, kmsg)
+            self.assertIn('persist.vendor.q20.cpu_mhz=384 not applied', kmsg[0])
+        # a file without the "state:" line is not the switch either
+        shell, root = SHELLS[0], self.phone(text='something else\n')
+        self.assertEqual(self.boot(root, shell, {})[0], self.published('', 'none'))
+
+    def test_a_clock_that_holds(self):
+        for shell, root in self.every_shell():
+            journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '384'})
+            # the mark before the write, 120 seconds in steps of ten, the mark cleared last
+            self.assertEqual(journal, self.published(1512) + ['set %s=384' % self.MARK, 'write 384']
+                             + self.published(384) + ['sleep 10'] * 12 + self.published(384) + ['set %s=' % self.MARK])
+            self.assertEqual((props[self.WANT], props[self.MARK], props[self.NOW], mhz), ('384', '', '384', 384))
+            self.assertEqual(len(kmsg), 2, kmsg)
+            self.assertIn('trying 384 MHz (was 1512 MHz)', kmsg[0])
+            self.assertIn('384 MHz ran 120 s: kept', kmsg[1])
+            # started again in the same boot: nothing to do
+            journal, props, kmsg, mhz = self.boot(root, shell, props)
+            self.assertEqual((journal, mhz), (self.published(384), 384))
+            self.assertEqual(kmsg, ['q20-cpu-rate: the cores already run at 384 MHz: nothing written'])
+            # the next boot starts at 1512 MHz and the request is tried again
+            write(os.path.join(root, 'q20_cpufreq'), cpufreq_text(1512))
+            journal, props, kmsg, mhz = self.boot(root, shell, props)
+            self.assertEqual(journal[2:4], ['set %s=384' % self.MARK, 'write 384'])
+            self.assertEqual(mhz, 384)
+
+    def test_every_clock_of_the_list(self):
+        shell = SHELLS[0]
+        for rate, start in ((384, 1512), (756, 1512), (1512, 384)):
+            root = self.phone(text=cpufreq_text(start))
+            journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: str(rate)})
+            self.assertEqual((journal[2:4], mhz), (['set %s=%d' % (self.MARK, rate), 'write %d' % rate], rate))
+
+    def test_a_request_taken_back(self):
+        # "Clock of the boot" in the tuner app: back to 1512 MHz at once, without a mark or a hold time
+        for shell, root in self.every_shell(text=cpufreq_text(384)):
+            journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '', self.MARK: ''})
+            self.assertEqual(journal, self.published(384) + ['write 1512'] + self.published(1512))
+            self.assertEqual(kmsg, ['q20-cpu-rate: no request in persist.vendor.q20.cpu_mhz: back from 384 MHz to the '
+                                    'clock of the boot, 1512 MHz'])
+            self.assertEqual(mhz, 1512)
+            # a kernel that does not take it
+            write(os.path.join(root, 'q20_cpufreq'), cpufreq_text(756))
+            write(os.path.join(root, 'kernel'), 'locked\n')
+            journal, props, kmsg, mhz = self.boot(root, shell, {})
+            self.assertEqual(journal, self.published(756) + ['write 1512'] + self.published(756, 'locked'))
+            self.assertIn('the kernel did not take 1512 MHz (write status 1, switch state locked)', kmsg[0])
+
+    def test_the_phone_dies_during_the_try(self):
+        for shell, root in self.every_shell():
+            write(os.path.join(root, 'on_sleep'), '[ "$n" -lt 3 ] || kill -9 $PPID\n')
+            journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '756'}, expect_rc=-9)
+            self.assertEqual(journal[2:], ['set %s=756' % self.MARK, 'write 756'] + self.published(756) + ['sleep 10'] * 3)
+            self.assertEqual((props[self.WANT], props[self.MARK]), ('756', '756'))
+            # the boot after it: nothing is written, the request is gone, one line
+            os.remove(os.path.join(root, 'on_sleep'))
+            write(os.path.join(root, 'q20_cpufreq'), cpufreq_text(1512))
+            journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '756', self.MARK: '756'})
+            self.assertEqual(journal, self.published(1512) + ['set %s=' % self.WANT, 'set %s=' % self.MARK])
+            self.assertEqual((props[self.WANT], props[self.MARK], mhz), ('', '', 1512))
+            self.assertEqual(len(kmsg), 1, kmsg)
+            self.assertIn('the try of 756 MHz did not finish', kmsg[0])
+            # and the boot after that one is quiet
+            journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '', self.MARK: ''})
+            self.assertEqual((journal, kmsg), (self.published(1512), []))
+
+    def test_a_clock_the_kernel_refuses(self):
+        for shell, root in self.every_shell():
+            write(os.path.join(root, 'kernel'), 'locked\n')
+            journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '384'})
+            self.assertEqual(journal, self.published(1512) + ['set %s=384' % self.MARK, 'write 384']
+                             + self.published(1512, 'locked') + ['set %s=' % self.WANT, 'set %s=' % self.MARK])
+            self.assertEqual((props[self.WANT], props[self.MARK], props[self.STATE], mhz), ('', '', 'locked', 1512))
+            self.assertEqual(len(kmsg), 1, kmsg)
+            self.assertIn('the kernel did not take 384 MHz (write status 1, switch state locked, the cores run at 1512 MHz)',
+                          kmsg[0])
+            # a write that succeeds and changes nothing
+            write(os.path.join(root, 'q20_cpufreq'), cpufreq_text(1512))
+            write(os.path.join(root, 'kernel'), 'deaf\n')
+            journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '756'})
+            self.assertEqual((props[self.WANT], props[self.MARK], mhz, len(kmsg)), ('', '', 1512, 1))
+            self.assertIn('write status 0', kmsg[0])
+            self.assertFalse([line for line in journal if line.startswith('sleep')])
+
+    def test_values_that_are_no_clock(self):
+        for shell, root in self.every_shell():
+            for value in ('fast', '384MHz', '0384', '1000', '-1', '38 4', '0', '192', '384 756', '15120'):
+                journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: value})
+                self.assertEqual(journal, self.published(1512) + ['set %s=' % self.WANT], value)
+                self.assertEqual((props[self.WANT], mhz), ('', 1512), value)
+                # the value itself is not put into the log
+                self.assertEqual(kmsg, ['q20-cpu-rate: persist.vendor.q20.cpu_mhz is not one of 384 756 1512: cleared, '
+                                        'nothing written'], value)
+
+    def test_the_mark_cannot_be_kept(self):
+        for shell, root in self.every_shell():
+            write(os.path.join(root, 'readonly'), '')
+            journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '384'})
+            self.assertEqual((journal, props, mhz), (self.published(1512) + ['set %s=384' % self.MARK],
+                                                     {self.WANT: '384'}, 1512))
+            self.assertIn('cannot record the try', kmsg[0])
+
+    def test_the_request_changes_during_the_hold_time(self):
+        for shell, root in self.every_shell():
+            write(os.path.join(root, 'on_sleep'), '[ "$n" != 2 ] || echo "%s=756" >> %s/props\n' % (self.WANT, root))
+            journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '384'})
+            self.assertEqual([line for line in journal if not line.startswith('set vendor.')],
+                             ['set %s=384' % self.MARK, 'write 384'] + ['sleep 10'] * 2
+                             + ['set %s=' % self.MARK, 'set %s=756' % self.MARK, 'write 756'] + ['sleep 10'] * 12
+                             + ['set %s=' % self.MARK])
+            self.assertEqual((props[self.WANT], props[self.MARK], props[self.NOW], mhz), ('756', '', '756', 756))
+            # taken back during the hold time: back to 1512 MHz
+            write(os.path.join(root, 'q20_cpufreq'), cpufreq_text(1512))
+            write(os.path.join(root, 'on_sleep'), '[ "$n" != 1 ] || echo "%s=" >> %s/props\n' % (self.WANT, root))
+            journal, props, kmsg, mhz = self.boot(root, shell, {self.WANT: '384'})
+            self.assertEqual([line for line in journal if not line.startswith('set vendor.')],
+                             ['set %s=384' % self.MARK, 'write 384', 'sleep 10', 'set %s=' % self.MARK, 'write 1512'])
+            self.assertEqual((props[self.WANT], props[self.NOW], mhz), ('', '1512', 1512))
+
+    def test_cores_that_cannot_be_read_as_one_clock(self):
+        shell = SHELLS[0]
+        # two clocks, or a secondary source that is not PLL8: no clock is published, and without a request
+        # nothing is written
+        for text in (cpufreq_text(1512, 384), cpufreq_text(384, 'odd'), cpufreq_text('odd')):
+            root = self.phone(text=text)
+            journal, props, kmsg, mhz = self.boot(root, shell, {})
+            self.assertEqual((journal, kmsg), (self.published(''), []))
+        # a core that is offline does not count
+        for second in ('offline', 'not read'):
+            root = self.phone(text=cpufreq_text(1512, 384, second=second))
+            self.assertEqual(self.boot(root, shell, {})[0], self.published(1512), second)
+        # the kernel refuses every switch until the next boot: published as such
+        root = self.phone(text=cpufreq_text(1512, state='NO SWITCH until the next boot (a read-back differed)'))
+        self.assertEqual(self.boot(root, shell, {})[0], self.published(1512, 'locked'))
 
 
 def made_up(first, rest='11'):
