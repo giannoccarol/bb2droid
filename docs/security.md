@@ -273,8 +273,8 @@ kernel switches. **Compiled into a `dev` image; not run on a phone.**
     a rate that draws wrongly, heat and battery drain are not guarded.
   - The app reads `/proc/q20_gpu` (clock registers, the PLL and bus state of the GPU; nothing of
     the user) and the SoC and battery temperatures of `/sys/devices/virtual/thermal`, which no
-    app could read before. Those files change label from `sysfs` to `sysfs_thermal` in a `dev`
-    image; a `dev` and a `standard` image now differ in that label.
+    app could read before. Their label does not change: it is `sysfs_thermal` in both flavours,
+    from the legacy Qualcomm policy.
   - The CPU helper publishes the cores' clock and the state of the kernel's switch in two
     properties that only it sets and only the app reads.
   - **With SELinux permissive** (the `dev` boot configuration starts the phone that way) none of

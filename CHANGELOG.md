@@ -77,9 +77,8 @@ are in UTC.
   may set the two request properties and read the helpers' marks, `/proc/q20_gpu` and the
   thermal zones. The helpers check every value against their fixed lists. New in the `dev`
   policy: the domains `q20_tuner_app` and `q20_cpu_rate`, the types `q20_tuner_gpu_prop`,
-  `q20_tuner_cpu_prop`, `q20_cpu_rate_prop` and `q20_proc_cpufreq`, and the label
-  `sysfs_thermal` for `/sys/devices/virtual/thermal`. `docs/security.md`, "The clock tuner app
-  and its helpers", lists what this weakens. English and Korean.
+  `q20_tuner_cpu_prop`, `q20_cpu_rate_prop` and `q20_proc_cpufreq`. `docs/security.md`, "The
+  clock tuner app and its helpers", lists what this weakens. English and Korean.
 - A GPU clock rate kept across boots without another boot bundle, in the `dev` flavour with the
   test kernel (**checked on the computer only, not run on a phone**).
   `setprop persist.vendor.q20.gpu_mhz <MHz>` (root) asks for a rate; unset or empty leaves the

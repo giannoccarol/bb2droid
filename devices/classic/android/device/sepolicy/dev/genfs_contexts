@@ -17,7 +17,6 @@ genfscon sysfs /devices/platform/kgsl-3d0.0/kgsl/kgsl-3d0/snapshot/timestamp u:o
 # mode 0600, only with q20_cpufreq=on). Until now plain "proc".
 genfscon proc /q20_cpufreq                                            u:object_r:q20_proc_cpufreq:s0
 
-# The thermal zones (tsens_tz_sensor0..4 and q20_battery of board-q20-batt.c; whole degrees C in
-# "temp"). The type is AOSP's for these files; no rule of the image labelled them, so they were
-# plain "sysfs". The tuner app reads them (q20_tuner_app.te).
-genfscon sysfs /devices/virtual/thermal                               u:object_r:sysfs_thermal:s0
+# The thermal zones the tuner app reads (q20_tuner_app.te) need no line here:
+# device/qcom/sepolicy-legacy/common/genfs_contexts labels /sys/devices/virtual/thermal
+# sysfs_thermal in both flavours, and a second line for the same path fails the policy build.

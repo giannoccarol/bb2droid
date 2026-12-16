@@ -613,8 +613,9 @@ class Implementation(unittest.TestCase):
         self.assertEqual(genfs, {
             '/proc/q20_gpu': 'u:object_r:q20_proc_gpu:s0',
             '/sys/devices/platform/kgsl-3d0.0/kgsl/kgsl-3d0/snapshot/timestamp': 'u:object_r:q20_sysfs_gpu_snapshot:s0',
-            '/proc/q20_cpufreq': 'u:object_r:q20_proc_cpufreq:s0',
-            '/sys/devices/virtual/thermal': 'u:object_r:sysfs_thermal:s0'})
+            # No line for /sys/devices/virtual/thermal: the legacy Qualcomm policy has one already, and
+            # checkpolicy refuses a second ("duplicate entry for genfs entry").
+            '/proc/q20_cpufreq': 'u:object_r:q20_proc_cpufreq:s0'})
         action = script[script.index('\ngpu-rate)\n'):script.index('\n*)\n\techo "usage:')]
         helpers = script[script.index('# --- gpu-rate:'):script.index('\ncase "$1" in\n')]
         used = set(re.findall(r'/(?:proc|sys)/[\w./-]+', re.sub(r'(?m)^\s*#.*$', '', helpers + action)))
