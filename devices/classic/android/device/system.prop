@@ -28,11 +28,12 @@ debug.fdsan=warn_once
 # ART: dex2oat swap off [flo][htc]
 dalvik.vm.dex2oat-swap=false
 
-# ART: after boot (sys.boot_completed=1), app installs, updates and background dexopt use one dex2oat thread.
-# One core then stays free for the UI even while the Play Store updates all Google apps at once
-# after the first sign-in (seen on the phone: dex2oat32 at 100 %, load average 12). The price is a
-# longer compilation. Boot-time dexopt keeps two threads.
+# ART: after boot (sys.boot_completed=1), app installs, updates and background dexopt use both cores, as
+# boot-time dexopt does. Measured on the phone (2026-12-18, a full speed-profile compile of a 111 MiB
+# base.apk): 171 s with one thread, 97 s with two. The value was 1 before, to keep one core free for the UI
+# while the Play Store updates all Google apps at once after the first sign-in (seen on the phone:
+# dex2oat32 at 100 %, load average 12); with 2 the UI gives way during such a run.
 # installd reads the value every time it starts dex2oat (frameworks/native/cmds/installd/run_dex2oat.cpp),
 # so it can be tried and reverted at once with setprop.
-dalvik.vm.dex2oat-threads=1
+dalvik.vm.dex2oat-threads=2
 dalvik.vm.boot-dex2oat-threads=2

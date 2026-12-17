@@ -3,7 +3,8 @@
 #
 # BlackBerry Classic (Q20): the image flavour, in /vendor/build.prop. BoardConfig.mk adds the file
 # of the flavour that BB2DROID_FLAVOUR names (devices/classic/android/flavours.json defines both).
-# It sits in the vendor image beside what depends on it: init.classic.rc and init.classic.usb.rc
-# take their defaults from it, and the dev overlay is part of the same vendor image.
+# It sits in the vendor image beside what depends on it: init.classic.rc takes its defaults from
+# it, the actions of the dev flavour's init.classic.dev.rc and the USB helper acm-guard in
+# q20-boot.sh test it, and the dev overlay is part of the same vendor image.
 # tools/release/assemble.py reads it back from the image.
 ro.vendor.q20.flavour=dev

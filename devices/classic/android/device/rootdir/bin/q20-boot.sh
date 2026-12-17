@@ -5,7 +5,7 @@
 # BlackBerry Classic (Q20): boot helper script. Installed as /vendor/bin/q20-boot.sh
 # The q20-* services of init.classic.rc call it as "/system/bin/sh /vendor/bin/q20-boot.sh <action>"
 # (each action in the domain init.classic.rc names: sepolicy/vendor/q20_boot.te; the dev flavour's acm-adb and
-# acm-guard in su).
+# acm-guard in su, from init.classic.dev.rc, which a standard image does not have).
 # Why a script file: init expands '$' inside service arguments as a property reference, so shell
 # variables and command substitution cannot be written directly in an rc file.
 #
@@ -31,10 +31,12 @@
 #   acm-adb     (dev flavour) put adb beside the USB serial shell: start adbd as root and switch
 #               the gadget from the serial port alone to serial port + adb, or back to the serial
 #               port alone when adbd does not come up (started only with androidboot.q20.usb=acm
-#               on the command line, and not with androidboot.q20.acmadb=0).
+#               on the command line, and not with androidboot.q20.acmadb=0). Does nothing in
+#               any other image or boot (acm_mode below).
 #   acm-guard   restore the gadget configuration of the USB serial shell (the serial port alone, or
 #               serial port + adb once acm-adb has switched) when it changes or is disabled
-#               (started only with androidboot.q20.usb=acm on the command line).
+#               (started only with androidboot.q20.usb=acm on the command line). Does nothing
+#               in any other image or boot (acm_mode below).
 #   wifi-mac    fix the Wi-Fi address to a locally administered one that differs per phone (the
 #               NVRAM file carries the same placeholder address on every phone).
 #   firmware-import  check BB10's Wi-Fi, Bluetooth and GPU files in the card's firmware area against
@@ -115,7 +117,7 @@ data_has_room() {
 
 # --- USB serial shell mode (androidboot.q20.usb=acm, dev flavour): shared by acm-adb and acm-guard --
 # Two gadget configurations, both with the vendor ID 0525 of the kernel test initramfs:
-#   acm      the CDC ACM port alone: a4a7, bDeviceClass 2. What "on init" of init.classic.usb.rc
+#   acm      the CDC ACM port alone: a4a7, bDeviceClass 2. What "on init" of init.classic.dev.rc
 #            writes; the root shell is on it before /data is mounted.
 #   acm,adb  the same port and adb through FunctionFS: a4ab, bDeviceClass 0 (a composite device
 #            names its classes per interface). The kernel shows this list as "acm,ffs".
@@ -133,6 +135,14 @@ Q20_GADGET_PROP=vendor.q20.usb_gadget
 ACM_ADB_WAIT=15
 ACM_STEP=1
 ACM_POLL=10
+# Status 0 only in a dev image booted with androidboot.q20.usb=acm. acm-adb and acm-guard ask
+# before they touch anything: init starts them only under these two conditions and only a dev
+# image defines their services (init.classic.dev.rc), and this is a second check of the same, for
+# a start that reaches the script another way. Both properties are read-only after boot
+# (/vendor/build.prop and the kernel command line).
+acm_mode() {
+	[ "$(getprop ro.vendor.q20.flavour)" = dev ] && [ "$(getprop ro.boot.q20.usb)" = acm ]
+}
 gadget_put() { echo "$2" > "$Q20_GADGET/$1"; }
 # Disables the gadget and writes the configuration $1 (acm or acm,adb). The caller enables it.
 gadget_write() {
@@ -565,6 +575,10 @@ acm-adb)
 	# reads /data/adbroot/enabled only when it starts and takes a change only from the system UID.
 	# Security weakening (dev flavour, androidboot.q20.usb=acm): adb without authentication (the
 	# debug ramdisk's ro.adb.secure=0), as root, beside the unauthenticated root shell.
+	if ! acm_mode; then
+		echo "q20-acm-adb: not a dev image booted with androidboot.q20.usb=acm, nothing done" > /dev/kmsg
+		exit 1
+	fi
 	setprop $Q20_GADGET_PROP switching
 	setprop service.adb.root 1
 	gadget_write acm,adb
@@ -585,7 +599,7 @@ acm-adb)
 	;;
 acm-guard)
 	# Writes again the configuration that is meant (see "USB serial shell mode" above): the values
-	# of "on init && property:ro.boot.q20.usb=acm" in init.classic.usb.rc, or acm,adb once acm-adb
+	# of "on init && property:ro.boot.q20.usb=acm" in init.classic.dev.rc, or acm,adb once acm-adb
 	# has switched. sys.usb.configfs=2 puts the AOSP gadget rules to sleep, so no known path
 	# changes the configuration; this is insurance against losing the shell to an unknown one,
 	# and to adbd going away under acm,adb (the kernel then takes the serial port off the bus
@@ -600,6 +614,10 @@ acm-guard)
 	#   acm,adb   anything else               not ready   restores acm
 	#   switching any                         any         waits three polls, then restores acm
 	# A fall back to acm is kept for the rest of the boot: nothing switches to acm,adb again.
+	if ! acm_mode; then
+		echo "q20-acm-guard: not a dev image booted with androidboot.q20.usb=acm, nothing done" > /dev/kmsg
+		exit 1
+	fi
 	n=0
 	w=0
 	while [ "$n" -lt 5 ]; do

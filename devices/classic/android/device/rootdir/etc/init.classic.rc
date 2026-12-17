@@ -11,13 +11,17 @@
 #
 
 import /vendor/etc/init/hw/init.classic.usb.rc
+# The dev flavour's root helpers (services in the su domain). Only a dev image has the file; in a
+# standard image this line finds nothing and init goes on.
+import /vendor/etc/init/hw/init.classic.dev.rc
 
 # ---------------------------------------------------------------------------------------------------
 # Flavour. ro.vendor.q20.flavour (/vendor/build.prop, from flavour/<name>.prop of the device tree,
 # chosen by BB2DROID_FLAVOUR) is standard or dev; devices/classic/android/flavours.json in the repository defines both.
 #   standard  stay awake: keep (the user's settings are left alone); setup wizard: run; debugfs not
-#             mounted; the USB root shell and adb beside it (init.classic.usb.rc), the logcat copy
-#             into the kernel log and the GL test never start, whatever the command line says
+#             mounted; the USB root shell and adb beside it, the logcat copy into the kernel log
+#             and the GL test do not exist: their services are defined in init.classic.dev.rc,
+#             which the image does not have, whatever the command line says
 #   dev       stay awake: 1; setup wizard: skip; debugfs mounted; the three above start when the
 #             command line asks for them; the GPU clock rate of persist.vendor.q20.gpu_mhz and
 #             the CPU clock of persist.vendor.q20.cpu_mhz are applied after boot (q20-gpu-rate
@@ -39,10 +43,10 @@ import /vendor/etc/init/hw/init.classic.usb.rc
 #                                   100, minimum 20). Untouched when absent
 #   androidboot.q20.logkmsg=1       copy selected logcat tags to /dev/kmsg (→ ram_console). dev only
 #   androidboot.q20.usb=acm         a root shell on a CDC ACM serial port instead of adb
-#                                   (init.classic.usb.rc). dev only
+#                                   (init.classic.dev.rc). dev only
 #   androidboot.q20.usb=acm-first   the same root shell on the first USB function, followed by the
 #                                   functions Android's USB settings choose (MTP, PTP, MIDI, adb).
-#                                   dev only
+#                                   dev only (init.classic.dev.rc)
 #   androidboot.q20.bootanim=1      turn the boot animation on. Off by default
 #                                   (debug.sf.nobootanimation=1 in gfx-sw.prop): drawn by
 #                                   SwiftShader on a single core (nosmp) it used the whole core and
@@ -81,7 +85,7 @@ import /vendor/etc/init/hw/init.classic.usb.rc
 #                                   (q20-acm-guard). It runs only with usb=acm
 #   androidboot.q20.acmadb=0        with usb=acm, keep the serial port alone: adbd is not started
 #                                   and the gadget is not switched to serial port + adb
-#                                   (q20-acm-adb in init.classic.usb.rc). Dev flavour only
+#                                   (q20-acm-adb in init.classic.dev.rc). Dev flavour only
 #   androidboot.q20.wifimac=fw      leave the Wi-Fi address as the firmware reports it (the shared
 #                                   placeholder address of the NVRAM file; for testing). By default
 #                                   (local) a locally administered address made once in /data is
@@ -120,8 +124,8 @@ on early-init
     # flavour actions after this one.
     setprop vendor.q20.wdtguard ${ro.boot.q20.wdtguard:-1}
     # Suspend prevention (never = prevent), ACM gadget watcher (1 = run), adb beside the serial
-    # shell (1 = switch). See the "on init" action below, q20-acm-guard, and q20-acm-adb in
-    # init.classic.usb.rc.
+    # shell (1 = switch). See the "on init" action below, and q20-acm-guard and q20-acm-adb in
+    # init.classic.dev.rc (dev flavour; nothing reads the last two in a standard image).
     setprop vendor.q20.suspend ${ro.boot.q20.suspend:-never}
     setprop vendor.q20.acmguard ${ro.boot.q20.acmguard:-1}
     setprop vendor.q20.acmadb ${ro.boot.q20.acmadb:-1}
@@ -167,12 +171,13 @@ on early-init
     # /sys/fs/cgroup": a service started after it was in name=q20procgroup:/uid_<uid>/pid_<pid>,
     # stop ended its process (state "stopped", kernel log "Successfully killed process cgroup"),
     # start brought it back, and the log had no denial that names cgroup.
-    # Not run on a phone: these lines in init (with nodev, noexec and nosuid, which the command
-    # typed by hand did not have), a boot with them, the group zygote makes for an app and its
-    # kill by system_server, an enforcing policy, shutdown.
+    # Then seen on a phone with these lines in init (2026-12-17 and 18): whole boots, groups for
+    # apps, stop and start of a service with the policy switched to enforcing at run time, and
+    # shutdown ("Successfully killed process cgroup" for each service). Not run: a boot that is
+    # enforcing from the start.
     # What else changes in a boot with them, all of it AOSP's design that never took effect here:
     # init.rc's "restart apexd" at post-fs-data, the restart of the serial shell at zygote-start
-    # (init.classic.usb.rc), zygote's "onrestart restart" list, every ctl.stop and ctl.restart the
+    # (init.classic.dev.rc), zygote's "onrestart restart" list, every ctl.stop and ctl.restart the
     # framework or a shell sends (adbd when USB debugging is switched off, "stop; start"), and
     # the kill of an app's whole group, children included.
     # To boot without them: there is no switch; comment the two lines out.
@@ -281,10 +286,20 @@ on late-fs && property:vendor.q20.data=sd && property:vendor.q20.mkfs=nodiscard
 #   /data is not mounted from it yet (vold maps and mounts it, or asks for the password with its
 #   own tmpfs on /data): data-check mounts nothing then; encrypted-no-footer = see q20-boot.sh.
 # init carries on with the next command of an action even when mount_all returns an error.
+#
+# Random seed. "q20-entropy load" hands the kernel the seed the last boot left in
+# /data/vendor/q20-entropy ("Random seed" below). It must run after /data is mounted and before the
+# post-fs-data action of init.rc, whose "vdc keymaster earlyBootEnded" waits until the kernel's
+# random pool is initialised. late-fs is the last trigger before post-fs-data (init.rc, late-init),
+# and init waits for an exec before it runs the next command. The tool reads vendor.q20.data_state
+# itself, which data-check has just set: a condition on this action could not see it, because init
+# tests an action's conditions before the first command runs. With any value but sd or sd-encrypted
+# it does nothing.
 on late-fs && property:vendor.q20.data=sd
     exec u:r:q20_data:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh data-fstab
     mount_all /vendor/etc/${vendor.q20.data_fstab:-fstab.classic.plain} --late
     exec u:r:q20_data:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh data-check
+    exec u:r:q20_entropy:s0 root root -- /vendor/bin/q20-entropy load
 
 # The condition of zygote-start (ro.crypto.state=unsupported) has been set by data-check inside
 # late-fs. class_start main and late_start are in "on nonencrypted" of init.rc. This value is not
@@ -294,9 +309,11 @@ on property:vendor.q20.data_state=ram-fallback-trigger
 
 # An encrypted /data. vold mounts the dm-crypt device and then asks for post-fs-data
 # (cryptfs.cpp prep_data_fs): data-check runs again and sets vendor.q20.data_state=sd-encrypted
-# before the post-fs-data actions below run on the decrypted /data.
+# before the post-fs-data actions below run on the decrypted /data. The seed is on that /data, so
+# it is loaded here on such a phone (in late-fs the tool found encrypted-pending and did nothing).
 on property:vold.decrypt=trigger_post_fs_data && property:vendor.q20.data_state=encrypted-pending
     exec u:r:q20_data:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh data-check
+    exec u:r:q20_entropy:s0 root root -- /vendor/bin/q20-entropy load
 
 # userdata = RAM (test configuration). Nothing is written to the card; lost at reboot.
 # The tmpfs of 3.4 does not accept user.* extended attributes, which makes 12L wipe the data of
@@ -400,21 +417,6 @@ on post-fs && property:ro.boot.q20.gfx=adreno
     mount none /vendor/lib/egl/libGLESv2_adreno.so /vendor/lib/egl/libGLESv2_swiftshader.so bind
     setprop vendor.q20.gfx.bound adreno
 
-# Run the GL driver test tool once during boot (optional). It opens the driver by path, so it tests
-# the Adreno blobs whatever the switch above says.
-# early-boot: the /dev nodes and logd exist; surfaceflinger and zygote do not yet. -k: also write
-# each line to /dev/kmsg. dev flavour only.
-# Dev flavour only; su domain (sepolicy/dev).
-service q20-gltest /vendor/bin/q20-gltest -k -t 120
-    disabled
-    oneshot
-    user root
-    group root graphics
-    seclabel u:r:su:s0
-
-on early-boot && property:ro.boot.q20.gltest=1 && property:ro.vendor.q20.flavour=dev
-    start q20-gltest
-
 # Normal power key behaviour (optional). The default layout
 # (/vendor/usr/keylayout/pmic8xxx_pwrkey.kl) maps it to KEYCODE_WAKEUP.
 # The file is swapped before system_server (EventHub) reads the key layouts. vendor is read-only, so
@@ -472,6 +474,11 @@ on post-fs-data
     # The folder of the marker key ("Success marker for the boot chooser" below). The key itself is
     # put there by hand; no image and no script of this tree carries or creates it.
     mkdir /data/vendor/q20-marker 0700 root root
+
+    # The folder of the random seed ("Random seed" below). q20-entropy replaces the file in it and
+    # makes no folder: on a new /data there is no seed, and the first one is written once this boot
+    # has completed.
+    mkdir /data/vendor/q20-entropy 0700 root root
 
     # For an encrypted /data: vold waits for this value after it has asked for post-fs-data
     # (system/vold/cryptfs.cpp prep_data_fs; the note at the end of "on post-fs-data" in init.rc).
@@ -621,7 +628,9 @@ on property:sys.boot_completed=1 && property:vendor.q20.suw=skip
 # a FAT driver that answers to the name vfat (CONFIG_SDFAT_FS with CONFIG_SDFAT_USE_FOR_VFAT, or
 # CONFIG_VFAT_FS); without one the mount fails and no marker is written.
 # Result: vendor.q20.boot_ok (the values are listed in q20-boot.sh) and one kernel log line.
-# Domain q20_marker (sepolicy/vendor/q20_boot.te). Not verified on the device.
+# Domain q20_marker (sepolicy/vendor/q20_boot.te). On a phone (2026-12-18), with the key put
+# there by hand: "wrote B2DOK.TXT for the attempt ..." 74 s after start, no denial (the policy
+# was permissive).
 on property:sys.boot_completed=1
     exec u:r:q20_marker:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh boot-ok-check
 
@@ -629,6 +638,35 @@ on property:vendor.q20.boot_ok=mount
     mount vfat /dev/block/mmcblk0p1 /mnt/vendor/q20-card nosuid nodev noexec uid=0,gid=0,fmask=0177,dmask=0077,context=u:object_r:q20_card_file:s0
     exec u:r:q20_marker:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh boot-ok
     umount /mnt/vendor/q20-card
+
+# Random seed. The kernel of this board has no hardware random number generator to draw on and
+# takes up to a minute to call its random pool initialised; until then getrandom() sleeps, and one
+# boot stood 47.9 seconds in "vdc keymaster earlyBootEnded" of init.rc's post-fs-data.
+# /vendor/bin/q20-entropy (entropy/q20-entropy.c in the device tree) keeps 512 bytes of
+# /dev/urandom in /data/vendor/q20-entropy/seed (root, 0600):
+#   load  in late-fs, right after data-check (above): mix the seed in, replace it on the card, and
+#         only then have the kernel count it (RNDADDENTROPY), so that no seed is counted in two
+#         boots. Without a valid seed (the first boot on a new /data) nothing happens and that boot
+#         waits as before.
+#   save  here: a new seed once boot has completed, so that it holds what this boot gathered, and
+#         again at shutdown. exec_background: nothing waits for the first; init waits for the second
+#         before it goes on to stop services and unmount. A reboot that does not go through init
+#         (the watchdog, a held power key) skips it, and the seed written after boot is the one
+#         the next boot loads.
+# Neither does anything when /data is not the card (vendor.q20.data_state).
+# Security weakening: the kernel counts a file of the card as secret. /data is not encrypted in the
+# plain configuration; whoever reads the card while the phone is off knows the seed of the next
+# boot (top of q20-entropy.c says what that gains them).
+# Domain q20_entropy (sepolicy/vendor/q20_entropy.te).
+# On a phone (2026-12-18): a boot without a seed stood 5.0 s in that vdc command; the next one, with
+# the seed of the boot before, 0.07 s ("the kernel pool was NOT initialised, is initialised" at
+# 13.6 s). save ran after boot and at shutdown, the latter with the policy enforcing; no denial.
+# Not run: an encrypted /data, and a boot that is enforcing from the start.
+on property:sys.boot_completed=1
+    exec_background u:r:q20_entropy:s0 root root -- /vendor/bin/q20-entropy save
+
+on shutdown
+    exec u:r:q20_entropy:s0 root root -- /vendor/bin/q20-entropy save
 
 # Clean reboot before the watchdog deadline. The kernel stops petting the watchdog q20_wdt_max
 # seconds after start (→ bite within 45 seconds → back to BB10).
@@ -696,22 +734,6 @@ on property:sys.boot_completed=1 && property:ro.vendor.q20.flavour=dev
 
 on property:persist.vendor.q20.cpu_mhz=* && property:sys.boot_completed=1 && property:ro.vendor.q20.flavour=dev
     start q20-cpu-rate
-
-# ACM gadget watcher (only with usb=acm, not acm-first; dev flavour only). When the gadget configuration stops being the one
-# that is meant or is disabled, it is restored ("q20-boot.sh acm-guard", at most five times): the serial port
-# alone, or serial port + adb once q20-acm-adb (init.classic.usb.rc) has switched and for as long as adbd is
-# ready; without adbd the serial port alone.
-# The shell process itself is restarted by init (vendor.q20-acm-shell is not oneshot).
-# Dev flavour only; su domain (sepolicy/dev).
-service q20-acm-guard /system/bin/sh /vendor/bin/q20-boot.sh acm-guard
-    disabled
-    oneshot
-    user root
-    group root
-    seclabel u:r:su:s0
-
-on post-fs && property:ro.boot.q20.usb=acm && property:vendor.q20.acmguard=1 && property:ro.vendor.q20.flavour=dev
-    start q20-acm-guard
 
 # ---------------------------------------------------------------------------------------------------
 # Special keys: action assignment for the six keys (call, BlackBerry, end, back, trackpad click,
@@ -802,21 +824,6 @@ service q20-keys-stop /vendor/bin/q20-keys.sh stop
 on property:q20.keys.stop=1
     start q20-keys-stop
     setprop q20.keys.stop 0
-
-# logcat → /dev/kmsg → ram_console. When USB does not work, the ram_console recovered after the
-# next handoff is the only record of how far the boot got.
-# ram_console is a 256 KiB ring, so the tags are narrow: boot progress events, the information lines
-# of zygote (begin/end preload are D) and system_server, fatal errors.
-# Dev flavour only; su domain (sepolicy/dev). Security weakening: log lines are copied into the kernel log (only
-# when switched on from the command line, and only in the dev flavour).
-service q20-logkmsg /system/bin/logcat -b main,system,crash,events -v brief -f /dev/kmsg Zygote:D SystemServer:I SystemServiceManager:I AndroidRuntime:E boot_progress_start:I boot_progress_preload_start:I boot_progress_preload_end:I boot_progress_system_run:I boot_progress_pms_start:I boot_progress_ams_ready:I boot_progress_enable_screen:I *:F
-    disabled
-    user root
-    group root log
-    seclabel u:r:su:s0
-
-on post-fs && property:ro.boot.q20.logkmsg=1 && property:ro.vendor.q20.flavour=dev
-    start q20-logkmsg
 
 on early-boot
     # set RLIMIT_MEMLOCK to 64MB [flo]

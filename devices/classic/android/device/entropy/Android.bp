@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright The bb2droid Authors
+// BlackBerry Classic (Q20) — q20-entropy: gives the kernel's random pool the seed the last boot left on /data,
+// and leaves one for the next boot (/vendor/bin/q20-entropy). Started by init.classic.rc ("Random seed").
+// What it does, in which order and why: top of q20-entropy.c.
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+cc_binary {
+    name: "q20-entropy",
+    vendor: true,
+    srcs: ["q20-entropy.c"],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+}

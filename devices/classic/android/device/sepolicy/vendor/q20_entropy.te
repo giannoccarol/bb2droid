@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): domain of /vendor/bin/q20-entropy (entropy/q20-entropy.c), which hands the kernel the
+# random seed the last boot left in /data/vendor/q20-entropy and writes the next one. init.classic.rc starts it
+# as root with "exec u:r:q20_entropy:s0 ..." in late-fs (load), once boot has completed and at shutdown (save).
+#
+# Security weakening that comes with the tool: the kernel counts the seed, a file on a card that is not encrypted
+# in the plain configuration, as secret (top of q20-entropy.c). What this domain adds to that is small: it has
+# CAP_SYS_ADMIN, which the kernel asks for before it counts anything, and the only use the policy lets it make
+# of it is that one ioctl on the random devices and its own seed file. It opens no block device, mounts nothing
+# and sets no property.
+#
+# No "permissive" line, unlike the domains of q20_boot.te: when a rule is missing the tool does nothing and the
+# boot waits for the kernel as it did before, so a refusal cannot keep the phone from starting. Written from the
+# source; no rule below has run on a phone. AOSP 12L has no neverallow on sys_admin (except for netd), on
+# random_device or on its ioctls (system/sepolicy public and private, read for this file; not checked by a build).
+
+type q20_entropy, domain;
+type q20_entropy_exec, exec_type, vendor_file_type, file_type;
+init_daemon_domain(q20_entropy)
+
+# one line per action in the kernel log
+allow q20_entropy kmsg_device:chr_file w_file_perms;
+
+# vendor.q20.data_state: is /data the card
+get_prop(q20_entropy, q20_state_prop)
+
+# /dev/urandom: every domain may read and write it (public/domain.te); a write mixes in and counts nothing.
+# Counting needs RNDADDENTROPY, for which the kernel asks CAP_SYS_ADMIN (drivers/char/random.c, random_ioctl).
+# The tool opens /dev/urandom, which has the type random_device as /dev/random does (12L has no urandom_device).
+# AOSP has no ioctl list for it, so every ioctl of it is open to a domain that may use the device;
+# this rule makes a list for this domain, with that one entry (not RNDADDTOENTCNT, RNDZAPENTCNT, RNDCLEARPOOL).
+allow q20_entropy self:capability sys_admin;
+allowxperm q20_entropy random_device:chr_file ioctl RNDADDENTROPY;
+
+# /data/vendor, on the way to the seed's folder (as q20_marker in q20_boot.te)
+allow q20_entropy vendor_data_file:dir search;
+
+# The seed: /data/vendor/q20-entropy/seed and seed.tmp (0600 root in a 0700 root folder that init makes, so no
+# DAC override is needed). New files take the folder's type. Read, create, fchmod, rename over the old one,
+# unlink of a stale temporary file, and open of the folder for fsync.
+allow q20_entropy q20_entropy_data_file:dir rw_dir_perms;
+allow q20_entropy q20_entropy_data_file:file create_file_perms;

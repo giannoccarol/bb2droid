@@ -220,7 +220,7 @@ files, the build record, the device tree state), `mk-q20-ramdisk.py` (plain and 
 same bytes for the same input), that the init scripts, `device.mk`, the overlays and `run.sh` do what
 the definition says, and that the hardware test app is in every image as an ordinary app (manifest,
 module definition, no logging or file calls in its source). It also checks the USB gadget rules of both
-device trees (`init.classic.usb.rc`): the product IDs and function list of each composition, the serial
+device trees (`init.classic.usb.rc`, and `init.classic.dev.rc` for the serial modes): the product IDs and function list of each composition, the serial
 port first in the `acm-first` mode, no storage or modem function, only `dev` images leaving the normal
 mode, and nothing that turns adb authorisation off ([docs/hardware/usb.md](../docs/hardware/usb.md)).
 No container, source tree, network or key is needed.

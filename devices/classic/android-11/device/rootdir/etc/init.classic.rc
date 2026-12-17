@@ -11,13 +11,17 @@
 #
 
 import /vendor/etc/init/hw/init.classic.usb.rc
+# The dev flavour's root helpers (the USB root shell, its watcher, the logcat copy, the GL test).
+# Only a dev image has the file; in a standard image this line finds nothing and init goes on.
+import /vendor/etc/init/hw/init.classic.dev.rc
 
 # ---------------------------------------------------------------------------------------------------
 # Flavour. ro.vendor.q20.flavour (/vendor/build.prop, from flavour/<name>.prop of the device tree,
 # chosen by BB2DROID_FLAVOUR) is standard or dev; devices/classic/android/flavours.json in the repository defines both.
 #   standard  stay awake: keep (the user's settings are left alone); setup wizard: run; debugfs not
-#             mounted; the USB root shell (init.classic.usb.rc), the logcat copy into the kernel log
-#             and the GL test never start, whatever the command line says
+#             mounted; the USB root shell, its watcher, the logcat copy into the kernel log and the
+#             GL test do not exist: their services are defined in init.classic.dev.rc, which the
+#             image does not have, whatever the command line says
 #   dev       stay awake: 1; setup wizard: skip; debugfs mounted; the three above start when the
 #             command line asks for them
 # An image without the property behaves like standard (no default is set, so nothing is changed
@@ -38,7 +42,7 @@ import /vendor/etc/init/hw/init.classic.usb.rc
 #   androidboot.q20.logkmsg=1       copy selected logcat tags, and every warning and error (fork, for the
 #                                   Android 11 bring-up), to /dev/kmsg (→ ram_console). dev only
 #   androidboot.q20.usb=acm         a root shell on a CDC ACM serial port instead of adb
-#                                   (init.classic.usb.rc). dev only
+#                                   (init.classic.dev.rc). dev only
 #   androidboot.q20.usb=acm-first   the same root shell on the first USB function, followed by the
 #                                   functions Android's USB settings choose (MTP, PTP, MIDI, adb).
 #                                   dev only
@@ -394,21 +398,6 @@ on late-fs && property:vendor.q20.gfx=adreno
     mount none /vendor/lib/egl/libGLESv2_adreno.so /vendor/lib/egl/libGLESv2_swiftshader.so bind
     setprop vendor.q20.gfx.bound adreno
 
-# Run the GL driver test tool once during boot (optional). It opens the driver by path, so it tests
-# the Adreno blobs whatever the switch above says.
-# early-boot: the /dev nodes and logd exist; surfaceflinger and zygote do not yet. -k: also write
-# each line to /dev/kmsg. dev flavour only.
-# userdebug only (seclabel su).
-service q20-gltest /vendor/bin/q20-gltest -k -t 120
-    disabled
-    oneshot
-    user root
-    group root graphics
-    seclabel u:r:su:s0
-
-on early-boot && property:ro.boot.q20.gltest=1 && property:ro.vendor.q20.flavour=dev
-    start q20-gltest
-
 # Normal power key behaviour (optional). The default layout
 # (/vendor/usr/keylayout/pmic8xxx_pwrkey.kl) maps it to KEYCODE_WAKEUP.
 # The file is swapped before system_server (EventHub) reads the key layouts. vendor is read-only, so
@@ -652,20 +641,6 @@ service q20-marker-next /system/bin/sh /vendor/bin/q20-boot.sh marker next-bbos
 on property:sys.q20.bb10next=*
     start q20-marker-next
 
-# ACM gadget watcher (only with usb=acm, not acm-first; dev flavour only). When the gadget configuration stops being acm or is
-# disabled, it is restored ("q20-boot.sh acm-guard", at most five times).
-# The shell process itself is restarted by init (q20-acm-shell is not oneshot).
-# userdebug only (seclabel su).
-service q20-acm-guard /system/bin/sh /vendor/bin/q20-boot.sh acm-guard
-    disabled
-    oneshot
-    user root
-    group root
-    seclabel u:r:su:s0
-
-on post-fs && property:ro.boot.q20.usb=acm && property:vendor.q20.acmguard=1 && property:ro.vendor.q20.flavour=dev
-    start q20-acm-guard
-
 # ---------------------------------------------------------------------------------------------------
 # Special keys: action assignment for the six keys (call, BlackBerry, end, back, trackpad click,
 # middle side key). Script: /vendor/bin/q20-keys.sh
@@ -766,21 +741,6 @@ service q20-keys-stop /vendor/bin/q20-keys.sh stop
 on property:q20.keys.stop=1
     start q20-keys-stop
     setprop q20.keys.stop 0
-
-# logcat → /dev/kmsg → ram_console. When USB does not work, the ram_console recovered after the
-# next handoff is the only record of how far the boot got.
-# ram_console is a 256 KiB ring, so the tags are narrow: boot progress events, the information lines
-# of zygote (begin/end preload are D) and system_server, fatal errors.
-# userdebug only (seclabel su). Security weakening: log lines are copied into the kernel log (only
-# when switched on from the command line, and only in the dev flavour).
-service q20-logkmsg /system/bin/logcat -b main,system,crash,events -v brief -f /dev/kmsg Zygote:D SystemServer:I SystemServiceManager:I AndroidRuntime:E boot_progress_start:I boot_progress_preload_start:I boot_progress_preload_end:I boot_progress_system_run:I boot_progress_pms_start:I boot_progress_ams_ready:I boot_progress_enable_screen:I *:W
-    disabled
-    user root
-    group root log
-    seclabel u:r:su:s0
-
-on post-fs && property:ro.boot.q20.logkmsg=1 && property:ro.vendor.q20.flavour=dev
-    start q20-logkmsg
 
 on early-boot
     # set RLIMIT_MEMLOCK to 64MB [flo]

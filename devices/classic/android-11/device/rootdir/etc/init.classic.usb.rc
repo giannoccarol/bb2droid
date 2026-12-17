@@ -22,9 +22,11 @@
 # Three modes, chosen by sys.usb.configfs (an int property; the framework does not read it):
 #   0  normal Android USB (standard images, and dev images without androidboot.q20.usb). The rules of
 #      AOSP's /system/etc/init/hw/init.usb.rc (none, adb, accessory, audio_source) and those below.
-#   2  androidboot.q20.usb=acm, dev only: one ACM serial port with a root shell, nothing else.
-#   3  androidboot.q20.usb=acm-first, dev only: the ACM serial port with the root shell first, then
-#      the functions Android's USB settings choose (acm,mtp / acm,mtp,adb / acm,ptp / ...).
+#   2  androidboot.q20.usb=acm, dev only (init.classic.dev.rc): one ACM serial port with a root
+#      shell, nothing else.
+#   3  androidboot.q20.usb=acm-first, dev only (init.classic.dev.rc): the ACM serial port with the
+#      root shell first, then the functions Android's USB settings choose (acm,mtp / acm,mtp,adb /
+#      acm,ptp / ...).
 #
 # USB identity (docs/hardware/usb.md, "USB identity"):
 #   mode 0  18D1 (Google's shared IDs, as [flo]): 4EE1 mtp, 4EE2 mtp,adb, 4EE5 ptp, 4EE6 ptp,adb,
@@ -50,6 +52,8 @@
 # While adb (FunctionFS) is in the function list, the kernel keeps the whole gadget disconnected until
 # adbd has written its descriptors, and disconnects it again whenever adbd stops (android.c
 # ffs_function_enable, functionfs_closed_callback). In mode 3 that includes the ACM port.
+# Problems before that cannot be seen over adb. The ACM serial shell of the dev flavour is for
+# those (init.classic.dev.rc, which only a dev image has).
 #
 
 # Strings before the first enable, in every mode (see above). They used to be written in "on boot",
@@ -156,147 +160,6 @@ on property:sys.usb.config=midi,adb && property:sys.usb.configfs=0
     setprop sys.usb.state ${sys.usb.config}
 
 # ---------------------------------------------------------------------------------------------------
-# ACM serial root shell (modes 2 and 3). Only with androidboot.q20.usb=acm or acm-first on the command
-# line, and only in the dev flavour (ro.vendor.q20.flavour=dev, see init.classic.rc). A standard image
-# never opens it.
+# Modes 2 and 3, the ACM serial root shell of the dev flavour, with their gadget rules:
+# init.classic.dev.rc, which only a dev image has. A standard image never leaves mode 0.
 # ---------------------------------------------------------------------------------------------------
-# On the computer (docs/hardware/usb.md, "Serial port names"):
-#   Linux    /dev/serial/by-id/usb-BlackBerry_Classic_Q20LINEAGE-if00 (stable); /dev/ttyACM<n>, where n
-#            is the lowest number free at that moment: a terminal that still holds the old node open
-#            when the phone enumerates again pushes the port to the next number
-#   macOS    /dev/cu.usbmodemQ20LINEAGE1 (from the serial string)
-#   Windows  "USB Serial Device (COM<n>)"; Windows keeps n per VID:PID and serial string
-#   screen <port> 115200 (the speed is ignored by ACM)
-# It is started straight from the init trigger, so it is alive before /data is mounted and before
-# the APEX setup (adbd starts only after post-fs-data).
-# Security weakening (only when switched on from the command line in a dev image; userdebug only):
-# an unauthenticated root shell is open on USB.
-service q20-acm-shell /system/bin/sh
-    console ttyGS0
-    disabled
-    user root
-    group root shell log readproc
-    seclabel u:r:su:s0
-    setenv HOSTNAME q20
-
-# Mode 2. The gadget configuration is the one of the kernel test initramfs (kernel/msm8960/initramfs in
-# the repository), for which enumeration and the shell are known to work on the phone: 0525:a4a7,
-# bDeviceClass 2, acm_transports=tty.
-# sys.usb.configfs is set to a value that is neither 0 nor 1, which puts all AOSP gadget rules
-# (=0: android_usb, =1: configfs) to sleep. Otherwise "setprop sys.usb.config
-# ${persist.sys.usb.config}" of the boot trigger would switch the gadget to adb and cut the shell.
-# In this mode adbd does not start and no other USB configuration such as MTP works. For testing only.
-on init && property:ro.boot.q20.usb=acm && property:ro.vendor.q20.flavour=dev
-    setprop sys.usb.configfs 2
-    write /sys/class/android_usb/android0/enable 0
-    write /sys/class/android_usb/android0/idVendor 0525
-    write /sys/class/android_usb/android0/idProduct a4a7
-    write /sys/class/android_usb/android0/bDeviceClass 2
-    write /sys/class/android_usb/android0/bDeviceSubClass 0
-    write /sys/class/android_usb/android0/bDeviceProtocol 0
-    write /sys/class/android_usb/android0/f_acm/acm_transports tty
-    write /sys/class/android_usb/android0/functions acm
-    write /sys/class/android_usb/android0/enable 1
-    wait /dev/ttyGS0 5
-    start q20-acm-shell
-
-# The two actions below exist because, in this mode, the screen turned off and the shell froze
-# around the time a key was pressed.
-#
-# (1) In this mode the framework (UsbDeviceManager) changes sys.usb.config on screen lock and on USB
-#     setting changes and waits for sys.usb.state to take the same value. All gadget rules are
-#     asleep (configfs=2), so nobody answers, every attempt times out and it keeps reverting to
-#     "none". This only gives the answer and leaves the gadget alone. The ACM port stays.
-on property:sys.usb.config=* && property:sys.usb.configfs=2
-    setprop sys.usb.state ${sys.usb.config}
-
-# (2) When the shell ends (a USB re-enumeration hangs the tty up and sh exits), init starts it again
-#     (the default for a service that is not oneshot, at 5-second intervals). A shell stopped with
-#     "stop q20-acm-shell" is not covered by that, so it is started again here.
-on property:init.svc.q20-acm-shell=stopped && property:ro.boot.q20.usb=acm && property:ro.vendor.q20.flavour=dev
-    start q20-acm-shell
-
-# Mode 3. The same ACM port, always the first function (interfaces 0 and 1), and after it what
-# Android's USB settings ask for. VID:PID, device class and strings stay the same for every
-# composition, so the port keeps its name on the computer (Linux by-id ...-if00, macOS from the
-# serial string, Windows the same COM number). Every change of composition is an unplug and plug for
-# the computer: the shell is hung up and init starts it again (see (2) above), and a terminal must
-# open the port again.
-# At "on init" the gadget is ACM only, so the shell is there as early as in mode 2. The boot trigger of
-# init.usb.rc then sets sys.usb.config from persist.sys.usb.config (adb with the debug ramdisk, none
-# with the plain one), which the rules below map. With adb in the composition, the gadget, ACM
-# included, stays disconnected until adbd is up (see the top of this file); without adb it is not
-# delayed. A configuration that is not listed (rndis, accessory, audio_source) gets no answer: the
-# framework times out and falls back to its previous or default functions.
-# q20-acm-guard (init.classic.rc) does not run in this mode: it would put "acm" back on its own.
-on init && property:ro.boot.q20.usb=acm-first && property:ro.vendor.q20.flavour=dev
-    setprop sys.usb.configfs 3
-    write /sys/class/android_usb/android0/enable 0
-    write /sys/class/android_usb/android0/idVendor 1D6B
-    write /sys/class/android_usb/android0/idProduct 0104
-    write /sys/class/android_usb/android0/bDeviceClass 239
-    write /sys/class/android_usb/android0/bDeviceSubClass 2
-    write /sys/class/android_usb/android0/bDeviceProtocol 1
-    write /sys/class/android_usb/android0/f_acm/acm_transports tty
-    write /sys/class/android_usb/android0/functions acm
-    write /sys/class/android_usb/android0/enable 1
-    wait /dev/ttyGS0 5
-    start q20-acm-shell
-
-# "none" comes before every change: the gadget is left as it is (the next value rewrites it), only
-# adbd is stopped, which takes FunctionFS out.
-on property:sys.usb.config=none && property:sys.usb.configfs=3
-    stop adbd
-    setprop sys.usb.state ${sys.usb.config}
-
-on property:sys.usb.config=adb && property:sys.usb.configfs=3
-    write /sys/class/android_usb/android0/enable 0
-    write /sys/class/android_usb/android0/functions acm,adb
-    write /sys/class/android_usb/android0/enable 1
-    start adbd
-    setprop sys.usb.state ${sys.usb.config}
-
-on property:sys.usb.config=mtp && property:sys.usb.configfs=3
-    stop adbd
-    write /sys/class/android_usb/android0/enable 0
-    write /sys/class/android_usb/android0/functions acm,mtp
-    write /sys/class/android_usb/android0/enable 1
-    setprop sys.usb.state ${sys.usb.config}
-
-on property:sys.usb.config=mtp,adb && property:sys.usb.configfs=3
-    write /sys/class/android_usb/android0/enable 0
-    write /sys/class/android_usb/android0/functions acm,mtp,adb
-    write /sys/class/android_usb/android0/enable 1
-    start adbd
-    setprop sys.usb.state ${sys.usb.config}
-
-on property:sys.usb.config=ptp && property:sys.usb.configfs=3
-    stop adbd
-    write /sys/class/android_usb/android0/enable 0
-    write /sys/class/android_usb/android0/functions acm,ptp
-    write /sys/class/android_usb/android0/enable 1
-    setprop sys.usb.state ${sys.usb.config}
-
-on property:sys.usb.config=ptp,adb && property:sys.usb.configfs=3
-    write /sys/class/android_usb/android0/enable 0
-    write /sys/class/android_usb/android0/functions acm,ptp,adb
-    write /sys/class/android_usb/android0/enable 1
-    start adbd
-    setprop sys.usb.state ${sys.usb.config}
-
-on property:sys.usb.config=midi && property:sys.usb.configfs=3
-    stop adbd
-    write /sys/class/android_usb/android0/enable 0
-    write /sys/class/android_usb/android0/functions acm,midi
-    write /sys/class/android_usb/android0/enable 1
-    setprop sys.usb.state ${sys.usb.config}
-
-on property:sys.usb.config=midi,adb && property:sys.usb.configfs=3
-    write /sys/class/android_usb/android0/enable 0
-    write /sys/class/android_usb/android0/functions acm,midi,adb
-    write /sys/class/android_usb/android0/enable 1
-    start adbd
-    setprop sys.usb.state ${sys.usb.config}
-
-on property:init.svc.q20-acm-shell=stopped && property:ro.boot.q20.usb=acm-first && property:ro.vendor.q20.flavour=dev
-    start q20-acm-shell

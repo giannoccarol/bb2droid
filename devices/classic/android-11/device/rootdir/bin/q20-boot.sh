@@ -4,7 +4,8 @@
 #
 # BlackBerry Classic (Q20): boot helper script. Installed as /vendor/bin/q20-boot.sh
 # The q20-* services of init.classic.rc call it as "/system/bin/sh /vendor/bin/q20-boot.sh <action>"
-# (userdebug, seclabel su).
+# (userdebug, seclabel su); acm-guard is called from init.classic.dev.rc, which a standard image
+# does not have.
 # Why a script file: init expands '$' inside service arguments as a property reference, so shell
 # variables and command substitution cannot be written directly in an rc file.
 #
@@ -28,7 +29,8 @@
 #   gsf-id      (by hand) show the Google Services Framework ID as a notification on the phone's
 #               screen only. The value is not printed to the shell or the log.
 #   acm-guard   restore the ACM serial gadget configuration when it changes or is disabled (started
-#               only with androidboot.q20.usb=acm on the command line).
+#               only with androidboot.q20.usb=acm on the command line). Does nothing in any other
+#               image or boot.
 #   wifi-mac    fix the Wi-Fi address to a locally administered one that differs per phone (the
 #               NVRAM file carries the same placeholder address on every phone).
 #   firmware-import  check BB10's Wi-Fi, Bluetooth and GPU files in the card's firmware area against
@@ -247,10 +249,18 @@ gsf-id)
 	echo "gsf-id: posted as a notification on the phone's screen (${#id} digits). The value is not printed here"
 	;;
 acm-guard)
-	# Writes again the values of "on init && property:ro.boot.q20.usb=acm" in init.classic.usb.rc.
+	# Writes again the values of "on init && property:ro.boot.q20.usb=acm" in init.classic.dev.rc.
 	# No known path changes this configuration (sys.usb.configfs=2 puts the AOSP gadget rules to
 	# sleep). This is insurance against losing the shell to an unknown one. Every restore makes USB
 	# enumerate again, so the count is capped at five.
+	# Only in a dev image booted with androidboot.q20.usb=acm. init starts it only under these two
+	# conditions and only a dev image defines its service (init.classic.dev.rc); this is a second
+	# check of the same, for a start that reaches the script another way (upstream 0217f42). Both
+	# properties are read-only after boot (/vendor/build.prop and the kernel command line).
+	if [ "$(getprop ro.vendor.q20.flavour)" != dev ] || [ "$(getprop ro.boot.q20.usb)" != acm ]; then
+		echo "q20-acm-guard: not a dev image booted with androidboot.q20.usb=acm, nothing done" > /dev/kmsg
+		exit 1
+	fi
 	g=/sys/class/android_usb/android0
 	n=0
 	while [ "$n" -lt 5 ]; do

@@ -92,6 +92,9 @@ the release kernel is read from the source and checked by host tests only.
     address), `q20_settings` (settings through `system_server`), `q20_wdt_guard` (the reboot
     before the watchdog deadline), `q20_keys` (the key helper), `q20_marker` (the success
     marker for the boot chooser; added later, from the script alone, and not built yet).
+  - `q20_entropy` (12L tree copy only; added later, not run on a phone, and not permissive: when a rule is missing
+    it does nothing and the boot waits as before) is the domain of `/vendor/bin/q20-entropy`,
+    which keeps a random seed across boots; see the weakening below.
 - **These six domains are permissive** in `userdebug` builds, the only kind built: their rules
   come from reading the scripts, and a helper that is refused at boot can leave a phone that
   does not start. A missing rule is logged and not refused. Each `permissive` line is to go
@@ -107,12 +110,58 @@ the release kernel is read from the source and checked by host tests only.
     first partition (the FAT that BB10 reads) read-write for the moment `q20_marker` writes
     the success marker, with access for root alone and a label of its own. Until then Android
     did not mount that partition at all.
-- The `dev` flavour's helpers stay in `su` (the serial root shell, its gadget watcher, the
-  logcat copy, the GL test). `su` is a permissive domain of `userdebug` builds: a process in it
-  is not restricted and can switch enforcement off. Their extra rules are in
-  `sepolicy/dev`, which only a `dev` image's policy includes (`BB2DROID_FLAVOUR` in
-  `BoardConfig.mk`); the services start only with `ro.vendor.q20.flavour=dev`, and a `standard`
-  image has neither.
+  - **The kernel counts a file on the card as secret random input** (12L tree copy only). This board gives the
+    kernel no hardware random number generator, and one boot waited 47.9 seconds for the
+    kernel's random pool before keystore2 and KeyMint could go on. `q20-entropy` keeps 512
+    bytes of `/dev/urandom` in `/data/vendor/q20-entropy/seed` (root, `0600`, a type of its
+    own), hands them to the kernel early in the next boot counted as 512 bits
+    (`RNDADDENTROPY`), and replaces the file before it does, so that no seed is counted in two
+    boots. `/data` is not encrypted in the plain configuration: whoever reads the card in
+    another device while the phone is off knows the seed of the next boot, and the keys made
+    early in that boot rest on that seed plus the little the kernel gathered in its first
+    seconds. Earlier boots and what the phone gathers later are not affected, and the reader
+    of the card already has all of `/data`. The domain holds `CAP_SYS_ADMIN` for that one
+    ioctl and can reach nothing else with it.
+    Fork: the Android 11 images do not have the tool, so they have neither the wait nor this
+    weakening. Android 11 has no `vdc keymaster earlyBootEnded` step, and in a boot of the
+    0.2.2 candidate (eMMC, 2026-12-13) the kernel declared its pool initialised at 19.5 s with no
+    step of init waiting for it before that.
+- Five helpers of the `dev` flavour stay in `su`: the serial root shell
+  (`vendor.q20-acm-shell`), the helper that puts adb beside it (`q20-acm-adb`), the gadget
+  watcher (`q20-acm-guard`), the logcat copy (`q20-logkmsg`) and the GL test (`q20-gltest`).
+  `su` is a permissive domain of `userdebug` builds: a process in it is not restricted and can
+  switch enforcement off. The five services are defined in one file,
+  `rootdir/etc/init.classic.dev.rc`, which `device.mk` installs only in a `dev` image
+  (`/vendor/etc/init/hw/init.classic.dev.rc`); their extra rules are in `sepolicy/dev`, which
+  only a `dev` image's policy includes (`BB2DROID_FLAVOUR` in `BoardConfig.mk`). A `standard`
+  image has neither the services nor the rules. Until this change the definitions were in the
+  rc files of both flavours and only the actions that start them tested
+  `ro.vendor.q20.flavour=dev`: on a `standard` image that boots permissive, a process allowed
+  to reach init's property socket could have asked init for one by name (`ctl.start`). The
+  actions keep that test, and `q20-boot.sh acm-adb` and `acm-guard` now end at once unless the
+  flavour is `dev` and the command line has `androidboot.q20.usb=acm`. Checked by the host
+  tests; **no `standard` image has been built or booted**, and a `dev` image with the new file
+  has not booted either.
+  Fork, Android 11 tree: the same split for the four services it has (no `q20-acm-adb`), in its
+  own `init.classic.dev.rc`, which its `device.mk` copies for `dev` alone; `q20-boot.sh acm-guard`
+  makes the same check. That tree has no device policy, so its boot helpers that both flavours run
+  stay in `su` in `init.classic.rc` (see "Summary"). Host tests only; not built or booted yet.
+- **The process-group mount gives `system_server` more than AOSP does** (12L tree copy only). The 3.4 kernel has no
+  cgroup v2, so `init.classic.rc` mounts a cgroup v1 hierarchy without controllers at
+  `/sys/fs/cgroup` (`name=q20procgroup`, `nodev noexec nosuid`) and gives the folder to
+  `system`, as AOSP's `cgroups.json` asks for the v2 root. Its files have the type `cgroup`,
+  not `cgroup_v2`, and two rules in `sepolicy/vendor/hal.te` let `system_server` create
+  folders and change file attributes on that type. The policy cannot tell this hierarchy from
+  the others: the two rules hold for every cgroup v1 hierarchy of the phone (the CPU groups
+  under `/dev/cpuctl` among them), where AOSP lets `system_server` read, write and remove
+  groups but not make them. What a
+  v1 hierarchy adds over v2 is the `release_agent` file in its root, a program path the kernel
+  runs as root when a group with `notify_on_release` empties. Init changes the owner of the
+  folder only, and nothing in the device tree changes the owner or mode of that file, so only
+  root can write it; AOSP gives `system_server` no capability that overrides file ownership.
+  Seen on a phone: the mount from init, and stop and start of a service with the policy
+  switched to enforcing at run time. Read from the sources, **not checked on a phone**: the
+  owner and mode of `release_agent` there.
 - One `dev` helper has a domain of its own instead of `su`: `q20_gpu_rate`
   (`sepolicy/dev/q20_gpu_rate.te`), for `q20-boot.sh gpu-rate`, which writes the GPU clock rate
   of `persist.vendor.q20.gpu_mhz` to the test kernel's `/proc/q20_gpu`. It has no `permissive`
@@ -156,7 +205,8 @@ Not done yet. The steps, each of which can be undone:
 
 1. **Install the policy and the rc files together**, in an image or as files
    (`/vendor/etc/selinux/precompiled_sepolicy`, `vendor_sepolicy.cil`, `vendor_file_contexts`,
-   `vendor_property_contexts`, `/vendor/etc/init/hw/init.classic.rc`, `init.classic.usb.rc`).
+   `vendor_property_contexts`, `/vendor/etc/init/hw/init.classic.rc`, `init.classic.usb.rc`,
+   and `init.classic.dev.rc` for a `dev` image).
    The new `init.classic.rc` names domains only the new policy has; with the old policy its
    boot helpers do not start.
    The old `init.classic.rc` works with the new policy as long as the phone is permissive.
@@ -205,7 +255,7 @@ Not done yet. The steps, each of which can be undone:
 | Configuration | USB |
 |---|---|
 | `devices/classic/boot/default.json` | No USB serial shell switch. The port follows Android's own USB rules. **This configuration has never been run on a phone**; whether Android boots with it and what the port then does is not verified |
-| `devices/classic/boot/development.json` | Adds `androidboot.q20.usb=acm`. In a `dev` image, init turns the port into a serial port and runs a **root shell on it without authentication**, restarted whenever it exits. It is available to whoever connects a cable, before `/data` is mounted and while the screen is locked. In a `dev` image of upstream's 12L tree, once adbd can run, the same port also offers **adb without authentication, with adbd running as root** (`q20-acm-adb`; not with `androidboot.q20.acmadb=0`; the rule has not run on a phone; the fork's Android 11 tree does not have it). A `standard` image never starts that shell, whatever the command line says (not verified on a phone). `androidboot.q20.usb=acm-first` (in no shipped file, for USB tests) opens the same shell with Android's USB functions behind it ([docs/hardware/usb.md](hardware/usb.md)) |
+| `devices/classic/boot/development.json` | Adds `androidboot.q20.usb=acm`. In a `dev` image, init turns the port into a serial port and runs a **root shell on it without authentication**, restarted whenever it exits. It is available to whoever connects a cable, before `/data` is mounted and while the screen is locked. In a `dev` image of upstream's 12L tree, once adbd can run, the same port also offers **adb without authentication, with adbd running as root** (`q20-acm-adb`; not with `androidboot.q20.acmadb=0`; the rule has not run on a phone; the fork's Android 11 tree does not have it). A `standard` image has no such service, in both trees: its definition is in `init.classic.dev.rc`, which only a `dev` image installs, whatever the command line says (not verified on a phone). `androidboot.q20.usb=acm-first` (in no shipped file, for USB tests) opens the same shell with Android's USB functions behind it ([docs/hardware/usb.md](hardware/usb.md)) |
 
 Two things `default.json` does not close:
 
@@ -318,8 +368,9 @@ kernel switches. **Compiled into a `dev` image; not run on a phone.**
 
 Other init services in the device tree also run as root: the boot helper `q20-boot.sh` in
 several roles, each in a domain of its own (see "SELinux"), and, in the `su` domain, the USB
-shell and its guard, the log copier and a GPU test started only by a boot switch; these four
-start only in a `dev` image. The sensors service is given the `input` group, so it can read every
+shell, the helper that puts adb beside it, the shell's guard, the log copier and a GPU test
+started only by a boot switch; these five exist only in a `dev` image
+(`init.classic.dev.rc`; four in the fork's Android 11 tree, which has no adb beside the shell). The sensors service is given the `input` group, so it can read every
 input device, keyboard and touch screen included.
 
 ### The hardware test app
@@ -441,6 +492,13 @@ bb2droid:
   writable by the app's group; the boot chooser checks every request against allow-lists. With
   `go_confirm=app`, the default, a real start is confirmed only on the app's own screen;
   `go_confirm=system` adds a system dialog that an app cannot imitate.
+- **What that channel can undo.** The allow-list for the app's `set` request includes
+  `boot_dialog=1`, `auto=1` and `default=android`, and `go` is one of its requests. So a
+  process that can write the request object (the app's group) can turn the chooser at boot
+  and automatic start back on after you turned them off, and can ask for a start now (refused
+  while the phone is locked or the battery is low; with `go_confirm=app` nothing else is
+  asked). It cannot change `armed`: that key and the rest are set from a root shell only, so
+  with `armed=0` every such start stays a rehearsal.
 - The add-on's folders must be owned by root with mode `0700`; the start script does nothing
   otherwise. Expected hashes of the tools and the bundle are kept there and are checked before
   each use.

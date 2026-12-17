@@ -4,8 +4,8 @@
 # BlackBerry Classic (Q20): policy of the dev flavour only. BoardConfig.mk adds this directory with
 # BB2DROID_FLAVOUR=dev; a standard image's policy does not have these rules.
 #
-# The dev flavour's root helpers keep the su domain (seclabel u:r:su:s0 in init.classic.rc and
-# init.classic.usb.rc; each is started only with ro.vendor.q20.flavour=dev and its command-line switch):
+# The dev flavour's root helpers keep the su domain (seclabel u:r:su:s0 in init.classic.dev.rc, which
+# only the dev flavour installs; each is started only with ro.vendor.q20.flavour=dev and its command-line switch):
 #   vendor.q20-acm-shell   the root shell on the USB serial port (androidboot.q20.usb=acm)
 #   q20-acm-adb            puts adb beside that shell: sets service.adb.root, starts and stops adbd (ctl.start,
 #                          ctl.stop), writes the gadget configuration and vendor.q20.usb_gadget

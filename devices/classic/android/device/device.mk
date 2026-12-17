@@ -117,9 +117,11 @@ PRODUCT_SOONG_NAMESPACES += $(LOCAL_PATH)
 # checks the switches and the signing keys against it and passes the name in BB2DROID_FLAVOUR.
 # A build started without it (a plain `m` in the source tree) is dev.
 #   - ro.vendor.q20.flavour in /vendor/build.prop (flavour/<name>.prop, added by BoardConfig.mk).
-#     init.classic.rc and init.classic.usb.rc take their defaults from it (stay awake, setup
-#     wizard, debugfs, and whether the USB root shell, the logcat copy into the kernel log and the
-#     GL test may start at all), and tools/release/assemble.py reads it back from the image.
+#     init.classic.rc takes its defaults from it (stay awake, setup wizard, debugfs), and
+#     tools/release/assemble.py reads it back from the image.
+#   - rootdir/etc/init.classic.dev.rc (dev only, "Ramdisk and init" below): the services that run as
+#     root in the su domain (the USB root shell and adb beside it, the logcat copy into the kernel
+#     log, the GL test). A standard image has no such service.
 #   - ro.lockscreen.disable.default=true (dev only, /system/build.prop): the lock screen is off
 #     after a fresh installation, and Swipe, PIN, password and pattern stay selectable.
 #   - standard refuses Q20_FIRMWARE_IN_IMAGE=true (below) and a build without own signing keys.
@@ -185,6 +187,16 @@ PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/rootdir/etc/init.classic.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/hw/init.classic.rc \
     $(LOCAL_PATH)/rootdir/etc/init.classic.usb.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/hw/init.classic.usb.rc \
     $(LOCAL_PATH)/rootdir/etc/ueventd.classic.rc:$(TARGET_COPY_OUT_VENDOR)/etc/ueventd.rc
+
+# The dev flavour's root helpers: every service of the device tree with seclabel u:r:su:s0 is
+# defined in this file, and only a dev image gets it. init.classic.rc imports it by name; in a
+# standard image the import finds no file, so init knows no such service there and nothing can
+# ask it to start one (a property condition on the action alone would leave the service
+# definition in the image, within reach of "setprop ctl.start").
+ifeq ($(BB2DROID_FLAVOUR),dev)
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/rootdir/etc/init.classic.dev.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/hw/init.classic.dev.rc
+endif
 
 # Boot helper script (the q20-stayon, q20-suw-skip, q20-wdt-guard services and the firmware-import,
 # data-prep, data-fstab, data-check and wifi-mac steps of init.classic.rc).
@@ -316,6 +328,18 @@ PRODUCT_PACKAGES += \
     android.hardware.security.keymint-service \
     android.hardware.gatekeeper@1.0-service.software
 # Alternatives: [flo] android.hardware.keymaster@4.0-impl + @4.0-service, [htc] @3.0-impl + @3.0-service.
+
+# ---------------------------------------------------------------------------
+# Random seed kept across boots
+# ---------------------------------------------------------------------------
+# q20-entropy (entropy/): the kernel has no hardware random number generator to draw on, and
+# keystore2 and KeyMint above wait in "vdc keymaster earlyBootEnded" until its pool is initialised
+# (47.9 seconds in one boot). The tool hands the kernel a seed kept in /data/vendor/q20-entropy
+# before that point and writes a new one after boot and at shutdown (init.classic.rc, "Random seed").
+# Security weakening: the seed is a file on the card, which is not encrypted in the plain
+# configuration (top of entropy/q20-entropy.c).
+PRODUCT_PACKAGES += \
+    q20-entropy
 
 # ---------------------------------------------------------------------------
 # USB [flo][htc]

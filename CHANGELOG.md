@@ -12,7 +12,7 @@ are in UTC.
 ## [Unreleased]
 
 Upstream's work of 2026-12-13 to 12-17 (meowingwhitey/bb2droid, its `main` up to 17f6313 and its branch `next/1215`
-up to 3b9ea84, by meowingwhitey) was taken into `main` on 2026-12-17 and adapted where the fork differs. None of it
+up to 0217f42, by meowingwhitey) was taken into `main` on 2026-12-17 and adapted where the fork differs. None of it
 has run on this fork's phone yet.
 
 ### Added
@@ -43,6 +43,13 @@ has run on this fork's phone yet.
   shade window marked opaque so that nothing under it is composed (`frameworks_base-q20-opaque-shade-11.patch`, written
   for Android 11, which has no such mark; what is behind the shade turns black at once instead of darkening). Not yet
   measured on the phone.
+- The Android 12L tree the fork keeps, from upstream 0217f42: a random seed kept across boots (`q20-entropy`, after a
+  boot that waited 47.9 s in `vdc keymaster earlyBootEnded` for the kernel's random pool; it weakens the phone
+  against someone who can read the card, `docs/security.md`), and two dex2oat threads after boot. The Android 11
+  images take neither: Android 11 has no such step, and in a boot of the 0.2.2 candidate the pool was ready at
+  19.5 s with no step of init waiting for it; after boot they run dex2oat on CPU0 alone
+  (`dalvik.vm.dex2oat-cpu-set=0`, kept so that the UI has a core while apps are compiled), where a second thread
+  would gain nothing. Both are to be tried on the phone at run time.
 
 ### Changed
 
@@ -53,6 +60,17 @@ has run on this fork's phone yet.
   no automatic start (upstream ae42f32).
 - Fork, installer: `--without-app` now turns the chooser dialog at boot on (`boot_dialog=1`). Without the app there is no
   other way to start Android except a root shell.
+- Android, both trees (upstream 0217f42): the services that only the `dev` flavour starts are defined in
+  `init.classic.dev.rc`, which `device.mk` installs for `dev` alone; `init.classic.rc` imports it. Before, their
+  definitions were in rc files of both flavours and only the actions that start them asked for `dev`, so a
+  `standard` image booted permissive could be asked for one by name (`ctl.start`). In the Android 11 tree these are
+  the USB root shell and its gadget watcher, with the gadget rules of the serial modes 2 and 3 (`acm`,
+  `acm-first`), the logcat copy and the GL test; `q20-boot.sh acm-guard` now ends at once outside a `dev` image
+  booted with `androidboot.q20.usb=acm`. One order changes in a `dev` image: the GL test starts after the other
+  `early-boot` actions of `init.classic.rc`. Host tests only.
+- Docs (upstream aa71e24): on upstream's phone BB10 booted without the chooser dialog and Start Android in the app
+  started Android; a start asked in the first 25 s after the chooser starts (`settle_s`) is answered "already
+  running".
 - Fork: with LineageOS's "Pure black" (the black theme of dark mode, `berry_black_theme`) the shade turns black too:
   SystemUI turns the new overlay `Q20BlackShade` (`devices/classic/android-11/device/blackshade/`) on and off with
   LineageOS's own black theme overlay (`frameworks_base-q20-black-shade.patch`), and it gives the Quick Settings panel,
