@@ -4,7 +4,10 @@
 
 The BB10 app of the boot chooser: the **Boot Chooser** icon on the BB10 home screen. It is a full-screen
 native app that shows what the boot chooser is doing and lets the user start Android, run a rehearsal,
-cancel, change the boot settings and pick a system when the boot chooser asks at boot.
+cancel and change the boot settings. With the default settings it is the way Android is started: BB10
+boots without a chooser, and Start Android in this app begins the switch. When the chooser at boot is
+turned on (Settings -> "Chooser at boot", `boot_dialog=1`), the app can also be used to pick a system
+while the boot chooser asks.
 
 ## How it fits the handoff
 

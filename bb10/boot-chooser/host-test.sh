@@ -7,6 +7,8 @@
 #   2. In Docker's alpine, with loksh (OpenBSD pdksh - the same family as the QNX sh) and mksh: runs device-install.sh and
 #      start.sh with the phone's own paths (hosttest/install-test.sh, hosttest/start-test.sh, skipped when ONLY is set) and
 #      boot-chooser.sh in a fake phone tree (hosttest/run.sh).
+#      Android's boot helper (devices/classic/android/device/rootdir/bin/q20-boot.sh) is in the container too: the
+#      success marker it writes is given to boot-chooser.sh (scenarios S52 and S53).
 # Run (from anywhere):
 #   sh bb10/boot-chooser/host-test.sh                                    # everything
 #   SHELLS=ksh ONLY="S40 S42" SHOW=1 sh bb10/boot-chooser/host-test.sh   # a subset, verbose
@@ -17,7 +19,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 command -v docker > /dev/null 2>&1 || PATH=$PATH:/Applications/Docker.app/Contents/Resources/bin
 export PATH
 sh "$HERE/hosttest/sum-test.sh"
-docker run --rm -e SHELLS="${SHELLS:-ksh mksh}" -e ONLY="${ONLY:-}" -e SHOW="${SHOW:-}" -v "$HERE":/w:ro alpine:latest \
+docker run --rm -e SHELLS="${SHELLS:-ksh mksh}" -e ONLY="${ONLY:-}" -e SHOW="${SHOW:-}" -v "$HERE":/w:ro \
+	-v "$HERE/../../devices/classic/android/device/rootdir/bin":/a:ro alpine:latest \
 	sh -c 'apk add -q loksh mksh procps >/dev/null 2>&1 || { echo "apk failed (network?)"; exit 2; }
 		r=0; [ -n "$ONLY" ] || for s in $SHELLS; do sh /w/hosttest/install-test.sh $s || r=1; sh /w/hosttest/start-test.sh $s || r=1; done
 		sh /w/hosttest/run.sh || r=1; exit $r'

@@ -8,16 +8,18 @@
 # A value that is not accepted falls back to the default and is logged in boot.log as "config: rejected values".
 # The expected sha256 of the bundle and the tools are not here but in data/sums (written only by the installer).
 
-# default of the chooser: android | bbos  (legacy value ask = auto=0 + bbos)
+# 0 = BB10 boots without a chooser and nothing starts Android at boot: Android is started from the app (Start Android) or
+#     with `sh /var/addons/bb2droid/data/boot-chooser.sh go`. This is the default, also for a settings file without this key.
+# 1 = a chooser dialog at every BB10 boot (Stay on BB10 / Start Android). default, auto and countdown below apply only then
+boot_dialog=0
+# (boot_dialog=1) default of the chooser: android | bbos. Any other value: bbos and no automatic start, whatever auto says
 default=android
-# 1 = after the countdown go on with the default, 0 = ask until a choice is made, and BB10 after ask_timeout.
+# (boot_dialog=1) 1 = after the countdown go on with the default, 0 = ask until a choice is made, and BB10 after ask_timeout.
 # 0 right after installation, so that while armed=0 a rehearsal (with the loader self-tests the first time) does not start by itself at every boot. Once armed, turn it on in the app -> Settings
 auto=0
-# 0 = BB10 at boot without the chooser (Android only from the app)
-boot_dialog=1
-# countdown seconds (3..120)
+# (boot_dialog=1) countdown seconds (3..120)
 countdown=10
-# held during the chooser: stay on BB10; held for 2 s during the wait: cancel. bid_minus (Volume Down) | bid_plus | none
+# held during the chooser (boot_dialog=1): stay on BB10; held for 2 s during the wait before a switch, however it was started: cancel. bid_minus (Volume Down) | bid_plus | none
 skip_key=bid_minus
 # must be 1 for a real handoff. With 0 everything up to the launch is done and then undone (rehearsal). 0 right after installation. Not changed from the app
 armed=0
@@ -32,15 +34,15 @@ park=bff7b000
 # Any other value is not replaced by a default: the flow stops in the preflight, before anything is changed
 
 # safety
-# when the Android attempts that ended without a success marker reach this number, automatic start stops and the chooser only asks (1..9)
+# (boot_dialog=1) when the Android attempts that ended without a success marker reach this number, automatic start stops and the chooser only asks (1..9)
 max_fails=2
-# if BB10 is running again within this many seconds after a launch (without a success marker), it counts as a "quick failure" and the next boot does not start automatically
+# (boot_dialog=1) if BB10 is running again within this many seconds after a launch (without a success marker), it counts as a "quick failure" and the next boot does not start automatically
 quick_fail_s=1500
-# below this battery %, no automatic start (not checked when the level cannot be read)
+# below this battery %, no automatic start and no start from the app (not checked when the level cannot be read)
 min_battery=15
-# seconds the asking chooser (automatic start stopped) waits. Then BB10
+# (boot_dialog=1) seconds the asking chooser (automatic start stopped) waits. Then BB10
 ask_timeout=600
-# if the phone is locked at boot (navigator/state isDeviceLocked), seconds to wait for the unlock. After that, this boot is BB10.
+# (boot_dialog=1) if the phone is locked at boot (navigator/state isDeviceLocked), seconds to wait for the unlock. After that, this boot is BB10.
 # When the lock state is unknown there is no wait and only automatic start is turned off (the chooser asks)
 unlock_wait_s=900
 # test phones only (0 = off). 1 = no wait for the unlock: the automatic start goes on behind the lock screen, and a lock during
@@ -88,5 +90,5 @@ settle_s=3
 countdown_update=1
 # confirmation after Start Android in the (full-screen) app: app = only the confirmation on the app screen, system = once more with a system dialog (which an app cannot imitate)
 go_confirm=app
-# at the boot choice, launch the app so the choice is made on its screen (1). If the app is not in front within 6 s, the dialog is used as before. Not confirmed on a phone, so 0
+# (boot_dialog=1) at the boot choice, launch the app so the choice is made on its screen (1). If the app is not in front within 6 s, the dialog is used as before. Not confirmed on a phone, so 0
 boot_app=0

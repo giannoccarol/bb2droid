@@ -34,9 +34,14 @@
 #                       start count is deleted (bb10/autostart-hook/README.md)
 #
 # Boot flow (boot): security check (root-only folders) -> settle_s pause -> verdict on the previous attempt (card markers
-#   count only with the secret token) -> lock state (navigator/state isDeviceLocked: wait while locked, or with locked_ok=1
-#   go on behind the lock screen; never proceed automatically when unknown) -> preflight (sha256 of tools and bundle, trust, card signature or, with storage=emmc, the map of
-#   the image files, battery) -> chooser as a BB10 system dialog -> done if BB10.
+#   count only with the secret token; B2DNEXT.TXT, or with storage=emmc the next-boot marker of marker.img, is read and
+#   deleted) -> with boot_dialog=0 (the default) the flow ends here: BB10 stays, no dialog, no lock wait, no preflight,
+#   and nothing starts Android (not auto=1, not default=android, not a next-boot marker that says android). Android is
+#   then started only by `go` or by the app's go request.
+#   With boot_dialog=1: lock state (navigator/state isDeviceLocked: wait while locked, or with locked_ok=1 go on behind
+#   the lock screen; never proceed automatically when unknown) -> preflight (sha256 of tools and bundle, trust, card
+#   signature or, with storage=emmc, the map of the image files, battery) -> chooser as a BB10 system dialog -> done if
+#   BB10.
 #   If Android: raise the failure count first and sync -> handoff-loader info (+ self-tests, once per executable cksum) -> reserve
 #   preserved memory bb2droid_trace and bb2droid_park -> (recheck bundle and handoff-loader sha256) handoff --check -> wait for the first stock
 #   TrustZone watchdog pet (progress window) -> tzwdt-state export (MATCH, left_s >= min_left_export, result copied to a
@@ -319,9 +324,10 @@ cfg_word() { # variable key default allowed-values...
 }
 load_cfg() {
 	CFG_BAD=
-	cfg_word DEFAULT default android android bbos ask
+	cfg_word DEFAULT default android android bbos
 	cfg_word CAUTO auto 1 1 0
-	cfg_word BOOT_DIALOG boot_dialog 1 1 0
+	# 0 (the default, also for a file without the key): BB10 boots without a chooser and nothing starts Android at boot
+	cfg_word BOOT_DIALOG boot_dialog 0 0 1
 	cfg_num COUNTDOWN countdown 3 120 10
 	cfg_word SKIPKEY skip_key bid_minus bid_minus bid_plus none
 	cfg_word ARMED armed 0 0 1
@@ -363,9 +369,12 @@ load_cfg() {
 	emmc) STORAGE=emmc ;;
 	*) STORAGE=bad; STORAGE_WHY="storage setting is not sd or emmc (storage=$(s_clean "$v"))" ;;
 	esac
-	# the legacy value default=ask means "automatic start off"
-	AUTO_CFG=$CAUTO; [ "$DEFAULT" = ask ] && { AUTO_CFG=0; DEFAULT=bbos; }
+	# a default= that is not accepted (for example ask, which older development versions read) never becomes android:
+	# BB10 and no automatic start, whatever auto= says. Only a file without the key gets the default android
+	AUTO_CFG=$CAUTO; DEFAULT_BAD=
+	case " $CFG_BAD " in *" default="*) DEFAULT=bbos; AUTO_CFG=0; DEFAULT_BAD=1 ;; esac
 	[ -n "$CFG_BAD" ] && say "config: rejected values (defaults used):$CFG_BAD"
+	[ -n "$DEFAULT_BAD" ] && say "config: default= is not android or bbos: BB10 is the default and automatic start is off"
 	return 0
 }
 # change one key atomically (drop every old line of that key, append the new line)
@@ -758,7 +767,9 @@ reset_codes() { [ -r "$RESETINFO" ] && awk '/Reset Cause/ { for (i = 1; i <= NF;
 #               -> counts as success only when the previous attempt has stage=launch and nonce and token match
 #   B2DNEXT.TXT "bbos" is accepted as it is (it only leans towards BB10). "android n=<nonce> t=<sha256("<K>:next-android:<nonce>")>"
 #               is accepted only when nonce and token match the previous attempt, and only once
-#   K = state/marker.key (64 hex, 0600; the installer uploads the one made on the host). The Android side keeps the same K, root-only.
+#   K = state/marker.key (64 hex, 0600; the installer uploads the one made on the host). The Android side keeps the same K, root-only
+#   (/data/vendor/q20-marker/marker.key; q20-boot.sh boot-ok of the 12L device tree writes B2DOK.TXT with it; the fork's
+#   Android 11 tree writes its markers only to marker.img, with storage=emmc).
 #   Without the key or sha256-file, token markers are not accepted.
 card_marker() { # name -> prints the path if it exists
 	for cm in "$SDMNT/$1" "$SDMNT/$(print -r - "$1" | awk '{ print tolower($0) }')"; do
@@ -1911,9 +1922,11 @@ do_boot() {
 	eval_prev
 	say "fails=$FAILS quick=$QUICK prev=$PREV_NOTE"
 	read_next
+	# boot_dialog=0 (the default): this boot is BB10 and ends here. Nothing below runs, so no setting (auto, default,
+	# countdown, skip_key, unlock_wait_s, ask_timeout, boot_app) and no card marker can start Android at boot
 	if [ "$BOOT_DIALOG" = 0 ]; then
 		result "bbos: no chooser at boot (boot_dialog=0)"
-		say "boot_dialog=0: BB10 without the chooser (Android can still be started from the app)"
+		say "boot_dialog=0: BB10 without the chooser (Android is started from the app or with go)"
 		finish 0
 	fi
 	# lock: while locked, wait for the unlock (unlock_wait_s). If it stays locked, this boot is BB10. When unknown, never proceed automatically.
@@ -1948,6 +1961,7 @@ do_boot() {
 	[ $PRE_OK = 0 ] && pre_fail "$PRE_WHY" "$PRE_SOFT"
 	AUTO=$AUTO_CFG; WHY=
 	[ "$AUTO" = 0 ] && WHY="auto start is off in Settings"
+	[ -n "$DEFAULT_BAD" ] && WHY="the default in the settings file is not valid"
 	[ "$NEXT" = android ] && { DEFAULT=android; AUTO=1; WHY=; }
 	if [ "$FAILS" -ge "$MAX_FAILS" ]; then AUTO=0; WHY="the last ${FAILS} Android attempts were not confirmed"; fi
 	[ "$QUICK" = 1 ] && { AUTO=0; WHY="the last Android attempt came back to BB10 early"; }
