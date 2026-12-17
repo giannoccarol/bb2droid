@@ -430,8 +430,8 @@ class Modem(threading.Thread):
             if self.call_profile in self.made:
                 return self.ims_runtime(self.made[self.call_profile])
             return (result_ok() + tlv(0x1F, bytes([0, 2])) + tlv(0x10, b'internet') + tlv(0x11, b'\x00') +
-                    tlv(0x14, b'internet.example') + tlv(0x15, struct.pack('<I', 0xD2DCA352)) +
-                    tlv(0x16, struct.pack('<I', 0xD2DCA353)) + tlv(0x1E, struct.pack('<I', 0x0A7B2D11)) +
+                    tlv(0x14, b'internet.example') + tlv(0x15, struct.pack('<I', 0xC0000252)) +
+                    tlv(0x16, struct.pack('<I', 0xC0000253)) + tlv(0x1E, struct.pack('<I', 0x0A7B2D11)) +
                     tlv(0x20, struct.pack('<I', 0x0A7B2D12)) + tlv(0x21, struct.pack('<I', 0xFFFFFFFC)) +
                     tlv(0x29, struct.pack('<I', 1500)) + tlv(0x2B, b'\x04') + user)
         if msg == 0x002A:
