@@ -26,6 +26,32 @@
 # low-RAM device and apps cut features: wrong for the messengers this phone is for), ro.lmk.*
 # (lmkd runs in in-kernel mode here and ignores them; vendor.prop), ro.hwui.* cache sizes (no
 # reader in the 12L HWUI).
+# Also absent, because nothing in 12L reads them (they come from lists for much older Android or
+# for Qualcomm's own framework, and the host test refuses them too): debug.sf.hw, debug.egl.hw,
+# debug.composition.type, persist.sys.ui.hw, video.accelerate.hw, debug.performance.tuning,
+# windowsmgr.max_events_per_sec, ro.max.fling_velocity, ro.min.fling_velocity,
+# persist.sys.purgeable_assets, ro.sys.fw.bg_apps_limit, ro.vendor.qti.*.
+# The same for ro.sf.disable_triple_buffer, debug.sf.auto_latch_unsignaled,
+# debug.hwui.render_dirty_regions, debug.hwui.disable_vsync, debug.egl.swapinterval,
+# debug.gr.swapinterval, persist.sys.composition.type, debug.mdpcomp.enable, ro.MAX_HIDDEN_APPS,
+# persist.sys.usap_pool_enabled (the pool's switch is persist.device_config.runtime_native.*, below)
+# and persist.sys.scrollingcache.
+# Not set, although 12L reads them, because they change when a frame is shown and not how much the
+# GPU draws (SurfaceFlinger.cpp, Scheduler/VsyncConfiguration.cpp): debug.sf.latch_unsignaled,
+# debug.sf.disable_backpressure, the debug.sf.*.duration and *phase_offset_ns values. The client
+# target stays RGBA 8888: RenderSurface.cpp sets that format itself and fb_post of gralloc.q20ion
+# takes 32-bit buffers only; RGBX would cost the GPU the same. This driver offers
+# EGL_ANDROID_native_fence_sync, EGL_KHR_fence_sync and EGL_KHR_wait_sync (its extension strings);
+# where a fence cannot be made, GLESRenderEngine.cpp drawLayers falls back to finish().
+# Not set, although 12L reads it: ro.surface_flinger.enable_layer_caching (SurfaceFlinger.cpp; also
+# debug.sf.enable_layer_caching, both read once when SurfaceFlinger starts, and at run time
+# "service call SurfaceFlinger 1040 i32 1"). It makes SurfaceFlinger draw layers that have not
+# changed for 150 ms into one buffer and compose that instead (CompositionEngine planner/), which
+# also works when every layer is composed by the GPU (Output.cpp generateClientCompositionRequests
+# takes the override buffer). With the two idle full-screen windows of ScreenDecorations gone
+# (overlay/ of SystemUI) and the shade opaque (below), what is left to merge during a gesture is
+# nothing, and it costs three to four screen-sized buffers and an extra pass whenever a layer
+# comes to rest. To be measured at run time on a phone before it is set here.
 
 # --- App start: a small pool of pre-forked app processes (USAP) -------------------------------------
 # zygote keeps processes forked ahead of time, and the start of an app that has no process yet (a
@@ -69,3 +95,56 @@ persist.device_config.runtime_native.usap_refill_threshold=1
 # Smaller values, down to 0 (no read-ahead request), are the next steps of the measurement.
 dalvik.vm.madvise.vdexfile.size=16777216
 dalvik.vm.madvise.odexfile.size=16777216
+
+# --- After a new system image: compile the installed apps again soon, not some night ------------------
+# A new system image has another boot image, and ART refuses every .odex in /data that was made for
+# the old one: each installed app (Google Play services, the messengers) then starts from its .vdex
+# and runs in the interpreter and the JIT. Its compiled code comes back only when the idle job of
+# BackgroundDexOptService runs, which waits for the phone to be idle and charging, in practice a
+# night on the charger. The first boot only verifies (pm.dexopt.boot-after-ota=verify, kept: a
+# compilation there would make that boot minutes longer).
+# The same service has a second job, ten minutes to an hour after every boot, which goes through all
+# packages with the reason post-boot and "updates out-of-date oat files" (frameworks/base
+# BackgroundDexOptService.java schedule, postBootUpdate). 12L gives that reason the filter extract
+# (build/make/target/product/runtime_libart.mk), which compiles nothing. With speed-profile the job
+# compiles every app whose code is out of date, from the profile the app already has; an app that
+# is up to date is skipped (dexopt checks first), so an ordinary boot costs nothing more.
+# Expected: after an image update the installed apps start and scroll as before within the first
+# hour (tools/perf launch of an installed app: its dexopt state in the settings, cold launch).
+# Price: in that hour one dex2oat thread at low CPU share (system.prop, init.classic.rc) and its
+# reads and writes on the card. The job stops when the battery is low.
+# At run time: setprop pm.dexopt.post-boot speed-profile before the job starts (the value is read
+# when the job runs); "cmd package bg-dexopt-job" does the idle job's work at once.
+pm.dexopt.post-boot=speed-profile
+
+# --- No mini debug information for code compiled on the phone ---------------------------------------
+# 12L sets both to true (runtime_libart.mk, "Enable minidebuginfo generation unless overridden").
+# The JIT of every app then builds a small ELF file with symbols for each method it compiles and
+# from time to time packs those files with xz on its compiler thread (zygote passes
+# --generate-mini-debug-info, AndroidRuntime.cpp); dex2oat on the phone adds an xz-packed symbol
+# section to every .odex it writes (installd run_dex2oat.cpp). The symbols only serve native
+# unwinders (tombstones, simpleperf) for naming Java frames; Java stack traces do not use them.
+# Expected: a little less CPU on the JIT thread while an app warms up and a little less work and
+# output per on-device compilation; small (tools/perf launch cold, cpu). Lost: Java method names
+# in the native backtrace of a tombstone, for code the JIT or the phone's dex2oat compiled.
+# At run time: setprop both, then restart the framework (stop; start) for the JIT part.
+dalvik.vm.minidebuginfo=false
+dalvik.vm.dex2oat-minidebuginfo=false
+
+# --- Notification shade: nothing composed underneath while it is pulled ------------------------------
+# Read by SystemUI's ScrimController through the change
+# android/patches/frameworks_base-q20-opaque-shade-scrim.patch; without that patch nothing reads it.
+# 12L fades the black scrim behind the shade in with the pull, so for the whole gesture
+# SurfaceFlinger blends the shade window over the wallpaper, the launcher or app and the status bar:
+# full-screen passes of a GPU that composes everything itself and is limited by fill rate (measured
+# on the phone, 2026-12-14: shade frames 46 ms median, 97 % late, GPU 86 % busy; 18 ms at a quarter
+# of the pixels). With true the scrim is opaque from the first step. ScrimController then reports
+# OPAQUE, NotificationShadeDepthController and BlurUtils.applyBlur mark the window's surface opaque
+# (12L does that for the fully open shade already, blur or no blur), and SurfaceFlinger leaves out
+# every layer below it: one opaque layer is composed instead of three or four blended ones.
+# On screen: what is behind the shade turns black as soon as the pull starts instead of darkening
+# gradually. The lock screen and the launch of an app from a notification are unchanged.
+# Expected: fewer late frames and less GPU time per frame in the shade gesture (to be measured).
+# At run time (an image with the patch): setprop persist.sysui.opaque_shade_scrim false, then
+# restart SystemUI (pkill -f com.android.systemui); the value is read when SystemUI starts.
+persist.sysui.opaque_shade_scrim=true

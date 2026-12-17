@@ -228,9 +228,10 @@ TARGET_VENDOR_PROP += $(DEVICE_PATH)/vendor.prop
 # rather than PRODUCT_VENDOR_PROPERTIES, which this non-Treble build (no property split) writes to
 # /system/build.prop instead.
 TARGET_VENDOR_PROP += $(DEVICE_PATH)/flavour/$(or $(BB2DROID_FLAVOUR),dev).prop
-# Performance (perf/product.prop, issue #48): ART's read-ahead of compiled code capped at 16 MiB and a
-# pool of two pre-forked app processes. /product/etc/build.prop is read last, so these override the
-# system defaults without a duplicate-property error.
+# Performance (perf/product.prop, issue #48): ART's read-ahead of compiled code capped at 16 MiB, a
+# pool of two pre-forked app processes, the post-boot compilation of apps whose code is stale, no
+# mini debug information, the opaque scrim of the notification shade. /product/etc/build.prop is read last, so these override the system
+# defaults without a duplicate-property error.
 TARGET_PRODUCT_PROP += $(DEVICE_PATH)/perf/product.prop
 
 # ---------------------------------------------------------------------------

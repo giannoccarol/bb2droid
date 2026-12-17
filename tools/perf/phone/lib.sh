@@ -80,6 +80,14 @@ perf_env() {
 		ro.config.low_ram ro.config.avoid_gfx_accel dalvik.vm.heapgrowthlimit dalvik.vm.heapsize \
 		dalvik.vm.dex2oat-threads dalvik.vm.boot-dex2oat-threads dalvik.vm.dex2oat-filter \
 		pm.dexopt.install pm.dexopt.bg-dexopt pm.dexopt.boot-after-ota pm.dexopt.first-boot \
+		pm.dexopt.post-boot dalvik.vm.minidebuginfo dalvik.vm.dex2oat-minidebuginfo \
+		dalvik.vm.madvise.vdexfile.size dalvik.vm.madvise.odexfile.size \
+		persist.device_config.runtime_native.usap_pool_enabled persist.sys.binary_xml \
+		sys.use_fifo_ui persist.traced.enable dalvik.vm.heapminfree dalvik.vm.heapmaxfree \
+		debug.hwui.use_partial_updates debug.hwui.use_buffer_age persist.sysui.opaque_shade_scrim \
+		debug.disable_screen_decorations debug.sf.enable_layer_caching \
+		persist.sys.strictmode.disable persist.debug.shell_starting_surface ro.logd.kernel \
+		debug.sf.latch_unsignaled \
 		ro.lmk.use_minfree_levels sys.lmk.minfree_levels ro.sys.fw.bg_apps_limit sys.boot_completed; do
 		v=$(getprop "$p" 2>/dev/null)
 		[ -n "$v" ] && emit env key="$p" value="$(sp "$v")"

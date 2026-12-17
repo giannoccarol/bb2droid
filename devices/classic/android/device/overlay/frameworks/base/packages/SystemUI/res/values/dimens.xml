@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright The bb2droid Authors
+  BlackBerry Classic (Q20) static overlay of SystemUI: a notification panel that is clipped to a rectangle.
+  Target: frameworks/base/packages/SystemUI/res/values/dimens.xml (built into SystemUI.apk; see config.xml beside
+  this file for what a static overlay means).
+-->
+<resources>
+    <!-- The top corners of the notification panel are square (the default is 32dp).
+         NotificationPanelViewController.java (applyQSClippingImmediately) hands this radius to three places for every
+         frame in which the panel moves: NotificationStackScrollLayout.dispatchDraw clips the whole notification list
+         to a rounded rectangle (canvas.clipPath), QSContainerImpl.dispatchDraw clips the same shape out of the quick
+         settings (canvas.clipOutPath), and ScrimDrawable draws the panel background as a rounded rectangle. A rounded
+         clip cannot be a scissor: the renderer (Skia, GrRRectEffect) adds the corner arithmetic to the fragment shader
+         of everything drawn under it, on a GPU whose limit is the work per pixel. With 0 the paths are plain
+         rectangles; the list is clipped by the scissor and the background is drawn with drawRect.
+         On screen: the panel that slides down has square top corners. The notifications themselves keep their rounded
+         corners (notification_corner_radius, which is left alone: NotificationShelf and
+         NotificationRoundnessManager divide by it).
+         What it saves has not been measured: it is shader work per pixel, not a pass over the screen. -->
+    <dimen name="notification_scrim_corner_radius">0dp</dimen>
+</resources>

@@ -4,7 +4,8 @@
 # BlackBerry Classic (Q20): genfs_contexts. Only fixed paths are here; a path with a number that can change
 # (inputN, the card's address on the bus) is a regular expression in file_contexts.
 # The paths are those of the audit log of a phone (2026-12-13) or of the kernel sources (kernel/msm8960/patches);
-# which one is noted per line. None has been checked with `ls -Z` under this policy yet.
+# which one is noted per line. Seen with `ls -Z` on a phone under this policy (2026-12-13): the battery
+# readings. The others have not been checked that way.
 
 # Battery and charger readings (board-q20-batt.c, platform device q20-batt). Audit log: hal_health_default
 # reads battery/present, usb/type. sysfs_batteryinfo is what AOSP's health HAL policy asks vendors to use.
@@ -47,3 +48,17 @@ genfscon sysfs /devices/platform/q20-keypad/special                   u:object_r
 genfscon proc /sys/vm/dirty_background_bytes                          u:object_r:proc_dirty:s0
 genfscon proc /sys/vm/dirty_bytes                                     u:object_r:proc_dirty:s0
 genfscon proc /sys/vm/swappiness                                      u:object_r:q20_proc_swappiness:s0
+
+# The kernel log of the previous boot. Audit log: init, setattr on "last_kmsg" (chown and chmod in AOSP's
+# init.rc).
+genfscon proc /last_kmsg                                              u:object_r:q20_proc_last_kmsg:s0
+
+# The mass-storage function's LUN: /sys/class/android_usb/android0/f_mass_storage/lun is a link to the LUN's
+# own device below the USB controller's gadget. Audit log: init, setattr on a plain sysfs file named "file"
+# (chown and chmod of .../f_mass_storage/lun/file in AOSP's init.usb.rc); AOSP lets init do that on
+# sysfs_android_usb, which labels /sys/devices/virtual/android_usb only. The log has the file name, not the
+# path: the two below are where this kernel's sources put the gadget (ci13xxx_msm with and without msm_otg as
+# parent; the LUN is "lun0", f_mass_storage.c), as the test initramfs also looks for it. To be checked with
+# `ls -Z /sys/class/android_usb/android0/f_mass_storage/lun/`.
+genfscon sysfs /devices/platform/msm_otg/msm_hsusb/gadget/lun         u:object_r:sysfs_android_usb:s0
+genfscon sysfs /devices/platform/msm_hsusb/gadget/lun                 u:object_r:sysfs_android_usb:s0

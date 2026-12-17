@@ -497,6 +497,64 @@ def ui_file(records):
 
 
 # ------------------------------------------------------------------------------------------------
+# GPU clock rates
+
+
+GPU_GFX_KEYS = {'Total_frames_rendered': 'frames', 'Janky_frames': 'janky', 'Janky_pct': 'janky_pct',
+                '50th_percentile': 'p50_ms', '90th_percentile': 'p90_ms',
+                '50th_gpu_percentile': 'gpu_p50_ms', '90th_gpu_percentile': 'gpu_p90_ms'}
+
+
+def gpu_rates_file(records):
+    """Rows (mhz, table, key, value) and metrics gpurates.<mhz>.<gesture>_<what> of one sweep."""
+    rows, m, busy = [], {}, {}
+    for kind, f in records:
+        mhz = f.get('mhz', '')
+        if kind == 'gpurate':
+            rows.append((mhz, f.get('phase', ''), 'status', f.get('status', '')))
+            for key in ('hz', 'bank', 'write_rc', 'last_rc', 'stock_khz', 'fabric_khz'):
+                rows.append((mhz, f.get('phase', ''), key, f.get(key, '')))
+            if f.get('phase') == 'set':
+                m['gpurates.%s.accepted' % mhz] = 1 if f.get('status') == 'ok' else 0
+                fabric = num(f.get('fabric_khz'))
+                if fabric is not None:
+                    m['gpurates.%s.fabric_khz' % mhz] = fabric
+        elif kind == 'gpugfx':
+            gesture, key, value = f.get('gesture', ''), f.get('key', ''), f.get('value', '')
+            rows.append((mhz, gesture, key, value))
+            short = GPU_GFX_KEYS.get(key)
+            if short:
+                m['gpurates.%s.%s_%s' % (mhz, gesture, short)] = num(value.rstrip('ms'))
+        elif kind == 'gpubusy':
+            on, total = num(f.get('busy_us')), num(f.get('total_us'))
+            rows.append((mhz, f.get('gesture', ''), 'gpubusy_us', '%s/%s' % (f.get('busy_us', ''), f.get('total_us', ''))))
+            if on is not None and total:
+                busy.setdefault((mhz, f.get('gesture', '')), []).append(100 * on / total)
+        elif kind == 'gputemp':
+            rows.append((mhz, 'temp', f.get('sensor', ''), f.get('c', '')))
+            if f.get('sensor') == 'max' and num(f.get('c')) is not None:
+                m['gpurates.%s.temp_max_c' % mhz] = num(f.get('c'))
+        elif kind == 'gpufault':
+            rows.append((mhz, 'kernel_log', 'fault_lines', f.get('lines', '')))
+            m['gpurates.%s.fault_lines' % mhz] = num(f.get('lines'))
+        elif kind == 'gpusweep':
+            for key in sorted(f):
+                rows.append(('', 'sweep_' + f.get('status', ''), key, f[key]))
+            if f.get('status') == 'end':
+                m['gpurates.completed'] = 1 if f.get('reason') == 'done' else 0
+                m['gpurates.last_mhz'] = num(f.get('last_mhz'))
+        elif kind == 'gpukeep':
+            rows.append(('', 'keep', 'status', f.get('status', '')))
+            rows.append(('', 'keep', 'mhz', f.get('mhz', '')))
+            # the rate handed to persist.vendor.q20.gpu_mhz for the next boots; 0 when none was
+            m['gpurates.keep_asked_mhz'] = num(f.get('mhz')) if f.get('status') == 'asked' else 0
+    for (mhz, gesture), values in busy.items():
+        # the busiest window seen while the gesture drew
+        m['gpurates.%s.%s_gpubusy_max_pct' % (mhz, gesture)] = round(max(values), 1)
+    return rows, {k: v for k, v in m.items() if v is not None}
+
+
+# ------------------------------------------------------------------------------------------------
 # Wake-ups
 
 # The CPU lines of /proc/schedstat version 15 (Linux 3.4), after "cpuN".
@@ -960,6 +1018,7 @@ def summarize(folder, quiet=False):
 
     boot_rows, launch_all, mem_rows, kill_rows = [], [], [], []
     cpu_rows, freq_rows, idle_rows, proc_rows, batt_rows, ui_rows = [], [], [], [], [], []
+    gpu_rows = []
     wake_tables = {'irq': [], 'cpu': [], 'hrtimer': [], 'threads': [], 'trace': []}
     for kind, items in sorted(per_kind.items()):
         for name, records in items:
@@ -996,6 +1055,10 @@ def summarize(folder, quiet=False):
                 rows, values = ui_file(records)
                 ui_rows += [(name,) + r for r in rows]
                 add(values)
+            elif kind == 'gpu-rates':
+                rows, values = gpu_rates_file(records)
+                gpu_rows += [(name,) + r for r in rows]
+                add(values)
             elif kind == 'wakeups':
                 tables, values = wakeups_file(records, name)
                 for table, rows in tables.items():
@@ -1026,6 +1089,7 @@ def summarize(folder, quiet=False):
         ('battery.csv', ('file', 't_s', 'capacity_pct', 'voltage_mv', 'current_ma', 'current_avg_ma',
                          'charge_mah', 'status', 'usb_online', 'temp_c'), batt_rows),
         ('ui.csv', ('file', 'table', 'key', 'value'), ui_rows),
+        ('gpu-rates.csv', ('file', 'mhz', 'table', 'key', 'value'), gpu_rows),
         ('wakeups-irq.csv', ('file', 'source', 'irq', 'chip', 'name', 'cpu', 'count', 'per_s'), wake_tables['irq']),
         ('wakeups-cpu.csv', ('file', 'cpu') + WAKEUPS_CPU_COLUMNS, wake_tables['cpu']),
         ('wakeups-hrtimer.csv', ('file', 'phase', 'cpu', 'callback', 'n'), wake_tables['hrtimer']),

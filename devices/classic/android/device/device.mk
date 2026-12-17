@@ -37,9 +37,59 @@ TARGET_SCREEN_WIDTH := 720
 # unknown. Only the Go build settings that help memory and storage are taken
 # (build/make/target/product/go_defaults_common.mk, [flo] device-common.mk).
 $(call inherit-product, frameworks/native/build/phone-xhdpi-2048-dalvik-heap.mk)
-PRODUCT_SYSTEM_SERVER_COMPILER_FILTER := speed-profile
+# PRODUCT_SYSTEM_SERVER_COMPILER_FILTER is not set. The build then compiles services.jar in full
+# (speed, the default of build/soong/dexpreopt/dexpreopt.go) and puts no
+# dalvik.vm.systemservercompilerfilter on the phone (build/make/core/main.mk writes the property
+# only for a set variable), so the system server jars the image has no code for (the ones in
+# APEXes) are only verified when the phone compiles them at boot.
+# Do not set it to an AOT filter (speed, everything): system_server then writes real code to
+# /data/dalvik-cache at the end of a boot (ZygoteInit.performSystemServerDexOpt) and aborts at the
+# next one, in a loop: "Executing untrusted code from /data/dalvik-cache/...", because it may only
+# run code from /system (art/runtime/oat_file_manager.cc SetOnlyUseTrustedOatFiles). Seen on the
+# phone with speed. speed-profile is harmless only because dex2oat lowers it to verify when
+# there is no profile.
 PRODUCT_ALWAYS_PREOPT_EXTRACTED_APK := true
-PRODUCT_DEXPREOPT_SPEED_APPS += SystemUI
+# Apps compiled in full in the image. 12L compiles an app of the image only when it is listed here
+# or brings a profile; every other one gets the filter "quicken", which leaves all its code to the
+# interpreter and the JIT (build/soong/dexpreopt/dexpreopt.go; in an image built before this list
+# Settings.odex is 92 KiB next to a 67 MiB APK, SystemUI.odex 21 MiB). Compiled code made on the
+# phone later (the idle job, a night on the charger) is thrown away by every new system image.
+# LineageOS lists SystemUI and the launcher; this adds the apps a user touches most and the
+# providers behind them: Settings and its search, the input method (it runs in front of every text
+# field, also with the physical keyboard), the file picker, the installer dialogs, contacts and
+# their provider, clock, calculator, the browser and the WebView's Java part, the LineageOS
+# settings, the Bluetooth stack's app. Telephony apps (Dialer, TeleService, messaging) are left as
+# they are. Price: about 150 MiB more in the system image (it uses 1.1 of 3 GiB) and a longer build.
+# Not measured on a phone: tools/perf launch (cold) shows it on the first boot of a new image.
+PRODUCT_DEXPREOPT_SPEED_APPS += \
+    SystemUI \
+    Settings \
+    SettingsIntelligence \
+    LatinIME \
+    DocumentsUI \
+    PackageInstaller \
+    Contacts \
+    ContactsProvider \
+    DeskClock \
+    ExactCalculator \
+    Jelly Q20WebView \
+    LineageParts \
+    Bluetooth
+# The two window libraries Settings names as optional (packages/apps/Settings Android.bp,
+# optional_uses_libs; frameworks/base/libs/WindowManager/Jetpack). The build compiles Settings
+# against a class loader context with both, whether the image has them or not: Soong leaves an
+# optional library out only when it is on the fixed list of build/make/core/config.mk
+# (INTERNAL_PLATFORM_MISSING_USES_LIBRARIES), which a product cannot extend. LineageOS installs
+# androidx.window.extensions for tablets only, so the phone had neither library, gave Settings a
+# context with org.apache.http.legacy alone and refused Settings.odex at every start
+# ("ClassLoaderContext shared library size mismatch. Expected=3, found=1": 3 in the odex, 1 on the
+# phone), running Settings from its APK. With the libraries in the image the two contexts agree.
+# Each brings its permissions file (required: in its module). No other compiled app of the image
+# names them. The permissions files must name the jars as Settings.odex does, under
+# /system/system_ext: android/patches/frameworks_base-q20-window-library-paths.patch.
+PRODUCT_PACKAGES += \
+    androidx.window.extensions \
+    androidx.window.sidecar
 PRODUCT_MINIMIZE_JAVA_DEBUG_INFO := true
 PRODUCT_ART_TARGET_INCLUDE_DEBUG_BUILD := false
 
@@ -553,6 +603,18 @@ endif
 ifeq ($(BB2DROID_FLAVOUR),dev)
 PRODUCT_PACKAGES += \
     Q20ModemData
+endif
+
+# ---------------------------------------------------------------------------
+# tunerapp/: Q20Tuner, "Q20 Tuner" in the launcher (/vendor/app/Q20Tuner). Shows the GPU and CPU
+# clocks and sets persist.vendor.q20.gpu_mhz and persist.vendor.q20.cpu_mhz; "q20-boot.sh gpu-rate"
+# and "cpu-rate" (init.classic.rc) apply them through the test kernel's switches. An ordinary app
+# UID and no permission: the two properties are settable from its SELinux domain q20_tuner_app,
+# which sepolicy/dev/seapp_contexts gives to the package signed with the platform key. dev only:
+# the helpers, the policy and the kernel switches exist only there.
+ifeq ($(BB2DROID_FLAVOUR),dev)
+PRODUCT_PACKAGES += \
+    Q20Tuner
 endif
 
 # ---------------------------------------------------------------------------

@@ -16,7 +16,7 @@ Checks, without a build or a phone:
     value wins depends on the order in which init reads them;
   - that every key has a rule in RULES below and its value is in range, and that the sizes of
     the pre-forked process pool agree with each other;
-  - that keys decided against (FORBIDDEN) are absent;
+  - that keys decided against, and popular keys that nothing in 12L reads (FORBIDDEN), are absent;
   - that BoardConfig.mk, where it names a file of perf/, adds it to the property list of the
     partition the file is named after.
 Every check is a function that returns a list of problems. The class Checks runs them on made-up
@@ -58,6 +58,12 @@ def boolean(value):
     return None if value in ('true', 'false') else 'not true or false'
 
 
+def one_of(*allowed):
+    def check(value):
+        return None if value in allowed else 'not one of ' + ', '.join(allowed)
+    return check
+
+
 def integer(low, high, step=1):
     def check(value):
         if not re.fullmatch(r'0|[1-9][0-9]*', value):
@@ -84,6 +90,15 @@ RULES = {
     # ART read-ahead of an app's .vdex and .odex: from none (0) up to the AOSP value, whole pages.
     'dalvik.vm.madvise.vdexfile.size': integer(0, AOSP_MADVISE_LIMIT, 4096),
     'dalvik.vm.madvise.odexfile.size': integer(0, AOSP_MADVISE_LIMIT, 4096),
+    # The filter of the job that runs after every boot. Only filters that leave the boot itself
+    # alone and that PackageManagerServiceCompilerMapping accepts: nothing (the 12L value), what
+    # verification gives, or the app's own profile. "speed" would compile every app in full.
+    'pm.dexopt.post-boot': one_of('extract', 'verify', 'speed-profile'),
+    # Symbols for native unwinders in JIT and on-device dex2oat output.
+    'dalvik.vm.minidebuginfo': boolean,
+    'dalvik.vm.dex2oat-minidebuginfo': boolean,
+    # The switch of android/patches/frameworks_base-q20-opaque-shade-scrim.patch (SystemUI).
+    'persist.sysui.opaque_shade_scrim': boolean,
 }
 
 # Keys decided against (see the head of perf/product.prop). A name ending in "." is a prefix.
@@ -91,6 +106,36 @@ FORBIDDEN = (
     ('ro.config.low_ram', 'Play hides apps from a low-RAM device and apps cut features'),
     ('ro.lmk.', 'lmkd runs in in-kernel mode on this kernel and ignores them'),
     ('ro.hwui.', 'the 12L HWUI has no reader for them'),
+    # Popular "tweaks" that nothing in 12L reads.
+    ('debug.sf.hw', 'no reader in 12L'),
+    ('debug.egl.hw', 'no reader in 12L'),
+    ('debug.composition.type', "read only by Qualcomm's display HAL, which this phone does not use"),
+    ('persist.sys.ui.hw', 'no reader in 12L'),
+    ('video.accelerate.hw', 'no reader in 12L'),
+    ('debug.performance.tuning', 'no reader in 12L'),
+    ('windowsmgr.max_events_per_sec', 'no reader in 12L'),
+    ('ro.max.fling_velocity', 'no reader in 12L'),
+    ('ro.min.fling_velocity', 'no reader in 12L'),
+    ('persist.sys.purgeable_assets', 'no reader in 12L'),
+    ('ro.sys.fw.bg_apps_limit', "read only by Qualcomm's framework changes, which LineageOS does not have"),
+    ('ro.vendor.qti.', "read only by Qualcomm's framework changes, which LineageOS does not have"),
+    # Checked for the second round (2026-12-15): no reader in SurfaceFlinger, libgui, RenderEngine,
+    # the EGL wrapper, HWUI or the framework of 12L.
+    ('ro.sf.disable_triple_buffer', 'no reader in 12L'),
+    ('debug.sf.auto_latch_unsignaled', 'no reader in 12L'),
+    ('debug.hwui.render_dirty_regions', 'no reader in 12L'),
+    ('debug.hwui.disable_vsync', 'no reader in 12L'),
+    ('debug.egl.swapinterval', 'no reader in 12L'),
+    ('debug.gr.swapinterval', 'no reader in 12L'),
+    ('persist.sys.composition.type', 'no reader in 12L'),
+    ('debug.mdpcomp.enable', 'no reader in 12L'),
+    ('ro.MAX_HIDDEN_APPS', 'no reader in 12L'),
+    ('persist.sys.usap_pool_enabled', 'no reader in 12L'),
+    ('persist.sys.scrollingcache', 'no reader in 12L'),
+    # Decided against for boot safety: a compilation of every app during the first boot after an
+    # update makes that boot minutes longer, with the watchdog deadlines running.
+    ('pm.dexopt.boot-after-ota', 'compiling during the first boot after an update makes it minutes longer'),
+    ('pm.dexopt.first-boot', 'compiling during the first boot makes it minutes longer'),
 )
 
 
@@ -317,6 +362,14 @@ class Checks(unittest.TestCase):
             ('forbidden', add + ['ro.config.low_ram=false', '']),
             ('forbidden', add + ['ro.lmk.kill_heaviest_task=true', '']),
             ('forbidden', add + ['ro.hwui.texture_cache_size=48', '']),
+            ('forbidden', add + ['debug.sf.hw=1', '']),
+            ('forbidden', add + ['ro.sf.disable_triple_buffer=1', '']),
+            ('forbidden', add + ['ro.MAX_HIDDEN_APPS=24', '']),
+            ('forbidden', add + ['ro.vendor.qti.sys.fw.bservice_enable=true', '']),
+            ('forbidden', add + ['pm.dexopt.boot-after-ota=speed-profile', '']),
+            ('range', add + ['pm.dexopt.post-boot=speed', '']),
+            ('range', add + ['dalvik.vm.minidebuginfo=0', '']),
+            ('range', add + ['persist.sysui.opaque_shade_scrim=1', '']),
             ('duplicate', add + ['dalvik.vm.madvise.vdexfile.size=0', '']),
             ('usap', add + [USAP + 'usap_pool_enabled=true', '']),
             ('usap', add + [USAP + 'usap_pool_size_max=2', USAP + 'usap_pool_size_min=2', '']),

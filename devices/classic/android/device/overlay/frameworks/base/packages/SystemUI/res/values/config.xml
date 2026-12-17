@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright The bb2droid Authors
+  BlackBerry Classic (Q20) static overlay of SystemUI: fewer layers for SurfaceFlinger to blend.
+  Target: frameworks/base/packages/SystemUI/res/values/config.xml (built into SystemUI.apk).
+  A static overlay: system must be rebuilt, and it goes in whatever happens to RROs (PRODUCT_ENFORCE_RRO_TARGETS is
+  framework-res only).
+  The GPU of this phone (Adreno 225 at 192 MHz) composes every layer itself and is limited by fill rate: each
+  full-screen layer that is blended costs a share of every frame. android/hosttest checks the values.
+-->
+<resources>
+    <!-- No ScreenDecorOverlay and ScreenDecorOverlayBottom windows.
+         ScreenDecorations.java (setupDecorations) creates its two full-screen translucent windows when the display has
+         rounded corners, or a cutout that is to be filled, or when this value is true. The panel is square with square
+         corners and no cutout (rounded_corner_radius* are 0 and config_fillMainBuiltInDisplayCutout is false in the
+         framework and nothing here changes them), so on this phone the windows existed for the privacy dot alone, and
+         SurfaceFlinger blended two more full-screen layers into every frame of everything.
+         Lost: the small green dot that stays in a screen corner while an app uses the microphone or the camera.
+         Kept: the privacy chip that slides into the status bar when such a use begins, and the chip in the
+         header of the quick settings, which says which app it is (both come from the status bar's own windows:
+         SystemStatusAnimationScheduler, HeaderPrivacyIconsController). Without the windows PrivacyDotViewController is
+         never given its views and skips its updates ("view is not initialized").
+         The status bar also gets back the width it reserved for the dot (StatusBarContentInsetsProvider.kt).
+         To try it on a running phone without this overlay: setprop debug.disable_screen_decorations true, then
+         restart SystemUI (the property stops ScreenDecorations.start altogether). -->
+    <bool name="config_enablePrivacyDot">false</bool>
+</resources>

@@ -8,7 +8,9 @@ Two things open it: Android in a `dev` image booted with `devices/classic/boot/d
 (`androidboot.q20.usb=acm`), with either Android kernel configuration (only the test kernel has
 been used so far); and the built-in `/init` of the test kernel configuration
 (`q20_android_test_defconfig`) when no Android ramdisk is passed. A `standard` image,
-`default.json` and `q20_defconfig` open none, so these scripts are of no use there.
+`default.json` and `q20_defconfig` open none, so these scripts are of no use there. A `dev` image
+also offers adb on the same cable once Android's adbd runs (`devices/classic/boot/README.md`,
+"adb beside the serial shell"); the serial port stays and these scripts do not use adb.
 
 | Script | What it does |
 |---|---|

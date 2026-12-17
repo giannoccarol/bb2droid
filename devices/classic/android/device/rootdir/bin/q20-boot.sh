@@ -4,7 +4,8 @@
 #
 # BlackBerry Classic (Q20): boot helper script. Installed as /vendor/bin/q20-boot.sh
 # The q20-* services of init.classic.rc call it as "/system/bin/sh /vendor/bin/q20-boot.sh <action>"
-# (each action in the domain init.classic.rc names: sepolicy/vendor/q20_boot.te; the dev flavour's acm-guard in su).
+# (each action in the domain init.classic.rc names: sepolicy/vendor/q20_boot.te; the dev flavour's acm-adb and
+# acm-guard in su).
 # Why a script file: init expands '$' inside service arguments as a property reference, so shell
 # variables and command substitution cannot be written directly in an rc file.
 #
@@ -27,12 +28,28 @@
 #               did not mount. Never when p4 holds a crypto footer.
 #   gsf-id      (by hand) show the Google Services Framework ID as a notification on the phone's
 #               screen only. The value is not printed to the shell or the log.
-#   acm-guard   restore the ACM serial gadget configuration when it changes or is disabled (started
-#               only with androidboot.q20.usb=acm on the command line).
+#   acm-adb     (dev flavour) put adb beside the USB serial shell: start adbd as root and switch
+#               the gadget from the serial port alone to serial port + adb, or back to the serial
+#               port alone when adbd does not come up (started only with androidboot.q20.usb=acm
+#               on the command line, and not with androidboot.q20.acmadb=0).
+#   acm-guard   restore the gadget configuration of the USB serial shell (the serial port alone, or
+#               serial port + adb once acm-adb has switched) when it changes or is disabled
+#               (started only with androidboot.q20.usb=acm on the command line).
 #   wifi-mac    fix the Wi-Fi address to a locally administered one that differs per phone (the
 #               NVRAM file carries the same placeholder address on every phone).
 #   firmware-import  check BB10's Wi-Fi, Bluetooth and GPU files in the card's firmware area against
 #               the vendor image's list and put those that match into /mnt/vendor/q20-firmware.
+#   boot-ok-check  after boot has completed: decide whether init mounts the card's first partition
+#               for the success marker (vendor.q20.boot_ok=mount). Only with a marker key in /data
+#               and only when Android runs from the card.
+#   boot-ok     answer the boot chooser's attempt marker B2DTRY.TXT on the card's first partition
+#               with the keyed success marker B2DOK.TXT. Writes that one file and nothing else.
+#   gpu-rate    (dev flavour) set the GPU's clock to the rate of persist.vendor.q20.gpu_mhz through
+#               the test kernel's /proc/q20_gpu, and drop the request when the phone does not run
+#               GPU_RATE_HOLD seconds at that rate.
+#   cpu-rate    (dev flavour) the same for the two CPU cores' clock, persist.vendor.q20.cpu_mhz and
+#               the test kernel's /proc/q20_cpufreq, and publish the clock they run at in
+#               vendor.q20.tuner.cpu_mhz (the file is for root only).
 
 # --- userdata on card p4: shared by data-prep, data-fstab and data-check ---------------------------
 # The crypto footer of Android's full-disk encryption (fstab flag encryptable=footer) is the last
@@ -94,6 +111,236 @@ data_has_room() {
 	esac
 	q20_blocks=$(printf '%d' "0x$q20_be")
 	[ "$q20_blocks" -gt 0 ] && [ "$q20_blocks" -le $(((q20_n - 32) / q20_spb)) ]
+}
+
+# --- USB serial shell mode (androidboot.q20.usb=acm, dev flavour): shared by acm-adb and acm-guard --
+# Two gadget configurations, both with the vendor ID 0525 of the kernel test initramfs:
+#   acm      the CDC ACM port alone: a4a7, bDeviceClass 2. What "on init" of init.classic.usb.rc
+#            writes; the root shell is on it before /data is mounted.
+#   acm,adb  the same port and adb through FunctionFS: a4ab, bDeviceClass 0 (a composite device
+#            names its classes per interface). The kernel shows this list as "acm,ffs".
+# Run by hand on a phone on 2026-12-17, after boot had completed: with the second one macOS showed
+# the serial port under the same name and "adb devices" listed the phone.
+# vendor.q20.usb_gadget says which one is meant: empty or acm, switching (acm-adb is at work) or
+# acm,adb. acm-adb sets it before it touches the gadget; acm-guard reads it after the gadget.
+# Order with adbd, because of the kernel (drivers/usb/gadget/android.c, patch 0136 in
+# kernel/msm8960/patches): adbd may write its descriptors only while adb is in the function list,
+# and must have closed its endpoints before a list without adb is written. A kernel without that
+# patch dereferences NULL in both cases; one with it refuses the descriptors, and adbd tries again
+# every second. So adb goes into the list before adbd starts, and adbd is stopped before it leaves.
+Q20_GADGET=/sys/class/android_usb/android0
+Q20_GADGET_PROP=vendor.q20.usb_gadget
+ACM_ADB_WAIT=15
+ACM_STEP=1
+ACM_POLL=10
+gadget_put() { echo "$2" > "$Q20_GADGET/$1"; }
+# Disables the gadget and writes the configuration $1 (acm or acm,adb). The caller enables it.
+gadget_write() {
+	gadget_put enable 0
+	gadget_put idVendor 0525
+	if [ "$1" = acm,adb ]; then
+		gadget_put idProduct a4ab
+		gadget_put bDeviceClass 0
+	else
+		gadget_put idProduct a4a7
+		gadget_put bDeviceClass 2
+	fi
+	gadget_put bDeviceSubClass 0
+	gadget_put bDeviceProtocol 0
+	gadget_put f_acm/acm_transports tty
+	[ "$1" != acm,adb ] || gadget_put f_ffs/aliases adb
+	gadget_put functions "$1"
+}
+# Status 0 when adbd runs and has written its FunctionFS descriptors (usb_ffs.cpp sets
+# sys.usb.ffs.ready; init.usb.configfs.rc clears it when adbd stops). With adb in the function
+# list and adbd not there, the kernel keeps the whole gadget off the bus, the serial port too.
+adbd_ready() {
+	[ "$(getprop init.svc.adbd)" = running ] && [ "$(getprop sys.usb.ffs.ready)" = 1 ]
+}
+# The serial port alone, enabled. adbd is stopped first and given five seconds to go.
+gadget_acm_only() {
+	if [ "$(getprop init.svc.adbd)" = running ]; then
+		setprop ctl.stop adbd
+		q20_i=0
+		while [ "$q20_i" -lt 5 ] && [ "$(getprop init.svc.adbd)" = running ]; do
+			sleep $ACM_STEP
+			q20_i=$((q20_i + 1))
+		done
+	fi
+	gadget_write acm
+	gadget_put enable 1
+	setprop $Q20_GADGET_PROP acm
+}
+
+# --- cpu-rate: the CPU clock kept across boots -----------------------------------------------------
+# The request and the mark of a try that has not finished (kept in /data/property by init), and what
+# the helper publishes for the tuner app, which cannot read the root-only file itself: the clock the
+# cores run at, and "ok" (the kernel takes a switch), "locked" (the kernel takes none until the next
+# boot) or "none" (no switch in this kernel).
+CPU_RATE_PROP=persist.vendor.q20.cpu_mhz
+CPU_RATE_MARK=persist.vendor.q20.cpu_mhz_trying
+CPU_RATE_NOW=vendor.q20.tuner.cpu_mhz
+CPU_RATE_STATE=vendor.q20.tuner.cpu_state
+# The clocks the kernel's switch has (board-q20-cpufreq.c): PLL8, HFPLL/2, and the HFPLL every boot
+# starts on.
+CPU_RATES="384 756 1512"
+CPU_RATE_BOOT=1512
+CPU_RATE_HOLD=120
+CPU_RATE_STEP=2
+cpu_say() { echo "q20-cpu-rate: $*" > /dev/kmsg; }
+# /proc/q20_cpufreq, which only a kernel with CONFIG_Q20_CPUFREQ_MUX started with q20_cpufreq=on has
+# (the test configuration): cpu_state from its "state:" line, cpu_mhz the clock of the online cores
+# from their "cpuN: L2CPMR ... -> <MHz> MHz" lines, empty when they differ or a core's secondary
+# source is not PLL8. Status 1 without the file or its "state:" line.
+cpu_read() {
+	cpu_mhz=
+	cpu_state=
+	cpu_odd=
+	[ -r /proc/q20_cpufreq ] || return 1
+	while IFS= read -r cpu_l; do
+		case $cpu_l in
+		"state: switches allowed"*) cpu_state=ok ;;
+		"state: "*) cpu_state=locked ;;
+		cpu[0-9]": L2CPMR "*"(offline:"*) ;;
+		cpu[0-9]": L2CPMR "*"NOT PLL8"*) cpu_odd=1 ;;
+		cpu[0-9]": L2CPMR "*" -> "*" MHz"*)
+			cpu_r=${cpu_l##*" -> "}
+			cpu_r=${cpu_r%% MHz*}
+			case $cpu_r in "" | *[!0-9]*) cpu_odd=1 ;; esac
+			[ -z "$cpu_mhz" ] || [ "$cpu_mhz" = "$cpu_r" ] || cpu_odd=1
+			cpu_mhz=$cpu_r
+			;;
+		esac
+	done < /proc/q20_cpufreq
+	[ -n "$cpu_state" ] || return 1
+	[ -z "$cpu_odd" ] || cpu_mhz=
+	return 0
+}
+cpu_publish() {
+	setprop $CPU_RATE_NOW "$cpu_mhz"
+	setprop $CPU_RATE_STATE "$cpu_state"
+}
+cpu_is_rate() {
+	case $1 in
+	"" | *[!0-9]*) return 1 ;;
+	esac
+	case " $CPU_RATES " in
+	*" $1 "*) return 0 ;;
+	esac
+	return 1
+}
+
+# --- gpu-rate: the GPU clock rate kept across boots ------------------------------------------------
+# The request and the mark of a try that has not finished. Both are kept in /data/property by init.
+GPU_RATE_PROP=persist.vendor.q20.gpu_mhz
+GPU_RATE_MARK=persist.vendor.q20.gpu_mhz_trying
+# The rates a request may name: the rows of the kernel's table (board-q20-gpu.c) above the 128 MHz
+# a kernel without q20_gpu_mhz= starts at. Anything else is cleared without a write.
+GPU_RATES="192 200 228 266 320 400"
+# Seconds the phone has to run at a rate before the mark is cleared, and how often the helper looks.
+# The step is also how long a change made during a try waits (the tuner app): 2 s, was 10.
+GPU_RATE_HOLD=120
+GPU_RATE_STEP=2
+gpu_say() { echo "q20-gpu-rate: $*" > /dev/kmsg; }
+# The "switch:" line of /proc/q20_gpu, which only a kernel with CONFIG_Q20_GPU_RATE prints (the test
+# configuration): gpu_mhz is the rate the clock runs at, gpu_rc the status of the last write.
+# gpu_boot is the rate of the boot, q20_gpu_mhz= of the command line, from the "rate:" line when
+# that line says the clock was programmed as asked; empty otherwise.
+# Status 1 without the "switch:" line.
+gpu_read() {
+	gpu_sw=
+	gpu_mhz=
+	gpu_rc=
+	gpu_boot=
+	[ -r /proc/q20_gpu ] || return 1
+	while IFS= read -r gpu_l; do
+		case $gpu_l in
+		"switch: "*) gpu_sw=${gpu_l%% last: *} ;;
+		"rate: q20_gpu_mhz="*"as asked)"*)
+			gpu_boot=${gpu_l#rate: q20_gpu_mhz=}
+			gpu_boot=${gpu_boot%%,*}
+			;;
+		esac
+	done < /proc/q20_gpu
+	gpu_is_row "$gpu_boot" || gpu_boot=
+	[ -n "$gpu_sw" ] || return 1
+	for gpu_w in $gpu_sw; do
+		case $gpu_w in
+		hz=*) gpu_mhz=${gpu_w#hz=} ;;
+		last_rc=*) gpu_rc=${gpu_w#last_rc=} ;;
+		esac
+	done
+	case $gpu_mhz in
+	"" | *[!0-9]*) gpu_mhz= ;;
+	*) gpu_mhz=$((gpu_mhz / 1000000)) ;;
+	esac
+	return 0
+}
+# The time of kgsl's last snapshot of a GPU that stopped answering (0 before the first): it changes
+# when the GPU hangs. Empty when the file cannot be read; a hang is then not noticed here.
+gpu_snap() {
+	gpu_s=
+	[ -r /sys/devices/platform/kgsl-3d0.0/kgsl/kgsl-3d0/snapshot/timestamp ] &&
+		read -r gpu_s < /sys/devices/platform/kgsl-3d0.0/kgsl/kgsl-3d0/snapshot/timestamp
+	printf '%s' "$gpu_s"
+}
+# A rate a request may name: one of GPU_RATES.
+gpu_is_rate() {
+	case $1 in
+	"" | *[!0-9]*) return 1 ;;
+	esac
+	case " $GPU_RATES " in
+	*" $1 "*) return 0 ;;
+	esac
+	return 1
+}
+# A rate the helper may write back without a try (the rate of the boot, the rate from before a
+# try): a row of the kernel's table.
+gpu_is_row() {
+	[ "$1" = 128 ] || gpu_is_rate "$1"
+}
+# The request is empty: the clock goes back to the rate of the boot. That rate needs no try, the
+# phone booted with it. Nothing is written, and nothing logged, when the clock is there already
+# (every boot without a request) or the rate of the boot is not known.
+gpu_unset() {
+	if [ -z "$gpu_boot" ] || [ -z "$gpu_mhz" ] || [ "$gpu_boot" = "$gpu_mhz" ]; then
+		return 0
+	fi
+	gpu_was=$gpu_mhz
+	gpu_wrc=0
+	echo "rate $gpu_boot" > /proc/q20_gpu 2>/dev/null || gpu_wrc=$?
+	gpu_read
+	if [ "$gpu_wrc" = 0 ] && [ "$gpu_mhz" = "$gpu_boot" ]; then
+		gpu_say "no request in $GPU_RATE_PROP: back from $gpu_was MHz to the rate of the boot, $gpu_boot MHz"
+	else
+		gpu_say "no request in $GPU_RATE_PROP, but the kernel did not take the rate of the boot (write status $gpu_wrc, last_rc=${gpu_rc:-unknown}): the clock runs at ${gpu_mhz:-an unknown rate} MHz until the next boot"
+	fi
+}
+
+# --- success marker for the boot chooser: shared by boot-ok-check and boot-ok ------------------------
+# The BB10 side (bb10/boot-chooser in the repository) writes "b2dtry v1 n=<nonce>" to B2DTRY.TXT on
+# the card's first partition just before it hands over, and at the next BB10 boot takes
+# "b2dok v1 n=<nonce> t=<sha256("<K>:ok:<nonce>")>" in B2DOK.TXT as proof that Android came up. K is
+# the marker key, 64 hex digits: state/marker.key on the BB10 side, the file below here (0600 root in
+# a 0700 root folder of /data, so it is in no image). It is put there once, by hand
+# (bb10/boot-chooser/README.md in the repository, "Card markers").
+# The key is never held in a shell variable, passed as an argument or printed: head copies it from
+# the file into the pipe that sha256sum reads.
+Q20_MARKER_KEY=/data/vendor/q20-marker/marker.key
+Q20_CARD_DEV=/dev/block/mmcblk0p1
+Q20_CARD_MNT=/mnt/vendor/q20-card
+# Status 0 when the key file is a regular file whose first 64 bytes are lowercase hex digits.
+marker_key_ok() {
+	[ -f "$Q20_MARKER_KEY" ] && [ ! -L "$Q20_MARKER_KEY" ] || return 1
+	[ "$(head -c 64 "$Q20_MARKER_KEY" 2>/dev/null | wc -c | tr -d ' ')" = 64 ] || return 1
+	[ "$(head -c 64 "$Q20_MARKER_KEY" 2>/dev/null | tr -d '0-9a-f' | wc -c | tr -d ' ')" = 0 ]
+}
+# Status 0 when the value is 64 lowercase hex digits.
+is_hex64() {
+	case "$1" in
+	'' | *[!0-9a-f]*) return 1 ;;
+	esac
+	[ "${#1}" = 64 ]
 }
 
 case "$1" in
@@ -308,31 +555,91 @@ gsf-id)
 		{ echo "gsf-id: could not post the notification" >&2; exit 1; }
 	echo "gsf-id: posted as a notification on the phone's screen (${#id} digits). The value is not printed here"
 	;;
-acm-guard)
-	# Writes again the values of "on init && property:ro.boot.q20.usb=acm" in init.classic.usb.rc.
-	# No known path changes this configuration (sys.usb.configfs=2 puts the AOSP gadget rules to
-	# sleep). This is insurance against losing the shell to an unknown one. Every restore makes USB
-	# enumerate again, so the count is capped at five.
-	g=/sys/class/android_usb/android0
+acm-adb)
+	# adb beside the serial shell. The gadget is off the bus from the first write until adbd is
+	# ready (three seconds when this was done by hand), so the terminal on the serial port gets a
+	# fresh shell afterwards: init starts vendor.q20-acm-shell again when the port hangs up.
+	# service.adb.root=1 is what "adb root" sets once LineageOS's switch allows it: adbd then keeps
+	# root in a debuggable build (packages/modules/adb/daemon/main.cpp, should_drop_privileges).
+	# The switch itself ("Rooted debugging", the adb_root service) is left as it is: that service
+	# reads /data/adbroot/enabled only when it starts and takes a change only from the system UID.
+	# Security weakening (dev flavour, androidboot.q20.usb=acm): adb without authentication (the
+	# debug ramdisk's ro.adb.secure=0), as root, beside the unauthenticated root shell.
+	setprop $Q20_GADGET_PROP switching
+	setprop service.adb.root 1
+	gadget_write acm,adb
+	setprop ctl.start adbd
 	n=0
+	while [ "$n" -lt "$ACM_ADB_WAIT" ] && ! adbd_ready; do
+		sleep $ACM_STEP
+		n=$((n + 1))
+	done
+	if adbd_ready; then
+		gadget_put enable 1
+		setprop $Q20_GADGET_PROP acm,adb
+		echo "q20-acm-adb: adbd ready after $n s, gadget is acm,adb (0525:a4ab)" > /dev/kmsg
+	else
+		echo "q20-acm-adb: adbd not ready after $ACM_ADB_WAIT s, back to acm alone" > /dev/kmsg
+		gadget_acm_only
+	fi
+	;;
+acm-guard)
+	# Writes again the configuration that is meant (see "USB serial shell mode" above): the values
+	# of "on init && property:ro.boot.q20.usb=acm" in init.classic.usb.rc, or acm,adb once acm-adb
+	# has switched. sys.usb.configfs=2 puts the AOSP gadget rules to sleep, so no known path
+	# changes the configuration; this is insurance against losing the shell to an unknown one,
+	# and to adbd going away under acm,adb (the kernel then takes the serial port off the bus
+	# too). Every restore makes USB enumerate again, so the count is capped at five.
+	#   meant     gadget                      adbd        does
+	#   acm       acm, enabled                any         nothing
+	#   acm       anything else               any         restores acm (stops adbd first)
+	#   acm,adb   acm,ffs, enabled            ready       nothing
+	#   acm,adb   anything else               ready       restores acm,adb
+	#   acm,adb   acm,ffs, enabled            not ready   waits one poll (adbd restarts after
+	#                                                     "adb unroot" or a crash), then acm
+	#   acm,adb   anything else               not ready   restores acm
+	#   switching any                         any         waits three polls, then restores acm
+	# A fall back to acm is kept for the rest of the boot: nothing switches to acm,adb again.
+	n=0
+	w=0
 	while [ "$n" -lt 5 ]; do
-		sleep 10
-		f=$(cat $g/functions 2>/dev/null)
-		e=$(cat $g/enable 2>/dev/null)
+		sleep $ACM_POLL
+		f=$(cat $Q20_GADGET/functions 2>/dev/null)
+		e=$(cat $Q20_GADGET/enable 2>/dev/null)
 		# Leave it alone when the read failed (empty value).
 		[ -n "$f" ] && [ -n "$e" ] || continue
-		[ "$f" = acm ] && [ "$e" = 1 ] && continue
+		m=$(getprop $Q20_GADGET_PROP)
+		want=acm
+		case "$m" in
+		switching)
+			w=$((w + 1))
+			[ "$w" -gt 3 ] || continue
+			;;
+		acm,adb)
+			if adbd_ready; then
+				if [ "$f" = acm,ffs ] && [ "$e" = 1 ]; then
+					w=0
+					continue
+				fi
+				want=acm,adb
+			elif [ "$f" = acm,ffs ] && [ "$e" = 1 ] && [ "$w" -lt 1 ]; then
+				w=1
+				continue
+			fi
+			;;
+		*)
+			[ "$f" = acm ] && [ "$e" = 1 ] && continue
+			;;
+		esac
+		w=0
 		n=$((n + 1))
-		echo "q20-acm-guard: gadget functions='$f' enable=$e, restoring acm ($n/5)" > /dev/kmsg
-		echo 0 > $g/enable
-		echo 0525 > $g/idVendor
-		echo a4a7 > $g/idProduct
-		echo 2 > $g/bDeviceClass
-		echo 0 > $g/bDeviceSubClass
-		echo 0 > $g/bDeviceProtocol
-		echo tty > $g/f_acm/acm_transports
-		echo acm > $g/functions
-		echo 1 > $g/enable
+		echo "q20-acm-guard: gadget functions='$f' enable=$e, meant '${m:-acm}', restoring $want ($n/5)" > /dev/kmsg
+		if [ "$want" = acm,adb ]; then
+			gadget_write acm,adb
+			gadget_put enable 1
+		else
+			gadget_acm_only
+		fi
 	done
 	echo "q20-acm-guard: gave up after 5 restores" > /dev/kmsg
 	;;
@@ -512,8 +819,294 @@ firmware-import)
 	[ -e "$par/nvram_path" ] && echo "$dst/nvram_net.txt" > "$par/nvram_path"
 	exit 0
 	;;
+boot-ok-check)
+	# Runs once sys.boot_completed=1 (init.classic.rc). Mounts and writes nothing. Its result,
+	# vendor.q20.boot_ok:
+	#   no-key   no usable marker key in /data: this phone's Android was not given one, or /data
+	#            is not the card's (tmpfs fallback, an encrypted /data that is not open)
+	#   no-card  Android does not run from the card (the vendor image is not mmcblk0p3), so
+	#            mmcblk0p1 is not known to be the partition the boot chooser reads
+	#   mount    init mounts mmcblk0p1 and runs boot-ok
+	say() { echo "q20-boot-ok: $*" > /dev/kmsg; }
+	if ! marker_key_ok; then
+		setprop vendor.q20.boot_ok no-key
+		say "no usable marker key in /data: no success marker is written (the boot chooser counts this start as unconfirmed)"
+		exit 0
+	fi
+	if ! grep -q "^/dev/block/mmcblk0p3 /vendor " /proc/mounts; then
+		setprop vendor.q20.boot_ok no-card
+		say "/vendor is not /dev/block/mmcblk0p3: the card's first partition is left alone"
+		exit 0
+	fi
+	setprop vendor.q20.boot_ok mount
+	;;
+boot-ok)
+	# Runs between init's mount and umount of the card's first partition (the FAT that BB10 reads)
+	# on $Q20_CARD_MNT. The only thing written there is B2DOK.TXT (an older one is replaced);
+	# nothing else is created, changed or deleted, and no block device is opened. A missing or
+	# read-only mount, no attempt marker, or one that is not in the boot chooser's format: nothing
+	# is written. vendor.q20.boot_ok:
+	#   not-mounted, read-only  the partition is not mounted there, or not read-write (the kernel
+	#                           command line lacks q20_sd=rw, or the mount failed)
+	#   no-attempt              no B2DTRY.TXT: not started by an armed boot chooser, or its write
+	#                           to the card failed. Nothing to answer
+	#   bad-attempt             B2DTRY.TXT is not "b2dtry v1 n=<64 hex digits>"
+	#   failed                  the token could not be computed or the file could not be written
+	#   written                 B2DOK.TXT holds the answer to this attempt
+	# Neither the key nor the token is logged; of the nonce (which BB10 apps can read on the card
+	# anyway) the first eight digits are.
+	say() { echo "q20-boot-ok: $*" > /dev/kmsg; }
+	state() { setprop vendor.q20.boot_ok "$1"; }
+	mnt=$Q20_CARD_MNT
+	marker_key_ok || { state no-key; say "no usable marker key in /data"; exit 0; }
+	# device, mount point, type, options: the options must start with rw
+	line=$(grep "^$Q20_CARD_DEV $mnt " /proc/mounts | tail -n 1)
+	[ -n "$line" ] || { state not-mounted; say "$Q20_CARD_DEV is not mounted on $mnt: nothing written"; exit 0; }
+	set -- $line
+	case "$4" in
+	rw | rw,*) ;;
+	*) state read-only; say "$Q20_CARD_DEV is mounted read-only: nothing written"; exit 0 ;;
+	esac
+	# The boot chooser reads both spellings of a name; so does this.
+	try=
+	for f in "$mnt/B2DTRY.TXT" "$mnt/b2dtry.txt"; do
+		if [ -f "$f" ] && [ ! -L "$f" ]; then try=$f; break; fi
+	done
+	[ -n "$try" ] || { state no-attempt; say "no B2DTRY.TXT on the card: nothing to answer"; exit 0; }
+	first=$(head -c 256 "$try" 2>/dev/null | head -n 1)
+	nonce=${first#"b2dtry v1 n="}
+	if [ "$first" = "$nonce" ] || ! is_hex64 "$nonce"; then
+		state bad-attempt
+		say "B2DTRY.TXT is not a b2dtry v1 line with a nonce of 64 hex digits: nothing written"
+		exit 0
+	fi
+	token=$({ head -c 64 "$Q20_MARKER_KEY"; echo ":ok:$nonce"; } 2>/dev/null | tr -d '\n' | sha256sum | cut -c1-64)
+	is_hex64 "$token" || { state failed; say "could not compute the token: nothing written"; exit 0; }
+	answer="b2dok v1 n=$nonce t=$token"
+	for f in "$mnt/B2DOK.TXT" "$mnt/b2dok.txt"; do
+		if [ -e "$f" ] || [ -L "$f" ]; then rm -f "$f"; fi
+	done
+	# (the braces: a redirection that fails would otherwise put the shell's own message on standard error)
+	if ! { echo "$answer" > "$mnt/B2DOK.TXT"; } 2>/dev/null || [ "$(head -n 1 "$mnt/B2DOK.TXT" 2>/dev/null)" != "$answer" ]; then
+		rm -f "$mnt/B2DOK.TXT"
+		sync
+		state failed
+		say "could not write B2DOK.TXT"
+		exit 0
+	fi
+	sync
+	state written
+	say "wrote B2DOK.TXT for the attempt $(echo "$nonce" | cut -c1-8)..."
+	;;
+cpu-rate)
+	# Started by init.classic.rc in the dev flavour once sys.boot_completed is 1, and again when
+	# persist.vendor.q20.cpu_mhz changes after that. Every start publishes the clock the cores run
+	# at and the state of the kernel's switch (cpu_publish), for the tuner app.
+	#
+	# The kernel's switch (board-q20-cpufreq.c, q20_cpufreq=on) moves every online core to 384, 756
+	# or 1512 MHz with the core's clock multiplexer alone; the voltage stays where BB10 left it. No
+	# cpufreq driver is registered, so there is no governor and no minimum or maximum to set. Every
+	# boot starts at 1512 MHz. Unset or empty: 1512 MHz, written at once when the cores run at
+	# another clock (it is the clock of the boot and needs no try).
+	#
+	# A try of another clock is guarded like a GPU rate (gpu-rate below): the mark
+	# persist.vendor.q20.cpu_mhz_trying is set and read back before the write and cleared only after
+	# CPU_RATE_HOLD seconds; a helper that finds the mark at its start clears the request and the
+	# mark and writes nothing. The request is also cleared when the kernel does not take the clock.
+	# A kernel without the switch: "none" is published, one line when there is a request, nothing
+	# written.
+	want=$(getprop $CPU_RATE_PROP)
+	mark=$(getprop $CPU_RATE_MARK)
+	if ! cpu_read; then
+		cpu_mhz=
+		cpu_state=none
+		cpu_publish
+		[ -z "$want" ] || cpu_say "no /proc/q20_cpufreq (not the test kernel, or no q20_cpufreq=on): $CPU_RATE_PROP=$want not applied"
+		exit 0
+	fi
+	cpu_publish
+	if [ -n "$mark" ]; then
+		setprop $CPU_RATE_PROP ""
+		setprop $CPU_RATE_MARK ""
+		cpu_say "the try of $mark MHz did not finish (the phone hung or restarted within $CPU_RATE_HOLD s of it): $CPU_RATE_PROP cleared, the cores stay at the clock of the boot"
+		exit 0
+	fi
+	while :; do
+		want=$(getprop $CPU_RATE_PROP)
+		if [ -n "$want" ] && ! cpu_is_rate "$want"; then
+			setprop $CPU_RATE_PROP ""
+			cpu_say "$CPU_RATE_PROP is not one of $CPU_RATES: cleared, nothing written"
+			exit 0
+		fi
+		if [ "$cpu_mhz" = "${want:-$CPU_RATE_BOOT}" ]; then
+			[ -z "$want" ] || cpu_say "the cores already run at $want MHz: nothing written"
+			exit 0
+		fi
+		before=$cpu_mhz
+		if [ -z "$want" ]; then
+			# back to the clock of the boot: no mark, no hold time. Not when the cores' clock
+			# could not be read as one figure: nothing is known that a write would correct.
+			[ -n "$cpu_mhz" ] || exit 0
+			wrc=0
+			echo "$CPU_RATE_BOOT" > /proc/q20_cpufreq 2>/dev/null || wrc=$?
+			cpu_read
+			cpu_publish
+			if [ "$wrc" = 0 ] && [ "$cpu_mhz" = "$CPU_RATE_BOOT" ]; then
+				cpu_say "no request in $CPU_RATE_PROP: back from $before MHz to the clock of the boot, $CPU_RATE_BOOT MHz"
+			else
+				cpu_say "no request in $CPU_RATE_PROP, but the kernel did not take $CPU_RATE_BOOT MHz (write status $wrc, switch state ${cpu_state:-unknown}): the cores run at ${cpu_mhz:-an unknown clock} MHz until the next boot"
+			fi
+			exit 0
+		fi
+		setprop $CPU_RATE_MARK "$want"
+		if [ "$(getprop $CPU_RATE_MARK)" != "$want" ]; then
+			cpu_say "cannot record the try in $CPU_RATE_MARK: $want MHz not written"
+			exit 0
+		fi
+		wrc=0
+		echo "$want" > /proc/q20_cpufreq 2>/dev/null || wrc=$?
+		cpu_read
+		cpu_publish
+		if [ "$wrc" != 0 ] || [ "$cpu_mhz" != "$want" ]; then
+			setprop $CPU_RATE_PROP ""
+			setprop $CPU_RATE_MARK ""
+			cpu_say "the kernel did not take $want MHz (write status $wrc, switch state ${cpu_state:-unknown}, the cores run at ${cpu_mhz:-an unknown clock} MHz): $CPU_RATE_PROP cleared"
+			exit 0
+		fi
+		cpu_say "trying $want MHz (was ${before:-unknown} MHz): kept when the phone runs $CPU_RATE_HOLD s at it"
+		left=$CPU_RATE_HOLD
+		now=$want
+		while [ "$left" -gt 0 ]; do
+			sleep $CPU_RATE_STEP
+			left=$((left - CPU_RATE_STEP))
+			now=$(getprop $CPU_RATE_PROP)
+			[ "$now" = "$want" ] || break
+		done
+		cpu_read
+		cpu_publish
+		setprop $CPU_RATE_MARK ""
+		if [ "$now" != "$want" ]; then
+			# The request changed during the hold time: this try ends without a verdict and the
+			# new value is looked at from the start.
+			cpu_say "$CPU_RATE_PROP changed during the try of $want MHz"
+			continue
+		fi
+		if [ "$cpu_mhz" = "$want" ]; then
+			cpu_say "$want MHz ran $CPU_RATE_HOLD s: kept, and written again at the next boot"
+		else
+			cpu_say "the cores run at ${cpu_mhz:-an unknown clock} MHz after $CPU_RATE_HOLD s, not the $want MHz written (another writer): not confirmed, $CPU_RATE_PROP stays"
+		fi
+		exit 0
+	done
+	;;
+gpu-rate)
+	# Started by init.classic.rc in the dev flavour once sys.boot_completed is 1, and again when
+	# persist.vendor.q20.gpu_mhz changes after that. Unset or empty: the rate of the boot stays
+	# (q20_gpu_mhz= of the command line) and nothing is written.
+	#
+	# A rate that hangs the phone must not be written again at the next boot, so a try is recorded
+	# before the write and the record is cleared only when the try ends:
+	#   1. persist.vendor.q20.gpu_mhz_trying=<rate> is set and read back. init returns from the
+	#      set once the value is in /data/property.
+	#   2. "rate <rate>" goes to /proc/q20_gpu; the kernel's "switch:" line must then show the
+	#      clock at that rate.
+	#   3. For GPU_RATE_HOLD seconds the helper looks every GPU_RATE_STEP seconds. Then the clock
+	#      must still run at the rate and kgsl must have taken no snapshot of a hung GPU.
+	#   4. Only then the mark is cleared. The request stays and is tried again at the next boot.
+	# A helper that starts and finds the mark knows that the try before it did not get to step 4:
+	# the phone hung, was restarted or was switched off during the hold time. It clears the request
+	# and the mark and writes nothing. A restart on purpose within the hold time therefore drops
+	# the request as well; set it again.
+	# The request is also cleared when the kernel does not take the rate and when the GPU hung
+	# during the hold time (the clock then goes back to the rate from before the try).
+	# A kernel without the switch (the release configuration): one line, nothing set, nothing written.
+	# A request that is taken back (set to empty, as the tuner app's "rate of the boot" does) puts
+	# the clock back on the rate of the boot at once (gpu_unset).
+	want=$(getprop $GPU_RATE_PROP)
+	mark=$(getprop $GPU_RATE_MARK)
+	if [ -z "$want" ] && [ -z "$mark" ]; then
+		gpu_read && gpu_unset
+		exit 0
+	fi
+	if [ -n "$mark" ]; then
+		setprop $GPU_RATE_PROP ""
+		setprop $GPU_RATE_MARK ""
+		gpu_say "the try of $mark MHz did not finish (the phone hung or restarted within $GPU_RATE_HOLD s of it): $GPU_RATE_PROP cleared, the clock stays at the rate of the boot"
+		exit 0
+	fi
+	if ! gpu_read; then
+		gpu_say "no rate switch in /proc/q20_gpu (not the test kernel): $GPU_RATE_PROP=$want not applied"
+		exit 0
+	fi
+	while :; do
+		want=$(getprop $GPU_RATE_PROP)
+		if [ -z "$want" ]; then
+			gpu_unset
+			exit 0
+		fi
+		if ! gpu_is_rate "$want"; then
+			setprop $GPU_RATE_PROP ""
+			gpu_say "$GPU_RATE_PROP is not one of $GPU_RATES: cleared, nothing written"
+			exit 0
+		fi
+		if [ "$gpu_mhz" = "$want" ]; then
+			gpu_say "the clock already runs at $want MHz: nothing written"
+			exit 0
+		fi
+		before=$gpu_mhz
+		snap=$(gpu_snap)
+		setprop $GPU_RATE_MARK "$want"
+		if [ "$(getprop $GPU_RATE_MARK)" != "$want" ]; then
+			gpu_say "cannot record the try in $GPU_RATE_MARK: $want MHz not written"
+			exit 0
+		fi
+		wrc=0
+		echo "rate $want" > /proc/q20_gpu 2>/dev/null || wrc=$?
+		gpu_read
+		if [ "$wrc" != 0 ] || [ "$gpu_mhz" != "$want" ]; then
+			setprop $GPU_RATE_PROP ""
+			setprop $GPU_RATE_MARK ""
+			gpu_say "the kernel did not take $want MHz (write status $wrc, last_rc=${gpu_rc:-unknown}, the clock runs at ${gpu_mhz:-an unknown rate} MHz): $GPU_RATE_PROP cleared"
+			exit 0
+		fi
+		gpu_say "trying $want MHz (was ${before:-unknown} MHz): kept when the phone runs $GPU_RATE_HOLD s at it"
+		left=$GPU_RATE_HOLD
+		now=$want
+		while [ "$left" -gt 0 ]; do
+			sleep $GPU_RATE_STEP
+			left=$((left - GPU_RATE_STEP))
+			now=$(getprop $GPU_RATE_PROP)
+			[ "$now" = "$want" ] || break
+			[ "$(gpu_snap)" = "$snap" ] || break
+		done
+		gpu_read
+		if [ "$(gpu_snap)" != "$snap" ]; then
+			back=failed
+			if gpu_is_row "$before"; then
+				echo "rate $before" > /proc/q20_gpu 2>/dev/null && back=written
+			fi
+			setprop $GPU_RATE_PROP ""
+			setprop $GPU_RATE_MARK ""
+			gpu_say "the GPU hung at $want MHz (kgsl took a snapshot): $GPU_RATE_PROP cleared, the rate from before, ${before:-unknown} MHz, $back"
+			exit 0
+		fi
+		setprop $GPU_RATE_MARK ""
+		if [ "$now" != "$want" ]; then
+			# The request changed during the hold time: this try ends without a verdict and the
+			# new value is looked at from the start.
+			gpu_say "$GPU_RATE_PROP changed during the try of $want MHz"
+			continue
+		fi
+		if [ "$gpu_mhz" = "$want" ]; then
+			gpu_say "$want MHz ran $GPU_RATE_HOLD s: kept, and written again at the next boot"
+		else
+			gpu_say "the clock runs at ${gpu_mhz:-an unknown rate} MHz after $GPU_RATE_HOLD s, not the $want MHz written (another writer): not confirmed, $GPU_RATE_PROP stays"
+		fi
+		exit 0
+	done
+	;;
 *)
-	echo "usage: q20-boot.sh stayon|stayon-off|suw-skip|wdt-guard|data-prep|data-fstab|data-check|acm-guard|wifi-mac|firmware-import|gsf-id" >&2
+	echo "usage: q20-boot.sh stayon|stayon-off|suw-skip|wdt-guard|data-prep|data-fstab|data-check|acm-adb|acm-guard|wifi-mac|firmware-import|boot-ok-check|boot-ok|gsf-id|cpu-rate|gpu-rate" >&2
 	exit 64
 	;;
 esac

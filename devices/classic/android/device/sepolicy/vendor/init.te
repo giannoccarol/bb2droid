@@ -11,7 +11,20 @@ allow init vendor_keylayout_file:file mounton;
 
 # /mnt/vendor/q20-firmware: a tmpfs with context=u:object_r:q20_firmware_file:s0, remounted read-only after the
 # import. The audit log has the mounton; the filesystem permissions are those the kernel checks for a mount
-# with a context option (relabelfrom on tmpfs is already allowed) and were not in the part of the log that
-# was left.
+# with a context option (relabelfrom on tmpfs is already allowed). relabelfrom on the new label itself is what
+# this phone's kernel asked for on top (audit log of the first boot with this policy, 2026-12-13).
 allow init mnt_vendor_file:dir mounton;
-allow init q20_firmware_file:filesystem { mount remount unmount relabelto };
+allow init q20_firmware_file:filesystem { mount remount unmount relabelfrom relabelto };
+
+# AOSP's init.rc: chown and chmod of /proc/last_kmsg (audit log: setattr). The label is in genfs_contexts.
+allow init q20_proc_last_kmsg:file setattr;
+# A bug report includes that log (dumpstate read it as plain "proc" before the label).
+allow dumpstate q20_proc_last_kmsg:file r_file_perms;
+
+# /mnt/vendor/q20-card: the card's first partition (FAT), mounted with context=u:object_r:q20_card_file:s0 for
+# the moment the success marker is written and unmounted again ("on property:vendor.q20.boot_ok=mount"). Not
+# from an audit log: written from the rc file. relabelfrom on vfat is what the kernel checks against the label
+# the filesystem would have had without the context option; relabelfrom on the new label itself is what this
+# phone's kernel asked for in the mount of q20_firmware_file above, so it is given here as well.
+allow init q20_card_file:filesystem { mount unmount relabelfrom relabelto };
+allow init vfat:filesystem relabelfrom;

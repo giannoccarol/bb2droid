@@ -22,7 +22,7 @@ To report a vulnerability, see [Reporting a vulnerability](#reporting-a-vulnerab
 | Verified boot | None. Boot state reported as `orange` |
 | User data | Unencrypted ext4 on a removable card. Upstream's optional encryption is in the 12L tree copy only and has not been tried on a phone |
 | Key storage, lock-screen credential check | Software only, no hardware backing |
-| adb | Unauthenticated with the debug ramdisk of the `dev` flavour. The plain ramdisk, the default, keeps stock adb authorisation (not verified on a phone) |
+| adb | Unauthenticated with the debug ramdisk of the `dev` flavour, and in upstream's 12L tree, with `development.json`, it is offered beside the USB root shell and runs as root. The plain ramdisk, the default, keeps stock adb authorisation (not verified on a phone) |
 | USB root shell | Only a `dev` image opens it, with `development.json`. The test kernel opens one when no ramdisk is passed |
 | Kernel | Linux 3.4.113 with 2014-era GPU, ION and Wi-Fi drivers. `/dev/mem` in the test configuration; the release configuration has none (not booted on a phone yet) |
 | Bluetooth | In every image by default, off until the user turns it on; once on, a remote attack surface ([Wi-Fi and Bluetooth](#wi-fi-and-bluetooth)) |
@@ -71,8 +71,16 @@ the release kernel is read from the source and checked by host tests only.
   SELinux labels mentioned below restrict nothing.
 - A device policy exists (`devices/classic/android/device/sepolicy/`). It is written from the
   denial log of one phone (permissive, five hours after boot, the first minutes of the log
-  already gone) and from the sources, and it builds. **It has not run on a phone**, neither
-  permissive nor enforcing.
+  already gone) and from the sources. **One phone has booted with it, permissive**
+  (2026-12-13), and was switched to enforcing at run time for a few minutes (`setenforce 1`
+  in the serial root shell, step 3 below): the system services stayed up, Settings opened,
+  the screen went off and on, the sensors were listed. Wi-Fi did not come up, and commands
+  typed into the serial shell could not reach `system_server`. **The rules written after
+  that trial have not run on a phone**: the Wi-Fi HAL reading the per-phone calibration file
+  (new type `q20_wifi_nvram_file`), services writing to the serial port (`dev` only), labels
+  for the partition size file, the input devices' name files, `/proc/last_kmsg` and the
+  mass-storage gadget's file, a readable type for `ro.bluetooth.library_name`, and the new
+  name of the serial shell service. No phone has booted enforcing.
   - Labels for the nodes the HAL services use (battery, backlight, notification LED, sensors,
     card statistics, GPU clock, Wi-Fi driver parameters, memory tunables) in place of access to
     all of `sysfs` and `proc`.
@@ -82,8 +90,9 @@ the release kernel is read from the source and checked by host tests only.
   - The project's root helpers leave the `su` domain. Each kind of work has a domain of its own:
     `q20_data` (the card's data partition), `q20_firmware` (BB10's firmware files, the Wi-Fi
     address), `q20_settings` (settings through `system_server`), `q20_wdt_guard` (the reboot
-    before the watchdog deadline), `q20_keys` (the key helper).
-- **These five domains are permissive** in `userdebug` builds, the only kind built: their rules
+    before the watchdog deadline), `q20_keys` (the key helper), `q20_marker` (the success
+    marker for the boot chooser; added later, from the script alone, and not built yet).
+- **These six domains are permissive** in `userdebug` builds, the only kind built: their rules
   come from reading the scripts, and a helper that is refused at boot can leave a phone that
   does not start. A missing rule is logged and not refused. Each `permissive` line is to go
   when that domain's log from a phone is clean.
@@ -94,37 +103,62 @@ the release kernel is read from the source and checked by host tests only.
   - `q20_data` mounts a tmpfs over `/data` and sets `ro.crypto.state` when the card did not
     mount. AOSP forbids such a mount to all but a few domains, so the policy does not allow it:
     the fallback works only while `q20_data` is permissive.
+  - Once Android has booted, and only when it holds the marker key, init mounts the card's
+    first partition (the FAT that BB10 reads) read-write for the moment `q20_marker` writes
+    the success marker, with access for root alone and a label of its own. Until then Android
+    did not mount that partition at all.
 - The `dev` flavour's helpers stay in `su` (the serial root shell, its gadget watcher, the
   logcat copy, the GL test). `su` is a permissive domain of `userdebug` builds: a process in it
-  is not restricted and can switch enforcement off. Their two extra rules are in
+  is not restricted and can switch enforcement off. Their extra rules are in
   `sepolicy/dev`, which only a `dev` image's policy includes (`BB2DROID_FLAVOUR` in
   `BoardConfig.mk`); the services start only with `ro.vendor.q20.flavour=dev`, and a `standard`
   image has neither.
+- One `dev` helper has a domain of its own instead of `su`: `q20_gpu_rate`
+  (`sepolicy/dev/q20_gpu_rate.te`), for `q20-boot.sh gpu-rate`, which writes the GPU clock rate
+  of `persist.vendor.q20.gpu_mhz` to the test kernel's `/proc/q20_gpu`. It has no `permissive`
+  line. It may read and write that file (new type `q20_proc_gpu`), read the time of kgsl's last
+  snapshot (`q20_sysfs_gpu_snapshot`), set its mark (`q20_gpu_rate_prop`) and the request
+  (`q20_tuner_gpu_prop`, which `vendor_init` reads for the trigger) and write to the kernel log. Written from the script, **not run
+  on a phone**: a rule that is missing shows as a denial of `q20_gpu_rate`, and when the phone
+  enforces the helper then does nothing and the clock keeps the boot's rate. A weakening that
+  comes with it: `/proc/q20_gpu` also takes the names of the GPU bring-up steps, so the domain
+  could run those; the script writes `rate <MHz>` only. The request is set by root in the
+  serial shell or by the tuner app, which has a domain of its own, as has the CPU clock helper
+  ("The clock tuner app and its helpers" below).
 - `BoardConfig.mk` sets `SELINUX_IGNORE_NEVERALLOWS := true`, and so does the legacy qcom
   policy the build includes (`device/qcom/sepolicy-legacy`, in `userdebug` and `eng` builds).
   With the checks on, the policy has 1263 violations. 1258 are there without this device
   tree's policy: the legacy qcom policy's app domains and its `userdebug`-only test rules, and
   LineageOS' additions. The other five are one rule of that policy (ioctl and lock on
   `debug_gralloc_prop`, forbidden by AOSP's `private/property.te`) applied to each of the five
-  helper domains. The switch cannot go before the legacy policy is replaced or trimmed.
+  helper domains (counted before `q20_marker` was added). The switch cannot go before the
+  legacy policy is replaced or trimmed.
 - Denials of the collected log that the policy leaves open:
 
   | Denial | Why it is left |
   |---|---|
-  | `init` changes the owner of `/proc/last_kmsg` and of the mass-storage gadget's `file` node | Lines of AOSP's own `init.rc` for nodes this kernel has under a general label. Refused, the nodes keep their owner |
-  | `zygote` reads a Bluetooth property | AOSP forbids it by name. Refused, the reader gets its default |
   | `mediaprovider` lists a `recovery` folder on the data partition (`cache_recovery_file`) | Not a device matter; the listing is skipped |
-  | `vendor_init` reads `init.svc.q20-acm-shell` (`dev` only) | The type is private to the platform policy. The trigger that restarts the serial shell does not fire; init restarts the service by itself |
   | every app domain, `getopt` on zygote's socket; `vold` asks for the boot control HAL | Not logged any more (`dontaudit`): the first is libcore asking whether a descriptor it closes is a socket, the second a HAL this phone does not have |
+  | `system_app` searches `/data/local/tmp` (`shell_data_file`) | Not logged any more (`dontaudit`). Seen with Settings open while enforcing. The Adreno libraries look there for debugging files in every process that draws with the GPU; refused, they find none, which is the normal case. The cause is read from the libraries' strings, not traced on the phone |
+
+  Denials of the first boot with the policy that are answered without a rule for the domain
+  that was refused (none of these answers has run on a phone):
+
+  | Denial | Answer |
+  |---|---|
+  | `zygote` reads a Bluetooth property | The property is `ro.bluetooth.library_name`, read once by LineageOS' `AudioSystem` class when zygote preloads it; the legacy qcom policy labels the prefix `ro.bluetooth.` as a Bluetooth property, which AOSP forbids zygote to read. The name now has the type every domain may read |
+  | `vendor_init` reads `init.svc.q20-acm-shell` (`dev` only) | Init checks a property trigger of a vendor rc file against what `vendor_init` may read, except for `init.svc.vendor.*`. The service is now `vendor.q20-acm-shell`. Under enforcement the old name made init drop the action that starts a stopped shell again |
+  | `init` changes the owner of `/proc/last_kmsg` and of the mass-storage gadget's `file` node | Both nodes get a label init may chown (`q20_proc_last_kmsg`, `sysfs_android_usb`). The gadget's path is taken from the kernel sources, not seen on the phone |
 
 #### Moving to enforcing
 
 Not done yet. The steps, each of which can be undone:
 
-1. **Install the policy and `init.classic.rc` together**, in an image or as files
+1. **Install the policy and the rc files together**, in an image or as files
    (`/vendor/etc/selinux/precompiled_sepolicy`, `vendor_sepolicy.cil`, `vendor_file_contexts`,
-   `vendor_property_contexts`, `/vendor/etc/init/hw/init.classic.rc`). The new `init.classic.rc`
-   names domains only the new policy has; with the old policy its boot helpers do not start.
+   `vendor_property_contexts`, `/vendor/etc/init/hw/init.classic.rc`, `init.classic.usb.rc`).
+   The new `init.classic.rc` names domains only the new policy has; with the old policy its
+   boot helpers do not start.
    The old `init.classic.rc` works with the new policy as long as the phone is permissive.
    Reboot: labels of properties, of files in `/data` and of the HAL services are applied at
    boot.
@@ -138,6 +172,11 @@ Not done yet. The steps, each of which can be undone:
    parameter still says permissive. The shell is in `su` and keeps working while the phone
    enforces. If the shell is lost: hold the power key for about 15 seconds; the phone resets
    and boots BB10. This trial covers a running system only, not what happens during boot.
+   A newer policy can be tried the same way without installing it: `load_policy <file>` with
+   the build's `precompiled_sepolicy` replaces the rules of the running kernel until the next
+   boot. Rules for types the phone already uses apply at once. Labels do not: a file keeps its
+   type until `restorecon` or `chcon` (in `/data`) or the next boot (`sysfs`, `proc`,
+   properties, the service name in the rc file).
 4. **Remove the `permissive` lines** of the helper domains whose log is clean, rebuild, repeat
    step 2. The tmpfs fallback of `q20_data` has to move into `init.classic.rc` first.
 5. **Enforce from boot**, first with the `dev` flavour: make a boot bundle from a copy of
@@ -166,11 +205,13 @@ Not done yet. The steps, each of which can be undone:
 | Configuration | USB |
 |---|---|
 | `devices/classic/boot/default.json` | No USB serial shell switch. The port follows Android's own USB rules. **This configuration has never been run on a phone**; whether Android boots with it and what the port then does is not verified |
-| `devices/classic/boot/development.json` | Adds `androidboot.q20.usb=acm`. In a `dev` image, init turns the port into a serial port and runs a **root shell on it without authentication**, restarted whenever it exits. It is available to whoever connects a cable, before `/data` is mounted and while the screen is locked. A `standard` image never starts that shell, whatever the command line says (not verified on a phone). `androidboot.q20.usb=acm-first` (in no shipped file, for USB tests) opens the same shell with Android's USB functions behind it ([docs/hardware/usb.md](hardware/usb.md)) |
+| `devices/classic/boot/development.json` | Adds `androidboot.q20.usb=acm`. In a `dev` image, init turns the port into a serial port and runs a **root shell on it without authentication**, restarted whenever it exits. It is available to whoever connects a cable, before `/data` is mounted and while the screen is locked. In a `dev` image of upstream's 12L tree, once adbd can run, the same port also offers **adb without authentication, with adbd running as root** (`q20-acm-adb`; not with `androidboot.q20.acmadb=0`; the rule has not run on a phone; the fork's Android 11 tree does not have it). A `standard` image never starts that shell, whatever the command line says (not verified on a phone). `androidboot.q20.usb=acm-first` (in no shipped file, for USB tests) opens the same shell with Android's USB functions behind it ([docs/hardware/usb.md](hardware/usb.md)) |
 
 Two things `default.json` does not close:
 
-- With the debug ramdisk of the `dev` flavour, adb is unauthenticated.
+- With the debug ramdisk of the `dev` flavour, adb is unauthenticated. With `development.json` such an
+  image also runs adbd as root without anyone switching on "Rooted debugging": whoever connects a
+  cable gets `adb shell` as root, file transfer and port forwarding, on top of the serial root shell.
 - The test kernel configuration (`q20_android_test_defconfig`), the only one that has booted
   Android so far, has a built-in ramdisk whose `/init` opens a root shell on the USB serial port
   **when no Android ramdisk is passed**. It does not read `androidboot.q20.usb`. Only
@@ -238,6 +279,42 @@ built). `tools/release/assemble.py` requires the four watchdog words for a `stan
 - A resident root script that `system_server` obeys stays a weakening whatever its domain; the
   framework should handle the keys
   ([#36](https://github.com/meowingwhitey/bb2droid/issues/36)).
+
+### The clock tuner app and its helpers
+
+Upstream's 12L tree only: the fork's Android 11 images have neither the app nor the helpers.
+`dev` images only; a `standard` image has neither the app nor the helpers, their policy or the
+kernel switches. **Compiled into a `dev` image; not run on a phone.**
+
+- The app `Q20Tuner` (`devices/classic/android/device/tunerapp`, package `org.q20.tuner`,
+  `/vendor/app/Q20Tuner`) is an ordinary app: its own user id, no `sharedUserId`, no permission,
+  not privileged. It writes no device file and starts no program. It sets two properties,
+  `persist.vendor.q20.gpu_mhz` and `persist.vendor.q20.cpu_mhz`.
+- It is signed with the platform key for one reason: `sepolicy/dev/seapp_contexts` gives the
+  SELinux domain `q20_tuner_app` to the package of that name with that signature. The domain
+  has no `permissive` line. Beyond what every app may do it may set the two request properties
+  (`q20_tuner_gpu_prop`, `q20_tuner_cpu_prop`), read the helpers' marks and the published CPU
+  state (`q20_gpu_rate_prop`, `q20_cpu_rate_prop`), read `/proc/q20_gpu` (`q20_proc_gpu`) and
+  read the thermal zones (`sysfs_thermal`). No other app domain may set the two properties.
+- A change of either property starts a root helper, `q20-boot.sh gpu-rate` (domain
+  `q20_gpu_rate`) or `q20-boot.sh cpu-rate` (domain `q20_cpu_rate`, new, no `permissive` line:
+  `/proc/q20_cpufreq` read and written, its properties, the kernel log). Each helper takes a
+  value of its fixed list (192, 200, 228, 266, 320, 400; 384, 756, 1512) or the empty value and
+  clears anything else without a write; init already refuses a value that is not a number.
+- What this weakens, against a `dev` image without the app:
+  - A program that needs no root now decides the GPU and CPU clock: until now only root in the
+    serial shell could set the GPU request, and nothing set a CPU clock. The reach is the two
+    fixed lists. A rate the phone does not survive is dropped by the helpers' 120-second marks;
+    a rate that draws wrongly, heat and battery drain are not guarded.
+  - The app reads `/proc/q20_gpu` (clock registers, the PLL and bus state of the GPU; nothing of
+    the user) and the SoC and battery temperatures of `/sys/devices/virtual/thermal`, which no
+    app could read before. Their label does not change: it is `sysfs_thermal` in both flavours,
+    from the legacy Qualcomm policy.
+  - The CPU helper publishes the cores' clock and the state of the kernel's switch in two
+    properties that only it sets and only the app reads.
+  - **With SELinux permissive** (the `dev` boot configuration starts the phone that way) none of
+    the domain limits holds: any process that may reach init's property socket can set the two
+    requests. The helpers' value checks still hold.
 
 Other init services in the device tree also run as root: the boot helper `q20-boot.sh` in
 several roles, each in a domain of its own (see "SELinux"), and, in the `su` domain, the USB
@@ -370,8 +447,9 @@ bb2droid:
 - **There is no check of the tools against known-good hashes held by the project.** The hash
   list on the phone is computed by the installer from whatever was built. A tool build that is
   new to the phone has never run there. Do the first start by hand and as a rehearsal
-  (`armed=0`, the state after installation), and enable automatic start only after a real start
-  has succeeded.
+  (`armed=0`, the state after installation). By default nothing starts Android at boot; turn on
+  the chooser dialog at boot and automatic start (`boot_dialog=1`, `auto=1`) only after a real
+  start has succeeded.
 - `/var/rootdata` is world-writable without the sticky bit on a stock phone. The boot chooser
   refuses to export the watchdog state unless the folder is protected (`chmod +t`), because
   another process could otherwise swap its run folder.
@@ -383,7 +461,12 @@ bb2droid:
   not closed.
 - The card markers are protected by a keyed hash. The key (`state/marker.key`) is a secret of
   that phone. A marker without a valid token is ignored, except the one that can only keep the
-  phone on BB10.
+  phone on BB10. Android needs the same key to write the success marker and keeps it in
+  `/data/vendor/q20-marker/marker.key` (root, `0600`, in no image). The user-data partition is
+  not encrypted by default, so whoever can read the card in another device can read that key.
+  With it a BB10 app could forge the success marker, which keeps automatic start going after
+  starts that failed, or the request to start Android at the next boot; it gives no access to
+  either system.
 
 ### TrustZone watchdog state
 

@@ -13,6 +13,14 @@ type q20_sysfs_sensors, sysfs_type, fs_type;
 # /data/vendor/sensors: the magnetometer calibration the sensors HAL keeps.
 type q20_sensors_data_file, file_type, data_file_type;
 
+# The "name" file of every input device (/sys/class/input/inputN/name). The sensors HAL and the key helper find
+# their devices by reading all of them; with a type of its own neither needs to read plain sysfs files.
+type q20_sysfs_input_name, sysfs_type, fs_type;
+
+# The size of the card's data partition in sectors (/sys/class/block/mmcblk0p4/size). Read by q20-boot.sh
+# (data_sectors) to find the crypto footer and the room for one.
+type q20_sysfs_data_size, sysfs_type, fs_type;
+
 # /sys/devices/platform/q20-keypad/special: the action of the six special keys. Written by the key helper only.
 type q20_sysfs_keypad, sysfs_type, fs_type;
 
@@ -22,6 +30,16 @@ type q20_sysfs_card_id, sysfs_type, fs_type;
 
 # /proc/sys/vm/swappiness. AOSP 12L has no type for it (the file is plain "proc", which vendor_init may not write).
 type q20_proc_swappiness, fs_type, proc_type;
+
+# /proc/last_kmsg: the kernel log of the boot before this one (RAM console of the 3.4 kernel). AOSP's init.rc
+# still sets its owner and mode but AOSP 12L has no type for it any more (plain "proc", which init may not
+# chown).
+type q20_proc_last_kmsg, fs_type, proc_type;
+
+# /data/vendor/wifi/q20-nvram_net.txt: the per-phone copy of the Wi-Fi calibration file that "wifi-mac" keeps
+# and bcmdhd reads as the Wi-Fi HAL. A type of its own so that the HAL gets this one file and not whatever else
+# is kept in /data/vendor/wifi (wifi_vendor_data_file in the legacy qcom policy).
+type q20_wifi_nvram_file, file_type, data_file_type;
 
 # /dev/q20-keys.pid: the pid of the running key daemon.
 type q20_keys_runtime_file, file_type;
@@ -34,3 +52,13 @@ type q20_keys_runtime_file, file_type;
 type q20_firmware_file, file_type;
 # Files in a filesystem whose own label is q20_firmware_file:
 allow q20_firmware_file self:filesystem associate;
+
+# /data/vendor/q20-marker: the key of the card markers that the boot chooser and Android share. A secret of the
+# phone, so it gets a type of its own: only the marker helper reads it (q20_boot.te).
+type q20_marker_data_file, file_type, data_file_type;
+
+# The card's first partition (the FAT that BB10 reads) while init has it mounted on /mnt/vendor/q20-card with
+# context=u:object_r:q20_card_file:s0 for the success marker. A type of its own, so that the mount opens the
+# partition to the marker helper alone and not to the domains that may use an SD card (vfat, sdcard_type).
+type q20_card_file, file_type;
+allow q20_card_file self:filesystem associate;

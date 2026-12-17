@@ -11,6 +11,7 @@
 #   q20_firmware   firmware-import, wifi-mac          BB10's firmware files and the Wi-Fi address
 #   q20_settings   stayon, stayon-off, suw-skip and the q20-anim-off service   settings through system_server
 #   q20_wdt_guard  wdt-guard                          a clean reboot before the watchdog deadline
+#   q20_marker     boot-ok-check, boot-ok             the success marker for the boot chooser
 # The dev flavour's helpers (acm-guard, the serial root shell, q20-logkmsg, q20-gltest) stay in su: sepolicy/dev.
 #
 # STAGING. No rule below has run on a phone: they are written from the script. Each domain is therefore
@@ -41,6 +42,12 @@ allow q20_data block_device:dir search;
 # Read for the superblock and the crypto footer (data-fstab, data-check); write for data-prep, which clears a
 # stale footer behind a new file system.
 allow q20_data userdata_block_device:blk_file rw_file_perms;
+# The partition's size, cat /sys/class/block/mmcblk0p4/size (audit log: "sysfs_block dir search", then read and
+# open of "size"). The entry in /sys/class/block is a link. The log has no line for it: this kernel seems to
+# leave links at the type sysfs, which every domain may follow. A kernel that labels it sysfs_block is covered.
+allow q20_data sysfs_block:dir search;
+allow q20_data sysfs_block:lnk_file r_file_perms;
+allow q20_data q20_sysfs_data_size:file r_file_perms;
 domain_auto_trans(q20_data, e2fs_exec, e2fs)
 # data-check: read /proc/mounts, report vendor.q20.data_state.
 allow q20_data proc_mounts:file r_file_perms;
@@ -82,9 +89,14 @@ allow q20_firmware sysfs_wlan_fwpath:file rw_file_perms;
 # vendor.q20.firmware.<slot>
 set_prop(q20_firmware, q20_state_prop)
 # wifi-mac: the per-phone copy of the calibration file in /data/vendor/wifi (0770 wifi wifi; the action runs
-# with group wifi so that it needs no dac_override), owned by wifi afterwards (chown, then chmod).
+# with group wifi so that it needs no dac_override), owned by wifi afterwards (chown, then chmod). The copy
+# and its temporary file are the only files this domain makes there; they get the type the Wi-Fi HAL may read.
 allow q20_firmware wifi_vendor_data_file:dir rw_dir_perms;
-allow q20_firmware wifi_vendor_data_file:file create_file_perms;
+type_transition q20_firmware wifi_vendor_data_file:file q20_wifi_nvram_file;
+allow q20_firmware q20_wifi_nvram_file:file create_file_perms;
+# A copy with the directory's type, left by an image from before q20_wifi_nvram_file and not yet relabelled:
+# read for the address it holds, then replaced by the rename.
+allow q20_firmware wifi_vendor_data_file:file { getattr open read unlink };
 allow q20_firmware self:capability { chown fowner };
 # wifi-mac: the address comes from /dev/urandom (every domain may read it) or, when /data does not persist,
 # from the hash of the card's CID.
@@ -109,3 +121,20 @@ allow q20_wdt_guard proc_cmdline:file r_file_perms;
 allow q20_wdt_guard proc_uptime:file r_file_perms;
 # setprop sys.powerctl reboot
 set_prop(q20_wdt_guard, powerctl_prop)
+
+# --- q20_marker: boot-ok-check and boot-ok, after boot has completed ----------------------------------------
+# The domain that reads the marker key. It can read that key, write files on the card's first partition while
+# init has it mounted, and report its result; it opens no block device and mounts nothing (init does).
+q20_boot_domain(q20_marker)
+# the marker key: /data/vendor/q20-marker/marker.key (0600 root in a 0700 root folder). Read only.
+allow q20_marker vendor_data_file:dir search;
+allow q20_marker q20_marker_data_file:dir search;
+allow q20_marker q20_marker_data_file:file r_file_perms;
+# does Android run from the card, and is the first partition mounted read-write: /proc/mounts
+allow q20_marker proc_mounts:file r_file_perms;
+# the card's first partition on /mnt/vendor/q20-card: read B2DTRY.TXT, replace B2DOK.TXT
+allow q20_marker mnt_vendor_file:dir search;
+allow q20_marker q20_card_file:dir rw_dir_perms;
+allow q20_marker q20_card_file:file create_file_perms;
+# vendor.q20.boot_ok
+set_prop(q20_marker, q20_state_prop)

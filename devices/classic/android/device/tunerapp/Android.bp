@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright The bb2droid Authors
+// BlackBerry Classic (Q20) — Q20Tuner: shows the GPU and CPU clocks and lets the user ask for another one
+// (/vendor/app/Q20Tuner, launcher entry "Q20 Tuner"). dev flavour only (device.mk).
+// It writes no device file. It sets persist.vendor.q20.gpu_mhz and persist.vendor.q20.cpu_mhz; init then starts
+// "/vendor/bin/q20-boot.sh gpu-rate" or "cpu-rate" (root), which checks the value against its fixed list, writes it
+// to the test kernel's switch and drops a request the phone does not survive.
+// Signed with the platform key: sepolicy/dev/seapp_contexts gives the domain q20_tuner_app, the only app domain
+// that may set the two properties, to this package name with that signature only. An ordinary app UID (no
+// sharedUserId), no permission, no privapp allow-list entry.
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+android_app {
+    name: "Q20Tuner",
+    vendor: true,
+    certificate: "platform",
+    sdk_version: "current",
+    srcs: ["src/**/*.java"],
+    resource_dirs: ["res"],
+    optimize: {
+        enabled: false,
+    },
+    dex_preopt: {
+        enabled: false,
+    },
+}

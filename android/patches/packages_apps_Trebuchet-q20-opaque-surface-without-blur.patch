@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Launcher: mark the surface opaque under a full scrim without blur too
+
+DepthController marks the launcher surface opaque while the scrim is
+fully opaque (All apps open), so that SurfaceFlinger can leave out the
+wallpaper underneath, but only inside the branch for devices with
+window blur. A device without blur, usually one with a weak GPU, kept
+composing the wallpaper under an opaque All apps screen.
+
+Apply the same mark, under the same conditions, when window blur is
+not supported.
+
+---
+ .../com/android/launcher3/statehandlers/DepthController.java | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/quickstep/src/com/android/launcher3/statehandlers/DepthController.java b/quickstep/src/com/android/launcher3/statehandlers/DepthController.java
+index 3242d42..24b3253 100644
+--- a/quickstep/src/com/android/launcher3/statehandlers/DepthController.java
++++ b/quickstep/src/com/android/launcher3/statehandlers/DepthController.java
+@@ -342,6 +342,17 @@ public class DepthController implements StateHandler<LauncherState>,
+             if (rootSurfaceControl != null) {
+                 rootSurfaceControl.applyTransactionOnDraw(transaction);
+             }
++        } else if (mSurface != null && mSurface.isValid()) {
++            // Without window blur there is still a reason to tell SurfaceFlinger that the scrim
++            // covers everything: it then stops composing the wallpaper under the launcher.
++            boolean isSurfaceOpaque = !mHasContentBehindLauncher
++                    && mLauncher.getScrimView().isFullyOpaque();
++            AttachedSurfaceControl rootSurfaceControl =
++                    mLauncher.getRootView().getRootSurfaceControl();
++            if (rootSurfaceControl != null) {
++                rootSurfaceControl.applyTransactionOnDraw(new SurfaceControl.Transaction()
++                        .setOpaque(mSurface, isSurfaceOpaque));
++            }
+         }
+         return true;
+     }

@@ -7,7 +7,7 @@
 #   tools/perf/run.sh <label> <measurement> [PERF_<NAME>=<value> ...]
 #   tools/perf/run.sh --print <measurement> [PERF_<NAME>=<value> ...]
 #
-# measurement: boot | launch | memory | cpu | ui | battery | wakeups (see phone/<measurement>.sh for
+# measurement: boot | launch | memory | cpu | ui | gpu-rates | battery | wakeups (see phone/<measurement>.sh for
 # its settings). The settings, phone/lib.sh and phone/<measurement>.sh go to the phone as one script
 # through tools/host-run/serial-cmd.sh, which needs the serial watcher (tools/host-run/watch.sh)
 # running and the USB root shell of the development boot configuration.
@@ -36,7 +36,7 @@ fi
 [ $# -ge 1 ] || usage
 m=$1
 shift
-case $m in boot | launch | memory | cpu | ui | battery | wakeups) ;; *) echo "run.sh: unknown measurement '$m'" >&2; usage ;; esac
+case $m in boot | launch | memory | cpu | ui | gpu-rates | battery | wakeups) ;; *) echo "run.sh: unknown measurement '$m'" >&2; usage ;; esac
 
 timeout=
 settings=
@@ -74,6 +74,7 @@ if [ -z "$timeout" ]; then
 	boot | battery) timeout=180 ;;
 	ui | wakeups) timeout=300 ;;
 	cpu) timeout=600 ;;
+	gpu-rates) timeout=900 ;;
 	*) timeout=1800 ;;
 	esac
 fi

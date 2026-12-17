@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20), dev flavour only: the helper that keeps a CPU clock across boots,
+# "q20-boot.sh cpu-rate" (service q20-cpu-rate of init.classic.rc, started only with
+# ro.vendor.q20.flavour=dev). The clock switch it writes exists only in the test kernel
+# (CONFIG_Q20_CPUFREQ_MUX, kernel patch 0102, with q20_cpufreq=on), which only the dev flavour is
+# released with.
+#
+# Like q20_gpu_rate this domain has no "permissive" line. The rules are written from the script
+# and have not run on a phone. A missing rule shows as a denial of q20_cpu_rate in the audit log,
+# and under an enforcing policy the helper then writes nothing: the cores keep the clock of the
+# boot, 1512 MHz.
+
+# /proc/q20_cpufreq (board-q20-cpufreq.c, mode 0600; genfs_contexts of this directory). Until now
+# plain "proc". The file takes three numbers, 384, 756 and 1512, and nothing else.
+type q20_proc_cpufreq, fs_type, proc_type;
+
+# persist.vendor.q20.cpu_mhz_trying (the try that has not finished), vendor.q20.tuner.cpu_mhz (the
+# clock the cores run at) and vendor.q20.tuner.cpu_state (ok, locked, none). Set by the helper; the
+# tuner app reads them, because it cannot read the root-only file (q20_tuner_app.te).
+vendor_internal_prop(q20_cpu_rate_prop)
+# persist.vendor.q20.cpu_mhz, the clock asked for. Set by the tuner app (q20_tuner_app.te) and by
+# root in the serial shell; the helper clears it when a try fails; vendor_init reads it for the
+# trigger. The helper refuses every value but 384, 756 and 1512.
+vendor_internal_prop(q20_tuner_cpu_prop)
+
+type q20_cpu_rate, domain;
+# init starts "/system/bin/sh /vendor/bin/q20-boot.sh cpu-rate" with seclabel u:r:q20_cpu_rate:s0.
+domain_trans(init, shell_exec, q20_cpu_rate)
+# the script, the shell that reads it, toybox (getprop, setprop, sleep)
+allow q20_cpu_rate vendor_file:file r_file_perms;
+allow q20_cpu_rate shell_exec:file rx_file_perms;
+allow q20_cpu_rate toolbox_exec:file rx_file_perms;
+# one line per outcome in the kernel log (echo > /dev/kmsg)
+allow q20_cpu_rate kmsg_device:chr_file w_file_perms;
+# the clock switch: the "state:" and "cpuN:" lines read, a number of MHz written
+allow q20_cpu_rate q20_proc_cpufreq:file rw_file_perms;
+# the mark and what is published, and the request
+set_prop(q20_cpu_rate, q20_cpu_rate_prop)
+set_prop(q20_cpu_rate, q20_tuner_cpu_prop)
+
+# "on property:persist.vendor.q20.cpu_mhz=*" in init.classic.rc (see q20_gpu_rate.te).
+get_prop(vendor_init, q20_tuner_cpu_prop)

@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20), dev flavour only: the domain of the tuner app (tunerapp/, package
+# org.q20.tuner, /vendor/app/Q20Tuner, "Q20 Tuner" in the launcher), which shows the GPU and CPU
+# clocks and lets the user ask for another one. seapp_contexts of this directory puts the package
+# here when it is signed with the platform key; any other package of that name stays an untrusted
+# app.
+#
+# The app runs with an ordinary app UID, not as root and not as system. It writes no device file:
+# it sets the two request properties, and the helpers q20-gpu-rate and q20-cpu-rate (root, in their
+# own domains) check the value against their fixed lists and do the write. A domain of its own
+# instead of platform_app or system_app, so that the two properties are settable by this one
+# package and not by every app signed with the platform key.
+#
+# No "permissive" line. Written from the app's source and not run on a phone: a missing rule shows
+# as a denial of q20_tuner_app in the audit log.
+#
+# What this adds to the image (a weakening against an image without the app):
+#   - an app the user can start decides the GPU and CPU clock. A rate the phone does not survive
+#     is dropped by the helpers' 120-second marks; heat and battery drain are not guarded.
+#   - the app reads /proc/q20_gpu (register values of the GPU clock and the bus request; nothing
+#     of the user) and the SoC and battery temperatures.
+
+type q20_tuner_app, domain;
+app_domain(q20_tuner_app)
+# the framework services every activity uses (activity, window, input method, display ...)
+allow q20_tuner_app app_api_service:service_manager find;
+
+# the two requests: persist.vendor.q20.gpu_mhz and persist.vendor.q20.cpu_mhz
+set_prop(q20_tuner_app, q20_tuner_gpu_prop)
+set_prop(q20_tuner_app, q20_tuner_cpu_prop)
+# read only: the marks of a running try, and the CPU state the helper publishes
+get_prop(q20_tuner_app, q20_gpu_rate_prop)
+get_prop(q20_tuner_app, q20_cpu_rate_prop)
+
+# read only: the GPU clock state (mode 0644), shown as the kernel prints it
+allow q20_tuner_app q20_proc_gpu:file r_file_perms;
+# read only: /sys/devices/virtual/thermal/thermal_zone<N>/type and temp (sysfs_thermal by
+# device/qcom/sepolicy-legacy/common/genfs_contexts)
+allow q20_tuner_app sysfs_thermal:dir search;
+allow q20_tuner_app sysfs_thermal:file r_file_perms;

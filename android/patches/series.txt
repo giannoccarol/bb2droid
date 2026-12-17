@@ -98,11 +98,35 @@ required | frameworks/base | merge | LineageOS/android_frameworks_base | 3676eb6
 #   ContextHubService.java:139: ... does not override abstract method getDebugInfo() in IContexthubCallback
 required | build/soong | patch | (own) | build_soong-q20-shard-own-header-jar-first.patch | java: put the module's own header jar first when sharding javac
 
+# Graphics, notification shade. SurfaceFlinger composes every layer with the GPU on this
+# phone, and the GPU is limited by fill rate. 12L marks the shade window opaque while its
+# scrim is opaque (NotificationShadeDepthController, BlurUtils.applyBlur), which lets
+# SurfaceFlinger leave out the layers underneath, but the scrim only becomes opaque when
+# the shade is fully open. With the property persist.sysui.opaque_shade_scrim=true (set in
+# the device tree, perf/product.prop) the patch makes the scrim opaque for the whole pull.
+# Without the property SystemUI is unchanged. No upstream commit; written for this project.
+# Generated against frameworks/base after the merge above, so it stays below it.
+recommended | frameworks/base | patch | (own) | frameworks_base-q20-opaque-shade-scrim.patch | SystemUI: opaque scrim for the whole shade pull, by property
+
+# Settings' compiled code. device.mk installs androidx.window.extensions and androidx.window.sidecar
+# because Settings is compiled against them. Their permissions files name the jars under
+# /system_ext, while the build records them in Settings.odex under /system/system_ext (system_ext
+# is a folder of the system image here), and ART compares the paths as strings: the phone would
+# refuse Settings.odex with "ClassLoaderContext classpath element mismatch". The patch writes the
+# recorded paths into the two files. Not seen on a phone: taken from the ART and Soong sources and
+# from the context in the built Settings.odex. No upstream commit; written for this project.
+recommended | frameworks/base | patch | (own) | frameworks_base-q20-window-library-paths.patch | WindowManager Jetpack: library paths as the build records them
+
 # Launcher. Typing on the home screen opens the app drawer search, and the hardware Enter
 # key launches the first result. Without a global search app (the default Google apps set
 # has none, and a build without Google apps has none either) the launcher's original path
 # opens nothing. To undo: git -C packages/apps/Trebuchet reset --hard q20-base
 recommended | packages/apps/Trebuchet | patch | (own) | packages_apps_Trebuchet-q20-type-to-search.patch | Launcher: search apps when typing on the home screen
+# The launcher marks its surface opaque while its scrim is fully opaque (All apps open), so
+# that SurfaceFlinger leaves out the wallpaper underneath, but only on devices with window
+# blur (DepthController.dispatchTransactionSurface). The patch does the same without blur.
+# No upstream commit; written for this project. Applies on top of the patch above or alone.
+recommended | packages/apps/Trebuchet | patch | (own) | packages_apps_Trebuchet-q20-opaque-surface-without-blur.patch | Launcher: mark the surface opaque under a full scrim without blur too
 
 # Audio. The CAF audio HAL (audio.primary.msm8960, hardware/qcom-caf/msm8960/audio) has no
 # switch for its own voice-call code: it starts a voice call when the framework sets the call

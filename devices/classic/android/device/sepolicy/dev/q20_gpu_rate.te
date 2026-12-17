@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20), dev flavour only: the helper that keeps a GPU clock rate across boots,
+# "q20-boot.sh gpu-rate" (service q20-gpu-rate of init.classic.rc, started only with
+# ro.vendor.q20.flavour=dev). The rate switch it writes exists only in the test kernel
+# (CONFIG_Q20_GPU_RATE, kernel patches 0146-0147), which only the dev flavour is released with.
+#
+# Unlike the helper domains of sepolicy/vendor/q20_boot.te this one has no "permissive" line: the
+# rules below are all the helper has, also in a userdebug build. They are written from the script
+# and have not run on a phone. A missing rule shows as a denial of q20_gpu_rate in the audit log,
+# and under an enforcing policy the helper then writes nothing: the clock keeps the rate of the boot.
+
+# /proc/q20_gpu (board-q20-gpu.c, mode 0644; genfs_contexts of this directory). Until now plain
+# "proc". A weakening that comes with the write permission: the file also takes the names of the
+# GPU bring-up steps ("probe", "kgsl", ...), so this domain could run those as well. The script
+# writes "rate <MHz>" only.
+type q20_proc_gpu, fs_type, proc_type;
+
+# The time of kgsl's last snapshot of a hung GPU (kgsl_snapshot.c, mode 0444): the helper compares
+# it before and after a try. Only this file gets the type; the snapshot itself ("dump") stays sysfs.
+type q20_sysfs_gpu_snapshot, sysfs_type, fs_type;
+
+# persist.vendor.q20.gpu_mhz_trying, the try that has not finished. Set by the helper (and by root
+# in the serial shell, su); the tuner app reads it to say that a try is running (q20_tuner_app.te).
+vendor_internal_prop(q20_gpu_rate_prop)
+# persist.vendor.q20.gpu_mhz, the rate asked for. A type of its own, because one more domain sets
+# it: the tuner app (q20_tuner_app.te). The helper clears it when a try fails; vendor_init reads
+# it for the trigger. The helper refuses every value but its six rates.
+vendor_internal_prop(q20_tuner_gpu_prop)
+
+type q20_gpu_rate, domain;
+# init starts "/system/bin/sh /vendor/bin/q20-boot.sh gpu-rate" with seclabel u:r:q20_gpu_rate:s0.
+domain_trans(init, shell_exec, q20_gpu_rate)
+# the script, the shell that reads it, toybox (getprop, setprop, sleep)
+allow q20_gpu_rate vendor_file:file r_file_perms;
+allow q20_gpu_rate shell_exec:file rx_file_perms;
+allow q20_gpu_rate toolbox_exec:file rx_file_perms;
+# one line per outcome in the kernel log (echo > /dev/kmsg)
+allow q20_gpu_rate kmsg_device:chr_file w_file_perms;
+# the rate switch: the "switch:" line read, "rate <MHz>" written
+allow q20_gpu_rate q20_proc_gpu:file rw_file_perms;
+allow q20_gpu_rate q20_sysfs_gpu_snapshot:file r_file_perms;
+# the mark and the request
+set_prop(q20_gpu_rate, q20_gpu_rate_prop)
+set_prop(q20_gpu_rate, q20_tuner_gpu_prop)
+
+# "on property:persist.vendor.q20.gpu_mhz=*" in init.classic.rc: init asks whether vendor_init may
+# read a property before it accepts a trigger on it in an rc file of the vendor image.
+get_prop(vendor_init, q20_tuner_gpu_prop)

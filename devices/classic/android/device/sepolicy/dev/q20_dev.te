@@ -6,15 +6,32 @@
 #
 # The dev flavour's root helpers keep the su domain (seclabel u:r:su:s0 in init.classic.rc and
 # init.classic.usb.rc; each is started only with ro.vendor.q20.flavour=dev and its command-line switch):
-#   q20-acm-shell   the root shell on the USB serial port (androidboot.q20.usb=acm)
-#   q20-acm-guard   keeps that port's gadget configuration
-#   q20-logkmsg     copies logcat into the kernel log (androidboot.q20.logkmsg=1)
-#   q20-gltest      the GL test at boot (androidboot.q20.gltest=1)
+#   vendor.q20-acm-shell   the root shell on the USB serial port (androidboot.q20.usb=acm)
+#   q20-acm-adb            puts adb beside that shell: sets service.adb.root, starts and stops adbd (ctl.start,
+#                          ctl.stop), writes the gadget configuration and vendor.q20.usb_gadget
+#   q20-acm-guard          keeps that port's gadget configuration (and stops adbd when it falls back)
+#   q20-logkmsg            copies logcat into the kernel log (androidboot.q20.logkmsg=1)
+#   q20-gltest             the GL test at boot (androidboot.q20.gltest=1)
+# The GPU and CPU clock helpers (q20-gpu-rate, q20-cpu-rate) are the exception: domains of their own, in
+# q20_gpu_rate.te and q20_cpu_rate.te. The tuner app that sets their requests has q20_tuner_app.te.
 # su exists only in userdebug and eng builds and is a permissive domain there: a process in it is not
 # restricted even when the phone enforces, and it can switch enforcement off (setenforce 0). That is what the
-# serial root shell is for, and why none of this is in a standard image.
+# serial root shell is for, and why none of this is in a standard image. It is also why q20-acm-adb needs no
+# rule here: what it sets (shell_prop, ctl_adbd_prop, a vendor property) and writes (the android_usb nodes
+# in sysfs) is not refused to a permissive domain. adbd itself keeps its own domain and AOSP's policy.
 
-# The console of q20-acm-shell: init opens /dev/ttyGS0 before it starts the shell (audit log, 2026-12-13).
+# The console of vendor.q20-acm-shell: init opens /dev/ttyGS0 before it starts the shell (audit log, 2026-12-13).
 allow init gadget_serial_device:chr_file rw_file_perms;
 # "wait /dev/ttyGS0 5" (audit log)
 allow vendor_init gadget_serial_device:chr_file getattr;
+
+# Commands typed into the serial root shell that hand their standard input, output and error to a service:
+# cmd and everything built on it (input, am, pm, svc, settings, "cmd wifi", "cmd phone", "cmd stats").
+# The descriptors are the shell's console, /dev/ttyGS0, so the service writes its answer to that device.
+# Seen on a phone (2026-12-13, enforcing at run time): every such command ended in "Failed transaction",
+# "system_server gadget_serial_device chr_file { read write }" refused.
+# AOSP has the same rule for the terminal of an adb shell (devpts) and for the console: binderservicedomain in
+# private/binderservicedomain.te, statsd in private/statsd.te. Mirrored here for the serial port, without
+# "open" (the service gets an open descriptor) and without "ioctl" (this kernel does not filter ioctl commands,
+# and TIOCSTI on the root shell's terminal is what AOSP forbids on devpts).
+allow { binderservicedomain statsd } gadget_serial_device:chr_file { getattr read write };

@@ -28,7 +28,9 @@
         "usb_root_shell": "never, whatever the command line says",
         "logcat_to_kernel_log": "never, whatever the command line says",
         "debugfs": "not mounted",
-        "gl_test_at_boot": "never"
+        "gl_test_at_boot": "never",
+        "gpu_clock_rate_property": "never applied (persist.vendor.q20.gpu_mhz has no helper, policy or kernel switch here)",
+        "clock_tuner_app": "not in the image (Q20Tuner, its policy and the CPU clock helper are dev only)"
       },
       "forbidden_files": [
         {"path": "/vendor/etc/wifi/bcmdhd_sta.bin", "why": "BB10's Wi-Fi firmware: the installer copies it from the phone to the card"},
@@ -121,10 +123,12 @@
         "lock_screen": "off after a fresh installation (ro.lockscreen.disable.default in device.mk); Swipe, PIN, password, pattern and None selectable",
         "setup_wizard": "skipped after boot unless androidboot.q20.suw=run",
         "screen_timeout": "kept on while powered unless androidboot.q20.stayon=0 or keep",
-        "usb_root_shell": "with androidboot.q20.usb=acm (serial port only) or acm-first (serial port first, then the functions of the USB settings)",
+        "usb_root_shell": "with androidboot.q20.usb=acm (serial port, and adb without authentication, as root, beside it unless androidboot.q20.acmadb=0) or acm-first (serial port first, then the functions of the USB settings)",
         "logcat_to_kernel_log": "with androidboot.q20.logkmsg=1",
         "debugfs": "mounted at /sys/kernel/debug",
-        "gl_test_at_boot": "with androidboot.q20.gltest=1"
+        "gl_test_at_boot": "with androidboot.q20.gltest=1",
+        "gpu_clock_rate_property": "persist.vendor.q20.gpu_mhz is written to the test kernel's rate switch after boot, and dropped when the phone does not run 120 seconds at that rate",
+        "clock_tuner_app": "Q20Tuner sets persist.vendor.q20.gpu_mhz and persist.vendor.q20.cpu_mhz without root; q20-boot.sh gpu-rate and cpu-rate apply them"
       },
       "forbidden_files": [],
       "kernel_config": [],
