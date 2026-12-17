@@ -42,7 +42,32 @@ $(call inherit-product, frameworks/native/build/phone-xhdpi-2048-dalvik-heap.mk)
 # no frequency scaling to hide that. The price is a larger odex of clean, evictable pages
 # (docs/performance-research.md, item 9).
 PRODUCT_ALWAYS_PREOPT_EXTRACTED_APK := true
-PRODUCT_DEXPREOPT_SPEED_APPS += SystemUI
+# Apps compiled in full in the image. Android 11 compiles an app of the image only when it is listed
+# here or brings a profile; every other one gets the filter "quicken", which leaves its code to the
+# interpreter and the JIT (build/soong/dexpreopt/dexpreopt.go), and compiled code made on the phone
+# later (the idle job, a night on the charger) is thrown away by every new system image. LineageOS
+# lists SystemUI and Trebuchet (vendor/lineage/config); this adds the home, Mora 10 Launcher, and the
+# apps a user touches most with the providers behind them: Settings and its search, the input
+# method, the file picker, the installer dialogs, contacts and their provider, clock, calculator,
+# the browser and the WebView, the LineageOS settings, the Bluetooth app. Telephony apps are left as
+# they are. Price: more space in the system image (the 0.2.2 image had 211 MiB free) and a longer
+# build. The list is upstream's of its 12L tree (2ea6d6b), with Mora 10 Launcher added.
+PRODUCT_DEXPREOPT_SPEED_APPS += \
+    SystemUI \
+    Mora10Launcher \
+    Settings \
+    SettingsIntelligence \
+    LatinIME \
+    DocumentsUI \
+    PackageInstaller \
+    Contacts \
+    ContactsProvider \
+    DeskClock \
+    ExactCalculator \
+    Jelly \
+    Q20WebView \
+    LineageParts \
+    Bluetooth
 PRODUCT_MINIMIZE_JAVA_DEBUG_INFO := true
 PRODUCT_ART_TARGET_INCLUDE_DEBUG_BUILD := false
 

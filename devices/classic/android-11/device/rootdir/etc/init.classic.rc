@@ -375,10 +375,16 @@ on late-fs && property:vendor.q20.gfx=sw-ion
 #   EGL_KHR_partial_update. HWUI then chooses the Preserved swap behaviour whatever this value is
 #   (EglManager.cpp). If the blobs or the EGL wrapper change and the extension appears, BufferAge is
 #   used from then on.
-#   The value that really changes the swap behaviour is debug.hwui.use_partial_updates=false
-#   (Discard: the whole window is redrawn), set at run time.
+#   The value that really changes the swap behaviour is debug.hwui.use_partial_updates=false.
+# debug.hwui.use_partial_updates=false: with partial updates on (the default) and neither extension,
+#   HWUI asks EGL to keep the previous frame (EGL_BUFFER_PRESERVED) and redraws only what changed;
+#   keeping the frame means a copy of the whole window in every frame, and the Adreno 225 is limited
+#   by fill rate. With false HWUI uses Discard and redraws the whole window, with no copy. From
+#   upstream's 12L tree (382e691), adreno only like the line above (software rendering has its own
+#   values in gfx-sw.prop). Can be compared at run time: setprop, then restart the app.
 on late-fs && property:vendor.q20.gfx=adreno
     setprop debug.hwui.use_buffer_age true
+    setprop debug.hwui.use_partial_updates false
 
 # In an image without the driver the three sources are links into /mnt/vendor/q20-gpu
 # (gpu-driver/Android.mk); the mount follows them to the files the import unpacked.

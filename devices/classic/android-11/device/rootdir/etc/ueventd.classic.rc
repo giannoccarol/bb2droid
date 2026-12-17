@@ -20,6 +20,14 @@
 # not have yet.
 #
 
+# Cold boot: ueventd relabels all of /sys while init waits for it (the "wait_for_coldboot_done" step,
+# 8.1 s of the boot measured on 2026-12-09, docs/performance-research.md 11a). By default its main
+# process walks /sys alone; with this option the walk of /sys/devices, the bulk of it, is shared out
+# among the handler processes (system/core/init/ueventd.cpp ColdBoot::Run, RestoreConHandler; the
+# same code in Android 11 and 12L). The labels are the same either way. From upstream's 12L tree
+# (2c18cf3).
+parallel_restorecon enabled
+
 # Firmware the kernel asks for (request_firmware) and does not have built in. ueventd tries the folders
 # of /system/etc/ueventd.rc first (/etc/firmware/, /odm/firmware/, /vendor/firmware/, /firmware/image/),
 # then this one: the files are read one after the other into the same list

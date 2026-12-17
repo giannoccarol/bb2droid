@@ -34,7 +34,15 @@ has run on this fork's phone yet.
   no mini debug info, no ScreenDecorations windows, an opaque shade and an opaque launcher under All apps,
   whole-window redraw on the GPU path, one picture per task snapshot), the "Q20 Tuner" app with the GPU and CPU clocks
   kept across boots, adb beside the USB serial shell and a cgroup hierarchy that lets init stop services (`dev`), and
-  Android's answer to the boot chooser's card marker. The Android 11 images do not have these yet.
+  Android's answer to the boot chooser's card marker. Of these the Android 11 images take the performance settings
+  (below); the rest stays in the 12L tree.
+- Android 11, from upstream's performance work for a GPU limited by fill rate (2ea6d6b, 24f5d74, 2c18cf3, 06c3f47,
+  382e691, ff15914, 5d22c9d), adapted: the home (Mora 10 Launcher) and the apps used most compiled in full in the image;
+  no mini debug info; ueventd relabels `/sys` in its handler processes; the wallpaper never scaled; one picture per
+  task snapshot; whole-window redraw on the GPU path; and an opaque scrim behind the shade for the whole pull, with the
+  shade window marked opaque so that nothing under it is composed (`frameworks_base-q20-opaque-shade-11.patch`, written
+  for Android 11, which has no such mark; what is behind the shade turns black at once instead of darkening). Not yet
+  measured on the phone.
 
 ### Changed
 

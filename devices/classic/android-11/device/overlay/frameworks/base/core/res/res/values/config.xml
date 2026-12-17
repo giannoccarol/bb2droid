@@ -47,6 +47,23 @@
 
     <!-- Which physical keys wake the phone while the screen is off is set by the WAKE flag of the key layouts. -->
 
+    <!-- The wallpaper is never scaled. The framework default is 1.10: WallpaperController.java (zoomOutToScale) shows
+         the wallpaper magnified by that factor on the home screen and shrinks it towards 1 while the notification
+         shade opens (SystemUI's NotificationShadeDepthController calls setWallpaperZoomOut on every frame of the
+         pull, whether or not the phone can blur). SurfaceFlinger then draws the wallpaper layer scaled and filtered,
+         with a new transform on every frame of the gesture. With 1 the layer is drawn one to one and stays as it is.
+         On screen: the wallpaper no longer zooms when the shade opens, and it is shown at its own size instead of
+         10 % larger. From upstream's 12L tree (06c3f47). -->
+    <item name="config_wallpaperMaxScale" format="float" type="dimen">1</item>
+
+    <!-- One picture per task snapshot, not two. When an app leaves the screen WindowManager keeps a picture of it
+         for the recents screen and for the starting window of a warm start. The default (0.5) makes
+         TaskSnapshotPersister.java write a second, half-size JPEG next to the full one: a filtered scale and an
+         encode on a two-core CPU, and a second write to the storage, each time an app is left. 0 turns the second
+         copy off (mEnableLowResSnapshots); the recents screen then loads the full picture, which at 720x720 is
+         already small. Nothing changes on screen. From upstream's 12L tree (5d22c9d). -->
+    <item name="config_lowResTaskSnapshotScale" format="float" type="dimen">0</item>
+
     <!-- Notification access from the first boot for the Hub of Mora 10 Launcher, the default home (apps.mk). -->
     <string name="config_defaultListenerAccessPackages" translatable="false">io.github.giannoccarol.mora10</string>
 

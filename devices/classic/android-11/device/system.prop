@@ -49,3 +49,18 @@ sys.use_fifo_ui=1
 # property is 0 on a non-low-RAM device): the BOOT_COMPLETED storm competes less with the first
 # minutes of use (item 14).
 ro.config.max_starting_bg=3
+
+# ART: no mini debug info. Android 11 turns both on (build/make/target/product/runtime_libart.mk, in
+# /system/etc/prop.default, which init loads before this file): the JIT of every app then builds and
+# xz-packs symbol files for the methods it compiles, and dex2oat on the phone adds a packed symbol
+# section to each file it writes. Both cost CPU time on a two-core phone and only serve native stack
+# traces of Java frames. From upstream's 12L tree (24f5d74). zygote reads the first at its start.
+dalvik.vm.minidebuginfo=false
+dalvik.vm.dex2oat-minidebuginfo=false
+
+# SystemUI: the scrim behind the unlocked shade is opaque for the whole pull and the shade window is
+# marked opaque while it is, so that SurfaceFlinger does not compose the home screen or the app
+# under it (frameworks_base-q20-opaque-shade-11.patch). On screen what is behind the shade turns
+# black at once instead of darkening gradually. Read once, when SystemUI starts; "false" (setprop,
+# then a restart of SystemUI) gives the stock fade back.
+persist.sysui.opaque_shade_scrim=true

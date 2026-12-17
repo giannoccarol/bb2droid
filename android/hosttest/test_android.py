@@ -3950,5 +3950,78 @@ class FillRate(unittest.TestCase):
         self.assertIn('android/patches/frameworks_base-q20-opaque-shade-scrim.patch', self.text('perf', 'product.prop'))
 
 
+
+class FillRate11(unittest.TestCase):
+    """Fork: upstream's performance settings of its 12L tree as the Android 11 tree has them, each where Android 11
+    reads it (the Trebuchet patch and the privacy dot have no counterpart: Mora 10 is the home, and Android 11 has
+    no dot)."""
+
+    def text(self, *parts):
+        with open(os.path.join(DEVICE_11, *parts), encoding='utf-8') as source:
+            return source.read()
+
+    def values(self, text, key):
+        return [line.split('=', 1)[1] for line in text.split('\n') if line.startswith(key + '=')]
+
+    def test_properties(self):
+        system = self.text('system.prop')
+        # Android 11 sets both to true in /system/etc/prop.default, which init loads before /system/build.prop.
+        self.assertEqual(self.values(system, 'dalvik.vm.minidebuginfo'), ['false'])
+        self.assertEqual(self.values(system, 'dalvik.vm.dex2oat-minidebuginfo'), ['false'])
+        self.assertEqual(self.values(system, 'persist.sysui.opaque_shade_scrim'), ['true'])
+        for name in ('vendor.prop', 'gfx-sw.prop', 'gfx-60hz.prop'):
+            self.assertNotIn('minidebuginfo', self.text(name), name)
+            self.assertNotIn('opaque_shade_scrim', self.text(name), name)
+
+    def test_whole_window_redraw_on_the_gpu_path_only(self):
+        blocks = rc_blocks(os.path.join(DEVICE_11, 'rootdir', 'etc', 'init.classic.rc'))
+        found = [trigger for trigger, commands in blocks.items()
+                 if any('debug.hwui.use_partial_updates' in command for command in commands)]
+        self.assertEqual(found, ['on late-fs && property:vendor.q20.gfx=adreno'])
+        self.assertIn('setprop debug.hwui.use_partial_updates false', blocks[found[0]])
+        for name in ('system.prop', 'vendor.prop', 'gfx-sw.prop', 'gfx-60hz.prop'):
+            self.assertNotIn('debug.hwui.use_partial_updates', self.values_file(name), name)
+
+    def values_file(self, name):
+        return '\n'.join(line for line in self.text(name).split('\n') if not line.startswith('#'))
+
+    def test_framework_values(self):
+        config = self.text('overlay', 'frameworks', 'base', 'core', 'res', 'res', 'values', 'config.xml')
+        self.assertIn('<item name="config_wallpaperMaxScale" format="float" type="dimen">1</item>', config)
+        self.assertIn('<item name="config_lowResTaskSnapshotScale" format="float" type="dimen">0</item>', config)
+        self.assertNotIn('config_enablePrivacyDot', config)
+
+    def test_ueventd_parallel_restorecon(self):
+        lines = [line.strip() for line in self.text('rootdir', 'etc', 'ueventd.classic.rc').split('\n')
+                 if line.strip() and not line.startswith('#')]
+        self.assertEqual(lines.count('parallel_restorecon enabled'), 1)
+
+    def test_speed_apps(self):
+        text = re.sub(r'(?m)^#.*$', '', self.text('device.mk'))
+        lists = re.findall(r'PRODUCT_DEXPREOPT_SPEED_APPS \+= \\\n((?:.*\\\n)*.*)\n', text)
+        self.assertEqual(len(lists), 1)
+        names = lists[0].replace('\\', '').split()
+        self.assertEqual(names[:2], ['SystemUI', 'Mora10Launcher'])
+        for name in ('Settings', 'LatinIME', 'Contacts', 'DeskClock', 'Jelly', 'Q20WebView'):
+            self.assertIn(name, names)
+        self.assertEqual(len(names), len(set(names)))
+
+    def test_opaque_shade_patch(self):
+        with open(os.path.join(ANDROID, 'lineage-18.1', 'series.txt'), encoding='utf-8') as source:
+            series = [line.split('|') for line in source.read().split('\n') if line and not line.startswith('#')]
+        names = [fields[4].strip() for fields in series]
+        self.assertIn('frameworks_base-q20-opaque-shade-11.patch', names)
+        self.assertGreater(names.index('frameworks_base-q20-opaque-shade-11.patch'),
+                           names.index('frameworks_base-q20-black-shade.patch'))
+        with open(os.path.join(ANDROID, 'patches', 'frameworks_base-q20-opaque-shade-11.patch'), encoding='utf-8') as source:
+            patch = source.read()
+        self.assertEqual(re.findall(r'^\+.*SystemProperties\.getBoolean\("([^"]+)", (\w+)\)', patch, re.M),
+                         [('persist.sysui.opaque_shade_scrim', 'false')])
+        # The window is marked opaque only behind the property, and only from the scrims' own verdict.
+        self.assertIn('+        if (ScrimController.OPAQUE_SHADE_SCRIM) {\n'
+                      '+            blurUtils.applyOpaque(blurRoot?.viewRootImpl ?: root.viewRootImpl, scrimsVisible)\n', patch)
+        self.assertIn('OPAQUE_SHADE_SCRIM && mState == ScrimState.UNLOCKED && behindFraction > 0f', patch)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=1)

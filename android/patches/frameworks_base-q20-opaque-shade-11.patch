@@ -1,0 +1,109 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 16:49:43 +0100
+Subject: [PATCH] SystemUI: opaque shade scrim and an opaque shade window, by
+ property
+
+The scrim behind the unlocked notification shade fades in with the
+expansion and stops at 0.85, so for the whole pull SurfaceFlinger
+blends the shade window over the launcher or the app and the status
+bar. On a GPU limited by fill rate those are full-screen passes in
+every frame.
+
+With persist.sysui.opaque_shade_scrim=true the scrim behind is opaque
+as soon as the expansion is above zero (unlocked state only), the
+scrims report OPAQUE for the whole gesture, and
+NotificationShadeDepthController marks the shade window's surface
+opaque while they do, so that SurfaceFlinger leaves out every layer
+underneath. Android 11 has no such mark (BlurUtils.applyOpaque is new
+here). On screen the content behind the shade turns black at once
+instead of darkening gradually. Without the property nothing changes.
+
+Change-Id: I827b88dd71124912ae142aa75580c457e54c47a1
+---
+ .../com/android/systemui/statusbar/BlurUtils.kt | 17 +++++++++++++++++
+ .../NotificationShadeDepthController.kt         |  3 +++
+ .../statusbar/phone/ScrimController.java        | 14 ++++++++++++++
+ 3 files changed, 34 insertions(+)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/BlurUtils.kt b/packages/SystemUI/src/com/android/systemui/statusbar/BlurUtils.kt
+index c70d3847..d8987fd7 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/BlurUtils.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/BlurUtils.kt
+@@ -87,6 +87,23 @@ open class BlurUtils @Inject constructor(
+         }
+     }
+ 
++    /**
++     * Marks the surface of a {@link ViewRootImpl} opaque or not, so that SurfaceFlinger leaves
++     * out what lies under it (ScrimController.OPAQUE_SHADE_SCRIM).
++     *
++     * @param viewRootImpl The window root.
++     * @param opaque whether the window covers everything under it.
++     */
++    fun applyOpaque(viewRootImpl: ViewRootImpl?, opaque: Boolean) {
++        if (viewRootImpl == null || !viewRootImpl.surfaceControl.isValid) {
++            return
++        }
++        createTransaction().use {
++            it.setOpaque(viewRootImpl.surfaceControl, opaque)
++            it.apply()
++        }
++    }
++
+     @VisibleForTesting
+     open fun createTransaction(): SurfaceControl.Transaction {
+         return SurfaceControl.Transaction()
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/NotificationShadeDepthController.kt b/packages/SystemUI/src/com/android/systemui/statusbar/NotificationShadeDepthController.kt
+index 0445c987..82f485b3 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/NotificationShadeDepthController.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/NotificationShadeDepthController.kt
+@@ -188,6 +188,9 @@ class NotificationShadeDepthController @Inject constructor(
+         }
+ 
+         blurUtils.applyBlur(blurRoot?.viewRootImpl ?: root.viewRootImpl, blur)
++        if (ScrimController.OPAQUE_SHADE_SCRIM) {
++            blurUtils.applyOpaque(blurRoot?.viewRootImpl ?: root.viewRootImpl, scrimsVisible)
++        }
+         val zoomOut = blurUtils.ratioOfBlurRadius(blur)
+         try {
+             wallpaperManager.setWallpaperZoomOut(root.windowToken, zoomOut)
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/phone/ScrimController.java b/packages/SystemUI/src/com/android/systemui/statusbar/phone/ScrimController.java
+index 422e8392..fd06c6bd 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/phone/ScrimController.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/phone/ScrimController.java
+@@ -26,6 +26,7 @@ import android.app.AlarmManager;
+ import android.graphics.Color;
+ import android.graphics.drawable.Drawable;
+ import android.os.Handler;
++import android.os.SystemProperties;
+ import android.os.Trace;
+ import android.util.Log;
+ import android.util.MathUtils;
+@@ -130,6 +131,16 @@ public class ScrimController implements ViewTreeObserver.OnPreDrawListener, OnCo
+      */
+     public static final float BLUR_SCRIM_ALPHA = 0.54f;
+ 
++    /**
++     * When true, the scrim behind the unlocked shade is opaque from the first step of the
++     * expansion instead of fading in with it. The scrims then report {@link #OPAQUE} for the
++     * whole gesture, NotificationShadeDepthController marks the shade window's surface opaque
++     * and SurfaceFlinger no longer composes the windows underneath. For devices whose GPU
++     * cannot blend several full-screen layers in a frame. Read once, when SystemUI starts.
++     */
++    public static final boolean OPAQUE_SHADE_SCRIM =
++            SystemProperties.getBoolean("persist.sysui.opaque_shade_scrim", false);
++
+     static final int TAG_KEY_ANIM = R.id.scrim;
+     private static final int TAG_START_ALPHA = R.id.scrim_alpha_start;
+     private static final int TAG_END_ALPHA = R.id.scrim_alpha_end;
+@@ -483,6 +494,9 @@ public class ScrimController implements ViewTreeObserver.OnPreDrawListener, OnCo
+             float behindFraction = getInterpolatedFraction();
+             behindFraction = (float) Math.pow(behindFraction, 0.8f);
+             mBehindAlpha = behindFraction * mShadeScrimAlpha;
++            if (OPAQUE_SHADE_SCRIM && mState == ScrimState.UNLOCKED && behindFraction > 0f) {
++                mBehindAlpha = 1f;
++            }
+             mInFrontAlpha = 0;
+         } else if (mState == ScrimState.KEYGUARD || mState == ScrimState.PULSING) {
+             // Either darken of make the scrim transparent when you

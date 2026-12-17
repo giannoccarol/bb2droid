@@ -52,3 +52,9 @@ required | frameworks/base | patch | (own) | frameworks_base-q20-restart-to-bb10
 # config_q20KeyTiles (devices/classic/android-11/device/overlay/frameworks/base/packages/SystemUI).
 required | frameworks/base | patch | (own) | frameworks_base-q20-qs-key-tiles.patch | SystemUI: Quick Settings tiles drawn as keys
 required | frameworks/base | patch | (own) | frameworks_base-q20-black-shade.patch | SystemUI: the black theme also turns the key-tile shade black
+
+# SystemUI: an opaque scrim behind the unlocked shade for the whole pull, and the shade window marked
+# opaque while it is, so that SurfaceFlinger leaves out the layers underneath (Android 11 has no
+# such mark; 12L's BlurUtils sets it). Off unless persist.sysui.opaque_shade_scrim=true. The idea
+# and the 12L patch are upstream's (ff15914); this one is written for Android 11's code.
+required | frameworks/base | patch | (own) | frameworks_base-q20-opaque-shade-11.patch | SystemUI: opaque shade scrim and an opaque shade window, by property
