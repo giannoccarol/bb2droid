@@ -5,9 +5,13 @@ Copyright The bb2droid Authors
 
 # Boot chooser
 
-The BB10-side service that decides, each time BB10 has booted, whether the phone stays on BB10 or is handed over to
-Android. It shows a chooser (a BB10 system dialog with a default and a countdown), and when Android is chosen it runs
-the handoff procedure on the phone itself: it verifies the tools and the boot bundle, runs the loader's self-tests,
+The BB10-side service that hands the phone over from BB10 to Android. By default BB10 simply boots: no dialog, no
+countdown, and nothing starts Android at boot. Android is started from the [boot chooser app](../boot-chooser-app/)
+(Start Android) or with `boot-chooser.sh go` from a root shell. A chooser at every BB10 boot (a BB10 system dialog
+with a default and a countdown) is an option, `boot_dialog=1`; see "The chooser dialog at boot" below. That BB10 boots
+quietly by default has passed the host test and has not been run on a phone yet.
+
+When Android is started, the service runs the handoff procedure on the phone itself: it verifies the tools and the boot bundle, runs the loader's self-tests,
 reserves the preserved memory, waits for the TrustZone watchdog to be petted, exports the watchdog state, does a dry
 run, pauses the PMIC watchdog and starts the loader. It also serves the [boot chooser app](../boot-chooser-app/), which
 sends requests and shows progress.
@@ -22,7 +26,7 @@ and BB10 stays on.
 | `boot-chooser.sh` | `/var/addons/bb2droid/data/boot-chooser.sh` | The chooser. `boot` (flow at boot), `serve` (request loop for the app), `hook-confirm` (the autostart hook's failsafe), and commands used by hand (`status`, `probe`, `dialog-test`, `wait-test`, `toast-test`, `wake-test`, `set`, `disable`, `enable`, `serve-restart`, `cancel`, `reset`, `ok`, `log`, `go`) |
 | `sha256-file.c`, `build.sh` | `data/sha256-file` | SHA-256 tool (QNX has no `sha256sum`); used to verify tools, bundle and card marker tokens |
 | `start.sh` | `/var/addons/bb2droid/init/start.sh` | Run as root at every boot by AutoRoot's `btool`. Checks folder permissions, starts `hook-confirm` detached, then, unless the off file is there, `serve` and `boot`; exits |
-| `settings.example` | `/var/addons/bb2droid/state/settings` | Settings. Copied only at the first installation (`armed=0`) |
+| `settings.example` | `/var/addons/bb2droid/state/settings` | Settings. Copied only at the first installation (`armed=0`, `boot_dialog=0`); a settings file that is already on the phone is left as it is by an update |
 | `device-install.sh` | (standard input) | Phone side of the installation: `install`, `app`, `app-remove`, `check` |
 | `device-remove.sh` | (standard input) | Removal; with the argument `all` the state is deleted too |
 | `install.sh` | host | Local checks, upload to `stage/`, then `device-install.sh install` |
@@ -34,10 +38,15 @@ and BB10 stays on.
    happens. `start.sh` first starts `hook-confirm`: if BB10 is still running ten minutes later, this start was a
    healthy one for the [autostart hook](../autostart-hook/)'s failsafe, and its start count is deleted. That runs
    also when the chooser is turned off: it is about BB10 and the boot chain, not about Android.
-2. `boot` judges the previous attempt (the `attempt` record and the card marker `B2DOK.TXT`), reads the card marker
-   `B2DNEXT.TXT`, and waits while the phone is locked. If the lock state is unknown it never proceeds automatically.
-3. Preflight: sha256 of the tools and the bundle against `data/sums`, trust registration, the SD card's disk
-   signature, battery level. Then the chooser. Staying on BB10 ends the flow.
+2. `boot` waits `settle_s`, judges the previous attempt (the `attempt` record and the card marker `B2DOK.TXT`: the
+   failure count is reset or kept), and reads and deletes the card marker `B2DNEXT.TXT`. With `boot_dialog=0` (the
+   default) it ends there and BB10 stays: no dialog, no wait for the unlock, no preflight, no tool is run, and neither
+   `auto=1`, `default=android` nor a `B2DNEXT.TXT` that says `android` starts Android. `serve` keeps running for the
+   app. The steps below start when the app sends its `go` request or `go` is run by hand (those check the lock, the
+   battery, the tools, the bundle and the card themselves).
+3. Only with `boot_dialog=1`: `boot` waits while the phone is locked (if the lock state is unknown it never proceeds
+   automatically), then the preflight: sha256 of the tools and the bundle against `data/sums`, trust registration, the
+   SD card's disk signature, battery level. Then the chooser. Staying on BB10 ends the flow.
 4. Android: the failure count is raised and synced first; then `handoff-loader info` and self-tests, the two preserved-memory
    reservations, `handoff-loader --check handoff`, the wait for the TrustZone watchdog pet, `tzwdt-state export` (at the pet itself and again
    right after a failed try, six tries in all: the token check needs the buffer that TrustZone commands share before the next
@@ -46,8 +55,35 @@ and BB10 stays on.
    with the boot bundle. The bundle and `handoff-loader` are compared against their sha256 again before the check, the dry run
    and the launch. Just before the launch the autostart hook's start count is deleted: BB10 got as far as a deliberate
    handover, so its start was a healthy one; whether Android then comes up is what the failure count is for.
-5. Any failure or cancellation undoes the watchdog and state changes and leaves BB10 running. After repeated attempts
-   without a success marker, automatic start stops and the chooser only asks.
+5. Any failure or cancellation undoes the watchdog and state changes and leaves BB10 running. With `boot_dialog=1`,
+   after repeated attempts without a success marker, automatic start stops and the chooser only asks.
+
+## The chooser dialog at boot (`boot_dialog=1`)
+
+Off by default. To turn it on: the app -> Settings -> "Chooser at boot", or from a BB10 root shell
+
+    sh /var/addons/bb2droid/data/boot-chooser.sh set boot_dialog 1
+
+and `set boot_dialog 0` to turn it off again. The change counts from the next BB10 boot.
+
+With the dialog on, each BB10 boot shows "Stay on BB10" and "Start Android". These settings apply only then:
+
+| Setting | Meaning |
+|---|---|
+| `auto` | `0` (default): the dialog asks and BB10 stays after `ask_timeout`. `1`: after `countdown` seconds the `default` is taken |
+| `default` | `android` or `bbos`: what the countdown ends in |
+| `countdown` | Seconds of the countdown |
+| `skip_key` | Held while BB10 comes up or during the dialog: stay on BB10 |
+| `max_fails`, `quick_fail_s` | When automatic start stops and the dialog only asks |
+| `unlock_wait_s`, `ask_timeout` | How long a locked phone is waited for, and how long the asking dialog stays |
+| `boot_app` | Make the choice on the app's screen instead of the dialog |
+
+With `boot_dialog=0` none of them does anything at boot. Two things still apply to a start from the app or `go`:
+`skip_key` held for 2 s cancels the wait before the switch, and `min_battery` refuses a start from the app. The failure
+count is still kept (a start raises it, Android's success marker resets it at the next BB10 boot) and the app shows it.
+
+A phone that was installed while the dialog was the default has `boot_dialog=1` in its settings file, and an update
+does not change that file: it keeps the dialog until `set boot_dialog 0` is run or the app's switch is turned off.
 
 `/var/rootdata` is world-writable on a stock phone. The watchdog state is exported only if nobody else could swap the
 run folder `/var/rootdata/bb2droid` (parent not writable by others, or sticky bit set); otherwise the flow stops and `status` reports it.
@@ -97,7 +133,8 @@ stops after `max_fails` starts ([#3](https://github.com/meowingwhitey/bb2droid/i
 
 ## Verifying unattended start on a phone
 
-Automatic start (`auto=1`) is off after installation and has not been proven end to end
+Automatic start needs the chooser dialog at boot (`boot_dialog=1`, above) and `auto=1`. Both are off after installation,
+and automatic start has not been proven end to end
 ([#4](https://github.com/meowingwhitey/bb2droid/issues/4)). The host test plays the sequence below against the fake
 phone tree (scenarios S53 and S53b); this is the same sequence on a phone. `C` stands for
 `sh /var/addons/bb2droid/data/boot-chooser.sh` in a BB10 root shell.
@@ -107,7 +144,7 @@ Before: a real start from the app has succeeded with this installation (`armed=1
 the unlock, which is a touch. If a phone without a password is reported locked after boot as well, the log says
 `locked (...): waiting`, and that is a result for the issue.
 
-1. `C set default android`, `C set auto 1`, `C reset`, then `C status`: `fails=0`, the card and the marker key are
+1. `C set boot_dialog 1`, `C set default android`, `C set auto 1`, `C reset`, then `C status`: `fails=0`, the card and the marker key are
    reported present.
 2. Restart the phone and touch nothing. BB10 boots, the chooser counts down and Android starts. In Android, once the
    launcher is up, `getprop vendor.q20.boot_ok` in a root shell says `written` (any other value names the reason; the
@@ -123,9 +160,10 @@ the unlock, which is a touch. If a phone without a password is reported locked a
 
 Attach the log to the issue. The chooser copies no serial number into it (of the reset information only the cause
 codes), but read it before attaching and replace anything that identifies the phone, as `CONTRIBUTING.md` describes.
-To stop a phone that starts Android at every boot: Volume Down during the countdown, then `C set auto 0`.
+To stop a phone that starts Android at every boot: Volume Down during the countdown, then `C set boot_dialog 0` (or
+`C set auto 0` to keep the dialog and only be asked).
 
-The default in `settings.example` stays `auto=0` until this has passed on a phone.
+The defaults in `settings.example` are `boot_dialog=0` and `auto=0`.
 
 ## Turning off and removal
 

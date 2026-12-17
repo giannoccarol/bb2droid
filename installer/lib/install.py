@@ -582,7 +582,7 @@ class Installer:
         self.notes.append('The autostart hook was placed. After three starts of BB10 in a row that did not keep '
                           'running for ten minutes, it stops starting the boot chooser; holding Volume Down while '
                           'BB10 comes up skips it once (bb10/autostart-hook/README.md). This failsafe has not yet '
-                          'run on a phone. Leave automatic start of Android off (the default).')
+                          'run on a phone. Leave the chooser dialog at boot and automatic start of Android off (the default).')
         self.outcome('hook', 'done')
 
     # ---- end ----

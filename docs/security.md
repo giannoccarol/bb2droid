@@ -427,8 +427,9 @@ bb2droid:
 - **There is no check of the tools against known-good hashes held by the project.** The hash
   list on the phone is computed by the installer from whatever was built. A tool build that is
   new to the phone has never run there. Do the first start by hand and as a rehearsal
-  (`armed=0`, the state after installation), and enable automatic start only after a real start
-  has succeeded.
+  (`armed=0`, the state after installation). By default nothing starts Android at boot; turn on
+  the chooser dialog at boot and automatic start (`boot_dialog=1`, `auto=1`) only after a real
+  start has succeeded.
 - `/var/rootdata` is world-writable without the sticky bit on a stock phone. The boot chooser
   refuses to export the watchdog state unless the folder is protected (`chmod +t`), because
   another process could otherwise swap its run folder.

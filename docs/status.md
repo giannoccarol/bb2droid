@@ -65,7 +65,8 @@ telephony and the test kernel. No other row needs a SIM.
 | Setup wizard | working | device | |
 | Boot picture and boot animation | working | device | |
 | Start from the phone with the boot chooser app | working | device, host test | The chooser's logic runs against a fake phone tree in the host tests |
-| Chooser dialog at boot, with countdown | partly | device (dialog), host test | Automatic start has not been verified end to end. Without a success marker from Android the chooser stops starting Android by itself after two launches and only asks |
+| BB10 boots without a chooser (the default) | untested | host test | With the default `boot_dialog=0` the boot flow judges the previous attempt and ends: no dialog, nothing starts Android. Not yet run on a phone with this default |
+| Chooser dialog at boot, with countdown (option `boot_dialog=1`) | partly | device (dialog), host test | Off by default. Automatic start has not been verified end to end. Without a success marker from Android the chooser stops starting Android by itself after two launches and only asks |
 | Autostart hook's boot-loop failsafe | untested | host test | After three starts in a row that did not stay up ten minutes the hook stops starting the boot chain; Volume Down held at boot skips one start. The counting, the limit, the skip key and the root side's confirmation are tested on the computer; none of it has run on a phone. The installer places the hook only on request |
 | Marker files between Android and the boot chooser | untested | host test (both sides) | Android answers the attempt marker with the keyed success marker once it has booted (`q20-boot.sh boot-ok`), if it holds the phone's marker key in `/data/vendor/q20-marker/marker.key`. Nothing places the key there yet, so on an installed phone no marker is written. Android does not write the marker that requests the next system. Not run on a phone |
 | Return to BB10 by restarting Android | working | device | A restart is a watchdog reset |
@@ -191,8 +192,8 @@ telephony and the test kernel. No other row needs a SIM.
 ## Known defects, in one list
 
 1. Android writes the success marker only when it has been given the phone's marker key by hand,
-   and that has not run on a phone, so automatic start disables itself after two
-   launches ([#3](https://github.com/meowingwhitey/bb2droid/issues/3); unattended start:
+   and that has not run on a phone, so automatic start (an option, with the chooser dialog at
+   boot) disables itself after two launches ([#3](https://github.com/meowingwhitey/bb2droid/issues/3); unattended start:
    [#4](https://github.com/meowingwhitey/bb2droid/issues/4)).
 2. A handoff with the screen off leaves the panel dark
    ([#7](https://github.com/meowingwhitey/bb2droid/issues/7)).

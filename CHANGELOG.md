@@ -388,6 +388,23 @@ are in UTC.
 
 ### Changed
 
+- BB10 boots without the chooser dialog by default, **checked on the computer only: this default
+  has not been run on a phone yet**. The dialog at every BB10 boot, with its countdown, its
+  "Stay on BB10" button and its skip key, was a nuisance. Now BB10 simply boots, and Android is
+  started only when you ask for it: Start Android in the Boot Chooser app, `boot-chooser.sh go`
+  in a root shell, or `installer/bb2droid go` from the computer. The setting is the one that
+  existed, `boot_dialog`; its default is now `0`, in `settings.example` and in the script for a
+  settings file without the key. With `boot_dialog=0` the boot flow still judges the previous
+  Android attempt (the failure count and the success marker) and then ends: no dialog, no wait
+  for the unlock, no tool is run, and `auto`, `default`, `countdown`, the skip key at boot and
+  the marker `B2DNEXT.TXT` start nothing. The dialog stays as an option and works as before:
+  "Chooser at boot" in the app's settings, or `boot-chooser.sh set boot_dialog 1`.
+  **A phone that is already installed keeps the dialog**: its settings file says
+  `boot_dialog=1`, and an update does not change that file. To switch, run
+  `sh /var/addons/bb2droid/data/boot-chooser.sh set boot_dialog 0` in a BB10 root shell, or turn
+  "Chooser at boot" off in the app. The host test starts from the new default in new scenarios
+  (S55, S56) and turns the dialog on for the scenarios that are about it.
+
 - The macOS launcher of a release zip (`Install bb2droid.command`) runs `installer/bb2droid go`
   in place of `guided`: after the double-click, the key and the one confirmation, it goes all the
   way to the start of Android. `guided`, which ends after the installation, stays as a command.

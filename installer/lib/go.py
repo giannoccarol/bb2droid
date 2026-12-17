@@ -570,11 +570,12 @@ class Go:
                                          'and this command does not turn it on. As root on the phone: sh '
                                          '/var/addons/bb2droid/data/boot-chooser.sh enable ; then restart the phone.')
         if state.get('flow') == '1':
-            # After a start of BB10 the chooser's own boot flow runs for a while (it waits for the unlock and may
-            # show its dialog); a start or a rehearsal asked for on the phone looks the same from here.
+            # After a start of BB10 the chooser's own boot flow runs for a while: its settle pause, and with
+            # boot_dialog=1 (not the default) the wait for the unlock and its dialog; a start or a rehearsal asked
+            # for on the phone looks the same from here.
             self.say('', 'The boot chooser is busy on the phone: its flow after the start of BB10, or a start or a',
-                     'rehearsal asked for on the phone. If its dialog is open, choose BB10 there. Waiting for it to',
-                     'end ...')
+                     'rehearsal asked for on the phone. If its dialog is open (it is shown only when the chooser at',
+                     'boot is turned on), choose BB10 there. Waiting for it to end ...')
             state = self.follow('rehearsal', 'the boot chooser is busy')
             if state is None:
                 raise StepFailed('no-phone', 'The phone stopped answering while the boot chooser was busy.')

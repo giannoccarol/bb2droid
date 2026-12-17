@@ -188,7 +188,7 @@ void ui_status(const char *t, int svc)
     kv(cfg, "confirm", M.confirm, sizeof M.confirm);
     M.autos = kvi(cfg, "auto", 0);
     M.countdown = kvi(cfg, "countdown", 10);
-    M.bootdlg = kvi(cfg, "boot", 1);
+    M.bootdlg = kvi(cfg, "boot", 0);
     M.armed = kvi(cfg, "armed", 0);
     attr(t, "info", info, sizeof info);
     M.fails = kvi(info, "fails", 0);

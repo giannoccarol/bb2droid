@@ -32,7 +32,10 @@
 #                       start count is deleted (bb10/autostart-hook/README.md)
 #
 # Boot flow (boot): security check (root-only folders) -> settle_s pause -> verdict on the previous attempt (card markers
-#   count only with the secret token) -> lock state (navigator/state isDeviceLocked: wait while locked; never proceed
+#   count only with the secret token; B2DNEXT.TXT is read and deleted) -> with boot_dialog=0 (the default) the flow ends
+#   here: BB10 stays, no dialog, no lock wait, no preflight, and nothing starts Android (not auto=1, not default=android,
+#   not B2DNEXT.TXT=android). Android is then started only by `go` or by the app's go request.
+#   With boot_dialog=1: lock state (navigator/state isDeviceLocked: wait while locked; never proceed
 #   automatically when unknown) -> preflight (sha256 of tools and bundle, trust, card signature, battery) -> chooser as a
 #   BB10 system dialog -> done if BB10.
 #   If Android: raise the failure count first and sync -> handoff-loader info (+ self-tests, once per executable cksum) -> reserve
@@ -278,7 +281,8 @@ load_cfg() {
 	CFG_BAD=
 	cfg_word DEFAULT default android android bbos
 	cfg_word CAUTO auto 1 1 0
-	cfg_word BOOT_DIALOG boot_dialog 1 1 0
+	# 0 (the default, also for a file without the key): BB10 boots without a chooser and nothing starts Android at boot
+	cfg_word BOOT_DIALOG boot_dialog 0 0 1
 	cfg_num COUNTDOWN countdown 3 120 10
 	cfg_word SKIPKEY skip_key bid_minus bid_minus bid_plus none
 	cfg_word ARMED armed 0 0 1
@@ -1452,9 +1456,11 @@ do_boot() {
 	eval_prev
 	say "fails=$FAILS quick=$QUICK prev=$PREV_NOTE"
 	read_next
+	# boot_dialog=0 (the default): this boot is BB10 and ends here. Nothing below runs, so no setting (auto, default,
+	# countdown, skip_key, unlock_wait_s, ask_timeout, boot_app) and no card marker can start Android at boot
 	if [ "$BOOT_DIALOG" = 0 ]; then
 		result "bbos: no chooser at boot (boot_dialog=0)"
-		say "boot_dialog=0: BB10 without the chooser (Android can still be started from the app)"
+		say "boot_dialog=0: BB10 without the chooser (Android is started from the app or with go)"
 		finish 0
 	fi
 	# lock: while locked, wait for the unlock (unlock_wait_s). If it stays locked, this boot is BB10. When unknown, never proceed automatically

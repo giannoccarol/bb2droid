@@ -44,8 +44,8 @@ microcode built in.
 | Handoff from BB10 to Linux, both CPU cores | working | |
 | AP, PMIC and TrustZone watchdogs serviced by Linux | working | |
 | Android boots to the launcher from the microSD card | working | About one minute; about three minutes on the first boot |
-| Starting Android from the phone (boot chooser app) | working | |
-| Automatic start at power-on | partly | Android writes the success marker only with the marker key, which nothing gives it yet, so automatic start stops after two attempts ([#3](https://github.com/meowingwhitey/bb2droid/issues/3), [#4](https://github.com/meowingwhitey/bb2droid/issues/4)) |
+| Starting Android from the phone (boot chooser app) | working | BB10 boots as usual; Android starts when you ask for it in the app |
+| Chooser dialog and automatic start at power-on | partly | Off by default. Android writes the success marker only with the marker key, which nothing gives it yet, so automatic start stops after two attempts ([#3](https://github.com/meowingwhitey/bb2droid/issues/3), [#4](https://github.com/meowingwhitey/bb2droid/issues/4)) |
 | Return to BB10 | working | By restarting Android. Power-off from Android is untested ([#9](https://github.com/meowingwhitey/bb2droid/issues/9)) |
 | Display, backlight, boot picture | working | The screen must be on at the handoff; with the screen off the panel stays dark ([#7](https://github.com/meowingwhitey/bb2droid/issues/7)) |
 | GPU (Adreno 225) | working | Needs the proprietary driver, which you fetch yourself. Software rendering without it |

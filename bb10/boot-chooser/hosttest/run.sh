@@ -180,7 +180,8 @@ EOF
 	head -c 4096 /dev/urandom > "$R/boot.bundle"
 	head -c 32 /dev/urandom | sha256sum | awk '{print $1}' > "$R/marker.key"
 	cat /w/settings.example > "$R/settings"
-	{ echo "auto=1"; echo "settle_s=0"; echo "ask_timeout=10"; echo "countdown=8"; echo "confirm_timeout=20"; echo "unlock_wait_s=60"; } >> "$R/settings"
+	# boot_dialog=1: most scenarios are about the chooser dialog, which is an option (the default is 0: see S26 and S55)
+	{ echo "boot_dialog=1"; echo "auto=1"; echo "settle_s=0"; echo "ask_timeout=10"; echo "countdown=8"; echo "confirm_timeout=20"; echo "unlock_wait_s=60"; } >> "$R/settings"
 	echo "dname=$APPDN" > "$R/app"; echo "gid=950" >> "$R/app"
 	chmod 600 "$R/boot.bundle" "$R/marker.key" "$R/settings" "$R/app"
 	mk_sums
@@ -226,6 +227,21 @@ next_power_on() { # name: the same phone at its next boot
 	rm -f "$T/sd0"; truncate -s 4G "$T/sd0"
 	printf 'A02Q' | dd of="$T/sd0" bs=1 seek=440 conv=notrunc 2>/dev/null
 	: > "$S/calls"; : > "$T/mock/req"; echo "$1" > "$S/boottime"
+}
+as_installed() { # the settings a new installation has (settings.example as it is); only the settle pause is taken out
+	cat /w/settings.example > "$R/settings"; echo "settle_s=0" >> "$R/settings"; chmod 600 "$R/settings"
+}
+no_android_at_boot() { # what a boot with boot_dialog=0 must look like, whatever else the settings say
+	check "result: BB10, no chooser" "$R/last" "bbos: no chooser at boot (boot_dialog=0)"
+	[ ! -s "$T/mock/req" ] && ok "nothing sent to the dialog service (no chooser, no toast, no notice)" || bad "something was sent to the dialog service: $(head -c 120 "$T/mock/req")"
+	[ ! -s "$S/calls" ] && ok "no tool was run (no pathtrust query, loader, reservation, TrustZone read, watchdog)" || bad "tools were run: $(head -c 200 "$S/calls")"
+	check_not "the Android path was not entered" "$T/out" "step info begin"
+	check_not "no lock wait" "$T/out" "lock state:"
+	check_not "no preflight" "$T/out" "preflight:"
+	check_not "nothing launched from the navigator" "$T/pps/navc" "msg::"
+	[ ! -f "$R/attempt" ] && ok "no attempt record" || bad "an attempt record was written"
+	[ ! -f "$R/run.pid" ] && ok "run.pid deleted (the app can start Android)" || bad "run.pid left"
+	check "the flow ended by itself" "$T/out" "^rc=0$"
 }
 armed_once_tested() { # armed=1 with the record of the loader self-tests, as after a first real start
 	echo "armed=1" >> "$R/settings"
@@ -864,6 +880,132 @@ for SH in $SHELLS; do
 	run_boot $SH
 	check "does not ask" "$R/last" "no chooser at boot"
 	check_not "no chooser" "$T/mock/req" "chooser_choice"
+	teardown
+
+	fi
+	if want S55; then
+	echo "== $SH S55: boot with the settings of a new installation (boot_dialog=0 is the default) -> BB10, no dialog, nothing started"
+	setup; RESP_CHOICE=android RESP_CHK=true RESP_WAIT=none
+	as_installed
+	TMO=20 run_boot $SH
+	check "config line says boot_dialog=0" "$T/out" "config: default=android auto=0 boot_dialog=0 "
+	no_android_at_boot
+	[ ! -f "$R/fails" ] && ok "no failure count written" || bad "a failure count was written: $(val "$R/fails")"
+	check "settings not rewritten" "$R/settings" "^boot_dialog=0$"
+	teardown
+
+	echo "== $SH S55b: a settings file without the key, with auto=1 default=android armed=1 countdown=3 -> the built-in default is 0: BB10, nothing started"
+	setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	{ echo "default=android"; echo "auto=1"; echo "armed=1"; echo "countdown=3"; echo "boot_app=1"; echo "settle_s=0"; } > "$R/settings"; chmod 600 "$R/settings"
+	echo "pass mmucycle1 bin=$(cksum < "$T/addon/data/handoff-loader" | awk '{print $1 ":" $2}') boot=x t=x" > "$R/steps.log"
+	TMO=20 run_boot $SH
+	check "config line says boot_dialog=0" "$T/out" "config: default=android auto=1 boot_dialog=0 "
+	no_android_at_boot
+	check_not "no launch" "$S/calls" "LAUNCHED"
+	teardown
+
+	echo "== $SH S55c: no settings file at all -> the same"
+	setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	rm -f "$R/settings"
+	TMO=60 run_boot $SH
+	no_android_at_boot
+	teardown
+
+	echo "== $SH S55d: boot_dialog=0 with auto=1, armed=1 and a valid B2DNEXT.TXT=android from the previous attempt -> still BB10; the marker is used up"
+	setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	as_installed; { echo "auto=1"; echo "armed=1"; } >> "$R/settings"
+	N=$(head -c 32 /dev/urandom | sha256sum | awk '{print $1}')
+	{ echo "stage=launch"; echo "launch_epoch=1"; echo "fails_before=0"; echo "nonce=$N"; } > "$R/attempt"
+	echo 1 > "$R/fails"
+	echo "b2dok v1 n=$N t=$(token ok "$N")" > "$T/sdmnt/B2DOK.TXT"
+	echo "android n=$N t=$(token next-android "$N")" > "$T/sdmnt/B2DNEXT.TXT"
+	TMO=20 run_boot $SH
+	check "the previous attempt still gets its verdict (success marker accepted)" "$T/out" "previous attempt: android-ok"
+	eqv "fails back to 0" 0 "$(val "$R/fails")"
+	check "the marker was valid" "$T/out" "card marker B2DNEXT.TXT: android"
+	[ ! -f "$T/sdmnt/B2DNEXT.TXT" ] && [ ! -f "$T/sdmnt/B2DOK.TXT" ] && ok "both markers deleted" || bad "a marker was left on the card"
+	check_not "nonce removed from attempt.prev (no replay)" "$R/attempt.prev" "nonce="
+	check "result: BB10, no chooser" "$R/last" "bbos: no chooser at boot (boot_dialog=0)"
+	[ ! -s "$T/mock/req" ] && ok "nothing sent to the dialog service" || bad "something was sent to the dialog service"
+	check_not "no loader step" "$S/calls" "handoff-loader"
+	check_not "no launch" "$S/calls" "LAUNCHED"
+	[ ! -f "$R/attempt" ] && ok "no new attempt record" || bad "a new attempt record was written"
+	teardown
+
+	echo "== $SH S55e: boot_dialog=0 with the skip key held, the phone locked, no card -> the same quiet BB10 boot (none of them is looked at)"
+	setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	as_installed
+	{ echo "@status"; echo "bid_minus::b_down"; echo "bid_plus::b_up"; } > "$T/pps/buttons"
+	navst passwordLocked; rm -f "$T/sd0"
+	TMO=20 run_boot $SH
+	no_android_at_boot
+	check_not "the skip key is not read" "$T/out" "skip key"
+	check_not "no wait for the unlock" "$T/out" "waiting up to"
+	teardown
+
+	echo "== $SH S55f: set boot_dialog (root shell): 1 and 0 are accepted, anything else falls back to 0; the app may set both"
+	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	as_installed
+	CMD=set ARGS="boot_dialog 1" run_boot $SH
+	check "set boot_dialog 1 in effect" "$T/out" "set boot_dialog=1 -> values in effect after validation: default=android auto=0 boot_dialog=1 "
+	check "written" "$R/settings" "^boot_dialog=1$"
+	check_not "the old line is gone" "$R/settings" "^boot_dialog=0$"
+	CMD=set ARGS="boot_dialog 0" run_boot $SH
+	check "set boot_dialog 0 in effect" "$T/out" "set boot_dialog=0 -> values in effect after validation: default=android auto=0 boot_dialog=0 "
+	check "written" "$R/settings" "^boot_dialog=0$"
+	CMD=set ARGS="boot_dialog yes" run_boot $SH
+	check "a value that is not 0 or 1 is rejected" "$T/out" "config: rejected values (defaults used): boot_dialog=yes"
+	check "and the default 0 is in effect" "$T/out" "boot_dialog=0 countdown"
+	ARGS=
+	teardown
+
+	echo "== $SH S56: boot_dialog=0, after the quiet boot: Start Android in the app (go request, app in front) -> the full rehearsal runs"
+	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	as_installed
+	TMO=20 run_boot $SH
+	no_android_at_boot
+	: > "$S/calls"
+	hb_start
+	req_arg_later 0.3 hello 5601 ""
+	req_arg_later 0.7 go 5602 ""
+	stop_serve_later 1.6
+	CMD=serve TMO=30 run_boot $SH
+	wait_flow_end "armed=0: rehearsal finished"
+	hb_stop
+	check "the app is told that there is no chooser at boot" "$T/ch/status" "cfg::default=android;auto=0;countdown=10;skip=bid_minus;boot=0;armed=0;confirm=app"
+	check "go app started detached" "$T/out" "starting detached go app"
+	check "go(app) started" "$R/boot.log" "==== boot-chooser go(app)"
+	check "rehearsal finished" "$R/boot.log" "armed=0: rehearsal finished"
+	eqv "final flow" done "$(st_last flow)"
+	eqv "result ok" ok "$(st_last result)"
+	check_not "no chooser dialog" "$T/mock/req" "chooser_choice"
+	eqv "fails 0" 0 "$(val "$R/fails")"
+	teardown
+
+	echo "== $SH S56b: boot_dialog=0 and armed=1: Start Android in the app -> launch; at the next boot, with the success marker, BB10 stays and the count is 0"
+	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	as_installed; armed_once_tested
+	hb_start
+	req_arg_later 0.3 hello 5611 ""
+	req_arg_later 0.7 go 5612 ""
+	stop_serve_later 1.6
+	CMD=serve TMO=30 run_boot $SH
+	n=0; while [ $n -lt 600 ] && ! grep -q "LAUNCHED" "$S/calls" 2>/dev/null; do /bin/sleep 0.1; n=$((n + 1)); done
+	/bin/sleep 0.5
+	hb_stop
+	check "launched from the app" "$S/calls" "LAUNCHED"
+	eqv "the attempt is counted" 1 "$(val "$R/fails")"
+	check "attempt at the launch stage" "$R/attempt" "^stage=launch$"
+	check "attempt marker on the card" "$T/sdmnt/B2DTRY.TXT" "^b2dtry v1 n="
+	rm -f "$R/disable" "$R/run.pid" "$R/serve.pid"
+	android_boot_ok "$R/marker.key"
+	next_power_on boot2
+	TMO=20 run_boot $SH
+	check "success marker accepted at the next BB10 boot" "$T/out" "previous attempt: android-ok"
+	eqv "fails 0" 0 "$(val "$R/fails")"
+	check "result: BB10, no chooser" "$R/last" "bbos: no chooser at boot (boot_dialog=0)"
+	[ ! -s "$T/mock/req" ] && ok "nothing sent to the dialog service" || bad "something was sent to the dialog service"
+	check_not "Android is not started again" "$S/calls" "handoff-loader"
 	teardown
 
 	fi
