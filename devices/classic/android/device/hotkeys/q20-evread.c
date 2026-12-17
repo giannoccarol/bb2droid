@@ -67,9 +67,10 @@ int main(int argc, char **argv)
 
 	/*
 	 * Die together with the parent (the shell of q20-keys.sh). This phone's 3.4 kernel has no cgroup v2, so init's
-	 * `stop` cannot kill the service's process group (libprocessgroup DoKillProcessGroupOnce kills nothing and
-	 * returns 0 when it cannot open cgroup.procs). This keeps the process from staying behind and consuming
-	 * events when only the shell is killed.
+	 * `stop` could not kill the service's process group (libprocessgroup DoKillProcessGroupOnce kills nothing and
+	 * returns 0 when it cannot open cgroup.procs) until init.classic.rc mounted a cgroup v1 hierarchy in its
+	 * place. This keeps the process from staying behind and consuming events when only the shell is killed, by
+	 * init or by hand, and is kept.
 	 */
 	prctl(PR_SET_PDEATHSIG, SIGKILL);
 	if (getppid() != parent)

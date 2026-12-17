@@ -58,6 +58,18 @@ get_prop(audioserver, vendor_default_prop)
 # Audit log: system_server reads ro.bootimage.build.* (build_bootimage_prop): a read of build values, allowed
 # so that the result stays what it is under the permissive policy.
 get_prop(system_server, build_bootimage_prop)
+# Derived from the sources, not from an audit log, and not run on a phone. The process groups of this phone
+# are in a cgroup v1 hierarchy at /sys/fs/cgroup (init.classic.rc, "Process groups"), so their folders and
+# files have the type cgroup where AOSP expects cgroup_v2. init, vendor_init and zygote have the same rights
+# on both types. system_server does not: AOSP gives it "cgroup_v2:dir create_dir_perms" and "cgroup_v2:file
+# { r_file_perms setattr }" (private/system_server.te, "Create new process groups and clean up old cgroups")
+# and on cgroup only remove_name and rmdir (reading comes from r_dir_file, writing from domain.te). It makes
+# a group itself for a process forked by the WebView zygote or an app zygote, which may not
+# (ProcessList.java, "webview and app zygote don't have the permission to create the nodes";
+# processgroup.cpp MkdirAndChown: mkdir, then chown and chmod of the new folder and its files). Without
+# these two rules an enforcing phone would leave such a process without a group, as every process was before.
+allow system_server cgroup:dir create_dir_perms;
+allow system_server cgroup:file setattr;
 # Audit log: zygote reads a bluetooth_prop property. No rule: AOSP forbids it by name (neverallow in
 # private/zygote.te). The property is ro.bluetooth.library_name, which gets a readable type in
 # property_contexts instead.

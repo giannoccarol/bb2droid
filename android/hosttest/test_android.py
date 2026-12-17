@@ -506,6 +506,22 @@ def rc_blocks(path):
     return blocks
 
 
+def rc_sections(path):
+    """[(section line, [command lines])] of an init script in file order, as init reads it: a section runs to
+    the next "on", "service" or "import" line, across empty lines (where rc_blocks ends a block)."""
+    sections = []
+    with open(path, encoding='utf-8') as source:
+        for line in source:
+            words = line.split()
+            if not words or words[0].startswith('#'):
+                continue
+            if line[0] not in ' \t' and words[0] in ('on', 'service', 'import'):
+                sections.append((line.strip(), []))
+            elif sections:
+                sections[-1][1].append(line.strip())
+    return sections
+
+
 class Implementation(unittest.TestCase):
     rc = os.path.join(DEVICE, 'rootdir', 'etc', 'init.classic.rc')
     usb_rc = os.path.join(DEVICE, 'rootdir', 'etc', 'init.classic.usb.rc')
@@ -534,6 +550,41 @@ class Implementation(unittest.TestCase):
             if any(command.startswith('mount debugfs') for command in commands):
                 self.assertIn('property:ro.vendor.q20.flavour=dev', trigger)
         self.assertTrue(all(starts.values()), starts)
+
+    def test_process_group_hierarchy_before_the_services(self):
+        # 12L's init, zygote and system_server keep process groups under /sys/fs/cgroup and kill through them;
+        # the 3.4 kernel has no cgroup v2, so a cgroup v1 hierarchy without controllers is mounted there. It has
+        # to be there before a service of this file starts: a service started earlier has no group and a stop
+        # sends it no signal.
+        sections, usb = rc_sections(self.rc), rc_sections(self.usb_rc)
+        mount = 'mount cgroup none /sys/fs/cgroup nodev noexec nosuid none,name=q20procgroup'
+        # the unconditional early-init action is the first action of the file that init.rc imports
+        actions = [(trigger, commands) for trigger, commands in sections if trigger.startswith('on ')]
+        self.assertEqual(actions[0][0], 'on early-init')
+        early = actions[0][1]
+        self.assertEqual(early.count(mount), 1)
+        # owner as cgroups.json of AOSP has it: a new group takes it over, and system_server removes groups
+        self.assertEqual(early.index('chown system system /sys/fs/cgroup'), early.index(mount) + 1)
+        # nowhere else, and under no condition
+        everywhere = [(trigger, command) for trigger, commands in sections + usb for command in commands
+                      if '/sys/fs/cgroup' in command]
+        self.assertEqual(everywhere, [('on early-init', mount), ('on early-init', early[early.index(mount) + 1])])
+        # no early-init action of the device starts anything, so the first start of these files comes later
+        starting = ('start ', 'restart ', 'exec ', 'exec_start ', 'exec_background ', 'class_start ')
+        seen = 0
+        for trigger, commands in sections + usb:
+            if trigger.startswith('on early-init'):
+                seen += 1
+                self.assertFalse([command for command in commands if command.startswith(starting)], trigger)
+        self.assertGreater(seen, 1)
+        blocks = rc_blocks(self.rc)
+        # the type of that hierarchy's files is cgroup; system_server makes groups there for the children of
+        # the WebView and app zygotes, which AOSP's policy allows on cgroup_v2 only
+        rules = self.policy_rules(os.path.join('..', 'vendor', 'hal.te'))
+        self.assertIn('allow system_server cgroup:dir create_dir_perms;', rules)
+        self.assertIn('allow system_server cgroup:file setattr;', rules)
+        # the key daemon's own stop does not depend on init's and is still there
+        self.assertIn('service q20-keys-stop /vendor/bin/q20-keys.sh stop', blocks)
 
     def test_service_state_triggers_use_vendor_names(self):
         # init accepts "property:init.svc.<service>" in an rc file of the vendor image without asking the policy

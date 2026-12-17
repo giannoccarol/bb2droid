@@ -119,6 +119,10 @@ seconds, the serial port comes back alone.
   ten-second poll (stopped by switching "USB debugging" off, for example), it puts the serial
   port back alone and leaves it so until the next boot. A configuration typed in by hand is
   put back as well: stop the watcher first (`stop q20-acm-guard`).
+- `stop`, `restart` and `ctl.restart` did nothing on images built before 2026-12-17 (init could
+  not find a service's processes; see the changelog). On those, end the process with `kill`
+  instead. Images with the process group mount in `init.classic.rc` are expected to stop
+  services; that has not run on a phone from boot.
 - macOS showed the serial port under the same name with adb beside it, so the serial tools need
   no change.
 

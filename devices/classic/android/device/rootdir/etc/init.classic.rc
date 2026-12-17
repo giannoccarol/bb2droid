@@ -140,15 +140,41 @@ on early-init
     write /sys/block/mmcblk0/queue/scheduler deadline
     write /sys/block/mmcblk0/bdi/read_ahead_kb 512
 
-    # [Optional, a guess, untested] 12L creates process groups as uid_*/pid_* under the cgroup v2
-    # root (/sys/fs/cgroup). 3.4 has no cgroup2, so createProcessGroup and killProcessGroup fail and
-    # only log (system/core/libprocessgroup/processgroup.cpp; init and zygote do not treat this as
-    # fatal in 12L). Mounting a v1 hierarchy without controllers at the same path would make the
-    # uid/pid directories and writes to cgroup.procs work, which could bring group kill back. Try it
-    # if child processes are seen to survive after their app has exited.
-    #mount cgroup none /sys/fs/cgroup none,name=q20procgroup
-    #chown system system /sys/fs/cgroup
-    #chmod 0755 /sys/fs/cgroup
+    # Process groups, so that init's stop and restart reach a service. 12L keeps one group per
+    # service and per app, uid_<uid>/pid_<pid>, under the cgroup v2 root /sys/fs/cgroup
+    # (system/core/libprocessgroup/processgroup.cpp, profiles/cgroups.json). 3.4 has no cgroup2:
+    # the mount by init fails, createProcessGroup fails for every service (199 such lines in the
+    # kernel log of one boot), and DoKillProcessGroupOnce takes the missing cgroup.procs for a
+    # group that is already empty and sends no signal. With that, stop, restart, class_stop and
+    # class_reset killed nothing (the service stayed in the state "stopping"), nor did the SIGTERM
+    # and SIGKILL passes at shutdown, nor system_server's kill of an app's group.
+    # A cgroup v1 hierarchy without controllers at the same path has what that code uses: mkdir,
+    # rmdir and cgroup.procs. Owner system as cgroups.json asks (a new group takes owner and mode
+    # from this folder, and system_server removes the groups of apps); the mode is 0755 from the
+    # kernel. The files get the type cgroup, not cgroup_v2 (genfs_contexts of AOSP): see
+    # sepolicy/vendor/hal.te for the one rule that differs.
+    # Where it runs: this action is the first after init.rc's own "on early-init", which has
+    # started ueventd already (and run linkerconfig and apexd-bootstrap). ueventd stays without a
+    # group; nothing stops it before shutdown. Every other service starts later.
+    # The app freezer stays off by itself: it looks for cgroup.freeze of the cgroup v2 line ("0::")
+    # in /proc/<pid>/cgroup, which a v1 hierarchy does not add (CachedAppOptimizer.java
+    # isFreezerSupported, cgroup_map.cpp GetTaskGroup).
+    # Run on a phone (2026-12-17), from a root shell after boot, permissive, as
+    # "mount -t cgroup -o none,name=q20procgroup none /sys/fs/cgroup; chown system:system
+    # /sys/fs/cgroup": a service started after it was in name=q20procgroup:/uid_<uid>/pid_<pid>,
+    # stop ended its process (state "stopped", kernel log "Successfully killed process cgroup"),
+    # start brought it back, and the log had no denial that names cgroup.
+    # Not run on a phone: these lines in init (with nodev, noexec and nosuid, which the command
+    # typed by hand did not have), a boot with them, the group zygote makes for an app and its
+    # kill by system_server, an enforcing policy, shutdown.
+    # What else changes in a boot with them, all of it AOSP's design that never took effect here:
+    # init.rc's "restart apexd" at post-fs-data, the restart of the serial shell at zygote-start
+    # (init.classic.usb.rc), zygote's "onrestart restart" list, every ctl.stop and ctl.restart the
+    # framework or a shell sends (adbd when USB debugging is switched off, "stop; start"), and
+    # the kill of an app's whole group, children included.
+    # To boot without them: there is no switch; comment the two lines out.
+    mount cgroup none /sys/fs/cgroup nodev noexec nosuid none,name=q20procgroup
+    chown system system /sys/fs/cgroup
 
 # The flavour's defaults (see "Flavour" at the top). ro.vendor.q20.flavour comes from
 # /vendor/build.prop, which init reads before any action runs. android/hosttest compares the two
@@ -701,8 +727,10 @@ on post-fs && property:ro.boot.q20.usb=acm && property:vendor.q20.acmguard=1 && 
 # Both run as root (sysfs writes, key injection, permission to close tasks) in the domain q20_keys
 # (sepolicy/vendor/q20_keys.te). Security weakening: one resident root process.
 # To stop at run time: /vendor/bin/q20-keys.sh stop (or setprop q20.keys.stop 1). `stop q20-keys`
-# does not bring it down: this kernel has no cgroup v2, so init cannot find the processes of the
-# service (see the top of the script). To start again: start q20-keys.
+# did not bring it down before the process group hierarchy of "on early-init" above: init could not
+# find the processes of a service. With the hierarchy it should (seen on a phone for another
+# service, not for this one); the script's own stop works either way and stays. To start again:
+# start q20-keys.
 # On-screen choice: the key-settings app in the launcher (/vendor/app/Q20Keys, which writes
 # persist.q20.key.* as android.uid.system). Log: logcat -s q20-keys (two lines per press,
 # "press …" and "done …").

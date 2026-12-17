@@ -548,6 +548,31 @@ are in UTC.
 
 ### Fixed
 
+- Android, init: `stop`, `restart`, `class_stop` and `class_reset` killed nothing, and neither
+  did the SIGTERM and SIGKILL passes at shutdown or system_server's kill of an app's process
+  group. Seen on a phone on 2026-12-17: `ctl.stop adbd` and `ctl.restart adbd` logged "Sending
+  signal 9 to service 'adbd' ... process group", the process lived on and `init.svc.adbd`
+  stayed `stopping`. Android 12L keeps a group per service and per app under the cgroup v2
+  root `/sys/fs/cgroup`; the 3.4 kernel has no cgroup v2, so no group was ever made (199
+  `createProcessGroup` failures in the kernel log of that boot) and the kill takes a missing
+  group for an empty one. `init.classic.rc` now mounts a cgroup v1 hierarchy without
+  controllers at that path in `on early-init`, owner `system`.
+  **Measured on a phone, at run time only**: with the same mount and `chown` typed into a root
+  shell after boot (SELinux permissive), a service started after it sat in
+  `name=q20procgroup:/uid_<uid>/pid_<pid>`, `stop` ended it (state `stopped`, kernel log
+  "Successfully killed process cgroup"), `start` brought it back, and the log had no denial
+  naming cgroup.
+  **Not run on a phone**: the mount from init, a whole boot with it, a group made by zygote for
+  an app and its kill by system_server, an enforcing policy, shutdown. A boot with it differs
+  from every boot so far, because stops that AOSP's rc files and the framework always issued
+  now take effect: `restart apexd` at `post-fs-data`, the restart of the USB serial shell at
+  `zygote-start` (it ends what was started from that shell), zygote's `onrestart restart`
+  list, `stop adbd` when USB debugging is switched off, `stop; start`, and the services killed
+  before the unmount at shutdown. `ueventd` starts before the mount and stays without a group.
+  The app freezer stays off by itself (it needs `cgroup.freeze` of cgroup v2). One policy rule
+  pair is added, from the sources: system_server may create folders of type `cgroup` (AOSP
+  allows it on `cgroup_v2` only), for the groups of processes forked by the WebView and app
+  zygotes. `q20-keys.sh stop` and the reader's exit with its parent stay as they are.
 - Kernel, GPU (patches 0148-0150; **compiled, not run on a phone**): a handoff with the GPU
   still drawing ended in a panic about a minute later and the phone went back to BB10. BB10 had
   left a fault in the GPU's SMMU with the faulting access stalled (`FSR 0x4000000a`), which kept

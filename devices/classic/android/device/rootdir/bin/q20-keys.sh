@@ -32,11 +32,14 @@
 #           at that moment. Exits at once when the device is absent (older kernel). A daemon that
 #           is already running is taken down first.
 #   stop    take down the running daemon (shell, reader, the subshell behind the pipe). init's
-#           `stop q20-keys` does not do it: the 12L init finds and kills a service through
-#           cgroup.procs of cgroup v2 (system/core/libprocessgroup/processgroup.cpp
+#           `stop q20-keys` did not do it when this was written: the 12L init finds and kills a
+#           service through cgroup.procs of cgroup v2 (system/core/libprocessgroup/processgroup.cpp
 #           KillProcessGroup, DoKillProcessGroupOnce); the 3.4 kernel of this phone has no
-#           cgroup v2, the file cannot be opened, and a file that cannot be opened counts as
-#           "already dead" with no signal sent.
+#           cgroup v2, the file could not be opened, and a file that cannot be opened counts as
+#           "already dead" with no signal sent. init.classic.rc now mounts a cgroup v1 hierarchy
+#           at that path ("on early-init", "Process groups"), with which `stop` ended a service
+#           on a phone (another service, not this one). This action does not depend on it and
+#           stays: it kills by the recorded pid.
 #           To stop: /vendor/bin/q20-keys.sh stop    To start again: start q20-keys (after stop)
 #
 # A property value is used only after it has passed the allow list and character checks of valid()
