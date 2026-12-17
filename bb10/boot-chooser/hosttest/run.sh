@@ -627,6 +627,28 @@ for SH in $SHELLS; do
 	teardown
 
 	fi
+	if want S54; then
+	echo "== $SH S54: default=ask (a value no longer accepted) with auto=1 -> BB10 is the default, no automatic start (only asks, timeout -> BB10)"
+	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	echo "default=ask" >> "$R/settings"
+	run_boot $SH
+	check "auto=1 in the file" "$R/settings" "^auto=1$"
+	check "value rejected" "$T/out" "config: rejected values (defaults used): default=ask"
+	check "safe side said" "$T/out" "config: default= is not android or bbos: BB10 is the default and automatic start is off"
+	check "values in effect" "$T/out" "config: default=bbos auto=0 "
+	check "reason for no automatic start" "$T/mock/req" "the default in the settings file is not valid"
+	check "title of the question" "$T/mock/req" '"titleText":"Start Android?"'
+	check "timeout -> bbos" "$T/out" "choice: bbos (how=timeout"
+	check_not "not android" "$T/out" "choice: android"
+	check_not "handoff-loader not called" "$S/calls" "^handoff-loader "
+	teardown
+	setup
+	echo "default=ask" >> "$R/settings"
+	CMD=status TMO=10 run_boot $SH
+	check "status: values in effect" "$T/out" "config: default=bbos auto=0 "
+	teardown
+
+	fi
 	if want S21; then
 	echo "== $SH S21: locked during the countdown -> does not go automatically"
 	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none RESP_LOCK_ON_CHOICE=1

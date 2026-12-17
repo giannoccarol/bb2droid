@@ -514,6 +514,14 @@ are in UTC.
 
 ### Removed
 
+- Boot chooser settings: the value `default=ask` (#11), **checked on the computer only; the
+  chooser on a phone is unchanged until the next installation**. Development versions read it
+  as `auto=0` with `default=bbos`; no release wrote it. `default=` now takes `android` or `bbos`
+  only. A settings file with any other value there, `ask` included, gets BB10 as the default and
+  no automatic start whatever `auto=` says, and the chooser's log says so; until now a value
+  that was not accepted became `android` and `auto=` stayed as written. A file without the key
+  still gets `android`. Host test scenario S54.
+
 - Writing a card from the computer: the `mac:` and `qnx` targets of
   `installer/sdcard/sdcard-write.sh`, and the scripts `sdcard-put.sh` (in `installer/sdcard`)
   and `sd-put.sh` (in `tools/host-run`). The installer writes the card, through the phone;

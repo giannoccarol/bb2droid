@@ -276,7 +276,7 @@ cfg_word() { # variable key default allowed-values...
 }
 load_cfg() {
 	CFG_BAD=
-	cfg_word DEFAULT default android android bbos ask
+	cfg_word DEFAULT default android android bbos
 	cfg_word CAUTO auto 1 1 0
 	cfg_word BOOT_DIALOG boot_dialog 1 1 0
 	cfg_num COUNTDOWN countdown 3 120 10
@@ -303,9 +303,12 @@ load_cfg() {
 	cfg_word GO_CONFIRM go_confirm app app system
 	# at the boot choice, launch the app so the choice is made on its screen (1). If the app is not in front within 6 s, the dialog is used
 	cfg_word BOOT_APP boot_app 0 0 1
-	# the legacy value default=ask means "automatic start off"
-	AUTO_CFG=$CAUTO; [ "$DEFAULT" = ask ] && { AUTO_CFG=0; DEFAULT=bbos; }
+	# a default= that is not accepted (for example ask, which older development versions read) never becomes android:
+	# BB10 and no automatic start, whatever auto= says. Only a file without the key gets the default android
+	AUTO_CFG=$CAUTO; DEFAULT_BAD=
+	case " $CFG_BAD " in *" default="*) DEFAULT=bbos; AUTO_CFG=0; DEFAULT_BAD=1 ;; esac
 	[ -n "$CFG_BAD" ] && say "config: rejected values (defaults used):$CFG_BAD"
+	[ -n "$DEFAULT_BAD" ] && say "config: default= is not android or bbos: BB10 is the default and automatic start is off"
 	return 0
 }
 # change one key atomically (drop every old line of that key, append the new line)
@@ -1488,6 +1491,7 @@ do_boot() {
 	fi
 	AUTO=$AUTO_CFG; WHY=
 	[ "$AUTO" = 0 ] && WHY="auto start is off in Settings"
+	[ -n "$DEFAULT_BAD" ] && WHY="the default in the settings file is not valid"
 	[ "$NEXT" = android ] && { DEFAULT=android; AUTO=1; WHY=; }
 	if [ "$FAILS" -ge "$MAX_FAILS" ]; then AUTO=0; WHY="the last ${FAILS} Android attempts were not confirmed"; fi
 	[ "$QUICK" = 1 ] && { AUTO=0; WHY="the last Android attempt came back to BB10 early"; }
