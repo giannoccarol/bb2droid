@@ -22,6 +22,7 @@ import sys
 import tempfile
 import traceback
 import unittest
+import unittest.mock
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -30,7 +31,8 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, INSTALLER)
 import fakephone  # noqa: E402
 import make_fixture_release  # noqa: E402
-from lib import b2dlog, emmc as emmclib, profile, release as releaselib, sdcard_import, transport  # noqa: E402
+from lib import b2dlog, emmc as emmclib, go as golib, profile, release as releaselib, sdcard_import, transport  # noqa: E402
+from lib.transport import Refusal  # noqa: E402
 
 MIB = 1 << 20
 SHELL = os.environ.get('B2D_FAKE_SH') or shutil.which('ksh') or 'ksh'
@@ -91,11 +93,11 @@ class Phone:
         fakephone.clone(W[source if source != 'installed' or 'installed' in W else 'fresh'], self.root)
         self.keep = keep
 
-    def run(self, *arguments, stdin='', env=None):
+    def run(self, *arguments, stdin='', env=None, cwd=None):
         environment = dict(os.environ, B2D_FAKE_ROOT=self.root, B2D_FAKE_SH=SHELL, PYTHONDONTWRITEBYTECODE='1',
                            BB2DROID_SSH=os.path.join(HERE, 'fake-phone', 'ssh'), BB2DROID_CONFIG_DIR=self.config)
         environment.update(env or {})
-        done = subprocess.run([sys.executable, os.path.join(HERE, 'driver.py')] + list(arguments),
+        done = subprocess.run([sys.executable, os.path.join(HERE, 'driver.py')] + list(arguments), cwd=cwd,
                               input=stdin.encode(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment)
         return done.returncode, done.stdout.decode('utf-8', 'replace')
 
@@ -233,7 +235,7 @@ def read_area(root, where=('dev/emmc/sd0', MIB)):
 WRITES = re.compile(r'sh -s (lock|prepare|stage|pre-files|install|done-files|marker-key|sticky|card-begin|card-done|'
                     r'compose|fw-begin|fw-done|fw-drop|'
                     r'app|app-record|disarm|finish|hook-note|hook-place|hook-remove|un-|trust-stage|unstage|unlock|'
-                    r'emmc-begin|emmc-done|emmc-drop|storage |bundle)'
+                    r'emmc-begin|emmc-done|emmc-drop|storage |bundle|dialog(?!-))'
                     r'|cat >|card\.sh (put|unmount|area)|emmc\.sh (create|put|zero|area|map|quickmap|remove)')
 
 
@@ -369,6 +371,62 @@ class FreshInstall(Case):
         self.assertIn('would be done (dry run)', output)
         self.assertSame(W['fresh-state'], phone.state(), 'dry run on an untouched phone')
         self.assertEqual(writing_calls(phone.calls()), [])
+
+
+class WithoutApp(Case):
+    """--without-app (fork): the chooser's own dialog at every start of BB10 is then the way to start Android
+    without a root shell, so the installer turns it on (boot_dialog=1) through the chooser's `set`; without the
+    option the setting is left alone."""
+
+    @staticmethod
+    def dialog(root):
+        with open(os.path.join(root, ADDON, 'state', 'settings')) as settings:
+            return re.findall(r'(?m)^boot_dialog=(.*)$', settings.read())
+
+    @staticmethod
+    def chooser_calls(root):
+        path = os.path.join(root, ADDON, 'state', 'chooser-calls')
+        if not os.path.exists(path):
+            return []
+        with open(path) as calls:
+            return calls.read().split('\n')
+
+    def test_the_dialog_at_boot_is_turned_on(self):
+        phone = self.phone()
+        before = phone.state()
+        status, output = phone.install('--without-app', '--dry-run', stdin='')
+        self.assertEqual(status, 0, output)
+        self.assertIn('\ndialog    would be done (dry run)\n', output)
+        self.assertSame(before, phone.state(), 'dry run')
+        status, output = phone.install('--without-app')
+        self.assertEqual(status, 0, output)
+        for text in ('\napp       left out (--without-app)\n', '\ndialog    done\n',
+                     'the installer sets boot_dialog=1 in its settings when the app is left out',
+                     'boot-chooser.sh go'):
+            self.assertIn(text, output)
+        self.assertEqual(self.dialog(phone.root), ['1'])
+        self.assertEqual(self.chooser_calls(phone.root).count('set boot_dialog 1'), 1)
+        self.assertIn('step name=dialog result=done', '\n'.join(phone.logs()))
+        self.assertFalse(os.path.exists(phone.path(ADDON + '/state/disable')), 'the chooser is on')
+        # a second run finds it on and asks the chooser nothing
+        before = phone.state()
+        status, output = phone.install('--without-app', stdin='')
+        self.assertEqual(status, 0, output)
+        self.assertIn('\ndialog    already in place\n', output)
+        self.assertEqual(self.chooser_calls(phone.root).count('set boot_dialog 1'), 1)
+        self.assertSame(before, phone.state(), 'second run')
+
+    def test_with_the_app_the_setting_is_left_alone(self):
+        self.assertEqual(self.dialog(W['installed']), [])
+        self.assertNotIn('set boot_dialog 1', self.chooser_calls(W['installed']))
+        self.assertNotIn('\ndialog    ', W['installed-output'])
+        # turned off by hand on a phone installed with the app: a later run without --without-app keeps it off
+        phone = self.phone('installed')
+        with open(phone.path(ADDON + '/state/settings'), 'a') as settings:
+            settings.write('boot_dialog=0\n')
+        status, output = phone.install(stdin='')
+        self.assertEqual(status, 0, output)
+        self.assertEqual(self.dialog(phone.root), ['0'])
 
 
 class SecondRun(Case):
@@ -2082,6 +2140,538 @@ class WipeAndroidData(Marked):
         self.assertEqual(phone.calls(), W['installed-calls'], 'the phone was not contacted')
 
 
+class OneClick(Case):
+    """`bb2droid go`: one run from a phone in BB10 to Android booting. The waits do not wait here, and what happens
+    to the phone while `go` waits comes from an events file (fakephone.GO_TEST_SOURCE)."""
+    DEV = 'open to anyone with a cable\n'
+    MOUNTED = '/dev/emmc/sd0t12 on /accounts/1000/removable/sdcard type dos\n'
+
+    def go(self, phone, *arguments, stdin='', release='release', events=(), cwd=None):
+        """Run `go`. events: lines of the events file, with {root} and {aside} (a folder beside the phone)."""
+        aside = phone.root + '-aside'
+        os.makedirs(os.path.join(aside, 'dev'), exist_ok=True)
+        self.addCleanup(shutil.rmtree, aside, True)
+        for name, text in (('key', 'stand-in: never opened\n'), ('mounts', self.MOUNTED),
+                           ('unlocked', fakephone.NAVIGATOR % 'notLocked')):
+            with open(os.path.join(aside, name), 'w') as target:
+                target.write(text)
+        with open(os.path.join(aside, 'events'), 'w') as target:
+            target.write(''.join(line.format(root=phone.root, aside=aside) + '\n' for line in events))
+        words = ['go', '--ssh-key', os.path.join(aside, 'key')] + list(arguments)
+        if release:
+            words += ['--release', W[release]]
+        return phone.run(*words, stdin=stdin, cwd=cwd,
+                         env={'B2D_TEST_GO_EVENTS': os.path.join(aside, 'events'),
+                              'B2D_TEST_SERIAL_GLOB': os.path.join(aside, 'dev', 'cu.usbmodem*')})
+
+    # what happens to the phone while `go` waits
+    RESTARTED = '{wait} 1 copy {{aside}}/mounts {{root}}/.fake/mounts'
+    SERIAL = 'android 2 touch {aside}/dev/cu.usbmodemFAKE1'
+
+    def phone(self, source='fresh'):
+        phone = Case.phone(self, source)
+        phone.had = len(phone.calls())      # a copy of the installed phone comes with the calls of its installation
+        return phone
+
+    @staticmethod
+    def calls(phone):
+        return phone.calls()[phone.had:]
+
+    def chooser_calls(self, phone):
+        if not os.path.exists(phone.path(ADDON + '/state/chooser-calls')):
+            return []
+        return phone.read(ADDON + '/state/chooser-calls').decode().split('\n')
+
+    def armed(self, phone):
+        return re.findall(r'(?m)^armed=(.*)$', phone.read(ADDON + '/state/settings').decode())[-1]
+
+    def mount(self, phone):
+        phone.knob('mounts', self.MOUNTED)
+
+    # ---- the summary, and a dry run ----
+    def test_dry_run_of_a_first_installation(self):
+        phone = self.phone()
+        before = phone.state()
+        status, output = self.go(phone, '--dry-run')
+        self.assertEqual(status, 0, output)
+        for text in ('Release 0.1.0-test (standard flavour): ', 'This run:  FIRST INSTALLATION on this phone',
+                     'steps of the installer that will act: tools, firmware, sticky, card, wifi-bt, app, finish',
+                     'cannot be read before the installer\'s tools are on the phone',
+                     'erase card <size> MiB', 'THE WHOLE CARD is erased', 'update card <size> MiB',
+                     'Never touched: BB10 itself, the phone\'s boot areas, its OS partitions and the modem calibration',
+                     'You restart the phone and unlock it', 'A rehearsal', 'Only if the rehearsal passed',
+                     'BB10 STOPS', 'Dry run: nothing was changed on the phone or the card, and nothing was started.'):
+            self.assertIn(text, output)
+        self.assertNotIn(cardlib_prompt(), output)
+        self.assertNotIn('open to anyone with a cable', output)
+        self.assertSame(before, phone.state(), 'dry run of go')
+        self.assertEqual(writing_calls(self.calls(phone)), [])
+
+    def test_dry_run_of_an_update(self):
+        phone = self.phone('installed')
+        before = phone.state()
+        status, output = self.go(phone, '--dry-run', release='release2')
+        self.assertEqual(status, 0, output)
+        for text in ('Release 0.2.0-test (standard flavour): ', 'This run:  UPDATE',
+                     'steps of the installer that will act: tools, card',
+                     'The microSD card in the phone: %d MiB, a bb2droid card with this layout.' % CARD_MIB,
+                     'REPLACED: the Android system and vendor partitions (',
+                     'KEPT: the BB10 partition of the card and the Android user data.',
+                     'A rehearsal', 'Dry run: nothing was changed'):
+            self.assertIn(text, output)
+        self.assertNotIn('ERASED', output)
+        self.assertNotIn(cardlib_prompt(), output, 'a dry run asks nothing')
+        self.assertSame(before, phone.state(), 'dry run of go')
+        self.assertEqual(writing_calls(self.calls(phone)), [])
+        self.assertEqual([call for call in self.calls(phone) if re.search(r'sh -s (arm|chooser-go)', call)], [])
+
+    def test_summary_of_the_dev_flavour_and_of_erasing(self):
+        phone = self.phone('installed')
+        status, output = self.go(phone, '--dry-run', '--wipe-data')
+        self.assertEqual(status, 0, output)
+        self.assertIn('ERASED: THE WHOLE CARD.', output)
+        phone = self.phone()
+        status, output = self.go(phone, '--dry-run', '--flavour', 'dev')
+        self.assertEqual(status, 0, output)
+        self.assertIn('the phone is then open to anyone with a cable.', output)
+        self.assertNotIn(cardlib_prompt(), output, 'a dry run asks nothing')
+
+    # ---- the whole way ----
+    def test_update_with_one_typed_phrase(self):
+        phone = self.phone('installed')
+        status, output = self.go(phone, release='release2', stdin=UPDATE,
+                                 events=(self.RESTARTED.format(wait='restart'),))
+        self.assertEqual(status, 0, output)
+        for text in ('This is the only confirmation.', '> (typed on the summary screen: update card %d MiB)' % CARD_MIB,
+                     'Installed release 0.2.0-test (standard).', '== Restart the phone now', 'DECLINE',
+                     'The phone answers.', '== Rehearsal', 'The rehearsal passed (',
+                     'The boot chooser is armed (armed=1).', '== Starting Android', 'the phone was handed over.',
+                     '== Android was started', 'The standard flavour shows nothing on USB'):
+            self.assertIn(text, output)
+        self.assertNotIn('Start Android from the Boot Chooser app', output, 'the advice for doing it by hand')
+        self.assertEqual(card_differences(phone.root, W['release2']), [])
+        calls = self.chooser_calls(phone)
+        self.assertEqual([call for call in calls if call in ('go', 'set armed 1')], ['go', 'set armed 1', 'go'])
+        self.assertEqual(self.armed(phone), '1')
+        log = '\n'.join(phone.logs())
+        for text in ('run command=go version=', 'step name=install result=done', 'step name=restart result=done',
+                     'step name=rehearsal result=done', 'step name=arm result=done', 'step name=handoff result=done',
+                     'end result=ok'):
+            self.assertIn(text, log)
+
+    def test_first_installation_of_the_dev_flavour_to_the_serial_port(self):
+        phone = self.phone()
+        status, output = self.go(phone, '--flavour', 'dev', stdin=self.DEV + ERASE,
+                                 events=(self.RESTARTED.format(wait='restart'), self.SERIAL))
+        self.assertEqual(status, 0, output)
+        # the dev phrase was typed once, on the summary screen; the card could not be read then, so the card step
+        # asked for its own phrase, under what it found
+        self.assertIn('> (typed on the summary screen: open to anyone with a cable)', output)
+        self.assertNotIn('> (typed on the summary screen: erase card', output)
+        self.assertIn('ERASED: THE WHOLE CARD.', output)
+        self.assertIn('== Android is up', output)
+        self.assertRegex(output, r'Its USB serial port appeared \d+ min \d\d s after the start was asked for')
+        self.assertEqual(card_differences(phone.root, W['release'], 'dev'), [])
+        self.assertIn('step name=android result=ok seconds=', '\n'.join(phone.logs()))
+
+    # ---- confirmations ----
+    def test_anything_but_the_phrase_stops_with_nothing_changed(self):
+        for typed in ('yes\n', 'update card\n', '\n', ''):
+            phone = self.phone('installed')
+            before = phone.state()
+            status, output = self.go(phone, release='release2', stdin=typed)
+            self.assertEqual(status, 3, output)
+            self.assertIn('Stopped. Nothing was changed.', output)
+            self.assertSame(before, phone.state(), 'not confirmed: %r' % typed)
+            self.assertEqual(writing_calls(self.calls(phone)), [])
+
+    def test_erasing_a_card_keeps_its_own_typed_phrase(self):
+        # a first installation: the summary cannot name the card, `yes` there does not answer the card step
+        phone = self.phone()
+        card = fakephone.sparse_hash(phone.path('dev/emmc/sd0'))
+        status, output = self.go(phone, stdin='yes\nyes\n')
+        self.assertEqual(status, 3, output)
+        self.assertIn('To continue, type exactly:  ' + ERASE.strip(), output)
+        self.assertIn('Not confirmed. Nothing was written to the card.', output)
+        self.assertIn('== Stopped at: the installation', output)
+        self.assertEqual(fakephone.sparse_hash(phone.path('dev/emmc/sd0')), card)
+        self.assertNotIn('go', self.chooser_calls(phone))
+        # on a card with the layout, the summary names what is erased and the phrase typed there is the erasing one
+        phone = self.phone('installed')
+        status, output = self.go(phone, '--wipe-data', stdin=UPDATE)
+        self.assertEqual(status, 3, output)
+        self.assertIn('Stopped. Nothing was changed.', output)
+        self.assertEqual(writing_calls(self.calls(phone)), [])
+
+    def test_a_phrase_answers_only_the_question_that_asks_for_it(self):
+        ui = unittest.mock.Mock()
+        ui.ask.return_value = 'from the keyboard'
+        typed = golib.Typed(ui)
+        typed.phrases.add('update card 1536 MiB')
+        typed.say('To continue, type exactly:  erase card 1536 MiB')
+        self.assertEqual(typed.ask(), 'from the keyboard')
+        typed.say('To continue, type exactly:  update card 1536 MiB')
+        self.assertEqual(typed.ask(), 'update card 1536 MiB')
+        typed.say('something else')
+        self.assertEqual(typed.ask(), 'from the keyboard', 'a phrase answers no question that did not ask for it')
+        self.assertEqual(ui.ask.call_count, 2)
+
+    def test_dev_flavour_still_needs_its_phrase(self):
+        phone = self.phone()
+        before = phone.state()
+        status, output = self.go(phone, '--flavour', 'dev', stdin='yes\n')
+        self.assertEqual(status, 3, output)
+        self.assertIn('To continue, type exactly:  open to anyone with a cable', output)
+        self.assertSame(before, phone.state(), 'dev not confirmed')
+
+    def test_there_is_no_option_that_answers_for_the_person(self):
+        phone = self.phone('installed')
+        for word in ('--yes', '-y', '--force', '--assume-yes'):
+            status, output = self.go(phone, word, release='release2', stdin='')
+            self.assertEqual(status, 2, (word, output))
+        self.assertEqual(self.calls(phone), [])
+
+    # ---- waiting for the phone ----
+    def test_a_locked_phone_is_waited_for(self):
+        phone = self.phone('installed')
+        PhoneLock.lock(phone)
+        status, output = self.go(phone, '--dry-run', release='release2',
+                                 events=('phone 2 copy {aside}/unlocked {root}/pps/services/navigator/state',))
+        self.assertEqual(status, 0, output)
+        self.assertIn('The phone answers, but it is locked.', output)
+        self.assertEqual(output.count('Unlock it now'), 1, 'said once, not at every look')
+        self.assertIn('The phone answers.', output)
+        self.assertEqual(len([call for call in self.calls(phone) if call.startswith('sh -s phone-lock')]), 3)
+
+    def test_a_phone_that_does_not_answer_yet_is_waited_for(self):
+        phone = self.phone('installed')
+        phone.knob('gone', '')
+        status, output = self.go(phone, '--dry-run', release='release2', events=('phone 3 remove {root}/.fake/gone',))
+        self.assertEqual(status, 0, output)
+        self.assertIn('does not answer yet', output)
+        self.assertIn('Unlock the phone now.', output)
+        self.assertIn('open BlackBerry World once', output)
+        self.assertIn('This run:  UPDATE', output)
+
+    def test_a_phone_that_never_answers(self):
+        phone = self.phone('installed')
+        PhoneLock.lock(phone)
+        before = phone.state()
+        status, output = self.go(phone, release='release2', stdin=UPDATE)
+        self.assertEqual(status, 3, output)
+        for text in ('== Stopped at: waiting for the phone', 'REFUSED: The phone did not answer unlocked within',
+                     'Nothing was changed on the phone or the card. The phone is still in BB10.',
+                     'To go on, run the same command again.', 'installer/bb2droid go --ssh-key'):
+            self.assertIn(text, output)
+        self.assertSame(before, phone.state(), 'never unlocked')
+        self.assertIn('end result=refused why=no-phone', '\n'.join(phone.logs()))
+
+    def test_an_interrupted_installation_is_continued_from_the_phone(self):
+        phone = self.phone()
+        status, output = self.go(phone, stdin='yes\n')         # stops at the card's own question, tools placed
+        self.assertEqual(status, 3, output)
+        self.assertIn('== Stopped at: the installation', output)
+        PhoneLock.lock(phone)
+        # now the card can be read before anything is written: its phrase is asked on the summary screen, under the
+        # lines the card step shows, and the card step takes it from there
+        status, output = self.go(phone, stdin=ERASE, events=(
+            'phone 1 copy {aside}/unlocked {root}/pps/services/navigator/state',
+            self.RESTARTED.format(wait='restart')))
+        self.assertEqual(status, 0, output)
+        self.assertIn('The phone answers, but it is locked.', output)
+        self.assertIn('This run:  INSTALLATION, continued (an earlier run was interrupted)', output)
+        self.assertEqual(output.count('ERASED: THE WHOLE CARD.'), 3, 'the summary, the question, the card step')
+        self.assertIn('> (typed on the summary screen: erase card %d MiB)' % CARD_MIB, output)
+        self.assertIn('app       done', output)
+        self.assertIn('== Android was started', output)
+
+    def test_a_phone_locked_at_the_app_step_is_waited_for(self):
+        ui = unittest.mock.Mock()
+        run = golib.Go(unittest.mock.Mock(skip_check=[], dry_run=False), W['work'], INSTALLER, ui, ['go'])
+        run.acted, run.release, run.flavour, run.phone = ['app'], unittest.mock.Mock(id='0.1.0'), 'standard', None
+        waits, runs = [], []
+
+        class Installer:
+            def __init__(self, *_arguments):
+                self.followed = False
+
+            def run(self):
+                runs.append(self.followed)
+                if len(runs) == 1:
+                    raise Refusal('phone-locked', 'locked')
+        run.wait_phone = waits.append
+        with unittest.mock.patch.object(golib.install, 'Installer', Installer):
+            run.install()
+        self.assertEqual((waits, runs), (['unlock'], [True, True]))
+        said = ' '.join(call.args[0] for call in ui.say.call_args_list)
+        self.assertIn('stopped before the Boot Chooser app', said)
+
+    # ---- the restart ----
+    def test_restart_that_does_not_happen_and_the_next_run(self):
+        phone = self.phone('installed')
+        status, output = self.go(phone, release='release2', stdin=UPDATE)
+        self.assertEqual(status, 3, output)
+        for text in ('== Stopped at: waiting for the restart of BB10', 'BB10 still has not read the card again',
+                     '--skip-check restart', 'The installation is complete and kept.', 'logs --collect'):
+            self.assertIn(text, output)
+        self.assertNotIn('go', self.chooser_calls(phone), 'nothing was started')
+        self.assertEqual(self.armed(phone), '0')
+        # the next run reads the phone: nothing to install, no phrase but yes, and it goes on from the restart
+        self.mount(phone)
+        status, output = self.go(phone, release='release2', stdin='yes\n')
+        self.assertEqual(status, 0, output)
+        self.assertIn('This run:  nothing to install', output)
+        self.assertIn('Nothing is erased. To continue, type yes', output)
+        self.assertNotIn('== Restart the phone now', output)
+        self.assertNotIn('== Installing', output)
+        self.assertIn('== Android was started', output)
+
+    def test_a_restart_is_seen_by_the_time_bb10_started(self):
+        phone = self.phone('installed')
+        boot = phone.root + '-boot'
+        with open(boot, 'w') as target:
+            target.write('Feb 02 00:00:00 UTC 2000\n')
+        self.addCleanup(os.unlink, boot)
+        status, output = self.go(phone, release='release2', stdin=UPDATE,
+                                 events=('restart 2 copy %s {root}/.fake/boot' % boot,))
+        self.assertEqual(status, 0, output)
+        self.assertIn('Waiting for the restart ...', output)
+
+    def test_skip_check_restart(self):
+        phone = self.phone('installed')
+        status, output = self.go(phone, '--skip-check', 'restart', release='release2', stdin=UPDATE)
+        self.assertEqual(status, 0, output)
+        self.assertNotIn('== Restart the phone now', output)
+        status, output = phone.install('--skip-check', 'restart', stdin='')
+        self.assertEqual(status, 2, output)
+
+    # ---- rehearsal and start ----
+    def test_a_rehearsal_that_fails_arms_nothing_and_the_next_run_continues(self):
+        phone = self.phone('installed')
+        self.mount(phone)
+        phone.knob('flow-fails', '')
+        status, output = self.go(phone, stdin='yes\n')
+        self.assertEqual(status, 4, output)
+        for text in ('== Stopped at: the rehearsal', 'FAILED: The rehearsal did not pass', 'NOT armed',
+                     'The phone is still in BB10', 'To go on, run the same command again.'):
+            self.assertIn(text, output)
+        self.assertEqual(self.armed(phone), '0')
+        self.assertEqual(self.chooser_calls(phone).count('go'), 1)
+        self.assertIn('end result=failed why=rehearsal', '\n'.join(phone.logs()))
+        phone.knob('flow-fails')
+        status, output = self.go(phone, stdin='yes\n')
+        self.assertEqual(status, 0, output)
+        self.assertIn('The rehearsal passed', output)
+        self.assertEqual(self.armed(phone), '1')
+        # armed already: the next run rehearses nothing
+        phone.knob('gone')
+        status, output = self.go(phone, stdin='yes\n')
+        self.assertEqual(status, 0, output)
+        self.assertIn('The boot chooser is armed: ', output)
+        self.assertNotIn('== Rehearsal', output)
+        self.assertEqual(self.chooser_calls(phone).count('go'), 4)
+        self.assertEqual(self.chooser_calls(phone).count('set armed 1'), 1)
+
+    def test_a_start_that_stops_before_the_handoff(self):
+        phone = self.phone('installed')
+        self.mount(phone)
+        status, output = self.go(phone, stdin='yes\n')
+        self.assertEqual(status, 0, output)
+        phone.knob('gone')
+        for knob, why in (('flow-fails', 'start'), ('go-stops', 'state')):
+            phone.knob(knob, '')
+            status, output = self.go(phone, stdin='yes\n')
+            self.assertEqual(status, 4, output)
+            self.assertIn('== Stopped at: ', output)
+            self.assertIn('The phone is still in BB10', output)
+            self.assertNotIn('Android is up', output)
+            self.assertNotIn('Android was started', output)
+            self.assertIn('end result=failed why=' + why, '\n'.join(phone.logs()))
+            phone.knob(knob)
+
+    def test_a_chooser_that_is_busy_is_waited_for(self):
+        # after a start of BB10 the chooser's boot flow holds its lock for a while: run.pid names a process that lives
+        phone = self.phone('installed')
+        self.mount(phone)
+        phone.write(ADDON + '/state/run.pid', b'%d boot\n' % os.getpid(), 0o600)
+        status, output = self.go(phone, '--dry-run',
+                                 events=('rehearsal 2 remove {root}/%s/state/run.pid' % ADDON,))
+        self.assertEqual(status, 0, output)
+        self.assertIn('The boot chooser is busy on the phone', output)
+        self.assertIn('This run:  nothing to install', output)
+        # and one that stays busy ends the run
+        phone.write(ADDON + '/state/run.pid', b'%d boot\n' % os.getpid(), 0o600)
+        status, output = self.go(phone, '--dry-run')
+        self.assertEqual(status, 4, output)
+        self.assertIn('The boot chooser was still at it after', output)
+        self.assertIn('Nothing was changed on the phone or the card.', output)
+
+    def test_dev_flavour_without_a_serial_port(self):
+        phone = self.phone()
+        status, output = self.go(phone, '--flavour', 'dev', stdin=self.DEV + ERASE,
+                                 events=(self.RESTARTED.format(wait='restart'),))
+        self.assertEqual(status, 4, output)
+        for text in ('== Stopped at: waiting for Android', 'No USB serial port of Android appeared',
+                     'BB10 has stopped and the phone was handed to Linux.', 'hold',
+                     'the power key for about 15 seconds'):
+            self.assertIn(text, output)
+        self.assertIn('end result=failed why=no-android', '\n'.join(phone.logs()))
+
+    def test_a_chooser_the_user_turned_off_is_not_started(self):
+        phone = self.phone('installed')
+        self.mount(phone)
+        phone.write(ADDON + '/state/disable', b'', 0o600)       # what the chooser's `disable` leaves
+        status, output = self.go(phone, stdin='yes\n')
+        self.assertEqual(status, 3, output)
+        self.assertIn('The boot chooser is turned off on this phone', output)
+        self.assertNotIn('go', self.chooser_calls(phone))
+
+    # ---- the fork: the internal storage, and no app ----
+    def emmc_phone(self):
+        phone = self.phone()
+        os.remove(phone.path('dev/emmc/sd0'))
+        phone.knob('df-free-kb', '9000000\n')
+        return phone
+
+    def test_the_whole_way_on_the_internal_storage(self):
+        phone = self.emmc_phone()
+        before = phone.state(card=False)
+        status, output = self.go(phone, '--storage', 'emmc', '--userdata-gib', '1', '--dry-run',
+                                 release='release-emmc')
+        self.assertEqual(status, 0, output)
+        for text in ('Looking at the phone and the internal storage (read-only) ...',
+                     'This run:  FIRST INSTALLATION on this phone',
+                     'The internal storage: Android goes into five files in BB10\'s own data partition',
+                     'NEW: the Android user data, 1024 MiB, empty', 'The microSD card is not touched.',
+                     'into the file firmware.img', 'A rehearsal', 'Dry run: nothing was changed'):
+            self.assertIn(text, output)
+        for text in ('You restart the phone', 'erase card', 'ERASED'):
+            self.assertNotIn(text, output)
+        self.assertSame(before, phone.state(card=False), 'dry run of go on the internal storage')
+        status, output = self.go(phone, '--storage', 'emmc', '--userdata-gib', '1', release='release-emmc',
+                                 stdin='yes\n')
+        self.assertEqual(status, 0, output)
+        for text in ('Nothing is erased. To continue, type yes', 'emmc      done', 'bundle    done',
+                     'The rehearsal passed (', 'The boot chooser is armed (armed=1).', '== Android was started'):
+            self.assertIn(text, output)
+        self.assertNotIn('== Restart the phone now', output, 'nothing for BB10 to read again')
+        self.assertIn(b'\nstorage=emmc\n', b'\n' + phone.read(ADDON + '/state/settings'))
+        self.assertEqual([call for call in self.chooser_calls(phone) if call in ('go', 'set armed 1')],
+                         ['go', 'set armed 1', 'go'])
+        log = '\n'.join(phone.logs())
+        for text in ('storage=emmc', 'step name=restart result=skip', 'step name=handoff result=done'):
+            self.assertIn(text, log)
+        # the erasing of Android's user data is said on the summary screen; nothing is written without yes
+        phone.knob('gone')
+        before = phone.state(card=False)
+        status, output = self.go(phone, '--storage', 'emmc', '--wipe-android-data', release='release-emmc',
+                                 stdin='no\n')
+        self.assertEqual(status, 3, output)
+        self.assertIn('ERASED: the Android user data on the internal storage (1024 MiB)', output)
+        self.assertNotIn('Nothing is erased.', output)
+        self.assertSame(before, phone.state(card=False), 'not confirmed')
+
+    def test_a_phone_on_the_internal_storage_is_not_moved_to_the_card(self):
+        phone = self.emmc_phone()
+        status, output = phone.install('--storage', 'emmc', '--userdata-gib', '1', stdin='', release='release-emmc')
+        self.assertEqual(status, 0, output)
+        phone.had = len(phone.calls())
+        before = phone.state(card=False)
+        status, output = self.go(phone, release='release-emmc', stdin='yes\n' + ERASE)
+        self.assertEqual(status, 3, output)
+        self.assertIn('REFUSED: bb2droid is installed on the internal storage of this phone. Run the same command '
+                      'with --storage emmc.', output)
+        self.assertIn('Nothing was changed on the phone or the card.', output)
+        self.assertSame(before, phone.state(card=False), 'refused')
+        self.assertEqual(writing_calls(self.calls(phone)), [])
+        self.assertIn('end result=refused why=other-storage', '\n'.join(phone.logs()))
+
+    def test_without_the_app(self):
+        phone = self.phone()
+        status, output = self.go(phone, '--without-app', stdin='yes\n' + ERASE,
+                                 events=(self.RESTARTED.format(wait='restart'),))
+        self.assertEqual(status, 0, output)
+        for text in ('The Boot Chooser app is left out (--without-app)', 'dialog    done',
+                     'The boot chooser then shows its dialog', 'As root on the phone, boot-chooser.sh cancel',
+                     '== Android was started'):
+            self.assertIn(text, output)
+        self.assertNotIn('In the Boot Chooser app', output)
+        self.assertEqual(WithoutApp.dialog(phone.root), ['1'])
+        self.assertFalse(os.path.exists(phone.path('apps/' + make_fixture_release.DNAME)), 'no app')
+
+    # ---- the release ----
+    def test_release_is_found_without_an_argument(self):
+        phone = self.phone('installed')
+        status, output = self.go(phone, '--dry-run', release=None, cwd=W['release2'])
+        self.assertEqual(status, 0, output)
+        self.assertIn('(found as the current folder; --release names another)', output)
+        self.assertIn('Release 0.2.0-test (standard flavour)', output)
+        several = tempfile.mkdtemp(dir=W['work'])
+        os.symlink(W['release'], os.path.join(several, 'a-newer-name'))
+        os.symlink(W['release2'], os.path.join(several, 'b'))
+        os.makedirs(os.path.join(several, 'not-a-release'))
+        status, output = self.go(phone, '--dry-run', release=None, cwd=several)
+        self.assertEqual(status, 0, output)
+        self.assertIn('(found as the newest release folder in the current folder; --release names another)', output)
+        self.assertIn('Release 0.2.0-test (standard flavour)', output)
+        self.assertIn('not taken, older: %s' % os.path.join(os.path.realpath(several), 'a-newer-name'), output)
+        empty = tempfile.mkdtemp(dir=W['work'])
+        calls = len(phone.calls())
+        status, output = self.go(phone, '--dry-run', release=None, cwd=empty)
+        self.assertEqual(status, 3, output)
+        self.assertIn('No release found.', output)
+        self.assertIn('Nothing is downloaded.', output)
+        self.assertEqual(len(phone.calls()), calls, 'the phone is not contacted without a release')
+
+    def test_where_a_release_is_looked_for(self):
+        work = tempfile.mkdtemp(dir=W['work'])
+        here = os.path.join(work, 'zip', 'installer')
+        current = os.path.join(work, 'current')
+        os.makedirs(here)
+        os.makedirs(current)
+        with self.assertRaises(Refusal):
+            golib.find_release(here, current)
+        shutil.copytree(W['release'], os.path.join(work, 'zip', 'release'))
+        self.assertEqual(golib.find_release(here, current)[:2],
+                         (os.path.join(work, 'zip', 'release'), 'the folder `release` beside the installer'))
+        shutil.copytree(W['release2'], os.path.join(current, 'release'))
+        self.assertEqual(golib.find_release(here, current)[:2],
+                         (os.path.join(current, 'release'), 'the folder `release` in the current folder'))
+        shutil.copy(os.path.join(W['release'], 'release.json'), current)
+        self.assertEqual(golib.find_release(here, current)[:2], (current, 'the current folder'))
+
+    def test_a_damaged_release_ends_before_the_phone(self):
+        phone = self.phone('installed')
+        bad = os.path.join(tempfile.mkdtemp(dir=W['work']), 'release')
+        shutil.copytree(W['release2'], bad)
+        with open(os.path.join(bad, 'start.sh'), 'ab') as target:
+            target.write(b'#\n')
+        status, output = self.go(phone, release=None, cwd=bad, stdin=UPDATE)
+        self.assertEqual(status, 3, output)
+        self.assertIn('The release is refused: the size of the file for start.sh differs from release.json', output)
+        self.assertIn('== Stopped at: choosing and checking the release', output)
+        self.assertEqual(self.calls(phone), [])
+
+    # ---- the log ----
+    def test_log_of_a_run_holds_only_allowed_records(self):
+        phone = self.phone('installed')
+        status, output = self.go(phone, release='release2', stdin=UPDATE,
+                                 events=(self.RESTARTED.format(wait='restart'),))
+        self.assertEqual(status, 0, output)
+        self.assertRegex(output, r'Log: .*/logs/go-\d{8}-\d{6}(-\d+)?\.log')
+        lines = phone.logs()
+        self.assertGreater(len(lines), 40)
+        for line in lines:
+            _time, step, *pairs = line.split(' ')
+            self.assertTrue(b2dlog.valid(step, dict(pair.split('=', 1) for pair in pairs)), line)
+        self.assertNotIn(phone.root, '\n'.join(lines))
+
+
+def cardlib_prompt():
+    from lib import card
+    return card.PROMPT
+
+
 class Fidelity(Case):
     """The fake phone has what was seen on a phone, and lacks what a phone lacks. Each of these was a defect that
     the first run of the installer on a phone showed and the fake of that time had hidden."""
@@ -2821,6 +3411,8 @@ class Emmc(Case):
         self.assertNotIn('job.boot-chooser.bar', '\n'.join(phone.calls()))
         self.assertIn('\nstate=installed\n', phone.manifest())
         self.assertFalse(os.path.exists(phone.path(ADDON + '/state/disable')), 'the chooser is on')
+        self.assertIn('\ndialog    done\n', output)
+        self.assertEqual(WithoutApp.dialog(phone.root), ['1'], 'the dialog at boot is the way to start Android')
 
     def test_the_hook_added_later_to_an_installation_without_the_app(self):
         """A phone installed on the internal storage with --without-app gets the autostart hook from a later run with

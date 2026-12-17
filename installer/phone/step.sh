@@ -30,6 +30,9 @@
 #	                          yet in the manifest (unrecorded)
 #	app-record                copy what device-install.sh recorded about the app into the manifest
 #	disarm                    armed=0 (after new tools or a new bundle were placed on an installed phone)
+#	dialog-state              read-only: dialog result=ok state=set|unset|none, the chooser's setting boot_dialog
+#	dialog                    boot_dialog=1 (fork, --without-app only: without the app, the chooser's own dialog at
+#	                          every start of BB10 is the way to start Android without a root shell)
 #	card-state                the manifest's card record
 #	card-begin <mbr> <system> <vendor> [update] / card-done <mbr> <system> <vendor> <cert>
 #	                          the manifest's card record: state=writing (the whole card is being written; nothing
@@ -56,6 +59,16 @@
 #	                          the chooser's app service, which otherwise starts only at the next start of BB10
 #	chooser-check             read-only, after finish: what the chooser's own `status` says about its app service
 #	                          (running | stopped | off = the chooser is turned off) and its run folder (ok | bad)
+# Starting Android (`bb2droid go`)
+#	chooser-state             read-only, and cheap (the chooser's own `status`, which hashes its tools, is not run):
+#	                          chooser-state armed=0|1 flow=0|1 (a start or a rehearsal is running)
+#	                          serve=running|stopped|off last=<what the chooser recorded last: none, rehearsal-ok,
+#	                          launch, android-ok, or stopped for anything else> seq=<cksum of that record, 0 without
+#	                          one> boot=<cksum of this start of BB10's time>. Nothing of the record's text is printed
+#	arm                       armed=1, after a rehearsal that passed: the next start hands over to Android
+#	chooser-go                start the chooser's `go` detached, the way its own header says to start it over SSH (a
+#	                          rehearsal while armed=0, the handoff when armed=1), and wait a few seconds until it
+#	                          runs or has recorded a result
 # Removal
 #	manifest-check            is the manifest one this installer wrote (every line, every path)
 #	un-begin                  state=removing; cancel a running flow and turn the chooser off
@@ -355,6 +368,21 @@ disarm)
 	fi
 	rec "disarm result=ok"
 	;;
+dialog-state)
+	STEP=dialog
+	case $(kv "$S/settings" boot_dialog) in
+	1) rec "dialog result=ok state=set" ;;
+	0) rec "dialog result=ok state=unset" ;;
+	*) rec "dialog result=ok state=none" ;;
+	esac
+	;;
+dialog)
+	[ -f "$S/settings" ] && [ -f "$DATA/boot-chooser.sh" ] || fail missing
+	sh "$DATA/boot-chooser.sh" set boot_dialog 1 > /dev/null 2>&1
+	[ "$(kv "$S/settings" boot_dialog)" = 1 ] || fail state
+	sync
+	rec "dialog result=ok state=set"
+	;;
 card-state)
 	st_r=$(man_rec card)
 	if [ -n "$st_r" ] && manifest_ok; then
@@ -504,6 +532,59 @@ chooser-check)
 		/usr/bin/sleep 1
 	done
 	rec "chooser result=ok serve=$st_v rundir=$st_d"
+	;;
+chooser-state)
+	[ -f "$DATA/boot-chooser.sh" ] || fail missing
+	st_a=0
+	[ "$(kv "$S/settings" armed)" = 1 ] && st_a=1
+	st_f=0
+	[ -s "$S/run.pid" ] && kill -0 "$(awk 'NR == 1 { print $1 }' "$S/run.pid")" 2> /dev/null && st_f=1
+	if [ -f "$S/disable" ]; then st_v=off
+	elif [ -s "$S/serve.pid" ] && kill -0 "$(awk 'NR == 1 { print $1 }' "$S/serve.pid")" 2> /dev/null; then st_v=running
+	else st_v=stopped; fi
+	# the record is "t=<date> <time> boot=<boot> <what> ...": only its fourth word is looked at
+	st_l=none; st_n=0
+	if [ -s "$S/last" ]; then
+		case $(awk 'NR == 1 { print $4 }' "$S/last" 2> /dev/null) in
+		rehearsal-ok) st_l=rehearsal-ok ;;
+		launch) st_l=launch ;;
+		android-ok) st_l=android-ok ;;
+		*) st_l=stopped ;;
+		esac
+		st_n=$(cksum < "$S/last" 2> /dev/null | awk 'NR == 1 { print $1 }')
+		is_uint "$st_n" || st_n=0
+	fi
+	st_b=$(pidin info 2> /dev/null | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^BootTime:/) { s = $(i + 1); for (j = i + 2; j <= NF; j++) s = s "_" $j; print s; exit } }' | cksum | awk 'NR == 1 { print $1 }')
+	is_uint "$st_b" || st_b=0
+	rec "chooser-state result=ok armed=$st_a flow=$st_f serve=$st_v last=$st_l seq=$st_n boot=$st_b"
+	;;
+arm)
+	need_manifest
+	[ "$(man_headget state)" = installed ] || fail state
+	[ -f "$S/settings" ] && [ -f "$DATA/boot-chooser.sh" ] || fail missing
+	sh "$DATA/boot-chooser.sh" set armed 1 > /dev/null 2>&1
+	[ "$(kv "$S/settings" armed)" = 1 ] || fail armed
+	sync
+	rec "arm result=ok"
+	;;
+chooser-go)
+	need_manifest
+	[ "$(man_headget state)" = installed ] || fail state
+	[ -f "$DATA/boot-chooser.sh" ] || fail missing
+	[ -f "$S/disable" ] && fail enable
+	st_o=$(cksum < "$S/last" 2> /dev/null | awk 'NR == 1 { print $1 }')
+	# as the chooser's header says to start it over SSH: detached, immune to the hangup at the end of this connection
+	trap "" HUP
+	( sh "$DATA/boot-chooser.sh" go >> "$S/boot.log" 2>&1 < /dev/null & )
+	st_n=0
+	while :; do
+		[ -s "$S/run.pid" ] && kill -0 "$(awk 'NR == 1 { print $1 }' "$S/run.pid")" 2> /dev/null && break
+		[ "$(cksum < "$S/last" 2> /dev/null | awk 'NR == 1 { print $1 }')" != "$st_o" ] && break
+		st_n=$((st_n + 1))
+		[ $st_n -ge 10 ] && fail state
+		/usr/bin/sleep 1
+	done
+	rec "chooser-go result=ok"
 	;;
 manifest-check)
 	need_manifest

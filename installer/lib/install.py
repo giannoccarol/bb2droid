@@ -32,6 +32,9 @@ in the manifest on the phone. The first step that has to act takes the lock, wri
     app        the Boot Chooser app (device-install.sh app). Not while the phone is locked: the
                stock app installer answers no install job then, so the run stops and says so.
                --without-app leaves it out (a phone whose app installer does not take it)
+    dialog     fork, --without-app only: the chooser's dialog at every start of BB10 is turned on
+               (boot_dialog=1; the chooser's own default is 0), so that Android can still be
+               started without a root shell
     hook       the autostart hook: an existing file is recorded and left alone; one is placed
                only with --with-autostart and only where there is none (a start count left by an
                earlier hook is deleted then)
@@ -60,7 +63,7 @@ chooser's markers, and the steps are:
                accepted only when its CRC-32 and SHA-256 match the phone's
     bundle     the release's eMMC boot bundle with the map in its slot (emmc.fill_slot) and the map
                itself, placed by device-install.sh bundle; the chooser's setting storage=emmc
-    app, hook, finish
+    app, dialog, hook, finish
 """
 import hashlib
 
@@ -94,6 +97,8 @@ _RADIO_STATES = {'missing': 'is not on the phone',
 HOOK = ('phone/common.sh', '../bb10/autostart-hook/device-hook.sh')
 DEVICE_INSTALL = '../bb10/boot-chooser/device-install.sh'
 DEV_PHRASE = 'open to anyone with a cable'
+DEV_LINES = ['The dev flavour starts Android with a root shell on the USB port, a debug ramdisk and input logging: '
+             'the phone is then open to anyone with a cable.']
 DISARMED = ('The tools or the boot bundle changed, so the chooser is back to rehearsal mode (armed=0). '
             'Rehearse once from the app, then arm it again.')
 LOCK_LEFT = 'The lock on the phone could not be released; the next run needs --break-lock.'
@@ -195,6 +200,12 @@ class Installer:
         self.emmc = None            # internal storage: {'sizes': {name: bytes}, 'system': sha256, 'vendor': sha256}
         self.map_text = None        # internal storage: the verified map, once the emmc-map step has it
         self.card_phrase = None     # the phrase the card step asks for (also known after a dry run that saw the card)
+        self.card_lines = None      # what the card step shows before it asks for that phrase (known when the phrase is)
+        # internal storage: what the emmc step writes, erases and keeps, in lines (known when it acts or would act);
+        # it asks for no phrase, `bb2droid go` shows them on its summary screen
+        self.emmc_lines = None
+        self.emmc_erases = False    # internal storage: an existing Android user data is erased
+        self.followed = False       # `bb2droid go` goes on after this run: the advice on what to do next is left out
 
     # ---- bookkeeping ----
     def outcome(self, name, result):
@@ -250,9 +261,7 @@ class Installer:
             # again with the pieces there are
             self.fence_refuse(wanted * GIB, emmclib.fence_estimate(wanted * GIB))
         if self.release.flavour == 'dev' and not self.dry:
-            cardlib.confirm(ui, ['The dev flavour starts Android with a root shell on the USB port, a debug '
-                                 'ramdisk and input logging: the phone is then open to anyone with a cable.'],
-                            DEV_PHRASE)
+            cardlib.confirm(ui, DEV_LINES, DEV_PHRASE)
         ui.say('Looking at the phone (read-only) ...')
         self.answers = probe(self.phone, 'install', self.options)
         self.update = self.answers['probe-addon']['mstate'] == 'installed'
@@ -269,10 +278,11 @@ class Installer:
             self.hook_precheck()
             if self.storage == 'emmc':
                 steps = (self.step_gpu_driver, self.step_tools, self.step_firmware, self.step_sticky, self.step_emmc,
-                         self.step_radio_emmc, self.step_map, self.step_bundle, self.step_app, self.step_hook)
+                         self.step_radio_emmc, self.step_map, self.step_bundle, self.step_app, self.step_dialog,
+                         self.step_hook)
             else:
                 steps = (self.step_gpu_driver, self.step_tools, self.step_firmware, self.step_sticky, self.step_card,
-                         self.step_radio, self.step_app, self.step_hook)
+                         self.step_radio, self.step_app, self.step_dialog, self.step_hook)
             for step in steps:
                 step()
             if self.begun or self.answers['probe-addon']['mstate'] != 'installed':
@@ -475,6 +485,25 @@ class Installer:
             self.card_phrase = 'update card %d MiB' % mib
         else:
             self.card_phrase = 'erase card %d MiB' % mib
+        if erase_data:
+            self.card_lines = [
+                'The microSD card in the phone: %d MiB, %s.' % (mib, card.describe(found)),
+                'ERASED: the Android user data (partition 4, %d MiB): the apps installed in Android, their data, '
+                'accounts and settings, and the files kept in Android. Android formats the partition at its next '
+                'start.' % data_part['mib'],
+                'REPLACED: the Android system and vendor partitions (%d MiB are written).' % replaced,
+                'KEPT: the partition table and the BB10 partition of the card with the files BB10 stored there.']
+        elif keep_table:
+            self.card_lines = [
+                'The microSD card in the phone: %d MiB, %s.' % (mib, card.describe(found)),
+                'REPLACED: the Android system and vendor partitions (%d MiB are written).' % replaced,
+                'KEPT: the BB10 partition of the card and the Android user data.'] + ([DATA_NOTE] if holds_data else [])
+        else:
+            self.card_lines = [
+                'The microSD card in the phone: %d MiB, %s.' % (mib, card.describe(found)),
+                'ERASED: THE WHOLE CARD. Every partition and every file on it is lost, including photos and '
+                'other files BB10 stored there and the user data of an earlier Android installation.',
+                'Copy anything you need off the card before you continue.']
         if self.dry:
             ui.say('  card: %s; %d MiB would be written%s' % (
                 card.describe(found), sum(run['mib'] for run in need),
@@ -482,27 +511,7 @@ class Installer:
             if holds_data:
                 ui.say('  ' + DATA_NOTE)
             return self.outcome('card', 'would-act')
-        if erase_data:
-            cardlib.confirm(ui, [
-                'The microSD card in the phone: %d MiB, %s.' % (mib, card.describe(found)),
-                'ERASED: the Android user data (partition 4, %d MiB): the apps installed in Android, their data, '
-                'accounts and settings, and the files kept in Android. Android formats the partition at its next '
-                'start.' % data_part['mib'],
-                'REPLACED: the Android system and vendor partitions (%d MiB are written).' % replaced,
-                'KEPT: the partition table and the BB10 partition of the card with the files BB10 stored there.'],
-                self.card_phrase)
-        elif keep_table:
-            cardlib.confirm(ui, [
-                'The microSD card in the phone: %d MiB, %s.' % (mib, card.describe(found)),
-                'REPLACED: the Android system and vendor partitions (%d MiB are written).' % replaced,
-                'KEPT: the BB10 partition of the card and the Android user data.']
-                + ([DATA_NOTE] if holds_data else []), self.card_phrase)
-        else:
-            cardlib.confirm(ui, [
-                'The microSD card in the phone: %d MiB, %s.' % (mib, card.describe(found)),
-                'ERASED: THE WHOLE CARD. Every partition and every file on it is lost, including photos and '
-                'other files BB10 stored there and the user data of an earlier Android installation.',
-                'Copy anything you need off the card before you continue.'], self.card_phrase)
+        cardlib.confirm(ui, self.card_lines, self.card_phrase)
         self.begin()
         card.stage()
         self.phone.must(STEP, 'card-begin', *(hashes + (('update',) if keep_table else ())))
@@ -675,6 +684,7 @@ class Installer:
                 and recorded.get('vendor') == hashes['vendor'] and recorded.get('userdata') == str(userdata) \
                 and not missing and not wipe and marker == 'ok':
             return self.outcome('emmc', 'skip')
+        self.emmc_plan(sizes, files, userdata, grow_from, wipe)
         if self.dry:
             return self.outcome('emmc', 'would-act')
         self.begin()
@@ -721,6 +731,32 @@ class Installer:
         phone.must(STEP, 'emmc-done', hashes['system'], hashes['vendor'], str(userdata), 'none')
         phone.must(STEP, 'unstage')
         self.outcome('emmc', 'done')
+
+    def emmc_plan(self, sizes, files, userdata, grow_from, wipe):
+        """What the emmc step writes, erases and keeps, as lines (self.emmc_lines). The step asks for no phrase:
+        nothing of BB10 is erased, and Android's user data only with --wipe-android-data or --wipe-data."""
+        mib = emmclib.MIB
+        present = files.get('userdata', {}).get('state') == 'present'
+        self.emmc_erases = present and bool(wipe)
+        lines = ['The internal storage: Android goes into five files in BB10\'s own data partition, '
+                 '/var/bb2droid/emmc (%d MiB of BB10\'s free space when they are all new).'
+                 % (sum(sizes[name] for name in emmclib.FILES) // mib),
+                 'WRITTEN: the Android system and vendor images (%d MiB, only the runs that differ are sent) and the '
+                 'firmware and marker files.' % ((sizes['system'] + sizes['vendor']) // mib)]
+        if self.emmc_erases:
+            lines.append('ERASED: the Android user data on the internal storage (%d MiB): the apps installed in '
+                         'Android, their data, accounts and settings, and the files kept in Android. Android formats '
+                         'it at its next start.' % (userdata // mib))
+        elif grow_from:
+            lines.append('MADE BIGGER: the Android user data, from %d MiB to %d MiB; Android\'s files are kept.'
+                         % (grow_from // mib, userdata // mib))
+        elif present:
+            lines.append('KEPT: the Android user data on the internal storage (%d MiB).' % (userdata // mib))
+        else:
+            lines.append('NEW: the Android user data, %d MiB, empty; the first start of Android formats it.'
+                         % (userdata // mib))
+        lines.append('KEPT: BB10, its own data and its apps. The microSD card is not touched.')
+        self.emmc_lines = lines
 
     def fence_plan(self, userdata, grow_from):
         """Refuse, before anything is written, a userdata that would need more entries in the kernel's write fence than
@@ -921,6 +957,22 @@ class Installer:
         phone.must(STEP, 'app-record')
         self.outcome('app', 'done')
 
+    # ---- the chooser's dialog at boot (fork) ----
+    def step_dialog(self):
+        """With --without-app the chooser's own dialog at every start of BB10 is the way to start Android without a
+        root shell, so it is turned on: boot_dialog=1 (the chooser's own default is 0, upstream's 3b9ea84).
+        Without --without-app the setting is left as it is."""
+        if not getattr(self.options, 'without_app', False):
+            return
+        state = (self.phone.must(STEP, 'dialog-state').first('dialog') or {}).get('state')
+        if state == 'set':
+            return self.outcome('dialog', 'skip')
+        if self.dry:
+            return self.outcome('dialog', 'would-act')
+        self.begin()
+        self.phone.must(STEP, 'dialog')
+        self.outcome('dialog', 'done')
+
     # ---- autostart hook ----
     def hook_precheck(self):
         if not self.options.with_autostart:
@@ -980,7 +1032,7 @@ class Installer:
         self.notes.append('The autostart hook was placed. After three starts of BB10 in a row that did not keep '
                           'running for ten minutes, it stops starting the boot chooser; holding Volume Down while '
                           'BB10 comes up skips it once (bb10/autostart-hook/README.md). This failsafe has not yet '
-                          'run on a phone. Leave automatic start of Android off (the default).')
+                          'run on a phone. Leave the chooser dialog at boot and automatic start of Android off (the default).')
         self.outcome('hook', 'done')
 
     def was_armed(self):
@@ -1030,9 +1082,12 @@ class Installer:
         elif chooser.get('serve') == 'stopped' and not getattr(self.options, 'without_app', False):
             ui.say('- The service the Boot Chooser app talks to did not start now. It starts at every start of BB10: '
                    'restart the phone before you use the app.')
+        if self.followed:
+            return
         if getattr(self.options, 'without_app', False):
             ui.say('- The Boot Chooser app was left out. At every start of BB10 the chooser asks with its own dialog '
-                   '(boot_dialog=1 in its settings); from a root shell on the phone Android is started with:')
+                   '(the installer sets boot_dialog=1 in its settings when the app is left out); from a root shell on '
+                   'the phone Android is started with:')
             ui.say('    sh /var/addons/bb2droid/data/boot-chooser.sh go')
             ui.say('- ' + self.armed_text())
         else:

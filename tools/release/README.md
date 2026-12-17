@@ -77,7 +77,7 @@ release is what it was, and `release-info.txt` gets a `device_tree=` line only f
 `--emmc-ramdisk` and `--emmc-vendor` (both or neither) add the files of the installation on the internal storage
 ([docs/emmc-install.md](../../docs/emmc-install.md)), the three optional roles of
 [`installer/lib/release.py`](../../installer/lib/release.py), all of which `installer/bb2droid install --storage emmc`
-needs:
+(and `go --storage emmc`) needs:
 
 | Role | Made from |
 |---|---|
@@ -147,7 +147,7 @@ Everything is under one folder, `bb2droid-<release>-<flavour>/`:
 
 | Path in the zip | What |
 |---|---|
-| `Install bb2droid.command` | The launcher, [`installer/macos/install-bb2droid.command`](../../installer/macos/install-bb2droid.command). Double-clicked in Finder it opens in Terminal, checks for `python3` and runs `installer/bb2droid guided --release release` ([docs/install.md](../../docs/install.md#from-a-release-zip-macos)) |
+| `Install bb2droid.command` | The launcher, [`installer/macos/install-bb2droid.command`](../../installer/macos/install-bb2droid.command). Double-clicked in Finder it opens in Terminal, checks for `python3` and runs `installer/bb2droid go --release release` ([docs/install.md](../../docs/install.md#from-a-release-zip-macos)) |
 | `README.txt` | Made by `package.py`: what this is, how to install from the zip, what is in it, under which licences. For a release that is not for publication its first lines say so |
 | `release/` | The release folder as it is: `release.json`, the files it names, `release-info.txt`, and `LICENSE.qcom` and `NOTICE.qcom` when the kernel has GPU microcode built in |
 | `installer/bb2droid`, `installer/lib/*.py`, `installer/phone/*.sh`, `installer/sdcard/sdcard.py`, `bb10/boot-chooser/device-install.sh`, `bb10/boot-chooser/device-remove.sh`, `bb10/autostart-hook/device-hook.sh` | The installer and the phone-side scripts it sends, at their places in this repository: what it loads or sends at run time and nothing else (a host test compares the list with the modules) |
@@ -175,7 +175,7 @@ GitHub takes no release asset of 2 GiB or more. Deflated, the raw images of the 
 `dev` release with a 3 GiB `system.img` gave a zip of 552 MB); `package.py` prints a NOTE when a zip reaches 2 GiB, and
 then the release has to be assembled with `--xz`.
 
-`installer/bb2droid install --release <zip>` and `guided --release <zip>` take the zip itself. What the installer
+`installer/bb2droid go --release <zip>`, `install --release <zip>` and `guided --release <zip>` take the zip itself. What the installer
 checks before it unpacks anything and before it contacts the phone, and where it unpacks the release folder, is
 described at the top of `installer/lib/package.py`.
 
@@ -197,5 +197,6 @@ same zip from the same inputs; the layout and the list of installer files; the r
 `--allow-dev` among them; that a zip with a path that leaves its folder, a link, a folder entry, a file too many or
 too few, a changed file, or a size or hash that differs from `release.json` is refused before the phone is
 contacted; and the launcher run from an unzipped zip: without `python3`, a dry run with the installer's own profile
-that changes nothing, a full installation, a phone that is locked at the app step and unlocked when asked, a changed
-installer file.
+that changes nothing, the whole way from the double-click to the start of Android (with the waits of `go` replaced
+by ones that do not wait), a phone that is locked when the launcher starts and is waited for, a changed installer
+file.

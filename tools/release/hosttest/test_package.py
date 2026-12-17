@@ -11,7 +11,6 @@ network. What a fake phone cannot show is listed in installer/README.md.
 """
 import hashlib
 import importlib.util
-import io
 import os
 import re
 import shutil
@@ -145,12 +144,17 @@ class Phone:
                               input=stdin.encode(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=self.env())
         return done.returncode, done.stdout.decode('utf-8', 'replace')
 
-    def launcher(self, folder, stdin='', path=None):
-        environment = self.env()
+    def launcher(self, folder, stdin='', path=None, arguments=(), events=()):
+        """Run the launcher. events: what happens to the phone while `go` waits (fakephone.GO_TEST_SOURCE; only an
+        installer that with_fake_profile() prepared reads them), with {root} for the phone's folder."""
+        listing = self.root + '-events'
+        with open(listing, 'w') as target:
+            target.write(''.join(line.format(root=self.root) + '\n' for line in events))
+        environment = self.env(B2D_TEST_GO_EVENTS=listing)
         if path is not None:
             environment['PATH'] = path
-        done = subprocess.run(['/bin/sh', os.path.join(folder, packagelib.LAUNCHER)], input=stdin.encode(),
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment)
+        done = subprocess.run(['/bin/sh', os.path.join(folder, packagelib.LAUNCHER)] + list(arguments),
+                              input=stdin.encode(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment)
         return done.returncode, done.stdout.decode('utf-8', 'replace')
 
     def calls(self):
@@ -174,21 +178,28 @@ def python_on_path():
 
 
 def with_fake_profile(top):
-    """An unzipped release zip whose installer knows the fake phone's stand-ins for BB10's files, and whose
-    SHA256SUMS says so (installer/bb2droid itself has no way to change its profile)."""
-    path = os.path.join(top, 'installer', 'lib', 'profile.py')
-    with open(path, 'a') as profile:
-        # (No GPU driver file: the real ones are fetched from the network, which a host test does not touch.)
-        profile.write('\n# host test: the stand-ins of the fake phone\nFIRMWARE = %r\nRADIO = %r\nGPU_DRIVER = ()\n'
-                      % (fakephone.firmware_profile(), fakephone.radio_profile()))
+    """An unzipped release zip whose installer knows the fake phone's stand-ins for BB10's files and whose `go` does
+    not wait (fakephone.GO_TEST_SOURCE), and whose SHA256SUMS says so (installer/bb2droid itself has no way to
+    change its profile or its waits)."""
+    # (No GPU driver file: the real ones are fetched from the network, which a host test does not touch.)
+    changed = {'installer/lib/profile.py': '\n# host test: the stand-ins of the fake phone\nFIRMWARE = %r\nRADIO = %r\n'
+                                           'GPU_DRIVER = ()\n' % (fakephone.firmware_profile(), fakephone.radio_profile()),
+               'installer/lib/go.py': fakephone.GO_TEST_SOURCE}
     sums_path = os.path.join(top, packagelib.SUMS)
     with open(sums_path) as listing:
         sums = packagelib.read_sums(listing.read())
-    with open(path, 'rb') as profile:
-        sums['installer/lib/profile.py'] = hashlib.sha256(profile.read()).hexdigest()
+    for relative, text in changed.items():
+        path = os.path.join(top, *relative.split('/'))
+        with open(path, 'a') as module:
+            module.write(text)
+        with open(path, 'rb') as module:
+            sums[relative] = hashlib.sha256(module.read()).hexdigest()
     with open(sums_path, 'w') as listing:
         listing.write(packagelib.sums_text(sums))
     return top
+
+
+MOUNTS = '/dev/emmc/sd0t12 on /accounts/1000/removable/sdcard type dos\n'
 
 
 class Packing(unittest.TestCase):
@@ -500,7 +511,7 @@ class Launcher(unittest.TestCase):
         self.assertEqual(phone.calls(), [])
 
     def test_dry_flow_changes_nothing(self):
-        """The unmodified zip, with the installer's own profile, up to the question before the installation."""
+        """The unmodified zip, with the installer's own profile, up to the question on the summary screen."""
         top = self.unzipped('dry')
         phone = Phone('real-sizes')
         before = phone.state()
@@ -508,17 +519,23 @@ class Launcher(unittest.TestCase):
         with open(key, 'w') as stand_in:
             stand_in.write('stand-in: never opened\n')
         dropped = key.replace(' ', '\\ ') + ' '         # as a terminal writes a file dragged into it
-        status, output = phone.launcher(top, '%s\n\nno\n' % dropped, path=python_on_path())
+        status, output = phone.launcher(top, '%s\nno\n' % dropped, path=python_on_path())
         self.assertEqual(status, 3, output)
         for text in ('Release %s (standard flavour)' % RELEASE, 'the installer\'s files are the ones SHA256SUMS lists',
-                     'Remembered: ssh_key=' + key, 'installation:      none', 'card      would be done (dry run)',
-                     'app       would be done (dry run)', 'erase card <size> MiB', 'update card <size> MiB',
-                     'keep the phone unlocked, with its screen on', 'Stopped. Nothing was changed.'):
+                     'Remembered: ssh_key=' + key, 'This run:  FIRST INSTALLATION on this phone',
+                     'erase card <size> MiB', 'update card <size> MiB', 'BB10 STOPS',
+                     'To continue, type yes and press Return', 'Stopped. Nothing was changed.'):
             self.assertIn(text, output)
         self.assertNotIn('open to anyone with a cable', output)
         with open(os.path.join(phone.config, 'config')) as config:
             self.assertEqual(config.read(), 'ssh_key=%s\n' % key)
         self.assertEqual(stat.S_IMODE(os.stat(os.path.join(phone.config, 'config')).st_mode), 0o600)
+        self.assertEqual(phone.state(), before)
+        # arguments are passed on: a dry run asks nothing
+        status, output = phone.launcher(top, '', path=python_on_path(), arguments=('--dry-run',))
+        self.assertEqual(status, 0, output)
+        self.assertIn('SSH key: %s' % key, output)
+        self.assertIn('Dry run: nothing was changed', output)
         self.assertEqual(phone.state(), before)
 
     def test_tampered_folder_is_refused(self):
@@ -531,55 +548,54 @@ class Launcher(unittest.TestCase):
         self.assertIn('installer/phone/step.sh is missing or differs from SHA256SUMS', output)
         self.assertEqual(phone.calls(), [])
 
-    def test_full_installation(self):
+    def test_from_the_double_click_to_android(self):
         top = with_fake_profile(self.unzipped('full'))
         phone = Phone()
         key = os.path.join(W['work'], 'key-full')
         with open(key, 'w') as stand_in:
             stand_in.write('stand-in\n')
-        status, output = phone.launcher(top, '%s\n\nyes\n%s\n' % (key, ERASE), path=python_on_path())
+        mounts = os.path.join(W['work'], 'mounts')
+        with open(mounts, 'w') as stand_in:
+            stand_in.write(MOUNTS)
+        # the person: the key, yes on the summary screen (the card cannot be read yet), the card's phrase when the
+        # card step asks; then, while `go` waits, the restart of BB10
+        status, output = phone.launcher(top, '%s\nyes\n%s\n' % (key, ERASE), path=python_on_path(),
+                                        events=('restart 1 copy %s {root}/.fake/mounts' % mounts,))
         self.assertEqual(status, 0, output)
         for text in ('erase card <size> MiB', 'To continue, type exactly:  ' + ERASE, 'Installed release %s' % RELEASE,
-                     'The installation has finished.', '1. Restart the phone now.', 'Rehearse',
-                     'boot-chooser.sh set armed 1', '%s uninstall' % os.path.join(top, 'installer', 'bb2droid')):
+                     '== Restart the phone now', 'The rehearsal passed', 'The boot chooser is armed (armed=1).',
+                     '== Android was started'):
             self.assertIn(text, output)
+        self.assertNotIn('boot-chooser.sh set armed 1', output, 'nothing is left to do by hand')
         with open(os.path.join(phone.root, 'var', 'addons', 'bb2droid', 'manifest')) as manifest:
             self.assertIn('\nstate=installed\n', manifest.read())
-        # again: the key is remembered, nothing is to be done, nothing is asked but the first Return
-        status, output = phone.launcher(top, '\n', path=python_on_path())
+        with open(os.path.join(phone.root, 'var', 'addons', 'bb2droid', 'state', 'settings')) as settings:
+            self.assertIn('armed=1', settings.read().split())
+        # BB10 again (Android was restarted): the key is remembered, nothing is to be installed
+        os.unlink(os.path.join(phone.root, '.fake', 'gone'))
+        status, output = phone.launcher(top, '', path=python_on_path(), arguments=('--dry-run',))
         self.assertEqual(status, 0, output)
         self.assertIn('SSH key: %s' % key, output)
-        self.assertIn('is already installed on this phone and unchanged: nothing to do', output)
-        self.assertNotIn('Restart the phone now', output)
+        self.assertIn('This run:  nothing to install', output)
 
-    def test_locked_phone_waits_for_unlock(self):
+    def test_locked_phone_is_waited_for(self):
         top = with_fake_profile(self.unzipped('locked'))
         phone = Phone()
         state = os.path.join(phone.root, 'pps', 'services', 'navigator', 'state')
         with open(state, 'w') as navigator:
             navigator.write(fakephone.NAVIGATOR % 'locked')
+        unlocked = os.path.join(W['work'], 'unlocked')
+        with open(unlocked, 'w') as navigator:
+            navigator.write(fakephone.NAVIGATOR % 'notLocked')
         key = os.path.join(W['work'], 'key-locked')
         with open(key, 'w') as stand_in:
             stand_in.write('stand-in\n')
-        environment = phone.env(PATH=python_on_path())
-        process = subprocess.Popen(['/bin/sh', os.path.join(top, packagelib.LAUNCHER)], stdin=subprocess.PIPE,
-                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment)
-        process.stdin.write(('%s\n\nyes\n%s\n' % (key, ERASE)).encode())
-        process.stdin.flush()
-        seen = io.StringIO()
-        for line in iter(process.stdout.readline, b''):
-            seen.write(line.decode())
-            if b'== Unlock the phone now' in line:
-                break
-        self.assertIn('stopped before the Boot Chooser app', seen.getvalue() + process.stdout.readline().decode())
-        with open(state, 'w') as navigator:
-            navigator.write(fakephone.NAVIGATOR % 'notLocked')
-        rest, _ = process.communicate(b'\n')
-        output = seen.getvalue() + rest.decode()
-        self.assertEqual(process.returncode, 0, output)
-        self.assertEqual(output.count('To continue, type exactly:'), 1, output)
-        self.assertIn('app       done', output)
-        self.assertIn('1. Restart the phone now.', output)
+        status, output = phone.launcher(top, '%s\n' % key, path=python_on_path(), arguments=('--dry-run',),
+                                        events=('phone 2 copy %s {root}/pps/services/navigator/state' % unlocked,))
+        self.assertEqual(status, 0, output)
+        self.assertIn('The phone answers, but it is locked.', output)
+        self.assertIn('The phone answers.', output)
+        self.assertIn('This run:  FIRST INSTALLATION on this phone', output)
 
     def test_zip_given_to_guided(self):
         phone = Phone()

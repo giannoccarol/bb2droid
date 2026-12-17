@@ -67,10 +67,12 @@ def remember_key(config_dir, path):
 def run(options, config_dir, here, ui):
     try:
         # Fork: the guided installation knows the microSD card only (its questions and its last words are about
-        # the card). The internal storage is installed with `install --storage emmc` or the desktop installer.
+        # the card). The internal storage is installed with `go --storage emmc`, `install --storage emmc` or the
+        # desktop installer.
         if getattr(options, 'storage', 'sd') != 'sd' or getattr(options, 'userdata_gib', None) is not None:
             raise Refusal('usage', 'guided installs on the microSD card only; for the internal storage use '
-                          '`bb2droid install --storage emmc` or the desktop installer (docs/emmc-install-guide.md)')
+                          '`bb2droid go --storage emmc`, `bb2droid install --storage emmc` or the desktop installer '
+                          '(docs/emmc-install-guide.md)')
         return Guide(options, config_dir, here, ui).run()
     except Refusal as problem:
         ui.say('')

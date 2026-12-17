@@ -55,7 +55,11 @@ _WHY = _words(
     'not-bb2droid-card', 'nothing-installed', 'phone-locked',
     'no-emmc-asset', 'emmc-space', 'emmc-size', 'emmc-map', 'emmc-files', 'emmc-fence',
     # the Adreno user-space driver of the fork: a file that cannot be had, or is not the expected one
-    'gpu-driver')
+    'gpu-driver',
+    # `bb2droid go`
+    'no-phone', 'restart', 'chooser-off', 'rehearsal', 'start', 'no-android', 'interrupted',
+    # `bb2droid go` of the fork: the phone has Android on the other storage than the one asked for
+    'other-storage')
 
 GRAMMAR = {
     'result': _words('ok', 'fail', 'skip', 'done', 'would-act', 'refused', 'failed'),
@@ -74,17 +78,26 @@ GRAMMAR = {
                    # the Adreno user-space driver of the fork: the installer's step and the slots of the area
                    'gpu-drv', 'adreno-egl', 'adreno-gles2', 'adreno-gles1', 'adreno-eglsub', 'adreno-q3d',
                    'adreno-s3d', 'adreno-gsl', 'adreno-utils', 'adreno-sc', 'adreno-stl',
-                   'system', 'vendor', 'userdata', 'emmc', 'emmc-map', 'emmc.map', 'bundle', 'marker'),
+                   'system', 'vendor', 'userdata', 'emmc', 'emmc-map', 'emmc.map', 'bundle', 'marker',
+                   # the chooser's dialog at boot, which --without-app turns on (fork)
+                   'dialog',
+                   # the stages of `bb2droid go`
+                   'release', 'phone', 'plan', 'confirm', 'install', 'restart', 'rehearsal', 'arm', 'start',
+                   'handoff', 'android'),
     'node': _words('present', 'absent'),
     'found': _words('0', '1', 'noapp', 'absent', 'file'),
     'record': _words('none', 'placing', 'placed', 'external', 'removed'),
     'same': _words('0', '1', 'unknown'),
     'class': _words('same', 'other-layout', 'blank', 'foreign'),
-    'command': _words('install', 'uninstall', 'status', 'logs'),
+    'command': _words('install', 'uninstall', 'status', 'logs', 'go'),
     'flavour': _words('standard', 'dev'),
     'storage': _words('sd', 'emmc'),
     'usb': _words('ok', 'override'),
     'serve': _words('running', 'stopped', 'off'),
+    'last': _words('none', 'rehearsal-ok', 'launch', 'android-ok', 'stopped'),
+    'seq': _number(10),
+    'boot': _number(10),
+    'seconds': _number(6),
     'rundir': _words('ok', 'bad'),
     'release': lambda value: bool(_release.match(value)),
     'version': lambda value: bool(_release.match(value)),
@@ -117,7 +130,7 @@ GRAMMAR = {
     'crc32': lambda value: bool(_crc32.match(value)),
     'userdata': _number(12),
     'map': _either(lambda value: bool(_sha256.match(value)), _words('none')),
-    'autoroot': _bit, 'flow': _bit, 'lock': _bit, 'mounted': _bit, 'present': _bit, 'dry': _bit,
+    'autoroot': _bit, 'flow': _bit, 'lock': _bit, 'mounted': _bit, 'present': _bit, 'dry': _bit, 'armed': _bit,
 }
 
 _COMMON = ('result', 'why')
@@ -139,6 +152,7 @@ STEPS = {
     'firmware': _COMMON + ('name', 'sha256', 'size'),
     'sticky': _COMMON + ('state', 'action'),
     'app': _COMMON + ('state',),
+    'dialog': _COMMON + ('state',), 'dialog-state': _COMMON,
     'disarm': _COMMON, 'armed': _COMMON + ('state',), 'armed-state': _COMMON, 'app-check': _COMMON, 'app-record': _COMMON, 'card-state': _COMMON,
     'sticky-check': _COMMON,
     'card-manifest': ('state', 'mbr', 'system', 'vendor', 'cert'),
@@ -173,6 +187,8 @@ STEPS = {
     'hook': _COMMON + ('found', 'record', 'same', 'action'),
     'finish': _COMMON,
     'chooser': _COMMON + ('serve', 'rundir'), 'chooser-check': _COMMON,
+    'chooser-state': _COMMON + ('armed', 'flow', 'serve', 'last', 'seq', 'boot'),
+    'arm': _COMMON, 'chooser-go': _COMMON,
     'manifest': _COMMON + ('state',), 'manifest-check': _COMMON,
     'un-begin': _COMMON, 'un-dirs': _COMMON, 'un-final': _COMMON, 'un-empty': _COMMON, 'un-sticky': _COMMON,
     'leftover': ('name', 'present'),
@@ -181,7 +197,7 @@ STEPS = {
     'run': ('command', 'version', 'dry', 'flavour', 'storage'),
     'transport': ('usb',),
     'release': ('result', 'why', 'release', 'flavour', 'assets'),
-    'step': ('name', 'result', 'why'),
+    'step': ('name', 'result', 'why', 'seconds'),
     'card-found': ('class', 'bytes'),
     'card-plan': ('runs', 'mib'),
     'dropped': ('lines',),

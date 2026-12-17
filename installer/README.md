@@ -14,11 +14,12 @@ release zip and removes it again. How to use it: [docs/install.md](../docs/insta
 > hook, `--wipe-android-data`, `--wipe-data`, an interrupted installation, the `standard`
 > flavour, the `wifi-bt` step (the phone's Wi-Fi, Bluetooth and GPU files into the card's firmware
 > area) and the stop before the app on a locked phone. Those have been exercised only against a
-> fake phone on a computer (`hosttest/`). Also only against the fake phone: a release zip,
+> fake phone on a computer (`hosttest/`). Also only against the fake phone: `go`, a release zip,
 > `guided` and the macOS launcher (`tools/release/hosttest/package-test.sh`).
 
 ```sh
 installer/bb2droid --help
+installer/bb2droid go [--release FOLDER|ZIP] [--dry-run] [--storage emmc [--userdata-gib N]]
 installer/bb2droid status
 installer/bb2droid install --release FOLDER|ZIP [--dry-run] [--wipe-android-data | --wipe-data]
 installer/bb2droid install --release FOLDER|ZIP --storage emmc [--userdata-gib N] [--dry-run]
@@ -27,8 +28,27 @@ installer/bb2droid uninstall [--dry-run]
 installer/bb2droid logs
 ```
 
-`guided` is what the launcher of a release zip runs (`macos/install-bb2droid.command`, packed
-as `Install bb2droid.command`): it asks once for the path of your SSH key and writes it into
+`go` is the whole way in one run, and what the launcher of a release zip runs
+(`macos/install-bb2droid.command`, packed as `Install bb2droid.command`): from a phone that is
+plugged in, running BB10 and unlocked, to Android booting. It finds the release, waits for the
+phone, makes a dry run of `install`, shows one screen with what will be written, erased and
+kept, and takes on that screen the phrases `install` asks for; then it runs `install`, waits
+for the restart of BB10 that a written card needs, has the chooser rehearse a start, arms it
+only when the rehearsal passed, starts Android and waits for the serial port of its root shell
+(`dev` flavour). It keeps nothing about a run on the computer: run again after a stop, it reads
+the phone and goes on. [docs/install.md](../docs/install.md#quick-start-one-command) has the
+details, `lib/go.py` the order.
+
+Fork: `go` takes the options of `install` and passes them on. With `--storage emmc` it installs
+on the internal storage, asks only for `yes` under the lines that say what the `emmc` step
+writes, erases and keeps (that step asks for no phrase), and waits for no restart, since the
+card is not written. A phone whose installation is on the internal storage is refused without
+`--storage emmc` (`other-storage`): `go` does not move an installation to the card. It reaches
+the phone through the root helper when `config` names one, as `install` does. With
+`--without-app` it names no app in what it says; the installation turns the chooser's dialog at
+boot on (below).
+
+`guided` is the installation alone, with explanations: it asks once for the path of your SSH key and writes it into
 `config`, shows `status` and a dry run, lists the phrases you will have to type, asks before it
 starts, runs `install`, and when the app step finds the phone locked it asks you to unlock it
 and runs `install` again. It ends with what to do next. A zip given to `--release` is checked
@@ -52,7 +72,8 @@ builds nothing.
 | `lib/cli.py` | Command line, exit status |
 | `lib/release.py` | `release.json` and the check of every release file against it |
 | `lib/package.py` | A release zip: its layout, its checks, unpacking its release folder |
-| `lib/guide.py` | `guided`: the installation on a microSD card with explanations, as the launcher runs it (not the internal storage: `install --storage emmc` or the desktop installer do that) |
+| `lib/go.py` | `go`: release, phone, summary, one confirmation, `install`, restart, rehearsal, arming, start, waiting for Android; what the launcher runs. On the card or, with `--storage emmc`, on the internal storage |
+| `lib/guide.py` | `guided`: the installation on a microSD card with explanations (not the internal storage: `go --storage emmc`, `install --storage emmc` or the desktop installer do that) |
 | `macos/install-bb2droid.command` | The launcher at the top of a release zip (`tools/release/package.py`) |
 | `lib/transport.py` | The one way to the phone: `ssh` with your key, bound to the USB network, with its own `known_hosts`; as root, or as `devuser` through a root helper (Development Mode) |
 | `lib/install.py`, `lib/uninstall.py` | The steps, in order |
@@ -111,9 +132,28 @@ The phone-side scripts for the boot chooser and the autostart hook are with thos
   made with umask 000 ([docs/research/bb10-boot.md](../docs/research/bb10-boot.md)). The fake phone
   plays it the same way: its `chmod` notes a job object that was not writable by others before,
   and the service never answers it. Not yet run on the phone.
+- **Without the app** (`--without-app`, fork): the `dialog` step, after the app step, turns on the
+  chooser's dialog at every start of BB10 (`phone/step.sh dialog`, which runs the chooser's own
+  `set boot_dialog 1`), because without the app that dialog is the way to start Android without
+  a root shell; the chooser's own default is `boot_dialog=0` (upstream commit 3b9ea84). It is
+  skipped when the setting is already 1, and without `--without-app` the setting is left as it
+  is.
 - **The chooser's app service** is started by the `finish` step, detached, the way `start.sh`
   starts it at every start of BB10; the installer then reads the chooser's own `status` and
   reports whether the service runs and whether the chooser accepts its run folder.
+- **Typed phrases and `go`**: `card.py` asks for a phrase before the card is written, and no
+  option skips that. `go` shows the lines the card step would show on its summary screen and
+  reads the phrase there; its `Typed` then answers the card step's question with it, and only a
+  question that asks for exactly that phrase. Any other question reaches the person. The same
+  holds for the `dev` flavour's phrase.
+- **Starting Android from the computer** (`go`): three steps of `phone/step.sh`.
+  `chooser-state` reads whether the chooser is armed, whether a flow runs, and the first word
+  of the result it recorded last (never its text). `chooser-go` starts the chooser's own `go`
+  detached, as the chooser's header says to start it over SSH; with `armed=0` that is a
+  rehearsal. `arm` sets `armed=1`, and `go` calls it only after a rehearsal whose recorded
+  result is `rehearsal-ok` and is newer than the one before. The handoff is seen as the phone
+  no longer answering; Android as a new USB serial port on the computer, whose name is listed
+  and which is never opened.
 - **Authentication** is your SSH key, passed to `ssh -i`. The installer never opens the key
   file and never asks for the device passcode.
 - **Two ways into the root shell.** By default `ssh root@phone <command>`. With `login_user` and
@@ -267,8 +307,12 @@ What it cannot show, and what therefore is known only as far as a run on a devic
 - the stock app installer, PPS, trust registration and ownership on a real file system (the fake
   imitates them);
 - the real boot chooser (`boot-chooser.sh`), which the fake replaces with a stand-in for
-  `enable`, `disable`, `set`, `serve` and `status`; its own host test is
-  `bb10/boot-chooser/host-test.sh`;
+  `enable`, `disable`, `set`, `serve`, `status` and `go`; its own host test is
+  `bb10/boot-chooser/host-test.sh`. The stand-in's `go` ends at once with a result, so the fake
+  shows nothing of what `go` meets on a phone while a rehearsal or a start runs for minutes:
+  the chooser's record `state/last` as the real one writes it, the moment BB10 stops
+  answering, whether BB10 mounts the card's partition again after a restart, and the serial
+  port of a real Android;
 - the SSH connection itself (a test checks the options given to `ssh`, not a connection);
 - how BB10's `ls -ln` shows the links in `/var/wlan/` (the script takes the last field after
   `->` as the target), whether they are there right after a restart, and `dd` from `/dev/zero`

@@ -18,6 +18,8 @@
 > `--wipe-android-data`, `--wipe-data`, an interrupted installation, the `standard` flavour,
 > copying the phone's Wi-Fi, Bluetooth and GPU files to the card, and stopping before the app on a
 > locked phone.
+> **`installer/bb2droid go`, the one command of the [quick start](#quick-start-one-command), has
+> run against the fake phone only.**
 > Each step below says which of the two it is. The output blocks come from the fake phone.
 > There is also no published release yet: the files the installer takes have to come from your
 > own build ([building.md](building.md)).
@@ -179,66 +181,164 @@ the tool's own help and add them here once checked.
 - After installation BB10 will see a small, empty partition on the card. If BB10 offers to
   format the card, decline.
 
+## Quick start: one command
+
+*Run against the fake phone on a computer only. `go` has not run on a phone yet. Each thing it
+does is one of the [steps](#steps) below, and those say for themselves whether they have run on
+a device. Fork: `go` is upstream's (meowingwhitey, upstream commits 18bbe14, d79a666, b0094bb,
+880664d and da87feb); here it also takes the fork's options, `--storage emmc` among them.*
+
+`installer/bb2droid go` takes a prepared phone from "plugged in, BB10 running, unlocked" to
+Android booting: it installs or updates, rehearses a start, arms the boot chooser and starts
+Android. On a Mac, the launcher of a release zip runs the same thing after a double-click
+([below](#from-a-release-zip-macos)).
+
+### What you do by hand
+
+First, once, before the command can do anything:
+
+1. Root the phone with AutoRoot and put your SSH key on it ([A rooted phone](#a-rooted-phone)).
+2. Put the microSD card into the phone. Copy everything you need off it first
+   ([Back up first](#back-up-first)). Not needed with `--storage emmc`, which puts Android on
+   the phone's internal storage ([emmc-install.md](emmc-install.md)).
+3. Charge the battery to 30 % or more.
+
+Then, at every run:
+
+4. Start the phone, **unlock it**, and connect it with a USB cable that carries data. After a
+   start of BB10 the phone answers only once it has been unlocked; without an autostart hook, open
+   BlackBerry World once as well. If you start the command first, it says this and waits.
+5. On macOS, allow the accessory to connect, and allow your terminal program to find devices on
+   the local network, when macOS asks.
+6. Keep the phone unlocked, with its screen on, until the command has finished: BB10's app
+   installer does nothing while the phone is locked, and the screen must be on at the handoff.
+7. **Restart the phone when the command asks for it** (after it wrote the card), decline if BB10
+   offers to format the card, and unlock the phone again. The command cannot restart BB10 for
+   you and cannot unlock the phone; it waits and goes on by itself. With `--storage emmc` the
+   card is not written and there is no restart.
+
+### The command
+
+```sh
+installer/bb2droid go --dry-run     # everything up to the summary screen; changes nothing
+installer/bb2droid go
+installer/bb2droid go --storage emmc [--userdata-gib N]    # fork: on the internal storage
+```
+
+Without `--release` it takes the release in the current folder, in its folder `release`, in the
+folder `release` beside the installer (an unzipped release zip), or the newest release folder in
+the current folder, and says which. Nothing is downloaded. The flavour is the release's only one,
+or `standard`; `--flavour` names another. The key is asked for once and remembered
+([Step 2](#step-2-tell-the-installer-where-your-key-is)), or given with `--ssh-key`. The options
+of `install` work here too, the fork's included: `--storage sd|emmc` (`sd`, the card, by
+default, as for `install`; [emmc-install.md](emmc-install.md)), `--userdata-gib`,
+`--without-app`, and `--gpu-driver FOLDER` or `--without-gpu-driver`
+([The GPU driver](#the-gpu-driver)). The phone is reached as the installer reaches it, also through the Development Mode way in (`login_user` and
+`root_helper` in the file `config`).
+
+What it does, in this order:
+
+| Stage | What happens |
+|---|---|
+| release | Every file of the release is compared with `release.json` |
+| phone | Waits until the phone answers and is unlocked, and says what to do meanwhile |
+| plan | A dry run of `install`, read-only. Whether this is a first installation or an update is read from the phone and the card. A phone whose installation is on the internal storage is refused without `--storage emmc`: `go` does not move an installation between the card and the internal storage |
+| summary | **One screen**: the release, the card and its size (or, with `--storage emmc`, the image files on the internal storage), what is ERASED, REPLACED and KEPT, the GPU driver when it is to be fetched, what happens after the installation, and for the `dev` flavour that the phone is then open to anyone with a cable. `--dry-run` ends here |
+| confirm | On that screen, the only confirmation. See below |
+| install | `install` ([Step 5](#step-5-install)) |
+| restart | When the card was written: you restart and unlock the phone ([Step 6](#step-6-restart-bb10)); the command waits until BB10 has mounted the card's BB10 partition again. Never with `--storage emmc` |
+| rehearsal | While the chooser is in rehearsal mode (`armed=0`): a rehearsal ([Step 7](#step-7-rehearse-then-arm)), up to about 8 minutes |
+| arm | Only after a rehearsal that passed: `armed=1` |
+| start | The chooser's `go`: the handoff, up to about 8 minutes later. BB10 stops |
+| android | `dev` flavour: waits for the USB serial port of Android's root shell (up to about 7 minutes after the handoff was seen on a phone) and says how long it took. The `standard` flavour shows nothing on USB: the command only watches for ten minutes that BB10 does not come back, and you look at the screen |
+
+**What you type.** Every phrase that `install` asks for is still typed by you, once, on the
+summary screen, under the same lines the installer shows for it:
+
+- `update card <size> MiB` for an update: `system` and `vendor` are replaced, the BB10 partition
+  of the card and the Android user data are kept. For an update of the `standard` flavour this
+  is the only thing you type.
+- `erase card <size> MiB` when the whole card is erased, or `erase android data <size> MiB` with
+  `--wipe-android-data`. Erasing always has its own phrase.
+- `open to anyone with a cable` for the `dev` flavour, in addition.
+- `yes` when no phrase is due (nothing is erased or replaced). With `--storage emmc` the
+  installation asks for no phrase, so `yes` is all you type; the summary screen says above it
+  what is written into BB10's data partition and whether Android's user data there is kept, new,
+  made bigger or (with `--wipe-android-data`) ERASED.
+
+The card step then finds its phrase already typed and does not ask a second time. That holds only
+for a question that asks for exactly the phrase you typed: if the card turns out to need another
+one, the card step asks, as it does in `install`. On a phone that has none of the installer's
+tools yet, the card cannot be read before the installation has begun; the summary says so, and
+the card step stops and asks for its phrase when it gets there. There is no option that answers
+for you.
+
+**Without the app** (`--without-app`, fork): the installation turns on the boot chooser's own
+dialog at every start of BB10 (`boot_dialog=1`), the way to start Android without the app and
+without a root shell. `go` itself starts the chooser over SSH and needs neither; after the restart
+it asks for, choose BB10 in that dialog (or let its countdown end) and it goes on.
+
+**When it stops**, it says at which stage, whether the phone is still in BB10 (it is, at every
+stage before the handoff) or how to get back to it, and the command to run again. Nothing about a
+run is kept on the computer except its log: run again, the command reads the phone and goes on
+from what it finds. A finished installation is skipped, a card that BB10 has read again needs no
+restart, an armed chooser needs no rehearsal. If the command waits for a restart that has
+happened (BB10 did not mount the card's partition), `--skip-check restart` goes on without it.
+
+The log of a run is `~/.config/bb2droid/logs/go-<date>-<time>.log`, of the same fixed form as
+every log of the installer ([Logs](#logs)): no address, serial number or name can be written to
+it.
+
+The desktop installer ([`installer/gui/README.md`](../installer/gui/README.md)) runs `install`,
+not `go`: after it, the restart, the rehearsal, arming and the start are done as in
+[Step 6](#step-6-restart-bb10) and [Step 7](#step-7-rehearse-then-arm), or with `go`, which then
+finds the installation in place and goes on from there.
+
 ## From a release zip (macOS)
 
 *Fork: the zip and the guided installation are upstream's (meowingwhitey, upstream commit
-cd6b5d5). The launcher and `guided` install on the microSD card only; for the internal storage
-use `installer/bb2droid install --release <zip> --storage emmc` or the desktop installer
-([emmc-install-guide.md](emmc-install-guide.md)). The zip of a release signed with the public
-AOSP test keys is named `bb2droid-<release>-standard-test-keys.zip` and unpacks to a folder of
-that name ([security.md](security.md), item 1 of the minimum bar).*
+cd6b5d5), and the launcher runs upstream's `go` (upstream commit b0094bb). Double-clicked, the
+launcher installs on the microSD card; for the internal storage run `installer/bb2droid go
+--storage emmc` in the unzipped folder, or use the desktop installer
+([emmc-install-guide.md](emmc-install-guide.md)). `guided` installs on the card only. The zip of
+a release signed with the public AOSP test keys is named
+`bb2droid-<release>-standard-test-keys.zip` and unpacks to a folder of that name
+([security.md](security.md), item 1 of the minimum bar).*
 
 *Not yet run from a published release: there is none yet. The zip, its checks and the launcher
-have run only against the fake phone on a computer. What the launcher runs is the installer of
-the [steps](#steps) below, which has run on one phone.*
+have run only against the fake phone on a computer.*
 
 A release is to be published as one zip, `bb2droid-<release>-standard.zip`, with a `.sha256`
 file next to it. The zip holds the release folder, the installer and a launcher for macOS
 ([`tools/release/README.md`](../tools/release/README.md), "Release zip", says what is in it). On
-a Mac:
+a Mac, after [what you do by hand](#what-you-do-by-hand):
 
 1. **Check the download.** In Terminal, in the folder that holds both files:
    `shasum -a 256 -c bb2droid-<release>-standard.zip.sha256`. It must print `OK`.
 2. **Unzip it**: double-click the zip. Finder makes a folder `bb2droid-<release>-standard`.
-3. **Double-click `Install bb2droid.command`** in that folder. Terminal opens and runs it. If macOS
-   does not open it because it cannot check it (the launcher is not signed): System Settings →
-   Privacy & Security → **Open Anyway**; or type `sh` and a blank in Terminal, drag the file into
-   the window and press Return. *Not verified for this page:* what macOS shows for the launcher
-   of a downloaded zip.
+3. **Double-click `Install bb2droid.command`** in that folder. Terminal opens and runs
+   `installer/bb2droid go` with the release of that folder
+   ([Quick start](#quick-start-one-command)). If macOS does not open it because it cannot check it
+   (the launcher is not signed): System Settings → Privacy & Security → **Open Anyway**; or type
+   `sh` and a blank in Terminal, drag the file into the window and press Return. *Not verified for
+   this page:* what macOS shows for the launcher of a downloaded zip.
 4. **Python.** The launcher needs `python3` (3.8 or later) and says so when it is missing. On a
    Mac without the command line developer tools, macOS then offers to install them; they include
    `python3`. Install them and double-click the launcher again.
 5. **Your key**, asked once: the path of the SSH key for the phone's root account (type it, or
    drag the key file into the window). It is remembered as `ssh_key=` in
-   `~/.config/bb2droid/config` ([Step 2](#step-2-tell-the-installer-where-your-key-is)); the key
-   file is never opened.
-6. **The phone, read only.** After you press Return it runs `status` and `install --dry-run`
-   ([Steps 3 and 4](#step-3-connect-the-phone-and-look-at-it)) and shows what they print. The
-   installer finds the phone's USB network by itself; it did so on the Mac it ran on. If the
-   installer refuses something, fix it and press Return to look again.
-7. **What you will type.** It lists the phrases the installation will ask for: `open to anyone
-   with a cable` for the `dev` flavour, and before the card is written `erase card <size> MiB`
-   (a card without the bb2droid layout: the whole card is erased) or `update card <size> MiB` (a
-   card that has the layout). When the dry run could read the card, it shows the exact phrase.
-   Nothing is changed until you type `yes`.
-8. **The installation** ([Step 5](#step-5-install)). Writing the card is slow: an update took
-   about 13 minutes on the phone in the latest run (19 minutes in an earlier one). **Keep the
-   phone unlocked, with its screen on, until the window says the installation has finished.**
-   The Boot Chooser app is installed last, and BB10's app installer installs nothing while the
-   phone is locked or its screen is off. If the phone has locked anyway, the installer stops
-   before the app and keeps everything done so far; the window asks you to unlock the phone and
-   press Return, and goes on with the app.
-9. **What next.** The window ends with it: restart BB10 when the card was written
-   ([Step 6](#step-6-restart-bb10)), then rehearse from the Boot Chooser app and arm the chooser
-   ([Step 7](#step-7-rehearse-then-arm); it prints a command that arms it over SSH with your key),
-   how to return to BB10, and the command that removes bb2droid again
-   (`installer/bb2droid uninstall` in the unzipped folder, [Removal](#removal)).
+   `~/.config/bb2droid/config`; the key file is never opened.
+6. **The summary screen, and what it asks you to type.** Nothing is changed before that.
+7. **Everything else runs by itself**, except the restart of the phone it asks for when the card
+   was written. It ends with "Android is up" or "Android was started", or says where it stopped.
 
-The same from Terminal, in the unzipped folder: `installer/bb2droid guided --release release`,
-or without the questions and explanations `installer/bb2droid install --release release`.
+The same from Terminal, in the unzipped folder: `installer/bb2droid go`. The earlier guided
+installation, which stops after the installation and leaves the restart, the rehearsal, arming
+and the start to you, is still there: `installer/bb2droid guided --release release`; and without
+questions and explanations `installer/bb2droid install --release release`.
 `shasum -a 256 -c SHA256SUMS` in that folder checks every file of it.
 
-`install` and `guided` also take the zip itself: `--release bb2droid-<release>-standard.zip`.
+`go`, `install` and `guided` also take the zip itself: `--release bb2droid-<release>-standard.zip`.
 The zip is checked before anything is unpacked and before the phone is contacted: one folder,
 plain names, no links, every file listed in `SHA256SUMS` with its SHA-256, and every file of
 `release.json` with its size and SHA-256. Its release folder is then unpacked into
@@ -249,7 +349,8 @@ release folder. Delete those folders after the installation if you need the spac
 
 ## Steps
 
-All commands are run from the repository root on the computer. Under each heading is whether
+The same by hand, one command at a time; `go` above runs these. All commands are run from the
+repository root on the computer. Under each heading is whether
 the step has run on a device; "run on a device" always means one phone, once. The output blocks
 are from the installer's host tests, where a folder stands in for the phone.
 
