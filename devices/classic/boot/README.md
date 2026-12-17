@@ -64,7 +64,7 @@ names another. The serial tools (`tools/serial`, and `watch.sh`, `serial-cmd.sh`
 `serial-push.sh` of `tools/host-run`) talk to the USB root shell, so they need a bundle made
 from `development.json` and a `dev` image.
 
-What `default.json` does on the USB port: the action in `init.classic.usb.rc` that sets up
+What `default.json` does on the USB port: the action in `init.classic.dev.rc` that sets up
 the serial gadget and starts the shell is tied to `androidboot.q20.usb=acm` and does not
 run; the shell service stays disabled and its watcher is not started. The port is then
 handled by the ordinary Android USB rules (adb or MTP as the system's USB setting says).

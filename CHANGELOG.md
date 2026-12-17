@@ -13,6 +13,24 @@ are in UTC.
 
 ### Added
 
+- A random seed kept across boots (seen on a phone: 5.0 s in that step without a seed, 0.07 s
+  with one). One boot stood 47.9
+  seconds in init's `vdc keymaster earlyBootEnded` until the kernel logged
+  `random: nonblocking pool is initialized`: the board gives the kernel no hardware random
+  number generator, and `getrandom()` sleeps until the kernel has counted enough interrupt
+  timings. The new `/vendor/bin/q20-entropy` keeps 512 bytes of `/dev/urandom` in
+  `/data/vendor/q20-entropy/seed`. `load` runs in `late-fs` right after `q20-boot.sh data-check`,
+  before that wait: it mixes the seed in, replaces the file on the card, and only then has the
+  kernel count it as 512 bits (`RNDADDENTROPY`), so that no seed is counted in two boots. `save`
+  writes a new seed once boot has completed and at shutdown. The first boot on a new `/data` has
+  no seed and waits as before; nothing is loaded or kept when `/data` is not the card. **This
+  weakens the phone against someone who can read the card**: `/data` is not encrypted in the
+  plain configuration, so they know the seed the next boot counts as secret
+  (`docs/security.md`, "SELinux"). New domain `q20_entropy`, not permissive, with
+  `CAP_SYS_ADMIN` and that one ioctl. The tool was compiled and run on a computer (seed checks,
+  replacement, the paths that do not count); the init rules, the policy and the effect on the
+  wait have not run on a phone.
+
 - adb beside the USB serial shell, in `dev` images started with `androidboot.q20.usb=acm`
   (`development.json`), **checked on the computer only**. When the serial shell froze there
   was no other way into the phone. The port still starts as the serial port alone; at init's
@@ -388,8 +406,9 @@ are in UTC.
 
 ### Changed
 
-- BB10 boots without the chooser dialog by default, **checked on the computer only: this default
-  has not been run on a phone yet**. The dialog at every BB10 boot, with its countdown, its
+- BB10 boots without the chooser dialog by default, **seen on a phone**: BB10 booted with
+  `boot_dialog=0` and showed no dialog, and Start Android in the app then started Android.
+  The dialog at every BB10 boot, with its countdown, its
   "Stay on BB10" button and its skip key, was a nuisance. Now BB10 simply boots, and Android is
   started only when you ask for it: Start Android in the Boot Chooser app, `boot-chooser.sh go`
   in a root shell, or `installer/bb2droid go` from the computer. The setting is the one that
@@ -565,6 +584,27 @@ are in UTC.
 
 ### Fixed
 
+- Android, init: a `standard` image carried the definitions of the `dev` flavour's root
+  services, **checked on the computer only**. Both flavours installed the same rc files, so the
+  five services that run as root in the unrestricted `su` domain (`vendor.q20-acm-shell`,
+  `q20-acm-adb`, `q20-acm-guard`, `q20-logkmsg`, `q20-gltest`) were defined in every image, and
+  only the actions that start them tested `ro.vendor.q20.flavour=dev`. Both flavours are
+  `userdebug`; on a `standard` image booted permissive, a process allowed to reach init's
+  property socket could have asked init for one of them by name (`ctl.start`). The five
+  definitions, their actions and the rest of the USB serial mode are now in
+  `init.classic.dev.rc`, which `device.mk` installs for the `dev` flavour alone and
+  `init.classic.rc` imports; a `standard` image has no such file and no such service. As a
+  second check, `q20-boot.sh acm-adb` and `acm-guard` write one line to the kernel log and end
+  unless the flavour is `dev` and the command line has `androidboot.q20.usb=acm`. In a `dev`
+  image the triggers and conditions are the same. One order changes: init reads an imported
+  file after the file that imports it, so `q20-gltest` (`androidboot.q20.gltest=1`) is now
+  started after the other `early-boot` actions of `init.classic.rc`, which with
+  `androidboot.q20.gfx=adreno` is after the wait for `/dev/kgsl-3d0` and not before it.
+  `docs/security.md` lists the five helpers and where they are installed, and now also says
+  what the process-group mount gives `system_server` and what the boot chooser's app channel
+  can switch back on. Seen on a phone with a `dev` image: init reads the new file, the serial shell
+  and adb beside it come up as before. **Not run**: any `standard` image.
+
 - Android, init: `stop`, `restart`, `class_stop` and `class_reset` killed nothing, and neither
   did the SIGTERM and SIGKILL passes at shutdown or system_server's kill of an app's process
   group. Seen on a phone on 2026-12-17: `ctl.stop adbd` and `ctl.restart adbd` logged "Sending
@@ -579,8 +619,8 @@ are in UTC.
   `name=q20procgroup:/uid_<uid>/pid_<pid>`, `stop` ended it (state `stopped`, kernel log
   "Successfully killed process cgroup"), `start` brought it back, and the log had no denial
   naming cgroup.
-  **Not run on a phone**: the mount from init, a whole boot with it, a group made by zygote for
-  an app and its kill by system_server, an enforcing policy, shutdown. A boot with it differs
+  Seen on a phone since: the mount from init, whole boots with it, groups for apps, the policy
+  switched to enforcing at run time, shutdown. **Not run**: a boot that is enforcing from the start. A boot with it differs
   from every boot so far, because stops that AOSP's rc files and the framework always issued
   now take effect: `restart apexd` at `post-fs-data`, the restart of the USB serial shell at
   `zygote-start` (it ends what was started from that shell), zygote's `onrestart restart`

@@ -21,8 +21,9 @@
 # When adbd starts: its service definition is updatable, so it starts only after
 # perform_apex_config in post-fs-data (/system/bin/adbd is not in the image; the override
 # definition of /apex/com.android.adbd/etc/init.rc arrives at that point).
-# Problems before that cannot be seen over adb. The ACM serial shell below is for those; in that
-# mode adb joins the serial port once it can run ("adb beside the serial shell" below).
+# Problems before that cannot be seen over adb. The ACM serial shell of the dev flavour is for
+# those (init.classic.dev.rc, which only a dev image has); in that mode adb joins the serial port
+# once it can run ("adb beside the serial shell" there).
 #
 
 on init
@@ -67,110 +68,3 @@ on property:sys.usb.config=mtp,adb && property:sys.usb.configfs=0
     setprop sys.usb.state ${sys.usb.config}
 
 # rndis (tethering), ptp and midi are out of scope. When needed, take them from the same file of flo.
-
-# ---------------------------------------------------------------------------------------------------
-# ACM serial root shell, and adb beside it. Only with androidboot.q20.usb=acm on the command line,
-# and only in the dev flavour (ro.vendor.q20.flavour=dev, see init.classic.rc). A standard image
-# never opens either.
-# ---------------------------------------------------------------------------------------------------
-# One CDC ACM port is offered with a root shell on it, alone at first. The gadget configuration is
-# the one of the kernel test initramfs (kernel/msm8960/initramfs in the repository), for which
-# enumeration and the shell are known to work on the phone: 0525:a4a7, bDeviceClass 2,
-# acm_transports=tty.
-# On the host: screen /dev/cu.usbmodem* 115200 (macOS) or screen /dev/ttyACM0 115200 (Linux)
-# It is started straight from the init trigger, so it is alive before /data is mounted and before
-# the APEX setup (adbd starts only after post-fs-data).
-# sys.usb.configfs is set to a value that is neither 0 nor 1, which puts all AOSP gadget rules
-# (=0: android_usb, =1: configfs) to sleep. Otherwise "setprop sys.usb.config
-# ${persist.sys.usb.config}" of the boot trigger would switch the gadget to adb and cut the shell.
-# In this mode no other USB configuration such as MTP works, and adbd is started only by
-# q20-acm-adb below. For testing only.
-# Security weakening (only when switched on from the command line in a dev image; userdebug only):
-# an unauthenticated root shell is open on USB, and from zygote-start on adb without authentication
-# as root beside it (not with androidboot.q20.acmadb=0).
-# The name starts with "vendor.": init lets an rc file of the vendor image use only its own services' state
-# (init.svc.vendor.*) as a property trigger, see (2) below. With the name q20-acm-shell that trigger was a read
-# of a property type private to the platform policy (audit log of a phone, 2026-12-13: "vendor_init
-# init_service_status_private_prop file read"), which an enforcing init answers by dropping the action.
-service vendor.q20-acm-shell /system/bin/sh
-    console ttyGS0
-    disabled
-    user root
-    group root shell log readproc
-    seclabel u:r:su:s0
-    setenv HOSTNAME q20
-
-on init && property:ro.boot.q20.usb=acm && property:ro.vendor.q20.flavour=dev
-    setprop sys.usb.configfs 2
-    write /sys/class/android_usb/android0/enable 0
-    write /sys/class/android_usb/android0/idVendor 0525
-    write /sys/class/android_usb/android0/idProduct a4a7
-    write /sys/class/android_usb/android0/bDeviceClass 2
-    write /sys/class/android_usb/android0/bDeviceSubClass 0
-    write /sys/class/android_usb/android0/bDeviceProtocol 0
-    write /sys/class/android_usb/android0/iSerial ${ro.serialno:-Q20LINEAGE}
-    write /sys/class/android_usb/android0/f_acm/acm_transports tty
-    write /sys/class/android_usb/android0/functions acm
-    write /sys/class/android_usb/android0/enable 1
-    wait /dev/ttyGS0 5
-    start vendor.q20-acm-shell
-
-# A service gets init's environment as it is when the service starts. At "on init" it lacks what
-# init exports later: BOOTCLASSPATH, DEX2OATBOOTCLASSPATH and SYSTEMSERVERCLASSPATH come from
-# "load_exports /data/system/environ/classpath" in init.rc's post-fs-data. Without them app_process
-# and the tools on it (am, pm, cmd, content, settings ...) print nothing. zygote-start comes after
-# post-fs-data, so the shell started again here has init's full environment, as any later service
-# does. A shell opened before this point ends here once; the terminal gets a fresh one.
-on zygote-start && property:ro.boot.q20.usb=acm && property:ro.vendor.q20.flavour=dev
-    restart vendor.q20-acm-shell
-
-# The two actions below exist because, in this mode, the screen turned off and the shell froze
-# around the time a key was pressed.
-#
-# (1) In this mode the framework (UsbDeviceManager) changes sys.usb.config on screen lock and on USB
-#     setting changes and waits for sys.usb.state to take the same value. All gadget rules are
-#     asleep (configfs=2), so nobody answers, every attempt times out and it keeps reverting to
-#     "none". This only gives the answer and leaves the gadget alone. The ACM port stays.
-on property:sys.usb.config=* && property:sys.usb.configfs=2
-    setprop sys.usb.state ${sys.usb.config}
-
-# adb beside the serial shell (the default in this mode; androidboot.q20.acmadb=0 on the command line
-# keeps the serial port alone, see vendor.q20.acmadb in init.classic.rc). When the serial shell
-# froze there was no other way into the phone, and it had to be restarted.
-# "q20-boot.sh acm-adb" (su domain, sepolicy/dev) sets service.adb.root=1, writes the gadget
-# configuration acm,adb (0525:a4ab, bDeviceClass 0; the kernel lists it as "acm,ffs"), starts adbd,
-# and enables the gadget when adbd has written its FunctionFS descriptors (sys.usb.ffs.ready=1).
-# When adbd is not ready within 15 seconds it stops adbd and puts the serial port back alone.
-# vendor.q20.usb_gadget tells q20-acm-guard which configuration is meant.
-# Why a script and not init commands here: service.adb.root is a property vendor_init may not set
-# (shell_prop), and the wait for adbd with the way back needs a condition.
-# Why zygote-start: it is the first trigger after post-fs-data, where adbd's service definition
-# arrives (see the top of this file); AOSP's own rules start adbd a few triggers later, on boot.
-# The serial shell is started again at this trigger anyway (the action above), so a terminal loses
-# its shell once, here, and adb is there while the framework starts, which is when it is needed. The
-# port enumerates again once: the gadget is off the bus while adbd starts.
-# adbd runs as root from the start ("adb shell" is a root shell, "adb root" answers that it already
-# is). "adb unroot" restarts adbd as shell; after that "adb root" is LineageOS's "Rooted debugging"
-# switch again (Settings, Developer options), or in the serial shell:
-# setprop service.adb.root 1; setprop ctl.restart adbd. Every restart of adbd takes the gadget off
-# the bus for a moment, the serial port included (the kernel does that while FunctionFS is closed).
-# Switching "USB debugging" off in Settings stops adbd; q20-acm-guard then puts the serial port
-# back alone, and adb stays away until the next boot.
-# Run on a phone (2026-12-17): the same steps typed into the serial shell after boot had completed
-# (the serial port kept its name on macOS, adb devices, adb shell and adb push worked). These
-# rules and the script were not: checked on the computer only (android/hosttest).
-service q20-acm-adb /system/bin/sh /vendor/bin/q20-boot.sh acm-adb
-    disabled
-    oneshot
-    user root
-    group root
-    seclabel u:r:su:s0
-
-on zygote-start && property:ro.boot.q20.usb=acm && property:vendor.q20.acmadb=1 && property:ro.vendor.q20.flavour=dev
-    start q20-acm-adb
-
-# (2) When the shell ends (a USB re-enumeration hangs the tty up and sh exits), init starts it again
-#     (the default for a service that is not oneshot, at 5-second intervals). A shell stopped with
-#     "stop vendor.q20-acm-shell" is not covered by that, so it is started again here.
-on property:init.svc.vendor.q20-acm-shell=stopped && property:ro.boot.q20.usb=acm && property:ro.vendor.q20.flavour=dev
-    start vendor.q20-acm-shell

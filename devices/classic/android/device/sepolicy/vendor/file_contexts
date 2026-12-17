@@ -48,6 +48,10 @@
 # The key of the card markers (q20_boot.te, q20_marker)
 /data/vendor/q20-marker(/.*)?                               u:object_r:q20_marker_data_file:s0
 
+# The random seed and the tool that loads and saves it (q20_entropy.te)
+/(vendor|system/vendor)/bin/q20-entropy               u:object_r:q20_entropy_exec:s0
+/data/vendor/q20-entropy(/.*)?                              u:object_r:q20_entropy_data_file:s0
+
 # The card (SDCC3). Audit log: storaged reads .../mmc1/mmc1:<address>/block/mmcblk0/stat. The address is the
 # card's own, so it is matched, not written out. The legacy qcom policy labels the same file for other kernels'
 # paths only.

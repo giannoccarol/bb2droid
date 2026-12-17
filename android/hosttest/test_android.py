@@ -22,7 +22,9 @@ superblock or a crypto footer of a few made-up fields; nothing is formatted, mou
 q20-bt-addr.sh, and "q20-boot.sh gpu-rate" and "cpu-rate" against a made-up /proc/q20_gpu and
 /proc/q20_cpufreq (files that a stand-in for the kernel rewrites when the script writes a rate; sleep is a
 stand-in that returns at once), and "q20-boot.sh acm-adb" and "acm-guard" against a folder of files for the USB
-gadget's sysfs nodes and stand-ins for setprop, getprop and adbd (class UsbSerialAdb). Checks the tuner app (tunerapp/) as text: its lists of rates against the
+gadget's sysfs nodes and stand-ins for setprop, getprop and adbd (class UsbSerialAdb). Checks that the services
+of the su domain are defined only in init.classic.dev.rc and that device.mk copies that file for the dev flavour alone
+(Implementation.test_root_helpers_are_only_in_the_dev_image). Checks the tuner app (tunerapp/) as text: its lists of rates against the
 helpers' and the kernel's, its manifest, its strings in both languages and its policy. A copy of
 each script has its device paths pointed into a scratch folder; setprop,
 getprop and log are stand-ins. The files in the firmware area are made-up bytes with a pin list of
@@ -522,9 +524,52 @@ def rc_sections(path):
     return sections
 
 
+# The dev flavour's rc file and the services it defines: all that run as root in the su domain.
+DEV_RC = os.path.join(DEVICE, 'rootdir', 'etc', 'init.classic.dev.rc')
+ROOT_HELPERS = ('vendor.q20-acm-shell', 'q20-acm-adb', 'q20-acm-guard', 'q20-logkmsg', 'q20-gltest')
+SU_LABEL = 'seclabel u:r:su:s0'
+
+
+def copied_by_device_mk(name):
+    """{file of the device tree: where it goes in the image} for the PRODUCT_COPY_FILES lines of device.mk that
+    a build of the flavour <name> can reach. Only conditions on BB2DROID_FLAVOUR are decided; a condition on
+    any other switch counts as possible both ways, so the result is every file the flavour may get."""
+    def decide(line):
+        found = re.match(r'(ifeq|ifneq) \((.*),(.*)\)$', line)
+        if not found:
+            return None
+        left, right = (side.replace('$(or $(BB2DROID_FLAVOUR),dev)', name).replace('$(BB2DROID_FLAVOUR)', name)
+                       for side in found.group(2, 3))
+        if '$' in left + right:
+            return None
+        return (left.strip() == right.strip()) == (found.group(1) == 'ifeq')
+
+    copied, stack = {}, []
+    with open(os.path.join(DEVICE, 'device.mk'), encoding='utf-8') as source:
+        for line in source:
+            line = line.strip()
+            if line.startswith('#'):
+                continue
+            if line.startswith(('ifeq ', 'ifneq ', 'ifdef ', 'ifndef ')):
+                value = decide(line)
+                stack.append({'live': value is not False, 'rest': value is not True})
+            elif line == 'else' or line.startswith('else '):
+                value = decide(line[5:]) if line != 'else' else True
+                stack[-1] = {'live': stack[-1]['rest'] and value is not False,
+                             'rest': stack[-1]['rest'] and value is not True}
+            elif line == 'endif':
+                stack.pop()
+            elif all(level['live'] for level in stack):
+                for local, target in re.findall(r'\$\(LOCAL_PATH\)/([^\s:]+):(\S+)', line):
+                    copied[local] = target
+    assert not stack
+    return copied
+
+
 class Implementation(unittest.TestCase):
     rc = os.path.join(DEVICE, 'rootdir', 'etc', 'init.classic.rc')
     usb_rc = os.path.join(DEVICE, 'rootdir', 'etc', 'init.classic.usb.rc')
+    dev_rc = DEV_RC
 
     def test_init_defaults_follow_the_definition(self):
         data, blocks = flavour.load(), rc_blocks(self.rc)
@@ -537,7 +582,7 @@ class Implementation(unittest.TestCase):
         self.assertFalse([line for line in unconditional if 'debugfs' in line or 'stayon' in line or 'suw' in line])
 
     def test_dev_only_services(self):
-        blocks = dict(rc_blocks(self.rc), **rc_blocks(self.usb_rc))
+        blocks = dict(rc_blocks(self.rc), **rc_blocks(self.usb_rc), **rc_blocks(self.dev_rc))
         starts = {'vendor.q20-acm-shell': 0, 'q20-acm-adb': 0, 'q20-acm-guard': 0, 'q20-logkmsg': 0, 'q20-gltest': 0,
                   'q20-gpu-rate': 0, 'q20-cpu-rate': 0}
         for trigger, commands in blocks.items():
@@ -551,12 +596,99 @@ class Implementation(unittest.TestCase):
                 self.assertIn('property:ro.vendor.q20.flavour=dev', trigger)
         self.assertTrue(all(starts.values()), starts)
 
+    def test_root_helpers_are_only_in_the_dev_image(self):
+        # The services that run as root in the su domain. A condition on the action that starts one is not
+        # enough: while the phone boots permissive, a service that is defined can be asked for by name
+        # (ctl.start). So the definitions are in a file that only the dev flavour installs.
+        dev_blocks = rc_blocks(self.dev_rc)
+        defined = {trigger.split()[1]: commands for trigger, commands in dev_blocks.items()
+                   if trigger.startswith('service ')}
+        self.assertEqual(sorted(defined), sorted(ROOT_HELPERS))
+        for service, commands in defined.items():
+            self.assertIn(SU_LABEL, commands, service)
+            self.assertIn('disabled', commands, service)
+        # nothing else of the device tree has the label: no other rc file, whoever installs it
+        labelled = []
+        for top, _, names in os.walk(DEVICE):
+            for name in names:
+                with open(os.path.join(top, name), 'rb') as source:
+                    lines = source.read().decode('utf-8', 'replace').splitlines()
+                if any('u:r:su:s0' in line and not line.strip().startswith('#') for line in lines):
+                    labelled.append(os.path.relpath(os.path.join(top, name), DEVICE))
+        self.assertEqual(labelled, [os.path.join('rootdir', 'etc', 'init.classic.dev.rc')])
+        # device.mk copies that file for the dev flavour alone, to the place init.classic.rc imports it from
+        local, target = 'rootdir/etc/init.classic.dev.rc', '$(TARGET_COPY_OUT_VENDOR)/etc/init/hw/init.classic.dev.rc'
+        standard, dev = copied_by_device_mk('standard'), copied_by_device_mk('dev')
+        self.assertNotIn(local, standard)
+        self.assertNotIn(target, standard.values())
+        self.assertEqual(dev.get(local), target)
+        self.assertEqual({key: value for key, value in dev.items() if key in standard and standard[key] != value}, {})
+        imports = [trigger.split()[1] for trigger, _ in rc_sections(self.rc) if trigger.startswith('import ')]
+        self.assertEqual(imports, ['/vendor/etc/init/hw/init.classic.usb.rc', '/vendor/etc/init/hw/init.classic.dev.rc'])
+        for other in (self.usb_rc, self.dev_rc):
+            self.assertFalse([trigger for trigger, _ in rc_sections(other) if trigger.startswith('import ')], other)
+        for name in os.listdir(DEVICE):
+            if name.endswith('.mk') and name != 'device.mk':
+                with open(os.path.join(DEVICE, name), encoding='utf-8') as source:
+                    self.assertNotIn('init.classic.dev.rc', source.read(), name)
+        # what a standard image may get: no file with the label, and no rc file that defines, starts or
+        # otherwise names one of the services outside a comment
+        self.assertIn('rootdir/etc/init.classic.rc', standard)
+        self.assertIn('rootdir/etc/init.classic.usb.rc', standard)
+        self.assertIn('rootdir/bin/q20-boot.sh', standard)
+        read = 0
+        for local in sorted(standard):
+            path = os.path.join(DEVICE, local)
+            if not os.path.isfile(path):
+                continue
+            with open(path, 'rb') as source:
+                text = source.read().decode('utf-8', 'replace')
+            read += 1
+            self.assertNotIn(SU_LABEL, text, local)
+            if local.endswith('.rc'):
+                for line in text.splitlines():
+                    if not line.strip().startswith('#'):
+                        self.assertFalse([service for service in ROOT_HELPERS if service in line], (local, line))
+        self.assertGreater(read, 10)
+        # the dev image has all five, each started by an action of the same file under the flavour's condition
+        self.assertEqual(dev.get('rootdir/etc/init.classic.rc'), standard['rootdir/etc/init.classic.rc'])
+        for service in ROOT_HELPERS:
+            starting = [trigger for trigger, commands in dev_blocks.items()
+                        if trigger.startswith('on ') and 'start %s' % service in commands]
+            self.assertTrue(starting, service)
+            for trigger in starting:
+                self.assertIn('property:ro.vendor.q20.flavour=dev', trigger)
+
+    def test_dev_rc_keeps_the_order_of_its_actions(self):
+        # init runs the actions of one trigger in the order it read them: the watcher before the logcat copy on
+        # post-fs, the restart of the serial shell before adb on zygote-start, as when they were in the two
+        # shared files.
+        triggers = [trigger for trigger, _ in rc_sections(self.dev_rc) if trigger.startswith('on ')]
+        dev = ' && property:ro.vendor.q20.flavour=dev'
+        self.assertEqual(triggers, [
+            'on init && property:ro.boot.q20.usb=acm' + dev,
+            'on zygote-start && property:ro.boot.q20.usb=acm' + dev,
+            'on property:sys.usb.config=* && property:sys.usb.configfs=2',
+            'on zygote-start && property:ro.boot.q20.usb=acm && property:vendor.q20.acmadb=1' + dev,
+            'on property:init.svc.vendor.q20-acm-shell=stopped && property:ro.boot.q20.usb=acm' + dev,
+            'on post-fs && property:ro.boot.q20.usb=acm && property:vendor.q20.acmguard=1' + dev,
+            'on post-fs && property:ro.boot.q20.logkmsg=1' + dev,
+            'on early-boot && property:ro.boot.q20.gltest=1' + dev])
+        # the one action without the flavour in its condition only answers a property and starts nothing; the
+        # value it waits for is set by the first action of this file alone
+        blocks = rc_blocks(self.dev_rc)
+        self.assertEqual(blocks['on property:sys.usb.config=* && property:sys.usb.configfs=2'],
+                         ['setprop sys.usb.state ${sys.usb.config}'])
+        setters = [trigger for path in (self.rc, self.usb_rc, self.dev_rc) for trigger, commands in rc_sections(path)
+                   if 'setprop sys.usb.configfs 2' in commands]
+        self.assertEqual(setters, [triggers[0]])
+
     def test_process_group_hierarchy_before_the_services(self):
         # 12L's init, zygote and system_server keep process groups under /sys/fs/cgroup and kill through them;
         # the 3.4 kernel has no cgroup v2, so a cgroup v1 hierarchy without controllers is mounted there. It has
         # to be there before a service of this file starts: a service started earlier has no group and a stop
         # sends it no signal.
-        sections, usb = rc_sections(self.rc), rc_sections(self.usb_rc)
+        sections, usb = rc_sections(self.rc), rc_sections(self.usb_rc) + rc_sections(self.dev_rc)
         mount = 'mount cgroup none /sys/fs/cgroup nodev noexec nosuid none,name=q20procgroup'
         # the unconditional early-init action is the first action of the file that init.rc imports
         actions = [(trigger, commands) for trigger, commands in sections if trigger.startswith('on ')]
@@ -591,7 +723,7 @@ class Implementation(unittest.TestCase):
         # only for a service named vendor.* (system/core/init/action_parser.cpp, IsActionableProperty). Any other
         # name is a read of a platform-private property type by vendor_init: logged while permissive, and the
         # action is dropped when the phone enforces.
-        blocks = dict(rc_blocks(self.rc), **rc_blocks(self.usb_rc))
+        blocks = dict(rc_blocks(self.rc), **rc_blocks(self.usb_rc), **rc_blocks(self.dev_rc))
         names = [name for trigger in blocks for name in re.findall(r'property:(init\.svc\.[^= ]+)=', trigger)]
         self.assertEqual(names, ['init.svc.vendor.q20-acm-shell'])
         self.assertIn('service vendor.q20-acm-shell /system/bin/sh', blocks)
@@ -640,6 +772,51 @@ class Implementation(unittest.TestCase):
         with open(os.path.join(policy, 'property_contexts'), encoding='utf-8') as source:
             self.assertIn(['ro.bluetooth.library_name', 'u:object_r:exported_default_prop:s0', 'exact', 'string'],
                           [line.split() for line in source])
+
+    def test_random_seed_helper_files(self):
+        # q20-entropy: the seed is loaded right after data-check, in the two actions that run it, which is before
+        # init.rc's post-fs-data and its "vdc keymaster earlyBootEnded"; it is saved after boot and at shutdown.
+        blocks = rc_blocks(self.rc)
+        tool = 'u:r:q20_entropy:s0 root root -- /vendor/bin/q20-entropy '
+        check = 'exec u:r:q20_data:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh data-check'
+        loading = sorted(trigger for trigger, commands in blocks.items() if 'exec ' + tool + 'load' in commands)
+        self.assertEqual(loading, [
+            'on late-fs && property:vendor.q20.data=sd',
+            'on property:vold.decrypt=trigger_post_fs_data && property:vendor.q20.data_state=encrypted-pending'])
+        for trigger in loading:
+            self.assertEqual(blocks[trigger][-2:], [check, 'exec ' + tool + 'load'], trigger)
+        self.assertIn('exec_background ' + tool + 'save', blocks['on property:sys.boot_completed=1'])
+        self.assertEqual(blocks['on shutdown'], ['exec ' + tool + 'save'])
+        made = [trigger for trigger, commands in rc_sections(self.rc)
+                if 'mkdir /data/vendor/q20-entropy 0700 root root' in commands]
+        self.assertEqual(made, ['on post-fs-data'])
+        # The tool, the folder init makes and the names the policy labels are the same.
+        with open(os.path.join(DEVICE, 'entropy', 'q20-entropy.c'), encoding='utf-8') as source:
+            code = source.read()
+        self.assertIn('#define SEED_DIR "/data/vendor/q20-entropy"\n', code)
+        self.assertIn('__system_property_get("vendor.q20.data_state", value);', code)
+        self.assertIn('return !strcmp(value, "sd") || !strcmp(value, "sd-encrypted");', code)
+        policy = os.path.join(DEVICE, 'sepolicy', 'vendor')
+        with open(os.path.join(policy, 'file_contexts'), encoding='utf-8') as source:
+            labels = {tuple(line.split()) for line in source if 'q20-entropy' in line and not line.startswith('#')}
+        self.assertEqual(labels, {
+            ('/(vendor|system/vendor)/bin/q20-entropy', 'u:object_r:q20_entropy_exec:s0'),
+            ('/data/vendor/q20-entropy(/.*)?', 'u:object_r:q20_entropy_data_file:s0')})
+        # The domain: the one ioctl that counts entropy, the capability the kernel asks for it, its own files, and
+        # nothing else. It is not permissive.
+        self.assertEqual(self.policy_rules(os.path.join('..', 'vendor', 'q20_entropy.te')), [
+            'type q20_entropy, domain;',
+            'type q20_entropy_exec, exec_type, vendor_file_type, file_type;',
+            'init_daemon_domain(q20_entropy)',
+            'allow q20_entropy kmsg_device:chr_file w_file_perms;',
+            'get_prop(q20_entropy, q20_state_prop)',
+            'allow q20_entropy self:capability sys_admin;',
+            'allowxperm q20_entropy random_device:chr_file ioctl RNDADDENTROPY;',
+            'allow q20_entropy vendor_data_file:dir search;',
+            'allow q20_entropy q20_entropy_data_file:dir rw_dir_perms;',
+            'allow q20_entropy q20_entropy_data_file:file create_file_perms;'])
+        with open(os.path.join(DEVICE, 'device.mk'), encoding='utf-8') as source:
+            self.assertIn('PRODUCT_PACKAGES += \\\n    q20-entropy\n', source.read())
 
     def test_gpu_rate_helper_files(self):
         # The service, its two triggers, and the dev flavour's policy for it: the node labels are the paths
@@ -2042,7 +2219,10 @@ class UsbSerialAdb(unittest.TestCase):
     The switch was typed into a phone's serial shell once (2026-12-17); the rules and the script ran only here."""
     rc = os.path.join(DEVICE, 'rootdir', 'etc', 'init.classic.rc')
     usb_rc = os.path.join(DEVICE, 'rootdir', 'etc', 'init.classic.usb.rc')
+    dev_rc = DEV_RC
     STATE = 'vendor.q20.usb_gadget'
+    # what the helper asks before it does anything: a dev image, booted with the serial switch
+    MODE = {'ro.vendor.q20.flavour': 'dev', 'ro.boot.q20.usb': 'acm'}
     ACM = ['put enable=0', 'put idVendor=0525', 'put idProduct=a4a7', 'put bDeviceClass=2', 'put bDeviceSubClass=0',
            'put bDeviceProtocol=0', 'put f_acm/acm_transports=tty', 'put functions=acm']
     BOTH = ['put enable=0', 'put idVendor=0525', 'put idProduct=a4ab', 'put bDeviceClass=0', 'put bDeviceSubClass=0',
@@ -2054,7 +2234,7 @@ class UsbSerialAdb(unittest.TestCase):
     # ---- the init rules
 
     def test_rules_only_for_the_dev_flavour_with_the_serial_switch(self):
-        blocks = rc_blocks(self.usb_rc)
+        blocks = rc_blocks(self.dev_rc)
         service = blocks['service q20-acm-adb /system/bin/sh /vendor/bin/q20-boot.sh acm-adb']
         self.assertEqual(service, ['disabled', 'oneshot', 'user root', 'group root', 'seclabel u:r:su:s0'])
         starts = [trigger for trigger, commands in blocks.items() if 'start q20-acm-adb' in commands]
@@ -2065,7 +2245,7 @@ class UsbSerialAdb(unittest.TestCase):
         self.assertEqual(triggers.index(starts[0]), 1, triggers)
         self.assertEqual(blocks[triggers[0]], ['restart vendor.q20-acm-shell'])
         # everything that touches the serial gadget, the shell or adbd for this mode has both conditions
-        everything = dict(rc_blocks(self.rc), **blocks)
+        everything = dict(rc_blocks(self.rc), **rc_blocks(self.usb_rc), **blocks)
         for trigger, commands in everything.items():
             if trigger.startswith('on ') and any('q20-acm' in command or 'functions acm' in command
                                                  for command in commands):
@@ -2078,7 +2258,7 @@ class UsbSerialAdb(unittest.TestCase):
         self.assertFalse([command for command in early if 'adb' in command])
 
     def test_the_switch_off_and_what_init_leaves_to_the_helper(self):
-        blocks = dict(rc_blocks(self.rc), **rc_blocks(self.usb_rc))
+        blocks = dict(rc_blocks(self.rc), **rc_blocks(self.usb_rc), **rc_blocks(self.dev_rc))
         # on by default, off with androidboot.q20.acmadb=0
         self.assertIn('setprop vendor.q20.acmadb ${ro.boot.q20.acmadb:-1}', blocks['on early-init'])
         # vendor_init may not set service.adb.root (shell_prop), and only the helper knows whether adbd is ready
@@ -2130,10 +2310,13 @@ class UsbSerialAdb(unittest.TestCase):
         with open(path, encoding='utf-8') as source:
             return source.read()
 
-    def start(self, root, shell, action, props, on_sleep='', ends=0):
+    def start(self, root, shell, action, props, on_sleep='', ends=0, mode=None):
         """One start of the helper. on_sleep is shell text the stand-in for sleep runs: $1 is poll or step, $n the
-        number of that sleep, $g the gadget folder, "prop name=value" sets a property. Returns (the journal without
-        the guard's own polls, the properties afterwards, the kernel log lines, the number of polls)."""
+        number of that sleep, $g the gadget folder, "prop name=value" sets a property. mode is the two read-only
+        properties the helper asks first (MODE when not given). Returns (the journal without the guard's own
+        polls, the properties afterwards without those two, the kernel log lines, the number of polls)."""
+        mode = self.MODE if mode is None else mode
+        props = dict(mode, **props)
         for name in ('journal', 'kmsg'):
             if os.path.exists(os.path.join(root, name)):
                 os.remove(os.path.join(root, name))
@@ -2145,6 +2328,8 @@ class UsbSerialAdb(unittest.TestCase):
         self.assertEqual((done.returncode, done.stdout), (ends, b''), where)
         journal = self.text(root, 'journal').splitlines()
         after = dict(line.split('=', 1) for line in self.text(root, 'props').splitlines())
+        for name, value in mode.items():
+            self.assertEqual(after.pop(name), value)
         kmsg = self.text(root, 'kmsg').splitlines()
         self.assertTrue(all(line.startswith('q20-%s: ' % action) for line in kmsg), kmsg)
         return [line for line in journal if line != 'sleep poll'], after, kmsg, journal.count('sleep poll')
@@ -2154,6 +2339,34 @@ class UsbSerialAdb(unittest.TestCase):
 
     def every_shell(self, **phone):
         return [(shell, self.phone(**phone)) for shell in SHELLS]
+
+    def test_helpers_do_nothing_outside_the_dev_serial_mode(self):
+        # The second check, in the script: both actions end before the first write unless the image is dev and
+        # the boot has the serial switch. One line in the kernel log, status 1, the gadget and adbd untouched.
+        refused = ({}, {'ro.vendor.q20.flavour': 'standard', 'ro.boot.q20.usb': 'acm'},
+                   {'ro.vendor.q20.flavour': 'dev'}, {'ro.boot.q20.usb': 'acm'},
+                   {'ro.vendor.q20.flavour': 'dev', 'ro.boot.q20.usb': 'adb'},
+                   {'ro.vendor.q20.flavour': 'developer', 'ro.boot.q20.usb': 'acm'})
+        for shell, root in self.every_shell(functions='adb', enable='0'):
+            for action in ('acm-adb', 'acm-guard'):
+                for mode in refused:
+                    journal, props, kmsg, polls = self.start(root, shell, action, {}, ends=1, mode=mode)
+                    self.assertEqual((journal, props, polls), ([], {}, 0), (shell, action, mode))
+                    self.assertEqual(kmsg, ['q20-%s: not a dev image booted with androidboot.q20.usb=acm, '
+                                            'nothing done' % action])
+                    self.assertEqual(self.gadget(root), ('adb', '0'))
+        with open(BOOT_SH, encoding='utf-8') as source:
+            text = source.read()
+        # the check is the first command of each action, and no other action of the script uses the su domain
+        for action in ('acm-adb', 'acm-guard'):
+            body = re.search(r'\n%s\)\n((?:\t.*\n)*?)\t;;\n' % action, text).group(1)
+            commands = [line.strip() for line in body.splitlines() if not line.strip().startswith('#')]
+            self.assertEqual(commands[0], 'if ! acm_mode; then', action)
+        self.assertIn('acm_mode() {\n\t[ "$(getprop ro.vendor.q20.flavour)" = dev ] && '
+                      '[ "$(getprop ro.boot.q20.usb)" = acm ]\n}\n', text)
+        helpers = [trigger.split()[-1] for trigger in rc_blocks(self.dev_rc)
+                   if trigger.startswith('service ') and 'q20-boot.sh' in trigger]
+        self.assertEqual(sorted(helpers), ['acm-adb', 'acm-guard'])
 
     def test_adb_joins_the_serial_port(self):
         for shell, root in self.every_shell():
@@ -2928,18 +3141,21 @@ class DeviceTree(unittest.TestCase):
                     for word in ('ro.crypto.fde_algorithm', 'ro.crypto.fde_sector_size', 'ro.vold.forceencryption'):
                         self.assertNotIn(word, text, name)
         helper = 'exec u:r:q20_data:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh '
+        # after data-check, in both actions: the random seed, which is on /data (test_random_seed_helper_files)
+        seed = 'exec u:r:q20_entropy:s0 root root -- /vendor/bin/q20-entropy load'
         blocks = rc_blocks(os.path.join(DEVICE, 'rootdir', 'etc', 'init.classic.rc'))
         self.assertEqual(blocks['on late-fs && property:vendor.q20.data=sd'], [
             helper + 'data-fstab',
             'mount_all /vendor/etc/${vendor.q20.data_fstab:-fstab.classic.plain} --late',
-            helper + 'data-check'])
+            helper + 'data-check',
+            seed])
         self.assertEqual(blocks['on late-fs && property:vendor.q20.data=sd && property:vendor.q20.mkfs=nodiscard'],
                          [helper + 'data-prep'])
         order = list(blocks)
         self.assertLess(order.index('on late-fs && property:vendor.q20.data=sd && property:vendor.q20.mkfs=nodiscard'),
                         order.index('on late-fs && property:vendor.q20.data=sd'))
         self.assertEqual(blocks['on property:vold.decrypt=trigger_post_fs_data && '
-                                'property:vendor.q20.data_state=encrypted-pending'], [helper + 'data-check'])
+                                'property:vendor.q20.data_state=encrypted-pending'], [helper + 'data-check', seed])
         # vold waits for this value once it has mounted a decrypted /data: the last command of the action.
         action = re.search(r'\non post-fs-data\n((?:(?: .*)?\n)*)', self.text('rootdir', 'etc', 'init.classic.rc')).group(1)
         commands = [line.strip() for line in action.splitlines() if line.strip() and not line.strip().startswith('#')]
