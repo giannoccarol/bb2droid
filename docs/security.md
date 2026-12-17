@@ -22,7 +22,7 @@ To report a vulnerability, see [Reporting a vulnerability](#reporting-a-vulnerab
 | Verified boot | None. Boot state reported as `orange` |
 | User data | Unencrypted ext4 on a removable card. Encryption is optional and has not been tried on a phone |
 | Key storage, lock-screen credential check | Software only, no hardware backing |
-| adb | Unauthenticated with the debug ramdisk of the `dev` flavour. The plain ramdisk, the default, keeps stock adb authorisation (not verified on a phone) |
+| adb | Unauthenticated with the debug ramdisk of the `dev` flavour, and with `development.json` it is offered beside the USB root shell and runs as root. The plain ramdisk, the default, keeps stock adb authorisation (not verified on a phone) |
 | USB root shell | Only a `dev` image opens it, with `development.json`. The test kernel opens one when no ramdisk is passed |
 | Kernel | Linux 3.4.113 with 2014-era GPU, ION and Wi-Fi drivers. `/dev/mem` in the test configuration; the release configuration has none (not booted on a phone yet) |
 | Bluetooth | In every image by default, off until the user turns it on; once on, a remote attack surface ([Wi-Fi and Bluetooth](#wi-fi-and-bluetooth)) |
@@ -191,11 +191,13 @@ Not done yet. The steps, each of which can be undone:
 | Configuration | USB |
 |---|---|
 | `devices/classic/boot/default.json` | No USB serial shell switch. The port follows Android's own USB rules. **This configuration has never been run on a phone**; whether Android boots with it and what the port then does is not verified |
-| `devices/classic/boot/development.json` | Adds `androidboot.q20.usb=acm`. In a `dev` image, init turns the port into a serial port and runs a **root shell on it without authentication**, restarted whenever it exits. It is available to whoever connects a cable, before `/data` is mounted and while the screen is locked. A `standard` image never starts that shell, whatever the command line says (not verified on a phone) |
+| `devices/classic/boot/development.json` | Adds `androidboot.q20.usb=acm`. In a `dev` image, init turns the port into a serial port and runs a **root shell on it without authentication**, restarted whenever it exits. It is available to whoever connects a cable, before `/data` is mounted and while the screen is locked. Once adbd can run, the same port also offers **adb without authentication, with adbd running as root** (`q20-acm-adb`; not with `androidboot.q20.acmadb=0`; the rule has not run on a phone). A `standard` image never starts that shell, whatever the command line says (not verified on a phone) |
 
 Two things `default.json` does not close:
 
-- With the debug ramdisk of the `dev` flavour, adb is unauthenticated.
+- With the debug ramdisk of the `dev` flavour, adb is unauthenticated. With `development.json` such an
+  image also runs adbd as root without anyone switching on "Rooted debugging": whoever connects a
+  cable gets `adb shell` as root, file transfer and port forwarding, on top of the serial root shell.
 - The test kernel configuration (`q20_android_test_defconfig`), the only one that has booted
   Android so far, has a built-in ramdisk whose `/init` opens a root shell on the USB serial port
   **when no Android ramdisk is passed**. It does not read `androidboot.q20.usb`. Only

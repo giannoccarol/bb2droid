@@ -4,7 +4,8 @@
 #
 # BlackBerry Classic (Q20): boot helper script. Installed as /vendor/bin/q20-boot.sh
 # The q20-* services of init.classic.rc call it as "/system/bin/sh /vendor/bin/q20-boot.sh <action>"
-# (each action in the domain init.classic.rc names: sepolicy/vendor/q20_boot.te; the dev flavour's acm-guard in su).
+# (each action in the domain init.classic.rc names: sepolicy/vendor/q20_boot.te; the dev flavour's acm-adb and
+# acm-guard in su).
 # Why a script file: init expands '$' inside service arguments as a property reference, so shell
 # variables and command substitution cannot be written directly in an rc file.
 #
@@ -27,8 +28,13 @@
 #               did not mount. Never when p4 holds a crypto footer.
 #   gsf-id      (by hand) show the Google Services Framework ID as a notification on the phone's
 #               screen only. The value is not printed to the shell or the log.
-#   acm-guard   restore the ACM serial gadget configuration when it changes or is disabled (started
-#               only with androidboot.q20.usb=acm on the command line).
+#   acm-adb     (dev flavour) put adb beside the USB serial shell: start adbd as root and switch
+#               the gadget from the serial port alone to serial port + adb, or back to the serial
+#               port alone when adbd does not come up (started only with androidboot.q20.usb=acm
+#               on the command line, and not with androidboot.q20.acmadb=0).
+#   acm-guard   restore the gadget configuration of the USB serial shell (the serial port alone, or
+#               serial port + adb once acm-adb has switched) when it changes or is disabled
+#               (started only with androidboot.q20.usb=acm on the command line).
 #   wifi-mac    fix the Wi-Fi address to a locally administered one that differs per phone (the
 #               NVRAM file carries the same placeholder address on every phone).
 #   firmware-import  check BB10's Wi-Fi, Bluetooth and GPU files in the card's firmware area against
@@ -105,6 +111,65 @@ data_has_room() {
 	esac
 	q20_blocks=$(printf '%d' "0x$q20_be")
 	[ "$q20_blocks" -gt 0 ] && [ "$q20_blocks" -le $(((q20_n - 32) / q20_spb)) ]
+}
+
+# --- USB serial shell mode (androidboot.q20.usb=acm, dev flavour): shared by acm-adb and acm-guard --
+# Two gadget configurations, both with the vendor ID 0525 of the kernel test initramfs:
+#   acm      the CDC ACM port alone: a4a7, bDeviceClass 2. What "on init" of init.classic.usb.rc
+#            writes; the root shell is on it before /data is mounted.
+#   acm,adb  the same port and adb through FunctionFS: a4ab, bDeviceClass 0 (a composite device
+#            names its classes per interface). The kernel shows this list as "acm,ffs".
+# Run by hand on a phone on 2026-12-17, after boot had completed: with the second one macOS showed
+# the serial port under the same name and "adb devices" listed the phone.
+# vendor.q20.usb_gadget says which one is meant: empty or acm, switching (acm-adb is at work) or
+# acm,adb. acm-adb sets it before it touches the gadget; acm-guard reads it after the gadget.
+# Order with adbd, because of the kernel (drivers/usb/gadget/android.c, patch 0136 in
+# kernel/msm8960/patches): adbd may write its descriptors only while adb is in the function list,
+# and must have closed its endpoints before a list without adb is written. A kernel without that
+# patch dereferences NULL in both cases; one with it refuses the descriptors, and adbd tries again
+# every second. So adb goes into the list before adbd starts, and adbd is stopped before it leaves.
+Q20_GADGET=/sys/class/android_usb/android0
+Q20_GADGET_PROP=vendor.q20.usb_gadget
+ACM_ADB_WAIT=15
+ACM_STEP=1
+ACM_POLL=10
+gadget_put() { echo "$2" > "$Q20_GADGET/$1"; }
+# Disables the gadget and writes the configuration $1 (acm or acm,adb). The caller enables it.
+gadget_write() {
+	gadget_put enable 0
+	gadget_put idVendor 0525
+	if [ "$1" = acm,adb ]; then
+		gadget_put idProduct a4ab
+		gadget_put bDeviceClass 0
+	else
+		gadget_put idProduct a4a7
+		gadget_put bDeviceClass 2
+	fi
+	gadget_put bDeviceSubClass 0
+	gadget_put bDeviceProtocol 0
+	gadget_put f_acm/acm_transports tty
+	[ "$1" != acm,adb ] || gadget_put f_ffs/aliases adb
+	gadget_put functions "$1"
+}
+# Status 0 when adbd runs and has written its FunctionFS descriptors (usb_ffs.cpp sets
+# sys.usb.ffs.ready; init.usb.configfs.rc clears it when adbd stops). With adb in the function
+# list and adbd not there, the kernel keeps the whole gadget off the bus, the serial port too.
+adbd_ready() {
+	[ "$(getprop init.svc.adbd)" = running ] && [ "$(getprop sys.usb.ffs.ready)" = 1 ]
+}
+# The serial port alone, enabled. adbd is stopped first and given five seconds to go.
+gadget_acm_only() {
+	if [ "$(getprop init.svc.adbd)" = running ]; then
+		setprop ctl.stop adbd
+		q20_i=0
+		while [ "$q20_i" -lt 5 ] && [ "$(getprop init.svc.adbd)" = running ]; do
+			sleep $ACM_STEP
+			q20_i=$((q20_i + 1))
+		done
+	fi
+	gadget_write acm
+	gadget_put enable 1
+	setprop $Q20_GADGET_PROP acm
 }
 
 # --- cpu-rate: the CPU clock kept across boots -----------------------------------------------------
@@ -490,31 +555,91 @@ gsf-id)
 		{ echo "gsf-id: could not post the notification" >&2; exit 1; }
 	echo "gsf-id: posted as a notification on the phone's screen (${#id} digits). The value is not printed here"
 	;;
-acm-guard)
-	# Writes again the values of "on init && property:ro.boot.q20.usb=acm" in init.classic.usb.rc.
-	# No known path changes this configuration (sys.usb.configfs=2 puts the AOSP gadget rules to
-	# sleep). This is insurance against losing the shell to an unknown one. Every restore makes USB
-	# enumerate again, so the count is capped at five.
-	g=/sys/class/android_usb/android0
+acm-adb)
+	# adb beside the serial shell. The gadget is off the bus from the first write until adbd is
+	# ready (three seconds when this was done by hand), so the terminal on the serial port gets a
+	# fresh shell afterwards: init starts vendor.q20-acm-shell again when the port hangs up.
+	# service.adb.root=1 is what "adb root" sets once LineageOS's switch allows it: adbd then keeps
+	# root in a debuggable build (packages/modules/adb/daemon/main.cpp, should_drop_privileges).
+	# The switch itself ("Rooted debugging", the adb_root service) is left as it is: that service
+	# reads /data/adbroot/enabled only when it starts and takes a change only from the system UID.
+	# Security weakening (dev flavour, androidboot.q20.usb=acm): adb without authentication (the
+	# debug ramdisk's ro.adb.secure=0), as root, beside the unauthenticated root shell.
+	setprop $Q20_GADGET_PROP switching
+	setprop service.adb.root 1
+	gadget_write acm,adb
+	setprop ctl.start adbd
 	n=0
+	while [ "$n" -lt "$ACM_ADB_WAIT" ] && ! adbd_ready; do
+		sleep $ACM_STEP
+		n=$((n + 1))
+	done
+	if adbd_ready; then
+		gadget_put enable 1
+		setprop $Q20_GADGET_PROP acm,adb
+		echo "q20-acm-adb: adbd ready after $n s, gadget is acm,adb (0525:a4ab)" > /dev/kmsg
+	else
+		echo "q20-acm-adb: adbd not ready after $ACM_ADB_WAIT s, back to acm alone" > /dev/kmsg
+		gadget_acm_only
+	fi
+	;;
+acm-guard)
+	# Writes again the configuration that is meant (see "USB serial shell mode" above): the values
+	# of "on init && property:ro.boot.q20.usb=acm" in init.classic.usb.rc, or acm,adb once acm-adb
+	# has switched. sys.usb.configfs=2 puts the AOSP gadget rules to sleep, so no known path
+	# changes the configuration; this is insurance against losing the shell to an unknown one,
+	# and to adbd going away under acm,adb (the kernel then takes the serial port off the bus
+	# too). Every restore makes USB enumerate again, so the count is capped at five.
+	#   meant     gadget                      adbd        does
+	#   acm       acm, enabled                any         nothing
+	#   acm       anything else               any         restores acm (stops adbd first)
+	#   acm,adb   acm,ffs, enabled            ready       nothing
+	#   acm,adb   anything else               ready       restores acm,adb
+	#   acm,adb   acm,ffs, enabled            not ready   waits one poll (adbd restarts after
+	#                                                     "adb unroot" or a crash), then acm
+	#   acm,adb   anything else               not ready   restores acm
+	#   switching any                         any         waits three polls, then restores acm
+	# A fall back to acm is kept for the rest of the boot: nothing switches to acm,adb again.
+	n=0
+	w=0
 	while [ "$n" -lt 5 ]; do
-		sleep 10
-		f=$(cat $g/functions 2>/dev/null)
-		e=$(cat $g/enable 2>/dev/null)
+		sleep $ACM_POLL
+		f=$(cat $Q20_GADGET/functions 2>/dev/null)
+		e=$(cat $Q20_GADGET/enable 2>/dev/null)
 		# Leave it alone when the read failed (empty value).
 		[ -n "$f" ] && [ -n "$e" ] || continue
-		[ "$f" = acm ] && [ "$e" = 1 ] && continue
+		m=$(getprop $Q20_GADGET_PROP)
+		want=acm
+		case "$m" in
+		switching)
+			w=$((w + 1))
+			[ "$w" -gt 3 ] || continue
+			;;
+		acm,adb)
+			if adbd_ready; then
+				if [ "$f" = acm,ffs ] && [ "$e" = 1 ]; then
+					w=0
+					continue
+				fi
+				want=acm,adb
+			elif [ "$f" = acm,ffs ] && [ "$e" = 1 ] && [ "$w" -lt 1 ]; then
+				w=1
+				continue
+			fi
+			;;
+		*)
+			[ "$f" = acm ] && [ "$e" = 1 ] && continue
+			;;
+		esac
+		w=0
 		n=$((n + 1))
-		echo "q20-acm-guard: gadget functions='$f' enable=$e, restoring acm ($n/5)" > /dev/kmsg
-		echo 0 > $g/enable
-		echo 0525 > $g/idVendor
-		echo a4a7 > $g/idProduct
-		echo 2 > $g/bDeviceClass
-		echo 0 > $g/bDeviceSubClass
-		echo 0 > $g/bDeviceProtocol
-		echo tty > $g/f_acm/acm_transports
-		echo acm > $g/functions
-		echo 1 > $g/enable
+		echo "q20-acm-guard: gadget functions='$f' enable=$e, meant '${m:-acm}', restoring $want ($n/5)" > /dev/kmsg
+		if [ "$want" = acm,adb ]; then
+			gadget_write acm,adb
+			gadget_put enable 1
+		else
+			gadget_acm_only
+		fi
 	done
 	echo "q20-acm-guard: gave up after 5 restores" > /dev/kmsg
 	;;
@@ -981,7 +1106,7 @@ gpu-rate)
 	done
 	;;
 *)
-	echo "usage: q20-boot.sh stayon|stayon-off|suw-skip|wdt-guard|data-prep|data-fstab|data-check|acm-guard|wifi-mac|firmware-import|boot-ok-check|boot-ok|gsf-id|cpu-rate|gpu-rate" >&2
+	echo "usage: q20-boot.sh stayon|stayon-off|suw-skip|wdt-guard|data-prep|data-fstab|data-check|acm-adb|acm-guard|wifi-mac|firmware-import|boot-ok-check|boot-ok|gsf-id|cpu-rate|gpu-rate" >&2
 	exit 64
 	;;
 esac

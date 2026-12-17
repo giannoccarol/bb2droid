@@ -13,6 +13,25 @@ are in UTC.
 
 ### Added
 
+- adb beside the USB serial shell, in `dev` images started with `androidboot.q20.usb=acm`
+  (`development.json`), **checked on the computer only**. When the serial shell froze there
+  was no other way into the phone. The port still starts as the serial port alone; at init's
+  `zygote-start`, the first point at which adbd can run, `q20-boot.sh acm-adb` writes the
+  gadget configuration serial port + adb (`0525:a4ab`), starts adbd and enables the gadget when
+  adbd is ready, or puts the serial port back alone when it is not within 15 seconds. The port
+  enumerates again once. `androidboot.q20.acmadb=0` keeps the serial port alone. The watcher
+  `q20-acm-guard` now restores whichever configuration is meant (still at most five times) and
+  goes back to the serial port alone when adbd stays away; before, it undid such a switch
+  within seconds. **This weakens a `dev` image further**: besides the unauthenticated root
+  shell, the cable now offers adb without authentication, and adbd runs as root
+  (`service.adb.root=1`, set by the helper) without "Rooted debugging" being switched on.
+  LineageOS's switch itself is untouched: its service reads `/data/adbroot/enabled` only when it
+  starts and takes a change only from the system UID. A `standard` image has none of this. On
+  a phone, the same steps typed into the serial shell after boot gave a working `adb devices`,
+  `adb shell` and `adb push` beside the serial port (2026-12-17); the init rule, the helper,
+  adbd as root and the watcher have not run on a phone. No new SELinux rules (the helpers stay
+  in `su`).
+
 - Unattended start (#4), **on the computer only**: the boot chooser's host test plays three
   power-on starts in a row with nothing pressed, each confirmed by the marker Android's own
   helper writes, then a power-on with Volume Down held that stays on BB10 (scenario S53), and

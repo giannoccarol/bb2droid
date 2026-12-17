@@ -16,8 +16,8 @@ import /vendor/etc/init/hw/init.classic.usb.rc
 # Flavour. ro.vendor.q20.flavour (/vendor/build.prop, from flavour/<name>.prop of the device tree,
 # chosen by BB2DROID_FLAVOUR) is standard or dev; devices/classic/android/flavours.json in the repository defines both.
 #   standard  stay awake: keep (the user's settings are left alone); setup wizard: run; debugfs not
-#             mounted; the USB root shell (init.classic.usb.rc), the logcat copy into the kernel log
-#             and the GL test never start, whatever the command line says
+#             mounted; the USB root shell and adb beside it (init.classic.usb.rc), the logcat copy
+#             into the kernel log and the GL test never start, whatever the command line says
 #   dev       stay awake: 1; setup wizard: skip; debugfs mounted; the three above start when the
 #             command line asks for them; the GPU clock rate of persist.vendor.q20.gpu_mhz and
 #             the CPU clock of persist.vendor.q20.cpu_mhz are applied after boot (q20-gpu-rate
@@ -76,6 +76,9 @@ import /vendor/etc/init/hw/init.classic.usb.rc
 #                                   off). By default it only wakes (KEYCODE_WAKEUP)
 #   androidboot.q20.acmguard=0      turn off the watcher that restores the ACM gadget configuration
 #                                   (q20-acm-guard). It runs only with usb=acm
+#   androidboot.q20.acmadb=0        with usb=acm, keep the serial port alone: adbd is not started
+#                                   and the gadget is not switched to serial port + adb
+#                                   (q20-acm-adb in init.classic.usb.rc). Dev flavour only
 #   androidboot.q20.wifimac=fw      leave the Wi-Fi address as the firmware reports it (the shared
 #                                   placeholder address of the NVRAM file; for testing). By default
 #                                   (local) a locally administered address made once in /data is
@@ -113,10 +116,12 @@ on early-init
     # Clean reboot before the watchdog deadline. Stay awake and the setup wizard: see the two
     # flavour actions after this one.
     setprop vendor.q20.wdtguard ${ro.boot.q20.wdtguard:-1}
-    # Suspend prevention (never = prevent), ACM gadget watcher (1 = run). See the "on init" action
-    # below and q20-acm-guard.
+    # Suspend prevention (never = prevent), ACM gadget watcher (1 = run), adb beside the serial
+    # shell (1 = switch). See the "on init" action below, q20-acm-guard, and q20-acm-adb in
+    # init.classic.usb.rc.
     setprop vendor.q20.suspend ${ro.boot.q20.suspend:-never}
     setprop vendor.q20.acmguard ${ro.boot.q20.acmguard:-1}
+    setprop vendor.q20.acmadb ${ro.boot.q20.acmadb:-1}
     # Priority of zygote's JIT pool thread. AOSP runs it at nice 19 (art/runtime/jit/jit.h,
     # kJitZygotePoolThreadPthreadDefaultPriority). zygote's PreZygoteFork (jit.cc Jit::PreZygoteFork
     # → the join in ThreadPool::DeleteThreads) waits until the ZygoteVerificationTask of that thread
@@ -663,8 +668,10 @@ on property:sys.boot_completed=1 && property:ro.vendor.q20.flavour=dev
 on property:persist.vendor.q20.cpu_mhz=* && property:sys.boot_completed=1 && property:ro.vendor.q20.flavour=dev
     start q20-cpu-rate
 
-# ACM gadget watcher (only with usb=acm, dev flavour only). When the gadget configuration stops being acm or is
-# disabled, it is restored ("q20-boot.sh acm-guard", at most five times).
+# ACM gadget watcher (only with usb=acm, dev flavour only). When the gadget configuration stops being the one
+# that is meant or is disabled, it is restored ("q20-boot.sh acm-guard", at most five times): the serial port
+# alone, or serial port + adb once q20-acm-adb (init.classic.usb.rc) has switched and for as long as adbd is
+# ready; without adbd the serial port alone.
 # The shell process itself is restarted by init (vendor.q20-acm-shell is not oneshot).
 # Dev flavour only; su domain (sepolicy/dev).
 service q20-acm-guard /system/bin/sh /vendor/bin/q20-boot.sh acm-guard

@@ -33,7 +33,7 @@ Every image is built as one of two flavours. The definition is
 | Signing | your own keys, required; the AOSP test keys are refused | any; the public AOSP test keys by default |
 | Ramdisk in the boot bundle | plain (the build's, repacked) | debug (`mk-q20-ramdisk.py --debug`: adb without authorisation, debuggable system) |
 | Boot configuration | `devices/classic/boot/default.json` | `devices/classic/boot/development.json` |
-| USB root shell (`androidboot.q20.usb=acm`) | never starts, whatever the command line says | starts when the command line asks |
+| USB root shell (`androidboot.q20.usb=acm`) | never starts, whatever the command line says | starts when the command line asks. From the moment adbd can run (init's `zygote-start`), adb joins the serial port on the same cable, **without authentication and as root**; `androidboot.q20.acmadb=0` keeps the serial port alone. The steps were typed into a phone's serial shell once (2026-12-17); the init rules that do them at boot have not run on a phone ([`devices/classic/boot/README.md`](../devices/classic/boot/README.md), "adb beside the serial shell") |
 | Logcat copied into the kernel log, GL test at boot | never | when the command line asks |
 | debugfs | not mounted | mounted |
 | GPU clock rate from `persist.vendor.q20.gpu_mhz` | never applied | written to the test kernel's rate switch after boot and dropped when the phone does not run 120 seconds at it (`q20-boot.sh gpu-rate`; "GPU clock rate kept across boots" in [`kernel/msm8960/README.md`](../kernel/msm8960/README.md)) |

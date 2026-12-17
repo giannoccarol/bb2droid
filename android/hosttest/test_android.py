@@ -21,7 +21,8 @@ data-prep", "data-fstab" and "data-check" against small userdata partition image
 superblock or a crypto footer of a few made-up fields; nothing is formatted, mounted or encrypted), and
 q20-bt-addr.sh, and "q20-boot.sh gpu-rate" and "cpu-rate" against a made-up /proc/q20_gpu and
 /proc/q20_cpufreq (files that a stand-in for the kernel rewrites when the script writes a rate; sleep is a
-stand-in that returns at once). Checks the tuner app (tunerapp/) as text: its lists of rates against the
+stand-in that returns at once), and "q20-boot.sh acm-adb" and "acm-guard" against a folder of files for the USB
+gadget's sysfs nodes and stand-ins for setprop, getprop and adbd (class UsbSerialAdb). Checks the tuner app (tunerapp/) as text: its lists of rates against the
 helpers' and the kernel's, its manifest, its strings in both languages and its policy. A copy of
 each script has its device paths pointed into a scratch folder; setprop,
 getprop and log are stand-ins. The files in the firmware area are made-up bytes with a pin list of
@@ -521,7 +522,7 @@ class Implementation(unittest.TestCase):
 
     def test_dev_only_services(self):
         blocks = dict(rc_blocks(self.rc), **rc_blocks(self.usb_rc))
-        starts = {'vendor.q20-acm-shell': 0, 'q20-acm-guard': 0, 'q20-logkmsg': 0, 'q20-gltest': 0,
+        starts = {'vendor.q20-acm-shell': 0, 'q20-acm-adb': 0, 'q20-acm-guard': 0, 'q20-logkmsg': 0, 'q20-gltest': 0,
                   'q20-gpu-rate': 0, 'q20-cpu-rate': 0}
         for trigger, commands in blocks.items():
             if not trigger.startswith('on '):
@@ -1963,6 +1964,288 @@ class CpuRate(unittest.TestCase):
         # the kernel refuses every switch until the next boot: published as such
         root = self.phone(text=cpufreq_text(1512, state='NO SWITCH until the next boot (a read-back differed)'))
         self.assertEqual(self.boot(root, shell, {})[0], self.published(1512, 'locked'))
+
+
+ACM_SETPROP = """echo "set $1=$2" >> ROOT/journal
+case "$1=$2" in
+ctl.start=adbd)
+    [ ! -e ROOT/adbd_starts ] || printf 'init.svc.adbd=running\\nsys.usb.ffs.ready=1\\n' >> ROOT/props ;;
+ctl.stop=adbd)
+    printf 'init.svc.adbd=stopped\\nsys.usb.ffs.ready=0\\n' >> ROOT/props ;;
+*)
+    echo "$1=$2" >> ROOT/props ;;
+esac
+"""
+# What the kernel does with a function list: "adb" is listed under the name of its function, ffs.
+ACM_GADGET_PUT = """gadget_put() {
+	echo "put $1=$2" >> ROOT/journal
+	if [ "$1" = functions ]; then echo "$2" | sed 's/adb/ffs/' > "$Q20_GADGET/$1"; else echo "$2" > "$Q20_GADGET/$1"; fi
+}"""
+
+
+class UsbSerialAdb(unittest.TestCase):
+    """The USB serial shell mode of the dev flavour (androidboot.q20.usb=acm): the init rules that put adb beside
+    the serial port, "q20-boot.sh acm-adb" that switches the gadget, and "q20-boot.sh acm-guard" that keeps the
+    configuration that is meant. The gadget is a folder of files; a stand-in for the kernel's function list turns
+    "adb" into "ffs". The journal has every write to the gadget, every setprop and every sleep, in order.
+    The switch was typed into a phone's serial shell once (2026-12-17); the rules and the script ran only here."""
+    rc = os.path.join(DEVICE, 'rootdir', 'etc', 'init.classic.rc')
+    usb_rc = os.path.join(DEVICE, 'rootdir', 'etc', 'init.classic.usb.rc')
+    STATE = 'vendor.q20.usb_gadget'
+    ACM = ['put enable=0', 'put idVendor=0525', 'put idProduct=a4a7', 'put bDeviceClass=2', 'put bDeviceSubClass=0',
+           'put bDeviceProtocol=0', 'put f_acm/acm_transports=tty', 'put functions=acm']
+    BOTH = ['put enable=0', 'put idVendor=0525', 'put idProduct=a4ab', 'put bDeviceClass=0', 'put bDeviceSubClass=0',
+            'put bDeviceProtocol=0', 'put f_acm/acm_transports=tty', 'put f_ffs/aliases=adb', 'put functions=acm,adb']
+    ACM_ON = ACM + ['put enable=1', 'set vendor.q20.usb_gadget=acm']
+    BOTH_ON = BOTH + ['put enable=1']
+    RUNNING = {'init.svc.adbd': 'running', 'sys.usb.ffs.ready': '1'}
+
+    # ---- the init rules
+
+    def test_rules_only_for_the_dev_flavour_with_the_serial_switch(self):
+        blocks = rc_blocks(self.usb_rc)
+        service = blocks['service q20-acm-adb /system/bin/sh /vendor/bin/q20-boot.sh acm-adb']
+        self.assertEqual(service, ['disabled', 'oneshot', 'user root', 'group root', 'seclabel u:r:su:s0'])
+        starts = [trigger for trigger, commands in blocks.items() if 'start q20-acm-adb' in commands]
+        self.assertEqual(starts, ['on zygote-start && property:ro.boot.q20.usb=acm && property:vendor.q20.acmadb=1'
+                                  ' && property:ro.vendor.q20.flavour=dev'])
+        # the serial shell is started again by the action before it, in the same trigger
+        triggers = [trigger for trigger in blocks if trigger.startswith('on zygote-start')]
+        self.assertEqual(triggers.index(starts[0]), 1, triggers)
+        self.assertEqual(blocks[triggers[0]], ['restart vendor.q20-acm-shell'])
+        # everything that touches the serial gadget, the shell or adbd for this mode has both conditions
+        everything = dict(rc_blocks(self.rc), **blocks)
+        for trigger, commands in everything.items():
+            if trigger.startswith('on ') and any('q20-acm' in command or 'functions acm' in command
+                                                 for command in commands):
+                self.assertIn('property:ro.boot.q20.usb=acm', trigger)
+                self.assertIn('property:ro.vendor.q20.flavour=dev', trigger)
+        # the early port stays as it was: the serial port alone, at "on init"
+        early = blocks['on init && property:ro.boot.q20.usb=acm && property:ro.vendor.q20.flavour=dev']
+        self.assertIn('write /sys/class/android_usb/android0/functions acm', early)
+        self.assertIn('write /sys/class/android_usb/android0/idProduct a4a7', early)
+        self.assertFalse([command for command in early if 'adb' in command])
+
+    def test_the_switch_off_and_what_init_leaves_to_the_helper(self):
+        blocks = dict(rc_blocks(self.rc), **rc_blocks(self.usb_rc))
+        # on by default, off with androidboot.q20.acmadb=0
+        self.assertIn('setprop vendor.q20.acmadb ${ro.boot.q20.acmadb:-1}', blocks['on early-init'])
+        # vendor_init may not set service.adb.root (shell_prop), and only the helper knows whether adbd is ready
+        commands = [command for trigger, lines in blocks.items() if trigger.startswith('on ') for command in lines]
+        self.assertFalse([command for command in commands if 'service.adb.root' in command])
+        self.assertFalse([command for command in commands if 'functions acm,' in command or 'a4ab' in command])
+        with open(BOOT_SH, encoding='utf-8') as source:
+            text = source.read()
+        self.assertIn('setprop service.adb.root 1', text)
+        # no boot configuration of the repository switches it off, and the standard one does not have the mode
+        boot = os.path.join(ROOT, 'devices', 'classic', 'boot')
+        with open(os.path.join(boot, 'development.json'), encoding='utf-8') as source:
+            words = json.load(source)['cmdline'].split()
+        self.assertIn('androidboot.q20.usb=acm', words)
+        self.assertFalse([word for word in words if word.startswith('androidboot.q20.acmadb')])
+        with open(os.path.join(boot, 'default.json'), encoding='utf-8') as source:
+            self.assertFalse([word for word in json.load(source)['cmdline'].split()
+                              if word.startswith(('androidboot.q20.usb', 'androidboot.q20.acmadb'))])
+
+    # ---- the helper
+
+    def phone(self, functions='acm', enable='1', adbd_starts=True):
+        root = scratch('usb-%s-%d' % (self.id().rsplit('.', 1)[-1], len(os.listdir(W['work']))))
+        tool(os.path.join(root, 'bin'), 'setprop', ACM_SETPROP.replace('ROOT', root))
+        tool(os.path.join(root, 'bin'), 'getprop', 'sed -n "s/^$1=//p" %s/props 2>/dev/null | tail -n 1\n' % root)
+        # sleep <poll|step>: recorded, then the test's events for that sleep (n counts the sleeps of its kind)
+        tool(os.path.join(root, 'bin'), 'sleep',
+             'echo "sleep $1" >> %(r)s/journal\nn=$(grep -c "^sleep $1" %(r)s/journal)\ng=%(r)s/gadget\n'
+             'prop() { echo "$1" >> %(r)s/props; }\n[ ! -e %(r)s/on_sleep ] || . %(r)s/on_sleep\n' % {'r': root})
+        for name, value in (('functions', functions), ('enable', enable), ('f_acm/acm_transports', 'tty'),
+                            ('f_ffs/aliases', '')):
+            if value is not None:
+                write(os.path.join(root, 'gadget', name), value + '\n')
+        if adbd_starts:
+            write(os.path.join(root, 'adbd_starts'), '')
+        with open(BOOT_SH, encoding='utf-8') as source:
+            self.assertEqual(source.read().count('gadget_put() { echo "$2" > "$Q20_GADGET/$1"; }'), 1)
+        local_copy(BOOT_SH, root, {
+            'gadget_put() { echo "$2" > "$Q20_GADGET/$1"; }': ACM_GADGET_PUT.replace('ROOT', root),
+            '/sys/class/android_usb/android0': root + '/gadget', '> /dev/kmsg': '>> ' + root + '/kmsg',
+            'sleep $ACM_POLL': root + '/bin/sleep poll', 'sleep $ACM_STEP': root + '/bin/sleep step'},
+            os.path.join(root, 'q20-boot.sh'))
+        return root
+
+    def text(self, root, name):
+        path = os.path.join(root, name)
+        if not os.path.exists(path):
+            return ''
+        with open(path, encoding='utf-8') as source:
+            return source.read()
+
+    def start(self, root, shell, action, props, on_sleep='', ends=0):
+        """One start of the helper. on_sleep is shell text the stand-in for sleep runs: $1 is poll or step, $n the
+        number of that sleep, $g the gadget folder, "prop name=value" sets a property. Returns (the journal without
+        the guard's own polls, the properties afterwards, the kernel log lines, the number of polls)."""
+        for name in ('journal', 'kmsg'):
+            if os.path.exists(os.path.join(root, name)):
+                os.remove(os.path.join(root, name))
+        write(os.path.join(root, 'props'), ''.join('%s=%s\n' % item for item in props.items()))
+        write(os.path.join(root, 'on_sleep'), on_sleep)
+        done = subprocess.run([shell, os.path.join(root, 'q20-boot.sh'), action], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, env=dict(os.environ, PATH=root + '/bin:' + os.environ['PATH']))
+        where = '%s: %s' % (shell, done.stdout.decode('utf-8', 'replace'))
+        self.assertEqual((done.returncode, done.stdout), (ends, b''), where)
+        journal = self.text(root, 'journal').splitlines()
+        after = dict(line.split('=', 1) for line in self.text(root, 'props').splitlines())
+        kmsg = self.text(root, 'kmsg').splitlines()
+        self.assertTrue(all(line.startswith('q20-%s: ' % action) for line in kmsg), kmsg)
+        return [line for line in journal if line != 'sleep poll'], after, kmsg, journal.count('sleep poll')
+
+    def gadget(self, root):
+        return self.text(root, 'gadget/functions').strip(), self.text(root, 'gadget/enable').strip()
+
+    def every_shell(self, **phone):
+        return [(shell, self.phone(**phone)) for shell in SHELLS]
+
+    def test_adb_joins_the_serial_port(self):
+        for shell, root in self.every_shell():
+            journal, props, kmsg, polls = self.start(root, shell, 'acm-adb', {})
+            # the mark for the guard first; root before adbd starts; adb in the list before adbd starts; the
+            # gadget enabled only with adbd ready
+            self.assertEqual(journal, ['set %s=switching' % self.STATE, 'set service.adb.root=1'] + self.BOTH
+                             + ['set ctl.start=adbd', 'put enable=1', 'set %s=acm,adb' % self.STATE])
+            self.assertEqual(self.gadget(root), ('acm,ffs', '1'))
+            self.assertEqual((props[self.STATE], props['service.adb.root']), ('acm,adb', '1'))
+            self.assertEqual(kmsg, ['q20-acm-adb: adbd ready after 0 s, gadget is acm,adb (0525:a4ab)'])
+
+    def test_adbd_that_takes_a_while(self):
+        for shell, root in self.every_shell(adbd_starts=False):
+            journal, props, kmsg, polls = self.start(
+                root, shell, 'acm-adb', {},
+                on_sleep='[ "$n" != 4 ] || { prop init.svc.adbd=running; prop sys.usb.ffs.ready=1; }\n')
+            self.assertEqual(journal[-7:], ['set ctl.start=adbd'] + ['sleep step'] * 4
+                             + ['put enable=1', 'set %s=acm,adb' % self.STATE])
+            self.assertEqual(self.gadget(root), ('acm,ffs', '1'))
+            self.assertIn('adbd ready after 4 s', kmsg[0])
+        # running without its descriptors written is not ready
+        shell, root = SHELLS[0], self.phone(adbd_starts=False)
+        journal, props, kmsg, polls = self.start(root, shell, 'acm-adb', {},
+                                                 on_sleep='[ "$n" != 1 ] || prop init.svc.adbd=running\n')
+        self.assertEqual(journal[-len(self.ACM_ON) - 16:], ['sleep step'] * 15 + ['set ctl.stop=adbd'] + self.ACM_ON)
+        self.assertEqual(self.gadget(root), ('acm', '1'))
+
+    def test_adbd_that_never_comes_falls_back_to_the_serial_port(self):
+        for shell, root in self.every_shell(adbd_starts=False):
+            journal, props, kmsg, polls = self.start(root, shell, 'acm-adb', {})
+            # fifteen seconds, then the serial port alone, enabled: the gadget is never left disabled
+            self.assertEqual(journal, ['set %s=switching' % self.STATE, 'set service.adb.root=1'] + self.BOTH
+                             + ['set ctl.start=adbd'] + ['sleep step'] * 15 + self.ACM_ON)
+            self.assertEqual(self.gadget(root), ('acm', '1'))
+            self.assertEqual(props[self.STATE], 'acm')
+            self.assertEqual(kmsg, ['q20-acm-adb: adbd not ready after 15 s, back to acm alone'])
+
+    # ---- the guard. "kill $PPID" in the events ends a guard that would otherwise watch for ever (status -15).
+
+    def watch(self, root, shell, props, events, polls):
+        return self.start(root, shell, 'acm-guard', props,
+                          on_sleep='[ "$1" = poll ] || return 0\n%s[ "$n" -le %d ] || kill $PPID\n' % (events, polls),
+                          ends=-15)
+
+    def test_guard_leaves_the_serial_port_alone(self):
+        for shell, root in self.every_shell():
+            for state in ({}, {self.STATE: 'acm'}):
+                journal, props, kmsg, polls = self.watch(root, shell, state, '', 3)
+                self.assertEqual((journal, kmsg, self.gadget(root)), ([], [], ('acm', '1')))
+        # a node that cannot be read is left alone
+        shell, root = SHELLS[0], self.phone(functions=None)
+        self.assertEqual(self.watch(root, shell, {}, '', 3)[:3], ([], {}, []))
+
+    def test_guard_restores_the_serial_port(self):
+        for shell, root in self.every_shell(enable='0'):
+            journal, props, kmsg, polls = self.watch(root, shell, {}, '', 3)
+            self.assertEqual(journal, self.ACM_ON)
+            self.assertEqual(kmsg, ["q20-acm-guard: gadget functions='acm' enable=0, meant 'acm', restoring acm (1/5)"])
+            self.assertEqual(self.gadget(root), ('acm', '1'))
+        # another function list; and adb in the list without the helper's mark (typed by hand): adbd is stopped
+        # before the list without adb is written
+        for functions, running in (('mtp', False), ('acm,ffs', True)):
+            shell, root = SHELLS[0], self.phone(functions=functions)
+            journal, props, kmsg, polls = self.watch(root, shell, self.RUNNING if running else {}, '', 3)
+            self.assertEqual(journal, (['set ctl.stop=adbd'] if running else []) + self.ACM_ON, functions)
+            self.assertEqual(self.gadget(root), ('acm', '1'))
+            self.assertEqual(props.get('init.svc.adbd'), 'stopped' if running else None)
+
+    def test_guard_accepts_the_serial_port_with_adb(self):
+        for shell, root in self.every_shell(functions='acm,ffs'):
+            journal, props, kmsg, polls = self.watch(root, shell, dict(self.RUNNING, **{self.STATE: 'acm,adb'}), '', 4)
+            self.assertEqual((journal, kmsg, self.gadget(root)), ([], [], ('acm,ffs', '1')))
+
+    def test_guard_restores_the_serial_port_with_adb(self):
+        for functions, enable in (('acm,ffs', '0'), ('acm', '1'), ('mtp,ffs', '1')):
+            for shell, root in self.every_shell(functions=functions, enable=enable):
+                journal, props, kmsg, polls = self.watch(root, shell, dict(self.RUNNING, **{self.STATE: 'acm,adb'}),
+                                                         '', 3)
+                # adbd keeps running: nothing is started or stopped
+                self.assertEqual(journal, self.BOTH_ON, (functions, enable))
+                self.assertEqual(kmsg, ["q20-acm-guard: gadget functions='%s' enable=%s, meant 'acm,adb', "
+                                        "restoring acm,adb (1/5)" % (functions, enable)])
+                self.assertEqual(self.gadget(root), ('acm,ffs', '1'))
+
+    def test_guard_without_adbd_goes_back_to_the_serial_port(self):
+        gone = {'init.svc.adbd': 'stopped', 'sys.usb.ffs.ready': '0', self.STATE: 'acm,adb'}
+        for shell, root in self.every_shell(functions='acm,ffs'):
+            # the configuration is whole and adbd is away: one poll of patience, then the serial port alone
+            journal, props, kmsg, polls = self.watch(root, shell, gone, '', 4)
+            self.assertEqual(journal, self.ACM_ON)
+            self.assertEqual(kmsg, ["q20-acm-guard: gadget functions='acm,ffs' enable=1, meant 'acm,adb', "
+                                    "restoring acm (1/5)"])
+            self.assertEqual((self.gadget(root), props[self.STATE]), (('acm', '1'), 'acm'))
+        # ... written at the second poll, not the first
+        shell, root = SHELLS[0], self.phone(functions='acm,ffs')
+        self.assertEqual(self.watch(root, shell, gone, '', 1)[0], [])
+        # adbd restarting ("adb unroot"): back at the second poll, nothing is written; and the patience is new
+        # for the next time
+        root = self.phone(functions='acm,ffs')
+        back = ('case "$n" in 2|5) prop init.svc.adbd=running; prop sys.usb.ffs.ready=1 ;;\n'
+                '4) prop init.svc.adbd=restarting; prop sys.usb.ffs.ready=0 ;; esac\n')
+        journal, props, kmsg, polls = self.watch(root, shell, gone, back, 6)
+        self.assertEqual((journal, kmsg, self.gadget(root)), ([], [], ('acm,ffs', '1')))
+        # running, but its descriptors are not written: not ready either
+        root = self.phone(functions='acm,ffs')
+        journal, props, kmsg, polls = self.watch(root, shell, dict(gone, **{'init.svc.adbd': 'running'}), '', 3)
+        self.assertEqual(journal, ['set ctl.stop=adbd'] + self.ACM_ON)
+        # the gadget disabled as well: no patience, the serial port at the first poll
+        root = self.phone(functions='acm,ffs', enable='0')
+        journal, props, kmsg, polls = self.watch(root, shell, gone, '', 1)
+        self.assertEqual(journal, self.ACM_ON)
+        self.assertEqual(self.gadget(root), ('acm', '1'))
+
+    def test_guard_waits_for_the_switch(self):
+        for shell, root in self.every_shell(functions='acm,ffs', enable='0'):
+            # the helper is at work (gadget disabled, adb in the list): three polls untouched, the fourth restores
+            journal, props, kmsg, polls = self.watch(root, shell, {self.STATE: 'switching'}, '', 3)
+            self.assertEqual((journal, kmsg, self.gadget(root)), ([], [], ('acm,ffs', '0')))
+            journal, props, kmsg, polls = self.watch(root, shell, {self.STATE: 'switching'}, '', 5)
+            self.assertEqual(journal, self.ACM_ON)
+            self.assertEqual(kmsg, ["q20-acm-guard: gadget functions='acm,ffs' enable=0, meant 'switching', "
+                                    "restoring acm (1/5)"])
+            self.assertEqual((self.gadget(root), props[self.STATE]), (('acm', '1'), 'acm'))
+        # the helper finishes in between
+        shell, root = SHELLS[0], self.phone(functions='acm,ffs', enable='0')
+        done = ('[ "$n" != 2 ] || { echo 1 > $g/enable; prop init.svc.adbd=running; prop sys.usb.ffs.ready=1; '
+                'prop %s=acm,adb; }\n' % self.STATE)
+        journal, props, kmsg, polls = self.watch(root, shell, {self.STATE: 'switching'}, done, 6)
+        self.assertEqual((journal, kmsg, self.gadget(root)), ([], [], ('acm,ffs', '1')))
+
+    def test_guard_gives_up_after_five_restores(self):
+        # something disables the gadget again and again
+        for state, running, wanted in (({}, False, self.ACM_ON), ({self.STATE: 'acm,adb'}, True, self.BOTH_ON)):
+            for shell, root in self.every_shell(functions='acm,ffs' if running else 'acm'):
+                props = dict(self.RUNNING if running else {}, **state)
+                journal, props, kmsg, polls = self.start(root, shell, 'acm-guard', props,
+                                                         on_sleep='[ "$1" != poll ] || echo 0 > $g/enable\n')
+                self.assertEqual(journal, wanted * 5)
+                self.assertEqual(polls, 5)
+                self.assertEqual(len(kmsg), 6, kmsg)
+                self.assertIn('(5/5)', kmsg[4])
+                self.assertEqual(kmsg[5], 'q20-acm-guard: gave up after 5 restores')
 
 
 def made_up(first, rest='11'):
