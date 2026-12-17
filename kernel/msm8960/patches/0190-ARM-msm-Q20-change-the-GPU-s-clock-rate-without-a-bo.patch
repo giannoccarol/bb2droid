@@ -1,0 +1,654 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: change the GPU's clock rate without a boot
+ (test aid)
+
+q20_gpu_mhz= chooses gfx3d_clk's rate at boot, and the phone holds one
+boot bundle: trying the six rates from 192 to 400 MHz took six boots.
+With CONFIG_Q20_GPU_RATE, "echo rate <MHz> > /proc/q20_gpu" takes the
+running clock to another row of the table.  Without the option nothing
+changes: the write is an unknown step, as before.
+
+The switch is set_rate_mnd_banked() of clock-local.c for a running
+clock.  The bank in use is not written.  The other bank's MN counter is
+put in reset, its source and N-M field (NS), its MD, its mode and counter
+enable (CC) are written and read back, the reset is released, and then
+the bank select bit (CC b11) is flipped; the mux behind it is glitch free
+and needs both sources running.  10 us later the halt bit and the select
+bit are read: when the clock halted or the bit did not take, the select
+goes back to the old bank, which is as it was, and the switch has failed.
+Otherwise the old bank's counter is switched off.  The writes run with
+interrupts off under a lock the core clock's enable callback now takes
+too (it rewrites CC when it finds the branch off).
+
+The gates are the boot's, looked at again each time: the VDD_DIG
+readings for the row's voltage (read again; no RPM request, no PMIC
+write), PLL2 for a PLL2 row (started on the first need by the start of
+patch 0145, never stopped), PLL8 voted and active for a PLL8 row, and the
+source of the bank in use running.  A switch is refused while a step
+chain or another switch runs, and before the core step has the clock up.
+
+kgsl.  The switch runs under the 3D device's mutex
+(kgsl_q20_core_rate() in kgsl_pwrctrl.c), which every power state change
+holds.  None of them gates this clock: the clk has no disable callback.
+The GPU is not idled first, as kgsl does not on the 8960 when it changes
+its own power level (idle_needed is the 7x30's).  The rate of kgsl's
+first power level follows (gpuclk, max_gpuclk,
+gpu_available_frequencies); nothing else in kgsl reads the rate: no power
+scale policy attaches with two levels, and busy time and the timeouts are
+in wall time.
+
+/proc/q20_gpu: "switch:" (bank in use, rate, counts of switches done,
+refused and failed, the last result), "bank0:" and "bank1:" (source, N-M
+field, MD, mode, counter, reset, and the rate they give), and "bus:".
+
+Bus.  kgsl has no msm_bus table on this board.  The multimedia fabric
+has the request of q20_mmfab= alone, and the phone's RPM answers 76800
+kHz with 222 MHz (status word 222000, measured 222.0 MHz).  The stock
+table would ask for 62.5 MHz at the 128 MHz level, 128 MHz at 200,
+166 MHz at 300 and 248 MHz at 400 (grp3d ib over the fabric gateway's
+16 bytes).  So the fabric is above the stock request for every rate up
+to 300 MHz, and it is lowered only by q20_standby=mmfab while the screen
+is blanked and the GPU sleeps.  The "bus:" line prints the stock request
+for the rate in use and the RPM's status word, read only; no request is
+added, and one above 177780 kHz is refused by board-q20-clkmeas.c.
+
+Compiled; not run on a phone.
+
+Taken from meowingwhitey/bb2droid, upstream patch 0146 of the branch
+next/1215 (commit 10aed4f).
+---
+ arch/arm/mach-msm/Kconfig                |  18 +
+ arch/arm/mach-msm/board-q20-gpu.c        | 416 ++++++++++++++++++++++-
+ arch/arm/mach-msm/include/mach/q20_gpu.h |  12 +
+ drivers/gpu/msm/kgsl_pwrctrl.c           |  36 ++
+ 4 files changed, 480 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index 839f90a5..47f48f37 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1367,6 +1367,24 @@ config Q20_GPU
+ 	  See arch/arm/mach-msm/board-q20-gpu.c.
+ 	  Hidden while the q20_defconfig initramfs is built in, like Q20_USB.
+ 
++config Q20_GPU_RATE
++	bool "Q20: change the GPU's core clock rate without a boot (test aid)"
++	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on Q20_GPU && MSM_KGSL
++	help
++	  "echo rate <MHz> > /proc/q20_gpu" (root) takes gfx3d_clk to another
++	  row of q20_gpu_mhz= (128, 192, 200, 228, 266, 320, 400) while the
++	  GPU runs: the bank of the clock's generator that is not in use is
++	  programmed and the glitch-free mux is switched to it, as
++	  set_rate_mnd_banked() of clock-local.c does, under kgsl's device
++	  mutex.  The gates are those of the boot: the VDD_DIG readings for
++	  the row (read again; nothing is asked of the RPM or written to the
++	  PMIC) and PLL2 for a PLL2 row (started on the first need, never
++	  stopped).  /proc/q20_gpu gains the lines "switch:", "bank0:",
++	  "bank1:" and "bus:".  Without this option the rate is the one the
++	  boot chose.  See arch/arm/mach-msm/board-q20-gpu.c.  Visible only
++	  with the test initramfs built in.
++
+ config Q20_CLK_MEASURE
+ 	bool "Q20: measure clocks with the SoC's frequency counter"
+ 	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+diff --git a/arch/arm/mach-msm/board-q20-gpu.c b/arch/arm/mach-msm/board-q20-gpu.c
+index eb8b858d..2a97829a 100644
+--- a/arch/arm/mach-msm/board-q20-gpu.c
++++ b/arch/arm/mach-msm/board-q20-gpu.c
+@@ -159,6 +159,61 @@
+  *   "clocks" above), and with a PLL2 rate PLL2 runs too.  A higher rate
+  *   therefore costs power all the time, not only while drawing.
+  *
++ * Rate switch without a boot (CONFIG_Q20_GPU_RATE, a test aid; without it
++ * the rate is the boot's):
++ *
++ *   echo rate <MHz> > /proc/q20_gpu     a row of the table above
++ *
++ *   The gates are the boot's, looked at again at every switch: the VDD_DIG
++ *   readings for the row's voltage (the RPM words and, with
++ *   q20_rail_pmic=on, the PMIC register are read again; nothing is asked
++ *   for), PLL2 for a PLL2 row (started as above on the first need, never
++ *   stopped), PLL8 voted and active for a PLL8 row.  The source of the bank
++ *   in use has to run as well: the glitch-free mux needs both.  A switch is
++ *   refused (-EBUSY) while a step chain or another switch runs, and when the
++ *   core step has not brought the clock up.
++ *
++ *   The switch is set_rate_mnd_banked() of clock-local.c for a running
++ *   clock.  The bank in use is not written: the other bank's MN counter is
++ *   put in reset (NS), its source and N-M field (NS), its MD, its mode and
++ *   counter enable (CC) are written and read back, the reset is released,
++ *   and only then is the bank select bit (CC b11) flipped.  The mux behind
++ *   that bit is glitch free: the output stays on the old bank until the new
++ *   one has clocked through (6 cycles of the slower bank; 10 us are waited,
++ *   set_rate_mnd_banked() waits 1).  Then the halt bit and the select bit
++ *   are read: if the clock halted or the bit did not take, the select goes
++ *   back to the old bank, whose fields and counter are still as they were,
++ *   and the switch has failed.  Otherwise the old bank's counter is switched
++ *   off, as the vendor code does.  The six writes and the wait run with
++ *   interrupts off under q20_gpu_cc_lock, which the core clock's enable
++ *   callback takes too (it rewrites CC when it finds the branch off).
++ *
++ *   kgsl.  The whole switch runs under kgsl's device mutex
++ *   (kgsl_q20_core_rate() of kgsl_pwrctrl.c), which every power state
++ *   change of kgsl holds, so no nap, sleep, slumber or restart of the GPU
++ *   overlaps it; a frame being drawn is not waited for (kgsl changes its
++ *   power level under the same mutex while the GPU draws).  None of those
++ *   transitions gates this clock: there is no disable callback.  kgsl's
++ *   first power level then takes the new rate (gpuclk, the pwrlevels it
++ *   prints, the rate it asks clk_set_rate() for), and clk_get_rate()
++ *   answers it.  Before kgsl-3d0 is registered the switch runs without.
++ *
++ *   /proc/q20_gpu has three more lines: "switch:" (the bank in use, the
++ *   rate, how many switches were done, refused and failed, the last one's
++ *   result), "bank0:" and "bank1:" (source, N-M field, MD, mode, counter,
++ *   reset and the rate those give), and "bus:" (below).
++ *
++ *   Bus.  kgsl has no msm_bus table here; the multimedia fabric has the one
++ *   request of q20_mmfab= (board-q20-clkmeas.c), and this phone's RPM
++ *   answers 76800 kHz with 222 MHz (its status word and the measurement
++ *   agree).  The stock table (grp3d_*_vectors of devices-8960.c, the
++ *   fabric's gateway 16 bytes wide) would ask for 62.5 MHz at the 128 MHz
++ *   level, 128 MHz at 200, 166 MHz at 300 and 248 MHz at 400.  The "bus:"
++ *   line prints the stock request for the rate in use next to the RPM's
++ *   status word (read only).  Nothing is asked of the RPM here: 222 MHz
++ *   covers every level but the last, and a request above 177780 kHz is one
++ *   board-q20-clkmeas.c refuses.
++ *
+  * Not touched: the RPM (three words of its message RAM are read for
+  * q20_gpu_mhz=192 and above; no request), TrustZone, the PMIC (for
+  * q20_gpu_mhz=192 and above with q20_rail_pmic=on seven registers are read
+@@ -179,6 +234,9 @@
+ #include <linux/spinlock.h>
+ #include <linux/workqueue.h>
+ #include <linux/jiffies.h>
++#include <linux/ktime.h>
++#include <linux/hrtimer.h>
++#include <linux/atomic.h>
+ #include <linux/string.h>
+ #include <linux/slab.h>
+ #include <linux/uaccess.h>
+@@ -191,6 +249,7 @@
+ 
+ #include <asm/mach-types.h>
+ #include <asm/bug.h>
++#include <asm/div64.h>
+ #include <asm/signal.h>
+ #include <asm/ptrace.h>
+ #include <mach/irqs.h>
+@@ -1380,6 +1439,14 @@ static int q20_gpu_step_smmu(void)
+ #ifdef CONFIG_MSM_KGSL
+ enum { Q20_CLK_CORE, Q20_CLK_IFACE, Q20_CLK_MEM };
+ 
++#ifdef CONFIG_Q20_GPU_RATE
++/* The rate switch and the enable callback both write GFX3D_CC. */
++static int q20_gpu_clk_core_enable_locked(struct clk *c);
++#define Q20_GPU_CORE_ENABLE	q20_gpu_clk_core_enable_locked
++#else
++#define Q20_GPU_CORE_ENABLE	q20_gpu_clk_core_enable
++#endif
++
+ /* For the clock callbacks (interrupts off): no record. */
+ static inline void mm_w_raw(u32 v, u32 o) { writel_relaxed(v, MM(o)); mb(); }
+ 
+@@ -1458,7 +1525,7 @@ static unsigned long q20_gpu_clk_get_rate(struct clk *c)
+ }
+ 
+ static struct clk_ops q20_gpu_core_clk_ops = {
+-	.enable = q20_gpu_clk_core_enable,
++	.enable = Q20_GPU_CORE_ENABLE,
+ 	.set_rate = q20_gpu_clk_set_rate,
+ 	.round_rate = q20_gpu_clk_round_rate,
+ 	.get_rate = q20_gpu_clk_get_rate, Q20_SB_GPU_CORE_OPS
+@@ -1694,6 +1761,335 @@ static int q20_gpu_step_register(void)
+ }
+ #endif
+ 
++/* ---- rate switch without a boot (test aid) ----------------------------------- */
++
++#ifdef CONFIG_Q20_GPU_RATE
++#define Q20_RPM_ST_MM_FABRIC	13	/* MSM_RPM_8960_STATUS_ID_MM_FABRIC_CLK, kHz */
++
++static DEFINE_SPINLOCK(q20_gpu_cc_lock);	/* GFX3D_CC, NS, MD0 and MD1 once kgsl has the clock */
++
++static struct q20_gpu_sw {
++	unsigned int done, same, refused, failed;
++	atomic_t busy;			/* refused because something else ran */
++	unsigned int last_mhz;
++	int last_rc;
++	u32 cc[2], ns[2];		/* the last switch: before, after */
++	s64 last_us;
++	struct q20_vdd_dig vdd;		/* the readings of the last switch that needed them */
++	char last[320];
++} q20_gpu_sw = { .last = "none yet" };
++
++static int q20_gpu_clk_core_enable_locked(struct clk *c)
++{
++	unsigned long flags;
++	int rc;
++
++	spin_lock_irqsave(&q20_gpu_cc_lock, flags);
++	rc = q20_gpu_clk_core_enable(c);
++	spin_unlock_irqrestore(&q20_gpu_cc_lock, flags);
++	return rc;
++}
++
++/*
++ * The RPM's words, read only: PM8921 S3 (what q20_gpu_rate_decide() reads)
++ * and the multimedia fabric's status.  One page mapped and unmapped.
++ */
++static noinline int q20_gpu_rpm_peek(u32 *s3_status, u32 *s3_req, u32 *s3_ack, u32 *mmfab_khz)
++{
++	void __iomem *p = ioremap(Q20_RPM_PHYS, PAGE_SIZE);
++
++	if (!p)
++		return -ENOMEM;
++	*s3_status = readl_relaxed(p + Q20_RPM_ST_S3_0 * 4);
++	*s3_req = readl_relaxed(p + Q20_RPM_REQ + Q20_RPM_ID_S3_0 * 4);
++	*s3_ack = readl_relaxed(p + Q20_RPM_ACK + Q20_RPM_ID_S3_0 * 4);
++	*mmfab_khz = readl_relaxed(p + Q20_RPM_ST_MM_FABRIC * 4);
++	iounmap(p);
++	return 0;
++}
++
++/* VDD_DIG now, the way q20_gpu_rate_decide() read it at boot.  Read only. */
++static noinline int q20_gpu_vdd_now(struct q20_vdd_dig *v)
++{
++	void __iomem *p;
++	u32 fab;
++	int rc;
++
++	memset(v, 0, sizeof(*v));
++	rc = q20_gpu_rpm_peek(&v->status, &v->req, &v->ack, &fab);
++	if (rc)
++		return rc;
++	if (q20_gpu_rail_pmic) {
++		v->pmic = true;
++		q20_rails_pmic_read(&v->pm);
++		if (!v->pm.rc) {
++			p = ioremap(Q20_SAW2_CPU0_PHYS, PAGE_SIZE);
++			if (p) {
++				v->saw_vctl = readl_relaxed(p + Q20_SAW2_VCTL);
++				iounmap(p);
++			}
++		}
++	}
++	return 0;
++}
++
++/* What one bank's fields give: MD = M << 4 | (~N & 0xF); counter off: the source. */
++static unsigned long q20_gpu_bank_hz(u32 cc, u32 ns, u32 md, int bank)
++{
++	u32 src = (ns >> NS_SRC_SHIFT(bank)) & 7, m = (md >> 4) & 0xF, n = ~md & 0xF;
++	u64 hz = src == MM_SRC_PXO ? 27000000 : src == MM_SRC_PLL2 ? 800000000 :
++		 src == MM_SRC_PLL8 ? 384000000 : 0;
++
++	if (!(cc & CC_MND_EN(bank)))
++		return hz;
++	if (!n)
++		return 0;
++	hz *= m;
++	do_div(hz, n);
++	return hz;
++}
++
++/* Is @bank programmed for row @r, counter on and out of reset? */
++static bool q20_gpu_bank_is(u32 cc, u32 ns, u32 md, int bank, const struct q20_gpu_rate *r)
++{
++	return ((ns >> NS_SRC_SHIFT(bank)) & 7) == r->src &&
++	       ((ns >> NS_N_SHIFT(bank)) & 0xF) == r->ns_n &&
++	       !(ns & NS_RST(bank)) && md == r->md && (cc & CC_MND_EN(bank)) &&
++	       ((cc & CC_MODE_MASK(bank)) >> CC_MODE_SHIFT(bank)) == CC_MODE_DUAL_EDGE;
++}
++
++/* Does the source of a bank run?  PLL2: output on and locked; PLL8: voted and active. */
++static bool q20_gpu_src_runs(u32 src)
++{
++	struct q20_gpu_dev *q = &q20gpu;
++
++	switch (src) {
++	case MM_SRC_PXO:
++		return true;
++	case MM_SRC_PLL2:
++		return q20_gpu_pll2_runs();
++	case MM_SRC_PLL8:
++		return (readl_relaxed(q->gcc + GCC_BB_PLL_ENA_SC0) & GCC_PLL8_VOTE) &&
++		       (readl_relaxed(q->gcc + GCC_BB_PLL8_STATUS) & GCC_PLL8_ACTIVE);
++	}
++	return false;
++}
++
++/*
++ * set_rate_mnd_banked() for a running clock, see "Rate switch without a
++ * boot" at the top.  Called with q20gpu.lock held, and under kgsl's device
++ * mutex when kgsl has the device.  0: the clock runs on the other bank at
++ * row @arg, and q20_gpu_hz and the clk say so.  -EIO: it runs on the old
++ * bank as before.
++ */
++static int q20_gpu_rate_flip(void *arg)
++{
++	const struct q20_gpu_rate *r = arg;
++	struct q20_gpu_sw *w = &q20_gpu_sw;
++	unsigned long flags;
++	u32 cc, ns, md_reg;
++	int cur, new, i, rc = 0;
++
++	spin_lock_irqsave(&q20_gpu_cc_lock, flags);
++	cc = mm_r(MM_GFX3D_CC);
++	ns = mm_r(MM_GFX3D_NS);
++	w->cc[0] = cc;
++	w->ns[0] = ns;
++	cur = !!(cc & CC_BANK_SEL);
++	new = !cur;
++	md_reg = new ? MM_GFX3D_MD1 : MM_GFX3D_MD0;
++	if ((cc & (CC_BRANCH | CC_ROOT)) != (CC_BRANCH | CC_ROOT) ||
++	    (mm_r(MM_VEC_A) & HALT_A_GFX3D)) {
++		rc = -ENODEV;	/* not running: a bank switch would not work */
++		goto out;
++	}
++
++	/* the bank that is not in use */
++	ns |= NS_RST(new);
++	mm_w_raw(ns, MM_GFX3D_NS);
++	ns &= ~NS_MASK(new);
++	ns |= (r->ns_n << NS_N_SHIFT(new)) | (r->src << NS_SRC_SHIFT(new));
++	mm_w_raw(ns, MM_GFX3D_NS);
++	mm_w_raw(r->md, md_reg);
++	cc &= ~CC_MODE_MASK(new);
++	cc |= (CC_MODE_DUAL_EDGE << CC_MODE_SHIFT(new)) | CC_MND_EN(new);
++	mm_w_raw(cc, MM_GFX3D_CC);
++	ns &= ~NS_RST(new);
++	mm_w_raw(ns, MM_GFX3D_NS);
++	if (mm_r(MM_GFX3D_NS) != ns || mm_r(md_reg) != r->md || mm_r(MM_GFX3D_CC) != cc) {
++		rc = -EBADE;	/* a field did not take: the select is not touched */
++		goto out;
++	}
++
++	/* the switch */
++	cc ^= CC_BANK_SEL;
++	mm_w_raw(cc, MM_GFX3D_CC);
++	udelay(10);
++	for (i = 0; i < 200 && (mm_r(MM_VEC_A) & HALT_A_GFX3D); i++)
++		udelay(1);
++	if ((mm_r(MM_VEC_A) & HALT_A_GFX3D) ||
++	    ((mm_r(MM_GFX3D_CC) ^ cc) & CC_BANK_SEL)) {
++		/* back to the old bank, which was not written */
++		cc ^= CC_BANK_SEL;
++		mm_w_raw(cc, MM_GFX3D_CC);
++		udelay(10);
++		rc = -EIO;
++		goto out;
++	}
++	cc &= ~CC_MND_EN(cur);
++	mm_w_raw(cc, MM_GFX3D_CC);
++	q20_gpu_rate_take(r);
++	q20_gfx3d_clk.rate = r->hz;
++out:
++	w->cc[1] = mm_r(MM_GFX3D_CC);
++	w->ns[1] = mm_r(MM_GFX3D_NS);
++	spin_unlock_irqrestore(&q20_gpu_cc_lock, flags);
++	return rc;
++}
++
++/* echo rate <MHz> > /proc/q20_gpu */
++static noinline int q20_gpu_rate_switch(unsigned int mhz)
++{
++	struct q20_gpu_dev *q = &q20gpu;
++	struct q20_gpu_sw *w = &q20_gpu_sw;
++	const struct q20_gpu_rate *r = q20_gpu_rate_find(mhz);
++	u32 cc, ns, cur_src;
++	ktime_t t0;
++	int bank, rc;
++
++	if (!r) {
++		pr_err("rate: %u MHz is not a row: 128, 192, 200, 228, 266, 320 or 400\n", mhz);
++		return -EINVAL;
++	}
++	if (!mutex_trylock(&q->lock)) {
++		atomic_inc(&w->busy);
++		pr_err("rate: %u MHz refused: a step chain or another switch runs\n", mhz);
++		return -EBUSY;
++	}
++	w->last_mhz = mhz;
++	w->last_us = 0;
++	cc = mm_r(MM_GFX3D_CC);
++	ns = mm_r(MM_GFX3D_NS);
++	bank = !!(cc & CC_BANK_SEL);
++	cur_src = (ns >> NS_SRC_SHIFT(bank)) & 7;
++	if (!q->core_ready || !q20_gpu_core_running()) {
++		rc = -ENODEV;
++		snprintf(w->last, sizeof(w->last),
++			 "refused: the core step has not brought gfx3d_clk up, or it does not run (GFX3D_CC 0x%08x)",
++			 cc);
++		goto refused;
++	}
++	if (q20_gpu_bank_is(cc, ns, mm_r(bank ? MM_GFX3D_MD1 : MM_GFX3D_MD0), bank, r)) {
++		w->same++;
++		rc = 0;
++		snprintf(w->last, sizeof(w->last), "ok: bank %d already runs %s", bank, r->what);
++		goto done;
++	}
++	if (r->need_uv) {
++		rc = q20_gpu_vdd_now(&w->vdd);
++		if (rc) {
++			snprintf(w->last, sizeof(w->last),
++				 "refused: cannot map the RPM's message RAM (%d)", rc);
++			goto refused;
++		}
++		q20_vdd_dig_judge_min(&w->vdd, r->need_uv);
++		if (w->vdd.verdict <= 0) {
++			rc = -EPERM;
++			snprintf(w->last, sizeof(w->last),
++				 "refused: VDD_DIG %s for the %u uV of %u MHz (%s)",
++				 w->vdd.verdict < 0 ? "is too low or the readings disagree" :
++				 "is not known", r->need_uv, r->mhz, w->vdd.why);
++			goto refused;
++		}
++	}
++	if (r->src == MM_SRC_PLL2) {
++		rc = q20_gpu_pll2_start();
++		if (rc) {
++			snprintf(w->last, sizeof(w->last), "refused: PLL2 %s (%d)",
++				 q20_gpu_pll2_why, rc);
++			goto refused;
++		}
++	}
++	if (!q20_gpu_src_runs(r->src) || !q20_gpu_src_runs(cur_src)) {
++		rc = -EIO;
++		snprintf(w->last, sizeof(w->last),
++			 "refused: a source does not run (the row's %s: %d, bank %d's %s: %d): the mux needs both",
++			 q20_gpu_src_name(r->src), q20_gpu_src_runs(r->src), bank,
++			 q20_gpu_src_name(cur_src), q20_gpu_src_runs(cur_src));
++		goto refused;
++	}
++
++	t0 = ktime_get();
++	rc = kgsl_q20_core_rate(q20_gpu_rate_flip, (void *)r, r->hz);
++	w->last_us = ktime_to_us(ktime_sub(ktime_get(), t0));
++	if (rc) {
++		w->failed++;
++		snprintf(w->last, sizeof(w->last),
++			 "FAILED (%d): %s; GFX3D_CC 0x%08x -> 0x%08x NS 0x%08x -> 0x%08x; bank %d is in use",
++			 rc, rc == -EBADE ? "a field of the other bank did not take, the select was not written" :
++			 rc == -EIO ? "the clock halted or the select did not take: back on the old bank" :
++			 "the clock was not running",
++			 w->cc[0], w->cc[1], w->ns[0], w->ns[1], !!(w->cc[1] & CC_BANK_SEL));
++		goto log;
++	}
++	w->done++;
++	snprintf(w->last, sizeof(w->last),
++		 "ok: bank %d -> %d, %s, in %lld us; GFX3D_CC 0x%08x -> 0x%08x NS 0x%08x -> 0x%08x",
++		 bank, !bank, r->what, (long long)w->last_us, w->cc[0], w->cc[1], w->ns[0], w->ns[1]);
++done:
++	w->last_rc = rc;
++	pr_info("rate: %u MHz: %s\n", mhz, w->last);
++	mutex_unlock(&q->lock);
++	return rc;
++refused:
++	w->refused++;
++log:
++	w->last_rc = rc;
++	pr_err("rate: %u MHz: %s\n", mhz, w->last);
++	mutex_unlock(&q->lock);
++	return rc;
++}
++
++/* The fabric clock the stock bus table asks for at @hz (devices-8960.c), kHz. */
++static u32 q20_gpu_stock_bus_khz(unsigned long hz)
++{
++	/* grp3d ib of the level at or above @hz, over the gateway's 16 bytes */
++	if (hz <= 128000000)
++		return 62500;	/* KGSL_CONVERT_TO_MBPS(1000) */
++	if (hz <= 200000000)
++		return 128000;	/* 2048 */
++	if (hz <= 300000000)
++		return 166000;	/* 2656 */
++	return 248000;		/* 3968 */
++}
++
++static void q20_gpu_rate_show(struct seq_file *m)
++{
++	struct q20_gpu_sw *w = &q20_gpu_sw;
++	u32 cc = mm_r(MM_GFX3D_CC), ns = mm_r(MM_GFX3D_NS);
++	u32 md[2] = { mm_r(MM_GFX3D_MD0), mm_r(MM_GFX3D_MD1) };
++	u32 s3[3], fab = 0, want = q20_gpu_stock_bus_khz(q20_gpu_hz);
++	int b, act = !!(cc & CC_BANK_SEL);
++
++	seq_printf(m, "switch: bank=%d hz=%lu done=%u same=%u refused=%u failed=%u busy=%d last_mhz=%u last_rc=%d last: %s\n",
++		   act, q20_gpu_bank_hz(cc, ns, md[act], act), w->done, w->same, w->refused,
++		   w->failed, atomic_read(&w->busy), w->last_mhz, w->last_rc, w->last);
++	for (b = 0; b < 2; b++)
++		seq_printf(m, "bank%d: %s source %s, N-M field 0x%x, MD%d 0x%x, mode %u, counter %s, reset %d: %lu Hz\n",
++			   b, b == act ? "in use," : "idle,",
++			   q20_gpu_src_name((ns >> NS_SRC_SHIFT(b)) & 7),
++			   (ns >> NS_N_SHIFT(b)) & 0xF, b, md[b],
++			   (cc & CC_MODE_MASK(b)) >> CC_MODE_SHIFT(b),
++			   (cc & CC_MND_EN(b)) ? "on" : "off", !!(ns & NS_RST(b)),
++			   q20_gpu_bank_hz(cc, ns, md[b], b));
++	if (q20_gpu_rpm_peek(&s3[0], &s3[1], &s3[2], &fab))
++		seq_printf(m, "bus: stock_khz=%u fabric_khz=unknown (cannot map the RPM's message RAM)\n", want);
++	else
++		seq_printf(m, "bus: stock_khz=%u fabric_khz=%u (%s): what the stock bus table asks of the multimedia fabric at this rate, and the RPM's status word; no request is made here (q20_mmfab=)\n",
++			   want, fab, fab >= want ? "enough" : "BELOW the stock request");
++}
++#endif
++
+ /* ---- chains ----------------------------------------------------------------- */
+ 
+ static const struct q20_gpu_step {
+@@ -1817,6 +2213,9 @@ static int q20_gpu_proc_show(struct seq_file *m, void *v)
+ 		   (mm_r(MM_PLL1_MODE) & 7) != 7 ? "off" :
+ 		   (mm_r(MM_PLL1_STATUS) & PLL2_LOCK) ? "running, locked" : "on, NOT LOCKED",
+ 		   q20_gpu_pll2_cam);
++#ifdef CONFIG_Q20_GPU_RATE
++	q20_gpu_rate_show(m);
++#endif
+ 	seq_printf(m, "state: %s, last step %s rc %d, aborts %d\n",
+ 		   q->running ? "running" : "idle",
+ 		   q->last_step[0] ? q->last_step : "none", q->last_rc, q20_gpu_aborted);
+@@ -1874,7 +2273,10 @@ static int q20_gpu_proc_open(struct inode *inode, struct file *file)
+ 	return single_open(file, q20_gpu_proc_show, NULL);
+ }
+ 
+-/* Root writes a chain: "probe", "kgsl", "id", "found+bus", ... */
++/*
++ * Root writes a chain: "probe", "kgsl", "id", "found+bus", ...; with
++ * CONFIG_Q20_GPU_RATE also "rate <MHz>".
++ */
+ static ssize_t q20_gpu_proc_write(struct file *file, const char __user *ubuf,
+ 				  size_t count, loff_t *ppos)
+ {
+@@ -1887,6 +2289,16 @@ static ssize_t q20_gpu_proc_write(struct file *file, const char __user *ubuf,
+ 	if (copy_from_user(buf, ubuf, n))
+ 		return -EFAULT;
+ 	buf[n] = 0;
++#ifdef CONFIG_Q20_GPU_RATE
++	if (!strncmp(buf, "rate ", 5)) {
++		unsigned int mhz;
++
++		if (kstrtouint(strim(buf + 5), 10, &mhz))
++			return -EINVAL;
++		rc = q20_gpu_rate_switch(mhz);
++		return rc ? rc : count;
++	}
++#endif
+ 	rc = q20_gpu_run(strim(buf));
+ 	return rc ? rc : count;
+ }
+diff --git a/arch/arm/mach-msm/include/mach/q20_gpu.h b/arch/arm/mach-msm/include/mach/q20_gpu.h
+index fc62738c..e638d549 100644
+--- a/arch/arm/mach-msm/include/mach/q20_gpu.h
++++ b/arch/arm/mach-msm/include/mach/q20_gpu.h
+@@ -53,4 +53,16 @@ int q20_gpu_pll2_camera(bool begin);
+ static inline int q20_gpu_pll2_camera(bool begin) { return 0; }
+ #endif
+ 
++/*
++ * CONFIG_Q20_GPU_RATE: board-q20-gpu.c changes the rate of the GPU's core
++ * clock itself ("echo rate <MHz> > /proc/q20_gpu"), which kgsl's power
++ * levels then have to follow.  kgsl_q20_core_rate() (kgsl_pwrctrl.c) calls
++ * @change(@arg) under the 3D device's mutex, so that no power state change
++ * of kgsl overlaps the switch, and when it returns 0 makes @hz the rate of
++ * every power level but the last (the rate kgsl sets when it sleeps).
++ * Without a registered kgsl-3d0 it only calls @change.  Returns what
++ * @change returned.  May sleep.
++ */
++int kgsl_q20_core_rate(int (*change)(void *arg), void *arg, unsigned long hz);
++
+ #endif
+diff --git a/drivers/gpu/msm/kgsl_pwrctrl.c b/drivers/gpu/msm/kgsl_pwrctrl.c
+index b17f255f..3ab92307 100644
+--- a/drivers/gpu/msm/kgsl_pwrctrl.c
++++ b/drivers/gpu/msm/kgsl_pwrctrl.c
+@@ -24,6 +24,9 @@
+ #include "kgsl_device.h"
+ #include "kgsl_trace.h"
+ #include "kgsl_sharedmem.h"
++#ifdef CONFIG_Q20_GPU_RATE
++#include <mach/q20_gpu.h>
++#endif
+ 
+ #define KGSL_PWRFLAGS_POWER_ON 0
+ #define KGSL_PWRFLAGS_CLK_ON   1
+@@ -177,6 +180,39 @@ void kgsl_pwrctrl_pwrlevel_change(struct kgsl_device *device,
+ 
+ EXPORT_SYMBOL(kgsl_pwrctrl_pwrlevel_change);
+ 
++#ifdef CONFIG_Q20_GPU_RATE
++/*
++ * Q20: the board file changes the rate of the core clock itself (the bank
++ * switch of board-q20-gpu.c; its clk has one rate and set_rate does
++ * nothing).  @change runs under the device mutex, which every power state
++ * change holds, so the switch cannot overlap a nap, sleep, slumber or
++ * restart.  The GPU is not idled first: that is what kgsl itself does on
++ * the 8960 when it changes its power level (idle_needed above is set for
++ * the 7x30 only).  When @change returns 0, @hz becomes the rate of every
++ * level but the last, the one kgsl sets when it sleeps: gpuclk, max_gpuclk
++ * and gpu_available_frequencies print it, and nothing else reads it (no
++ * power scale policy attaches with two levels; busy time and every timeout
++ * are in wall time).  Before kgsl-3d0 is registered only @change runs.
++ */
++int kgsl_q20_core_rate(int (*change)(void *arg), void *arg, unsigned long hz)
++{
++	struct kgsl_device *device = kgsl_get_device(KGSL_DEVICE_3D0);
++	struct kgsl_pwrctrl *pwr;
++	int i, rc;
++
++	if (!device)
++		return change(arg);
++	pwr = &device->pwrctrl;
++	mutex_lock(&device->mutex);
++	rc = change(arg);
++	if (!rc)
++		for (i = 0; i < pwr->num_pwrlevels - 1; i++)
++			pwr->pwrlevels[i].gpu_freq = hz;
++	mutex_unlock(&device->mutex);
++	return rc;
++}
++#endif
++
+ static int kgsl_pwrctrl_thermal_pwrlevel_store(struct device *dev,
+ 					 struct device_attribute *attr,
+ 					 const char *buf, size_t count)

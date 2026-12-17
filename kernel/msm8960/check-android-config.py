@@ -345,6 +345,9 @@ TEST_AIDS = [
     ('Q20_STANDBY', 'n', 'y', 'standby while blanked (q20_standby=, board-q20-standby.c, patches 0154, 0155, 0159, upstream 0108, 0109, 0115): '
                               'panel Display Off, MM fabric request 0 while the GPU sleeps and no camera is held; each part switchable. '
                               'Not run on this fork\'s phone'),
+    ('Q20_GPU_RATE', 'n', 'y', 'the GPU clock rate switch without a boot ("echo rate <MHz> > /proc/q20_gpu", board-q20-gpu.c, patches '
+                               '0190-0191): the bank of gfx3d_clk not in use is programmed and the glitch-free mux switched, under kgsl\'s '
+                               'device mutex, with the voltage and PLL2 gates of the boot. Not run on a phone yet'),
     ('BCMDHD_FW_PATH', '"/mnt/vendor/q20-firmware/bcmdhd_sta.bin"', '"/vendor/etc/wifi/bcmdhd_sta.bin"',
      'default Wi-Fi firmware path, the same as WIFI_DRIVER_FW_PATH_STA in the device tree: the tmpfs that '
      '"q20-boot.sh firmware-import" fills with the checked files from the card. The test configuration keeps the '

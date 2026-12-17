@@ -41,6 +41,7 @@ configuration adds what helps bring hardware up and must not be in a kernel for 
 | `CONFIG_Q20_SUSPEND_TEST` | off | the bounded test suspend (`q20_suspend=test`), see below |
 | `CONFIG_PM_DEBUG` | off | `/sys/power/pm_test`: a suspend that stops after one step (`freezer`, `devices`, `platform`, `processors`, `core`) and resumes 5 s later; `pr_debug` messages of the kernel's power management core |
 | `CONFIG_Q20_CAMERA_PROBE` | off | what BB10 left of the cameras and the flash (`q20_camera=state`), read only, see below |
+| `CONFIG_Q20_GPU_RATE` | off | `echo rate <MHz> > /proc/q20_gpu`: the GPU's clock rate changed without a boot, see "GPU clock rate without a boot" |
 | `CONFIG_Q20_IDLE` | off | WFI in the idle loop after a check of the SPMs (`q20_idle=`), see below. Not run on a phone yet |
 | `CONFIG_Q20_CAMERA_POWER` | off | camera power and sensor ID probe on GSBI4 (`q20_cam=`), see below. Run on a phone on 2026-12-09: rear OV8835, front A2030 |
 | `CONFIG_Q20_CAMERA_STACK` (with `CONFIG_MSM_CAMERA`, `CONFIG_OV8835`, `CONFIG_MSM_CAMERA_PHYS_ADDR`, `CONFIG_MSM_MULTIMEDIA_USE_ION`) | off | the rear camera's kernel stack (`q20_cam=stack`, `docs/hardware/camera.md` section 7b): the camera server and the OV8835 registered at boot, powered through the probe's tables (patches 0127-0130, run on a phone: the sensor registers); CSI PHY 0, CSID 0, ISPIF and VFE with clocks at the LOW corner and the VFE power domain of `board-q20-camclk.c`, a 64 MiB carve-out ION heap with id 25, the DRV201 lens, Motorola's daemon commands, the sensor clock at 24 MHz and `/proc/q20_camstack` (patches 0132-0139, not run on a phone yet) |
@@ -388,7 +389,7 @@ memory. It brings in the V4L2 core and videobuf2 and nothing else of `drivers/me
 | `on` | the probe above alone |
 | `stack` | the probe and the camera stack above; the capture driver stays off (one value of `q20_cam=` at a time) |
 | `v4l2` | the probe, and at boot two V4L2 capture nodes (cards `q20-rear`, `q20-front`) and `/proc/q20_cam_cap`, `/proc/q20_cam_frame` (root); nothing powered. Clocks from PLL8 only: CSI and CSIPHY timer 85.33 MHz, VFE 153.6 MHz (rear) / 76.8 MHz (front) |
-| `v4l2,pll2` | the same with BB10's clock rates (CSI 177.78 MHz, rear VFE 228.57 MHz; the development line's choice). PLL2 is started for a stream while a camera is held, only when found off and with the L/M/N/CONFIG found at boot (BB10's: 29/17/27), MODE alone written; stopped with the stream, on an error, at reboot and at a panic. It starts in the order the 8960 tree uses for it (`sr_pll_clk_enable()`, patch 0166): out of reset, 10 us, bypass off, 60 us; its output goes on only once its lock bit (STATUS b0 on the phone; b16 is accepted too) holds for 50 us, at most 5 ms later; otherwise it goes back off and the stream runs on PLL8. `echo var pll2legacy 1` gives the earlier order (bypass off first) for a comparison; the `PLL2 started` line names the order used, how often the lock bit came, and TEST_CTL (read only) |
+| `v4l2,pll2` | the same with BB10's clock rates (CSI 177.78 MHz, rear VFE 228.57 MHz; the development line's choice). PLL2 is started for a stream while a camera is held, only when found off and with the L/M/N/CONFIG found at boot (BB10's: 29/17/27), MODE alone written; stopped with the stream, on an error, at reboot and at a panic. It starts in the order the 8960 tree uses for it (`sr_pll_clk_enable()`, patch 0166): out of reset, 10 us, bypass off, 60 us; its output goes on only once its lock bit (STATUS b0 on the phone; b16 is accepted too) holds for 50 us, at most 5 ms later; otherwise it goes back off and the stream runs on PLL8. `echo var pll2legacy 1` gives the earlier order (bypass off first) for a comparison; the `PLL2 started` line names the order used, how often the lock bit came, and TEST_CTL (read only). With a GPU clock rate from PLL2 (`q20_gpu_mhz=200` and above, patch 0189) the GPU code has started PLL2 and keeps it running: a stream then checks that it runs locked with BB10's L/M/N, uses it, and neither starts nor stops it |
 
 Power comes from the probe's tables (patch 0121, `board-q20-campower.c`) through `q20_cam_hold()`; this file writes nothing in the
 TLMM, the RPM or the PMIC. Sensor writes go through `q20_cap_i2c_write()` alone, which accepts the
@@ -634,6 +635,203 @@ S8, L23 and L24 registers over SSBI. `cat /proc/q20_clk` shows the results after
 The measurement writes only the debug multiplexer and counter registers (CLK_TEST, PDM_CLK_NS,
 RINGOSC_NS, RINGOSC_TCXO_CTL, GCC_APCS_CLK_DIAG), each saved first and put back; no PLL, mux,
 SAW2, PMIC or RPM write.
+
+### GPU core clock (`q20_gpu_mhz=`; the PLL2 rates not run on a phone yet)
+
+The GPU's core clock has one fixed rate while the phone is on; kgsl has no power levels to move
+between. `board-q20-gpu.c` (both Android configurations) takes it from the command line:
+
+| `q20_gpu_mhz=` | Source | VDD_DIG the kernel wants to see | State |
+|---|---|---|---|
+| none or `128` | PLL8 x 1/3 | any | ran on a phone |
+| `192` | PLL8 x 1/2 | 1.05 V | ran on a phone; the boot configurations' value |
+| `200` | PLL2 x 1/4 | 1.05 V | compiled only. The rate BB10 left in the clock's registers |
+| `228` | PLL2 x 2/7 (228.571 MHz) | 1.05 V | compiled only |
+| `266` | PLL2 x 1/3 (266.667 MHz) | 1.05 V | compiled only. BB10's other rate |
+| `320` | PLL2 x 2/5 | 1.15 V | compiled only |
+| `400` | PLL2 x 1/2 | 1.15 V | compiled only. The top rate of the vendor kernel for this SoC |
+
+The PLL2 rows and their M/N values are those of `clk_tbl_gfx3d_8960` in `clock-8960.c`, and the
+voltages are that file's limits for the clock (128 MHz at the low corner of VDD_DIG, 300 MHz at
+1.05 V, 400 MHz at 1.15 V). `make-atags.py` refuses any other value; the kernel would ignore it
+and run 128 MHz.
+
+**Voltage.** The kernel asks nobody for the rail. It reads what BB10 left: the applications
+processor's last request for PM8921 S3 in the RPM's message RAM and its acknowledgement, and with
+`q20_rail_pmic=on` the regulator's register in the PMIC. On the phone these say 1.15 V. A rate is
+taken only when a reading shows the voltage of its row and none contradicts it; otherwise the
+highest lower row whose voltage is shown runs, and the log and `/proc/q20_gpu` say why. No RPM
+request is sent and no regulator is written, so a phone whose rail reads lower cannot have the
+higher rates; that would take a request to the RPM for S3, which this series does not make.
+
+**PLL2.** It is off after the handoff and keeps BB10's settings (L 29, M 17, N 27: 800 MHz). For
+a PLL2 rate the core step of the bring-up starts it once, writing its MODE register alone in the
+order the vendor code uses (out of reset, bypass off, wait for the lock, output on), and only
+when it is found off with those settings. This is the start the camera code has used on a phone.
+It then stays on: the GPU's clock is never gated. If PLL2 is in use, has other settings or does
+not lock, its MODE goes back as found and the GPU runs at 192 MHz from PLL8. The camera's `pll2`
+clock plan (test configuration) is the other user of PLL2: it uses a PLL2 the GPU code keeps
+running as it is, and neither starts nor stops it.
+
+**Power and heat.** The clock runs at the chosen rate also while the GPU has nothing to draw and
+while the screen is blanked, and PLL2 with it, so a higher rate costs power all the time. Nothing
+gates the clock: an earlier attempt to stop it while blanked hung the GPU (see "Standby while
+blanked"). `q20_thermal=on` restarts the phone on over-temperature as before.
+
+`/proc/q20_gpu` (root) shows the outcome, and the `gfx3d` line of `/proc/q20_clk` measures the
+clock:
+
+    rate: q20_gpu_mhz=400, gfx3d_clk is programmed for 400000000 Hz (PLL2 x 1/2 = 400 MHz; as asked); PLL2 started here and kept running; needs VDD_DIG 1150000 uV; VDD_DIG <the readings>; refused: nothing
+    pll2: started here (...): locked and held 50 us after <n> us; kept running; MODE 0x7 L 29 M 17 N 27 CONFIG <value> STATUS <value> (running, locked); camera streams on it: 0
+
+A refused rate reads `(<the row that runs>; the rate asked for REFUSED)` with the reason after
+`refused:`. A first try on a phone goes up one row at a time (200, 266, 320, 400) and looks for
+drawing errors, a GPU that stops (`kgsl` lines in the log) and the temperature; a phone that
+hangs restarts into BB10 through its watchdogs, and the boot bundle with the earlier value starts
+Android again.
+
+### GPU clock rate without a boot (test configuration, not run on a phone yet)
+
+`CONFIG_Q20_GPU_RATE` (patches 0190-0191; a test aid, absent from the release configuration,
+where the rate stays the boot's) lets root try the rows of the table above in one boot:
+
+    echo rate 266 > /proc/q20_gpu
+
+The same rows and the same two gates as at boot apply: the voltage readings are taken again and
+must show the row's voltage, and PLL2 is started at the first PLL2 rate, as described above, and
+never stopped. A refused write returns an error and changes nothing; `/proc/q20_gpu` says why.
+
+**The sequence** is the vendor kernel's for this clock (`set_rate_mnd_banked()`,
+`arch/arm/mach-msm/clock-local.c` lines 113-188; gfx3d is a banked clock, `bmnd_info_gfx3d` in
+`clock-8960.c`). The clock has two sets of divider fields and a glitch-free multiplexer between
+them. Only the set that is not in use is written: its counter is held in reset, its source, N and
+M/D fields and mode are written, the counter is enabled and released, the three registers are
+read back, and then the one bank-select bit of `GFX3D_CC` is flipped. The vendor code's comment
+at lines 179-183 says the multiplexer needs six cycles of the slower bank's clock to change over
+without a glitch (it waits 1 us; this code 10 us). The running bank is never written. Afterwards
+the clock's halt bit is read: if the clock stopped, or the select bit did not take, the select is
+flipped back to the bank that ran before and the write fails with `-EIO`. Then the old bank's
+counter is switched off, as the vendor code does.
+
+**Locking.** A second write while one is in flight is refused (`-EBUSY`), as is a write while
+the bring-up runs. The change itself runs inside kgsl (`kgsl_q20_core_rate()` in
+`kgsl_pwrctrl.c`) under the GPU device's mutex, which every kgsl power transition holds, and
+under a spinlock shared with the clock's enable callback, the only other writer of `GFX3D_CC`.
+Under the same mutex kgsl's record of the rate (`pwrlevels[0].gpu_freq`, what `gpuclk` and
+`max_gpuclk` in sysfs print) is set to the new rate. kgsl's time-outs are wall-clock constants
+and do not depend on the rate. The GPU is not idled first: the vendor's 8960 board data does not
+ask for that (`idle_needed` is not set), which is what the glitch-free multiplexer is for. kgsl
+never gates this clock on this board: the clock's operations have no `disable`.
+
+**What can go wrong.** The multiplexer waits for an edge of both clocks, so a bank whose source
+is not running would hang it: both sources are checked before and the halt bit after. A rate
+above what the core voltage carries gives drawing errors or a GPU that stops; the gate reads the
+rail again but nothing raises it. A PLL2 that does not lock at its first start leaves the rate as
+it was. Heat rises with the rate. None of this has run on a phone.
+
+`/proc/q20_gpu` gains:
+
+    switch: bank=1 hz=266666666 done=1 same=0 refused=0 failed=0 busy=0 last_mhz=266 last_rc=0 last: <what the last write did>
+    bank0: idle, source PLL8, ...
+    bank1: in use, source PLL2, ...
+    bus: stock_khz=166000 fabric_khz=222000 (enough): ...
+
+**The GPU's memory bus.** The vendor board data votes for the multimedia fabric with each GPU
+rate (`grp3d_*_vectors` in `devices-8960.c`: 1000, 2048, 2656 and 3968 MB/s for 128, 200, 300
+and 400 MHz); over the fabric's 16-byte gateway that is a fabric clock request of 62.5, 128, 166
+and 248 MHz. This kernel has no bus driver; every request for the fabric's clock goes through
+`board-q20-clkmeas.c` (the boot's `q20_mmfab=76800`, the standby's rest and wake, the camera). On
+the phone the RPM answers the 76.8 MHz request with 222 MHz, measured and in its status word. So
+the fabric already runs above the stock request of every rate up to 266 MHz, and below it only
+for 320 and 400 MHz, which fall under the stock 400 MHz level (248 MHz). The standby lowers the fabric only while the screen is blanked and the GPU
+sleeps, and restores it before the GPU's clock is prepared again, so it does not drop while the
+GPU draws. The rate switch therefore sends no request: one above 177.78 MHz is refused by that
+file's limit, and which steps the RPM has above 222 MHz is not known. The `bus:` line shows the
+stock request for the running rate next to the RPM's status word, so that a sweep shows whether
+the two top rates are short of bus. `tools/perf`'s `gpu-rates` measurement runs the sweep.
+
+**GPU clock rate kept across boots** (`dev` flavour of the Android image, not run on a phone
+yet). The boot bundle fixes the rate of the boot (`q20_gpu_mhz=`), and one bundle is on the phone
+at a time. To try a higher rate over several boots without another bundle, the `dev` image has a
+property:
+
+    setprop persist.vendor.q20.gpu_mhz 266      # root; "" takes the request back
+
+`q20-boot.sh gpu-rate` (service `q20-gpu-rate` of `init.classic.rc`) runs once
+`sys.boot_completed` is 1 and when the property changes after that, and writes `rate <MHz>` to
+`/proc/q20_gpu`. A rate that hangs the phone would otherwise be written again at every boot, so:
+
+1. Before the write the helper sets `persist.vendor.q20.gpu_mhz_trying` to the rate and reads it
+   back. init keeps both properties in `/data/property`.
+2. It writes the rate; the `switch:` line must then show the clock at that rate. If not, the
+   request and the mark are cleared.
+3. For 120 seconds it looks every ten seconds. At the end the clock must still run at the rate,
+   and kgsl must have taken no snapshot of a hung GPU (`snapshot/timestamp` of the kgsl device
+   unchanged). A snapshot ends the try at once: the rate from before is written back and the
+   request cleared.
+4. Only then the mark is cleared. The request stays, and the next boot goes through the same
+   steps.
+
+A helper that finds the mark when it starts concludes that the try before did not reach step 4:
+it clears the request and the mark, writes nothing and logs one line. The phone then stays at the
+boot's rate until the property is set again. A restart or power-off on purpose within the 120
+seconds has the same effect. Every outcome is one `q20-gpu-rate:` line in the kernel log. With a
+kernel that has no rate switch (the release configuration) the helper logs that and sets and
+writes nothing; the `standard` image does not start it at all.
+
+What the guard does not see: a rate that draws wrongly without a hang, and heat. Look at the
+screen and at `/proc/q20_batt` before leaving a rate set; `tools/perf`'s `gpu-rates` measures
+both and sets the property itself with `PERF_GPU_KEEP=<MHz>`. `/data` in RAM
+(`androidboot.q20.data=ram`) keeps no property across a boot, so there the request lasts one
+boot and the guard has nothing to protect.
+
+**Looked at in kgsl and not changed** (candidates, each with the measurement that decides it):
+the idle timer of 80 ms after which kgsl puts the GPU to sleep (first-frame latency against idle
+current); the empty page-table command kgsl sends before every submission on this GPU
+(`kgsl_setstate` with no flags: frame time and `gpubusy` with and without, then a soak); memory
+pages allocated, zeroed and flushed per allocation without a pool (an allocation trace during
+app start); the bus fraction `io_fraction` (unused without a bus driver).
+
+### GPU busy at the handoff (both Android configurations, not run on a phone yet)
+
+BB10 normally stops the GPU's clock before the handoff. Once a phone was handed over with the
+GPU drawing: `GFX3D_CC 0x80ff08a5` (branch on) in the `found:` line, `FSR 0x4000000a` in context
+0 of the GPU's SMMU (a fault with the access stalled: QNX's driver, like `msm_iommu.c`, makes a
+faulting access wait until `RESUME` is written) and `RBBM_STATUS 0x80050110` instead of the idle
+`0x110`, through the core reset. kgsl waited 20 s for an idle GPU at the first open of
+`/dev/kgsl-3d0`, went into its hang handling and locked up in the snapshot; the panic took the
+phone back to BB10. Patches 0192, 0193 and 0188 (upstream's 0148 to 0150):
+
+- **The smmu step** (0192) ends what BB10 left. For a context whose `FSR` is not 0 it writes
+  `FSR` back to itself and 1 to `RESUME` (terminate, no retry; the two writes of
+  `msm_iommu_fault_handler()`), before it switches translation off. After such a fault, or when
+  `RBBM_STATUS` is not `0x110`, it pulses the core reset once more and reads `RBBM_STATUS` for up
+  to 50 ms. A GPU that is still busy fails the step: the chain stops, `kgsl-3d0` is not
+  registered, and the boot goes on without a GPU (Android then gets no picture, since
+  surfaceflinger cannot start; the serial console and `/proc/q20_gpu` work). A handoff with an idle GPU and no fault gets one more read.
+- **kgsl's first start** (0193) reads `RBBM_STATUS` for up to 200 ms and fails the open with
+  `-EBUSY` when the GPU is not idle, instead of the 20 s wait and the hang handling. Later starts
+  are unchanged.
+- **The snapshot** (0188) took the process list's head for a process when no process matched,
+  and its memory for a lock: the lock-up. It now writes an empty section.
+
+Lines to look for (`q20: gpu:` in the kernel log):
+
+| Line | Meaning |
+|---|---|
+| `smmu: the GPU is idle (RBBM_STATUS 0x00000110), no context had a fault` | the usual handoff; nothing new was written |
+| `smmu: gfx3d ctx 0 has a fault BB10 left: FSR 0x… (an access is STALLED) FAR … FSYNR0 … FSYNR1 … ACTLR …: cleared and terminated 1 time(s), FSR now 0x00000000` | the fault was found and ended |
+| `smmu: the GPU BB10 left busy is idle: RBBM_STATUS 0x… -> 0x00000110 … after a second core reset, …` | recovered; kgsl is registered |
+| `smmu: the GPU BB10 left busy does not get idle: RBBM_STATUS … FSR found … now … SCTLR … GFX3D_CC …: kgsl-3d0 is not registered` | not recovered; the chain stops with `-EBUSY` |
+| `kgsl kgsl-3d0: \|adreno_start\| q20: the GPU is busy before its first start (RBBM_STATUS 0x…, idle is 0x110): the open fails` | the second line (0193) |
+
+`/proc/q20_gpu` has the same in its `smmu:` line (`fsr_found`, `fsr_now`, `faults_cleared`,
+`rbbm_status`, `reset_again`) and the writes in its write list.
+
+**Not known**: whether the terminated access and the second reset bring the GPU back to `0x110`.
+The state came up once in 17 recorded kernel logs and nothing here makes it at will. If the
+"does not get idle" line appears, its register values say what to try next (a soft reset through
+`RBBM_SOFT_RESET`, the reset of the GPU's bus port).
 
 A defconfig of the base tree (for example `blue_mint_defconfig`) builds the
 unpatched base commit, which is useful for checking the toolchain.

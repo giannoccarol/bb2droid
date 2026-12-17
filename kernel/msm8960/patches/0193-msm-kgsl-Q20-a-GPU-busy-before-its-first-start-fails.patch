@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 00:00:00 +0000
+Subject: [PATCH] msm: kgsl: Q20: a GPU busy before its first start fails the
+ open
+
+adreno_start() calls kgsl_mh_start(), which waits for an idle GPU with
+adreno_idle(): RBBM_STATUS 0x110 for an Adreno 2xx, up to 20 s in a busy
+loop under the device mutex, and after that the hang dump, the snapshot
+and fault tolerance.  At the first start after the handoff none of that
+can help: the ring buffer was never started, no process is known, and
+what keeps the GPU busy is what BB10 left (on the phone, once: an access
+stalled in the GPU's SMMU, RBBM_STATUS 0x80050110).  That first open
+ended in a soft lockup inside the snapshot and a panic.
+
+Behind CONFIG_Q20_GPU, before the first successful start of an Adreno 2xx
+(reset_counter 0, not during fault tolerance): RBBM_STATUS is read for up
+to 100 to 200 ms; when it does not reach 0x110, adreno_start() fails with
+-EBUSY and one line with the value, the GPU is powered down as for any
+other failed start, and the open fails.  The next open looks again.
+Later starts (after slumber, in fault tolerance) are unchanged, and so is
+a first start of an idle GPU apart from one register read.
+
+board-q20-gpu.c now ends the stalled access and does not register
+kgsl-3d0 while the GPU stays busy, so this is the second line: it is met
+with board_q20_gpu.smmu_must=0, with steps run by hand, or when the GPU
+gets busy between the chain and the open.
+
+Compiled; not run on a phone.
+
+Taken from meowingwhitey/bb2droid, upstream patch 0149 of the branch
+next/1215 (commit 0b19c30). Upstream's 0150, the snapshot's process
+search, is this series' 0188.
+---
+ drivers/gpu/msm/adreno.c | 34 ++++++++++++++++++++++++++++++++++
+ 1 file changed, 34 insertions(+)
+
+diff --git a/drivers/gpu/msm/adreno.c b/drivers/gpu/msm/adreno.c
+index fe152b54..4581c2ff 100644
+--- a/drivers/gpu/msm/adreno.c
++++ b/drivers/gpu/msm/adreno.c
+@@ -1668,6 +1668,40 @@ static int adreno_start(struct kgsl_device *device)
+ 	/* Power up the device */
+ 	kgsl_pwrctrl_enable(device);
+ 
++#ifdef CONFIG_Q20_GPU
++	/*
++	 * Q20: the first start after the handoff.  kgsl_mh_start() below
++	 * waits for an idle GPU in adreno_idle(): 20 s, and then the hang
++	 * dump, the snapshot and fault tolerance, for a GPU whose ring buffer
++	 * was never started.  BB10 can hand the GPU over busy (an access
++	 * stalled in its SMMU; board-q20-gpu.c ends that and does not
++	 * register this device while the GPU stays busy).  Should it be busy
++	 * here all the same, this open fails, and the next one looks again.
++	 * Later starts are the driver's own business and are left alone.
++	 */
++	if (adreno_is_a2xx(adreno_dev) && !device->reset_counter &&
++	    KGSL_STATE_DUMP_AND_FT != device->state) {
++		unsigned int rbbm_status = 0;
++		int i;
++
++		for (i = 0; i < 100; i++) {
++			adreno_regread(device,
++				adreno_dev->gpudev->reg_rbbm_status,
++				&rbbm_status);
++			if (rbbm_status == 0x110)
++				break;
++			usleep_range(1000, 2000);
++		}
++		if (rbbm_status != 0x110) {
++			KGSL_DRV_ERR(device,
++				"q20: the GPU is busy before its first start (RBBM_STATUS 0x%08x, idle is 0x110): the open fails\n",
++				rbbm_status);
++			status = -EBUSY;
++			goto error_clk_off;
++		}
++	}
++#endif
++
+ 	/* Set up a2xx special case */
+ 	if (adreno_is_a2xx(adreno_dev)) {
+ 		/*
