@@ -512,8 +512,9 @@ card's firmware area.
 ### Step 7: Rehearse, then arm
 
 *Run on a device: a rehearsal, and a real start (which needs the chooser armed) that ended in
-Android's setup wizard; also the chooser's start when BB10 starts, and its choice dialog. Not
-yet run on a device: starting any of this from the app's button.*
+Android's setup wizard; a real start from the app's Start Android button, on an armed phone (upstream's, 2026-12-17);
+the chooser's start when BB10 starts, without a dialog (the default) and with its choice
+dialog. Not yet run on a device: a rehearsal started from the app's button.*
 
 A new installation is in rehearsal mode (`armed=0`). Open **Boot Chooser** on the BB10 home
 screen and start Android: the boot chooser goes through every step except the handoff itself
@@ -528,8 +529,9 @@ The next start from the app is real.
 
 **After a restart, BB10 simply boots.** There is no dialog and no countdown, and nothing starts
 Android by itself: you start it from the app (or, with a computer, `installer/bb2droid go`, or
-`sh /var/addons/bb2droid/data/boot-chooser.sh go` in a root shell). *This default has passed the
-host tests; it has not been run on a device yet.*
+`sh /var/addons/bb2droid/data/boot-chooser.sh go` in a root shell). *Seen on upstream's phone
+(2026-12-17, card installation): BB10 booted without the dialog, and Start Android in the app
+then started Android. Not yet run on this fork's phone.*
 Fork: an installation made with `--without-app` turns the dialog on instead (above).
 
 If you want to be offered Android after every BB10 boot, turn on "Chooser at boot" in the app's
@@ -551,9 +553,13 @@ The installer starts the service the app talks to at the end of the installation
 its last lines. If it says the service did not start, restart the phone: the service starts at
 every start of BB10.
 
-What to expect of a start: after it begins, the chooser waits for the stock software to service
-the TrustZone watchdog the next time, and until then the screen does not change. That wait was
-up to about 8 minutes. It is not a hang.
+What to expect of a start: it is not instant. For about the first 25 seconds after the boot
+chooser has started at a BB10 boot (the setting `settle_s`), its boot flow still runs, and a
+start asked in that time is refused as already running; ask again a little later. After a start
+begins, the chooser waits for the stock software to service the TrustZone watchdog the next
+time, and until then the screen does not change. That wait was up to about 8 minutes (one
+watchdog period of 480 seconds); a start from the app waited about 5 minutes once. It is not a
+hang.
 
 ## Options and special cases
 
@@ -721,10 +727,13 @@ the installer:
 
 - After BB10 has booted and you have unlocked the phone, the root boot chain starts the boot
   chooser. This takes about three minutes from power-on, longer if the phone stays locked.
+- For about 25 seconds after it has started (`settle_s`), the boot chooser answers a start
+  request with "already running".
 - Starting Android takes a further wait: the boot chooser waits for the stock software to
   service the TrustZone watchdog, which happens every eight minutes, so that Linux has a full
   period to take over. Until then the screen does not change (seen with an installation made
-  by the installer: up to about 8 minutes). The app shows the steps and the time left.
+  by the installer: up to about 8 minutes; about 5 minutes once after Start Android in the
+  app). The app shows the steps and the time left.
 - The first Android boot formats the user data when its partition is blank (after a first
   installation, `--wipe-android-data` or `--wipe-data`) and ends in the setup wizard. It took
   about three minutes: apps are optimised. Later boots took about one minute to the launcher.

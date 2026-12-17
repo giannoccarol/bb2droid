@@ -62,8 +62,9 @@ The *boot chooser* (`bb10/boot-chooser`) is a shell script installed as an add-o
    partition.
 
 With the default settings that is all it does at boot: BB10 keeps running, no dialog is shown and
-nothing starts Android. (This default has passed the host test; it has not been run on a phone
-yet.)
+nothing starts Android. (Seen on upstream's phone on 2026-12-17, and covered by the host test.) This boot flow begins
+with a pause of about 25 seconds (`settle_s`); a start asked before the flow has ended is
+refused as already running.
 
 Android is started from the *boot chooser app* (`bb10/boot-chooser-app`), an unprivileged
 full-screen BB10 app, or with `boot-chooser.sh go` from a root shell. A resident instance of the
