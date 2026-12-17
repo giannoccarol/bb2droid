@@ -11,8 +11,40 @@ are in UTC.
 
 ## [Unreleased]
 
+Upstream's work of 2026-12-13 to 12-17 (meowingwhitey/bb2droid, its `main` up to 17f6313 and its branch `next/1215`
+up to 3b9ea84, by meowingwhitey) was taken into `main` on 2026-12-17 and adapted where the fork differs. None of it
+has run on this fork's phone yet.
+
+### Added
+
+- Kernel, from upstream's 0145-0149 (here 0189-0193). Both Android configurations: `q20_gpu_mhz=` also takes 200, 228,
+  266, 320 and 400, the GPU's clock from PLL2, each only when BB10's voltage reading allows it (compiled only, no boot
+  configuration asks for them); and a GPU that BB10 hands over still busy, the state the 0.2.2 candidate once met at
+  its first start: the access BB10 left stalled in the GPU's SMMU is ended and the core reset once more, and kgsl's
+  first open fails at once instead of waiting 20 s and going into its hang handling. Test configuration: `echo rate
+  <MHz> > /proc/q20_gpu` changes the rate without a boot. Upstream's 0150, the snapshot fix, is the fork's 0188.
+- `tools/perf/phone/gpu-rates.sh`: a sweep of the GPU clock rates in one boot, with the test kernel.
+- `installer/bb2droid go` (upstream 18bbe14, d79a666, b0094bb, 880664d, da87feb): one command from a prepared phone in
+  BB10 to Android booting. It installs or updates, rehearses a start, arms the boot chooser and starts Android, and the
+  macOS launcher of a release zip runs it. Here it takes the fork's options too: with `--storage emmc` its summary
+  names what the internal-storage step writes and keeps, and it refuses to put Android on the card of a phone
+  installed on the internal storage. It also uses the fork's root helper, so it works over Development Mode. Run
+  against the fake phone only ([docs/install.md](docs/install.md#quick-start-one-command)).
+- The Android 12L tree the fork keeps: upstream's performance work (system apps and `system_server` compiled in full,
+  no mini debug info, no ScreenDecorations windows, an opaque shade and an opaque launcher under All apps,
+  whole-window redraw on the GPU path, one picture per task snapshot), the "Q20 Tuner" app with the GPU and CPU clocks
+  kept across boots, adb beside the USB serial shell and a cgroup hierarchy that lets init stop services (`dev`), and
+  Android's answer to the boot chooser's card marker. The Android 11 images do not have these yet.
+
 ### Changed
 
+- Boot chooser (upstream 3b9ea84): a new installation boots BB10 without the chooser dialog (`boot_dialog=0` is now
+  the default); Android is started from the Boot Chooser app or with `boot-chooser.sh go`. The dialog with its
+  countdown and automatic start is `boot_dialog=1`, the app's "Chooser at boot" switch. A phone already installed keeps
+  its settings file, and with it the dialog. `default=` takes only `android` or `bbos`: any other value means BB10 and
+  no automatic start (upstream ae42f32).
+- Fork, installer: `--without-app` now turns the chooser dialog at boot on (`boot_dialog=1`). Without the app there is no
+  other way to start Android except a root shell.
 - Fork: with LineageOS's "Pure black" (the black theme of dark mode, `berry_black_theme`) the shade turns black too:
   SystemUI turns the new overlay `Q20BlackShade` (`devices/classic/android-11/device/blackshade/`) on and off with
   LineageOS's own black theme overlay (`frameworks_base-q20-black-shade.patch`), and it gives the Quick Settings panel,

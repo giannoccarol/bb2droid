@@ -15,8 +15,9 @@ and the known defects. The short form is the table in the [README](../README.md)
 - **not working**: no support written, or written and not functional.
 - **untested**: code exists, but its behaviour has not been observed.
 
-Two rows fall outside these four. "not used" (the internal eMMC) marks something left out by
-design. A row with an empty state cell states a fact and is not a feature.
+Three rows fall outside these four. "not used" (the internal eMMC, the corner dot of the
+privacy indicators) marks something left out by design. A row with an empty state cell states
+a fact and is not a feature.
 
 **Observed**
 
@@ -64,9 +65,10 @@ data) has been tried.
 | Setup wizard | working | device | |
 | Boot picture and boot animation | working | device | |
 | Start from the phone with the boot chooser app | working | device, host test | The chooser's logic runs against a fake phone tree in the host tests |
-| Chooser dialog at boot, with countdown | partly | device (dialog), host test | Automatic start has not been verified end to end. Android does not write the success marker, so after two launches the chooser stops starting Android by itself and only asks |
+| BB10 boots without a chooser (the default) | untested | host test | With the default `boot_dialog=0` the boot flow judges the previous attempt and ends: no dialog, nothing starts Android. Not yet run on a phone with this default |
+| Chooser dialog at boot, with countdown (option `boot_dialog=1`) | partly | device (dialog), host test | Off by default. Automatic start has not been verified end to end. Without a success marker from Android the chooser stops starting Android by itself after two launches and only asks |
 | Autostart hook's boot-loop failsafe | untested | host test | After three starts in a row that did not stay up ten minutes the hook stops starting the boot chain; Volume Down held at boot skips one start. The counting, the limit, the skip key and the root side's confirmation are tested on the computer; none of it has run on a phone. The installer places the hook only on request |
-| Marker files between Android and the boot chooser | not working | host test (BB10 side) | The BB10 side is implemented. Nothing in the Android image writes or reads the markers |
+| Marker files between Android and the boot chooser | untested | host test (both sides) | Fork, internal storage: the Android 11 images write the started-fine and next-boot markers of `marker.img` ([emmc-install.md](emmc-install.md)); they do not write the card markers. Upstream's 12L tree, on the card: Android answers the attempt marker with the keyed success marker once it has booted (`q20-boot.sh boot-ok`), if it holds the phone's marker key in `/data/vendor/q20-marker/marker.key`. Nothing places the key there yet, so on an installed phone no marker is written. Android does not write the marker that requests the next system. Not run on a phone |
 | Return to BB10 by restarting Android | working | device | A restart is a watchdog reset |
 | Power-off from Android | untested | not verified | |
 | Handoff with the screen off | not working | device | The framebuffer registers but the panel stays dark. The boot chooser wakes the screen before the launch |
@@ -82,8 +84,10 @@ data) has been tried.
 | Panel (720×720, DSI command mode) | working | device | Taken over as BB10 left it; no panel reset |
 | Page flipping at 60 Hz | working | device | |
 | Backlight | working | device | Through the lights HAL |
-| GPU rendering (Adreno 225) | working | device | With the proprietary user-space driver, which is not in this repository, and microcode built into the kernel (observed with the test kernel, the driver inside a `dev` image). Fork: a `standard` image carries no driver file; the installer fetches the driver and Android unpacks it from the firmware area at boot, falling back to software rendering without it. That path is checked on the computer only, not on a phone. The kernels no longer build in `a225p5_pm4.fw`, which the Classic's chip id does not select; such a kernel has not run on a phone yet. Per-process GPU page tables are on. GPU clock 192 MHz |
+| GPU rendering (Adreno 225) | working | device | With the proprietary user-space driver, which is not in this repository, and microcode built into the kernel (observed with the test kernel, the driver inside a `dev` image). Fork: a `standard` image carries no driver file; the installer fetches the driver and Android unpacks it from the firmware area at boot, falling back to software rendering without it. That path is checked on the computer only, not on a phone. The kernels no longer build in `a225p5_pm4.fw`, which the Classic's chip id does not select; such a kernel has not run on a phone yet. Per-process GPU page tables are on. GPU clock 192 MHz. Higher rates from a second clock source, up to 400 MHz, can be chosen with a boot switch (`q20_gpu_mhz=`, upstream's kernel work); they are compiled only and have not run on a phone. The test kernel can also change the rate without a boot (`echo rate <MHz> > /proc/q20_gpu`, for measuring; compiled only) |
 | Software rendering | working | device | The fallback without the driver. Slow |
+| Frame rate of the system UI | partly | device | The GPU composes every layer and is limited by fill rate. Measured on the image before the changes named here: pulling the notification shade 46 ms a frame (median; 97 % of the frames late), opening the app drawer 23 ms, launcher pages and scrolling in Settings 16 to 17 ms. Upstream's 12L tree now removes layers and passes (no `ScreenDecorOverlay` windows, a notification shade that is opaque while it is pulled, an opaque launcher under All apps, a wallpaper that is never scaled, whole-window redraw on the GPU path); those changes have not run on a phone, and the fork's Android 11 images do not have them yet |
+| Corner dot while the microphone or the camera is in use | not used | | 12L tree only (Android 11 has no such dot). Switched off by a SystemUI overlay (`config_enablePrivacyDot`): its two full-screen windows cost GPU time in every frame. The privacy chip in the status bar and in the quick settings remains |
 | Display and GPU IOMMU | not working | device | Switched off; the GPU uses its own MMU |
 | Display interrupt masks | partly | not verified | Written without a lock on SMP. Found by review; no failure observed |
 
@@ -109,7 +113,7 @@ data) has been tried.
 | Bluetooth (BCM4334, UART) | partly | device | In the default image (`Q20_WITH_BLUETOOTH` on), radio off after a fresh installation. Patch file from the card's firmware area; without a valid one libbt runs the chip on its ROM firmware (quality unknown). Seen working once with the patch (on, used, off), with an earlier build that had the patch file in the vendor image; pairing, data and LE not recorded. The default-on image and the patch from the firmware area have not run on a phone ([#60](https://github.com/meowingwhitey/bb2droid/issues/60)) |
 | Bluetooth audio | untested | not verified | The A2DP software path is configured. There is no other audio |
 | USB serial shell | working | device | Development boot configuration and `dev` images only; a `standard` image never starts it (not verified on a phone). Root, no authentication |
-| adb, MTP | untested | not verified | The init rules exist. Never used with the USB serial switch off |
+| adb, MTP | untested | not verified | The init rules exist. Never used with the USB serial switch off. adb beside the serial shell (upstream's 12L tree only, `dev` images with `androidboot.q20.usb=acm`; the Android 11 tree does not have it): the switch of the gadget to serial port + adb was typed into a phone's serial shell on 2026-12-17, after boot had completed, and `adb devices`, `adb shell` and `adb push` then worked from macOS with the serial port still answering. The init rule and the helper that do the same at boot (`q20-acm-adb`), adbd as root and the watcher's handling of it have not run on a phone |
 | USB host | not working | not verified | |
 | Mobile network: calls, SMS, data | untested | host test | Upstream's modem driver (test kernel 0160-0168, 0173-0178, `q20_modem=data`) and QMI RIL (`libril-q20`, `dev` images with `Q20_WITH_TELEPHONY=true`) came in on 2026-12-11: on upstream's phone data, SMS and calls with audio worked that day, on this fork's phone nothing of it has run. The release kernel and the `standard` flavour have none of it ([telephony.md](hardware/telephony.md)). Before: BB10 starts the modem and it keeps running after the handoff, but Linux did not talk to it. Emergency calls are not possible. The test phone has no SIM card, so none of this has been tried. `tools/modem-probe` is a read-only check of the modem's shared-memory state before and after the handoff. On BB10 a modem without a SIM showed no change in any watched value over 36 minutes, so the probe can detect crash or stop markers after the handoff but cannot prove the modem alive |
 | GPS | not working | | Depends on the modem |
@@ -161,6 +165,7 @@ data) has been tried.
 |---|---|---|---|
 | SELinux | not working | device | Permissive. A device policy with domains for the project's helpers is written and builds, but has not run on a phone ([security.md](security.md), "Moving to enforcing"). The build ignores neverallow checks |
 | Verified boot | not working | | None. The boot state is reported as `orange` |
+| Stopping and restarting services (`stop`, `restart`, `ctl.stop`, shutdown's kill of services, the kill of an app's process group) | untested | device (at run time only), host test | Upstream's 12L tree only; the Android 11 tree does not have the mount. Did nothing on every 12L image built before this change: Android 12L finds the processes through cgroup v2, which the 3.4 kernel lacks. `init.classic.rc` now mounts a cgroup v1 hierarchy in its place at `early-init`. The same mount typed into a root shell after boot made `stop` and `start` of a service started after it work (2026-12-17, permissive). The mount from init, a boot with it, apps' groups, enforcing mode and shutdown have not run on a phone |
 | Build type | | | `userdebug`. `dev` images are signed with the public AOSP test keys; `standard` images with the builder's own keys, which the build requires. No `standard` image has been built yet |
 | Google apps (MindTheGapps) | untested | device (earlier builds) | Sign-in, Play Store and app installs worked, and the account survived restarts. Off by default; you supply the package |
 | Third-party messaging apps | untested | device (start only) | Apps install and start. Message delivery and push notifications were not confirmed |
@@ -182,8 +187,9 @@ data) has been tried.
 
 ## Known defects, in one list
 
-1. The Android side of the card markers is missing, so automatic start disables itself after two
-   launches ([#3](https://github.com/meowingwhitey/bb2droid/issues/3); unattended start:
+1. Android writes the success marker only when it has been given the phone's marker key by hand,
+   and that has not run on a phone, so automatic start (an option, with the chooser dialog at
+   boot) disables itself after two launches ([#3](https://github.com/meowingwhitey/bb2droid/issues/3); unattended start:
    [#4](https://github.com/meowingwhitey/bb2droid/issues/4)).
 2. A handoff with the screen off leaves the panel dark
    ([#7](https://github.com/meowingwhitey/bb2droid/issues/7)).

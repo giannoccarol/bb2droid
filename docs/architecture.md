@@ -24,9 +24,9 @@ entirely from a microSD card. The internal eMMC is never registered under Linux.
 ```mermaid
 flowchart TD
     A["Power on: stock boot chain, BB10 boots from eMMC"] --> B["Autostart hook starts the root boot chain"]
-    B --> C["Boot chooser: stay on BB10 or start Android?"]
-    C -- "BB10" --> D["BB10 keeps running"]
-    C -- "Android" --> E["Checks: tool and bundle hashes, card, battery, lock state"]
+    B --> C["Boot chooser: BB10 keeps running until Android is started from the app"]
+    C -- "nothing asked" --> D["BB10 keeps running"]
+    C -- "Start Android in the app" --> E["Checks: tool and bundle hashes, card, battery, lock state"]
     E --> F["Reserve preserved memory, export TrustZone watchdog state, dry run"]
     F --> G["Pause PMIC watchdog, start a card read, run the loader"]
     G --> H["Loader: park CPU1, mask interrupts, MMU and caches off on CPU0"]
@@ -59,25 +59,33 @@ The *boot chooser* (`bb10/boot-chooser`) is a shell script installed as an add-o
 1. refuses to do anything unless its folders are owned by root with mode `0700`, or if its off
    file exists;
 2. judges the previous attempt from its own record and from marker files on the card's first
-   partition;
-3. waits while the phone is locked, and never proceeds automatically if the lock state is unknown;
-4. checks the SHA-256 of every tool and of the *boot bundle* against the list the installer
-   wrote, checks that the card carries the expected disk signature, and checks the battery level;
-5. shows a system dialog: stay on BB10, or start Android, with an optional countdown and a key
-   that keeps BB10.
+   partition.
 
-A resident instance of the same script serves the *boot chooser app* (`bb10/boot-chooser-app`),
-an unprivileged full-screen BB10 app. The app talks to the chooser through two PPS objects, shows
-progress, and can request a start, a rehearsal, a cancel or a settings change. Every request is
-checked against allow-lists by the chooser.
+With the default settings that is all it does at boot: BB10 keeps running, no dialog is shown and
+nothing starts Android. (This default has passed the host test; it has not been run on a phone
+yet.)
+
+Android is started from the *boot chooser app* (`bb10/boot-chooser-app`), an unprivileged
+full-screen BB10 app, or with `boot-chooser.sh go` from a root shell. A resident instance of the
+script serves the app. The app talks to the chooser through two PPS objects, shows progress, and
+can request a start, a rehearsal, a cancel or a settings change. Every request is checked against
+allow-lists by the chooser. Before a start the chooser checks that the phone is unlocked, the
+battery level, the SHA-256 of every tool and of the *boot bundle* against the list the installer
+wrote, and that the card carries the expected disk signature.
+
+A chooser at every BB10 boot is an option (`boot_dialog=1`, set in the app's settings or with
+`boot-chooser.sh set boot_dialog 1`). The boot flow then goes on after step 2: it waits while the
+phone is locked (and never proceeds automatically if the lock state is unknown), runs the same
+checks, and shows a system dialog: stay on BB10, or start Android, with an optional countdown
+and a key that keeps BB10. After repeated attempts without a success marker, automatic start
+stops and that dialog only asks.
 
 Until the setting `armed=1` is made, every run is a rehearsal: all steps up to the launch, then
-everything is undone and BB10 stays up. After repeated attempts without a success marker,
-automatic start stops and the chooser only asks.
+everything is undone and BB10 stays up.
 
 ### 3. Preparing the handoff
 
-When Android is chosen, the chooser:
+When Android is started, the chooser:
 
 1. runs the loader's self-tests (once per loader build): each exercises one part of the masked
    sequence, such as an MMU off/on cycle, and returns to QNX;
@@ -226,7 +234,7 @@ MBR partition table with a fixed disk signature that the boot chooser checks.
 
 | Partition | Size | Contents |
 |---|---|---|
-| 1 | 256 MiB, FAT32 | The partition BB10 sees. It must exist: BB10 reading the card is what keeps the card powered at the moment of the handoff. Also carries the chooser's marker files |
+| 1 | 256 MiB, FAT32 | The partition BB10 sees. It must exist: BB10 reading the card is what keeps the card powered at the moment of the handoff. Also carries the chooser's marker files; Android mounts it only while it writes the success marker |
 | 2 | 3 GiB, ext4 | `system` |
 | 3 | 256 MiB, ext4 | `vendor` |
 | 4 | the rest, ext4 | `/data`, formatted by Android on first boot, 16 KiB short of the partition's end. Not encrypted unless the user starts it ([data-encryption.md](data-encryption.md), untested) |
@@ -242,10 +250,15 @@ MBR partition table with a fixed disk signature that the boot chooser checks.
 - **By hand.** Holding the power key for about 15 seconds forces a reset.
 
 On the next BB10 boot the chooser runs again. The marker files on the card's first partition
-connect the two systems: the chooser writes a nonce before each launch; Android is meant to
-answer with a keyed token after a successful boot, and can request the system for the next boot.
-The Android side of this is not implemented yet, so the chooser currently counts every launch as
-unconfirmed.
+connect the two systems: the chooser writes a nonce before each launch, and in upstream's 12L tree
+Android answers with a keyed token once it has booted (`q20-boot.sh boot-ok`: the first partition is mounted for that
+moment only, and one file is written). Android can do so only when it holds the phone's marker
+key, which nothing places there yet; without the key the chooser counts the launch as
+unconfirmed. A marker with which Android requests the system for the next boot is defined on the
+BB10 side and not written by Android. The Android side has not run on a phone.
+The fork's Android 11 images do not write the card markers; installed on the internal storage
+they write the started-fine and next-boot markers of `marker.img` instead
+([emmc-install.md](emmc-install.md)).
 
 ## Glossary
 
