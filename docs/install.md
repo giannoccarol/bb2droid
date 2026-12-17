@@ -30,8 +30,9 @@ takes you from a rooted BlackBerry Classic to a running Android, and back.
 ## What you will end up with
 
 - A BlackBerry Classic that still boots BlackBerry 10 from its internal storage, unchanged.
-- An app on the BB10 home screen, **Boot Chooser**, and a small root service behind it. From the
-  app, or from a dialog shown after BB10 has booted, you start Android.
+- An app on the BB10 home screen, **Boot Chooser**, and a small root service behind it. BB10
+  boots as it always did; you start Android from the app. A dialog that offers Android after
+  every BB10 boot is an option, off by default.
 - Android 12L (LineageOS 19.1) on a microSD card. Restarting Android brings BB10 back.
 
 Android on this phone is not complete. There is no sound, no telephony, no camera and no GPS, and
@@ -523,7 +524,28 @@ root shell on the phone:
 sh /var/addons/bb2droid/data/boot-chooser.sh set armed 1
 ```
 
-The next start from the app is real. Leave automatic start off (the default).
+The next start from the app is real.
+
+**After a restart, BB10 simply boots.** There is no dialog and no countdown, and nothing starts
+Android by itself: you start it from the app (or, with a computer, `installer/bb2droid go`, or
+`sh /var/addons/bb2droid/data/boot-chooser.sh go` in a root shell). *This default has passed the
+host tests; it has not been run on a device yet.*
+Fork: an installation made with `--without-app` turns the dialog on instead (above).
+
+If you want to be offered Android after every BB10 boot, turn on "Chooser at boot" in the app's
+settings, or from a root shell:
+
+```sh
+sh /var/addons/bb2droid/data/boot-chooser.sh set boot_dialog 1    # 0 turns it off again
+```
+
+BB10 then shows a dialog after each boot, "Stay on BB10" or "Start Android"; holding Volume Down
+while it comes up keeps BB10. With the dialog on, leave automatic start (the countdown that ends
+in Android) off, which is its default.
+
+**A phone installed with an earlier version** has `boot_dialog=1` in its settings file, because
+the dialog was the default then, and an update leaves that file as it is. It keeps showing the
+dialog until you run `set boot_dialog 0` as above or turn "Chooser at boot" off in the app.
 
 The installer starts the service the app talks to at the end of the installation and says so in
 its last lines. If it says the service did not start, restart the phone: the service starts at
@@ -722,7 +744,10 @@ If Android hangs: hold the power key for about 15 seconds. The phone resets and 
 - From a root shell on the phone:
   `sh /var/addons/bb2droid/data/boot-chooser.sh disable`. This turns the boot chooser off until
   `enable` is given.
-- During the chooser's countdown, holding Volume Down keeps BB10.
+- With the default settings there is nothing to do: BB10 boots and stays until you start
+  Android from the app.
+- With the chooser dialog at boot turned on (`boot_dialog=1`): holding Volume Down while the
+  dialog is up keeps BB10, and so does its "Stay on BB10" button.
 - With the autostart hook: holding Volume Down for about half a minute from when the lock screen
   or home screen appears keeps the boot chooser from starting at all, this once. *Not yet run on
   a device.*
@@ -754,10 +779,15 @@ stock firmware, which bb2droid does not do.
 - **The installer fails in a step.** Run it again; it continues. `--show-phone-output` shows what
   the phone said.
 - **The phone hangs or shows nothing.** Hold the power key for about 15 seconds.
-- **The phone tries to start Android at every boot and fails.** After two attempts without a
-  success marker the boot chooser stops starting Android by itself and only asks. Holding Volume
-  Down during the countdown keeps BB10. From a root shell, `boot-chooser.sh disable` turns it
-  off.
+- **The phone tries to start Android at every boot and fails.** That can only happen with the
+  chooser dialog at boot and automatic start both turned on (`boot_dialog=1`, `auto=1`); neither
+  is the default. After two attempts without a success marker the boot chooser stops starting
+  Android by itself and only asks. Holding Volume Down during the countdown keeps BB10. From a
+  root shell, `boot-chooser.sh set boot_dialog 0` ends it, and `boot-chooser.sh disable` turns
+  the boot chooser off altogether.
+- **BB10 still shows the "Start Android?" dialog after every boot.** The phone was installed
+  when that was the default. `sh /var/addons/bb2droid/data/boot-chooser.sh set boot_dialog 0`
+  in a root shell, or "Chooser at boot" off in the app's settings.
 - **BB10 does not stay up after each start, or is unusable (with the autostart hook).** Restart
   the phone (hold the power key for about 15 seconds) before it has been up ten minutes. After the
   third such start in a row the hook stops starting the boot chain, and BB10 comes up as on a
