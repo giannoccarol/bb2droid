@@ -9,7 +9,7 @@ The BB10-side service that hands the phone over from BB10 to Android. By default
 countdown, and nothing starts Android at boot. Android is started from the [boot chooser app](../boot-chooser-app/)
 (Start Android) or with `boot-chooser.sh go` from a root shell. A chooser at every BB10 boot (a BB10 system dialog
 with a default and a countdown) is an option, `boot_dialog=1`; see "The chooser dialog at boot" below. That BB10 boots
-quietly by default has passed the host test and has not been run on a phone yet.
+quietly by default has been seen on a phone (2026-12-17) and is covered by the host test.
 
 When Android is started, the service runs the handoff procedure on the phone itself: it verifies the tools and the boot bundle, runs the loader's self-tests,
 reserves the preserved memory, waits for the TrustZone watchdog to be petted, exports the watchdog state, does a dry
