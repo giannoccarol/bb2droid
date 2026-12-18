@@ -11,9 +11,18 @@ are in UTC.
 
 ## [Unreleased]
 
+## [0.3.0-testkeys] - 2026-12-18
+
+Upstream's GPU work and boot chooser changes, upstream's settings for a GPU limited by fill rate where Android 11 reads
+them, and the black theme in the shade. Like 0.2.2, the `standard` flavour for the internal storage, signed with the
+public AOSP test keys; the kernel, the BB10-side tools and the system and vendor images are new. It ran on one phone,
+installed over 0.2.2 with the user data kept: the rehearsal passed, the armed start reached the launcher about two
+minutes after `go`, the GPU started cleanly ([README.md](README.md), Status).
+
 Upstream's work of 2026-12-13 to 12-17 (meowingwhitey/bb2droid, its `main` up to 17f6313 and its branch `next/1215`
-up to 0217f42, by meowingwhitey) was taken into `main` on 2026-12-17 and adapted where the fork differs. None of it
-has run on this fork's phone yet.
+up to 0217f42, by meowingwhitey) was taken into `main` on 2026-12-17 and adapted where the fork differs. Of it, this
+release runs the kernel's GPU patches, the boot chooser and the Android 11 settings; `installer/bb2droid go`, the
+higher GPU clock rates and the 12L tree's own changes did not run on this fork's phone.
 
 ### Added
 
@@ -41,8 +50,9 @@ has run on this fork's phone yet.
   no mini debug info; ueventd relabels `/sys` in its handler processes; the wallpaper never scaled; one picture per
   task snapshot; whole-window redraw on the GPU path; and an opaque scrim behind the shade for the whole pull, with the
   shade window marked opaque so that nothing under it is composed (`frameworks_base-q20-opaque-shade-11.patch`, written
-  for Android 11, which has no such mark; what is behind the shade turns black at once instead of darkening). Not yet
-  measured on the phone.
+  for Android 11, which has no such mark; what is behind the shade turns black at once instead of darkening). On the
+  phone (one boot, 2026-12-18): ten pulls of the shade 506 frames, 21.5 % late, median 7 ms, 95th percentile 27 ms; no
+  measurement of the image before on the same day.
 - The Android 12L tree the fork keeps, from upstream 0217f42: a random seed kept across boots (`q20-entropy`, after a
   boot that waited 47.9 s in `vdc keymaster earlyBootEnded` for the kernel's random pool; it weakens the phone
   against someone who can read the card, `docs/security.md`), and two dex2oat threads after boot. The Android 11
@@ -728,7 +738,8 @@ included. It ran on one phone ([README.md](README.md), Status).
   configuration fragment recorded a wrong tree state.
 - `bb10/loader/make-boot-bundle.sh` printed the command line cut short.
 
-[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.2.2-testkeys...main
+[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.3.0-testkeys...main
+[0.3.0-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.0-testkeys
 [0.2.2-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.2.2-testkeys
 [0.2.1-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.2.1-testkeys
 [0.2.0-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.2.0-testkeys
