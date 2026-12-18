@@ -17,8 +17,10 @@ As in test_installer.py, the tests wait for nothing and measure nothing. The one
 a test waits for the next thing the installer says before it gives up.
 """
 import contextlib
+import json
 import os
 import queue
+import re
 import shutil
 import signal
 import subprocess
@@ -33,7 +35,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, INSTALLER)
 import make_fixture_release  # noqa: E402
 import test_installer as base  # noqa: E402
-from lib import card as cardlib, cli, guiplan, guirun, install  # noqa: E402
+from lib import card as cardlib, cli, guikeys, guiplan, guirun, install  # noqa: E402
 
 W = base.W
 ENGINE = [sys.executable, os.path.join(HERE, 'driver.py')]      # the installer with the fake phone's profile
@@ -60,6 +62,21 @@ def setUpModule():
     os.makedirs(os.path.dirname(W['gui-zip']))
     subprocess.run([sys.executable, '-B', os.path.join(ROOT, 'tools', 'release', 'package.py'), '--release',
                     W['only-standard'], '--zip', W['gui-zip']], check=True, stdout=subprocess.DEVNULL)
+    # Folders that hold several releases. pair: one built with Google apps and one built without. several: those
+    # two, one with both flavours that says nothing, a zip, and three things that are no release.
+    W['pair'] = os.path.join(W['work'], 'gui-pair')
+    W['several'] = os.path.join(W['work'], 'gui-several')
+    for folder, inside in ((W['pair'], {'with-gapps': 'with-google', 'without-gapps': 'only-standard'}),
+                           (W['several'], {'with-gapps': 'with-google', 'without-gapps': 'only-standard',
+                                           'both-flavours': 'release', 'zipped.zip': 'gui-zip'})):
+        os.makedirs(folder)
+        for name, release in inside.items():
+            os.symlink(W[release], os.path.join(folder, name))
+    os.makedirs(os.path.join(W['several'], 'notes'))
+    os.makedirs(os.path.join(W['several'], 'broken'))
+    for name, text in (('broken/release.json', '{'), ('readme.txt', 'no release\n'), ('.hidden.zip', 'no zip\n')):
+        with open(os.path.join(W['several'], name), 'w') as target:
+            target.write(text)
     W['gui-file'] = os.path.join(W['work'], 'gui-stand-in')
     with open(W['gui-file'], 'w') as target:
         target.write('stand-in: never opened\n')
@@ -205,6 +222,79 @@ class Plan(unittest.TestCase):
         with open(os.path.join(ROOT, 'devices', 'classic', 'android', 'flavours.json')) as flavours:
             self.assertIn('"why": "%s"' % guiplan.GOOGLE_WORD, flavours.read())
 
+    def test_a_folder_of_releases_is_a_choice_between_them(self):
+        found = guiplan.inspect(W['pair'])
+        self.assertEqual((found.kind, found.flavours, found.release, found.google, found.problem, found.left_out),
+                         ('several', ['standard'], None, None, None, []))
+        self.assertEqual(found.text(), 'A folder with 2 releases: choose one under "Google apps".')
+        self.assertEqual([guiplan.offer_label(offer) for offer in found.offers],
+                         ['with-gapps: with Google apps (release 0.1.0-test, standard)',
+                          'without-gapps: without Google apps (release 0.1.0-test, standard)'])
+        empty = os.path.join(W['work'], 'gui-no-config')
+        # nothing is chosen for the person while more than one fits
+        chosen = guiplan.Choices(release=W['pair'], ssh_key=W['gui-file'])
+        self.assertEqual(guiplan.default_pick(found, 'standard'), '')
+        self.assertIsNone(guiplan.picked(chosen, found))
+        self.assertEqual(guiplan.problems(chosen, found, empty),
+                         ['Choose one of the releases in the folder (under "Google apps").'])
+        with self.assertRaises(ValueError):
+            guiplan.command_words(chosen, found)
+        said = {}
+        for name in ('with-gapps', 'without-gapps'):
+            chosen = guiplan.Choices(release=W['pair'], pick=name, ssh_key=W['gui-file'])
+            self.assertEqual(guiplan.problems(chosen, found, empty), [])
+            said[name] = guiplan.command_words(chosen, found)
+            self.assertEqual(said[name][:3], ['go', '--release', os.path.join(W['pair'], name)])
+            self.assertEqual(guiplan.default_pick(found, 'standard', name), name, 'a choice made is kept')
+        # the releases differ in the folder that is installed from and in nothing else
+        self.assertEqual(said['with-gapps'][3:], said['without-gapps'][3:])
+        self.assertEqual((guiplan.picked(chosen, found).google, found.offers[0].google), ('no', 'yes'))
+        for changes, text in (({'pick': 'neither'}, 'Choose one of the releases'),
+                              ({'pick': 'with-gapps', 'flavour': 'dev'}, 'None of the releases in the folder has a dev flavour')):
+            chosen = guiplan.Choices(release=W['pair'], ssh_key=W['gui-file'], **changes)
+            self.assertEqual(len(guiplan.problems(chosen, found, empty)), 1, changes)
+            self.assertIn(text, guiplan.problems(chosen, found, empty)[0])
+
+    def test_which_releases_of_a_folder_are_offered(self):
+        found = guiplan.inspect(W['several'])
+        self.assertEqual((found.kind, found.flavours, found.left_out), ('several', ['standard', 'dev'], ['broken']))
+        self.assertEqual(found.text(), 'A folder with 4 releases: choose one under "Google apps". Left out, because '
+                                       'the installer refuses them: broken.')
+        self.assertEqual([(offer.name, offer.kind, offer.google, offer.flavours) for offer in found.offers],
+                         [('both-flavours', 'folder', 'unknown', ['standard', 'dev']),
+                          ('with-gapps', 'folder', 'yes', ['standard']),
+                          ('without-gapps', 'folder', 'no', ['standard']),
+                          ('zipped.zip', 'zip', 'no', ['standard'])])
+        self.assertIn('does not say whether it holds Google apps', guiplan.offer_label(found.offers[0]))
+        self.assertEqual(set(guiplan.GOOGLE_SHORT), set(guiplan.GOOGLE) - {None})
+        # only those with the flavour: the single one that has dev is taken, and a choice that has no dev is dropped
+        self.assertEqual(guiplan.default_pick(found, 'dev'), 'both-flavours')
+        self.assertEqual(guiplan.default_pick(found, 'dev', 'with-gapps'), 'both-flavours')
+        self.assertEqual(guiplan.default_pick(found, 'standard', 'zipped.zip'), 'zipped.zip')
+        chosen = guiplan.Choices(release=W['several'], pick='with-gapps', flavour='dev', ssh_key=W['gui-file'])
+        self.assertIsNone(guiplan.picked(chosen, found))
+        chosen = guiplan.Choices(release=W['several'], pick='zipped.zip', ssh_key=W['gui-file'])
+        self.assertEqual(guiplan.command_words(chosen, found)[2], os.path.join(W['several'], 'zipped.zip'))
+        # a folder with one release in it stands for that release, as before a folder with `release` did
+        top = os.path.join(W['work'], 'gui-one-inside')
+        os.makedirs(top)
+        os.symlink(W['with-google'], os.path.join(top, 'my-build'))
+        found = guiplan.inspect(top)
+        self.assertEqual((found.kind, found.path, found.google, found.offers), ('folder', os.path.join(top, 'my-build'), 'yes', []))
+        # a folder with no release in it is refused as before, and so is one with more than the window offers
+        self.assertIsNone(guiplan.inspect(os.path.join(W['several'], 'notes')).kind)
+        many = os.path.join(W['work'], 'gui-many')
+        os.makedirs(many)
+        for number in range(guiplan.MOST_OFFERS + 2):
+            os.symlink(W['only-standard'], os.path.join(many, 'r%02d' % number))
+        found = guiplan.inspect(many)
+        self.assertEqual(len(found.offers), guiplan.MOST_OFFERS)
+        self.assertEqual(found.left_out, ['every later one (more than %d)' % guiplan.MOST_OFFERS])
+        # the window and its plan fetch nothing: no module that opens a connection is loaded by them
+        for name in ('guiplan.py', 'gui.py'):
+            with open(os.path.join(INSTALLER, 'lib', name)) as source:
+                self.assertIsNone(re.search(r'(?m)^\s*(import|from)\s+(urllib|http|socket|ssl|ftplib)\b', source.read()), name)
+
     def test_the_lines_of_the_installer_are_read(self):
         tracker = guiplan.Tracker()
         for line in ('', '== Installing', '', 'Looking at the phone (read-only) ...', 'tools     done',
@@ -247,12 +337,45 @@ class Plan(unittest.TestCase):
 
     def test_the_plan_and_the_runner_load_no_tkinter(self):
         done = subprocess.run([sys.executable, '-B', '-c',
-                               'import sys; sys.path.insert(0, sys.argv[1]); from lib import guiplan, guirun; '
+                               'import sys; sys.path.insert(0, sys.argv[1]); from lib import guikeys, guiplan, guirun; '
                                'sys.exit(1 if [name for name in sys.modules if "tkinter" in name] else 0)', INSTALLER])
         self.assertEqual(done.returncode, 0)
-        for name in ('guiplan.py', 'guirun.py'):
+        for name in ('guiplan.py', 'guirun.py', 'guikeys.py'):
             with open(os.path.join(INSTALLER, 'lib', name)) as source:
                 self.assertNotRegex(source.read(), r'(?m)^\s*(import|from)\s+tkinter', name)
+
+    def test_the_key_script_gets_the_passphrase_on_standard_input_only(self):
+        secret = 'a passphrase of the tests'
+        # the script is the one of the checkout the installer is in; a release zip has none
+        self.assertEqual(guikeys.script(INSTALLER), os.path.join(ROOT, 'android', 'build', 'make-keys.py'))
+        self.assertIsNone(guikeys.script(os.path.join(W['work'], 'unzipped', 'installer')))
+        new = os.path.join(W['work'], 'gui-keys', 'not-there.dmg')
+        words = guikeys.command_words(guikeys.script(INSTALLER), new, True)
+        self.assertEqual(words[1:], ['-B', guikeys.script(INSTALLER), '--image', new, '--leave-attached'])
+        self.assertNotIn('--leave-attached', guikeys.command_words('s', new, False))
+        with unittest.mock.patch.dict(os.environ, HOME=os.path.join(W['work'], 'gui-keys-home')):
+            self.assertEqual(guikeys.command_words('s', '', False)[-1],
+                             os.path.join(W['work'], 'gui-keys-home', '.bb2droid-private', 'bb2droid-keys.dmg'))
+        self.assertEqual(guikeys.problems(secret, secret, new), [])
+        for passphrase, repeat, image, why in (('', '', new, 'Type the passphrase'), ('short', 'short', new, 'at least 8'),
+                                               (secret, secret + 'x', new, 'The two passphrases differ'),
+                                               (secret, secret, new[:-4], 'must be named *.dmg'),
+                                               (secret + '\nmore', secret + '\nmore', new, 'must be one line')):
+            said = guikeys.problems(passphrase, repeat, image)
+            self.assertEqual(len(said), 1, said)
+            self.assertIn(why, said[0])
+            self.assertNotIn(secret, said[0])
+        # an image that is there is opened: one field is enough, and its length is not judged
+        there = os.path.join(W['work'], 'gui-keys-there.dmg')
+        with open(there, 'w') as target:
+            target.write('stand-in')
+        self.assertEqual(guikeys.problems('short', '', there), [])
+        sha = 'ab' * 32
+        self.assertEqual(guikeys.result(['kind=folder', 'platform_cert_sha256=' + sha, 'Done: ...'], 0),
+                         'Done. Platform certificate SHA-256 (release.json carries it):\n' + sha)
+        self.assertEqual(guikeys.result(['attached', 'REFUSED: hdiutil could not attach the image'], 1),
+                         'REFUSED: hdiutil could not attach the image')
+        self.assertEqual(guikeys.result([], 9), 'The key script ended with status 9.')
 
     def test_without_tkinter_gui_says_so_and_ends(self):
         done = subprocess.run([sys.executable, '-B', '-c',
@@ -535,6 +658,161 @@ class Window(Engine, base.Case):
         self.assertIsNone(window.run, 'nothing was started')
         self.assertIn('Not available: Android runs from the microSD card only.', shown.call_args[0][1])
         self.assertEqual(phone.calls(), [])
+
+    def test_a_folder_of_releases_is_offered_line_by_line(self):
+        phone = self.phone()
+        window = self.window(phone, guiplan.Choices(release=W['pair'], ssh_key=W['gui-file']))
+        self.root.update_idletasks()
+        self.assertEqual(sorted(window.offers), ['with-gapps', 'without-gapps'])
+        self.assertEqual(str(window.offers['with-gapps'].cget('text')),
+                         'with-gapps: with Google apps (release 0.1.0-test, standard)')
+        self.assertEqual(window.google_shown.winfo_manager(), '', 'the box that only shows is not there')
+        self.assertEqual((window.pick.get(), window.google.get()), ('', False))
+        self.assertIn('This folder holds several releases. Choose one', window.google_text.get())
+        self.assertLessEqual(self.root.winfo_reqheight(), 700)
+        with unittest.mock.patch.object(self.gui.messagebox, 'showerror') as shown:
+            window.start(True)
+        self.assertIsNone(window.run, 'nothing was started')
+        self.assertIn('Choose one of the releases in the folder', shown.call_args[0][1])
+        self.assertEqual(phone.calls(), [])
+        window.offers['with-gapps'].invoke()
+        self.assertEqual((window.pick.get(), window.google.get()), ('with-gapps', True))
+        self.assertIn('says it holds Google apps', window.google_text.get())
+        self.assertEqual(guiplan.command_words(window.choices(), window.inspection)[2], os.path.join(W['pair'], 'with-gapps'))
+        window.offers['without-gapps'].invoke()
+        self.assertFalse(window.google.get())
+        self.assertIn('says it holds no Google apps', window.google_text.get())
+        self.assertEqual(guiplan.command_words(window.choices(), window.inspection)[2], os.path.join(W['pair'], 'without-gapps'))
+        # looking again (the field loses the focus, a run starts) keeps the choice
+        window.look_at_release()
+        self.assertEqual(window.pick.get(), 'without-gapps')
+        # the flavour decides which lines can be taken
+        window.release.set(W['several'])
+        window.look_at_release()
+        self.assertEqual(sorted(window.offers), ['both-flavours', 'with-gapps', 'without-gapps', 'zipped.zip'])
+        self.assertEqual(window.pick.get(), 'without-gapps')
+        self.assertIn('Left out, because the installer refuses them: broken.', window.release_text.get())
+        window.flavours['dev'].invoke()
+        self.assertEqual(window.pick.get(), 'both-flavours', 'the only one with the dev flavour')
+        self.assertEqual([name for name, line in sorted(window.offers.items()) if 'disabled' in map(str, line.state())],
+                         ['with-gapps', 'without-gapps', 'zipped.zip'])
+        self.assertIn('does not say whether its images hold Google apps', window.google_text.get())
+        window.flavours['standard'].invoke()
+        self.assertEqual(window.pick.get(), 'both-flavours')
+        self.assertFalse([name for name, line in window.offers.items() if 'disabled' in map(str, line.state())])
+        self.root.update_idletasks()
+        self.assertLessEqual(self.root.winfo_reqheight(), 700)
+        # one release again: the lines go, and the box shows what that release says
+        window.release.set(W['with-google'])
+        window.look_at_release()
+        self.assertEqual((window.offers, window.pick.get(), window.google.get()), ({}, '', True))
+        self.assertEqual(window.google_shown.winfo_manager(), 'pack')
+        self.assertEqual(window.offer_box.winfo_manager(), '')
+        self.assertEqual(guiplan.command_words(window.choices(), window.inspection)[2], W['with-google'])
+
+    def test_a_chosen_release_of_a_folder_is_checked_by_the_installer(self):
+        phone = self.phone()
+        window = self.window(phone, guiplan.Choices(release=W['pair'], pick='without-gapps', ssh_key=W['gui-file']))
+        self.assertEqual(window.pick.get(), 'without-gapps')
+        window.start(True)
+        self.assertIsNotNone(window.run)
+        self.assertEqual([str(line.state()[0]) for line in window.offers.values()], ['disabled', 'disabled'],
+                         'no other release while the installer runs')
+        status, _asked = self.until_the_end(window)
+        self.assertIn('--release %s ' % os.path.join(W['pair'], 'without-gapps'), window.log.get('1.0', 'end'))
+        self.assertEqual(status, 0, window.log.get('1.0', 'end'))
+        self.assertFalse([name for name, line in window.offers.items() if 'disabled' in map(str, line.state())])
+
+    def keys_stand_in(self, name, status=0):
+        """A stand-in for android/build/make-keys.py: it records its words, its environment and the line it is
+        given, and says what the real one says at the end."""
+        folder = os.path.join(W['work'], 'gui-keys-%s' % name)
+        os.makedirs(folder)
+        path = os.path.join(folder, 'make-keys.py')
+        with open(path, 'w') as target:
+            target.write('import json, os, sys\n'
+                         'given = sys.stdin.readline()\n'
+                         'json.dump({"words": sys.argv[1:], "given": given, "env": dict(os.environ)},\n'
+                         '          open(os.path.join(os.path.dirname(__file__), "seen"), "w"))\n'
+                         'print("attached at /somewhere")\n'
+                         + ('print("platform_cert_sha256=%s")\nprint("Done: the keys are there and checked.")\n' % ('cd' * 32)
+                            if status == 0 else 'print("REFUSED: hdiutil could not attach the image (is the passphrase right?): no")\n')
+                         + 'sys.exit(%d)\n' % status)
+        return folder, path
+
+    def keys_window(self, window, folder, passphrase, repeat=None):
+        """Open the window of the keys, type, press Make and wait for the script's end."""
+        window.keys_button.invoke()
+        keys = window.keys
+        keys.image.set(os.path.join(folder, 'keys.dmg'))
+        keys.passphrase.set(passphrase)
+        keys.repeat.set(passphrase if repeat is None else repeat)
+        end = keys.end
+
+        def ending(status):
+            end(status)
+            self.root.quit()
+        keys.end = ending
+        keys.make_button.invoke()
+        if keys.run is not None or not keys.events.empty():
+            self.root.mainloop()
+        return keys
+
+    def test_signing_keys_from_the_window(self):
+        secret = 'typed into the window 123'
+        window = self.window(self.phone(), guiplan.Choices())
+        self.assertEqual(str(window.keys_button.cget('text')), 'Signing keys ...')
+        folder, window.keys_script = self.keys_stand_in('made')
+        keys = self.keys_window(window, folder, secret)
+        self.assertEqual([str(field.cget('show')) for field in keys.fields[:3]], ['*', '*', ''], 'both are masked')
+        with open(os.path.join(folder, 'seen')) as seen:
+            seen = json.load(seen)
+        self.assertEqual(seen['given'], secret + '\n', 'on standard input')
+        self.assertEqual(seen['words'], ['--image', os.path.join(folder, 'keys.dmg')])
+        self.assertFalse([name for name, value in seen['env'].items() if secret in value])
+        self.assertEqual(keys.result.get(), 'Done. Platform certificate SHA-256 (release.json carries it):\n' + 'cd' * 32)
+        self.assertIn('platform_cert_sha256=', keys.said.get('1.0', 'end'))
+        # the passphrase is nowhere afterwards: not in the fields, not in what either window shows
+        self.assertEqual((keys.passphrase.get(), keys.repeat.get()), ('', ''))
+        for text in (keys.said.get('1.0', 'end'), keys.result.get(), window.log.get('1.0', 'end'), window.result.get(),
+                     '\n'.join(keys.lines)):
+            self.assertNotIn(secret, text)
+        self.assertEqual(window.log.get('1.0', 'end').strip(), '', 'nothing of it is in the log of the installer window')
+        self.assertIsNone(window.run, 'no installer ran')
+        # leaving the volume attached is an option of the script; and a second press opens no second window
+        keys.leave_attached.set(True)
+        window.keys_button.invoke()
+        self.assertIs(window.keys, keys)
+        keys.passphrase.set(secret)
+        keys.repeat.set(secret)
+        keys.make_button.invoke()
+        self.root.mainloop()
+        with open(os.path.join(folder, 'seen')) as seen:
+            self.assertEqual(json.load(seen)['words'][-1], '--leave-attached')
+        keys.close()
+        self.assertIsNone(window.keys)
+
+    def test_signing_keys_refused_in_the_window(self):
+        secret = 'typed into the window 456'
+        window = self.window(self.phone(), guiplan.Choices())
+        folder, window.keys_script = self.keys_stand_in('refused', status=1)
+        # the window's own checks: nothing is started
+        keys = self.keys_window(window, folder, secret, repeat=secret + ' ')
+        self.assertIsNone(keys.run)
+        self.assertEqual(keys.result.get(), 'The two passphrases differ. For a new image, type the same one twice.')
+        self.assertFalse(os.path.exists(os.path.join(folder, 'seen')))
+        # the script's refusal is its last line; the passphrase is in none of them
+        keys.repeat.set(secret)
+        keys.make_button.invoke()
+        self.root.mainloop()
+        self.assertEqual(keys.result.get(), 'REFUSED: hdiutil could not attach the image (is the passphrase right?): no')
+        self.assertNotIn(secret, keys.said.get('1.0', 'end') + keys.result.get())
+        self.assertEqual(str(keys.make_button.state()), '()', 'it can be tried again')
+        # an installer folder without the build script beside it (a release zip): no button
+        window.keys_script = None
+        other = self.gui.Window(self.gui.tkinter.Toplevel(self.root), guiplan.Choices(), self.phone().config,
+                                os.path.join(W['work'], 'unzipped', 'installer'), engine=ENGINE)
+        self.assertIsNone(other.keys_button)
 
     def test_the_window_fits_a_small_screen(self):
         window = self.window(self.phone(), guiplan.Choices(break_lock=True))

@@ -10,7 +10,9 @@ confirmation is the text installer's.
   Choices        what the window offers, and command_words(): the command line it stands for
   problems()     what keeps a run from starting (said in the window; nothing is run)
   inspect()      a release folder or zip, read only: its id, its flavours, and what its
-                 release-info.txt says about Google apps
+                 release-info.txt says about Google apps. A folder that holds several releases
+                 gives one such answer for each (Inspection.offers), and picked() is the one of
+                 them the person chose
   Tracker        reads the lines the installer says: where it is, how far the card is, the phrase
                  it asks for, the line that says why it stopped
 
@@ -21,7 +23,10 @@ Two things the window shows and cannot change:
     never registers it. The window shows the internal storage as a choice that cannot be taken.
   - Google apps. The installer adds none and removes none: they are in the Android images of a
     release or they are not, and that is decided when the images are built (android/gapps/README.md).
-    The window shows what the chosen release says about itself.
+    The window shows what the chosen release says about itself. The one choice there is, is between
+    releases: a folder that holds several (say one built with Google apps and one built without)
+    is offered as a list, each release under what it says about itself. Nothing is fetched and
+    nothing is added to a release.
 """
 import os
 import re
@@ -53,6 +58,15 @@ GOOGLE = {
     'unknown': 'This release does not say whether its images hold Google apps.',
     None: 'No release chosen yet.',
 }
+# The same statements as part of the line that offers one release of several.
+GOOGLE_SHORT = {
+    'yes': 'with Google apps',
+    'no': 'without Google apps',
+    'unknown': 'does not say whether it holds Google apps',
+}
+GOOGLE_SEVERAL = 'This folder holds several releases. Choose one: each line is what that release says about itself.'
+# How many releases of one folder are offered; a folder with more is not what this is for.
+MOST_OFFERS = 8
 GOOGLE_NOTE = ('The installer adds and removes none: they are built into the Android images or not '
                '(android/gapps/README.md). To have them, choose a release you built with them.')
 # The value tools/release/assemble.py writes into not_for_publication= of release-info.txt for such images
@@ -73,7 +87,7 @@ _STOPPED = ('REFUSED: ', 'FAILED: ', 'INTERRUPTED: ')
 
 class Choices:
     """What the person chose in the window. Every value has the default of the text installer."""
-    DEFAULTS = (('release', ''), ('target', 'sdcard'), ('flavour', 'standard'), ('card', 'keep'),
+    DEFAULTS = (('release', ''), ('pick', ''), ('target', 'sdcard'), ('flavour', 'standard'), ('card', 'keep'),
                 ('start_android', True), ('with_autostart', False), ('ssh_key', ''), ('skip_battery', False),
                 ('skip_space', False), ('skip_restart', False), ('break_lock', False), ('show_phone_output', False))
 
@@ -98,19 +112,29 @@ class Choices:
 class Inspection:
     """A release folder or zip as the window shows it."""
 
-    def __init__(self, path=None, kind=None, release=None, flavours=(), google=None, problem=None):
+    def __init__(self, path=None, kind=None, release=None, flavours=(), google=None, problem=None, offers=(),
+                 left_out=()):
         self.path = path            # the folder or zip to give to --release
-        self.kind = kind            # folder, zip, or None when it is neither
+        self.kind = kind            # folder, zip, several (a folder of releases), or None when it is none of them
         self.release = release      # the release id
         self.flavours = list(flavours)
         self.google = google        # yes, no, unknown (a key of GOOGLE)
         self.problem = problem      # why it cannot be installed from, as the installer says it
+        self.name = None            # as one of several: the name of its folder or zip in the folder given
+        self.offers = list(offers)  # several: the releases in the folder, each an Inspection with a name
+        self.left_out = list(left_out)  # several: the names in the folder that look like a release and are refused
 
     def text(self):
         if self.problem:
             return self.problem
         if self.kind is None:
             return 'Choose a release folder (one with release.json) or a release zip.'
+        if self.kind == 'several':
+            said = ('A folder with %d release%s: choose one under "Google apps".'
+                    % (len(self.offers), '' if len(self.offers) == 1 else 's'))
+            if self.left_out:
+                said += ' Left out, because the installer refuses them: %s.' % ', '.join(self.left_out)
+            return said
         return 'Release %s, %s: %s' % (self.release, 'a release zip' if self.kind == 'zip' else 'a release folder',
                                        ' and '.join('the %s flavour' % name for name in self.flavours))
 
@@ -132,14 +156,82 @@ def default_flavour(flavours):
     return flavours[0] if flavours else 'standard'
 
 
+def offer_label(offer):
+    """The line that offers one release of several: its name in the folder, then what it says about itself."""
+    return '%s: %s (release %s, %s)' % (offer.name, GOOGLE_SHORT[offer.google], offer.release,
+                                        ' and '.join(offer.flavours))
+
+
+def picked(choices, inspection):
+    """The release the choices stand for, or None: what was inspected when that is one release; of several, the
+    one whose name is chosen, as long as it has the chosen flavour."""
+    if inspection.kind != 'several':
+        return inspection if inspection.kind else None
+    for offer in inspection.offers:
+        if offer.name == choices.pick and choices.flavour in offer.flavours:
+            return offer
+    return None
+
+
+def default_pick(inspection, flavour, pick=''):
+    """Which of several releases is chosen when the folder or the flavour changes: the one that was, while it has
+    the flavour; else the only one that has it; else none, and the person chooses."""
+    fitting = [offer.name for offer in inspection.offers if flavour in offer.flavours]
+    return pick if pick in fitting else fitting[0] if len(fitting) == 1 else ''
+
+
 def inspect(path):
     """Look at what the person gave as the release. Reads release.json and release-info.txt; checks no file's
     contents (the installer does that when it runs). A folder that holds the folder `release` of an unzipped release
-    zip stands for that folder."""
+    zip stands for that folder. A folder that is no release and holds releases, as folders or zips directly in it,
+    stands for that one when it is one, and is `several` when there are more."""
     path = os.path.expanduser(path.strip())
     if not path:
         return Inspection()
     path = os.path.abspath(path)
+    found = _inspect_one(path)
+    if found.kind is None and os.path.isdir(path):
+        offers, left_out = _releases_in(path)
+        if len(offers) == 1 and not left_out:
+            return offers[0]
+        if offers:
+            flavours = [name for name in releaselib.FLAVOURS if any(name in offer.flavours for offer in offers)]
+            return Inspection(path, 'several', flavours=flavours, offers=offers, left_out=left_out)
+    return found
+
+
+def _releases_in(folder):
+    """The releases directly in a folder, by name: (those that can be installed from, the names of those that look
+    like a release and are refused). Looks at folders that hold a release.json (or the folder `release` with one)
+    and at zips; opens nothing else."""
+    offers, left_out = [], []
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return offers, left_out
+    for name in names:
+        child = os.path.join(folder, name)
+        if name.startswith('.'):
+            continue
+        if os.path.isdir(child):
+            if not any(os.path.isfile(os.path.join(child, *below, 'release.json')) for below in ((), (package.RELEASE,))):
+                continue
+        elif not (os.path.isfile(child) and name.lower().endswith('.zip')):
+            continue
+        if len(offers) + len(left_out) == MOST_OFFERS:
+            left_out.append('every later one (more than %d)' % MOST_OFFERS)
+            break
+        one = _inspect_one(child)
+        if one.kind is None:
+            left_out.append(name)
+        else:
+            one.name = name
+            offers.append(one)
+    return offers, left_out
+
+
+def _inspect_one(path):
+    """inspect() for a path that is one release or none. path: absolute."""
     if os.path.isfile(path):
         try:
             archive = package.Package(path)
@@ -194,6 +286,11 @@ def problems(choices, inspection, config_dir):
         found.append('Choose where to install.')
     if inspection.kind is None:
         found.append(inspection.text())
+    elif inspection.kind == 'several':
+        if choices.flavour not in inspection.flavours:
+            found.append('None of the releases in the folder has a %s flavour.' % choices.flavour)
+        elif picked(choices, inspection) is None:
+            found.append('Choose one of the releases in the folder (under "Google apps").')
     elif choices.flavour not in inspection.flavours:
         found.append('Release %s has no %s flavour.' % (inspection.release, choices.flavour))
     if choices.flavour not in releaselib.FLAVOURS:
@@ -216,9 +313,10 @@ def problems(choices, inspection, config_dir):
 def command_words(choices, inspection, dry_run=False):
     """The words of the installer's command that the choices stand for: `go` (install, rehearse, arm, start
     Android) or `install`. Only for choices that problems() accepts."""
-    if choices.target != 'sdcard' or inspection.kind is None or choices.flavour not in inspection.flavours:
+    release = picked(choices, inspection)
+    if choices.target != 'sdcard' or release is None or choices.flavour not in release.flavours:
         raise ValueError('these choices cannot be installed')
-    words = ['go' if choices.start_android else 'install', '--release', inspection.path, '--flavour', choices.flavour]
+    words = ['go' if choices.start_android else 'install', '--release', release.path, '--flavour', choices.flavour]
     (option,) = [option for name, option, _label in CARD if name == choices.card]
     if option:
         words.append(option)

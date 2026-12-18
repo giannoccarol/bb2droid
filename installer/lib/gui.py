@@ -2,7 +2,8 @@
 # Copyright The bb2droid Authors
 """`bb2droid gui`: the installation from a window.
 
-One window: the release, where Android goes, the flavour, what happens to the card, whether Android
+One window: the release (of a folder that holds several, which one), where Android goes, the flavour,
+what happens to the card, whether Android
 is started afterwards, the SSH key, and the installer's other options; a button that looks at the
 phone and changes nothing, a button that installs, and under them where the run is and what the
 installer says.
@@ -20,7 +21,7 @@ import os
 import queue
 
 from . import card as cardlib
-from . import guide, guiplan, guirun, install, release as releaselib
+from . import guide, guikeys, guiplan, guirun, install, release as releaselib
 
 try:
     import tkinter
@@ -71,6 +72,9 @@ class Window:
         self.interrupted = False    # Stop was pressed in this run
         self.inspection = guiplan.Inspection()
         self.inputs = []            # what is greyed out while the installer runs
+        self.keys_script = guikeys.script(here)     # None in a release zip: no "Signing keys ..." button then
+        self.keys_env = None        # the environment of the key script (the host tests give one)
+        self.keys = None            # the "Signing keys" window while it is open
         root.title('bb2droid installer')
         root.protocol('WM_DELETE_WINDOW', self.close)
         self.build(choices)
@@ -81,6 +85,7 @@ class Window:
         root = self.root
         Var, Flag = tkinter.StringVar, tkinter.BooleanVar
         self.release = Var(value=choices.release)
+        self.pick = Var(value=choices.pick)     # of several releases in one folder: the name of the chosen one
         self.target = Var(value=choices.target)
         self.flavour = Var(value=choices.flavour)
         self.card = Var(value=choices.card)
@@ -162,10 +167,17 @@ class Window:
         self.note(box, text='The file is never opened; its path is passed to ssh.')
 
         box = self.group(right, 'Google apps')
-        shown = ttk.Checkbutton(box, text='In the images of this release', variable=self.google)
-        shown.state(['disabled'])               # shows what the release says; it is not a choice
-        shown.pack(anchor='w')
-        self.note(box, textvariable=self.google_text)
+        self.google_shown = ttk.Checkbutton(box, text='In the images of this release', variable=self.google)
+        self.google_shown.state(['disabled'])   # shows what the release says; it is not a choice
+        self.google_shown.pack(anchor='w')
+        # A folder with several releases: one line for each, in place of the box above. The choice is between
+        # releases that exist; nothing is added to one (guiplan.py).
+        self.offer_box = ttk.Frame(box)
+        self.offers = {}                        # the name of a release in the folder: its line
+        self.offered = []
+        self.google_note = self.note(box, textvariable=self.google_text)
+        self.flavour.trace_add('write', lambda *_change: self.offer_states())
+        self.pick.trace_add('write', lambda *_change: self.say_google())
 
         # The installer's remaining options are in a small window of their own, so that this one fits a small
         # screen; the button says how many of them are chosen.
@@ -192,6 +204,10 @@ class Window:
         self.stop_button.pack(side='left')
         self.more_button = ttk.Button(buttons, command=self.show_more)
         self.more_button.pack(side='right')
+        self.keys_button = None
+        if self.keys_script:        # a checkout of the repository: the build's key script is there
+            self.keys_button = ttk.Button(buttons, text='Signing keys ...', command=self.show_keys)
+            self.keys_button.pack(side='right', padx=8)
         for variable in self.more_options():
             variable.trace_add('write', lambda *_change: self.count_more())
         self.count_more()
@@ -268,20 +284,60 @@ class Window:
     def look_at_release(self):
         self.inspection = found = guiplan.inspect(self.release.get())
         self.release_text.set(found.text())
-        self.google.set(found.google == 'yes')
-        self.google_text.set('%s %s' % (guiplan.GOOGLE[found.google], guiplan.GOOGLE_NOTE))
+        self.show_offers()
         if found.flavours and self.flavour.get() not in found.flavours:
             self.flavour.set(guiplan.default_flavour(found.flavours))
         self.flavour_states()
+
+    def show_offers(self):
+        """The lines for the releases of a folder that holds several; none for one release."""
+        lines = [(offer.name, guiplan.offer_label(offer)) for offer in self.inspection.offers]
+        if lines != self.offered:
+            for line in self.offers.values():
+                line.destroy()
+            self.offers = {}
+            for name, label in lines:
+                self.offers[name] = ttk.Radiobutton(self.offer_box, text=label, value=name, variable=self.pick)
+                self.offers[name].pack(anchor='w')
+            self.offered = lines
+            if lines:
+                self.google_shown.pack_forget()
+                self.offer_box.pack(anchor='w', before=self.google_note)
+            else:
+                self.offer_box.pack_forget()
+                self.google_shown.pack(anchor='w', before=self.google_note)
+        self.offer_states()
+
+    def offer_states(self):
+        """Of several releases, those with the chosen flavour can be chosen."""
+        flavour = self.flavour.get()
+        for offer in self.inspection.offers:
+            fits = self.run is None and flavour in offer.flavours
+            self.offers[offer.name].state(['!disabled'] if fits else ['disabled'])
+        pick = guiplan.default_pick(self.inspection, flavour, self.pick.get())
+        if pick != self.pick.get():
+            self.pick.set(pick)
+        self.say_google()
+
+    def say_google(self):
+        if self.inspection.kind == 'several':
+            release = guiplan.picked(self.choices(), self.inspection)
+            said = guiplan.GOOGLE[release.google] if release else guiplan.GOOGLE_SEVERAL
+        else:
+            release, said = self.inspection, guiplan.GOOGLE[self.inspection.google]
+        self.google.set(release is not None and release.google == 'yes')
+        self.google_text.set('%s %s' % (said, guiplan.GOOGLE_NOTE))
 
     def flavour_states(self):
         for name, choice in self.flavours.items():
             offered = self.run is None and (not self.inspection.flavours or name in self.inspection.flavours)
             choice.state(['!disabled'] if offered else ['disabled'])
+        self.offer_states()
 
     def choices(self):
         return guiplan.Choices(
-            release=self.release.get(), target=self.target.get(), flavour=self.flavour.get(), card=self.card.get(),
+            release=self.release.get(), pick=self.pick.get(), target=self.target.get(), flavour=self.flavour.get(),
+            card=self.card.get(),
             start_android=self.start_android.get(), with_autostart=self.with_autostart.get(),
             ssh_key=self.ssh_key.get(), skip_battery=self.skip_battery.get(), skip_space=self.skip_space.get(),
             skip_restart=self.skip_restart.get(), break_lock=self.break_lock.get(),
@@ -437,6 +493,15 @@ class Window:
         entry.bind('<Return>', lambda _event: give(answer.get()))
         entry.focus_set()
 
+    # ---- the signing keys of a build (guikeys.py) ----
+    def show_keys(self):
+        """The window that runs android/build/make-keys.py. What that script says is shown there and nowhere else:
+        not in the log of this window, and no installer runs."""
+        if self.keys is not None:
+            self.keys.window.lift()
+            return
+        self.keys = KeysWindow(self)
+
     # ---- stopping ----
     def stop(self):
         """The Stop button. The first time it interrupts the installer; while that run still goes on, it ends it."""
@@ -459,7 +524,115 @@ class Window:
         return True
 
     def close(self):
+        if self.keys is not None and self.keys.run is not None:
+            self.keys.run.stop()        # the key script hears it as Ctrl-C and detaches what it attached
         if self.run is None:
             self.root.destroy()
         elif self.stop():
             self.closing = True
+
+
+class KeysWindow:
+    """Passphrase, image, and a button that runs the key script with the passphrase on its standard input."""
+
+    def __init__(self, owner):
+        self.owner = owner
+        self.run = None
+        self.lines = []
+        self.events = queue.Queue()
+        self.window = window = tkinter.Toplevel(owner.root)
+        window.title('Signing keys')
+        window.transient(owner.root)
+        window.protocol('WM_DELETE_WINDOW', self.close)
+        self.passphrase = tkinter.StringVar()
+        self.repeat = tkinter.StringVar()
+        self.image = tkinter.StringVar(value=guikeys.IMAGE)
+        self.leave_attached = tkinter.BooleanVar(value=False)
+        self.result = tkinter.StringVar()
+        frame = ttk.Frame(window, padding=10)
+        frame.pack(fill='both', expand=True)
+        ttk.Label(frame, text=guikeys.NOTE, wraplength=WRAP + 120, justify='left').pack(anchor='w')
+        self.fields = []
+        for label, variable, masked in (('Passphrase of the key image', self.passphrase, True),
+                                        ('The same passphrase again (for a new image)', self.repeat, True),
+                                        ('The image', self.image, False)):
+            ttk.Label(frame, text=label).pack(anchor='w', pady=(8, 0))
+            self.fields.append(ttk.Entry(frame, textvariable=variable, width=60, show='*' if masked else ''))
+            self.fields[-1].pack(anchor='w', fill='x')
+        self.fields.append(ttk.Checkbutton(frame, text='Leave the key volume attached afterwards',
+                                           variable=self.leave_attached))
+        self.fields[-1].pack(anchor='w', pady=(8, 0))
+        buttons = ttk.Frame(frame)
+        buttons.pack(anchor='e', pady=(8, 4))
+        self.make_button = ttk.Button(buttons, text='Make', command=self.make)
+        self.make_button.pack(side='left', padx=4)
+        ttk.Button(buttons, text='Close', command=self.close).pack(side='left')
+        self.said = tkinter.Text(frame, height=12, width=90, wrap='word', state='disabled')
+        self.said.pack(fill='both', expand=True)
+        ttk.Label(frame, textvariable=self.result, wraplength=WRAP + 120, justify='left').pack(anchor='w', pady=(4, 0))
+        self.fields[0].focus_set()
+
+    def make(self):
+        if self.run is not None:
+            return
+        passphrase = self.passphrase.get()
+        found = guikeys.problems(passphrase, self.repeat.get(), self.image.get())
+        if found:
+            self.result.set('\n'.join(found))
+            return
+        words = guikeys.command_words(self.owner.keys_script, self.image.get(), self.leave_attached.get())
+        self.lines = []
+        self.events = queue.Queue()
+        self.said.configure(state='normal')
+        self.said.delete('1.0', 'end')
+        self.said.configure(state='disabled')
+        try:
+            self.run = guirun.Run(words, self.events, env=self.owner.keys_env)
+        except OSError as problem:
+            self.result.set('The key script could not be started: %s' % problem)
+            return
+        # The one place the passphrase goes: the script's standard input. The fields are emptied at once.
+        self.run.answer(passphrase)
+        self.passphrase.set('')
+        self.repeat.set('')
+        self.result.set('Working ...')
+        for field in self.fields + [self.make_button]:
+            field.state(['disabled'])
+        self.window.after(POLL_MS, self.poll)
+
+    def poll(self):
+        ended = None
+        while ended is None:
+            try:
+                kind, value = self.events.get_nowait()
+            except queue.Empty:
+                break
+            if kind == 'line':
+                self.lines.append(value)
+                self.said.configure(state='normal')
+                self.said.insert('end', value + '\n')
+                self.said.see('end')
+                self.said.configure(state='disabled')
+            elif kind == 'ask':
+                self.run.answer('')         # the script asks nothing when it is not at a terminal
+            else:
+                ended = value
+        if ended is None:
+            self.window.after(POLL_MS, self.poll)
+        else:
+            self.end(ended)
+
+    def end(self, status):
+        self.run = None
+        self.result.set(guikeys.result(self.lines, status))
+        for field in self.fields + [self.make_button]:
+            field.state(['!disabled'])
+
+    def close(self):
+        if self.run is not None:
+            if not messagebox.askyesno('Signing keys', 'The key script is still working. Stop it?\n\nA key pair '
+                                       'that is finished stays; the volume may stay attached.', parent=self.window):
+                return
+            self.run.stop()
+        self.owner.keys = None
+        self.window.destroy()

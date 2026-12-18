@@ -53,7 +53,9 @@ types when the installer asks. The phrases that confirm what is erased are asked
 installer and judged by it, as in a terminal. The window shows two things it cannot change:
 the internal storage as a place to install to (greyed out: `phone/card.sh` names one device, the
 card, and nothing else writes a disk), and whether the chosen release says it holds Google apps
-(`release-info.txt`; the installer adds none). It needs Python's `tkinter` with Tk 8.6 or later.
+(`release-info.txt`; the installer adds none). Given a folder that holds several releases, it
+offers them line by line under what each says about Google apps, and the chosen one is the
+`--release` of the command. It needs Python's `tkinter` with Tk 8.6 or later.
 `bb2droid-window.command` opens it by a double-click in Finder from a checkout; the launcher of
 a release zip opens it when it was double-clicked and a Python with such a `tkinter` is found,
 and otherwise runs `go` in Terminal.
@@ -77,6 +79,7 @@ builds nothing.
 | `lib/package.py` | A release zip: its layout, its checks, unpacking its release folder |
 | `lib/go.py` | `go`: release, phone, summary, one confirmation, `install`, restart, rehearsal, arming, start, waiting for Android; what the launcher runs |
 | `lib/guide.py` | `guided`: the installation with explanations |
+| `lib/guikeys.py` | `gui`, in a checkout only: what the "Signing keys ..." window gives `android/build/make-keys.py` (the passphrase on its standard input and nowhere else) and how its end is told (no `tkinter`) |
 | `lib/gui.py`, `lib/guiplan.py`, `lib/guirun.py` | `gui`: the window; what its choices stand for and how the installer's lines are read (no `tkinter`); the installer as a second process (no `tkinter`) |
 | `bb2droid-window.command` | Opens the window from a checkout (double-click in Finder); not part of a release zip |
 | `macos/install-bb2droid.command` | The launcher at the top of a release zip (`tools/release/package.py`): the window where a Python with Tk 8.6 or later is found, else `go` in Terminal |
