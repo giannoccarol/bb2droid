@@ -29,9 +29,18 @@ build uses as well ([`android/README.md`](../../android/README.md), "Flavours").
 | | `dev` | `standard` |
 |---|---|---|
 | Boot configuration (default) | `devices/classic/boot/development.json`: root shell on the USB port | `devices/classic/boot/default.json` |
-| Ramdisk | debug ramdisk (`android/ramdisk/mk-q20-ramdisk.py --debug`) | plain: the build's, repacked |
+| Ramdisk | debug ramdisk (`android/ramdisk/mk-q20-ramdisk.py --debug`); `--ramdisk-mode plain` gives the plain one | plain: the build's, repacked |
 | Build record (`--build-record`) | checked when given | required |
 | Refused | nothing beyond the common checks | a command line with the USB root shell, logcat or touch positions in the kernel log, or no watchdog deadline (`forbidden_command_line`); a debug ramdisk; images that are not raw ext4 (their bytes are searched for the flavour property and the platform signer); images that do not say they are `standard` or say `ro.build.tags=test-keys`; images signed with a public AOSP test certificate; a build record that names the AOSP test keys, an app signed with a key of the AOSP test folder, or another device tree than this repository's; BlackBerry Wi-Fi or Bluetooth files or the GPU microcode `a225p5_pm4.fw` in the images (`Q20_FIRMWARE_IN_IMAGE` other than `false`, or one of the five paths in the record's file lists: the installer copies them from the phone to the card instead); a kernel that fails `kernel_config` (`/dev/mem`, built-in ramdisk, input event log, tmpfs user attributes, unrestricted `dmesg`, the audio codec probe, GPU microcode other than exactly `a225_pm4.fw a225_pfp.fw`: `a225p5_pm4.fw` has no licence that lets anyone pass it on, and the phone takes its own copy from the card) or was built with a configuration fragment |
+
+A `dev` release for a phone in daily use: `--ramdisk-mode plain --boot-config devices/classic/boot/hardened.json`
+with a kernel built with the fragment `kernel/msm8960/hardened.config`. It keeps the `dev` images and every
+hardware word of `development.json`, and has no USB root shell, no debug ramdisk (adb asks for each computer's
+key; a core service that keeps crashing during boot restarts the phone, as on a stock build) and SELinux enforcing
+from boot. `release-info.txt` then says `usb_root_shell=0`, `ramdisk_debug=0`, `kernel_devmem=0` and
+`kernel_fragment=hardened.config`. It is still a `dev` release (userdebug images, test hardware drivers) and not
+for publication. [`docs/security.md`](../../docs/security.md), "The hardened configuration", says what it closes
+and what it leaves open, and what a phone booted from such a release showed (2026-12-18).
 
 Common checks: every input is there and equals the `.sha256` record of its build; the BB10 programs are ARM
 programs; `settings.example` has `armed=0`; the kernel was built from the pinned base commit and from the patch
@@ -76,7 +85,7 @@ Everything is under one folder, `bb2droid-<release>-<flavour>/`:
 
 | Path in the zip | What |
 |---|---|
-| `Install bb2droid.command` | The launcher, [`installer/macos/install-bb2droid.command`](../../installer/macos/install-bb2droid.command). Double-clicked in Finder it opens in Terminal, checks for `python3` and runs `installer/bb2droid go --release release` ([docs/install.md](../../docs/install.md#from-a-release-zip-macos)) |
+| `Install bb2droid.command` | The launcher, [`installer/macos/install-bb2droid.command`](../../installer/macos/install-bb2droid.command). Double-clicked in Finder it opens in Terminal, checks for `python3` and, where a Python with Tk 8.6 or later is found, opens the installer's window (`installer/bb2droid gui --release release`); otherwise it runs `installer/bb2droid go --release release` ([docs/install.md](../../docs/install.md#from-a-release-zip-macos)) |
 | `README.txt` | Made by `package.py`: what this is, how to install from the zip, what is in it, under which licences. For a release that is not for publication its first lines say so |
 | `release/` | The release folder as it is: `release.json`, the files it names, `release-info.txt`, and `LICENSE.qcom` and `NOTICE.qcom` when the kernel has GPU microcode built in |
 | `installer/bb2droid`, `installer/lib/*.py`, `installer/phone/*.sh`, `installer/sdcard/sdcard.py`, `bb10/boot-chooser/device-install.sh`, `bb10/boot-chooser/device-remove.sh`, `bb10/autostart-hook/device-hook.sh` | The installer and the phone-side scripts it sends, at their places in this repository: what it loads or sends at run time and nothing else (a host test compares the list with the modules) |

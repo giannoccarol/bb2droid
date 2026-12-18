@@ -270,6 +270,67 @@ The log of a run is `~/.config/bb2droid/logs/go-<date>-<time>.log`, of the same 
 every log of the installer ([Logs](#logs)): no address, serial number or name can be written to
 it.
 
+## From a window
+
+*Run against the fake phone on a computer only. The window was opened on one Mac (Python 3.10
+from python.org with Tk 8.6, and Python 3.13 with Tk 9.0) and, in the installer's tests, used
+there for a look at a fake phone, an update and a stop at the question. It has not been used
+with a phone.*
+
+```sh
+installer/bb2droid gui
+```
+
+or, in a checkout of the repository on a Mac, a double-click on `installer/bb2droid-window.command`
+in Finder (it looks for a Python that can open the window, as the launcher of a release zip
+does, and says what to install when there is none). Either opens a window with the options of `go` and `install` as things to choose, a button **Check
+(changes nothing)** and a button **Install**. It is a second way to give the same commands, not
+a second installer: Install runs `installer/bb2droid go` (or `install`) with what you chose, and
+the window shows what that command says. [What you do by hand](#what-you-do-by-hand) is the
+same.
+
+| In the window | What it stands for |
+|---|---|
+| Release: a folder or a zip | `--release` |
+| Install to: the microSD card in the phone | Nothing to choose. "The phone's internal storage" is shown greyed out: Android runs from the card only, the installer has no way to write the internal storage, and Android's kernel never registers it |
+| Flavour | `--flavour`; a flavour the release does not have is greyed out |
+| Google apps | Nothing to choose. The box shows what the release says about itself (`not_for_publication=` in its `release-info.txt`); see [Google apps](#google-apps-optional) |
+| The card: update, also erase the Android user data, or erase the whole card | nothing, `--wipe-android-data` or `--wipe-data` |
+| Rehearse a start, arm the boot chooser and start Android | ticked: `go`; not ticked: `install` |
+| Place the autostart hook when the phone has none | `--with-autostart` |
+| SSH key | `--ssh-key`; with "Remember this path", also written as `ssh_key=` into `~/.config/bb2droid/config`. The file is never opened |
+| More options ... (a small window of its own) | `--skip-check battery`, `--skip-check space`, `--skip-check restart`, `--break-lock`, `--show-phone-output` |
+| Check (changes nothing) | the same command with `--dry-run` |
+
+**What you type** is what you type in a terminal. When the installer asks for a phrase
+(`update card <size> MiB`, `erase card <size> MiB`, `erase android data <size> MiB`,
+`open to anyone with a cable`), a second window opens with the lines the installer showed,
+among them what is ERASED, REPLACED and KEPT, and a line to type into. The installer judges
+what you typed, not the window: anything but the phrase stops the run with nothing written, and
+so does **Stop here**. No choice in the window answers for you. Only where the installer asks
+for `yes`, which it does when nothing is erased or replaced, the second window has the buttons
+**Yes** and **No** instead of a line to type into.
+
+While the installer runs, the window shows the stage, the last step that ended, how far the
+card is, and every line the installer says. When a run stops, the line that says why (`REFUSED:`
+or `FAILED:`) is shown under the progress bar, with the path of the log. **Stop** interrupts the
+installer as Ctrl-C does in a terminal: what it did so far is kept, and the next run goes on
+from there.
+
+The window needs Python's `tkinter` module with Tk 8.6 or later, and says so when it is missing.
+On a Mac, Python from python.org has it, and Homebrew's has it with `python-tk`. The `python3`
+of the command line developer tools comes with Tk 8.5, whose windows hung on the Mac this was
+tried on (macOS 27), so the window refuses to open with it.
+
+The launcher of a release zip, `Install bb2droid.command`, opens this window when it was
+double-clicked and finds such a Python: it tries `python3`, then Python from python.org
+(`/Library/Frameworks/Python.framework`), then Homebrew's. When it finds none, or the window
+cannot be opened, it says so in one line and goes on in Terminal as described
+[below](#from-a-release-zip-macos). `BB2DROID_LAUNCHER=terminal` keeps it in Terminal. Started
+with arguments, or not from a terminal, it never opens the window. *The launcher's choice has
+run in its host test with stand-ins for the Pythons; a real double-click in Finder has not been
+tried.*
+
 ## From a release zip (macOS)
 
 *Not yet run from a published release: there is none yet. The zip, its checks and the launcher
@@ -283,9 +344,11 @@ a Mac, after [what you do by hand](#what-you-do-by-hand):
 1. **Check the download.** In Terminal, in the folder that holds both files:
    `shasum -a 256 -c bb2droid-<release>-standard.zip.sha256`. It must print `OK`.
 2. **Unzip it**: double-click the zip. Finder makes a folder `bb2droid-<release>-standard`.
-3. **Double-click `Install bb2droid.command`** in that folder. Terminal opens and runs
+3. **Double-click `Install bb2droid.command`** in that folder. Terminal opens. Where a Python with
+   Tk 8.6 or later is found, the installer's window opens with the release of that folder
+   ([From a window](#from-a-window)): choose there and press Install. Otherwise Terminal runs
    `installer/bb2droid go` with the release of that folder
-   ([Quick start](#quick-start-one-command)). If macOS does not open it because it cannot check it
+   ([Quick start](#quick-start-one-command)), and the points below are about that. If macOS does not open it because it cannot check it
    (the launcher is not signed): System Settings → Privacy & Security → **Open Anyway**; or type
    `sh` and a blank in Terminal, drag the file into the window and press Return. *Not verified for
    this page:* what macOS shows for the launcher of a downloaded zip.
@@ -700,7 +763,8 @@ APN the network does not know, the network refuses LTE and the phone stays on 3G
 
 ## Google apps (optional)
 
-bb2droid images contain no Google apps, and the installer does not add any.
+bb2droid images contain no Google apps, and the installer does not add any. Its window shows
+whether the release you chose says it holds them, and offers nothing to change that.
 
 Google apps can only be added at build time, from a package you supply:
 [`android/gapps/README.md`](../android/gapps/README.md). Signing in to a Google account on an

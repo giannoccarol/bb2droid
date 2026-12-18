@@ -13,6 +13,30 @@ are in UTC.
 
 ### Added
 
+- A hardened configuration for a `dev` image on a phone in daily use, **seen on a phone on
+  2026-12-18**: every hardware function of the `dev` flavour, without the doors that can be
+  closed without losing one. Three pieces: the boot configuration
+  `devices/classic/boot/hardened.json` (the development command line without the USB root
+  shell, `androidboot.selinux=permissive`, the logcat copy in the kernel log and
+  `ignore_loglevel`, with `q20init.usb=off`); the plain ramdisk for a `dev` release
+  (`tools/release/assemble.py --ramdisk-mode plain`); and the kernel fragment
+  `kernel/msm8960/hardened.config` for `q20_android_test_defconfig` (no `/dev/mem`, no input
+  event log, the kernel log for privileged readers only, `CONFIG_STRICT_MEMORY_RWX`, no SysRq,
+  no data symbols in `/proc/kallsyms`, SYN cookies). The test configuration's built-in
+  initramfs stays: its drivers depend on it in Kconfig. `check-android-config.py` and
+  `check-image.py` gained `--hardened` for such a kernel. Seen on the phone, with a release of
+  exactly these three pieces: it boots to the launcher with SELinux enforcing from boot; adb
+  reaches a computer whose key had been authorised, as the user shell, and `adb root` is
+  refused by the system setting; there is no serial port; from that shell `dmesg` is refused,
+  `/proc/last_kmsg` and debugfs are closed and `/dev/mem` does not exist; the mobile network
+  registers with data, Wi-Fi carries traffic, the camera saves a picture, Bluetooth switches
+  on. **Not seen on a phone**: the special keys and the trackpad under the enforcing policy, a
+  call, sound, adb's dialog for a new computer, the success marker for the boot chooser, the
+  first boot after an installation, MTP. `docs/security.md`, "The hardened configuration",
+  lists what stays open (a `userdebug` build with test keys among it).
+- Host test `VendorProperties` (`android/hosttest`): every property the device tree puts into
+  `/vendor/build.prop` must have a type `vendor_init` may set. init drops any other line when
+  SELinux enforces, which a permissive phone never shows.
 - Trackpad: a new default mode, "Keys", in which the kernel turns movement into arrow keys, and
   the earlier behaviour as a second mode, "Pointer". **Seen on a phone on 2026-12-18 in part.**
   Kernel patch 0151 adds up the trackpad's counts per axis and sends one `KEY_UP`, `KEY_DOWN`,
@@ -145,6 +169,22 @@ are in UTC.
   under every shell found (`android/hosttest`), and the boot chooser's host test now takes the
   marker Android's helper writes (accepted with the phone's key, rejected with another).
 
+- A window for the installer: `installer/bb2droid gui`, **run against the fake phone on a
+  computer only**. It offers the options of `go` and `install` as things to choose (release
+  folder or zip, flavour, what happens to the card, whether Android is started afterwards, the
+  autostart hook, the SSH key, the checks to skip), a button that looks at the phone and changes
+  nothing, and a button that installs. It runs the text installer with those options as a second
+  process and shows its stage, the card's progress, its lines and, when it stops, the line that
+  says why; the phrases that confirm what is erased are typed into the window and judged by the
+  installer, as in a terminal. The internal storage is shown as a place to install to that
+  cannot be chosen (Android runs from the microSD card only), and Google apps as what the chosen
+  release says about itself (the installer adds none). Needs Python's `tkinter` with Tk 8.6 or
+  later; the `python3` of the macOS command line developer tools has Tk 8.5, with which the
+  window refuses to open. A question the installer answers with `yes` has Yes and No buttons.
+  The launcher of a release zip opens the window when it was double-clicked and finds a Python
+  with such a `tkinter` (`python3`, python.org's, Homebrew's), and otherwise says so and runs
+  `go` in Terminal as before; `installer/bb2droid-window.command` opens the window from a
+  checkout. New host test `installer/hosttest/run-gui.sh`.
 - One command from a prepared phone in BB10 to Android booting: `installer/bb2droid go`
   (**run against the fake phone only, not on a phone**). It finds the release (`--release`, the
   current folder, its folder `release`, the one beside the installer, or the newest release
@@ -477,6 +517,23 @@ are in UTC.
 
 ### Changed
 
+- SELinux enforces from boot with `hardened.json`, **seen on a phone on 2026-12-18**
+  (`default.json` and `development.json` still boot permissive). The helper domains
+  `q20_firmware`, `q20_settings` and `q20_keys` are no longer permissive: they ran on the
+  enforcing phone without a line in the audit log. `q20_data`, `q20_wdt_guard` and `q20_marker`
+  still are. The camera HAL's properties have a type of their own (`q20_camera_prop`) in place
+  of `vendor_default_prop`, `persist.vendor.camera.privapp.list` is labelled and readable by
+  `cameraserver`, and four harmless refusals are no longer logged (`system_server` reading
+  `/proc/last_kmsg`, the media provider's recovery folder, the Adreno libraries' look into
+  `/data/local/tmp`, the root shell's `df`). The only denials left on that boot were Google
+  Play services reading the adb properties and one app reading `/proc/version`. **Not seen on
+  a phone**: what a special key does under the enforcing policy, and the parts of the helpers
+  that only a first boot or an image with its own firmware copies reaches.
+- Every image sets `kernel.dmesg_restrict=1`, `fs.suid_dumpable=0`, `fs.protected_symlinks=1`,
+  `fs.protected_hardlinks=1` and `net.ipv4.tcp_syncookies=1` at boot (the last only with a
+  kernel that has SYN cookies), and debugfs in a `dev` image is for root alone (0750). **Seen
+  on a phone on 2026-12-18** (the values read back; `fs.protected_hardlinks` was not read).
+  `adb shell dmesg` now needs root, and apps and `atrace` cannot write trace markers.
 - Screen density 193 in place of 240, **seen on a phone on 2026-12-18** (193 in effect; quick
   settings fit). 720x720 is now 597x597 dp, one step below the 600 dp at which the framework
   and the apps take their tablet layouts. It is the value the LineageOS tree for the Zinwa Q25
@@ -668,6 +725,8 @@ are in UTC.
 
 ### Removed
 
+- The ueventd entries that opened `/dev/kgsl-2d0` and `/dev/kgsl-2d1` to everyone. No kernel of
+  the series creates the nodes (`CONFIG_MSM_KGSL_2D` is off).
 - Boot chooser settings: the value `default=ask` (#11), **checked on the computer only; the
   chooser on a phone is unchanged until the next installation**. Development versions read it
   as `auto=0` with `default=bbos`; no release wrote it. `default=` now takes `android` or `bbos`
@@ -683,6 +742,12 @@ are in UTC.
 
 ### Fixed
 
+- With SELinux enforcing, the mobile network and the camera work, **seen on a phone on
+  2026-12-18**. init reads `/vendor/build.prop` with the rights of `vendor_init` and, enforcing,
+  dropped `vendor.rild.libpath` (the radio daemon then had no library: no SIM, no network) and
+  the camera's two queue sizes (no picture was saved). `vendor_init` may now set both types.
+  `ro.kernel.ebpf.supported` and `audio.offload.disable`, which have no type of their own and
+  are read by system processes, moved from `vendor.prop` to `system.prop`.
 - Settings: the header no longer stays over the rows when focus moves by key. **Seen on a phone
   on 2026-12-18.** The list under a
   collapsing header is as tall as the window and is pushed down by the header; a touch scroll
