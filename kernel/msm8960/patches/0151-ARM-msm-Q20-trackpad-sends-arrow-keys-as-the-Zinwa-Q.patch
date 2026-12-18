@@ -1,0 +1,596 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: trackpad sends arrow keys, as the Zinwa Q25;
+ mouse mode
+
+Until now the trackpad's deltas left as REL_X and REL_Y, and Android (idc
+cursor.mode = navigation) made directional keys from the trackball motion
+in ViewRootImpl.  The Zinwa Q25, which carries the same keyboard and
+trackpad part, does that in its keyboard driver instead (bbqX0kbd,
+GPL-2.0): the deltas are added up and one arrow key leaves per 26 counts,
+and a switch turns the trackpad into a mouse.  This patch gives the
+Classic's trackpad the same two modes.
+
+keys (default): the deltas are added up per axis; when the sum on one
+axis is more than the threshold, one press and release of KEY_UP,
+KEY_DOWN, KEY_LEFT or KEY_RIGHT leaves on a new input device,
+"q20-trackpad-keys", and both sums start again at 0.  One key per report
+at most, as in the Q25 driver.  Two differences from it: the axis with
+the larger sum wins when both are over the threshold (there x always
+wins), and the sums also start again after 300 ms without motion (there
+when an interrupt comes without motion).  The device declares KEY_SELECT
+as well and never sends it: with a centre key in its key layout Android
+takes the device for a directional pad.  Nothing is sent on the pointer
+device in this mode.
+
+mouse: REL_X and REL_Y on "BlackBerry Classic Trackpad" as before.  The
+click is a key of the keypad matrix (special key click).  While that key
+has its default action click and the mode is mouse, it leaves as BTN_LEFT
+of the pointer device, and as BTN_RIGHT when Alt is held (the Q25 driver
+does the same); the release follows the button the press went down as.
+With another action chosen for the key, that action stays.
+
+The threshold: 26 is the Q25's number.  There a controller of the
+keyboard part sits between the sensor and the driver, and what it does
+to the counts is not known; neither is the resolution BB10 leaves this
+sensor at (this driver does not write it).  So 26 is kept as the
+starting point and can be changed, 4 to 255.  For comparison: Android's
+trackball path took 6 counts for one unit of motion before its own
+step logic.
+
+Run time, /sys/devices/platform/q20-trackpad/ (root):
+  mode       keys | mouse
+  threshold  counts for one key in keys mode
+  flick      "<n> [<ms>]", default "0 70" = off.  n steps up or down,
+             each at most ms after the one before, send one KEY_PAGEUP or
+             KEY_PAGEDOWN in place of the n-th step; the rest of the run
+             is dropped and the next page key waits 350 ms.  Steps to the
+             side are never changed.  After the page flick of the SableOS
+             launcher for the Q25 (3 presses within 70 ms, 350 ms pause),
+             which turns launcher pages on sideways flicks; a key for
+             that does not exist, so here it is up and down only.
+  guard_ms   default 150, 0 = off.  A contact that starts in the bottom
+             15 % of the touch screen at most that long after the
+             trackpad sent a key or a motion report is not reported, to
+             its end: a thumb moving over the trackpad brushes the lower
+             edge of the screen.  Numbers from the same launcher, which
+             drops such touches itself.
+  info       a third line with the mode, the threshold and the counters
+Boot: the words keys, mouse and thr<n> of q20_tpad= (q20_tpad=on,mouse).
+No new switch, and nothing has to be added to a command line for the
+default.
+
+No register of the sensor, pin or PMIC register is written that was not
+written before.
+
+Compiled; not run on a phone.
+---
+ arch/arm/mach-msm/board-q20-input.c | 388 +++++++++++++++++++++++++++++++++---
+ 1 file changed, 365 insertions(+), 23 deletions(-)
+
+diff --git a/arch/arm/mach-msm/board-q20-input.c b/arch/arm/mach-msm/board-q20-input.c
+index 4e880d9..28b9801 100644
+--- a/arch/arm/mach-msm/board-q20-input.c
++++ b/arch/arm/mach-msm/board-q20-input.c
+@@ -107,6 +107,33 @@
+  *      sign round; /sys/devices/platform/q20-trackpad/axes takes the same
+  *      words at run time ("none" for the default).
+  *
++ *    The trackpad has two modes (/sys/devices/platform/q20-trackpad/mode at
++ *    run time; the word keys or mouse of q20_tpad= at boot):
++ *
++ *      keys   (default) the motion is added up and leaves as arrow keys on
++ *             the input device "q20-trackpad-keys": one press and release
++ *             of KEY_UP, KEY_DOWN, KEY_LEFT or KEY_RIGHT when the sum on one
++ *             axis is more than the threshold (26 counts; the word thr<n>
++ *             of q20_tpad=, .../threshold at run time, 4 to 255).  One key
++ *             per report at most, on the axis with the larger sum, and both
++ *             sums start again at 0 after a key or after 300 ms without
++ *             motion.  Nothing is sent on the pointer device.
++ *      mouse  the deltas leave as REL_X and REL_Y on "BlackBerry Classic
++ *             Trackpad" as before.  While the special key click has its
++ *             default action click, the dome switch is that device's
++ *             BTN_LEFT, and BTN_RIGHT when Alt is held, instead of a key of
++ *             the keypad.
++ *
++ *    .../flick "<n> [<ms>]" (default 0 = off, keys mode): n steps up or
++ *    down, each at most ms (default 70) after the one before, send one
++ *    KEY_PAGEUP or KEY_PAGEDOWN in place of the n-th step; the rest of that
++ *    run is dropped and the next page key waits 350 ms.  Steps to the side
++ *    are never changed.
++ *    .../guard_ms (default 150, 0 = off): a contact that starts in the
++ *    bottom 15 % of the touch screen at most that long after the trackpad
++ *    sent a key or a motion report is not reported, to its end.  A thumb on
++ *    the trackpad brushes the lower edge of the screen.
++ *
+  * The I2C buses use drivers/i2c/busses/i2c-qup.c with two clocks of this
+  * file per bus (the QUP clock at the 24 MHz BB10 programmed, the AHB
+  * branch).  q20_i2c_hz= sets the bus speed (default 100000; BB10 is thought
+@@ -509,6 +536,17 @@ static DECLARE_DELAYED_WORK(q20_kbd_work, q20_kbd_work_fn);
+ static void q20_kbl_activity(void);
+ static void q20_kbl_screen(bool on);
+ static void q20_kbl_touch(void);
++/* the trackpad (section 3): its pointer device, its mode, its last event */
++enum { Q20_OJ_KEYS, Q20_OJ_MOUSE };
++static struct input_dev *q20_oj_input;
++static int q20_oj_mode;
++static unsigned int q20_oj_guard_ms = 150;
++static unsigned long q20_oj_sent_at;	/* jiffies */
++static bool q20_oj_sent;
++/* Alt in q20_kbd_map[][] */
++#define Q20_KBD_ALT_ROW		4
++#define Q20_KBD_ALT_COL		5
++static u16 q20_sp_click_btn;	/* the button the click went down as, or 0 */
+ 
+ /* The slot of a key of row 5 of the matrix, or -1. */
+ static int q20_sp_slot(int row, int col)
+@@ -576,6 +614,28 @@ static void q20_sp_report(int slot, bool down)
+ 
+ 	if (down)
+ 		q20_sp_down_act[slot] = a;
++	if (slot == Q20_SP_CLICK) {
++		/*
++		 * Mouse mode: the dome switch is the pointer's button, the
++		 * right one with Alt held.  Only while the key has its
++		 * default action; the release follows the press.
++		 */
++		if (down)
++			q20_sp_click_btn = (a != Q20_SPA_CLICK ||
++					    q20_oj_mode != Q20_OJ_MOUSE ||
++					    !q20_oj_input) ? 0 :
++				(q20_kbd_state[Q20_KBD_ALT_ROW] &
++				 BIT(Q20_KBD_ALT_COL)) ? BTN_RIGHT : BTN_LEFT;
++		if (q20_sp_click_btn) {
++			code = q20_sp_click_btn;
++			input_report_key(q20_oj_input, code, down);
++			input_sync(q20_oj_input);
++			where = "the trackpad";
++			if (!down)
++				q20_sp_click_btn = 0;
++			goto sent;
++		}
++	}
+ 	if (code == Q20_SP_CODE_HOT) {
+ 		code = q20_sp_hot[slot];
+ 		if (q20_kbd_hot_input) {
+@@ -588,6 +648,7 @@ static void q20_sp_report(int slot, bool down)
+ 		input_sync(q20_kbd_input);
+ 		where = "PM8922_keypad";
+ 	}
++sent:
+ 	q20_sp_events++;
+ 	q20_in_trace("special %s %s: %s, key %u on %s", q20_sp_names[slot],
+ 		     down ? "down" : "up", q20_sp_actions[a].name, code, where);
+@@ -1898,6 +1959,7 @@ static unsigned int q20_touch_log_raw = Q20_IN_LOG(12), q20_touch_log_f01 = 8,
+  */
+ static bool q20_touch_rawz, q20_touch_nopressure;
+ static unsigned long q20_touch_zero_z;	/* contacts the chip gave z = 0 */
++static unsigned long q20_touch_held_back;	/* q20_touch_stray() */
+ static u8 q20_touch_last_status, q20_touch_last_obj[8], q20_touch_f01_ctrl;
+ static int q20_touch_chip_objects, q20_touch_last_present = -1;
+ static struct q20_in_storm q20_touch_storm, q20_oj_storm;
+@@ -1940,16 +2002,46 @@ static int q20_rmi_write(u8 reg, u8 val)
+ 	return q20_in_i2c_write(&q20_in_gsbi11, Q20_TOUCH_ADDR, buf, 2);
+ }
+ 
++/*
++ * A contact that starts in the bottom 15 % of the screen right after the
++ * trackpad sent something is the thumb that moves over the trackpad: it is
++ * held back until it ends (guard_ms of q20-trackpad, 0 = never).
++ */
++static bool q20_touch_stray(int y, int max_y)
++{
++	unsigned int ms = q20_oj_guard_ms;
++
++	return ms && q20_oj_sent && y * 100 >= max_y * 85 &&
++	       time_before_eq(jiffies, q20_oj_sent_at + msecs_to_jiffies(ms));
++}
++
+ static void q20_touch_report(int slot, bool down, int x, int y, int z, int w)
+ {
+-	input_mt_slot(q20_touch_input, slot);
+-	input_mt_report_slot_state(q20_touch_input, MT_TOOL_FINGER, down);
+-	if (!down)
+-		return;
++	/* per contact: 0 up, 1 reported, 2 held back */
++	static u8 state[Q20_TOUCH_OBJECTS_MAX];
++
+ 	if (q20_touch_flipx)
+ 		x = q20_touch_max_x - x;
+ 	if (q20_touch_flipy)
+ 		y = q20_touch_max_y - y;
++	if (slot < ARRAY_SIZE(state)) {
++		if (!down) {
++			state[slot] = 0;
++		} else if (!state[slot]) {
++			state[slot] = 1;
++			if (q20_touch_swap ? q20_touch_stray(x, q20_touch_max_x) :
++					     q20_touch_stray(y, q20_touch_max_y)) {
++				state[slot] = 2;
++				q20_touch_held_back++;
++			}
++		}
++		if (state[slot] == 2)
++			down = false;
++	}
++	input_mt_slot(q20_touch_input, slot);
++	input_mt_report_slot_state(q20_touch_input, MT_TOOL_FINGER, down);
++	if (!down)
++		return;
+ 	input_report_abs(q20_touch_input, ABS_MT_POSITION_X,
+ 			 q20_touch_swap ? y : x);
+ 	input_report_abs(q20_touch_input, ABS_MT_POSITION_Y,
+@@ -2567,12 +2659,34 @@ static void __init q20_touch_init(void)
+ #define Q20_OJ_REG_SHUTTER_MAX	0x3B
+ #define Q20_OJ_SHUTTER_MAX	2929	/* the value BB10 configures */
+ #define Q20_OJ_POLL_MS		10
+-
+-static char q20_oj_opts[32];
++/*
++ * Keys mode.  The threshold is the one of the bbqX0kbd driver of the Zinwa
++ * Q25 (BBQ20KBD_TRACKPAD_KEYS_OFFSET), which puts this keyboard and trackpad
++ * part behind a controller of its own.  What that controller does to the
++ * sensor's counts and what resolution BB10 leaves this sensor at are not
++ * known, so the number is a starting point and can be changed.
++ */
++#define Q20_OJ_THR_DEF		26
++#define Q20_OJ_THR_MIN		4
++#define Q20_OJ_THR_MAX		255
++#define Q20_OJ_IDLE_MS		300	/* the sums start again after this */
++#define Q20_OJ_FLICK_MS_DEF	70
++#define Q20_OJ_FLICK_PAUSE_MS	350
++
++static char q20_oj_opts[48];
+ static bool q20_oj_enabled, q20_oj_wake, q20_oj_poll, q20_oj_debug;
+ static bool q20_oj_swap, q20_oj_invx, q20_oj_invy;	/* against the default */
+ static DEFINE_MUTEX(q20_oj_lock);
+-static struct input_dev *q20_oj_input;
++static const char * const q20_oj_mode_names[] = { "keys", "mouse" };
++static struct input_dev *q20_oj_key_input;
++static int q20_oj_thr = Q20_OJ_THR_DEF;
++static int q20_oj_sum_x, q20_oj_sum_y;
++static unsigned long q20_oj_moved_at;	/* jiffies of the last motion */
++static unsigned int q20_oj_flick, q20_oj_flick_ms = Q20_OJ_FLICK_MS_DEF;
++static unsigned int q20_oj_run, q20_oj_run_code;
++static bool q20_oj_run_spent;
++static unsigned long q20_oj_step_at, q20_oj_page_at;	/* jiffies */
++static unsigned long q20_oj_steps, q20_oj_pages, q20_oj_swallowed;
+ static int q20_oj_irq;
+ static bool q20_oj_dead;
+ static u8 q20_oj_id[2];
+@@ -2586,6 +2700,8 @@ static DECLARE_DELAYED_WORK(q20_oj_work, q20_oj_work_fn);
+ 
+ static int __init q20_oj_setup(char *p)
+ {
++	const char *w;
++
+ 	if (!p)
+ 		return -EINVAL;
+ 	strlcpy(q20_oj_opts, p, sizeof(q20_oj_opts));
+@@ -2600,10 +2716,91 @@ static int __init q20_oj_setup(char *p)
+ 	q20_oj_swap = q20_in_word(p, "swap");
+ 	q20_oj_invx = q20_in_word(p, "invx");
+ 	q20_oj_invy = q20_in_word(p, "invy");
++	if (q20_in_word(p, "mouse"))
++		q20_oj_mode = Q20_OJ_MOUSE;
++	/* thr<n>: the threshold of keys mode */
++	for (w = p; w && *w; w = strchr(w, ','), w = w ? w + 1 : NULL) {
++		int n;
++
++		if (strncmp(w, "thr", 3) || !isdigit(w[3]))
++			continue;
++		n = simple_strtoul(w + 3, NULL, 10);
++		q20_oj_thr = clamp(n, Q20_OJ_THR_MIN, Q20_OJ_THR_MAX);
++	}
+ 	return 0;
+ }
+ early_param("q20_tpad", q20_oj_setup);
+ 
++static void q20_oj_sent_now(void)
++{
++	q20_oj_sent_at = jiffies;
++	q20_oj_sent = true;
++}
++
++/*
++ * Keys mode: one report's deltas (q20_oj_lock held).  At most one key per
++ * report, as the Q25 driver does it; unlike that driver the axis with the
++ * larger sum wins when both are over the threshold.
++ */
++static void q20_oj_keys(int x, int y)
++{
++	unsigned long now = jiffies;
++	unsigned int code;
++	int ax, ay;
++
++	if (time_after(now, q20_oj_moved_at +
++		       msecs_to_jiffies(Q20_OJ_IDLE_MS))) {
++		q20_oj_sum_x = 0;
++		q20_oj_sum_y = 0;
++	}
++	q20_oj_moved_at = now;
++	q20_oj_sum_x += x;
++	q20_oj_sum_y += y;
++	ax = abs(q20_oj_sum_x);
++	ay = abs(q20_oj_sum_y);
++	if (max(ax, ay) <= q20_oj_thr)
++		return;
++	if (ax > ay)
++		code = q20_oj_sum_x > 0 ? KEY_RIGHT : KEY_LEFT;
++	else
++		code = q20_oj_sum_y > 0 ? KEY_DOWN : KEY_UP;
++	q20_oj_sum_x = 0;
++	q20_oj_sum_y = 0;
++	q20_oj_steps++;
++	/* a run of quick steps up or down becomes one page key */
++	if (code != q20_oj_run_code ||
++	    time_after(now, q20_oj_step_at +
++		       msecs_to_jiffies(q20_oj_flick_ms))) {
++		q20_oj_run = 0;
++		q20_oj_run_spent = false;
++	}
++	q20_oj_run_code = code;
++	q20_oj_step_at = now;
++	q20_oj_run++;
++	if (q20_oj_flick && (code == KEY_UP || code == KEY_DOWN)) {
++		if (q20_oj_run_spent) {
++			q20_oj_swallowed++;
++			return;
++		}
++		if (q20_oj_run >= q20_oj_flick &&
++		    (!q20_oj_pages ||
++		     time_after_eq(now, q20_oj_page_at +
++				   msecs_to_jiffies(Q20_OJ_FLICK_PAUSE_MS)))) {
++			q20_oj_run_spent = true;
++			q20_oj_page_at = now;
++			q20_oj_pages++;
++			code = code == KEY_UP ? KEY_PAGEUP : KEY_PAGEDOWN;
++		}
++	}
++	input_report_key(q20_oj_key_input, code, 1);
++	input_sync(q20_oj_key_input);
++	input_report_key(q20_oj_key_input, code, 0);
++	input_sync(q20_oj_key_input);
++	q20_oj_sent_now();
++	if (!(q20_oj_steps & 7))
++		q20_in_trace("tpad step %lu: key %u", q20_oj_steps, code);
++}
++
+ static int q20_oj_read(u8 reg, u8 *buf, int len)
+ {
+ 	return q20_in_i2c_read(&q20_in_gsbi2, Q20_OJ_ADDR, reg | Q20_OJ_BURST,
+@@ -2672,9 +2869,14 @@ static bool q20_oj_service(void)
+ 				x = -x;
+ 			if (q20_oj_invy)
+ 				y = -y;
+-			input_report_rel(q20_oj_input, REL_X, x);
+-			input_report_rel(q20_oj_input, REL_Y, y);
+-			input_sync(q20_oj_input);
++			if (q20_oj_mode == Q20_OJ_KEYS) {
++				q20_oj_keys(x, y);
++			} else {
++				input_report_rel(q20_oj_input, REL_X, x);
++				input_report_rel(q20_oj_input, REL_Y, y);
++				input_sync(q20_oj_input);
++				q20_oj_sent_now();
++			}
+ 			if (!(q20_oj_reports & 7))
+ 				q20_in_trace("tpad a %d b %d -> x %d y %d",
+ 					     (s8)m[1], (s8)m[2], x, y);
+@@ -2746,7 +2948,7 @@ static ssize_t q20_oj_info_show(struct device *dev,
+ {
+ 	char hex[3 * 6 + 1];
+ 
+-	return sprintf(buf, "options %s product 0x%02x revision 0x%02x irq %d motion_level %d shdn %d reset_n %d irqs %lu reports %lu dropped %lu i2c_xfers %lu i2c_errors %lu%s\nreads %lu not_ready %lu overflow %lu stuck %lu last_read %s\n",
++	return sprintf(buf, "options %s product 0x%02x revision 0x%02x irq %d motion_level %d shdn %d reset_n %d irqs %lu reports %lu dropped %lu i2c_xfers %lu i2c_errors %lu%s\nreads %lu not_ready %lu overflow %lu stuck %lu last_read %s\nmode %s threshold %d steps %lu flick %u %u pages %lu swallowed %lu guard_ms %u touches_held_back %lu\n",
+ 		       q20_oj_opts, q20_oj_id[0], q20_oj_id[1], q20_oj_irq,
+ 		       q20_in_gpio_level(Q20_OJ_MOTION_N),
+ 		       q20_in_gpio_level(Q20_OJ_SHDN),
+@@ -2755,7 +2957,10 @@ static ssize_t q20_oj_info_show(struct device *dev,
+ 		       q20_in_gsbi2.errors, q20_oj_dead ? " STOPPED" : "",
+ 		       q20_oj_reads, q20_oj_notready, q20_oj_overflow,
+ 		       q20_oj_storm.stuck,
+-		       q20_in_hex(hex, sizeof(hex), q20_oj_last, 6));
++		       q20_in_hex(hex, sizeof(hex), q20_oj_last, 6),
++		       q20_oj_mode_names[q20_oj_mode], q20_oj_thr, q20_oj_steps,
++		       q20_oj_flick, q20_oj_flick_ms, q20_oj_pages,
++		       q20_oj_swallowed, q20_oj_guard_ms, q20_touch_held_back);
+ }
+ 
+ static ssize_t q20_oj_axes_show(struct device *dev,
+@@ -2789,10 +2994,114 @@ static ssize_t q20_oj_axes_store(struct device *dev,
+ 	return count;
+ }
+ 
+-static struct device_attribute q20_oj_attr =
+-	__ATTR(info, S_IRUGO, q20_oj_info_show, NULL);
+-static struct device_attribute q20_oj_axes_attr =
+-	__ATTR(axes, S_IRUGO | S_IWUSR, q20_oj_axes_show, q20_oj_axes_store);
++static ssize_t q20_oj_mode_show(struct device *dev,
++				struct device_attribute *attr, char *buf)
++{
++	return sprintf(buf, "%s\n", q20_oj_mode_names[q20_oj_mode]);
++}
++
++static ssize_t q20_oj_mode_store(struct device *dev,
++				 struct device_attribute *attr,
++				 const char *buf, size_t count)
++{
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(q20_oj_mode_names); i++)
++		if (sysfs_streq(buf, q20_oj_mode_names[i]))
++			break;
++	if (i == ARRAY_SIZE(q20_oj_mode_names))
++		return -EINVAL;
++	if (i == Q20_OJ_KEYS && !q20_oj_key_input)
++		return -ENODEV;
++	mutex_lock(&q20_oj_lock);
++	if (i != q20_oj_mode) {
++		pr_info("q20: tpad: mode %s -> %s\n",
++			q20_oj_mode_names[q20_oj_mode], q20_oj_mode_names[i]);
++		q20_oj_mode = i;
++		q20_oj_sum_x = 0;
++		q20_oj_sum_y = 0;
++		q20_oj_run = 0;
++	}
++	mutex_unlock(&q20_oj_lock);
++	return count;
++}
++
++static ssize_t q20_oj_thr_show(struct device *dev,
++			       struct device_attribute *attr, char *buf)
++{
++	return sprintf(buf, "%d\n", q20_oj_thr);
++}
++
++static ssize_t q20_oj_thr_store(struct device *dev,
++				struct device_attribute *attr,
++				const char *buf, size_t count)
++{
++	unsigned long n;
++
++	if (kstrtoul(buf, 10, &n) || n < Q20_OJ_THR_MIN || n > Q20_OJ_THR_MAX)
++		return -EINVAL;
++	mutex_lock(&q20_oj_lock);
++	q20_oj_thr = n;
++	q20_oj_sum_x = 0;
++	q20_oj_sum_y = 0;
++	mutex_unlock(&q20_oj_lock);
++	return count;
++}
++
++static ssize_t q20_oj_flick_show(struct device *dev,
++				 struct device_attribute *attr, char *buf)
++{
++	return sprintf(buf, "%u %u\n", q20_oj_flick, q20_oj_flick_ms);
++}
++
++/* "<steps> [<ms>]": steps 0 (off) or 2 to 10, ms 20 to 500 */
++static ssize_t q20_oj_flick_store(struct device *dev,
++				  struct device_attribute *attr,
++				  const char *buf, size_t count)
++{
++	unsigned int n, ms = q20_oj_flick_ms;
++
++	if (sscanf(buf, "%u %u", &n, &ms) < 1 || n == 1 || n > 10 ||
++	    ms < 20 || ms > 500)
++		return -EINVAL;
++	mutex_lock(&q20_oj_lock);
++	q20_oj_flick = n;
++	q20_oj_flick_ms = ms;
++	q20_oj_run = 0;
++	q20_oj_run_spent = false;
++	mutex_unlock(&q20_oj_lock);
++	return count;
++}
++
++static ssize_t q20_oj_guard_show(struct device *dev,
++				 struct device_attribute *attr, char *buf)
++{
++	return sprintf(buf, "%u\n", q20_oj_guard_ms);
++}
++
++static ssize_t q20_oj_guard_store(struct device *dev,
++				  struct device_attribute *attr,
++				  const char *buf, size_t count)
++{
++	unsigned long n;
++
++	if (kstrtoul(buf, 10, &n) || n > 1000)
++		return -EINVAL;
++	q20_oj_guard_ms = n;
++	return count;
++}
++
++static struct device_attribute q20_oj_attrs[] = {
++	__ATTR(info, S_IRUGO, q20_oj_info_show, NULL),
++	__ATTR(axes, S_IRUGO | S_IWUSR, q20_oj_axes_show, q20_oj_axes_store),
++	__ATTR(mode, S_IRUGO | S_IWUSR, q20_oj_mode_show, q20_oj_mode_store),
++	__ATTR(threshold, S_IRUGO | S_IWUSR, q20_oj_thr_show,
++	       q20_oj_thr_store),
++	__ATTR(flick, S_IRUGO | S_IWUSR, q20_oj_flick_show,
++	       q20_oj_flick_store),
++	__ATTR(guard_ms, S_IRUGO | S_IWUSR, q20_oj_guard_show,
++	       q20_oj_guard_store),
++};
+ 
+ static struct platform_device q20_oj_device = {
+ 	.name = "q20-trackpad",
+@@ -2807,7 +3116,7 @@ static void __init q20_oj_init(void)
+ 		Q20_OJ_SHUTTER_MAX >> 8, Q20_OJ_SHUTTER_MAX & 0xff
+ 	};
+ 	u32 c_shdn, c_rst;
+-	int shdn, rst, rc;
++	int shdn, rst, rc, i;
+ 	struct input_dev *in;
+ 	u8 stale[3];
+ 
+@@ -2875,9 +3184,10 @@ static void __init q20_oj_init(void)
+ 		pr_err("q20: tpad: device = %d\n", rc);
+ 		return;
+ 	}
+-	if (device_create_file(&q20_oj_device.dev, &q20_oj_attr) ||
+-	    device_create_file(&q20_oj_device.dev, &q20_oj_axes_attr))
+-		pr_err("q20: tpad: sysfs file info or axes failed\n");
++	for (i = 0; i < ARRAY_SIZE(q20_oj_attrs); i++)
++		if (device_create_file(&q20_oj_device.dev, &q20_oj_attrs[i]))
++			pr_err("q20: tpad: sysfs file %s failed\n",
++			       q20_oj_attrs[i].attr.name);
+ 	pr_info("q20: tpad: axes: x = %s%s, y = %s%s of the two deltas a, b (q20_tpad=...,swap,invx,invy)\n",
+ 		q20_oj_invx ? "" : "-", q20_oj_swap ? "b" : "a",
+ 		q20_oj_invy ? "-" : "", q20_oj_swap ? "a" : "b");
+@@ -2891,10 +3201,12 @@ static void __init q20_oj_init(void)
+ 	__set_bit(EV_REL, in->evbit);
+ 	__set_bit(REL_X, in->relbit);
+ 	__set_bit(REL_Y, in->relbit);
+-	/* Declared so that Android takes it for a cursor device; never sent:
+-	 * the dome switch is a key of the keypad matrix. */
++	/* The buttons make Android take it for a cursor device; they are
++	 * sent in mouse mode only: the dome switch is a key of the keypad
++	 * matrix (q20_sp_report()). */
+ 	__set_bit(EV_KEY, in->evbit);
+-	__set_bit(BTN_MOUSE, in->keybit);
++	__set_bit(BTN_LEFT, in->keybit);
++	__set_bit(BTN_RIGHT, in->keybit);
+ 	rc = input_register_device(in);
+ 	if (rc) {
+ 		input_free_device(in);
+@@ -2902,6 +3214,36 @@ static void __init q20_oj_init(void)
+ 		return;
+ 	}
+ 	q20_oj_input = in;
++	/* keys mode: a device of its own, which Android reads as a keyboard */
++	in = input_allocate_device();
++	if (in) {
++		in->name = "q20-trackpad-keys";
++		in->phys = "q20-trackpad/input1";
++		in->id.bustype = BUS_I2C;
++		in->dev.parent = &q20_oj_device.dev;
++		__set_bit(EV_KEY, in->evbit);
++		__set_bit(KEY_UP, in->keybit);
++		__set_bit(KEY_DOWN, in->keybit);
++		__set_bit(KEY_LEFT, in->keybit);
++		__set_bit(KEY_RIGHT, in->keybit);
++		__set_bit(KEY_PAGEUP, in->keybit);
++		__set_bit(KEY_PAGEDOWN, in->keybit);
++		/* Never sent.  With a centre key in its key layout Android
++		 * takes the device for a directional pad. */
++		__set_bit(KEY_SELECT, in->keybit);
++		rc = input_register_device(in);
++		if (rc) {
++			input_free_device(in);
++			in = NULL;
++		}
++	}
++	q20_oj_key_input = in;
++	if (!in) {
++		pr_err("q20: tpad: no q20-trackpad-keys device: mouse mode only\n");
++		q20_oj_mode = Q20_OJ_MOUSE;
++	}
++	pr_info("q20: tpad: mode %s, threshold %d counts a key (q20_tpad=...,keys|mouse,thr<n>; sysfs mode, threshold)\n",
++		q20_oj_mode_names[q20_oj_mode], q20_oj_thr);
+ 	if (q20_oj_irq) {
+ 		rc = request_threaded_irq(q20_oj_irq, NULL, q20_oj_thread,
+ 					  IRQF_TRIGGER_HIGH | IRQF_ONESHOT,

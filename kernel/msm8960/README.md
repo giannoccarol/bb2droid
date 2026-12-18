@@ -201,7 +201,13 @@ no sensor or DRV201 register is written.
 
 A probe is refused unless everything is found as BB10 leaves it with the cameras closed (TLMM 22 an
 output at 0, the reset and MCLK pins inputs, CAMCLK0/1 off, PLL8 running, the closed RPM words, the
-PMIC enable bits of L12/L16 clear, no RPM answer waiting). It is also refused less than 1 s after
+PMIC enable bits of L12/L16 clear, no RPM answer waiting). For the RPM words the acknowledge word
+decides, since it is what the RPM has applied: a request word that reads 0 beside a closed
+acknowledge word counts as closed (patch 0152; BB10 handed one boot over with L16_0 that way, and
+every power-up of that boot was refused). A request is written whole before the RPM is told and
+every power-down writes the closed words, so nothing depends on what the request word held. The
+first time, the log has one line `q20: cam: RPM request word 0 beside BB10's closed acknowledge
+word, taken as closed: ...` with the words of both rails. It is also refused less than 1 s after
 the last probe, during reboot or suspend, and until the next boot after an RPM request got no
 answer or another request's answer (a rail may then stay on until that boot) or after a switch-on
 was rejected. No step and no read
@@ -224,7 +230,7 @@ memory. It brings in the V4L2 core and videobuf2 and nothing else of `drivers/me
 |---|---|
 | `on` | the probe above alone |
 | `v4l2` | the probe, and at boot two V4L2 capture nodes (cards `q20-rear`, `q20-front`) and `/proc/q20_cam_cap`, `/proc/q20_cam_frame` (root); nothing powered. Clocks from PLL8 only: CSI and CSIPHY timer 85.33 MHz, VFE 153.6 MHz (rear) / 76.8 MHz (front) |
-| `v4l2,pll2` | the same with BB10's clock rates (CSI 177.78 MHz, rear VFE 228.57 MHz; the development line's choice). PLL2 is started for a stream while a camera is held, only when found off and with the L/M/N/CONFIG found at boot (BB10's: 29/17/27), MODE alone written; stopped with the stream, on an error, at reboot and at a panic. It starts in the order the 8960 tree uses for it (`sr_pll_clk_enable()`, patch 0122): out of reset, 10 us, bypass off, 60 us; its output goes on only once its lock bit (STATUS b0 on the phone; b16 is accepted too) holds for 50 us, at most 5 ms later; otherwise it goes back off and the stream runs on PLL8. `echo var pll2legacy 1` gives the earlier order (bypass off first) for a comparison; the `PLL2 started` line names the order used, how often the lock bit came, and TEST_CTL (read only). With a GPU clock rate from PLL2 (`q20_gpu_mhz=200` and above, patch 0145) the GPU code has started PLL2 and keeps it running: a stream then checks that it runs locked with BB10's L/M/N, uses it, and neither starts nor stops it |
+| `v4l2,pll2` | the same with BB10's clock rates (CSI 177.78 MHz, rear VFE 228.57 MHz; the development line's choice). PLL2 is started for a stream while a camera is held, only when found off and with the L/M/N/CONFIG found at boot (BB10's: 29/17/27), MODE alone written; stopped with the stream, on an error, at reboot and at a panic. It starts in the order the 8960 tree uses for it (`sr_pll_clk_enable()`, patch 0122): out of reset, 10 us, bypass off, 60 us; its output goes on only once its lock bit (STATUS b0 on the phone; b16 is accepted too) holds for 50 us, at most 5 ms later; otherwise it goes back off and the stream runs on PLL8. `echo var pll2legacy 1` gives the earlier order (bypass off first) for a comparison; the `PLL2 started` line names the order used, how often the lock bit came, and TEST_CTL (read only). With a GPU clock rate from PLL2 (`q20_gpu_mhz=200` and above, patch 0145) the GPU code has started PLL2 and keeps it running: a stream then checks that it runs locked with BB10's L/M/N, uses it, and neither starts nor stops it. The same for a PLL2 that nobody in this kernel started and that runs all the same (patch 0152, not run on a phone yet): BB10 hands it over running when its GPU was busy at the handoff, and before the patch every stream of such a boot fell back to PLL8 and delivered no frame at 1640x926. The line is `PLL2 found running, not started by this kernel ...: used as it is` |
 
 Power comes from patch 0100's tables through `q20_cam_hold()`; this file writes nothing in the
 TLMM, the RPM or the PMIC. Sensor writes go through `q20_cap_i2c_write()` alone, which accepts the
@@ -257,7 +263,13 @@ phase, so normally nothing is sent.
 Buffers come from the default CMA area (`cma=`; 16 MiB unless the command line asks for more),
 cached, at most 40 MiB together. Patch 0114 (in both configurations) removes the extra unlock of
 `cma_mutex` after the allocation loop of `dma_alloc_from_contiguous()`, which let two CMA
-allocations run at once; it changes the release kernel. A stall watchdog (no frame for 1 s, or 8 bus overflows in a row),
+allocations run at once; it changes the release kernel. Freed blocks are kept for 10 s (at most 6)
+and given to the next allocation of the same size, so that a HAL that starts the same stream again
+and again takes its buffers from the CMA area once (patch 0152; the kernel ran on a phone, five
+open and close cycles of the camera app without an `alloc_contig_range` failure, but such a loop
+has not occurred again): on the
+phone a loop of ten such starts a second ended with the Normal zone's free counter at 0 while its
+free lists held 563 MB. Where the count is lost in `mm/` is not known. A stall watchdog (no frame for 1 s, or 8 bus overflows in a row),
 an interrupt limit, close, suspend, reboot and the panic notifier stop the receiver and power down.
 The HAL contract is in the notes (`camera-v4l2-interface.md`); the test node:
 
@@ -766,6 +778,40 @@ writes `/sys/class/leds/red/device/{lock,grpfreq,grppwm,blink}`, which are still
 
 A defconfig of the base tree (for example `blue_mint_defconfig`) builds the
 unpatched base commit, which is useful for checking the toolchain.
+
+### Trackpad: arrow keys or a pointer (both Android configurations)
+
+Patch 0151 gives the trackpad (`q20_tpad=on`, `arch/arm/mach-msm/board-q20-input.c`) two modes, after the
+keyboard driver of the Zinwa Q25, which carries the same keyboard and trackpad part. No new command-line
+switch and no new configuration option.
+
+| Mode | What leaves the kernel |
+|---|---|
+| `keys` (default) | The motion is added up per axis. When the sum on one axis is more than the threshold (26 counts), one press and release of `KEY_UP`, `KEY_DOWN`, `KEY_LEFT` or `KEY_RIGHT` leaves on the input device `q20-trackpad-keys`, and both sums start again at 0 (also after 300 ms without motion). One key per report of the sensor at most. Nothing leaves on the pointer device |
+| `mouse` | `REL_X` and `REL_Y` on `BlackBerry Classic Trackpad`, as before the patch. While the special key `click` has its default action, the click leaves as `BTN_LEFT` of that device, and as `BTN_RIGHT` with Alt held, instead of key 352 of the keypad |
+
+26 is the Q25 driver's number. There a controller of the keyboard part sits between the sensor and the
+driver; what it does to the counts is not known, and neither is the resolution BB10 leaves the Classic's
+sensor at. So the threshold is a starting point, to be set on a phone.
+
+Seen on a phone on 2026-12-18: the device `q20-trackpad-keys` registers, and `mode` and `threshold` take
+the values written to them at boot and afterwards. How far a finger moves for one key has not been
+measured; the keys were exercised by injecting key events. Mouse mode, `flick` and `guard_ms` have not
+been tried with a finger.
+
+Files of `/sys/devices/platform/q20-trackpad/` (root only to write):
+
+| File | Values |
+|---|---|
+| `mode` | `keys` or `mouse`; takes effect with the next report. At boot: the word `keys` or `mouse` of `q20_tpad=` |
+| `threshold` | 4 to 255, default 26. At boot: the word `thr<n>` of `q20_tpad=` (`q20_tpad=on,thr40`) |
+| `flick` | `<n> [<ms>]`, default `0 70` (off). In keys mode, n (2 to 10) steps up or down, each at most ms (20 to 500) after the one before, send one `KEY_PAGEUP` or `KEY_PAGEDOWN` in place of the n-th step; the rest of that run is dropped and the next page key waits 350 ms. Steps to the side are never changed |
+| `guard_ms` | 0 (off) to 1000, default 150. A contact that starts in the bottom 15 % of the touch screen at most that long after the trackpad sent a key or a motion report is not reported, to its end: a thumb on the trackpad brushes the lower edge of the screen |
+| `info` | a third line with the mode, the threshold and the counters (steps, page keys, touches held back) |
+
+On the Android side the device tree has a key layout and a device configuration for `q20-trackpad-keys`,
+`cursor.mode = pointer` for the pointer device, and `/vendor/bin/q20-keys.sh trackpad`, which writes the four
+files from the properties `persist.q20.trackpad.*`.
 
 ## Build
 
