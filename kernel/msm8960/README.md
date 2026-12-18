@@ -193,7 +193,7 @@ line in the kernel log. Nothing is saved in power: the CPU spins. `make-atags.py
 `q20_suspend=test` for a kernel without the option. [`docs/hardware/suspend.md`](../../docs/hardware/suspend.md)
 has the analysis and the phone test.
 
-### Notification LED (both Android configurations, not run on a phone yet)
+### Notification LED (both Android configurations; `q20_led=on` run on a phone on 2026-12-18)
 
 The red, green and blue LED above the screen hang off the RGB outputs of the PM8922, each fed by
 one bank of the PMIC's light pulse generator (LPG). `CONFIG_Q20_LED`

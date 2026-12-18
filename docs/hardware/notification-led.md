@@ -4,8 +4,9 @@
 # Notification LED
 
 The Classic has one multi-colour notification LED at the top right of the front. Upstream issue:
-[meowingwhitey/bb2droid#26](https://github.com/meowingwhitey/bb2droid/issues/26). Nothing on
-this page has been tried on a phone yet.
+[meowingwhitey/bb2droid#26](https://github.com/meowingwhitey/bb2droid/issues/26). Upstream's driver
+(patch 0186) ran on a phone on 2026-12-18 and Android drives the LED with it ("On the phone" below);
+the evidence and the earlier driver described further down are kept as they were.
 
 ## State
 
@@ -14,7 +15,25 @@ this page has been tried on a phone yet.
 | Before this work | No kernel driver. The device trees already ship `lights.msm8960` and set `config_intrusiveNotificationLed`, and `init.classic.rc` already handed `/sys/class/leds/{red,green,blue}/brightness` to the system user, but nothing created those nodes |
 | This branch | A kernel driver behind `q20_led=` (off by default), a read-only probe for BB10, the Android permissions and labels for the driver's nodes |
 | Since patch 0186 | Upstream's driver in place of this branch's: LPG banks 5, 4 and 3 with the gates in `0x12D`, taken from BB10's own LED driver run on a computer, with levels and blinking by the gates. `q20_led=` takes `off`, `probe` or `on` |
-| Missing | Confirmation on the phone of which registers drive the LED; brightness levels and hardware blinking (both need the LPG channel of each colour); a battery or charging light (the lights HAL has none) |
+| Since 0.3.1 (fork) | `q20_led=on` in the four boot configurations: Android's lights HAL drives the LED. Run on the phone (below) |
+| Missing | Hardware blinking by the LPG (the driver blinks by the gates on a timer); a battery or charging light (the lights HAL has none) |
+
+## On the phone
+
+2026-12-18, one Classic SQC100-1, the release kernel and the `standard` image of 0.3.0 with `q20_led=on` on the
+command line (candidate 0.3.1-testkeysrc1), two boots:
+
+- The driver's probe lines, the first reading of these registers under Linux, the same in both boots: PMIC model
+  `0x0a`; 0x12D `00`, 0x12E `06`; bank enables 0x130 and 0x144 `38` (banks 5, 4, 3); bank select 0x143 `03`; 0x14D `0c`; 0x13C-0x142 of bank 3 `d8 42 c1 00 6a 40 64`. 0x12D was `00` at the handoff, so there were no gate bits of BB10's to clear.
+- Each colour written at 255 through `/sys/class/leds/<colour>/brightness` lit the LED (`state`: red bank 5
+  value 220, green bank 4 value 80, blue bank 3 value 180, the expected gate bit) and 0 turned it off; no write was
+  refused. The user saw the three colours.
+- A notification posted with the screen off made Android ask for a blinking light (green and blue at 255, 500 ms
+  on, 2000 ms off); the driver blinked it by the gates and the user saw it. With the screen back on the light went
+  off. The nodes belonged to `system`, as `init.classic.rc` sets them.
+- Before, with 0.3.0 and no `q20_led=`, the LED went on blinking as BB10 had left it for as long as Android ran,
+  and `/sys/class/leds` had no notification LED.
+
 
 Patch 0186 replaced the driver this page describes (patch 0094) with upstream's
 `board-q20-led.c` (meowingwhitey/bb2droid, patch 0142 of the branch next/1213). Its register use,

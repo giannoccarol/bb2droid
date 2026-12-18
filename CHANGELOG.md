@@ -11,12 +11,26 @@ are in UTC.
 
 ## [Unreleased]
 
+## [0.3.1-testkeys] - 2026-12-18
+
+The notification LED for Android. The kernel, the system and vendor images and the BB10-side tools are those of
+0.3.0-testkeys, byte for byte; only the command line in the two boot bundles is new. It ran on one phone, installed over
+0.3.0 with the user data kept ([README.md](README.md), Status).
+
 ### Changed
 
 - Fork: the notification LED is Android's. The four boot configurations carry `q20_led=on`, which turns on upstream's
   driver (patch 0186): it clears the blinking BB10 leaves at the handoff and gives Android the red, green and blue LEDs
   that the lights HAL (`lights.msm8960`) and the permissions of `init.classic.rc` already expected. Before, the LED
-  went on blinking as BB10 had left it for as long as Android ran (seen on the phone on 2026-12-18 with 0.3.0).
+  went on blinking as BB10 had left it for as long as Android ran (seen on the phone on 2026-12-18 with 0.3.0). On the
+  phone: each colour lit and turned off, and a notification blinked the LED with the screen off until the screen came
+  on.
+
+### Known problems
+
+- In the first Android boot of this release on the phone, four bits of two cached pages of libc had turned from 1 to 0
+  (the internal storage held the right data); the network stack crashed and the framework restarted every 40 s, with
+  Wi-Fi going off. A restart cleared it. The cause is not known ([README.md](README.md), "Memory (RAM)").
 
 ## [0.3.0-testkeys] - 2026-12-18
 
@@ -745,7 +759,8 @@ included. It ran on one phone ([README.md](README.md), Status).
   configuration fragment recorded a wrong tree state.
 - `bb10/loader/make-boot-bundle.sh` printed the command line cut short.
 
-[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.3.0-testkeys...main
+[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.3.1-testkeys...main
+[0.3.1-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.1-testkeys
 [0.3.0-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.0-testkeys
 [0.2.2-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.2.2-testkeys
 [0.2.1-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.2.1-testkeys
