@@ -956,7 +956,8 @@ kernel does not have, and names the option: `q20_sd=rw` needs `CONFIG_Q20_SD`,
 the `debug` word of `q20_touch=` needs `CONFIG_Q20_INPUT_LOG`. The table of
 switches and options is `SWITCH_OPTIONS` in the script; a `q20_*` switch it
 does not know gives a warning. A kernel without a built-in initramfs
-(`q20_android_defconfig`) is refused without a ramdisk, since it would find no
+(`q20_android_defconfig`, and the test configuration built with
+`hardened.config`) is refused without a ramdisk, since it would find no
 `/init`.
 `patch-crumb-addr.py` moves the breadcrumb page address inside a built
 `zImage` without a rebuild, for when the preserved-memory object is not at
@@ -980,15 +981,22 @@ daily use that needs the hardware only the test configuration drives:
 | `CONFIG_MAGIC_SYSRQ` | off | the SysRq key and `/proc/sysrq-trigger` |
 | `CONFIG_SYN_COOKIES` | on | (adds SYN cookies) |
 | `CONFIG_DEFAULT_MMAP_MIN_ADDR`, `CONFIG_LSM_MMAP_MIN_ADDR` | 32768 | mappings below 32768 before init sets the sysctl |
+| `CONFIG_INITRAMFS_SOURCE` | `""` | the test initramfs inside the kernel: busybox and an `/init` that opens a root shell on the USB serial port when no Android ramdisk comes with the kernel. The zImage shrinks by about 0.8 MiB |
 
-Every `Q20_*` driver of the test configuration stays, and so does the built-in test initramfs:
-the drivers depend on `CONFIG_INITRAMFS_SOURCE` being the test list (`arch/arm/mach-msm/Kconfig`
-of the series), so a fragment that empties it loses sound, camera, torch, modem and charging and
-the kernel does not link. Its `/init` runs only when the kernel gets no Android ramdisk; the boot
-configuration `devices/classic/boot/hardened.json` carries `q20init.usb=off`, with which it opens
-no shell. `CONFIG_SECURITY_SELINUX_DEVELOP` stays on (the per-domain permissive declarations of
-the policy need it; whether SELinux enforces is the command line's choice), and so do
-`CONFIG_IKCONFIG_PROC` and `CONFIG_DIAG_CHAR` (its node is root 0600).
+Every `Q20_*` driver of the test configuration stays. Until patch 0153 the drivers depended on
+`CONFIG_INITRAMFS_SOURCE` being the test list (`arch/arm/mach-msm/Kconfig` of the series), which
+kept the initramfs in every kernel that has sound, camera, torch, modem and charging; they now
+also accept an empty value. Such a kernel has no `/init` of its own: the boot bundle must carry
+the Android ramdisk (`make-atags.py` refuses a bundle without one), and a ramdisk the kernel
+cannot unpack ends in a kernel panic instead of a shell. `build-info.txt` of such a build names
+no file of the test initramfs, and `check-image.py --hardened` fails when vmlinux holds more
+than the kernel's own empty list. `devices/classic/boot/hardened.json` still carries
+`q20init.usb=off`: this kernel ignores the word, and a test kernel built without the fragment
+opens no shell with it. `CONFIG_SECURITY_SELINUX_DEVELOP` stays on (whether SELinux enforces is
+the command line's choice, and `androidboot.selinux=permissive` of the other boot configurations
+needs it), and so do `CONFIG_IKCONFIG_PROC` and `CONFIG_DIAG_CHAR` (its node is root 0600).
+One phone has booted the fragment as it was before it emptied `CONFIG_INITRAMFS_SOURCE`
+(2026-12-18); a kernel without the built-in initramfs has not run on a phone.
 
 One phone has booted a kernel built with this fragment to the Android launcher (2026-12-18),
 with Wi-Fi, the mobile network and the camera working; `/proc/config.gz` showed the fragment's

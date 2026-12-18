@@ -64,7 +64,9 @@ default.
 No register of the sensor, pin or PMIC register is written that was not
 written before.
 
-Compiled; not run on a phone.
+Ran on a phone on 2026-12-18: the device q20-trackpad-keys is
+registered, and the mode and the threshold are applied at boot.  Steps
+from a finger on the trackpad were not exercised there.
 ---
  arch/arm/mach-msm/board-q20-input.c | 388 +++++++++++++++++++++++++++++++++---
  1 file changed, 365 insertions(+), 23 deletions(-)

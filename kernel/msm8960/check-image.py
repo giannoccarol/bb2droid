@@ -97,9 +97,11 @@ Test profile (--android --test, default target q20_android_test_defconfig)
     CONFIG_Q20_INPUT_LOG must be off (no /proc/q20_input_trace symbols; q20_devmem_ok then has no caller,
     because there is no /dev/mem to keep out of the modem), CONFIG_SECURITY_DMESG_RESTRICT,
     CONFIG_STRICT_MEMORY_RWX and CONFIG_SYN_COOKIES must be on, CONFIG_KALLSYMS_ALL and CONFIG_MAGIC_SYSRQ off,
-    and both mmap minimum addresses 32768. The built-in test initramfs stays (the drivers depend on it in
-    Kconfig), so its two hashes are checked as in the test profile. A kernel built without the fragment
-    fails with --hardened, and a hardened kernel fails without it
+    and both mmap minimum addresses 32768. No initramfs is built in (CONFIG_INITRAMFS_SOURCE=""; since
+    patch 0153 the drivers do not depend on the test initramfs): build-info.txt must name no busybox and
+    no /init, and what vmlinux holds between __initramfs_start and __initramfs_size must be the kernel's
+    own empty list (under 1 KiB), not a ramdisk with a shell. A kernel built without the fragment fails
+    with --hardened, and a hardened kernel fails without it
   - CONFIG_Q20_IDLE=y (patch 0092, board-q20-idle.c): its functions are roots of item 7, the SAW2 and TLMM
     addresses they hold are reviewed in item 8 (read only), and the hlt counter of the idle loop is changed
     only by the reviewed functions (item 7d). q20_android_defconfig must not have it
@@ -651,6 +653,9 @@ def check_config(cfg):
         if TEST:
             over['INITRAMFS_SOURCE'] = (('re', '^"%s"$' % re.escape(TEST_INITRAMFS)),
                                         'test initramfs (busybox + initramfs/test/init)')
+            if HARDENED:
+                over['INITRAMFS_SOURCE'] = (('re', r'^""$'), 'hardened: no built-in initramfs (no busybox, no /init with a shell '
+                                                             'on the USB serial port). The Android ramdisk comes through ATAG_INITRD2')
             if HARDENED:
                 # What the fragment hardened.config changes in the test configuration.
                 extra.append(('DEVMEM', 'n', 'hardened: no /dev/mem'))
@@ -2562,6 +2567,23 @@ def check_test_initramfs(info):
         row('OK' if got and got == want else 'FAIL', what, 'build-info %s, repository %s' % (got, want))
 
 
+def check_no_builtin_initramfs(info, elf):
+    """Hardened test profile: nothing of the test initramfs is in the kernel."""
+    section('1b. No built-in initramfs')
+    named = sorted(key for key in info if key.startswith('test_initramfs_'))
+    row('OK' if not named else 'FAIL', 'build-info.txt names no file of the test initramfs',
+        'none' if not named else ', '.join(named))
+    start, size = elf.by_name.get('__initramfs_start'), elf.by_name.get('__initramfs_size')
+    if not start or not size:
+        row('FAIL', 'size of the built-in initramfs', '__initramfs_start or __initramfs_size is not in vmlinux')
+        return
+    # __initramfs_size is the address of the datum that follows the compressed list (usr/initramfs_data.S).
+    held = size[0][0] - start[0][0]
+    row('OK' if 0 < held < 1024 else 'FAIL', 'size of the built-in initramfs',
+        '%d bytes between __initramfs_start and __initramfs_size (the kernel\'s own list, /dev, /dev/console and /root, is about 512 bytes; '
+        'the test initramfs with busybox is several hundred KiB)' % held)
+
+
 # Android profiles: the same driver functions are also called for SDCC3 (board-q20-sd.c). That case is appended to the reason.
 _SD3_CLK_NOTE = (' [msm_sdcc.3 gets q20_sdc3_clk (SDC3_APPS_CLK_MD/NS, SDC3_RESET) and q20_sdc3_p_clk '
                  '(SDC3_HCLK_CTL) of board-q20-sd.c the same way. The parent is q20_sd_pll8_clk (only sets the vote). Registered only with q20_sd=on, debug, rw or rw-debug and with L6 and L7 on]')
@@ -3827,7 +3849,9 @@ def main():
     ma = load_make_atags()
     elf = Elf(os.path.join(out, 'vmlinux'))
     check_config(cfg)
-    if TEST:
+    if HARDENED:
+        check_no_builtin_initramfs(info, elf)
+    elif TEST:
         check_test_initramfs(info)
     img = check_vmlinux(elf, cfg)
     reach, func_at, start = check_callgraph(elf)

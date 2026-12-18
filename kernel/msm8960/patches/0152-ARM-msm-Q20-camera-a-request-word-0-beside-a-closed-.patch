@@ -69,7 +69,10 @@ stopped after the stream, because it has no vote register and this file
 cannot know that nothing else runs from it.  With other values the stream
 falls back to PLL8 as before.
 
-Compiled; not run on a phone.
+The camera ran with this patch on a phone on 2026-12-18, in ordinary
+handoffs.  Its two new paths, a request word 0 beside a closed
+acknowledge word and a PLL2 found running, have not been hit on a phone
+since.
 ---
  arch/arm/mach-msm/board-q20-camera-capture.c | 148 +++++++++++++++++--
  arch/arm/mach-msm/board-q20-camera.c         |  59 ++++++--

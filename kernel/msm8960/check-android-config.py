@@ -40,8 +40,8 @@ It checks three things.
   D. Only with --test --hardened, for the test configuration built with the fragment hardened.config:
      are the doors closed that the fragment closes (/dev/mem, the input event log, the unrestricted
      kernel log, one writable and executable mapping of low memory, data symbols in /proc/kallsyms,
-     SysRq, no SYN cookies, mappings below 32768). The built-in initramfs and the test drivers stay:
-     they depend on each other in Kconfig.
+     SysRq, no SYN cookies, mappings below 32768, and the built-in initramfs with its root shell).
+     The test drivers stay.
 
 The static check of whether the kernel is safe to put on the phone (addresses, call graph, zImage) is
 check-image.py --android. Both must pass.
@@ -270,6 +270,7 @@ FORBIDDEN_CFG = [
 # ---------------------------------------------------------------- D. hardened.config
 # (name, wanted value, reason): what the fragment hardened.config changes in q20_android_test_defconfig
 HARDENED = [
+    ('INITRAMFS_SOURCE', '""', 'the built-in busybox initramfs, whose /init opens a root shell on the USB serial port'),
     ('DEVMEM', 'n', '/dev/mem: all of physical memory for root'),
     ('Q20_INPUT_LOG', 'n', 'input events (typed text, touch positions) in the kernel log, the RAM console and /proc/q20_input_trace'),
     ('SECURITY_DMESG_RESTRICT', 'y', 'the kernel log only for readers with CAP_SYSLOG'),
@@ -454,7 +455,7 @@ def main():
         changed = dict((name, want) for name, want, _note in HARDENED)
         for name, want, note in HARDENED:
             val = cfg.get('CONFIG_' + name, 'n')
-            row(FORBID if want == 'n' else REQ, 'OK' if val == want else 'differs', 'CONFIG_%s=%s' % (name, val), note)
+            row(FORBID if want in ('n', '""') else REQ, 'OK' if val == want else 'differs', 'CONFIG_%s=%s' % (name, val), note)
         # The symbols of the input event trace, as check-image.py looks for them.
         found = sorted(s for s in syms if s in ('q20_in_trace_show', 'q20_in_trace_open'))
         row(FORBID, 'OK' if not found else 'present', 'input event trace (/proc/q20_input_trace)',

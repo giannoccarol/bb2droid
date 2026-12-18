@@ -1,0 +1,235 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: the test aids without a built-in initramfs
+
+Eleven options were visible only while the test initramfs was built in:
+the user.* attributes on tmpfs, the GPU rate switch, the audio codec
+probe (and with it playback and the sound card), the idle check, the
+torch, the camera probe (and with it capture), the Krait clock switch,
+the slower polls while blanked, the charge supervisor, standby and the
+modem channels.  That kept q20_android_defconfig as it was while they
+were brought up, and it tied sound, the cameras, the mobile network and
+charging to a kernel that carries busybox and an /init which opens a
+root shell on the USB serial port when no ramdisk comes with the kernel.
+
+A phone in daily use needs those drivers and not that /init.  The eleven
+now depend on INITRAMFS_SOURCE being empty or the test initramfs, as the
+other options of the board do since "the Classic's drivers without a
+built-in initramfs"; the minimal initramfs of q20_defconfig still hides
+them.  None has a default, so q20_android_defconfig, which names none of
+them, still has every one of them off (its .config now lists them as not
+set), and q20_android_test_defconfig, which names the test initramfs,
+gives the same .config as before.  A configuration fragment can now
+empty CONFIG_INITRAMFS_SOURCE of the test configuration and keep every
+driver (kernel/msm8960/hardened.config of bb2droid): such a kernel has
+no /init of its own and starts only with a ramdisk from the boot bundle.
+
+The help texts that said "visible only with the test initramfs built in"
+say what is still true, that q20_android_defconfig leaves the option
+off.  No code changes.
+
+Compiled; not run on a phone.
+---
+ arch/arm/mach-msm/Kconfig | 55 ++++++++++++++++++++++-------------------------
+ 1 file changed, 26 insertions(+), 29 deletions(-)
+
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index 5c8fb4ed..27dc3ce3 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1228,7 +1228,7 @@ config Q20_FB
+ 
+ config Q20_TMPFS_USER_XATTR
+ 	bool "Q20: user.* extended attributes on tmpfs"
+-	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on TMPFS_XATTR
+ 	help
+ 	  tmpfs of this kernel stores security.* and trusted.* extended
+@@ -1241,7 +1241,7 @@ config Q20_TMPFS_USER_XATTR
+ 
+ 	  The attributes live in kernel memory that no limit or quota
+ 	  covers: whoever may write a file on a tmpfs can use it up.  For
+-	  test boots only.  Visible only with the test initramfs built in.
++	  test boots only.  Off in q20_android_defconfig.
+ 
+ config Q20_INPUT
+ 	bool "Q20: keyboard, touch screen and trackpad as BB10 left them"
+@@ -1329,7 +1329,7 @@ config Q20_GPU
+ 
+ config Q20_GPU_RATE
+ 	bool "Q20: change the GPU's core clock rate without a boot (test aid)"
+-	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on Q20_GPU && MSM_KGSL
+ 	help
+ 	  "echo rate <MHz> > /proc/q20_gpu" (root) takes gfx3d_clk to another
+@@ -1342,8 +1342,8 @@ config Q20_GPU_RATE
+ 	  PMIC) and PLL2 for a PLL2 row (started on the first need, never
+ 	  stopped).  /proc/q20_gpu gains the lines "switch:", "bank0:",
+ 	  "bank1:" and "bus:".  Without this option the rate is the one the
+-	  boot chose.  See arch/arm/mach-msm/board-q20-gpu.c.  Visible only
+-	  with the test initramfs built in.
++	  boot chose.
++	  See arch/arm/mach-msm/board-q20-gpu.c.  Off in q20_android_defconfig.
+ 
+ config Q20_CLK_MEASURE
+ 	bool "Q20: measure clocks with the SoC's frequency counter"
+@@ -1469,7 +1469,7 @@ config Q20_BT
+ 
+ config Q20_AUDIO_PROBE
+ 	bool "Q20: find the WCD9310 codec over SLIMbus (test aid)"
+-	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on MACH_BB_CLASSIC && Q20_TFT_WDT && MSM_SSBI
+ 	depends on SLIMBUS_MSM_CTRL=y && WCD9310_CODEC=y
+ 	help
+@@ -1486,8 +1486,7 @@ config Q20_AUDIO_PROBE
+ 	  By itself it registers no sound card, never writes a speaker
+ 	  amplifier pin and does not address the audio DSP (no shared
+ 	  memory, RPM or firmware); Q20_AUDIO_PLAY adds that, behind its own
+-	  switch values.  For bringing up audio only: visible only with the
+-	  test initramfs built in.
++	  switch values.  For bringing up audio only: off in q20_android_defconfig.
+ 	  See arch/arm/mach-msm/board-q20-audio.c.
+ 
+ config Q20_AUDIO_PLAY
+@@ -1513,7 +1512,7 @@ config Q20_AUDIO_PLAY
+ 
+ config Q20_IDLE
+ 	bool "Q20: WFI in the idle loop after a check of the SPMs (test aid)"
+-	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on MACH_BB_CLASSIC && ARCH_MSM8960 && Q20_NO_WFI
+ 	depends on CPU_IDLE && MSM_PM8X60
+ 	help
+@@ -1531,8 +1530,8 @@ config Q20_IDLE
+ 	  counter of the idle loop changes.  At every boot retention and
+ 	  both power collapse modes are marked unsupported in the sleep
+ 	  mode table of pm-data.c.  Without the switch nothing else
+-	  happens.  For bringing up idle only: visible only with the test
+-	  initramfs built in.  See arch/arm/mach-msm/board-q20-idle.c.
++	  happens.  For bringing up idle only: off in q20_android_defconfig.
++	  See arch/arm/mach-msm/board-q20-idle.c.
+ 
+ config Q20_GSBI8_I2C
+ 	bool
+@@ -1550,7 +1549,7 @@ config Q20_GSBI8_I2C
+ 
+ config Q20_TORCH
+ 	bool "Q20: torch through the MAX77387 on GSBI8 (test aid)"
+-	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on MACH_BB_CLASSIC && ARCH_MSM8960 && I2C_QUP && MSM_SSBI
+ 	depends on LEDS_CLASS && Q20_BATT
+ 	select Q20_GSBI8_I2C
+@@ -1570,12 +1569,12 @@ config Q20_TORCH
+ 	  at 45 C or more, the SoC warm, or without the battery and SoC
+ 	  readings of board-q20-batt.c (q20_batt=on, q20_thermal=ro|on).
+ 	  /proc/q20_torch (root) shows the state.  For bringing up the
+-	  torch only: visible only with the test initramfs built in.  See
++	  torch only: off in q20_android_defconfig.  See
+ 	  arch/arm/mach-msm/board-q20-torch.c.
+ 
+ config Q20_CAMERA_PROBE
+ 	bool "Q20: camera power and sensor ID probe (test aid)"
+-	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on MACH_BB_CLASSIC && ARCH_MSM8960 && I2C_QUP && MSM_SSBI
+ 	help
+ 	  Builds board-q20-camera.c.  With q20_cam=on on the command line it
+@@ -1591,7 +1590,7 @@ config Q20_CAMERA_PROBE
+ 	  again in BB10's order.  Powered at most 2 s; a timer, the panic
+ 	  notifier, reboot and suspend end or refuse it.  TLMM 2, 3 and 91
+ 	  are never accessed; no CSI, VFE or V4L2 device.  For bringing up
+-	  the cameras only: visible only with the test initramfs built in.
++	  the cameras only: off in q20_android_defconfig.
+ 	  See arch/arm/mach-msm/board-q20-camera.c.
+ 
+ config Q20_CAMERA_CAPTURE
+@@ -1613,12 +1612,12 @@ config Q20_CAMERA_CAPTURE
+ 	  and lens registers inside BB10's ranges.  A stall watchdog, an
+ 	  interrupt limit, close, suspend, reboot and the panic notifier
+ 	  stop the receiver and power down.  For bringing up the cameras
+-	  only: visible only with the test initramfs built in.
++	  only: off in q20_android_defconfig.
+ 	  See arch/arm/mach-msm/board-q20-camera-capture.c.
+ 
+ config Q20_CPUFREQ_MUX
+ 	bool "Q20: Krait clock switch between HFPLL and PLL8 (test aid)"
+-	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on MACH_BB_CLASSIC && ARCH_MSM8960 && ARCH_MSM_KRAIT
+ 	help
+ 	  Builds board-q20-cpufreq.c.  With q20_cpufreq=on on the command
+@@ -1630,12 +1629,12 @@ config Q20_CPUFREQ_MUX
+ 	  read back.  No voltage, HFPLL, L2, RPM, SPM or PLL vote write; the
+ 	  core stays at the voltage BB10 left, which is above what 384 and
+ 	  756 MHz need.  No cpufreq driver is registered.  For bringing up
+-	  CPU clock scaling only: visible only with the test initramfs built
+-	  in.  See arch/arm/mach-msm/board-q20-cpufreq.c.
++	  CPU clock scaling only: off in q20_android_defconfig.
++	  See arch/arm/mach-msm/board-q20-cpufreq.c.
+ 
+ config Q20_SCREENOFF
+ 	bool "Q20: slower polls while the screen is blanked (test aid)"
+-	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on MACH_BB_CLASSIC
+ 	help
+ 	  Builds board-q20-screenoff.c.  With q20_screenoff=on on the
+@@ -1648,12 +1647,12 @@ config Q20_SCREENOFF
+ 	  are not changed; nothing here touches hardware.  Without the
+ 	  option the hooks in those drivers compile to what they were.
+ 	  /proc/q20_screenoff (root).  For bringing up screen-off idle only:
+-	  visible only with the test initramfs built in.  See
++	  off in q20_android_defconfig.  See
+ 	  arch/arm/mach-msm/board-q20-screenoff.c.
+ 
+ config Q20_CHARGE
+ 	bool "Q20: start and stop charging the way BB10 does (test aid)"
+-	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on MACH_BB_CLASSIC && Q20_BATT
+ 	help
+ 	  Adds the charge supervisor at the end of board-q20-batt.c.  With
+@@ -1666,12 +1665,11 @@ config Q20_CHARGE
+ 	  IBAT_MAX 425/1075 mA (back to the handoff value at every stop),
+ 	  0x213 VBATDET 4340/4280 mV and 0x216 bit 7 (CHG_EN).  The other
+ 	  limits BB10 left are never written.
+-	  /proc/q20_charge (root): state and "echo stop".  Visible only with
+-	  the test initramfs built in.
++	  /proc/q20_charge (root): state and "echo stop".  Off in q20_android_defconfig.
+ 
+ config Q20_STANDBY
+ 	bool "Q20: panel display off and multimedia fabric at rest while blanked (test aid)"
+-	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on MACH_BB_CLASSIC && Q20_SCREENOFF && Q20_FB && Q20_CLK_MEASURE
+ 	help
+ 	  Builds board-q20-standby.c and the parts of it at the end of
+@@ -1681,12 +1679,11 @@ config Q20_STANDBY
+ 	  multimedia fabric request of q20_mmfab= at 0 kHz while the GPU
+ 	  sleeps (back to its value before the GPU wakes, and on the
+ 	  unblank).  A part that fails is undone and switched off until
+-	  reboot.  /proc/q20_standby (root).  Visible only with the test
+-	  initramfs built in.
++	  reboot.  /proc/q20_standby (root).  Off in q20_android_defconfig.
+ 
+ config Q20_MODEM
+ 	bool "Q20: QMUX control channels and packet data of the modem BB10 left running (test aid)"
+-	depends on INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on MACH_BB_CLASSIC && MSM_SMD && MSM_N_WAY_SMSM
+ 	depends on !MSM_SMD_PKT && !MSM_RMNET && !MSM_BAM_DMUX && !MSM_RMNET_BAM
+ 	help
+@@ -1708,7 +1705,7 @@ config Q20_MODEM
+ 	  rmnet1 on DMUX channels 0 and 1 (the data channels of DATA5_CNTL
+ 	  and DATA6_CNTL) with msm_rmnet_bam.c's ioctls (raw IP, QoS header).
+ 	  bam_dmux.c and msm_rmnet_bam.c are not built with this option.
+-	  Visible only with the test initramfs built in.
++	  Off in q20_android_defconfig.
+ 
+ endif
+ 

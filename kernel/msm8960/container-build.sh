@@ -181,6 +181,12 @@ if [ -n "${CONFIG_FRAGMENT:-}" ]; then
         fi
     done
 fi
+# A fragment may take the test initramfs out of the test configuration (hardened.config): then
+# nothing of it is in the kernel, and the build record must not name its files.
+if [ -n "${TEST_INITRAMFS:-}" ] && ! grep -q '^CONFIG_INITRAMFS_SOURCE="/src/q20-initramfs-test/' "$O/.config"; then
+    echo "== test initramfs: not built in (CONFIG_INITRAMFS_SOURCE of the final configuration)"
+    TEST_INITRAMFS=
+fi
 
 # Adreno 225 microcode (only when the final configuration, after a fragment, has
 # CONFIG_EXTRA_FIRMWARE_DIR="/src/q20-gpu-fw").  The files are not in the repository: the
