@@ -126,6 +126,7 @@ host-tests)
     step "SELinux denial list host test" sh tools/selinux/hosttest/run.sh
     step "serial watcher host test" python3 -I tools/serial/hosttest/test_watch.py
     step "installer host test" installer/hosttest/run.sh
+    step "installer window host test" installer/hosttest/run-gui.sh
     step "release zip and launcher host test" tools/release/hosttest/package-test.sh
     ;;
 bb10-host)

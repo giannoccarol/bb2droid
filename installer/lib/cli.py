@@ -15,6 +15,7 @@ bb2droid go        [--release FOLDER|ZIP] [--flavour standard|dev] [--dry-run]
 bb2droid install   --release FOLDER|ZIP [--flavour standard|dev] [--with-autostart] [--dry-run]
                    [--wipe-android-data | --wipe-data]
 bb2droid guided    --release FOLDER|ZIP [--flavour standard|dev]
+bb2droid gui       [--release FOLDER|ZIP] [--flavour standard|dev]
 bb2droid uninstall [--keep-hook] [--blank-card] [--dry-run]
 bb2droid status
 bb2droid logs      [--collect]
@@ -42,6 +43,10 @@ the phone and is written through it.
               asks once for the path of your SSH key and remembers it, shows `status` and a dry run, asks
               before it starts, runs `install`, and when the app step finds the phone locked, waits for you
               to unlock it and continues. Ends with what to do next.
+  gui         a window in place of the terminal: the options of go and install as things to choose, a button
+              that looks at the phone and changes nothing, and a button that installs. It runs go (or install)
+              with what was chosen, shows what that says, and asks for the same typed phrases. The options
+              given here are what the window starts with. Needs Python's tkinter module.
   uninstall   removes what the manifest on the phone lists, and nothing else.
   status      read-only summary of what is on the phone.
   logs        shows the last log of this program; --collect also copies the boot chooser's logs from the
@@ -185,7 +190,7 @@ def main(arguments=None, outcome=None):
     if options.version:
         print('bb2droid installer %s' % VERSION)
         return 0
-    if options.command not in ('go', 'install', 'guided', 'uninstall', 'status', 'logs'):
+    if options.command not in ('go', 'install', 'guided', 'gui', 'uninstall', 'status', 'logs'):
         sys.stderr.write(USAGE)
         return 2
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -204,9 +209,12 @@ def main(arguments=None, outcome=None):
         sys.stderr.write('--wipe-android-data (only the Android user data) and --wipe-data (the whole card) '
                          'exclude each other\n\n' + USAGE)
         return 2
-    if 'restart' in options.skip_check and options.command != 'go':
+    if 'restart' in options.skip_check and options.command not in ('go', 'gui'):
         sys.stderr.write('--skip-check restart belongs to go\n\n' + USAGE)
         return 2
+    if options.command == 'gui':
+        from . import gui
+        return gui.run(options, config_dir, here)
     if options.command == 'guided':
         from . import guide
         return guide.run(options, config_dir, here, ui)

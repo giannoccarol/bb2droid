@@ -23,6 +23,7 @@ installer/bb2droid go [--release FOLDER|ZIP] [--dry-run]
 installer/bb2droid status
 installer/bb2droid install --release FOLDER|ZIP [--dry-run] [--wipe-android-data | --wipe-data]
 installer/bb2droid guided --release FOLDER|ZIP
+installer/bb2droid gui
 installer/bb2droid uninstall [--dry-run]
 installer/bb2droid logs
 ```
@@ -45,6 +46,18 @@ and runs `install` again. It ends with what to do next. A zip given to `--releas
 and its release folder unpacked into `cache/releases/` of the configuration folder before the
 phone is contacted (`lib/package.py`).
 
+`gui` is a window in place of the terminal. It holds no installation logic: `lib/guiplan.py`
+turns what was chosen into the words of `go` or `install`, `lib/guirun.py` runs that command as
+a second process and reads what it says, and `lib/gui.py` shows it and passes on what the person
+types when the installer asks. The phrases that confirm what is erased are asked for by the
+installer and judged by it, as in a terminal. The window shows two things it cannot change:
+the internal storage as a place to install to (greyed out: `phone/card.sh` names one device, the
+card, and nothing else writes a disk), and whether the chosen release says it holds Google apps
+(`release-info.txt`; the installer adds none). It needs Python's `tkinter` with Tk 8.6 or later.
+`bb2droid-window.command` opens it by a double-click in Finder from a checkout; the launcher of
+a release zip opens it when it was double-clicked and a Python with such a `tkinter` is found,
+and otherwise runs `go` in Terminal.
+
 On a card that already has the bb2droid layout, `install` is an update: it replaces system and
 vendor and keeps the partition table, the BB10 partition and the Android user data.
 `--wipe-android-data` also zeroes the start of the user-data partition, which Android then
@@ -64,7 +77,9 @@ builds nothing.
 | `lib/package.py` | A release zip: its layout, its checks, unpacking its release folder |
 | `lib/go.py` | `go`: release, phone, summary, one confirmation, `install`, restart, rehearsal, arming, start, waiting for Android; what the launcher runs |
 | `lib/guide.py` | `guided`: the installation with explanations |
-| `macos/install-bb2droid.command` | The launcher at the top of a release zip (`tools/release/package.py`) |
+| `lib/gui.py`, `lib/guiplan.py`, `lib/guirun.py` | `gui`: the window; what its choices stand for and how the installer's lines are read (no `tkinter`); the installer as a second process (no `tkinter`) |
+| `bb2droid-window.command` | Opens the window from a checkout (double-click in Finder); not part of a release zip |
+| `macos/install-bb2droid.command` | The launcher at the top of a release zip (`tools/release/package.py`): the window where a Python with Tk 8.6 or later is found, else `go` in Terminal |
 | `lib/transport.py` | The one way to the phone: `ssh` with your key, bound to the USB network, with its own `known_hosts` |
 | `lib/install.py`, `lib/uninstall.py` | The steps, in order |
 | `lib/card.py` | Writing the card through the phone |
@@ -136,6 +151,19 @@ installer/hosttest/run.sh -k Resume    # one group (unittest arguments)
 ```
 
 Needs `python3`, a C compiler and a ksh. No container, no phone, no network.
+
+The window has tests of its own, against the same fake phone:
+
+```sh
+installer/hosttest/run-gui.sh          # also takes unittest arguments
+```
+
+They cover what the choices stand for, the installer run as the window runs it (its questions
+answered through the pipe, a stop, a failure), and the window itself: a look at the phone, an
+update and a stop at the question, by typing into the window's own question and pressing its
+buttons. The tests of the window itself are skipped where `python3` has no `tkinter` with Tk 8.6
+or later or no window can be opened (`B2D_PYTHON` names another Python). What they cannot show:
+how the window looks, and anything of a real phone.
 
 A release zip, `guided` and the macOS launcher are tested with the same fake phone by
 [`tools/release/hosttest/package-test.sh`](../tools/release/hosttest/package-test.sh)

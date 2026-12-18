@@ -144,13 +144,13 @@ class Phone:
                               input=stdin.encode(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=self.env())
         return done.returncode, done.stdout.decode('utf-8', 'replace')
 
-    def launcher(self, folder, stdin='', path=None, arguments=(), events=()):
+    def launcher(self, folder, stdin='', path=None, arguments=(), events=(), env=None):
         """Run the launcher. events: what happens to the phone while `go` waits (fakephone.GO_TEST_SOURCE; only an
         installer that with_fake_profile() prepared reads them), with {root} for the phone's folder."""
         listing = self.root + '-events'
         with open(listing, 'w') as target:
             target.write(''.join(line.format(root=self.root) + '\n' for line in events))
-        environment = self.env(B2D_TEST_GO_EVENTS=listing)
+        environment = self.env(B2D_TEST_GO_EVENTS=listing, **(env or {}))
         if path is not None:
             environment['PATH'] = path
         done = subprocess.run(['/bin/sh', os.path.join(folder, packagelib.LAUNCHER)] + list(arguments),
@@ -473,6 +473,66 @@ class Launcher(unittest.TestCase):
         self.assertIn('SSH key: %s' % key, output)
         self.assertIn('Dry run: nothing was changed', output)
         self.assertEqual(phone.state(), before)
+
+    def stand_in_python(self, name, tk, status=0):
+        """A program in place of a Python for the window: it answers the launcher's question about Tk with `tk`
+        (0: it has Tk 8.6 or later) and writes down any other call, ending it with `status`. Returns (its path,
+        the file with the calls)."""
+        program = os.path.join(W['work'], 'window-' + name)
+        with open(program, 'w') as script:
+            script.write('#!/bin/sh\n# host test: stands in for a Python that could open the window\n'
+                         'if [ "$1" = -c ]; then exit %d; fi\necho "$@" >> "$0.calls"\nexit %d\n' % (tk, status))
+        os.chmod(program, 0o755)
+        return program, program + '.calls'
+
+    def test_double_click_opens_the_window_when_a_python_has_tk(self):
+        top = self.unzipped('window')
+        phone = Phone('real-sizes')
+        without, _calls = self.stand_in_python('without-tk', 1)
+        program, calls = self.stand_in_python('with-tk', 0)
+        status, output = phone.launcher(top, '', path=python_on_path(), env={
+            'BB2DROID_LAUNCHER': 'window', 'BB2DROID_LAUNCHER_PYTHONS': 'no-such-python:%s:%s' % (without, program)})
+        self.assertEqual(status, 0, output)
+        self.assertIn('The installer\'s window is open.', output)
+        with open(calls) as record:
+            self.assertEqual(record.read(), '-I -B %s gui --release %s\n'
+                             % (os.path.join(top, 'installer', 'bb2droid'), os.path.join(top, 'release')))
+        self.assertEqual(phone.calls(), [], 'the launcher itself asks the phone nothing')
+        self.assertNotIn('== bb2droid', output, 'go was not run as well')
+
+    def test_without_a_python_with_tk_it_goes_on_as_text(self):
+        top = self.unzipped('no-window')
+        key = os.path.join(W['work'], 'key-no-window')
+        with open(key, 'w') as stand_in:
+            stand_in.write('stand-in: never opened\n')
+        without, _calls = self.stand_in_python('none-with-tk', 1)
+        closed, calls = self.stand_in_python('no-display', 0, status=3)
+        for pythons, line in ((without, 'No Python with Tk 8.6 or later was found for the installer\'s window, so '
+                                        'the installation goes on here, as text.'),
+                              (closed, 'The window could not be opened, so the installation goes on here, as text.')):
+            phone = Phone('real-sizes')
+            before = phone.state()
+            status, output = phone.launcher(top, '%s\nno\n' % key, path=python_on_path(), env={
+                'BB2DROID_LAUNCHER': 'window', 'BB2DROID_LAUNCHER_PYTHONS': pythons})
+            self.assertEqual(status, 3, output)
+            self.assertEqual(output.count(line), 1, output)
+            self.assertIn('To continue, type yes and press Return', output)
+            self.assertIn('Stopped. Nothing was changed.', output)
+            self.assertEqual(phone.state(), before)
+        self.assertTrue(os.path.exists(calls))
+
+    def test_the_window_is_only_for_a_double_click(self):
+        """With arguments, or without a terminal on standard input (as here), no Python is asked about Tk."""
+        top = self.unzipped('not-asked')
+        program, calls = self.stand_in_python('not-asked', 0)
+        for extra in ({}, {'BB2DROID_LAUNCHER': 'terminal'}):
+            phone = Phone('real-sizes')
+            status, output = phone.launcher(top, '\n', path=python_on_path(),
+                                            env=dict(extra, BB2DROID_LAUNCHER_PYTHONS=program))
+            self.assertEqual(status, 3, output)
+            self.assertIn('No key given. Nothing was changed.', output)
+            self.assertNotIn('window', output.split('== Your SSH key')[0])
+        self.assertFalse(os.path.exists(calls))
 
     def test_tampered_folder_is_refused(self):
         top = self.unzipped('tampered')
