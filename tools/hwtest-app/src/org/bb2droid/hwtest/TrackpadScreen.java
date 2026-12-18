@@ -21,8 +21,12 @@ import java.util.Arrays;
 import java.util.Random;
 
 /**
- * Trackpad: the idc puts it in navigation mode, so it arrives as trackball motion that the framework turns into
- * DPAD keys (6 counts per step), and the press arrives from the keyboard matrix as DPAD_CENTER.
+ * Trackpad. With kernel patch 0151 and the trackpad in its default mode, keys, the kernel sends the motion as
+ * DPAD keys on the device q20-trackpad-keys (one key per 26 counts by default), and the press arrives from the
+ * keyboard matrix as DPAD_CENTER. In the other mode, mouse, the trackpad moves Android's pointer and the press
+ * is a mouse button, so no DPAD key reaches this screen. With an older kernel and device tree the idc put the
+ * trackpad in navigation mode: trackball motion that the framework turned into DPAD keys (6 counts per step),
+ * which onTrackball still counts.
  * Counts both, moves a cursor on a grid to hit targets, and checks the axis directions step by step.
  */
 final class TrackpadScreen extends Screen {

@@ -237,8 +237,11 @@ TARGET_PRODUCT_PROP += $(DEVICE_PATH)/perf/product.prop
 # ---------------------------------------------------------------------------
 # Display
 # ---------------------------------------------------------------------------
-# 720x720 at 3.5 inches is about 291 ppi. At xhdpi (320) that is 360x360 dp.
-TARGET_SCREEN_DENSITY := 320
+# 720x720 at 3.5 inches is about 291 ppi. 193 gives 597x597 dp, one step below the 600 dp at which
+# tablet layouts start; the value and the reason are those of the LineageOS tree for the Zinwa Q25
+# (same panel). The history of the choice is in vendor.prop ("Display"), whose ro.sf.lcd_density must
+# stay equal to this: the build writes this one to /system/build.prop, init reads vendor.prop after it.
+TARGET_SCREEN_DENSITY := 193
 
 # ---------------------------------------------------------------------------
 # Graphics: the board flags live in the graphics fragment

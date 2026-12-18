@@ -1,0 +1,216 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Settings: ring around the row that has key focus
+
+When focus is moved with a D-pad or a trackpad, the focused row of a
+preference list is only marked by the focused state of its background,
+which is too faint to follow. FocusRingDecoration draws a translucent
+fill and a 2dp border in the accent colour over the focused row. It is
+installed on the list of every SettingsPreferenceFragment (the homepage
+included), draws nothing in touch mode, and leaves a view focused
+inside a row to its own focus state.
+
+After the SableOS change "Settings-wide Sable focus ring" for the Zinwa
+Q25 (Apache-2.0), written again for Android 12L.
+---
+ res/values/dimens.xml                         |   5 +
+ res/values/ids.xml                            |   3 +
+ .../settings/SettingsPreferenceFragment.java  |  16 +++
+ .../settings/widget/FocusRingDecoration.java  | 117 ++++++++++++++++++
+ 4 files changed, 141 insertions(+)
+ create mode 100644 src/com/android/settings/widget/FocusRingDecoration.java
+
+diff --git a/res/values/dimens.xml b/res/values/dimens.xml
+index a5753df..53bc351 100755
+--- a/res/values/dimens.xml
++++ b/res/values/dimens.xml
+@@ -457,4 +457,9 @@
+     <dimen name="chartview_trapezoid_radius">5dp</dimen>
+     <dimen name="chartview_trapezoid_margin_start">1dp</dimen>
+     <dimen name="chartview_trapezoid_margin_bottom">2dp</dimen>
++
++    <!-- Key focus ring of a list row (FocusRingDecoration) -->
++    <dimen name="focus_ring_stroke_width">2dp</dimen>
++    <dimen name="focus_ring_inset">2dp</dimen>
++    <dimen name="focus_ring_corner_radius">8dp</dimen>
+ </resources>
+diff --git a/res/values/ids.xml b/res/values/ids.xml
+index 9edfc51..b8feb93 100644
+--- a/res/values/ids.xml
++++ b/res/values/ids.xml
+@@ -37,4 +37,7 @@
+ 
+     <!-- For a menu item allowing users to edit a SIM display name -->
+     <item type="id" name="edit_sim_name" />
++
++    <!-- View tag that holds the key focus ring of a list (FocusRingDecoration) -->
++    <item type="id" name="focus_ring_decoration" />
+ </resources>
+diff --git a/src/com/android/settings/SettingsPreferenceFragment.java b/src/com/android/settings/SettingsPreferenceFragment.java
+index d3e1c49..6fa7ff4 100644
+--- a/src/com/android/settings/SettingsPreferenceFragment.java
++++ b/src/com/android/settings/SettingsPreferenceFragment.java
+@@ -45,6 +45,7 @@ import androidx.recyclerview.widget.RecyclerView;
+ import com.android.settings.core.InstrumentedPreferenceFragment;
+ import com.android.settings.core.instrumentation.InstrumentedDialogFragment;
+ import com.android.settings.support.actionbar.HelpResourceProvider;
++import com.android.settings.widget.FocusRingDecoration;
+ import com.android.settings.widget.HighlightablePreferenceGroupAdapter;
+ import com.android.settings.widget.LoadingViewController;
+ import com.android.settingslib.CustomDialogPreferenceCompat;
+@@ -112,6 +113,7 @@ public abstract class SettingsPreferenceFragment extends InstrumentedPreferenceF
+     @VisibleForTesting
+     ViewGroup mPinnedHeaderFrameLayout;
+     private AppBarLayout mAppBarLayout;
++    private FocusRingDecoration mFocusRing;
+     private LayoutPreference mHeader;
+     private View mEmptyView;
+     private LinearLayoutManager mLayoutManager;
+@@ -150,6 +152,20 @@ public abstract class SettingsPreferenceFragment extends InstrumentedPreferenceF
+         return root;
+     }
+ 
++    @Override
++    public void onViewCreated(View view, Bundle savedInstanceState) {
++        super.onViewCreated(view, savedInstanceState);
++        // Show which row has key focus, on every preference list.
++        mFocusRing = FocusRingDecoration.installOn(getListView());
++    }
++
++    @Override
++    public void onDestroyView() {
++        FocusRingDecoration.uninstall(mFocusRing);
++        mFocusRing = null;
++        super.onDestroyView();
++    }
++
+     @Override
+     public void addPreferencesFromResource(@XmlRes int preferencesResId) {
+         super.addPreferencesFromResource(preferencesResId);
+diff --git a/src/com/android/settings/widget/FocusRingDecoration.java b/src/com/android/settings/widget/FocusRingDecoration.java
+new file mode 100644
+index 0000000..73451a2
+--- /dev/null
++++ b/src/com/android/settings/widget/FocusRingDecoration.java
+@@ -0,0 +1,117 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ * Copyright The bb2droid Authors
++ */
++
++package com.android.settings.widget;
++
++import android.content.Context;
++import android.content.res.Resources;
++import android.graphics.Canvas;
++import android.graphics.Color;
++import android.graphics.Paint;
++import android.graphics.RectF;
++import android.view.View;
++import android.view.ViewTreeObserver;
++
++import androidx.annotation.Nullable;
++import androidx.recyclerview.widget.RecyclerView;
++
++import com.android.settings.R;
++import com.android.settingslib.Utils;
++
++/**
++ * Marks the row of a list that has key focus: a translucent fill in the accent colour and a
++ * border in the accent colour, drawn over the row. The focused state of the row background
++ * alone is too faint to follow when focus is moved with a D-pad or a trackpad. Nothing is drawn
++ * in touch mode, or while focus is on a view inside a row (which shows its own focus state).
++ *
++ * <p>One ring per list: {@link #installOn} does nothing when the list already has one.
++ */
++public final class FocusRingDecoration extends RecyclerView.ItemDecoration {
++    /** Alpha (0 to 255) of the accent colour that fills the focused row. */
++    private static final int FILL_ALPHA = 0x47;
++
++    private final Paint mStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final Paint mFill = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final RectF mRect = new RectF();
++    private final float mInset;
++    private final float mRadius;
++    private final RecyclerView mList;
++    private final ViewTreeObserver.OnGlobalFocusChangeListener mFocusListener;
++    private final View.OnAttachStateChangeListener mAttachListener;
++
++    private FocusRingDecoration(Context context, RecyclerView list) {
++        mList = list;
++        final Resources res = context.getResources();
++        final int accent = Utils.getColorAttrDefaultColor(context, android.R.attr.colorAccent);
++        mStroke.setStyle(Paint.Style.STROKE);
++        mStroke.setStrokeWidth(res.getDimension(R.dimen.focus_ring_stroke_width));
++        mStroke.setColor(accent);
++        mFill.setStyle(Paint.Style.FILL);
++        mFill.setColor(Color.argb(FILL_ALPHA, Color.red(accent), Color.green(accent),
++                Color.blue(accent)));
++        mInset = res.getDimension(R.dimen.focus_ring_inset);
++        mRadius = res.getDimension(R.dimen.focus_ring_corner_radius);
++        mFocusListener = (oldFocus, newFocus) -> mList.invalidate();
++        mAttachListener = new View.OnAttachStateChangeListener() {
++            @Override
++            public void onViewAttachedToWindow(View v) {
++                v.getViewTreeObserver().addOnGlobalFocusChangeListener(mFocusListener);
++            }
++
++            @Override
++            public void onViewDetachedFromWindow(View v) {
++                v.getViewTreeObserver().removeOnGlobalFocusChangeListener(mFocusListener);
++            }
++        };
++    }
++
++    /**
++     * Puts the ring on {@code list} unless it already has one. Returns the new ring, which the
++     * caller removes with {@link #uninstall}, or null when there is no list or the list has a
++     * ring of another owner.
++     */
++    @Nullable
++    public static FocusRingDecoration installOn(@Nullable RecyclerView list) {
++        if (list == null || list.getTag(R.id.focus_ring_decoration) != null) {
++            return null;
++        }
++        final FocusRingDecoration ring = new FocusRingDecoration(list.getContext(), list);
++        list.setTag(R.id.focus_ring_decoration, ring);
++        list.addItemDecoration(ring);
++        list.addOnAttachStateChangeListener(ring.mAttachListener);
++        if (list.isAttachedToWindow()) {
++            ring.mAttachListener.onViewAttachedToWindow(list);
++        }
++        return ring;
++    }
++
++    /** Removes {@code ring} from its list if it is still the ring of that list. */
++    public static void uninstall(@Nullable FocusRingDecoration ring) {
++        if (ring == null || ring.mList.getTag(R.id.focus_ring_decoration) != ring) {
++            return;
++        }
++        final RecyclerView list = ring.mList;
++        list.setTag(R.id.focus_ring_decoration, null);
++        list.removeItemDecoration(ring);
++        list.removeOnAttachStateChangeListener(ring.mAttachListener);
++        if (list.isAttachedToWindow()) {
++            ring.mAttachListener.onViewDetachedFromWindow(list);
++        }
++    }
++
++    @Override
++    public void onDrawOver(Canvas c, RecyclerView parent, RecyclerView.State state) {
++        final View focused = parent.getFocusedChild();
++        if (focused == null || !focused.isFocused() || parent.isInTouchMode()) {
++            return;
++        }
++        final float half = mStroke.getStrokeWidth() / 2f;
++        mRect.set(focused.getLeft() + mInset + half, focused.getTop() + mInset + half,
++                focused.getRight() - mInset - half, focused.getBottom() - mInset - half);
++        mRect.offset(focused.getTranslationX(), focused.getTranslationY());
++        c.drawRoundRect(mRect, mRadius, mRadius, mFill);
++        c.drawRoundRect(mRect, mRadius, mRadius, mStroke);
++    }
++}
+-- 
+2.25.1
+

@@ -3,9 +3,9 @@
 # Copyright The bb2droid Authors
 #
 # BlackBerry Classic (Q20): action assignment for the six special keys (call, BlackBerry, end, back,
-# trackpad click, middle side key).
-# Installed as /vendor/bin/q20-keys.sh (root; called by the q20-keys-apply and q20-keys services of
-# init.classic.rc; domain q20_keys, sepolicy/vendor/q20_keys.te)
+# trackpad click, middle side key), and the trackpad's mode.
+# Installed as /vendor/bin/q20-keys.sh (root; called by the q20-keys-apply, q20-trackpad-apply and
+# q20-keys services of init.classic.rc; domain q20_keys, sepolicy/vendor/q20_keys.te)
 #
 # The user's choice: properties persist.q20.key.<call|bb|end|back|click|mute>. Values (a value
 # outside this list makes that key fall back to its default, with a log line):
@@ -23,7 +23,25 @@
 # On-screen choice: the key-settings app in the launcher (/vendor/app/Q20Keys). From a shell:
 # setprop persist.q20.key.<key> <value> (an empty value = the default).
 #
+# The trackpad (kernel patch 0151): properties persist.q20.trackpad.<name>. A value outside the
+# list makes that setting fall back to its default, with a log line; so does an empty value.
+#   mode        keys (default): the trackpad moves between items, as arrow keys
+#               pointer: the trackpad moves an arrow on the screen, the click taps where it points
+#               and Alt + click is the secondary button
+#   threshold   4 to 255, default 26: counts of motion for one arrow key in keys mode (less = more
+#               sensitive)
+#   flick       0 (default, off) or 2 to 10: that many quick steps up or down send Page Up or Page
+#               Down once, in keys mode
+#   guard_ms    0 (off) to 1000, default 150: how long after the trackpad sent something a touch
+#               that starts at the bottom edge of the screen is ignored
+# On-screen choice of mode and threshold: the same key-settings app. From a shell:
+# setprop persist.q20.trackpad.mode pointer
+#
 # Actions of this script
+#   trackpad  read the four trackpad properties and write them to mode, threshold, flick and
+#           guard_ms of /sys/devices/platform/q20-trackpad (the kernel's words for the mode are
+#           keys and mouse). A file that is not there is skipped; without the file mode (older
+#           kernel, or the trackpad did not start) it does nothing and exits.
 #   apply   read the six properties and write them to /sys/devices/platform/q20-keypad/special as
 #           one line ("call=hot bb=recents …"). Actions the kernel does not know (dial, close,
 #           ringer, keycode:N, app:<package>) are written as hot; such a key is then reported on the
@@ -62,6 +80,7 @@ KEYS="call bb end back click mute"
 # Overrides for testing (exercising the branches on a host with a fake sysfs and a fake reader).
 # init does not set these variables.
 SPECIAL=${Q20_KEYS_SPECIAL:-/sys/devices/platform/q20-keypad/special}
+TRACKPAD=${Q20_KEYS_TRACKPAD:-/sys/devices/platform/q20-trackpad}
 READER=${Q20_KEYS_READER:-/vendor/bin/q20-evread}
 SYSNAMES=${Q20_KEYS_SYSNAMES:-/sys/class/input}
 PIDFILE=${Q20_KEYS_PIDFILE:-/dev/q20-keys.pid}
@@ -160,6 +179,82 @@ do_apply() {
 		a_n=$((a_n + 1))
 	done
 	exit 0
+}
+
+# ---------------------------------------------------------------------------------------------------
+# trackpad
+# ---------------------------------------------------------------------------------------------------
+# $1 = property name after persist.q20.trackpad., $2 = lowest, $3 = highest, $4 = default → NUM.
+# Digits only, at most four, no leading zero (a shell would read one as octal).
+tp_number() {
+	NUM=$4
+	tn_raw=$(getprop "persist.q20.trackpad.$1")
+	[ -z "$tn_raw" ] && return 0
+	case $tn_raw in
+	*[!0-9]* | 0?* | ?????*) ;;
+	*)
+		if [ "$tn_raw" -ge "$2" ] && [ "$tn_raw" -le "$3" ]; then
+			NUM=$tn_raw
+			return 0
+		fi
+		;;
+	esac
+	say "persist.q20.trackpad.$1: value not allowed, using default $4"
+}
+
+# → TP_MODE (the kernel's word), TP_THR, TP_FLICK, TP_GUARD
+tp_values() {
+	tv_mode=$(getprop persist.q20.trackpad.mode)
+	case $tv_mode in
+	'' | keys) TP_MODE=keys ;;
+	pointer) TP_MODE=mouse ;;
+	*)
+		say "persist.q20.trackpad.mode: value not allowed, using default keys"
+		TP_MODE=keys
+		;;
+	esac
+	tp_number threshold 4 255 26
+	TP_THR=$NUM
+	tp_number flick 0 10 0
+	TP_FLICK=$NUM
+	if [ "$TP_FLICK" = 1 ]; then
+		say "persist.q20.trackpad.flick: value not allowed, using default 0"
+		TP_FLICK=0
+	fi
+	tp_number guard_ms 0 1000 150
+	TP_GUARD=$NUM
+}
+
+# $1 = file name, $2 = value
+tp_write() {
+	[ -e "$TRACKPAD/$1" ] || return 0
+	if echo "$2" > "$TRACKPAD/$1"; then
+		say "trackpad $1 <- $2"
+	else
+		say "trackpad $1: write failed for: $2"
+		TP_FAILED=1
+	fi
+}
+
+# As apply: the properties are read again after writing, for a start that init ignored because
+# this action was still running.
+do_trackpad() {
+	[ -e "$TRACKPAD/mode" ] || exit 0
+	TP_FAILED=0
+	t_prev=
+	t_n=0
+	while [ "$t_n" -lt 5 ]; do
+		tp_values
+		t_now="$TP_MODE $TP_THR $TP_FLICK $TP_GUARD"
+		[ "$t_now" = "$t_prev" ] && break
+		tp_write threshold "$TP_THR"
+		tp_write flick "$TP_FLICK"
+		tp_write guard_ms "$TP_GUARD"
+		tp_write mode "$TP_MODE"
+		t_prev=$t_now
+		t_n=$((t_n + 1))
+	done
+	exit "$TP_FAILED"
 }
 
 # ---------------------------------------------------------------------------------------------------
@@ -563,10 +658,11 @@ do_daemon() {
 
 case "$1" in
 apply) do_apply ;;
+trackpad) do_trackpad ;;
 daemon) do_daemon ;;
 stop) do_stop ;;
 *)
-	echo "usage: q20-keys.sh apply|daemon|stop" >&2
+	echo "usage: q20-keys.sh apply|trackpad|daemon|stop" >&2
 	exit 64
 	;;
 esac

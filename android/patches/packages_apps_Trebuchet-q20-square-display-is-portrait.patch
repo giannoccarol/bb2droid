@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Launcher: a square display is not landscape
+
+WindowBounds.isLandscape() compares the available width with the
+available height. On a square display the two differ only by the
+system bars: with a status bar and no navigation bar a 720x720 screen
+has 720 px of width and less height, so it counted as landscape. A
+phone in landscape gets the transposed layout: the hotseat becomes a
+column on the right edge, the workspace loses its labels, and All apps
+and its search field are padded by the width of that column, which
+leaves an empty strip beside them.
+
+Treat a window whose bounds are square as not landscape. Windows that
+are wider than tall or taller than wide are decided as before.
+
+---
+ src/com/android/launcher3/util/WindowBounds.java | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/src/com/android/launcher3/util/WindowBounds.java b/src/com/android/launcher3/util/WindowBounds.java
+index c92770e..bf5ed7d 100644
+--- a/src/com/android/launcher3/util/WindowBounds.java
++++ b/src/com/android/launcher3/util/WindowBounds.java
+@@ -75,6 +75,11 @@ public class WindowBounds {
+      * Returns true if the device is in landscape orientation
+      */
+     public final boolean isLandscape() {
++        // A square window has no landscape orientation. Without this, the status bar alone,
++        // which is taken off the height, would make a square display count as landscape.
++        if (bounds.width() == bounds.height()) {
++            return false;
++        }
+         return availableSize.x > availableSize.y;
+     }
+ 

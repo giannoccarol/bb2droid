@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright The bb2droid Authors
+
+  BlackBerry Classic (Q20) static overlay: takes the empty band off the top of the Settings homepage.
+  Target: packages/apps/Settings/res/values/dimens.xml.
+
+  The homepage header starts with the account picture: 56 dp of margin above it and 48 dp for the picture
+  (res/layout/settings_homepage_app_bar_regular_phone_layout.xml). The picture is only ever shown when
+  config_show_avatar_in_homepage is true (AvatarViewMixin), which it is not in LineageOS; the view stays invisible
+  and keeps its 104 dp, a fifth of the 573 dp of height this screen has. With these values the title starts 8 dp
+  below the status bar and the list gains about one and a half rows.
+  If the account picture is ever switched on, give it its size back here (48dp) or it stays out of sight.
+  To undo: delete this file and rebuild system.
+-->
+<resources>
+    <dimen name="avatar_margin_top">8dp</dimen>
+    <dimen name="avatar_length">0dp</dimen>
+</resources>

@@ -2,7 +2,7 @@
 # Copyright The bb2droid Authors
 #
 # BlackBerry Classic (Q20): domain of the key helper rootdir/bin/q20-keys.sh (services q20-keys-apply,
-# q20-keys, q20-keys-stop) and its event reader /vendor/bin/q20-evread. Until now: root in the su domain.
+# q20-trackpad-apply, q20-keys, q20-keys-stop) and its event reader /vendor/bin/q20-evread. Until now: root in the su domain.
 #
 # What stays a security weakening until the special keys are handled by the framework: a resident root
 # process that starts activities and injects keys through system_server, which accepts that because the
@@ -27,6 +27,9 @@ get_prop(q20_keys, q20_keys_prop)
 
 # apply: one line to /sys/devices/platform/q20-keypad/special
 allow q20_keys q20_sysfs_keypad:file rw_file_perms;
+
+# trackpad: one word or number to each of /sys/devices/platform/q20-trackpad/{mode,threshold,flick,guard_ms}
+allow q20_keys q20_sysfs_trackpad:file rw_file_perms;
 
 # daemon: find the q20-hotkeys device by the names in /sys/class/input (event*/device/name), then read its
 # events. The name files are those of every input device (q20_sysfs_input_name; inside a sensor's directory

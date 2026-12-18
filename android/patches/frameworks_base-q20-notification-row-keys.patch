@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] SystemUI: Space, D and M on the notification that has focus
+
+A notification row that has key focus (moved there with a D-pad or a
+trackpad) only knew the confirm keys: a press opens the notification, a
+long press shows its menu. On a phone that is used through a hardware
+keyboard that leaves no way to expand or dismiss a notification without
+touching the screen. With no modifier held, on the focused row:
+
+* Space expands or collapses it (a group or a single notification),
+  through the listener the expand button and the accessibility actions
+  use. Space no longer opens it; Enter still does.
+* D, Backspace and Delete dismiss it when it can be dismissed.
+* M shows the menu of a long press.
+
+A text field inside the row (inline reply) has focus itself and keeps
+its keys.
+
+After the SableOS change "keyboard notification commands in the shade"
+for the Zinwa Q25 (Apache-2.0), written again for Android 12L; its
+reply, snooze, channel and Hub keys are left out.
+---
+ .../row/ExpandableNotificationRow.java        | 32 +++++++++++++++++++
+ 1 file changed, 32 insertions(+)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/ExpandableNotificationRow.java b/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/ExpandableNotificationRow.java
+index 565be78..b14025e 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/ExpandableNotificationRow.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/ExpandableNotificationRow.java
+@@ -1822,6 +1822,34 @@ public class ExpandableNotificationRow extends ActivatableNotificationView
+ 
+     @Override
+     public boolean onKeyDown(int keyCode, KeyEvent event) {
++        // Keys of a hardware keyboard on the notification that has focus. Only this row sees
++        // them: a text field inside the row (inline reply) is focused itself and keeps its keys.
++        if (event.hasNoModifiers()) {
++            final boolean first = event.getRepeatCount() == 0;
++            switch (keyCode) {
++                case KeyEvent.KEYCODE_SPACE:
++                    // Space expands and collapses; Enter opens.
++                    if (first) {
++                        mExpandClickListener.onClick(this);
++                    }
++                    return true;
++                case KeyEvent.KEYCODE_D:
++                case KeyEvent.KEYCODE_DEL:
++                case KeyEvent.KEYCODE_FORWARD_DEL:
++                    if (first && canViewBeDismissed()) {
++                        performDismiss(false /* fromAccessibility */);
++                    }
++                    return true;
++                case KeyEvent.KEYCODE_M:
++                    // The menu a long press shows.
++                    if (first) {
++                        doLongClickCallback();
++                    }
++                    return true;
++                default:
++                    break;
++            }
++        }
+         if (KeyEvent.isConfirmKey(keyCode)) {
+             event.startTracking();
+             return true;
+@@ -1831,6 +1859,10 @@ public class ExpandableNotificationRow extends ActivatableNotificationView
+ 
+     @Override
+     public boolean onKeyUp(int keyCode, KeyEvent event) {
++        if (keyCode == KeyEvent.KEYCODE_SPACE && event.hasNoModifiers()) {
++            // Its press expanded or collapsed the row; the release must not open it.
++            return true;
++        }
+         if (KeyEvent.isConfirmKey(keyCode)) {
+             if (!event.isCanceled()) {
+                 performClick();
+-- 
+2.25.1
+

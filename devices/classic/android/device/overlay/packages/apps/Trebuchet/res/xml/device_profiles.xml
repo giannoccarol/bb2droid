@@ -17,19 +17,27 @@
 <!--
   BlackBerry Classic (Q20) static overlay. Original: LineageOS 19.1
   packages/apps/Trebuchet res/xml/device_profiles.xml (rev 9b3b6b4040c9, Apache-2.0). The only difference from the
-  original is the "4_by_4" grid-option below. An xml resource is replaced as a whole file, so the rest of the original
+  original is the "5_by_4" grid-option below. An xml resource is replaced as a whole file, so the rest of the original
   is kept as is.
   After syncing Trebuchet again, diff the original against this file and carry the upstream changes over.
 
-  Why: 720x720 at density 240 gives the launcher 480 x 456 dp (no navigation bar) or 480 x 408 dp.
-  The nearest entry of the original table is 4_by_5 "Nexus 4" (359 x 567), so the icons shrink to fit five rows into
-  408–456 dp of height.
-  With a 4-column x 4-row grid for the square screen whose display-option is at 480 x 456, this becomes the default
-  for newly created launcher data (InvariantDeviceProfile.invDistWeightedInterpolate: at distance 0 that entry is
-  used as is).
-  A phone that already has a grid name stored (launcher preference idp_grid_name) keeps it. To change it, choose 4x4
-  under "Wallpaper & style > App grid", or set default_grid of the grid_control provider to 4_by_4 with the content
-  command from a root shell.
+  Why: 720x720 at density 193 (vendor.prop) is 597 x 597 dp. The status bar takes 24 dp and there is no navigation
+  bar, so the launcher has 597 x 573 dp. The nearest entry of the original table is 5_by_5 "Large Phone" (406 x 694),
+  which is what a Zinwa Q25 (the same panel at the same density, no launcher overlay in its LineageOS tree) gets: five
+  columns, and icons scaled down until five rows fit into a height made for four.
+  The "5_by_4" grid keeps those five columns and has four rows. Its display-option is at 597 x 573, so it is the
+  nearest entry and becomes the default (InvariantDeviceProfile.invDistWeightedInterpolate: the nearest entry names
+  the grid, and at this distance its sizes are used almost unchanged).
+  The sizes assume that the launcher lays a square screen out as portrait:
+  android/patches/packages_apps_Trebuchet-q20-square-display-is-portrait.patch. Without it the hotseat is a column on
+  the right edge and these numbers do not apply.
+
+  The launcher stores the name of the grid it chose at its first start (preference idp_grid_name) and from then on
+  looks only at that grid. The earlier grid of this file was "4_by_4"; that name is gone on purpose, so a phone that
+  stored it falls back to the default, which is "5_by_4". Its home screen then starts again from the default layout:
+  at a cold start the launcher has only the new grid's database open, so it has nothing to copy the old items from
+  (LoaderTask.loadWorkspace, "resetting launcher database"). A phone on which another grid was chosen under
+  "Wallpaper & style > App grid" keeps that one; choose 5x4 there to change it, and the items are carried over.
 -->
 
 <profiles xmlns:launcher="http://schemas.android.com/apk/res-auto" >
@@ -102,26 +110,36 @@
 
     </grid-option>
 
-    <!-- Q20: for the square screen (720x720). Four columns, like the BB10 home screen of the Classic. A cell is
-         120 x about 90 dp, so a 56 dp icon and its name fit without shrinking.
-         The default layout of 4x5 is used: its first-screen items are in rows 0–3 only (default_workspace_4x5.xml). -->
+    <!-- Q20: for the square screen (720x720 at density 193). Five columns and four rows.
+         Height: of the 691 px under the status bar, the hotseat takes 130 px, the page indicator 29 px and the top
+         margin 10 px (DeviceProfile.updateWorkspacePadding), which leaves 522 px. A cell needs about 118 px (the 77 px
+         icon with its overlap allowance, 8 px of padding, one line of text), so four rows fit unscaled and five
+         (590 px) would not.
+         Width: a cell is 137 px, about 12 mm; with four columns the 77 px icons would stand 95 px apart.
+         Icon: 64 dp is 77 px, about 6.7 mm on this panel (11.45 px per mm). The earlier grid had 56 dp at density
+         240, 84 px; the 4_by_5 grid of the original has 65 dp. Text: 14 sp is 17 px.
+         All apps uses the same five columns and sizes (numAllAppsColumns defaults to numColumns).
+         The default layout is the overlay's own default_workspace_5x4.xml: default_workspace_5x5.xml puts items in
+         row 4, which this grid does not have.
+         dbFile is a name of its own: the grid picker cannot carry items between two grids that name the same file
+         (LauncherProvider.prepForMigration). -->
     <grid-option
-        launcher:name="4_by_4"
+        launcher:name="5_by_4"
         launcher:numRows="4"
-        launcher:numColumns="4"
+        launcher:numColumns="5"
         launcher:numFolderRows="3"
-        launcher:numFolderColumns="3"
-        launcher:numHotseatIcons="4"
-        launcher:dbFile="launcher_4_by_4.db"
-        launcher:defaultLayoutId="@xml/default_workspace_4x5"
+        launcher:numFolderColumns="4"
+        launcher:numHotseatIcons="5"
+        launcher:dbFile="launcher_5_by_4.db"
+        launcher:defaultLayoutId="@xml/default_workspace_5x4"
         launcher:deviceCategory="phone|multi_display" >
 
         <display-option
             launcher:name="Q20 Square"
-            launcher:minWidthDps="480"
-            launcher:minHeightDps="456"
-            launcher:iconImageSize="56"
-            launcher:iconTextSize="13.0"
+            launcher:minWidthDps="597"
+            launcher:minHeightDps="573"
+            launcher:iconImageSize="64"
+            launcher:iconTextSize="14.0"
             launcher:canBeDefault="true" />
 
     </grid-option>

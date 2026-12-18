@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright The bb2droid Authors
+
+  BlackBerry Classic (Q20) static overlay: the settings sub-screens start with their header collapsed (the title
+  in the toolbar line, 56 dp, instead of the tall header of ../values-v31/dimens.xml).
+  Target: frameworks/base/packages/SettingsLib/CollapsingToolbarBaseActivity/res/values/config.xml, a file that
+  android/patches/frameworks_base-q20-settingslib-key-focus-header.patch adds (without that patch the value has no
+  reader and nothing changes).
+
+  Why: this phone is moved through with the trackpad, which sends arrow keys. With that patch the header collapses
+  as soon as focus moves by key to a row, so that the focused row is never below the screen; a header that starts
+  expanded would then run its collapse animation on nearly every page that is opened, on a GPU that is limited by
+  fill rate. Starting collapsed also shows one or two more rows. A drag down at the top of the list still expands
+  the header.
+  To undo: delete this file and rebuild system; the pages then start expanded and collapse on the first key move.
+-->
+<resources>
+    <bool name="settingslib_config_toolbar_starts_collapsed">true</bool>
+</resources>

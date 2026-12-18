@@ -1,0 +1,375 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Settings: typing on the homepage moves focus to a row
+
+For a phone with a hardware keyboard. With no text field focused,
+letters and digits typed within 800 ms of each other form a prefix; focus
+moves to the first row whose title starts with it, then to a row with a
+title word that does, then to a row with an extra word that does (S to
+Sound, ST to Storage, VOL to Sound). Typing the same letter again moves
+to the next match. The slash key, the Search key and Ctrl+K open the
+Settings search; Home and End move to the first and last row.
+
+The extra words (homepage_type_ahead_words) are English in every
+language and begin with the English title, so that typing also works
+where the titles are in a script the keyboard does not type.
+
+HomepageTypeAhead listens for the keys no view handled on the window of
+the homepage, so text fields and the input method keep their keys.
+
+After the SableOS change "keyboard type-ahead on the Settings homepage"
+for the Zinwa Q25 (Apache-2.0), written again for Android 12L.
+---
+ res/values/homepage_type_ahead.xml            |  48 ++++
+ .../settings/homepage/HomepageTypeAhead.java  | 239 ++++++++++++++++++
+ .../settings/homepage/TopLevelSettings.java   |  18 ++
+ 3 files changed, 305 insertions(+)
+ create mode 100644 res/values/homepage_type_ahead.xml
+ create mode 100644 src/com/android/settings/homepage/HomepageTypeAhead.java
+
+diff --git a/res/values/homepage_type_ahead.xml b/res/values/homepage_type_ahead.xml
+new file mode 100644
+index 0000000..53f2d8b
+--- /dev/null
++++ b/res/values/homepage_type_ahead.xml
+@@ -0,0 +1,48 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++  SPDX-License-Identifier: Apache-2.0
++  Copyright The bb2droid Authors
++-->
++<resources>
++    <!-- Type-ahead on the Settings homepage (HomepageTypeAhead): pairs of the key of a homepage
++         row and extra words that also lead to that row. The words match after the titles of
++         the rows do, so a title always wins. They are English in every language, and start
++         with the English title, so that typing also works where the titles are in a script a
++         hardware keyboard does not type. -->
++    <string-array name="homepage_type_ahead_words" translatable="false">
++        <item>top_level_network</item>
++        <item>network, internet, wifi, wi-fi, mobile, sim, data, hotspot, airplane, vpn</item>
++        <item>top_level_connected_devices</item>
++        <item>connected devices, bluetooth, usb, cast, nfc, printing, pairing</item>
++        <item>top_level_apps</item>
++        <item>apps, applications, default apps, permissions</item>
++        <item>top_level_notifications</item>
++        <item>notifications, history, conversations, lock screen, do not disturb</item>
++        <item>top_level_battery</item>
++        <item>battery, power, charging, usage, saver</item>
++        <item>top_level_storage</item>
++        <item>storage, memory, files, space</item>
++        <item>top_level_sound</item>
++        <item>sound, volume, vibration, ringtone, audio</item>
++        <item>top_level_display</item>
++        <item>display, brightness, dark theme, timeout, font, rotate, screen</item>
++        <item>top_level_wallpaper</item>
++        <item>wallpaper, style, theme, colors</item>
++        <item>top_level_accessibility</item>
++        <item>accessibility, talkback, magnification, captions</item>
++        <item>top_level_security</item>
++        <item>security, lock, pin, password, pattern, encryption</item>
++        <item>top_level_privacy</item>
++        <item>privacy, permissions, camera access, microphone access</item>
++        <item>top_level_location</item>
++        <item>location, gps</item>
++        <item>top_level_emergency</item>
++        <item>safety, emergency, sos, alerts</item>
++        <item>top_level_accounts</item>
++        <item>passwords, accounts, autofill, sync</item>
++        <item>top_level_system</item>
++        <item>system, keyboard, languages, input, date, time, backup, reset, update, gestures, buttons</item>
++        <item>top_level_about_device</item>
++        <item>about phone, device name, phone number, imei, build, version</item>
++    </string-array>
++</resources>
+diff --git a/src/com/android/settings/homepage/HomepageTypeAhead.java b/src/com/android/settings/homepage/HomepageTypeAhead.java
+new file mode 100644
+index 0000000..091419a
+--- /dev/null
++++ b/src/com/android/settings/homepage/HomepageTypeAhead.java
+@@ -0,0 +1,239 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ * Copyright The bb2droid Authors
++ */
++
++package com.android.settings.homepage;
++
++import android.os.SystemClock;
++import android.text.TextUtils;
++import android.view.KeyEvent;
++import android.view.View;
++
++import androidx.annotation.Nullable;
++import androidx.fragment.app.Fragment;
++import androidx.preference.Preference;
++import androidx.preference.PreferenceCategory;
++import androidx.preference.PreferenceGroupAdapter;
++import androidx.recyclerview.widget.RecyclerView;
++
++import com.android.settings.R;
++
++import java.text.Normalizer;
++import java.util.ArrayList;
++import java.util.HashMap;
++import java.util.List;
++import java.util.Locale;
++import java.util.Map;
++
++/**
++ * Keys of a hardware keyboard on the Settings homepage.
++ *
++ * <ul>
++ * <li>Letters and digits move focus to the row they spell: the keys typed within
++ * {@link #TIMEOUT_MILLIS} of each other form a prefix that is matched against the row titles,
++ * then the words of the titles, then the extra words of the row (the array
++ * {@code homepage_type_ahead_words}, in English so that it also works where the titles are in
++ * a script the keyboard does not type). Typing one letter again moves to the next match.
++ * <li>{@code /}, the Search key and Ctrl+K open the Settings search.
++ * <li>Home and End move to the first and the last row.
++ * </ul>
++ *
++ * <p>It listens for the keys no view handled on the window of the homepage, so a text field and
++ * the input method keep their keys and the keys also work while nothing has focus.
++ */
++public final class HomepageTypeAhead implements View.OnUnhandledKeyEventListener {
++    /** A pause longer than this starts a new prefix. */
++    static final long TIMEOUT_MILLIS = 800;
++
++    private static final int NO_MATCH = 4;
++
++    private final Fragment mFragment;
++    private final RecyclerView mList;
++    private final View mHost;
++    private final Map<String, String> mExtraWords = new HashMap<>();
++    private final StringBuilder mPrefix = new StringBuilder();
++    private long mLastKeyMillis;
++
++    private HomepageTypeAhead(Fragment fragment, RecyclerView list, View host) {
++        mFragment = fragment;
++        mList = list;
++        mHost = host;
++        final String[] words = fragment.getResources().getStringArray(
++                R.array.homepage_type_ahead_words);
++        for (int i = 0; i + 1 < words.length; i += 2) {
++            mExtraWords.put(words[i], normalize(words[i + 1]));
++        }
++    }
++
++    /** Starts listening on the window of {@code fragment}; null when there is no list or window. */
++    @Nullable
++    public static HomepageTypeAhead attach(Fragment fragment, @Nullable RecyclerView list) {
++        if (list == null || fragment.getActivity() == null
++                || fragment.getActivity().getWindow() == null) {
++            return null;
++        }
++        final View host = fragment.getActivity().getWindow().getDecorView();
++        final HomepageTypeAhead typeAhead = new HomepageTypeAhead(fragment, list, host);
++        host.addOnUnhandledKeyEventListener(typeAhead);
++        return typeAhead;
++    }
++
++    /** Stops listening. */
++    public void detach() {
++        mHost.removeOnUnhandledKeyEventListener(this);
++        mPrefix.setLength(0);
++    }
++
++    @Override
++    public boolean onUnhandledKeyEvent(View v, KeyEvent event) {
++        if (event.getAction() != KeyEvent.ACTION_DOWN || !mFragment.isResumed()
++                || !(mList.getAdapter() instanceof PreferenceGroupAdapter)) {
++            return false;
++        }
++        final int keyCode = event.getKeyCode();
++        if (keyCode == KeyEvent.KEYCODE_SEARCH
++                || (keyCode == KeyEvent.KEYCODE_K && event.isCtrlPressed())) {
++            return event.getRepeatCount() != 0 || openSearch();
++        }
++        if (event.isCtrlPressed() || event.isMetaPressed() || event.isFunctionPressed()) {
++            return false;
++        }
++        if (keyCode == KeyEvent.KEYCODE_MOVE_HOME || keyCode == KeyEvent.KEYCODE_MOVE_END) {
++            final List<Integer> rows = focusableRows();
++            return !rows.isEmpty() && focusRow(
++                    rows.get(keyCode == KeyEvent.KEYCODE_MOVE_HOME ? 0 : rows.size() - 1));
++        }
++        final int unicode = event.getUnicodeChar();
++        if (unicode == '/') {
++            return event.getRepeatCount() != 0 || openSearch();
++        }
++        if (event.getRepeatCount() != 0 || !Character.isLetterOrDigit(unicode)) {
++            return false;
++        }
++        return onCharacter(normalize(new String(Character.toChars(unicode))));
++    }
++
++    private boolean onCharacter(String typed) {
++        if (typed.isEmpty()) {
++            return false;
++        }
++        final long now = SystemClock.uptimeMillis();
++        if (now - mLastKeyMillis > TIMEOUT_MILLIS) {
++            mPrefix.setLength(0);
++        }
++        mLastKeyMillis = now;
++        // The same letter again moves to the next match instead of asking for "sss".
++        final boolean again = mPrefix.length() > 0 && isRepeatOf(mPrefix, typed);
++        if (!again) {
++            mPrefix.append(typed);
++        }
++        final String query = again ? typed : mPrefix.toString();
++
++        final PreferenceGroupAdapter adapter = (PreferenceGroupAdapter) mList.getAdapter();
++        final List<Integer> matches = new ArrayList<>();
++        for (int rank = 1; rank < NO_MATCH; rank++) {
++            for (int position : focusableRows()) {
++                if (rank(query, adapter.getItem(position)) == rank) {
++                    matches.add(position);
++                }
++            }
++        }
++        if (matches.isEmpty()) {
++            // Consumed all the same: the key belongs to the word being typed.
++            return true;
++        }
++        final int at = matches.indexOf(focusedPosition());
++        if (again) {
++            focusRow(matches.get((at + 1) % matches.size()));
++        } else if (at < 0 || mPrefix.length() == 1) {
++            focusRow(matches.get(0));
++        }
++        // Otherwise the focused row still matches the longer prefix: focus stays.
++        return true;
++    }
++
++    /** 1 the title starts with the query, 2 a word of the title, 3 an extra word, else no match. */
++    private int rank(String query, Preference preference) {
++        final String title = normalize(String.valueOf(preference.getTitle()));
++        if (title.startsWith(query)) {
++            return 1;
++        }
++        if (hasWordWithPrefix(title, query)) {
++            return 2;
++        }
++        final String extra = preference.getKey() == null ? null
++                : mExtraWords.get(preference.getKey());
++        return extra != null && hasWordWithPrefix(extra, query) ? 3 : NO_MATCH;
++    }
++
++    private static boolean hasWordWithPrefix(String text, String prefix) {
++        for (String word : text.split("[\\s&,/-]+")) {
++            if (!word.isEmpty() && word.startsWith(prefix)) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    private static boolean isRepeatOf(CharSequence prefix, String typed) {
++        if (prefix.length() % typed.length() != 0) {
++            return false;
++        }
++        for (int i = 0; i < prefix.length(); i += typed.length()) {
++            if (!TextUtils.regionMatches(prefix, i, typed, 0, typed.length())) {
++                return false;
++            }
++        }
++        return true;
++    }
++
++    /** Lower case, without accents. */
++    private static String normalize(String text) {
++        return Normalizer.normalize(text, Normalizer.Form.NFD).replaceAll("\\p{M}+", "")
++                .toLowerCase(Locale.ROOT).trim();
++    }
++
++    /** Adapter positions of the rows that can take focus, top to bottom. */
++    private List<Integer> focusableRows() {
++        final PreferenceGroupAdapter adapter = (PreferenceGroupAdapter) mList.getAdapter();
++        final List<Integer> rows = new ArrayList<>();
++        for (int i = 0; i < adapter.getItemCount(); i++) {
++            final Preference preference = adapter.getItem(i);
++            if (preference != null && !(preference instanceof PreferenceCategory)
++                    && preference.isEnabled() && preference.isSelectable()
++                    && !TextUtils.isEmpty(preference.getTitle())) {
++                rows.add(i);
++            }
++        }
++        return rows;
++    }
++
++    private int focusedPosition() {
++        final View focused = mList.getFocusedChild();
++        return focused == null ? RecyclerView.NO_POSITION : mList.getChildAdapterPosition(focused);
++    }
++
++    private boolean focusRow(int position) {
++        final RecyclerView.ViewHolder holder = mList.findViewHolderForAdapterPosition(position);
++        if (holder != null) {
++            // The scrolling parent brings the row into view when it takes focus.
++            return holder.itemView.requestFocus();
++        }
++        mList.scrollToPosition(position);
++        mList.post(() -> {
++            final RecyclerView.ViewHolder later = mList.findViewHolderForAdapterPosition(position);
++            if (later != null) {
++                later.itemView.requestFocus();
++            }
++        });
++        return true;
++    }
++
++    private boolean openSearch() {
++        final View bar = mFragment.getActivity() == null ? null
++                : mFragment.getActivity().findViewById(R.id.search_action_bar);
++        // The bar is hidden when there is no search app, and has a click listener when there is.
++        return bar != null && bar.isShown() && bar.performClick();
++    }
++}
+diff --git a/src/com/android/settings/homepage/TopLevelSettings.java b/src/com/android/settings/homepage/TopLevelSettings.java
+index f76a3de..b6713f3 100644
+--- a/src/com/android/settings/homepage/TopLevelSettings.java
++++ b/src/com/android/settings/homepage/TopLevelSettings.java
+@@ -27,6 +27,7 @@ import android.graphics.drawable.Drawable;
+ import android.os.Bundle;
+ import android.text.TextUtils;
+ import android.util.Log;
++import android.view.View;
+ 
+ import androidx.fragment.app.Fragment;
+ import androidx.preference.Preference;
+@@ -58,6 +59,7 @@ public class TopLevelSettings extends DashboardFragment implements
+     private boolean mIsEmbeddingActivityEnabled;
+     private TopLevelHighlightMixin mHighlightMixin;
+     private boolean mFirstStarted = true;
++    private HomepageTypeAhead mTypeAhead;
+ 
+     public TopLevelSettings() {
+         final Bundle args = new Bundle();
+@@ -236,6 +238,22 @@ public class TopLevelSettings extends DashboardFragment implements
+                 .getBoolean(R.bool.config_force_rounded_icon_TopLevelSettings);
+     }
+ 
++    @Override
++    public void onViewCreated(View view, Bundle savedInstanceState) {
++        super.onViewCreated(view, savedInstanceState);
++        // Typing on a hardware keyboard moves focus to the row the keys spell.
++        mTypeAhead = HomepageTypeAhead.attach(this, getListView());
++    }
++
++    @Override
++    public void onDestroyView() {
++        if (mTypeAhead != null) {
++            mTypeAhead.detach();
++            mTypeAhead = null;
++        }
++        super.onDestroyView();
++    }
++
+     @Override
+     protected RecyclerView.Adapter onCreateAdapter(PreferenceScreen preferenceScreen) {
+         if (!mIsEmbeddingActivityEnabled || !(getActivity() instanceof SettingsHomepageActivity)) {
+-- 
+2.25.1
+

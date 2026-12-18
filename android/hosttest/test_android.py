@@ -33,6 +33,8 @@ their own; no BlackBerry file is used. Also runs install-device-tree.sh against 
 Checks what the device tree does to keep full-screen layers and passes away from the GPU (class FillRate): the
 overlay values SystemUI and the framework read, the renderer property of the GPU path, and that the two source
 patches of android/patches are listed, name the files they change and agree with perf/product.prop.
+Checks the display density and what was sized for it (class SquareScreen): the same value in vendor.prop and
+BoardConfig.mk, the launcher grid and its default layout, the launcher patch, the lock screen values of the overlay.
 No sleeps, no timeouts, nothing from the clock.
 """
 import base64
@@ -3296,6 +3298,8 @@ class FillRate(unittest.TestCase):
                                      'libs/WindowManager/Jetpack/androidx.window.sidecar.xml']),
             'packages_apps_Trebuchet-q20-opaque-surface-without-blur.patch':
                 ('packages/apps/Trebuchet', ['quickstep/src/com/android/launcher3/statehandlers/DepthController.java']),
+            'packages_apps_Trebuchet-q20-square-display-is-portrait.patch':
+                ('packages/apps/Trebuchet', ['src/com/android/launcher3/util/WindowBounds.java']),
         }
         for name, (project, files) in expected.items():
             with self.subTest(patch=name):
@@ -3323,6 +3327,276 @@ class FillRate(unittest.TestCase):
         self.assertEqual(product, ['persist.sysui.opaque_shade_scrim=true'])
         # The comment of the property names the patch that reads it.
         self.assertIn('android/patches/frameworks_base-q20-opaque-shade-scrim.patch', self.text('perf', 'product.prop'))
+
+
+class Trackpad(unittest.TestCase):
+    """The trackpad's two modes (kernel patch 0151): "q20-keys.sh trackpad" against a folder that stands for
+    /sys/devices/platform/q20-trackpad, with stand-ins for getprop and log, under every shell found; and that the
+    key layout, the device configurations, the policy, the init script, the app and the kernel patch use the
+    same names."""
+    KEYS_SH = os.path.join(DEVICE, 'rootdir', 'bin', 'q20-keys.sh')
+    FILES = ('threshold', 'flick', 'guard_ms', 'mode')
+
+    root = None
+
+    def apply(self, shell, props, files=FILES, expect_rc=0):
+        """One start of the action. Returns (what each file of the folder holds afterwards, the log lines)."""
+        if Trackpad.root is None:  # the stand-ins are made once: the first run of a new program file is slow
+            Trackpad.root = scratch('tpad')
+            tool(os.path.join(Trackpad.root, 'bin'), 'getprop', 'sed -n "s/^$1=//p" %s/props\n' % Trackpad.root)
+            tool(os.path.join(Trackpad.root, 'bin'), 'log', 'shift 2\necho "$*" >> %s/log\n' % Trackpad.root)
+        root = Trackpad.root
+        shutil.rmtree(os.path.join(root, 'sys'), ignore_errors=True)
+        if os.path.exists(os.path.join(root, 'log')):
+            os.remove(os.path.join(root, 'log'))
+        write(os.path.join(root, 'props'), ''.join('persist.q20.trackpad.%s=%s\n' % item for item in props.items()))
+        os.makedirs(os.path.join(root, 'sys'))
+        for name in files:
+            write(os.path.join(root, 'sys', name), 'as found\n')
+        done = subprocess.run([shell, self.KEYS_SH, 'trackpad'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              env=dict(os.environ, Q20_KEYS_PATH=root + '/bin:' + os.environ['PATH'],
+                                       Q20_KEYS_TRACKPAD=root + '/sys'))
+        where = '%s: %s' % (shell, done.stdout.decode('utf-8', 'replace'))
+        self.assertEqual((done.returncode, done.stdout), (expect_rc, b''), where)
+        held = {}
+        for name in sorted(os.listdir(os.path.join(root, 'sys'))):
+            with open(os.path.join(root, 'sys', name), encoding='utf-8') as source:
+                held[name] = source.read().strip()
+        log = []
+        if os.path.exists(os.path.join(root, 'log')):
+            with open(os.path.join(root, 'log'), encoding='utf-8') as source:
+                log = source.read().splitlines()
+        return held, log
+
+    def test_defaults_and_choices(self):
+        default = {'mode': 'keys', 'threshold': '26', 'flick': '0', 'guard_ms': '150'}
+        for shell in SHELLS:
+            held, log = self.apply(shell, {})
+            self.assertEqual(held, default, shell)
+            self.assertEqual(log, ['trackpad threshold <- 26', 'trackpad flick <- 0', 'trackpad guard_ms <- 150',
+                                   'trackpad mode <- keys'], shell)
+            # the app's word for the second mode is pointer, the kernel's is mouse
+            held, log = self.apply(shell, {'mode': 'pointer', 'threshold': '40', 'flick': '3', 'guard_ms': '0'})
+            self.assertEqual(held, {'mode': 'mouse', 'threshold': '40', 'flick': '3', 'guard_ms': '0'}, shell)
+            self.assertEqual(self.apply(shell, {'mode': 'keys', 'threshold': '4', 'guard_ms': '1000'})[0],
+                             dict(default, threshold='4', guard_ms='1000'), shell)
+            self.assertEqual(self.apply(shell, {'threshold': '255', 'flick': '10'})[0],
+                             dict(default, threshold='255', flick='10'), shell)
+
+    def test_values_that_are_not_allowed(self):
+        default = {'mode': 'keys', 'threshold': '26', 'flick': '0', 'guard_ms': '150'}
+        for shell in SHELLS:
+            for name, values in (('mode', ('mouse', 'Keys', 'keys;reboot', 'pointer x')),
+                                 ('threshold', ('3', '256', '026', '-5', '2 6', '26x', '$(reboot)', '99999')),
+                                 ('flick', ('1', '11', '03', 'on')),
+                                 ('guard_ms', ('1001', '15o', '00'))):
+                for value in values:
+                    held, log = self.apply(shell, {name: value})
+                    self.assertEqual(held, default, (shell, name, value))
+                    self.assertEqual(log[0], 'persist.q20.trackpad.%s: value not allowed, using default %s'
+                                     % (name, default[name]), (shell, name, value))
+
+    def test_a_kernel_without_the_files(self):
+        for shell in SHELLS:
+            # no mode file: an older kernel, or a trackpad that did not start; nothing is written
+            self.assertEqual(self.apply(shell, {'mode': 'pointer'}, files=()), ({}, []), shell)
+            self.assertEqual(self.apply(shell, {'mode': 'pointer'}, files=('threshold',)),
+                             ({'threshold': 'as found'}, []), shell)
+            # a file that is missing is skipped
+            held, log = self.apply(shell, {'mode': 'pointer'}, files=('mode', 'threshold'))
+            self.assertEqual(held, {'mode': 'mouse', 'threshold': '26'}, shell)
+            self.assertEqual(log, ['trackpad threshold <- 26', 'trackpad mode <- mouse'], shell)
+
+    def test_names_agree(self):
+        def text(*path):
+            with open(os.path.join(*path), encoding='utf-8') as source:
+                return source.read()
+        patches = os.path.join(ROOT, 'kernel', 'msm8960', 'patches')
+        found = [name for name in os.listdir(patches) if name.startswith('0151-')]
+        self.assertEqual(len(found), 1, found)
+        driver = text(patches, found[0])
+        # the key device, the words of the mode, the files of the platform device q20-trackpad and the defaults
+        # the script repeats (not assertIn: a failure would print the whole patch)
+        wanted = ['+\t\tin->name = "q20-trackpad-keys";',
+                  '+static const char * const q20_oj_mode_names[] = { "keys", "mouse" };',
+                  '+#define Q20_OJ_THR_DEF\t\t26\n+#define Q20_OJ_THR_MIN\t\t4\n+#define Q20_OJ_THR_MAX\t\t255\n',
+                  '+static unsigned int q20_oj_guard_ms = 150;']
+        wanted += ['+\t__ATTR(%s, S_IRUGO | S_IWUSR, ' % name for name in self.FILES]
+        self.assertEqual([line for line in wanted if line not in driver], [])
+        # the keys the driver sends and the one it only declares, by their numbers in linux/input.h
+        codes = {'KEY_UP': 103, 'KEY_PAGEUP': 104, 'KEY_LEFT': 105, 'KEY_RIGHT': 106, 'KEY_DOWN': 108,
+                 'KEY_PAGEDOWN': 109, 'KEY_SELECT': 353}
+        self.assertEqual(sorted(re.findall(r'^\+\t\t__set_bit\((KEY_\w+), in->keybit\);$', driver, re.M)), sorted(codes))
+        layout = dict(re.findall(r'^key (\d+)\s+(\w+)$', text(DEVICE, 'keylayout', 'q20-trackpad-keys.kl'), re.M))
+        self.assertEqual(layout, {'103': 'DPAD_UP', '108': 'DPAD_DOWN', '105': 'DPAD_LEFT', '106': 'DPAD_RIGHT',
+                                  '104': 'PAGE_UP', '109': 'PAGE_DOWN', '353': 'DPAD_CENTER'})
+        self.assertEqual(sorted(int(code) for code in layout), sorted(codes.values()))
+        # one configuration per device, each under the device's name; the pointer side draws an arrow
+        def settings(name):
+            return [line for line in text(DEVICE, 'idc', name).splitlines() if line and not line.startswith('#')]
+        self.assertEqual(settings('BlackBerry_Classic_Trackpad.idc'), ['cursor.mode = pointer', 'device.internal = 1'])
+        self.assertEqual(settings('q20-trackpad-keys.idc'), ['device.internal = 1'])
+        makefile = text(DEVICE, 'device.mk')
+        for source, target in (('idc/BlackBerry_Classic_Trackpad.idc', 'usr/idc/BlackBerry_Classic_Trackpad.idc'),
+                               ('idc/q20-trackpad-keys.idc', 'usr/idc/q20-trackpad-keys.idc'),
+                               ('keylayout/q20-trackpad-keys.kl', 'usr/keylayout/q20-trackpad-keys.kl')):
+            self.assertIn('    $(LOCAL_PATH)/%s:$(TARGET_COPY_OUT_VENDOR)/%s' % (source, target), makefile)
+        # policy: the four files have the type the key helper may write, and the properties the type the app sets
+        policy = os.path.join(DEVICE, 'sepolicy', 'vendor')
+        labels = dict(re.findall(r'^genfscon sysfs /devices/platform/q20-trackpad/(\S+)\s+u:object_r:(\w+):s0$',
+                                 text(policy, 'genfs_contexts'), re.M))
+        self.assertEqual(labels, dict.fromkeys(self.FILES, 'q20_sysfs_trackpad'))
+        self.assertIn('\ntype q20_sysfs_trackpad, sysfs_type, fs_type;\n', text(policy, 'file.te'))
+        self.assertIn('\nallow q20_keys q20_sysfs_trackpad:file rw_file_perms;\n', text(policy, 'q20_keys.te'))
+        self.assertRegex(text(policy, 'property_contexts'), r'\npersist\.q20\.trackpad\.\s+u:object_r:q20_keys_prop:s0\n')
+        # init: one service in the key helper's domain, started at boot and by each property
+        blocks = rc_blocks(os.path.join(DEVICE, 'rootdir', 'etc', 'init.classic.rc'))
+        self.assertEqual(blocks['service q20-trackpad-apply /vendor/bin/q20-keys.sh trackpad'],
+                         ['disabled', 'oneshot', 'user root', 'group root', 'seclabel u:r:q20_keys:s0'])
+        for name in self.FILES:
+            self.assertEqual(blocks['on property:persist.q20.trackpad.%s=*' % name], ['start q20-trackpad-apply'])
+        script = text(self.KEYS_SH)
+        self.assertIn('TRACKPAD=${Q20_KEYS_TRACKPAD:-/sys/devices/platform/q20-trackpad}\n', script)
+        # the app: the values it stores are ones the script takes, and both languages name every choice
+        app = text(DEVICE, 'keysapp', 'src', 'org', 'q20', 'keys', 'MainActivity.java')
+        self.assertIn('TRACKPAD_MODE = "persist.q20.trackpad.mode";', app)
+        self.assertIn('TRACKPAD_MODES = {"keys", "pointer"};', app)
+        self.assertIn('TRACKPAD_THRESHOLD = "persist.q20.trackpad.threshold";', app)
+        steps = re.search(r'TRACKPAD_THRESHOLDS = \{([^}]*)\};', app).group(1).replace('"', '').split(', ')
+        self.assertEqual(len(steps), 5)
+        self.assertTrue(all(4 <= int(step) <= 255 for step in steps), steps)
+        self.assertEqual(steps[int(re.search(r'TRACKPAD_THRESHOLD_DEFAULT = (\d);', app).group(1))], '26')
+        for folder in ('values', 'values-ko'):
+            strings = text(DEVICE, 'keysapp', 'res', folder, 'strings.xml')
+            for name, count in (('trackpad_rows', 2), ('trackpad_mode_names', 2), ('trackpad_threshold_names', len(steps))):
+                array = re.search(r'<string-array name="%s">(.*?)</string-array>' % name, strings, re.S).group(1)
+                self.assertEqual(array.count('<item>'), count, (folder, name))
+
+
+class SquareScreen(unittest.TestCase):
+    """The display density and what was sized for it: the launcher grid, the launcher patch that lays a square
+    screen out as portrait, and the lock screen values of the SystemUI overlay."""
+
+    PIXELS = 720
+    LAUNCHER = os.path.join(DEVICE, 'overlay', 'packages', 'apps', 'Trebuchet', 'res', 'xml')
+    NS = '{http://schemas.android.com/apk/res-auto}'
+    PATCH = 'packages_apps_Trebuchet-q20-square-display-is-portrait.patch'
+
+    def text(self, *path):
+        with open(os.path.join(DEVICE, *path), encoding='utf-8') as source:
+            return source.read()
+
+    def density(self):
+        values = re.findall(r'^ro\.sf\.lcd_density=(\d+)$', self.text('vendor.prop'), re.M)
+        self.assertEqual(len(values), 1)
+        return int(values[0])
+
+    def grids(self):
+        import xml.etree.ElementTree as ElementTree
+        return ElementTree.parse(os.path.join(self.LAUNCHER, 'device_profiles.xml')).getroot().findall('grid-option')
+
+    def test_one_density_below_the_tablet_layouts(self):
+        density = self.density()
+        self.assertEqual(density, 193)
+        # The build writes TARGET_SCREEN_DENSITY to /system/build.prop; vendor.prop is read after it.
+        self.assertEqual(re.findall(r'^TARGET_SCREEN_DENSITY\s*:=\s*(\d+)\s*$', self.text('BoardConfig.mk'), re.M),
+                         [str(density)])
+        # From sw600dp on, the framework and the apps take their tablet layouts.
+        self.assertLess(self.PIXELS * 160 / density, 600)
+        self.assertGreaterEqual(self.PIXELS * 160 / (density - 1), 600, 'not the largest screen below sw600dp')
+        # No file of the tree sets the density a second time.
+        for name in sorted(os.listdir(DEVICE)):
+            if name.endswith('.prop') and name != 'vendor.prop':
+                self.assertNotIn('ro.sf.lcd_density', [line.split('=')[0] for line in self.text(name).split('\n')], name)
+        self.assertIn('Default %d (ro.sf.lcd_density in vendor.prop)' % density,
+                      self.text('rootdir', 'etc', 'init.classic.rc'))
+
+    def test_resources_of_the_next_bucket_up(self):
+        device = self.text('device.mk')
+        self.assertEqual(re.findall(r'^PRODUCT_AAPT_PREF_CONFIG\s*:=\s*(.*)$', device, re.M), ['hdpi'])
+        self.assertEqual(re.findall(r'^PRODUCT_AAPT_PREBUILT_DPI\s*:=\s*(.*)$', device, re.M), ['hdpi xhdpi'])
+        buckets = {'mdpi': 160, 'hdpi': 240, 'xhdpi': 320}
+        self.assertEqual(min((value, name) for name, value in buckets.items() if value >= self.density())[1], 'hdpi')
+
+    def test_launcher_grid_is_the_nearest_default(self):
+        density = self.density()
+        width = self.PIXELS * 160 / density
+        height = (self.PIXELS - round(24 * density / 160)) * 160 / density      # under the 24 dp status bar
+        options = []
+        for grid in self.grids():
+            for option in grid.findall('display-option'):
+                if option.get(self.NS + 'canBeDefault') == 'true' and 'phone' in grid.get(self.NS + 'deviceCategory'):
+                    far = ((float(option.get(self.NS + 'minWidthDps')) - width) ** 2
+                           + (float(option.get(self.NS + 'minHeightDps')) - height) ** 2) ** 0.5
+                    options.append((far, grid.get(self.NS + 'name'), option.get(self.NS + 'name')))
+        options.sort()
+        self.assertEqual(options[0][1:], ('5_by_4', 'Q20 Square'))
+        self.assertLess(options[0][0], 1, 'the display-option is not at the size of the screen')
+        # InvariantDeviceProfile weights by distance ** -5: the next entry must be far enough to count for nothing.
+        self.assertGreater(options[1][0], 100)
+
+    def test_launcher_grid_fits_and_has_its_own_names(self):
+        grids = self.grids()
+        names = [grid.get(self.NS + 'name') for grid in grids]
+        self.assertEqual(len(names), len(set(names)))
+        # A phone that stored the earlier grid's name must not find it again (the head of device_profiles.xml).
+        self.assertNotIn('4_by_4', names)
+        files = [grid.get(self.NS + 'dbFile') for grid in grids]
+        self.assertEqual(len(files), len(set(files)), 'two grids that share a database file')
+        grid = grids[names.index('5_by_4')]
+        columns, rows = int(grid.get(self.NS + 'numColumns')), int(grid.get(self.NS + 'numRows'))
+        self.assertEqual((columns, rows, int(grid.get(self.NS + 'numHotseatIcons'))), (5, 4, 5))
+        self.assertIsNone(grid.get(self.NS + 'numAllAppsColumns'), 'All apps no longer follows the workspace columns')
+        # The default layout is the overlay's own file, and nothing in it lies outside the grid.
+        layout = grid.get(self.NS + 'defaultLayoutId')
+        self.assertEqual(layout, '@xml/default_workspace_5x4')
+        import xml.etree.ElementTree as ElementTree
+        prefix = '{http://schemas.android.com/apk/res-auto/com.android.launcher3}'
+        items = list(ElementTree.parse(os.path.join(self.LAUNCHER, 'default_workspace_5x4.xml')).getroot())
+        self.assertGreater(len(items), 8)
+        for item in items:
+            x, y = int(item.get(prefix + 'x')), int(item.get(prefix + 'y'))
+            if item.get(prefix + 'container') == '-101':
+                self.assertEqual((int(item.get(prefix + 'screen')), y), (x, 0))
+                self.assertLess(x, columns)
+                continue
+            self.assertLessEqual(x + int(item.get(prefix + 'spanX', '1')), columns, item.attrib)
+            self.assertLessEqual(max(y, 0) + int(item.get(prefix + 'spanY', '1')), rows, item.attrib)   # -1: last row
+
+    def test_launcher_patch(self):
+        with open(os.path.join(ANDROID, 'patches', self.PATCH), encoding='utf-8') as source:
+            patch = source.read()
+        self.assertIn('\nSubject: [PATCH] Launcher: a square display is not landscape\n', patch)
+        self.assertNotIn('Signed-off-by', patch)
+        files = ['src/com/android/launcher3/util/WindowBounds.java']
+        self.assertEqual(re.findall(r'^diff --git a/(\S+) b/\S+$', patch, re.M), files)
+        self.assertEqual(re.findall(r'^\+\+\+ b/(\S+)$', patch, re.M), files)
+        added = [line[1:].strip() for line in patch.split('\n') if line.startswith('+') and not line.startswith('+++')]
+        self.assertIn('if (bounds.width() == bounds.height()) {', added)
+        # The grid's comment names the patch its numbers depend on.
+        with open(os.path.join(self.LAUNCHER, 'device_profiles.xml'), encoding='utf-8') as source:
+            self.assertIn('android/patches/' + self.PATCH, source.read())
+
+    def test_lock_screen_values(self):
+        values = overlay_values(DEVICE)
+        where = os.path.join('overlay', 'frameworks', 'base', 'packages', 'SystemUI', 'res', 'values', 'dimens.xml')
+        expected = {'lock_icon_padding': '22px', 'keyguard_security_view_top_margin': '0dp',
+                    'keyguard_password_height': '40dp', 'num_pad_entry_row_margin_bottom': '6dp',
+                    'keyguard_eca_top_margin': '6dp', 'keyguard_eca_bottom_margin': '6dp'}
+        for name, value in expected.items():
+            self.assertEqual(values.get(('dimen', name)), [(where, value)], name)
+        # The lock icon's box is 2 x 36 dp at the display's density (LockIconViewController); the padding, in
+        # pixels, must leave an icon inside it.
+        box = 2 * int(self.density() / 160 * 36)
+        self.assertGreaterEqual(box - 2 * 22, box * 0.4)
+        # Names of the later Android the values were taken from, which 12L does not have.
+        for name in ('keyguard_security_container_padding_top', 'keyguard_security_view_bottom_margin'):
+            self.assertNotIn(('dimen', name), values)
+        # The PIN pad in dp, bottom to top: the emergency call area between its margins, the pad's bottom margin,
+        # four rows of keys with three gaps, the PIN box with its gap (keyguard_pin_view.xml).
+        gap = 6
+        used = (6 + 87 + 6) + 8 + (4 * 84 + 3 * gap) + (40 + gap)
+        self.assertLessEqual(used + 48, int(self.PIXELS * 160 / self.density()) - 24, 'no room for the message line')
 
 
 if __name__ == '__main__':

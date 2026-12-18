@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20) trackpad in keys mode: kernel input device "q20-trackpad-keys" (kernel patch 0151).
+# One press and release per step of the trackpad. No WAKE flag: brushing the trackpad does not wake the screen.
+key 103   DPAD_UP
+key 108   DPAD_DOWN
+key 105   DPAD_LEFT
+key 106   DPAD_RIGHT
+# Sent only with /sys/devices/platform/q20-trackpad/flick switched on: a run of quick steps up or down.
+key 104   PAGE_UP
+key 109   PAGE_DOWN
+# Declared by the device and never sent (the click is key 352 of PM8922_keypad). Android takes a device for a
+# directional pad only when its layout has all four directions and a centre key (EventHub.cpp).
+key 353   DPAD_CENTER

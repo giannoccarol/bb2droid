@@ -57,7 +57,7 @@ import /vendor/etc/init/hw/init.classic.dev.rc
 #                                   the classes of the mainline modules
 #   androidboot.q20.anim=1          leave the window, transition and animator scales alone. By
 #                                   default all three are set to 0 after boot
-#   androidboot.q20.density=<dpi>   display density. Default 240 (ro.sf.lcd_density in vendor.prop);
+#   androidboot.q20.density=<dpi>   display density. Default 193 (ro.sf.lcd_density in vendor.prop);
 #                                   overridden through qemu.sf.lcd_density
 #   androidboot.q20.stayon=1|0|keep 1 = after boot set stay_on_while_plugged_in=7 and
 #                                   screen_off_timeout to the maximum and send WAKEUP; 0 = put the
@@ -597,7 +597,8 @@ on property:sys.boot_completed=1 && property:vendor.q20.stayon=0
     start q20-stayon-off
 
 # Skip the setup wizard (default, for the bring-up phase only). At density 320 the wizard's buttons
-# were off screen, and it dates from when there was no input device.
+# were off screen, and it dates from when there was no input device. At the present density, 193,
+# the wizard has not been run.
 # For steps that need the wizard, such as a Google sign-in, use androidboot.q20.suw=run.
 service q20-suw-skip /system/bin/sh /vendor/bin/q20-boot.sh suw-skip
     disabled
@@ -821,6 +822,34 @@ service q20-keys-stop /vendor/bin/q20-keys.sh stop
 on property:q20.keys.stop=1
     start q20-keys-stop
     setprop q20.keys.stop 0
+
+# Trackpad: arrow keys (default) or a pointer, and its tuning. The user's choice is in the properties
+# persist.q20.trackpad.<mode|threshold|flick|guard_ms> (values and defaults are at the top of
+# /vendor/bin/q20-keys.sh); q20-trackpad-apply copies them to the kernel's
+# /sys/devices/platform/q20-trackpad/ files, once at boot and whenever one changes. Android reads both of the
+# trackpad's input devices all the time, so a change of mode needs no restart. On a kernel without
+# those files it does nothing. Same domain and same on-screen app as the special keys above.
+service q20-trackpad-apply /vendor/bin/q20-keys.sh trackpad
+    disabled
+    oneshot
+    user root
+    group root
+    seclabel u:r:q20_keys:s0
+
+on boot
+    start q20-trackpad-apply
+
+on property:persist.q20.trackpad.mode=*
+    start q20-trackpad-apply
+
+on property:persist.q20.trackpad.threshold=*
+    start q20-trackpad-apply
+
+on property:persist.q20.trackpad.flick=*
+    start q20-trackpad-apply
+
+on property:persist.q20.trackpad.guard_ms=*
+    start q20-trackpad-apply
 
 on early-boot
     # set RLIMIT_MEMLOCK to 64MB [flo]

@@ -22,9 +22,14 @@ PRODUCT_SHIPPING_API_LEVEL := 19
 # compatibility check [flo][klte][jf][htc][blue].
 PRODUCT_ENFORCE_VINTF_MANIFEST_OVERRIDE := true
 
+# Density 193 (BoardConfig.mk, vendor.prop). For a density between two buckets Android takes the
+# resources of the next bucket up, hdpi (240), so that is the one the build keeps in the apps it
+# compiles; the LineageOS tree for the Zinwa Q25 (same panel, same density) sets the same. Launcher
+# icons are mipmaps, which keep every density. For prebuilt apps that come in one file per density:
+# hdpi first, then xhdpi.
 PRODUCT_AAPT_CONFIG := normal
-PRODUCT_AAPT_PREF_CONFIG := xhdpi
-PRODUCT_AAPT_PREBUILT_DPI := xhdpi hdpi
+PRODUCT_AAPT_PREF_CONFIG := hdpi
+PRODUCT_AAPT_PREBUILT_DPI := hdpi xhdpi
 
 # The microSD card is the internal storage. There is no separate removable card.
 PRODUCT_CHARACTERISTICS := nosdcard
@@ -217,6 +222,8 @@ PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/keylayout/pmic8xxx_pwrkey.sleep.kl:$(TARGET_COPY_OUT_VENDOR)/etc/q20/pmic8xxx_pwrkey.sleep.kl \
     $(LOCAL_PATH)/idc/PM8922_keypad.idc:$(TARGET_COPY_OUT_VENDOR)/usr/idc/PM8922_keypad.idc \
     $(LOCAL_PATH)/idc/BlackBerry_Classic_Trackpad.idc:$(TARGET_COPY_OUT_VENDOR)/usr/idc/BlackBerry_Classic_Trackpad.idc \
+    $(LOCAL_PATH)/idc/q20-trackpad-keys.idc:$(TARGET_COPY_OUT_VENDOR)/usr/idc/q20-trackpad-keys.idc \
+    $(LOCAL_PATH)/keylayout/q20-trackpad-keys.kl:$(TARGET_COPY_OUT_VENDOR)/usr/keylayout/q20-trackpad-keys.kl \
     $(LOCAL_PATH)/idc/q20-touchscreen.idc:$(TARGET_COPY_OUT_VENDOR)/usr/idc/q20-touchscreen.idc
 
 # Action assignment for the six special keys. Keys whose action is "hot" are reported by the kernel

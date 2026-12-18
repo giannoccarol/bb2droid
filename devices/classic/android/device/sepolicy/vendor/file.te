@@ -24,6 +24,10 @@ type q20_sysfs_data_size, sysfs_type, fs_type;
 # /sys/devices/platform/q20-keypad/special: the action of the six special keys. Written by the key helper only.
 type q20_sysfs_keypad, sysfs_type, fs_type;
 
+# /sys/devices/platform/q20-trackpad/{mode,threshold,flick,guard_ms}: the trackpad's mode (keys or mouse) and
+# its tuning. Written by the key helper only.
+type q20_sysfs_trackpad, sysfs_type, fs_type;
+
 # The card's CID. It identifies the card, so it gets a type of its own: only the firmware helper reads it
 # (wifi-mac derives a Wi-Fi address from its hash when /data does not persist).
 type q20_sysfs_card_id, sysfs_type, fs_type;

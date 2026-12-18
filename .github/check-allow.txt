@@ -36,6 +36,7 @@ CODE_OF_CONDUCT.md no-header 1
 # Adapted from Android Open Source Project code; the original notice is kept whole.
 devices/classic/android/device/bluetooth/audio_policy_configuration_bt.xml no-header 1
 devices/classic/android/device/overlay/packages/apps/Trebuchet/res/xml/device_profiles.xml no-header 1
+devices/classic/android/device/overlay/packages/apps/Trebuchet/res/xml/default_workspace_5x4.xml no-header 1
 devices/classic/android/device/gralloc/framebuffer.cpp no-header 1
 devices/classic/android/device/gralloc/gr.h no-header 1
 # AOSP's RIL interface headers, copied unchanged for the RIL host test (THIRD-PARTY-NOTICES.md A8).

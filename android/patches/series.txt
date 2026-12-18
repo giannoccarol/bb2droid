@@ -127,6 +127,43 @@ recommended | packages/apps/Trebuchet | patch | (own) | packages_apps_Trebuchet-
 # blur (DepthController.dispatchTransactionSurface). The patch does the same without blur.
 # No upstream commit; written for this project. Applies on top of the patch above or alone.
 recommended | packages/apps/Trebuchet | patch | (own) | packages_apps_Trebuchet-q20-opaque-surface-without-blur.patch | Launcher: mark the surface opaque under a full scrim without blur too
+# The launcher decides landscape from the available size. On a square display the status bar
+# alone makes the width larger than the height, so the 720x720 screen got the landscape layout:
+# hotseat as a column on the right, All apps and its search field narrowed by that column
+# (seen on a phone: isLandscape:true with 720 x 684 px available). The patch treats a window
+# with square bounds as not landscape. The grid of the device overlay
+# (overlay/packages/apps/Trebuchet/res/xml/device_profiles.xml) is sized for the result. No
+# upstream commit; written for this project.
+recommended | packages/apps/Trebuchet | patch | (own) | packages_apps_Trebuchet-q20-square-display-is-portrait.patch | Launcher: a square display is not landscape
+
+# Keyboard and trackpad in the system's own screens. The trackpad moves key focus; Android 12's
+# Settings kept its large header expanded over the rows that focus scrolled to and drew no mark
+# on the focused row. The patches below collapse the header when focus moves by key, draw a ring
+# on the focused row, let typing on the Settings homepage move to a row, let typing on the lock
+# screen open the PIN or password field, and give the focused notification three keys. The focus
+# ring, the two type-ahead behaviours and the notification keys follow SableOS for the Zinwa Q25
+# (github.com/aimindseye/zinwaq25-sableos, Apache-2.0); written anew for 12L, no text taken.
+# The Settings header patch needs the SettingsLib one. To undo: git -C <project> reset --hard q20-base
+recommended | frameworks/base | patch | (own) | frameworks_base-q20-settingslib-key-focus-header.patch | SettingsLib: collapse the header when focus moves by key
+recommended | frameworks/base | patch | (own) | frameworks_base-q20-keyguard-type-to-unlock.patch | Keyguard: type on a hardware keyboard to open the bouncer
+recommended | frameworks/base | patch | (own) | frameworks_base-q20-notification-row-keys.patch | SystemUI: Space, D and M on the notification that has focus
+recommended | packages/apps/Settings | patch | (own) | packages_apps_Settings-q20-key-focus-header.patch | Settings: header out of the way when focus moves by key
+recommended | packages/apps/Settings | patch | (own) | packages_apps_Settings-q20-focus-ring.patch | Settings: ring around the row that has key focus
+recommended | packages/apps/Settings | patch | (own) | packages_apps_Settings-q20-homepage-type-ahead.patch | Settings: typing on the homepage moves focus to a row
+# LineageOS Gerrit change 512761 (open, not merged), code unchanged: a tap on a text field shows
+# the on-screen keyboard although a hardware keyboard is attached; the next hardware key hides
+# it. Held: on this phone every tap on a text field would bring the keyboard up.
+held | packages/inputmethods/LatinIME | patch | LineageOS/android_packages_inputmethods_LatinIME | packages_inputmethods_LatinIME-q20-show-keyboard-on-tap.patch | LatinIME: Show keyboard on tap with a hardware keyboard
+
+# Camera. On the square screen the stock camera app laid the preview out as for a portrait
+# window: a small picture with bars above and at both sides. The trackpad (D-pad keys) slid
+# into the filmstrip, where key focus landed on Delete. The patch lays a near-square window
+# out by the shape of the picture (full-width preview, bottom bar below it), makes Space,
+# Enter and the trackpad press the shutter, trackpad up and down zoom, G open the filmstrip,
+# and keeps key focus off the filmstrip's buttons. Modelled on LineageOS change 518442
+# (Aperture, square displays); no code taken. No upstream commit; written for this project.
+# To undo: git -C packages/apps/Camera2 reset --hard q20-base
+recommended | packages/apps/Camera2 | patch | (own) | packages_apps_Camera2-q20-square-window-and-keys.patch | Camera: square-window layout and hardware keys
 
 # Audio. The CAF audio HAL (audio.primary.msm8960, hardware/qcom-caf/msm8960/audio) has no
 # switch for its own voice-call code: it starts a voice call when the framework sets the call

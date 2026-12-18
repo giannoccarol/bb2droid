@@ -8,16 +8,26 @@
 ro.kernel.ebpf.supported=false
 
 # --- Display -------------------------------------------------------------------------------------
-# 720x720 at 3.5 inches (about 291 ppi). The matching density bucket is xhdpi (320), but the default is 240 (hdpi).
+# 720x720 at 3.5 inches (about 291 ppi). The matching density bucket is xhdpi (320), but the default is 193.
 #   320 → 360x360 dp. Minus the 24 dp status bar and the 48 dp navigation bar, 288 dp of height are left.
 #          The LineageOS setup wizard was drawn in two columns with its buttons off screen.
-#   240 → 480x480 dp (sw480dp). 408 dp of height are left. With `wm density 240` the launcher and the settings lay out normally.
+#   240 → 480x480 dp (sw480dp). The default until 2026-12-18. The launcher and the settings laid out normally, but a
+#          screen held little: two and a half rows of the Settings list, six quick-settings tiles.
 #          A 48 dp touch target is 72 px ≈ 6.3 mm (96 px ≈ 8.4 mm at 320).
-# /system/build.prop has 320 as well. init reads /vendor/build.prop later and overrides it (the same
-# mechanism as in "Properties" of gfx-sw.mk).
+#   193 → 597x597 dp. Minus the 24 dp status bar (there is no navigation bar), 573 dp of height are left.
+#          The value of the LineageOS tree for the Zinwa Q25, which has the same 720x720 panel in the same kind of
+#          body (LineageOS/android_device_xelex_Q25 BoardConfig.mk, TARGET_SCREEN_DENSITY := 193). Not 192: 720 px at
+#          192 is exactly 600 dp, and from sw600dp on the framework and the apps take their tablet layouts.
+#          Tried on the phone with `wm density` on 2026-12-18: 193 showed four rows of the Settings list and eight
+#          quick-settings tiles where 240 showed two and a half and six.
+#          A 48 dp touch target is 58 px ≈ 5.1 mm, and 14 sp text is 17 px ≈ 1.5 mm: small, the price of the room.
+# BoardConfig.mk (TARGET_SCREEN_DENSITY) writes the same value to /system/build.prop. init reads /vendor/build.prop
+# later, so the line below is the one that counts (the same mechanism as in "Properties" of gfx-sw.mk).
+# What depends on the value: the launcher grid (overlay/packages/apps/Trebuchet/res/xml/device_profiles.xml) and
+# lock_icon_padding, which is in pixels (overlay/frameworks/base/packages/SystemUI/res/values/dimens.xml).
 # To change at run time: androidboot.q20.density=<value> on the command line → init.classic.rc sets qemu.sf.lcd_density
 # (DisplayMetrics.java getDeviceDensity and SurfaceFlinger.cpp read it before ro.sf.lcd_density).
-ro.sf.lcd_density=240
+ro.sf.lcd_density=193
 
 # No on-screen navigation bar. The physical keys of the top row do back, recents and home. It means
 # the same as config_showNavigationBar=false of the overlay. That overlay is a vendor RRO whose

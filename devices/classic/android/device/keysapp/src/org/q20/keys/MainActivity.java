@@ -24,6 +24,10 @@ import java.util.List;
  * Chooses what the six special keys do. The value goes to the property persist.q20.key.<key> (meaning and
  * validation of the values: /vendor/bin/q20-keys.sh). An empty property means the script's default for that key.
  * DEFAULTS here is a copy of those defaults, for display.
+ *
+ * Below the keys, two rows for the trackpad: its mode (arrow keys or a pointer) and, for keys mode, how far a
+ * finger moves for one step. They go to persist.q20.trackpad.mode and persist.q20.trackpad.threshold, which the
+ * same script carries to the kernel at once (q20-keys.sh trackpad); no restart is needed.
  */
 public class MainActivity extends Activity {
     static final String PREFIX = "persist.q20.key.";
@@ -33,8 +37,22 @@ public class MainActivity extends Activity {
         "dial", "close", "recents", "home", "back", "menu", "click", "notifications", "assist",
         "callkey", "contacts", "search", "ringer", "mute", "playpause", "none"};
 
+    static final String TRACKPAD_MODE = "persist.q20.trackpad.mode";
+    static final String[] TRACKPAD_MODES = {"keys", "pointer"};
+    static final String TRACKPAD_THRESHOLD = "persist.q20.trackpad.threshold";
+    /** Counts of motion for one arrow key; 26 is the kernel's and the script's default. */
+    static final String[] TRACKPAD_THRESHOLDS = {"10", "18", "26", "40", "60"};
+    static final int TRACKPAD_THRESHOLD_DEFAULT = 2;
+    /** Rows after the keys. */
+    static final int ROW_MODE = KEYS.length;
+    static final int ROW_THRESHOLD = KEYS.length + 1;
+    static final int ROWS = KEYS.length + 2;
+
     private String[] mKeyNames;
     private String[] mActionNames;
+    private String[] mTrackpadRows;
+    private String[] mTrackpadModes;
+    private String[] mTrackpadThresholds;
     private final KeyAdapter mAdapter = new KeyAdapter();
 
     @Override
@@ -42,9 +60,20 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         mKeyNames = getResources().getStringArray(R.array.key_names);
         mActionNames = getResources().getStringArray(R.array.action_names);
+        mTrackpadRows = getResources().getStringArray(R.array.trackpad_rows);
+        mTrackpadModes = getResources().getStringArray(R.array.trackpad_mode_names);
+        mTrackpadThresholds = getResources().getStringArray(R.array.trackpad_threshold_names);
         ListView list = new ListView(this);
         list.setAdapter(mAdapter);
-        list.setOnItemClickListener((parent, view, position, id) -> pickAction(position));
+        list.setOnItemClickListener((parent, view, position, id) -> {
+            if (position == ROW_MODE) {
+                pickTrackpad(position, TRACKPAD_MODE, TRACKPAD_MODES, mTrackpadModes);
+            } else if (position == ROW_THRESHOLD) {
+                pickTrackpad(position, TRACKPAD_THRESHOLD, TRACKPAD_THRESHOLDS, mTrackpadThresholds);
+            } else {
+                pickAction(position);
+            }
+        });
         setContentView(list);
     }
 
@@ -52,6 +81,32 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         mAdapter.notifyDataSetChanged();
+    }
+
+    /** The name of the value a trackpad property has; an empty property is the entry {@code byDefault}. */
+    private String describeTrackpad(String property, String[] values, String[] names, int byDefault) {
+        String v = Props.get(property);
+        if (v.isEmpty()) {
+            return getString(R.string.default_suffix, names[byDefault]);
+        }
+        for (int i = 0; i < values.length; i++) {
+            if (values[i].equals(v)) {
+                return names[i];
+            }
+        }
+        return v;   // a value set from a shell is shown as it is
+    }
+
+    private void pickTrackpad(int row, final String property, final String[] values, String[] names) {
+        new AlertDialog.Builder(this)
+                .setTitle(mTrackpadRows[row - ROW_MODE])
+                .setItems(names, (dialog, which) -> {
+                    if (!Props.set(property, values[which])) {
+                        Toast.makeText(this, R.string.set_failed, Toast.LENGTH_LONG).show();
+                    }
+                    mAdapter.notifyDataSetChanged();
+                })
+                .show();
     }
 
     private String describe(int key) {
@@ -137,12 +192,12 @@ public class MainActivity extends Activity {
     private final class KeyAdapter extends BaseAdapter {
         @Override
         public int getCount() {
-            return KEYS.length;
+            return ROWS;
         }
 
         @Override
         public Object getItem(int position) {
-            return KEYS[position];
+            return position < KEYS.length ? KEYS[position] : mTrackpadRows[position - ROW_MODE];
         }
 
         @Override
@@ -154,8 +209,21 @@ public class MainActivity extends Activity {
         public View getView(int position, View convertView, ViewGroup parent) {
             View v = convertView != null ? convertView : getLayoutInflater().inflate(
                     android.R.layout.simple_list_item_2, parent, false);
-            ((TextView) v.findViewById(android.R.id.text1)).setText(mKeyNames[position]);
-            ((TextView) v.findViewById(android.R.id.text2)).setText(describe(position));
+            String title;
+            String value;
+            if (position == ROW_MODE) {
+                title = mTrackpadRows[0];
+                value = describeTrackpad(TRACKPAD_MODE, TRACKPAD_MODES, mTrackpadModes, 0);
+            } else if (position == ROW_THRESHOLD) {
+                title = mTrackpadRows[1];
+                value = describeTrackpad(TRACKPAD_THRESHOLD, TRACKPAD_THRESHOLDS, mTrackpadThresholds,
+                        TRACKPAD_THRESHOLD_DEFAULT);
+            } else {
+                title = mKeyNames[position];
+                value = describe(position);
+            }
+            ((TextView) v.findViewById(android.R.id.text1)).setText(title);
+            ((TextView) v.findViewById(android.R.id.text2)).setText(value);
             return v;
         }
     }
