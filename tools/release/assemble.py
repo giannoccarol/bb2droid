@@ -5,8 +5,9 @@
 
     tools/release/assemble.py --flavour dev|standard --version ID --out FOLDER \\
         --kernel DIR --ramdisk FILE --system FILE --vendor FILE [--build-record FILE] \\
-        [--boot-config JSON] [--input ROLE=PATH ...] [--without-autostart-hook] \\
-        [--platform-cert FILE] [--xz] [--work FOLDER] [--accept-stale-builtin-init]
+        [--boot-config JSON] [--ramdisk-mode plain|debug] [--input ROLE=PATH ...] \\
+        [--without-autostart-hook] [--platform-cert FILE] [--xz] [--work FOLDER] \\
+        [--accept-stale-builtin-init]
 
 It builds no program and no image. It takes what the builds left, checks it, makes the two things
 that exist only per release (the ramdisk for the boot bundle, and the boot bundle), and writes a
@@ -28,6 +29,14 @@ Inputs
                      standard; for dev it is checked when given
   --boot-config JSON boot configuration (default: boot_config of the flavour in flavours.json:
                      devices/classic/boot/development.json for dev, default.json for standard)
+  --ramdisk-mode plain|debug
+                     which ramdisk goes into the bundle (default: ramdisk of the flavour in
+                     flavours.json: debug for dev, plain for standard). plain with the dev flavour
+                     is the way to a dev release without the debug ramdisk's weakenings (adb asks
+                     for each computer's key, a crashing core service reboots the phone); with
+                     --boot-config devices/classic/boot/hardened.json and a kernel built with
+                     hardened.config it is the hardened release of docs/security.md. debug is
+                     refused for a flavour whose ramdisk is plain.
   --input ROLE=PATH  another file for one of the roles below (default in brackets, from the
                      repository this script is in)
         sha256-file       [bb10/boot-chooser/out/sha256-file]
@@ -671,6 +680,10 @@ def assemble(options, root=ROOT):
         inputs['autostart-hook'] = None
     if options.accept_stale_builtin_init and rules['release_kernel']:
         raise Refused('%s: --accept-stale-builtin-init is only for flavours without a release kernel' % flavour)
+    if options.ramdisk_mode == 'debug' and rules['ramdisk'] == 'plain':
+        raise Refused('%s: --ramdisk-mode debug is only for a flavour whose ramdisk is the debug ramdisk' % flavour)
+    # From here on the rules hold the ramdisk this release gets: check_bundle refuses a debug file in a plain one.
+    rules['ramdisk'] = options.ramdisk_mode or rules['ramdisk']
     boot_config = os.path.abspath(options.boot_config) if options.boot_config else \
         os.path.join(root, rules['boot_config'])
     try:
@@ -937,6 +950,8 @@ def main(arguments=None):
     parser.add_argument('--vendor', required=True, help='vendor.img of the Android build (raw ext4)')
     parser.add_argument('--build-record', help='bb2droid-build.json of the Android build (required for standard)')
     parser.add_argument('--boot-config', help='boot configuration JSON (default by flavour)')
+    parser.add_argument('--ramdisk-mode', choices=('plain', 'debug'),
+                        help='ramdisk for the bundle (default by flavour; debug only where the flavour has it)')
     parser.add_argument('--input', action='append', default=[], metavar='ROLE=PATH')
     parser.add_argument('--without-autostart-hook', action='store_true')
     parser.add_argument('--platform-cert', help='platform certificate, PEM or DER')

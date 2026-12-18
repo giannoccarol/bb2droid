@@ -359,6 +359,37 @@ class Accepted(unittest.TestCase):
         self.assertIn('LICENSE.qcom', os.listdir(out))
         self.assertIn('open to anyone with a USB cable', output)
 
+    def test_dev_hardened(self):
+        """The dev flavour with the plain ramdisk and hardened.json: the hardware words, no door on the USB port."""
+        hardened = os.path.join(ROOT, 'devices', 'classic', 'boot', 'hardened.json')
+        status, output, out = run('dev', more=['--ramdisk-mode', 'plain'], boot=hardened)
+        self.assertEqual(status, 0, output)
+        self.assertEqual(releaselib.Release(out, 'dev').verify(lambda text: None), 13)
+        info = folder_bytes(out)['release-info.txt'].decode()
+        for line in ('usb_root_shell=0', 'ramdisk_debug=0', 'command_line_q20_bt=on',
+                     'command_line_q20_audio=play,pll4vote,rebootbus,adoptsat', 'command_line_q20_audio_amp=pm:18'):
+            self.assertIn(line + '\n', info)
+        self.assertNotIn('open to anyone with a USB cable', output)
+        # hardened.json is development.json without the four words that open the phone, with the built-in
+        # /init's shell switched off, and with nothing else changed.
+        with open(hardened, encoding='utf-8') as source:
+            data = json.load(source)
+        with open(os.path.join(ROOT, 'devices', 'classic', 'boot', 'development.json'), encoding='utf-8') as source:
+            development = json.load(source)
+        words, all_words = data.pop('cmdline').split(), development.pop('cmdline').split()
+        self.assertEqual(data, development)
+        self.assertEqual([word for word in all_words if word not in words],
+                         ['ignore_loglevel', 'androidboot.selinux=permissive', 'androidboot.q20.logkmsg=1',
+                          'androidboot.q20.usb=acm'])
+        self.assertEqual([word for word in words if word not in all_words], ['q20init.usb=off'])
+        # The same command line with the debug ramdisk of the flavour is still a release, and says what it is.
+        status, output, out = run('dev', boot=hardened)
+        self.assertEqual(status, 0, output)
+        info = folder_bytes(out)['release-info.txt'].decode()
+        self.assertIn('usb_root_shell=0\n', info)
+        self.assertIn('ramdisk_debug=1\n', info)
+        self.assertIn('open to anyone with a USB cable', output)
+
     def test_standard(self):
         status, output, out = run('standard', version='1.2.3')
         self.assertEqual(status, 0, output)
@@ -508,6 +539,11 @@ class Refused(unittest.TestCase):
 
     def test_standard_debug_ramdisk(self):
         self.refused('a debug file', 'standard', replace={'ramdisk': 'ramdisk-debug.img'})
+        self.refused('--ramdisk-mode debug is only for a flavour whose ramdisk is the debug ramdisk', 'standard',
+                     more=['--ramdisk-mode', 'debug'])
+
+    def test_dev_plain_ramdisk_from_a_debug_one(self):
+        self.refused('a debug file', 'dev', more=['--ramdisk-mode', 'plain'], replace={'ramdisk': 'ramdisk-debug.img'})
 
     def test_standard_images_not_raw_ext4(self):
         self.refused('vendor.img is not a raw ext4 image', 'standard', replace={'vendor': 'vendor-sparse.img'})

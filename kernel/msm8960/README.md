@@ -962,6 +962,43 @@ does not know gives a warning. A kernel without a built-in initramfs
 `zImage` without a rebuild, for when the preserved-memory object is not at
 its usual address. The bundle script in `bb10/loader` runs both.
 
+### The hardened fragment
+
+`hardened.config` is a configuration fragment for `q20_android_test_defconfig`, for a phone in
+daily use that needs the hardware only the test configuration drives:
+
+    CONFIG_FRAGMENT=hardened.config OUT_NAME=q20_android_test_defconfig-hardened \
+        kernel/msm8960/build.sh q20_android_test_defconfig
+
+| Option | Value | What it closes |
+|---|---|---|
+| `CONFIG_DEVMEM` | off | `/dev/mem`. The register reads of the diagnostic tools that use busybox `devmem` (`tools/modem-probe`, `tools/audio-probe`) no longer work with this kernel |
+| `CONFIG_Q20_INPUT_LOG` | off | key, touch and trackpad events in the kernel log, the RAM console and `/proc/q20_input_trace` |
+| `CONFIG_SECURITY_DMESG_RESTRICT` | on | the kernel log for readers without `CAP_SYSLOG` |
+| `CONFIG_STRICT_MEMORY_RWX` | on | one writable and executable mapping of all low memory: kernel text becomes read-only, data not executable. The sections are padded to 1 MiB (`_stext` moves from `0xc0008200` to `0xc0100000`, the uncompressed image grows by about 3.3 MiB, the zImage by 5 kB) |
+| `CONFIG_KALLSYMS_ALL` | off | data symbols in `/proc/kallsyms` |
+| `CONFIG_MAGIC_SYSRQ` | off | the SysRq key and `/proc/sysrq-trigger` |
+| `CONFIG_SYN_COOKIES` | on | (adds SYN cookies) |
+| `CONFIG_DEFAULT_MMAP_MIN_ADDR`, `CONFIG_LSM_MMAP_MIN_ADDR` | 32768 | mappings below 32768 before init sets the sysctl |
+
+Every `Q20_*` driver of the test configuration stays, and so does the built-in test initramfs:
+the drivers depend on `CONFIG_INITRAMFS_SOURCE` being the test list (`arch/arm/mach-msm/Kconfig`
+of the series), so a fragment that empties it loses sound, camera, torch, modem and charging and
+the kernel does not link. Its `/init` runs only when the kernel gets no Android ramdisk; the boot
+configuration `devices/classic/boot/hardened.json` carries `q20init.usb=off`, with which it opens
+no shell. `CONFIG_SECURITY_SELINUX_DEVELOP` stays on (the per-domain permissive declarations of
+the policy need it; whether SELinux enforces is the command line's choice), and so do
+`CONFIG_IKCONFIG_PROC` and `CONFIG_DIAG_CHAR` (its node is root 0600).
+
+One phone has booted a kernel built with this fragment to the Android launcher (2026-12-18),
+with Wi-Fi, the mobile network and the camera working; `/proc/config.gz` showed the fragment's
+options. The kernel built without `CONFIG_STRICT_MEMORY_RWX` was not needed and has not run. `CONFIG_STRICT_MEMORY_RWX` is the option of the list that changes how the
+kernel maps itself before it can print; the msm8960 configurations of this source tree have it
+on (`msm8960_defconfig`). Should a phone return to BB10 without a kernel line in the RAM
+console, build the fragment without that line. `check-android-config.py --test --hardened` and
+`check-image.py --android --test --hardened` check a kernel built with the fragment (they report
+a kernel without `CONFIG_STRICT_MEMORY_RWX` as one failure).
+
 ## Checks
 
 None of these needs the phone.
@@ -970,8 +1007,8 @@ None of these needs the phone.
 |---|---|
 | `python3 make-atags.py selftest` | the built-in RAM map against `devices/classic/hardware/memory-map.csv`, encode/decode round trips, and that bad lists are refused |
 | `python3 patch-crumb-addr.py selftest` | finding and rewriting the address block on synthetic images, and every refusal |
-| `python3 check-android-config.py [--test] [out name]` | a built `kernel.config`/`System.map` has what Android 12L and the Classic's hardware require, the parts that must stay off (eMMC host, PMIC core and charger, download-mode cookie, …) are off, and the test aids are off. Written for `q20_android_defconfig` (the default); `--test` (default `q20_android_test_defconfig`) lists the test aids instead of failing on them |
-| `python3 check-image.py [--android [--test]] [out name]` | static safety check of a built kernel before it goes on a phone: forbidden symbols and addresses are unreferenced, the breadcrumb and RAM-console addresses stay inside their window, the breadcrumb machine code writes nowhere else (emulated), and every sensitive call reachable from the board code is on a reviewed list. No option for `q20_defconfig`, `--android` for `q20_android_defconfig`, `--android --test` for `q20_android_test_defconfig` |
+| `python3 check-android-config.py [--test [--hardened]] [out name]` | a built `kernel.config`/`System.map` has what Android 12L and the Classic's hardware require, the parts that must stay off (eMMC host, PMIC core and charger, download-mode cookie, …) are off, and the test aids are off. Written for `q20_android_defconfig` (the default); `--test` (default `q20_android_test_defconfig`) lists the test aids instead of failing on them |
+| `python3 check-image.py [--android [--test [--hardened]]] [out name]` | static safety check of a built kernel before it goes on a phone: forbidden symbols and addresses are unreferenced, the breadcrumb and RAM-console addresses stay inside their window, the breadcrumb machine code writes nowhere else (emulated), and every sensitive call reachable from the board code is on a reviewed list. No option for `q20_defconfig`, `--android` for `q20_android_defconfig`, `--android --test` for `q20_android_test_defconfig` |
 | `python3 tz-proto-test.py` | the data formats of the TrustZone watchdog pet driver agree with the payload and the loader (`bb10/payload`, `bb10/loader`); needs a host C compiler |
 | `python3 smp-entry-test.py [out dir]` | the second core's entry code of a built Android-configuration kernel (default `out/q20_android_defconfig`), run under the Unicorn emulator (needs the `unicorn` Python package) |
 | `tools/ci/kernel-series.sh` (from the repository root) | the series applies to the base commit and gives the tree recorded in `series.tree`; needs git and, the first time, the network |
@@ -997,4 +1034,5 @@ in the series; `series_files.py` rebuilds them from `patches/` into
 | `gpu-fw.sha256`, `check-gpu-fw.sh` | microcode hashes and the verifier |
 | `make-atags.py`, `patch-crumb-addr.py` | boot parameter list; breadcrumb address in a built image |
 | `no-gpu-firmware.config` | configuration fragment for a build check without the GPU microcode |
+| `hardened.config` | configuration fragment that closes the debugging doors of `q20_android_test_defconfig` ("The hardened fragment") |
 | `check-*.py`, `*-test.py`, `tz-proto-test.c`, `series_files.py` | the checks above |

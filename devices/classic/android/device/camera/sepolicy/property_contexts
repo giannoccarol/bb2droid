@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): property contexts for the camera HAL camera.q20 and for what the camera framework
+# reads when a camera is opened. BoardConfig.mk adds this directory only with Q20_CAMERA_HAL=camera. The types
+# are in q20_camera.te.
+
+# The HAL's tuning values (camera.c: black_rear, black_front, hyperfocal, latency, capture).
+persist.vendor.camera.q20.          u:object_r:q20_camera_prop:s0
+# The sizes of the two metadata queues of an open camera (camera.prop). Without them AOSP's camera device
+# code goes on to ro.camera.req.fmq.size and ro.camera.res.fmq.size, names from before the vendor namespace that
+# have no context (default_prop): audit log, "hal_camera_default default_prop file read" (2026-12-18).
+ro.vendor.camera.req.fmq.size       u:object_r:q20_camera_prop:s0 exact int
+ro.vendor.camera.res.fmq.size       u:object_r:q20_camera_prop:s0 exact int
+
+# LineageOS' list of apps that get the vendor's camera features, read by cameraserver and by every app that
+# opens a camera. Not set on this phone.
+persist.vendor.camera.privapp.list  u:object_r:vendor_persist_camera_prop:s0 exact string

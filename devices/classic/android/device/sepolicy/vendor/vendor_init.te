@@ -9,6 +9,13 @@
 allow vendor_init proc_dirty:file w_file_perms;
 allow vendor_init q20_proc_swappiness:file w_file_perms;
 
+# "on init": dmesg_restrict, suid_dumpable, protected_symlinks and protected_hardlinks (proc_security). AOSP
+# keeps every domain but init and vendor_init away from these files (neverallow in public/domain.te) and gives
+# vendor_init no rule of its own; with this one the rc files of the vendor image can write every proc_security
+# file, kptr_restrict and mmap_min_addr among them. From the rc file; not from an audit log, not run on a phone.
+# tcp_syncookies needs no rule (proc_net: already allowed).
+allow vendor_init proc_security:file w_file_perms;
+
 # "wait /dev/kgsl-3d0 15" with androidboot.q20.gfx=adreno (audit log). The chown and chmod that follow are
 # already allowed (setattr on device nodes).
 allow vendor_init gpu_device:chr_file getattr;

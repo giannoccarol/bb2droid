@@ -22,7 +22,7 @@ import /vendor/etc/init/hw/init.classic.dev.rc
 #             mounted; the USB root shell and adb beside it, the logcat copy into the kernel log
 #             and the GL test do not exist: their services are defined in init.classic.dev.rc,
 #             which the image does not have, whatever the command line says
-#   dev       stay awake: 1; setup wizard: skip; debugfs mounted; the three above start when the
+#   dev       stay awake: 1; setup wizard: skip; debugfs mounted (root only); the three above start when the
 #             command line asks for them; the GPU clock rate of persist.vendor.q20.gpu_mhz and
 #             the CPU clock of persist.vendor.q20.cpu_mhz are applied after boot (q20-gpu-rate
 #             and q20-cpu-rate below)
@@ -185,9 +185,13 @@ on early-init
 # /vendor/build.prop, which init reads before any action runs. android/hosttest compares the two
 # default values with flavours.json.
 on early-init && property:ro.vendor.q20.flavour=dev
-    # debugfs is world-listable here (0755) for driver debugging.
+    # debugfs for driver debugging, for root only (0750 root root): the drivers' files below it are
+    # readable by everyone by their own modes, and until the phone enforces SELinux from boot the
+    # mode of this folder is all that keeps an app out. With it, a process that is not root cannot
+    # reach /sys/kernel/debug/tracing either: atrace and the trace marker of apps do nothing, as in
+    # a standard image, which does not mount debugfs at all.
     mount debugfs debugfs /sys/kernel/debug
-    chmod 0755 /sys/kernel/debug
+    chmod 0750 /sys/kernel/debug
     setprop vendor.q20.stayon ${ro.boot.q20.stayon:-1}
     setprop vendor.q20.suw ${ro.boot.q20.suw:-skip}
 
@@ -227,6 +231,28 @@ on early-init && property:ro.boot.q20.navbar=1
 on init && property:vendor.q20.suspend=never
     write /sys/power/wake_lock q20_android_no_suspend
 
+# Kernel settings that the kernel configuration of a phone in daily use has anyway
+# (kernel/msm8960/hardened.config) and that every other kernel of this series leaves open. Each
+# line stands alone; a file the kernel does not have is one error line in the log.
+#   dmesg_restrict 1        the kernel log only for readers with CAP_SYSLOG. logd, dumpstate and a
+#                           root shell have it; an app and "adb shell dmesg" as shell do not
+#   suid_dumpable 0         no core dump of a process that changed its user or may not be read (the
+#                           kernel's default, set again so that it does not depend on it)
+#   protected_symlinks 1    a link in a sticky folder everyone may write is followed only by its
+#   protected_hardlinks 1   owner or the folder's; a hard link only to a file one could write.
+#                           Both are in this 3.4 tree (fs/namei.c), off by default
+#   tcp_syncookies 1        only with CONFIG_SYN_COOKIES, which hardened.config adds
+# sysrq needs no line: AOSP's init.rc writes 0 to /proc/sys/kernel/sysrq, and kptr_restrict 2,
+# randomize_va_space 2 and mmap_min_addr 32768 are its work too.
+# The first four files have the type proc_security, which vendor_init may write on this phone only
+# (sepolicy/vendor/vendor_init.te). Read back on a phone on 2026-12-18, protected_hardlinks excepted.
+on init
+    write /proc/sys/kernel/dmesg_restrict 1
+    write /proc/sys/fs/suid_dumpable 0
+    write /proc/sys/fs/protected_symlinks 1
+    write /proc/sys/fs/protected_hardlinks 1
+    write /proc/sys/net/ipv4/tcp_syncookies 1
+
 on init
     # On a kernel with no input device at all, ueventd never has a reason to create /dev/input.
     # Without the directory, EventHub in system_server dies with LOG_ALWAYS_FATAL in
@@ -234,7 +260,7 @@ on init
     # INPUT, INPUT_EVDEV and INPUT_UINPUT; when devices appear, ueventd creates their nodes here.
     mkdir /dev/input 0755 root input
 
-    # eBPF is turned off (ro.kernel.ebpf.supported=false) in system.prop and vendor.prop.
+    # eBPF is turned off (ro.kernel.ebpf.supported=false) in system.prop.
     # build.prop is read when init initialises properties, so bpfloader and netd see the value in
     # time. [flo] sets it here with setprop (init.flo.rc). A ro. property can be written only once,
     # so having both would only add an error to the log.

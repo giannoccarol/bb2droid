@@ -2734,10 +2734,15 @@ class SuccessMarker(unittest.TestCase):
         policy = dict((name, self.text('sepolicy', 'vendor', name))
                       for name in ('q20_boot.te', 'file.te', 'file_contexts', 'init.te', 'property_contexts'))
         self.assertIn('\nq20_boot_domain(q20_marker)\n', policy['q20_boot.te'])
-        self.assertIn("userdebug_or_eng(`permissive $1;')", policy['q20_boot.te'])
+        # The domains that stay permissive in userdebug builds, each by a line of its own; the others enforce.
+        self.assertNotIn('permissive $1', policy['q20_boot.te'])
+        self.assertEqual(re.findall(r'^userdebug_or_eng\(`permissive (\w+);\'\)$', policy['q20_boot.te'], re.M),
+                         ['q20_data', 'q20_wdt_guard', 'q20_marker'])
+        self.assertNotIn('\nuserdebug_or_eng(`permissive', self.text('sepolicy', 'vendor', 'q20_keys.te'))
         rules = [line for line in policy['q20_boot.te'].splitlines() if 'q20_marker' in line and not line.startswith('#')]
         self.assertEqual(rules, [
             'q20_boot_domain(q20_marker)',
+            "userdebug_or_eng(`permissive q20_marker;')",
             'allow q20_marker vendor_data_file:dir search;',
             'allow q20_marker q20_marker_data_file:dir search;',
             'allow q20_marker q20_marker_data_file:file r_file_perms;',
@@ -2752,6 +2757,10 @@ class SuccessMarker(unittest.TestCase):
                 if name.endswith('.te') and name != 'file.te':
                     for line in self.text(os.path.relpath(os.path.join(top, name), DEVICE)).splitlines():
                         if ('q20_marker_data_file' in line or 'q20_card_file' in line) and not line.startswith('#'):
+                            # The one line that is no allow rule gives nothing: it keeps what the root shell of a
+                            # userdebug build asks the file system (mount, df) out of the audit log.
+                            if (name, line) == ('q20_dev.te', '  dontaudit su { q20_firmware_file q20_card_file }:filesystem *;'):
+                                continue
                             self.assertRegex(line, r'^allow (q20_marker q20_|init q20_card_file:filesystem )', name)
         self.assertIn('\ntype q20_marker_data_file, file_type, data_file_type;\n', policy['file.te'])
         self.assertIn('\ntype q20_card_file, file_type;\nallow q20_card_file self:filesystem associate;\n', policy['file.te'])
@@ -3106,8 +3115,8 @@ class DeviceTree(unittest.TestCase):
         board = self.text('BoardConfig.mk')
         self.assertRegex(board, r'ifeq \(\$\(Q20_WITH_BLUETOOTH\),true\)\nBOARD_VENDOR_SEPOLICY_DIRS \+= '
                                 r'\$\(DEVICE_PATH\)/bluetooth/sepolicy\nTARGET_VENDOR_PROP \+= \$\(DEVICE_PATH\)/bluetooth/bluetooth.prop')
-        # Both boot configurations register the UART the HAL needs.
-        for name in ('default.json', 'development.json'):
+        # Every boot configuration registers the UART the HAL needs.
+        for name in ('default.json', 'development.json', 'hardened.json'):
             with open(os.path.join(ROOT, 'devices', 'classic', 'boot', name), encoding='utf-8') as source:
                 words = [word for word in json.load(source)['cmdline'].split() if word.startswith('q20_bt=')]
             self.assertEqual(words[-1:], ['q20_bt=on'], name)
@@ -3597,6 +3606,132 @@ class SquareScreen(unittest.TestCase):
         gap = 6
         used = (6 + 87 + 6) + 8 + (4 * 84 + 3 * gap) + (40 + gap)
         self.assertLessEqual(used + 48, int(self.PIXELS * 160 / self.density()) - 24, 'no room for the message line')
+
+
+class VendorProperties(unittest.TestCase):
+    """Every property a file of the device tree puts into /vendor/build.prop has a type vendor_init may set.
+
+    init reads /vendor/build.prop with the rights of vendor_init. When SELinux enforces, a line whose type that
+    domain may not set is dropped with one line in the kernel log ("Do not have permissions to set ...") and
+    nothing else: the reader of the property sees it unset. A permissive phone sets them all, so the fault shows
+    only on the first boot that enforces, and only in a build with the option that adds the file.
+
+    The device tree's own contexts and rules are read from its files. What the rest of the policy says cannot be
+    read on this computer; the two tables hold it for the names in use, as the policy built on 2026-12-18 gave
+    it (LineageOS 19.1 with device/qcom/sepolicy-legacy). A new property outside them fails here: look its name
+    up in the built plat_property_contexts and vendor_property_contexts, and its type among the "set" rules of
+    vendor_init in the built policy, before adding a line.
+    """
+
+    # type -> None: system/sepolicy/public/vendor_init.te lets vendor_init set it. The other types need a
+    # set_prop(vendor_init, ...) of this device tree, which the test looks for.
+    PLATFORM = {'bluetooth_audio_hal_prop': None, 'debug_prop': None, 'exported_bluetooth_prop': None,
+                'exported_default_prop': None, 'graphics_config_prop': None, 'keyguard_config_prop': None,
+                'qemu_hw_prop': None, 'surfaceflinger_prop': None, 'telephony_config_prop': None,
+                'vendor_default_prop': None, 'wifi_hal_prop': None}
+    # name (or prefix, ending in a dot) -> type, outside the device tree's own property_contexts files
+    NAMES = {
+        'debug.': 'debug_prop', 'ro.vendor.': 'vendor_default_prop', 'vendor.': 'vendor_default_prop',
+        'persist.vendor.': 'vendor_default_prop', 'ro.surface_flinger.': 'surfaceflinger_prop',
+        'ro.sf.lcd_density': 'surfaceflinger_prop', 'ro.opengles.version': 'graphics_config_prop',
+        'ro.hardware.camera': 'exported_default_prop', 'ro.hardware.egl': 'exported_default_prop',
+        'ro.hardware.sensors': 'exported_default_prop', 'ro.bt.bdaddr_path': 'exported_bluetooth_prop',
+        'persist.bluetooth.bluetooth_audio_hal.disabled': 'bluetooth_audio_hal_prop',
+        'keyguard.no_require_sim': 'keyguard_config_prop', 'qemu.hw.mainkeys': 'qemu_hw_prop',
+        'ro.com.android.dataroaming': 'telephony_config_prop',
+        'ro.telephony.call_ring.multiple': 'telephony_config_prop',
+        'ro.telephony.default_network': 'telephony_config_prop', 'wifi.interface': 'wifi_hal_prop',
+        # device/qcom/sepolicy-legacy: types of its own, which only this tree lets vendor_init set
+        'debug.sf.nobootanimation': 'boot_animation_prop', 'vendor.rild.libpath': 'vendor_rild_libpath_prop',
+    }
+    NOT_VENDOR = ('system.prop', os.path.join('perf', 'product.prop'))
+
+    def files(self):
+        found = []
+        for top, _, names in os.walk(DEVICE):
+            found += [os.path.relpath(os.path.join(top, name), DEVICE) for name in names if name.endswith('.prop')]
+        return sorted(name for name in found if name not in self.NOT_VENDOR)
+
+    def tree_policy(self):
+        contexts, rules = [], set()
+        for top, _, names in os.walk(DEVICE):
+            for name in names:
+                if name == 'property_contexts' or name.endswith('.te'):
+                    with open(os.path.join(top, name), encoding='utf-8') as source:
+                        lines = [line.split('#')[0].strip() for line in source]
+                    if name.endswith('.te'):
+                        rules.update(re.findall(r'^set_prop\(vendor_init, (\w+)\)', '\n'.join(lines), re.M))
+                    else:
+                        for words in (line.split() for line in lines if line):
+                            contexts.append((words[0], words[1].split(':')[2], 'exact' in words[2:]))
+        return contexts, rules
+
+    def label(self, name, contexts):
+        """The type of a property: an exact name before a prefix, the longest prefix first, the device tree's
+        contexts and the table together (the build refuses a name that two files label)."""
+        table = [(key, kind, not key.endswith('.')) for key, kind in self.NAMES.items()]
+        exact = [kind for key, kind, whole in contexts + table if whole and key == name]
+        if exact:
+            return exact[0]
+        prefixes = sorted(((key, kind) for key, kind, whole in contexts + table if not whole and name.startswith(key)),
+                          key=lambda pair: -len(pair[0]))
+        return prefixes[0][1] if prefixes else None
+
+    def refusals(self, properties, contexts, rules):
+        bad = []
+        for where, name in properties:
+            kind = self.label(name, contexts)
+            if kind is None:
+                bad.append('%s: %s has no known type (default_prop, unless the built policy says otherwise)' % (where, name))
+            elif kind not in self.PLATFORM and kind not in rules:
+                bad.append('%s: %s is %s, which vendor_init may not set' % (where, name, kind))
+        return bad
+
+    def properties(self):
+        found = []
+        for name in self.files():
+            with open(os.path.join(DEVICE, name), encoding='utf-8') as source:
+                for line in source:
+                    if line.strip() and not line.startswith('#'):
+                        self.assertIn('=', line, name)
+                        found.append((name, line.split('=', 1)[0].strip()))
+        return found
+
+    def test_every_file_is_known(self):
+        """The files the makefiles add to TARGET_VENDOR_PROP are the .prop files this test reads."""
+        named = []
+        for makefile in ('BoardConfig.mk', os.path.join('modem', 'ril', 'BoardConfigRil.mk')):
+            with open(os.path.join(DEVICE, makefile), encoding='utf-8') as source:
+                named += re.findall(r'^TARGET_VENDOR_PROP \+= \$\(DEVICE_PATH\)/(.+)$', source.read(), re.M)
+        flavour = 'flavour/$(or $(BB2DROID_FLAVOUR),dev).prop'
+        self.assertIn(flavour, named)
+        named.remove(flavour)
+        named += ['flavour/dev.prop', 'flavour/standard.prop']
+        self.assertEqual(sorted(os.path.normpath(name) for name in named), self.files())
+        with open(os.path.join(DEVICE, 'BoardConfig.mk'), encoding='utf-8') as source:
+            board = source.read()
+        self.assertIn('TARGET_SYSTEM_PROP += $(DEVICE_PATH)/system.prop\n', board)
+        self.assertIn('TARGET_PRODUCT_PROP += $(DEVICE_PATH)/perf/product.prop\n', board)
+
+    def test_vendor_init_may_set_each(self):
+        contexts, rules = self.tree_policy()
+        properties = self.properties()
+        self.assertGreater(len(properties), 30)
+        self.assertEqual(self.refusals(properties, contexts, rules), [])
+        # What the first enforcing boot refused (2026-12-18) is refused here in the form it then had.
+        self.assertEqual(len(self.refusals([('vendor.prop', 'audio.offload.disable'),
+                                            ('vendor.prop', 'ro.kernel.ebpf.supported')], contexts, rules)), 2)
+        self.assertEqual(self.refusals([('ril.prop', 'vendor.rild.libpath')], contexts,
+                                       rules - {'vendor_rild_libpath_prop'}),
+                         ['ril.prop: vendor.rild.libpath is vendor_rild_libpath_prop, which vendor_init may not set'])
+        self.assertEqual(len(self.refusals([('camera.prop', 'ro.vendor.camera.req.fmq.size')], contexts,
+                                           rules - {'q20_camera_prop'})), 1)
+        # The two that moved are where their readers are, and nowhere else.
+        with open(os.path.join(DEVICE, 'system.prop'), encoding='utf-8') as source:
+            system = source.read()
+        self.assertIn('\nro.kernel.ebpf.supported=false\n', system)
+        self.assertIn('\naudio.offload.disable=1\n', system)
+        self.assertFalse([name for _, name in properties if name in ('ro.kernel.ebpf.supported', 'audio.offload.disable')])
 
 
 if __name__ == '__main__':

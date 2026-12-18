@@ -5,14 +5,15 @@
 
 A boot configuration is the input from which `kernel/msm8960/make-atags.py` makes the boot
 parameters (the ATAG list: memory banks, kernel command line, ramdisk location) that the
-payload hands to the Linux kernel after the handoff. There are two:
+payload hands to the Linux kernel after the handoff. There are three:
 
 | File | What it is |
 |---|---|
 | `default.json` | The configuration the tools use unless told otherwise. No shell on the USB port |
 | `development.json` | The same with `androidboot.q20.usb=acm` added: Android offers a root shell on the USB port **without any authentication**, and adb beside it, also without authentication and as root. For a phone that is only used for development |
+| `hardened.json` | `development.json`, with every word that switches hardware on, without the words that open the phone: no USB root shell, SELinux enforcing from boot, no logcat copy in the kernel log. For a `dev` image on a phone in daily use; see "The hardened configuration" below. One phone has booted with it (2026-12-18) |
 
-The two files differ in that one switch and in nothing else. Both are written for the kernel
+`default.json` and `development.json` are written for the kernel
 built from `q20_android_defconfig` (`kernel/msm8960`): every switch in them is read by that
 kernel. The test configuration `q20_android_test_defconfig` reads them all too. Both are JSON and
 therefore carry no licence header; they are covered by the repository's Apache-2.0 licence.
@@ -20,6 +21,35 @@ therefore carry no licence header; they are covered by the repository's Apache-2
 > **Warning: `development.json`.** A phone booted with it gives a root shell to whoever
 > connects a USB cable, also before `/data` is mounted and while the screen is locked. Do
 > not use it on a phone that carries personal data or leaves your desk.
+
+## The hardened configuration
+
+`hardened.json` is `development.json` with four words taken out and one added. Every other word,
+and every other key of the file, is the same, so the hardware a `dev` image drives with
+`development.json` is driven with it too.
+
+| Word | Change | Effect |
+|---|---|---|
+| `androidboot.q20.usb=acm` | removed | No root shell on the USB port and no root adb beside it. The port follows Android's own USB setting, and adb asks for the computer's key to be accepted when the ramdisk is the plain one |
+| `androidboot.selinux=permissive` | removed | SELinux enforces from the first process. The processes of this project that are still declared permissive in the policy (`docs/security.md`, "SELinux") stay permissive |
+| `androidboot.q20.logkmsg=1` | removed | No copy of logcat lines in the kernel log and the RAM console. A boot that fails leaves the kernel's own lines only |
+| `ignore_loglevel` | removed | The kernel's console level decides which kernel messages reach the consoles, the RAM console among them: fewer lines for a failed boot |
+| `q20init.usb=off` | added | Read only by the `/init` built into a test-configuration kernel, which runs when no Android ramdisk came with the kernel or the ramdisk could not be unpacked: it then opens no shell on the USB port |
+
+`q20_wdt_max=0` is unchanged: a hung Android whose kernel still runs is not reset, as with the
+other two files.
+
+It is meant for a release made of a kernel built from `q20_android_test_defconfig` with the
+fragment `kernel/msm8960/hardened.config`, a `dev` image and the plain ramdisk
+(`tools/release/assemble.py --flavour dev --ramdisk-mode plain --boot-config
+devices/classic/boot/hardened.json`). With a kernel built without the fragment it boots the same
+way, with `/dev/mem` and the input event log still there.
+
+To try enforcing SELinux while keeping a way in over the cable, copy the file and add the one
+word `androidboot.q20.usb=acm` to the command line. That copy differs from `development.json`
+in `ignore_loglevel`, `androidboot.selinux=permissive`, `androidboot.q20.logkmsg=1` (absent) and
+`q20init.usb=off` (present); it has the unauthenticated root shell of `development.json` and
+belongs on no phone that leaves the desk.
 
 ## Keys
 

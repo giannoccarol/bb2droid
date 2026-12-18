@@ -9,11 +9,12 @@
 # caller's UID is root. This domain limits what that process can reach to the list below; the values it acts
 # on come from q20_keys_prop, which only the key-settings app's domain (system_app) and init may set.
 #
-# STAGING: permissive in userdebug builds until its audit log from a phone is clean; see q20_boot.te.
+# Not permissive: the services ran on a phone that enforced from boot (2026-12-18) with no line in the audit
+# log. What a key press does (the "cmd activity", "cmd package" and "cmd input" calls below) and the stop
+# service were not recorded as used in that boot; their rules are written from the script.
 
 type q20_keys, domain;
 type q20_keys_exec, exec_type, vendor_file_type, file_type;
-userdebug_or_eng(`permissive q20_keys;')
 init_daemon_domain(q20_keys)
 
 # #!/vendor/bin/sh, the vendor toybox and toolbox, the reader, and /system/bin (PATH is set by the script):

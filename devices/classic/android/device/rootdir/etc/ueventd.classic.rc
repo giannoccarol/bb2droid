@@ -11,7 +11,10 @@
 # root 0600.
 # Only the lines that must differ from the AOSP default (/system/etc/ueventd.rc) are kept:
 # /dev/uinput (AOSP uhid:uhid), /dev/rtc0 (AOSP 0640) and /dev/genlock (the blobs do not use it; it
-# stays root 0600) are not listed.
+# stays root 0600) are not listed. Nor are /dev/kgsl-2d0 and /dev/kgsl-2d1, which the model files
+# opened to everyone: they are the nodes of the 2D cores (z180), which the Adreno 225 of this phone
+# does not have and no kernel of this series builds (CONFIG_MSM_KGSL_2D is off, and check-image.py
+# fails a kernel with a z180 symbol). Should another kernel make them, they come up root 0600.
 # Modelled on: Khalvat-M/device_samsung_msm8974-common@8c8985f3 rootdir/etc/ueventd.qcom.rc,
 #              followmsi/android_device_asus_flo@309119c1 rootdir/etc/ueventd.flo.rc
 # Node names are the usual ones of the 3.4 CAF drivers; some belong to drivers the Q20 kernel does
@@ -42,8 +45,6 @@ firmware_directories /mnt/vendor/q20-firmware/
 
 # Graphics
 /dev/kgsl-3d0             0666   system     system
-/dev/kgsl-2d0             0666   root       root
-/dev/kgsl-2d1             0666   root       root
 /dev/ion                  0664   system     system
 /dev/graphics/fb*         0660   system     graphics
 /dev/msm_rotator          0660   system     system

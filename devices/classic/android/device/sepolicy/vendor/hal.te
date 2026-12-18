@@ -80,6 +80,13 @@ allow system_server cgroup:file setattr;
 # draws with the GPU; AOSP lets platform_app, priv_app and untrusted apps search that directory, system_app
 # not. Refused, the driver finds no such file, which is the normal case. Not logged.
 dontaudit system_app shell_data_file:dir search;
+# The same search by the three processes that draw before any app does: seen on a phone (2026-12-18, the first
+# boot that enforced), "surfaceflinger", "hal_graphics_allocator_default" and "bootanim", each
+# "shell_data_file dir search" for name="tmp". The strings of the blobs name the files (libgsl.so,
+# libsc-a2xx.so, libGLESv2_adreno.so: "/data/local/tmp/" and log and dump files below it, all for the
+# vendor's debugging); nothing of this tree puts a file there for them. Refused, the driver goes on as it
+# does when the files are absent. Not logged.
+dontaudit { surfaceflinger hal_graphics_allocator_default bootanim } shell_data_file:dir search;
 # Audit log: vold writes read_ahead_kb of the FUSE backing device (/sys/devices/virtual/bdi/<n>:<n>), which
 # the legacy qcom policy labels sysfs_mmc_host.
 allow vold sysfs_mmc_host:file w_file_perms;
@@ -90,3 +97,15 @@ dontaudit vold hal_bootctl_hwservice:hwservice_manager find;
 # socket (FileDescriptor.isSocket$). AOSP allows it for system_server only. Refused, the answer is "no" and the
 # close goes ahead without a shutdown(), which the child's copy of that socket does not need.
 dontaudit appdomain zygote:unix_stream_socket getopt;
+# Audit log (2026-12-18, permissive and enforcing at run time): system_server reads /proc/last_kmsg, which has a
+# type of its own here (file.te) so that init may chown it. The reader is AOSP's BootReceiver: it copies the
+# kernel log of the boot before this one into the drop box (SYSTEM_LAST_KMSG) and looks in it for the time the
+# last shutdown took. Nothing of this project uses either, and a bug report reads the file itself (init.te).
+# Not allowed: the drop box would hand a kernel log to every holder of READ_LOGS, which dmesg_restrict keeps
+# from them. Refused, BootReceiver finds no file, as on a phone without a RAM console. Not logged.
+dontaudit system_server q20_proc_last_kmsg:file r_file_perms;
+# Audit log (2026-12-18, and the one of 2026-12-13): mediaprovider lists the folder "recovery" of /data/cache
+# (cache_recovery_file), where a recovery would leave its logs. The phone has no recovery. AOSP gives the
+# domain no rule for the folder and already keeps its getattr out of the log (private/mediaprovider.te);
+# refused, the provider sees an empty folder. Not logged.
+dontaudit mediaprovider cache_recovery_file:dir { open read };

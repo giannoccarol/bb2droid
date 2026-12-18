@@ -23,8 +23,26 @@ allow hal_camera_default sysfs_leds:lnk_file read;
 allow hal_camera_default q20_sysfs_torch:file rw_file_perms;
 #   The capture nodes: open, ioctl (format, buffers, stream, controls), mmap of the frame buffers, poll.
 allow hal_camera_default q20_camera_device:chr_file rw_file_perms;
-#   persist.vendor.camera.q20.* (vendor_default_prop): the tuning values camera.c reads at start.
-get_prop(hal_camera_default, vendor_default_prop)
+#   The HAL's properties (property_contexts): the tuning values camera.c reads when a camera is opened
+#   (persist.vendor.camera.q20.*) and the two queue sizes of camera.prop. A type of their own instead of
+#   vendor_default_prop: only the camera HAL reads them. They are set by camera.prop (init) and, for tuning, by
+#   root in the dev flavour's shell (su); no other domain may set them.
+vendor_internal_prop(q20_camera_prop)
+get_prop(hal_camera_default, q20_camera_prop)
+# camera.prop is part of /vendor/build.prop, which init reads with the rights of vendor_init. Without this
+# rule an enforcing phone refuses the two queue sizes ("Do not have permissions to set
+# 'ro.vendor.camera.req.fmq.size' ...", seen on 2026-12-18), the HAL goes on to the names without a context,
+# is refused those too and no picture is saved.
+set_prop(vendor_init, q20_camera_prop)
+
+# --- cameraserver and the apps that use a camera ---------------------------------------------------------------
+# Audit log (2026-12-18, a picture taken with the camera app): cameraserver and untrusted_app (the camera app)
+# read vendor_default_prop. The property is persist.vendor.camera.privapp.list, which LineageOS' camera code
+# asks for whenever a camera is opened (CameraDeviceClient.cpp in cameraserver; CameraDeviceImpl.java and
+# SurfaceUtils.java in the app). This phone does not set it. It gets the type LineageOS' own policy has for its
+# two other camera lists (vendor_persist_camera_prop, device/lineage/sepolicy: every app, system_server and the
+# camera HAL may read it); cameraserver is the one reader that policy leaves out.
+get_prop(cameraserver, vendor_persist_camera_prop)
 
 # --- init (vendor_init): the chown/chmod of init.q20.camera.rc -------------------------------------------------
 # Already allowed: q20_sysfs_torch is an fs_type and a sysfs_type, so vendor_init may setattr it
