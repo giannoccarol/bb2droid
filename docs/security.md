@@ -18,7 +18,7 @@ To report a vulnerability, see [Reporting a vulnerability](#reporting-a-vulnerab
 |---|---|
 | Android build type | `userdebug` |
 | Image signing | `dev`: public AOSP test keys. `standard`: the builder's own keys, required by the build (no `standard` image has been built yet) |
-| SELinux | Permissive with `default.json` and `development.json`. Enforcing from boot with `hardened.json`, seen on one phone (2026-12-18, [the hardened configuration](#the-hardened-configuration)). Three helper domains are permissive by declaration; neverallow checks ignored at build time |
+| SELinux | Permissive with `default.json` and `development.json`. Enforcing from boot with `hardened.json`, seen on one phone (2026-12-18, [the hardened configuration](#the-hardened-configuration)). No domain of the vendor policy is permissive by declaration any more (not run on a phone in that form); neverallow checks ignored at build time |
 | Verified boot | None. Boot state reported as `orange` |
 | User data | Unencrypted ext4 on a removable card. Encryption is optional and has not been tried on a phone |
 | Key storage, lock-screen credential check | Software only, no hardware backing |
@@ -139,18 +139,29 @@ flavour and the release kernel is read from the source and checked by host tests
   - `q20_entropy` (added later, not run on a phone, and not permissive: when a rule is missing
     it does nothing and the boot waits as before) is the domain of `/vendor/bin/q20-entropy`,
     which keeps a random seed across boots; see the weakening below.
-- **Three of these domains are permissive** in `userdebug` builds, the only kind built:
-  `q20_data` (its fallback of `/data` to RAM needs rights the policy may not give, below),
-  `q20_wdt_guard` and `q20_marker` (neither ran in the boot that enforced). For them a missing
-  rule is logged and not refused; each `permissive` line is to go when that domain's log from a
-  phone is clean. `q20_firmware`, `q20_settings` and `q20_keys` lost theirs after that boot.
+- **None of these domains is permissive any more.** `q20_firmware`, `q20_settings` and
+  `q20_keys` lost their `permissive` line after the boot that enforced. `q20_data`,
+  `q20_wdt_guard` and `q20_marker` lost theirs later, and **no phone has run them that way**:
+  - `q20_data` ran in the boot that enforced without a line in the log, on a card that mounted.
+    Its fallback of `/data` to RAM was rewritten so that init mounts (below); that path has
+    never run in this form.
+  - `q20_wdt_guard` read the kernel command line in that boot and stopped, because the boot
+    configurations set no deadline (`q20_wdt_max=0`). Its wait and its reboot request have
+    rules written from the script only. A rule missing there means no clean reboot before the
+    watchdog bites, on a phone booted with a deadline above 600 seconds.
+  - `q20_marker` wrote the success marker on a phone whose whole policy was permissive
+    (2026-12-18) without a line in the log, and has not run on a phone that enforced. A rule
+    missing there means no marker: the boot chooser counts the start as unconfirmed and stops
+    starting Android by itself after `max_fails` of them.
 - What stays a weakening under this policy, by design of the helpers:
   - `q20_settings` and `q20_keys` are root processes that `system_server` obeys because their
     user id is root (settings, package state, key injection, starting activities).
   - `q20_firmware` may read the whole card (`root_block_device`), not only the firmware area.
-  - `q20_data` mounts a tmpfs over `/data` and sets `ro.crypto.state` when the card did not
-    mount. AOSP forbids such a mount to all but a few domains, so the policy does not allow it:
-    the fallback works only while `q20_data` is permissive.
+  - When the card did not mount, `q20_data` sets `ro.crypto.state` and asks init for a tmpfs
+    over `/data`: it names the place in `vendor.q20.data_ram`, a property of a type only it may
+    set, and init's next command mounts there. The helper itself has no mount right and no
+    `sys_admin` any more (AOSP forbids such a mount to all but a few domains). What stays is
+    that init mounts a tmpfs on the place a vendor domain names. Not run on a phone.
   - Once Android has booted, and only when it holds the marker key, init mounts the card's
     first partition (the FAT that BB10 reads) read-write for the moment `q20_marker` writes
     the success marker, with access for root alone and a label of its own. Until then Android
@@ -265,15 +276,27 @@ Not done yet. The steps, each of which can be undone:
    type until `restorecon` or `chcon` (in `/data`) or the next boot (`sysfs`, `proc`,
    properties, the service name in the rc file).
 4. **Remove the `permissive` lines** of the helper domains whose log is clean, rebuild, repeat
-   step 2. The tmpfs fallback of `q20_data` has to move into `init.classic.rc` first: the
-   script mounts a tmpfs on `/data` itself, which needs `sys_admin` and mount rights no helper
-   should keep. That move has not been made. It needs: the script to stop mounting and report
-   its verdict in a property of a type only it may set; a `mount tmpfs` command of init in the
-   same `late-fs` action right after the `exec`, written so that it does nothing when the card's
-   partition is good (a property trigger would run after `post-fs-data` has already filled
-   `/data`); the label of the new root of `/data`; both places that call the check; the host
-   tests of the script; and a boot of a phone through the fallback, which is the path that keeps
-   a phone with a damaged card usable.
+   step 2. All of them are removed in the tree; the last three (`q20_data`, `q20_wdt_guard`,
+   `q20_marker`) have not run on a phone without the line. For `q20_data` the tmpfs fallback
+   moved into `init.classic.rc` first, because a script that mounts on `/data` needs `sys_admin`
+   and mount rights no helper should keep:
+   - `q20-boot.sh data-check` no longer mounts. When the card is not on `/data` and nothing
+     speaks for an encrypted partition, it sets `vendor.q20.data_ram=/data` (type
+     `q20_data_mount_prop`, which only `q20_data` may set).
+   - The command after it in the same `late-fs` action is init's
+     `mount tmpfs tmpfs ${vendor.q20.data_ram:-/dev/q20-data-idle} …`, with the options of the
+     tmpfs of `androidboot.q20.data=ram`. On a good boot the property is unset, the tmpfs goes
+     to an empty folder in `/dev` and the `umount` after it takes it away again. (A property
+     trigger would run after `post-fs-data` had already filled `/data`.)
+   - The new root of `/data` gets its label from `restorecon /data` in init.rc's
+     `post-fs-data`, as with `data=ram`.
+   - The second place that calls the check (after vold has mounted a decrypted `/data`) has no
+     mount command: `ro.crypto.state` is `encrypted` there, and with that value the check never
+     asks for the fallback.
+
+   Still to do: a boot of a phone through the fallback, which is the path that keeps a phone
+   with a damaged card usable, and a good boot that shows the idle mount leaves nothing behind
+   (`grep q20-data-idle /proc/mounts` empty, `getprop vendor.q20.data_ram` empty).
 5. **Enforce from boot**, first with the `dev` flavour: make a boot bundle from a copy of
    `devices/classic/boot/development.json` without `androidboot.selinux=permissive` and keep
    the previous bundle. (`devices/classic/boot/hardened.json` is that file with the USB root
@@ -355,9 +378,9 @@ have no rule), and the fragment without `CONFIG_STRICT_MEMORY_RWX`.
 
 | Piece | What it closes |
 |---|---|
-| Boot configuration `devices/classic/boot/hardened.json` | `development.json` without `androidboot.q20.usb=acm` (no root shell and no root adb on the USB port), without `androidboot.selinux=permissive` (SELinux enforces from boot), without `androidboot.q20.logkmsg=1` and `ignore_loglevel` (no logcat lines in the kernel log and the RAM console), and with `q20init.usb=off` (the test kernel's built-in `/init` opens no shell when it runs) |
+| Boot configuration `devices/classic/boot/hardened.json` | `development.json` without `androidboot.q20.usb=acm` (no root shell and no root adb on the USB port), without `androidboot.selinux=permissive` (SELinux enforces from boot), without `androidboot.q20.logkmsg=1` and `ignore_loglevel` (no logcat lines in the kernel log and the RAM console), and with `q20init.usb=off` (the built-in `/init` of a test kernel made without the fragment opens no shell when it runs) |
 | Plain ramdisk (`tools/release/assemble.py --flavour dev --ramdisk-mode plain`) | The debug ramdisk's properties: adb asks for each computer's key (`ro.adb.secure=1`), adb is not switched on by the image, and a core service that keeps crashing during boot restarts the phone instead of being left dead |
-| Kernel fragment `kernel/msm8960/hardened.config` on the test configuration | `/dev/mem`; the input event log (key presses, touch positions) in the kernel log, the RAM console and `/proc/q20_input_trace`; the kernel log for unprivileged readers; the single writable and executable mapping of kernel memory (`CONFIG_STRICT_MEMORY_RWX`); data symbols in `/proc/kallsyms`; SysRq. Adds SYN cookies |
+| Kernel fragment `kernel/msm8960/hardened.config` on the test configuration | `/dev/mem`; the input event log (key presses, touch positions) in the kernel log, the RAM console and `/proc/q20_input_trace`; the kernel log for unprivileged readers; the single writable and executable mapping of kernel memory (`CONFIG_STRICT_MEMORY_RWX`); data symbols in `/proc/kallsyms`; SysRq; the built-in test ramdisk with busybox and its root shell on the USB serial port (not run on a phone without it). Adds SYN cookies |
 
 Every image built from this tree, of either flavour and with any boot configuration, also gets
 these from `init.classic.rc` (read back on a phone, 2026-12-18, all but `protected_hardlinks`,
@@ -372,15 +395,17 @@ What it leaves open:
   app is debuggable over an authorised adb connection, "Rooted debugging" in the developer
   options gives `adb root`, and the policy has the `su` domain. Anyone can sign an update of a
   system app.
-- Three helper domains of this project stay permissive by declaration (`q20_data`,
-  `q20_wdt_guard`, `q20_marker`; see [SELinux](#selinux)); what they do is logged and not
-  refused. The neverallow checks are still
-  ignored at build time.
-- The test kernel's built-in ramdisk stays in the kernel: its drivers depend on it in Kconfig,
-  so the fragment cannot take it out. Its `/init` runs only when the kernel gets no Android
-  ramdisk, and with `q20init.usb=off` it opens no shell; a boot bundle with another command line
-  brings the shell back. `CONFIG_SECURITY_SELINUX_DEVELOP` stays on, so root in a permissive
-  or unconfined domain can switch enforcement off.
+- The helper domains of this project no longer have `permissive` lines, but the last three to
+  lose them (`q20_data`, `q20_wdt_guard`, `q20_marker`; see [SELinux](#selinux)) have not run
+  on a phone that way, and the phone that booted this configuration had them permissive. The
+  neverallow checks are still ignored at build time.
+- The phone that booted this configuration (2026-12-18) ran a kernel that still had the test
+  ramdisk built in. Since then the fragment empties `CONFIG_INITRAMFS_SOURCE` (kernel patch
+  0153 lets the drivers be built without it): no busybox and no `/init` with a shell are in
+  the kernel, whatever the command line says. **A kernel built that way has not run on a
+  phone.** With it, a boot bundle without a ramdisk is refused when it is made, and a ramdisk
+  the kernel cannot unpack ends in a kernel panic. `CONFIG_SECURITY_SELINUX_DEVELOP` stays
+  on, so root in a permissive or unconfined domain can switch enforcement off.
 - `q20_wdt_max=0` stays: a hung Android whose kernel still runs is not reset.
 - No verified boot, `/data` unencrypted on the card, software-only key storage, the old kernel
   and GPU driver, `/dev/kgsl-3d0` open to every process, the `/proc/q20_*` control files, the
@@ -709,7 +734,7 @@ made yet.**
 | 5 | No key or touch events in the kernel log; logcat not copied to the kernel log | Required. The release kernel has no input event log and restricts the kernel log; a `standard` image never starts the logcat copy; `assemble.py` refuses `androidboot.q20.logkmsg=1` and the `debug` words of `q20_touch=`/`q20_tpad=`. Both boot configurations still carry `logkmsg=1` |
 | 6 | A property context for `persist.q20.key.*`; the key helper in its own SELinux domain | Written: type `q20_keys_prop`, domain `q20_keys` (ran on a phone that enforced, 2026-12-18; what a key press does was not recorded as used then). Without effect while SELinux is permissive |
 | 7 | The key-mapping app without the system user id | Documented weakness. Runs as system |
-| 8 | SELinux enforcing | Documented weakness. Permissive with `default.json`; the policy has enforced on one phone booted with the hardened configuration (2026-12-18), three helper domains are permissive by declaration ("Moving to enforcing") |
+| 8 | SELinux enforcing | Documented weakness. Permissive with `default.json`; the policy has enforced on one phone booted with the hardened configuration (2026-12-18), with three helper domains still permissive by declaration then; no domain of the vendor policy is declared permissive now, which has not run on a phone ("Moving to enforcing") |
 | 9 | A `user` build | Documented weakness. `userdebug` only |
 | 10 | A stated position on unencrypted user data: an encryption option, or a prominent warning | Unencrypted by default, documented here. An encryption option is prepared and untested ([data-encryption.md](data-encryption.md)). Whether the installer must state it is open |
 | 11 | A finite watchdog deadline so that a hung Android returns to BB10 | Required. Tooling: `assemble.py` refuses `q20_wdt_max=0`. No value has been chosen; both boot configurations have `0` |

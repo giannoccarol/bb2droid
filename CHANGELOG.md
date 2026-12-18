@@ -22,8 +22,9 @@ are in UTC.
   (`tools/release/assemble.py --ramdisk-mode plain`); and the kernel fragment
   `kernel/msm8960/hardened.config` for `q20_android_test_defconfig` (no `/dev/mem`, no input
   event log, the kernel log for privileged readers only, `CONFIG_STRICT_MEMORY_RWX`, no SysRq,
-  no data symbols in `/proc/kallsyms`, SYN cookies). The test configuration's built-in
-  initramfs stays: its drivers depend on it in Kconfig. `check-android-config.py` and
+  no data symbols in `/proc/kallsyms`, SYN cookies). In the kernel of that boot the test
+  configuration's built-in initramfs was still there (the fragment takes it out since; see
+  "Changed"). `check-android-config.py` and
   `check-image.py` gained `--hardened` for such a kernel. Seen on the phone, with a release of
   exactly these three pieces: it boots to the launcher with SELinux enforcing from boot; adb
   reaches a computer whose key had been authorised, as the user shell, and `adb root` is
@@ -34,6 +35,33 @@ are in UTC.
   call, sound, adb's dialog for a new computer, the success marker for the boot chooser, the
   first boot after an installation, MTP. `docs/security.md`, "The hardened configuration",
   lists what stays open (a `userdebug` build with test keys among it).
+- `android/build/make-keys.py`: the signing keys of a `standard` build in one command, and a
+  button for it in the installer window. **Tried with stand-ins for `hdiutil`, and its key
+  making with the real `openssl` (LibreSSL 3.3, OpenSSL 3.6, OpenSSL 4.1); no real disk image
+  has been made with it.** It does what `android/README.md`, "Signing keys", lists by hand:
+  the folder `~/.bb2droid-private` (mode 700), an encrypted APFS disk image in it, the folder
+  `keys` on its volume with the six pairs (`releasekey`, `platform`, `shared`, `media`,
+  `networkstack`, `testkey`; RSA 2048, self-signed SHA-256 certificate, PKCS#8 DER key without
+  a password, as AOSP's `make_key` writes them), `flavour.py check-keys`, and the volume
+  detached again unless `--leave-attached` is given. An image that is there is only attached
+  and gets the pairs that are missing; no image and no key is ever replaced. The passphrase is
+  read without echo, or as one line of standard input, and reaches `hdiutil` on its standard
+  input only. `--keys-folder` makes the pairs in a plain folder on any system; the image part
+  is macOS only. In the installer window, run from a checkout, **Signing keys ...** opens a
+  small window with the passphrase (twice, masked), the image and **Make**, which runs the
+  script and shows its lines and the platform certificate's SHA-256; the passphrase is in no
+  command word, no log and no file. The commands by hand stay in the README.
+- Installer window: a folder that holds several releases is a choice between them. **Run
+  against the fake phone on a computer only.** Given a folder that is no release itself and
+  holds releases directly in it, as folders or zips (for example `with-gapps/` and
+  `without-gapps/`), the "Google apps" box lists them, each with its name, what its
+  `release-info.txt` says ("with Google apps", "without Google apps", "does not say whether it
+  holds Google apps"), its release id and its flavours. The chosen line is the `--release` of
+  the command the window runs; releases without the chosen flavour are greyed out, the only one
+  with it is chosen by itself, and with more than one nothing starts until the person chose. A
+  folder with one release in it stands for that release, and one release keeps the display
+  that only shows. The window still adds nothing to a release and fetches nothing
+  (`installer/lib/guiplan.py`, `gui.py`).
 - Host test `VendorProperties` (`android/hosttest`): every property the device tree puts into
   `/vendor/build.prop` must have a type `vendor_init` may set. init drops any other line when
   SELinux enforces, which a permissive phone never shows.
@@ -517,11 +545,47 @@ are in UTC.
 
 ### Changed
 
+- The hardened kernel has no built-in initramfs. **Compiled; not run on a phone.** Kernel patch
+  0153 lets the test configuration's drivers (sound, camera, torch, modem, charging, standby
+  and the others of `arch/arm/mach-msm/Kconfig`) be built with an empty
+  `CONFIG_INITRAMFS_SOURCE` as well as with the test list, and `kernel/msm8960/hardened.config`
+  now empties it: no busybox and no `/init` that opens a root shell on the USB serial port are
+  in that kernel, whatever the command line says (until now `q20init.usb=off` in
+  `hardened.json` kept that shell closed; the word stays, for a test kernel built without the
+  fragment). Consequences: the boot bundle of such a kernel must carry the Android ramdisk
+  (`make-atags.py` refuses one without, as for the release kernel), and a ramdisk the kernel
+  cannot unpack ends in a kernel panic. The zImage is about 0.8 MiB smaller.
+  `check-android-config.py --hardened` and `check-image.py --hardened` require the empty value,
+  no test-initramfs file in `build-info.txt` and no more than the kernel's own empty list in
+  vmlinux. `q20_android_test_defconfig` without the fragment gives the same configuration as
+  before; `q20_android_defconfig` keeps every one of these drivers off. **Every kernel must be
+  rebuilt** (the series changed). The phone that booted the hardened configuration on
+  2026-12-18 ran the fragment as it was before this.
+- No helper domain of the vendor SELinux policy is permissive any more. **Built into no image
+  yet; not run on a phone.** `q20_data`, `q20_wdt_guard` and `q20_marker` lose their
+  `permissive` lines. For `q20_data` the fallback of `/data` to RAM moved to init first:
+  `q20-boot.sh data-check` no longer mounts; when the card is not on `/data` and nothing speaks
+  for an encrypted partition it sets `vendor.q20.data_ram=/data` (new property type
+  `q20_data_mount_prop`, set by `q20_data` alone), and the next command of the same `late-fs`
+  action is init's `mount tmpfs tmpfs ${vendor.q20.data_ram:-/dev/q20-data-idle} …`. On a boot
+  that needs no fallback the tmpfs goes to an empty folder in `/dev` and is unmounted by the
+  command after it. `q20_data` loses `sys_admin`, the mount and relabel rights on `/data` and
+  its access to selinuxfs. The other two keep their rules: `q20_wdt_guard` was seen on the
+  enforcing phone only as far as reading the command line (the boot configurations set no
+  deadline), and `q20_marker` wrote the marker on a phone whose whole policy was permissive.
+  What a missing rule would cost: no tmpfs for a card that does not mount (that start of Android
+  does not come up; the card is not touched); no clean reboot before
+  a watchdog deadline; no success marker, so that the boot chooser counts starts as
+  unconfirmed. None of these paths has run on a phone in this form.
+- Kernel patches 0151 and 0152 say what ran on a phone (text only): 0151's device and settings
+  on 2026-12-18, not steps from a finger; 0152 in ordinary handoffs on 2026-12-18, while its two
+  new paths (a request word 0 beside a closed acknowledge word, a PLL2 found running) have not
+  been hit on a phone since.
 - SELinux enforces from boot with `hardened.json`, **seen on a phone on 2026-12-18**
   (`default.json` and `development.json` still boot permissive). The helper domains
   `q20_firmware`, `q20_settings` and `q20_keys` are no longer permissive: they ran on the
   enforcing phone without a line in the audit log. `q20_data`, `q20_wdt_guard` and `q20_marker`
-  still are. The camera HAL's properties have a type of their own (`q20_camera_prop`) in place
+  still were then (the entry above). The camera HAL's properties have a type of their own (`q20_camera_prop`) in place
   of `vendor_default_prop`, `persist.vendor.camera.privapp.list` is labelled and readable by
   `cameraserver`, and four harmless refusals are no longer logged (`system_server` reading
   `/proc/last_kmsg`, the media provider's recovery folder, the Adreno libraries' look into

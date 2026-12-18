@@ -291,16 +291,31 @@ same.
 
 | In the window | What it stands for |
 |---|---|
-| Release: a folder or a zip | `--release` |
+| Release: a folder or a zip | `--release`. A folder that is no release itself and holds several, as folders or zips directly in it (say `with-gapps/` and `without-gapps/`), is taken as a choice between them: see Google apps below. With one release in it, it stands for that release |
 | Install to: the microSD card in the phone | Nothing to choose. "The phone's internal storage" is shown greyed out: Android runs from the card only, the installer has no way to write the internal storage, and Android's kernel never registers it |
 | Flavour | `--flavour`; a flavour the release does not have is greyed out |
-| Google apps | Nothing to choose. The box shows what the release says about itself (`not_for_publication=` in its `release-info.txt`); see [Google apps](#google-apps-optional) |
+| Google apps | With one release: nothing to choose. The box shows what the release says about itself (`not_for_publication=` in its `release-info.txt`); see [Google apps](#google-apps-optional). With a folder of several releases: one line for each, with its name in the folder, "with Google apps", "without Google apps" or "does not say whether it holds Google apps", its release id and its flavours. The line you choose is the `--release` of the command; a release without the chosen flavour is greyed out, the only one that has it is chosen for you, and with more than one nothing starts until you chose. Up to eight are offered. The window adds nothing to a release and fetches nothing |
 | The card: update, also erase the Android user data, or erase the whole card | nothing, `--wipe-android-data` or `--wipe-data` |
 | Rehearse a start, arm the boot chooser and start Android | ticked: `go`; not ticked: `install` |
 | Place the autostart hook when the phone has none | `--with-autostart` |
 | SSH key | `--ssh-key`; with "Remember this path", also written as `ssh_key=` into `~/.config/bb2droid/config`. The file is never opened |
 | More options ... (a small window of its own) | `--skip-check battery`, `--skip-check space`, `--skip-check restart`, `--break-lock`, `--show-phone-output` |
 | Check (changes nothing) | the same command with `--dry-run` |
+
+**Signing keys ...** is there only when the window runs from a checkout of the repository (it
+looks for `android/build/make-keys.py`; a release zip has none) and has nothing to do with
+installing: it makes the keys a `standard` build is signed with
+([`android/README.md`](../android/README.md), "Signing keys"). *Tried with a stand-in for the
+script in the window's tests; no real disk image has been made with it.* A small window asks
+for the passphrase of the key image twice (both fields masked), shows the image
+(`~/.bb2droid-private/bb2droid-keys.dmg`) and has a box "Leave the key volume attached
+afterwards". **Make** runs the script with the passphrase on its standard input and shows what
+it says, at the end the platform certificate's SHA-256. With no image there, the image and
+the six key pairs are made; with an image there, it is opened and only missing pairs are made;
+no key is ever replaced. Unless the box is ticked, the volume is detached again at the end (a
+volume that was attached before stays attached). The passphrase is not a word of the command,
+is not written to the log of the installer window or to any file, and the fields are emptied
+when the script starts. macOS only.
 
 **What you type** is what you type in a terminal. When the installer asks for a phrase
 (`update card <size> MiB`, `erase card <size> MiB`, `erase android data <size> MiB`,
@@ -764,7 +779,11 @@ APN the network does not know, the network refuses LTE and the phone stays on 3G
 ## Google apps (optional)
 
 bb2droid images contain no Google apps, and the installer does not add any. Its window shows
-whether the release you chose says it holds them, and offers nothing to change that.
+whether the release you chose says it holds them, and offers nothing to change that. If you
+built two releases yourself, one with them and one without, put both folders (or zips) into
+one folder and give the window that folder: it then offers the two by what each says about
+itself ([From a window](#from-a-window)). That is a choice between two releases you have, not
+a way to add Google apps to one.
 
 Google apps can only be added at build time, from a package you supply:
 [`android/gapps/README.md`](../android/gapps/README.md). Signing in to a Google account on an
