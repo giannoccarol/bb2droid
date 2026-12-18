@@ -135,13 +135,14 @@ It remains under its original licence.
 
 ### A4. Android Open Source Project: configuration files
 
-- **Purpose here:** three files of the device tree are edited copies of AOSP files.
+- **Purpose here:** four files of the device tree are edited copies of AOSP files.
 
   | File in `devices/classic/android/device/` | Original | Change |
   |---|---|---|
   | `rootdir/etc/init.classic.usb.rc` | `rootdir/etc/init.flo.usb.rc` of <https://github.com/followmsi/android_device_asus_flo> (commit `309119c16b4a2355e2ce65218a956698182f61d6`), an AOSP file | the USB gadget sequences are kept; the rest is new |
   | `bluetooth/audio_policy_configuration_bt.xml` | `services/audiopolicy/config/audio_policy_configuration_generic.xml` of `frameworks/av` (<https://github.com/LineageOS-UL/android_frameworks_av>, branch `lineage-19.1`) | one line added |
   | `overlay/packages/apps/Trebuchet/res/xml/device_profiles.xml` | `res/xml/device_profiles.xml` of <https://github.com/LineageOS/android_packages_apps_Trebuchet> (commit `9b3b6b4040c9f007c11186c9b96efc729ac62df4`) | one grid option added |
+  | `overlay/packages/apps/Trebuchet/res/xml/default_workspace_5x4.xml` | `res/xml/default_workspace_5x5.xml` of the same repository and commit | the Google folder and the Play Store are in row 3 instead of row 4 |
 
 - **Licence:** `Apache-2.0`, <https://www.apache.org/licenses/LICENSE-2.0>.
 - **Required notice** (file headers, kept; and the upstream `NOTICE` files):
@@ -151,6 +152,8 @@ It remains under its original licence.
   > Copyright (C) 2017 The Android Open Source Project
 
   > Copyright (C) 2016 The Android Open Source Project
+
+  > Copyright (C) 2009 The Android Open Source Project
 
   > Android Code
   > Copyright 2005-2008 The Android Open Source Project
@@ -218,6 +221,19 @@ list of framework HALs); that file carries no copyright or licence line.
 `keylayout/PM8922_keypad.kcm` takes one idea (Space, T and B as scroll keys) from SableOS
 for the Zinwa Q25, <https://github.com/aimindseye/zinwaq25-sableos> (`Apache-2.0`). No text
 was taken; the mapping was written for this file.
+
+Values taken from two trees for the Zinwa Q25, a phone with the same 720x720 panel and the
+same keyboard and trackpad part. The files that hold them name the source beside the value.
+
+| Source | Revision | What was taken | Where it is here |
+|---|---|---|---|
+| LineageOS device tree for the Zinwa Q25, <https://github.com/LineageOS/android_device_xelex_Q25> (`Apache-2.0`, as the overlay file here that holds the values states for that file) | `eacfa626bf49` | the screen density, 193 (`BoardConfig.mk`, `TARGET_SCREEN_DENSITY`), with the `hdpi` resource choice that goes with it; two lock screen values, `lock_icon_padding` and `keyguard_security_view_top_margin` (`resource-overlay/SystemUIOverlay/res/values/dimens.xml`) | `BoardConfig.mk`, `vendor.prop`, `device.mk`; `overlay/frameworks/base/packages/SystemUI/res/values/dimens.xml` |
+| SableOS for the Zinwa Q25, <https://github.com/aimindseye/zinwaq25-sableos> (`Apache-2.0`) | `84fab36db8c6` | four values for the PIN pad of the lock screen (`product/common/overlay/SableSystemUIOverlay/res/values/dimens.xml`) | `overlay/frameworks/base/packages/SystemUI/res/values/dimens.xml` |
+
+Only the numbers were taken; the files and their comments were written for this project.
+What the patches of this repository take from the same two projects, ideas and no text, is
+named with each patch: B1 (the trackpad's arrow keys), B3 (lock screen and notification
+keys), B8 (Settings).
 
 ### A8. Android Open Source Project: RIL interface headers
 
@@ -350,7 +366,7 @@ fetches them (group C) and applies the patches.
   remove any. A published kernel image must be accompanied by its complete corresponding
   source: the base repository and commit above, plus the patch series of this repository
   at the tag the image was built from.
-- **Modified by bb2droid:** yes, by the 60 patches in `kernel/msm8960/patches/`, all
+- **Modified by bb2droid:** yes, by the 152 patches in `kernel/msm8960/patches/`, all
   written for this project. Three points inside the series:
   - `arch/arm/mach-msm/platsmp-q20.c` (patch `0030`) follows `arch/arm/mach-msm/platsmp.c`
     of the same tree and keeps its notice:
@@ -361,7 +377,14 @@ fetches them (group C) and applies the patches.
 
   - the three `q20*_defconfig` files are derived from `blue_mint_defconfig` of the same
     tree, which carries no notice;
-  - `board-q20-display-logo.h` (patch `0059`) holds the boot picture (A5).
+  - `board-q20-display-logo.h` (patch `0059`) holds the boot picture (A5);
+  - the trackpad's two modes (patch `0151`) follow the behaviour of `bbqX0kbd`, the keyboard
+    driver of the Zinwa Q25 (`GPL-2.0`), which carries the same keyboard and trackpad part:
+    the motion is added up and one arrow key is sent per 26 counts (that driver's number), a
+    switch turns the trackpad into a mouse, and the click with Alt held is the secondary
+    button. The page keys and the guard time of the same patch use numbers of the SableOS
+    launcher for the Q25 (3 presses within 70 ms and a 350 ms pause; the bottom 15 % of the
+    screen for 150 ms). The code was written for this project.
 - **Where it ends up:** fetched at build time; the patched kernel is in release images.
 
 It remains under its original licence.
@@ -390,7 +413,7 @@ It remains under its original licence.
 
 ### B3. `frameworks/base` (LineageOS-UL fork)
 
-- **Purpose here:** the Android framework. Six changes are applied to the fork
+- **Purpose here:** the Android framework. Ten changes are applied to the fork
   (`android/patches/series.txt`):
 
   | Change | Author | Taken from | Carried as |
@@ -402,6 +425,9 @@ It remains under its original licence.
   | merge of the official LineageOS branch | LineageOS contributors | <https://github.com/LineageOS/android_frameworks_base>, commit `3676eb651a39b95dda31807c3af644fedc9fe7ce` | fetched and merged at build time |
   | "SystemUI: opaque scrim for the whole shade pull, by property" | bb2droid | written for this project | patch file `frameworks_base-q20-opaque-shade-scrim.patch` |
   | "WindowManager Jetpack: library paths as the build records them" | bb2droid | written for this project | patch file `frameworks_base-q20-window-library-paths.patch` |
+  | "SettingsLib: collapse the header when focus moves by key" | bb2droid | written for this project | patch file `frameworks_base-q20-settingslib-key-focus-header.patch` |
+  | "Keyguard: type on a hardware keyboard to open the bouncer" | bb2droid | written for this project, for Android 12L, after the SableOS change "keyboard hint line and type-ahead on the lock screen" for the Zinwa Q25 (<https://github.com/aimindseye/zinwaq25-sableos>, `Apache-2.0`); no text taken, its hint line left out | patch file `frameworks_base-q20-keyguard-type-to-unlock.patch` |
+  | "SystemUI: Space, D and M on the notification that has focus" | bb2droid | written for this project, for Android 12L, after the SableOS change "keyboard notification commands in the shade" (same repository); no text taken, its reply, snooze, channel and Hub keys left out | patch file `frameworks_base-q20-notification-row-keys.patch` |
 
 - **Upstream:** <https://github.com/LineageOS-UL/android_frameworks_base>, branch
   `lineage-19.1` (commit `f4467403550e61f7e6cc05698aff538d4f4150ec`).
@@ -418,8 +444,7 @@ It remains under its original licence.
   > The Android Open Source Project (http://source.android.com).
 
   Each patch file keeps its author's `From:` and `Signed-off-by:` lines.
-- **Modified by bb2droid:** only by applying the changes above; bb2droid has no change of
-  its own in this project.
+- **Modified by bb2droid:** only by applying the changes above.
 - **Where it ends up:** patch files in this repository; the patched framework is in release
   images.
 
@@ -463,7 +488,9 @@ It remains under its original licence.
   written for this project: typing on the home screen searches the installed apps; and
   `android/patches/packages_apps_Trebuchet-q20-opaque-surface-without-blur.patch`, written
   for this project: the launcher marks its surface opaque under a full scrim on devices
-  without window blur too.
+  without window blur too; and
+  `android/patches/packages_apps_Trebuchet-q20-square-display-is-portrait.patch`, written
+  for this project: a window with square bounds is not laid out as landscape.
 - **Upstream:** <https://github.com/LineageOS/android_packages_apps_Trebuchet>, branch
   `lineage-19.1` (commit `9b3b6b4040c9f007c11186c9b96efc729ac62df4`).
 - **Licence:** `Apache-2.0`, <https://www.apache.org/licenses/LICENSE-2.0> (`NOTICE`).
@@ -471,7 +498,7 @@ It remains under its original licence.
 
   > Copyright (c) 2005-2008, The Android Open Source Project
 
-- **Modified by bb2droid:** yes, by those patches, and by the overlay file in A4.
+- **Modified by bb2droid:** yes, by those patches, and by the two overlay files in A4.
 - **Where it ends up:** patch file in this repository; the patched launcher is in release
   images.
 
@@ -505,6 +532,63 @@ It remains under its original licence.
 - **Where it ends up:** patch file in this repository; the patched HAL
   (`/vendor/lib/hw/audio.primary.msm8960.so`) is in `dev` images only; `standard` images carry
   AOSP's stub HAL instead.
+
+It remains under its original licence.
+
+### B8. Settings (`packages/apps/Settings`)
+
+- **Purpose here:** three patches written for this project, for a phone that is moved
+  through with a trackpad and a hardware keyboard:
+  `android/patches/packages_apps_Settings-q20-key-focus-header.patch` (the header gets out of
+  the way when focus moves by key),
+  `android/patches/packages_apps_Settings-q20-focus-ring.patch` (a ring around the row that
+  has key focus) and
+  `android/patches/packages_apps_Settings-q20-homepage-type-ahead.patch` (typing on the
+  homepage moves focus to a row). The focus ring and the type-ahead follow two changes of
+  SableOS for the Zinwa Q25, "Settings-wide Sable focus ring" and "keyboard type-ahead on the
+  Settings homepage" (<https://github.com/aimindseye/zinwaq25-sableos>, `Apache-2.0`); they were written anew for
+  Android 12L and no text was taken.
+- **Upstream:** the project `packages/apps/Settings` of the LineageOS 19.1 source tree (C1).
+- **Licence:** `Apache-2.0`, <https://www.apache.org/licenses/LICENSE-2.0>. The files the
+  patches add carry that identifier.
+- **Modified by bb2droid:** yes, by those patches, and by a device overlay of two dimensions
+  (`overlay/packages/apps/Settings/res/values/dimens.xml`).
+- **Where it ends up:** patch files in this repository; the patched app is in release images.
+
+It remains under its original licence.
+
+### B9. Camera2 (`packages/apps/Camera2`, the AOSP camera app)
+
+- **Purpose here:** `android/patches/packages_apps_Camera2-q20-square-window-and-keys.patch`,
+  written for this project: a layout for a square window, and hardware keys for the shutter,
+  the zoom and the filmstrip. The layout is modelled on LineageOS change 518442 (Aperture,
+  square displays); no code was taken.
+- **Upstream:** the project `packages/apps/Camera2` of the LineageOS 19.1 source tree (C1).
+- **Licence:** `Apache-2.0`, <https://www.apache.org/licenses/LICENSE-2.0>.
+- **Modified by bb2droid:** yes, by that patch.
+- **Where it ends up:** patch file in this repository; the patched app is in release images.
+
+It remains under its original licence.
+
+### B10. LatinIME (`packages/inputmethods/LatinIME`, the AOSP keyboard)
+
+- **Purpose here:**
+  `android/patches/packages_inputmethods_LatinIME-q20-show-keyboard-on-tap.patch`, "LatinIME:
+  Show keyboard on tap with a hardware keyboard". It is in `android/patches/series.txt` as
+  `held`: **not applied**, and so in no image.
+- **Upstream:** LineageOS Gerrit change 512761 (open, not merged when it was taken), by Jis G
+  Jacob, for `LineageOS/android_packages_inputmethods_LatinIME`; carried back to
+  `lineage-19.1`.
+- **Licence:** `Apache-2.0`, <https://www.apache.org/licenses/LICENSE-2.0> (the two files the
+  change adds say so).
+- **Required notice:** the patch keeps its author's `From:` line and `Change-Id:`, and the
+  files it adds keep their header:
+
+  > SPDX-FileCopyrightText: The LineageOS Project
+  > SPDX-License-Identifier: Apache-2.0
+
+- **Modified by bb2droid:** no. The code is unchanged; only the line numbers differ.
+- **Where it ends up:** the patch file is in this repository.
 
 It remains under its original licence.
 

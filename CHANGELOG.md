@@ -13,6 +13,77 @@ are in UTC.
 
 ### Added
 
+- Trackpad: a new default mode, "Keys", in which the kernel turns movement into arrow keys, and
+  the earlier behaviour as a second mode, "Pointer". **Seen on a phone on 2026-12-18 in part.**
+  Kernel patch 0151 adds up the trackpad's counts per axis and sends one `KEY_UP`, `KEY_DOWN`,
+  `KEY_LEFT` or `KEY_RIGHT` per 26 counts on a new input device, `q20-trackpad-keys`; the
+  keyboard driver of the Zinwa Q25, which carries the same keyboard and trackpad part, does the
+  same, and 26 is its number. In "Pointer" mode the trackpad moves an arrow on the screen, the
+  click taps where it points and Alt + click is the secondary button. The settings are files of
+  `/sys/devices/platform/q20-trackpad/` (`mode`, `threshold`, `flick`, `guard_ms`), written by
+  `/vendor/bin/q20-keys.sh trackpad` (new service `q20-trackpad-apply`) from the properties
+  `persist.q20.trackpad.mode` (`keys` or `pointer`), `.threshold` (4 to 255, default 26),
+  `.flick` (0, the default and off, or 2 to 10 quick steps up or down for one Page Up or Page
+  Down) and `.guard_ms` (0 to 1000, default 150), at boot and whenever one changes; no restart
+  is needed. The Q20 keys app has two new rows, the mode and the sensitivity in Keys mode
+  (five steps: 10, 18, 26, 40 or 60 counts). The guard time: a touch that starts in the bottom
+  15 % of the screen within `guard_ms` after the trackpad sent something is ignored, because a
+  thumb on the trackpad brushes the lower edge of the screen. **The kernel and the vendor image
+  must be updated together**: the vendor image now configures the old trackpad device as a
+  pointer, so with a kernel without patch 0151 every movement draws an arrow, and the key
+  layout and device configuration of `q20-trackpad-keys` are in the vendor image. Seen on the
+  phone: the device `q20-trackpad-keys` is registered, the mode and the threshold are applied at
+  boot, setting the mode property changes the `mode` file, no SELinux denial is logged for any
+  of it, and the app shows its two new rows. Movement was exercised by injecting key events,
+  not with a finger. **Not seen on a phone**: steps from a real finger and how 26 counts feel,
+  movement and click in Pointer mode, the guard time, the page keys of `flick`.
+- Settings: a ring around the row that has key focus, and typing on the homepage moves focus to
+  a row. **Seen on a phone on 2026-12-18.** Android 12's Settings marks the focused row only by
+  the focused state of its background, too faint to follow with a trackpad; a patch draws a
+  translucent fill and a 2 dp border in the accent colour over it, on every Settings list, and
+  nothing in touch mode. On the homepage, letters and digits typed within 800 ms of each other
+  form a prefix, and focus moves to the first row whose title starts with it, then to a row
+  with a title word or an extra English word that does (S to Sound, ST to Storage, VOL to
+  Sound); the same letter again moves to the next match; the slash key, the Search key and
+  Ctrl+K open the Settings search; Home and End move to the first and last row. Seen on the
+  phone: the ring on the Display page, and typing on the homepage moved focus to the row and
+  hid the header. The other keys of the type-ahead were not tried. The ring and the type-ahead
+  follow SableOS for the Zinwa Q25 and were written anew for Android 12L
+  (`THIRD-PARTY-NOTICES.md`).
+- Lock screen: typing on the hardware keyboard opens the PIN or password entry, **not seen on a
+  phone** (no screen lock was set on the test phone). A key that types a digit or a character,
+  pressed on the lock screen of a secure keyguard, opens the entry as Space and Menu already
+  do; that key and the ones typed until the field is there are typed into it (held for at most
+  3 s, never logged, nothing is submitted: Enter still confirms). The PIN field also takes the
+  keyboard's digits, which are on letter keys (W alone or Alt+W), and with a hardware keyboard
+  the on-screen PIN keys do not take key focus. Touch is unchanged.
+- Notifications: keys on the notification that has key focus, **not seen working on a phone**.
+  In a short test on 2026-12-18 with the shade open, trackpad down showed no focus mark on a
+  notification and Space and D had no visible effect; the test notifications themselves did
+  not appear, so the test says nothing either way. Space
+  expands or collapses it (it no longer opens it; Enter still does), D, Backspace and Delete
+  dismiss it when it can be dismissed, M shows the menu of a long press. A text field inside
+  the notification (inline reply) keeps its keys.
+- Camera app (the stock Camera2): a layout for a square window and hardware keys, **seen on a
+  phone on 2026-12-18** with the kernel of patch 0152 (see "Fixed"), except the zoom. On the
+  square screen the app laid the
+  preview out as for a portrait window, a small picture with bars above it and at both sides,
+  and the trackpad slid into the filmstrip, where key focus landed on Delete. With the patch a
+  window whose sides differ by no more than a quarter is laid out by the shape of the picture
+  (full-width preview, the bottom bar below it); in the viewfinder Space, Enter and the
+  trackpad click press the shutter, trackpad up and down zoom in twelve steps, G opens the
+  filmstrip, left and right do nothing; in the filmstrip left and right move between the
+  pictures and the Share, Edit, View and Delete buttons do not take key focus. Seen on the
+  phone: the preview fills the width of the window with the shutter bar below it; Space, Enter,
+  the trackpad click and a tap each saved one picture (9 files before, 13 after); trackpad up
+  and down did not leave the preview, trackpad right no longer slides into the filmstrip, and G
+  opens it. Whether trackpad up and down zoom was not checked by eye (a dark room). The
+  filmstrip's buttons were not tried with keys.
+- A LatinIME patch in the series as `held` (**not applied**): a tap on a text field shows the
+  on-screen keyboard although a hardware keyboard is attached, and the next hardware key hides
+  it. It is LineageOS Gerrit change 512761 by Jis G Jacob (open, not merged) with its
+  code unchanged. Held because on this phone every tap on a text field would bring the
+  keyboard up.
 - A random seed kept across boots (seen on a phone: 5.0 s in that step without a seed, 0.07 s
   with one). One boot stood 47.9
   seconds in init's `vdc keymaster earlyBootEnded` until the kernel logged
@@ -406,6 +477,34 @@ are in UTC.
 
 ### Changed
 
+- Screen density 193 in place of 240, **seen on a phone on 2026-12-18** (193 in effect; quick
+  settings fit). 720x720 is now 597x597 dp, one step below the 600 dp at which the framework
+  and the apps take their tablet layouts. It is the value the LineageOS tree for the Zinwa Q25
+  uses for the same 720x720 panel. A screen holds more: four rows of the Settings list and
+  eight quick-settings tiles where 240 showed two and a half and six. **Text and touch targets
+  are smaller**: a 48 dp target is 58 px, about 5.1 mm, and 14 sp text is 17 px, about 1.5 mm.
+  `ro.sf.lcd_density` and `TARGET_SCREEN_DENSITY` change together, the build keeps `hdpi`
+  resources, and `androidboot.q20.density=<dpi>` on the command line still overrides the value.
+  The setup wizard has not been run at this density.
+- Launcher: the square screen is laid out as portrait, and the grid is 5 columns by 4 rows in
+  place of 4 by 4. **Seen on a phone on 2026-12-18**: hotseat at the bottom, five columns, All
+  apps at full width, key focus visible. The launcher decides landscape from the available
+  size, and on a square display the status bar alone makes the width the larger side, so the
+  phone got the landscape layout: the hotseat as a column on the right, All apps and its search
+  field narrowed by that column. A patch treats a window with square bounds as not landscape.
+  The grid `5_by_4` of the device overlay (64 dp icons, five hotseat icons, its own default
+  layout `default_workspace_5x4.xml`) replaces `4_by_4`. **The home screen layout is reset
+  once**: the launcher stored the name of the old grid, that name is gone, and the new grid
+  starts from the default layout. Apps and their data stay. A phone on which another grid was
+  chosen under "Wallpaper & style > App grid" keeps that grid.
+- Lock screen: dimensions for the square panel at density 193, **not seen on a phone** (no
+  screen lock was set on the test phone). A SystemUI overlay sets the padding of the lock icon
+  (22 px; with the original 48 px nothing of the 86 px box was left for the icon) and takes the
+  space above the PIN, pattern or password view away, the two values the LineageOS tree for the
+  Zinwa Q25 has; and it shrinks the spacing of the PIN pad, which with the original values
+  needs 613 dp of the 573 dp under the status bar, so that the PIN box was drawn over the top
+  row of keys. With the new values, those SableOS uses for the Q25, the same parts take 507 dp.
+  Computed from the layout files.
 - BB10 boots without the chooser dialog by default, **seen on a phone**: BB10 booted with
   `boot_dialog=0` and showed no dialog, and Start Android in the app then started Android.
   The dialog at every BB10 boot, with its countdown, its
@@ -584,6 +683,50 @@ are in UTC.
 
 ### Fixed
 
+- Settings: the header no longer stays over the rows when focus moves by key. **Seen on a phone
+  on 2026-12-18.** The list under a
+  collapsing header is as tall as the window and is pushed down by the header; a touch scroll
+  collapses the header, a list that scrolls to follow key focus (trackpad, D-pad, Tab) did not,
+  so the focused row could be below the screen. A SettingsLib patch collapses the header when
+  focus moves outside it while the window is not in touch mode, a device overlay starts every
+  such page with the header collapsed (a drag down at the top of the list still expands it),
+  and a Settings patch does the same for the homepage: its header (title and search bar) is
+  shown when focus is in it or on the first row and hidden when focus is on another row. A
+  second overlay takes the empty 104 dp of the invisible account picture off the top of the
+  homepage. Seen on the phone: the Display page opens with the header collapsed and scrolls to
+  its last row and back, and typing on the homepage moved focus to a row and hid the header.
+  A first test showed that the homepage was still broken for the arrow keys: the page's
+  content takes focus when it opens, and the keys scrolled the page with no row in focus. The
+  patch now sends focus that lands on the content on to the first row. Seen on the phone with
+  that change: the first arrow down puts the ring on the first row with the header still
+  shown, the rows after it hide the header, focus reaches the last row ("About phone") and
+  comes back up, and the trackpad click opens the page of the focused row.
+- Kernel, camera: two states BB10 handed over on 2026-12-18 left the camera without a picture,
+  and one of them ended in a panic (patch 0152). **The kernel with the patch ran on a phone in
+  an ordinary handoff; neither state has occurred again, so the two new paths have not run on
+  a phone.**
+  - BB10 left the RPM request word of rail L16 at 0 beside the closed acknowledge word. The
+    kernel refused every power-up of the camera in that boot and answered "busy", which the
+    camera HAL takes for "the other camera is still powered": it tried again 7 to 10 times a
+    second, each time with four new buffers from the CMA area. After about 12 s the kernel
+    panicked with "Out of memory and no killable processes", the Normal zone's free counter
+    at about 2 MB while its free lists held 563 MB, and the watchdog restarted the phone. Now
+    a request word of 0 beside a closed acknowledge word counts as closed (the acknowledge
+    word is what the RPM has applied; one log line the first time), a refusal is an I/O error,
+    which the HAL does not retry every 100 ms, and the capture driver keeps up to 6 freed
+    buffers for 10 s and gives them to the next allocation of the same size. Where the
+    kernel's count of free pages is lost is not known.
+  - BB10 left PLL2 running (a handoff about 20 s after the unlock, with the GPU just busy).
+    The kernel does not touch a PLL2 it did not start, so the stream ran on PLL8 alone and
+    delivered no frame; the camera app showed "Can't connect to the camera". Now a PLL2 that
+    is found running, locked and with BB10's values is used as it is; that path never starts
+    or stops it. A stream on PLL8 alone still delivers no frame at 1640x926 (binned); the
+    reason is not established.
+
+  In the ordinary handoff (PLL2 off as found) the camera app opened and took pictures, and in
+  five open and close cycles the streams delivered frames each time (about 300 frames and
+  about 185 delivered per 5 s, no overflow), no `alloc_contig_range` failure was logged and
+  the free-page counter agreed with the free lists.
 - Android, init: a `standard` image carried the definitions of the `dev` flavour's root
   services, **checked on the computer only**. Both flavours installed the same rc files, so the
   five services that run as root in the unrestricted `su` domain (`vendor.q20-acm-shell`,

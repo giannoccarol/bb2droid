@@ -280,7 +280,7 @@ watchdog. `tools/release/assemble.py` refuses that, the USB shell switch, `logkm
 
 - The app `Q20Keys` (`devices/classic/android/device/keysapp`) is signed with the platform key
   and runs as the **system user** (`android.uid.system`), so that it can set the properties
-  `persist.q20.key.*`.
+  `persist.q20.key.*` and, for the trackpad's mode and sensitivity, `persist.q20.trackpad.*`.
 - Changing any of those properties starts `/vendor/bin/q20-keys.sh`, an init service that runs as
   **root in the domain `q20_keys`** (until now `su`; the domain is permissive in `userdebug`
   builds, see "SELinux"). A resident instance of the same script reads key events
@@ -292,6 +292,17 @@ watchdog. `tools/release/assemble.py` refuses that, the USB shell switch, `logkm
   properties can write them. The helper validates each value against a fixed list (16 action
   words, a key code, or `app:` plus a package name), which limits the result to "send a key" or
   "open an installed app".
+- The trackpad settings go the same way. `persist.q20.trackpad.*` has the same property type,
+  `q20_keys_prop`, with the same writers and readers. Changing one of the four properties
+  starts the helper once (`q20-keys.sh trackpad`, service `q20-trackpad-apply`, root in
+  `q20_keys`), which writes one word or number to each of
+  `/sys/devices/platform/q20-trackpad/{mode,threshold,flick,guard_ms}`. Those four files have
+  a type of their own, `q20_sysfs_trackpad`, and the one new rule lets `q20_keys` read and
+  write files of that type; the other files of that folder keep the type `sysfs`. The helper
+  takes `keys` or `pointer` for the mode and numbers inside fixed ranges for the rest, and
+  uses the default for anything else. What a wrong value can do is limited to how the trackpad
+  behaves. Seen on a phone on 2026-12-18: the values were applied at boot and on a change of
+  the mode property, with no SELinux denial logged for it.
 - A resident root script that `system_server` obeys stays a weakening whatever its domain; the
   framework should handle the keys
   ([#36](https://github.com/meowingwhitey/bb2droid/issues/36)).
