@@ -786,7 +786,10 @@ class Implementation(unittest.TestCase):
             'on late-fs && property:vendor.q20.data=sd',
             'on property:vold.decrypt=trigger_post_fs_data && property:vendor.q20.data_state=encrypted-pending'])
         for trigger in loading:
-            self.assertEqual(blocks[trigger][-2:], [check, 'exec ' + tool + 'load'], trigger)
+            # last, after data-check; between the two only init's own mount commands of the fallback
+            self.assertEqual(blocks[trigger][-1], 'exec ' + tool + 'load', trigger)
+            between = blocks[trigger][blocks[trigger].index(check) + 1:-1]
+            self.assertTrue(all(command.split()[0] in ('mount', 'umount') for command in between), trigger)
         self.assertIn('exec_background ' + tool + 'save', blocks['on property:sys.boot_completed=1'])
         self.assertEqual(blocks['on shutdown'], ['exec ' + tool + 'save'])
         made = [trigger for trigger, commands in rc_sections(self.rc)
@@ -1445,7 +1448,9 @@ class UserData(unittest.TestCase):
             write(os.path.join(root, 'size'), size)
         write(os.path.join(root, 'mounts'), mounts.replace('P4', os.path.join(root, 'p4.img')))
         write(os.path.join(root, 'props'), props)
-        tool(os.path.join(root, 'bin'), 'setprop', 'echo "$1=$2" >> %s/props\n' % root)
+        # failing=('data_ram',): a property service that refuses the request for the tmpfs
+        refused = '[ "$1" = vendor.q20.data_ram ] && exit 1\n' if 'data_ram' in failing else ''
+        tool(os.path.join(root, 'bin'), 'setprop', refused + 'echo "$1=$2" >> %s/props\n' % root)
         tool(os.path.join(root, 'bin'), 'getprop', 'sed -n "s/^$1=//p" %s/props | tail -n 1\n' % root)
         for name in ('mke2fs', 'e2fsdroid', 'mount', 'restorecon'):
             tool(os.path.join(root, 'bin'), name, 'echo "%s $*" >> %s/calls\nexit %d\n' % (name, root, name in failing))
@@ -1603,14 +1608,19 @@ class UserData(unittest.TestCase):
 
     # ---- data-check
 
-    def check(self, image, mounts, props, want_status, want_props, mounted, size='image', failing=()):
+    def check(self, image, mounts, props, want_status, want_props, asked, size='image', failing=()):
+        """asked: the step asks init for the tmpfs (vendor.q20.data_ram=/data). It never mounts and never
+        relabels itself: init's next command does (init.classic.rc), so no stand-in is ever called."""
         root = self.phone(image, size=size, mounts=mounts, failing=failing)
-        tmpfs = 'mount -t tmpfs -o nosuid,nodev,noatime,mode=0771,uid=1000,gid=1000,size=640m tmpfs /data'
+        if asked and 'data_ram' not in failing:
+            want_props = dict(want_props, **{'vendor.q20.data_ram': '/data'})
         for shell in SHELLS:
             status, calls, set_props, kmsg, where = self.role(root, shell, 'data-check', props=props)
             self.assertEqual(status, want_status, where)
             self.assertEqual(set_props, want_props, where)
-            self.assertEqual(calls, ([tmpfs] + ([] if 'mount' in failing else ['restorecon /data'])) if mounted else [], where)
+            self.assertEqual(calls, [], where)
+            self.assertEqual('fallback asked of init (vendor.q20.data_ram=/data)' in kmsg,
+                             asked and 'data_ram' not in failing, where)
             self.assertIn('q20-data-check: ', kmsg, where)
             if image is not None:
                 self.assertEqual(self.read(root, 'p4.img', True), image, where)
@@ -1669,7 +1679,10 @@ class UserData(unittest.TestCase):
                 self.check(image, mounts, '', 0, trigger, True, size=size)
                 self.check(image, mounts, 'ro.crypto.state=unsupported\n', 0, {'vendor.q20.data_state': 'ram-fallback'},
                            True, size=size)
-        self.check(full, '', '', 1, {}, True, failing=('mount',))
+        # The request is refused (a policy without the rule for the property): status 1, and neither
+        # ro.crypto.state nor a state that would let init go on as if /data were there.
+        kmsg = self.check(full, '', '', 1, {}, True, failing=('data_ram',))
+        self.assertIn('could not ask init for the tmpfs', kmsg)
 
 
 # The stand-in for the kernel behind the made-up /proc/q20_gpu: the script's "echo rate <MHz> >" is a pipe
@@ -2734,15 +2747,13 @@ class SuccessMarker(unittest.TestCase):
         policy = dict((name, self.text('sepolicy', 'vendor', name))
                       for name in ('q20_boot.te', 'file.te', 'file_contexts', 'init.te', 'property_contexts'))
         self.assertIn('\nq20_boot_domain(q20_marker)\n', policy['q20_boot.te'])
-        # The domains that stay permissive in userdebug builds, each by a line of its own; the others enforce.
+        # No helper domain is permissive, in the macro or by a line of its own.
         self.assertNotIn('permissive $1', policy['q20_boot.te'])
-        self.assertEqual(re.findall(r'^userdebug_or_eng\(`permissive (\w+);\'\)$', policy['q20_boot.te'], re.M),
-                         ['q20_data', 'q20_wdt_guard', 'q20_marker'])
+        self.assertEqual(re.findall(r'^[^#\n]*\bpermissive\b.*$', policy['q20_boot.te'], re.M), [])
         self.assertNotIn('\nuserdebug_or_eng(`permissive', self.text('sepolicy', 'vendor', 'q20_keys.te'))
         rules = [line for line in policy['q20_boot.te'].splitlines() if 'q20_marker' in line and not line.startswith('#')]
         self.assertEqual(rules, [
             'q20_boot_domain(q20_marker)',
-            "userdebug_or_eng(`permissive q20_marker;')",
             'allow q20_marker vendor_data_file:dir search;',
             'allow q20_marker q20_marker_data_file:dir search;',
             'allow q20_marker q20_marker_data_file:file r_file_perms;',
@@ -3159,7 +3170,26 @@ class DeviceTree(unittest.TestCase):
             helper + 'data-fstab',
             'mount_all /vendor/etc/${vendor.q20.data_fstab:-fstab.classic.plain} --late',
             helper + 'data-check',
+            # the fallback's tmpfs: on /data when data-check named it, else on the idle folder and off again
+            'mount tmpfs tmpfs ${vendor.q20.data_ram:-/dev/q20-data-idle} nosuid nodev noatime '
+            'mode=0771,uid=1000,gid=1000,size=640m',
+            'umount /dev/q20-data-idle',
             seed])
+        rc_text = self.text('rootdir', 'etc', 'init.classic.rc')
+        # the same options as the tmpfs of data=ram, and the idle folder made before late-fs
+        self.assertIn('\n    mount tmpfs tmpfs /data nosuid nodev noatime mode=0771,uid=1000,gid=1000,size=640m\n', rc_text)
+        self.assertIn('\non init\n    mkdir /dev/q20-data-idle 0000 root root\n', rc_text)
+        # the helper mounts nothing itself, and the only place it names is /data
+        boot_sh = self.text('rootdir', 'bin', 'q20-boot.sh')
+        self.assertNotRegex(boot_sh, r'(?m)^\s*(mount|umount|restorecon)\s')
+        self.assertEqual(re.findall(r'setprop vendor\.q20\.data_ram (\S+)', boot_sh), ['/data'])
+        policy = {name: self.text('sepolicy', 'vendor', name) for name in ('q20_boot.te', 'property.te', 'property_contexts')}
+        self.assertRegex(policy['property_contexts'], r'\nvendor\.q20\.data_ram\s+u:object_r:q20_data_mount_prop:s0 exact string\n')
+        self.assertIn('\nvendor_internal_prop(q20_data_mount_prop)\n', policy['property.te'])
+        self.assertEqual(re.findall(r'(?m)^\w+\((\w+), q20_data_mount_prop\)', '\n'.join(policy.values())), ['q20_data'])
+        data_rules = policy['q20_boot.te'].split('q20_boot_domain(q20_data)')[1].split('# --- q20_firmware')[0]
+        for word in ('sys_admin', 'mounton', 'relabel', 'filesystem', 'selinuxfs', 'permissive'):
+            self.assertNotIn(word, re.sub(r'(?m)^#.*$', '', data_rules), word)
         self.assertEqual(blocks['on late-fs && property:vendor.q20.data=sd && property:vendor.q20.mkfs=nodiscard'],
                          [helper + 'data-prep'])
         order = list(blocks)
@@ -3732,6 +3762,249 @@ class VendorProperties(unittest.TestCase):
         self.assertIn('\nro.kernel.ebpf.supported=false\n', system)
         self.assertIn('\naudio.offload.disable=1\n', system)
         self.assertFalse([name for _, name in properties if name in ('ro.kernel.ebpf.supported', 'audio.offload.disable')])
+
+
+# ---------------------------------------------------------------- android/build/make-keys.py
+
+MAKE_KEYS = os.path.join(ANDROID, 'build', 'make-keys.py')
+PASSPHRASE = 'correct horse, battery staple'
+# The stand-in for macOS's hdiutil. Its state is in the folder FAKE_HDIUTIL names: what it was called with, what
+# it was given on standard input, whether the image is attached. The volume it "mounts" is a folder there, never
+# anything in /Volumes. Whatever of the passphrase reaches its arguments or its environment is recorded as a leak.
+FAKE_HDIUTIL = r"""
+import json, os, plistlib, sys
+state = os.environ['FAKE_HDIUTIL']
+words = sys.argv[1:]
+with open(os.path.join(state, 'calls'), 'a') as log:
+    log.write(json.dumps(words) + '\n')
+secret = sys.stdin.buffer.read() if '-stdinpass' in words else None
+probe = os.environ['FAKE_HDIUTIL_PROBE']
+if probe in ' '.join(words) or any(probe in value for name, value in os.environ.items() if name != 'FAKE_HDIUTIL_PROBE'):
+    open(os.path.join(state, 'leak'), 'w').close()
+volume, mark = os.path.join(state, 'volume'), os.path.join(state, 'attached')
+def entities():
+    return {'system-entities': [{'dev-entry': '/dev/disk9'}, {'dev-entry': '/dev/disk9s1', 'mount-point': volume}]}
+if words[:2] == ['info', '-plist']:
+    images = [dict(entities(), **{'image-path': open(mark).read()})] if os.path.exists(mark) else []
+    sys.stdout.buffer.write(plistlib.dumps({'images': images}))
+elif words[0] == 'create':
+    image = words[-1]
+    if os.path.exists(image):
+        sys.exit('hdiutil: create failed - File exists')
+    with open(image, 'wb') as target:
+        target.write(b'image')
+    with open(os.path.join(state, 'secret'), 'wb') as target:
+        target.write(secret)
+    os.makedirs(volume)
+elif words[0] == 'attach':
+    with open(os.path.join(state, 'secret'), 'rb') as known:
+        if known.read() != secret:
+            sys.exit('hdiutil: attach failed - Authentication error')
+    with open(mark, 'w') as target:
+        target.write(words[-1])
+    sys.stdout.buffer.write(plistlib.dumps(entities()))
+elif words[0] == 'detach' and words[1] == volume and os.path.exists(mark):
+    os.remove(mark)
+else:
+    sys.exit('hdiutil: not expected: %r' % (words,))
+"""
+# The stand-in for openssl: files of the right kind with contents of their own, and a record of what it made.
+FAKE_OPENSSL = r"""
+import base64, json, os, sys
+words = sys.argv[1:]
+state = os.environ['FAKE_HDIUTIL']
+if words == ['version']:
+    print('StandInSSL 1.0')
+    sys.exit(0)
+with open(os.path.join(state, 'openssl'), 'a') as log:
+    log.write(json.dumps(words) + '\n')
+out = words[words.index('-out') + 1]
+if os.environ.get('FAKE_OPENSSL_FAILS') == words[0]:
+    sys.exit('stand-in: %s fails' % words[0])
+body = os.urandom(600)
+with open(out, 'wb') as target:
+    if words[0] == 'req':
+        target.write(b'-----BEGIN CERTIFICATE-----\n' + base64.encodebytes(b'\x30\x82' + body) + b'-----END CERTIFICATE-----\n')
+    else:
+        target.write(b'\x30\x82' + body)
+"""
+
+
+class MakeKeys(unittest.TestCase):
+    """android/build/make-keys.py with stand-ins for hdiutil and openssl, in a home folder made here; and once with
+    the real openssl, into a folder made here. No disk image is made and nothing outside the work folder is touched."""
+
+    def home(self, name):
+        root = scratch('keys-%s-%d' % (name, len(os.listdir(W['work']))))
+        for folder in ('home', 'bin', 'state'):
+            os.makedirs(os.path.join(root, folder))
+        for program, text in (('hdiutil', FAKE_HDIUTIL), ('openssl', FAKE_OPENSSL)):
+            path = write(os.path.join(root, 'bin', program), '#!%s -B\n%s' % (sys.executable, text))
+            os.chmod(path, 0o755)
+        return root
+
+    def run_it(self, root, words=(), said=PASSPHRASE + '\n', **more):
+        env = dict(os.environ, HOME=os.path.join(root, 'home'), PATH=os.path.join(root, 'bin') + os.pathsep + os.environ['PATH'],
+                   FAKE_HDIUTIL=os.path.join(root, 'state'), FAKE_HDIUTIL_PROBE=PASSPHRASE[:12], **more)
+        done = subprocess.run([sys.executable, '-B', MAKE_KEYS] + list(words), input=said.encode(), env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        text = done.stdout.decode()
+        self.assertNotIn(PASSPHRASE[:12], text, 'the passphrase is never said')
+        self.assertFalse(os.path.exists(os.path.join(root, 'state', 'leak')), 'the passphrase in an argument or the environment')
+        return done.returncode, text
+
+    def calls(self, root, name='calls'):
+        path = os.path.join(root, 'state', name)
+        if not os.path.exists(path):
+            return []
+        with open(path) as log:
+            return [json.loads(line) for line in log]
+
+    def keys(self, root):
+        folder = os.path.join(root, 'state', 'volume', 'keys')
+        found = {}
+        for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+            with open(os.path.join(folder, name), 'rb') as source:
+                found[name] = source.read()
+        return found
+
+    def test_a_new_image_with_six_pairs(self):
+        root = self.home('new')
+        image = os.path.join(root, 'home', '.bb2droid-private', 'bb2droid-keys.dmg')
+        status, text = self.run_it(root)
+        self.assertEqual(status, 0, text)
+        self.assertEqual(os.stat(os.path.dirname(image)).st_mode & 0o777, 0o700)
+        self.assertEqual(os.stat(image).st_mode & 0o777, 0o600)
+        self.assertEqual(self.calls(root), [
+            ['create', '-size', '64m', '-fs', 'APFS', '-encryption', 'AES-256', '-volname', 'bb2droid-keys', '-stdinpass', image],
+            ['attach', '-stdinpass', '-plist', image],
+            ['detach', os.path.join(root, 'state', 'volume')]])
+        with open(os.path.join(root, 'state', 'secret'), 'rb') as given:
+            self.assertEqual(given.read(), PASSPHRASE.encode() + b'\0', 'on standard input, ended by a zero byte')
+        names = ('releasekey', 'platform', 'shared', 'media', 'networkstack', 'testkey')
+        keys = self.keys(root)
+        self.assertEqual(sorted(keys), sorted(name + end for name in names for end in ('.pk8', '.x509.pem')),
+                         'the pairs and no working file')
+        self.assertEqual(os.stat(os.path.join(root, 'state', 'volume', 'keys')).st_mode & 0o777, 0o700)
+        self.assertEqual(os.stat(os.path.join(root, 'state', 'volume', 'keys', 'platform.pk8')).st_mode & 0o777, 0o600)
+        # what the build's check says is passed on, the platform certificate's SHA-256 among it
+        sha = flavour.certificate_sha256(os.path.join(root, 'state', 'volume', 'keys', 'platform.x509.pem'))
+        self.assertIn('platform_cert_sha256=%s\n' % sha, text)
+        self.assertIn('aosp_test=0\n', text)
+        self.assertIn('The volume is detached again.', text)
+        self.assertTrue(text.rstrip().endswith('Keep two copies of the image on separate offline media.'))
+        # the calls of openssl: per pair a key of RSA 2048 with 65537, a self-signed certificate, the key as PKCS#8 DER
+        made = self.calls(root, 'openssl')
+        self.assertEqual([words[0] for words in made], ['genpkey', 'req', 'pkcs8'] * 6)
+        self.assertEqual(made[0][:7], ['genpkey', '-algorithm', 'RSA', '-pkeyopt', 'rsa_keygen_bits:2048', '-pkeyopt',
+                                       'rsa_keygen_pubexp:65537'])
+        self.assertEqual([word for word in made[1] if not word.startswith('/') or word.startswith('/CN')],
+                         ['req', '-new', '-x509', '-sha256', '-config', '-key', '-out', '-days', '10000', '-subj',
+                          '/CN=bb2droid/O=bb2droid'])
+        self.assertEqual([word for word in made[2] if not word.startswith('/')],
+                         ['pkcs8', '-topk8', '-nocrypt', '-inform', 'PEM', '-outform', 'DER', '-in', '-out'])
+        # every working copy of a private key was on the volume
+        volume = os.path.join(root, 'state', 'volume') + os.sep
+        self.assertTrue(all(word.startswith(volume) for words in made for word in words if word.startswith('/') and not word.startswith('/CN')))
+
+        # A second run: the image is not made again, no key is replaced, and --leave-attached leaves the volume.
+        status, text = self.run_it(root, ['--leave-attached'])
+        self.assertEqual(status, 0, text)
+        self.assertEqual([words[0] for words in self.calls(root)[3:]], ['info', 'attach'])
+        self.assertEqual(self.keys(root), keys)
+        self.assertIn('no key was missing; nothing was made', text)
+        self.assertIn('The volume stays attached at %s.' % volume.rstrip(os.sep), text)
+        # A third run finds it attached: no passphrase is read, missing pairs are made, and it stays as it was found.
+        for name in ('media.pk8', 'media.x509.pem'):
+            os.remove(os.path.join(volume, 'keys', name))
+        status, text = self.run_it(root, said='')
+        self.assertEqual(status, 0, text)
+        self.assertEqual([words[0] for words in self.calls(root)[5:]], ['info'])
+        self.assertIn('made media.x509.pem and media.pk8', text)
+        self.assertIn('kept as they are: releasekey, platform, shared, networkstack, testkey', text)
+        after = self.keys(root)
+        self.assertEqual(dict((name, data) for name, data in after.items() if not name.startswith('media.')),
+                         dict((name, data) for name, data in keys.items() if not name.startswith('media.')))
+        self.assertNotEqual(after['media.pk8'], keys['media.pk8'])
+        self.assertIn('The volume stays attached', text)
+
+    def test_what_is_refused(self):
+        root = self.home('refused')
+        image = os.path.join(root, 'home', '.bb2droid-private', 'bb2droid-keys.dmg')
+        for words, said, why in (([], '\n', 'no passphrase was given'), ([], 'short\n', 'at least 8 characters'),
+                                 (['--image', os.path.join(root, 'home', 'keys.img')], PASSPHRASE + '\n', 'must be named *.dmg')):
+            status, text = self.run_it(root, words, said)
+            self.assertEqual(status, 1, text)
+            self.assertIn('REFUSED: ', text)
+            self.assertIn(why, text)
+        self.assertEqual(self.calls(root), [], 'hdiutil was not asked for anything')
+        self.assertFalse(os.path.exists(os.path.dirname(image)))
+        self.assertEqual(self.run_it(root, ['--keys-folder', root, '--leave-attached'])[0], 2)
+        self.assertEqual(self.run_it(root, ['--passphrase', PASSPHRASE])[0], 2, 'no option takes the passphrase')
+        # an image that is there is never made again, and the wrong passphrase changes nothing
+        self.assertEqual(self.run_it(root)[0], 0)
+        keys, calls = self.keys(root), len(self.calls(root))
+        status, text = self.run_it(root, said='another passphrase\n')
+        self.assertEqual(status, 1, text)
+        self.assertIn('REFUSED: hdiutil could not attach the image (is the passphrase right?)', text)
+        self.assertNotIn('another passphrase', text)
+        self.assertEqual([words[0] for words in self.calls(root)[calls:]], ['info', 'attach'])
+        self.assertEqual(self.keys(root), keys)
+        # one file of a pair: nothing is made and nothing replaced; the volume is detached again
+        folder = os.path.join(root, 'state', 'volume', 'keys')
+        os.remove(os.path.join(folder, 'shared.pk8'))
+        os.remove(os.path.join(folder, 'testkey.pk8'))
+        os.remove(os.path.join(folder, 'testkey.x509.pem'))
+        status, text = self.run_it(root)
+        self.assertEqual(status, 1, text)
+        self.assertIn('holds one file of the pair shared and not the other', text)
+        self.assertNotIn('testkey.pk8', self.keys(root))
+        self.assertEqual(self.calls(root)[-1][0], 'detach')
+        # openssl fails in the middle of a pair: no file of that pair stays, no working copy of the key either
+        os.remove(os.path.join(folder, 'shared.x509.pem'))
+        status, text = self.run_it(root, FAKE_OPENSSL_FAILS='pkcs8')
+        self.assertEqual(status, 1, text)
+        self.assertIn('REFUSED: openssl could not write the key shared as PKCS#8: stand-in: pkcs8 fails', text)
+        self.assertEqual(sorted(self.keys(root)), sorted(name for name in keys if not name.startswith(('shared.', 'testkey.'))))
+        self.assertEqual(self.calls(root)[-1][0], 'detach')
+
+    def test_the_real_openssl_writes_what_the_build_reads(self):
+        program = shutil.which('openssl')
+        if not program:
+            self.skipTest('no openssl here')
+        root = scratch('keys-real-%d' % len(os.listdir(W['work'])))
+        folder = os.path.join(root, 'keys')
+        os.makedirs(folder)
+        done = subprocess.run([sys.executable, '-B', MAKE_KEYS, '--keys-folder', folder], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        text = done.stdout.decode()
+        self.assertEqual(done.returncode, 0, text)
+        self.assertEqual(len(os.listdir(folder)), 12, os.listdir(folder))
+        found = flavour.check_keys(flavour.load(), 'standard', 'keys', root)
+        self.assertEqual((found['kind'], found['aosp_test'], len(set(found['certificates'].values()))), ('folder', False, 6))
+        self.assertIn('platform_cert_sha256=%s\n' % found['platform_cert_sha256'], text)
+        for name in found['certificates']:
+            with open(os.path.join(folder, name + '.x509.pem'), 'rb') as source:
+                pem = source.read()
+            self.assertEqual(len(re.findall(rb'-----BEGIN CERTIFICATE-----', pem)), 1, name)
+            self.assertNotIn(b'PRIVATE KEY', pem, name)
+            der = base64.b64decode(b''.join(pem.split(b'-----')[2].split()))
+            # sha256WithRSAEncryption, an RSA key, and the subject's two names
+            for part in (bytes.fromhex('06092a864886f70d01010b'), bytes.fromhex('06092a864886f70d010101'), b'bb2droid'):
+                self.assertIn(part, der, name)
+            self.assertEqual(der.count(b'bb2droid'), 4, 'issuer and subject: CN and O')
+            with open(os.path.join(folder, name + '.pk8'), 'rb') as source:
+                key = source.read()
+            # PKCS#8, not encrypted: SEQUENCE { version 0, AlgorithmIdentifier { rsaEncryption, NULL }, OCTET STRING }
+            self.assertEqual((key[:2], key[4:7]), (b'\x30\x82', b'\x02\x01\x00'), name)
+            self.assertEqual(key[7:24], bytes.fromhex('300d06092a864886f70d0101010500') + b'\x04\x82', name)
+            self.assertEqual(int.from_bytes(key[2:4], 'big'), len(key) - 4, name)
+            self.assertTrue(1190 <= len(key) <= 1225, 'an RSA key of 2048 bits (%d bytes)' % len(key))
+            self.assertIn(bytes.fromhex('0203010001'), key, 'the exponent 65537')
+            self.assertEqual(os.stat(os.path.join(folder, name + '.pk8')).st_mode & 0o077, 0, name)
+            # the certificate holds the public half of this key: its modulus is in both
+            start = key.index(bytes.fromhex('02820101 00'.replace(' ', ''))) + 5
+            self.assertIn(key[start:start + 256], der, name)
 
 
 if __name__ == '__main__':

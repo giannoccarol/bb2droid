@@ -485,8 +485,12 @@ data-check)
 	#   encrypted-no-footer  fs_mgr took a file system that does not mount for an encrypted one
 	#                      (ro.crypto.state=encrypted) but p4 has no crypto footer. Nothing is
 	#                      mounted here; vold will report the damage
-	#   ram-fallback, ram-fallback-trigger  the same tmpfs as data=ram was mounted (the data of
-	#                      that boot is lost at reboot)
+	#   ram-fallback, ram-fallback-trigger  init was asked for the same tmpfs as data=ram (the
+	#                      data of that boot is lost at reboot)
+	# The tmpfs is not mounted here. This step names the place in vendor.q20.data_ram, and the
+	# command after it in the same init action mounts on the place that property names: init may
+	# mount on /data, a helper may not (SELinux), and only init's next command comes before
+	# post-fs-data fills /data.
 	dev=$Q20_DATA_DEV
 	say() { echo "q20-data-check: $*" > /dev/kmsg; }
 	# A value that is already there is not written again: every write wakes the init action that
@@ -519,11 +523,11 @@ data-check)
 		exit 1
 	fi
 	say "/data is not the card ($dev) read-write: '${line:-not mounted}'. falling back to tmpfs; this boot's data is lost at reboot"
-	mount -t tmpfs -o nosuid,nodev,noatime,mode=0771,uid=1000,gid=1000,size=640m tmpfs /data || {
-		say "tmpfs mount failed"
+	setprop vendor.q20.data_ram /data
+	[ "$(getprop vendor.q20.data_ram)" = /data ] || {
+		say "could not ask init for the tmpfs (vendor.q20.data_ram)"
 		exit 1
 	}
-	restorecon /data 2>/dev/null
 	if [ -n "$(getprop ro.crypto.state)" ]; then
 		# init has already raised nonencrypted (for example the device is absent, so mount_all
 		# skipped it and ended in success).
@@ -535,7 +539,7 @@ data-check)
 		setprop ro.crypto.state unsupported
 		state ram-fallback-trigger
 	fi
-	say "fallback done: data_state=$(getprop vendor.q20.data_state) ro.crypto.state=$(getprop ro.crypto.state)"
+	say "fallback asked of init (vendor.q20.data_ram=/data): data_state=$(getprop vendor.q20.data_state) ro.crypto.state=$(getprop ro.crypto.state)"
 	;;
 gsf-id)
 	# The GSF ID to enter on the registration page for uncertified devices

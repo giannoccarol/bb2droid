@@ -17,6 +17,11 @@ vendor_internal_prop(q20_keys_ctl_prop)
 # read by init.classic.rc's triggers, by the helpers and by a shell.
 vendor_restricted_prop(q20_state_prop)
 
+# vendor.q20.data_ram: the place init mounts a tmpfs on when the card's data partition did not mount (/data,
+# set by q20-boot.sh data-check; q20_boot.te). Only q20_data sets it, and only init, which may read every
+# property, uses it.
+vendor_internal_prop(q20_data_mount_prop)
+
 # The setters and readers that are not in a domain's own file.
 set_prop(system_app, q20_keys_prop)
 get_prop(vendor_init, q20_keys_prop)

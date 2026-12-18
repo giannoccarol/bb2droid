@@ -34,7 +34,7 @@ and every other key of the file, is the same, so the hardware a `dev` image driv
 | `androidboot.selinux=permissive` | removed | SELinux enforces from the first process. The processes of this project that are still declared permissive in the policy (`docs/security.md`, "SELinux") stay permissive |
 | `androidboot.q20.logkmsg=1` | removed | No copy of logcat lines in the kernel log and the RAM console. A boot that fails leaves the kernel's own lines only |
 | `ignore_loglevel` | removed | The kernel's console level decides which kernel messages reach the consoles, the RAM console among them: fewer lines for a failed boot |
-| `q20init.usb=off` | added | Read only by the `/init` built into a test-configuration kernel, which runs when no Android ramdisk came with the kernel or the ramdisk could not be unpacked: it then opens no shell on the USB port |
+| `q20init.usb=off` | added | Read only by the `/init` built into a test-configuration kernel, which runs when no Android ramdisk came with the kernel or the ramdisk could not be unpacked: it then opens no shell on the USB port. A kernel built with `hardened.config` has no such `/init` and ignores the word; it stays for a test kernel built without the fragment |
 
 `q20_wdt_max=0` is unchanged: a hung Android whose kernel still runs is not reset, as with the
 other two files.
@@ -43,7 +43,7 @@ It is meant for a release made of a kernel built from `q20_android_test_defconfi
 fragment `kernel/msm8960/hardened.config`, a `dev` image and the plain ramdisk
 (`tools/release/assemble.py --flavour dev --ramdisk-mode plain --boot-config
 devices/classic/boot/hardened.json`). With a kernel built without the fragment it boots the same
-way, with `/dev/mem` and the input event log still there.
+way, with `/dev/mem`, the input event log and the built-in test initramfs still there.
 
 To try enforcing SELinux while keeping a way in over the cable, copy the file and add the one
 word `androidboot.q20.usb=acm` to the command line. That copy differs from `development.json`
@@ -111,7 +111,8 @@ What `default.json` does not do:
   without authorisation.
 - It has no effect when no Android ramdisk is in the bundle and the kernel is the test
   configuration (`q20_android_test_defconfig`): the `/init` built into that kernel opens a
-  shell on the USB serial port by itself unless the command line has `q20init.usb=off`.
+  shell on the USB serial port by itself unless the command line has `q20init.usb=off`. A
+  test kernel built with `kernel/msm8960/hardened.config` has no `/init` built in.
 
 The image decides part of what a switch may do. A `standard` image
 (`devices/classic/android/flavours.json`) ignores `androidboot.q20.usb=acm` and

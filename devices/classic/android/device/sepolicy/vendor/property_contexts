@@ -17,6 +17,9 @@ q20.keys.stop               u:object_r:q20_keys_ctl_prop:s0 exact string
 # keep vendor_default_prop.
 vendor.q20.data_state       u:object_r:q20_state_prop:s0 exact string
 vendor.q20.data_fstab       u:object_r:q20_state_prop:s0 exact string
+# Where init mounts the tmpfs that stands in for a card that did not mount (init.classic.rc, late-fs). A type
+# of its own: its value is a place init mounts on, so only q20_data may set it.
+vendor.q20.data_ram         u:object_r:q20_data_mount_prop:s0 exact string
 vendor.q20.firmware.        u:object_r:q20_state_prop:s0
 vendor.q20.boot_ok          u:object_r:q20_state_prop:s0 exact string
 

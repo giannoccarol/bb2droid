@@ -299,9 +299,17 @@ on late-fs && property:vendor.q20.data=sd && property:vendor.q20.mkfs=nodiscard
 # Fallback to RAM. When mount_all cannot mount /data (card read-only, p4 damaged, format failed, no
 # device), init would otherwise try to reboot into recovery and hang because there is no misc
 # partition (builtins.cpp reboot_into_recovery), or, with no device, go on booting without /data (on
-# the empty read-only directory of system). data-check verifies /data and, if it is missing, mounts
-# the same tmpfs as data=ram. The data of that boot is lost at reboot. vendor.q20.data_state tells
-# which case applies:
+# the empty read-only directory of system). data-check verifies /data and, if it is missing, asks
+# for the same tmpfs as data=ram: it sets vendor.q20.data_ram to /data, and the mount command after
+# it mounts on the place that property names. init does the mount and not the helper, because the
+# policy lets init mount on /data and forbids it to a helper; and the command is in this action,
+# because an action started by the property would run after post-fs-data had filled /data. When the
+# card is there the property is not set and the tmpfs goes to /dev/q20-data-idle, an empty folder
+# made for this ("on init" below), and is taken away again by the umount: nothing stays mounted,
+# and no command fails on a good boot. On a fallback the umount finds nothing there and fails with
+# one line in the log. init's own post-fs-data action gives the new /data its label (restorecon
+# /data in init.rc). The data of that boot is lost at reboot. Not run on a phone in this form.
+# vendor.q20.data_state tells which case applies:
 #   sd = card p4; ram-fallback = fell back to tmpfs (init had already raised nonencrypted);
 #   ram-fallback-trigger = fell back to tmpfs and init had not raised nonencrypted (mount_all
 #   failed), so the action below raises it instead;
@@ -322,7 +330,14 @@ on late-fs && property:vendor.q20.data=sd
     exec u:r:q20_data:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh data-fstab
     mount_all /vendor/etc/${vendor.q20.data_fstab:-fstab.classic.plain} --late
     exec u:r:q20_data:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh data-check
+    mount tmpfs tmpfs ${vendor.q20.data_ram:-/dev/q20-data-idle} nosuid nodev noatime mode=0771,uid=1000,gid=1000,size=640m
+    umount /dev/q20-data-idle
     exec u:r:q20_entropy:s0 root root -- /vendor/bin/q20-entropy load
+
+# Where the tmpfs of the action above goes on a boot that needs no fallback. Made here, by init's
+# helper for vendor files, in /dev (type device: one of the few places init may mount on).
+on init
+    mkdir /dev/q20-data-idle 0000 root root
 
 # The condition of zygote-start (ro.crypto.state=unsupported) has been set by data-check inside
 # late-fs. class_start main and late_start are in "on nonencrypted" of init.rc. This value is not
@@ -334,6 +349,8 @@ on property:vendor.q20.data_state=ram-fallback-trigger
 # (cryptfs.cpp prep_data_fs): data-check runs again and sets vendor.q20.data_state=sd-encrypted
 # before the post-fs-data actions below run on the decrypted /data. The seed is on that /data, so
 # it is loaded here on such a phone (in late-fs the tool found encrypted-pending and did nothing).
+# No mount command follows data-check here: at this point ro.crypto.state is encrypted, and with
+# that value data-check never asks for the fallback.
 on property:vold.decrypt=trigger_post_fs_data && property:vendor.q20.data_state=encrypted-pending
     exec u:r:q20_data:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh data-check
     exec u:r:q20_entropy:s0 root root -- /vendor/bin/q20-entropy load

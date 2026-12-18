@@ -22,8 +22,17 @@
 #                                no line in the audit log. Parts of them that boot did not reach (a first boot's
 #                                new Wi-Fi address, an image with its own firmware copies, the setup wizard
 #                                being switched off) have rules written from the script only
-#   q20_data                     permissive: the fallback of /data to RAM needs rights no policy may give it
-#   q20_wdt_guard, q20_marker    permissive: neither has run on a phone that enforced
+#   q20_data                     not permissive: it ran on the same phone without a line in the log. Its
+#                                fallback of /data to RAM is now mounted by init (below); that form of it has
+#                                not run on a phone
+#   q20_wdt_guard                not permissive: on that phone it read the kernel command line and stopped (no
+#                                deadline, q20_wdt_max=0) without a line in the log. Its wait and its reboot
+#                                request, which need a deadline above 600 seconds, have rules written from the
+#                                script only
+#   q20_marker                   not permissive: it wrote the success marker on a phone whose whole policy was
+#                                permissive (2026-12-18) without a line in the log. It has not run on a phone
+#                                that enforced
+# No domain of this file is permissive any more.
 
 # q20_boot_domain(domain): what all of them need
 define(`q20_boot_domain', `
@@ -41,7 +50,6 @@ get_prop($1, vendor_default_prop)
 
 # --- q20_data: data-prep (before mount_all) and data-check (after it) ---------------------------------------
 q20_boot_domain(q20_data)
-userdebug_or_eng(`permissive q20_data;')
 # data-prep: look at the first 4096 bytes of /dev/block/mmcblk0p4; when they are zero, mke2fs and e2fsdroid,
 # which run in AOSP's e2fs domain (it may already write userdata_block_device).
 allow q20_data block_device:dir search;
@@ -59,19 +67,13 @@ domain_auto_trans(q20_data, e2fs_exec, e2fs)
 allow q20_data proc_mounts:file r_file_perms;
 set_prop(q20_data, q20_state_prop)
 get_prop(q20_data, vold_status_prop)
-# data-check, only when the card did not mount: a tmpfs on /data, restorecon /data, ro.crypto.state so that
-# init goes on. A security weakening that stays as long as this fallback exists: a vendor domain that may
-# mount over /data and set a property of vold.
-# The mount itself (tmpfs:filesystem mount) is NOT allowed: AOSP forbids it to all but a few domains
-# (neverallow in private/domain.te). The fallback therefore works only while this domain is permissive; before
-# that line goes, the mount has to move into init.classic.rc.
-allow q20_data self:capability sys_admin;
-allow q20_data system_data_root_file:dir { mounton getattr relabelto };
-allow q20_data tmpfs:dir { getattr relabelfrom };
-allow q20_data file_contexts_file:file r_file_perms;
-allow q20_data selinuxfs:dir r_dir_perms;
-allow q20_data selinuxfs:file rw_file_perms;
-allow q20_data kernel:security check_context;
+# data-check, only when the card did not mount: it asks init for a tmpfs on /data by naming the place in
+# vendor.q20.data_ram (q20_data_mount_prop, which no other domain may set) and sets ro.crypto.state so that
+# init goes on. init mounts (init.classic.rc, the command after data-check): AOSP lets init mount a tmpfs on
+# /data and forbids a mount to all but a few domains (neverallow in private/domain.te), so this domain has no
+# sys_admin, no mount and no relabel right. A security weakening that stays as long as this fallback exists:
+# init mounts a tmpfs on the place a vendor domain names, and that domain sets a property of vold.
+set_prop(q20_data, q20_data_mount_prop)
 set_prop(q20_data, vold_status_prop)
 
 # --- q20_firmware: firmware-import (post-fs) and wifi-mac (post-fs-data, group wifi) ------------------------
@@ -123,7 +125,6 @@ allow system_server q20_settings:fifo_file { getattr read write };
 
 # --- q20_wdt_guard: reboot through init before the kernel stops petting the AP watchdog ---------------------
 q20_boot_domain(q20_wdt_guard)
-userdebug_or_eng(`permissive q20_wdt_guard;')
 allow q20_wdt_guard proc_cmdline:file r_file_perms;
 allow q20_wdt_guard proc_uptime:file r_file_perms;
 # setprop sys.powerctl reboot
@@ -133,7 +134,6 @@ set_prop(q20_wdt_guard, powerctl_prop)
 # The domain that reads the marker key. It can read that key, write files on the card's first partition while
 # init has it mounted, and report its result; it opens no block device and mounts nothing (init does).
 q20_boot_domain(q20_marker)
-userdebug_or_eng(`permissive q20_marker;')
 # the marker key: /data/vendor/q20-marker/marker.key (0600 root in a 0700 root folder). Read only.
 allow q20_marker vendor_data_file:dir search;
 allow q20_marker q20_marker_data_file:dir search;

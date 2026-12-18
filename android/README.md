@@ -144,7 +144,31 @@ checks; the private keys are read by the build's signing steps only. `ro.build.t
 reads `dev-keys`.
 
 Make the keys once, for a private build as for a release, and keep them off the repository and every
-Docker volume. One way on macOS, with the keys in an encrypted disk image:
+Docker volume. The short way on macOS, with the keys in an encrypted disk image (*tried with stand-ins for
+`hdiutil` in the host tests, and its key making with LibreSSL 3.3, OpenSSL 3.6 and OpenSSL 4.1; it has not
+made a real disk image yet*):
+
+```sh
+android/build/make-keys.py          # asks for a passphrase, twice, without showing it
+```
+
+It makes `~/.bb2droid-private` (mode 700) and in it the encrypted APFS image `bb2droid-keys.dmg` (64 MiB,
+AES-256, volume `bb2droid-keys`), attaches it, makes the folder `keys` with the six pairs, runs
+`flavour.py check-keys` on them, prints the platform certificate's SHA-256 and detaches the volume again;
+`--leave-attached` leaves it attached, and `--image <file>.dmg` names another place. Run again, with an image
+that is there, it attaches the image (asking for the passphrase unless it is attached already, in which case
+it stays attached), makes only the pairs that are missing and checks all of them: it never writes the image
+anew and never replaces a key. The passphrase is read from the terminal without echo, or as one line of
+standard input, and handed to `hdiutil` on its standard input; it is no argument and is never printed. The
+keys are made with the computer's `openssl` (`--openssl <program>` names another) as `make_key` of AOSP makes
+them with an empty password: RSA 2048 with the exponent 65537, a self-signed SHA-256 certificate valid 10000
+days with the subject `/CN=bb2droid/O=bb2droid` (`--subject`), the private key as PKCS#8 DER without
+encryption, which is why the volume is encrypted. The working copies of the private keys are written on the
+volume only. The image part needs macOS; `--keys-folder <folder>` makes the same pairs in a folder that
+exists on any system, and what protects that folder is then yours to arrange. The installer's window has a
+button for the same script, **Signing keys ...** ([`docs/install.md`](../docs/install.md), "From a window").
+
+The same by hand, with AOSP's own tool:
 
 ```sh
 mkdir -p ~/.bb2droid-private && chmod 700 ~/.bb2droid-private
