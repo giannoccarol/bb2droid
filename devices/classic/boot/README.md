@@ -325,7 +325,7 @@ says what the kernel reads and writes.
 |---|---|
 | `q20_kbl=auto` | Keyboard backlight: on with a key press, a touch on the screen or screen-on, off a few seconds later. Accepted: `off`, `auto`, `hal`. `q20_kbl_touch=off` leaves the touches out |
 | `q20_vib=on` | Vibrator |
-| `q20_led=probe` | Notification LED; not in these files yet. `probe` logs the PM8922's LED registers and writes nothing; `on` drives the LED through LPG banks 5, 4 and 3 and the gates in PMIC 0x12D (upstream's driver, patch 0186), not yet confirmed on a phone. Accepted: `off`, `probe`, `on`. See [docs/hardware/notification-led.md](../../../docs/hardware/notification-led.md) |
+| `q20_led=on` | Notification LED, driven by Android's lights HAL (`lights.msm8960`) for notifications (fork: in these files since 0.3.1; upstream's are without it). `probe` logs the PM8922's LED registers and writes nothing; `on` drives the LED through LPG banks 5, 4 and 3 and the gates in PMIC 0x12D (upstream's driver, patch 0186), not yet confirmed on a phone. Accepted: `off`, `probe`, `on`. See [docs/hardware/notification-led.md](../../../docs/hardware/notification-led.md) |
 | `q20_sensors=on` | Accelerometer, gyroscope, magnetometer, light and proximity sensors, holster switch. Accepted: `off`, `probe`, `on` |
 | `q20_batt=on,rt` | Battery gauge and charger status (read-only), with a shutdown request when the cell stays below its low-voltage limit; `rt` adds the charger's live status |
 | `q20_thermal=on` | Shutdown and emergency restart on over-temperature of the SoC or the battery |

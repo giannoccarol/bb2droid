@@ -11,6 +11,13 @@ are in UTC.
 
 ## [Unreleased]
 
+### Changed
+
+- Fork: the notification LED is Android's. The four boot configurations carry `q20_led=on`, which turns on upstream's
+  driver (patch 0186): it clears the blinking BB10 leaves at the handoff and gives Android the red, green and blue LEDs
+  that the lights HAL (`lights.msm8960`) and the permissions of `init.classic.rc` already expected. Before, the LED
+  went on blinking as BB10 had left it for as long as Android ran (seen on the phone on 2026-12-18 with 0.3.0).
+
 ## [0.3.0-testkeys] - 2026-12-18
 
 Upstream's GPU work and boot chooser changes, upstream's settings for a GPU limited by fill rate where Android 11 reads
