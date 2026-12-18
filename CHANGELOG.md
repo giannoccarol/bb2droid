@@ -11,6 +11,13 @@ are in UTC.
 
 ## [Unreleased]
 
+### Fixed
+
+- Fork: the launcher's settings showed "Version 11" in the image. Mora 10 Launcher is now pinned at 7d973e9, whose
+  `Android.bp` stamps the app with its own version (0.3.0, code 30000) instead of leaving the tree to give it the
+  platform's. Built in the LineageOS 18.1 tree (`m Mora10Launcher`) and read back from the APK; not yet in a release
+  and not run on the phone.
+
 ## [0.3.2-testkeys] - 2026-12-18
 
 Mora 10 Launcher 0.3.0 as the home. The kernel and the BB10-side tools are those of 0.3.1-testkeys; the Android images
