@@ -11,6 +11,22 @@ are in UTC.
 
 ## [Unreleased]
 
+### Changed
+
+- Fork: Mora 10 Launcher 0.3.0 (2333716) in the Android 11 image, in place of a0dbb29. Its settings are an index with a
+  page for each part, and what has to be chosen is asked in panels of its own instead of system dialogs. Icons, keys
+  and frames give under the finger, a dragged icon lands in its place, folders open out of their icon, the search
+  closes back into the page marks; on the home nothing is marked with a colour, and what has the trackpad's focus
+  grows. The two corners of the bottom row and the Hub have filled icons after BB10's. Every Active Frame carries its
+  app's icon in the strip, and "Frames in a row" can be set to three (one page, the seventh and eighth frame by halving
+  the last places). The launcher now has an icon of its own in other launchers' app lists; its first-launch guide
+  stays out of the way in the image, where it is the home and has notification access from the start. Its
+  `Android.bp` and `rom/` files are unchanged; the manifest gains the guide's activity, package queries and backup
+  rules. `THIRD-PARTY-NOTICES.md` and the 18.1 README named an older commit (bf3bd94) and now name this one. Built in
+  the LineageOS 18.1 tree (`m Mora10Launcher`); on the phone the same commit, built by Gradle and signed with the test
+  platform key, was installed over the running 0.3.1 system and kept the system app's rights (Active Frames with the
+  real tasks and their pictures).
+
 ## [0.3.1-testkeys] - 2026-12-18
 
 The notification LED for Android. The kernel, the system and vendor images and the BB10-side tools are those of
