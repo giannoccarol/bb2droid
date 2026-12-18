@@ -11,6 +11,13 @@ are in UTC.
 
 ## [Unreleased]
 
+## [0.3.2-testkeys] - 2026-12-18
+
+Mora 10 Launcher 0.3.0 as the home. The kernel and the BB10-side tools are those of 0.3.1-testkeys; the Android images
+were built again, from the same LineageOS tree, patches and device tree, with the new launcher. As a whole this release
+has not been started on a phone: on the one phone, the launcher of this build was installed over the running 0.3.1
+system ([README.md](README.md), Status).
+
 ### Changed
 
 - Fork: Mora 10 Launcher 0.3.0 (2333716) in the Android 11 image, in place of a0dbb29. Its settings are an index with a
@@ -25,7 +32,14 @@ are in UTC.
   rules. `THIRD-PARTY-NOTICES.md` and the 18.1 README named an older commit (bf3bd94) and now name this one. Built in
   the LineageOS 18.1 tree (`m Mora10Launcher`); on the phone the same commit, built by Gradle and signed with the test
   platform key, was installed over the running 0.3.1 system and kept the system app's rights (Active Frames with the
-  real tasks and their pictures).
+  real tasks and their pictures). The APK taken out of this release's system image was then installed there the same
+  way and ran as the home. Against 0.3.0's images, file by file, the system image differs in the launcher, the build
+  dates and the manifest of the camera app (it carries the date), the vendor images in the build dates, and the
+  ramdisks not at all.
+
+### Known problems
+
+- The launcher's settings show "Version 11": the tree stamps the app with the platform's version. It is 0.3.0.
 
 ## [0.3.1-testkeys] - 2026-12-18
 
@@ -775,7 +789,8 @@ included. It ran on one phone ([README.md](README.md), Status).
   configuration fragment recorded a wrong tree state.
 - `bb10/loader/make-boot-bundle.sh` printed the command line cut short.
 
-[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.3.1-testkeys...main
+[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.3.2-testkeys...main
+[0.3.2-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.2-testkeys
 [0.3.1-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.1-testkeys
 [0.3.0-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.0-testkeys
 [0.2.2-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.2.2-testkeys

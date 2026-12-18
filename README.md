@@ -69,9 +69,9 @@ Read [Risks](#risks) first. Step 1 wipes the phone.
    take the zip and its `.sha256` file, check it and unpack it:
 
    ```sh
-   sha256sum -c bb2droid-classic-0.3.1-testkeys-standard-test-keys.zip.sha256
-   unzip bb2droid-classic-0.3.1-testkeys-standard-test-keys.zip
-   cd bb2droid-0.3.1-testkeys-standard-test-keys
+   sha256sum -c bb2droid-classic-0.3.2-testkeys-standard-test-keys.zip.sha256
+   unzip bb2droid-classic-0.3.2-testkeys-standard-test-keys.zip
+   cd bb2droid-0.3.2-testkeys-standard-test-keys
    ```
 4. **Look at the phone, then install.** Keep the phone connected, unlocked and with its screen on:
    BB10 installs the Boot Chooser app last, and installs no app while it is locked.
@@ -271,7 +271,7 @@ Read this before you do anything to a phone.
   charging unattended while it runs Android.
 - **Security is weak, on both sides.** A phone rooted with AutoRoot lets any BB10 app become
   root, and it stays that way. The Android image is a `userdebug` build, SELinux is permissive,
-  and user data is not encrypted. `dev` images are signed with the public AOSP test keys, and so are the releases so far, `0.1.0-testkeys`, `0.2.0-testkeys`, `0.2.1-testkeys`, `0.2.2-testkeys`, `0.3.0-testkeys` and `0.3.1-testkeys`: anyone can sign an app or an update that it takes as its own. The
+  and user data is not encrypted. `dev` images are signed with the public AOSP test keys, and so are the releases so far, `0.1.0-testkeys`, `0.2.0-testkeys`, `0.2.1-testkeys`, `0.2.2-testkeys`, `0.3.0-testkeys`, `0.3.1-testkeys` and `0.3.2-testkeys`: anyone can sign an app or an update that it takes as its own. The
   development boot configuration opens a root shell on the USB port without authentication. See
   [docs/security.md](docs/security.md).
 - **Not reversible by this project:** rooting. Returning to an unrooted phone means reflashing
@@ -295,14 +295,17 @@ Read this before you do anything to a phone.
 
 ## Project state
 
-Latest release: `0.3.1-testkeys` (2026-12-18), the `standard` flavour for the internal storage, signed with the public AOSP
-test keys, as one zip with the installer inside ([releases](https://github.com/giannoccarol/bb2droid/releases)). It turns on
-the notification LED for Android. `0.3.0-testkeys`, the same day, brought upstream's GPU work (a GPU handed over busy,
+Latest release: `0.3.2-testkeys` (2026-12-18), the `standard` flavour for the internal storage, signed with the public AOSP
+test keys, as one zip with the installer inside ([releases](https://github.com/giannoccarol/bb2droid/releases)). It brings
+Mora 10 Launcher 0.3.0 as the home: settings in pages, panels of its own, icons and frames after BB10's, and movement
+everywhere. Its kernel and BB10-side tools are 0.3.1's and its Android images were built again with the new launcher;
+as a whole it has not been started on a phone, where the launcher of this build ran installed over 0.3.1's system.
+`0.3.1-testkeys`, the same day, turned on the notification LED for Android, and `0.3.0-testkeys` brought upstream's GPU work (a GPU handed over busy,
 clock rates up to 400 MHz), upstream's settings for a GPU limited by fill rate where Android 11 reads them, the black
 theme in the shade, and the boot chooser without a dialog at boot for new installations. `0.2.2-testkeys` before them
 brought upstream's kernel fixes, `0.2.1-testkeys` drew the Quick Settings in
 the look of the home screen, `0.2.0-testkeys` moved the eMMC's and the Wi-Fi's data by DMA, and the first release,
-`0.1.0-testkeys`, came out on 2026-12-11. Each ran on one phone, installed over the installation before it with the user data kept. What was tried and what was not is in the status
+`0.1.0-testkeys`, came out on 2026-12-11. Each of them up to `0.3.1-testkeys` ran on one phone, installed over the installation before it with the user data kept. What was tried and what was not is in the status
 table above and in the release notes; [docs/android11-emmc-test.md](docs/android11-emmc-test.md) has the earlier runs.
 
 ## Repository layout
