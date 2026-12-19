@@ -750,7 +750,8 @@ endif
 #   /sys/class/leds/lcd-backlight, red, green and blue. With the kernel LEDs named that way no new
 #   HAL is needed. red, green and blue (the notification LED, with the blink attributes the HAL
 #   writes through /sys/class/leds/red/device/) exist only with q20_led=on on the kernel command
-#   line (board-q20-led.c; its registers are not yet confirmed on a phone). The HAL has no battery
+#   line (board-q20-led.c), which the boot configurations set since 0.3.1; the registers were checked
+#   on a phone on 2026-12-18 (docs/hardware/notification-led.md). The HAL has no battery
 #   light (overlay-lineage: config_deviceLightCapabilities).
 #   Composer 2.1 has no brightness control, so 12L sets the backlight through the lights HAL.
 #   Without the HAL the brightness is fixed.
