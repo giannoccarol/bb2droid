@@ -19,7 +19,7 @@
  *        3 + branch through the identity section and back         4 + SCTLR.M off and on
  *        5 + set/way clean before SCTLR.M off          (2..5 park CPU1 first unless --solo)
  *     handoff --blob <file> --pmem-base <hex> --park-base <hex> [--park wfe|poll]
- *            [--dry | --check] [--no-pet]
+ *            [--dry | --check] [--no-pet] [--prio <11..20>]
  *                                The handoff: the one command that does NOT come back. Copies the
  *                                payload blob (bb10/payload), sends CPU1 to the park stub
  *                                (MMU and data cache off, in the page --park-base names: the
@@ -29,6 +29,9 @@
  *                                --check: every check and the copy, nothing masked.
  *                                A blob with relocation segments (a kernel) is given as a bundle:
  *                                the blob followed by the segments' bytes (pack-bundle.py).
+ *                                --prio: both threads run SCHED_FIFO at this level around the
+ *                                section and get their own scheduling back when it returns.
+ *                                Without it (the default) nothing is changed. See "scheduling".
  *
  * --dry runs the same code path through the copy in which every cps/msr/mcr is a nop. For
  * `handoff` it means something else: the real masked code runs (CPU1 parked, table switch,
@@ -53,9 +56,11 @@
  *       switched), 4 the section ran and a result is wrong, 5 unexpected fatal signal.
  */
 
+#include <devctl.h>
 #include <pthread.h>
 #include <sched.h>
 #include <sys/neutrino.h>
+#include <sys/procfs.h>
 #include <sys/syspage.h>
 
 #include "../common/toolio.h"
@@ -63,8 +68,8 @@
 #include "loader-handoff.h"
 #include "loader-table.h"
 
-#define LOADER_VERSION "8"
-#define LOADER_VERSION_WORD 0x484C0008u /* "HL" + version: runtime word 0 of the blob */
+#define LOADER_VERSION "9"
+#define LOADER_VERSION_WORD 0x484C0009u /* "HL" + version: runtime word 0 of the blob */
 
 _Static_assert(_NTO_TCTL_IO_PRIV == 1, "_NTO_TCTL_IO_PRIV");
 _Static_assert(_NTO_TCTL_RUNMASK == 4, "_NTO_TCTL_RUNMASK");
@@ -86,6 +91,9 @@ _Static_assert(_NTO_TCTL_RUNMASK == 4, "_NTO_TCTL_RUNMASK");
                               * refused without a timer that agrees with clock_gettime. */
 #define RALLY_MAX_MS 200u
 #define POLL_MS 50u          /* T0 waits this long for T1 to park */
+#define PRIO_MIN 11u         /* --prio: above the priority a QNX thread starts with (10) ... */
+#define PRIO_MAX 20u         /* ... and below 21, where QNX's drivers put their event threads by default:
+                              * those still preempt T1 while it spins on CPU1 waiting for GO */
 #define T1_GO_MS 3000u       /* T1 waits this long for GO with interrupts enabled */
 #define READY_WAIT_MS 500u   /* T0 (C) waits this long for T1 to report READY */
 #define PARK_MS 500u         /* handoff T0: cap (in calibrated iterations) for CPU1 to show up in the stub */
@@ -112,6 +120,7 @@ static const char *g_log_path;             /* the -l argument, to reopen the log
 static int g_notimer;
 static int g_nolock;
 static uint32_t g_ballast_mb = BALLAST_DEFAULT_MB;
+static uint32_t g_prio;                /* handoff --prio: SCHED_FIFO level around the section, 0 = unchanged */
 static uint64_t g_cps;                 /* syspage cycles_per_sec, in ClockCycles() units */
 static struct crit_args g_args __attribute__((aligned(256)));
 static struct crit_args g_cal __attribute__((aligned(256)));
@@ -293,6 +302,8 @@ static int usage(void)
         "         [--tzwdt-state <tzwdt-state export file> [--min-left-s <0..480, default %u>]]\n"
         "         without --dry or --check this does not come back\n",
         OWX_MIN_LEFT_S);
+    out("         --prio <%u..%u>: both threads SCHED_FIFO at this level around the section (default: unchanged)\n",
+        PRIO_MIN, PRIO_MAX);
     out("         --tzwdt-state: a TrustZone pet blob gets its token table; a kernel bundle (segments)\n"
         "         gets the Q20Z block at park page +0x%x\n", OWQ_OFFSET);
     return tio_end(1, "USAGE");
@@ -731,6 +742,59 @@ static const char *pin_error(int result)
     return result == -1 ? "ThreadCtl failed" : result == -2 ? "no SYS mode" : "wrong core";
 }
 
+/* ------------------------------------------------------------------ scheduling */
+/* Neither thread asks for a priority unless --prio is given: both then run at the level the shell
+ * started the loader with (10, round robin, on the phone), and anything at that level or above can
+ * take CPU1 from T1 while it waits for GO. Once CPU0 is masked T1 has POLL_MS to park. On a phone
+ * T1 once did not run one turn of its wait in that time and T0 backed out (t1-not-parked).
+ * --prio makes T1 (before it reports READY) and T0 (before the ENTER line) SCHED_FIFO at the given
+ * level; each gets its own scheduling back when its section returns. A call that fails is printed
+ * and refuses nothing: that thread runs as it would without the option. */
+
+struct sched_save {
+    struct sched_param param;
+    int policy, get_error, set_error, restore_error; /* set_error -1: not asked for */
+};
+
+static const char *policy_name(int policy)
+{
+    return policy == SCHED_FIFO ? "FIFO" : policy == SCHED_RR ? "RR" : policy == SCHED_OTHER ? "OTHER" : "?";
+}
+
+/* The calling thread's scheduling goes to *save; with --prio the thread becomes SCHED_FIFO at that level. */
+static void sched_raise(struct sched_save *save)
+{
+    struct sched_param param;
+
+    memset(save, 0, sizeof(*save));
+    save->set_error = save->restore_error = -1;
+    save->get_error = pthread_getschedparam(pthread_self(), &save->policy, &save->param);
+    if (g_prio == 0 || save->get_error != 0)
+        return;
+    param = save->param;
+    param.sched_priority = (int)g_prio;
+    save->set_error = pthread_setschedparam(pthread_self(), SCHED_FIFO, &param);
+}
+
+static void sched_restore(struct sched_save *save)
+{
+    if (save->set_error == 0)
+        save->restore_error = pthread_setschedparam(pthread_self(), save->policy, &save->param);
+}
+
+static void sched_report(const char *who, const struct sched_save *save)
+{
+    if (save->set_error == -1)
+        out("LOADER sched %s policy=%s priority=%d (read error=%d), left as it is%s\n", who,
+            policy_name(save->policy), (int)save->param.sched_priority, save->get_error,
+            g_prio ? ": it could not be read, so --prio was not applied" : " (no --prio)");
+    else
+        out("LOADER sched %s policy=%s priority=%d before; --prio %lu: %s (error=%d)\n", who,
+            policy_name(save->policy), (int)save->param.sched_priority, (unsigned long)g_prio,
+            save->set_error == 0 ? "now FIFO at that level until the section returns" :
+            "WARNING the change failed, the thread runs as before", save->set_error);
+}
+
 /* Ends a command whose preparation stopped: 3 = a check refused, anything else = it failed.
  * In both cases nothing was masked. */
 static int prep_end(int rc)
@@ -775,6 +839,15 @@ static int prepare(unsigned cpu)
         (unsigned long)rd_MPIDR(), (unsigned long)rd_cpsr(), (unsigned long)(uintptr_t)__crit_begin,
         (unsigned long)(uintptr_t)__crit_end, (unsigned long)(uintptr_t)__dry_begin,
         (unsigned long)(uintptr_t)__dry_end, (unsigned long)(uintptr_t)&g_args);
+    {
+        struct sched_param param;
+        int policy = 0, error;
+
+        memset(&param, 0, sizeof(param));
+        error = pthread_getschedparam(pthread_self(), &policy, &param);
+        out("LOADER prepare sched policy=%s priority=%d (read error=%d): what the loader was started with\n",
+            policy_name(policy), (int)param.sched_priority, error);
+    }
     return timer_pick() != 0 ? 2 : 0;
 }
 
@@ -993,6 +1066,7 @@ static void report_time(const struct crit_args *a, const struct stamp *before,
 
 static pthread_t g_t1;
 static volatile int g_t1_errno;
+static struct sched_save g_t1_sched;   /* written by T1 before READY and after its section, printed by T0 */
 
 static void *t1_main(void *unused)
 {
@@ -1009,7 +1083,9 @@ static void *t1_main(void *unused)
     touch(__crit_begin, __crit_end);
     touch(__dry_begin, __dry_end);
     touch(a, a + 1);
+    sched_raise(&g_t1_sched);
     (void)(g_t1_fn ? g_t1_fn : CRIT(rally_t1))(a);
+    sched_restore(&g_t1_sched);
     if (a->t1_state == T1_DONE && a->t1_exit_reason != WAIT_CHANGED)
         /* T0 never released: it may be stuck or dead on CPU0 with interrupts masked. This thread
          * is then the only one that can still say how far T0 got. */
@@ -1060,7 +1136,51 @@ static int t1_start(void)
     }
     out("LOADER t1 READY after %lu ms go_iters=%lu rel_iters=%lu\n", (unsigned long)waited,
         (unsigned long)a->t1_go_iters, (unsigned long)a->t1_rel_iters);
+    sched_report("t1", &g_t1_sched);
     return 0;
+}
+
+/* What procnto says about T1's thread, taken right after T0 came back without PARKED and before
+ * anything is printed or joined: was the thread running, ready or blocked, at which priority, and
+ * on which core did it last run. The same call a debugger makes on its own process (read only). */
+static procfs_status g_t1_status;
+static int g_t1_status_error;
+static uint32_t g_t1_status_word;
+
+static void t1_status_take(void)
+{
+    int fd;
+
+    g_t1_status_word = g_args.t1_state;
+    memset(&g_t1_status, 0, sizeof(g_t1_status));
+    g_t1_status.tid = g_t1;
+    fd = open("/proc/self/as", O_RDONLY);
+    if (fd < 0) {
+        g_t1_status_error = errno ? errno : -1;
+        return;
+    }
+    g_t1_status_error = devctl(fd, DCMD_PROC_TIDSTATUS, &g_t1_status, sizeof(g_t1_status), NULL);
+    (void)close(fd);
+}
+
+static void t1_status_report(void)
+{
+    static const char *const names[] = { "DEAD", "RUNNING", "READY", "STOPPED", "SEND", "RECEIVE", "REPLY",
+                                         "STACK", "WAITTHREAD", "WAITPAGE", "SIGSUSPEND", "SIGWAITINFO",
+                                         "NANOSLEEP", "MUTEX", "CONDVAR", "JOIN", "INTR", "SEM" };
+    unsigned state = g_t1_status.state;
+
+    if (g_t1_status_error != 0) {
+        out("LOADER handoff t1 right after the section: state word=%s; its thread status could not be read "
+            "(error=%d)\n", t1_name(g_t1_status_word), g_t1_status_error);
+        return;
+    }
+    out("LOADER handoff t1 right after the section: state word=%s; thread tid=%lu%s state=%u(%s) priority=%u "
+        "real_priority=%u policy=%s last_cpu=%u\n",
+        t1_name(g_t1_status_word), (unsigned long)(uintptr_t)g_t1_status.tid,
+        g_t1_status.tid == g_t1 ? "" : " (NOT T1: its thread is gone, this is the next one)", state,
+        state < sizeof(names) / sizeof(names[0]) ? names[state] : "?", (unsigned)g_t1_status.priority,
+        (unsigned)g_t1_status.real_priority, policy_name(g_t1_status.policy), (unsigned)g_t1_status.last_cpu);
 }
 
 /* Waits for T1 to finish and prints its trace. Returns the number of problems. */
@@ -1083,6 +1203,9 @@ static int t1_finish(int t0_rc)
         return 1;
     }
     (void)pthread_join(g_t1, NULL);
+    if (g_t1_sched.set_error == 0)
+        out("LOADER sched t1 back to policy=%s priority=%d (error=%d)\n", policy_name(g_t1_sched.policy),
+            (int)g_t1_sched.param.sched_priority, g_t1_sched.restore_error);
     out("LOADER t1 state=%s result=%lu(%s) mpidr=0x%08lx cpsr before=0x%08lx masked=0x%08lx "
         "after=0x%08lx go_left=%lu rel_left=%lu parked_exit=%s\n",
         t1_name(state), (unsigned long)a->t1_result, rc_name((int)a->t1_result),
@@ -2386,6 +2509,7 @@ static int cmd_handoff(const char *path, uint32_t pmem_base, uint32_t park_base,
     enum tbl_place place;
     enum ow_err e;
     struct stamp before, after;
+    struct sched_save t0_sched;
     volatile int guarded = 0;
     int rc, bad, sync_rc, rt_filled, seg_fd = -1;
 
@@ -2901,6 +3025,8 @@ static int cmd_handoff(const char *path, uint32_t pmem_base, uint32_t park_base,
     g_t1_fn = crit_handoff_t1_real;
     if ((rc = t1_start()) != 0)
         return tio_end(rc, rc == 3 ? "CPU1-UNAVAILABLE" : "PREPARE-FAILED");
+    sched_raise(&t0_sched); /* here and not later: the last look below stays the line before ENTER */
+    sched_report("t0", &t0_sched);
     if (tz || zb) {
         /* 2.8 (3) once more, as late as a system call may come: T1 is READY (still in QNX, about to
          * be parked, not yet in the stub), the next line is ENTER. One line of output: T1 waits
@@ -2948,6 +3074,7 @@ static int cmd_handoff(const char *path, uint32_t pmem_base, uint32_t park_base,
                 tz_diff != 0 ? "the park page did not take the block" : "OK");
         if (look != 0 || live != g_tzx.counter || left_rc != 0 || tz_diff != 0) {
             a->t0_cmd = CMD_ABORT; /* T1 leaves its wait and ends; nothing was masked */
+            sched_restore(&t0_sched);
             ow_stage(words, OWS_REFUSED);
             if (zb && tz_diff != 0)
                 zb_wipe(park);
@@ -3006,6 +3133,7 @@ static int cmd_handoff(const char *path, uint32_t pmem_base, uint32_t park_base,
     if (place == TBL_PLACE_CONFLICT || bad_words != 0) {
         a->t0_cmd = CMD_ABORT;
         ow_stage(words, OWS_REFUSED);
+        sched_restore(&t0_sched);
         ow_reopen_log();
         if (zb && !rehearse)
             zb_wipe(park);
@@ -3024,6 +3152,9 @@ static int cmd_handoff(const char *path, uint32_t pmem_base, uint32_t park_base,
 
     /* Only a rehearsal, or a run that backed out before CMD_COMMIT, gets here. */
     stamp(&after);
+    if (rc == CRIT_E_NOPARK)
+        t1_status_take();
+    sched_restore(&t0_sched);
     ow_stage(words, rc == CRIT_OK && rehearse ? OWS_RETURNED : OWS_REFUSED);
     ow_reopen_log();
     if (zb && !rehearse) { /* a real run that backed out: the block's H does not stay in the park page */
@@ -3036,8 +3167,29 @@ static int cmd_handoff(const char *path, uint32_t pmem_base, uint32_t park_base,
         (unsigned long)tries);
     if (listed != 0)
         table_diffs("handoff", "a copy right before the section that failed before one matched", diffs, listed);
+    if (t0_sched.set_error == 0)
+        out("LOADER sched t0 back to policy=%s priority=%d (error=%d)\n", policy_name(t0_sched.policy),
+            (int)t0_sched.param.sched_priority, t0_sched.restore_error);
+    if (rc != CRIT_OK && !(a->crumb & CR_RALLIED))
+        out("LOADER handoff NOTE T0 left before the table switch (crumb=0x%lx): the words of the switch, of the "
+            "trampoline, of the stub and of the wait for T1_BACK were never written. They read 0 in the lines "
+            "below and say nothing about CPU1\n", (unsigned long)a->crumb);
     bad = report_mask(a, rc);
     report_time(a, &before, &after, 0);
+    if (a->crumb & CR_CHECKED) {
+        /* T0's poll for PARKED: its length by the turns it ran (the calibration is from a loop with
+         * interrupts enabled) and by the timer, whose wraps the poll counts. */
+        uint32_t used = a->poll_iters - a->poll_left;
+
+        out("LOADER handoff rally t1_seen=%s poll turns used=%lu of %lu (%lu us by the calibration) timer "
+            "ticks=%lu (%lu us%s)\n",
+            t1_name(a->t1_seen), (unsigned long)used, (unsigned long)a->poll_iters, (unsigned long)iters_us(used),
+            (unsigned long)a->poll_ticks, (unsigned long)(a->timer_va ? ticks_us(a->poll_ticks) : 0),
+            !a->timer_va ? ", no timer" : a->poll_ticks == 0x7FFFFFFFu ? ", THE COUNT JUMPED: not a time" :
+            ", wraps counted: for a poll that ran to its cap this is the time T0 was masked");
+    }
+    if (rc == CRIT_E_NOPARK)
+        t1_status_report();
     report_tables(a, 1);
     out("LOADER handoff ident_read=0x%08lx sctlr before=0x%08lx written_last=0x%08lx read_while_off=0x%08lx "
         "after=0x%08lx t1_seen=%s poll_left=%lu\n",
@@ -3045,15 +3197,37 @@ static int cmd_handoff(const char *path, uint32_t pmem_base, uint32_t park_base,
         (unsigned long)a->sctlr_read_off, (unsigned long)a->sctlr_after, t1_name(a->t1_seen),
         (unsigned long)a->poll_left);
     (void)park_read(park, &pw);
-    out("LOADER handoff cpu1 stub: t0 saw state=0x%08lx(%s) wait_left=%lu of %lu; park page now "
-        "state=0x%08lx(%s) looks=%lu release=0x%08lx taken=0x%08lx sctlr_in_stub=0x%08lx mpidr=0x%08lx; "
-        "t0 saw t1=%s after the release, wait_left=%lu of %lu\n",
-        (unsigned long)a->park_seen, park_state_name(a->park_seen), (unsigned long)a->park_left,
-        (unsigned long)a->park_iters, (unsigned long)pw.state, park_state_name(pw.state),
-        (unsigned long)pw.loops, (unsigned long)pw.release, (unsigned long)pw.taken, (unsigned long)pw.sctlr,
-        (unsigned long)pw.mpidr, t1_name(a->t1_back_seen), (unsigned long)a->back_left,
-        (unsigned long)a->back_iters);
+    if (!(a->crumb & CR_IDENT_READ)) /* T0 never wrote CMD_PARK: it did not look for the stub's marker */
+        out("LOADER handoff cpu1 stub: T0 did not send CPU1 there (it backed out before CMD_PARK); park page now "
+            "state=0x%08lx(%s) looks=%lu release=0x%08lx taken=0x%08lx\n",
+            (unsigned long)pw.state, park_state_name(pw.state), (unsigned long)pw.loops,
+            (unsigned long)pw.release, (unsigned long)pw.taken);
+    else if (rc != CRIT_OK && rc != CRIT_E_NOBACK) /* no wait for T1_BACK on this way out */
+        out("LOADER handoff cpu1 stub: t0 saw state=0x%08lx(%s) wait_left=%lu of %lu; park page now "
+            "state=0x%08lx(%s) looks=%lu release=0x%08lx taken=0x%08lx sctlr_in_stub=0x%08lx mpidr=0x%08lx; "
+            "t0 did not wait for T1_BACK\n",
+            (unsigned long)a->park_seen, park_state_name(a->park_seen), (unsigned long)a->park_left,
+            (unsigned long)a->park_iters, (unsigned long)pw.state, park_state_name(pw.state),
+            (unsigned long)pw.loops, (unsigned long)pw.release, (unsigned long)pw.taken, (unsigned long)pw.sctlr,
+            (unsigned long)pw.mpidr);
+    else
+        out("LOADER handoff cpu1 stub: t0 saw state=0x%08lx(%s) wait_left=%lu of %lu; park page now "
+            "state=0x%08lx(%s) looks=%lu release=0x%08lx taken=0x%08lx sctlr_in_stub=0x%08lx mpidr=0x%08lx; "
+            "t0 saw t1=%s after the release, wait_left=%lu of %lu\n",
+            (unsigned long)a->park_seen, park_state_name(a->park_seen), (unsigned long)a->park_left,
+            (unsigned long)a->park_iters, (unsigned long)pw.state, park_state_name(pw.state),
+            (unsigned long)pw.loops, (unsigned long)pw.release, (unsigned long)pw.taken, (unsigned long)pw.sctlr,
+            (unsigned long)pw.mpidr, t1_name(a->t1_back_seen), (unsigned long)a->back_left,
+            (unsigned long)a->back_iters);
     bad += t1_finish(rc);
+    if (rc == CRIT_E_NOPARK) /* after the join: T1 has stored where its wait ended */
+        out("LOADER handoff t1 heartbeat (turns left of its wait for GO, of %lu): %lu when T0 had masked, %lu "
+            "when T0's poll ended, %lu when T1 saw a command: %s\n",
+            (unsigned long)a->t1_go_iters, (unsigned long)a->beat_masked, (unsigned long)a->beat_polled,
+            (unsigned long)a->t1_go_left,
+            a->beat_masked == a->beat_polled ?
+                "T1 did NOT RUN one turn while T0 polled (it had lost CPU1 and nothing gave it back)" :
+                "T1 was running while T0 polled");
     /* Decided after the join, not from a glance at t1_state: a CPU1 that is only late is not lost. */
     t1_now = a->t1_state;
     cpu1_lost = (rc == CRIT_E_NOBACK || rc == CRIT_E_NOSTUB) &&
@@ -3499,6 +3673,9 @@ int main(int argc, char **argv)
             if (tio_parse_u32(argv[++index], 10, &min_left_s) != 0 || min_left_s > 480)
                 return usage();
             have_left = 1;
+        } else if (strcmp(arg, "--prio") == 0 && index + 1 < argc) {
+            if (tio_parse_u32(argv[++index], 10, &g_prio) != 0 || g_prio < PRIO_MIN || g_prio > PRIO_MAX)
+                return usage();
         } else if (strcmp(arg, "--check") == 0)
             check_only = 1;
         else if (strcmp(arg, "--no-pet") == 0)
@@ -3518,8 +3695,8 @@ int main(int argc, char **argv)
         (clean_only && strcmp(words[0], "flush") != 0) ||
         ((solo || have_stage) && strcmp(words[0], "mmucycle") != 0) ||
         (have_ballast && strcmp(words[0], "mmucycle") != 0 && strcmp(words[0], "handoff") != 0) ||
-        ((blob || have_pmem || have_park || have_mode || check_only || no_pet || bide_state || have_left) &&
-         strcmp(words[0], "handoff") != 0) ||
+        ((blob || have_pmem || have_park || have_mode || check_only || no_pet || bide_state || have_left ||
+          g_prio) && strcmp(words[0], "handoff") != 0) ||
         (have_left && !bide_state))
         return usage();
     if (strcmp(words[0], "handoff") == 0) {

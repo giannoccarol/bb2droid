@@ -57,6 +57,16 @@ screen-lock password (letters and digits) was set before the start.
    (`vendor.q20.marker_key=kept`, `vendor.q20.boot_ok=written`, and the boot chooser's
    `android-ok (card marker, token verified)`).
 
+Seen once (2026-12-19) and not explained: at one start the prompt took the password and then
+showed **"Decryption unsuccessful"**, the screen that says the password is right but the data is
+damaged and offers a button to reset the phone. Nothing was wrong with the data: the phone was
+restarted, Android was started again, and the same password opened `/data`. The kernel log of
+that start shows no attempt to mount the data area at all, so the step after the password check
+failed before it reached the partition. Why is not known, and no log of vold exists for that
+start: before the decryption `adb` is not authorised, because the keys it accepts are on
+`/data`. **On that screen do not press the reset button.** Restart the phone, which brings up BB10,
+start Android again and type the password again.
+
 Observed once and not explained: after one boot the lock screen did not accept the password
 typed on the physical keyboard, while the same password typed on the on-screen keyboard was
 accepted. Later the physical keyboard worked there. Nothing is known about the cause.
@@ -186,6 +196,9 @@ show a file system (not looked at).
 
 ### 5. Recovery
 
+- The prompt accepts the password and then says "Decryption unsuccessful": do not press its
+  reset button. Restart the phone and try again; once on a phone the data was intact and the
+  next start opened it (see "What was seen on a phone").
 - The phone does not start, or stays at the prompt: reset it; BB10 starts. From BB10 the
   installer can erase the Android user data (`--wipe-android-data`); the next start formats
   partition 4 again, with the room for a footer, unencrypted.
@@ -230,6 +243,11 @@ Untested unless an item says what was seen.
 
 9. **Wrong passwords at the prompt.** The cool-down after 10 and the factory reset after 30
    wrong passwords (see "What was seen on a phone") have not been tried.
+10. **"Decryption unsuccessful" with intact data.** Seen once (see "What was seen on a phone"):
+    the password was accepted, the kernel log has no mount attempt of the data area, and the
+    next start decrypted it. The cause is not known. A log of vold from such a start is what is
+    missing; `adb` gives none before the decryption on a configuration without the USB root
+    shell.
 
 What is left to try, in this order: an unchanged card of an older installation with the new
 image (nothing may change), encryption with the default password on a spare card, the failure

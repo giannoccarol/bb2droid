@@ -832,6 +832,12 @@ Seen once and not explained: the lock screen after a boot did not accept the pas
 the physical keyboard and accepted it from the on-screen keyboard; later the physical keyboard
 worked. If your password is refused, try the on-screen keyboard before you count it as wrong.
 
+Seen once (2026-12-19) and not explained: the prompt took the password and then showed
+"Decryption unsuccessful", with a button that resets the phone. **Do not press that button.**
+Nothing was wrong with the data: after a restart the same password opened it. Restart the phone,
+which brings up BB10, start Android again and type the password again.
+[data-encryption.md](data-encryption.md) has what is known about that start.
+
 ## Mobile network (`dev` images with telephony)
 
 *Run on one phone.* Only images built with `Q20_WITH_TELEPHONY=true`

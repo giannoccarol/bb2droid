@@ -35,6 +35,11 @@
  *                          wrong). Default: the device's five stock objects, then bb2droid_trace at
  *                          0xbfefb000, 0x80000 bytes
  *   BB2DROID_FAKE_T1_SLOW       handoff: CPU1 never reports PARKED
+ *   BB2DROID_FAKE_T1_AWAY       handoff: T1 does not run from READY until T0 has given up (what a phone
+ *                          did once): its heartbeat stands still, it never sees GO, and its thread
+ *                          status says READY at the priority it has
+ *   BB2DROID_FAKE_SCHED         "eperm": pthread_setschedparam fails with EPERM; "noget":
+ *                          pthread_getschedparam fails with ESRCH
  *   BB2DROID_FAKE_RWFAIL        writable physical mappings fail with EPERM ("kernel": only that of the
  *                          Linux kernel's breadcrumb page)
  *   BB2DROID_FAKE_RING          "bad": the kernel ring half at 0xbfffb000 does not start with its magic
@@ -75,7 +80,9 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <devctl.h>
 #include <sys/neutrino.h>
+#include <sys/procfs.h>
 #include <sys/syspage.h>
 
 #undef clock_gettime /* this file reads the real host clock */
@@ -211,6 +218,10 @@ struct syspage_entry *_syspage_ptr = &syspage;
 static __thread uint32_t tl_cpsr = 0x60000010u; /* USR */
 static __thread uint32_t tl_cpu;
 static __thread uint32_t tl_csselr = 1;
+static __thread int tl_policy = SCHED_RR, tl_priority = 10;
+static volatile int cpu1_policy = SCHED_RR, cpu1_priority = 10; /* the thread pinned to core 1, for its status */
+static volatile int away_policy = SCHED_RR, away_priority = 10; /* the same while BB2DROID_FAKE_T1_AWAY held it */
+static int self_fd = -1;                                        /* /proc/self/as */
 
 /* Stand-ins for the code symbols. The trampoline bytes only need to be copyable.
  * Mach-O (macOS) names the data section differently from ELF (Linux) and puts an underscore
@@ -625,6 +636,8 @@ int shim_open(const char *path, int flags, ...)
             fprintf(stderr, "shim: %s opened with flags 0x%x: only O_RDONLY may be asked for\n", path, flags);
             abort();
         }
+        if (strcmp(path, "/proc/self/as") == 0) /* the loader's own threads: devctl below */
+            return self_fd = open("/dev/null", O_RDONLY);
         snprintf(want, sizeof(want), "/proc/%u/as", BIDE_PID);
         if (strcmp(path, want) != 0 || fake_is("BB2DROID_FAKE_BIDE", "gone")) {
             errno = ENOENT;
@@ -684,7 +697,54 @@ int shim_close(int fd)
 {
     if (fd >= 0 && fd == as_fd)
         as_fd = -1;
+    if (fd >= 0 && fd == self_fd)
+        self_fd = -1;
     return close(fd);
+}
+
+/* The status of one thread of the loader: asked only about T1, right after a not-parked return. */
+int devctl(int fd, int command, void *data, size_t bytes, int *info)
+{
+    procfs_status *status = data;
+
+    (void)info;
+    if (fd < 0 || fd != self_fd || command != DCMD_PROC_TIDSTATUS || bytes != sizeof(*status)) {
+        fprintf(stderr, "shim: devctl that is not DCMD_PROC_TIDSTATUS on /proc/self/as\n");
+        abort();
+    }
+    /* A thread that was kept off its core is still READY, as it was scheduled then, when T0 asks (the
+     * model's T1 may have ended by now). Any other T1 has returned: STATE_DEAD. */
+    status->state = fake("BB2DROID_FAKE_T1_AWAY") ? 2 : 0;
+    status->priority = status->real_priority = (uint8_t)(status->state ? away_priority : cpu1_priority);
+    status->policy = (uint8_t)(status->state ? away_policy : cpu1_policy);
+    status->last_cpu = 1;
+    return 0;
+}
+
+int shim_pthread_getschedparam(pthread_t thread, int *policy, struct sched_param *param)
+{
+    (void)thread;
+    if (fake_is("BB2DROID_FAKE_SCHED", "noget"))
+        return ESRCH;
+    *policy = tl_policy;
+    param->sched_priority = tl_priority;
+    return 0;
+}
+
+int shim_pthread_setschedparam(pthread_t thread, int policy, const struct sched_param *param)
+{
+    (void)thread;
+    if (fake_is("BB2DROID_FAKE_SCHED", "eperm"))
+        return EPERM;
+    tl_policy = policy;
+    tl_priority = param->sched_priority;
+    if (tl_cpu == 1) {
+        cpu1_policy = policy;
+        cpu1_priority = param->sched_priority;
+    }
+    printf("SHIM sched cpu=%u policy=%s priority=%d\n", tl_cpu,
+           policy == SCHED_FIFO ? "FIFO" : policy == SCHED_RR ? "RR" : "?", param->sched_priority);
+    return 0;
 }
 
 /* The record of the live anonymous buffer that holds [p, p + length), or NULL. */
@@ -1229,7 +1289,22 @@ static int m_handoff_t1(struct crit_args *a, int dry)
 
     a->t1_cpsr_before = tl_cpsr;
     a->t1_state = T1_READY;
-    if (waiteq(&a->t0_cmd, CMD_IDLE, &count, 0, 0, &no_ticks, 0) != WAIT_CHANGED) {
+    if (count == 0)
+        count = 1;
+    while (a->t0_cmd == CMD_IDLE) { /* WAITEQ with the heartbeat */
+        a->t1_beat = count;
+        if (--count == 0)
+            break;
+        if (a->t1_go_iters - count == 1000 && fake("BB2DROID_FAKE_T1_AWAY")) {
+            /* off the core from here, long before T0 masks: no turn, no heartbeat, GO goes by unseen */
+            away_policy = tl_policy;
+            away_priority = tl_priority;
+            while (a->t0_cmd == CMD_IDLE || a->t0_cmd == CMD_GO)
+                usleep(100);
+            break;
+        }
+    }
+    if (count == 0) {
         a->t1_go_left = count;
         state = T1_TIMEOUT;
         rc = CRIT_E_T1_TIMEOUT;
@@ -1296,10 +1371,23 @@ static int m_handoff(struct crit_args *a, int dry)
         crumb |= CR_CHECKED;
         stage_word(a, OWS_MASKED);
         a->t_start = sample(a->timer_va);
-        if (rally_go(a) != 0)
+        {   /* RALLY_GO with the timer: the poll counts its ticks, their limit is never reached */
+            uint32_t count = a->poll_iters, left = 0x7FFFFFFFu;
+
+            a->beat_masked = a->t1_beat;
+            a->t0_cmd = CMD_GO;
+            (void)waiteq(&a->t1_state, T1_READY, &count, a->timer_va, a->t_start, &left, a->timer_period);
+            a->poll_left = count;
+            a->poll_ticks = 0x7FFFFFFFu - left;
+            a->t1_seen = a->t1_state;
+        }
+        if (a->t1_seen != T1_PARKED) {
             rc = CRIT_E_NOPARK;
-        else
+            a->beat_polled = a->t1_beat;
+            a->t_end = sample(a->timer_va);
+        } else {
             crumb |= CR_RALLIED;
+        }
     }
     if (rc == CRIT_OK) {
         const uint32_t *full = (const uint32_t *)(const void *)arena_at(a->new_ttbr0 & ~0x3FFFu, 0x4000);

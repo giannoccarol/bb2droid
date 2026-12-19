@@ -13,6 +13,42 @@ are in UTC.
 
 ### Added
 
+- A launch that backs out because CPU1 did not park is repeated, and says more about why.
+  **Seen on a phone: the back-out, once (2026-12-19). Host tests only for everything added
+  here: not run on a phone.** That launch ended in `LOADER RESULT rc=3
+  HANDOFF-ABORTED-CPU1-NOT-PARKED`: CPU0 had masked interrupts, the loader's thread on CPU1 did
+  not park within the 50 ms CPU0 waits, and the loader backed out before it switched anything.
+  BB10 went on unchanged, with 466 s of the TrustZone watchdog period left against the 420 s a
+  launch needs, and the boot chooser stopped there. The thread on CPU1 had run no turn of its
+  wait in that time; the likely cause is that it had lost the core and nothing gave it back
+  while CPU0 was masked.
+  - The boot chooser launches again after this result, and only this one, up to two more times
+    (`launch_retries`, 0..2) in the same watchdog period, when the time left (the loader's
+    figure, less the seconds since) still covers `launch_min_left` and the steps before the
+    loader's next look. Everything after the dry run runs again before each launch: the card
+    marker with the attempt's one nonce, the screen, the PMIC watchdog pause, the card read,
+    the sha256 comparison of the bundle and the loader, and the loader's own last look, park
+    page and Q20Z block. The failure count and the attempt record count the launches as one
+    attempt. Otherwise the flow stops as before, now with a notice that says nothing was
+    switched. One `pidin` thread list per such return is kept in `state/pidin-not-parked.txt`.
+  - `handoff-loader` (version 9) prints, after such a return: a heartbeat of the waiting thread
+    as CPU0 read it after masking and at the end of its poll, that thread's status from QNX
+    (state, priority, policy, last core), the length of the poll by the timer with its wraps
+    counted, and a note in place of the zeros it used to print for words that were never
+    written on this way out (the park stub, the wait for CPU1's return, the table switch). The
+    end time is now sampled on this way out too. Every run prints the scheduling it was started
+    with. In the masked code: the waiting thread stores its turns left on every turn, CPU0 reads
+    that word twice, and CPU0's poll for the park reads the timer every 256 turns, as the hold
+    loops of the self-tests do.
+  - `handoff-loader handoff --prio <11..20>` runs both threads `SCHED_FIFO` at that level around
+    the masked section and puts their scheduling back afterwards; the chooser passes it for the
+    dry run and the launch when `loader_prio` is set. **Off by default** (`loader_prio=0`):
+    what the level does to the rest of BB10 has to be seen on a phone first.
+- Documentation: on 2026-12-19 the start-up password prompt of an encrypted phone once showed
+  "Decryption unsuccessful" after it had accepted the password. The data was intact and the next
+  start opened it; the kernel log of that start has no mount attempt of the data area, and the
+  cause is not known. `docs/data-encryption.md` and `docs/install.md` now say: do not press the
+  reset button on that screen; restart and try again.
 - Android's side of the LED above the screen, and a light while the camera or the microphone
   is in use. **Host tests only; not run on a phone, and no Android build has compiled it.** The
   LED itself still waits for its first run under Linux: the kernel driver is off unless the

@@ -36,6 +36,34 @@ QNX.
 masked code runs, including the park of CPU1 and MMU off on CPU0, but it turns everything back on
 and returns to QNX.
 
+A real run can still come back before the point of no return. The one seen on a phone (once,
+2026-12-19) is `LOADER RESULT rc=3 HANDOFF-ABORTED-CPU1-NOT-PARKED`: CPU0 had masked interrupts and
+written GO, the loader's second thread, which waits on CPU1 with interrupts enabled, did not park
+within the 50 ms CPU0 polls for it, and CPU0 backed out. Nothing was switched, the H of the
+Q20Z block was cleared again, both threads returned and BB10 went on. The likely cause is that the
+thread had lost CPU1 at that moment and nothing gave the core back to it while CPU0 was masked;
+neither thread asks for a priority. The boot chooser launches again after this result
+([`bb10/boot-chooser/README.md`](../boot-chooser/README.md)). For the next time it happens the
+loader prints, after such a return:
+
+- the heartbeat of the waiting thread (the turns left of its wait, which it stores on every turn)
+  as CPU0 read it right after masking and when its poll ended: the same number twice means the
+  thread did not run at all in between;
+- that thread's status as QNX has it (state, priority, policy, last core), read with
+  `DCMD_PROC_TIDSTATUS` on `/proc/self/as` right after the return, before anything else;
+- how long the poll took by the timer, whose wraps the poll now counts (the timer of this phone
+  wraps every 21 ms, so the difference of two samples said nothing about a 50 ms poll);
+- a note that the words of the table switch, the trampoline and the park stub were never written
+  on this way out, in place of the zeros the earlier version printed as if they had been read.
+
+Every run also prints the scheduling policy and priority the loader was started with.
+`--prio <11..20>` makes both threads `SCHED_FIFO` at that level around the masked section: the
+waiting thread before it reports READY, the other before the last look and the `ENTER` line; each
+gets its own scheduling back when its section returns. The range lies above the priority QNX
+threads start with (10) and below 21, the default of the event threads of QNX's drivers, which
+therefore still preempt a thread that spins at that level. Without the option nothing is changed.
+*The lines above and `--prio` have run in host tests only, not on a phone.*
+
 The other commands (`info`, `irqoff`, `rally`, `cache`, `flush`, `ttbr`, `mmucycle`) exercise one
 piece of that sequence each and return; `handoff-loader` without arguments prints the usage, and the
 header of `handoff-loader.c` describes them. Exit codes: 0 pass, 1 usage, 2 preparation failed (nothing

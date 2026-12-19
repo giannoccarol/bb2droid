@@ -76,6 +76,8 @@ exec /bin/date "$@"
 EOF
 	cat > "$T/bin/pidin" <<'EOF'
 #!/bin/sh
+# without arguments: the thread list (the chooser saves one after a launch that came back with CPU1-NOT-PARKED)
+[ $# = 0 ] && { echo pidin >> /tmp/chooser-test/s/calls; echo "     pid tid name               prio STATE       Blocked"; echo "       1   1 procnto-smp-instr    0f READY"; exit 0; }
 echo "CPU:ARM Release:8.0.0 FreeMem:1311MB/2048MB BootTime:$(cat /tmp/chooser-test/s/boottime 2>/dev/null || echo Dec_06_03:00:00_KST_2026)"
 EOF
 	# virtual clock: sleep advances the value of date -t by its argument and really sleeps only 0.02 s
@@ -165,6 +167,15 @@ case "$*" in
 handoff*)
 	echo "LAUNCHED" >> $S/calls
 	if [ -f $S/launch_refuse ]; then echo "LOADER RESULT rc=3 $(cat $S/launch_refuse)"; exit 3; fi
+	# launch_plan: one line per launch, top down (the last line stays): GO, or a result the loader comes back with after
+	# its last look (it prints the time left then; launch_left_ms is that figure)
+	if [ -f $S/launch_plan ]; then
+		r=$(pop $S/launch_plan)
+		if [ "$r" != GO ]; then
+			echo "LOADER handoff tz last look: /proc/1703977/as counter 0x000001a4 (export 0x000001a4) next stock pet in $(cat $S/launch_left_ms 2>/dev/null || echo 466000) ms (needs 420 s) 13 s since the export q20z block pa=0xbff7b400 written, read back differing_bytes=0: OK"
+			echo "LOADER RESULT rc=3 $r"; exit 3
+		fi
+	fi
 	kill -9 $PPID; exit 0 ;;
 info*) [ -f $S/tamper_info ] && echo x >> /tmp/chooser-test/addon/state/boot.bundle; echo "LOADER RESULT rc=0 OK"; exit 0 ;;
 *) echo "LOADER RESULT rc=0 OK"; exit 0 ;;
@@ -322,6 +333,9 @@ responder() {
 }
 plan() { printf '%s\n' "$@" >> "$T/mock/plan"; }
 
+# several launches in one run read the card several times: a card large enough that no read ends while the test looks
+# (the second read of the 4 GiB file of setup takes a fraction of a second on a fast host)
+long_card() { truncate -s 256G "$T/sd0"; }
 run_boot() { # shell -> $T/out
 	export BB2DROID_CHOOSER_TEST=1 BB2DROID_CHOOSER_PATH="$T/bin:/usr/bin:/bin" BB2DROID_CHOOSER_A="$T/addon" BB2DROID_CHOOSER_S="$R" BB2DROID_CHOOSER_RUNDIR="$T/rundir"
 	export BB2DROID_CHOOSER_DLGMOCK="$T/mock" BB2DROID_CHOOSER_NAVC="$T/pps/navc" BB2DROID_CHOOSER_NAVST="$T/pps/navst" BB2DROID_CHOOSER_BTN="$T/pps/buttons" BB2DROID_CHOOSER_BATT="$T/pps/battery"
@@ -828,6 +842,138 @@ for SH in $SHELLS; do
 	order "launch -> watchdog -e" "$S/calls" "LAUNCHED" "watchdog -e 4"
 	eqv "fails restored" 0 "$(val "$R/fails")"
 	[ ! -f "$R/attempt" ] && ok "attempt deleted" || bad "attempt left"
+	teardown
+
+	fi
+	if want S57; then
+	echo "== $SH S57: armed=1, the launch comes back with CPU1-NOT-PARKED once -> launched again in the same window -> gone"
+	setup; long_card; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	armed_once_tested
+	{ echo "HANDOFF-ABORTED-CPU1-NOT-PARKED"; echo "GO"; } > "$S/launch_plan"
+	run_boot $SH
+	eqv "two launches" 2 "$(grep -c '^LAUNCHED' "$S/calls")"
+	check "the first launch is announced as attempt 1 of 3" "$T/out" "(attempt 1 of at most 3)"
+	check "the retry is announced with the time left" "$T/out" "LAUNCH-RETRY 1 of 2: CPU1 did not park in time and nothing was switched. 46[0-9] s are left"
+	check "the second launch is announced as attempt 2 of 3" "$T/out" "(attempt 2 of at most 3)"
+	eqv "one export: the same watchdog window" 1 "$(grep -c 'tzwdt-state export' "$S/calls")"
+	eqv "one dry run" 1 "$(grep -c 'handoff-loader --dry handoff' "$S/calls")"
+	eqv "the sha256 recheck ran before each launch" 2 "$(grep -c 'recheck OK(launch)' "$T/out")"
+	eqv "the watchdog was paused before each launch" 2 "$(grep -c 'watchdog -d 4' "$S/calls")"
+	eqv "and restored once, after the launch that came back" 1 "$(grep -c 'watchdog -e 4' "$S/calls")"
+	eqv "the card marker was written before each launch" 2 "$(grep -c 'card: wrote B2DTRY.TXT' "$T/out")"
+	order "came back -> watchdog restored -> thread list -> paused again -> second launch" "$S/calls" "watchdog -e 4" "^pidin$"
+	[ "$(grep -n '^LAUNCHED' "$S/calls" | tail -1 | cut -d: -f1)" -gt "$(grep -n 'watchdog -d 4' "$S/calls" | tail -1 | cut -d: -f1)" ] && ok "the second launch came after the second watchdog pause" || bad "order of the second pause and the second launch"
+	eqv "one thread list" 1 "$(grep -c '^pidin$' "$S/calls")"
+	check "thread list saved" "$R/pidin-not-parked.txt" "procnto"
+	eqv "fails=1: the two launches are one attempt" 1 "$(val "$R/fails")"
+	check "attempt stage=launch" "$R/attempt" "^stage=launch"
+	check "attempt: fails_before=0" "$R/attempt" "^fails_before=0"
+	N57=$(awk -F= '$1 == "nonce" { print $2 }' "$R/attempt")
+	check "the card marker has the attempt's one nonce" "$T/sdmnt/B2DTRY.TXT" "b2dtry v1 n=$N57"
+	eqv "one line in the card marker" 1 "$(wc -l < "$T/sdmnt/B2DTRY.TXT" | awk '{print $1}')"
+	check "history: the retry" "$R/history" "launch-retry 1 of 2 left_s=46[0-9]"
+	eqv "history: two launch lines" 2 "$(grep -c ' launch bundle=' "$R/history")"
+	echo "== $SH S57b: next boot with Android's success marker for that nonce -> fails 0"
+	echo "b2dok v1 n=$N57 t=$(token ok "$N57")" > "$T/sdmnt/B2DOK.TXT"
+	next_power_on boot2; RESP_CHOICE=bbos
+	run_boot $SH
+	check "success verdict (token)" "$T/out" "android-ok (card marker, token verified)"
+	eqv "fails=0" 0 "$(val "$R/fails")"
+	teardown
+
+	fi
+	if want S58; then
+	echo "== $SH S58: the launch comes back with CPU1-NOT-PARKED every time -> two more launches, then stopped; fails restored"
+	setup; long_card; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	armed_once_tested
+	echo "HANDOFF-ABORTED-CPU1-NOT-PARKED" > "$S/launch_plan"
+	run_boot $SH
+	eqv "three launches" 3 "$(grep -c '^LAUNCHED' "$S/calls")"
+	check "second retry announced" "$T/out" "LAUNCH-RETRY 2 of 2"
+	check_not "no third retry" "$T/out" "LAUNCH-RETRY 3"
+	check "why it stopped" "$T/out" "no further launch: CPU1 not parked in 3 launches"
+	check "stopped with the loader's result" "$T/out" "ANDROID-ABORT: loader refused or failed: rc=3 LOADER RESULT rc=3 HANDOFF-ABORTED-CPU1-NOT-PARKED"
+	check "notice: nothing was switched" "$T/mock/req" "The second processor core was not ready in time. Nothing was switched."
+	eqv "the sha256 recheck ran before each launch" 3 "$(grep -c 'recheck OK(launch)' "$T/out")"
+	eqv "watchdog paused three times" 3 "$(grep -c 'watchdog -d 4' "$S/calls")"
+	eqv "and restored three times" 3 "$(grep -c 'watchdog -e 4' "$S/calls")"
+	eqv "three thread lists (one file, overwritten)" 3 "$(grep -c '^pidin$' "$S/calls")"
+	eqv "one export" 1 "$(grep -c 'tzwdt-state export' "$S/calls")"
+	eqv "fails restored (0): a back-out that changed nothing is no failed attempt" 0 "$(val "$R/fails")"
+	[ ! -f "$R/attempt" ] && ok "attempt deleted" || bad "attempt left"
+	check "watchdog on at the end" "$S/wd" "on"
+	teardown
+	echo "== $SH S58b: launch_retries=0 -> stopped after the first launch, as before"
+	setup; long_card; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	armed_once_tested; echo "launch_retries=0" >> "$R/settings"
+	echo "HANDOFF-ABORTED-CPU1-NOT-PARKED" > "$S/launch_plan"
+	run_boot $SH
+	eqv "one launch" 1 "$(grep -c '^LAUNCHED' "$S/calls")"
+	check_not "no retry" "$T/out" "LAUNCH-RETRY"
+	check "stopped" "$T/out" "ANDROID-ABORT: loader refused or failed"
+	eqv "fails restored" 0 "$(val "$R/fails")"
+	teardown
+
+	fi
+	if want S59; then
+	echo "== $SH S59: CPU1-NOT-PARKED with too little of the watchdog window left -> no second launch"
+	setup; long_card; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	armed_once_tested
+	echo "HANDOFF-ABORTED-CPU1-NOT-PARKED" > "$S/launch_plan"; echo 427000 > "$S/launch_left_ms"
+	run_boot $SH
+	eqv "one launch" 1 "$(grep -c '^LAUNCHED' "$S/calls")"
+	check_not "no retry" "$T/out" "LAUNCH-RETRY"
+	check "why: the time left against what a launch needs" "$T/out" "no further launch: CPU1 not parked, and 42[0-3] s are left of the watchdog window (another launch needs 425)"
+	check "stopped with the loader's result" "$T/out" "ANDROID-ABORT: loader refused or failed: rc=3 LOADER RESULT rc=3 HANDOFF-ABORTED-CPU1-NOT-PARKED"
+	check "thread list saved all the same" "$R/pidin-not-parked.txt" "procnto"
+	eqv "fails restored" 0 "$(val "$R/fails")"
+	[ ! -f "$R/attempt" ] && ok "attempt deleted" || bad "attempt left"
+	teardown
+	echo "== $SH S59b: the loader's output has no time left (no last look line) -> no second launch"
+	setup; long_card; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	armed_once_tested
+	echo "HANDOFF-ABORTED-CPU1-NOT-PARKED" > "$S/launch_refuse"
+	run_boot $SH
+	eqv "one launch" 1 "$(grep -c '^LAUNCHED' "$S/calls")"
+	check "why: unknown" "$T/out" "an unknown number of s are left"
+	eqv "fails restored" 0 "$(val "$R/fails")"
+	teardown
+
+	fi
+	if want S60; then
+	echo "== $SH S60: only CPU1-NOT-PARKED is retried: another back-out (CPU1-NOT-IN-STUB) stops at once; a retry refused for the time left goes the way of a first launch"
+	setup; long_card; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	armed_once_tested
+	echo "HANDOFF-ABORTED-CPU1-NOT-IN-STUB" > "$S/launch_plan"
+	run_boot $SH
+	eqv "one launch" 1 "$(grep -c '^LAUNCHED' "$S/calls")"
+	check_not "no retry" "$T/out" "LAUNCH-RETRY"
+	check_not "no thread list" "$S/calls" "^pidin$"
+	check "stopped" "$T/out" "ANDROID-ABORT: loader refused or failed: rc=3 LOADER RESULT rc=3 HANDOFF-ABORTED-CPU1-NOT-IN-STUB"
+	eqv "fails restored" 0 "$(val "$R/fails")"
+	teardown
+	setup; long_card; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	armed_once_tested; echo "tz_cycles=1" >> "$R/settings"
+	{ echo "HANDOFF-ABORTED-CPU1-NOT-PARKED"; echo "REFUSED-TZ-LEFT"; } > "$S/launch_plan"
+	run_boot $SH
+	eqv "two launches" 2 "$(grep -c '^LAUNCHED' "$S/calls")"
+	check "the loader's refusal of the second stops it (tz_cycles=1)" "$T/out" "ANDROID-ABORT: loader refused: LOADER RESULT rc=3 REFUSED-TZ-LEFT"
+	eqv "fails restored" 0 "$(val "$R/fails")"
+	check "watchdog on at the end" "$S/wd" "on"
+	teardown
+	echo "== $SH S60b: loader_prio=20 -> --prio 20 on the dry run and on the launch; without the key neither has it"
+	setup; long_card; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	armed_once_tested; echo "loader_prio=20" >> "$R/settings"
+	run_boot $SH
+	check "dry run with --prio 20" "$S/calls" "handoff-loader --dry handoff .*--min-left-s 0 --prio 20$"
+	check "launch with --prio 20" "$S/calls" "^handoff-loader handoff .*--min-left-s 420 --prio 20$"
+	teardown
+	setup; long_card; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	armed_once_tested; echo "loader_prio=5" >> "$R/settings"
+	run_boot $SH
+	check "a level outside 11..20 is rejected" "$T/out" "config: rejected values (defaults used): loader_prio=5"
+	check_not "no --prio without an accepted level" "$S/calls" "--prio"
+	check "launch as before" "$S/calls" "^handoff-loader handoff .*--min-left-s 420$"
 	teardown
 
 	fi

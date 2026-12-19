@@ -103,6 +103,14 @@ When Android is started, the chooser:
 
 Any failure or cancellation undoes the watchdog and state changes and leaves BB10 running.
 
+One way back from the loader is repeated instead: `HANDOFF-ABORTED-CPU1-NOT-PARKED`. The loader
+had masked CPU0, its thread on CPU1 did not park within the time CPU0 waits for it, and the
+loader backed out before it switched anything (seen on a phone once, 2026-12-19; the phone stayed
+on BB10 unchanged). The chooser then repeats steps 6 and 7 in the same watchdog period, up to two
+more times, as long as the time left in the period still meets what a launch needs; the loader
+makes its own last checks again each time. *The repeat has run in host tests only, not on a
+phone.*
+
 ### 4. The loader
 
 `handoff-loader` (`bb10/loader`) runs as root under QNX. It:

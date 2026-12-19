@@ -57,6 +57,19 @@ and BB10 stays on.
    handover, so its start was a healthy one; whether Android then comes up is what the failure count is for.
 5. Any failure or cancellation undoes the watchdog and state changes and leaves BB10 running. With `boot_dialog=1`,
    after repeated attempts without a success marker, automatic start stops and the chooser only asks.
+6. A launch that comes back with `HANDOFF-ABORTED-CPU1-NOT-PARKED` is repeated, up to `launch_retries` times (default 2,
+   `0` turns it off). With that result the loader backed out before it switched anything: its thread on CPU1 did not park
+   in the time CPU0 waits for it (seen on a phone once, 2026-12-19). The repeat uses the same watchdog period, the same
+   export and the dry run that passed with it, and runs everything after the dry run again: the card marker (the same
+   nonce, because it is the same attempt), waking the screen, `watchdog -d 4`, reading the card, the sha256 comparison
+   of the bundle and `handoff-loader`, and in the loader its last look at the TrustZone counter and the time left. It
+   is not made when the time left in the period, by the loader's own figure less the seconds since, is below
+   `launch_min_left` plus the few seconds those steps take; the flow then stops as it does for any other loader
+   failure. The failure count is raised once when the Android path begins and is not raised again. After each such
+   launch one thread list of the phone (`pidin`) is saved to `state/pidin-not-parked.txt` (overwritten, root-only): it
+   shows what else wanted the processor cores. *Host tests only; the repeat has not run on a phone.*
+   `loader_prio` (default `0`: off) passes `--prio` to the loader for the dry run and the launch
+   ([`bb10/loader/README.md`](../loader/README.md)). *Not run on a phone.*
 
 ## The chooser dialog at boot (`boot_dialog=1`)
 

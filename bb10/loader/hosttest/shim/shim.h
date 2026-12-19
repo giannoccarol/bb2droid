@@ -45,4 +45,11 @@ off64_t shim_lseek64(int fd, off64_t offset, int whence);
 #define read shim_read
 #define close shim_close
 #define lseek64 shim_lseek64
+/* Scheduling: a thread starts round robin at 10, as on the phone; what it sets is kept per thread. */
+#include <pthread.h>
+#include <sched.h>
+int shim_pthread_getschedparam(pthread_t thread, int *policy, struct sched_param *param);
+int shim_pthread_setschedparam(pthread_t thread, int policy, const struct sched_param *param);
+#define pthread_getschedparam shim_pthread_getschedparam
+#define pthread_setschedparam shim_pthread_setschedparam
 #endif
