@@ -806,6 +806,30 @@ are in UTC.
 
 ### Fixed
 
+- Android gets the boot chooser's marker key by itself (#3), **host tests only: not run on a
+  phone**. Until now nothing copied the key from BB10 to Android, so a new installation
+  reported `vendor.q20.boot_ok=no-key` at every start, the boot chooser counted every start as
+  unconfirmed, and on the hardened configuration (no root shell) the key could not be put
+  there by hand either. Now the installer's `wifi-bt` step has the phone copy the key from
+  `state/marker.key` into a last slot, `marker-key`, of the card's firmware area (MiB 1 to 3,
+  outside every partition): 64 hex digits and a line end, with their SHA-256 in the area's
+  header. The key does not pass through the computer and is in no record line or log; the
+  slot takes no pin, since only the phone knows the key. In Android, `q20-boot.sh
+  marker-key-import` (post-fs-data, domain `q20_firmware`, which already reads the area) checks
+  the slot and writes `/data/vendor/q20-marker/marker.key` when `/data` is the card's partition
+  and the file is missing or holds something else, so the key is also back after Android's
+  data was reset or wiped (`--wipe-android-data`). Result in `vendor.q20.marker_key` (`placed`,
+  `kept`, `no-data`, `no-area`, `no-slot`, `bad-slot`, `failed`) and one `q20-marker-key:`
+  kernel log line. An installation made before the slot existed gets it when `bb2droid
+  install` is run again: only the firmware area is written, and the Android image on the card
+  has to be one that has the new step. `uninstall` clears the copy with the area. New in the
+  policy: `q20_firmware` may make and replace the key file (`q20_marker_data_file`) and read
+  `/proc/mounts`; `q20_marker` stays read-only. The copy of the firmware area that
+  `firmware-import` keeps in its tmpfs while it runs is now for root alone. A weakening that
+  comes with it: the key is now also on the card outside Android's data, readable by whoever
+  reads the card in another device, also when Android's data is encrypted
+  (`docs/security.md`).
+
 - Every WebView stayed white in the hardened configuration (the built-in browser showed nothing
   for any address). The debugfs folder had been made `0750`; the zygote holds the trace marker in
   it open, and the WebView zygote, which is not root, aborted at each fork when it could not open

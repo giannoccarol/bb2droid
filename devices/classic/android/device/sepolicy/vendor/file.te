@@ -58,7 +58,8 @@ type q20_firmware_file, file_type;
 allow q20_firmware_file self:filesystem associate;
 
 # /data/vendor/q20-marker: the key of the card markers that the boot chooser and Android share. A secret of the
-# phone, so it gets a type of its own: only the marker helper reads it (q20_boot.te).
+# phone, so it gets a type of its own: only the marker helper reads it, and only the firmware helper, which copies
+# it from the card's firmware area, writes it (q20_boot.te).
 type q20_marker_data_file, file_type, data_file_type;
 
 # /data/vendor/q20-entropy: the random seed kept for the next boot, which the kernel will count as secret. A type

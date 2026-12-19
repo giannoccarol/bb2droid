@@ -1174,6 +1174,9 @@ SLOT_NAMES = {'wifi-fw': ('bcmdhd_sta.bin', 'bcmdhd_apsta.bin'), 'wifi-cal': ('n
 IMAGE_COPY = {'wifi-fw': 'etc/wifi/bcmdhd_sta.bin', 'wifi-cal': 'etc/wifi/nvram_net.txt',
               'bt-patch': 'firmware/BCM4334B0.hcd', 'gpu-pm4p5': 'firmware/a225p5_pm4.fw'}
 TMPFS = '/mnt/vendor/q20-firmware'
+# The area's last slot: the boot chooser's marker key (64 hex digits and a line end), which firmware-import leaves
+# alone and marker-key-import takes.
+KEY_SLOT = 'marker-key'
 
 
 def sha256(data):
@@ -1189,7 +1192,7 @@ def stand_in(slot, variant=''):
 def firmware_area(files, lines=None, first='bb2droid-firmware-area 1'):
     """MiB 1-3 of a card as installer/phone/firmware.sh composes them: a text header, each file at a 4 KiB boundary."""
     body, header, at = bytearray(3 << 20), [], 4096
-    for slot in SLOTS:
+    for slot in SLOTS + (KEY_SLOT,):
         if slot in files:
             body[at:at + len(files[slot])] = files[slot]
             header.append('%s %d %d %s' % (slot, at, len(files[slot]), sha256(files[slot])))
@@ -1293,6 +1296,18 @@ class FirmwareImport(unittest.TestCase):
     def test_good_area(self):
         kmsg = self.expect(self.phone(firmware_area(self.all_files())), ('ok', 'ok', 'ok', 'ok'))
         self.assertNotIn('no firmware area', kmsg)
+
+    def test_an_area_with_the_marker_key(self):
+        # The key's slot is not this step's: the four files as without it, and nothing of the key in the tmpfs
+        # (expect() compares the whole folder) or in the kernel log.
+        key = sha256(b'made-up marker key')
+        files = dict(self.all_files(), **{KEY_SLOT: (key + '\n').encode()})
+        kmsg = self.expect(self.phone(firmware_area(files)), ('ok', 'ok', 'ok', 'ok'))
+        self.assertNotIn(key, kmsg)
+        self.assertNotIn(KEY_SLOT, kmsg)
+        # While the copy of the area exists it is for root alone.
+        with open(BOOT_SH, encoding='utf-8') as source:
+            self.assertIn('if ! (umask 077; dd if="$disk" of="$area" bs=1048576 skip=1 count=3 2>/dev/null) ||', source.read())
 
     def test_a_changed_byte(self):
         files = self.all_files()
@@ -2714,7 +2729,12 @@ class SuccessMarker(unittest.TestCase):
         self.assertEqual(len(re.findall(r'q20-boot\.sh boot-ok\b', rc.replace('boot-ok-check', ''))), 2)  # one comment, one exec
         self.assertIn('mkdir /mnt/vendor/q20-card 0700 root root', blocks['on post-fs'])
         action = re.search(r'\non post-fs-data\n((?:(?: .*)?\n)*)', rc).group(1)
-        self.assertIn('\n    mkdir /data/vendor/q20-marker 0700 root root\n', action)
+        # The key's folder, then the step that fills it from the card's firmware area; both before boot-ok-check.
+        self.assertIn('\n    mkdir /data/vendor/q20-marker 0700 root root\n'
+                      '    exec u:r:q20_firmware:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh marker-key-import\n',
+                      action)
+        self.assertEqual(len(re.findall(r'^\s*exec .*marker-key-import', rc, re.M)), 1)
+        self.assertNotIn('by hand', '\n'.join(line for line in rc.splitlines() if 'marker' in line.lower()))
         # No fstab names p1: nothing else mounts it.
         for name in ('fstab.classic', 'fstab.classic.plain', 'fstab.classic.ram'):
             self.assertFalse([line for line in self.text('rootdir', 'etc', name).splitlines()
@@ -2736,12 +2756,18 @@ class SuccessMarker(unittest.TestCase):
         # The only use of the device name is the comparison with /proc/mounts.
         self.assertEqual(code.count('Q20_CARD_DEV'), 3)
         self.assertEqual(len(re.findall(r'Q20_CARD_DEV', script)), 4)
-        # The key file is only ever read by head.
+        # The key file is only ever read by head. marker-key-import, the step that writes it, names it as the
+        # file to check and to replace (its own reads are head's as well: slot_ok, in MarkerKeyImport).
         uses = [line.strip() for line in script.splitlines() if '$Q20_MARKER_KEY' in line and not line.strip().startswith('#')]
-        self.assertEqual(len(uses), 4)
-        for line in uses[1:]:
+        writer = ['new=$Q20_MARKER_KEY.new',
+                  'if slot_ok "$Q20_MARKER_KEY" "$4"; then',
+                  'if ! chmod 0600 "$new" || ! mv -f "$new" "$Q20_MARKER_KEY"; then']
+        self.assertEqual([line for line in uses if 'head -c' not in line],
+                         ['[ -f "$Q20_MARKER_KEY" ] && [ ! -L "$Q20_MARKER_KEY" ] || return 1'] + writer)
+        readers = [line for line in uses if 'head -c' in line]
+        self.assertEqual(len(readers), 3)
+        for line in readers:
             self.assertIn('head -c 64 "$Q20_MARKER_KEY"', line)
-        self.assertEqual(uses[0], '[ -f "$Q20_MARKER_KEY" ] && [ ! -L "$Q20_MARKER_KEY" ] || return 1')
 
     def test_policy_and_images(self):
         policy = dict((name, self.text('sepolicy', 'vendor', name))
@@ -2751,7 +2777,8 @@ class SuccessMarker(unittest.TestCase):
         self.assertNotIn('permissive $1', policy['q20_boot.te'])
         self.assertEqual(re.findall(r'^[^#\n]*\bpermissive\b.*$', policy['q20_boot.te'], re.M), [])
         self.assertNotIn('\nuserdebug_or_eng(`permissive', self.text('sepolicy', 'vendor', 'q20_keys.te'))
-        rules = [line for line in policy['q20_boot.te'].splitlines() if 'q20_marker' in line and not line.startswith('#')]
+        rules = [line for line in policy['q20_boot.te'].splitlines() if 'q20_marker' in line
+                 and not line.startswith(('#', 'allow q20_firmware '))]
         self.assertEqual(rules, [
             'q20_boot_domain(q20_marker)',
             'allow q20_marker vendor_data_file:dir search;',
@@ -2772,7 +2799,24 @@ class SuccessMarker(unittest.TestCase):
                             # userdebug build asks the file system (mount, df) out of the audit log.
                             if (name, line) == ('q20_dev.te', '  dontaudit su { q20_firmware_file q20_card_file }:filesystem *;'):
                                 continue
+                            # q20_firmware, which reads the card's firmware area, puts the key file there.
+                            if name == 'q20_boot.te' and line in (
+                                    'allow q20_firmware q20_marker_data_file:dir rw_dir_perms;',
+                                    'allow q20_firmware q20_marker_data_file:file create_file_perms;'):
+                                continue
                             self.assertRegex(line, r'^allow (q20_marker q20_|init q20_card_file:filesystem )', name)
+        # What q20_firmware has for marker-key-import, and that it got no part of the marker helper's card access.
+        firmware = [line for line in policy['q20_boot.te'].splitlines()
+                    if line.startswith('allow q20_firmware ') or 'set_prop(q20_firmware' in line]
+        for line in ('allow q20_firmware vendor_data_file:dir search;',
+                     'allow q20_firmware q20_marker_data_file:dir rw_dir_perms;',
+                     'allow q20_firmware q20_marker_data_file:file create_file_perms;',
+                     'allow q20_firmware proc_mounts:file r_file_perms;',
+                     'allow q20_firmware root_block_device:blk_file r_file_perms;',
+                     'set_prop(q20_firmware, q20_state_prop)'):
+            self.assertEqual(firmware.count(line), 1, line)
+        self.assertFalse([line for line in firmware if 'q20_card_file' in line or 'userdata_block_device' in line])
+        self.assertRegex(policy['property_contexts'], r'\nvendor\.q20\.marker_key\s+u:object_r:q20_state_prop:s0 exact string\n')
         self.assertIn('\ntype q20_marker_data_file, file_type, data_file_type;\n', policy['file.te'])
         self.assertIn('\ntype q20_card_file, file_type;\nallow q20_card_file self:filesystem associate;\n', policy['file.te'])
         self.assertRegex(policy['file_contexts'], r'\n/data/vendor/q20-marker\(/\.\*\)\?\s+u:object_r:q20_marker_data_file:s0\n')
@@ -2783,6 +2827,246 @@ class SuccessMarker(unittest.TestCase):
             for name in names:
                 if name.endswith(('.mk', '.bp', '.prop')):
                     self.assertNotIn('marker.key', self.text(os.path.relpath(os.path.join(top, name), DEVICE)), name)
+
+
+class MarkerKeyImport(unittest.TestCase):
+    """q20-boot.sh marker-key-import: the boot chooser's marker key from the last slot of the card's firmware area
+    into Android's data. The card is a file here, /proc/mounts a file, /data's folder a folder; setprop and sync are
+    stand-ins that record."""
+
+    KEY = sha256(b'made-up marker key')
+    OTHER = sha256(b'another made-up marker key')
+    ON_CARD = 'P4 /data ext4 rw,seclabel,nosuid,nodev,noatime 0 0\n'
+
+    def slot(self, key=None):
+        return ((key or self.KEY) + '\n').encode()
+
+    def area(self, key='default', **more):
+        files = dict((slot, stand_in(slot)) for slot in SLOTS)
+        if key is not None:
+            files[KEY_SLOT] = self.slot() if key == 'default' else key
+        return firmware_area(files, **more)
+
+    def phone(self, card='default', key=None, mounts=None, folder=True):
+        root = scratch('key-%s-%d' % (self.id().rsplit('.', 1)[-1], len(os.listdir(W['work']))))
+        if card == 'default':
+            card = self.area()
+        if card is not None:
+            write(os.path.join(root, 'card.img'), bytes(1 << 20) + card)
+        if folder:
+            os.makedirs(os.path.join(root, 'data'))
+        if key is not None:
+            write(os.path.join(root, 'data', 'marker.key'), key)
+        write(os.path.join(root, 'mounts'), (self.ON_CARD if mounts is None else mounts).replace('P4', root + '/p4'))
+        tool(os.path.join(root, 'bin'), 'setprop', 'echo "$1=$2" >> %s/props\n' % root)
+        tool(os.path.join(root, 'bin'), 'sync', 'echo sync >> %s/calls\n' % root)
+        if not shutil.which('sha256sum'):
+            tool(os.path.join(root, 'bin'), 'sha256sum', 'shasum -a 256 "$@"\n')
+        local_copy(BOOT_SH, root, {
+            '/data/vendor/q20-marker/marker.key': root + '/data/marker.key', '/dev/block/mmcblk0p4': root + '/p4',
+            '/dev/block/mmcblk0': root + '/card.img', '/proc/mounts': root + '/mounts',
+            '> /dev/kmsg': '>> ' + root + '/kmsg'}, os.path.join(root, 'q20-boot.sh'))
+        return root
+
+    def read(self, root, name):
+        path = os.path.join(root, name)
+        if not os.path.exists(path):
+            return None
+        with open(path, 'rb') as source:
+            return source.read()
+
+    def role(self, root, shell, trace=False):
+        for name in ('props', 'kmsg', 'calls'):
+            if os.path.exists(os.path.join(root, name)):
+                os.remove(os.path.join(root, name))
+        done = subprocess.run([shell] + (['-x'] if trace else []) + [os.path.join(root, 'q20-boot.sh'), 'marker-key-import'],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              env=dict(os.environ, PATH=root + '/bin:' + os.environ['PATH']))
+        output = done.stdout.decode('utf-8', 'replace')
+        where = '%s: %s' % (shell, output)
+        self.assertEqual(done.returncode, 0, where)
+        if not trace:
+            self.assertEqual(output, '', where)
+        states = [line.split('=', 1) for line in (self.read(root, 'props') or b'').decode().splitlines()]
+        self.assertEqual([name for name, _ in states], ['vendor.q20.marker_key'], where)
+        kmsg = (self.read(root, 'kmsg') or b'').decode()
+        self.assertEqual(len(kmsg.splitlines()), 1, where)
+        self.assertTrue(kmsg.startswith('q20-marker-key: '), where)
+        for secret in (self.KEY, self.OTHER, sha256(self.slot()), sha256(self.slot(self.OTHER))):
+            self.assertNotIn(secret, kmsg, where)
+        # no temporary file is left
+        if os.path.isdir(os.path.join(root, 'data')):
+            self.assertIn(sorted(os.listdir(os.path.join(root, 'data'))), ([], ['marker.key']), where)
+        return states[0][1], kmsg, output, where
+
+    def placed(self, root, key=None):
+        """Every shell, each from the same start: the key file is written, for root alone, and synced."""
+        path = os.path.join(root, 'data', 'marker.key')
+        link = os.readlink(path) if os.path.islink(path) else None
+        start = self.read(root, 'data/marker.key')
+        for shell in SHELLS:
+            if os.path.lexists(path):
+                os.remove(path)
+            if link:
+                os.symlink(link, path)
+            elif start is not None:
+                write(path, start)
+            got, kmsg, _, where = self.role(root, shell)
+            self.assertEqual(got, 'placed', where)
+            self.assertIn('was put into /data', kmsg, where)
+            self.assertFalse(os.path.islink(path), where)
+            self.assertEqual(self.read(root, 'data/marker.key'), self.slot(key), where)
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600, where)
+            self.assertEqual(self.read(root, 'calls'), b'sync\n', where)
+
+    def left(self, root, state, said):
+        """Every shell: that state, that kernel line, and the folder of the key as it was."""
+        folder = os.path.join(root, 'data')
+        before = dict((name, self.read(root, 'data/' + name)) for name in os.listdir(folder)) if os.path.isdir(folder) else None
+        for shell in SHELLS:
+            got, kmsg, _, where = self.role(root, shell)
+            self.assertEqual(got, state, where)
+            self.assertIn(said, kmsg, where)
+            after = dict((name, self.read(root, 'data/' + name)) for name in os.listdir(folder)) if os.path.isdir(folder) else None
+            self.assertEqual(after, before, where)
+            self.assertIsNone(self.read(root, 'calls'), where)
+
+    def test_a_new_data_partition_gets_the_key(self):
+        # the first boot after an installation, and every boot after Android's data was reset or formatted
+        self.placed(self.phone())
+
+    def test_the_key_file_already_holds_it(self):
+        root = self.phone(key=self.KEY + '\n')
+        path = os.path.join(root, 'data', 'marker.key')
+        os.chmod(path, 0o600)
+        before = os.stat(path)
+        self.left(root, 'kept', 'is the one of the card\'s firmware area')
+        after = os.stat(path)
+        self.assertEqual((before.st_ino, before.st_mtime_ns), (after.st_ino, after.st_mtime_ns), 'not written again')
+
+    def test_a_key_file_that_holds_something_else_is_replaced(self):
+        # another key (BB10's side was installed anew), the same key in another form, rubbish, a link
+        for old in (self.OTHER + '\n', self.KEY, self.KEY + '\n\n', self.KEY + '\nmore\n', '', 'x' * 5000):
+            self.placed(self.phone(key=old))
+        root = self.phone()
+        write(os.path.join(root, 'elsewhere'), self.KEY + '\n')
+        os.symlink(os.path.join(root, 'elsewhere'), os.path.join(root, 'data', 'marker.key'))
+        self.placed(root)
+        self.assertEqual(self.read(root, 'elsewhere'), self.slot(), 'the link was replaced, not followed')
+        self.placed(self.phone(card=self.area(self.slot(self.OTHER)), key=self.KEY + '\n'), self.OTHER)
+
+    def test_the_answer_uses_the_key_that_was_placed(self):
+        # what boot-ok-check asks of the file (SuccessMarker) holds for the file this step writes
+        root = self.phone()
+        self.placed(root)
+        with open(os.path.join(root, 'q20-boot.sh'), encoding='utf-8') as source:
+            self.assertIn('marker_key_ok() {', source.read())
+        write(os.path.join(root, 'mounts'), SuccessMarker.FROM_CARD.replace('/dev/block/mmcblk0', root + '/card.img'))
+        done = subprocess.run([SHELLS[0], os.path.join(root, 'q20-boot.sh'), 'boot-ok-check'], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, env=dict(os.environ, PATH=root + '/bin:' + os.environ['PATH']))
+        self.assertEqual((done.returncode, done.stdout), (0, b''))
+        self.assertEqual(self.read(root, 'props').decode().splitlines()[-1], 'vendor.q20.boot_ok=mount')
+
+    def test_only_into_the_data_partition_of_the_card(self):
+        said = "/data is not the card's partition read-write"
+        for mounts in ('', 'tmpfs /data tmpfs rw,seclabel,nosuid,nodev,size=1048576k 0 0\n',
+                       'P4 /data ext4 ro,seclabel 0 0\n', 'P4 /data f2fs rw 0 0\n', 'P4 /database ext4 rw 0 0\n',
+                       '/dev/block/mmcblk1p4 /data ext4 rw 0 0\n', '/dev/block/dm-x /data ext4 rw 0 0\n',
+                       # the card's partition under vold's tmpfs: the last mount on /data counts
+                       self.ON_CARD + 'tmpfs /data tmpfs rw 0 0\n'):
+            self.left(self.phone(mounts=mounts), 'no-data', said)
+            self.left(self.phone(mounts=mounts, key=self.OTHER + '\n'), 'no-data', said)
+        # an encrypted /data that vold has opened
+        self.placed(self.phone(mounts='/dev/block/dm-0 /data ext4 rw,seclabel,noatime 0 0\n'))
+
+    def test_without_the_folder(self):
+        self.left(self.phone(folder=False), 'failed', 'no folder for the marker key')
+
+    def test_a_card_without_the_key(self):
+        self.left(self.phone(card=None), 'no-area', 'no firmware area on the card')
+        self.left(self.phone(card=bytes(3 << 20)), 'no-area', 'no firmware area on the card')
+        self.left(self.phone(card=self.area(first='bb2droid-firmware-area 2')), 'no-area', 'no firmware area on the card')
+        # an area from before the slot existed; the key file of an earlier installation by hand stays
+        self.left(self.phone(card=self.area(None)), 'no-slot', 'holds no marker key')
+        self.left(self.phone(card=self.area(None), key=self.OTHER + '\n'), 'no-slot', 'holds no marker key')
+
+    def test_a_slot_that_is_not_as_it_should_be(self):
+        good = self.area()
+        line = [text for text in good[:4096].decode('ascii', 'replace').splitlines() if text.startswith(KEY_SLOT)][0]
+        _, at, size, digest = line.split()
+        at = int(at)
+        self.assertEqual((size, digest), ('65', sha256(self.slot())))
+
+        def with_line(text):
+            head = good[:4096].decode('ascii', 'replace').replace(line, text).rstrip('\0').encode()
+            return head + bytes(4096 - len(head)) + good[4096:]
+
+        def with_bytes(data, digest=None):
+            area = good[:at] + data + bytes(4096 - len(data)) + good[at + 4096:]
+            if digest is None:
+                return area
+            head = area[:4096].decode('ascii', 'replace').replace(line, '%s %d 65 %s' % (KEY_SLOT, at, digest)).rstrip('\0').encode()
+            return head + bytes(4096 - len(head)) + area[4096:]
+
+        said = 'is not in the known format'
+        for text in ('%s %d 64 %s' % (KEY_SLOT, at, digest), '%s %d 66 %s' % (KEY_SLOT, at, digest),
+                     '%s %d 65 %s' % (KEY_SLOT, at, digest.upper()), '%s %d 65 %s' % (KEY_SLOT, at, digest[:63]),
+                     '%s 0%d 65 %s' % (KEY_SLOT, at, digest), '%s %d 65 %s x' % (KEY_SLOT, at, digest),
+                     '%s  %d 65 %s' % (KEY_SLOT, at, digest), '%s 0 65 %s' % (KEY_SLOT, digest),
+                     '%s $(echo 4096) 65 %s' % (KEY_SLOT, digest), '%s 99999999 65 %s' % (KEY_SLOT, digest)):
+            self.left(self.phone(card=with_line(text)), 'bad-slot', said)
+        said = 'place in the card\'s firmware area is not valid'
+        for text in ('%s %d 65 %s' % (KEY_SLOT, at + 1, digest), '%s %d 65 %s' % (KEY_SLOT, 3 << 20, digest),
+                     '%s %d 65 %s' % (KEY_SLOT, 4096 * 2000, digest)):
+            self.left(self.phone(card=with_line(text)), 'bad-slot', said)
+        said = 'does not have its recorded hash or is not 64 hex digits'
+        flipped = bytearray(self.slot())
+        flipped[10] ^= 1
+        upper, short, no_end, spaced = (self.KEY.upper() + '\n').encode(), (self.KEY[:63] + '\n\n').encode(), \
+            (self.KEY + 'a').encode(), (' ' + self.KEY[:63] + '\n').encode()
+        for area in (with_bytes(bytes(flipped)), with_bytes(bytes(65)), with_line('%s %d 65 %s' % (KEY_SLOT, at, sha256(b'x'))),
+                     # bytes that have the hash of the line but are no key
+                     with_bytes(upper, sha256(upper)), with_bytes(short, sha256(short)), with_bytes(no_end, sha256(no_end)),
+                     with_bytes(spaced, sha256(spaced)), with_bytes(b'x' * 65, sha256(b'x' * 65))):
+            self.left(self.phone(card=area), 'bad-slot', said)
+            self.left(self.phone(card=area, key=self.OTHER + '\n'), 'bad-slot', said)
+        # a slot at the end of the area is taken
+        last = (3 << 20) - 4096
+        moved = with_line('%s %d 65 %s' % (KEY_SLOT, last, digest))
+        self.placed(self.phone(card=moved[:last] + self.slot() + bytes(4096 - 65)))
+
+    def test_the_key_is_not_in_the_trace_of_the_shell(self):
+        # What a shell prints with -x is what it holds in variables and passes as arguments.
+        for key in (None, self.OTHER + '\n', self.KEY + '\n'):
+            root = self.phone(key=key)
+            for shell in SHELLS:
+                got, _, output, where = self.role(root, shell, trace=True)
+                self.assertIn(got, ('placed', 'kept'), where)
+                self.assertIn('marker-key', output, where)
+                self.assertNotIn(self.KEY, output, where)
+                self.assertNotIn(self.OTHER, output, where)
+
+    def test_the_step_reads_the_card_and_writes_the_key_file_only(self):
+        with open(BOOT_SH, encoding='utf-8') as source:
+            script = source.read()
+        start = script.index('\nmarker-key-import)\n')
+        action = script[start:script.index('\nboot-ok-check)\n', start)]
+        code = '\n'.join(line for line in action.splitlines() if not line.strip().startswith('#'))
+        targets = set(re.findall(r'(?<![0-9&])>>?\s*(\S+)', code))
+        self.assertEqual(targets, {'/dev/kmsg;', '"$new";'})
+        self.assertEqual(set(re.findall(r'\brm -f (\S+)', code)), {'"$new"'})
+        self.assertEqual(re.findall(r'\bmv .*', code), ['mv -f "$new" "$Q20_MARKER_KEY"; then'])
+        # the card is only read, with dd, at the area's place; no command substitution holds key bytes
+        self.assertEqual(re.findall(r'\bdd .*?2>/dev/null', code),
+                         ['dd if="$disk" bs=4096 skip=256 count=1 2>/dev/null',
+                          'dd if="$disk" bs=4096 skip=$((256 + $2 / 4096)) count=1 2>/dev/null'])
+        for word in ('of=', 'mount ', 'umount', 'mke2fs', 'mkdir', 'cp ', 'cat ', 'echo "$line"', '$4"; }', 'say "$'):
+            self.assertNotIn(word, code, word)
+        for found in re.findall(r'\$\(([^()]*(?:\([^()]*\)[^()]*)*)\)', code):
+            if 'head -c' in found:
+                self.assertRegex(found, r'\| (wc -[cl] \| tr -d \' \'|sha256sum \| cut -c1-64)$', found)
+        usage = script[script.rindex('echo "usage: q20-boot.sh'):]
+        self.assertIn('|marker-key-import|', usage)
 
 
 class BluetoothAddress(unittest.TestCase):

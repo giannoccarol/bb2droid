@@ -433,7 +433,8 @@ class Go:
             self.say('The microSD card: nothing is written to its partitions. Everything on it is kept.')
         if 'wifi-bt' in acted:
             self.say('BB10\'s own Wi-Fi, Bluetooth and GPU files are copied on the phone into the card\'s firmware',
-                     'area (outside every partition). They do not pass through this computer.')
+                     'area (outside every partition), and with them the boot chooser\'s marker key, which Android',
+                     'takes from there. They do not pass through this computer.')
         if set(acted) - {'card', 'wifi-bt'}:
             self.say('On the phone: the boot chooser, its tools, the boot bundle and the Boot Chooser app, under',
                      '/var/addons/bb2droid and as a BB10 app; `bb2droid uninstall` removes them.')

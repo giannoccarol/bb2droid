@@ -23,7 +23,9 @@ in the manifest on the phone. The first step that has to act takes the lock, wri
                microcode for chips of patch level 5, copied on the phone into the card's firmware
                area (MiB 1 to 3, outside every partition). They are checked against the profile
                there and never pass through the computer; one that is missing or differs is left
-               out and said
+               out and said. The area's last slot is the boot chooser's marker key, copied there
+               from the phone's own file for Android to take at its next start; an installation
+               whose area lacks it, or holds another key, gets the area written again
     app        the Boot Chooser app (device-install.sh app). Not while the phone is locked: the
                stock app installer answers no install job then, so the run stops and says so
     hook       the autostart hook: an existing file is recorded and left alone; one is placed
@@ -55,6 +57,12 @@ _RADIO_FILES = {'wifi-fw': 'the Wi-Fi firmware (/lib/firmware/bcm/firmware_bcm43
                 'bt-patch': 'the Bluetooth patch file (/lib/firmware/bluetooth/BCM_BCM4334_R044_Nevada.hcd)',
                 'gpu-pm4p5': 'the GPU microcode for Adreno 225 chips of patch level 5 '
                              '(/usr/lib/graphics/msm8960/pm4_microcode_a225_v2.fw)'}
+KEY_COPIED = ('The boot chooser\'s marker key was copied on the phone into the card\'s firmware area. Android takes '
+              'it from there at its next start and can then confirm its starts to the boot chooser. The key did '
+              'not pass through this computer.')
+KEY_LOST = ('The boot chooser\'s marker key was not copied to the card: /var/addons/bb2droid/state/marker.key %s. '
+            'Android cannot confirm its starts without it, so automatic start stops after max_fails starts.')
+_KEY_STATES = {'missing': 'is not on the phone', 'differs': 'is not one line of 64 hex digits'}
 _RADIO_STATES = {'missing': 'is not on the phone',
                  'differs': 'on the phone is not the one of BB10 10.3.3.3216 that the installer knows',
                  'unknown': 'could not be chosen: BB10 has no link, or links to more than one, in /var/wlan/'}
@@ -431,7 +439,8 @@ class Installer:
 
     # ---- Wi-Fi, Bluetooth and GPU files ----
     def step_radio(self):
-        """BB10's own Wi-Fi, Bluetooth and GPU files into the card's firmware area, copied on the phone."""
+        """BB10's own Wi-Fi, Bluetooth and GPU files, and the boot chooser's marker key, into the card's firmware
+        area, copied on the phone."""
         pins = profile.radio_pins()
         records = self.phone.script(RADIO, 'check', *pins)
         why = records.failure()
@@ -442,8 +451,9 @@ class Installer:
         self.radio = dict((fields['name'], fields['state']) for fields in records.each('fw-file'))
         found = records.first('fw-check') or {}
         recorded = self.phone.must(STEP, 'fw-state').first('fw-manifest') or {}
-        # The image is made only of files that match the profile, so equal headers mean equal images; the card's
-        # area read back now must still be the image written then.
+        # The image is made only of files that match the profile and of the marker key, whose hash is in the header,
+        # so equal headers mean equal images; the card's area read back now must still be the image written then.
+        # An area written before the key had a slot, or for another key, has another header and is written again.
         if recorded.get('state') == 'written' and recorded.get('header') == found.get('header') \
                 and recorded.get('area') == found.get('area'):
             return self.outcome('wifi-bt', 'skip')
@@ -469,6 +479,8 @@ class Installer:
             raise StepFailed('readback', 'The firmware area of the card could not be written.')
         self.phone.must(STEP, 'fw-done', image['header'], image['area'])
         self.phone.must(STEP, 'unstage')
+        if self.radio.get(profile.KEY_SLOT) == 'ok':
+            self.notes.append(KEY_COPIED)
         if RESTART not in self.notes and not any('new partition table' in note for note in self.notes):
             self.notes.append(RESTART)
         self.outcome('wifi-bt', 'done')
@@ -498,6 +510,10 @@ class Installer:
                 text += (' This phone may be another hardware variant, which needs a calibration file the installer '
                          'does not know yet; please report it (docs/install.md, "Filing an issue").')
             notes.append(text)
+        # (a dry run reads the phone before the tools step has made the key)
+        key = states.get(profile.KEY_SLOT, 'ok')
+        if key != 'ok' and not self.dry:
+            notes.append(KEY_LOST % _KEY_STATES.get(key, 'could not be read'))
         return notes
 
     # ---- app ----

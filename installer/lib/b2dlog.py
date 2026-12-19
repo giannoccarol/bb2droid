@@ -66,7 +66,7 @@ GRAMMAR = {
                    'handoff-loader', 'pmem-object', 'tzwdt-state', 'physmem-read', 'boot.bundle',
                    'addon', 'channel', 'rundir', 'appdir', 'app', 'hook', 'sticky',
                    'probe', 'tools', 'firmware', 'card', 'finish', 'begin', 'remove', 'dirs', 'final',
-                   'wifi-fw', 'wifi-cal', 'bt-patch', 'gpu-pm4p5', 'wifi-bt',
+                   'wifi-fw', 'wifi-cal', 'bt-patch', 'gpu-pm4p5', 'marker-key', 'wifi-bt',
                    # the stages of `bb2droid go`
                    'release', 'phone', 'plan', 'confirm', 'install', 'restart', 'rehearsal', 'arm', 'start',
                    'handoff', 'android'),

@@ -9,8 +9,9 @@ one that has a line this installer does not write, nothing is removed. In order:
     hook      removed only when the manifest says the installer placed it and the file still has
               the recorded SHA-256, together with its start count; any other hook is left and named
               in the output
-    wifi-bt   the copies of BB10's Wi-Fi, Bluetooth and GPU files in the card's firmware area (MiB 1
-              to 3, outside every partition) are overwritten with zeros, when the manifest says they
+    wifi-bt   the copies of BB10's Wi-Fi, Bluetooth and GPU files and of the boot chooser's marker
+              key in the card's firmware area (MiB 1 to 3, outside every partition) are overwritten
+              with zeros, when the manifest says they
               were written and the card in the phone is a bb2droid card. Without the boot chooser
               Android on the card cannot start, and an installation writes them again
     card      kept as it is, unless --blank-card: then, after a typed confirmation, the partition
@@ -171,7 +172,8 @@ class Uninstaller:
             self.phone.must(STEP, 'fw-drop')
             return self.outcome('wifi-bt', 'skip', 'WI-FI, BLUETOOTH AND GPU FILES LEFT ON THE CARD: %s. They are '
                                                    'copies of this phone\'s own BB10 files in MiB 1 to 3 of the card, '
-                                                   'outside its partitions; docs/removal.md says how to clear them.'
+                                                   'outside its partitions, next to a copy of the boot chooser\'s '
+                                                   'marker key; docs/removal.md says how to clear them.'
                                                    % left)
         card.stage()
         start, count = install.AREA

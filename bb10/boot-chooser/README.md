@@ -123,13 +123,23 @@ The card's first partition is writable by BB10 apps, which is why a marker witho
 Android's side of `B2DOK.TXT` is in the Android device tree (`devices/classic/android/device/`, `q20-boot.sh boot-ok`
 and the two actions of `init.classic.rc` that run it once Android has booted). It mounts the first partition for that
 moment only, reads the nonce from `B2DTRY.TXT`, writes `B2DOK.TXT` and nothing else, and does nothing at all unless
-Android has the key: one line of 64 hex digits in `/data/vendor/q20-marker/marker.key`, owner root, mode `0600`
-(the folder exists after the first boot). The file is in `/data`, so no image holds it and it is gone after a reset
-of Android's data. **Nothing places it yet:** the installer makes `state/marker.key` on the phone and the value never
-leaves BB10, so the same value has to be put into Android's file by hand from a root shell of each system, without
-passing through a command line or a log that is kept. Until then the failure count is not reset and automatic start
-stops after `max_fails` starts ([#3](https://github.com/meowingwhitey/bb2droid/issues/3)). Android does not write
-`B2DNEXT.TXT`. None of this has run on a phone.
+Android has the key: one line of 64 hex digits in `/data/vendor/q20-marker/marker.key`, owner root, mode `0600`.
+The file is in `/data`, so no image holds it.
+
+How the key gets there ([#3](https://github.com/meowingwhitey/bb2droid/issues/3)): the installer makes
+`state/marker.key` on the phone, and its `wifi-bt` step has the phone copy the key into the last slot of the card's
+firmware area (MiB 1 to 3 of the card, outside every partition; `installer/phone/firmware.sh` has the format). The
+key does not pass through the computer and is in no record line or log. At every boot, once `/data` is the card's
+partition, `q20-boot.sh marker-key-import` reads the slot and writes Android's file when it is missing or holds
+something else, so the key is also back after a reset of Android's data. It reports `vendor.q20.marker_key`
+(`placed`, `kept`, or the reason nothing was taken) and one `q20-marker-key:` line in the kernel log. An installation
+made before the slot existed gets it when `bb2droid install` is run again: only the firmware area is written. A
+development installation made with this folder's `install.sh` has no firmware area and no slot; there the key still
+has to be put into Android's file by hand. Without the key in Android the failure count is not reset and automatic
+start stops after `max_fails` starts. The copy on the card can be read by whoever reads the card in another device
+([docs/security.md](../../docs/security.md)). Android does not write `B2DNEXT.TXT`. **The copy of the key into the
+area and into Android has run in the host tests only, not on a phone**; the marker itself was written on a phone
+once, with the key put there by hand (2026-12-18).
 
 ## Verifying unattended start on a phone
 
@@ -147,8 +157,9 @@ the unlock, which is a touch. If a phone without a password is reported locked a
 1. `C set boot_dialog 1`, `C set default android`, `C set auto 1`, `C reset`, then `C status`: `fails=0`, the card and the marker key are
    reported present.
 2. Restart the phone and touch nothing. BB10 boots, the chooser counts down and Android starts. In Android, once the
-   launcher is up, `getprop vendor.q20.boot_ok` in a root shell says `written` (any other value names the reason; the
-   values are listed in `q20-boot.sh`), and the kernel log has one `q20-boot-ok:` line.
+   launcher is up, `getprop vendor.q20.marker_key` says `placed` or `kept` and `getprop vendor.q20.boot_ok` says
+   `written` (any other value names the reason; the values are listed in `q20-boot.sh`), and the kernel log has one
+   `q20-marker-key:` and one `q20-boot-ok:` line.
 3. Restart Android (this returns to BB10) and touch nothing; Android starts again. Do this until Android has started
    three times in a row.
 4. Restart Android once more and hold Volume Down while BB10 comes up, until the toast says the start was skipped.

@@ -22,6 +22,7 @@ vendor.q20.data_fstab       u:object_r:q20_state_prop:s0 exact string
 vendor.q20.data_ram         u:object_r:q20_data_mount_prop:s0 exact string
 vendor.q20.firmware.        u:object_r:q20_state_prop:s0
 vendor.q20.boot_ok          u:object_r:q20_state_prop:s0 exact string
+vendor.q20.marker_key       u:object_r:q20_state_prop:s0 exact string
 
 # adbd's FunctionFS switches that init.classic.usb.rc sets next to sys.usb.ffs.aio_compat. AOSP gives only
 # that one a type (ffs_config_prop: vendor_init may set it, adbd may read it); the other two were default_prop,

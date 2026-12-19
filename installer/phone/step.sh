@@ -22,7 +22,8 @@
 #	                          has state=ok only when, besides, the manifest records every file as done and the
 #	                          marker key exists (that is: the tools step has nothing left to do)
 #	done-files <name>=<sha256> ...    the same check; on success the records become done=1
-#	marker-key                create the secret key of the card markers when there is none (the value never leaves)
+#	marker-key                create the secret key of the card markers when there is none (the value never leaves
+#	                          the phone; firmware.sh copies it into the card's firmware area, for Android)
 #	firmware                  SHA-256 and size of the two stock programs (the installer compares them)
 #	sticky-check / sticky     is /var/rootdata sticky / set the bit, recording the mode it had
 #	app-check <sha256:size>   is the app of that package installed (current|other|absent), or installed but not
@@ -270,7 +271,8 @@ marker-key)
 	if [ -f "$S/marker.key" ]; then
 		rec "marker-key result=ok action=kept"
 	else
-		# 32 bytes from the system's random source, hashed: 64 hexadecimal digits. Made here and never sent anywhere.
+		# 32 bytes from the system's random source, hashed: 64 hexadecimal digits. Made here and never sent to the
+		# computer (firmware.sh copies it into the card's firmware area, where Android reads it).
 		st_k=$("$SUMT" -n 32 /dev/urandom 2> /dev/null < /dev/null | awk '$1 == "SHA256FILE" && index($2, "sha256=") == 1 { print substr($2, 8) }')
 		is_hex64 "$st_k" || fail random
 		rm -f "$S/marker.key.new"

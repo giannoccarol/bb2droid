@@ -41,6 +41,8 @@
 #               NVRAM file carries the same placeholder address on every phone).
 #   firmware-import  check BB10's Wi-Fi, Bluetooth and GPU files in the card's firmware area against
 #               the vendor image's list and put those that match into /mnt/vendor/q20-firmware.
+#   marker-key-import  put the boot chooser's marker key, which the installer left in the card's
+#               firmware area, into /data (once /data is the card's), so that boot-ok can answer.
 #   boot-ok-check  after boot has completed: decide whether init mounts the card's first partition
 #               for the success marker (vendor.q20.boot_ok=mount). Only with a marker key in /data
 #               and only when Android runs from the card.
@@ -332,10 +334,11 @@ gpu_unset() {
 # the card's first partition just before it hands over, and at the next BB10 boot takes
 # "b2dok v1 n=<nonce> t=<sha256("<K>:ok:<nonce>")>" in B2DOK.TXT as proof that Android came up. K is
 # the marker key, 64 hex digits: state/marker.key on the BB10 side, the file below here (0600 root in
-# a 0700 root folder of /data, so it is in no image). It is put there once, by hand
-# (bb10/boot-chooser/README.md in the repository, "Card markers").
+# a 0700 root folder of /data, so it is in no image). marker-key-import puts it there at boot, from
+# the last slot of the card's firmware area, which the installer fills on the phone under BB10
+# (installer/phone/firmware.sh; bb10/boot-chooser/README.md in the repository, "Card markers").
 # The key is never held in a shell variable, passed as an argument or printed: head copies it from
-# the file into the pipe that sha256sum reads.
+# the file into the pipe that sha256sum reads, and dd and head copy it from the card into the file.
 Q20_MARKER_KEY=/data/vendor/q20-marker/marker.key
 Q20_CARD_DEV=/dev/block/mmcblk0p1
 Q20_CARD_MNT=/mnt/vendor/q20-card
@@ -777,8 +780,10 @@ firmware-import)
 	part=$dst/.part
 	rm -f "$area" "$part"
 	umask 022
+	# The copy of the area is for root alone while it exists: its last slot is the boot chooser's marker key
+	# (marker-key-import), which this step does not take.
 	# (The first line is compared by grep, not in a command substitution: a blank area is zero bytes.)
-	if ! dd if="$disk" of="$area" bs=1048576 skip=1 count=3 2>/dev/null ||
+	if ! (umask 077; dd if="$disk" of="$area" bs=1048576 skip=1 count=3 2>/dev/null) ||
 	   ! head -c 4096 "$area" 2>/dev/null | head -n 1 | grep -q -a -x -F "bb2droid-firmware-area 1"; then
 		say "no firmware area on the card"
 		rm -f "$area"
@@ -841,11 +846,108 @@ firmware-import)
 	[ -e "$par/nvram_path" ] && echo "$dst/nvram_net.txt" > "$par/nvram_path"
 	exit 0
 	;;
+marker-key-import)
+	# The boot chooser's marker key, from the card's firmware area into $Q20_MARKER_KEY. The installer has
+	# the phone copy the key into the last slot of that area (installer/phone/firmware.sh): the header line
+	# "marker-key <offset> 65 <sha256>" and, at that offset, the key's 64 hex digits and a line end. The
+	# area is outside every partition, so the key is still there after Android's data was reset or
+	# formatted, and this step puts it back.
+	# Runs in post-fs-data (init.classic.rc), after init has made the key's folder, and again when vold
+	# has mounted a decrypted /data. It writes only when /data is the card's partition, read-write: not
+	# into the tmpfs of the fallback and not into vold's tmpfs while an encrypted /data is not open. A
+	# key file that already holds the slot's bytes is left alone, so a normal boot writes nothing.
+	# What is taken is checked: the header's first line, an offset that is a multiple of 4096 inside the
+	# area, the size 65, the SHA-256 of the header line over the 65 bytes, 64 lowercase hex digits, a line
+	# end. The check is against damage and other formats: who can write the area can also give it a key
+	# of their own with its hash (docs/security.md).
+	# The key goes from dd through head into the file and from the file into sha256sum, tr and wc: it is
+	# in no shell variable, no argument and no log line. Of the header only the offset and the hash are
+	# held. Result: vendor.q20.marker_key and one kernel log line.
+	#   placed    the key file was written (new, or it held something else)
+	#   kept      the key file already holds the key of the area
+	#   no-data   /data is not the card's partition read-write in this boot
+	#   no-area   the card has no firmware area
+	#   no-slot   the area has no marker key: it was written by an installer from before the slot
+	#             existed, or the phone had no key. "bb2droid install" again adds it
+	#   bad-slot  the slot's line or bytes are not as described above
+	#   failed    the key's folder is missing or the file could not be written
+	disk=/dev/block/mmcblk0
+	new=$Q20_MARKER_KEY.new
+	say() { echo "q20-marker-key: $*" > /dev/kmsg; }
+	state() { setprop vendor.q20.marker_key "$1"; }
+	# the first 4096 bytes of the area (it starts at MiB 1 of the card)
+	header() { dd if="$disk" bs=4096 skip=256 count=1 2>/dev/null; }
+	# Status 0 when the file is the key's 64 lowercase hex digits and a line end, with that SHA-256.
+	slot_ok() {
+		[ -f "$1" ] && [ ! -L "$1" ] || return 1
+		[ "$(head -c 66 "$1" 2>/dev/null | wc -c | tr -d ' ')" = 65 ] || return 1
+		[ "$(head -c 64 "$1" 2>/dev/null | tr -d '0-9a-f' | wc -c | tr -d ' ')" = 0 ] || return 1
+		[ "$(head -c 65 "$1" 2>/dev/null | wc -l | tr -d ' ')" = 1 ] || return 1
+		[ "$(head -c 65 "$1" 2>/dev/null | sha256sum | cut -c1-64)" = "$2" ]
+	}
+	umask 077
+	line=$(grep " /data " /proc/mounts | tail -n 1)
+	case "$line" in
+	"$Q20_DATA_DEV /data ext4 rw"* | /dev/block/dm-[0-9]*" /data ext4 rw"*) ;;
+	*)
+		state no-data
+		say "/data is not the card's partition read-write: the marker key is not put there in this boot"
+		exit 0
+		;;
+	esac
+	[ -d "${Q20_MARKER_KEY%/*}" ] && [ ! -L "${Q20_MARKER_KEY%/*}" ] || { state failed; say "no folder for the marker key in /data"; exit 0; }
+	rm -f "$new"
+	# (Lines are matched by grep, not held whole in a command substitution: a blank area is zero bytes.)
+	if ! header | head -n 1 | grep -q -a -x -F "bb2droid-firmware-area 1"; then
+		state no-area
+		say "no firmware area on the card: no marker key to take"
+		exit 0
+	fi
+	line=$(header | grep -a -E '^marker-key [1-9][0-9]{3,6} 65 [0-9a-f]{64}$' | head -n 1)
+	if [ -z "$line" ]; then
+		if header | grep -q -a '^marker-key '; then
+			state bad-slot
+			say "the marker key's line in the card's firmware area is not in the known format: nothing taken"
+		else
+			state no-slot
+			say "the card's firmware area holds no marker key (run the installer again to add it): no success marker will be written"
+		fi
+		exit 0
+	fi
+	set -- $line
+	if [ $(($2 % 4096)) != 0 ] || [ $(($2 + $3)) -gt 3145728 ]; then
+		state bad-slot
+		say "the marker key's place in the card's firmware area is not valid: nothing taken"
+		exit 0
+	fi
+	if slot_ok "$Q20_MARKER_KEY" "$4"; then
+		state kept
+		say "the marker key in /data is the one of the card's firmware area"
+		exit 0
+	fi
+	if ! { dd if="$disk" bs=4096 skip=$((256 + $2 / 4096)) count=1 2>/dev/null | head -c 65 > "$new"; } 2>/dev/null ||
+	   ! slot_ok "$new" "$4"; then
+		rm -f "$new"
+		state bad-slot
+		say "the marker key in the card's firmware area does not have its recorded hash or is not 64 hex digits: nothing taken"
+		exit 0
+	fi
+	if ! chmod 0600 "$new" || ! mv -f "$new" "$Q20_MARKER_KEY"; then
+		rm -f "$new"
+		state failed
+		say "could not write the marker key to /data"
+		exit 0
+	fi
+	sync
+	state placed
+	say "the marker key of the card's firmware area was put into /data"
+	;;
 boot-ok-check)
 	# Runs once sys.boot_completed=1 (init.classic.rc). Mounts and writes nothing. Its result,
 	# vendor.q20.boot_ok:
-	#   no-key   no usable marker key in /data: this phone's Android was not given one, or /data
-	#            is not the card's (tmpfs fallback, an encrypted /data that is not open)
+	#   no-key   no usable marker key in /data: marker-key-import found none in the card's firmware
+	#            area (vendor.q20.marker_key says why), or /data is not the card's (tmpfs
+	#            fallback, an encrypted /data that is not open)
 	#   no-card  Android does not run from the card (the vendor image is not mmcblk0p3), so
 	#            mmcblk0p1 is not known to be the partition the boot chooser reads
 	#   mount    init mounts mmcblk0p1 and runs boot-ok
@@ -1128,7 +1230,7 @@ gpu-rate)
 	done
 	;;
 *)
-	echo "usage: q20-boot.sh stayon|stayon-off|suw-skip|wdt-guard|data-prep|data-fstab|data-check|acm-adb|acm-guard|wifi-mac|firmware-import|boot-ok-check|boot-ok|gsf-id|cpu-rate|gpu-rate" >&2
+	echo "usage: q20-boot.sh stayon|stayon-off|suw-skip|wdt-guard|data-prep|data-fstab|data-check|acm-adb|acm-guard|wifi-mac|firmware-import|marker-key-import|boot-ok-check|boot-ok|gsf-id|cpu-rate|gpu-rate" >&2
 	exit 64
 	;;
 esac

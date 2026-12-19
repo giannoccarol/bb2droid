@@ -50,6 +50,13 @@ RADIO = {
     'gpu-pm4p5': (('-', 9220, '096a8abaf484e74a4f084d3cdd396cc2809d7f89cee3f25645a629a845ea37cf'),),
 }
 RADIO_SLOTS = ('wifi-fw', 'wifi-cal', 'bt-patch', 'gpu-pm4p5')
+# The last slot of the firmware area is not a BB10 file: the boot chooser's marker key, which Android
+# needs to answer the chooser's attempt marker (bb10/boot-chooser/README.md, "Card markers"). The
+# key is made on the phone and is a secret of it, so the installer knows no value for it and sends
+# no pin: the phone-side script fills the slot from state/marker.key and answers with a state
+# only. Android copies it from the area into its own data at boot (q20-boot.sh
+# marker-key-import), also after its data was reset.
+KEY_SLOT = 'marker-key'
 
 
 def radio_pins():

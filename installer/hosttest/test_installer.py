@@ -29,7 +29,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, INSTALLER)
 import fakephone  # noqa: E402
 import make_fixture_release  # noqa: E402
-from lib import b2dlog, go as golib, profile, release as releaselib, sdcard_import  # noqa: E402
+from lib import b2dlog, go as golib, install as installlib, profile, release as releaselib, sdcard_import  # noqa: E402
 from lib.transport import Refusal  # noqa: E402
 
 MIB = 1 << 20
@@ -191,6 +191,11 @@ def card_differences(root, folder, flavour='standard'):
 
 
 SLOTS = ('wifi-fw', 'wifi-cal', 'bt-patch', 'gpu-pm4p5')
+# The last slot of the firmware area: the boot chooser's marker key, 64 hex digits and a line end.
+KEY_SLOT = 'marker-key'
+KEY_FILE = ADDON + '/state/marker.key'
+# Made-up keys for the tests that put a key file on the phone themselves.
+FAKE_KEY = hashlib.sha256(b'made-up marker key').hexdigest()
 SLOT_PATHS = {'wifi-fw': 'lib/firmware/bcm/firmware_bcm4334.bin', 'wifi-cal': fakephone.CAL,
               'bt-patch': 'lib/firmware/bluetooth/BCM_BCM4334_R044_Nevada.hcd',
               'gpu-pm4p5': fakephone.GPU + 'pm4_microcode_a225_v2.fw'}
@@ -205,9 +210,12 @@ def radio(*slots, cal='classicrow_7'):
     return {slot: files[SLOT_PATHS[slot] % cal if slot == 'wifi-cal' else SLOT_PATHS[slot]] for slot in slots}
 
 
-def read_area(root):
+def read_area(root, key=False):
     """The card's firmware area, read the way Android reads it (the format is at the top of phone/firmware.sh), and
-    checked to have exactly that format: {slot: bytes}, or None when the area does not start with the first line."""
+    checked to have exactly that format: {slot: bytes}, or None when the area does not start with the first line.
+    The marker key's slot is checked here (the last one, 64 hex digits and a line end, the key of the phone's key
+    file when the phone has one) and is in the answer only with key=True: BB10's files are the same on every fake
+    phone, the key is not."""
     with open(os.path.join(root, 'dev/emmc/sd0'), 'rb') as card:
         card.seek(MIB)
         area = card.read(3 * MIB)
@@ -225,9 +233,53 @@ def read_area(root):
         offset = start + (size + 4095) // 4096 * 4096
         assert area[start + size:offset] == bytes(offset - start - size), 'zeros up to the next file'
         slots.append(slot)
-    assert slots == [slot for slot in SLOTS if slot in files], 'files in slot order'
+    assert slots == [slot for slot in SLOTS + (KEY_SLOT,) if slot in files], 'files in slot order'
     assert area[offset:] == bytes(len(area) - offset), 'zeros to the end of the area'
+    if KEY_SLOT in files:
+        assert re.fullmatch(rb'[0-9a-f]{64}\n', files[KEY_SLOT]), 'the key slot is 64 hex digits and a line end'
+        if os.path.exists(os.path.join(root, KEY_FILE)):
+            with open(os.path.join(root, KEY_FILE), 'rb') as source:
+                assert files[KEY_SLOT] == source.read().split()[0] + b'\n', 'the key slot holds the phone\'s key'
+        if not key:
+            del files[KEY_SLOT]
     return files
+
+
+def area_header(root):
+    """The lines of the header of the card's firmware area."""
+    with open(os.path.join(root, 'dev/emmc/sd0'), 'rb') as card:
+        card.seek(MIB)
+        return card.read(4096).rstrip(b'\0').decode('ascii').splitlines()
+
+
+def old_area(phone):
+    """Give the phone the firmware area and the manifest record of an installer from before the marker key had a
+    slot: the four files, no key."""
+    body, lines, at = bytearray(3 * MIB), ['bb2droid-firmware-area 1'], 4096
+    for slot, data in radio(*SLOTS).items():
+        body[at:at + len(data)] = data
+        lines.append('%s %d %d %s' % (slot, at, len(data), hashlib.sha256(data).hexdigest()))
+        at += (len(data) + 4095) // 4096 * 4096
+    header = ('\n'.join(lines + ['end']) + '\n').encode()
+    body[:len(header)] = header
+    with open(phone.path('dev/emmc/sd0'), 'r+b') as card:
+        card.seek(MIB)
+        card.write(body)
+    record = 'firmware - state=written header=%s area=%s' % (hashlib.sha256(header).hexdigest(),
+                                                             hashlib.sha256(body).hexdigest())
+    manifest = phone.read(ADDON + '/manifest').decode()
+    phone.write(ADDON + '/manifest', re.sub(r'(?m)^firmware .*$', record, manifest).encode(), 0o600)
+
+
+def beyond_the_area(root):
+    """SHA-256 of the card outside its firmware area: the partition table and every partition."""
+    digest = hashlib.sha256()
+    with open(os.path.join(root, 'dev/emmc/sd0'), 'rb') as card:
+        digest.update(card.read(MIB))
+        card.seek(4 * MIB)
+        for piece in iter(lambda: card.read(MIB), b''):
+            digest.update(piece)
+    return digest.hexdigest()
 
 
 WRITES = re.compile(r'sh -s (lock|prepare|stage|pre-files|install|done-files|marker-key|sticky|card-begin|card-done|'
@@ -804,6 +856,16 @@ class RadioFiles(Case):
             for piece in (data[:64], data[middle:middle + 64], data[-64:]):
                 self.assertNotIn(piece, answers, path)
                 self.assertNotIn(piece, here, path)
+        # The marker key went into the area as well, and nothing of it came back: not in an answer, not in the
+        # output, not in a log or any other file of the computer, not in a command line.
+        key = phone.read(KEY_FILE).split()[0]
+        self.assertRegex(key, rb'^[0-9a-f]{64}$')
+        self.assertEqual(read_area(phone.root, key=True)[KEY_SLOT], key + b'\n')
+        self.assertIn(b'B2D fw-file name=marker-key state=ok', answers)
+        for part in (key, key[:16], key[-16:]):
+            self.assertNotIn(part, answers)
+            self.assertNotIn(part, here)
+            self.assertNotIn(part.decode(), '\n'.join(phone.calls()))
         self.assertFalse(any('/lib/firmware' in call or '/usr/lib/graphics' in call for call in phone.calls()),
                          'no command names a file of BB10')
         self.assertFalse(os.path.exists(phone.path(ADDON + '/stage')), 'the copies on the phone are gone')
@@ -892,8 +954,10 @@ class RadioFiles(Case):
             data = self.ALL[slot]
             lines.append('%s %d %d %s' % (slot, offset, len(data), hashlib.sha256(data).hexdigest()))
             offset += (len(data) + 4095) // 4096 * 4096
-        self.assertEqual(header[1:], lines)
+        self.assertEqual(header[1:5], lines)
         self.assertEqual(header[4].split()[0], 'gpu-pm4p5', 'the fourth file')
+        self.assertRegex(header[5], r'^marker-key %d 65 [0-9a-f]{64}$' % offset, 'then the marker key')
+        self.assertEqual(len(header), 6)
         files = fakephone.radio_files()
         gpu = read_area(W['installed'])['gpu-pm4p5']
         self.assertEqual(gpu, files[SLOT_PATHS['gpu-pm4p5']])
@@ -938,13 +1002,11 @@ class RadioFiles(Case):
                 self.assertIn('fw-file name=%s state=ok' % slot, log)
             self.assertIn('step name=wifi-bt result=done', log)
             self.assertEqual(read_area(phone.root), radio(*SLOTS[:3]), 'the other three are written')
-            headers = []
-            for root in (phone.root, W['installed']):
-                with open(os.path.join(root, 'dev/emmc/sd0'), 'rb') as card:
-                    card.seek(MIB)
-                    headers.append(card.read(4096).rstrip(b'\0').decode('ascii').splitlines())
-            self.assertEqual(headers[0], headers[1][:4] + ['end'],
-                             'the other three in the places they have with all four')
+            headers = [area_header(root) for root in (phone.root, W['installed'])]
+            self.assertEqual(headers[0][:4], headers[1][:4], 'the other three in the places they have with all four')
+            # the marker key follows them, in the place the microcode would have
+            self.assertRegex(headers[0][4], r'^marker-key %s 65 [0-9a-f]{64}$' % headers[1][4].split()[1])
+            self.assertEqual(headers[0][5:], ['end'])
             self.assertRegex(phone.manifest(), r'(?m)^firmware - state=written ')
             # a second run with the file still not right changes nothing and says so again
             status, again = phone.install(stdin='')
@@ -954,22 +1016,180 @@ class RadioFiles(Case):
         self.each(cases, check, lambda case: case[0].__name__)
 
     def test_pins_of_unknown_slots_are_refused(self):
-        # firmware.sh takes pins for its four slots only; anything else ends the script before it reads a file
+        # firmware.sh takes pins for its four slots only; anything else ends the script before it reads a file. The
+        # marker key's slot takes no pin: nobody but the phone knows the key
         phone = self.phone('installed')
         script = Sources('text').text('phone/common.sh') + Sources('text').text('phone/firmware.sh')
         good = ['%s=%s:%d' % (slot, sha256, size) for slot, entries in fakephone.radio_profile().items()
                 for _variant, size, sha256 in entries]
         status, output, _errors = phone.shell('sh -s check ' + ' '.join(good), script.encode())
         self.assertEqual(status, 0, output)
-        for slot in SLOTS:
+        for slot in SLOTS + (KEY_SLOT,):
             self.assertIn('B2D fw-file name=%s state=ok\n' % slot, output)
         self.assertIn('B2D fw-check result=ok ', output)
         pin = good[-1].partition('=')[2]
-        for wrong in ('gpu-pm4p6=' + pin, 'gpu=' + pin, 'gpu-pm4p5x=' + pin, 'GPU-PM4P5=' + pin, 'pm4p5=' + pin,
+        for wrong in ('marker-key=' + pin, 'gpu-pm4p6=' + pin, 'gpu=' + pin, 'gpu-pm4p5x=' + pin, 'GPU-PM4P5=' + pin, 'pm4p5=' + pin,
                       'gpu-pm4p5=' + pin[:-1] + 'x', 'gpu-pm4p5=' + pin.partition(':')[0]):
             for pins in ([wrong], good + [wrong]):
                 status, output, _errors = phone.shell('sh -s check ' + ' '.join(pins), script.encode())
                 self.assertEqual((status, output), (1, 'B2D fw-check result=fail why=usage\n'), wrong)
+
+    # ---- the marker key's slot
+
+    def test_the_marker_key_is_in_the_firmware_area(self):
+        root = W['installed']
+        with open(os.path.join(root, KEY_FILE), 'rb') as source:
+            key = source.read()
+        self.assertRegex(key, rb'^[0-9a-f]{64}\n$')
+        self.assertEqual(read_area(root, key=True)[KEY_SLOT], key)
+        log = '\n'.join(FreshInstall.installed_log())
+        self.assertIn('fw-file name=marker-key state=ok', log)
+        self.assertNotIn(key.strip().decode(), log)
+        self.assertNotIn(key.strip().decode(), W['installed-output'])
+        self.assertIn('- ' + installlib.KEY_COPIED + '\n', W['installed-output'])
+        # the manifest's record names the header and the image that are on the card
+        with open(os.path.join(root, 'dev/emmc/sd0'), 'rb') as card:
+            card.seek(MIB)
+            area = card.read(3 * MIB)
+        header = area[:4096].rstrip(b'\0')
+        self.assertIn('\nfirmware - state=written header=%s area=%s\n'
+                      % (hashlib.sha256(header).hexdigest(), hashlib.sha256(area).hexdigest()),
+                      FreshInstall.manifest_of(root))
+        self.assertIn(('%s %d 65 %s\nend\n' % (KEY_SLOT, area.index(key), hashlib.sha256(key).hexdigest())).encode(), header)
+        # the key is made before the area: the tools step, then the card, then this one
+        calls = W['installed-calls']
+        self.assertLess(calls.index('sh -s marker-key'),
+                        calls.index(next(call for call in calls if call.startswith('sh -s compose'))))
+
+    def test_the_script_never_shows_the_key(self):
+        # What a shell prints with -x is what it holds in variables and passes as arguments.
+        phone = self.phone('installed')
+        key = phone.read(KEY_FILE).split()[0].decode()
+        script = Sources('text').text('phone/common.sh') + Sources('text').text('phone/firmware.sh')
+        pins = ' '.join('%s=%s:%d' % (slot, sha256, size) for slot, entries in fakephone.radio_profile().items()
+                        for _variant, size, sha256 in entries)
+        phone.shell('sh -s stage', (Sources('text').text('phone/common.sh') + Sources('text').text('phone/step.sh')).encode())
+        for operation in ('check', 'compose'):
+            for trace in ('', 'set -x\n'):
+                status, output, errors = phone.shell('sh -s %s %s' % (operation, pins),
+                                                     script.replace('\nmain "$@" < /dev/null', '\n%smain "$@" < /dev/null' % trace).encode())
+                self.assertEqual(status, 0, output + errors)
+                self.assertIn('B2D fw-file name=marker-key state=ok\n', output)
+                self.assertEqual(bool(trace), 'fw_key' in errors, 'the trace is there when asked for')
+                for text in (output, errors):
+                    self.assertNotIn(key, text)
+                    self.assertNotIn(key[:16], text)
+        # compose leaves the key in the image only, for root alone, and not in a copy of its own
+        self.assertEqual(sorted(os.listdir(phone.path(ADDON + '/stage'))), ['firmware.area'])
+        self.assertEqual(os.stat(phone.path(ADDON + '/stage/firmware.area')).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(phone.path(ADDON + '/stage')).st_mode & 0o777, 0o700)
+
+    def test_an_installation_from_before_the_key_slot_gets_it(self):
+        # An installation whose area holds BB10's four files and no key, as every installer before this slot left
+        # it. Running the installer again adds the key: the area is written, nothing else on the card or the phone.
+        phone = self.phone('installed')
+        old_area(phone)
+        self.assertEqual(read_area(phone.root, key=True), self.ALL)
+        outside = beyond_the_area(phone.root)
+        status, output = phone.install(stdin='')
+        self.assertEqual(status, 0, output)
+        for step in ('tools', 'sticky', 'card', 'app'):
+            self.assertRegex(output, r'(?m)^\s*%s\s+already in place' % step)
+        self.assertIn('wifi-bt   done', output)
+        self.assertIn('- ' + installlib.KEY_COPIED + '\n', output)
+        self.assertIn('restart BB10 before the first start of Android', output)
+        self.assertEqual(read_area(phone.root, key=True), dict(self.ALL, **{KEY_SLOT: phone.read(KEY_FILE)}))
+        self.assertEqual(area_header(phone.root)[:5], area_header(W['installed'])[:5], 'the four files where they were')
+        self.assertEqual(beyond_the_area(phone.root), outside, 'the partition table and every partition as they were')
+        self.assertEqual(card_differences(phone.root, W['release']), [])
+        written = writing_calls(phone.calls()[len(W['installed-calls']):])
+        self.assertEqual([call for call in written if re.search(r'card\.sh (put|area)|^sh -s (install|marker-key|card-)', call)],
+                         [call for call in written if 'card.sh area' in call], written)
+        self.assertEqual(len([call for call in written if 'card.sh area' in call]), 1, written)
+        ignored = (ADDON + '/manifest', ADDON + '/state/cancel')
+        self.assertSame({path: entry for path, entry in W['installed-state'].items() if path not in ignored},
+                        {path: entry for path, entry in phone.state().items() if path not in ignored},
+                        'as a new installation')
+        self.assertEqual(sorted(phone.manifest().splitlines()),
+                         sorted(FreshInstall.manifest_of(W['installed']).splitlines()))
+        status, output = phone.install(stdin='')
+        self.assertIn('Nothing to do', output)
+        self.assertNotIn('marker key', output)
+
+    def test_a_dry_run_says_that_the_area_would_be_written(self):
+        phone = self.phone('installed')
+        old_area(phone)
+        before = phone.state()
+        status, output = phone.install('--dry-run', stdin='')
+        self.assertEqual(status, 0, output)
+        self.assertIn('wifi-bt   would be done (dry run)', output)
+        self.assertSame(before, phone.state(), 'dry run')
+        self.assertEqual(read_area(phone.root, key=True), self.ALL)
+
+    def test_another_key_on_the_phone_is_written_to_the_area(self):
+        # the key file was replaced (BB10's side set up anew by hand): the area follows the phone's file
+        phone = self.phone('installed')
+        phone.write(KEY_FILE, (FAKE_KEY + '\n').encode(), 0o600)
+        status, output = phone.install(stdin='')
+        self.assertEqual(status, 0, output)
+        self.assertIn('wifi-bt   done', output)
+        self.assertEqual(read_area(phone.root, key=True), dict(self.ALL, **{KEY_SLOT: (FAKE_KEY + '\n').encode()}))
+        self.assertNotIn(FAKE_KEY, output)
+        self.assertNotIn(FAKE_KEY, '\n'.join(phone.logs()))
+        status, output = phone.install(stdin='')
+        self.assertIn('Nothing to do', output)
+
+    def test_a_key_file_in_another_form(self):
+        # What the boot chooser takes as the key (the first word of the first line) is what goes into the area.
+        for text in (FAKE_KEY, '  ' + FAKE_KEY + '  \n', FAKE_KEY + '\nsecond line\n', FAKE_KEY + ' more\n'):
+            with self.subTest(text=text.replace(FAKE_KEY, 'KEY')):
+                phone = self.phone('installed')
+                phone.write(KEY_FILE, text.encode(), 0o600)
+                status, output = phone.install(stdin='')
+                self.assertEqual(status, 0, output)
+                self.assertEqual(read_area(phone.root, key=True)[KEY_SLOT], (FAKE_KEY + '\n').encode())
+
+    def test_a_key_file_that_is_no_key(self):
+        said = '- ' + installlib.KEY_LOST % 'is not one line of 64 hex digits' + '\n'
+        for text in ('', '\n' + FAKE_KEY + '\n', FAKE_KEY[:63] + '\n', FAKE_KEY + 'a\n', FAKE_KEY.upper() + '\n',
+                     FAKE_KEY[:63] + 'g\n', FAKE_KEY[:32] + ' ' + FAKE_KEY[32:] + '\n'):
+            with self.subTest(text=text.replace(FAKE_KEY, 'KEY')):
+                phone = self.phone('installed')
+                phone.write(KEY_FILE, text.encode(), 0o600)
+                status, output = phone.install(stdin='')
+                self.assertEqual(status, 0, output)
+                self.assertIn('wifi-bt   done', output)
+                self.assertIn(said, output)
+                self.assertNotIn(installlib.KEY_COPIED, output)
+                self.assertIn('fw-file name=marker-key state=differs', '\n'.join(phone.logs()))
+                self.assertEqual(read_area(phone.root, key=True), self.ALL, 'BB10\'s files without a key')
+                self.assertEqual(area_header(phone.root), area_header(W['installed'])[:5] + ['end'])
+                status, output = phone.install(stdin='')
+                self.assertIn('Nothing to do', output)
+                self.assertIn(said, output)
+
+    def test_a_key_file_that_is_gone_is_made_again_and_written(self):
+        phone = self.phone('installed')
+        old = phone.read(KEY_FILE)
+        os.unlink(phone.path(KEY_FILE))
+        status, output = phone.install(stdin=UPDATE)
+        self.assertEqual(status, 0, output)
+        new = phone.read(KEY_FILE)
+        self.assertRegex(new, rb'^[0-9a-f]{64}\n$')
+        self.assertNotEqual(new, old)
+        self.assertEqual(read_area(phone.root, key=True)[KEY_SLOT], new)
+        self.assertIn('- ' + installlib.KEY_COPIED + '\n', output)
+
+    def test_uninstall_clears_the_key_from_the_card(self):
+        phone = self.phone('installed')
+        key = phone.read(KEY_FILE).strip()
+        status, output = phone.run('uninstall')
+        self.assertEqual(status, 0, output)
+        with open(phone.path('dev/emmc/sd0'), 'rb') as card:
+            card.seek(MIB)
+            self.assertEqual(card.read(3 * MIB), bytes(3 * MIB))
+            card.seek(0)
+            self.assertNotIn(key, card.read(8 * MIB))
 
     def test_an_update_leaves_the_area(self):
         phone = self.phone('installed')

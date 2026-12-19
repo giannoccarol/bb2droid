@@ -512,9 +512,17 @@ on post-fs-data
     # Bluetooth
     mkdir /data/vendor/bluetooth 0770 bluetooth bluetooth
 
-    # The folder of the marker key ("Success marker for the boot chooser" below). The key itself is
-    # put there by hand; no image and no script of this tree carries or creates it.
+    # The folder of the marker key ("Success marker for the boot chooser" below), and the key: no
+    # image carries it. The installer has the phone copy it, under BB10, into the last slot of the
+    # card's firmware area, and "q20-boot.sh marker-key-import" copies it from there into this
+    # folder when /data is the card's partition and the file is missing or holds something else
+    # (so also after Android's data was reset). With an encrypted /data this action runs twice:
+    # the first time /data is vold's tmpfs and the helper leaves it alone. Result:
+    # vendor.q20.marker_key (the values are listed in q20-boot.sh) and one kernel log line; the
+    # key is in neither. Domain q20_firmware, the one that already reads the card's firmware
+    # area. Not run on a phone.
     mkdir /data/vendor/q20-marker 0700 root root
+    exec u:r:q20_firmware:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh marker-key-import
 
     # The folder of the random seed ("Random seed" below). q20-entropy replaces the file in it and
     # makes no folder: on a new /data there is no seed, and the first one is written once this boot
@@ -661,7 +669,8 @@ on property:sys.boot_completed=1 && property:vendor.q20.suw=skip
 # failure count to 0. Without it every start counts as unconfirmed and automatic start stops after
 # max_fails of them (bb10/boot-chooser/README.md in the repository, "Card markers").
 #   1. "q20-boot.sh boot-ok-check": is there a marker key (/data/vendor/q20-marker/marker.key, 0600
-#      root) and does Android run from the card. If not, nothing more happens: p1 is not mounted.
+#      root; "q20-boot.sh marker-key-import" in post-fs-data puts it there from the card's firmware
+#      area) and does Android run from the card. If not, nothing more happens: p1 is not mounted.
 #   2. init mounts p1 (owner root, no access for others, its own label), "q20-boot.sh boot-ok" writes
 #      B2DOK.TXT when B2DTRY.TXT is there, and init unmounts p1 again. p1 is mounted for that moment
 #      only; when the mount fails or is read-only (no q20_sd=rw on the command line) the helper

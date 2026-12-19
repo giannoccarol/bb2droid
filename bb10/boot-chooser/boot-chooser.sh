@@ -699,8 +699,11 @@ reset_codes() { [ -r "$RESETINFO" ] && awk '/Reset Cause/ { for (i = 1; i <= NF;
 #               -> counts as success only when the previous attempt has stage=launch and nonce and token match
 #   B2DNEXT.TXT "bbos" is accepted as it is (it only leans towards BB10). "android n=<nonce> t=<sha256("<K>:next-android:<nonce>")>"
 #               is accepted only when nonce and token match the previous attempt, and only once
-#   K = state/marker.key (64 hex, 0600; the installer uploads the one made on the host). The Android side keeps the same K, root-only
-#   (/data/vendor/q20-marker/marker.key; q20-boot.sh boot-ok of the Android device tree writes B2DOK.TXT with it).
+#   K = state/marker.key (64 hex, 0600). installer/bb2droid makes it on the phone (step.sh marker-key) and it never leaves the phone;
+#   the development install.sh of this folder uploads one made on the host. The Android side keeps the same K, root-only
+#   (/data/vendor/q20-marker/marker.key; q20-boot.sh boot-ok of the Android device tree writes B2DOK.TXT with it). It gets K from
+#   the last slot of the card's firmware area, which the installer fills from state/marker.key on the phone (installer/phone/firmware.sh)
+#   and Android copies into its data at boot (q20-boot.sh marker-key-import).
 #   Without the key or sha256-file, token markers are not accepted.
 card_marker() { # name -> prints the path if it exists
 	for cm in "$SDMNT/$1" "$SDMNT/$(print -r - "$1" | awk '{ print tolower($0) }')"; do

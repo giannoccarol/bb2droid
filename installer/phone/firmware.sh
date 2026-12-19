@@ -2,14 +2,16 @@
 # Copyright The bb2droid Authors
 # shellcheck shell=ksh
 #
-# BB10's own Wi-Fi, Bluetooth and GPU files, for Android. Sent after common.sh to a BB10 root shell:
+# BB10's own Wi-Fi, Bluetooth and GPU files, and the boot chooser's marker key, for Android. Sent after common.sh to
+# a BB10 root shell:
 #	sh -s <operation> <slot>=<sha256>:<size> ...
 # The files may not be passed on (the Wi-Fi and Bluetooth files are BlackBerry's and Broadcom's; the GPU microcode has
 # no licence that allows it), so they never leave the phone: this script reads
 # them where BB10 keeps them, checks each against the SHA-256 and size the installer gives (installer/lib/profile.py;
 # a slot may be given more than once, one per known variant) and makes the image of the card's firmware area from
-# those that match, in the stage folder. The card writer (card.sh area) puts that image on the card. What comes back
-# is record lines with states and hashes, never a byte of the files.
+# those that match, in the stage folder. The last slot is the marker key, which is not a BB10 file and has no pin.
+# The card writer (card.sh area) puts that image on the card. What comes back is record lines with states and
+# hashes, never a byte of the files or of the key.
 #
 # Slots, and where BB10 keeps the file
 #	wifi-fw    /lib/firmware/bcm/firmware_bcm4334.bin                 Wi-Fi firmware of the BCM4334
@@ -22,7 +24,17 @@
 #	           patch level 5; Android's kernel asks for it as a225p5_pm4.fw, and only when the GPU chip id it is given
 #	           says patch level 5 (the switch board_q20_gpu.chipid; its default, 2.2.0.6, takes the microcode built
 #	           into the kernel). BB10's other microcode files in that folder are not taken
-# The slots are in the order of the area; a new slot goes at the end, so that the files before it keep their offsets.
+#	marker-key $S/marker.key (common.sh)                               the boot chooser's marker key, which Android needs
+#	           to answer the chooser's attempt marker (bb10/boot-chooser/README.md, "Card markers"). Not a BB10
+#	           file and not pinned: the key is made on this phone (step.sh marker-key) and is a secret of it, so the
+#	           installer has no value to compare it with and takes no pin for this slot. What goes into the area is
+#	           the key's 64 hex digits and a line end, 65 bytes; the slot is ok when the key file's first line is 64
+#	           lowercase hex digits, differs when it is anything else, missing without the file. The key goes from
+#	           the file through awk into the stage copy or the hash: it is never in a variable of this shell, an
+#	           argument or a record line. The header's SHA-256 of the slot (of the 65 bytes) does leave the phone,
+#	           inside the hash of the header
+# The slots are in the order of the area; a new slot goes at the end, so that the files before it keep their offsets
+# for as long as the same files are there.
 #
 # Operations
 #	check      read-only. For each slot: fw-file name=<slot> state=ok|missing|differs|unknown
@@ -43,11 +55,15 @@
 #	                 "end"; zero bytes after them
 #	each file at its offset: a multiple of 4096, in the order of the lines, the first at 4096
 #	zero bytes everywhere else, to the end of the area
-# Android trusts none of it: it checks every file it takes against its own list of values.
+# Android trusts none of it: it checks every file it takes against its own list of values. The marker key has no
+# such value; Android takes it (q20-boot.sh marker-key-import) only as 65 bytes that have the header's SHA-256 and
+# are 64 lowercase hex digits and a line end.
 
 FWD=/lib/firmware
 GFX=/usr/lib/graphics/msm8960
 SLOTS="wifi-fw wifi-cal bt-patch gpu-pm4p5"
+KEY_SLOT=marker-key
+MKEY=$S/marker.key
 HEAD_BYTES=4096
 FW_PINS=
 
@@ -95,6 +111,25 @@ fw_check() {
 	if ! is_hex64 "$fc_h" || ! is_uint "$fc_z"; then FS_STATE=missing; return 0; fi
 	if fw_pinned "$1" "$fc_h:$fc_z"; then FS_STATE=ok; FS_KEY=$fc_h:$fc_z; else FS_STATE=differs; fi
 }
+# The marker key as it goes into the area: the first word of the key file's first line when that is 64 lowercase
+# hex digits (what the boot chooser takes as the key), and a line end. Nothing otherwise. On standard output only.
+fw_key_line() { awk 'NR == 1 && length($1) == 64 && $1 !~ /[^0-9a-f]/ { print $1 } { exit }' "$MKEY" 2> /dev/null; }
+# fw_key <file to hash, or nothing>: the same answers as fw_check, for the marker key. With a file name the 65
+# bytes are written there (compose: the copy is what is hashed and what goes on the card).
+fw_key() {
+	FS_KEY=
+	if [ ! -f "$MKEY" ]; then FS_STATE=missing; return 0; fi
+	FS_STATE=differs
+	if [ -n "$1" ]; then
+		fw_key_line > "$1" || return 0
+		fk_h=$(sha_of "$1"); fk_z=$(size_of "$1")
+	else
+		fk_h=$(fw_key_line | sha_in)
+		fk_z=$(fw_key_line | awk '{ n += length($0) + 1 } END { print n + 0 }')
+	fi
+	is_hex64 "$fk_h" && [ "$fk_z" = 65 ] || return 0
+	FS_STATE=ok; FS_KEY=$fk_h:$fk_z
+}
 # The header for the files <slot>=<sha256>:<size> ... (in slot order). Fails when they do not fit into the area.
 fw_head() {
 	print -r - "bb2droid-firmware-area 1"
@@ -129,7 +164,7 @@ if [ "$fw_op" = compose ]; then
 	rm -f "$FA_IMG" "$STG/fw.head"
 fi
 fw_in=
-for fw_s in $SLOTS; do
+for fw_s in $SLOTS $KEY_SLOT; do
 	fw_f=$(fw_source "$fw_s")
 	fw_c=$fw_f
 	if [ "$fw_op" = compose ]; then
@@ -138,7 +173,7 @@ for fw_s in $SLOTS; do
 		rm -f "$fw_c"
 		[ -n "$fw_f" ] && [ -f "$fw_f" ] && cp "$fw_f" "$fw_c" 2> /dev/null
 	fi
-	fw_check "$fw_s" "$fw_f" "$fw_c"
+	if [ "$fw_s" = $KEY_SLOT ]; then fw_key "$fw_c"; else fw_check "$fw_s" "$fw_f" "$fw_c"; fi
 	rec "fw-file name=$fw_s state=$FS_STATE"
 	if [ "$FS_STATE" = ok ]; then fw_in="$fw_in $fw_s=$FS_KEY"; elif [ "$fw_op" = compose ]; then rm -f "$fw_c"; fi
 done
