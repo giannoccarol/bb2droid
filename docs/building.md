@@ -191,7 +191,9 @@ it made, and then reads the finished bundle back.
 source checkout and output folder made before the project was renamed (about 39 minutes with a
 warm compiler cache, at the 40 GiB free-space override). The images of that run booted Android to
 the setup wizard on one phone. Later `dev` builds, with the flavours, the signing path and the
-build record described below, took 13 to 16 minutes each and were not booted. A fresh
+build record described below, took 13 to 16 minutes each and were not booted; images of builds
+made after them have booted on one phone, with the hardened configuration (2026-12-18,
+2026-12-19). A fresh
 `sync.sh sync` and a clean build have not been run: expect to fix small things on that first
 run, and please report them.
 

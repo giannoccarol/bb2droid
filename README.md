@@ -45,11 +45,11 @@ microcode built in.
 | AP, PMIC and TrustZone watchdogs serviced by Linux | working | |
 | Android boots to the launcher from the microSD card | working | About one minute; about three minutes on the first boot |
 | Starting Android from the phone (boot chooser app) | working | BB10 boots as usual; Android starts when you ask for it in the app |
-| Chooser dialog and automatic start at power-on | partly | Off by default. Android writes the success marker only with the marker key, which nothing gives it yet, so automatic start stops after two attempts ([#3](https://github.com/meowingwhitey/bb2droid/issues/3), [#4](https://github.com/meowingwhitey/bb2droid/issues/4)) |
+| Chooser dialog and automatic start at power-on | partly | Off by default. Android writes the success marker only with the marker key; the installer now leaves the key on the card for Android to take at boot, which has run in the host tests only, so expect that automatic start stops after two attempts ([#3](https://github.com/meowingwhitey/bb2droid/issues/3), [#4](https://github.com/meowingwhitey/bb2droid/issues/4)) |
 | Return to BB10 | working | By restarting Android. Power-off from Android is untested ([#9](https://github.com/meowingwhitey/bb2droid/issues/9)) |
 | Display, backlight, boot picture | working | The screen must be on at the handoff; with the screen off the panel stays dark ([#7](https://github.com/meowingwhitey/bb2droid/issues/7)) |
 | GPU (Adreno 225) | working | Needs the proprietary driver, which you fetch yourself. Software rendering without it |
-| WebView (browser, web pages in apps) | untested | Changed so that it draws on the GPU and plays video, and kept as the only WebView; WebGL is off. Not yet run on a phone. Without the change pages draw in software and video stays black |
+| WebView (browser, web pages in apps) | partly | Changed so that it draws on the GPU and plays video, and kept as the only WebView; WebGL is off. On one phone the built-in browser has shown a page; drawing on the GPU and video were not recorded. Without the change pages draw in software and video stays black |
 | Touch screen, keyboard, trackpad, keyboard light | working | |
 | Wi-Fi | working | Needs firmware from your own phone, which the installer copies on the phone (this way of getting it has not run on a phone yet) |
 | Bluetooth | partly | On/off and use observed with an earlier build. Now in the default build and off until the user turns it on; not yet run on a phone in this form ([#60](https://github.com/meowingwhitey/bb2droid/issues/60)). Audio over Bluetooth untested |
@@ -60,7 +60,7 @@ microcode built in.
 | Thermal read-out | partly | Sensor values are uncalibrated ([#25](https://github.com/meowingwhitey/bb2droid/issues/25)) |
 | microSD (system, vendor, user data) | working | |
 | Internal storage (eMMC) | not used | By design, not a defect. Linux never registers it |
-| USB | partly | Only the development serial shell has been observed. adb and MTP are untested ([#37](https://github.com/meowingwhitey/bb2droid/issues/37), [#29](https://github.com/meowingwhitey/bb2droid/issues/29)) |
+| USB | partly | Observed on one phone: the development serial shell, and adb with authorisation as the user shell (hardened boot configuration). MTP is untested ([#37](https://github.com/meowingwhitey/bb2droid/issues/37), [#29](https://github.com/meowingwhitey/bb2droid/issues/29)) |
 | Lock screen | partly | PIN and password work. Swipe lock is not available in `dev` images; `standard` images keep the stock lock screen, not verified on a phone ([#45](https://github.com/meowingwhitey/bb2droid/issues/45)) |
 | Suspend | not working | The kernel is held awake. The power key turns the screen off only ([#23](https://github.com/meowingwhitey/bb2droid/issues/23)) |
 | Speaker, microphone, headset | not working | `dev` images carry an audio HAL for the speaker and the handset microphone (test kernel only); the speaker has played on a phone, the microphone has not run through the HAL yet; no headset ([#40](https://github.com/meowingwhitey/bb2droid/issues/40), [#41](https://github.com/meowingwhitey/bb2droid/issues/41), [#63](https://github.com/meowingwhitey/bb2droid/issues/63)) |
@@ -69,7 +69,7 @@ microcode built in.
 | Camera, flash | partly | `dev` images with the test kernel: preview of both cameras and stills seen on the phone with the Q20 Camera Test app; rear stills only at the preview size; torch from Quick Settings not yet run on a phone ([#43](https://github.com/meowingwhitey/bb2droid/issues/43), [#79](https://github.com/meowingwhitey/bb2droid/issues/79)) |
 | Notification LED | not working | ([#26](https://github.com/meowingwhitey/bb2droid/issues/26)) |
 | NFC, FM radio, video out | untested | No support written |
-| SELinux enforcing | not working | Permissive ([#35](https://github.com/meowingwhitey/bb2droid/issues/35)) |
+| SELinux enforcing | partly | Permissive with the default and the development boot configuration. Enforcing from boot with the hardened one, seen on one phone ([docs/security.md](docs/security.md)) ([#35](https://github.com/meowingwhitey/bb2droid/issues/35)) |
 | Encryption of user data | untested | `/data` is plain ext4 on the card unless you start encryption; the option is prepared and has not been tried on a phone ([docs/data-encryption.md](docs/data-encryption.md), [#38](https://github.com/meowingwhitey/bb2droid/issues/38)) |
 | Google apps | untested | Optional, from a package you supply. Worked in earlier builds; not rebuilt from this tree |
 
@@ -86,8 +86,8 @@ Read this before you do anything to a phone.
 - **Charging is not managed by Android.** Linux does not control the charger and applies no
   battery temperature limits. Do not leave the phone charging unattended while it runs Android.
 - **Security is weak, on both sides.** A phone rooted with AutoRoot lets any BB10 app become
-  root, and it stays that way. The Android image is a `userdebug` build, SELinux is permissive,
-  and user data on the card is not encrypted. `dev` images are signed with the public AOSP test
+  root, and it stays that way. The Android image is a `userdebug` build, SELinux is permissive
+  except with the hardened boot configuration, and user data on the card is not encrypted. `dev` images are signed with the public AOSP test
   keys; a `standard` image, signed with the builder's own keys, has not been built yet. The
   development boot configuration opens a root shell on the USB port without authentication. See
   [docs/security.md](docs/security.md).
@@ -101,13 +101,15 @@ Read this before you do anything to a phone.
 ## Getting started
 
 - Installing: [docs/install.md](docs/install.md). An installer exists (`installer/bb2droid`). It
-  is tested against a fake phone; on one phone it has run once, as an update of an existing
-  card, followed by a handoff and an Android boot to the setup wizard, and removal
-  (`installer/bb2droid uninstall`) has run once on that phone. A first installation onto a card
-  without the layout has not been run on a device yet.
+  is tested against a fake phone. On one phone it has run as an update of an existing card,
+  followed by a handoff and an Android boot to the setup wizard; as a first installation
+  through its window (2026-12-19), after which Android booted to the launcher; and twice as an
+  update over that installation, which wrote only the 61 MiB that had changed and kept the
+  Android user data. Removal (`installer/bb2droid uninstall`) has run once on that phone.
 - One command from a prepared phone in BB10 to Android booting, `installer/bb2droid go`:
-  [docs/install.md, "Quick start"](docs/install.md#quick-start-one-command). It has run only
-  against the fake phone.
+  [docs/install.md, "Quick start"](docs/install.md#quick-start-one-command). It has run on one
+  phone once, started from the installer's window; as corrected after that run, only against
+  the fake phone.
 - Installing from a release zip on a Mac, by double-clicking the launcher in it:
   [docs/install.md, "From a release zip"](docs/install.md#from-a-release-zip-macos). Releases are
   to be published that way; none has been yet, and the zip and its launcher have run only
@@ -117,15 +119,15 @@ Read this before you do anything to a phone.
 ## Project state
 
 Pre-release. The repository is public; no release has been published yet, so there are no
-images to download. On one phone, once, the installer has installed bb2droid and the phone has
-gone through the handoff and booted Android to the setup wizard
-([docs/install.md](docs/install.md) says which steps have run on a device). Uninstalling has run
+images to download. On one phone the installer has installed bb2droid, as an update and, on
+2026-12-19, as a first installation, and the phone has gone through the handoff and booted
+Android ([docs/install.md](docs/install.md) says which steps have run on a device). Uninstalling has run
 once on that phone, with an earlier version of the installer (before the firmware area and the
 hook failsafe were added). The BB10-side programs and the kernel build and pass their host tests.
-The Android images that ran in that boot were built from this tree with the documented scripts, as an
-incremental build on a source checkout made before the rename; a fresh sync and clean build has
+The Android images that ran on that phone were built from this tree with the documented scripts, as
+incremental builds; a fresh sync and clean build has
 not been run. Built and tested on the computer only, never run on a phone: the release kernel
-configuration, the `standard` image flavour with its signing path and plain ramdisk, the
+configuration, the `standard` image flavour, the
 autostart hook's boot-loop failsafe, the Wi-Fi and Bluetooth files taken from the card's firmware
 area, Bluetooth in the default build, the test kernel's audio codec probe, and the speaker's audio
 HAL in `dev` images. The first release

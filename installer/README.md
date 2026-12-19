@@ -7,14 +7,21 @@
 release zip and removes it again. How to use it: [docs/install.md](../docs/install.md) and
 [docs/removal.md](../docs/removal.md).
 
-> **It has run on one phone, once, and only in part.** Run there: `status`,
+> **It has run on one phone, and only in part.** Run there: `status`,
 > `install --dry-run`, `install` as an update of a card that already had the layout (`dev`
-> flavour), and a second `install` that changed nothing. Not run on a device: a first
-> installation that erases a whole card, `uninstall`, `--with-autostart` on a phone without a
-> hook, `--wipe-android-data`, `--wipe-data`, an interrupted installation, the `standard`
-> flavour, the `wifi-bt` step (the phone's Wi-Fi, Bluetooth and GPU files into the card's firmware
-> area) and the stop before the app on a locked phone. Those have been exercised only against a
-> fake phone on a computer (`hosttest/`). Also only against the fake phone: `go`, a release zip,
+> flavour), and a second `install` that changed nothing. On 2026-12-19, with a `dev` release
+> assembled with `hardened.json`: a first installation through the window (`gui`, which runs
+> `go`), with the card written from the release and the phone's own firmware files (the
+> `wifi-bt` step), the Boot Chooser app installed and Android started; then, twice, `install`
+> with a newer release over that installation, which wrote only the 61 MiB that had changed
+> and kept the Android user data. While the card was written the USB link dropped when BB10's
+> screen locked, and the same command with `--break-lock` went on. Not run on a device:
+> `uninstall`, `--with-autostart` on a phone without a
+> hook, `--wipe-android-data`, `--wipe-data`, the `standard`
+> flavour, the stop before the app on a locked phone, the window and `go` as corrected after
+> that run, and the path on which the installer starts BB10's installer daemon itself. Those
+> have been exercised only against a
+> fake phone on a computer (`hosttest/`). Also only against the fake phone: a release zip,
 > `guided` and the macOS launcher (`tools/release/hosttest/package-test.sh`).
 
 ```sh

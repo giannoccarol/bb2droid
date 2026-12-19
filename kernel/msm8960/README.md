@@ -40,13 +40,13 @@ configuration adds what helps bring hardware up and must not be in a kernel for 
 | `CONFIG_Q20_GPU_RATE` | off | `echo rate <MHz> > /proc/q20_gpu`: the GPU's clock rate changed without a boot, see "GPU clock rate without a boot" |
 | `CONFIG_Q20_AUDIO_PROBE` (with `CONFIG_SLIMBUS`, `CONFIG_SLIMBUS_MSM_CTRL`, `CONFIG_WCD9310_CODEC`) | off | finding the WCD9310 codec over SLIMbus, see below |
 | `CONFIG_Q20_AUDIO_PLAY` (with `CONFIG_SND_SOC`, `CONFIG_SND_SOC_Q20_CLASSIC`) | off | speaker playback through the audio DSP BB10 left running, see below |
-| `CONFIG_Q20_IDLE` | off | WFI in the idle loop after a check of the SPMs (`q20_idle=`), see below. Not run on a phone yet |
+| `CONFIG_Q20_IDLE` | off | WFI in the idle loop after a check of the SPMs (`q20_idle=`), see below. One phone has booted with `q20_idle=wfi` (`hardened.json`, 2026-12-18); what it changes was not measured |
 | `CONFIG_Q20_TORCH` (with `CONFIG_Q20_GSBI8_I2C`) | off | the torch through the MAX77387 on GSBI8 (`q20_torch=`), see below. Patch 0106 (no chip timer, LVS4 off at a panic) is not run on a phone yet |
 | `CONFIG_Q20_CAMERA_PROBE` | off | camera power and sensor ID probe on GSBI4 (`q20_cam=`), see below. Not run on a phone yet |
-| `CONFIG_Q20_CAMERA_CAPTURE` | off | camera capture: V4L2 nodes and a one-frame test node (`q20_cam=v4l2`), see below. Not run on a phone yet |
+| `CONFIG_Q20_CAMERA_CAPTURE` | off | camera capture: V4L2 nodes and a one-frame test node (`q20_cam=v4l2`), see below. Run on a phone: preview and stills through the camera HAL |
 | `CONFIG_Q20_CPUFREQ_MUX` | off | Krait clock switch between 1512 MHz (HFPLL), 756 MHz (HFPLL/2) and 384 MHz (PLL8) by the clock multiplexer alone (`q20_cpufreq=`), see below. Not run on a phone yet |
 | `CONFIG_Q20_SCREENOFF` | off | slower polls while the screen is blanked (`q20_screenoff=`), see below. Not run on a phone yet |
-| `CONFIG_Q20_CHARGE` | off | starts and stops charging the way BB10 does, over its 6-53 C rows (`q20_charge=`), see below. Not run on a phone yet |
+| `CONFIG_Q20_CHARGE` | off | starts and stops charging the way BB10 does, over its 6-53 C rows (`q20_charge=`), see below. One phone has booted with `q20_charge=on` (`hardened.json`, 2026-12-18); a charge started or stopped by it was not recorded |
 | `CONFIG_Q20_STANDBY` | off | panel Display Off and multimedia fabric at rest while blanked (`q20_standby=`), see below. This form not run on a phone yet |
 | `CONFIG_Q20_MODEM` | off | the modem's QMUX control channels as `/dev/smdcntl0-9` and packet data over the A2 BAM-DMUX as `rmnet0` and `rmnet1` (`q20_modem=`), see below; `MSM_SMD_PKT` and `MSM_RMNET` off. Run on a phone with the RIL: SIM, registration, mobile data, SMS and calls |
 | `CONFIG_BCMDHD_FW_PATH`, `CONFIG_BCMDHD_NVRAM_PATH` | `/mnt/vendor/q20-firmware/…`: the tmpfs Android fills at boot with the checked Wi-Fi files from the card's firmware area | `/vendor/etc/wifi/…`, where the Wi-Fi diagnostics ramdisk (`tools/wifi-diagnostics`) puts them |
@@ -112,7 +112,7 @@ frame a call asks for, from as many DSP buffers as that needs: playback since pa
 capture since patches 0138 and 0139. A capture buffer goes back to the DSP only once all of its
 data was read; a partly read one is kept for the next call.
 
-### WFI in the idle loop (test configuration, not run on a phone yet)
+### WFI in the idle loop (test configuration; booted on a phone, effect not measured)
 
 Every configuration has `CONFIG_Q20_NO_WFI`: the idle loop spins, so both cores stay busy at the
 clock BB10 left. On this SoC a WFI also starts whatever sequence the core's power controller
@@ -219,7 +219,7 @@ again (no write). The tables `q20_cam_up_rear`, `q20_cam_up_front`, `q20_cam_dow
 `q20_cam_down_front` at the top of the file are where order and delays change; `check-image.py`
 checks the pin, RPM and I2C tables (item 8c).
 
-### Camera capture (test configuration, not run on a phone yet)
+### Camera capture (test configuration)
 
 `CONFIG_Q20_CAMERA_CAPTURE` (`arch/arm/mach-msm/board-q20-camera-capture.c`, patches 0111-0113)
 takes raw 10-bit Bayer frames from the rear camera (S5K3H7 or OV8835, picked by the ID read at
@@ -352,7 +352,7 @@ same. `cat /proc/q20_screenoff` shows the state, the intervals, the blank/unblan
 polls counted per hook with the screen on and blanked; `echo blank` and `echo unblank` test it
 without Android.
 
-### Charging the way BB10 does (test configuration, not run on a phone yet)
+### Charging the way BB10 does (test configuration; booted on a phone, effect not recorded)
 
 BB10 hands over after its own software end of charge, with CHG_EN (PMIC 0x216 bit 7) 0 and
 VBATDET (0x213) at 4280 mV, and restarts a charge only from software; Linux has no PM8922
@@ -996,7 +996,7 @@ opens no shell with it. `CONFIG_SECURITY_SELINUX_DEVELOP` stays on (whether SELi
 the command line's choice, and `androidboot.selinux=permissive` of the other boot configurations
 needs it), and so do `CONFIG_IKCONFIG_PROC` and `CONFIG_DIAG_CHAR` (its node is root 0600).
 One phone has booted the fragment as it was before it emptied `CONFIG_INITRAMFS_SOURCE`
-(2026-12-18); a kernel without the built-in initramfs has not run on a phone.
+(2026-12-18), and a kernel without the built-in initramfs, to the Android launcher (2026-12-19).
 
 One phone has booted a kernel built with this fragment to the Android launcher (2026-12-18),
 with Wi-Fi, the mobile network and the camera working; `/proc/config.gz` showed the fragment's

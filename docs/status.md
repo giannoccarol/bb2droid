@@ -35,7 +35,7 @@ Two limits apply to every "device" entry on this page:
    line-number constant of a warning macro and in the build ID, and the one from
    `q20_android_test_defconfig`, the configuration that ran on the phone, differs in two such
    constants and in the build ID. The Android images were rebuilt from the current tree, as an
-   incremental build on a source checkout made before the rename. Since the rename, one phone has run the installer once, followed by a handoff and an
+   incremental build on a source checkout made before the rename. Since the rename, one phone has run the installer, the first time as an update, followed by a handoff and an
    Android boot to the setup wizard ([install.md](install.md) says which steps); the rows below
    were not checked again in that run.
 
@@ -45,8 +45,10 @@ the debug ramdisk. That is a development kernel: it opens a root shell on the US
 started without a ramdisk, it has `/dev/mem`, and it logs the first input events
 ([security.md](security.md)). The release kernel, `q20_android_defconfig`, has the same drivers
 without those test aids and is what `bb10/loader/make-boot-bundle.sh` takes by default; it has
-not been booted on a phone. Nothing on this page was observed with it, with a `standard` image
-or with the plain ramdisk.
+not been booted on a phone. Nothing on this page was observed with it or with a `standard`
+image. Where a row names the hardened configuration, it was observed with the test
+configuration built with the fragment `kernel/msm8960/hardened.config`, the plain ramdisk and
+`devices/classic/boot/hardened.json`.
 
 Calls, SMS and mobile data were tried with a SIM card in that phone, in `dev` images built with
 telephony and the test kernel. No other row needs a SIM.
@@ -61,21 +63,21 @@ telephony and the test kernel. No other row needs a SIM.
 | TrustZone watchdog under Linux | working | device | Runs of several hours. Tied to this exact firmware build |
 | Second CPU core | working | device, host test | Released from the park page at kernel start. Cannot be taken offline again |
 | Kernel log and handoff trace readable after a reset | working | device | In preserved memory, read from BB10 |
-| Android boots to the launcher | working | device | About one minute with an existing data partition; about three minutes on first boot |
+| Android boots to the launcher | working | device | About one minute with an existing data partition; about three minutes on first boot. One start on 2026-12-19 stayed at the boot logo: the helper that prepares the `fstab` for `/data` did not return, and the kernel did not panic. The next start of the same image booted. Not explained |
 | Setup wizard | working | device | |
 | Boot picture and boot animation | working | device | |
 | Start from the phone with the boot chooser app | working | device, host test | Start Android pressed in the app, with BB10 unlocked and the chooser armed, ran the handoff and Android booted. For about the first 25 s after the chooser starts at a BB10 boot (`settle_s`) a start request is answered "already running". The chooser's logic runs against a fake phone tree in the host tests |
 | BB10 boots without a chooser (the default) | working | device, host test | With the default `boot_dialog=0` the boot flow judges the previous attempt and ends: no dialog, nothing starts Android. A phone installed before this became the default keeps `boot_dialog=1` in its settings until `set boot_dialog 0` |
 | Chooser dialog at boot, with countdown (option `boot_dialog=1`) | partly | device (dialog), host test | Off by default. Automatic start has not been verified end to end. Without a success marker from Android the chooser stops starting Android by itself after two launches and only asks |
 | Autostart hook's boot-loop failsafe | untested | host test | After three starts in a row that did not stay up ten minutes the hook stops starting the boot chain; Volume Down held at boot skips one start. The counting, the limit, the skip key and the root side's confirmation are tested on the computer; none of it has run on a phone. The installer places the hook only on request |
-| Marker files between Android and the boot chooser | untested | host test (both sides) | Android answers the attempt marker with the keyed success marker once it has booted (`q20-boot.sh boot-ok`), if it holds the phone's marker key in `/data/vendor/q20-marker/marker.key`. Nothing places the key there yet, so on an installed phone no marker is written. Android does not write the marker that requests the next system. Not run on a phone |
+| Marker files between Android and the boot chooser | untested | host test (both sides) | Android answers the attempt marker with the keyed success marker once it has booted (`q20-boot.sh boot-ok`), if it holds the phone's marker key in `/data/vendor/q20-marker/marker.key`. The installer has the phone copy the key into the last slot of the card's firmware area, and Android copies it from there into that file at boot (`q20-boot.sh marker-key-import`, result in `vendor.q20.marker_key`); that copy has run in the host tests only. Android does not write the marker that requests the next system. Not run on a phone |
 | Return to BB10 by restarting Android | working | device | A restart is a watchdog reset |
 | Power-off from Android | untested | not verified | |
 | Handoff with the screen off | not working | device | The framebuffer registers but the panel stays dark. The boot chooser wakes the screen before the launch |
 | The wait before a launch | partly | device | The boot chooser waits for the stock TrustZone watchdog pet, up to one or two periods of eight minutes. About five minutes once on a start from the app |
-| Boot with `devices/classic/boot/default.json` | untested | not verified | No phone has been booted without the USB serial shell switch |
+| Boot with `devices/classic/boot/default.json` | untested | not verified | No phone has been booted with `default.json`. One phone has booted without the USB serial shell switch, with `hardened.json` (2026-12-18; [security.md](security.md), "The hardened configuration") |
 | Boot with the release kernel (`q20_android_defconfig` with the Classic's drivers) | untested | host test | Builds; `check-image.py --android` and `check-android-config.py` pass, and the second core's entry code passes under the emulator. Never booted on a phone |
-| Boot with the plain ramdisk (default of `android/ramdisk/mk-q20-ramdisk.py`) | untested | not verified | Every boot so far used the debug ramdisk |
+| Boot with the plain ramdisk (default of `android/ramdisk/mk-q20-ramdisk.py`) | working | device | Seen on one phone with the hardened configuration (2026-12-18, and after a first installation on 2026-12-19): Android boots to the launcher, and adb asks for the computer's key. Every other boot used the debug ramdisk. Not booted with `default.json` |
 
 ## Display and graphics
 
@@ -88,7 +90,7 @@ telephony and the test kernel. No other row needs a SIM.
 | Software rendering | working | device | The fallback without the driver. Slow |
 | Frame rate of the system UI | partly | device | The GPU composes every layer and is limited by fill rate. Measured on the image before the changes named here: pulling the notification shade 46 ms a frame (median; 97 % of the frames late), opening the app drawer 23 ms, launcher pages and scrolling in Settings 16 to 17 ms. The tree now removes layers and passes (no `ScreenDecorOverlay` windows, a notification shade that is opaque while it is pulled, an opaque launcher under All apps, a wallpaper that is never scaled, whole-window redraw on the GPU path); those changes have not run on a phone |
 | Corner dot while the microphone or the camera is in use | not used | | Switched off by a SystemUI overlay (`config_enablePrivacyDot`): its two full-screen windows cost GPU time in every frame. The privacy chip in the status bar and in the quick settings remains |
-| WebView on the GPU (browser, web pages in apps, video) | untested | host test | The stock WebView (Chromium 158) refuses an OpenGL ES 2.0 context for its GPU information, so every WebView draws in software and video stays black while its sound plays (seen on the phone). The image's WebView is changed to allow ES 2.0 and is the only WebView provider, so Google's WebView cannot replace it (`devices/classic/android/device/webview`). WebGL, WebGL 2 and WebGPU are off for web pages. Not yet run on a phone. Each WebView update needs the change made again |
+| WebView on the GPU (browser, web pages in apps, video) | partly | device, host test | The stock WebView (Chromium 158) refuses an OpenGL ES 2.0 context for its GPU information, so every WebView draws in software and video stays black while its sound plays (seen on the phone). The image's WebView is changed to allow ES 2.0 and is the only WebView provider, so Google's WebView cannot replace it (`devices/classic/android/device/webview`). WebGL, WebGL 2 and WebGPU are off for web pages. Seen on a phone on 2026-12-19: the built-in browser showed a page, with SELinux enforcing. Drawing on the GPU and video were not recorded then. Each WebView update needs the change made again |
 | Display and GPU IOMMU | not working | device | Switched off; the GPU uses its own MMU |
 | Display interrupt masks | partly | not verified | Written without a lock on SMP. Found by review; no failure observed |
 
@@ -117,9 +119,9 @@ telephony and the test kernel. No other row needs a SIM.
 | Bluetooth (BCM4334, UART) | partly | device | In the default image (`Q20_WITH_BLUETOOTH` on), radio off after a fresh installation. Patch file from the card's firmware area; without a valid one libbt runs the chip on its ROM firmware (quality unknown). Seen working once with the patch (on, used, off), with an earlier build that had the patch file in the vendor image; pairing, data and LE not recorded. The default-on image and the patch from the firmware area have not run on a phone ([#60](https://github.com/meowingwhitey/bb2droid/issues/60)) |
 | Bluetooth audio | untested | not verified | The A2DP software path is configured. Besides it, only the speaker of `dev` images |
 | USB serial shell | working | device | Development boot configuration and `dev` images only; a `standard` image never starts it (not verified on a phone). Root, no authentication |
-| adb, MTP | untested | not verified | The init rules exist. Never used with the USB serial switch off. adb beside the serial shell (`dev` images with `androidboot.q20.usb=acm`): the switch of the gadget to serial port + adb was typed into a phone's serial shell on 2026-12-17, after boot had completed, and `adb devices`, `adb shell` and `adb push` then worked from macOS with the serial port still answering. The init rule and the helper that do the same at boot (`q20-acm-adb`), adbd as root and the watcher's handling of it have not run on a phone |
+| adb, MTP | partly | device | The init rules exist. adb with the USB serial switch off, seen on one phone with the hardened configuration (plain ramdisk): adb reached a computer as the user shell, with that computer's key on the phone beforehand (2026-12-18), and the dialog that asks about a new computer's key was accepted on the phone (2026-12-19). MTP has not been used. adb beside the serial shell (`dev` images with `androidboot.q20.usb=acm`): the switch of the gadget to serial port + adb was typed into a phone's serial shell on 2026-12-17, after boot had completed, and `adb devices`, `adb shell` and `adb push` then worked from macOS with the serial port still answering. The init rule and the helper that do the same at boot (`q20-acm-adb`), adbd as root and the watcher's handling of it have not run on a phone |
 | USB host | not working | not verified | |
-| Mobile network: calls, SMS, data | partly | device, host test | `dev` images built with `Q20_WITH_TELEPHONY=true`, with the test kernel and `q20_modem=data` (or `dataearly`); SMS and calls also need `q20_modem_allow=wms,voice`, which `hardened.json` carries and `development.json` does not, and a call's audio `q20_audio_voice=on`. Seen on one phone: the SIM loads, the phone registers on LTE and on 3G, and mobile data works on both (round trip about 75 ms on LTE). Calls went out and came in, from LTE by circuit-switched fallback, with audio both ways through the earpiece; the call volume keys change the codec's gain. An incoming SMS was delivered and a reply sent. Mobile data waits for `setprop vendor.q20.ril.data on` (`ril.prop`). The modem's LTE attach uses the APN set on BB10: with one the network does not know, the network refuses LTE and the phone stays on 3G ([android/README.md](../android/README.md)). Not possible: VoLTE (no IMS), emergency calls (refused by the RIL), airplane mode (radio power off is refused). The RIL also runs against a simulated modem in the host tests. Without such an image Linux does not use the modem. `tools/modem-probe` is a read-only check of the modem's shared-memory state before and after the handoff. On BB10 a modem without a SIM showed no change in any watched value over 36 minutes, so the probe can detect crash or stop markers after the handoff but cannot prove the modem alive |
+| Mobile network: calls, SMS, data | partly | device, host test | `dev` images built with `Q20_WITH_TELEPHONY=true`, with the test kernel and `q20_modem=data` (or `dataearly`); SMS and calls also need `q20_modem_allow=wms,voice`, which `hardened.json` carries and `development.json` does not, and a call's audio `q20_audio_voice=on`. Seen on one phone: the SIM loads, the phone registers on LTE and on 3G, and mobile data works on both (round trip about 75 ms on LTE). Calls went out and came in, from LTE by circuit-switched fallback, with audio both ways through the earpiece; the call volume keys change the codec's gain. An incoming SMS was delivered and a reply sent. With the hardened configuration the phone registered and mobile data worked (2026-12-18), and a call was made (2026-12-19). Mobile data starts by itself (`ro.vendor.q20.ril.data_default=on` in `ril.prop`): on a freshly installed phone it connected on LTE without a command (2026-12-19). The modem's LTE attach uses the APN set on BB10: with one the network does not know, the network refuses LTE and the phone stays on 3G ([android/README.md](../android/README.md)). Not possible: VoLTE (no IMS), emergency calls (refused by the RIL), airplane mode (radio power off is refused). The RIL also runs against a simulated modem in the host tests. Without such an image Linux does not use the modem. `tools/modem-probe` is a read-only check of the modem's shared-memory state before and after the handoff. On BB10 a modem without a SIM showed no change in any watched value over 36 minutes, so the probe can detect crash or stop markers after the handoff but cannot prove the modem alive |
 | GPS | not working | | Depends on the modem |
 | NFC, FM radio, video out | untested | | No support written |
 
@@ -170,7 +172,7 @@ telephony and the test kernel. No other row needs a SIM.
 
 | Feature | State | Observed | Notes |
 |---|---|---|---|
-| SELinux | not working | device | Permissive. A device policy with domains for the project's helpers is written and builds, but has not run on a phone ([security.md](security.md), "Moving to enforcing"). The build ignores neverallow checks |
+| SELinux | partly | device | Permissive with `default.json` and `development.json`. Enforcing from boot with `hardened.json`, with the device policy and its domains for the project's helpers: seen on one phone (2026-12-18), and on 2026-12-19 with no domain of that policy permissive by declaration ([security.md](security.md), "Moving to enforcing" and "The hardened configuration"). The build ignores neverallow checks |
 | Verified boot | not working | | None. The boot state is reported as `orange` |
 | Stopping and restarting services (`stop`, `restart`, `ctl.stop`, shutdown's kill of services, the kill of an app's process group) | untested | device (at run time only), host test | Did nothing on every image built before this change: Android 12L finds the processes through cgroup v2, which the 3.4 kernel lacks. `init.classic.rc` now mounts a cgroup v1 hierarchy in its place at `early-init`. The same mount typed into a root shell after boot made `stop` and `start` of a service started after it work (2026-12-17, permissive). The mount from init, a boot with it, apps' groups, enforcing mode and shutdown have not run on a phone |
 | Build type | | | `userdebug`. `dev` images are signed with the public AOSP test keys; `standard` images with the builder's own keys, which the build requires. No `standard` image has been built yet |
@@ -185,31 +187,37 @@ telephony and the test kernel. No other row needs a SIM.
 | BB10-side programs build | working | Built twice from empty output folders with identical results |
 | Kernel builds, three configurations | working | Building twice, in separate build folders, gave identical output for each of the three, on one host |
 | Host tests | working | All pass on the maintainer's host. The `tzwdt-state` test needs three stock files from your own phone and is skipped without them |
-| Android build from this tree | partly | Incremental builds only, on a source checkout made before the rename. Images from such a build booted to the setup wizard on one phone. Later `dev` builds with the flavour definition, signed through the key-folder path with the public AOSP test keys (`BB2DROID_SIGNING_KEYS=aosp-test`), wrote their build record; their images have not been booted. A fresh sync and a clean build have not been run |
+| Android build from this tree | partly | Incremental builds only, on a source checkout made before the rename. Images from such a build booted to the setup wizard on one phone. Later `dev` builds with the flavour definition, signed through the key-folder path with the public AOSP test keys (`BB2DROID_SIGNING_KEYS=aosp-test`), wrote their build record. `dev` images in a release made by `tools/release/assemble.py` have booted on one phone: the hardened configuration (2026-12-18) and, signed with keys made by `android/build/make-keys.py`, a first installation (2026-12-19). A fresh sync and a clean build have not been run |
 | `standard` image (own keys, plain ramdisk, no USB root shell, no logcat copy, stock lock screen and setup wizard) | untested | Not built yet. Its rules are enforced by the build and by `tools/release/assemble.py` and checked by host tests only. `default.json` still has two switches that `assemble.py` refuses for it (`androidboot.q20.logkmsg=1`, `q20_wdt_max=0`) |
 | Docker images from the Dockerfiles in this tree | untested | |
-| Installer | partly | `installer/bb2droid`. On one phone, once: an installation as an update of an existing card (`dev` flavour), then a handoff and an Android boot to the setup wizard. Uninstalling has run once on that phone (an earlier installer version); a first installation has run only against a fake phone in the host test |
+| Installer | partly | `installer/bb2droid`. On one phone: an installation as an update of an existing card (`dev` flavour), then a handoff and an Android boot to the setup wizard; a first installation through the installer's window (`gui`, which runs `go`; 2026-12-19, a `dev` release with `hardened.json`), in which the card was written from the release and the phone's own firmware files, the Boot Chooser app was installed and Android started and booted to the launcher; and, twice on that day, an `install` of a newer release over that installation, which wrote only the 61 MiB that had changed and kept the Android user data. While the card was written the USB link dropped when BB10's screen locked; the same command with `--break-lock` went on. Not run on a phone: the window as corrected after that run, the path on which the installer starts BB10's installer daemon itself, and the `standard` flavour. Uninstalling has run once on that phone (an earlier installer version) |
 | Release assembly | working | `tools/release/assemble.py` makes the installer's release folder from build outputs; host test. With today's inputs only a `dev` folder can be made: a `standard` one needs a `standard` image with its build record and a boot configuration without the refused switches |
 | Released images | | None yet |
 
 ## Known defects, in one list
 
-1. Android writes the success marker only when it has been given the phone's marker key by hand,
-   and that has not run on a phone, so automatic start (an option, with the chooser dialog at
-   boot) disables itself after two launches ([#3](https://github.com/meowingwhitey/bb2droid/issues/3); unattended start:
+1. Android writes the success marker only when it holds the phone's marker key. The installer
+   now leaves the key in the card's firmware area and Android takes it from there at boot, but
+   that has run in the host tests only, not on a phone; until it is seen there, expect that
+   automatic start (an option, with the chooser dialog at boot) disables itself after two
+   launches ([#3](https://github.com/meowingwhitey/bb2droid/issues/3); unattended start:
    [#4](https://github.com/meowingwhitey/bb2droid/issues/4)).
 2. A handoff with the screen off leaves the panel dark
    ([#7](https://github.com/meowingwhitey/bb2droid/issues/7)).
 3. Only the test kernel configuration has booted Android. It has `/dev/mem`, a built-in root
-   shell for the case that no ramdisk is passed, and the input event log. The release
+   shell for the case that no ramdisk is passed, and the input event log. Built with the
+   fragment `kernel/msm8960/hardened.config` it has no `/dev/mem` and no input event log, and
+   one phone has booted it that way (2026-12-18; on 2026-12-19 also without the built-in
+   ramdisk and its shell). The release
    configuration `q20_android_defconfig` has the same drivers without them and is the boot bundle
    script's default, but has not been booted on a phone
    ([#13](https://github.com/meowingwhitey/bb2droid/issues/13),
    [#14](https://github.com/meowingwhitey/bb2droid/issues/14)). Both have proprietary microcode
    built in ([#15](https://github.com/meowingwhitey/bb2droid/issues/15),
    [#16](https://github.com/meowingwhitey/bb2droid/issues/16)).
-4. Every boot so far used the debug ramdisk. The ramdisk tool now makes the plain ramdisk by
-   default; no phone has been booted with it
+4. Every boot but those of the hardened configuration used the debug ramdisk. The ramdisk tool
+   now makes the plain ramdisk by default; one phone has booted with it, with `hardened.json`
+   (2026-12-18, 2026-12-19)
    ([#31](https://github.com/meowingwhitey/bb2droid/issues/31)).
 5. Charging is not controlled by Linux
    ([#24](https://github.com/meowingwhitey/bb2droid/issues/24)).

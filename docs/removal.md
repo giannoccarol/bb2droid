@@ -43,7 +43,7 @@ the installer placed, `--blank-card`.*
 |---|---|
 | begin | Cancels a start of Android that is in progress and turns the boot chooser off |
 | hook | Removes the autostart hook only if the manifest says the installer placed it and the file still has the recorded SHA-256, together with its log and its start count. Any other hook file is left in place and named in the output |
-| wifi-bt | Overwrites the card's firmware area (MiB 1 to 3, outside every partition), which holds the copies of the phone's own Wi-Fi, Bluetooth and GPU files, with zeros: when the manifest says the installer wrote it and the card in the phone is a bb2droid card. If the card is not in the phone, the copies stay on it and the output says so ([below](#clearing-the-cards-firmware-area-by-hand)) |
+| wifi-bt | Overwrites the card's firmware area (MiB 1 to 3, outside every partition), which holds the copies of the phone's own Wi-Fi, Bluetooth and GPU files and of the secret key for the card markers, with zeros: when the manifest says the installer wrote it and the card in the phone is a bb2droid card. If the card is not in the phone, the copies stay on it and the output says so ([below](#clearing-the-cards-firmware-area-by-hand)) |
 | card | Otherwise left as it is, unless you gave `--blank-card` |
 | sticky | Clears the sticky bit on `/var/rootdata` only if the installer set it |
 | remove | Removes the Boot Chooser app through the stock installer, the app channel, and the boot chooser with its tools (`bb10/boot-chooser/device-remove.sh`) |
@@ -108,7 +108,7 @@ or the modem calibration data.
 | `/var/rootdata/bb2droid-autostart-hook.count` | The autostart hook's start count (its boot-loop failsafe); written by the hook, deleted by the boot chooser after a healthy start | together with the hook |
 | Sticky bit on `/var/rootdata` | A stock phone has this folder world-writable without it; the boot chooser requires it | only if the installer set it |
 | microSD card | Repartitioned: a small FAT partition for BB10, then system, vendor and user data | only with `--blank-card` |
-| MiB 1 to 3 of the microSD card, outside its partitions | The firmware area: copies of the phone's own BB10 Wi-Fi firmware, Wi-Fi calibration file, Bluetooth patch file and GPU microcode for chips of patch level 5 ([install.md](install.md#the-gpu-microcode)), made on the phone for Android | yes (overwritten with zeros) when the card is in the phone |
+| MiB 1 to 3 of the microSD card, outside its partitions | The firmware area: copies of the phone's own BB10 Wi-Fi firmware, Wi-Fi calibration file, Bluetooth patch file and GPU microcode for chips of patch level 5 ([install.md](install.md#the-gpu-microcode)), made on the phone for Android, and a copy of the secret key for the card markers | yes (overwritten with zeros) when the card is in the phone |
 | The chooser's app service | A root process (`boot-chooser.sh serve`) that waits for requests of the app; started at every start of BB10 and at the end of an installation | yes: stopped during removal |
 
 Developer tools from `tools/` leave their own traces if you used them. `uninstall` does not

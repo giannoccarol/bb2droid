@@ -253,7 +253,9 @@ On the next BB10 boot the chooser runs again. The marker files on the card's fir
 connect the two systems: the chooser writes a nonce before each launch, and Android answers with
 a keyed token once it has booted (`q20-boot.sh boot-ok`: the first partition is mounted for that
 moment only, and one file is written). Android can do so only when it holds the phone's marker
-key, which nothing places there yet; without the key the chooser counts the launch as
+key. The installer has the phone copy the key into the last slot of the card's firmware area,
+and Android copies it from there into its data at boot (`q20-boot.sh marker-key-import`; host
+tests only, not run on a phone); without the key the chooser counts the launch as
 unconfirmed. A marker with which Android requests the system for the next boot is defined on the
 BB10 side and not written by Android. The Android side has not run on a phone.
 

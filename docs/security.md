@@ -17,14 +17,14 @@ To report a vulnerability, see [Reporting a vulnerability](#reporting-a-vulnerab
 | Area | State |
 |---|---|
 | Android build type | `userdebug` |
-| Image signing | `dev`: public AOSP test keys. `standard`: the builder's own keys, required by the build (no `standard` image has been built yet) |
-| SELinux | Permissive with `default.json` and `development.json`. Enforcing from boot with `hardened.json`, seen on one phone (2026-12-18, [the hardened configuration](#the-hardened-configuration)). No domain of the vendor policy is permissive by declaration any more (not run on a phone in that form); neverallow checks ignored at build time |
+| Image signing | `dev`: public AOSP test keys, or the builder's own (a `dev` image signed with keys made by `android/build/make-keys.py` booted on one phone, 2026-12-19). `standard`: the builder's own keys, required by the build (no `standard` image has been built yet) |
+| SELinux | Permissive with `default.json` and `development.json`. Enforcing from boot with `hardened.json`, seen on one phone (2026-12-18, [the hardened configuration](#the-hardened-configuration)). No domain of the vendor policy is permissive by declaration any more (one phone has booted in that form, 2026-12-19); neverallow checks ignored at build time |
 | Verified boot | None. Boot state reported as `orange` |
 | User data | Unencrypted ext4 on a removable card. Encryption is optional and has not been tried on a phone |
 | Key storage, lock-screen credential check | Software only, no hardware backing |
-| adb | Unauthenticated with the debug ramdisk of the `dev` flavour, and with `development.json` it is offered beside the USB root shell and runs as root. The plain ramdisk, the default, keeps stock adb authorisation: seen on one phone with the hardened configuration (a computer whose key was already accepted gets the user shell, `adb root` is refused by the system setting; the dialog for a new computer was not exercised) |
+| adb | Unauthenticated with the debug ramdisk of the `dev` flavour, and with `development.json` it is offered beside the USB root shell and runs as root. The plain ramdisk, the default, keeps stock adb authorisation: seen on one phone with the hardened configuration (a computer whose key was already accepted gets the user shell, `adb root` is refused by the system setting; the dialog for a new computer was accepted on that phone on 2026-12-19) |
 | USB root shell | Only a `dev` image opens it, with `development.json`. The test kernel opens one when no ramdisk is passed |
-| Kernel | Linux 3.4.113 with 2014-era GPU, ION and Wi-Fi drivers. `/dev/mem` in the test configuration; the release configuration has none (not booted on a phone yet) |
+| Kernel | Linux 3.4.113 with 2014-era GPU, ION and Wi-Fi drivers. `/dev/mem` in the test configuration; none in the test configuration built with the fragment `hardened.config` (seen on one phone); the release configuration has none (not booted on a phone yet) |
 | Bluetooth | In every image by default, off until the user turns it on; once on, a remote attack surface ([Wi-Fi and Bluetooth](#wi-fi-and-bluetooth)) |
 | BB10 side | Stays rooted; any BB10 app can become root |
 
@@ -32,7 +32,9 @@ Every boot of a phone so far used a `dev` image and the test kernel, and all but
 [the hardened configuration](#the-hardened-configuration) used the debug ramdisk and the command
 line of `development.json`. The hardened configuration, a `dev` image with the doors of this
 table closed that can be closed without losing hardware, has booted on one phone as it is in
-the repository (2026-12-18), plain ramdisk included. What this page says about the `standard`
+the repository (2026-12-18), plain ramdisk included, and again after a first installation
+(2026-12-19), then with a kernel without the built-in ramdisk, no permissive domain and images
+signed with the builder's own keys. What this page says about the `standard`
 flavour and the release kernel is read from the source and checked by host tests only.
 
 ## Android side
@@ -120,7 +122,9 @@ flavour and the release kernel is read from the source and checked by host tests
   in the serial root shell, step 3 below): the system services stayed up, Settings opened,
   the screen went off and on, the sensors were listed. Wi-Fi did not come up, and commands
   typed into the serial shell could not reach `system_server`. **The rules written after
-  that trial have not run on a phone**: the Wi-Fi HAL reading the per-phone calibration file
+  that trial** were in the policy that enforced from boot on one phone (2026-12-18 and
+  2026-12-19, [the hardened configuration](#the-hardened-configuration)), where Wi-Fi worked;
+  which of the others those boots used is not written down: the Wi-Fi HAL reading the per-phone calibration file
   (new type `q20_wifi_nvram_file`), services writing to the serial port (`dev` only), labels
   for the partition size file, the input devices' name files, `/proc/last_kmsg` and the
   mass-storage gadget's file, a readable type for `ro.bluetooth.library_name`, and the new
@@ -141,7 +145,9 @@ flavour and the release kernel is read from the source and checked by host tests
     which keeps a random seed across boots; see the weakening below.
 - **None of these domains is permissive any more.** `q20_firmware`, `q20_settings` and
   `q20_keys` lost their `permissive` line after the boot that enforced. `q20_data`,
-  `q20_wdt_guard` and `q20_marker` lost theirs later, and **no phone has run them that way**:
+  `q20_wdt_guard` and `q20_marker` lost theirs later. **One phone has booted with the policy in
+  that form** (2026-12-19: to the launcher, enforcing from boot, the user data on the card).
+  What is known of each of the three:
   - `q20_data` ran in the boot that enforced without a line in the log, on a card that mounted.
     Its fallback of `/data` to RAM was rewritten so that init mounts (below); that path has
     never run in this form.
@@ -157,6 +163,8 @@ flavour and the release kernel is read from the source and checked by host tests
   - `q20_settings` and `q20_keys` are root processes that `system_server` obeys because their
     user id is root (settings, package state, key injection, starting activities).
   - `q20_firmware` may read the whole card (`root_block_device`), not only the firmware area.
+    It also makes and replaces the marker key's file in `/data` (it copies the key from the
+    firmware area; see [What the boot chooser adds](#what-the-boot-chooser-adds)).
   - When the card did not mount, `q20_data` sets `ro.crypto.state` and asks init for a tmpfs
     over `/data`: it names the place in `vendor.q20.data_ram`, a property of a type only it may
     set, and init's next command mounts there. The helper itself has no mount right and no
@@ -277,7 +285,8 @@ Not done yet. The steps, each of which can be undone:
    properties, the service name in the rc file).
 4. **Remove the `permissive` lines** of the helper domains whose log is clean, rebuild, repeat
    step 2. All of them are removed in the tree; the last three (`q20_data`, `q20_wdt_guard`,
-   `q20_marker`) have not run on a phone without the line. For `q20_data` the tmpfs fallback
+   `q20_marker`) lost theirs last, and one phone has booted with the policy in that form
+   (2026-12-19). For `q20_data` the tmpfs fallback
    moved into `init.classic.rc` first, because a script that mounts on `/data` needs `sys_admin`
    and mount rights no helper should keep:
    - `q20-boot.sh data-check` no longer mounts. When the card is not on `/data` and nothing
@@ -318,7 +327,9 @@ Not done yet. The steps, each of which can be undone:
   and a **debug ramdisk** with `--debug`, for the `dev` flavour only: `ro.adb.secure=0` (adb
   without host authorisation), `persist.sys.usb.config=adb`, `ro.debuggable=1`, and core
   services marked non-fatal so that a crashing service does not reboot the phone. The plain
-  ramdisk adds none of this. A phone has only been booted with the debug ramdisk.
+  ramdisk adds none of this. One phone has booted with the plain ramdisk, in
+  [the hardened configuration](#the-hardened-configuration); every other boot used the debug
+  ramdisk.
 
 ### The two boot configurations and the USB port
 
@@ -370,9 +381,23 @@ repository and the kernel with the whole fragment, `CONFIG_STRICT_MEMORY_RWX` in
   the camera saved a picture, Bluetooth switched on. (Bluetooth and the sensors were also seen
   on an earlier boot of the same day that kept a root shell on the cable.)
 
+On 2026-12-19 one phone was installed from nothing, through the installer's window, with a
+release of these pieces as they are now: a kernel without the built-in ramdisk, no permissive
+domain in the device policy, and images signed with keys made by `android/build/make-keys.py`.
+Seen then:
+
+- Android booted to the launcher with SELinux enforcing and the user data on the card.
+- The dialog that asks about a new computer's adb key was accepted on the phone.
+- Mobile data connected by itself on LTE on the freshly installed phone.
+- The built-in browser showed a page (WebView under the enforcing policy).
+- A call was made (`q20_modem_allow=wms,voice` in `hardened.json`).
+- One start of Android stayed at the boot logo: the helper that prepares the `fstab` for
+  `/data` did not return, and the kernel did not panic. The next start of the same image
+  booted. The cause is not known.
+
 **Not exercised on a phone** with it: the special keys and the trackpad by hand (the key helper
-under the enforcing policy), a call, sound by ear, the success marker for the boot chooser (the
-first boot after an installation makes no attempt), what only a first boot does, MTP to a
+under the enforcing policy), sound by ear, the success marker for the boot chooser (the
+first boot after an installation makes no attempt), MTP to a
 computer (`mtp` and `mtp,adb` are set up by `init.classic.usb.rc`; PTP, MIDI and USB tethering
 have no rule), and the fragment without `CONFIG_STRICT_MEMORY_RWX`.
 
@@ -380,7 +405,7 @@ have no rule), and the fragment without `CONFIG_STRICT_MEMORY_RWX`.
 |---|---|
 | Boot configuration `devices/classic/boot/hardened.json` | `development.json` without `androidboot.q20.usb=acm` (no root shell and no root adb on the USB port), without `androidboot.selinux=permissive` (SELinux enforces from boot), without `androidboot.q20.logkmsg=1` and `ignore_loglevel` (no logcat lines in the kernel log and the RAM console), and with `q20init.usb=off` (the built-in `/init` of a test kernel made without the fragment opens no shell when it runs) |
 | Plain ramdisk (`tools/release/assemble.py --flavour dev --ramdisk-mode plain`) | The debug ramdisk's properties: adb asks for each computer's key (`ro.adb.secure=1`), adb is not switched on by the image, and a core service that keeps crashing during boot restarts the phone instead of being left dead |
-| Kernel fragment `kernel/msm8960/hardened.config` on the test configuration | `/dev/mem`; the input event log (key presses, touch positions) in the kernel log, the RAM console and `/proc/q20_input_trace`; the kernel log for unprivileged readers; the single writable and executable mapping of kernel memory (`CONFIG_STRICT_MEMORY_RWX`); data symbols in `/proc/kallsyms`; SysRq; the built-in test ramdisk with busybox and its root shell on the USB serial port (not run on a phone without it). Adds SYN cookies |
+| Kernel fragment `kernel/msm8960/hardened.config` on the test configuration | `/dev/mem`; the input event log (key presses, touch positions) in the kernel log, the RAM console and `/proc/q20_input_trace`; the kernel log for unprivileged readers; the single writable and executable mapping of kernel memory (`CONFIG_STRICT_MEMORY_RWX`); data symbols in `/proc/kallsyms`; SysRq; the built-in test ramdisk with busybox and its root shell on the USB serial port (a kernel without it booted on one phone, 2026-12-19). Adds SYN cookies |
 
 Every image built from this tree, of either flavour and with any boot configuration, also gets
 these from `init.classic.rc` (read back on a phone, 2026-12-18, all but `protected_hardlinks`,
@@ -391,19 +416,21 @@ which was not read): `kernel.dmesg_restrict=1`,
 
 What it leaves open:
 
-- **It is a `userdebug` build signed with the public AOSP test keys.** `ro.debuggable=1`: every
+- **It is a `userdebug` build, signed with the public AOSP test keys unless the builder gives
+  it keys of their own** (the release installed on 2026-12-19 had keys made by
+  `android/build/make-keys.py`). `ro.debuggable=1`: every
   app is debuggable over an authorised adb connection, "Rooted debugging" in the developer
-  options gives `adb root`, and the policy has the `su` domain. Anyone can sign an update of a
+  options gives `adb root`, and the policy has the `su` domain. With the test keys anyone can sign an update of a
   system app.
-- The helper domains of this project no longer have `permissive` lines, but the last three to
-  lose them (`q20_data`, `q20_wdt_guard`, `q20_marker`; see [SELinux](#selinux)) have not run
-  on a phone that way, and the phone that booted this configuration had them permissive. The
-  neverallow checks are still ignored at build time.
-- The phone that booted this configuration (2026-12-18) ran a kernel that still had the test
+- The helper domains of this project no longer have `permissive` lines, and one phone has
+  booted that way (2026-12-19). In the boot of 2026-12-18 the last three to lose them
+  (`q20_data`, `q20_wdt_guard`, `q20_marker`; see [SELinux](#selinux)) were still permissive.
+  The neverallow checks are still ignored at build time.
+- The phone that booted this configuration on 2026-12-18 ran a kernel that still had the test
   ramdisk built in. Since then the fragment empties `CONFIG_INITRAMFS_SOURCE` (kernel patch
   0153 lets the drivers be built without it): no busybox and no `/init` with a shell are in
-  the kernel, whatever the command line says. **A kernel built that way has not run on a
-  phone.** With it, a boot bundle without a ramdisk is refused when it is made, and a ramdisk
+  the kernel, whatever the command line says. **One phone has booted a kernel built that
+  way** (2026-12-19). With it, a boot bundle without a ramdisk is refused when it is made, and a ramdisk
   the kernel cannot unpack ends in a kernel panic. `CONFIG_SECURITY_SELINUX_DEVELOP` stays
   on, so root in a permissive or unconfined domain can switch enforcement off.
 - `q20_wdt_max=0` stays: a hung Android whose kernel still runs is not reset.
@@ -678,6 +705,24 @@ bb2droid:
   With it a BB10 app could forge the success marker, which keeps automatic start going after
   starts that failed, or the request to start Android at the next boot; it gives no access to
   either system.
+- **The marker key is also in the card's firmware area.** So that Android gets the key without a
+  step by hand, the installer has the phone copy it from `state/marker.key` into the last slot
+  of the firmware area (MiB 1 to 3 of the card, outside every partition), and Android copies it
+  from there into its data at boot (`q20-boot.sh marker-key-import`, domain `q20_firmware`),
+  also after its data was reset. The key does not pass through the computer and is in no
+  record line or log of either side; the SHA-256 of the key's line is in the area's header.
+  What this adds: the copy in the area is not inside any file system and is never encrypted,
+  so whoever reads the card in another device can read the key, also when Android's user data
+  is encrypted (without encryption the copy in `/data` is exposed in the same way). In Android,
+  every domain that may read the whole card can read it (`q20_firmware`, and what AOSP gives
+  `root_block_device`). BB10's apps reach the card through its first partition, which the area
+  is outside of; that an unprivileged BB10 process cannot read the raw card has not been
+  checked for this change. Who can write the area (the card in another device, or root in
+  either system) can give Android another key; Android's markers then fail the boot chooser's
+  check, which stops automatic start and does nothing else. What the key is good for stays
+  as above: forging the two markers. It unlocks no data and gives no access to either system.
+  `uninstall` overwrites the area, and the key with it, with zeros when the card is in the
+  phone. Host tests only: not run on a phone.
 
 ### TrustZone watchdog state
 
@@ -732,12 +777,12 @@ made yet.**
 |---|---|---|
 | 1 | Signed with the project's own release keys, kept outside the repository | Required. Tooling: the build refuses a `standard` image without a key folder, with the AOSP test keys or with two equal certificates; `assemble.py` refuses a test-key platform signer, `ro.build.tags=test-keys`, and a build record without own keys or with an app signed from the AOSP test folder. Apps whose source folder carries its own certificate are listed, not refused |
 | 2 | No USB root shell: `default.json`, verified on a phone | Required. Image: a `standard` image never starts the shell. Tooling: `assemble.py` refuses `androidboot.q20.usb=` on the command line. `default.json` has never been booted |
-| 3 | Non-debug ramdisk by default; adb requires host authorisation | Required. The ramdisk tool makes the plain ramdisk by default; `assemble.py` makes the plain one for `standard` and refuses a debug ramdisk. adb as in stock LineageOS `userdebug`. Never booted with it |
+| 3 | Non-debug ramdisk by default; adb requires host authorisation | Required. The ramdisk tool makes the plain ramdisk by default; `assemble.py` makes the plain one for `standard` and refuses a debug ramdisk. adb as in stock LineageOS `userdebug`. The plain ramdisk has booted on one phone in a `dev` release (the hardened configuration), where adb asked for the computer's key; no `standard` image has booted with it |
 | 4 | A kernel configuration without `/dev/mem`, without the built-in shell and without input logging | Required. `q20_android_defconfig`; `assemble.py` checks the kernel's configuration. Never booted |
 | 5 | No key or touch events in the kernel log; logcat not copied to the kernel log | Required. The release kernel has no input event log and restricts the kernel log; a `standard` image never starts the logcat copy; `assemble.py` refuses `androidboot.q20.logkmsg=1` and the `debug` words of `q20_touch=`/`q20_tpad=`. Both boot configurations still carry `logkmsg=1` |
 | 6 | A property context for `persist.q20.key.*`; the key helper in its own SELinux domain | Written: type `q20_keys_prop`, domain `q20_keys` (ran on a phone that enforced, 2026-12-18; what a key press does was not recorded as used then). Without effect while SELinux is permissive |
 | 7 | The key-mapping app without the system user id | Documented weakness. Runs as system |
-| 8 | SELinux enforcing | Documented weakness. Permissive with `default.json`; the policy has enforced on one phone booted with the hardened configuration (2026-12-18), with three helper domains still permissive by declaration then; no domain of the vendor policy is declared permissive now, which has not run on a phone ("Moving to enforcing") |
+| 8 | SELinux enforcing | Documented weakness. Permissive with `default.json`; the policy has enforced on one phone booted with the hardened configuration (2026-12-18), with three helper domains still permissive by declaration then; no domain of the vendor policy is declared permissive now, and one phone has booted that way (2026-12-19; "Moving to enforcing") |
 | 9 | A `user` build | Documented weakness. `userdebug` only |
 | 10 | A stated position on unencrypted user data: an encryption option, or a prominent warning | Unencrypted by default, documented here. An encryption option is prepared and untested ([data-encryption.md](data-encryption.md)). Whether the installer must state it is open |
 | 11 | A finite watchdog deadline so that a hung Android returns to BB10 | Required. Tooling: `assemble.py` refuses `q20_wdt_max=0`. No value has been chosen; both boot configurations have `0` |

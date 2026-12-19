@@ -13,13 +13,18 @@
 > Also on that phone, once: `uninstall` ([removal.md](removal.md)), then an `install` that placed
 > the tools and stopped at the app because the phone was locked (the lock check now stops it
 > before the app step instead).
-> **Not yet run on a device:** a first installation that erases a whole card,
-> starting Android from the app's button, `--with-autostart` on a phone without a hook,
-> `--wipe-android-data`, `--wipe-data`, an interrupted installation, the `standard` flavour,
-> copying the phone's Wi-Fi, Bluetooth and GPU files to the card, and stopping before the app on a
-> locked phone.
-> **`installer/bb2droid go`, the one command of the [quick start](#quick-start-one-command), has
-> run against the fake phone only.**
+> On that phone on 2026-12-19, with a `dev` release assembled with `hardened.json`: a first
+> installation through the [installer's window](#from-a-window), which runs
+> `installer/bb2droid go`, the one command of the [quick start](#quick-start-one-command). The
+> card was written from the release and the phone's own firmware files, the Boot Chooser app
+> was installed, and Android started and booted to the launcher. Then, twice, `install` with a
+> newer release over that installation: only the 61 MiB that had changed were written, and the
+> Android user data were kept. While the card was written, the USB link dropped when BB10's
+> screen locked; the same command with `--break-lock` went on.
+> **Not yet run on a device:** starting Android from the app's button, `--with-autostart` on a
+> phone without a hook, `--wipe-android-data`, `--wipe-data`, the `standard` flavour, stopping
+> before the app on a locked phone, the window and `go` as corrected after that run, and the
+> path on which the installer starts BB10's installer daemon itself.
 > Each step below says which of the two it is. The output blocks come from the fake phone.
 > There is also no published release yet: the files the installer takes have to come from your
 > own build ([building.md](building.md)).
@@ -180,7 +185,8 @@ the tool's own help and add them here once checked.
 
 ## Quick start: one command
 
-*Run against the fake phone on a computer only. `go` has not run on a phone yet. Each thing it
+*Run on a device once, started from the [window](#from-a-window), as a first installation
+(2026-12-19); `go` as corrected after that run has run against the fake phone only. Each thing it
 does is one of the [steps](#steps) below, and those say for themselves whether they have run on
 a device.*
 
@@ -276,10 +282,11 @@ it.
 
 ## From a window
 
-*Run against the fake phone on a computer only. The window was opened on one Mac (Python 3.10
+*Run on a device once: a first installation through the window, which ended with Android at
+the launcher (2026-12-19). The window as corrected after that run has not been used with a
+phone; it has run against the fake phone only. The window was opened on one Mac (Python 3.10
 from python.org with Tk 8.6, and Python 3.13 with Tk 9.0) and, in the installer's tests, used
-there for a look at a fake phone, an update and a stop at the question. It has not been used
-with a phone.*
+there for a look at a fake phone, an update and a stop at the question.*
 
 ```sh
 installer/bb2droid gui
@@ -494,9 +501,10 @@ measure the card, so it cannot say whether the card is large enough.
 
 *Run on a device as an update: the card already had the bb2droid layout, so system and vendor
 were replaced (1143 MiB written and read back in about 19 minutes) and the phrase was the
-`update card` one. A second run then changed nothing. Not yet run on a device: a first
-installation, which erases the whole card and asks for the phrase shown below; placing the
-autostart hook.*
+`update card` one. A second run then changed nothing. A first installation, which erases the
+whole card, ran on a device through the installer's window (2026-12-19). After it, `install`
+with a newer release ran twice: each wrote only the 61 MiB that had changed and kept the Android
+user data. Not yet run on a device: placing the autostart hook.*
 
 ```sh
 installer/bb2droid install --release /path/to/release
@@ -514,7 +522,7 @@ phone it changes nothing, and after an interruption it continues.
 | firmware | Compares the SHA-256 of the two stock programs with build 10.3.3.3216 |
 | sticky | Sets the sticky bit on `/var/rootdata` if it is not set |
 | card | Partitions the card and writes `system` and `vendor`, after you typed the phrase it shows. A card that already has the layout is updated instead: see [Updating](#options-and-special-cases) |
-| wifi-bt | Copies BB10's own Wi-Fi firmware, Wi-Fi calibration file, Bluetooth patch file and GPU microcode into the card's firmware area, on the phone: see [Wi-Fi and Bluetooth files](#wi-fi-and-bluetooth-files) |
+| wifi-bt | Copies BB10's own Wi-Fi firmware, Wi-Fi calibration file, Bluetooth patch file and GPU microcode into the card's firmware area, on the phone: see [Wi-Fi and Bluetooth files](#wi-fi-and-bluetooth-files). The secret key for the card markers is copied there too, for Android: see [The marker key](#the-marker-key) |
 | app | Installs the Boot Chooser app through the stock installer. If the phone is locked at that moment, the run stops here and says so; unlock the phone and run the command again |
 | hook | Records whether an autostart hook is on the phone; places one only with `--with-autostart` |
 | finish | Turns the chooser on, in rehearsal mode, starts the service the app talks to, and asks the chooser whether that service runs and whether it accepts its run folder |
@@ -648,7 +656,9 @@ hang.
   `dev` release ([`tools/release/README.md`](../tools/release/README.md)) has no root shell on
   the USB port and no debug ramdisk; its `release.json` says so, the installer then asks for
   no such phrase, and `go` does not wait for a serial port.
-- **After an interruption** (cable pulled, phone restarted) run the same command again. If the
+- **After an interruption** (cable pulled, phone restarted) run the same command again. *Seen
+  on a device: while the card was written, the USB link dropped when BB10's screen locked, and
+  the same command with `--break-lock` went on.* If the
   installer says its lock is still held and no other run is active, add `--break-lock`. To give
   up instead, `installer/bb2droid uninstall` removes what was placed.
 - **Battery or free space cannot be read.** `--skip-check battery` or `--skip-check space`
@@ -665,8 +675,8 @@ hang.
 
 ## Wi-Fi and Bluetooth files
 
-*Not yet run on a device.* The paths and hashes of the files were read on a phone running BB10
-10.3.3.3216.
+*The installer's copy to the card ran on a device in a first installation (2026-12-19).* The
+paths and hashes of the files were read on a phone running BB10 10.3.3.3216.
 
 Android needs three files that come with BB10: the Wi-Fi firmware of the BCM4334 chip, the Wi-Fi
 calibration (NVRAM) file of the phone's hardware variant, and the Bluetooth patch file. They are
@@ -696,6 +706,28 @@ please report it ([Filing an issue](#filing-an-issue)). For the GPU microcode, s
 
 An update leaves the area alone when the files are unchanged. `uninstall` overwrites the area
 with zeros ([removal.md](removal.md)).
+
+### The marker key
+
+The firmware area has one more slot, which is not a BB10 file: the secret key for the card
+markers, which the `tools` step creates on the phone. Android needs it to tell the boot chooser
+that a start succeeded; without it the chooser counts every start as unconfirmed and stops
+starting Android by itself after two of them. The same script copies the key on the phone from
+the boot chooser's folder into the area. The key does not pass through the computer, and it is
+in no message and no log. At every start Android reads the slot and puts the key into its own
+data when it is not there yet, so nothing has to be done by hand, also after Android's data was
+reset or wiped. **This has run in the host tests only, not on a phone.**
+
+If the phone was installed before the installer did this, run `bb2droid install` again with the
+same release or a newer one: the step `wifi-bt` writes the area again with the key, and the
+partitions of the card, the Android user data among them, are not touched. The Android image on
+the card must be one that reads the slot (a release from after this change).
+
+To see the result in Android: `getprop vendor.q20.marker_key` says `placed` (the key was written
+at this start) or `kept` (it was already there), and after the launcher is up
+`getprop vendor.q20.boot_ok` says `written` when the phone was started by an armed boot chooser.
+The copy on the card can be read by whoever reads the card in another device; what the key is
+good for is in [security.md](security.md#what-the-boot-chooser-adds).
 
 ### The GPU microcode
 
