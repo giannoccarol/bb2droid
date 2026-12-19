@@ -20,8 +20,14 @@ cc_binary {
         "q20_lights.c",
         "service.cpp",
     ],
-    shared_libs: [
+    // The interface library is linked in: this device is built without a separate VNDK, so a shared
+    // copy would have to come from the system image, and a vendor image built alone must not need a
+    // library the system image on the phone may not have (seen on a phone: the service could not be
+    // loaded and Android stayed at its boot animation).
+    static_libs: [
         "android.hardware.light-V1-ndk_platform",
+    ],
+    shared_libs: [
         "libbase",
         "libbinder_ndk",
         "liblog",

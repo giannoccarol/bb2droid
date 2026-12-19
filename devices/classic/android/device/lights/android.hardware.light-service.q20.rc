@@ -6,6 +6,7 @@
 # powers off.
 service vendor.light-q20 /vendor/bin/hw/android.hardware.light-service.q20
     class hal
+    interface aidl android.hardware.light.ILights/default
     user system
     group system
     shutdown critical
