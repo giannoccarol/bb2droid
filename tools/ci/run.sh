@@ -115,6 +115,7 @@ host-tests)
     step "autostart hook failsafe host test" bb10/autostart-hook/hosttest/run.sh
     step "android host tests" android/hosttest/run.sh
     step "sensors HAL host test" devices/classic/android/device/sensors/hosttest/run.sh
+    step "lights HAL host test" devices/classic/android/device/lights/hosttest/run.sh
     step "audio HAL configuration host test" sh devices/classic/android/device/audio/hosttest/run.sh
     step "camera HAL host test" sh devices/classic/android/device/camera/hosttest/run.sh
     step "camera test app host test" sh tools/camera-test-app/hosttest/run.sh

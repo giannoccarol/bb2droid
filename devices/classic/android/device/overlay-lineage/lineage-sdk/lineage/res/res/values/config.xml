@@ -22,7 +22,10 @@
     <!-- Keys that can wake the phone. 0 until the wakeup configuration on the kernel side has been checked. -->
     <integer name="config_deviceHardwareWakeKeys">0</integer>
 
-    <!-- LED: 1 RGB notification, 2 RGB battery, 8 blinking. Takes effect only with the lights HAL. -->
-    <integer name="config_deviceLightCapabilities">11</integer>
+    <!-- LED: 1 RGB notification, 2 RGB battery, 8 blinking, 64 battery light → 75. Takes effect only with the
+         lights HAL. Without 64 LineageOS never asks for the battery light and shows no setting for it. The HAL of
+         lights/ has that light; with Q20_LIGHTS_HAL := caf (lights.msm8960, which has none) the setting is shown
+         and does nothing. -->
+    <integer name="config_deviceLightCapabilities">75</integer>
 
 </resources>

@@ -28,6 +28,9 @@ import java.util.List;
  * Below the keys, two rows for the trackpad: its mode (arrow keys or a pointer) and, for keys mode, how far a
  * finger moves for one step. They go to persist.q20.trackpad.mode and persist.q20.trackpad.threshold, which the
  * same script carries to the kernel at once (q20-keys.sh trackpad); no restart is needed.
+ *
+ * Then two rows for the LED while the camera or the microphone is in use (Indicator): on or off each, in
+ * persist.q20.led.camera and persist.q20.led.mic.
  */
 public class MainActivity extends Activity {
     static final String PREFIX = "persist.q20.key.";
@@ -46,13 +49,18 @@ public class MainActivity extends Activity {
     /** Rows after the keys. */
     static final int ROW_MODE = KEYS.length;
     static final int ROW_THRESHOLD = KEYS.length + 1;
-    static final int ROWS = KEYS.length + 2;
+    /** Then the LED while the camera or the microphone is in use: Indicator.PROP_CAMERA, PROP_MIC. */
+    static final int ROW_LED_CAMERA = KEYS.length + 2;
+    static final int ROW_LED_MIC = KEYS.length + 3;
+    static final int ROWS = KEYS.length + 4;
 
     private String[] mKeyNames;
     private String[] mActionNames;
     private String[] mTrackpadRows;
     private String[] mTrackpadModes;
     private String[] mTrackpadThresholds;
+    private String[] mLedRows;
+    private String[] mLedSwitches;
     private final KeyAdapter mAdapter = new KeyAdapter();
 
     @Override
@@ -63,13 +71,19 @@ public class MainActivity extends Activity {
         mTrackpadRows = getResources().getStringArray(R.array.trackpad_rows);
         mTrackpadModes = getResources().getStringArray(R.array.trackpad_mode_names);
         mTrackpadThresholds = getResources().getStringArray(R.array.trackpad_threshold_names);
+        mLedRows = getResources().getStringArray(R.array.led_rows);
+        mLedSwitches = getResources().getStringArray(R.array.led_switch_names);
         ListView list = new ListView(this);
         list.setAdapter(mAdapter);
         list.setOnItemClickListener((parent, view, position, id) -> {
             if (position == ROW_MODE) {
-                pickTrackpad(position, TRACKPAD_MODE, TRACKPAD_MODES, mTrackpadModes);
+                pickTrackpad(mTrackpadRows[0], TRACKPAD_MODE, TRACKPAD_MODES, mTrackpadModes);
             } else if (position == ROW_THRESHOLD) {
-                pickTrackpad(position, TRACKPAD_THRESHOLD, TRACKPAD_THRESHOLDS, mTrackpadThresholds);
+                pickTrackpad(mTrackpadRows[1], TRACKPAD_THRESHOLD, TRACKPAD_THRESHOLDS, mTrackpadThresholds);
+            } else if (position == ROW_LED_CAMERA) {
+                pickTrackpad(mLedRows[0], Indicator.PROP_CAMERA, Indicator.SWITCHES, mLedSwitches);
+            } else if (position == ROW_LED_MIC) {
+                pickTrackpad(mLedRows[1], Indicator.PROP_MIC, Indicator.SWITCHES, mLedSwitches);
             } else {
                 pickAction(position);
             }
@@ -83,7 +97,7 @@ public class MainActivity extends Activity {
         mAdapter.notifyDataSetChanged();
     }
 
-    /** The name of the value a trackpad property has; an empty property is the entry {@code byDefault}. */
+    /** The name of the value a trackpad or LED property has; an empty property is the entry {@code byDefault}. */
     private String describeTrackpad(String property, String[] values, String[] names, int byDefault) {
         String v = Props.get(property);
         if (v.isEmpty()) {
@@ -97,13 +111,15 @@ public class MainActivity extends Activity {
         return v;   // a value set from a shell is shown as it is
     }
 
-    private void pickTrackpad(int row, final String property, final String[] values, String[] names) {
+    /** A choice among the values of one trackpad or LED property. */
+    private void pickTrackpad(String title, final String property, final String[] values, String[] names) {
         new AlertDialog.Builder(this)
-                .setTitle(mTrackpadRows[row - ROW_MODE])
+                .setTitle(title)
                 .setItems(names, (dialog, which) -> {
                     if (!Props.set(property, values[which])) {
                         Toast.makeText(this, R.string.set_failed, Toast.LENGTH_LONG).show();
                     }
+                    Indicator.refresh();
                     mAdapter.notifyDataSetChanged();
                 })
                 .show();
@@ -197,7 +213,8 @@ public class MainActivity extends Activity {
 
         @Override
         public Object getItem(int position) {
-            return position < KEYS.length ? KEYS[position] : mTrackpadRows[position - ROW_MODE];
+            return position < KEYS.length ? KEYS[position]
+                    : position < ROW_LED_CAMERA ? mTrackpadRows[position - ROW_MODE] : mLedRows[position - ROW_LED_CAMERA];
         }
 
         @Override
@@ -218,6 +235,12 @@ public class MainActivity extends Activity {
                 title = mTrackpadRows[1];
                 value = describeTrackpad(TRACKPAD_THRESHOLD, TRACKPAD_THRESHOLDS, mTrackpadThresholds,
                         TRACKPAD_THRESHOLD_DEFAULT);
+            } else if (position == ROW_LED_CAMERA) {
+                title = mLedRows[0];
+                value = describeTrackpad(Indicator.PROP_CAMERA, Indicator.SWITCHES, mLedSwitches, 0);
+            } else if (position == ROW_LED_MIC) {
+                title = mLedRows[1];
+                value = describeTrackpad(Indicator.PROP_MIC, Indicator.SWITCHES, mLedSwitches, 0);
             } else {
                 title = mKeyNames[position];
                 value = describe(position);

@@ -7,6 +7,9 @@
 // to the kernel with /vendor/bin/q20-keys.sh apply.
 // RingerReceiver performs the action "ringer" (sound → vibrate → silent) on behalf of q20-keys.sh: 12L has no shell
 // command that changes the ringer mode (cmd audio arrived in 13).
+// Indicator lights the LED above the screen while an app uses the camera or the microphone; for that the app's
+// process is persistent (AndroidManifest.xml). Two rows of the settings screen switch the two off
+// (persist.q20.led.camera, persist.q20.led.mic).
 package {
     default_applicable_licenses: ["Android-Apache-2.0"],
 }

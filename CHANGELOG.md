@@ -13,6 +13,35 @@ are in UTC.
 
 ### Added
 
+- Android's side of the LED above the screen, and a light while the camera or the microphone
+  is in use. **Host tests only; not run on a phone, and no Android build has compiled it.** The
+  LED itself still waits for its first run under Linux: the kernel driver is off unless the
+  command line has `q20_led=on`, and no boot configuration sets it (see the entry on patches
+  0142-0143 below and `kernel/msm8960/README.md`).
+  - A lights HAL of the device tree (`devices/classic/android/device/lights`,
+    `android.hardware.light-service.q20`, AIDL `ILights/default`), the default in place of
+    `lights.msm8960`; `Q20_LIGHTS_HAL=caf` builds the old one. It writes the same kernel files:
+    the screen's backlight, and the LED, which four lights now share. The first that is lit is
+    shown and the next returns when it goes dark: camera or microphone in use, notifications
+    (blinking as the framework asks), attention, battery. `lights.msm8960` had no battery light,
+    so the LineageOS light capabilities gain the battery LED (75 in place of 11) and the battery
+    light settings appear. The backlight goes through the new HAL too; that path was seen on a
+    phone only with the old one.
+  - The Q20 keys app lights the LED while any app uses the camera (blue), the microphone
+    (magenta) or both (white), steady, in place of whatever the LED showed, which returns
+    afterwards. It learns of a use from the app-ops service and sets the light through
+    `LightsManager`, so it touches no kernel file; the framework switches the light off if the
+    app dies. For this the app's process now stays running (`android:persistent`). Two new rows
+    of its screen switch each light off (`persist.q20.led.camera`, `persist.q20.led.mic`). A
+    phone call lights nothing. The corner dot of the status bar stays off as before.
+  - The hardware test app has an eleventh tile, LED: seven colours as the light of a silent
+    notification, which the system shows, blinking, once the screen is off. An ordinary app has
+    no other way to the LED; a steady light and the kernel files are tried from a root shell as
+    `kernel/msm8960/README.md` describes.
+  - Host tests: `devices/classic/android/device/lights/hosttest/run.sh` runs the HAL's logic
+    against plain files (backlight value, steady and blinking, the order of the four lights, no
+    write for a light that is not shown, a kernel without the nodes); `android/hosttest` checks
+    that the build files, the policy label, the init file, the two apps and the documents agree.
 - `tools/release/assemble.py` refuses a system image and a vendor image of different builds.
   **Host tests only.** It reads `ro.system.build.fingerprint` and `ro.vendor.build.fingerprint`
   out of the image bytes and refuses the release when they differ, naming both values and the

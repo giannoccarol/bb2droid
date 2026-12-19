@@ -41,6 +41,7 @@ public final class MainActivity extends Activity {
         {"Audio", "Tone, microphone, volumes"},
         {"Radios & System", "Bluetooth, Wi-Fi signal, CPU, RAM"},
         {"Lid", "Holster: screen off and on times"},
+        {"LED", "Notification light colours"},
     };
 
     final Handler handler = new Handler(Looper.getMainLooper());
@@ -104,14 +105,18 @@ public final class MainActivity extends Activity {
         col.addView(header("Q20 Hardware Test", "Alt+number or first letter · Back: exit"));
         LinearLayout grid = Ui.col(this);
         grid.setPadding(Ui.dp(3), Ui.dp(2), Ui.dp(3), Ui.dp(2));
-        for (int r = 0; r < ITEMS.length / 2; r++) {
+        for (int r = 0; r < (ITEMS.length + 1) / 2; r++) {
             LinearLayout row = Ui.row(this);
             for (int k = 0; k < 2; k++) {
                 int i = r * 2 + k;
-                tiles[i] = tile(i);
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1);
                 lp.setMargins(Ui.dp(3), Ui.dp(3), Ui.dp(3), Ui.dp(3));
-                row.addView(tiles[i], lp);
+                if (i < ITEMS.length) {
+                    tiles[i] = tile(i);
+                    row.addView(tiles[i], lp);
+                } else {
+                    row.addView(new View(this), lp);   // an odd number of tiles: the last row is half empty
+                }
             }
             grid.addView(row, Ui.fill());
         }
@@ -129,7 +134,8 @@ public final class MainActivity extends Activity {
         t.setGravity(Gravity.CENTER_VERTICAL);
         t.setPadding(Ui.dp(10), Ui.dp(4), Ui.dp(8), Ui.dp(4));
         LinearLayout top = Ui.row(this);
-        TextView num = Ui.text(this, i == 9 ? "0" : String.valueOf(i + 1), 18, Ui.ACCENT);
+        // Ten digits for the first ten tiles; a tile after them is reached by its first letter or the trackpad.
+        TextView num = Ui.text(this, i == 9 ? "0" : i < 9 ? String.valueOf(i + 1) : "·", 18, Ui.ACCENT);
         num.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         num.setPadding(0, 0, Ui.dp(8), 0);
         TextView name = Ui.text(this, ITEMS[i][0], 18, Ui.TEXT);
@@ -183,7 +189,8 @@ public final class MainActivity extends Activity {
             case 6: s = new BatteryScreen(this); break;
             case 7: s = new AudioScreen(this); break;
             case 8: s = new SystemScreen(this); break;
-            default: s = new LidScreen(this); break;
+            case 9: s = new LidScreen(this); break;
+            default: s = new LedScreen(this); break;
         }
         screen = s;
         altLatched = false;

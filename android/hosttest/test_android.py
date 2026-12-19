@@ -3527,6 +3527,166 @@ def series_lines(text):
     return lines
 
 
+class Lights(unittest.TestCase):
+    """The LED above the screen: the lights HAL of the device tree and the files around it name the same things,
+    the key-settings app asks for the camera and microphone light the way the framework allows, and the hardware
+    test app has its LED screen."""
+
+    def text(self, *path):
+        with open(os.path.join(DEVICE, *path), encoding='utf-8') as source:
+            return source.read()
+
+    def test_hal_choice(self):
+        # device.mk and BoardConfig.mk test the same two switches; each choice has its packages and its fragment.
+        product = self.text('device.mk')
+        self.assertIn('Q20_WITH_LIGHTS ?= true\nQ20_LIGHTS_HAL ?= q20\nifeq ($(Q20_WITH_LIGHTS),true)\n'
+                      'ifeq ($(Q20_LIGHTS_HAL),caf)\nPRODUCT_PACKAGES += \\\n    android.hardware.light@2.0-impl \\\n'
+                      '    android.hardware.light@2.0-service \\\n    lights.msm8960\nelse\nPRODUCT_PACKAGES += \\\n'
+                      '    android.hardware.light-service.q20\nendif\n', product)
+        self.assertIn('Q20_WITH_LIGHTS ?= true\nQ20_LIGHTS_HAL ?= q20\nifeq ($(Q20_WITH_LIGHTS),true)\n'
+                      'ifeq ($(Q20_LIGHTS_HAL),caf)\nDEVICE_MANIFEST_FILE += $(DEVICE_PATH)/manifest_lights.xml\nelse\n'
+                      'DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/manifest_lights_q20.xml\nendif\nendif\n',
+                      self.text('BoardConfig.mk'))
+        import xml.etree.ElementTree as ElementTree
+        hal = ElementTree.fromstring(self.text('manifest_lights_q20.xml')).find('hal')
+        self.assertEqual((hal.get('format'), hal.findtext('name'), hal.findtext('fqname')),
+                         ('aidl', 'android.hardware.light', 'ILights/default'))
+        hal = ElementTree.fromstring(self.text('manifest_lights.xml')).find('hal')
+        self.assertEqual((hal.get('format'), hal.findtext('name'), hal.findtext('version')),
+                         ('hidl', 'android.hardware.light', '2.0'))
+
+    def test_hal_module_service_and_label(self):
+        # One name in the module, the init file, the policy label and device.mk; the service runs as the user
+        # init.classic.rc gives the nodes to.
+        name = 'android.hardware.light-service.q20'
+        bp = re.sub(r'//[^\n]*', '', self.text('lights', 'Android.bp'))
+        self.assertIn('cc_binary {\n    name: "%s",\n    vendor: true,\n    relative_install_path: "hw",\n'
+                      '    init_rc: ["%s.rc"],' % (name, name), bp)
+        self.assertEqual(re.search(r'srcs: \[([^\]]*)\]', bp).group(1).split(),
+                         ['"Lights.cpp",', '"q20_lights.c",', '"service.cpp",'])
+        self.assertIn('"android.hardware.light-V1-ndk_platform"', bp)
+        self.assertEqual(rc_blocks(os.path.join(DEVICE, 'lights', name + '.rc')),
+                         {'service vendor.light-q20 /vendor/bin/hw/%s' % name:
+                          ['class hal', 'user system', 'group system', 'shutdown critical']})
+        labels = [line.split() for line in self.text('sepolicy', 'vendor', 'file_contexts').splitlines()
+                  if 'light' in line and not line.startswith('#')]
+        self.assertEqual(len(labels), 1)
+        self.assertTrue(re.fullmatch(labels[0][0], '/vendor/bin/hw/' + name))
+        self.assertEqual(labels[0][1], 'u:object_r:hal_light_default_exec:s0')
+        # Nothing of the device policy gives the HAL's domain more than AOSP does.
+        for policy in os.listdir(os.path.join(DEVICE, 'sepolicy', 'vendor')):
+            if policy.endswith('.te'):
+                rules = [line for line in self.text('sepolicy', 'vendor', policy).splitlines()
+                         if not line.startswith('#') and 'hal_light' in line]
+                self.assertEqual(rules, [], policy)
+
+    def test_hal_nodes_and_order(self):
+        # The HAL writes the nodes init.classic.rc hands to user system and the policy labels sysfs_leds (see
+        # Implementation.test_notification_led_nodes for those two and the kernel driver), plus the backlight.
+        source = self.text('lights', 'q20_lights.c')
+        self.assertIn('#define Q20_LEDS_DIR "/sys/class/leds"\n', source)
+        nodes = re.findall(r'\[N_\w+\] = Q20_LEDS_DIR "([^"]+)",', source)
+        led = ['/red/brightness', '/green/brightness', '/blue/brightness', '/red/device/lock', '/red/device/blink',
+               '/red/device/grpfreq', '/red/device/grppwm']
+        self.assertEqual(nodes, ['/lcd-backlight/brightness'] + led)
+        rc = self.text('rootdir', 'etc', 'init.classic.rc')
+        for node in nodes:
+            self.assertIn('    chown system system /sys/class/leds%s\n' % node, rc)
+        self.assertEqual(source.count('open('), 1)
+        self.assertIn('open(k_node[node], O_WRONLY | O_CLOEXEC)', source)
+        # Which light the LED shows: camera or microphone in use, then notifications, attention, battery.
+        header = self.text('lights', 'q20_lights.h')
+        numbers = dict((name, int(value)) for name, value in re.findall(r'Q20_LIGHT_(\w+) = (\d+),', header))
+        self.assertEqual(numbers, {'BACKLIGHT': 0, 'BATTERY': 3, 'NOTIFICATIONS': 4, 'ATTENTION': 5, 'INDICATOR': 8})
+        order = re.search(r'k_order\[\] = \{([^}]*)\}', source).group(1).replace('Q20_LIGHT_', '').replace(',', ' ').split()
+        self.assertEqual(order, ['INDICATOR', 'NOTIFICATIONS', 'ATTENTION', 'BATTERY'])
+        # The ids the binder side reports are those numbers (LightsService finds the system lights by id).
+        binder = self.text('lights', 'Lights.cpp')
+        self.assertIn('light.id = q20_lights_types[i];', binder)
+        self.assertIn('light.type = static_cast<LightType>(q20_lights_types[i]);', binder)
+
+    def test_framework_values(self):
+        self.assertIn('<bool name="config_intrusiveNotificationLed">true</bool>',
+                      self.text('overlay', 'frameworks', 'base', 'core', 'res', 'res', 'values', 'config.xml'))
+        # RGB notification 1, RGB battery 2, blinking 8, battery light 64
+        self.assertIn('<integer name="config_deviceLightCapabilities">75</integer>',
+                      self.text('overlay-lineage', 'lineage-sdk', 'lineage', 'res', 'res', 'values', 'config.xml'))
+
+    def test_key_settings_app_indicator(self):
+        import xml.etree.ElementTree as ElementTree
+        ns = '{http://schemas.android.com/apk/res/android}'
+        manifest = ElementTree.fromstring(self.text('keysapp', 'AndroidManifest.xml'))
+        self.assertEqual(manifest.get(ns + 'sharedUserId'), 'android.uid.system')
+        self.assertEqual(sorted(element.get(ns + 'name') for element in manifest.iter('uses-permission')),
+                         ['android.permission.CONTROL_DEVICE_LIGHTS', 'android.permission.QUERY_ALL_PACKAGES',
+                          'android.permission.WATCH_APPOPS'])
+        application = manifest.find('application')
+        self.assertEqual([application.get(ns + name) for name in ('name', 'persistent', 'directBootAware')],
+                         ['.KeysApp', 'true', 'true'])
+        # Still one activity and the one receiver only the system side can reach; no service, no provider.
+        self.assertEqual([child.tag for child in application], ['activity', 'receiver'])
+        self.assertEqual(application.find('receiver').get(ns + 'permission'), 'android.permission.STATUS_BAR_SERVICE')
+        self.assertIn('certificate: "platform"', self.text('keysapp', 'Android.bp'))
+        self.assertIn('Indicator.start(this);', self.text('keysapp', 'src', 'org', 'q20', 'keys', 'KeysApp.java'))
+        code = self.text('keysapp', 'src', 'org', 'q20', 'keys', 'Indicator.java')
+        # The public API only: the app-ops watch for the two operations and a request to LightsManager for the
+        # light of the type the HAL reports as its number 8. No file of the LED, no hidden call.
+        self.assertIn('new String[] {AppOpsManager.OPSTR_CAMERA, AppOpsManager.OPSTR_RECORD_AUDIO}', code)
+        self.assertIn('candidate.getType() == Light.LIGHT_TYPE_MICROPHONE', code)
+        for word in ('/sys/', 'java.io', 'java.lang.reflect', 'Class.forName', 'Runtime.getRuntime', 'ProcessBuilder'):
+            self.assertNotIn(word, code, word)
+        # Which app uses the camera or the microphone is not logged.
+        self.assertEqual([line for line in code.splitlines() if 'Log.' in line and re.search(r'user|uid|packageName', line)], [])
+        colours = dict(re.findall(r'static final int COLOR_(\w+) = (0x[0-9A-F]{8});', code))
+        self.assertEqual(sorted(colours), ['BOTH', 'CAMERA', 'MIC'])
+        self.assertEqual(len(set(colours.values())), 3)
+        for name, value in colours.items():     # lit, and never one of the battery light's red, yellow, green
+            self.assertTrue(int(value, 16) & 0xFF, (name, 'has no blue'))
+        # The two switches: properties of the type the app's domain may set, named in the settings screen in
+        # both languages.
+        properties = re.findall(r'static final String PROP_\w+ = "([^"]+)";', code)
+        self.assertEqual(properties, ['persist.q20.led.camera', 'persist.q20.led.mic'])
+        self.assertRegex(self.text('sepolicy', 'vendor', 'property_contexts'),
+                         r'\npersist\.q20\.led\.\s+u:object_r:q20_keys_prop:s0\n')
+        self.assertIn('\nset_prop(system_app, q20_keys_prop)\n', self.text('sepolicy', 'vendor', 'property.te'))
+        self.assertIn('SWITCHES = {"on", "off"};', code)
+        activity = self.text('keysapp', 'src', 'org', 'q20', 'keys', 'MainActivity.java')
+        self.assertIn('static final int ROWS = KEYS.length + 4;', activity)
+        for row, prop in (('ROW_LED_CAMERA', 'PROP_CAMERA'), ('ROW_LED_MIC', 'PROP_MIC')):
+            self.assertEqual(activity.count('Indicator.%s, Indicator.SWITCHES, mLedSwitches' % prop), 2, row)
+        self.assertIn('Indicator.refresh();', activity)
+        for folder in ('values', 'values-ko'):
+            strings = self.text('keysapp', 'res', folder, 'strings.xml')
+            for name in ('led_rows', 'led_switch_names'):
+                array = re.search(r'<string-array name="%s">(.*?)</string-array>' % name, strings, re.S).group(1)
+                self.assertEqual(array.count('<item>'), 2, (folder, name))
+
+    def test_hardware_test_app_led_screen(self):
+        def app(*path):
+            with open(os.path.join(HWTEST_APP, *path), encoding='utf-8') as source:
+                return source.read()
+        main = app('src', 'org', 'bb2droid', 'hwtest', 'MainActivity.java')
+        items = re.findall(r'^        \{"([^"]+)", "[^"]+"\},$', main, re.M)
+        self.assertEqual(len(items), 11)
+        self.assertEqual(items[-1], 'LED')
+        self.assertIn('default: s = new LedScreen(this); break;', main)
+        screen = app('src', 'org', 'bb2droid', 'hwtest', 'LedScreen.java')
+        names = re.search(r'NAMES = \{([^}]*)\};', screen).group(1).replace('"', '').replace(',', ' ').split()
+        colours = re.search(r'COLORS = \{([^}]*)\};', screen, re.S).group(1).replace(',', ' ').split()
+        self.assertEqual(dict(zip(names, colours)),
+                         {'Red': '0xFFFF0000', 'Green': '0xFF00FF00', 'Blue': '0xFF0000FF', 'White': '0xFFFFFFFF',
+                          'Yellow': '0xFFFFFF00', 'Cyan': '0xFF00FFFF', 'Magenta': '0xFFFF00FF'})
+        # Through a notification only (the app has no right to the LED), silent, and taken back on leaving.
+        for line in ('channel.enableLights(true);', 'channel.setLightColor(COLORS[i]);', 'channel.setSound(null, null);',
+                     'channel.enableVibration(false);', 'if (nm != null) nm.cancel(NOTE_ID);'):
+            self.assertIn(line, screen)
+        for word in ('/sys/', 'LightsManager', 'PendingIntent', 'setContentIntent'):
+            self.assertNotIn(word, screen)
+        readme = app('README.md')
+        self.assertIn('a grid of eleven tiles', readme)
+        self.assertIn('| · | LED |', readme)
+
+
 class FillRate(unittest.TestCase):
     """What keeps full-screen layers and passes away from a GPU that composes everything itself: the overlay
     values, the renderer property of the GPU path and the two source patches, each in the place its reader has."""

@@ -52,4 +52,14 @@
         <item>낮음</item>
         <item>매우 낮음</item>
     </string-array>
+    <!-- the two rows after the trackpad: MainActivity.ROW_LED_CAMERA, ROW_LED_MIC -->
+    <string-array name="led_rows">
+        <item>카메라 사용 중 LED</item>
+        <item>마이크 사용 중 LED</item>
+    </string-array>
+    <!-- same order as Indicator.SWITCHES -->
+    <string-array name="led_switch_names">
+        <item>켜짐</item>
+        <item>꺼짐</item>
+    </string-array>
 </resources>

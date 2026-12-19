@@ -237,10 +237,12 @@ PRODUCT_PACKAGES += \
     q20-evread \
     Q20Keys
 # Q20Keys (keysapp/): the key-settings entry in the launcher. Signed with the platform key and
-# running as android.uid.system so that it can write persist.q20.key.*.
+# running as android.uid.system so that it can write persist.q20.key.*. Its process stays running
+# (android:persistent): it also lights the LED while the camera or the microphone is in use,
+# through the light of that purpose of the lights HAL ("Lights" below).
 
 # Q20 Hardware Test (org.bb2droid.hwtest): test app for sensors, keyboard, trackpad, touch, display,
-# battery, audio and radios, in every image of both flavours as /vendor/app/Q20HwTest. Its source is
+# battery, audio, radios and the LED, in every image of both flavours as /vendor/app/Q20HwTest. Its source is
 # tools/hwtest-app in the repository; install-device-tree.sh copies it to hwtest-app/ of this
 # tree and the build compiles it there. Signed with the build's default key
 # (PRODUCT_DEFAULT_DEV_CERTIFICATE above), like every app that names no certificate. An ordinary
@@ -706,21 +708,35 @@ endif
 # HALs that depend on kernel drivers
 # ---------------------------------------------------------------------------
 # Lights (LM3585 backlight + PM8922 RGB). Shipped by default: with q20_bl=on on its command line
-#   the kernel provides /sys/class/leds/lcd-backlight/brightness (0–255). Without that node the HAL
-#   does not die; only its writes fail.
-#   [flo]: android.hardware.light@2.0-impl android.hardware.light@2.0-service lights.msm8960
-#   lights.msm8960 (hardware/qcom-caf/msm8960/display/liblight) writes
-#   /sys/class/leds/lcd-backlight, red, green and blue. With the kernel LEDs named that way no new
-#   HAL is needed.
+#   the kernel provides /sys/class/leds/lcd-backlight/brightness (0–255), and with q20_led=on the
+#   LED above the screen as /sys/class/leds/{red,green,blue} with the group files lock, blink,
+#   grpfreq and grppwm on their parent device. Without a node the HAL does not die; only its
+#   writes fail.
 #   Composer 2.1 has no brightness control, so 12L sets the backlight through the lights HAL.
 #   Without the HAL the brightness is fixed.
+#   Q20_LIGHTS_HAL := q20 (default) lights/: android.hardware.light-service.q20, the AIDL service
+#       ILights/default. The backlight, and the LED shared by four lights in this order: camera or
+#       microphone in use (LightType MICROPHONE, the one light the framework hands to an app; the
+#       key-settings app asks for it), notifications, attention, battery. The executable's label
+#       is in sepolicy/vendor/file_contexts.
+#   Q20_LIGHTS_HAL := caf  [flo]: android.hardware.light@2.0-impl + -service + lights.msm8960
+#       (hardware/qcom-caf/msm8960/display/liblight), HIDL 2.0. The same kernel files; backlight,
+#       notifications and attention only, so no battery light and no light for the camera and
+#       the microphone.
 Q20_WITH_LIGHTS ?= true
+Q20_LIGHTS_HAL ?= q20
 ifeq ($(Q20_WITH_LIGHTS),true)
+ifeq ($(Q20_LIGHTS_HAL),caf)
 PRODUCT_PACKAGES += \
     android.hardware.light@2.0-impl \
     android.hardware.light@2.0-service \
     lights.msm8960
-# BoardConfig.mk adds the VINTF fragment manifest_lights.xml under the same switch.
+else
+PRODUCT_PACKAGES += \
+    android.hardware.light-service.q20
+endif
+# BoardConfig.mk adds the VINTF fragment of the chosen HAL (manifest_lights_q20.xml or
+# manifest_lights.xml) under the same switches.
 endif
 
 # Vibrator (PM8922 VIB_DRV; timed_output "vibrator" from the kernel's board-q20-vib.c).

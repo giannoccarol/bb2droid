@@ -772,9 +772,14 @@ To try it on a phone, with a test kernel and a `dev` image (root shell), one ste
 5. Restart into BB10 with a colour lit: the LED must go dark at the restart, and BB10's own LED
    must still work afterwards.
 
-Android does not reach the blink files yet: `init.classic.rc` gives the lights HAL
-`/sys/class/leds/<colour>/blink`, which neither this driver nor `lights.msm8960` uses; the HAL
-writes `/sys/class/leds/red/device/{lock,grpfreq,grppwm,blink}`, which are still root's.
+Android's side: `init.classic.rc` gives user `system` the three `brightness` files and
+`/sys/class/leds/red/device/{lock,grpfreq,grppwm,blink}`, and the lights HAL of the device tree
+(`devices/classic/android/device/lights`, or `lights.msm8960` with `Q20_LIGHTS_HAL := caf`) writes
+them in the order `lock` 1, the colours, `grpfreq` and `grppwm` for a blinking light, `blink`,
+`lock` 0. Once steps 1 to 5 have been seen, the same can be watched from Android with the LED
+screen of the hardware test app (a notification light, with the screen off) and with the camera
+or the sound recorder open (blue, magenta); `logcat -s lights.q20` shows a node the HAL could not
+write. Not run on a phone.
 
 A defconfig of the base tree (for example `blue_mint_defconfig`) builds the
 unpatched base commit, which is useful for checking the toolchain.

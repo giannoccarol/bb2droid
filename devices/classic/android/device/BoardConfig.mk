@@ -189,8 +189,13 @@ endif
 # Lights are shipped by default (the same default as device.mk, repeated here so that this file
 # stays consistent when it is read on its own).
 Q20_WITH_LIGHTS ?= true
+Q20_LIGHTS_HAL ?= q20
 ifeq ($(Q20_WITH_LIGHTS),true)
+ifeq ($(Q20_LIGHTS_HAL),caf)
 DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/manifest_lights.xml
+else
+DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/manifest_lights_q20.xml
+endif
 endif
 # The vibrator is shipped by default too (same default as device.mk).
 Q20_WITH_VIBRATOR ?= true

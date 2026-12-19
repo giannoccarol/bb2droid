@@ -2,7 +2,7 @@
   SPDX-License-Identifier: Apache-2.0
   Copyright The bb2droid Authors
 
-  Added with Q20_WITH_LIGHTS := true. Modelled on: followmsi/android_device_asus_flo@309119c1 manifest.xml
+  Added with Q20_WITH_LIGHTS := true and Q20_LIGHTS_HAL := caf (lights.msm8960). Modelled on: followmsi/android_device_asus_flo@309119c1 manifest.xml
 -->
 <manifest version="1.0" type="device">
     <hal format="hidl">

@@ -5,7 +5,8 @@
 
 # persist.q20.key.* and persist.q20.trackpad.*: the action of each special key and the trackpad's mode and
 # tuning, chosen in the key-settings app (system UID, system_app)
-# and read by the key helper and by the triggers of init.classic.rc. "Public" in AOSP's terms: a vendor
+# and read by the key helper and by the triggers of init.classic.rc. persist.q20.led.*: the app's two
+# switches for the camera and microphone light, which only the app itself reads. "Public" in AOSP's terms: a vendor
 # property the system side may set. Without a type the properties were default_prop, which system_app may
 # not set and vendor_init may not read under an enforcing policy.
 vendor_public_prop(q20_keys_prop)

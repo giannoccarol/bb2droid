@@ -57,4 +57,14 @@
         <item>Low</item>
         <item>Very low</item>
     </string-array>
+    <!-- the two rows after the trackpad: MainActivity.ROW_LED_CAMERA, ROW_LED_MIC -->
+    <string-array name="led_rows">
+        <item>LED while the camera is in use</item>
+        <item>LED while the microphone is in use</item>
+    </string-array>
+    <!-- same order as Indicator.SWITCHES -->
+    <string-array name="led_switch_names">
+        <item>On</item>
+        <item>Off</item>
+    </string-array>
 </resources>

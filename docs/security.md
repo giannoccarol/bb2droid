@@ -487,6 +487,16 @@ kernel.
   properties can write them. The helper validates each value against a fixed list (16 action
   words, a key code, or `app:` plus a package name), which limits the result to "send a key" or
   "open an installed app".
+- The app's process is **persistent** since the LED for the camera and the microphone was added:
+  the system starts it at boot (before the first unlock too) and keeps it running, so a process
+  of the system user is resident where before it ran only while its screen was open. What it does
+  there: it is told by the app-ops service when any app's use of the camera or the microphone
+  starts and ends (`WATCH_APPOPS`) and sets one light of the lights HAL through
+  `LightsManager` (`CONTROL_DEVICE_LIGHTS`); both are signature permissions, which a system-user
+  app has in any case. It keeps the user id and package name of each running use in memory, to
+  know when the last one ends, and neither logs nor stores them. It gained no exported component
+  and opens no file of the LED. Its two switches are properties of the type `q20_keys_prop`
+  (`persist.q20.led.*`), read only by the app.
 - The trackpad settings go the same way. `persist.q20.trackpad.*` has the same property type,
   `q20_keys_prop`, with the same writers and readers. Changing one of the four properties
   starts the helper once (`q20-keys.sh trackpad`, service `q20-trackpad-apply`, root in
@@ -559,7 +569,9 @@ from its manifest and source:
   `ACCESS_WIFI_STATE`, and `RECORD_AUDIO`, a runtime permission it asks for on its audio screen.
   No `INTERNET`, location, storage or Bluetooth permission.
 - One exported component, the launcher activity, which reads nothing from the intent that starts
-  it. No service, provider or manifest receiver.
+  it. No service, provider or manifest receiver. Its LED screen posts one silent notification
+  (no action behind it) to make the system light the notification LED, and takes it back on
+  leaving; an app of API level 32 needs no permission for that.
 - It reads the input events of its own window, the sensors, battery, Wi-Fi and Bluetooth state,
   build properties and world-readable `sysfs` files (thermal zones, backlight, CPU clocks). It does
   not read the serial number, MAC, Bluetooth or IP address, or the Wi-Fi network name. No root, no

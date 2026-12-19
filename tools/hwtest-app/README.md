@@ -15,9 +15,10 @@ it is not specific to this phone and is a reasonable starting point for another 
 
 ## Screens
 
-The home screen is a grid of ten tiles. Move with the trackpad and press to open. `Alt`+digit
-(or `Alt` pressed and released, then the digit's letter key, or the `0` key) opens a tile
-directly; a letter key moves the focus to the tile starting with that letter. Back leaves.
+The home screen is a grid of eleven tiles. Move with the trackpad and press to open. `Alt`+digit
+(or `Alt` pressed and released, then the digit's letter key, or the `0` key) opens one of the
+first ten directly; a letter key moves the focus to the tile starting with that letter (`L`
+again goes from Lid to LED). Back leaves.
 
 | # | Screen | What it shows |
 |---|---|---|
@@ -31,6 +32,7 @@ directly; a letter key moves the focus to the tile starting with that letter. Ba
 | 8 | Audio | Test tones (checks that the playback position advances, underruns, output device), a five-second microphone recording played back (kept in memory only), stream volumes, devices |
 | 9 | Radios & System | Bluetooth on/off; Wi-Fi on/off, connection, band, link speed, signal. Hardware feature list, model, SoC, Android and kernel versions, CPU clocks, RAM, storage, input devices, uptime |
 | 0 | Lid | The holster switch cannot be read by an app, so this logs screen off/on, unlock and keyboard-configuration changes with times while the app is open |
+| · | LED | The LED above the screen, through the only way an app has to it: a silent notification whose channel asks for a light of one colour (red, green, blue, white, yellow, cyan, magenta; `Off` takes it back). The system lights the LED in that colour once the screen is off, in its own blink rhythm, so the test is: pick a colour, press the power key, look, press it again. Shows whether notifications are allowed for the app and whether Do Not Disturb is on. A steady light and the bare kernel files are not within an app's reach; `kernel/msm8960/README.md` has the steps for those |
 
 ## What the app can do
 
@@ -50,7 +52,10 @@ definition and the absence of logging, file and network calls.
 - **Components.** One activity, exported only as the launcher entry (`MAIN`/`LAUNCHER`). It reads
   nothing from the intent that starts it. No service, content provider or receiver in the
   manifest. While it runs it registers for the screen-off, screen-on, unlock and battery
-  broadcasts, which only the system can send.
+  broadcasts, which only the system can send. The LED screen posts one notification of its own
+  (no sound, no vibration, nothing happens when it is touched) on one channel per colour, and
+  takes it back when the screen is left; the channels stay listed in the app's notification
+  settings.
 - **What it reads.** Input events delivered to its own window (keys, trackpad, touch); the
   sensors; battery and thermal state from the framework; the files
   `/sys/class/thermal/thermal_zone*/{type,temp}`, `/sys/class/leds/lcd-backlight/{brightness,max_brightness}`,
@@ -133,5 +138,5 @@ line, install and start the app. If long lines are cut on your serial link, rebu
 | `res/` | dark theme, adaptive icon |
 | `src/…/MainActivity.java` | home grid, screen switching, key dispatch, full-screen handling |
 | `src/…/Ui.java`, `Screen.java` | colours, sizes, view helpers, screen base class |
-| `src/…/*Screen.java`, `SensorView.java` | one file per screen; the key table in `KeyboardScreen.java` follows the key layout files of the device tree |
+| `src/…/*Screen.java`, `SensorView.java` | one file per screen (`LedScreen.java` is the eleventh tile); the key table in `KeyboardScreen.java` follows the key layout files of the device tree |
 | `build.sh` | stand-alone build: build, sign, verify, write the serial install commands |
