@@ -11,6 +11,16 @@ are in UTC.
 
 ## [Unreleased]
 
+### Changed
+
+- Fork: Mora 10 Launcher is pinned at 175746f (0.7.2, code 70200), up from 0.3.0. It brings a Hub that sorts its rows,
+  shows pictures and people, has an agenda and can read the phone's own call log and text messages; a search that
+  works answers out; a page of widgets, off until it is turned on; the system's font; the apps of a work profile; and
+  Active Frames that can be pinned. Its privapp allowlist gains `BIND_APPWIDGET`, for other apps' widgets. The
+  permissions it did not have before (`READ_CALENDAR`, `READ_CALL_LOG`, `READ_SMS`, `SEND_SMS`) are not granted by the
+  image: the launcher asks for each when its part is turned on. Built in the LineageOS 18.1 tree (`m Mora10Launcher`)
+  and read back from the APK (0.7.2, the allowlist with its new entry); not yet in a release and not run on the phone.
+
 ### Fixed
 
 - Fork: the launcher's settings showed "Version 11" in the image. Mora 10 Launcher is now pinned at 7d973e9, whose
