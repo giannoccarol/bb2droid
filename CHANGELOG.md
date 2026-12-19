@@ -806,8 +806,10 @@ are in UTC.
 
 ### Fixed
 
-- Android gets the boot chooser's marker key by itself (#3), **host tests only: not run on a
-  phone**. Until now nothing copied the key from BB10 to Android, so a new installation
+- Android gets the boot chooser's marker key by itself (#3). Seen on one phone: after an update
+  of an existing installation the first start reported `vendor.q20.marker_key=placed` and
+  `vendor.q20.boot_ok=written` under enforcing, with no denial for the two domains; what the
+  boot chooser then records on BB10 has not been read yet. Until now nothing copied the key from BB10 to Android, so a new installation
   reported `vendor.q20.boot_ok=no-key` at every start, the boot chooser counted every start as
   unconfirmed, and on the hardened configuration (no root shell) the key could not be put
   there by hand either. Now the installer's `wifi-bt` step has the phone copy the key from
