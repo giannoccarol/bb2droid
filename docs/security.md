@@ -417,7 +417,7 @@ What it leaves open:
 What it costs: no serial console and no unauthenticated adb when something fails (a boot that
 fails is diagnosed from the RAM console, read under BB10, which then holds the kernel's lines
 only); the diagnostic scripts that read registers through `/dev/mem` do not work with this
-kernel; apps and `atrace` cannot write trace markers (debugfs is closed to them).
+kernel.
 
 ### User data
 
@@ -561,8 +561,11 @@ alternative manifest for the official LineageOS base, which was never built.
 - `/dev/kgsl-3d0` is mode `0666`; `/dev/ion` is `0664`. Per-process GPU page tables are switched
   on by the boot configurations (`kgsl.perprocess=1`).
 - The display and GPU IOMMUs are switched off.
-- debugfs is mounted in `dev` images, mode `0750` owned by root, so only root reaches the
-  drivers' files in it (seen on a phone); `standard` images do not mount it.
+- debugfs is mounted in `dev` images, mode `0751` owned by root: a process that is not root can
+  pass through the folder but not list it, and the SELinux labels and the files' own modes decide
+  what it may open. With `0750` every WebView stayed white under enforcing: the WebView zygote
+  could not open the trace marker again at a fork and aborted (seen on a phone). `standard` images
+  do not mount debugfs.
 - `/dev/kgsl-2d0` and `/dev/kgsl-2d1` were listed as open to everyone in `ueventd.classic.rc`.
   The nodes do not exist (no kernel of the series builds the 2D cores, `CONFIG_MSM_KGSL_2D` is
   off); the lines are gone.

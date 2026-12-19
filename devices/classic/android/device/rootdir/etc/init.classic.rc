@@ -185,13 +185,14 @@ on early-init
 # /vendor/build.prop, which init reads before any action runs. android/hosttest compares the two
 # default values with flavours.json.
 on early-init && property:ro.vendor.q20.flavour=dev
-    # debugfs for driver debugging, for root only (0750 root root): the drivers' files below it are
-    # readable by everyone by their own modes, and until the phone enforces SELinux from boot the
-    # mode of this folder is all that keeps an app out. With it, a process that is not root cannot
-    # reach /sys/kernel/debug/tracing either: atrace and the trace marker of apps do nothing, as in
-    # a standard image, which does not mount debugfs at all.
+    # debugfs for driver debugging, mode 0751 root root: a process that is not root can pass through
+    # the folder but cannot list it. It cannot be 0750: the zygote holds
+    # /sys/kernel/debug/tracing/trace_marker open and every child zygote opens it again by path under
+    # its own uid; with 0750 the WebView zygote aborted at each fork ("Failed open(...trace_marker):
+    # Permission denied", seen on a phone) and every WebView stayed white. What an app may open below
+    # the folder is decided by the SELinux labels (the image enforces from boot) and the files' modes.
     mount debugfs debugfs /sys/kernel/debug
-    chmod 0750 /sys/kernel/debug
+    chmod 0751 /sys/kernel/debug
     setprop vendor.q20.stayon ${ro.boot.q20.stayon:-1}
     setprop vendor.q20.suw ${ro.boot.q20.suw:-skip}
 

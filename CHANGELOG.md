@@ -806,6 +806,11 @@ are in UTC.
 
 ### Fixed
 
+- Every WebView stayed white in the hardened configuration (the built-in browser showed nothing
+  for any address). The debugfs folder had been made `0750`; the zygote holds the trace marker in
+  it open, and the WebView zygote, which is not root, aborted at each fork when it could not open
+  it again. The folder is now `0751`. Seen on a phone, and with the fix the browser showed a page
+  on the same phone.
 - A freshly installed phone had no mobile data and could not call. Seen on a phone after the
   first installation from nothing: the RIL held every data call (`ro.vendor.q20.ril.data_default`
   was `hold`, and the phones used so far had the release written into their user data by hand),
