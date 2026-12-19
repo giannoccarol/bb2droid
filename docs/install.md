@@ -232,14 +232,14 @@ What it does, in this order:
 | release | Every file of the release is compared with `release.json` |
 | phone | Waits until the phone answers and is unlocked, and says what to do meanwhile |
 | plan | A dry run of `install`, read-only. Whether this is a first installation or an update is read from the phone and the card |
-| summary | **One screen**: the release, the card and its size, what is ERASED, REPLACED and KEPT, what happens after the installation, and for the `dev` flavour that the phone is then open to anyone with a cable. `--dry-run` ends here |
+| summary | **One screen**: the release, the card and its size, what is ERASED, REPLACED and KEPT, what happens after the installation, and what the release opens on the USB port: for a release with a root shell there or a debug ramdisk, that the phone is then open to anyone with a cable; for a `dev` release without both (the hardened one), that it has neither, and its SELinux mode. `--dry-run` ends here |
 | confirm | On that screen, the only confirmation. See below |
 | install | `install` ([Step 5](#step-5-install)) |
 | restart | When the card was written: you restart and unlock the phone ([Step 6](#step-6-restart-bb10)); the command waits until BB10 has mounted the card's BB10 partition again |
 | rehearsal | While the chooser is in rehearsal mode (`armed=0`): a rehearsal ([Step 7](#step-7-rehearse-then-arm)), up to about 8 minutes |
 | arm | Only after a rehearsal that passed: `armed=1` |
 | start | The chooser's `go`: the handoff, up to about 8 minutes later. BB10 stops |
-| android | `dev` flavour: waits for the USB serial port of Android's root shell (up to about 7 minutes after the handoff was seen on a phone) and says how long it took. The `standard` flavour shows nothing on USB: the command only watches for ten minutes that BB10 does not come back, and you look at the screen |
+| android | A release with a root shell on the USB port (the `dev` flavour as it is built by default): waits for the USB serial port of that shell (up to about 7 minutes after the handoff was seen on a phone) and says how long it took. A release without that shell (the `standard` flavour, and a hardened `dev` release) shows nothing on USB: the command only watches for ten minutes that BB10 does not come back, and you look at the screen |
 
 **What you type.** Every phrase that `install` asks for is still typed by you, once, on the
 summary screen, under the same lines the installer shows for it:
@@ -249,7 +249,11 @@ summary screen, under the same lines the installer shows for it:
   is the only thing you type.
 - `erase card <size> MiB` when the whole card is erased, or `erase android data <size> MiB` with
   `--wipe-android-data`. Erasing always has its own phrase.
-- `open to anyone with a cable` for the `dev` flavour, in addition.
+- `open to anyone with a cable`, in addition, for a release that starts Android with a root shell
+  on the USB port or with the debug ramdisk. `release.json` says whether it does (`boot`,
+  written by `tools/release/assemble.py` from the finished boot bundle); for a release from
+  before it said so, this is the `dev` flavour. A `dev` release without both (the hardened
+  one) is not asked for it: the summary says what it is instead.
 - `yes` when no phrase is due (nothing is erased or replaced).
 
 The card step then finds its phrase already typed and does not ask a second time. That holds only
@@ -638,9 +642,12 @@ hang.
   failsafe has run only in host tests, not yet on a device;* that is why the hook is still not
   placed by default.
 - **The dev flavour** (`--flavour dev`). *Run on a device; the `standard` flavour has not.* It
-  installs the development boot bundle and images: Android
+  installs the development boot bundle and images: as built by default, Android
   then starts with a root shell on the USB port, a debug ramdisk and input logging. The phone is
-  open to anyone with a cable, and the installer asks you to type exactly that.
+  open to anyone with a cable, and the installer asks you to type exactly that. A hardened
+  `dev` release ([`tools/release/README.md`](../tools/release/README.md)) has no root shell on
+  the USB port and no debug ramdisk; its `release.json` says so, the installer then asks for
+  no such phrase, and `go` does not wait for a serial port.
 - **After an interruption** (cable pulled, phone restarted) run the same command again. If the
   installer says its lock is still held and no other run is active, add `--break-lock`. To give
   up instead, `installer/bb2droid uninstall` removes what was placed.
@@ -768,9 +775,9 @@ If Android hangs: hold the power key for about 15 seconds. The phone resets and 
 
 *Run on one phone.* Only images built with `Q20_WITH_TELEPHONY=true`
 ([android/README.md](../android/README.md), "Flavours") use the modem, and only with the test
-kernel. Mobile data waits until `setprop vendor.q20.ril.data on` is given in a root shell. SMS and
-calls also need the boot word `q20_modem_allow=wms,voice`, which `development.json` does not
-carry. No VoLTE, no emergency calls, no airplane mode ([status](status.md)).
+kernel. Mobile data starts by itself (`ro.vendor.q20.ril.data_default=on`; `setprop
+vendor.q20.ril.data hold` in a root shell holds it). SMS and calls also need the boot word
+`q20_modem_allow=wms,voice`: `hardened.json` carries it, `development.json` does not. No VoLTE, no emergency calls, no airplane mode ([status](status.md)).
 
 Before you start Android, set the mobile network APN on BB10 to your carrier's LTE APN:
 Settings > Network Connections > Mobile Network > APN. The modem's LTE attach uses it. With an
@@ -805,8 +812,9 @@ stock firmware, which bb2droid does not do.
   cause and run it again.
 - **The installer stops before the app because the phone is locked.** Unlock the phone, keep it
   unlocked, and run the same command again; it continues with the app.
-- **The installer fails in a step.** Run it again; it continues. `--show-phone-output` shows what
-  the phone said.
+- **The installer fails in a step.** Run it again; it continues. When one of the boot chooser's
+  own phone scripts failed, the message ends with the reason that script gave.
+  `--show-phone-output` (in the window: More options) shows everything the phone said.
 - **The phone hangs or shows nothing.** Hold the power key for about 15 seconds.
 - **The phone tries to start Android at every boot and fails.** That can only happen with the
   chooser dialog at boot and automatic start both turned on (`boot_dialog=1`, `auto=1`); neither

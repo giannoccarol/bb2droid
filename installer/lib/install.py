@@ -63,6 +63,28 @@ DEVICE_INSTALL = '../bb10/boot-chooser/device-install.sh'
 DEV_PHRASE = 'open to anyone with a cable'
 DEV_LINES = ['The dev flavour starts Android with a root shell on the USB port, a debug ramdisk and input logging: '
              'the phone is then open to anyone with a cable.']
+
+
+def access_lines(flavour, boot):
+    """What a release opens on the USB port, as lines for the person; none for a standard release that opens
+    nothing. flavour, boot: of a release.Release. The phrase DEV_PHRASE is asked for under these lines when its
+    open_on_usb() holds."""
+    if boot is None:        # a release from before release.json said it: by the flavour
+        return list(DEV_LINES) if flavour == 'dev' else []
+    opened = [text for said, text in (
+        (boot['usb_root_shell'], 'a root shell on the USB port'),
+        (boot['ramdisk_debug'], 'a debug ramdisk (adb as root, without asking for the computer\'s key)')) if said]
+    if opened:
+        return ['This release (%s flavour) starts Android with %s: the phone is then open to anyone with a cable.'
+                % (flavour, ' and '.join(opened))]
+    if flavour != 'dev':
+        return []
+    return ['This is a dev release without a root shell on the USB port and without a debug ramdisk. It has the dev '
+            'flavour\'s hardware support (userdebug images, test hardware drivers); adb asks for each computer\'s '
+            'key. SELinux is %s from boot, as its boot configuration says.' % boot['selinux']]
+
+SHOW_MORE = ('Everything the phone answers is shown with --show-phone-output (in the window: More options, "Show '
+             'what the phone answers"); run the same command again with it.')
 LOCK_LEFT = 'The lock on the phone could not be released; the next run needs --break-lock.'
 DATA_NOTE = ('Note: user data from a build with a different set of system apps (for example one that had Google '
              'apps) may keep Android from starting; --wipe-android-data erases only the Android user data.')
@@ -195,8 +217,12 @@ class Installer:
     # ---- the run ----
     def run(self):
         ui = self.ui
-        if self.release.flavour == 'dev' and not self.dry:
-            cardlib.confirm(ui, DEV_LINES, DEV_PHRASE)
+        if not self.dry:
+            if self.release.open_on_usb():
+                cardlib.confirm(ui, access_lines(self.release.flavour, self.release.boot), DEV_PHRASE)
+            elif not self.followed:     # `bb2droid go` has said it on its summary screen
+                for line in access_lines(self.release.flavour, self.release.boot):
+                    ui.say(line)
         ui.say('Looking at the phone (read-only) ...')
         self.answers = probe(self.phone, 'install', self.options)
         self.update = self.answers['probe-addon']['mstate'] == 'installed'
@@ -252,8 +278,8 @@ class Installer:
         phone.upload('manifest', ('\n'.join(lines) + '\n').encode('ascii'))
         phone.must(STEP, 'pre-files', *self.pairs())
         if not phone.legacy(DEVICE_INSTALL, 'install', 'CHOOSER install OK'):
-            raise StepFailed('phone-script', 'Placing the boot chooser failed on the phone. Run the command again '
-                                             'with --show-phone-output to see what the phone-side script said.')
+            raise StepFailed('phone-script', 'Placing the boot chooser failed on the phone. %s %s'
+                             % (phone.reason(), SHOW_MORE))
         phone.must(STEP, 'done-files', *self.pairs())
         phone.must(STEP, 'marker-key')
         if self.update:
@@ -518,8 +544,7 @@ class Installer:
                                                  'installed, and its app installer gave no answer. ' + LOCKED)
             raise StepFailed('phone-script', 'Installing the Boot Chooser app failed on the phone (the stock '
                                              'installer accepts an unsigned app only on a phone rooted with '
-                                             'AutoRoot). Run the command again with --show-phone-output to see '
-                                             'what the phone-side script said.')
+                                             'AutoRoot). %s %s' % (phone.reason(), SHOW_MORE))
         phone.must(STEP, 'app-record')
         self.outcome('app', 'done')
 

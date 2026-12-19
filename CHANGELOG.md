@@ -806,6 +806,37 @@ are in UTC.
 
 ### Fixed
 
+- A freshly installed phone had no mobile data and could not call. Seen on a phone after the
+  first installation from nothing: the RIL held every data call (`ro.vendor.q20.ril.data_default`
+  was `hold`, and the phones used so far had the release written into their user data by hand),
+  and no published boot configuration carried `q20_modem_allow`, so a call was answered "not
+  supported". The default is now `on`, and `hardened.json` carries `q20_modem_allow=wms,voice`.
+  On that phone, after the new vendor image and boot bundle: data connected on LTE within a
+  minute of boot without anything typed. A call with this configuration has not been made yet.
+- The boot chooser's app could not be installed when BB10 did not start its installer daemon.
+  Seen on a phone, after the restart that followed an uninstall: two install jobs got no result
+  in 180 s each and no daemon ran; started by hand, it did the same job in 12 s.
+  `device-install.sh` now starts the daemon itself when a job has no result after 20 s and no
+  daemon runs. **The new path has not run on a phone.**
+- The installer goes by what a release opens on the USB port, not by the name of its flavour,
+  **host tests only: not run on a phone**. A hardened `dev` release (plain ramdisk,
+  `hardened.json`) starts no root shell on USB, and its first installation through the window
+  showed two errors: the installer asked for the phrase `open to anyone with a cable`, which is
+  not true of it, and `go` waited for the shell's USB serial port and ended with `no-android`
+  although Android had started. `tools/release/assemble.py` now writes `boot` into
+  `release.json` (per flavour: `usb_root_shell`, `ramdisk_debug`, `selinux`, read back from the
+  finished bundle). The installer asks for the phrase only for a release with the shell or the
+  debug ramdisk, says of a `dev` release without both what it is, and `go` then only watches
+  that BB10 does not come back, as for `standard`. A release without `boot` is treated as
+  before, by its flavour; a release folder made earlier has to be assembled again to say it.
+  The window shows the same under "Flavour" once a release is chosen.
+- When one of the boot chooser's own phone scripts fails (placing the chooser, installing or
+  removing its app), the installer's message now ends with the reason that script gave (its
+  `FAIL` line: a text of the script, with paths, modes and hashes). Before, the reason could
+  only be seen by running again with `--show-phone-output`, and the window showed none. The
+  rest of what the phone answers is still shown only with that option, and nothing of it is
+  written to the log.
+
 - With SELinux enforcing, the mobile network and the camera work, **seen on a phone on
   2026-12-18**. init reads `/vendor/build.prop` with the rights of `vendor_init` and, enforcing,
   dropped `vendor.rild.libpath` (the radio daemon then had no library: no SIM, no network) and

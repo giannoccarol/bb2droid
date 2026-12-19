@@ -29,10 +29,11 @@ the phone and is written through it.
               `release` beside the installer, or the newest release folder in the current folder), waits for
               the phone, reads from the phone whether this is a first installation or an update, and shows ONE
               screen with what will be written, erased and kept. The phrases `install` asks for are typed
-              there, once (the dev flavour's, and the card's, which says what is erased). Then it runs
-              `install`, waits while you restart BB10 when the card was written, rehearses a start, arms the
-              boot chooser if the rehearsal passed, starts Android and waits for it. --dry-run ends after the
-              screen and changes nothing. Run again after a stop, it continues from what the phone says.
+              there, once (that of a release that leaves the phone open on USB, and the card's, which says what
+              is erased). Then it runs `install`, waits while you restart BB10 when the card was written,
+              rehearses a start, arms the boot chooser if the rehearsal passed, starts Android and waits for
+              it. --dry-run ends after the screen and changes nothing. Run again after a stop, it continues
+              from what the phone says.
               It takes the options of install as well.
   install     checks the release files against release.json, looks at the phone (read-only) and refuses
               what it does not know, then places the boot chooser, its tools and the boot bundle, writes
@@ -55,8 +56,9 @@ the phone and is written through it.
 Options
   --release FOLDER|ZIP  folder with release.json and the files it names, or a release zip (it is checked,
                         and its release folder unpacked into cache/releases/ of the configuration folder)
-  --flavour NAME        standard (default; for guided, the release's only flavour) or dev; dev asks for a
-                        typed confirmation
+  --flavour NAME        standard (default; for guided, the release's only flavour) or dev; a release that
+                        starts Android with a root shell on the USB port or a debug ramdisk (dev, unless
+                        its release.json says otherwise) asks for a typed confirmation
   --with-autostart      place the autostart hook when the phone has none (default: do not place one)
   --wipe-android-data   on a card that already has this layout: erase the Android user data (apps, their
                         data, accounts, settings) and nothing else. The partition table and the BB10

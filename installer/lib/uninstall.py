@@ -111,9 +111,8 @@ class Uninstaller:
             self.outcome('sticky', 'done', 'sticky bit on /var/rootdata cleared' if action == 'cleared'
                          else 'sticky bit on /var/rootdata left (the installer did not set it)')
             if not phone.legacy(DEVICE_REMOVE, '', 'CHOOSER remove OK'):
-                raise StepFailed('phone-script', 'Removing the boot chooser failed on the phone. Run the command '
-                                                 'again with --show-phone-output to see what the phone-side script '
-                                                 'said.')
+                raise StepFailed('phone-script', 'Removing the boot chooser failed on the phone. %s %s'
+                                 % (phone.reason(), install.SHOW_MORE))
             self.outcome('remove', 'done', 'boot chooser, tools and app removed')
             phone.must(STEP, 'un-dirs')
             self.outcome('dirs', 'done', 'folders outside the add-on removed')

@@ -37,6 +37,7 @@ class StepFailed(Exception):
         self.why = why
 
 
+_FAIL_LINE = re.compile(r'CHOOSER [a-z-]* ?FAIL ')
 _ARGUMENT = re.compile(r'[A-Za-z0-9._=:-]+\Z')
 STAGE = '/var/addons/bb2droid/stage'
 
@@ -152,6 +153,7 @@ class Phone:
         self.log = log
         self.here = here            # the installer folder: phone/ and ../bb10 are found from it
         self.show = show            # print what the phone answers on the terminal (never into the log)
+        self.said = ''              # why the last legacy() script said it failed, or ''
         self._texts = {}
 
     # ---- plain commands ----
@@ -234,12 +236,26 @@ class Phone:
 
     def legacy(self, relative, mode, success):
         """Run one of the boot chooser's own phone scripts (they answer in prose, which is not logged).
-        Success is their last `CHOOSER` line starting with `success`."""
+        Success is their last `CHOOSER` line starting with `success`. After a failure, `said` holds the reason the
+        script itself gave (its `CHOOSER <mode> FAIL <reason>` line: a text of the script with paths, modes and
+        hashes), for the terminal; it is not logged either."""
         status, output = self.run('sh -s ' + mode, self.text(relative))
         _records, dropped = b2dlog.parse(output)
         self.log.phone([], dropped)
         lines = [line for line in output.decode('utf-8', 'replace').splitlines() if line.startswith('CHOOSER ')]
-        return status == 0 and bool(lines) and lines[-1].startswith(success)
+        done = status == 0 and bool(lines) and lines[-1].startswith(success)
+        self.said = ''
+        if not done:
+            reasons = [line.split(' FAIL ', 1)[1] for line in lines if _FAIL_LINE.match(line)]
+            if reasons:
+                self.said = ''.join(c for c in reasons[-1] if ' ' <= c <= '~')[:300]
+        return done
+
+    def reason(self):
+        """A sentence that gives the reason of the legacy() script that just failed, or how to see its output."""
+        if self.said:
+            return 'The phone-side script said: %s' % self.said
+        return 'The phone-side script gave no reason.'
 
     def upload(self, name, data):
         """Put bytes into the stage folder as `name` and compare the cksum the phone computes."""

@@ -39,7 +39,10 @@ hardware word of `development.json`, and has no USB root shell, no debug ramdisk
 key; a core service that keeps crashing during boot restarts the phone, as on a stock build) and SELinux enforcing
 from boot. `release-info.txt` then says `usb_root_shell=0`, `ramdisk_debug=0`, `kernel_devmem=0`,
 `kernel_builtin_ramdisk=0` (the fragment takes the test initramfs out of the kernel; a kernel built that way has
-not run on a phone) and `kernel_fragment=hardened.config`. It is still a `dev` release (userdebug images, test hardware drivers) and not
+not run on a phone) and `kernel_fragment=hardened.config`. `release.json` says the same under `boot`
+(`usb_root_shell`, `ramdisk_debug`, `selinux`, read back from the finished bundle), and the installer goes by that: it
+asks for the phrase `open to anyone with a cable` only for a release with a USB root shell or a debug ramdisk, and
+`go` waits for a USB serial port only for one with the shell. It is still a `dev` release (userdebug images, test hardware drivers) and not
 for publication. [`docs/security.md`](../../docs/security.md), "The hardened configuration", says what it closes
 and what it leaves open, and what a phone booted from such a release showed (2026-12-18).
 

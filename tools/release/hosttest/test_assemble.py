@@ -358,13 +358,19 @@ class Accepted(unittest.TestCase):
         self.assertNotIn(W['work'].encode(), folder_bytes(out)['release.json'])
         self.assertIn('LICENSE.qcom', os.listdir(out))
         self.assertIn('open to anyone with a USB cable', output)
+        # release.json says what the bundle opens; the installer asks for its phrase by that
+        self.assertEqual(chosen.boot, {'usb_root_shell': True, 'ramdisk_debug': True, 'selinux': 'permissive'})
+        self.assertTrue(chosen.usb_root_shell() and chosen.open_on_usb())
 
     def test_dev_hardened(self):
         """The dev flavour with the plain ramdisk and hardened.json: the hardware words, no door on the USB port."""
         hardened = os.path.join(ROOT, 'devices', 'classic', 'boot', 'hardened.json')
         status, output, out = run('dev', more=['--ramdisk-mode', 'plain'], boot=hardened)
         self.assertEqual(status, 0, output)
-        self.assertEqual(releaselib.Release(out, 'dev').verify(lambda text: None), 13)
+        chosen = releaselib.Release(out, 'dev')
+        self.assertEqual(chosen.verify(lambda text: None), 13)
+        self.assertEqual(chosen.boot, {'usb_root_shell': False, 'ramdisk_debug': False, 'selinux': 'enforcing'})
+        self.assertFalse(chosen.usb_root_shell() or chosen.open_on_usb())
         info = folder_bytes(out)['release-info.txt'].decode()
         for line in ('usb_root_shell=0', 'ramdisk_debug=0', 'command_line_q20_bt=on',
                      'command_line_q20_audio=play,pll4vote,rebootbus,adoptsat', 'command_line_q20_audio_amp=pm:18'):
@@ -381,7 +387,10 @@ class Accepted(unittest.TestCase):
         self.assertEqual([word for word in all_words if word not in words],
                          ['ignore_loglevel', 'androidboot.selinux=permissive', 'androidboot.q20.logkmsg=1',
                           'androidboot.q20.usb=acm'])
-        self.assertEqual([word for word in words if word not in all_words], ['q20init.usb=off'])
+        # the words it adds: no USB gadget from the ramdisk, and the modem's SMS and call control (development.json
+        # has no room left for that word)
+        self.assertEqual([word for word in words if word not in all_words],
+                         ['q20_modem_allow=wms,voice', 'q20init.usb=off'])
         # The same command line with the debug ramdisk of the flavour is still a release, and says what it is.
         status, output, out = run('dev', boot=hardened)
         self.assertEqual(status, 0, output)
@@ -389,11 +398,17 @@ class Accepted(unittest.TestCase):
         self.assertIn('usb_root_shell=0\n', info)
         self.assertIn('ramdisk_debug=1\n', info)
         self.assertIn('open to anyone with a USB cable', output)
+        chosen = releaselib.Release(out, 'dev')
+        self.assertEqual(chosen.boot, {'usb_root_shell': False, 'ramdisk_debug': True, 'selinux': 'enforcing'})
+        self.assertTrue(chosen.open_on_usb() and not chosen.usb_root_shell())
 
     def test_standard(self):
         status, output, out = run('standard', version='1.2.3')
         self.assertEqual(status, 0, output)
-        self.assertEqual(releaselib.Release(out, 'standard').verify(lambda text: None), 13)
+        chosen = releaselib.Release(out, 'standard')
+        self.assertEqual(chosen.verify(lambda text: None), 13)
+        # default.json passes androidboot.selinux=permissive, and the images are not a user build
+        self.assertEqual(chosen.boot, {'usb_root_shell': False, 'ramdisk_debug': False, 'selinux': 'permissive'})
         with self.assertRaises(Refusal):
             releaselib.Release(out, 'dev')
         info = folder_bytes(out)['release-info.txt'].decode()
@@ -750,7 +765,8 @@ class Refused(unittest.TestCase):
         status, output, out = run('dev')
         self.assertEqual(status, 0, output)
         description = json.loads(folder_bytes(out)['release.json'])
-        self.assertEqual(sorted(description), ['assets', 'device', 'platform_cert_sha256', 'release', 'schema'])
+        self.assertEqual(sorted(description), ['assets', 'boot', 'device', 'platform_cert_sha256', 'release', 'schema'])
+        self.assertEqual(sorted(description['boot']), ['dev'])
         self.assertEqual([asset['flavours'] for asset in description['assets']], [['dev']] * 13)
         for asset in description['assets']:
             data = folder_bytes(out)[asset['file']]

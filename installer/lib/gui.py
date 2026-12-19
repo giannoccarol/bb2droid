@@ -21,7 +21,7 @@ import os
 import queue
 
 from . import card as cardlib
-from . import guide, guikeys, guiplan, guirun, install, release as releaselib
+from . import guide, guikeys, guiplan, guirun, release as releaselib
 
 try:
     import tkinter
@@ -101,6 +101,7 @@ class Window:
         self.google = Flag(value=False)
         self.release_text = Var()
         self.google_text = Var()
+        self.flavour_text = Var(value=guiplan.FLAVOUR_NOTE)
         self.where = Var(value='Not started.')
         self.result = Var()
 
@@ -141,10 +142,11 @@ class Window:
         box = self.group(left, 'Flavour')
         self.flavours = {}
         for name in releaselib.FLAVOURS:
-            label = name + (': a root shell on the USB port, a debug ramdisk, input logging' if name == 'dev' else '')
+            label = name + (': for development (userdebug images, test hardware drivers)' if name == 'dev' else '')
             self.flavours[name] = ttk.Radiobutton(box, text=label, value=name, variable=self.flavour)
             self.flavours[name].pack(anchor='w')
-        self.note(box, text='With dev the phone is %s; the installer asks you to type that.' % install.DEV_PHRASE)
+        # what the chosen release opens on the USB port: by what its release.json says, not by the flavour's name
+        self.note(box, textvariable=self.flavour_text)
 
         box = self.group(left, 'After the installation')
         self.check(box, 'Rehearse a start, arm the boot chooser and start Android', self.start_android)
@@ -326,6 +328,8 @@ class Window:
         else:
             release, said = self.inspection, guiplan.GOOGLE[self.inspection.google]
         self.google.set(release is not None and release.google == 'yes')
+        self.flavour_text.set(guiplan.flavour_text(release if release is not None and release.kind else None,
+                                                   self.flavour.get()))
         self.google_text.set('%s %s' % (said, guiplan.GOOGLE_NOTE))
 
     def flavour_states(self):

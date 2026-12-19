@@ -35,7 +35,7 @@ phone, makes a dry run of `install`, shows one screen with what will be written,
 kept, and takes on that screen the phrases `install` asks for; then it runs `install`, waits
 for the restart of BB10 that a written card needs, has the chooser rehearse a start, arms it
 only when the rehearsal passed, starts Android and waits for the serial port of its root shell
-(`dev` flavour). It keeps nothing about a run on the computer: run again after a stop, it reads
+(a release that has one: `boot` in `release.json`; without it, the `dev` flavour). It keeps nothing about a run on the computer: run again after a stop, it reads
 the phone and goes on. [docs/install.md](../docs/install.md#quick-start-one-command) has the
 details, `lib/go.py` the order.
 
@@ -134,7 +134,9 @@ The phone-side scripts for the boot chooser and the autostart hook are with thos
   option skips that. `go` shows the lines the card step would show on its summary screen and
   reads the phrase there; its `Typed` then answers the card step's question with it, and only a
   question that asks for exactly that phrase. Any other question reaches the person. The same
-  holds for the `dev` flavour's phrase.
+  holds for the phrase of a release that leaves the phone open on USB (`open_on_usb()` of
+  `lib/release.py`: a root shell on the USB port or the debug ramdisk, as `boot` in
+  `release.json` says; for a release without `boot`, the `dev` flavour).
 - **Starting Android from the computer** (`go`): three steps of `phone/step.sh`.
   `chooser-state` reads whether the chooser is armed, whether a flow runs, and the first word
   of the result it recorded last (never its text). `chooser-go` starts the chooser's own `go`
@@ -142,7 +144,8 @@ The phone-side scripts for the boot chooser and the autostart hook are with thos
   rehearsal. `arm` sets `armed=1`, and `go` calls it only after a rehearsal whose recorded
   result is `rehearsal-ok` and is newer than the one before. The handoff is seen as the phone
   no longer answering; Android as a new USB serial port on the computer, whose name is listed
-  and which is never opened.
+  and which is never opened. A release without the root shell on USB shows no port: `go` then
+  only watches that BB10 does not come back.
 - **Authentication** is your SSH key, passed to `ssh -i`. The installer never opens the key
   file and never asks for the device passcode.
 

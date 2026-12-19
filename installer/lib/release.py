@@ -14,6 +14,7 @@ release.json (schema 1):
       "release": "0.1.0",                     release id: digits and dots, optional -word suffix
       "device": "classic",
       "platform_cert_sha256": {"standard": "<sha256>", "dev": "<sha256>"},
+      "boot": {"dev": {"usb_root_shell": false, "ramdisk_debug": false, "selinux": "enforcing"}},
       "assets": [
         {"file": "<name in the folder>", "role": "<role>", "flavours": ["standard", "dev"],
          "size": <bytes>, "sha256": "<sha256>"}
@@ -23,6 +24,14 @@ release.json (schema 1):
   platform_cert_sha256   per flavour, the SHA-256 of the certificate the Android images are signed
                          with. The installer records it and refuses to put images signed with
                          another certificate over existing Android user data.
+  boot                   optional (releases made before it existed do not have it); per flavour,
+                         what the boot bundle of that flavour opens: usb_root_shell (Android
+                         starts a root shell on the USB port), ramdisk_debug (the debug ramdisk:
+                         adb as root without asking for the computer's key) and selinux
+                         (enforcing or permissive, as the command line in the bundle says). The
+                         installer asks for the phrase of an open phone, and waits for the root
+                         shell's USB serial port, by these facts. For a flavour without them it
+                         goes by the flavour: dev counts as having both, standard as having none.
   assets[].file          a plain file name (letters, digits, `.`, `_`, `-`); no folders
   assets[].flavours      which flavours use the file. A flavour is complete when it has exactly one
                          asset for every required role.
@@ -35,7 +44,8 @@ release.json (schema 1):
                          may be xz-compressed: "packed": "xz", with "size"/"sha256" of the file as
                          it is in the folder and "unpacked_size"/"unpacked_sha256" of the image
 
-The standard and the dev flavour differ only in which assets they name (boot bundle, images).
+The standard and the dev flavour differ only in which assets they name (boot bundle, images) and
+in what "boot" says of them.
 The hardware test app is inside the images of both flavours; a release has no separate file for it.
 """
 import hashlib
@@ -59,6 +69,7 @@ _SHA256 = re.compile(r'[0-9a-f]{64}\Z')
 _FILE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z')
 _RELEASE = re.compile(r'[0-9]{1,4}(\.[0-9]{1,4}){1,2}(-[a-z][a-z0-9]{0,11})?\Z')
 _DNAME = re.compile(r'org\.bb2droid\.bootchooser\.testDev_[A-Za-z0-9_]{1,40}\Z')
+_BOOT_KEYS = ('usb_root_shell', 'ramdisk_debug', 'selinux')
 _ASSET_KEYS = {'file', 'role', 'flavours', 'size', 'sha256', 'dname', 'package_id', 'packed', 'unpacked_size',
                'unpacked_sha256'}
 
@@ -84,6 +95,23 @@ def file_hash(path):
     return digest.hexdigest(), size
 
 
+def boot_facts(data, flavour):
+    """What a release.json (as read from JSON) says the flavour's boot bundle opens, or None when it does not say."""
+    facts = data.get('boot', {})
+    if not isinstance(facts, dict) or not all(
+            key in FLAVOURS and isinstance(value, dict) and set(value) == set(_BOOT_KEYS)
+            and isinstance(value['usb_root_shell'], bool) and isinstance(value['ramdisk_debug'], bool)
+            and value['selinux'] in ('enforcing', 'permissive') for key, value in facts.items()):
+        raise _bad('boot is malformed')
+    return facts.get(flavour)
+
+
+def open_on_usb(flavour, boot):
+    """Is a phone started from a release with these boot facts open to anyone with a cable: a root shell on the USB
+    port, or the debug ramdisk (adb as root without asking). A release that does not say (None): dev is."""
+    return boot['usb_root_shell'] or boot['ramdisk_debug'] if boot else flavour == 'dev'
+
+
 class Release:
     def __init__(self, folder, flavour):
         self.folder = folder
@@ -94,7 +122,8 @@ class Release:
                 data = json.load(description)
         except (OSError, ValueError):
             raise _bad('release.json is missing from the folder or is not JSON')
-        if not isinstance(data, dict) or set(data) != {'schema', 'release', 'device', 'platform_cert_sha256', 'assets'}:
+        if not isinstance(data, dict) or set(data) - {'boot'} != {'schema', 'release', 'device',
+                                                                 'platform_cert_sha256', 'assets'}:
             raise _bad('release.json does not have exactly the keys of schema 1')
         if data['schema'] != 1 or data['device'] != 'classic':
             raise _bad('release.json is for another schema or device')
@@ -106,6 +135,7 @@ class Release:
                 key in FLAVOURS and isinstance(value, str) and _SHA256.match(value) for key, value in certs.items()):
             raise _bad('platform_cert_sha256 is missing or malformed for the flavour ' + flavour)
         self.cert = certs[flavour]
+        self.boot = boot_facts(data, flavour)
         if not isinstance(data['assets'], list):
             raise _bad('assets is not a list')
         self.assets = {}
@@ -119,6 +149,13 @@ class Release:
         missing = [role for role in REQUIRED if role not in self.assets]
         if missing:
             raise _bad('the flavour %s has no asset for: %s' % (flavour, ', '.join(missing)))
+
+    def usb_root_shell(self):
+        """Does Android of this release start a root shell on the USB port. A release that does not say: dev does."""
+        return self.boot['usb_root_shell'] if self.boot else self.flavour == 'dev'
+
+    def open_on_usb(self):
+        return open_on_usb(self.flavour, self.boot)
 
     @staticmethod
     def _check_asset(asset):

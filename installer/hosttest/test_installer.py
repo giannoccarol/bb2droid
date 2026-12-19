@@ -61,6 +61,11 @@ def setUpModule():
     W['release2'] = os.path.join(work, 'release2')
     make_fixture_release.make(W['release'], tool)
     make_fixture_release.make(W['release2'], tool, release='0.2.0-test', generation=2)
+    # dev releases whose release.json says what the boot bundle opens: nothing (hardened), and everything
+    W['hardened'] = os.path.join(work, 'hardened')
+    W['open'] = os.path.join(work, 'open')
+    make_fixture_release.make(W['hardened'], tool, flavours=('dev',), boot={'dev': make_fixture_release.HARDENED})
+    make_fixture_release.make(W['open'], tool, flavours=('dev',), boot={'dev': make_fixture_release.OPEN})
     W['fresh'] = fakephone.create(os.path.join(work, 'fresh'), SHELL, CARD_MIB)
     W['fresh-state'] = fakephone.snapshot(W['fresh'])
     phone = Phone('installed', keep=True)
@@ -510,6 +515,11 @@ class Resume(Case):
         status, output = phone.install()
         self.assertEqual(status, 4, output)
         self.assertIn('Installing the Boot Chooser app failed', output)
+        # the reason the phone-side script gave is said without --show-phone-output; the log has only the word
+        self.assertIn('The phone-side script said: install job result=', output)
+        self.assertIn('--show-phone-output', output)
+        self.assertNotIn('CHOOSER ', output)
+        self.assertNotIn('install job', '\n'.join(phone.logs()))
         self.assertTrue(os.path.exists(phone.path(ADDON + '/state/disable')), 'the chooser stays off until the end')
         phone.knob('installer-fails')
         status, output = phone.install(stdin='')
@@ -1380,6 +1390,24 @@ class ReleaseChecks(Case):
     def test_unknown_schema(self):
         self.broken(lambda folder: self.edit_json(folder, lambda description: description.update(schema=2)))
 
+    def test_what_the_boot_bundle_opens(self):
+        hardened, opened = make_fixture_release.HARDENED, make_fixture_release.OPEN
+        for folder, flavour, facts, shell, is_open in (
+                (W['release'], 'standard', None, False, False), (W['release'], 'dev', None, True, True),
+                (W['hardened'], 'dev', hardened, False, False), (W['open'], 'dev', opened, True, True)):
+            chosen = releaselib.Release(folder, flavour)
+            self.assertEqual((chosen.boot, chosen.usb_root_shell(), chosen.open_on_usb()), (facts, shell, is_open))
+        # the debug ramdisk alone leaves the phone open (adb as root without asking), without a serial port
+        self.assertTrue(releaselib.open_on_usb('dev', dict(hardened, ramdisk_debug=True)))
+        self.assertTrue(releaselib.open_on_usb('standard', dict(hardened, usb_root_shell=True)))
+        for wrong in ({'dev': True}, {'dev': dict(hardened, usb_root_shell=0)}, {'dev': dict(hardened, more=1)},
+                      {'dev': dict(hardened, selinux='off')}, {'other': hardened}, [hardened],
+                      {'dev': {'usb_root_shell': False}}):
+            change = lambda folder, wrong=wrong: self.edit_json(    # noqa: E731
+                folder, lambda description: description.update(boot=wrong))
+            self.assertIn('boot is malformed', self.broken(change))
+            shutil.rmtree(os.path.join(W['work'], 'broken-%d' % id(change)))    # the next one may get the same name
+
 
 class Manifest(Case):
     def tampered(self, change, mode=0o600):
@@ -1771,7 +1799,8 @@ class OneClick(Case):
                      'Installed release 0.2.0-test (standard).', '== Restart the phone now', 'DECLINE',
                      'The phone answers.', '== Rehearsal', 'The rehearsal passed (',
                      'The boot chooser is armed (armed=1).', '== Starting Android', 'the phone was handed over.',
-                     '== Android was started', 'The standard flavour shows nothing on USB'):
+                     '== Android was started', 'This release has no root shell on the USB port',
+                     'then up to about 7 until', 'Android shows on the phone\'s screen.'):
             self.assertIn(text, output)
         self.assertNotIn('Start Android from the Boot Chooser app', output, 'the advice for doing it by hand')
         self.assertEqual(card_differences(phone.root, W['release2']), [])
@@ -2041,6 +2070,52 @@ class OneClick(Case):
                      'the power key for about 15 seconds'):
             self.assertIn(text, output)
         self.assertIn('end result=failed why=no-android', '\n'.join(phone.logs()))
+
+    def test_hardened_dev_release_asks_no_dev_phrase_and_waits_for_no_serial_port(self):
+        # a dev release whose release.json says it has no root shell on USB and no debug ramdisk
+        phone = self.phone()
+        status, output = self.go(phone, '--dry-run', release='hardened')
+        self.assertEqual(status, 0, output)
+        self.assertIn('Release 0.1.0-test (dev flavour): ', output)
+        self.assertIn('This is a dev release without a root shell on the USB port and without a debug ramdisk.', output)
+        self.assertIn('SELinux is enforcing from boot', output)
+        self.assertNotIn('open to anyone with a cable', output)
+        status, output = self.go(phone, release='hardened', stdin='yes\n' + ERASE,
+                                 events=(self.RESTARTED.format(wait='restart'),))
+        self.assertEqual(status, 0, output)
+        self.assertNotIn('open to anyone with a cable', output)
+        self.assertNotIn('Waiting for the USB serial port', output)
+        for text in ('Nothing is erased. To continue, type yes', 'ERASED: THE WHOLE CARD.',
+                     'Installed release 0.1.0-test (dev).', 'the phone was handed over.', '== Android was started',
+                     'This release has no root shell on the USB port', 'BB10 has not come back'):
+            self.assertIn(text, output)
+        self.assertEqual(output.count('This is a dev release without a root shell'), 1, 'said once, on the summary')
+        self.assertEqual(card_differences(phone.root, W['hardened'], 'dev'), [])
+        log = '\n'.join(phone.logs())
+        self.assertIn('step name=android result=ok seconds=', log)
+        self.assertIn('end result=ok', log)
+        self.assertNotIn('no-android', log)
+        # the text installer: no phrase either, and it says what the release is
+        phone = self.phone()
+        status, output = phone.install('--flavour', 'dev', release='hardened', stdin=ERASE)
+        self.assertEqual(status, 0, output)
+        self.assertIn('This is a dev release without a root shell on the USB port', output)
+        self.assertNotIn('open to anyone with a cable', output)
+
+    def test_dev_release_that_says_it_is_open_needs_the_phrase(self):
+        phone = self.phone()
+        before = phone.state()
+        status, output = self.go(phone, release='open', stdin='yes\n')
+        self.assertEqual(status, 3, output)
+        self.assertIn('This release (dev flavour) starts Android with a root shell on the USB port and a debug '
+                      'ramdisk', output)
+        self.assertIn('To continue, type exactly:  open to anyone with a cable', output)
+        self.assertSame(before, phone.state(), 'not confirmed')
+        self.assertRefused(phone.install('--flavour', 'dev', release='open', stdin=ERASE), 'Not confirmed')
+        status, output = self.go(phone, release='open', stdin=self.DEV + ERASE,
+                                 events=(self.RESTARTED.format(wait='restart'), self.SERIAL))
+        self.assertEqual(status, 0, output)
+        self.assertIn('== Android is up', output)
 
     def test_a_chooser_the_user_turned_off_is_not_started(self):
         phone = self.phone('installed')

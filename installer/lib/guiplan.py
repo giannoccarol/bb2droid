@@ -28,12 +28,13 @@ Two things the window shows and cannot change:
     is offered as a list, each release under what it says about itself. Nothing is fetched and
     nothing is added to a release.
 """
+import json
 import os
 import re
 import sys
 
 from . import card as cardlib
-from . import package, release as releaselib, transport
+from . import install, package, release as releaselib, transport
 from .transport import Refusal
 
 # Where Android can be installed: (name, what the window shows, why it cannot be chosen or None).
@@ -113,12 +114,13 @@ class Inspection:
     """A release folder or zip as the window shows it."""
 
     def __init__(self, path=None, kind=None, release=None, flavours=(), google=None, problem=None, offers=(),
-                 left_out=()):
+                 left_out=(), boot=None):
         self.path = path            # the folder or zip to give to --release
         self.kind = kind            # folder, zip, several (a folder of releases), or None when it is none of them
         self.release = release      # the release id
         self.flavours = list(flavours)
         self.google = google        # yes, no, unknown (a key of GOOGLE)
+        self.boot = dict(boot or {})    # {flavour: what release.json says its boot bundle opens}; none: it does not say
         self.problem = problem      # why it cannot be installed from, as the installer says it
         self.name = None            # as one of several: the name of its folder or zip in the folder given
         self.offers = list(offers)  # several: the releases in the folder, each an Inspection with a name
@@ -149,6 +151,25 @@ def google_statement(text):
             reasons = [reason.strip() for reason in line.split('=', 1)[1].split(';')]
             return 'yes' if GOOGLE_WORD in reasons else 'no'
     return 'unknown'
+
+
+FLAVOUR_NOTE = ('The dev flavour is for development. What a release opens on the USB port is said here once a release '
+                'is chosen, and by the installer before anything is changed.')
+
+
+def flavour_text(release, flavour):
+    """What the window says under the flavours. release: the Inspection of the one release chosen, or None."""
+    if release is None or flavour not in release.flavours:
+        return FLAVOUR_NOTE
+    boot = release.boot.get(flavour)
+    lines = install.access_lines(flavour, boot)
+    if releaselib.open_on_usb(flavour, boot):
+        lines.append('The installer asks you to type: %s' % install.DEV_PHRASE)
+    return ' '.join(lines) or 'This release (%s flavour) opens nothing on the USB port.' % flavour
+
+
+def _boot_facts(data, flavours):
+    return dict((name, releaselib.boot_facts(data, name)) for name in flavours)
 
 
 def default_flavour(flavours):
@@ -242,7 +263,8 @@ def _inspect_one(path):
             google = 'unknown'
             if info is not None and info.file_size <= 1 << 16:
                 google = google_statement(archive.zip.read(info).decode('utf-8', 'replace'))
-            return Inspection(path, 'zip', archive.release, archive.flavours, google)
+            return Inspection(path, 'zip', archive.release, archive.flavours, google,
+                              boot=_boot_facts(json.loads(archive.manifest.decode('utf-8')), archive.flavours))
         finally:
             archive.close()
     if not os.path.isdir(path):
@@ -259,7 +281,8 @@ def _inspect_one(path):
             google = google_statement(info.read(1 << 16))
     except OSError:
         pass
-    return Inspection(path, 'folder', releaselib.Release(path, flavours[0]).id, flavours, google)
+    boot = dict((name, releaselib.Release(path, name).boot) for name in flavours)
+    return Inspection(path, 'folder', releaselib.Release(path, flavours[0]).id, flavours, google, boot=boot)
 
 
 def wants_yes(lines):

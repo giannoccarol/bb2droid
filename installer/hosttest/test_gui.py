@@ -138,6 +138,28 @@ class Plan(unittest.TestCase):
         with self.assertRaises(TypeError):
             guiplan.Choices(emmc=True)
 
+    def test_what_a_release_opens_on_usb_is_said_by_the_release(self):
+        # a release from before release.json said it: by the flavour
+        found = guiplan.inspect(W['release'])
+        self.assertEqual(found.boot, {'standard': None, 'dev': None})
+        self.assertIn('the phone is then open to anyone with a cable.', guiplan.flavour_text(found, 'dev'))
+        self.assertIn('The installer asks you to type: ' + install.DEV_PHRASE, guiplan.flavour_text(found, 'dev'))
+        self.assertEqual(guiplan.flavour_text(found, 'standard'),
+                         'This release (standard flavour) opens nothing on the USB port.')
+        # a hardened dev release: said plainly, and no phrase
+        found = guiplan.inspect(W['hardened'])
+        self.assertEqual(found.boot, {'dev': make_fixture_release.HARDENED})
+        said = guiplan.flavour_text(found, 'dev')
+        self.assertIn('This is a dev release without a root shell on the USB port and without a debug ramdisk.', said)
+        self.assertIn('SELinux is enforcing from boot', said)
+        self.assertNotIn(install.DEV_PHRASE, said)
+        self.assertIn(install.DEV_PHRASE, guiplan.flavour_text(guiplan.inspect(W['open']), 'dev'))
+        # no release, or one without the flavour
+        self.assertEqual(guiplan.flavour_text(None, 'dev'), guiplan.FLAVOUR_NOTE)
+        self.assertEqual(guiplan.flavour_text(found, 'standard'), guiplan.FLAVOUR_NOTE)
+        # a zip says the same as its folder
+        self.assertEqual(guiplan.inspect(W['gui-zip']).boot, {'standard': None})
+
     def test_the_internal_storage_cannot_be_chosen(self):
         self.assertEqual([name for name, _label, reason in guiplan.TARGETS if reason is None], ['sdcard'])
         chosen, found = choices(target='emmc')
@@ -653,6 +675,14 @@ class Window(Engine, base.Case):
         self.assertTrue(window.google.get())
         self.assertIn('says it holds Google apps', window.google_text.get())
         self.assertEqual(str(window.flavours['dev'].state()[0]), 'disabled', 'the release has no dev flavour')
+        self.assertEqual(window.flavour_text.get(), 'This release (standard flavour) opens nothing on the USB port.')
+        window.release.set(W['hardened'])
+        window.look_at_release()
+        self.assertEqual(window.flavour.get(), 'dev')
+        self.assertIn('This is a dev release without a root shell on the USB port', window.flavour_text.get())
+        self.assertNotIn(install.DEV_PHRASE, window.flavour_text.get())
+        window.release.set(W['with-google'])
+        window.look_at_release()
         with unittest.mock.patch.object(self.gui.messagebox, 'showerror') as shown:
             window.start(False)
         self.assertIsNone(window.run, 'nothing was started')

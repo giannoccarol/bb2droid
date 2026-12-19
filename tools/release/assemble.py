@@ -61,6 +61,8 @@ Inputs
 Output: FOLDER (must not exist yet) with one file per role, release.json, release-info.txt (what
 went in: hashes, kernel record, command line; no path of this computer) and, when the kernel has
 the GPU microcode built in, LICENSE.qcom and NOTICE.qcom. One folder holds one flavour.
+release.json also says what the bundle opens ("boot": USB root shell, debug ramdisk, SELinux mode,
+read back from the finished bundle): the installer asks for the phrase of an open phone by that.
 
 The same inputs give the same bytes. Nothing is taken from the clock. When SOURCE_DATE_EPOCH is
 set, it is recorded in release-info.txt and becomes the modification time of every file. (With
@@ -498,7 +500,10 @@ def check_bundle(data, kernel, ramdisk, pmem, park, rules, root):
     check_command_line(words, rules, 'the command line in the bundle')
     if rules['ramdisk'] == 'plain' and debug:
         raise Refused('%s: the ramdisk is a debug ramdisk (/%s)' % (rules['name'], debug[0]))
-    return {'command_line': command_line, 'usb_shell': bool(usb), 'debug_ramdisk': bool(debug)}
+    # init takes the last androidboot.selinux= word (and only in an image that is not a user build)
+    selinux = [word.split('=', 1)[1] for word in words if word.startswith('androidboot.selinux=')]
+    return {'command_line': command_line, 'usb_shell': bool(usb), 'debug_ramdisk': bool(debug),
+            'permissive_word': bool(selinux) and selinux[-1] == 'permissive'}
 
 
 # ---------------------------------------------------------------- images
@@ -814,8 +819,13 @@ def assemble(options, root=ROOT):
             bool(record and listed(record_files(record), AUDIO_HAL_FILE))
         audio_switch, audio_amp = check_audio(bundle['command_line'], audio_hal)
 
+        # What the bundle opens, for the installer: it asks for the phrase of an open phone and waits for the root
+        # shell's serial port by these facts, not by the flavour's name (installer/lib/release.py, "boot").
+        permissive = bundle['permissive_word'] and found['ro.build.type'] != {'user'}
+        boot = {'usb_root_shell': bundle['usb_shell'], 'ramdisk_debug': bundle['debug_ramdisk'],
+                'selinux': 'permissive' if permissive else 'enforcing'}
         description = {'schema': 1, 'release': version, 'device': 'classic',
-                       'platform_cert_sha256': {flavour: certificate}, 'assets': assets}
+                       'platform_cert_sha256': {flavour: certificate}, 'boot': {flavour: boot}, 'assets': assets}
         with open(os.path.join(part, 'release.json'), 'w', encoding='ascii') as target:
             json.dump(description, target, indent=1)
             target.write('\n')
