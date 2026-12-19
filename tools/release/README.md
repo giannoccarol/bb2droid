@@ -50,6 +50,7 @@ Common checks: every input is there and equals the `.sha256` record of its build
 programs; `settings.example` has `armed=0`; the kernel was built from the pinned base commit and from the patch
 series as it is in this repository; the bundle, read back, holds that kernel, the release's ramdisk and the
 preserved-memory addresses of `settings.example`; the images' flavour property, when present, names the flavour;
+`system.img` and `vendor.img` are of one build (see below);
 a build record given names the images with the hashes they have, the platform certificate they carry and the
 flavour's fixed switches; images with the Bluetooth HAL (`ro.vendor.q20.bluetooth=1`, or the HAL service in the
 record's file lists) come with `q20_bt=on` on the command line, since without it the kernel registers no
@@ -58,6 +59,17 @@ Bluetooth UART and the stack would restart at every switch-on; images with the C
 `q20_audio_amp=` pin, since without the first the kernel registers no sound card and the audio policy has no primary
 output, and without the second the speaker amplifier never switches on. A `standard` build record must say
 `Q20_AUDIO_HAL=stub` when it names the switch (a fixed switch: the release kernel has no sound card).
+
+One build. `assemble.py` reads `ro.system.build.fingerprint` from the bytes of `system.img` and
+`ro.vendor.build.fingerprint` from those of `vendor.img` and refuses the release when they differ. Android compares
+the two at every start and shows "There's an internal problem with your device" when they differ (seen on one phone
+after every boot, with a vendor image built a day after the system image: the build puts its date into the
+fingerprint). The refusal names both values and the way out: build both images in one run, or build one again with
+`BUILD_DATETIME` set to the build date of the other, which the message gives when the image has it
+([`docs/building.md`](../../docs/building.md), "One image again"). The values come from the images and not from the
+build record, because a record names only the images its own run made. A fingerprint that is not found (an image
+that is not raw ext4, as a `dev` release may have) gives a NOTE and no refusal. Both values are in
+`release-info.txt` (`system_build_fingerprint`, `vendor_build_fingerprint`).
 
 Recorded in `release-info.txt` without refusing: files that must not be published (BlackBerry Wi-Fi and Bluetooth
 firmware and the GPU microcode `a225p5_pm4.fw` in a `dev` build made with `Q20_FIRMWARE_IN_IMAGE=true`, Google apps), apps signed with a key kept in their

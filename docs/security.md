@@ -20,7 +20,7 @@ To report a vulnerability, see [Reporting a vulnerability](#reporting-a-vulnerab
 | Image signing | `dev`: public AOSP test keys, or the builder's own (a `dev` image signed with keys made by `android/build/make-keys.py` booted on one phone, 2026-12-19). `standard`: the builder's own keys, required by the build (no `standard` image has been built yet) |
 | SELinux | Permissive with `default.json` and `development.json`. Enforcing from boot with `hardened.json`, seen on one phone (2026-12-18, [the hardened configuration](#the-hardened-configuration)). No domain of the vendor policy is permissive by declaration any more (one phone has booted in that form, 2026-12-19); neverallow checks ignored at build time |
 | Verified boot | None. Boot state reported as `orange` |
-| User data | Unencrypted ext4 on a removable card. Encryption is optional and has not been tried on a phone |
+| User data | Unencrypted ext4 on a removable card unless the user starts encryption. Android's full-disk encryption is optional and has worked on one phone, once (2026-12-19, [data-encryption.md](data-encryption.md)) |
 | Key storage, lock-screen credential check | Software only, no hardware backing |
 | adb | Unauthenticated with the debug ramdisk of the `dev` flavour, and with `development.json` it is offered beside the USB root shell and runs as root. The plain ramdisk, the default, keeps stock adb authorisation: seen on one phone with the hardened configuration (a computer whose key was already accepted gets the user shell, `adb root` is refused by the system setting; the dialog for a new computer was accepted on that phone on 2026-12-19) |
 | USB root shell | Only a `dev` image opens it, with `development.json`. The test kernel opens one when no ramdisk is passed |
@@ -448,13 +448,23 @@ kernel.
 
 ### User data
 
-- `/data` is plain ext4 on partition 4 of the microSD card. Whoever holds the card can read
-  everything. The 3.4 kernel has no file-based encryption.
-- Full-disk encryption is prepared as an option (`encryptable=footer` in the `fstab`, started
-  from Settings; never forced) and **has not been tried on a phone**. Without hardware-backed
+- `/data` is plain ext4 on partition 4 of the microSD card unless the user starts encryption.
+  Whoever holds the card can read everything on a plain one. The 3.4 kernel has no file-based
+  encryption.
+- Full-disk encryption is an option (`encryptable=footer` in the `fstab`, started from
+  Settings → Security → Encrypt phone; never forced). **Seen on one phone, once (2026-12-19)**:
+  a nearly empty `/data` was encrypted with a screen-lock password set, and the phone has
+  started from it since (`/data` on `dm-0`, `ro.crypto.state=encrypted`,
+  `ro.crypto.type=block`), asking for the password at each start; the success marker for the
+  boot chooser kept working. Starting the encryption restarts the phone, which ends in BB10 as
+  every restart does; Android has to be started again, and that start encrypts the partition.
+  Not seen: the default password, a `/data` with much data, a failure during the pass, any
+  recovery. Without hardware-backed
   keys it protects only a card that was taken out or a phone that is off, and only as far as a
   password asked for at start-up is strong; with Android's default password the key material is
-  on the card. An installation made before the option existed keeps an `fstab` without the flag
+  on the card. In AOSP the start-up prompt starts a factory reset after 30 wrong passwords;
+  what that does on this phone has not been tried. An installation made before the option
+  existed keeps an `fstab` without the flag
   until its file system is shrunk by hand. [data-encryption.md](data-encryption.md).
 - The card's first partition is writable from BB10 apps and from Android.
 - KeyMint and Gatekeeper are the AOSP software implementations. Keys and the lock-screen
@@ -784,7 +794,7 @@ made yet.**
 | 7 | The key-mapping app without the system user id | Documented weakness. Runs as system |
 | 8 | SELinux enforcing | Documented weakness. Permissive with `default.json`; the policy has enforced on one phone booted with the hardened configuration (2026-12-18), with three helper domains still permissive by declaration then; no domain of the vendor policy is declared permissive now, and one phone has booted that way (2026-12-19; "Moving to enforcing") |
 | 9 | A `user` build | Documented weakness. `userdebug` only |
-| 10 | A stated position on unencrypted user data: an encryption option, or a prominent warning | Unencrypted by default, documented here. An encryption option is prepared and untested ([data-encryption.md](data-encryption.md)). Whether the installer must state it is open |
+| 10 | A stated position on unencrypted user data: an encryption option, or a prominent warning | Unencrypted by default, documented here. An encryption option exists and has worked on one phone, once ([data-encryption.md](data-encryption.md)). Whether the installer must state it is open |
 | 11 | A finite watchdog deadline so that a hung Android returns to BB10 | Required. Tooling: `assemble.py` refuses `q20_wdt_max=0`. No value has been chosen; both boot configurations have `0` |
 | 12 | Root-only modes and input limits on the `/proc/q20_*` control files; debugfs not mounted | debugfs: a `standard` image does not mount it. The `/proc/q20_*` modes are a documented weakness |
 | 13 | Tool hashes pinned by the release, checked by the installer | Required. `release.json` lists every file of a release with its SHA-256, and the installer checks them |

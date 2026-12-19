@@ -111,6 +111,11 @@ called without arguments.
 `BB2DROID_FLAVOUR` is required. `build.sh` checks the flavour's fixed switches and the signing keys
 before it starts, so a refusal comes before hours of building.
 
+Build the system and the vendor image in one run. Their build fingerprints hold the build's date, and
+Android shows "There's an internal problem with your device" at every start when the two differ. To
+build one image again for images that exist, pass their build date in `BUILD_DATETIME`
+([`docs/building.md`](../docs/building.md), "One image again"; the head of `build.sh`).
+
 The images end up in the `bb2droid-android-out` volume under `target/product/classic/`, next to
 `bb2droid-build.json`, the build record: flavour, switches, the signing certificates, the SHA-256 and
 file list of each image built, the certificate of every app and the state of the device tree.

@@ -15,6 +15,9 @@
 #   # computer that BB2DROID_SIGNING_KEYS names (outside the quotes) and passes its place on.
 #   BB2DROID_SIGNING_KEYS=/Volumes/<keys>/bb2droid BB2DROID_ANDROID_DETACH=1 android/build/run.sh \
 #       'BB2DROID_FLAVOUR=standard BB2DROID_BUILD_CONFIRM=1 /bb2droid/android/build/build.sh systemimage vendorimage ramdisk'
+#   # One image again, to go with images of an earlier build (see BUILD_DATETIME below).
+#   BB2DROID_ANDROID_DETACH=1 android/build/run.sh \
+#       'BB2DROID_FLAVOUR=dev BUILD_DATETIME=<seconds> BB2DROID_BUILD_CONFIRM=1 /bb2droid/android/build/build.sh vendorimage'
 #   # Progress: docker logs -f bb2droid-android-build
 #   # Result:   the last "rc=" line of /lineage/.q20-build/<number>-<targets>.log
 #
@@ -52,6 +55,19 @@
 #                      confirmation, free space), print the result and exit; nothing is built,
 #                      no log is opened and nothing is written. run.sh uses it before it starts a
 #                      build in the background.
+#   BUILD_DATETIME     the build's date in seconds since 1970-01-01 UTC (default: the time the build
+#                      starts). The build system reads it itself; build.sh only checks that it is a
+#                      number and logs it. It becomes ro.*.build.date.utc and, as month, day, hour
+#                      and minute, part of the build fingerprint of every image whose build.prop
+#                      this run writes. Android compares the fingerprints of the system and the
+#                      vendor image at every start and shows "There's an internal problem with your
+#                      device" when they differ, so images built at different times do not go
+#                      together. To build one image again for images that exist, give this run their
+#                      date: the value of ro.system.build.date.utc (or ro.vendor.build.date.utc) of
+#                      the image that stays. tools/release/assemble.py compares the fingerprints of
+#                      the two images and names the value when they differ. The build record of such
+#                      a run names only the image it made, so it does not serve for a release of both
+#                      images (a standard release needs one record for both: build them in one run).
 #   CCACHE_MAXSIZE     ccache limit (default 30G). run.sh sets USE_CCACHE=1, CCACHE_DIR=/ccache.
 set -o pipefail   # no -u: the functions of build/envsetup.sh read undefined variables
 
@@ -89,6 +105,10 @@ free_gib() {
   if [ -n "$h" ] && [ "$h" -lt "$v" ]; then echo "$h"; else echo "$v"; fi
 }
 # The checks that can refuse a start. Before anything is written.
+case ${BUILD_DATETIME:-} in
+  *[!0-9]*) echo "BUILD_DATETIME must be a number of seconds since 1970 (for example the ro.system.build.date.utc of an image), not '$BUILD_DATETIME'." >&2
+            exit 3 ;;
+esac
 if [ $analysis_only = 0 ]; then
   if [ "${BB2DROID_BUILD_CONFIRM:-0}" != 1 ]; then
     echo "Any target other than 'nothing' starts a real compile. Run again with BB2DROID_BUILD_CONFIRM=1." >&2
@@ -142,7 +162,7 @@ monpid=$!
 trap 'kill $monpid 2>/dev/null' EXIT
 
 {
-  echo "== $(date) build.sh $* (flavour $FLAVOUR, keys $key_kind ${BB2DROID_SIGNING_KEYS:-build default}, platform certificate $platform_cert, lunch $LUNCH, -j${JOBS:-default}, highmem ${NINJA_HIGHMEM_NUM_JOBS:-default}, free $(free_gib) GiB)"
+  echo "== $(date) build.sh $* (flavour $FLAVOUR, keys $key_kind ${BB2DROID_SIGNING_KEYS:-build default}, platform certificate $platform_cert, lunch $LUNCH, BUILD_DATETIME ${BUILD_DATETIME:-not set}, -j${JOBS:-default}, highmem ${NINJA_HIGHMEM_NUM_JOBS:-default}, free $(free_gib) GiB)"
   # shellcheck disable=SC1091
   source build/envsetup.sh >/dev/null
   lunch "$LUNCH" || { echo "lunch rc=$?"; exit 1; }

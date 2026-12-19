@@ -61,7 +61,8 @@ Read all of this first.
   phone and BB10 boots again. How the phone recovers from every kind of failed handoff has not
   been characterised.
 - **Android on this phone is not secure.** Test-key signed, SELinux permissive, user data
-  unencrypted on a removable card. See [security.md](security.md). Do not keep data on it that
+  unencrypted on a removable card unless you [encrypt it yourself](#encrypting-your-data-optional).
+  See [security.md](security.md). Do not keep data on it that
   you cannot afford to lose or expose.
 - **Charging.** Android does not control the charger. Do not leave the phone charging unattended
   while Android runs.
@@ -802,6 +803,34 @@ If Android hangs: hold the power key for about 15 seconds. The phone resets and 
 - With the autostart hook: holding Volume Down for about half a minute from when the lock screen
   or home screen appears keeps the boot chooser from starting at all, this once. *Not yet run on
   a device.*
+
+## Encrypting your data (optional)
+
+*Seen on one phone, once (2026-12-19), on a nearly empty `/data`.* Android's user data is plain
+ext4 on the card unless you encrypt it. [data-encryption.md](data-encryption.md) says what the
+encryption protects (a card that was taken out, or a phone that is off, as far as your password
+is strong), what has not been tried, and what an installation made before the option existed
+needs first. In short:
+
+1. Copy off anything you cannot lose. There is no way back to an unencrypted `/data` that keeps
+   the data, and a failure during the encryption has not been tried.
+2. Set a screen-lock password (Settings → Security → Screen lock). It becomes the password
+   asked for at every start.
+3. Connect the charger and let the battery charge well; Settings does not offer the encryption
+   otherwise. Then Settings → Security → Encrypt phone.
+4. Android stops and the phone restarts after a few seconds. **BB10 comes up; that is expected**,
+   because every restart of this phone ends in BB10. Unlock BB10 and start Android again.
+5. That start encrypts the data in place (about 2.5 minutes on a nearly empty 26 GiB partition;
+   leave the phone alone meanwhile) and then asks for the password.
+
+From then on every start is: unlock BB10, start Android, type the password at the prompt during
+the boot. Count your attempts there: in AOSP the prompt stops after every 10 wrong passwords
+until the phone is restarted, and starts a factory reset, which erases the user data, after 30
+(not tried on this phone).
+
+Seen once and not explained: the lock screen after a boot did not accept the password typed on
+the physical keyboard and accepted it from the on-screen keyboard; later the physical keyboard
+worked. If your password is refused, try the on-screen keyboard before you count it as wrong.
 
 ## Mobile network (`dev` images with telephony)
 

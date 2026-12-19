@@ -13,6 +13,20 @@ are in UTC.
 
 ### Added
 
+- `tools/release/assemble.py` refuses a system image and a vendor image of different builds.
+  **Host tests only.** It reads `ro.system.build.fingerprint` and `ro.vendor.build.fingerprint`
+  out of the image bytes and refuses the release when they differ, naming both values and the
+  `BUILD_DATETIME` that builds one image again to go with the other. Android compares the two
+  at every start and shows "There's an internal problem with your device" when they differ;
+  one phone showed that dialog after every boot (2026-12-19) with a release assembled from a
+  system image of one day and a vendor image built alone the next day, because the build puts
+  its date into the fingerprint. A fingerprint that is not found in an image gives a NOTE and
+  no refusal; `release-info.txt` records both (`system_build_fingerprint`,
+  `vendor_build_fingerprint`). `android/build/build.sh` documents `BUILD_DATETIME` (the build
+  system's own variable: the build date in seconds) for building one image again for images
+  that exist, refuses a value that is not a number and logs it. Seen on one build: a
+  vendor image built again that way carries the fingerprint of the older system image once
+  `vendor/build.prop` in the out folder has been deleted first (see `docs/building.md`).
 - A hardened configuration for a `dev` image on a phone in daily use, **seen on a phone on
   2026-12-18**: every hardware function of the `dev` flavour, without the doors that can be
   closed without losing one. Three pieces: the boot configuration
@@ -231,8 +245,21 @@ are in UTC.
   (`chooser-state`, `chooser-go`, `arm`); a log per run, of the installer's fixed form.
   `docs/install.md` starts with it ("Quick start").
 
-- Preparation for optional encryption of `/data` (#38), **checked on the computer only: nothing
-  has been encrypted on a phone**. Android's full-disk encryption (dm-crypt,
+- Optional encryption of `/data` (#38). **Seen on one phone, once (2026-12-19)**: started from
+  Settings → Security → Encrypt phone on a nearly empty 26 GiB `/data`, with a screen-lock
+  password set and the charger connected. Android stopped its user interface, vold wrote the
+  crypto footer and the phone restarted after about 9 seconds, into BB10 as every restart of
+  this phone does; the next start of Android encrypted the partition in place in about 2.5
+  minutes and showed the password prompt, and after the password Android ran on the encrypted
+  partition (`/data` on `dm-0` over `mmcblk0p4`, `vendor.q20.data_state=sd-encrypted`,
+  `ro.crypto.state=encrypted`, `ro.crypto.type=block`). Later starts asked for the password
+  during the boot, and the success marker for the boot chooser kept working
+  (`vendor.q20.marker_key=kept`, `vendor.q20.boot_ok=written`). Once, and not explained, the
+  lock screen did not accept the password from the physical keyboard and accepted it from the
+  on-screen one. Not seen on a phone: the default password, a `/data` with much data, the
+  shrink of an older installation, wrong passwords at the prompt (AOSP starts a factory reset
+  after 30), any failure or recovery path. `docs/install.md` has a short section for it
+  ("Encrypting your data"). What it is: Android's full-disk encryption (dm-crypt,
   `aes-cbc-essiv:sha256`, key data in a footer at the end of the partition): `fstab.classic`
   carries `encryptable=footer` (never `forceencrypt`), kernel patch 0144 turns on the ARM
   assembler AES in both Android kernels, `q20-boot.sh data-prep` formats a blank user-data

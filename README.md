@@ -70,7 +70,7 @@ microcode built in.
 | Notification LED | not working | ([#26](https://github.com/meowingwhitey/bb2droid/issues/26)) |
 | NFC, FM radio, video out | untested | No support written |
 | SELinux enforcing | partly | Permissive with the default and the development boot configuration. Enforcing from boot with the hardened one, seen on one phone ([docs/security.md](docs/security.md)) ([#35](https://github.com/meowingwhitey/bb2droid/issues/35)) |
-| Encryption of user data | untested | `/data` is plain ext4 on the card unless you start encryption; the option is prepared and has not been tried on a phone ([docs/data-encryption.md](docs/data-encryption.md), [#38](https://github.com/meowingwhitey/bb2droid/issues/38)) |
+| Encryption of user data | partly | `/data` is plain ext4 on the card unless you start encryption in Settings; that has worked on one phone, once, on a nearly empty `/data` ([docs/data-encryption.md](docs/data-encryption.md), [#38](https://github.com/meowingwhitey/bb2droid/issues/38)) |
 | Google apps | untested | Optional, from a package you supply. Worked in earlier builds; not rebuilt from this tree |
 
 ## Risks
@@ -87,7 +87,7 @@ Read this before you do anything to a phone.
   battery temperature limits. Do not leave the phone charging unattended while it runs Android.
 - **Security is weak, on both sides.** A phone rooted with AutoRoot lets any BB10 app become
   root, and it stays that way. The Android image is a `userdebug` build, SELinux is permissive
-  except with the hardened boot configuration, and user data on the card is not encrypted. `dev` images are signed with the public AOSP test
+  except with the hardened boot configuration, and user data on the card is not encrypted unless you start encryption yourself. `dev` images are signed with the public AOSP test
   keys; a `standard` image, signed with the builder's own keys, has not been built yet. The
   development boot configuration opens a root shell on the USB port without authentication. See
   [docs/security.md](docs/security.md).
