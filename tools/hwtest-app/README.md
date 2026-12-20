@@ -6,9 +6,11 @@
 An Android app that exercises the hardware of the BlackBerry Classic one part at a time, so that
 a kernel or device-tree change can be checked by hand: package `org.bb2droid.hwtest`, label
 **Q20 Hardware Test**. Every Android image of the project, `standard` and `dev`, carries it as
-`/vendor/app/Q20HwTest`, built from this folder by the Android build. Plain framework Java, no
-libraries, no network use, no ads; minSdk 31, targetSdk 32, an ordinary app (not
-platform-signed, not privileged, no shared user id). It is a test tool, shipped as it is.
+`/system/system_ext/priv-app/Q20HwTest`, built from this folder by the Android build. Plain
+framework Java, no libraries, no network use, no ads; minSdk 31, targetSdk 32. A privileged app
+for one permission, the one its LED screen needs to switch the LED on and off; not
+platform-signed, no shared user id ([What the app can do](#what-the-app-can-do)). It is a test
+tool, shipped as it is.
 
 It has nothing to do with the handoff itself; it is what you run after Android is up. Most of
 it is not specific to this phone and is a reasonable starting point for another keyboard phone.
@@ -32,30 +34,41 @@ again goes from Lid to LED). Back leaves.
 | 8 | Audio | Test tones (checks that the playback position advances, underruns, output device), a five-second microphone recording played back (kept in memory only), stream volumes, devices |
 | 9 | Radios & System | Bluetooth on/off; Wi-Fi on/off, connection, band, link speed, signal. Hardware feature list, model, SoC, Android and kernel versions, CPU clocks, RAM, storage, input devices, uptime |
 | 0 | Lid | The holster switch cannot be read by an app, so this logs screen off/on, unlock and keyboard-configuration changes with times while the app is open |
-| · | LED | The LED above the screen, through the only way an app has to it: a silent notification whose channel asks for a light of one colour (red, green, blue, white, yellow, cyan, magenta; `Off` takes it back). The system lights the LED in that colour once the screen is off, in its own blink rhythm, so the test is: pick a colour, press the power key, look, press it again. Shows whether notifications are allowed for the app and whether Do Not Disturb is on. A steady light and the bare kernel files are not within an app's reach; `kernel/msm8960/README.md` has the steps for those |
+| · | LED | The LED above the screen. **Steady, at once:** red, green, blue, white, yellow, cyan, magenta and `Off` set the light directly through `LightsManager` (the light the lights HAL offers to apps, shown in place of the notification and battery lights); the screen reads the light back and shows its colour. Leaving the screen, or the app leaving the foreground, ends the request and the LED returns to the system. While an app uses the camera or the microphone the LED shows that indicator instead, and the screen says so. **Notification blink, screen off** (`B`): a silent notification whose channel asks for a light in the colour last picked; the system blinks the LED in its own rhythm once the screen is off, so press the power key, look, press it again. `LightsManager` has no blinking, so this is the only blink test. Shows whether the app holds the permission (a copy installed on its own does not: then only the notification blink works), whether notifications are allowed and whether Do Not Disturb is on. The bare kernel files are in `kernel/msm8960/README.md` |
 
 ## What the app can do
 
 Read from `AndroidManifest.xml` and `src/`; `android/hosttest` checks the manifest, the module
 definition and the absence of logging, file and network calls.
 
-- **Identity.** An ordinary app in its own process and user id: no `sharedUserId`, not
-  privileged, not platform-signed. The build signs it with its default key, like every app that
-  names no certificate (`releasekey` of the key folder; the AOSP test key in a `dev` build
-  without one). That key is shared with those apps, but Android grants a signature permission
-  only to an app that asks for it, and this one asks for none. It cannot be uninstalled (it is
-  part of the vendor image); Settings › Apps › Q20 Hardware Test › Disable switches it off.
-- **Permissions.** `VIBRATE`, `HIGH_SAMPLING_RATE_SENSORS` (sensor rates above 200 Hz),
+- **Identity.** Its own process and user id: no `sharedUserId`, not platform-signed. The build
+  signs it with its default key, like every app that names no certificate (`releasekey` of the
+  key folder; the AOSP test key in a `dev` build without one). It cannot be uninstalled (it is
+  part of the system image); Settings › Apps › Q20 Hardware Test › Disable switches it off.
+- **Privileged, for one permission.** The image installs it as a privileged app
+  (`system_ext/priv-app`) so that it can hold `android.permission.CONTROL_DEVICE_LIGHTS`, which
+  Android gives only to platform-signed and privileged apps. The allow-list
+  `devices/classic/android/device/configs/privapp-permissions-org.bb2droid.hwtest.xml` names
+  that permission and no other, and LineageOS enforces the list, so being privileged gives the
+  app no other system permission. With it the app can set, in any colour and steadily, the one
+  light the system hands to apps: on this phone the LED's camera and microphone light. It
+  cannot set the screen or keyboard backlight, the notification, attention or battery lights
+  (the lights service keeps those to itself), cannot blink, and reaches no file of the LED. It
+  uses the permission only on the LED screen and gives the light back on leaving it.
+  As a privileged app it runs in the SELinux domain `priv_app`, not `untrusted_app`.
+  [`docs/security.md`](../../docs/security.md#the-hardware-test-app) has what that means for
+  the camera and microphone light.
+- **Other permissions.** `VIBRATE`, `HIGH_SAMPLING_RATE_SENSORS` (sensor rates above 200 Hz),
   `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE` (normal permissions, granted at installation) and
   `RECORD_AUDIO` (a runtime permission: the audio screen asks for it before it records). No
   `INTERNET`, no location, no storage, no Bluetooth permission.
 - **Components.** One activity, exported only as the launcher entry (`MAIN`/`LAUNCHER`). It reads
   nothing from the intent that starts it. No service, content provider or receiver in the
   manifest. While it runs it registers for the screen-off, screen-on, unlock and battery
-  broadcasts, which only the system can send. The LED screen posts one notification of its own
-  (no sound, no vibration, nothing happens when it is touched) on one channel per colour, and
-  takes it back when the screen is left; the channels stay listed in the app's notification
-  settings.
+  broadcasts, which only the system can send. For its blink test the LED screen posts one
+  notification of its own (no sound, no vibration, nothing happens when it is touched) on one
+  channel per colour, and takes it back when the screen is left; the channels stay listed in
+  the app's notification settings.
 - **What it reads.** Input events delivered to its own window (keys, trackpad, touch); the
   sensors; battery and thermal state from the framework; the files
   `/sys/class/thermal/thermal_zone*/{type,temp}`, `/sys/class/leds/lcd-backlight/{brightness,max_brightness}`,
@@ -65,6 +78,7 @@ definition and the absence of logging, file and network calls.
   RAM, `/data` size, display and input-device names. It does not read the serial number, MAC,
   Bluetooth address, IP address, Wi-Fi network name or any account.
 - **Root, system settings.** No root, no shell command, no write to a setting or a system file.
+  The one thing of the system it changes is the LED, while its LED screen is open.
 - **Logs and files.** No `Log` call, no file, no preferences, backup off (`allowBackup=false`).
   Keys, the text typed into the keyboard screen's test field and touch coordinates are only drawn
   on the screen. The test field keeps no saved state, is excluded from autofill and content
@@ -78,13 +92,19 @@ the user revokes it.
 
 ## In the Android build
 
-`Android.bp` defines the module `Q20HwTest` (`vendor: true`, public SDK, no code shrinking).
+`Android.bp` defines the module `Q20HwTest` (`system_ext_specific`, `privileged`, public SDK, no
+code shrinking). It is not in the vendor image like the project's other apps: Android gives a
+privileged app of the vendor image only permissions marked `vendorPrivileged`, and
+`CONTROL_DEVICE_LIGHTS` is not one.
 `android/install-device-tree.sh` copies `Android.bp`, `AndroidManifest.xml`, `res/` and `src/`
 (nothing else, so never `out/`) into `device/blackberry/classic/hwtest-app/` of the source tree,
-and `devices/classic/android/device/device.mk` adds the module to every image. The device tree
+and `devices/classic/android/device/device.mk` adds the module and its allow-list
+(`/system/system_ext/etc/permissions/privapp-permissions-org.bb2droid.hwtest.xml`) to every
+image. A permission added to the manifest that needs the list and is not in it keeps Android
+from starting; `android/hosttest` compares the two. The device tree
 state in the build record covers these files, so a `standard` release is made only from the app
 as it is in this repository. After a change here, run `install-device-tree.sh --tree-only`
-again and build the vendor image.
+again and build the system image.
 
 For a new version raise `versionCode` in `AndroidManifest.xml`.
 
@@ -104,11 +124,14 @@ same source and key give the same APK.
 The APK carries a key of its own, not the image's. Android takes an APK as an update of the copy
 in the image only when it is signed with the image's key, so it refuses this one
 (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`). Use the stand-alone build to check a change compiles
-cleanly, or on another Android 12 device. To try a change on a phone without a new image, build
+cleanly, or on another Android 12 device; installed that way it is an ordinary app without the
+LED permission, and its LED screen offers the notification blink only. To try a change on a phone without a new image, build
 the module with the image's keys instead (`build.sh Q20HwTest` with the flavour and key folder
-of the image) and install `out/target/product/classic/vendor/app/Q20HwTest/Q20HwTest.apk` with
+of the image) and install
+`out/target/product/classic/system/system_ext/priv-app/Q20HwTest/Q20HwTest.apk` with
 `pm install -r` (adb, or `tools/host-run/serial-push.sh` over a serial root shell);
-`pm uninstall org.bb2droid.hwtest` then returns to the copy in the image. Not tried on a phone.
+`pm uninstall org.bb2droid.hwtest` then returns to the copy in the image. An update keeps the
+LED permission of the copy in the image. Not tried on a phone.
 
 ### Signing key of the stand-alone build
 
@@ -134,7 +157,7 @@ line, install and start the app. If long lines are cut on your serial link, rebu
 | File | Purpose |
 |---|---|
 | `Android.bp` | the module `Q20HwTest` of the Android build |
-| `AndroidManifest.xml` | package, five permissions (VIBRATE, RECORD_AUDIO, HIGH_SAMPLING_RATE_SENSORS, ACCESS_NETWORK_STATE, ACCESS_WIFI_STATE), one activity; no INTERNET |
+| `AndroidManifest.xml` | package, six permissions (VIBRATE, RECORD_AUDIO, HIGH_SAMPLING_RATE_SENSORS, ACCESS_NETWORK_STATE, ACCESS_WIFI_STATE, CONTROL_DEVICE_LIGHTS), one activity; no INTERNET |
 | `res/` | dark theme, adaptive icon |
 | `src/…/MainActivity.java` | home grid, screen switching, key dispatch, full-screen handling |
 | `src/…/Ui.java`, `Screen.java` | colours, sizes, view helpers, screen base class |

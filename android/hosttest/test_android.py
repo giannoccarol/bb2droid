@@ -3205,7 +3205,8 @@ class InstallDeviceTree(unittest.TestCase):
 
 
 class HardwareTestApp(unittest.TestCase):
-    """tools/hwtest-app as the build takes it: in every image, an ordinary app, nothing written or logged."""
+    """tools/hwtest-app as the build takes it: in every image, privileged for the one permission of its LED
+    screen and nothing else, nothing written or logged."""
 
     def text(self, *path):
         with open(os.path.join(HWTEST_APP, *path), encoding='utf-8') as source:
@@ -3244,10 +3245,47 @@ class HardwareTestApp(unittest.TestCase):
         bp = re.sub(r'//[^\n]*', '', self.text('Android.bp'))
         self.assertIn('android_app {', bp)
         self.assertIn('name: "Q20HwTest"', bp)
-        self.assertIn('vendor: true', bp)
-        # Signed with the build's default key; nothing that widens what the app may do.
-        for word in ('certificate', 'privileged', 'platform_apis', 'presigned', 'android_app_import'):
+        # A privileged app of system_ext: a privileged app of the vendor image gets only vendorPrivileged
+        # permissions (PermissionManagerService), and CONTROL_DEVICE_LIGHTS is not one.
+        self.assertIn('system_ext_specific: true', bp)
+        self.assertIn('privileged: true', bp)
+        self.assertNotIn('vendor: true', bp)
+        self.assertIn('sdk_version: "current"', bp)
+        # Signed with the build's default key; nothing else that widens what the app may do.
+        for word in ('certificate', 'platform_apis', 'presigned', 'android_app_import', 'static_libs', 'libs:'):
             self.assertNotIn(word, bp)
+
+    def test_privileged_for_one_permission(self):
+        """The allow-list names the LED permission alone, device.mk installs it where the system reads the list
+        of a system_ext app, and the manifest asks for no other permission that needs the list."""
+        import xml.etree.ElementTree as ElementTree
+        name = 'privapp-permissions-org.bb2droid.hwtest.xml'
+        with open(os.path.join(DEVICE, 'configs', name), encoding='utf-8') as source:
+            root = ElementTree.fromstring(source.read())
+        self.assertEqual(root.tag, 'permissions')
+        self.assertEqual([(child.tag, child.get('package')) for child in root],
+                         [('privapp-permissions', 'org.bb2droid.hwtest')])
+        self.assertEqual([(entry.tag, entry.get('name')) for entry in root[0]],
+                         [('permission', 'android.permission.CONTROL_DEVICE_LIGHTS')])
+        with open(os.path.join(DEVICE, 'device.mk'), encoding='utf-8') as source:
+            device = source.read()
+        self.assertEqual(device.count(name), 2)
+        self.assertIn('    $(LOCAL_PATH)/configs/%s:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/permissions/%s\n' % (name, name),
+                      device)
+        # Nothing switches LineageOS' enforcement of the list off.
+        for folder, _, names in os.walk(DEVICE):
+            for entry in names:
+                if entry.endswith(('.mk', '.prop')):
+                    with open(os.path.join(folder, entry), encoding='utf-8') as source:
+                        self.assertNotIn('control_privapp_permissions=', re.sub(r'(?m)^\s*#.*$', '', source.read()), entry)
+        ns = '{http://schemas.android.com/apk/res/android}'
+        manifest = ElementTree.fromstring(self.text('AndroidManifest.xml'))
+        asked = {element.get(ns + 'name') for element in manifest.iter('uses-permission')}
+        # normal and runtime permissions, which need no list
+        ordinary = {'android.permission.ACCESS_NETWORK_STATE', 'android.permission.ACCESS_WIFI_STATE',
+                    'android.permission.HIGH_SAMPLING_RATE_SENSORS', 'android.permission.RECORD_AUDIO',
+                    'android.permission.VIBRATE'}
+        self.assertEqual(asked - ordinary, {'android.permission.CONTROL_DEVICE_LIGHTS'})
 
     def test_manifest(self):
         import xml.etree.ElementTree as ElementTree
@@ -3257,10 +3295,12 @@ class HardwareTestApp(unittest.TestCase):
         self.assertIsNone(manifest.get(ns + 'sharedUserId'))
         self.assertEqual(sorted(element.get(ns + 'name') for element in manifest.iter('uses-permission')),
                          ['android.permission.ACCESS_NETWORK_STATE', 'android.permission.ACCESS_WIFI_STATE',
-                          'android.permission.HIGH_SAMPLING_RATE_SENSORS', 'android.permission.RECORD_AUDIO',
-                          'android.permission.VIBRATE'])
+                          'android.permission.CONTROL_DEVICE_LIGHTS', 'android.permission.HIGH_SAMPLING_RATE_SENSORS',
+                          'android.permission.RECORD_AUDIO', 'android.permission.VIBRATE'])
+        self.assertGreaterEqual(int(manifest.get(ns + 'versionCode')), 3)
         application = manifest.find('application')
         self.assertEqual(application.get(ns + 'allowBackup'), 'false')
+        self.assertIsNone(application.get(ns + 'persistent'))
         self.assertEqual([child.tag for child in application], ['activity'])
         actions = [action.get(ns + 'name') for action in application.iter('action')]
         categories = [category.get(ns + 'name') for category in application.iter('category')]
@@ -3564,10 +3604,16 @@ class Lights(unittest.TestCase):
                       '    init_rc: ["%s.rc"],' % (name, name), bp)
         self.assertEqual(re.search(r'srcs: \[([^\]]*)\]', bp).group(1).split(),
                          ['"Lights.cpp",', '"q20_lights.c",', '"service.cpp",'])
-        self.assertIn('"android.hardware.light-V1-ndk_platform"', bp)
+        # The interface library is linked in: the device has no separate VNDK, and a vendor image built alone
+        # must not need a library the system image on the phone lacks (seen on a phone: Android stayed at its
+        # boot animation).
+        self.assertIn('"android.hardware.light-V1-ndk_platform"',
+                      re.search(r'static_libs: \[([^\]]*)\]', bp).group(1))
+        self.assertNotIn('android.hardware.light', re.search(r'shared_libs: \[([^\]]*)\]', bp).group(1))
         self.assertEqual(rc_blocks(os.path.join(DEVICE, 'lights', name + '.rc')),
                          {'service vendor.light-q20 /vendor/bin/hw/%s' % name:
-                          ['class hal', 'user system', 'group system', 'shutdown critical']})
+                          ['class hal', 'interface aidl android.hardware.light.ILights/default', 'user system',
+                           'group system', 'shutdown critical']})
         labels = [line.split() for line in self.text('sepolicy', 'vendor', 'file_contexts').splitlines()
                   if 'light' in line and not line.startswith('#')]
         self.assertEqual(len(labels), 1)
@@ -3676,12 +3722,37 @@ class Lights(unittest.TestCase):
         self.assertEqual(dict(zip(names, colours)),
                          {'Red': '0xFFFF0000', 'Green': '0xFF00FF00', 'Blue': '0xFF0000FF', 'White': '0xFFFFFFFF',
                           'Yellow': '0xFFFFFF00', 'Cyan': '0xFF00FFFF', 'Magenta': '0xFFFF00FF'})
-        # Through a notification only (the app has no right to the LED), silent, and taken back on leaving.
-        for line in ('channel.enableLights(true);', 'channel.setLightColor(COLORS[i]);', 'channel.setSound(null, null);',
-                     'channel.enableVibration(false);', 'if (nm != null) nm.cancel(NOTE_ID);'):
+        # Steady, directly: the public LightsManager API on the light the HAL reports as its number 8, in a
+        # LightsSession. Off asks for nothing (black would hold the light dark). Without the permission the screen
+        # says so before it touches the service.
+        for line in ('private static final String PERMISSION = "android.permission.CONTROL_DEVICE_LIGHTS";',
+                     'if (act.checkSelfPermission(PERMISSION) != PackageManager.PERMISSION_GRANTED) {',
+                     'candidate.getType() == Light.LIGHT_TYPE_MICROPHONE',
+                     'if (held == null) held = lights.openSession();',
+                     'request.clearLight(light);',
+                     'request.addLight(light, new LightState.Builder().setColor(COLORS[i]).build());'):
             self.assertIn(line, screen)
-        for word in ('/sys/', 'LightsManager', 'PendingIntent', 'setContentIntent'):
+        self.assertLess(screen.index('checkSelfPermission(PERMISSION)'), screen.index('act.getSystemService(LightsManager.class)'))
+        # The LightsSession ends when the screen is left and when the app leaves the foreground, and before the
+        # notification blink (the HAL shows this light in place of the notification light).
+        body = lambda name: re.search(r'    (?:private )?void %s\(\) \{\n(.*?)\n    \}\n' % name, screen, re.S).group(1)
+        self.assertIn('s.close();', body('release'))
+        for name in ('onHide', 'onPause', 'blink'):
+            self.assertIn('release();', body(name), name)
+        self.assertLess(body('blink').index('release();'), body('blink').index('nm.notify(NOTE_ID, note);'))
+        # Blinking stays the notification's: silent, labelled as such, taken back on leaving.
+        for line in ('channel.enableLights(true);', 'channel.setLightColor(COLORS[i]);', 'channel.setSound(null, null);',
+                     'channel.enableVibration(false);', 'if (nm != null) nm.cancel(NOTE_ID);',
+                     'Ui.section(act, "Notification blink, screen off")'):
+            self.assertIn(line, screen)
+        # No file of the LED, no hidden call (a priority for the LightsSession is one), nothing behind the notification.
+        for word in ('/sys/', 'java.io', 'java.lang.reflect', 'Class.forName', 'openSession(1', 'PendingIntent',
+                     'setContentIntent'):
             self.assertNotIn(word, screen)
+        # The indicator of the Q20 keys app opens its LightsSession when its process starts, so it is the older one.
+        indicator = self.text('keysapp', 'src', 'org', 'q20', 'keys', 'Indicator.java')
+        start = indicator[indicator.index('static void start(Context context)'):indicator.index('static void refresh()')]
+        self.assertIn('indicator.mSession = lights.openSession();', start)
         readme = app('README.md')
         self.assertIn('a grid of eleven tiles', readme)
         self.assertIn('| · | LED |', readme)

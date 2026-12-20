@@ -40,7 +40,7 @@ Every image is built as one of two flavours. The definition is
 | Clock tuner app (`/vendor/app/Q20Tuner`, "Q20 Tuner") and the CPU clock from `persist.vendor.q20.cpu_mhz` | not in the image | the app sets the GPU and CPU requests without root; `q20-boot.sh gpu-rate` and `cpu-rate` apply them through the test kernel's switches ([`docs/security.md`](../docs/security.md), "The clock tuner app and its helpers") |
 | Lock screen | stock (shown) | off by default (`overlay-dev/`) |
 | Setup wizard, screen timeout | stock (wizard shown, timeout left alone) | wizard skipped, screen kept on while powered; `androidboot.q20.suw` and `.stayon` change both |
-| Hardware test app (`/vendor/app/Q20HwTest`, built from `tools/hwtest-app`) | included | included |
+| Hardware test app (`/system/system_ext/priv-app/Q20HwTest`, built from `tools/hwtest-app`) | included | included |
 | Primary audio HAL (`Q20_AUDIO_HAL`) | stub `audio.primary.default`, no sound, fixed (the release kernel has no sound card) | CAF `audio.primary.msm8960` by default, for the test kernel's sound card: speaker and handset microphone (mono), 48 kHz (`devices/classic/android/device/audio/`); the release assembly wants `q20_audio=play` and `q20_audio_amp=` on the command line |
 | Camera HAL (`Q20_CAMERA_HAL`) | none, fixed (the release kernel has neither the torch nor the capture driver) | `camera.q20` by default (`devices/classic/android/device/camera/`): rear and front cameras through the test kernel's capture nodes (`q20_cam=v4l2`), preview, YUV and JPEG made on the CPU, and the torch (`q20_torch=on`) as the rear camera's flash and the flashlight tile's torch; without capture nodes, the torch only |
 | Telephony (`Q20_WITH_TELEPHONY`) | off, fixed (no decision yet; the release kernel has no QMUX devices) | off by default; `true` (from the environment) builds rild with the QMI RIL `libq20-ril` (`devices/classic/android/device/modem/ril/`) for the test kernel's `/dev/smdcntl0` and `rmnet0` (boot word `q20_modem=data`): SIM, registration, signal and mobile data (on by default, `ro.vendor.q20.ril.data_default` in `ril.prop`; `setprop vendor.q20.ril.data hold` holds it); SMS and calls with the boot word `q20_modem_allow=wms,voice` (`ril-dev.prop`), a call's audio with `q20_audio_voice=on`. See the APN note below |
@@ -237,8 +237,8 @@ android/hosttest/run.sh
 checks the flavour definition, `build/flavour.py` (switches, key folders made of stand-in certificate
 files, the build record, the device tree state), `mk-q20-ramdisk.py` (plain and debug output, refusals,
 same bytes for the same input), that the init scripts, `device.mk`, the overlays and `run.sh` do what
-the definition says, and that the hardware test app is in every image as an ordinary app (manifest,
-module definition, no logging or file calls in its source). No container, source tree, network or key is
+the definition says, and that the hardware test app is in every image, privileged for one permission
+only (manifest, module definition, allow-list, no logging or file calls in its source). No container, source tree, network or key is
 needed.
 
 The rest needs the sources: `apply-patches.sh --dry-run` against a synced tree, and

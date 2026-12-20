@@ -27,6 +27,11 @@ import java.util.Set;
  * notifications. The framework switches the light off when this process dies. With a HAL that has no such light
  * (Q20_LIGHTS_HAL := caf) nothing is watched.
  *
+ * One other app may set the same light: the hardware test app, on its LED screen. The system serves the
+ * LightsSession opened first, so this class opens its own when the process starts; while it asks for a colour, that colour
+ * is what the LED shows. If this process is ever started again while that screen holds a colour, the order is
+ * the other way round until the screen is left.
+ *
  * Colours, steady: camera blue, microphone magenta, both white. The battery light is red, yellow or green and
  * the notification light blinks, so none of the three is taken for one of those.
  *
@@ -78,6 +83,15 @@ final class Indicator implements AppOpsManager.OnOpActiveChangedListener {
                 return;
             }
             Indicator indicator = new Indicator(lights, light);
+            // The LightsSession is opened now, with nothing asked of it yet. Of two that ask for the same
+            // light the system serves the one opened first (LightsService), and this process starts with the
+            // phone: one another app opens later (the LED screen of the hardware test app) cannot show
+            // its colour in place of this light. Should this fail, apply() tries again at the first use.
+            try {
+                indicator.mSession = lights.openSession();
+            } catch (RuntimeException e) {
+                Log.w(TAG, "camera and microphone light: not opened yet: " + e);
+            }
             context.getSystemService(AppOpsManager.class).startWatchingActive(
                     new String[] {AppOpsManager.OPSTR_CAMERA, AppOpsManager.OPSTR_RECORD_AUDIO},
                     context.getMainExecutor(), indicator);

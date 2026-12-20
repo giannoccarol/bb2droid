@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright The bb2droid Authors -->
+<!-- The privileged permissions of the hardware test app (Q20HwTest, /system/system_ext/priv-app): one.
+     CONTROL_DEVICE_LIGHTS lets its LED screen set the light the lights HAL offers to apps.
+     device.mk installs this file as /system/system_ext/etc/permissions/ of the same name: the system reads
+     the list of a system_ext app from that folder only. Add nothing here without saying in docs/security.md
+     what the app can then do. -->
+<permissions>
+    <privapp-permissions package="org.bb2droid.hwtest">
+        <permission name="android.permission.CONTROL_DEVICE_LIGHTS" />
+    </privapp-permissions>
+</permissions>

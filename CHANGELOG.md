@@ -71,9 +71,9 @@ are in UTC.
     of its screen switch each light off (`persist.q20.led.camera`, `persist.q20.led.mic`). A
     phone call lights nothing. The corner dot of the status bar stays off as before.
   - The hardware test app has an eleventh tile, LED: seven colours as the light of a silent
-    notification, which the system shows, blinking, once the screen is off. An ordinary app has
-    no other way to the LED; a steady light and the kernel files are tried from a root shell as
-    `kernel/msm8960/README.md` describes.
+    notification, which the system shows, blinking, once the screen is off. (Its steady colours
+    came later, with a permission: see "Changed" below.) The kernel files are tried from a
+    root shell as `kernel/msm8960/README.md` describes.
   - Host tests: `devices/classic/android/device/lights/hosttest/run.sh` runs the HAL's logic
     against plain files (backlight value, steady and blinking, the order of the four lights, no
     write for a light that is not shown, a kernel without the nodes); `android/hosttest` checks
@@ -637,6 +637,34 @@ are in UTC.
 
 ### Changed
 
+- The hardware test app switches the LED on and off itself, and is a privileged app for that.
+  **Host tests only; not run on a phone, and no Android build has compiled it** (the changed
+  Java compiles against the API 32 SDK). **This weakens the app's isolation**:
+  `docs/security.md` says what it can and cannot do now.
+  - The LED screen's colour buttons (red, green, blue, white, yellow, cyan, magenta, off) set
+    the light steadily and at once through `LightsManager`: a `LightsSession` on the one light the
+    system hands to apps, the camera and microphone light of the lights HAL, which the HAL
+    shows in place of the notification and battery lights. The screen reads the light back and
+    shows what it is. The `LightsSession` ends when the screen is left or the app leaves the
+    foreground. `LightsManager` carries a colour and nothing else, so the blink test stays a
+    notification ("Notification blink, screen off", key `B`, in the colour last picked).
+    Without the permission (an older image, an APK installed on its own) the screen says so
+    and offers the notification blink only.
+  - For this the app holds `android.permission.CONTROL_DEVICE_LIGHTS` (`signature|privileged`).
+    It moves from `/vendor/app` to `/system/system_ext/priv-app` (so from the vendor image to
+    the system image), because Android gives a privileged app of the vendor image only
+    permissions marked `vendorPrivileged`. Its allow-list
+    (`/system/system_ext/etc/permissions/privapp-permissions-org.bb2droid.hwtest.xml`) names
+    that one permission. Still signed with the build's default key, no shared user id, the
+    public SDK only. Version 1.2 (`versionCode` 3).
+  - The Q20 keys app opens its `LightsSession` when its process starts with the phone instead of
+    at the first use of a camera or microphone. Of two on one light the system serves
+    the older, so the camera and microphone light is what the LED shows during a use even with
+    the test screen open, and the test's colour at any other time.
+  - `android/hosttest` checks the module (privileged, `system_ext`, no certificate, no platform
+    API), that the allow-list holds the one permission and is installed in the app's
+    partition, that the manifest asks for nothing else the list would have to name, and that
+    the screen closes its `LightsSession` on leaving.
 - The hardened kernel has no built-in initramfs. **Compiled; not run on a phone.** Kernel patch
   0153 lets the test configuration's drivers (sound, camera, torch, modem, charging, standby
   and the others of `arch/arm/mach-msm/Kconfig`) be built with an empty

@@ -557,34 +557,75 @@ input device, keyboard and touch screen included.
 ### The hardware test app
 
 Every image, `standard` included, carries the hardware test app `org.bb2droid.hwtest`
-(`/vendor/app/Q20HwTest`, launcher entry "Q20 Hardware Test"), built from
+(`/system/system_ext/priv-app/Q20HwTest`, launcher entry "Q20 Hardware Test"), built from
 [`tools/hwtest-app`](../tools/hwtest-app/README.md) by the Android build. What it can do, read
 from its manifest and source:
 
-- It is an ordinary app: its own user id, no `sharedUserId`, not privileged, not platform-signed.
-  The build signs it with its default key (`releasekey` of the key folder; the AOSP test key in a
-  `dev` build without one), which it shares with every other app that names no certificate; it
-  asks for no signature permission, so that gives it nothing.
-- Permissions: `VIBRATE`, `HIGH_SAMPLING_RATE_SENSORS`, `ACCESS_NETWORK_STATE`,
+- Its own user id, no `sharedUserId`, not platform-signed. The build signs it with its default
+  key (`releasekey` of the key folder; the AOSP test key in a `dev` build without one), which it
+  shares with every other app that names no certificate.
+- **It is a privileged app, for one permission. This weakens the isolation the app had as an
+  ordinary app.** The maintainer wanted its LED test to switch the LED on and off directly.
+  Android 12L hands an app a light only through `LightsManager`, behind
+  `android.permission.CONTROL_DEVICE_LIGHTS` (`signature|privileged`). The app is therefore
+  installed in `system_ext/priv-app`, and its allow-list
+  (`privapp-permissions-org.bb2droid.hwtest.xml`, installed beside it) names that permission
+  alone. LineageOS enforces the list (`ro.control_privapp_permissions=enforce`), so the
+  privileged place gives the app no other `signature|privileged` permission; a signature-only
+  permission it cannot get at all. It is in `system_ext` because a privileged app of the vendor
+  image gets only permissions marked `vendorPrivileged`, which this one is not. What the
+  permission is worth on this phone:
+  - **Can:** set the one light the lights service offers to apps, the LED's camera and
+    microphone light of the lights HAL, to any colour, steadily, for as long as a process of
+    the app runs and holds a `LightsSession`; and read that light's present colour. The HAL
+    shows this light in place of the notification, attention and battery lights, so the app
+    can cover those while it holds a colour, and it can show the indicator's colours (blue,
+    magenta, white) when no camera or microphone is in use. The source does it only while the
+    LED screen is in front, and closes its `LightsSession` on leaving the screen or the
+    foreground; the system ends it when the process dies.
+  - **Cannot:** set the screen or keyboard backlight or the notification, attention and battery
+    lights themselves (the lights service refuses a request for a light of the system's own
+    types), blink, or open a kernel file of the LED.
+  - **The camera and microphone light:** the app cannot take it away from a use in progress.
+    Of two `LightsSession`s that ask for one light the lights service serves the one opened
+    first, and the Q20 keys app opens its own when its process starts with the phone. The
+    exception:
+    should that process be started again while the test screen holds a colour, the test's
+    colour stays until the screen is left. Reading the light tells the app that some app uses
+    the camera or the microphone, not which; Android tells any app as much (recording and
+    camera-availability callbacks).
+  - **Besides the permission:** a privileged app runs in the SELinux domain `priv_app`, which
+    the platform policy allows more than `untrusted_app` (not listed here; the app's source
+    uses none of it, and with SELinux permissive the domain restricts nothing). An update of
+    the package, which Android installs only with the same signature, keeps the permission.
+    In a `dev` image without a key folder that signature is the public AOSP test key, so
+    whoever can install an APK there can give an app of their own this permission; such an
+    image has the platform key public as well, which gives away far more.
+- Other permissions: `VIBRATE`, `HIGH_SAMPLING_RATE_SENSORS`, `ACCESS_NETWORK_STATE`,
   `ACCESS_WIFI_STATE`, and `RECORD_AUDIO`, a runtime permission it asks for on its audio screen.
   No `INTERNET`, location, storage or Bluetooth permission.
 - One exported component, the launcher activity, which reads nothing from the intent that starts
-  it. No service, provider or manifest receiver. Its LED screen posts one silent notification
-  (no action behind it) to make the system light the notification LED, and takes it back on
-  leaving; an app of API level 32 needs no permission for that.
+  it. No service, provider or manifest receiver. For its blink test the LED screen posts one
+  silent notification (no action behind it) to make the system light the notification LED, and
+  takes it back on leaving; an app of API level 32 needs no permission for that.
 - It reads the input events of its own window, the sensors, battery, Wi-Fi and Bluetooth state,
   build properties and world-readable `sysfs` files (thermal zones, backlight, CPU clocks). It does
   not read the serial number, MAC, Bluetooth or IP address, or the Wi-Fi network name. No root, no
-  shell commands, no writes to settings or files.
+  shell commands, no writes to settings or files; the LED, as above, is the one thing of the
+  system it changes.
 - It logs nothing and writes no file. Keys, touch positions and the text of its keyboard test
   field are only drawn on the screen; that field keeps no saved state and is excluded from
   autofill and content capture. The five-second microphone test stays in memory.
 
-`android/hosttest` checks the manifest, the module definition and the absence of logging, file,
-process and network calls in the source. What remains: an extra launcher entry and exported
+`android/hosttest` checks the manifest, the module definition, that the allow-list names the one
+permission and is installed in the app's partition, that the manifest asks for nothing else the
+list would have to name, that the LED screen closes its `LightsSession` on leaving, and the
+absence of logging, file, process and network calls in the source. What remains: a privileged app with the
+LED permission in every image, `standard` included; an extra launcher entry and exported
 activity in every image; like any app, its last screen may appear in the recent-apps thumbnail
 the system keeps; a granted microphone permission stays until revoked. The app cannot be
-uninstalled, only disabled in Settings. Not verified on a phone with the app built this way.
+uninstalled, only disabled in Settings. Not verified on a phone with the app built this way:
+neither that the permission is granted, nor which of the two requests the LED shows.
 
 ### App signature spoofing
 
@@ -811,7 +852,7 @@ made yet.**
 | 12 | Root-only modes and input limits on the `/proc/q20_*` control files; debugfs not mounted | debugfs: a `standard` image does not mount it. The `/proc/q20_*` modes are a documented weakness |
 | 13 | Tool hashes pinned by the release, checked by the installer | Required. `release.json` lists every file of a release with its SHA-256, and the installer checks them |
 | 14 | The app package not world-writable during installation, or the window closed | Documented weakness. Mode `0666` |
-| 15 | The hardware test app an ordinary app that logs nothing ([above](#the-hardware-test-app)); the Wi-Fi debug settings absent from the standard image | Required. The app is in every image, built from source and signed with the image's default key; `android/hosttest` checks that its manifest has no shared user id, no `INTERNET` and only the launcher activity exported, that its module names no certificate or privilege, and that its source has no logging, file, process or network calls. The build record's device tree state covers its source, so `assemble.py` takes a `standard` image only with the repository's app. The device tree sets no Wi-Fi debug options; that the kernel's Wi-Fi driver is a debug build ([status.md](status.md)) is not covered here |
+| 15 | The hardware test app privileged for the LED permission alone, and logging nothing ([above](#the-hardware-test-app)); the Wi-Fi debug settings absent from the standard image | Required. The app is in every image, built from source and signed with the image's default key; `android/hosttest` checks that its manifest has no shared user id, no `INTERNET` and only the launcher activity exported, that its module names no certificate and no platform API, that its allow-list names `CONTROL_DEVICE_LIGHTS` and nothing else, and that its source has no logging, file, process or network calls. The build record's device tree state covers its source, so `assemble.py` takes a `standard` image only with the repository's app. The device tree sets no Wi-Fi debug options; that the kernel's Wi-Fi driver is a debug build ([status.md](status.md)) is not covered here |
 
 Items 8 and 9 depend on each other and on item 6, and are the largest pieces of work. Also
 stated on [status.md](status.md) and not part of the bar: no verified boot, software key storage,

@@ -179,7 +179,7 @@ telephony and the test kernel. No other row needs a SIM.
 | Build type | | | `userdebug`. `dev` images are signed with the public AOSP test keys; `standard` images with the builder's own keys, which the build requires. No `standard` image has been built yet |
 | Google apps (MindTheGapps) | untested | device (earlier builds) | Sign-in, Play Store and app installs worked, and the account survived restarts. Off by default; you supply the package |
 | Third-party messaging apps | untested | device (start only) | Apps install and start. Message delivery and push notifications were not confirmed |
-| Hardware test app | working | device | `tools/hwtest-app`, in every image of both flavours as `/vendor/app/Q20HwTest`, built by the Android build. Run on a phone as a separately installed APK; the copy the Android build makes has not been run on a phone yet |
+| Hardware test app | working | device | `tools/hwtest-app`, in every image of both flavours as `/system/system_ext/priv-app/Q20HwTest`, built by the Android build. A privileged app for the one permission with which its LED screen sets the LED directly (`CONTROL_DEVICE_LIGHTS`); that screen and the permission have not run on a phone. Run on a phone as a separately installed APK; the copy the Android build makes has not been run on a phone yet |
 
 ## Builds and tests
 

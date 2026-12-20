@@ -252,7 +252,8 @@ android/build/export.sh <new folder>
 `BB2DROID_ANDROID_DETACH=1` the command runs in the background; follow it with
 `docker logs -f bb2droid-android-build`. The lunch target is `lineage_classic-userdebug`.
 
-Every image of both flavours carries the hardware test app (`/vendor/app/Q20HwTest`):
+Every image of both flavours carries the hardware test app
+(`/system/system_ext/priv-app/Q20HwTest`, with its permission allow-list):
 `install-device-tree.sh` copies its sources from `tools/hwtest-app` into the device tree, and the
 build compiles it and signs it with the image's default key, like the other apps
 ([`tools/hwtest-app/README.md`](../tools/hwtest-app/README.md)).

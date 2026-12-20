@@ -242,13 +242,20 @@ PRODUCT_PACKAGES += \
 # through the light of that purpose of the lights HAL ("Lights" below).
 
 # Q20 Hardware Test (org.bb2droid.hwtest): test app for sensors, keyboard, trackpad, touch, display,
-# battery, audio, radios and the LED, in every image of both flavours as /vendor/app/Q20HwTest. Its source is
-# tools/hwtest-app in the repository; install-device-tree.sh copies it to hwtest-app/ of this
-# tree and the build compiles it there. Signed with the build's default key
-# (PRODUCT_DEFAULT_DEV_CERTIFICATE above), like every app that names no certificate. An ordinary
-# app: no shared user id, not privileged; it asks for its one runtime permission (microphone) itself.
+# battery, audio, radios and the LED, in every image of both flavours as
+# /system/system_ext/priv-app/Q20HwTest. Its source is tools/hwtest-app in the repository;
+# install-device-tree.sh copies it to hwtest-app/ of this tree and the build compiles it there. Signed
+# with the build's default key (PRODUCT_DEFAULT_DEV_CERTIFICATE above), like every app that names no
+# certificate; no shared user id. A privileged app for one permission, CONTROL_DEVICE_LIGHTS
+# (signature|privileged), with which its LED screen sets the LED through LightsManager. The allow-list
+# below names that permission alone. LineageOS enforces the list (ro.control_privapp_permissions=enforce):
+# without the file the system server does not start, and the list must be in the app's own partition
+# (system_ext). A privileged app of the vendor image could not get this permission (it is not
+# vendorPrivileged), which is why the app is not in /vendor/app like the others.
 PRODUCT_PACKAGES += \
     Q20HwTest
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/configs/privapp-permissions-org.bb2droid.hwtest.xml:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/permissions/privapp-permissions-org.bb2droid.hwtest.xml
 
 # Q20 Camera Test (org.bb2droid.camtest): camera test app (preview of each camera with a rotation
 # override, stills, the reported orientation) as /vendor/app/Q20CamTest. Its source is
