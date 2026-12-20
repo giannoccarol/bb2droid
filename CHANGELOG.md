@@ -14,8 +14,9 @@ are in UTC.
 ## [0.3.3-testkeys] - 2026-12-20
 
 Mora 10 Launcher 0.7.5 as the home. The kernel and the BB10-side tools are those of 0.3.2-testkeys; the Android images
-were built again, from the same LineageOS tree and patches, with the new launcher. As a whole this release has not
-been started on a phone yet ([README.md](README.md), Status).
+were built again, from the same LineageOS tree and patches, with the new launcher. It ran on one phone on 2026-12-20,
+installed over 0.3.1 with the user data kept: the search handed words to an app and the built-in browser's "Add
+shortcut" put a page on the home ([README.md](README.md), Status).
 
 ### Changed
 
