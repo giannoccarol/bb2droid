@@ -51,6 +51,11 @@ FILES = {'system.img': ['/system/app/OsuLogin/OsuLogin.apk', '/system/app/Prebui
                         '/system/app/Settings/Settings.apk', '/system/app/Shell/Shell.apk', '/system/bin/sh'],
          'vendor.img': ['/vendor/bin/q20-boot.sh', '/vendor/etc/init/hw/init.classic.rc'],
          'ramdisk.img': ['/ramdisk/fstab.classic', '/ramdisk/init']}
+# Build fingerprints as a build without BUILD_NUMBER makes them: the build's date (month, day, hour, minute) is in
+# them. Two builds, and the build date (ro.*.build.date.utc) of each.
+FINGERPRINT = 'Fixture/lineage_classic/classic:12/SQ3A.220705.004/build%s:userdebug/dev-keys'
+FIRST_BUILD, FIRST_DATE = FINGERPRINT % '03041545', '1709567100'
+SECOND_BUILD, SECOND_DATE = FINGERPRINT % '03051012', '1709633520'
 W = {}
 TREE_11 = 'devices/classic/android-11/device'
 # {sha256: path under /vendor} of the Adreno user-space driver's files, as the Android 11 tree lists them
@@ -130,7 +135,7 @@ def kernel(folder, devmem=True, state=None, sha256=None, defconfig='q20_android_
         'CONFIG_Q20_BREADCRUMB=y', 'CONFIG_Q20_BREADCRUMB_PHYS=0xBFEFC000', 'CONFIG_Q20_TZ_WDT=y',
         # the options the switches of devices/classic/boot/*.json need (make-atags.py --kernel-config)
         ] + ['CONFIG_%s=y' % o for o in (
-            'Q20_USB', 'Q20_STAY_AWAKE', 'Q20_TFT_WDT', 'Q20_WIFI', 'Q20_SD', 'Q20_FB', 'Q20_INPUT', 'Q20_SMP', 'Q20_GPU',
+            'Q20_USB', 'Q20_STAY_AWAKE', 'Q20_TFT_WDT', 'Q20_WIFI', 'Q20_SD', 'Q20_FB', 'Q20_INPUT', 'Q20_SMP', 'Q20_GPU', 'Q20_LED',
             'MSM_KGSL', 'KGSL_PER_PROCESS_PAGE_TABLE', 'Q20_CLK_MEASURE', 'Q20_USB_WATCH', 'Q20_BATT', 'Q20_VIB',
             'Q20_SENSORS', 'Q20_BT', 'Q20_EMMC')] + [
         # the test aids of the test configuration, and what the release configuration has instead
@@ -292,6 +297,14 @@ def setUpModule():
     dev_boot_config(os.path.join(inputs, 'dev-bt-off-last.json'), lambda words: words + ['q20_bt=off'])
     dev_boot_config(os.path.join(inputs, 'dev-bt-options.json'),
                     lambda words: [w for w in words if not w.startswith('q20_bt=')] + ['q20_bt=on,wake=high'])
+    image(os.path.join(inputs, 'system-first.img'), 'system-first', certificate=OWN_CERT, properties=[
+        'ro.system.build.date.utc=' + FIRST_DATE, 'ro.system.build.fingerprint=' + FIRST_BUILD])
+    image(os.path.join(inputs, 'vendor-first.img'), 'vendor-first', properties=[
+        'ro.vendor.build.date.utc=' + FIRST_DATE, 'ro.vendor.build.fingerprint=' + FIRST_BUILD])
+    image(os.path.join(inputs, 'vendor-second.img'), 'vendor-second', properties=[
+        'ro.vendor.build.date.utc=' + SECOND_DATE, 'ro.vendor.build.fingerprint=' + SECOND_BUILD])
+    image(os.path.join(inputs, 'vendor-second-no-date.img'), 'vendor-second-no-date', properties=[
+        'ro.vendor.build.fingerprint=' + SECOND_BUILD])
     write(os.path.join(inputs, 'own.der'), OWN_CERT)
     write(os.path.join(inputs, 'other.der'), b'\x30\x82\x01\x00' + noise('another certificate', 256))
     W['in'] = inputs
@@ -456,11 +469,57 @@ class Accepted(unittest.TestCase):
         self.assertNotIn(W['work'].encode(), folder_bytes(out)['release.json'])
         self.assertIn('LICENSE.qcom', os.listdir(out))
         self.assertIn('open to anyone with a USB cable', output)
+        # release.json says what the bundle opens; the installer asks for its phrase by that
+        self.assertEqual(chosen.boot, {'usb_root_shell': True, 'ramdisk_debug': True, 'selinux': 'permissive'})
+        self.assertTrue(chosen.usb_root_shell() and chosen.open_on_usb())
+
+    def test_dev_hardened(self):
+        """The dev flavour with the plain ramdisk and hardened.json: the hardware words, no door on the USB port."""
+        hardened = os.path.join(ROOT, 'devices', 'classic', 'boot', 'hardened.json')
+        status, output, out = run('dev', more=['--ramdisk-mode', 'plain'], boot=hardened)
+        self.assertEqual(status, 0, output)
+        chosen = releaselib.Release(out, 'dev')
+        self.assertEqual(chosen.verify(lambda text: None), 13)
+        self.assertEqual(chosen.boot, {'usb_root_shell': False, 'ramdisk_debug': False, 'selinux': 'enforcing'})
+        self.assertFalse(chosen.usb_root_shell() or chosen.open_on_usb())
+        info = folder_bytes(out)['release-info.txt'].decode()
+        for line in ('usb_root_shell=0', 'ramdisk_debug=0', 'command_line_q20_bt=on',
+                     'command_line_q20_audio=play,pll4vote,rebootbus,adoptsat', 'command_line_q20_audio_amp=pm:18'):
+            self.assertIn(line + '\n', info)
+        self.assertNotIn('open to anyone with a USB cable', output)
+        # hardened.json is development.json without the four words that open the phone, with the built-in
+        # /init's shell switched off, and with nothing else changed.
+        with open(hardened, encoding='utf-8') as source:
+            data = json.load(source)
+        with open(os.path.join(ROOT, 'devices', 'classic', 'boot', 'development.json'), encoding='utf-8') as source:
+            development = json.load(source)
+        words, all_words = data.pop('cmdline').split(), development.pop('cmdline').split()
+        self.assertEqual(data, development)
+        self.assertEqual([word for word in all_words if word not in words],
+                         ['ignore_loglevel', 'androidboot.selinux=permissive', 'androidboot.q20.logkmsg=1',
+                          'androidboot.q20.usb=acm'])
+        # the words it adds: no USB gadget from the ramdisk, and the modem's SMS and call control (development.json
+        # has no room left for that word)
+        self.assertEqual([word for word in words if word not in all_words],
+                         ['q20_modem_allow=wms,voice', 'q20init.usb=off', 'q20_led=on'])
+        # The same command line with the debug ramdisk of the flavour is still a release, and says what it is.
+        status, output, out = run('dev', boot=hardened)
+        self.assertEqual(status, 0, output)
+        info = folder_bytes(out)['release-info.txt'].decode()
+        self.assertIn('usb_root_shell=0\n', info)
+        self.assertIn('ramdisk_debug=1\n', info)
+        self.assertIn('open to anyone with a USB cable', output)
+        chosen = releaselib.Release(out, 'dev')
+        self.assertEqual(chosen.boot, {'usb_root_shell': False, 'ramdisk_debug': True, 'selinux': 'enforcing'})
+        self.assertTrue(chosen.open_on_usb() and not chosen.usb_root_shell())
 
     def test_standard(self):
         status, output, out = run('standard', version='1.2.3')
         self.assertEqual(status, 0, output)
-        self.assertEqual(releaselib.Release(out, 'standard').verify(lambda text: None), 13)
+        chosen = releaselib.Release(out, 'standard')
+        self.assertEqual(chosen.verify(lambda text: None), 13)
+        # default.json passes androidboot.selinux=permissive, and the images are not a user build
+        self.assertEqual(chosen.boot, {'usb_root_shell': False, 'ramdisk_debug': False, 'selinux': 'permissive'})
         with self.assertRaises(Refusal):
             releaselib.Release(out, 'dev')
         info = folder_bytes(out)['release-info.txt'].decode()
@@ -593,6 +652,31 @@ class Accepted(unittest.TestCase):
         status, output, out = run('dev', boot=os.path.join(W['in'], 'dev-no-bt.json'))
         self.assertEqual(status, 0, output)
         self.assertIn('command_line_q20_bt=off\n', folder_bytes(out)['release-info.txt'].decode())
+
+    def test_images_of_one_build(self):
+        status, output, out = run('dev', replace={'system': 'system-first.img', 'vendor': 'vendor-first.img'})
+        self.assertEqual(status, 0, output)
+        info = folder_bytes(out)['release-info.txt'].decode()
+        for line in ('system_build_fingerprint=' + FIRST_BUILD, 'vendor_build_fingerprint=' + FIRST_BUILD):
+            self.assertIn(line + '\n', info)
+        self.assertNotIn('of one build', output)
+
+    def test_fingerprint_not_found_is_a_note(self):
+        """Without a fingerprint in one image or in both there is nothing to compare: a NOTE, and the release is made."""
+        for replace, notes in (
+                ({}, ('ro.system.build.fingerprint was not found in system.img',
+                      'ro.vendor.build.fingerprint was not found in vendor.img')),
+                ({'system': 'system-first.img'}, ('ro.vendor.build.fingerprint was not found in vendor.img',)),
+                ({'vendor': 'vendor-second.img'}, ('ro.system.build.fingerprint was not found in system.img',))):
+            status, output, out = run('dev', replace=replace)
+            self.assertEqual(status, 0, output)
+            for note in notes:
+                self.assertIn(note, output)
+            self.assertIn('whether system.img and vendor.img are of one build was not checked', output)
+            self.assertEqual(output.count('was not found in'), len(notes), output)
+            info = folder_bytes(out)['release-info.txt'].decode()
+            self.assertIn('system_build_fingerprint=%s\n' % (FIRST_BUILD if 'system' in replace else 'not found'), info)
+            self.assertIn('vendor_build_fingerprint=%s\n' % (SECOND_BUILD if 'vendor' in replace else 'not found'), info)
 
     def test_same_inputs_same_bytes(self):
         first = run('dev', environment={'SOURCE_DATE_EPOCH': '1700000000'})
@@ -911,6 +995,11 @@ class Refused(unittest.TestCase):
 
     def test_standard_debug_ramdisk(self):
         self.refused('a debug file', 'standard', replace={'ramdisk': 'ramdisk-debug.img'})
+        self.refused('--ramdisk-mode debug is only for a flavour whose ramdisk is the debug ramdisk', 'standard',
+                     more=['--ramdisk-mode', 'debug'])
+
+    def test_dev_plain_ramdisk_from_a_debug_one(self):
+        self.refused('a debug file', 'dev', more=['--ramdisk-mode', 'plain'], replace={'ramdisk': 'ramdisk-debug.img'})
 
     def test_standard_images_not_raw_ext4(self):
         self.refused('vendor.img is not a raw ext4 image', 'standard', replace={'vendor': 'vendor-sparse.img'})
@@ -940,6 +1029,25 @@ class Refused(unittest.TestCase):
         self.refused('the images have the Bluetooth HAL', 'standard', boot=standard_boot_config(
             os.path.join(W['in'], 'boot', 'std-bt-off.json'), ['q20_bt=off']), record=self.record(
             'std-bt', change=lambda r: r['images']['vendor.img']['files'].append(assemble.BLUETOOTH_HAL_FILES[0])))
+
+    def test_images_of_two_builds(self):
+        """A system image and a vendor image built at different times: Android would show its "internal problem"
+        dialog at every start. The refusal names both fingerprints and the BUILD_DATETIME for each way out."""
+        replace = {'system': 'system-first.img', 'vendor': 'vendor-second.img'}
+        self.refused('system.img and vendor.img are not of one build', 'dev', replace=replace)
+        status, output, _ = run('dev', replace=replace)
+        for text in ('ro.system.build.fingerprint is ' + FIRST_BUILD, 'ro.vendor.build.fingerprint is ' + SECOND_BUILD,
+                     'BUILD_DATETIME=%s for vendor.img' % FIRST_DATE, 'BUILD_DATETIME=%s for system.img' % SECOND_DATE,
+                     'internal problem with your device'):
+            self.assertIn(text, output)
+        # An image without its build date: the refusal says where the value is to be read instead.
+        status, output, _ = run('dev', replace=dict(replace, vendor='vendor-second-no-date.img'))
+        self.assertEqual(status, 3, output)
+        self.assertIn('BUILD_DATETIME=%s for vendor.img' % FIRST_DATE, output)
+        self.assertIn('the value of ro.vendor.build.date.utc in vendor.img for system.img', output)
+        # The standard flavour is refused the same way, build record or not.
+        self.refused('system.img and vendor.img are not of one build', 'standard',
+                     replace={'system': 'system-first.img', 'vendor': 'vendor-second.img'})
 
     # ---- the build record
     def record(self, name, change=None, **arguments):
@@ -1219,7 +1327,8 @@ class Refused(unittest.TestCase):
         status, output, out = run('dev')
         self.assertEqual(status, 0, output)
         description = json.loads(folder_bytes(out)['release.json'])
-        self.assertEqual(sorted(description), ['assets', 'device', 'platform_cert_sha256', 'release', 'schema'])
+        self.assertEqual(sorted(description), ['assets', 'boot', 'device', 'platform_cert_sha256', 'release', 'schema'])
+        self.assertEqual(sorted(description['boot']), ['dev'])
         self.assertEqual([asset['flavours'] for asset in description['assets']], [['dev']] * 13)
         for asset in description['assets']:
             data = folder_bytes(out)[asset['file']]

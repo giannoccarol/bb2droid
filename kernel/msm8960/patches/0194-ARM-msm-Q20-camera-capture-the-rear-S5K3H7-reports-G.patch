@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: camera capture: the rear S5K3H7 reports GRBG
+
+The S5K3H7's order is GRBG.  The node first reported GBRG (BB10's
+colour filter code 3 read that way), and on one phone (2026-12-20) the
+preview then showed red objects blue and blue ones yellowish, the
+exchange of red and blue that GBRG gives on a GRBG sensor; the A2030,
+with the same BB10 code, had shown GRBG in its colour bars.
+
+Taken from meowingwhitey/bb2droid, upstream commit efcbc70, which
+changed its patch 0112 (this series' 0157) in place; here it is a patch
+of its own on top of the series.
+---
+ arch/arm/mach-msm/board-q20-camera-capture.c | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm/mach-msm/board-q20-camera-capture.c b/arch/arm/mach-msm/board-q20-camera-capture.c
+index d0980bf..424a691 100644
+--- a/arch/arm/mach-msm/board-q20-camera-capture.c
++++ b/arch/arm/mach-msm/board-q20-camera-capture.c
+@@ -808,7 +808,7 @@ struct q20_cap_sensor {
+ 	int cam;
+ 	int kind;		/* Q20_CAM_SENSOR_* */
+ 	u8 addr;
+-	u32 fourcc;		/* Bayer order BB10 reports for the modes offered */
++	u32 fourcc;		/* Bayer order of the modes offered (MIPI code) */
+ 	u32 vt_pix_hz;
+ 	u8 phy, csid, lanes;
+ 	u8 settle;		/* BB10's CSIPHY settle count at its 177.78 MHz timer */
+@@ -855,9 +855,14 @@ static const struct q20_cap_mode q20_cap_a2030_modes[] = {
+ 	{ "1612x1208", 1612, 1208, 0x0934, 0x054b, 0x0532, Q20_CAP_TAB(q20_cap_a2030_mode0) },
+ };
+ 
++/*
++ * GRBG: with GBRG here (BB10's colour filter code 3 read that way) one phone
++ * showed red objects blue and blue ones yellowish (2026-12-20); the A2030,
++ * with the same BB10 code, is GRBG.  GRBG is not yet seen on a phone.
++ */
+ static const struct q20_cap_sensor q20_cap_s5k3h7 = {
+ 	.name = "S5K3H7", .cam = Q20_CAM_REAR, .kind = Q20_CAM_SENSOR_S5K3H7,
+-	.addr = Q20_CAP_S5K3H7, .fourcc = Q20_CAP_FMT_SGBRG10P, .vt_pix_hz = 280000000,
++	.addr = Q20_CAP_S5K3H7, .fourcc = Q20_CAP_FMT_SGRBG10P, .vt_pix_hz = 280000000,
+ 	.phy = 0, .csid = 0, .lanes = 4, .settle = 15,
+ 	.csid_core = 0x10003F93, .phy_pwr = 0x3F,
+ 	.init = Q20_CAP_TAB(q20_cap_s5k3h7_init),

@@ -123,6 +123,7 @@ host-tests)
     step "android host tests" android/hosttest/run.sh
     step "emmc-init map reader host test" sh android/emmc-init/hosttest/run.sh
     step "sensors HAL host test" devices/classic/android/device/sensors/hosttest/run.sh
+    step "12L lights HAL host test" devices/classic/android/device/lights/hosttest/run.sh
     step "12L audio HAL configuration host test" sh devices/classic/android/device/audio/hosttest/run.sh
     step "12L QMI RIL host test" sh devices/classic/android/device/modem/ril/hosttest/run.sh
     step "12L modem agent settings checks host test" python3 -I devices/classic/android/device/modem/agent/hosttest/test_envcheck.py
@@ -140,6 +141,7 @@ host-tests)
     step "serial watcher host test" python3 -I tools/serial/hosttest/test_watch.py
     step "installer host test" installer/hosttest/run.sh
     step "desktop installer host test" installer/gui/hosttest/run.sh
+    step "installer window host test" installer/hosttest/run-gui.sh
     step "release zip and launcher host test" tools/release/hosttest/package-test.sh
     ;;
 bb10-host)

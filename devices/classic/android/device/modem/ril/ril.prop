@@ -15,11 +15,12 @@ vendor.rild.libargs=-d /dev/smdcntl0 -i rmnet0 -l auto
 # q20_audio_voice=on). Emergency numbers are refused by the RIL (dial() in q20-ril.c).
 # One CALL_RING from the RIL per incoming call; telephony repeats it.
 ro.telephony.call_ring.multiple=false
-# Data held for now: SETUP_DATA_CALL answers a temporary failure (retry in 60 s) and the modem and
-# rmnet0 are left alone, so the A2 BAM takeover does not happen by itself in the first minute of boot.
-# To let it go ahead on the running phone: setprop vendor.q20.ril.data on (then "svc data disable;
-# svc data enable" to ask at once); setprop vendor.q20.ril.data hold holds new requests again.
-ro.vendor.q20.ril.data_default=hold
+# Data goes ahead by default. With "hold" here, SETUP_DATA_CALL answers a temporary failure (retry in
+# 60 s) and the modem and rmnet0 are left alone; the hold was the default while the A2 BAM takeover in
+# the first minute of boot was being worked on, and a freshly installed phone then had no mobile data
+# until a root shell released it. On the running phone: setprop vendor.q20.ril.data hold holds new
+# requests, setprop vendor.q20.ril.data on lets them go ahead again.
+ro.vendor.q20.ril.data_default=on
 # LTE/GSM/WCDMA, the preference the modem already has; the RIL never changes it.
 ro.telephony.default_network=9
 # No lock-screen prompt when the SIM is absent or not ready.

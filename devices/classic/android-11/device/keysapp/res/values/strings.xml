@@ -39,4 +39,22 @@
         <item>Open an app…</item>
         <item>Back to default</item>
     </string-array>
+    <!-- the two rows after the keys: MainActivity.ROW_MODE, ROW_THRESHOLD -->
+    <string-array name="trackpad_rows">
+        <item>Trackpad</item>
+        <item>Trackpad sensitivity (Keys mode)</item>
+    </string-array>
+    <!-- same order as MainActivity.TRACKPAD_MODES -->
+    <string-array name="trackpad_mode_names">
+        <item>Keys: moves between items</item>
+        <item>Pointer: moves a cursor</item>
+    </string-array>
+    <!-- same order as MainActivity.TRACKPAD_THRESHOLDS -->
+    <string-array name="trackpad_threshold_names">
+        <item>Very high</item>
+        <item>High</item>
+        <item>Normal</item>
+        <item>Low</item>
+        <item>Very low</item>
+    </string-array>
 </resources>

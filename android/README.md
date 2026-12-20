@@ -40,7 +40,8 @@ Every image is built as one of two flavours. The definition is
 | Clock tuner app (`/vendor/app/Q20Tuner`, "Q20 Tuner") and the CPU clock from `persist.vendor.q20.cpu_mhz` | not in the image | the app sets the GPU and CPU requests without root; `q20-boot.sh gpu-rate` and `cpu-rate` apply them through the test kernel's switches ([`docs/security.md`](../docs/security.md), "The clock tuner app and its helpers") |
 | Lock screen | stock: swipe lock after a fresh installation | off after a fresh installation (`ro.lockscreen.disable.default`, set in `device.mk`); in both, Settings can choose Swipe, PIN, password, pattern or None ([lock-screen.md](../docs/hardware/lock-screen.md)) |
 | Setup wizard, screen timeout | stock (wizard shown, timeout left alone) | wizard skipped, screen kept on while powered; `androidboot.q20.suw` and `.stayon` change both |
-| Hardware test app (`/vendor/app/Q20HwTest`, built from `tools/hwtest-app`) | included | included |
+| Hardware test app (`/system/system_ext/priv-app/Q20HwTest`, built from `tools/hwtest-app`) | included | included |
+| Telephony (`Q20_WITH_TELEPHONY`) | off, fixed (no decision yet; the release kernel has no QMUX devices) | off by default; `true` (from the environment) builds rild with the QMI RIL `libq20-ril` (`devices/classic/android/device/modem/ril/`) for the test kernel's `/dev/smdcntl0` and `rmnet0` (boot word `q20_modem=data`): SIM, registration, signal and mobile data (on by default, `ro.vendor.q20.ril.data_default` in `ril.prop`; `setprop vendor.q20.ril.data hold` holds it); SMS and calls with the boot word `q20_modem_allow=wms,voice` (`ril-dev.prop`), a call's audio with `q20_audio_voice=on`. See the APN note in [docs/hardware/telephony.md](../docs/hardware/telephony.md) |
 | BB10's Wi-Fi and Bluetooth files, and the GPU microcode `a225p5_pm4.fw` of the driver files, in the vendor image (`Q20_FIRMWARE_IN_IMAGE=true`) | refused: the installer copies them from the phone to the card | allowed, for bring-up without the installer |
 | Release assembly | needs the build record, a release kernel configuration and a command line without the debug switches | no extra rules |
 
@@ -111,6 +112,11 @@ called without arguments.
 `BB2DROID_FLAVOUR` is required. `build.sh` checks the flavour's fixed switches and the signing keys
 before it starts, so a refusal comes before hours of building.
 
+Build the system and the vendor image in one run. Their build fingerprints hold the build's date, and
+Android shows "There's an internal problem with your device" at every start when the two differ. To
+build one image again for images that exist, pass their build date in `BUILD_DATETIME`
+([`docs/building.md`](../docs/building.md), "One image again"; the head of `build.sh`).
+
 The images end up in the `bb2droid-android-out` volume under `target/product/classic/`, next to
 `bb2droid-build.json`, the build record: flavour, switches, the signing certificates, the SHA-256 and
 file list of each image built, the certificate of every app and the state of the device tree.
@@ -144,7 +150,31 @@ checks; the private keys are read by the build's signing steps only. `ro.build.t
 reads `dev-keys`.
 
 Make the keys once, for a private build as for a release, and keep them off the repository and every
-Docker volume. One way on macOS, with the keys in an encrypted disk image:
+Docker volume. The short way on macOS, with the keys in an encrypted disk image (*tried with stand-ins for
+`hdiutil` in the host tests, and its key making with LibreSSL 3.3, OpenSSL 3.6 and OpenSSL 4.1; it has not
+made a real disk image yet*):
+
+```sh
+android/build/make-keys.py          # asks for a passphrase, twice, without showing it
+```
+
+It makes `~/.bb2droid-private` (mode 700) and in it the encrypted APFS image `bb2droid-keys.dmg` (64 MiB,
+AES-256, volume `bb2droid-keys`), attaches it, makes the folder `keys` with the six pairs, runs
+`flavour.py check-keys` on them, prints the platform certificate's SHA-256 and detaches the volume again;
+`--leave-attached` leaves it attached, and `--image <file>.dmg` names another place. Run again, with an image
+that is there, it attaches the image (asking for the passphrase unless it is attached already, in which case
+it stays attached), makes only the pairs that are missing and checks all of them: it never writes the image
+anew and never replaces a key. The passphrase is read from the terminal without echo, or as one line of
+standard input, and handed to `hdiutil` on its standard input; it is no argument and is never printed. The
+keys are made with the computer's `openssl` (`--openssl <program>` names another) as `make_key` of AOSP makes
+them with an empty password: RSA 2048 with the exponent 65537, a self-signed SHA-256 certificate valid 10000
+days with the subject `/CN=bb2droid/O=bb2droid` (`--subject`), the private key as PKCS#8 DER without
+encryption, which is why the volume is encrypted. The working copies of the private keys are written on the
+volume only. The image part needs macOS; `--keys-folder <folder>` makes the same pairs in a folder that
+exists on any system, and what protects that folder is then yours to arrange. The installer's window has a
+button for the same script, **Signing keys ...** ([`docs/install.md`](../docs/install.md), "From a window").
+
+The same by hand, with AOSP's own tool:
 
 ```sh
 mkdir -p ~/.bb2droid-private && chmod 700 ~/.bb2droid-private
@@ -218,12 +248,13 @@ android/hosttest/run.sh
 checks the flavour definition, `build/flavour.py` (switches, key folders made of stand-in certificate
 files, the build record, the device tree state), `mk-q20-ramdisk.py` (plain and debug output, refusals,
 same bytes for the same input), that the init scripts, `device.mk`, the overlays and `run.sh` do what
-the definition says, and that the hardware test app is in every image as an ordinary app (manifest,
-module definition, no logging or file calls in its source). It also checks the USB gadget rules of both
-device trees (`init.classic.usb.rc`, and `init.classic.dev.rc` for the serial modes): the product IDs and function list of each composition, the serial
-port first in the `acm-first` mode, no storage or modem function, only `dev` images leaving the normal
-mode, and nothing that turns adb authorisation off ([docs/hardware/usb.md](../docs/hardware/usb.md)).
-No container, source tree, network or key is needed.
+the definition says, and that the hardware test app is in every image, privileged for one permission
+only (manifest, module definition, allow-list, no logging or file calls in its source). It also checks the
+USB gadget rules of both device trees (`init.classic.usb.rc`, and `init.classic.dev.rc` for the serial
+modes): the product IDs and function list of each composition, the serial port first in the `acm-first`
+mode, no storage or modem function, only `dev` images leaving the normal mode, and nothing that turns
+adb authorisation off ([docs/hardware/usb.md](../docs/hardware/usb.md)). No container, source tree,
+network or key is needed.
 
 The rest needs the sources: `apply-patches.sh --dry-run` against a synced tree, and
 `install-device-tree.sh /lineage --check`.

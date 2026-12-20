@@ -12,7 +12,7 @@
 <resources>
 
     <!-- No navigation bar. The physical keys of the top row already do back, recents and home (the close of the end
-         key), and at density 240 the bar takes 48 dp of 480 dp of height (10 %).
+         key), and at density 193 the bar takes 48 dp of 597 dp of height (8 %).
          The Zinwa Q25, with the same screen, is also used with keys and no bar. This value goes into the vendor RRO,
          and whether that RRO is applied on the phone is not confirmed. So qemu.hw.mainkeys=1, which means the same,
          is also set in vendor.prop (DisplayPolicy.java and SystemUI StatusBar.java read that property after this

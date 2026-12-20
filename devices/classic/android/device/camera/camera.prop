@@ -7,3 +7,11 @@
 # hw_get_module("camera") looks at ro.hardware.camera first (hardware/libhardware/hardware.c). Without it the search
 # order is ro.hardware (classic) → ro.product.board → ro.board.platform (msm8960) → default.
 ro.hardware.camera=q20
+
+# The sizes of the request and the result metadata queue of an open camera, in bytes. The values are AOSP's
+# defaults (hardware/interfaces/camera/device/3.2/default/CameraDeviceSession.cpp, 1 MiB each); they are here
+# so that that code finds them and does not go on to the names from before the vendor namespace
+# (ro.camera.req.fmq.size, ro.camera.res.fmq.size), which have no SELinux context of their own and which an
+# enforcing policy does not let the camera HAL read.
+ro.vendor.camera.req.fmq.size=1048576
+ro.vendor.camera.res.fmq.size=1048576

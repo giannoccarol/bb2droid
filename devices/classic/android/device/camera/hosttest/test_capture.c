@@ -615,7 +615,7 @@ static void case_nodes_and_sizes(void)
 
     fake_reset(1, 1, &rear, &front);
     CHECK(q20_v4l2_find(&fake_sys, Q20_CARD_REAR, &n) == 0, "rear found");
-    CHECK(!strcmp(n.path, "/dev/video0") && n.n_modes == 3 && n.order == Q20_BAYER_GBRG &&
+    CHECK(!strcmp(n.path, "/dev/video0") && n.n_modes == 3 && n.order == Q20_BAYER_GRBG &&
               n.packing == Q20_RAW10_QCOM, "rear: %s %d modes order %d packing %d", n.path, n.n_modes, n.order,
           n.packing);
     CHECK(n.exposure.present && n.gain.present && n.focus.present && n.focus.max == 744 && n.focus.def == 284,

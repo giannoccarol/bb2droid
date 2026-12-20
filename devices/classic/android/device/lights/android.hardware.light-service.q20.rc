@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): the lights HAL (lights/). User system: init.classic.rc gives that user the
+# backlight and LED files it writes. "shutdown critical": the lights can still be switched while the phone
+# powers off.
+service vendor.light-q20 /vendor/bin/hw/android.hardware.light-service.q20
+    class hal
+    interface aidl android.hardware.light.ILights/default
+    user system
+    group system
+    shutdown critical

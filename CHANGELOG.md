@@ -11,6 +11,64 @@ are in UTC.
 
 ## [Unreleased]
 
+Upstream's main to 35ea5f4 (meowingwhitey/bb2droid, 18-20 December 2026) and its branch `fix/ims-probe-timer-and-tests`
+(0f64a24), with Mora 10 Launcher 0.7.11. Host tests only: not yet built into a release or run on this fork's phone.
+
+### Added
+
+- Fork, from upstream: kernel 0196-0199 (upstream's 0151-0154). 0196: the trackpad sends arrow keys on a new input
+  device, `q20-trackpad-keys`, one key per 26 counts (as the Zinwa Q25's keyboard driver does), with a mouse mode and
+  run-time files under `/sys/devices/platform/q20-trackpad/`; keys is the default. 0197: two camera handoff states
+  (a request word 0 beside a closed rail, a PLL2 BB10 left running) and freed capture buffers kept 10 s. 0198: the test
+  aids build without a built-in initramfs (for upstream's hardened configuration); the help texts of the options this
+  fork's release kernel builds stay as they were. 0199: raw PMIC register files of the LED, for debugging; no
+  configuration sets them.
+- Fork, Android 11: the trackpad's key layout and device configuration (`q20-trackpad-keys.kl`, `.idc`;
+  `BlackBerry_Classic_Trackpad.idc` now says pointer, which only mouse mode uses), "Trackpad" and "Trackpad sensitivity"
+  rows in Q20 keys, and the service `q20-trackpad-apply` that carries `persist.q20.trackpad.*` to the kernel, as in
+  upstream's 12L tree.
+- Fork, from upstream: the boot chooser repeats a launch that backed out with CPU1 not parked, up to `launch_retries`
+  (2) times in the same watchdog window; the loader logs its scheduling and can raise its threads' priority
+  (`loader_prio`, off). With this fork's verified TrustZone hours the repeat needs the shorter launch minimum. The
+  phone-side install starts BB10's installer daemon when a job has no answer after 20 s and none runs.
+- Fork, from upstream: `bb2droid gui`, upstream's Tk window over the text installer. It offers the microSD card only;
+  the fork's desktop installer (`installer/gui/`) stays the way to the internal storage.
+- Fork, from upstream: `assemble.py` refuses a system image and a vendor image of two builds (different build
+  fingerprints: Android shows "There's an internal problem with your device" at every start). The fork compares
+  `vendor-emmc.img` with `system.img` too and records its fingerprint in `release-info.txt`. `release.json` says what each
+  flavour's boot bundle opens (root shell on USB, debug ramdisk, SELinux mode), from both bundles of an eMMC release.
+- Fork, from upstream: the hardware test app has an LED screen. It is a privileged app in `system_ext` for one permission,
+  `CONTROL_DEVICE_LIGHTS`, with its allow-list in both trees; the fork reaches `LightsManager` through reflection so
+  that the app still builds against API 30. With Android 11's `lights.msm8960` the service offers no light to apps, so
+  only the screen's notification blink works there.
+- Fork, from upstream, in the 12L tree copy only: the hardened configuration (`devices/classic/boot/hardened.json`,
+  `kernel/msm8960/hardened.config`), its own AIDL lights service with a camera and microphone indicator, the
+  square-screen and hardware-key patches of Settings, the lock screen, notifications, Camera2 and LatinIME, the vold
+  password check, `android/build/make-keys.py`, and the marker key that Android takes from the card's firmware area.
+
+### Changed
+
+- Fork, from upstream: kernel 0194 and 0195 carry upstream's later changes to its 0112 and 0142 (here 0157 and 0186) as
+  patches of their own. 0194: the rear S5K3H7 reports GRBG, not GBRG (upstream's phone showed red objects blue). 0195:
+  the LED bank runs on the 32 kHz clock (0x140 = 0x40) and the value is written while the bank runs; the values at full
+  become red 0x36, green 0x26, blue 0x26, which looked close to white on upstream's phone. The LED's colours and
+  brightness therefore differ from 0.3.1-0.3.3, where the earlier driver lit it on this fork's phone.
+- Fork, from upstream: the installer asks for the phrase of a phone left open on USB by what `release.json` says the
+  bundle opens, not by the flavour's name, and writes the boot chooser's marker key into the firmware area too: the
+  last slot, after the fork's GPU driver on the card and in `firmware.img`. Android 11 does not read that slot; its
+  markers stay in `marker.img`.
+- Fork, Android 11: mobile data goes ahead by default (`ro.vendor.q20.ril.data_default=on`, upstream's 48d5155), in the
+  images with telephony. This fork's phone has no SIM.
+- Fork: Mora 10 Launcher is pinned at bc24ba7 (0.7.11, code 71100), up from 0.7.5: a first page of the most used apps,
+  the ways to reach a contact from the search, pages that stay whole after the phone was on its side, gestures of
+  one's choice with a double tap that can lock the screen, touchpad keyboards that click the icons, Active Frames in
+  three rows, and one accent colour with corners in three sizes. Its manifest gains `DEVICE_POWER` and an accessibility
+  service (`LockService`) for the lock.
+
+### Fixed
+
+- Fork, from upstream: the IMS probe compares its transaction timer signed and builds without `memmem` (0f64a24).
+
 ## [0.3.3-testkeys] - 2026-12-20
 
 Mora 10 Launcher 0.7.5 as the home. The kernel and the BB10-side tools are those of 0.3.2-testkeys; the Android images

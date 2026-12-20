@@ -220,10 +220,17 @@ def bar():
     return data.getvalue()
 
 
-def make(out, sha256_file, release='0.1.0-test', generation=1, emmc=False, flavours=('standard', 'dev'), info=False):
+HARDENED = {'usb_root_shell': False, 'ramdisk_debug': False, 'selinux': 'enforcing'}     # a hardened dev release
+OPEN = {'usb_root_shell': True, 'ramdisk_debug': True, 'selinux': 'permissive'}             # a dev release as built
+
+
+def make(out, sha256_file, release='0.1.0-test', generation=1, emmc=False, flavours=('standard', 'dev'), info=False,
+         boot=None):
     """emmc: also the files of the installation on the internal storage. flavours: the flavours the folder
     has. info: also write release-info.txt with the lines tools/release/package.py reads, as a release for
-    publication has them (dev: as a dev release)."""
+    publication has them (dev: as a dev release). boot: {flavour: what its boot bundle opens}, as
+    tools/release/assemble.py writes it into release.json; without it the folder is a release from before
+    release.json said that."""
     os.makedirs(out, exist_ok=True)
     assets = []
 
@@ -263,6 +270,8 @@ def make(out, sha256_file, release='0.1.0-test', generation=1, emmc=False, flavo
                    'platform_cert_sha256': {flavour: hashlib.sha256(('cert ' + flavour).encode()).hexdigest()
                                             for flavour in both},
                    'assets': assets}
+    if boot is not None:
+        description['boot'] = boot
     with open(os.path.join(out, 'release.json'), 'w') as target:
         json.dump(description, target, indent=1)
         target.write('\n')

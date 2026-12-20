@@ -191,7 +191,7 @@ class Properties(unittest.TestCase):
                 self.assertNotIn(key, props)
                 props[key] = value
         self.assertEqual(props, {'rild.libpath': LIBRARY, 'rild.libargs': '-d /dev/smdcntl0 -i rmnet0 -l auto',
-                                 'ro.vendor.q20.ril.data_default': 'hold', 'ro.vendor.q20.telephony': '1'})
+                                 'ro.vendor.q20.ril.data_default': 'on', 'ro.vendor.q20.telephony': '1'})
         self.assertEqual(os.path.basename(LIBRARY), 'libril-q20.so')
 
 

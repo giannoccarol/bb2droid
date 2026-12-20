@@ -698,6 +698,34 @@ on property:persist.q20.key.click=*
 on property:persist.q20.key.mute=*
     start q20-keys-apply
 
+# Trackpad: arrow keys (default) or a pointer, and its tuning (kernel patch 0196, upstream 0151, and upstream's
+# 12L tree). The user's choice is in the properties persist.q20.trackpad.<mode|threshold|flick|guard_ms> (values
+# and defaults are at the top of /vendor/bin/q20-keys.sh); q20-trackpad-apply copies them to the kernel's
+# /sys/devices/platform/q20-trackpad/ files, once at boot and whenever one changes. Android reads both of the
+# trackpad's input devices all the time, so a change of mode needs no restart. On a kernel without those files
+# it does nothing. Same seclabel and same on-screen app as the special keys above.
+service q20-trackpad-apply /vendor/bin/q20-keys.sh trackpad
+    disabled
+    oneshot
+    user root
+    group root
+    seclabel u:r:su:s0
+
+on boot
+    start q20-trackpad-apply
+
+on property:persist.q20.trackpad.mode=*
+    start q20-trackpad-apply
+
+on property:persist.q20.trackpad.threshold=*
+    start q20-trackpad-apply
+
+on property:persist.q20.trackpad.flick=*
+    start q20-trackpad-apply
+
+on property:persist.q20.trackpad.guard_ms=*
+    start q20-trackpad-apply
+
 on property:sys.boot_completed=1
     start q20-keys
 

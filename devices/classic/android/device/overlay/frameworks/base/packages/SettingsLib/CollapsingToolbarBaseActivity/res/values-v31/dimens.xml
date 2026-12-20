@@ -10,14 +10,19 @@
   A static overlay: system must be rebuilt, and it goes in whatever happens to RROs (PRODUCT_ENFORCE_RRO_TARGETS is
   framework-res only).
 
-  The original 179 dp are 39 % of the 456 dp of height at density 240 (no navigation bar). Before scrolling, the list
-  shows only in the lower 60 % of the screen.
+  The original 179 dp are 31 % of the 573 dp of height at density 193 (no navigation bar; 39 % of 456 dp at the
+  earlier density, 240, for which this overlay was made). While the header is expanded, the list shows only below it.
+  Since ../values/config.xml the pages start with the header collapsed, so these values are those of the header
+  after a drag down at the top of the list has expanded it.
+  The values are in dp and were kept when the density changed: the four rows of the Settings list seen at 193 on
+  2026-12-18 were seen with this overlay in place.
   136 dp hold, below the fixed toolbar (?attr/actionBarSize 56 dp), one line of expanded title (36 dp text,
   CollapsingToolbarTitle.Expanded) and the default bottom margin of CollapsingToolbarLayout, 32 dp. For titles of two
   or more lines, extraMultilineHeightEnabled="true" of the layout adds height. The scrim trigger keeps the original
   ratio (137/179).
-  SableOS for the Zinwa Q25 solved the same problem through the row and header sizes of SettingsLib (a frameworks/base
-  patch for Android 16, which does not fit here as is).
+  SableOS for the Zinwa Q25 changes the row and header sizes of SettingsLib for the same reason (a frameworks/base
+  patch for Android 16); nothing of it is used here. What keeps the header off the focused row here is
+  android/patches/frameworks_base-q20-settingslib-key-focus-header.patch with ../values/config.xml.
   To undo: delete this file and rebuild system.
 -->
 <resources>

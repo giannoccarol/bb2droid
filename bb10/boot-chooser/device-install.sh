@@ -154,6 +154,15 @@ if [ "$mode" = app ] || [ "$mode" = app-remove ]; then
 			JOB_RES=$(pps_val "$J" result)
 			[ -n "$JOB_RES" ] && break
 			n=$((n + 1))
+			# BB10 starts its installer daemon (sud) when a job object appears. On a phone, after a restart that followed
+			# an uninstall, it did not: two jobs got no result in 180 s each, no sud process ran, and the same job was
+			# done 12 s after /base/usr/sbin/sud.sh was started by hand. So after 20 s without a result and without the
+			# daemon, start it once the way BB10's own boot script does when its starter is missing. It ends by itself
+			# when idle.
+			if [ $n -eq 20 ] && ! pidin ar 2>/dev/null | grep -q 'sud\.py'; then
+				say "$mode installer daemon was not started by BB10: starting it"
+				(cd / && /base/usr/sbin/sud.sh > /dev/null 2>&1 &)
+			fi
 		done
 		say "$mode installer job($n s, $(perm_of "$J")): $(cat "$J" 2>/dev/null | awk '{ printf "%s | ", $0 }')"
 		rm -f "$J"

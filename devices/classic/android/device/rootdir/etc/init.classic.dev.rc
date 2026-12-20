@@ -240,9 +240,20 @@ on post-fs && property:ro.boot.q20.usb=acm && property:vendor.q20.acmguard=1 && 
 # next handoff is the only record of how far the boot got.
 # ram_console is a 256 KiB ring, so the tags are narrow: boot progress events, the information lines
 # of zygote (begin/end preload are D) and system_server, fatal errors.
+# And what decides whether an encrypted /data opens (docs/data-encryption.md, "Decryption
+# unsuccessful"): vold (tag vold: its own lines and those of libfs_mgr and libdm inside it; tag
+# Cryptfs: cryptfs.cpp), keystore2, the software KeyMint (SoftKeymaster and the two
+# android.hardware.security.keymint-* tags), and on the Java side the errors of
+# StorageManagerService (the code vold returned for the password check) and the password screen
+# (CryptKeeper). e2fsck's lines reach the kernel log without this (fs_mgr sends them there).
+# logcat starts with the lines logd has kept since boot, so vold's lines from before post-fs are
+# copied too. None of these tags prints the password, a key or the dm-crypt table (read in the
+# 12L sources: cryptfs.cpp, Keymaster.cpp, VoldNativeService.cpp, libdm, CryptKeeper.java).
+# The service has no class, so the class_reset and class_start of vold.decrypt=trigger_* (init.rc)
+# leave it running across the password prompt and the second start of the framework.
 # Dev flavour only; su domain (sepolicy/dev). Security weakening: log lines are copied into the kernel log (only
 # when switched on from the command line, and only in the dev flavour).
-service q20-logkmsg /system/bin/logcat -b main,system,crash,events -v brief -f /dev/kmsg Zygote:D SystemServer:I SystemServiceManager:I AndroidRuntime:E boot_progress_start:I boot_progress_preload_start:I boot_progress_preload_end:I boot_progress_system_run:I boot_progress_pms_start:I boot_progress_ams_ready:I boot_progress_enable_screen:I *:F
+service q20-logkmsg /system/bin/logcat -b main,system,crash,events -v brief -f /dev/kmsg Zygote:D SystemServer:I SystemServiceManager:I AndroidRuntime:E boot_progress_start:I boot_progress_preload_start:I boot_progress_preload_end:I boot_progress_system_run:I boot_progress_pms_start:I boot_progress_ams_ready:I boot_progress_enable_screen:I vold:D Cryptfs:D keystore2:I SoftKeymaster:I android.hardware.security.keymint-impl:I android.hardware.security.keymint-service:I StorageManagerService:W CryptKeeper:D *:F
     disabled
     user root
     group root log

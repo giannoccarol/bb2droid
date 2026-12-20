@@ -5,19 +5,21 @@
 
 A boot configuration is the input from which `kernel/msm8960/make-atags.py` makes the boot
 parameters (the ATAG list: memory banks, kernel command line, ramdisk location) that the
-payload hands to the Linux kernel after the handoff. There are two:
+payload hands to the Linux kernel after the handoff. There are three:
 
 | File | What it is |
 |---|---|
 | `default.json` | The configuration the tools use unless told otherwise. No shell on the USB port |
 | `development.json` | The same with `androidboot.q20.usb=acm` added: Android offers a root shell on the USB port **without any authentication**, and adb beside it, also without authentication and as root. For a phone that is only used for development. On 2026-12-09 it had `acm-first` for a few hours (file transfer next to the shell): with the debug ramdisk's `persist.sys.usb.config=adb` the whole gadget, the shell included, stayed disconnected after Android started, because mode 3 waits for adbd, so it is back to `acm` |
 | `default-emmc.json`, `development-emmc.json` | Fork: the same two for the installation on the internal storage ([docs/emmc-install.md](../../../docs/emmc-install.md)): `q20_sd=off q20_emmc=rw` in place of `q20_sd=rw q20_sd_dma=on`, so the kernel registers the eMMC behind its write fence and not the card. For a boot bundle whose ramdisk carries `android/emmc-init` and the map |
+| `hardened.json` | From upstream: upstream's `development.json`, which is written for the test kernel (this fork's `development.json` is written for the release kernel), with every word that switches hardware on, without the words that open the phone: no USB root shell, SELinux enforcing from boot, no logcat copy in the kernel log. For a `dev` image on a phone in daily use; see "The hardened configuration" below. Upstream's phone has booted with it (2026-12-18) |
 
 A development file differs from its release file in that switch, in `androidboot.q20.logkmsg=1`
 where the release file has `0`, and in `androidboot.q20.stayon=0`, which the release files leave
 out so that a `standard` image leaves the screen time-out as the user sets it (the table below has
-the word). `development.json` is also the only one of the four without `q20_idle=wfi`. The eMMC
-pair differs from the card pair only in the storage switches. Both are written for the kernel
+the word). `development.json` is also the only one of these files without `q20_idle=wfi`. The eMMC
+pair differs from the card pair only in the storage switches. `default.json`, `development.json` and
+the eMMC pair are written for the kernel
 built from `q20_android_defconfig` (`kernel/msm8960`): every switch in them is read by that
 kernel. The test configuration `q20_android_test_defconfig` reads them all too. Both are JSON and
 therefore carry no licence header; they are covered by the repository's Apache-2.0 licence.
@@ -25,6 +27,37 @@ therefore carry no licence header; they are covered by the repository's Apache-2
 > **Warning: `development.json`.** A phone booted with it gives a root shell to whoever
 > connects a USB cable, also before `/data` is mounted and while the screen is locked. Do
 > not use it on a phone that carries personal data or leaves your desk.
+
+## The hardened configuration
+
+`hardened.json` is `development.json` with four words taken out and three added. Every other word,
+and every other key of the file, is the same, so the hardware a `dev` image drives with
+`development.json` is driven with it too.
+
+| Word | Change | Effect |
+|---|---|---|
+| `androidboot.q20.usb=acm` | removed | No root shell on the USB port and no root adb beside it. The port follows Android's own USB setting, and adb asks for the computer's key to be accepted when the ramdisk is the plain one |
+| `androidboot.selinux=permissive` | removed | SELinux enforces from the first process. The processes of this project that are still declared permissive in the policy (`docs/security.md`, "SELinux") stay permissive |
+| `androidboot.q20.logkmsg=1` | removed | No copy of logcat lines in the kernel log and the RAM console. A boot that fails leaves the kernel's own lines only |
+| `ignore_loglevel` | removed | The kernel's console level decides which kernel messages reach the consoles, the RAM console among them: fewer lines for a failed boot |
+| `q20init.usb=off` | added | Read only by the `/init` built into a test-configuration kernel, which runs when no Android ramdisk came with the kernel or the ramdisk could not be unpacked: it then opens no shell on the USB port. A kernel built with `hardened.config` has no such `/init` and ignores the word; it stays for a test kernel built without the fragment |
+| `q20_modem_allow=wms,voice` | added | Text messages and calls reach the modem (`kernel/msm8960/README.md`) |
+| `q20_led=on` | added | The notification LED driver writes to the PMIC (`kernel/msm8960/README.md`, "Notification LED"). `default.json` has it too; `development.json` has no room for it under the 1024-byte limit of the command line |
+
+`q20_wdt_max=0` is unchanged: a hung Android whose kernel still runs is not reset, as with the
+other two files.
+
+It is meant for a release made of a kernel built from `q20_android_test_defconfig` with the
+fragment `kernel/msm8960/hardened.config`, a `dev` image and the plain ramdisk
+(`tools/release/assemble.py --flavour dev --ramdisk-mode plain --boot-config
+devices/classic/boot/hardened.json`). With a kernel built without the fragment it boots the same
+way, with `/dev/mem`, the input event log and the built-in test initramfs still there.
+
+To try enforcing SELinux while keeping a way in over the cable, copy the file and add the one
+word `androidboot.q20.usb=acm` to the command line. That copy differs from `development.json`
+in `ignore_loglevel`, `androidboot.selinux=permissive`, `androidboot.q20.logkmsg=1` (absent) and
+`q20init.usb=off` (present); it has the unauthenticated root shell of `development.json` and
+belongs on no phone that leaves the desk.
 
 ## Keys
 
@@ -86,7 +119,8 @@ What `default.json` does not do:
   without authorisation.
 - It has no effect when no Android ramdisk is in the bundle and the kernel is the test
   configuration (`q20_android_test_defconfig`): the `/init` built into that kernel opens a
-  shell on the USB serial port by itself unless the command line has `q20init.usb=off`.
+  shell on the USB serial port by itself unless the command line has `q20init.usb=off`. A
+  test kernel built with `kernel/msm8960/hardened.config` has no `/init` built in.
 
 The image decides part of what a switch may do. A `standard` image
 (`devices/classic/android/flavours.json`) ignores `androidboot.q20.usb` and
@@ -158,7 +192,7 @@ is acted on by init (`devices/classic/android/device/rootdir/etc/init.classic*.r
 | `q20_kbd=full` | Keyboard, power key and side keys. Accepted: `off`, `ro`, `on`, `full` | With the test kernel only (`CONFIG_Q20_INPUT_LOG`): the first key events after boot are printed to the kernel log (which lands in the preserved RAM console); may include a passcode |
 | `q20_touch=on` | Touch screen. A further word `debug` (not in these files) prints the coordinates of the first contacts; only the test kernel has that log, and `make-atags.py` refuses the word for another kernel | With the test kernel: the first touch reports in the kernel log, and with `debug` touch coordinates (possibly lock-screen input) |
 | `q20_tpad=on` | Optical trackpad. `debug` (not in these files) prints the first motion reports, test kernel only | Minor, test kernel only: relative movement in the kernel log |
-| `androidboot.q20.logkmsg=1` | A root service copies selected logcat lines (boot progress, runtime errors, fatal messages) into the kernel log. `dev` images only; a `standard` image ignores the switch | App crash traces end up in the kernel log and the RAM console; one more long-running root process |
+| `androidboot.q20.logkmsg=1` | A root service copies selected logcat lines (boot progress, runtime errors, fatal messages, and the lines of vold, keystore2, KeyMint and the password prompt of an encrypted `/data`) into the kernel log. `dev` images only; a `standard` image ignores the switch | App crash traces, and what vold and keystore2 log (device paths, error codes; no password and no key), end up in the kernel log and the RAM console; one more long-running root process |
 | `ignore_loglevel` | Standard kernel switch: every kernel message reaches the consoles | Nothing by itself; makes the lines above more complete |
 
 For a phone in daily use, start from `default.json` with the kernel of

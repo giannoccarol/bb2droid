@@ -5,6 +5,8 @@
 
     kernel/msm8960/check-android-config.py [OUT_NAME or path to out/<name>]    default q20_android_defconfig
     kernel/msm8960/check-android-config.py --test [OUT_NAME or path]           default q20_android_test_defconfig
+    kernel/msm8960/check-android-config.py --test --hardened [OUT_NAME or path]
+                                                              default q20_android_test_defconfig-hardened
 
 Reads only kernel.config (the final .config) and System.map that build.sh leaves in out/<name>/.
 It checks three things.
@@ -35,6 +37,11 @@ It checks three things.
      the call voice (q20_audio_voice=); and
      is the kernel log restricted. With --test these items are only listed, as the differences the
      test configuration has on purpose.
+  D. Only with --test --hardened, for the test configuration built with the fragment hardened.config:
+     are the doors closed that the fragment closes (/dev/mem, the input event log, the unrestricted
+     kernel log, one writable and executable mapping of low memory, data symbols in /proc/kallsyms,
+     SysRq, no SYN cookies, mappings below 32768, and the built-in initramfs with its root shell).
+     The test drivers stay.
 
 Sound (the codec probe over SLIMbus and the speaker and microphone card, q20_audio=) was a test aid
 until fork patch 0148; since it ran on a phone it is required in both configurations (item A).
@@ -297,6 +304,20 @@ FORBIDDEN_CFG = [
     ('MSM_PIL_QDSP6V4', 'loading audio DSP firmware: the DSP is the one BB10 loaded'),
     ('MSM_RESET_MODEM', '/dev/reset_modem resets the modem through SMSM or proc_comm: BB10 owns the modem (patch 0096)'),
 ]
+# ---------------------------------------------------------------- D. hardened.config
+# (name, wanted value, reason): what the fragment hardened.config changes in q20_android_test_defconfig
+HARDENED = [
+    ('INITRAMFS_SOURCE', '""', 'the built-in busybox initramfs, whose /init opens a root shell on the USB serial port'),
+    ('DEVMEM', 'n', '/dev/mem: all of physical memory for root'),
+    ('Q20_INPUT_LOG', 'n', 'input events (typed text, touch positions) in the kernel log, the RAM console and /proc/q20_input_trace'),
+    ('SECURITY_DMESG_RESTRICT', 'y', 'the kernel log only for readers with CAP_SYSLOG'),
+    ('STRICT_MEMORY_RWX', 'y', 'kernel text read-only and executable, data not executable'),
+    ('KALLSYMS_ALL', 'n', 'data symbols in /proc/kallsyms'),
+    ('MAGIC_SYSRQ', 'n', 'the SysRq key and /proc/sysrq-trigger'),
+    ('SYN_COOKIES', 'y', 'SYN cookies when a listen queue overflows'),
+    ('DEFAULT_MMAP_MIN_ADDR', '32768', 'the lowest address a process may map'),
+    ('LSM_MMAP_MIN_ADDR', '32768', 'the address below which SELinux asks for mmap_zero'),
+]
 # ---------------------------------------------------------------- C. Test aids
 # (name, value in q20_android_defconfig, value in q20_android_test_defconfig, reason)
 TEST_AIDS = [
@@ -354,6 +375,9 @@ TEST_AIDS = [
      'vendor-image path, where the Wi-Fi diagnostics ramdisk (tools/wifi-diagnostics/mk-wifi-initrd.py) puts them'),
     ('BCMDHD_NVRAM_PATH', '"/mnt/vendor/q20-firmware/nvram_net.txt"', '"/vendor/etc/wifi/nvram_net.txt"',
      'default Wi-Fi calibration (NVRAM) path; as BCMDHD_FW_PATH'),
+    ('Q20_LED_RAW', 'n', 'n', 'raw PMIC register files of the notification LED (patch 0199, upstream 0154): root writes 0x12D, 0x12E, 0x130, '
+                              '0x13C-0x146, 0x14D and bits 5:4 of 0x216 without the driver\'s filter and reads any PMIC register. For a debugging kernel built by hand; no '
+                              'configuration of the series sets it'),
 ]
 
 # Symbols that must not be in System.map (regular expressions): checks whether the code came in even
@@ -382,7 +406,13 @@ def main():
     test = '--test' in args
     if test:
         args.remove('--test')
-    arg = args[0] if args else ('q20_android_test_defconfig' if test else 'q20_android_defconfig')
+    hardened = '--hardened' in args
+    if hardened:
+        if not test:
+            raise SystemExit('--hardened is used together with --test')
+        args.remove('--hardened')
+    arg = args[0] if args else ('q20_android_test_defconfig-hardened' if hardened else
+                                'q20_android_test_defconfig' if test else 'q20_android_defconfig')
     if arg in ('-h', '--help'):
         print(__doc__)
         return 0
@@ -460,6 +490,21 @@ def main():
             print(NOTE + 'CONFIG_%s=%s  (q20_android_defconfig: %s; %s)' % (name, val, release, note))
         else:
             row(FORBID if release != 'y' else REQ, 'OK' if val == release else 'differs', 'CONFIG_%s=%s' % (name, val), note)
+
+    if hardened:
+        print('\n== D. hardened.config (--hardened: what the fragment changes in the test configuration)')
+        changed = dict((name, want) for name, want, _note in HARDENED)
+        for name, want, note in HARDENED:
+            val = cfg.get('CONFIG_' + name, 'n')
+            row(FORBID if want in ('n', '""') else REQ, 'OK' if val == want else 'differs', 'CONFIG_%s=%s' % (name, val), note)
+        # The symbols of the input event trace, as check-image.py looks for them.
+        found = sorted(s for s in syms if s in ('q20_in_trace_show', 'q20_in_trace_open'))
+        row(FORBID, 'OK' if not found else 'present', 'input event trace (/proc/q20_input_trace)',
+            'no symbol' if not found else ', '.join(found))
+        for name, _release, testval, _note in TEST_AIDS:
+            if name not in changed and cfg.get('CONFIG_' + name, 'n') != testval.strip():
+                row(REQ, 'differs', 'CONFIG_%s=%s' % (name, cfg.get('CONFIG_' + name, 'n')),
+                    'the fragment must leave this test aid as the test configuration has it (%s)' % testval)
 
     print('\n== Note: current values')
     for name in ('Q20_WDT_MAX_SECONDS', 'Q20_WDT_DEFAULT_DEADMAN', 'Q20_FORCE_UP', 'Q20_NO_WFI', 'INITRAMFS_SOURCE',

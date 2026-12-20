@@ -1,0 +1,218 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Settings: header out of the way when focus moves by key
+
+Homepage: the list is as tall as the window and is pushed down by the
+header (title and search bar), so its last rows lie below the screen
+until the header has scrolled away. A touch scroll moves the header
+through nested scrolling. A list that scrolls to follow focus (D-pad,
+trackpad, Tab) starts no nested scroll: the header stayed and the
+focused row could be out of view. While the window is not in touch
+mode, show the header when focus is in it or on the first row and hide
+it when focus is on any other row.
+
+Pages with the collapsing header: SettingsBaseActivity has its own copy
+of the SettingsLib layout code, so it installs SettingsLib's
+KeyFocusToolbarCollapser itself (collapse when focus moves by key;
+start collapsed when settingslib_config_toolbar_starts_collapsed is
+overlaid to true).
+
+Needs the frameworks/base change "SettingsLib: collapse the header when
+focus moves by key".
+---
+ .../settings/core/SettingsBaseActivity.java   |  2 +
+ .../homepage/SettingsHomepageActivity.java    |  3 +
+ .../widget/HomepageKeyFocusAppBar.java        | 139 +++++++++++++++++++
+ 3 files changed, 144 insertions(+)
+ create mode 100644 src/com/android/settings/widget/HomepageKeyFocusAppBar.java
+
+diff --git a/src/com/android/settings/core/SettingsBaseActivity.java b/src/com/android/settings/core/SettingsBaseActivity.java
+index 72770be..089115d 100644
+--- a/src/com/android/settings/core/SettingsBaseActivity.java
++++ b/src/com/android/settings/core/SettingsBaseActivity.java
+@@ -39,6 +39,7 @@ import com.android.settings.R;
+ import com.android.settings.SetupWizardUtils;
+ import com.android.settings.SubSettings;
+ import com.android.settings.core.CategoryMixin.CategoryHandler;
++import com.android.settingslib.collapsingtoolbar.KeyFocusToolbarCollapser;
+ import com.android.settingslib.core.lifecycle.HideNonSystemOverlayMixin;
+ import com.android.settingslib.transition.SettingsTransitionHelper.TransitionType;
+ 
+@@ -113,6 +114,7 @@ public class SettingsBaseActivity extends FragmentActivity implements CategoryHa
+                 mCollapsingToolbarLayout.setLineSpacingMultiplier(TOOLBAR_LINE_SPACING_MULTIPLIER);
+             }
+             disableCollapsingToolbarLayoutScrollingBehavior();
++            KeyFocusToolbarCollapser.install(mAppBarLayout);
+         } else {
+             super.setContentView(R.layout.settings_base_layout);
+         }
+diff --git a/src/com/android/settings/homepage/SettingsHomepageActivity.java b/src/com/android/settings/homepage/SettingsHomepageActivity.java
+index 81556ef..c667d7e 100644
+--- a/src/com/android/settings/homepage/SettingsHomepageActivity.java
++++ b/src/com/android/settings/homepage/SettingsHomepageActivity.java
+@@ -62,6 +62,7 @@ import com.android.settings.core.FeatureFlags;
+ import com.android.settings.homepage.contextualcards.ContextualCardsFragment;
+ import com.android.settings.overlay.FeatureFactory;
+ import com.android.settings.password.PasswordUtils;
++import com.android.settings.widget.HomepageKeyFocusAppBar;
+ import com.android.settingslib.Utils;
+ import com.android.settingslib.core.lifecycle.HideNonSystemOverlayMixin;
+ 
+@@ -172,6 +173,8 @@ public class SettingsHomepageActivity extends FragmentActivity implements
+         final View appBar = findViewById(R.id.app_bar_container);
+         appBar.setMinimumHeight(getSearchBoxHeight());
+         initHomepageContainer();
++        HomepageKeyFocusAppBar.install(findViewById(R.id.app_bar),
++                findViewById(R.id.homepage_container));
+         updateHomepageAppBar();
+         updateHomepageBackground();
+         mLoadedListeners = new ArraySet<>();
+diff --git a/src/com/android/settings/widget/HomepageKeyFocusAppBar.java b/src/com/android/settings/widget/HomepageKeyFocusAppBar.java
+new file mode 100644
+index 0000000..601808e
+--- /dev/null
++++ b/src/com/android/settings/widget/HomepageKeyFocusAppBar.java
+@@ -0,0 +1,139 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ * Copyright The bb2droid Authors
++ */
++
++package com.android.settings.widget;
++
++import android.graphics.Rect;
++import android.view.KeyEvent;
++import android.view.View;
++import android.view.ViewGroup;
++import android.view.ViewParent;
++import android.view.ViewTreeObserver;
++
++import com.google.android.material.appbar.AppBarLayout;
++
++import java.util.ArrayList;
++
++/**
++ * Moves the homepage header (title and search bar) out of the way of key navigation.
++ *
++ * <p>The list of the homepage is as tall as the window and is pushed down by the header, so its
++ * last rows lie below the screen until the header has scrolled away. A touch scroll moves the
++ * header through nested scrolling; a list that scrolls to follow focus (D-pad, trackpad, Tab)
++ * does not, so the focused row could be out of view. While the window is not in touch mode, the
++ * header is shown when focus is in the header or on the first row, and hidden when focus is on
++ * any other row.
++ *
++ * <p>The content itself is focusable and takes focus when the page opens. It is as tall as all
++ * rows together, so a search for the next focusable view below it finds none and the arrow keys
++ * scrolled the page with no row in focus. Focus that arrives on the content by key goes on to the
++ * first view in it that takes focus.
++ */
++public final class HomepageKeyFocusAppBar
++        implements ViewTreeObserver.OnGlobalFocusChangeListener, View.OnAttachStateChangeListener,
++        View.OnKeyListener {
++
++    private final AppBarLayout mAppBarLayout;
++    private final ViewGroup mContent;
++    private final Rect mRect = new Rect();
++
++    private HomepageKeyFocusAppBar(AppBarLayout appBarLayout, ViewGroup content) {
++        mAppBarLayout = appBarLayout;
++        mContent = content;
++    }
++
++    /**
++     * Installs the behavior.
++     *
++     * @param appBarLayout the header
++     * @param content the scrolled content that holds the rows
++     */
++    public static void install(AppBarLayout appBarLayout, ViewGroup content) {
++        if (appBarLayout == null || content == null) {
++            return;
++        }
++        final HomepageKeyFocusAppBar instance = new HomepageKeyFocusAppBar(appBarLayout, content);
++        appBarLayout.addOnAttachStateChangeListener(instance);
++        content.setOnKeyListener(instance);
++        if (appBarLayout.isAttachedToWindow()) {
++            instance.onViewAttachedToWindow(appBarLayout);
++        }
++    }
++
++    @Override
++    public void onViewAttachedToWindow(View v) {
++        v.getViewTreeObserver().addOnGlobalFocusChangeListener(this);
++    }
++
++    @Override
++    public void onViewDetachedFromWindow(View v) {
++        v.getViewTreeObserver().removeOnGlobalFocusChangeListener(this);
++    }
++
++    @Override
++    public void onGlobalFocusChanged(View oldFocus, View newFocus) {
++        // In touch mode focus only changes by touch, and a touch scroll moves the header itself.
++        if (newFocus == null || newFocus.isInTouchMode()) {
++            return;
++        }
++        if (isDescendant(newFocus, mAppBarLayout)) {
++            mAppBarLayout.setExpanded(true /* expanded */, true /* animate */);
++            return;
++        }
++        if (newFocus == mContent) {
++            // Not from inside the focus change that is being reported.
++            mContent.post(this::focusFirstRow);
++            return;
++        }
++        if (!isDescendant(newFocus, mContent)) {
++            return;
++        }
++        mRect.set(0, 0, newFocus.getWidth(), newFocus.getHeight());
++        mContent.offsetDescendantRectToMyCoords(newFocus, mRect);
++        // The first row is the one that starts within its own height of the top.
++        final boolean firstRow = mRect.top < mRect.height();
++        mAppBarLayout.setExpanded(firstRow /* expanded */, true /* animate */);
++    }
++
++    @Override
++    public boolean onKey(View v, int keyCode, KeyEvent event) {
++        // Reached only while the content itself has focus (the rows were not there yet when it
++        // took focus).
++        if (keyCode != KeyEvent.KEYCODE_DPAD_DOWN && keyCode != KeyEvent.KEYCODE_DPAD_UP
++                && keyCode != KeyEvent.KEYCODE_TAB) {
++            return false;
++        }
++        if (event.getAction() != KeyEvent.ACTION_DOWN) {
++            return true;
++        }
++        return focusFirstRow();
++    }
++
++    private boolean focusFirstRow() {
++        if (!mContent.isFocused() || mContent.isInTouchMode()) {
++            return false;
++        }
++        final ArrayList<View> views = new ArrayList<>();
++        mContent.addFocusables(views, View.FOCUS_DOWN);
++        for (View view : views) {
++            if (view != mContent && view.isShown() && view.requestFocus(View.FOCUS_DOWN)) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    private static boolean isDescendant(View view, View ancestor) {
++        if (view == ancestor) {
++            return true;
++        }
++        for (ViewParent parent = view.getParent(); parent != null; parent = parent.getParent()) {
++            if (parent == ancestor) {
++                return true;
++            }
++        }
++        return false;
++    }
++}
+-- 
+2.25.1
+

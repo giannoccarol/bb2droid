@@ -2,9 +2,10 @@
 <!--
   SPDX-License-Identifier: Apache-2.0
   Copyright The bb2droid Authors
-  BlackBerry Classic (Q20) static overlay of SystemUI: a notification panel that is clipped to a rectangle.
-  Target: frameworks/base/packages/SystemUI/res/values/dimens.xml (built into SystemUI.apk; see config.xml beside
-  this file for what a static overlay means).
+  BlackBerry Classic (Q20) static overlay of SystemUI: a notification panel that is clipped to a rectangle, and a
+  lock screen that fits the 720x720 screen at density 193.
+  Targets: frameworks/base/packages/SystemUI/res/values/dimens.xml and res-keyguard/values/dimens.xml (both built into
+  SystemUI.apk; see config.xml beside this file for what a static overlay means).
 -->
 <resources>
     <!-- The top corners of the notification panel are square (the default is 32dp).
@@ -20,4 +21,41 @@
          NotificationRoundnessManager divide by it).
          What it saves has not been measured: it is shader work per pixel, not a pass over the screen. -->
     <dimen name="notification_scrim_corner_radius">0dp</dimen>
+
+    <!-- Lock screen. The first two values are those of the SystemUI overlay in the LineageOS tree for the Zinwa Q25,
+         which has the same panel at the same density (LineageOS/android_device_xelex_Q25@eacfa626bf49,
+         resource-overlay/SystemUIOverlay/res/values/dimens.xml, Apache-2.0). That overlay is for a later Android; its
+         other two values name resources that 12L does not have:
+           keyguard_security_container_padding_top 0dp: in 12L the container's padding is a literal 0dp
+             (res-keyguard/layout/keyguard_host_view.xml).
+           keyguard_security_view_bottom_margin 28dp: in 12L the container's bottom padding is the navigation bar or
+             the keyboard and nothing else (KeyguardSecurityContainer.onApplyWindowInsets), 0 on this phone.
+         What takes the height in 12L is the PIN pad's own spacing; the four values after these two shrink it. -->
+
+    <!-- The padding around the lock icon of the lock screen, in pixels (the original: 48px). The icon's box is a
+         square of 2 x 36 dp at the display's density (LockIconViewController.sLockIconRadiusPx): 86 px at density
+         193. With 48 px on each side nothing is left for the icon; with 22 px the icon is 42 px, the same share of
+         the box as the original has at density 420.
+         A value in pixels does not follow androidboot.q20.density: at another density the icon changes size. -->
+    <dimen name="lock_icon_padding">22px</dimen>
+
+    <!-- The space above the PIN, pattern or password view (keyguard_host_view.xml; the original: 8dp). -->
+    <dimen name="keyguard_security_view_top_margin">0dp</dimen>
+
+    <!-- The PIN pad. The screen is 597 dp tall, 573 dp under the status bar. With the original values the pad needs
+         more: four rows of 84 dp keys and three gaps of 16 dp (384 dp), the PIN box with its gap (80 + 16 dp), the
+         margins (8 + 8 dp) and the emergency call area (up to 87 dp between margins of 18 and 12 dp) are 613 dp,
+         before the line of text that the lock screen shows above the pad. The keys are aligned to the bottom, so
+         what does not fit ends up with the PIN box drawn over the top row of keys (keyguard_pin_view.xml).
+         With the values below the same parts take 507 dp and the keys stay 84 dp squares.
+         The values are those Sable OS uses for the PIN pad of the Zinwa Q25
+         (aimindseye/zinwaq25-sableos@84fab36db8c6, product/common/overlay/SableSystemUIOverlay/res/values/dimens.xml,
+         Apache-2.0); its fifth value, a key ratio of 2.3, is for a 383 dp window and is not taken.
+         The originals: 80dp, 16dp, 18dp, 12dp. KeyguardPINView.updateMargins reads the first three; the SIM PIN and
+         PUK views use the first and the third, the pattern view the third.
+         Computed from the layout files; not seen on a phone. -->
+    <dimen name="keyguard_password_height">40dp</dimen>
+    <dimen name="num_pad_entry_row_margin_bottom">6dp</dimen>
+    <dimen name="keyguard_eca_top_margin">6dp</dimen>
+    <dimen name="keyguard_eca_bottom_margin">6dp</dimen>
 </resources>

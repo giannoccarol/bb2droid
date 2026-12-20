@@ -6,3 +6,8 @@
 # Audit log of a phone (2026-12-13, permissive): rild reads vendor.rild.libpath, which the legacy qcom
 # policy gives a type of its own without letting AOSP's rild domain read it.
 get_prop(rild, vendor_rild_libpath_prop)
+# ril.prop sets it, in /vendor/build.prop, and init reads that file with the rights of vendor_init. The legacy
+# qcom policy lets only its own start script set the type. Seen on a phone (2026-12-18, the first boot that
+# enforced): "Do not have permissions to set 'vendor.rild.libpath' ... in property file '/vendor/build.prop'";
+# rild then had no library to load and waited in "RIL_Init starting sleep loop", with no SIM and no network.
+set_prop(vendor_init, vendor_rild_libpath_prop)

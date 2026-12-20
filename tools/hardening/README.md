@@ -29,10 +29,15 @@ as root at boot. If your phone is rooted differently, read the script before usi
 
 `lock-addons` does not help if `/var` itself is writable by others; `status` shows it.
 
+`lock-addons` has been applied on one phone, and the boot chooser has started Android on that
+phone with `/var/addons` locked (2026-12-20). `undo-addons` has not been recorded on a phone.
+
 ## Not included
 
 - A restriction of the SSH server (keys only, root only from the USB network). `status` shows
-  the present settings and changes nothing. A tested sshd restriction is future work.
+  the present settings and changes nothing. A tested sshd restriction is future work. (The one
+  phone above has an SSH server that takes keys only and listens on the USB network address
+  only; this script did not set that.)
 - The script does not remove or restrict the root helpers your root method installed, does not
   change file permissions of that root method's own files, and does not touch the boot areas
   or modem calibration.

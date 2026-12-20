@@ -42,12 +42,12 @@ configuration adds what helps bring hardware up and must not be in a kernel for 
 | `CONFIG_PM_DEBUG` | off | `/sys/power/pm_test`: a suspend that stops after one step (`freezer`, `devices`, `platform`, `processors`, `core`) and resumes 5 s later; `pr_debug` messages of the kernel's power management core |
 | `CONFIG_Q20_CAMERA_PROBE` | off | what BB10 left of the cameras and the flash (`q20_camera=state`), read only, see below |
 | `CONFIG_Q20_GPU_RATE` | off | `echo rate <MHz> > /proc/q20_gpu`: the GPU's clock rate changed without a boot, see "GPU clock rate without a boot" |
-| `CONFIG_Q20_IDLE` | off | WFI in the idle loop after a check of the SPMs (`q20_idle=`), see below. Not run on a phone yet |
+| `CONFIG_Q20_IDLE` | off | WFI in the idle loop after a check of the SPMs (`q20_idle=`), see below. Upstream's phone has booted with `q20_idle=wfi` (`hardened.json`, 2026-12-18); what it changes was not measured |
 | `CONFIG_Q20_CAMERA_POWER` | off | camera power and sensor ID probe on GSBI4 (`q20_cam=`), see below. Run on a phone on 2026-12-09: rear OV8835, front A2030 |
 | `CONFIG_Q20_CAMERA_STACK` (with `CONFIG_MSM_CAMERA`, `CONFIG_OV8835`, `CONFIG_MSM_CAMERA_PHYS_ADDR`, `CONFIG_MSM_MULTIMEDIA_USE_ION`) | off | the rear camera's kernel stack (`q20_cam=stack`, `docs/hardware/camera.md` section 7b): the camera server and the OV8835 registered at boot, powered through the probe's tables (patches 0127-0130, run on a phone: the sensor registers); CSI PHY 0, CSID 0, ISPIF and VFE with clocks at the LOW corner and the VFE power domain of `board-q20-camclk.c`, a 64 MiB carve-out ION heap with id 25, the DRV201 lens, Motorola's daemon commands, the sensor clock at 24 MHz and `/proc/q20_camstack` (patches 0132-0139, not run on a phone yet) |
 | `CONFIG_Q20_CPUFREQ_MUX` | off | Krait clock switch between 1512 MHz (HFPLL), 756 MHz (HFPLL/2) and 384 MHz (PLL8) by the clock multiplexer alone (`q20_cpufreq=`), see below. Not run on a phone yet |
 | `CONFIG_Q20_SCREENOFF` | off | slower polls while the screen is blanked (`q20_screenoff=`), see below. Not run on a phone yet |
-| `CONFIG_Q20_CAMERA_CAPTURE` | off | camera capture: V4L2 nodes and a one-frame test node (`q20_cam=v4l2`), see below. From upstream; not run on this fork's phone |
+| `CONFIG_Q20_CAMERA_CAPTURE` | off | camera capture: V4L2 nodes and a one-frame test node (`q20_cam=v4l2`), see below. From upstream, where it ran: preview and stills through the camera HAL; not run on this fork's phone |
 | `CONFIG_Q20_STANDBY` | off | panel Display Off and multimedia fabric at rest while blanked (`q20_standby=`), see below. From upstream; not run on this fork's phone |
 | `CONFIG_Q20_MODEM` | off | the modem's QMUX control channels as `/dev/smdcntl0-9` and packet data over the A2 BAM-DMUX as `rmnet0` and `rmnet1` (`q20_modem=`), see below; `MSM_SMD_PKT` and `MSM_RMNET` off. From upstream, where it ran on a phone with the RIL (SIM, registration, mobile data, SMS and calls); not run on this fork's phone |
 | `CONFIG_SND_SOC_VOICE` | off | the voice of circuit-switched calls through the audio DSP (`q20_audio_voice=on`), see "Speaker playback" below. From upstream, where a call had audio; not run on this fork's phone |
@@ -193,12 +193,16 @@ line in the kernel log. Nothing is saved in power: the CPU spins. `make-atags.py
 `q20_suspend=test` for a kernel without the option. [`docs/hardware/suspend.md`](../../docs/hardware/suspend.md)
 has the analysis and the phone test.
 
-### Notification LED (both Android configurations; `q20_led=on` run on a phone on 2026-12-18)
+### Notification LED (both Android configurations; `q20_led=on` run on this fork's phone on 2026-12-18 and on upstream's)
 
 The red, green and blue LED above the screen hang off the RGB outputs of the PM8922, each fed by
 one bank of the PMIC's light pulse generator (LPG). `CONFIG_Q20_LED`
-(`arch/arm/mach-msm/board-q20-led.c`, patch 0186 from upstream in place of the
-fork's driver of patch 0094, built by both Android configurations since patch 0095) is off unless the command line says so:
+(`arch/arm/mach-msm/board-q20-led.c`, patch 0186 from upstream (its 0142) in place of the
+fork's driver of patch 0094, built by both Android configurations since patch 0095; patch 0195 is
+upstream's later change to its 0142: the 32 kHz clock, and the value written while the bank runs)
+is off unless the command line says so. The four boot configurations of `devices/classic/boot`
+and `hardened.json` have `q20_led=on`; upstream's `development.json` has not, because its command
+line has no room left under the 1024-byte limit.
 
 | `q20_led=` | What happens |
 |---|---|
@@ -211,21 +215,87 @@ Where the register use comes from:
 | Fact | Source |
 |---|---|
 | LPG bank 5 is red, 4 green, 3 blue; 0x12D gates the outputs with bit 2 red, bit 1 green, bit 0 blue | BB10's LED driver for this board, its PM8922 branch run on a computer against a made-up SSBI bus |
-| Setting a bank up: 0x143 = bank, 0x13C bits 3:0 cleared, 0x14D bits 3:2 set, 0x13D bit 6 set, 0x140 = `6A`, 0x13F = 0, the bank's bit of 0x130 and 0x144 set. A light: 0x13F = the PWM value, 0x13C bits 3:2, the gate bit | the same run |
-| The PWM value of a colour at full: red `DC`, green `50`, blue `B4` | BB10's LED configuration for this board |
-| 0x13C-0x142 are the LPG controls of the bank 0x143 selects, 0x130/0x144 the bank enables, 0x12D/0x12E `RGB_CNTL1/2` | `pm8xxx-pwm.c` and `leds-pm8xxx.c` of the base tree, which drive the same PMIC family |
+| Setting a bank up: 0x143 = bank, 0x13C bits 3:0 cleared, 0x14D bits 3:2 set, 0x13D bit 6 set, 0x140 = `6A`, 0x13F = 0, the bank's bit of 0x130 and 0x144 set. A light: 0x13C bits 3:2, 0x13F = the PWM value, the gate bit | the same run |
+| BB10's driver writes bit 2 of 0x13C (PWM on) first and 0x13F after it. It treats the PWM value as 8 bits on this PMIC, up to `FF`; 0x14D bits 3:2 seem to choose that (an inference) | read from its code |
+| BB10's PWM value of a colour at full: red `DC`, green `50`, blue `B4` | BB10's LED configuration for this board |
+| 0x13C-0x142 are the LPG controls of the bank 0x143 selects, 0x130/0x144 the bank enables, 0x12D/0x12E `RGB_CNTL1/2`; 0x140 bits 6:5 choose the clock (1 = 1 kHz, 2 = 32 kHz, 3 = 19.2 MHz), bits 4:3 the pre-divider, bits 2:0 the exponent; 0x141 bit 0 set means a PWM value of 9 bits, clear 6 bits, in those drivers | `pm8xxx-pwm.c` and `leds-pm8xxx.c` of the base tree, which drive the same PMIC family |
 | 0x12D = `00` and 0x12E = `06` under BB10 with the LED dark | read on a phone |
-| A read of 0x13C-0x140 and 0x14D shows the selected bank; 0x12E needs no write (only read here); the order of the writes inside a step; Android's 0-255 scales linearly onto 0 to the value at full | inference, not confirmed |
+| Under Linux the LED stays dark with a bank on the 19.2 MHz clock (0x140 = `6A`): in BB10's set-up above, and in the state BB10 itself had lit it in (table mode, 0x13C-0x142 = `de 06 c5 dc 6a 42 64`, gates `07`) | seen on upstream's phone, 2026-12-20, with the raw register files below, every register read back |
+| BB10's set-up with only 0x140 changed to `40` (32 kHz, pre-divider bits 0, exponent 0) lights the LED at once: bank 5 with 0x13C-0x142 = `dc 46 c5 3f 40 40 64` and 0x12D = `04` is red | the same phone and day |
+| 0x141 bit 0 is clear on every boot (`40` after BB10 had the LED dark, `42` after it had it lit). By `pm8xxx-pwm.c` that is a value of 6 bits; BB10's code treats it as 8 bits, and `FF` written to 0x13F was accepted and lit. The period of the PWM is not established. 0x12E stayed `06` and blue lit with it, so 0x12E needs no write | the same phone and day |
+| With all three banks on 0x140 = `40`, red/green/blue: the low 6 bits of BB10's values (`1C`/`10`/`34`) looked plain blue, `36`/`14`/`2C` light purple, `36`/`26`/`26` close to white; red alone at `3F` is clearly visible | the same phone and day, judged by eye |
+| The value must be written while the bank runs. On a boot where BB10 handed over with its LED off (banks as found `d8 4x cx 00 6a 40 64`, 0x14D `0c` in each bank), the driver as it was then (0x13F = the value first, 0x13C bits 3:2 after it) left the bank at `dc 46 c5 36 40 40 64` with its gate set, and the LED was dark. Clearing and setting the bank's bit of 0x130 and 0x144 did not light it. One more write of 0x13F while 0x13C held `dc` lit it at once: with `FF`, and with the very `36` that was there already, nothing else changed. The same for green and blue | the same phone and day, the lights service stopped, every register read back |
+| On another boot, where BB10 handed over with its LED blinking (banks as found `da 0x cx 00 6a 42 64`, gates `07`), the driver as it was then lit the LED: blue steady for the camera, green blinking for a notification. Why there and not on the other boot is not explained | the same phone and day |
+| 0x216 (charger block; bits 5:4 choose the supply of the LED) reads `18` under Linux, BB10's setting (`01` = VPH_PWR): no write is needed, and the driver does not touch it | the same phone and day |
+
+So after the handoff the 19.2 MHz clock does not reach the LPG. That is what was seen; the reason
+is not established, and 0x140 = `20` (1 kHz) was not tried in a valid state. The driver therefore
+sets a bank up as BB10 does except 0x140 = `40`, and its values at full are red `36`, green `26`,
+blue `26`: the ones that looked close to white, not a known fraction of the PWM period. Android's 1-255 scales linearly onto 1 to the colour's value at full, rounded up, so no
+brightness above 0 gives the value 0. What the driver writes:
+
+| Step | Writes, in this order |
+|---|---|
+| A bank's set-up, once before its first light, whatever BB10 left in it (BB10 hands a bank it had lit over running in table mode) | its gate bit of 0x12D cleared; 0x143 = bank; 0x13C bits 3:0 cleared; 0x14D bits 3:2 set; 0x13D bit 6 set; 0x140 = `40`; 0x13F = 0; the bank's bit of 0x130 and of 0x144 set |
+| A light, and every change of its value | 0x143 = bank; 0x13C bits 3:2 set and bits 1:0 clear (PWM and output on, no ramp; written when it does not hold that already); then 0x13F = the value, written every time; then the gate bit of 0x12D |
+| Dark | the gate bit cleared; 0x13F = 0; 0x13C bits 3:0 cleared |
+| A turn of the blink | the gate bits of 0x12D alone. The banks keep running with their values while the gates are closed, so no value is written again |
+
+Seen on upstream's phone with this sequence (2026-12-20, the hardened configuration, through
+Android's lights HAL): blue while the camera was in use and dark when the camera closed; red,
+green, blue and white from the LED screen of the hardware test app; and the same on a boot where
+BB10 handed over with its LED off, the case the earlier order left dark. A green blink for a
+notification with the screen off was seen once there, on an earlier build of this driver. On this
+fork's phone, with patch 0186 alone and `q20_led=on` in the boot configurations since 0.3.1, each
+colour lit and turned off, and a notification blinked the LED with the screen off (2026-12-18).
+
+Not confirmed on a phone:
+
+- That the LED goes dark at a restart (step 5 below).
+- That a running bank keeps its value while its gate is closed and opened again. The blink relies
+  on it.
+- The period of the PWM, and so which fraction of full brightness the values at full are.
+- What 0x14D is, and whether the light needs its bits 3:2 or the bank enables.
+- BB10's LED after a restart into BB10. The driver leaves 0x140 = `40` in the banks it used.
+  BB10's driver writes 0x140 = `6A` itself when it sets a bank up (the run on a computer above),
+  so BB10's LED should work again; this has not been checked on a phone.
+- 0x141 is not written. The bank that lit had `40`; a light with the `42` BB10 leaves after a lit
+  LED was not recorded.
 
 Every PMIC write goes through one function that lets through only: 0x143 = 3, 4 or 5; 0x13F up to
-the value at full of the bank selected; 0x140 = `6A`; changes of 0x13C bits 3:0, 0x13D bit 6, 0x14D
-bits 3:2, 0x12D bits 2:0 and 0x130/0x144 bits 5:3. No regulator, charger or boot area; LPG banks
-0-2 and the keyboard light's block (0x270-0x27F) are not touched. Blinking is done by the gate bits
+the value at full of the bank selected; 0x140 = `40`; changes of 0x13C bits
+3:0, 0x13D bit 6, 0x14D bits 3:2, 0x12D bits 2:0 and 0x130/0x144 bits 5:3. No regulator, charger
+or boot area; LPG banks 0-2 and the keyboard light's block (0x270-0x27F) are not touched. Blinking is done by the gate bits
 on a timer, all lit colours together. The lights go off at reboot, halt and power off; at a panic
 or a hang a lit LED stays lit. `/sys/devices/platform/q20-led/state` shows what was asked for, what
 was written and the counters without touching the bus.
 
-To try it on a phone, with a test kernel and a `dev` image (root shell), one step at a time:
+For finding out by experiment what lights the LED, patch 0199 (upstream 0154) adds `CONFIG_Q20_LED_RAW`. It is for
+debugging only and never part of a release: no configuration sets it, `check-android-config.py`
+fails a release or hardened kernel that has it, and `check-image.py` fails every kernel that has it
+(`PMIC writes of board-q20-led.c`: a second function calls `msm_ssbi_write`), which is expected for
+such a build. A kernel with it has two more files for root in
+`/sys/devices/platform/q20-led`:
+
+| File | What it does |
+|---|---|
+| `raw` (0600) | `echo "ADDR VALUE" > raw` (hex) writes one register without the filter above, with `q20_led=on` only. Refused (`EPERM`) unless the address is 0x12D, 0x12E, 0x130, 0x13C-0x146, 0x14D or 0x216. Of 0x216 only bits 5:4 change: `echo "216 VAL" > raw` writes `(old & ~0x30) \| (VAL & 0x30)`. `echo ADDR > raw` chooses the register `cat raw` returns as `0xADDR 0xVAL`: any PMIC address 0x000-0x3FF, since a read changes nothing |
+| `dump` (0400) | 0x12D, 0x12E, 0x130, 0x143, 0x144, 0x145-0x147, 0x216, 0x10C and 0x112-0x118, one per line, then a line for each of banks 3, 4 and 5 with 0x13C-0x142 and that bank's 0x14D. With `q20_led=on` it selects each bank through 0x143 and writes back the selection it found; with `q20_led=probe` it writes nothing and shows the bank that is selected |
+
+0x145 and 0x146 are `LPG_LUT_CFG0/1` of `pm8xxx-pwm.c`: the lookup table of the LPG's ramp mode, one
+table of 64 values for all eight banks. An entry is stored by writing bits 7:0 of the value to
+0x145, then bit 8 of the value (in bit 7) and the index (bits 5:0) to 0x146. 0x147 is `LPG_TEST`
+and is only read. After a raw write the driver forgets the bank selected, the gates and every
+colour's set-up, so the next light sets its bank up from the start; a blinking light keeps writing
+the gates, so switch the lights off before an experiment. To build such a kernel, put the line
+`CONFIG_Q20_LED_RAW=y` in a file under `kernel/msm8960/out/work/` and build with
+
+    CONFIG_FRAGMENT=out/work/led-raw.config OUT_NAME=q20_android_test_defconfig-ledraw \
+        kernel/msm8960/build.sh q20_android_test_defconfig
+
+Used on upstream's phone (2026-12-20, `q20_led=on`) for the findings in the table above.
+
+To try the driver on a phone, with a test kernel and a `dev` image (root shell), one step at a time:
 
 1. Boot with `q20_led=probe` added to the command line of a copy of
    `devices/classic/boot/development.json` (`BB2DROID_BUNDLE_CONFIG` names the copy when the boot
@@ -241,18 +311,30 @@ To try it on a phone, with a test kernel and a `dev` image (root shell), one ste
    on LPG banks 5, 4, 3 ...`. The LED must stay dark.
 3. `echo 255 > /sys/class/leds/red/brightness`: the log shows `q20: led: red: bank 5 as found ...`
    once, and the LED should light red. `cat /sys/devices/platform/q20-led/state` must show
-   `errors=0 refused=0`, `value=220` for red and `gates=4`. `echo 0` switches it off. Repeat with
-   `green` (`value=80`, `gates=2`) and `blue` (`value=180`, `gates=1`). A colour that lights the
-   wrong LED, or none, is the finding: note it with the `state` and `regs` output.
+   `errors=0 refused=0`, `value=54` for red and `gates=4`. `echo 0` switches it off. Repeat with
+   `green` (`value=38`, `gates=2`) and `blue` (`value=38`, `gates=1`), then all three at 255,
+   which should look close to white, and red at 255, then 128, then 1 without a 0 between
+   (`value=54`, `28`, `1`): the light must dim at each step. A colour that lights the wrong LED,
+   or none, or a value that does not show, is the finding: note it with the `state` and `regs`
+   output.
 4. Blink: `echo 255 > /sys/class/leds/green/brightness`, then in `/sys/devices/platform/q20-led`
    `echo 40 > grpfreq; echo 64 > grppwm; echo 1 > blink` gives 0.5 s lit every 2 s; `echo 0 >
    blink` makes it steady again.
 5. Restart into BB10 with a colour lit: the LED must go dark at the restart, and BB10's own LED
-   must still work afterwards.
+   must still work afterwards (the driver leaves 0x140 = `40` in the banks it used; see "Not
+   confirmed" above).
 
-Android does not reach the blink files yet: `init.classic.rc` gives the lights HAL
-`/sys/class/leds/<colour>/blink`, which neither this driver nor `lights.msm8960` uses; the HAL
-writes `/sys/class/leds/red/device/{lock,grpfreq,grppwm,blink}`, which are still root's.
+Android's side: `init.classic.rc` of both device trees gives user `system` the three `brightness`
+files and `/sys/class/leds/red/device/{lock,grpfreq,grppwm,blink}`, and the lights HAL (in
+upstream's 12L tree `devices/classic/android/device/lights`, or `lights.msm8960` with
+`Q20_LIGHTS_HAL := caf`; in the fork's Android 11 tree `lights.msm8960`) writes them in the order
+`lock` 1, the colours, `grpfreq` and `grppwm` for a blinking light, `blink`, `lock` 0. In the 12L
+tree the same can be watched from Android with the LED
+screen of the hardware test app (steady colours set at once; a notification light that blinks
+with the screen off) and with the camera or the sound recorder open (blue, magenta); `logcat -s lights.q20` shows a node the HAL could not
+write. Seen on upstream's phone (2026-12-20): the test app's red, green, blue and white, and blue with the
+camera open. Not seen: magenta with the microphone in use. Steps 1 to 5 above have not been gone
+through one by one on a phone with the driver as it is now.
 
 [docs/hardware/notification-led.md](../../docs/hardware/notification-led.md) has the earlier
 evidence and the read-only probe for BB10.
@@ -275,7 +357,7 @@ phone to BB10), and it addresses no sensor, actuator or flash chip.
 [`docs/hardware/camera.md`](../../docs/hardware/camera.md) has the camera feasibility study and the
 phone test.
 
-### WFI in the idle loop (test configuration, not run on a phone yet)
+### WFI in the idle loop (test configuration; booted on upstream's phone, effect not measured)
 
 Every configuration has `CONFIG_Q20_NO_WFI`: the idle loop spins, so both cores stay busy at the
 clock BB10 left. On this SoC a WFI also starts whatever sequence the core's power controller
@@ -365,7 +447,13 @@ no sensor or DRV201 register is written.
 
 A probe is refused unless everything is found as BB10 leaves it with the cameras closed (TLMM 22 an
 output at 0, the reset and MCLK pins inputs, CAMCLK0/1 off, PLL8 running, the closed RPM words, the
-PMIC enable bits of L12/L16 clear, no RPM answer waiting). It is also refused less than 1 s after
+PMIC enable bits of L12/L16 clear, no RPM answer waiting). For the RPM words the acknowledge word
+decides, since it is what the RPM has applied: a request word that reads 0 beside a closed
+acknowledge word counts as closed (patch 0197, upstream 0152; BB10 handed one boot over with L16_0 that way, and
+every power-up of that boot was refused). A request is written whole before the RPM is told and
+every power-down writes the closed words, so nothing depends on what the request word held. The
+first time, the log has one line `q20: cam: RPM request word 0 beside BB10's closed acknowledge
+word, taken as closed: ...` with the words of both rails. It is also refused less than 1 s after
 the last probe, during reboot or suspend, and until the next boot after an RPM request got no
 answer or another request's answer (a rail may then stay on until that boot) or after a switch-on
 was rejected. No step and no read
@@ -377,7 +465,7 @@ again (no write). The tables `q20_cam_up_rear`, `q20_cam_up_front`, `q20_cam_dow
 `q20_cam_down_front` at the top of the file are where order and delays change; `check-image.py`
 checks the pin, RPM and I2C tables (item 8c).
 
-### Camera capture (test configuration, from upstream, not run on this fork's phone)
+### Camera capture (test configuration, from upstream; run on upstream's phone, not on this fork's)
 
 `CONFIG_Q20_CAMERA_CAPTURE` (`arch/arm/mach-msm/board-q20-camera-capture.c`, patches 0156-0158)
 takes raw 10-bit Bayer frames from the rear camera (S5K3H7 or OV8835, picked by the ID read at
@@ -389,7 +477,7 @@ memory. It brings in the V4L2 core and videobuf2 and nothing else of `drivers/me
 | `on` | the probe above alone |
 | `stack` | the probe and the camera stack above; the capture driver stays off (one value of `q20_cam=` at a time) |
 | `v4l2` | the probe, and at boot two V4L2 capture nodes (cards `q20-rear`, `q20-front`) and `/proc/q20_cam_cap`, `/proc/q20_cam_frame` (root); nothing powered. Clocks from PLL8 only: CSI and CSIPHY timer 85.33 MHz, VFE 153.6 MHz (rear) / 76.8 MHz (front) |
-| `v4l2,pll2` | the same with BB10's clock rates (CSI 177.78 MHz, rear VFE 228.57 MHz; the development line's choice). PLL2 is started for a stream while a camera is held, only when found off and with the L/M/N/CONFIG found at boot (BB10's: 29/17/27), MODE alone written; stopped with the stream, on an error, at reboot and at a panic. It starts in the order the 8960 tree uses for it (`sr_pll_clk_enable()`, patch 0166): out of reset, 10 us, bypass off, 60 us; its output goes on only once its lock bit (STATUS b0 on the phone; b16 is accepted too) holds for 50 us, at most 5 ms later; otherwise it goes back off and the stream runs on PLL8. `echo var pll2legacy 1` gives the earlier order (bypass off first) for a comparison; the `PLL2 started` line names the order used, how often the lock bit came, and TEST_CTL (read only). With a GPU clock rate from PLL2 (`q20_gpu_mhz=200` and above, patch 0189) the GPU code has started PLL2 and keeps it running: a stream then checks that it runs locked with BB10's L/M/N, uses it, and neither starts nor stops it |
+| `v4l2,pll2` | the same with BB10's clock rates (CSI 177.78 MHz, rear VFE 228.57 MHz; the development line's choice). PLL2 is started for a stream while a camera is held, only when found off and with the L/M/N/CONFIG found at boot (BB10's: 29/17/27), MODE alone written; stopped with the stream, on an error, at reboot and at a panic. It starts in the order the 8960 tree uses for it (`sr_pll_clk_enable()`, patch 0166): out of reset, 10 us, bypass off, 60 us; its output goes on only once its lock bit (STATUS b0 on the phone; b16 is accepted too) holds for 50 us, at most 5 ms later; otherwise it goes back off and the stream runs on PLL8. `echo var pll2legacy 1` gives the earlier order (bypass off first) for a comparison; the `PLL2 started` line names the order used, how often the lock bit came, and TEST_CTL (read only). With a GPU clock rate from PLL2 (`q20_gpu_mhz=200` and above, patch 0189) the GPU code has started PLL2 and keeps it running: a stream then checks that it runs locked with BB10's L/M/N, uses it, and neither starts nor stops it. The same for a PLL2 that nobody in this kernel started and that runs all the same (patch 0197, upstream 0152, not run on a phone yet): BB10 hands it over running when its GPU was busy at the handoff, and before the patch every stream of such a boot fell back to PLL8 and delivered no frame at 1640x926. The line is `PLL2 found running, not started by this kernel ...: used as it is` |
 
 Power comes from the probe's tables (patch 0121, `board-q20-campower.c`) through `q20_cam_hold()`; this file writes nothing in the
 TLMM, the RPM or the PMIC. Sensor writes go through `q20_cap_i2c_write()` alone, which accepts the
@@ -422,7 +510,13 @@ phase, so normally nothing is sent.
 Buffers come from the default CMA area (`cma=`; 16 MiB unless the command line asks for more),
 cached, at most 40 MiB together. Patch 0147 (upstream's 0114, in both configurations) removes the extra unlock of
 `cma_mutex` after the allocation loop of `dma_alloc_from_contiguous()`, which let two CMA
-allocations run at once; it changes the release kernel. A stall watchdog (no frame for 1 s, or 8 bus overflows in a row),
+allocations run at once; it changes the release kernel. Freed blocks are kept for 10 s (at most 6)
+and given to the next allocation of the same size, so that a HAL that starts the same stream again
+and again takes its buffers from the CMA area once (patch 0197, upstream 0152; the kernel ran on a phone, five
+open and close cycles of the camera app without an `alloc_contig_range` failure, but such a loop
+has not occurred again): on the
+phone a loop of ten such starts a second ended with the Normal zone's free counter at 0 while its
+free lists held 563 MB. Where the count is lost in `mm/` is not known. A stall watchdog (no frame for 1 s, or 8 bus overflows in a row),
 an interrupt limit, close, suspend, reboot and the panic notifier stop the receiver and power down.
 The HAL contract is in the notes (`camera-v4l2-interface.md`); the test node:
 
@@ -836,6 +930,40 @@ The state came up once in 17 recorded kernel logs and nothing here makes it at w
 A defconfig of the base tree (for example `blue_mint_defconfig`) builds the
 unpatched base commit, which is useful for checking the toolchain.
 
+### Trackpad: arrow keys or a pointer (both Android configurations)
+
+Patch 0196 (upstream 0151) gives the trackpad (`q20_tpad=on`, `arch/arm/mach-msm/board-q20-input.c`) two modes, after the
+keyboard driver of the Zinwa Q25, which carries the same keyboard and trackpad part. No new command-line
+switch and no new configuration option.
+
+| Mode | What leaves the kernel |
+|---|---|
+| `keys` (default) | The motion is added up per axis. When the sum on one axis is more than the threshold (26 counts), one press and release of `KEY_UP`, `KEY_DOWN`, `KEY_LEFT` or `KEY_RIGHT` leaves on the input device `q20-trackpad-keys`, and both sums start again at 0 (also after 300 ms without motion). One key per report of the sensor at most. Nothing leaves on the pointer device |
+| `mouse` | `REL_X` and `REL_Y` on `BlackBerry Classic Trackpad`, as before the patch. While the special key `click` has its default action, the click leaves as `BTN_LEFT` of that device, and as `BTN_RIGHT` with Alt held, instead of key 352 of the keypad |
+
+26 is the Q25 driver's number. There a controller of the keyboard part sits between the sensor and the
+driver; what it does to the counts is not known, and neither is the resolution BB10 leaves the Classic's
+sensor at. So the threshold is a starting point, to be set on a phone.
+
+Seen on a phone on 2026-12-18: the device `q20-trackpad-keys` registers, and `mode` and `threshold` take
+the values written to them at boot and afterwards. How far a finger moves for one key has not been
+measured; the keys were exercised by injecting key events. Mouse mode, `flick` and `guard_ms` have not
+been tried with a finger.
+
+Files of `/sys/devices/platform/q20-trackpad/` (root only to write):
+
+| File | Values |
+|---|---|
+| `mode` | `keys` or `mouse`; takes effect with the next report. At boot: the word `keys` or `mouse` of `q20_tpad=` |
+| `threshold` | 4 to 255, default 26. At boot: the word `thr<n>` of `q20_tpad=` (`q20_tpad=on,thr40`) |
+| `flick` | `<n> [<ms>]`, default `0 70` (off). In keys mode, n (2 to 10) steps up or down, each at most ms (20 to 500) after the one before, send one `KEY_PAGEUP` or `KEY_PAGEDOWN` in place of the n-th step; the rest of that run is dropped and the next page key waits 350 ms. Steps to the side are never changed |
+| `guard_ms` | 0 (off) to 1000, default 150. A contact that starts in the bottom 15 % of the touch screen at most that long after the trackpad sent a key or a motion report is not reported, to its end: a thumb on the trackpad brushes the lower edge of the screen |
+| `info` | a third line with the mode, the threshold and the counters (steps, page keys, touches held back) |
+
+On the Android side the device tree has a key layout and a device configuration for `q20-trackpad-keys`,
+`cursor.mode = pointer` for the pointer device, and `/vendor/bin/q20-keys.sh trackpad`, which writes the four
+files from the properties `persist.q20.trackpad.*`.
+
 ## Build
 
 Linux 3.4 needs GCC 4.9, and a kernel tree needs a case-sensitive file
@@ -979,11 +1107,56 @@ kernel does not have, and names the option: `q20_sd=rw` needs `CONFIG_Q20_SD`,
 the `debug` word of `q20_touch=` needs `CONFIG_Q20_INPUT_LOG`. The table of
 switches and options is `SWITCH_OPTIONS` in the script; a `q20_*` switch it
 does not know gives a warning. A kernel without a built-in initramfs
-(`q20_android_defconfig`) is refused without a ramdisk, since it would find no
+(`q20_android_defconfig`, and the test configuration built with
+`hardened.config`) is refused without a ramdisk, since it would find no
 `/init`.
 `patch-crumb-addr.py` moves the breadcrumb page address inside a built
 `zImage` without a rebuild, for when the preserved-memory object is not at
 its usual address. The bundle script in `bb10/loader` runs both.
+
+### The hardened fragment
+
+`hardened.config` is a configuration fragment for `q20_android_test_defconfig`, for a phone in
+daily use that needs the hardware only the test configuration drives:
+
+    CONFIG_FRAGMENT=hardened.config OUT_NAME=q20_android_test_defconfig-hardened \
+        kernel/msm8960/build.sh q20_android_test_defconfig
+
+| Option | Value | What it closes |
+|---|---|---|
+| `CONFIG_DEVMEM` | off | `/dev/mem`. The register reads of the diagnostic tools that use busybox `devmem` (`tools/modem-probe`, `tools/audio-probe`) no longer work with this kernel |
+| `CONFIG_Q20_INPUT_LOG` | off | key, touch and trackpad events in the kernel log, the RAM console and `/proc/q20_input_trace` |
+| `CONFIG_SECURITY_DMESG_RESTRICT` | on | the kernel log for readers without `CAP_SYSLOG` |
+| `CONFIG_STRICT_MEMORY_RWX` | on | one writable and executable mapping of all low memory: kernel text becomes read-only, data not executable. The sections are padded to 1 MiB (`_stext` moves from `0xc0008200` to `0xc0100000`, the uncompressed image grows by about 3.3 MiB, the zImage by 5 kB) |
+| `CONFIG_KALLSYMS_ALL` | off | data symbols in `/proc/kallsyms` |
+| `CONFIG_MAGIC_SYSRQ` | off | the SysRq key and `/proc/sysrq-trigger` |
+| `CONFIG_SYN_COOKIES` | on | (adds SYN cookies) |
+| `CONFIG_DEFAULT_MMAP_MIN_ADDR`, `CONFIG_LSM_MMAP_MIN_ADDR` | 32768 | mappings below 32768 before init sets the sysctl |
+| `CONFIG_INITRAMFS_SOURCE` | `""` | the test initramfs inside the kernel: busybox and an `/init` that opens a root shell on the USB serial port when no Android ramdisk comes with the kernel. The zImage shrinks by about 0.8 MiB |
+
+Every `Q20_*` driver of the test configuration stays. Until patch 0198 (upstream 0153) the drivers depended on
+`CONFIG_INITRAMFS_SOURCE` being the test list (`arch/arm/mach-msm/Kconfig` of the series), which
+kept the initramfs in every kernel that has sound, camera, torch, modem and charging; they now
+also accept an empty value. Such a kernel has no `/init` of its own: the boot bundle must carry
+the Android ramdisk (`make-atags.py` refuses a bundle without one), and a ramdisk the kernel
+cannot unpack ends in a kernel panic instead of a shell. `build-info.txt` of such a build names
+no file of the test initramfs, and `check-image.py --hardened` fails when vmlinux holds more
+than the kernel's own empty list. `devices/classic/boot/hardened.json` still carries
+`q20init.usb=off`: this kernel ignores the word, and a test kernel built without the fragment
+opens no shell with it. `CONFIG_SECURITY_SELINUX_DEVELOP` stays on (whether SELinux enforces is
+the command line's choice, and `androidboot.selinux=permissive` of the other boot configurations
+needs it), and so do `CONFIG_IKCONFIG_PROC` and `CONFIG_DIAG_CHAR` (its node is root 0600).
+One phone has booted the fragment as it was before it emptied `CONFIG_INITRAMFS_SOURCE`
+(2026-12-18), and a kernel without the built-in initramfs, to the Android launcher (2026-12-19).
+
+One phone has booted a kernel built with this fragment to the Android launcher (2026-12-18),
+with Wi-Fi, the mobile network and the camera working; `/proc/config.gz` showed the fragment's
+options. The kernel built without `CONFIG_STRICT_MEMORY_RWX` was not needed and has not run. `CONFIG_STRICT_MEMORY_RWX` is the option of the list that changes how the
+kernel maps itself before it can print; the msm8960 configurations of this source tree have it
+on (`msm8960_defconfig`). Should a phone return to BB10 without a kernel line in the RAM
+console, build the fragment without that line. `check-android-config.py --test --hardened` and
+`check-image.py --android --test --hardened` check a kernel built with the fragment (they report
+a kernel without `CONFIG_STRICT_MEMORY_RWX` as one failure).
 
 ## Checks
 
@@ -993,8 +1166,8 @@ None of these needs the phone.
 |---|---|
 | `python3 make-atags.py selftest` | the built-in RAM map against `devices/classic/hardware/memory-map.csv`, encode/decode round trips, and that bad lists are refused |
 | `python3 patch-crumb-addr.py selftest` | finding and rewriting the address block on synthetic images, and every refusal |
-| `python3 check-android-config.py [--test] [out name]` | a built `kernel.config`/`System.map` has what Android 12L and the Classic's hardware require, the parts that must stay off (eMMC host, PMIC core and charger, download-mode cookie, …) are off, and the test aids are off. Written for `q20_android_defconfig` (the default); `--test` (default `q20_android_test_defconfig`) lists the test aids instead of failing on them |
-| `python3 check-image.py [--android [--test]] [out name]` | static safety check of a built kernel before it goes on a phone: forbidden symbols and addresses are unreferenced, the breadcrumb and RAM-console addresses stay inside their window, the breadcrumb machine code writes nowhere else (emulated), and every sensitive call reachable from the board code is on a reviewed list. No option for `q20_defconfig`, `--android` for `q20_android_defconfig`, `--android --test` for `q20_android_test_defconfig` |
+| `python3 check-android-config.py [--test [--hardened]] [out name]` | a built `kernel.config`/`System.map` has what Android 12L and the Classic's hardware require, the parts that must stay off (eMMC host, PMIC core and charger, download-mode cookie, …) are off, and the test aids are off. Written for `q20_android_defconfig` (the default); `--test` (default `q20_android_test_defconfig`) lists the test aids instead of failing on them |
+| `python3 check-image.py [--android [--test [--hardened]]] [out name]` | static safety check of a built kernel before it goes on a phone: forbidden symbols and addresses are unreferenced, the breadcrumb and RAM-console addresses stay inside their window, the breadcrumb machine code writes nowhere else (emulated), and every sensitive call reachable from the board code is on a reviewed list. No option for `q20_defconfig`, `--android` for `q20_android_defconfig`, `--android --test` for `q20_android_test_defconfig` |
 | `python3 tsens-cal-test.py` | the TSENS calibration arithmetic and check of patch 0089 (`board-q20-tsens-cal.c`, compiled with the host's cc), the SoC thresholds it must keep reachable, and that the QFPROM read only reads; needs a host C compiler |
 | `python3 tz-proto-test.py` | the data formats of the TrustZone watchdog pet driver agree with the payload and the loader (`bb10/payload`, `bb10/loader`); needs a host C compiler |
 | `python3 chg-policy-test.py` | the decisions of `q20_chg=limit` (`mach/q20_chg_policy.h`, taken from the series): its limits against `devices/classic/hardware/charge-limits.tsv`, the register encodings, the write gate, the bands with their hysteresis, the stops on failed reads, and 300000 made-up polls in which charging is never allowed above what BB10 left or outside 6-53 C; also that `board-q20-batt.c` routes the writes through the gate. Needs a host C compiler |
@@ -1024,4 +1197,5 @@ in the series; `series_files.py` rebuilds them from `patches/` into
 | `gpu-fw.sha256`, `check-gpu-fw.sh` | microcode hashes and the verifier |
 | `make-atags.py`, `patch-crumb-addr.py` | boot parameter list; breadcrumb address in a built image |
 | `no-gpu-firmware.config` | configuration fragment for a build check without the GPU microcode |
+| `hardened.config` | configuration fragment that closes the debugging doors of `q20_android_test_defconfig` ("The hardened fragment") |
 | `check-*.py`, `*-test.py`, `tz-proto-test.c`, `chg-policy-test.c`, `charge-rest-test.c`, `series_files.py` | the checks above |

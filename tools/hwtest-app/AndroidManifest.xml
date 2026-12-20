@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Copyright The bb2droid Authors -->
 <!--
-  Q20 Hardware Test: sensor, key, trackpad, touch, screen and radio tests for the BlackBerry Classic (Q20)
+  Q20 Hardware Test: sensor, key, trackpad, touch, screen, LED and radio tests for the BlackBerry Classic (Q20)
   on LineageOS 19.1. Plain framework Java, no libraries, no ads.
   No INTERNET permission: the app never uses the network.
   Nothing the user types or touches is written to logcat or to a file.
@@ -10,8 +10,8 @@
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.bb2droid.hwtest"
-    android:versionCode="1"
-    android:versionName="1.0">
+    android:versionCode="3"
+    android:versionName="1.2">
 
     <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="32" />
 
@@ -26,6 +26,14 @@
          The app never shows SSID, BSSID, MAC or IP addresses. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+
+    <!-- LED screen: sets the one light the system hands to apps (LightsManager), steadily, in a colour.
+         signature|privileged: granted because the image installs the app as a privileged app and its allow-list
+         (privapp-permissions-org.bb2droid.hwtest.xml of the device tree) names this permission and no other.
+         A copy installed on its own does not get it; the screen then says so.
+         The screen's notification blink (one silent notification whose channel asks for a light) needs no
+         permission at this target level. -->
+    <uses-permission android:name="android.permission.CONTROL_DEVICE_LIGHTS" />
 
     <application
         android:label="Q20 Hardware Test"

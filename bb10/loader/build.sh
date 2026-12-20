@@ -76,11 +76,14 @@ fail() { echo "FAIL $*" | tee -a "$checks" >&2; exit 1; }
 # picks a NEON memcpy on Krait); open is used for the log file and, with read, for the blob of
 # `handoff`; fsync flushes the last line of `handoff` before the point of no return. lseek64 has one
 # use: the four bytes of the TrustZone watchdog counter in /proc/<pid>/as, opened read-only (check "other-process-read").
+# pthread_getschedparam prints the scheduling the loader runs with; pthread_setschedparam (with pthread_self) is
+# `handoff --prio`, off unless asked for. devctl has one use: the status of the loader's own second thread
+# (DCMD_PROC_TIDSTATUS on /proc/self/as, read-only) after a handoff that backed out because CPU1 did not park.
 allowed="ClockCycles ThreadCtl __aeabi_uldivmod __get_errno_ptr __sigjmp_prolog _exit
- _init_libc _setjmp _syspage_ptr atexit clock_gettime close errno
+ _init_libc _setjmp _syspage_ptr atexit clock_gettime close devctl errno
  exit fsync getpid getuid geteuid lseek64 mem_offset64 memset mlockall mmap64 msync munmap nanosleep open
- pthread_create pthread_join read sched_yield sigaction sigemptyset siglongjmp snprintf strcmp strerror
- strtoull time vsnprintf write"
+ pthread_create pthread_getschedparam pthread_join pthread_self pthread_setschedparam read sched_yield sigaction
+ sigemptyset siglongjmp snprintf strcmp strerror strtoull time vsnprintf write"
 allowed=" $(echo $allowed) "
 while read -r symbol; do
     [[ $allowed == *" $symbol "* ]] || fail "check: imports: import not on the allow list: $symbol"

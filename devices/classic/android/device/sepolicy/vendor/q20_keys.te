@@ -2,18 +2,19 @@
 # Copyright The bb2droid Authors
 #
 # BlackBerry Classic (Q20): domain of the key helper rootdir/bin/q20-keys.sh (services q20-keys-apply,
-# q20-keys, q20-keys-stop) and its event reader /vendor/bin/q20-evread. Until now: root in the su domain.
+# q20-trackpad-apply, q20-keys, q20-keys-stop) and its event reader /vendor/bin/q20-evread. Until now: root in the su domain.
 #
 # What stays a security weakening until the special keys are handled by the framework: a resident root
 # process that starts activities and injects keys through system_server, which accepts that because the
 # caller's UID is root. This domain limits what that process can reach to the list below; the values it acts
 # on come from q20_keys_prop, which only the key-settings app's domain (system_app) and init may set.
 #
-# STAGING: permissive in userdebug builds until its audit log from a phone is clean; see q20_boot.te.
+# Not permissive: the services ran on a phone that enforced from boot (2026-12-18) with no line in the audit
+# log. What a key press does (the "cmd activity", "cmd package" and "cmd input" calls below) and the stop
+# service were not recorded as used in that boot; their rules are written from the script.
 
 type q20_keys, domain;
 type q20_keys_exec, exec_type, vendor_file_type, file_type;
-userdebug_or_eng(`permissive q20_keys;')
 init_daemon_domain(q20_keys)
 
 # #!/vendor/bin/sh, the vendor toybox and toolbox, the reader, and /system/bin (PATH is set by the script):
@@ -27,6 +28,9 @@ get_prop(q20_keys, q20_keys_prop)
 
 # apply: one line to /sys/devices/platform/q20-keypad/special
 allow q20_keys q20_sysfs_keypad:file rw_file_perms;
+
+# trackpad: one word or number to each of /sys/devices/platform/q20-trackpad/{mode,threshold,flick,guard_ms}
+allow q20_keys q20_sysfs_trackpad:file rw_file_perms;
 
 # daemon: find the q20-hotkeys device by the names in /sys/class/input (event*/device/name), then read its
 # events. The name files are those of every input device (q20_sysfs_input_name; inside a sensor's directory

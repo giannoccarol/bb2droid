@@ -655,6 +655,37 @@ def test_protocol(elf, D, H, tablegen, blob):
           "no T1: no table switch, no SCTLR write, no jump")
     check(D["OWS_PARKED"] not in stage_words(world, D) and D["OWS_MASKED"] in stage_words(world, D),
           "no T1: the trace stops at 'masked'")
+    check(world.get("poll_left") == 3000 and world.get("poll_ticks") == 0 and
+          world.get("t_end") == (world.get("t_start") + world.timer_step) & 0xFFFFFFFF,
+          "no T1: its state is not READY, so the poll ends at its first look; the back-out samples the end time")
+    check(world.get("beat_masked") == 0 and world.get("beat_polled") == 0 and world.get("t1_beat") == 0,
+          "no T1: no heartbeat")
+    # 1b. What a phone did once: T1 is READY and waiting, then does not get its core while T0 polls. T0 reads the
+    # same heartbeat before and after and backs out; T1 runs again, sees ABORT and returns without masking.
+    world, t0, t1, code, _ = setup(elf, D, tablegen, blob, go=True, t1_jump=True, poll_iters=3000)
+    start_t1(world, t1, D)
+    t1.step(5000)
+    beat = world.get("t1_beat")
+    check(0 < beat < 40000000, "T1's wait stores its turns left on every turn (%d)" % beat)
+    t0.begin("crit_handoff")
+    t0.step(3000000)
+    rc0 = t0.finish("T1 off its core, T0")
+    check(rc0 == D["CRIT_E_NOPARK"] and world.get("t0_cmd") == D["CMD_ABORT"] and world.get("t1_seen") == D["T1_READY"],
+          "T1 off its core: T0 backs out (not parked), ABORT written, T1 seen READY")
+    check(world.get("beat_masked") == beat and world.get("beat_polled") == beat,
+          "T1 off its core: the heartbeat T0 read after masking and at the end of its poll is the same")
+    # the poll counts the timer's ticks: one read every 256 turns, each read moves the model's timer one step
+    check(world.get("poll_left") == 0 and world.get("poll_ticks") == (2999 // 256) * world.timer_step and
+          world.get("t_end") == (world.get("t_start") + (2999 // 256 + 1) * world.timer_step) & 0xFFFFFFFF,
+          "T1 off its core: the poll ran to its cap and counted %d timer ticks; the back-out sampled the end time" %
+          world.get("poll_ticks"))
+    check("TTBR0" not in mcr_names(t0) and "SCTLR" not in mcr_names(t0) and t0.blob_insns == 0,
+          "T1 off its core: no table switch, no SCTLR write, no jump")
+    t1.step(400000)
+    rc1 = t1.finish("T1 off its core, T1")
+    check(t1.done and rc1 == D["CRIT_E_T1_ABORTED"] and world.get("t1_state") == D["T1_ABORTED"] and
+          not t1.ever_masked and 0 < world.get("t1_go_left") <= beat,
+          "T1 off its core: back on it, T1 sees ABORT and returns without masking")
     # 2. Wrong TTBR0: refused before GO; T1 (real mode) sees ABORT and returns without masking.
     world, t0, t1, code, _ = setup(elf, D, tablegen, blob, go=True, t1_jump=True, exp_ttbr0=0x12345678)
     start_t1(world, t1, D)

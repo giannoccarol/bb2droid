@@ -49,6 +49,7 @@ names (radio_files()).
 """
 import hashlib
 import os
+import re
 import shutil
 import stat
 import sys
@@ -482,10 +483,28 @@ def _data_blocks(path, block=1 << 16):
             position += block
 
 
-def sparse_hash(path):
-    """SHA-256 over the length and (position, block) of every 64 KiB block that is not all zeros."""
+def key_places(path, at=MIB):
+    """Where the card's firmware area (MiB 1 to 3; at=0 for the fork's firmware.img, the area from its first byte)
+    holds this phone's marker key and its SHA-256: [(position in the file, length), ...] of the 64 hex digits in the
+    slot and of the hash in the slot's header line. Empty when the area has no such slot."""
+    with open(path, 'rb') as card:
+        card.seek(at)
+        header = card.read(4096)
+    found = re.search(rb'(?m)^bb2droid-firmware-area 1\n(?:.*\n)*?marker-key ([1-9][0-9]*) 65 ([0-9a-f]{64})\n', header)
+    if not found:
+        return []
+    return [(at + int(found.group(1)), 64), (at + found.start(2), 64)]
+
+
+def sparse_hash(path, masked=()):
+    """SHA-256 over the length and (position, block) of every 64 KiB block that is not all zeros. The bytes of the
+    places in masked, [(position, length), ...], count as 'x'."""
     digest = hashlib.sha256(b'%d' % os.path.getsize(path))
     for position, piece in _data_blocks(path):
+        for start, length in masked:
+            low, high = max(start, position), min(start + length, position + len(piece))
+            if low < high:
+                piece = piece[:low - position] + b'x' * (high - low) + piece[high - position:]
         digest.update(b'%d:' % position)
         digest.update(piece)
     return digest.hexdigest()
@@ -540,7 +559,10 @@ def clone(source, target):
 
 # Not part of the state that is compared: the stand-in commands, what the fake records about calls, things that are
 # gone at the next restart of a real phone (trust registrations, mounts, /tmp, the navigator's control object), the
-# secret key (random), the stand-in chooser's call record and the text of the chooser's log.
+# secret key (random), the stand-in chooser's call record and the text of the chooser's log. The key is also in the
+# card's firmware area and its hash in that area's header, so those bytes of the card (key_places) and the two
+# hashes of the manifest's firmware record, which cover them, are not compared either: two installations have
+# two keys. (The tests of the area compare the slot with the phone's key file and the record with the card.)
 _IGNORED = ('.fake/calls', '.fake/trusted', '.fake/mounts', '.fake/fail', '.fake/fail-count', '.fake/noise',
             '.fake/gone',
             '.fake/staged-run.sh', '.fake/owners.new', '.fake/answers', '.fake/record-answers',
@@ -567,9 +589,10 @@ def snapshot(root, card=True):
             mode = stat.S_IMODE(os.stat(full).st_mode)
             if path.startswith('dev/emmc/'):
                 if card:
-                    state[path] = ('card', mode, sparse_hash(full))
+                    state[path] = ('card', mode, sparse_hash(full, key_places(full)))
             elif path.startswith(EMMC_FILES + '/'):
-                state[path] = ('emmc', mode, sparse_hash(full))
+                # firmware.img is the area from its first byte (fork, internal storage)
+                state[path] = ('emmc', mode, sparse_hash(full, key_places(full, 0) if name == 'firmware.img' else ()))
             elif path in _CONTENT_IGNORED:
                 state[path] = ('file', mode, 'not compared')
             else:
@@ -579,6 +602,9 @@ def snapshot(root, card=True):
                     # entries of files that are gone say nothing about the phone
                     content = b'\n'.join(sorted(line for line in content.split(b'\n')
                                                 if line and os.path.exists(root + line.split(b' ')[0].decode())))
+                if path == 'var/addons/bb2droid/manifest':
+                    content = re.sub(rb'(?m)^(firmware - state=\w+) header=[0-9a-f]{64} area=[0-9a-f]{64}$',
+                                     rb'\1 header=not-compared area=not-compared', content)
                 if path.startswith('.fake/'):
                     mode = 0
                 state[path] = ('file', mode, hashlib.sha256(content).hexdigest())

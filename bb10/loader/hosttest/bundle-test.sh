@@ -25,7 +25,7 @@ rm -rf "$work"
 mkdir -p "$work"
 
 # The options of q20_android_defconfig that the boot configurations ask for (the Classic's drivers).
-release_options="Q20_USB Q20_STAY_AWAKE Q20_TFT_WDT Q20_WIFI Q20_TZ_WDT Q20_SD Q20_FB Q20_INPUT Q20_SMP Q20_GPU
+release_options="Q20_USB Q20_STAY_AWAKE Q20_TFT_WDT Q20_WIFI Q20_TZ_WDT Q20_SD Q20_FB Q20_INPUT Q20_SMP Q20_GPU Q20_LED
 MSM_KGSL KGSL_PER_PROCESS_PAGE_TABLE Q20_CLK_MEASURE Q20_USB_WATCH Q20_BATT Q20_VIB Q20_SENSORS Q20_BT Q20_IDLE
 Q20_AUDIO_PROBE Q20_AUDIO_PLAY Q20_TORCH Q20_CHARGE"
 # q20_android_test_defconfig: the release options and the test aids that the words of development.json switch on

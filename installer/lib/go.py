@@ -18,7 +18,9 @@ a person would otherwise have to look and run the next command:
   summary    ONE screen: what is written, what is erased, what is kept, what happens after the
              installation, and how long it takes. --dry-run ends here.
   confirm    on that screen. Every phrase `install` asks for is still typed by the person, once:
-             the dev flavour's phrase, and the card's phrase (`update card <N> MiB`, `erase card
+             the phrase of a release that leaves the phone open on USB (a root shell there or the
+             debug ramdisk, as release.json says; of a release that does not say, the dev
+             flavour), and the card's phrase (`update card <N> MiB`, `erase card
              <N> MiB` or `erase android data <N> MiB`) under the same lines the card step shows.
              The card step then finds the phrase already typed and does not ask a second time. A
              phrase is taken as typed only for a question that asks for exactly that phrase; when
@@ -32,9 +34,10 @@ a person would otherwise have to look and run the next command:
              except the handoff and undoes it. Only a rehearsal that passed is followed by
   arm        armed=1, and
   start      the chooser's `go` again: the handoff. BB10 stops answering.
-  android    waits for the USB serial port of Android's root shell (dev flavour) and reports the
-             time taken. The standard flavour shows nothing on USB; there it only watches that
-             BB10 does not come back.
+  android    waits for the USB serial port of Android's root shell and reports the time taken. A
+             release without that shell (the standard flavour, and a dev release whose
+             release.json says it has none) shows nothing on USB; there it only watches that BB10
+             does not come back.
 
 Nothing about the run is kept on the computer except its log: started again after a stop, it reads
 the phone and goes on from what it finds (the installer's steps skip what is in place, a card that
@@ -434,8 +437,8 @@ class Go:
     def phrases(self):
         """The phrases to type on the summary screen: [(lines shown above it, phrase)]."""
         wanted = []
-        if self.flavour == 'dev' and self.acted:
-            wanted.append((install.DEV_LINES, install.DEV_PHRASE))
+        if self.release.open_on_usb() and self.acted:
+            wanted.append((install.access_lines(self.flavour, self.release.boot), install.DEV_PHRASE))
         if 'card' in self.acted and self.dry.card_phrase:
             wanted.append((self.dry.card_lines, self.dry.card_phrase))
         return wanted
@@ -480,8 +483,8 @@ class Go:
                      'source the build uses (github.com/AdrianDC/proprietary_vendor_sony) and checked against the',
                      'installer\'s SHA-256 values before the phone is changed; it goes into %s.' % area)
         if 'wifi-bt' in acted:
-            self.say('BB10\'s own Wi-Fi, Bluetooth and GPU files are copied on the phone into %s.' % area,
-                     'They do not pass through this computer.')
+            self.say('BB10\'s own Wi-Fi, Bluetooth and GPU files are copied on the phone into %s, and with them' % area,
+                     'the boot chooser\'s marker key. They do not pass through this computer.')
         if set(acted) - {'card', 'wifi-bt', 'gpu-drv', 'emmc', 'emmc-map'}:
             self.say(*self.app_text(
                 ('On the phone: the boot chooser, its tools, the boot bundle and the Boot Chooser app, under',
@@ -494,8 +497,9 @@ class Go:
         for note in dry.radio_notes(False) + dry.gpu_notes(False) + dry.notes:
             self.say('- ' + note)
         self.say('')
-        if self.flavour == 'dev':
-            self.say(*install.DEV_LINES)
+        access = install.access_lines(self.flavour, self.release.boot)
+        if access:
+            self.say(*access)
             self.say('')
         self.say('Then, without another question:')
         number = 1
@@ -515,7 +519,7 @@ class Go:
         self.say('%d. Android is started: BB10 STOPS (without a clean shutdown, as with every start of Android) and'
                  % number,
                  '   the phone is handed to Linux. Up to about 8 minutes until the handoff, then up to about 7 until',
-                 '   Android shows on USB.',
+                 '   Android shows %s.' % ('on USB' if self.release.usb_root_shell() else 'on the phone\'s screen'),
                  '   Back to BB10: restart Android from its power menu, or hold the power key for about 15 seconds.')
 
     def confirm(self):
@@ -707,15 +711,17 @@ class Go:
         return transport.usb_network(config.get('host_address', profile.HOST_ADDRESS))
 
     def android(self):
-        serial = self.flavour == 'dev'
+        # Only a release with the root shell on the USB port shows a serial port; a dev release can be without it.
+        serial = self.release.usb_root_shell()
         tag = 'android' if serial else 'watch'
         self.heading('Waiting for Android')
         if serial:
             self.say('Waiting for the USB serial port of Android\'s root shell (up to %d minutes) ...'
                      % (LIMIT[tag] // 60))
         else:
-            self.say('The standard flavour shows nothing on USB, so this computer cannot see Android start. It watches',
-                     'for %d minutes that BB10 does not come back. Look at the phone\'s screen.' % (LIMIT[tag] // 60))
+            self.say('This release has no root shell on the USB port, so this computer cannot see Android start. It',
+                     'watches for %d minutes that BB10 does not come back. Look at the phone\'s screen.'
+                     % (LIMIT[tag] // 60))
         away, back = False, 0
         looks = LIMIT[tag] // POLL['android']
         for look in range(looks + 1):
@@ -752,8 +758,9 @@ class Go:
                              % (LIMIT[tag] // 60))
         self.log.record('step', name='android', result='ok', seconds=int(clock() - self.started))
         self.heading('Android was started')
-        self.say('The handoff was %s ago and BB10 has not come back. The standard flavour shows nothing on USB: look'
+        self.say('The handoff was %s ago and BB10 has not come back. This release has no root shell on the USB port, so'
                  % minutes(clock() - self.gone),
-                 'at the phone\'s screen. A first start formats the user data and ends in the setup wizard.',
+                 'nothing shows here: look at the phone\'s screen. A first start formats the user data and ends in the',
+                 'setup wizard.',
                  'Back to BB10: restart Android from its power menu, or hold the power key for about 15 seconds.')
         return 0

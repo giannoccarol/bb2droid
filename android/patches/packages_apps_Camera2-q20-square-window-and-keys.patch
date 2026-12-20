@@ -1,0 +1,420 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Camera: square-window layout and hardware keys
+
+Layout. CaptureLayoutHelper takes a window that is not wider than tall
+for a portrait one and gives the preview a portrait box. On a square
+display whose sensor lies along the width, the capture module then
+centres a wide picture in that tall box: a small picture with black
+bars above it and at both sides. A square window also made
+getUncoveredPreviewRect() take the bottom bar for a side bar.
+
+For a window whose sides differ by no more than a quarter, lay out by
+the shape of the picture instead, which TextureViewHelper now reports:
+a wide picture takes the full width, the bottom bar lies along the
+bottom edge and gets the space the picture leaves (between its minimum
+and maximum height), and is overlaid on the picture when that space is
+too small. Other windows are laid out as before.
+
+Keys. On a phone with a hardware keyboard and a trackpad that reports
+its motion as D-pad keys, D-pad left and right opened the mode list and
+the filmstrip, and in the filmstrip key focus landed on the Delete
+button, so the next press removed a picture.
+
+Take the keys in CameraActivity.dispatchKeyEvent(), before the views:
+in the viewfinder Space, Enter and the D-pad centre press the shutter
+button, D-pad up and down zoom in twelve steps (the zoom indicator is
+shown for a second), G opens the filmstrip where the swipe may, and
+D-pad left and right do nothing. In the filmstrip D-pad left and right
+still move between the pictures but no longer move the focus, and the
+Share, Edit, View and Delete buttons do not take key focus. The Menu
+key opens the mode list as before.
+---
+ src/com/android/camera/CameraActivity.java    | 76 +++++++++++++++++--
+ .../android/camera/CaptureLayoutHelper.java   | 71 ++++++++++++++++-
+ src/com/android/camera/TextureViewHelper.java |  6 ++
+ src/com/android/camera/app/CameraAppUI.java   | 44 +++++++++++
+ .../camera/app/FilmstripBottomPanel.java      |  7 ++
+ src/com/android/camera/ui/PreviewOverlay.java | 50 ++++++++++++
+ 6 files changed, 247 insertions(+), 7 deletions(-)
+
+diff --git a/src/com/android/camera/CameraActivity.java b/src/com/android/camera/CameraActivity.java
+index 3c676cb..2e17adc 100644
+--- a/src/com/android/camera/CameraActivity.java
++++ b/src/com/android/camera/CameraActivity.java
+@@ -2281,6 +2281,76 @@ public class CameraActivity extends QuickActivity
+         win.setAttributes(params);
+     }
+ 
++    /**
++     * Keys of a hardware keyboard and of a trackpad that reports its motion
++     * as D-pad keys. They are taken here, before the views see them, so that
++     * key focus never decides what a press does.
++     * <p>
++     * In the viewfinder: Space, Enter and the D-pad centre press the shutter
++     * button, D-pad up and down zoom, G opens the filmstrip, and D-pad left
++     * and right do nothing (they used to open the mode list and the
++     * filmstrip). In the filmstrip: D-pad left and right move between the
++     * pictures, as before, and no longer move the focus.
++     */
++    @Override
++    public boolean dispatchKeyEvent(KeyEvent event) {
++        if (handleHardwareKey(event)) {
++            return true;
++        }
++        return super.dispatchKeyEvent(event);
++    }
++
++    private boolean handleHardwareKey(KeyEvent event) {
++        if (mPaused || mCameraAppUI == null || mCurrentModule == null) {
++            return false;
++        }
++        final int keyCode = event.getKeyCode();
++        final boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
++        if (mFilmstripVisible) {
++            // onKeyUp() moves between the pictures. Taking the key down as
++            // well keeps the focus from moving onto a button.
++            return down && (keyCode == KeyEvent.KEYCODE_DPAD_LEFT
++                    || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT);
++        }
++        if (mCameraAppUI.isModeListVisible()) {
++            return false;
++        }
++        switch (keyCode) {
++            case KeyEvent.KEYCODE_SPACE:
++            case KeyEvent.KEYCODE_ENTER:
++            case KeyEvent.KEYCODE_NUMPAD_ENTER:
++            case KeyEvent.KEYCODE_DPAD_CENTER:
++                if (!mCameraAppUI.isShutterButtonReady()) {
++                    // For instance a countdown or the review of a capture
++                    // intent: the module or the focused view decides.
++                    return false;
++                }
++                if (down && event.getRepeatCount() == 0) {
++                    mCameraAppUI.clickShutterButton();
++                }
++                return true;
++            case KeyEvent.KEYCODE_DPAD_UP:
++            case KeyEvent.KEYCODE_DPAD_DOWN:
++                if (down) {
++                    mCameraAppUI.stepZoom(keyCode == KeyEvent.KEYCODE_DPAD_UP ? 1 : -1);
++                }
++                return true;
++            case KeyEvent.KEYCODE_DPAD_LEFT:
++            case KeyEvent.KEYCODE_DPAD_RIGHT:
++                return true;
++            case KeyEvent.KEYCODE_G:
++                if (!event.hasNoModifiers() || !mCameraAppUI.isFilmstripAllowed()) {
++                    return false;
++                }
++                if (down && event.getRepeatCount() == 0) {
++                    mCameraAppUI.showFilmstrip();
++                }
++                return true;
++            default:
++                return false;
++        }
++    }
++
+     @Override
+     public boolean onKeyDown(int keyCode, KeyEvent event) {
+         if (!mFilmstripVisible) {
+@@ -2306,14 +2376,10 @@ public class CameraActivity extends QuickActivity
+             // consume the key event.
+             if (mCurrentModule.onKeyUp(keyCode, event)) {
+                 return true;
+-            } else if (keyCode == KeyEvent.KEYCODE_MENU
+-                    || keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
++            } else if (keyCode == KeyEvent.KEYCODE_MENU) {
+                 // Let the mode list view consume the event.
+                 mCameraAppUI.openModeList();
+                 return true;
+-            } else if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+-                mCameraAppUI.showFilmstrip();
+-                return true;
+             }
+         } else {
+             if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+diff --git a/src/com/android/camera/CaptureLayoutHelper.java b/src/com/android/camera/CaptureLayoutHelper.java
+index 5edf817..c94667c 100644
+--- a/src/com/android/camera/CaptureLayoutHelper.java
++++ b/src/com/android/camera/CaptureLayoutHelper.java
+@@ -52,6 +52,11 @@ public class CaptureLayoutHelper implements CameraAppUI.NonDecorWindowSizeChange
+     private PositionConfiguration mPositionConfiguration = null;
+     private int mRotation = 0;
+     private boolean mShowBottomBar = true;
++    /**
++     * Whether the preview picture is wider than tall on screen. Only used for
++     * near-square windows, whose own shape does not tell.
++     */
++    private boolean mPreviewWide = false;
+ 
+     /**
+      * PositionConfiguration contains the layout info for bottom bar and preview
+@@ -88,6 +93,35 @@ public class CaptureLayoutHelper implements CameraAppUI.NonDecorWindowSizeChange
+         updatePositionConfiguration();
+     }
+ 
++    /**
++     * Tells the helper whether the preview picture is wider than tall on
++     * screen. On a near-square window the shape of the window says nothing
++     * about the shape of the picture, so the layout follows this instead.
++     */
++    public void setPreviewWide(boolean previewWide) {
++        if (mPreviewWide == previewWide) {
++            return;
++        }
++        mPreviewWide = previewWide;
++        updatePositionConfiguration();
++    }
++
++    /**
++     * A window whose sides differ by no more than a quarter, such as a square
++     * display. The bottom bar then always lies along the bottom edge.
++     */
++    private static boolean isNearSquare(int width, int height) {
++        return width > 0 && height > 0 && width * 5 >= height * 4 && height * 5 >= width * 4;
++    }
++
++    /**
++     * Whether the bottom bar lies along the bottom (or, rotated by 180 degrees,
++     * the top) edge of the window rather than along its side.
++     */
++    private boolean isBottomBarHorizontal() {
++        return mWindowHeight > mWindowWidth || isNearSquare(mWindowWidth, mWindowHeight);
++    }
++
+     /**
+      * Sets whether bottom bar will show or not. This will affect the calculation
+      * of uncovered preview area, which is used to lay out mode list, mode options,
+@@ -175,8 +209,8 @@ public class CaptureLayoutHelper implements CameraAppUI.NonDecorWindowSizeChange
+             return mPositionConfiguration.mPreviewRect;
+         }
+ 
+-        if (mWindowHeight > mWindowWidth) {
+-            // Portrait.
++        if (isBottomBarHorizontal()) {
++            // Portrait, or a near-square window.
+             if (mRotation >= 180) {
+                 // Reverse portrait, bottom bar align top.
+                 return new RectF(mPositionConfiguration.mPreviewRect.left,
+@@ -256,6 +290,39 @@ public class CaptureLayoutHelper implements CameraAppUI.NonDecorWindowSizeChange
+             } else {
+                 config.mBottomBarRect.set(0, height - mBottomBarOptimalHeight, width, height);
+             }
++        } else if (isNearSquare(width, height)) {
++            if (previewAspectRatio < 1) {
++                previewAspectRatio = 1 / previewAspectRatio;
++            }
++            // Near-square window: the picture takes the full width when it is
++            // wide (or the full height when it is tall), and the bottom bar
++            // lies along the bottom edge. The bar gets the space the picture
++            // leaves below it; when that is too little, the bar is overlaid
++            // on the picture.
++            float previewWidth;
++            float previewHeight;
++            if (mPreviewWide) {
++                previewWidth = Math.min(width, height * previewAspectRatio);
++                previewHeight = previewWidth / previewAspectRatio;
++            } else {
++                previewHeight = Math.min(height, width * previewAspectRatio);
++                previewWidth = previewHeight / previewAspectRatio;
++            }
++            float left = (width - previewWidth) / 2;
++            float remainingHeight = height - previewHeight;
++            if (remainingHeight >= mBottomBarMinHeight) {
++                float barSize = Math.min(remainingHeight, mBottomBarMaxHeight);
++                float top = (height - barSize - previewHeight) / 2;
++                config.mBottomBarOverlay = false;
++                config.mPreviewRect.set(left, top, left + previewWidth, top + previewHeight);
++                config.mBottomBarRect.set(0, height - barSize, width, height);
++            } else {
++                float top = remainingHeight / 2;
++                config.mBottomBarOverlay = true;
++                config.mPreviewRect.set(left, top, left + previewWidth, top + previewHeight);
++                config.mBottomBarRect.set(left, height - mBottomBarOptimalHeight,
++                        left + previewWidth, height);
++            }
+         } else {
+             if (previewAspectRatio < 1) {
+                 previewAspectRatio = 1 / previewAspectRatio;
+diff --git a/src/com/android/camera/TextureViewHelper.java b/src/com/android/camera/TextureViewHelper.java
+index 42c41e1..ff38e45 100644
+--- a/src/com/android/camera/TextureViewHelper.java
++++ b/src/com/android/camera/TextureViewHelper.java
+@@ -209,6 +209,8 @@ public class TextureViewHelper implements TextureView.SurfaceTextureListener,
+             return;
+         }
+         float aspectRatio = previewWidth / previewHeight;
++        // The transformed bounds have the shape of the picture on screen.
++        mCaptureLayoutHelper.setPreviewWide(aspectRatio >= 1);
+         aspectRatio = aspectRatio < 1 ? 1 / aspectRatio : aspectRatio;
+         if (aspectRatio != mAspectRatio) {
+             setAspectRatio(aspectRatio);
+@@ -363,6 +365,10 @@ public class TextureViewHelper implements TextureView.SurfaceTextureListener,
+         } else if (cameraId >= 0) {
+             // Otherwise, do the default, legacy action.
+             CameraDeviceInfo.Characteristics info = mCameraProvider.getCharacteristics(cameraId);
++            // The picture is wide on screen when the sensor's long side lies
++            // along the display's current width.
++            mCaptureLayoutHelper.setPreviewWide(
++                    (info.getSensorOrientation() + mOrientation) % 180 == 0);
+             matrix = info.getPreviewTransform(mOrientation, new RectF(0, 0, mWidth, mHeight),
+                     mCaptureLayoutHelper.getPreviewRect());
+         } else {
+diff --git a/src/com/android/camera/app/CameraAppUI.java b/src/com/android/camera/app/CameraAppUI.java
+index 94bb69f..9be2895 100644
+--- a/src/com/android/camera/app/CameraAppUI.java
++++ b/src/com/android/camera/app/CameraAppUI.java
+@@ -1030,6 +1030,50 @@ public class CameraAppUI implements ModeListView.ModeSwitchListener,
+         mModeListView.onMenuPressed();
+     }
+ 
++    /**
++     * Whether the mode list is on screen, fully or partly.
++     */
++    public boolean isModeListVisible() {
++        return mModeListView != null && mModeListView.getVisibility() == View.VISIBLE;
++    }
++
++    /**
++     * Whether a key may press the shutter button now: the button is on screen
++     * and enabled, and user interactions are not disabled.
++     */
++    public boolean isShutterButtonReady() {
++        return !mDisableAllUserInteractions && mShutterButton != null
++                && mShutterButton.isShown() && mShutterButton.isEnabled();
++    }
++
++    /**
++     * Presses the shutter button for a key, with the effect of a tap on it.
++     */
++    public void clickShutterButton() {
++        if (isShutterButtonReady()) {
++            mShutterButton.performClick();
++        }
++    }
++
++    /**
++     * Whether a key may open the filmstrip now: under the conditions that
++     * allow the swipe to it.
++     */
++    public boolean isFilmstripAllowed() {
++        return !mDisableAllUserInteractions && !mIsCaptureIntent && mSwipeEnabled;
++    }
++
++    /**
++     * Zooms by one step for a key press.
++     *
++     * @param direction positive to zoom in, negative to zoom out
++     * @return whether the current module can zoom
++     */
++    public boolean stepZoom(int direction) {
++        return !mDisableAllUserInteractions && mPreviewOverlay != null
++                && mPreviewOverlay.stepZoom(direction);
++    }
++
+     public void showAccessibilityZoomUI(float maxZoom) {
+         mAccessibilityUtil.showZoomUI(maxZoom);
+     }
+diff --git a/src/com/android/camera/app/FilmstripBottomPanel.java b/src/com/android/camera/app/FilmstripBottomPanel.java
+index 018476c..9735ced 100644
+--- a/src/com/android/camera/app/FilmstripBottomPanel.java
++++ b/src/com/android/camera/app/FilmstripBottomPanel.java
+@@ -64,6 +64,13 @@ class FilmstripBottomPanel implements CameraAppUI.BottomPanel {
+         setupDeleteButton();
+         setupShareButton();
+         setupProgressUi();
++        // These buttons act at once (Delete removes the picture), so key
++        // focus must not land on them: a trackpad or D-pad press would then
++        // trigger them. They are for touch.
++        mEditButton.setFocusable(false);
++        mViewButton.setFocusable(false);
++        mDeleteButton.setFocusable(false);
++        mShareButton.setFocusable(false);
+     }
+ 
+     @Override
+diff --git a/src/com/android/camera/ui/PreviewOverlay.java b/src/com/android/camera/ui/PreviewOverlay.java
+index 80286a3..3c4df97 100644
+--- a/src/com/android/camera/ui/PreviewOverlay.java
++++ b/src/com/android/camera/ui/PreviewOverlay.java
+@@ -58,6 +58,16 @@ public class PreviewOverlay extends View
+ 
+     /** Minimum time between calls to zoom listener. */
+     private static final long ZOOM_MINIMUM_WAIT_MILLIS = 33;
++    /** Number of key presses from no zoom to the maximum zoom. */
++    private static final int KEY_ZOOM_STEPS = 12;
++    /** How long the zoom UI stays after the last zoom key press. */
++    private static final long KEY_ZOOM_UI_MILLIS = 1000;
++    private final Runnable mHideKeyZoomUI = new Runnable() {
++        @Override
++        public void run() {
++            mZoomProcessor.hideZoomUI();
++        }
++    };
+ 
+     /** Next time zoom change should be sent to listener. */
+     private long mDelayZoomCallUntilMillis = 0;
+@@ -126,6 +136,16 @@ public class PreviewOverlay extends View
+         mZoomProcessor.setupZoom(zoomMaxRatio, zoom);
+     }
+ 
++    /**
++     * Zooms by one step for a key press and shows the zoom UI for a moment.
++     *
++     * @param direction positive to zoom in, negative to zoom out
++     * @return whether a zoom listener is set and the camera can zoom
++     */
++    public boolean stepZoom(int direction) {
++        return mZoomProcessor.step(direction);
++    }
++
+     /**
+      * uZooms camera in when in accessibility mode.
+      *
+@@ -234,6 +254,8 @@ public class PreviewOverlay extends View
+      * During module switch, connections to the previous module should be cleared.
+      */
+     public void reset() {
++        removeCallbacks(mHideKeyZoomUI);
++        mZoomProcessor.hideZoomUI();
+         mZoomListener = null;
+         mGestureDetector = null;
+         mTouchListener = null;
+@@ -411,6 +433,34 @@ public class PreviewOverlay extends View
+             invalidate();
+         }
+ 
++        /**
++         * One zoom step from a key. Steps that arrive faster than the
++         * listener may be called are dropped.
++         */
++        public boolean step(int direction) {
++            if (mZoomListener == null || mMaxRatio <= mMinRatio) {
++                return false;
++            }
++            long now = SystemClock.uptimeMillis();
++            if (now > mDelayZoomCallUntilMillis) {
++                float ratio = mCurrentRatio
++                        + Math.signum(direction) * (mMaxRatio - mMinRatio) / KEY_ZOOM_STEPS;
++                ratio = Math.max(mMinRatio, Math.min(mMaxRatio, ratio));
++                if (ratio != mCurrentRatio) {
++                    mCurrentRatio = ratio;
++                    mZoomListener.onZoomValueChanged(mCurrentRatio);
++                    mDelayZoomCallUntilMillis = now + ZOOM_MINIMUM_WAIT_MILLIS;
++                }
++            }
++            // No fingers: draw the zoom UI upright.
++            mFingerAngle = Math.PI / 2;
++            mVisible = true;
++            invalidate();
++            removeCallbacks(mHideKeyZoomUI);
++            postDelayed(mHideKeyZoomUI, KEY_ZOOM_UI_MILLIS);
++            return true;
++        }
++
+         public boolean isVisible() {
+             return mVisible;
+         }

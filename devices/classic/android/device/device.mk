@@ -22,9 +22,14 @@ PRODUCT_SHIPPING_API_LEVEL := 19
 # compatibility check [flo][klte][jf][htc][blue].
 PRODUCT_ENFORCE_VINTF_MANIFEST_OVERRIDE := true
 
+# Density 193 (BoardConfig.mk, vendor.prop). For a density between two buckets Android takes the
+# resources of the next bucket up, hdpi (240), so that is the one the build keeps in the apps it
+# compiles; the LineageOS tree for the Zinwa Q25 (same panel, same density) sets the same. Launcher
+# icons are mipmaps, which keep every density. For prebuilt apps that come in one file per density:
+# hdpi first, then xhdpi.
 PRODUCT_AAPT_CONFIG := normal
-PRODUCT_AAPT_PREF_CONFIG := xhdpi
-PRODUCT_AAPT_PREBUILT_DPI := xhdpi hdpi
+PRODUCT_AAPT_PREF_CONFIG := hdpi
+PRODUCT_AAPT_PREBUILT_DPI := hdpi xhdpi
 
 # The microSD card is the internal storage. There is no separate removable card.
 PRODUCT_CHARACTERISTICS := nosdcard
@@ -235,6 +240,8 @@ PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/keylayout/pmic8xxx_pwrkey.sleep.kl:$(TARGET_COPY_OUT_VENDOR)/etc/q20/pmic8xxx_pwrkey.sleep.kl \
     $(LOCAL_PATH)/idc/PM8922_keypad.idc:$(TARGET_COPY_OUT_VENDOR)/usr/idc/PM8922_keypad.idc \
     $(LOCAL_PATH)/idc/BlackBerry_Classic_Trackpad.idc:$(TARGET_COPY_OUT_VENDOR)/usr/idc/BlackBerry_Classic_Trackpad.idc \
+    $(LOCAL_PATH)/idc/q20-trackpad-keys.idc:$(TARGET_COPY_OUT_VENDOR)/usr/idc/q20-trackpad-keys.idc \
+    $(LOCAL_PATH)/keylayout/q20-trackpad-keys.kl:$(TARGET_COPY_OUT_VENDOR)/usr/keylayout/q20-trackpad-keys.kl \
     $(LOCAL_PATH)/idc/q20-touchscreen.idc:$(TARGET_COPY_OUT_VENDOR)/usr/idc/q20-touchscreen.idc
 
 # Action assignment for the six special keys. Keys whose action is "hot" are reported by the kernel
@@ -248,16 +255,25 @@ PRODUCT_PACKAGES += \
     q20-evread \
     Q20Keys
 # Q20Keys (keysapp/): the key-settings entry in the launcher. Signed with the platform key and
-# running as android.uid.system so that it can write persist.q20.key.*.
+# running as android.uid.system so that it can write persist.q20.key.*. Its process stays running
+# (android:persistent): it also lights the LED while the camera or the microphone is in use,
+# through the light of that purpose of the lights HAL ("Lights" below).
 
 # Q20 Hardware Test (org.bb2droid.hwtest): test app for sensors, keyboard, trackpad, touch, display,
-# battery, audio and radios, in every image of both flavours as /vendor/app/Q20HwTest. Its source is
-# tools/hwtest-app in the repository; install-device-tree.sh copies it to hwtest-app/ of this
-# tree and the build compiles it there. Signed with the build's default key
-# (PRODUCT_DEFAULT_DEV_CERTIFICATE above), like every app that names no certificate. An ordinary
-# app: no shared user id, not privileged; it asks for its one runtime permission (microphone) itself.
+# battery, audio, radios and the LED, in every image of both flavours as
+# /system/system_ext/priv-app/Q20HwTest. Its source is tools/hwtest-app in the repository;
+# install-device-tree.sh copies it to hwtest-app/ of this tree and the build compiles it there. Signed
+# with the build's default key (PRODUCT_DEFAULT_DEV_CERTIFICATE above), like every app that names no
+# certificate; no shared user id. A privileged app for one permission, CONTROL_DEVICE_LIGHTS
+# (signature|privileged), with which its LED screen sets the LED through LightsManager. The allow-list
+# below names that permission alone. LineageOS enforces the list (ro.control_privapp_permissions=enforce):
+# without the file the system server does not start, and the list must be in the app's own partition
+# (system_ext). A privileged app of the vendor image could not get this permission (it is not
+# vendorPrivileged), which is why the app is not in /vendor/app like the others.
 PRODUCT_PACKAGES += \
     Q20HwTest
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/configs/privapp-permissions-org.bb2droid.hwtest.xml:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/permissions/privapp-permissions-org.bb2droid.hwtest.xml
 
 # Q20 Camera Test (org.bb2droid.camtest): camera test app (preview of each camera with a rotation
 # override, stills, the reported orientation) as /vendor/app/Q20CamTest. Its source is
@@ -717,24 +733,35 @@ endif
 # HALs that depend on kernel drivers
 # ---------------------------------------------------------------------------
 # Lights (LM3585 backlight + PM8922 RGB). Shipped by default: with q20_bl=on on its command line
-#   the kernel provides /sys/class/leds/lcd-backlight/brightness (0–255). Without that node the HAL
-#   does not die; only its writes fail.
-#   [flo]: android.hardware.light@2.0-impl android.hardware.light@2.0-service lights.msm8960
-#   lights.msm8960 (hardware/qcom-caf/msm8960/display/liblight) writes
-#   /sys/class/leds/lcd-backlight, red, green and blue. With the kernel LEDs named that way no new
-#   HAL is needed. red, green and blue (the notification LED, with the blink attributes the HAL
-#   writes through /sys/class/leds/red/device/) exist only with q20_led=on on the kernel command
-#   line (board-q20-led.c; its registers are not yet confirmed on a phone). The HAL has no battery
-#   light (overlay-lineage: config_deviceLightCapabilities).
+#   the kernel provides /sys/class/leds/lcd-backlight/brightness (0–255), and with q20_led=on the
+#   LED above the screen as /sys/class/leds/{red,green,blue} with the group files lock, blink,
+#   grpfreq and grppwm on their parent device. Without a node the HAL does not die; only its
+#   writes fail.
 #   Composer 2.1 has no brightness control, so 12L sets the backlight through the lights HAL.
 #   Without the HAL the brightness is fixed.
+#   Q20_LIGHTS_HAL := q20 (default) lights/: android.hardware.light-service.q20, the AIDL service
+#       ILights/default. The backlight, and the LED shared by four lights in this order: camera or
+#       microphone in use (LightType MICROPHONE, the one light the framework hands to an app; the
+#       key-settings app asks for it), notifications, attention, battery. The executable's label
+#       is in sepolicy/vendor/file_contexts.
+#   Q20_LIGHTS_HAL := caf  [flo]: android.hardware.light@2.0-impl + -service + lights.msm8960
+#       (hardware/qcom-caf/msm8960/display/liblight), HIDL 2.0. The same kernel files; backlight,
+#       notifications and attention only, so no battery light and no light for the camera and
+#       the microphone.
 Q20_WITH_LIGHTS ?= true
+Q20_LIGHTS_HAL ?= q20
 ifeq ($(Q20_WITH_LIGHTS),true)
+ifeq ($(Q20_LIGHTS_HAL),caf)
 PRODUCT_PACKAGES += \
     android.hardware.light@2.0-impl \
     android.hardware.light@2.0-service \
     lights.msm8960
-# BoardConfig.mk adds the VINTF fragment manifest_lights.xml under the same switch.
+else
+PRODUCT_PACKAGES += \
+    android.hardware.light-service.q20
+endif
+# BoardConfig.mk adds the VINTF fragment of the chosen HAL (manifest_lights_q20.xml or
+# manifest_lights.xml) under the same switches.
 endif
 
 # Vibrator (PM8922 VIB_DRV; timed_output "vibrator" from the kernel's board-q20-vib.c).

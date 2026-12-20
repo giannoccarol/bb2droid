@@ -24,6 +24,10 @@ type q20_sysfs_data_size, sysfs_type, fs_type;
 # /sys/devices/platform/q20-keypad/special: the action of the six special keys. Written by the key helper only.
 type q20_sysfs_keypad, sysfs_type, fs_type;
 
+# /sys/devices/platform/q20-trackpad/{mode,threshold,flick,guard_ms}: the trackpad's mode (keys or mouse) and
+# its tuning. Written by the key helper only.
+type q20_sysfs_trackpad, sysfs_type, fs_type;
+
 # The card's CID. It identifies the card, so it gets a type of its own: only the firmware helper reads it
 # (wifi-mac derives a Wi-Fi address from its hash when /data does not persist).
 type q20_sysfs_card_id, sysfs_type, fs_type;
@@ -54,7 +58,8 @@ type q20_firmware_file, file_type;
 allow q20_firmware_file self:filesystem associate;
 
 # /data/vendor/q20-marker: the key of the card markers that the boot chooser and Android share. A secret of the
-# phone, so it gets a type of its own: only the marker helper reads it (q20_boot.te).
+# phone, so it gets a type of its own: only the marker helper reads it, and only the firmware helper, which copies
+# it from the card's firmware area, writes it (q20_boot.te).
 type q20_marker_data_file, file_type, data_file_type;
 
 # /data/vendor/q20-entropy: the random seed kept for the next boot, which the kernel will count as secret. A type

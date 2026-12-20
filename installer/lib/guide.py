@@ -29,7 +29,7 @@ import shlex
 import sys
 import textwrap
 
-from . import cli, package, release as releaselib, transport
+from . import cli, install, package, release as releaselib, transport
 from .transport import Refusal
 
 ARM = 'sh /var/addons/bb2droid/data/boot-chooser.sh set armed 1'
@@ -197,11 +197,12 @@ class Guide:
         acted = dry.get('acted', [])
         self.heading('Before you type yes')
         card = 'card' in acted
-        if self.flavour == 'dev' or card:
+        opened = self.release.open_on_usb()
+        if opened or card:
             self.say('The installer stops and asks you to type a phrase, exactly as it shows it:')
-            if self.flavour == 'dev':
-                self.say('  - at the start, because this is the dev flavour:',
-                         '        open to anyone with a cable')
+            if opened:
+                self.say('  - at the start, because this release leaves the phone open on USB:',
+                         '        ' + install.DEV_PHRASE)
             if card and dry.get('phrase'):
                 self.say('  - before it writes the card, the phrase that says what is erased:',
                          '        ' + dry['phrase'])
@@ -305,9 +306,9 @@ class Guide:
                  '',
                  'This installs bb2droid on a rooted BlackBerry Classic (SQC100-1, BB10 10.3.3.3216) connected to',
                  'this computer by USB. It looks at the phone first and changes nothing until you type yes.')
-        if self.flavour == 'dev':
-            self.say('', 'This is the dev flavour: Android starts with a root shell on the USB port, a debug ramdisk',
-                     'and input logging, so the phone is then open to anyone with a cable. It is for development.')
+        access = install.access_lines(self.flavour, self.release.boot)
+        if access:
+            self.say('', *textwrap.wrap(' '.join(access + ['It is for development.']), 100))
         self.heading('Your SSH key')
         if not self.key():
             return 3

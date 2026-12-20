@@ -297,8 +297,26 @@ ALLOWED_RULES = {
     'allow hal_camera_default sysfs_leds:lnk_file read;',
     'allow hal_camera_default q20_sysfs_torch:file rw_file_perms;',
     'allow hal_camera_default q20_camera_device:chr_file rw_file_perms;',
-    'get_prop(hal_camera_default, vendor_default_prop)',
+    'vendor_internal_prop(q20_camera_prop)',
+    'get_prop(hal_camera_default, q20_camera_prop)',
+    'set_prop(vendor_init, q20_camera_prop)',
+    'get_prop(cameraserver, vendor_persist_camera_prop)',
 }
+
+PROPERTY_CONTEXTS = [
+    ['persist.vendor.camera.q20.', 'u:object_r:q20_camera_prop:s0'],
+    ['ro.vendor.camera.req.fmq.size', 'u:object_r:q20_camera_prop:s0', 'exact', 'int'],
+    ['ro.vendor.camera.res.fmq.size', 'u:object_r:q20_camera_prop:s0', 'exact', 'int'],
+    ['persist.vendor.camera.privapp.list', 'u:object_r:vendor_persist_camera_prop:s0', 'exact', 'string'],
+]
+# camera.prop: the HAL's name and AOSP's own sizes of the two metadata queues (1 MiB each).
+CAMERA_PROP = ['ro.hardware.camera=q20', 'ro.vendor.camera.req.fmq.size=1048576', 'ro.vendor.camera.res.fmq.size=1048576']
+
+
+def check_property_contexts(source):
+    labels = [line.split() for line in source.splitlines() if line.strip() and not line.startswith('#')]
+    if labels != PROPERTY_CONTEXTS:
+        raise Refused('property_contexts %s: the HAL\'s own properties and the list the camera framework reads, no more' % labels)
 
 
 def check_sepolicy(file_contexts, te):
@@ -315,7 +333,9 @@ def check_sepolicy(file_contexts, te):
         if rule not in ALLOWED_RULES:
             raise Refused('rule %r: only the camera HAL gets the nodes and the way to them' % rule)
     for needed in ('allow hal_camera_default q20_sysfs_torch:file rw_file_perms;',
-                   'allow hal_camera_default q20_camera_device:chr_file rw_file_perms;'):
+                   'allow hal_camera_default q20_camera_device:chr_file rw_file_perms;',
+                   # camera.prop reaches the phone in /vendor/build.prop: refused without this rule when enforcing
+                   'set_prop(vendor_init, q20_camera_prop)'):
         if needed not in rules:
             raise Refused('missing: %s' % needed)
 
@@ -362,8 +382,8 @@ def check_media_profiles(root, sizes):
 
 
 def check_prop_and_bp(prop, bp, names):
-    if [line for line in prop.splitlines() if line and not line.startswith('#')] != ['ro.hardware.camera=q20']:
-        raise Refused('camera.prop must set ro.hardware.camera=q20 alone')
+    if [line for line in prop.splitlines() if line and not line.startswith('#')] != CAMERA_PROP:
+        raise Refused('camera.prop must set ro.hardware.camera=q20 and the two metadata queue sizes at AOSP\'s defaults alone')
     for needed in ('name: "camera.q20",', 'vendor: true,', 'relative_install_path: "hw",', '"-Werror",', 'c_std: "gnu11",',
                    '"libcamera_metadata",', '"libjpeg",', '"libhardware",'):
         if needed not in bp:
@@ -591,6 +611,13 @@ class Configuration(Base):
                      'allow hal_camera_default q20_camera_device:chr_file rw_file_perms;\n'
                      'allow mediaserver q20_camera_device:chr_file rw_file_perms;')
         self.refused(check_sepolicy, args, 1, 'type q20_camera_device, dev_type;', 'type q20_camera_device, file_type;')
+        self.refused(check_sepolicy, args, 1, 'get_prop(hal_camera_default, q20_camera_prop)',
+                     'get_prop(hal_camera_default, vendor_default_prop)')
+        self.refused(check_sepolicy, args, 1, 'set_prop(vendor_init, q20_camera_prop)\n', '')
+        contexts = [text(CAMERA, 'sepolicy', 'property_contexts')]
+        check_property_contexts(*contexts)
+        self.refused(check_property_contexts, contexts, 0, 'u:object_r:vendor_persist_camera_prop:s0', 'u:object_r:vendor_default_prop:s0')
+        self.refused(check_property_contexts, contexts, 0, 'persist.vendor.camera.q20. ', 'persist.vendor.camera. ')
 
     def test_manifest(self):
         source = text(DEVICE, 'manifest_camera.xml')
@@ -619,6 +646,7 @@ class Configuration(Base):
         args = [text(CAMERA, 'camera.prop'), text(CAMERA, 'Android.bp'), names]
         check_prop_and_bp(*args)
         self.refused(check_prop_and_bp, args, 0, 'ro.hardware.camera=q20', 'ro.hardware.camera=classic')
+        self.refused(check_prop_and_bp, args, 0, 'ro.vendor.camera.req.fmq.size=1048576', 'ro.vendor.camera.req.fmq.size=64')
         self.refused(check_prop_and_bp, args, 1, '        "streams.c",\n', '')
 
     def test_build_switches(self):

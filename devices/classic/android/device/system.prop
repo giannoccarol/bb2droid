@@ -7,9 +7,16 @@
 # No eBPF (3.4 kernel). The bpfloader and netd patches of LineageOS-UL read this property
 # (android_system_bpf@8a936bb877, android_system_netd@e3c9266d2c). Its default is true, so it must be present.
 # [klte][jf][htc] set it in build.prop, [flo] in init.rc. bpfloader and netd are system-side
-# processes; the same value is in system.prop and vendor.prop (so it survives when only one of the
-# partitions is replaced).
+# processes and the name has no context of its own (default_prop), which init does not let a line of
+# /vendor/build.prop set when SELinux enforces: it is here and not in vendor.prop.
 ro.kernel.ebpf.supported=false
+
+# Neither audio HAL offers compress offload (the CAF HAL is built without it and the policy has no
+# offload output), so the framework is told not to try. The reader is the audio policy manager in
+# audioserver (AudioPolicyManager.cpp), a system-side process; the name has no context of its own
+# (default_prop), so the line is here and not in vendor.prop, as above. Without it the manager asks
+# its configuration for an offload output and finds none.
+audio.offload.disable=1
 
 # persist.sys.binary_xml is not set: the 12L default (true) holds, and system_server keeps its state
 # files (packages.xml, the settings, jobs, app-ops and the rest of /data/system) in binary XML, which

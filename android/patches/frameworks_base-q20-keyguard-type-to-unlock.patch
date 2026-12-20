@@ -1,0 +1,387 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Keyguard: type on a hardware keyboard to open the bouncer
+
+For a phone with a hardware keyboard that has no row of digits (the
+digits are on letter keys, reached with Alt).
+
+* A key of a hardware keyboard that types a digit or a character,
+  pressed on the lock screen of a secure keyguard, opens the bouncer as
+  Space and Menu already do. That key and the ones typed until the field
+  is there are kept in KeyguardTypeAhead and typed into the PIN or
+  password field when it resumes. They are held for at most 3 s after
+  the last key, overwritten when taken or expired and never logged.
+  Nothing is checked or submitted: Enter still confirms.
+* The PIN field took digits by key code only (the digit row and the
+  numeric keypad). It now also takes a key that types a digit with the
+  modifiers held (Alt+W) and, with no modifier, a key whose number in
+  the key character map is a digit (W alone on a BlackBerry keyboard).
+* With a hardware keyboard (Configuration.KEYBOARD_QWERTY) the
+  on-screen PIN keys do not take key focus, so a D-pad or trackpad
+  cannot move focus off the PIN field, the view that takes typed digits,
+  Enter and Backspace. Touch is unchanged.
+
+After the SableOS change "keyboard hint line and type-ahead on the lock
+screen" for the Zinwa Q25 (Apache-2.0), written again for Android 12L;
+its hint line is left out.
+---
+ .../KeyguardPasswordViewController.java       |   7 +
+ .../keyguard/KeyguardPinBasedInputView.java   |  30 +++
+ .../KeyguardPinBasedInputViewController.java  |   5 +
+ .../android/keyguard/KeyguardTypeAhead.java   | 177 ++++++++++++++++++
+ ...NotificationShadeWindowViewController.java |   6 +
+ .../systemui/statusbar/phone/StatusBar.java   |  32 ++++
+ 6 files changed, 257 insertions(+)
+ create mode 100644 packages/SystemUI/src/com/android/keyguard/KeyguardTypeAhead.java
+
+diff --git a/packages/SystemUI/src/com/android/keyguard/KeyguardPasswordViewController.java b/packages/SystemUI/src/com/android/keyguard/KeyguardPasswordViewController.java
+index 0529cdb..73a273e 100644
+--- a/packages/SystemUI/src/com/android/keyguard/KeyguardPasswordViewController.java
++++ b/packages/SystemUI/src/com/android/keyguard/KeyguardPasswordViewController.java
+@@ -18,6 +18,7 @@ package com.android.keyguard;
+ 
+ import android.content.res.ColorStateList;
+ import android.content.res.Resources;
++import android.os.SystemClock;
+ import android.os.UserHandle;
+ import android.text.Editable;
+ import android.text.InputType;
+@@ -199,6 +200,12 @@ public class KeyguardPasswordViewController
+     @Override
+     public void onResume(int reason) {
+         super.onResume(reason);
++        // The characters typed on the lock screen while this field was opening.
++        final String typed = KeyguardTypeAhead.get().takeText(SystemClock.uptimeMillis());
++        if (!typed.isEmpty() && mPasswordEntry.isEnabled()) {
++            mPasswordEntry.append(typed);
++            mPasswordEntry.setSelection(mPasswordEntry.length());
++        }
+         if (reason != KeyguardSecurityView.SCREEN_ON || mShowImeAtScreenOn) {
+             showInput();
+         }
+diff --git a/packages/SystemUI/src/com/android/keyguard/KeyguardPinBasedInputView.java b/packages/SystemUI/src/com/android/keyguard/KeyguardPinBasedInputView.java
+index 883f680..84a9340 100644
+--- a/packages/SystemUI/src/com/android/keyguard/KeyguardPinBasedInputView.java
++++ b/packages/SystemUI/src/com/android/keyguard/KeyguardPinBasedInputView.java
+@@ -97,6 +97,13 @@ public abstract class KeyguardPinBasedInputView extends KeyguardAbsKeyInputView
+             performNumberClick(number);
+             return true;
+         }
++        // A keyboard without a row of digits: the digit a letter key types (Alt+W, or W alone
++        // through the number of the key in the key character map).
++        final int digit = event == null ? -1 : KeyguardTypeAhead.pinDigitOf(event);
++        if (digit >= 0) {
++            performNumberClick(digit);
++            return true;
++        }
+         return super.onKeyDown(keyCode, event);
+     }
+ 
+@@ -130,6 +137,29 @@ public abstract class KeyguardPinBasedInputView extends KeyguardAbsKeyInputView
+         }
+     }
+ 
++    /** Types the digits that were typed on the lock screen while this view was opening. */
++    void typeDigits(int[] digits) {
++        if (!mPasswordEntry.isEnabled()) {
++            return;
++        }
++        for (int digit : digits) {
++            performNumberClick(digit);
++        }
++    }
++
++    /**
++     * Whether the on-screen keys take key focus. With a hardware keyboard they do not, so that
++     * a D-pad or a trackpad cannot move focus off the PIN field, which is the view that takes
++     * the typed digits, Enter and Backspace. Touch is not affected.
++     */
++    void setNumPadFocusable(boolean focusable) {
++        for (NumPadKey key : mButtons) {
++            key.setFocusable(focusable);
++        }
++        mDeleteButton.setFocusable(focusable);
++        mOkButton.setFocusable(focusable);
++    }
++
+     @Override
+     protected void resetPasswordText(boolean animate, boolean announce) {
+         mPasswordEntry.reset(animate, announce);
+diff --git a/packages/SystemUI/src/com/android/keyguard/KeyguardPinBasedInputViewController.java b/packages/SystemUI/src/com/android/keyguard/KeyguardPinBasedInputViewController.java
+index 8de4e7b..2996c4c 100644
+--- a/packages/SystemUI/src/com/android/keyguard/KeyguardPinBasedInputViewController.java
++++ b/packages/SystemUI/src/com/android/keyguard/KeyguardPinBasedInputViewController.java
+@@ -16,6 +16,8 @@
+ 
+ package com.android.keyguard;
+ 
++import android.content.res.Configuration;
++import android.os.SystemClock;
+ import android.view.KeyEvent;
+ import android.view.MotionEvent;
+ import android.view.View;
+@@ -126,7 +128,10 @@ public abstract class KeyguardPinBasedInputViewController<T extends KeyguardPinB
+     @Override
+     public void onResume(int reason) {
+         super.onResume(reason);
++        mView.setNumPadFocusable(
++                getResources().getConfiguration().keyboard != Configuration.KEYBOARD_QWERTY);
+         mPasswordEntry.requestFocus();
++        mView.typeDigits(KeyguardTypeAhead.get().takeDigits(SystemClock.uptimeMillis()));
+     }
+ 
+     @Override
+diff --git a/packages/SystemUI/src/com/android/keyguard/KeyguardTypeAhead.java b/packages/SystemUI/src/com/android/keyguard/KeyguardTypeAhead.java
+new file mode 100644
+index 0000000..7cdf567
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/keyguard/KeyguardTypeAhead.java
+@@ -0,0 +1,177 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ * Copyright The bb2droid Authors
++ */
++
++package com.android.keyguard;
++
++import android.view.InputDevice;
++import android.view.KeyCharacterMap;
++import android.view.KeyEvent;
++
++import java.util.Arrays;
++
++/**
++ * Keys of a hardware keyboard on the lock screen.
++ *
++ * <p>Which PIN digit a key types ({@link #pinDigitOf}): on a keyboard without a row of digits
++ * the digits are on letter keys (W E R, S D F, Z X C on a BlackBerry), reached with Alt or, in
++ * a number field, without it. The key character map of such a keyboard gives the digit as the
++ * key's number.
++ *
++ * <p>The keys typed on the lock screen before the PIN or password field is there
++ * ({@link #offer}): the first one opens the bouncer, and the field takes them all when it
++ * resumes ({@link #takeDigits}, {@link #takeText}). They are held for at most
++ * {@link #TIMEOUT_MILLIS} after the last key, are overwritten when taken or expired, and are
++ * never logged. Nothing here checks or submits a credential.
++ */
++public final class KeyguardTypeAhead {
++    /** Keys older than this (counted from the last key) are dropped. */
++    static final long TIMEOUT_MILLIS = 3000;
++    /** At most this many keys are held; later ones are dropped. */
++    static final int MAX_KEYS = 64;
++
++    private static final KeyguardTypeAhead INSTANCE = new KeyguardTypeAhead();
++
++    private final int[] mDigits = new int[MAX_KEYS];
++    private final int[] mChars = new int[MAX_KEYS];
++    private int mCount;
++    private long mLastOfferMillis;
++
++    private KeyguardTypeAhead() {
++    }
++
++    /** The one buffer of SystemUI, shared by the key handler and the bouncer views. */
++    public static KeyguardTypeAhead get() {
++        return INSTANCE;
++    }
++
++    /**
++     * The PIN digit {@code event} types, or -1: a digit key, a key that types a digit with the
++     * modifiers held (Alt+W), or, with no modifier, a key whose number in the key character map
++     * is a digit. Never with Ctrl, Meta or Fn.
++     */
++    public static int pinDigitOf(KeyEvent event) {
++        if (event.isCtrlPressed() || event.isMetaPressed() || event.isFunctionPressed()) {
++            return -1;
++        }
++        final int keyCode = event.getKeyCode();
++        if (keyCode >= KeyEvent.KEYCODE_0 && keyCode <= KeyEvent.KEYCODE_9) {
++            return keyCode - KeyEvent.KEYCODE_0;
++        }
++        if (keyCode >= KeyEvent.KEYCODE_NUMPAD_0 && keyCode <= KeyEvent.KEYCODE_NUMPAD_9) {
++            return keyCode - KeyEvent.KEYCODE_NUMPAD_0;
++        }
++        final int typed = event.getUnicodeChar();
++        if (typed >= '0' && typed <= '9') {
++            return typed - '0';
++        }
++        if (!event.isShiftPressed() && !event.isAltPressed() && !event.isSymPressed()) {
++            final char number = event.getNumber();
++            if (number >= '0' && number <= '9') {
++                return number - '0';
++            }
++        }
++        return -1;
++    }
++
++    /** The character {@code event} types into a password field, or 0. */
++    public static int textCharOf(KeyEvent event) {
++        if (event.isCtrlPressed() || event.isMetaPressed() || event.isFunctionPressed()) {
++            return 0;
++        }
++        final int typed = event.getUnicodeChar();
++        // Printable only: no control characters, no space (a confirm key on the lock screen),
++        // no dead keys (KeyCharacterMap.COMBINING_ACCENT makes the value negative).
++        if (typed <= 0x20 || typed == 0x7f || (typed >= 0x80 && typed < 0xa0)) {
++            return 0;
++        }
++        return typed;
++    }
++
++    /**
++     * Whether a key pressed on the lock screen should open the PIN or password field and be
++     * typed into it: the first press of a key of a hardware keyboard that types a digit or a
++     * character. Enter, Space, Back, Escape, Tab and the delete keys keep their meaning.
++     */
++    public static boolean isTypeAheadKey(KeyEvent event) {
++        if (event.getAction() != KeyEvent.ACTION_DOWN || event.getRepeatCount() != 0
++                || event.getDeviceId() == KeyCharacterMap.VIRTUAL_KEYBOARD
++                || !event.isFromSource(InputDevice.SOURCE_KEYBOARD)) {
++            return false;
++        }
++        switch (event.getKeyCode()) {
++            case KeyEvent.KEYCODE_BACK:
++            case KeyEvent.KEYCODE_DPAD_CENTER:
++            case KeyEvent.KEYCODE_TAB:
++            case KeyEvent.KEYCODE_SPACE:
++            case KeyEvent.KEYCODE_ENTER:
++            case KeyEvent.KEYCODE_NUMPAD_ENTER:
++            case KeyEvent.KEYCODE_DEL:
++            case KeyEvent.KEYCODE_FORWARD_DEL:
++            case KeyEvent.KEYCODE_ESCAPE:
++                return false;
++            default:
++                return pinDigitOf(event) >= 0 || textCharOf(event) != 0;
++        }
++    }
++
++    /** Holds one key: what it types into a PIN field and into a password field. */
++    public synchronized void offer(KeyEvent event, long nowMillis) {
++        expire(nowMillis);
++        if (mCount < MAX_KEYS) {
++            mDigits[mCount] = pinDigitOf(event);
++            mChars[mCount] = textCharOf(event);
++            mCount++;
++        }
++        mLastOfferMillis = nowMillis;
++    }
++
++    /** Whether keys are held: the field they are for is still opening. */
++    public synchronized boolean isPending(long nowMillis) {
++        expire(nowMillis);
++        return mCount > 0;
++    }
++
++    /** The held PIN digits in order (keys without a digit left out); empties the buffer. */
++    public synchronized int[] takeDigits(long nowMillis) {
++        expire(nowMillis);
++        final int[] digits = new int[mCount];
++        int n = 0;
++        for (int i = 0; i < mCount; i++) {
++            if (mDigits[i] >= 0) {
++                digits[n++] = mDigits[i];
++            }
++        }
++        clear();
++        final int[] result = Arrays.copyOf(digits, n);
++        Arrays.fill(digits, -1);
++        return result;
++    }
++
++    /** The held password characters in order (keys without one left out); empties the buffer. */
++    public synchronized String takeText(long nowMillis) {
++        expire(nowMillis);
++        final StringBuilder text = new StringBuilder(mCount);
++        for (int i = 0; i < mCount; i++) {
++            if (mChars[i] != 0) {
++                text.appendCodePoint(mChars[i]);
++            }
++        }
++        clear();
++        return text.toString();
++    }
++
++    /** Drops everything held, overwriting it. */
++    public synchronized void clear() {
++        Arrays.fill(mDigits, -1);
++        Arrays.fill(mChars, 0);
++        mCount = 0;
++    }
++
++    private void expire(long nowMillis) {
++        if (mCount > 0 && nowMillis - mLastOfferMillis > TIMEOUT_MILLIS) {
++            clear();
++        }
++    }
++}
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/phone/NotificationShadeWindowViewController.java b/packages/SystemUI/src/com/android/systemui/statusbar/phone/NotificationShadeWindowViewController.java
+index 0af9460..1ec6672 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/phone/NotificationShadeWindowViewController.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/phone/NotificationShadeWindowViewController.java
+@@ -461,6 +461,12 @@ public class NotificationShadeWindowViewController {
+                             return true;
+                         }
+                         break;
++                    default:
++                        // No view took the key: typing on the lock screen opens the bouncer.
++                        if (down && mService.onLockScreenKeyTyped(event)) {
++                            return true;
++                        }
++                        break;
+                 }
+                 return false;
+             }
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/phone/StatusBar.java b/packages/SystemUI/src/com/android/systemui/statusbar/phone/StatusBar.java
+index ea951d7..afaaebb 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/phone/StatusBar.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/phone/StatusBar.java
+@@ -126,6 +126,7 @@ import com.android.internal.logging.UiEventLoggerImpl;
+ import com.android.internal.logging.nano.MetricsProto.MetricsEvent;
+ import com.android.internal.statusbar.IStatusBarService;
+ import com.android.internal.statusbar.RegisterStatusBarResult;
++import com.android.keyguard.KeyguardTypeAhead;
+ import com.android.keyguard.KeyguardUpdateMonitor;
+ import com.android.keyguard.KeyguardUpdateMonitorCallback;
+ import com.android.keyguard.ViewMediatorCallback;
+@@ -3483,6 +3484,37 @@ public class StatusBar extends SystemUI implements
+         return false;
+     }
+ 
++    /**
++     * A key no view took, pressed while the notification shade window has focus. On the lock
++     * screen of a secure keyguard, a key of a hardware keyboard that types a digit or a
++     * character opens the bouncer, as Space and Menu do, and is kept for the PIN or password
++     * field together with the keys that follow until the field is there
++     * ({@link KeyguardTypeAhead}). Nothing is checked or submitted here.
++     *
++     * @return whether the key was taken
++     */
++    public boolean onLockScreenKeyTyped(KeyEvent event) {
++        if (!mDeviceInteractive || mState != StatusBarState.KEYGUARD
++                || !KeyguardTypeAhead.isTypeAheadKey(event)) {
++            return false;
++        }
++        final KeyguardTypeAhead typeAhead = KeyguardTypeAhead.get();
++        final long now = SystemClock.uptimeMillis();
++        final boolean opening = mStatusBarKeyguardViewManager.bouncerIsOrWillBeShowing();
++        // Once the field is there it takes the keys itself; until then keep collecting.
++        if (opening && !typeAhead.isPending(now)) {
++            return false;
++        }
++        if (!mStatusBarKeyguardViewManager.isSecure()) {
++            return false;
++        }
++        typeAhead.offer(event, now);
++        if (!opening) {
++            mStatusBarKeyguardViewManager.showGenericBouncer(true /* scrimmed */);
++        }
++        return true;
++    }
++
+     private void showBouncerOrLockScreenIfKeyguard() {
+         if (!mKeyguardViewMediator.isHiding()) {
+             if (mState == StatusBarState.SHADE_LOCKED
+-- 
+2.25.1
+

@@ -22,7 +22,7 @@ import /vendor/etc/init/hw/init.classic.dev.rc
 #             mounted; the USB root shell and adb beside it, the logcat copy into the kernel log
 #             and the GL test do not exist: their services are defined in init.classic.dev.rc,
 #             which the image does not have, whatever the command line says
-#   dev       stay awake: 1; setup wizard: skip; debugfs mounted; the three above start when the
+#   dev       stay awake: 1; setup wizard: skip; debugfs mounted (root only); the three above start when the
 #             command line asks for them; the GPU clock rate of persist.vendor.q20.gpu_mhz and
 #             the CPU clock of persist.vendor.q20.cpu_mhz are applied after boot (q20-gpu-rate
 #             and q20-cpu-rate below)
@@ -60,7 +60,7 @@ import /vendor/etc/init/hw/init.classic.dev.rc
 #                                   the classes of the mainline modules
 #   androidboot.q20.anim=1          leave the window, transition and animator scales alone. By
 #                                   default all three are set to 0 after boot
-#   androidboot.q20.density=<dpi>   display density. Default 240 (ro.sf.lcd_density in vendor.prop);
+#   androidboot.q20.density=<dpi>   display density. Default 193 (ro.sf.lcd_density in vendor.prop);
 #                                   overridden through qemu.sf.lcd_density
 #   androidboot.q20.stayon=1|0|keep 1 = after boot set stay_on_while_plugged_in=7 and
 #                                   screen_off_timeout to the maximum and send WAKEUP; 0 = put the
@@ -188,9 +188,14 @@ on early-init
 # /vendor/build.prop, which init reads before any action runs. android/hosttest compares the two
 # default values with flavours.json.
 on early-init && property:ro.vendor.q20.flavour=dev
-    # debugfs is world-listable here (0755) for driver debugging.
+    # debugfs for driver debugging, mode 0751 root root: a process that is not root can pass through
+    # the folder but cannot list it. It cannot be 0750: the zygote holds
+    # /sys/kernel/debug/tracing/trace_marker open and every child zygote opens it again by path under
+    # its own uid; with 0750 the WebView zygote aborted at each fork ("Failed open(...trace_marker):
+    # Permission denied", seen on a phone) and every WebView stayed white. What an app may open below
+    # the folder is decided by the SELinux labels (the image enforces from boot) and the files' modes.
     mount debugfs debugfs /sys/kernel/debug
-    chmod 0755 /sys/kernel/debug
+    chmod 0751 /sys/kernel/debug
     setprop vendor.q20.stayon ${ro.boot.q20.stayon:-1}
     setprop vendor.q20.suw ${ro.boot.q20.suw:-skip}
 
@@ -230,6 +235,28 @@ on early-init && property:ro.boot.q20.navbar=1
 on init && property:vendor.q20.suspend=never
     write /sys/power/wake_lock q20_android_no_suspend
 
+# Kernel settings that the kernel configuration of a phone in daily use has anyway
+# (kernel/msm8960/hardened.config) and that every other kernel of this series leaves open. Each
+# line stands alone; a file the kernel does not have is one error line in the log.
+#   dmesg_restrict 1        the kernel log only for readers with CAP_SYSLOG. logd, dumpstate and a
+#                           root shell have it; an app and "adb shell dmesg" as shell do not
+#   suid_dumpable 0         no core dump of a process that changed its user or may not be read (the
+#                           kernel's default, set again so that it does not depend on it)
+#   protected_symlinks 1    a link in a sticky folder everyone may write is followed only by its
+#   protected_hardlinks 1   owner or the folder's; a hard link only to a file one could write.
+#                           Both are in this 3.4 tree (fs/namei.c), off by default
+#   tcp_syncookies 1        only with CONFIG_SYN_COOKIES, which hardened.config adds
+# sysrq needs no line: AOSP's init.rc writes 0 to /proc/sys/kernel/sysrq, and kptr_restrict 2,
+# randomize_va_space 2 and mmap_min_addr 32768 are its work too.
+# The first four files have the type proc_security, which vendor_init may write on this phone only
+# (sepolicy/vendor/vendor_init.te). Read back on a phone on 2026-12-18, protected_hardlinks excepted.
+on init
+    write /proc/sys/kernel/dmesg_restrict 1
+    write /proc/sys/fs/suid_dumpable 0
+    write /proc/sys/fs/protected_symlinks 1
+    write /proc/sys/fs/protected_hardlinks 1
+    write /proc/sys/net/ipv4/tcp_syncookies 1
+
 on init
     # On a kernel with no input device at all, ueventd never has a reason to create /dev/input.
     # Without the directory, EventHub in system_server dies with LOG_ALWAYS_FATAL in
@@ -237,7 +264,7 @@ on init
     # INPUT, INPUT_EVDEV and INPUT_UINPUT; when devices appear, ueventd creates their nodes here.
     mkdir /dev/input 0755 root input
 
-    # eBPF is turned off (ro.kernel.ebpf.supported=false) in system.prop and vendor.prop.
+    # eBPF is turned off (ro.kernel.ebpf.supported=false) in system.prop.
     # build.prop is read when init initialises properties, so bpfloader and netd see the value in
     # time. [flo] sets it here with setprop (init.flo.rc). A ro. property can be written only once,
     # so having both would only add an error to the log.
@@ -276,9 +303,17 @@ on late-fs && property:vendor.q20.data=sd && property:vendor.q20.mkfs=nodiscard
 # Fallback to RAM. When mount_all cannot mount /data (card read-only, p4 damaged, format failed, no
 # device), init would otherwise try to reboot into recovery and hang because there is no misc
 # partition (builtins.cpp reboot_into_recovery), or, with no device, go on booting without /data (on
-# the empty read-only directory of system). data-check verifies /data and, if it is missing, mounts
-# the same tmpfs as data=ram. The data of that boot is lost at reboot. vendor.q20.data_state tells
-# which case applies:
+# the empty read-only directory of system). data-check verifies /data and, if it is missing, asks
+# for the same tmpfs as data=ram: it sets vendor.q20.data_ram to /data, and the mount command after
+# it mounts on the place that property names. init does the mount and not the helper, because the
+# policy lets init mount on /data and forbids it to a helper; and the command is in this action,
+# because an action started by the property would run after post-fs-data had filled /data. When the
+# card is there the property is not set and the tmpfs goes to /dev/q20-data-idle, an empty folder
+# made for this ("on init" below), and is taken away again by the umount: nothing stays mounted,
+# and no command fails on a good boot. On a fallback the umount finds nothing there and fails with
+# one line in the log. init's own post-fs-data action gives the new /data its label (restorecon
+# /data in init.rc). The data of that boot is lost at reboot. Not run on a phone in this form.
+# vendor.q20.data_state tells which case applies:
 #   sd = card p4; ram-fallback = fell back to tmpfs (init had already raised nonencrypted);
 #   ram-fallback-trigger = fell back to tmpfs and init had not raised nonencrypted (mount_all
 #   failed), so the action below raises it instead;
@@ -299,7 +334,14 @@ on late-fs && property:vendor.q20.data=sd
     exec u:r:q20_data:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh data-fstab
     mount_all /vendor/etc/${vendor.q20.data_fstab:-fstab.classic.plain} --late
     exec u:r:q20_data:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh data-check
+    mount tmpfs tmpfs ${vendor.q20.data_ram:-/dev/q20-data-idle} nosuid nodev noatime mode=0771,uid=1000,gid=1000,size=640m
+    umount /dev/q20-data-idle
     exec u:r:q20_entropy:s0 root root -- /vendor/bin/q20-entropy load
+
+# Where the tmpfs of the action above goes on a boot that needs no fallback. Made here, by init's
+# helper for vendor files, in /dev (type device: one of the few places init may mount on).
+on init
+    mkdir /dev/q20-data-idle 0000 root root
 
 # The condition of zygote-start (ro.crypto.state=unsupported) has been set by data-check inside
 # late-fs. class_start main and late_start are in "on nonencrypted" of init.rc. This value is not
@@ -311,6 +353,8 @@ on property:vendor.q20.data_state=ram-fallback-trigger
 # (cryptfs.cpp prep_data_fs): data-check runs again and sets vendor.q20.data_state=sd-encrypted
 # before the post-fs-data actions below run on the decrypted /data. The seed is on that /data, so
 # it is loaded here on such a phone (in late-fs the tool found encrypted-pending and did nothing).
+# No mount command follows data-check here: at this point ro.crypto.state is encrypted, and with
+# that value data-check never asks for the fallback.
 on property:vold.decrypt=trigger_post_fs_data && property:vendor.q20.data_state=encrypted-pending
     exec u:r:q20_data:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh data-check
     exec u:r:q20_entropy:s0 root root -- /vendor/bin/q20-entropy load
@@ -471,9 +515,17 @@ on post-fs-data
     # Bluetooth
     mkdir /data/vendor/bluetooth 0770 bluetooth bluetooth
 
-    # The folder of the marker key ("Success marker for the boot chooser" below). The key itself is
-    # put there by hand; no image and no script of this tree carries or creates it.
+    # The folder of the marker key ("Success marker for the boot chooser" below), and the key: no
+    # image carries it. The installer has the phone copy it, under BB10, into the last slot of the
+    # card's firmware area, and "q20-boot.sh marker-key-import" copies it from there into this
+    # folder when /data is the card's partition and the file is missing or holds something else
+    # (so also after Android's data was reset). With an encrypted /data this action runs twice:
+    # the first time /data is vold's tmpfs and the helper leaves it alone. Result:
+    # vendor.q20.marker_key (the values are listed in q20-boot.sh) and one kernel log line; the
+    # key is in neither. Domain q20_firmware, the one that already reads the card's firmware
+    # area. Not run on a phone.
     mkdir /data/vendor/q20-marker 0700 root root
+    exec u:r:q20_firmware:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh marker-key-import
 
     # The folder of the random seed ("Random seed" below). q20-entropy replaces the file in it and
     # makes no folder: on a new /data there is no seed, and the first one is written once this boot
@@ -600,7 +652,8 @@ on property:sys.boot_completed=1 && property:vendor.q20.stayon=0
     start q20-stayon-off
 
 # Skip the setup wizard (default, for the bring-up phase only). At density 320 the wizard's buttons
-# were off screen, and it dates from when there was no input device.
+# were off screen, and it dates from when there was no input device. At the present density, 193,
+# the wizard has not been run.
 # For steps that need the wizard, such as a Google sign-in, use androidboot.q20.suw=run.
 service q20-suw-skip /system/bin/sh /vendor/bin/q20-boot.sh suw-skip
     disabled
@@ -619,7 +672,8 @@ on property:sys.boot_completed=1 && property:vendor.q20.suw=skip
 # failure count to 0. Without it every start counts as unconfirmed and automatic start stops after
 # max_fails of them (bb10/boot-chooser/README.md in the repository, "Card markers").
 #   1. "q20-boot.sh boot-ok-check": is there a marker key (/data/vendor/q20-marker/marker.key, 0600
-#      root) and does Android run from the card. If not, nothing more happens: p1 is not mounted.
+#      root; "q20-boot.sh marker-key-import" in post-fs-data puts it there from the card's firmware
+#      area) and does Android run from the card. If not, nothing more happens: p1 is not mounted.
 #   2. init mounts p1 (owner root, no access for others, its own label), "q20-boot.sh boot-ok" writes
 #      B2DOK.TXT when B2DTRY.TXT is there, and init unmounts p1 again. p1 is mounted for that moment
 #      only; when the mount fails or is read-only (no q20_sd=rw on the command line) the helper
@@ -824,6 +878,34 @@ service q20-keys-stop /vendor/bin/q20-keys.sh stop
 on property:q20.keys.stop=1
     start q20-keys-stop
     setprop q20.keys.stop 0
+
+# Trackpad: arrow keys (default) or a pointer, and its tuning. The user's choice is in the properties
+# persist.q20.trackpad.<mode|threshold|flick|guard_ms> (values and defaults are at the top of
+# /vendor/bin/q20-keys.sh); q20-trackpad-apply copies them to the kernel's
+# /sys/devices/platform/q20-trackpad/ files, once at boot and whenever one changes. Android reads both of the
+# trackpad's input devices all the time, so a change of mode needs no restart. On a kernel without
+# those files it does nothing. Same domain and same on-screen app as the special keys above.
+service q20-trackpad-apply /vendor/bin/q20-keys.sh trackpad
+    disabled
+    oneshot
+    user root
+    group root
+    seclabel u:r:q20_keys:s0
+
+on boot
+    start q20-trackpad-apply
+
+on property:persist.q20.trackpad.mode=*
+    start q20-trackpad-apply
+
+on property:persist.q20.trackpad.threshold=*
+    start q20-trackpad-apply
+
+on property:persist.q20.trackpad.flick=*
+    start q20-trackpad-apply
+
+on property:persist.q20.trackpad.guard_ms=*
+    start q20-trackpad-apply
 
 on early-boot
     # set RLIMIT_MEMLOCK to 64MB [flo]

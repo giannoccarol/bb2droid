@@ -28,7 +28,9 @@ in the manifest on the phone. The first step that has to act takes the lock, wri
                microcode for chips of patch level 5, copied on the phone into the card's firmware
                area (MiB 1 to 3, outside every partition). They are checked against the profile
                there and never pass through the computer; one that is missing or differs is left
-               out and said
+               out and said. The area's last slot is the boot chooser's marker key, copied there
+               from the phone's own file for Android to take at its next start; an installation
+               whose area lacks it, or holds another key, gets the area written again
     app        the Boot Chooser app (device-install.sh app). Not while the phone is locked: the
                stock app installer answers no install job then, so the run stops and says so.
                --without-app leaves it out (a phone whose app installer does not take it)
@@ -91,6 +93,12 @@ _RADIO_FILES = {'wifi-fw': 'the Wi-Fi firmware (/lib/firmware/bcm/firmware_bcm43
                 'bt-patch': 'the Bluetooth patch file (/lib/firmware/bluetooth/BCM_BCM4334_R044_Nevada.hcd)',
                 'gpu-pm4p5': 'the GPU microcode for Adreno 225 chips of patch level 5 '
                              '(/usr/lib/graphics/msm8960/pm4_microcode_a225_v2.fw)'}
+KEY_COPIED = ('The boot chooser\'s marker key was copied on the phone into the card\'s firmware area. Android takes '
+              'it from there at its next start and can then confirm its starts to the boot chooser. The key did '
+              'not pass through this computer.')
+KEY_LOST = ('The boot chooser\'s marker key was not copied to the card: /var/addons/bb2droid/state/marker.key %s. '
+            'Android cannot confirm its starts without it, so automatic start stops after max_fails starts.')
+_KEY_STATES = {'missing': 'is not on the phone', 'differs': 'is not one line of 64 hex digits'}
 _RADIO_STATES = {'missing': 'is not on the phone',
                  'differs': 'on the phone is not the one of BB10 10.3.3.3216 that the installer knows',
                  'unknown': 'could not be chosen: BB10 has no link, or links to more than one, in /var/wlan/'}
@@ -101,6 +109,28 @@ DEV_LINES = ['The dev flavour starts Android with a root shell on the USB port, 
              'the phone is then open to anyone with a cable.']
 DISARMED = ('The tools or the boot bundle changed, so the chooser is back to rehearsal mode (armed=0). '
             'Rehearse once from the app, then arm it again.')
+
+
+def access_lines(flavour, boot):
+    """What a release opens on the USB port, as lines for the person; none for a standard release that opens
+    nothing. flavour, boot: of a release.Release. The phrase DEV_PHRASE is asked for under these lines when its
+    open_on_usb() holds."""
+    if boot is None:        # a release from before release.json said it: by the flavour
+        return list(DEV_LINES) if flavour == 'dev' else []
+    opened = [text for said, text in (
+        (boot['usb_root_shell'], 'a root shell on the USB port'),
+        (boot['ramdisk_debug'], 'a debug ramdisk (adb as root, without asking for the computer\'s key)')) if said]
+    if opened:
+        return ['This release (%s flavour) starts Android with %s: the phone is then open to anyone with a cable.'
+                % (flavour, ' and '.join(opened))]
+    if flavour != 'dev':
+        return []
+    return ['This is a dev release without a root shell on the USB port and without a debug ramdisk. It has the dev '
+            'flavour\'s hardware support (userdebug images, test hardware drivers); adb asks for each computer\'s '
+            'key. SELinux is %s from boot, as its boot configuration says.' % boot['selinux']]
+
+SHOW_MORE = ('Everything the phone answers is shown with --show-phone-output (in the window: More options, "Show '
+             'what the phone answers"); run the same command again with it.')
 LOCK_LEFT = 'The lock on the phone could not be released; the next run needs --break-lock.'
 DATA_NOTE = ('Note: user data from a build with a different set of system apps (for example one that had Google '
              'apps) may keep Android from starting; --wipe-android-data erases only the Android user data.')
@@ -260,8 +290,12 @@ class Installer:
             # the whole userdata in planned pieces, before anything is asked of the phone; step_emmc plans a growth
             # again with the pieces there are
             self.fence_refuse(wanted * GIB, emmclib.fence_estimate(wanted * GIB))
-        if self.release.flavour == 'dev' and not self.dry:
-            cardlib.confirm(ui, DEV_LINES, DEV_PHRASE)
+        if not self.dry:
+            if self.release.open_on_usb():
+                cardlib.confirm(ui, access_lines(self.release.flavour, self.release.boot), DEV_PHRASE)
+            elif not self.followed:     # `bb2droid go` has said it on its summary screen
+                for line in access_lines(self.release.flavour, self.release.boot):
+                    ui.say(line)
         ui.say('Looking at the phone (read-only) ...')
         self.answers = probe(self.phone, 'install', self.options)
         self.update = self.answers['probe-addon']['mstate'] == 'installed'
@@ -328,8 +362,8 @@ class Installer:
         phone.upload('manifest', ('\n'.join(lines) + '\n').encode('ascii'))
         phone.must(STEP, 'pre-files', *self.pairs())
         if not phone.legacy(DEVICE_INSTALL, 'install', 'CHOOSER install OK'):
-            raise StepFailed('phone-script', 'Placing the boot chooser failed on the phone. Run the command again '
-                                             'with --show-phone-output to see what the phone-side script said.')
+            raise StepFailed('phone-script', 'Placing the boot chooser failed on the phone. %s %s'
+                             % (phone.reason(), SHOW_MORE))
         phone.must(STEP, 'done-files', *self.pairs())
         phone.must(STEP, 'marker-key')
         if self.update or (self.resumed and self.was_armed()):
@@ -531,7 +565,8 @@ class Installer:
 
     # ---- Wi-Fi, Bluetooth and GPU files ----
     def step_radio(self):
-        """BB10's own Wi-Fi, Bluetooth and GPU files into the card's firmware area, copied on the phone."""
+        """BB10's own Wi-Fi, Bluetooth and GPU files, and the boot chooser's marker key, into the card's firmware
+        area, copied on the phone."""
         pins = self.radio_pins()
         records = self.phone.script(RADIO, 'check', *pins)
         why = records.failure()
@@ -542,8 +577,9 @@ class Installer:
         self.radio = dict((fields['name'], fields['state']) for fields in records.each('fw-file'))
         found = records.first('fw-check') or {}
         recorded = self.phone.must(STEP, 'fw-state').first('fw-manifest') or {}
-        # The image is made only of files that match the profile, so equal headers mean equal images; the card's
-        # area read back now must still be the image written then.
+        # The image is made only of files that match the profile and of the marker key, whose hash is in the header,
+        # so equal headers mean equal images; the card's area read back now must still be the image written then.
+        # An area written before the key had a slot, or for another key, has another header and is written again.
         if self.gpu is not None and recorded.get('state') == 'written' and recorded.get('header') == found.get('header') \
                 and recorded.get('area') == found.get('area'):
             return self.outcome('wifi-bt', 'skip')
@@ -570,6 +606,8 @@ class Installer:
             raise StepFailed('readback', 'The firmware area of the card could not be written.')
         self.phone.must(STEP, 'fw-done', image['header'], image['area'])
         self.phone.must(STEP, 'unstage')
+        if self.radio.get(profile.KEY_SLOT) == 'ok':
+            self.notes.append(KEY_COPIED)
         if RESTART not in self.notes and not any('new partition table' in note for note in self.notes):
             self.notes.append(RESTART)
         self.outcome('wifi-bt', 'done')
@@ -599,6 +637,10 @@ class Installer:
                 text += (' This phone may be another hardware variant, which needs a calibration file the installer '
                          'does not know yet; please report it (docs/install.md, "Filing an issue").')
             notes.append(text)
+        # (a dry run reads the phone before the tools step has made the key)
+        key = states.get(profile.KEY_SLOT, 'ok')
+        if key != 'ok' and not self.dry:
+            notes.append(KEY_LOST % _KEY_STATES.get(key, 'could not be read'))
         return notes
 
     # ---- internal storage (fork) ----
@@ -952,8 +994,7 @@ class Installer:
                                                  'installed, and its app installer gave no answer. ' + LOCKED)
             raise StepFailed('phone-script', 'Installing the Boot Chooser app failed on the phone (the stock '
                                              'installer accepts an unsigned app only on a phone rooted with '
-                                             'AutoRoot). Run the command again with --show-phone-output to see '
-                                             'what the phone-side script said.')
+                                             'AutoRoot). %s %s' % (phone.reason(), SHOW_MORE))
         phone.must(STEP, 'app-record')
         self.outcome('app', 'done')
 

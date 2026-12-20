@@ -1,0 +1,230 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jis G Jacob <studiokeys@blissroms.org>
+Date: Fri, 18 Dec 2026 00:00:00 +0000
+Subject: [PATCH] LatinIME: Show keyboard on tap with a hardware keyboard
+
+Barcode scanners and YubiKeys register as full keyboards, which left
+no way to bring up the soft keyboard. Show it on explicit requests and
+hide it again on the next hardware key press.
+
+Backport to lineage-19.1 of LineageOS Gerrit change 512761, "LatinIME:
+Show keyboard on tap with a hardware keyboard attached", for a
+phone whose hardware keyboard is always there (the BlackBerry Classic):
+a tap on a text field brings up the on-screen keyboard, for example for
+emoji or a language the keys do not have, and the next hardware key
+hides it. The code is unchanged; only the line numbers differ.
+
+Fixes: https://github.com/LineageOS/issues/issues/1034
+Change-Id: I3550baf4b48c875be0f888395dae6fe5681d9cf3
+---
+ .../keyboard/KeyboardSwitcher.java            |  3 +-
+ .../HardwareKeyboardSoftInputRequest.java     | 37 ++++++++++
+ .../android/inputmethod/latin/LatinIME.java   | 20 ++++-
+ ...HardwareKeyboardSoftInputRequestTests.java | 73 +++++++++++++++++++
+ 4 files changed, 128 insertions(+), 5 deletions(-)
+ create mode 100644 java/src/com/android/inputmethod/latin/HardwareKeyboardSoftInputRequest.java
+ create mode 100644 tests/src/com/android/inputmethod/latin/HardwareKeyboardSoftInputRequestTests.java
+
+diff --git a/java/src/com/android/inputmethod/keyboard/KeyboardSwitcher.java b/java/src/com/android/inputmethod/keyboard/KeyboardSwitcher.java
+index 91295c7..c97c138 100644
+--- a/java/src/com/android/inputmethod/keyboard/KeyboardSwitcher.java
++++ b/java/src/com/android/inputmethod/keyboard/KeyboardSwitcher.java
+@@ -274,7 +274,8 @@ public final class KeyboardSwitcher implements KeyboardState.SwitchActions {
+     public boolean isImeSuppressedByHardwareKeyboard(
+             @Nonnull final SettingsValues settingsValues,
+             @Nonnull final KeyboardSwitchState toggleState) {
+-        return settingsValues.mHasHardwareKeyboard && toggleState == KeyboardSwitchState.HIDDEN;
++        return settingsValues.mHasHardwareKeyboard && toggleState == KeyboardSwitchState.HIDDEN
++                && !mLatinIME.onEvaluateInputViewShown();
+     }
+ 
+     private void setMainKeyboardFrame(
+diff --git a/java/src/com/android/inputmethod/latin/HardwareKeyboardSoftInputRequest.java b/java/src/com/android/inputmethod/latin/HardwareKeyboardSoftInputRequest.java
+new file mode 100644
+index 0000000..283c86b
+--- /dev/null
++++ b/java/src/com/android/inputmethod/latin/HardwareKeyboardSoftInputRequest.java
+@@ -0,0 +1,37 @@
++/*
++ * SPDX-FileCopyrightText: The LineageOS Project
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.inputmethod.latin;
++
++import android.view.InputDevice;
++import android.view.KeyEvent;
++import android.view.inputmethod.InputMethod;
++
++final class HardwareKeyboardSoftInputRequest {
++    private boolean mIsRequested;
++
++    boolean isRequested() {
++        return mIsRequested;
++    }
++
++    void onShowInputRequested(final int flags) {
++        if ((flags & InputMethod.SHOW_EXPLICIT) != 0) {
++            mIsRequested = true;
++        }
++    }
++
++    void reset() {
++        mIsRequested = false;
++    }
++
++    static boolean isFromHardwareKeyboard(final KeyEvent keyEvent) {
++        if (keyEvent.isSystem()) {
++            return false;
++        }
++        final InputDevice device = keyEvent.getDevice();
++        return device != null && !device.isVirtual()
++                && device.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC;
++    }
++}
+diff --git a/java/src/com/android/inputmethod/latin/LatinIME.java b/java/src/com/android/inputmethod/latin/LatinIME.java
+index 8ed3a59..1e9bd35 100644
+--- a/java/src/com/android/inputmethod/latin/LatinIME.java
++++ b/java/src/com/android/inputmethod/latin/LatinIME.java
+@@ -167,6 +167,8 @@ public class LatinIME extends InputMethodService implements KeyboardActionListen
+     // Working variable for {@link #startShowingInputView()} and
+     // {@link #onEvaluateInputViewShown()}.
+     private boolean mIsExecutingStartShowingInputView;
++    private final HardwareKeyboardSoftInputRequest mHardwareKeyboardSoftInputRequest =
++            new HardwareKeyboardSoftInputRequest();
+ 
+     // Used for re-initialize keyboard layout after onConfigurationChange.
+     @Nullable private Context mDisplayContext;
+@@ -1086,6 +1088,7 @@ public class LatinIME extends InputMethodService implements KeyboardActionListen
+     @Override
+     public void onWindowHidden() {
+         super.onWindowHidden();
++        mHardwareKeyboardSoftInputRequest.reset();
+         final MainKeyboardView mainKeyboardView = mKeyboardSwitcher.getMainKeyboardView();
+         if (mainKeyboardView != null) {
+             mainKeyboardView.closing();
+@@ -1284,15 +1287,13 @@ public class LatinIME extends InputMethodService implements KeyboardActionListen
+ 
+     @Override
+     public boolean onShowInputRequested(final int flags, final boolean configChange) {
+-        if (isImeSuppressedByHardwareKeyboard()) {
+-            return true;
+-        }
++        mHardwareKeyboardSoftInputRequest.onShowInputRequested(flags);
+         return super.onShowInputRequested(flags, configChange);
+     }
+ 
+     @Override
+     public boolean onEvaluateInputViewShown() {
+-        if (mIsExecutingStartShowingInputView) {
++        if (mIsExecutingStartShowingInputView || mHardwareKeyboardSoftInputRequest.isRequested()) {
+             return true;
+         }
+         return super.onEvaluateInputViewShown();
+@@ -1775,6 +1776,7 @@ public class LatinIME extends InputMethodService implements KeyboardActionListen
+                     getApplicationContext().getResources());
+         }
+         mEmojiAltPhysicalKeyDetector.onKeyDown(keyEvent);
++        hideSoftInputOnHardwareKeyboardTyping(keyEvent);
+         if (!ProductionFlags.IS_HARDWARE_KEYBOARD_SUPPORTED) {
+             return super.onKeyDown(keyCode, keyEvent);
+         }
+@@ -1793,6 +1795,16 @@ public class LatinIME extends InputMethodService implements KeyboardActionListen
+         return super.onKeyDown(keyCode, keyEvent);
+     }
+ 
++    private void hideSoftInputOnHardwareKeyboardTyping(final KeyEvent keyEvent) {
++        if (!mHardwareKeyboardSoftInputRequest.isRequested()
++                || !mSettings.getCurrent().mHasHardwareKeyboard
++                || !HardwareKeyboardSoftInputRequest.isFromHardwareKeyboard(keyEvent)) {
++            return;
++        }
++        mHardwareKeyboardSoftInputRequest.reset();
++        requestHideSelf(0);
++    }
++
+     @Override
+     public boolean onKeyUp(final int keyCode, final KeyEvent keyEvent) {
+         if (mEmojiAltPhysicalKeyDetector == null) {
+diff --git a/tests/src/com/android/inputmethod/latin/HardwareKeyboardSoftInputRequestTests.java b/tests/src/com/android/inputmethod/latin/HardwareKeyboardSoftInputRequestTests.java
+new file mode 100644
+index 0000000..7172134
+--- /dev/null
++++ b/tests/src/com/android/inputmethod/latin/HardwareKeyboardSoftInputRequestTests.java
+@@ -0,0 +1,73 @@
++/*
++ * SPDX-FileCopyrightText: The LineageOS Project
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package com.android.inputmethod.latin;
++
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++import android.view.KeyCharacterMap;
++import android.view.KeyEvent;
++import android.view.inputmethod.InputMethod;
++
++import androidx.test.filters.SmallTest;
++import androidx.test.runner.AndroidJUnit4;
++
++import org.junit.Test;
++import org.junit.runner.RunWith;
++
++@SmallTest
++@RunWith(AndroidJUnit4.class)
++public class HardwareKeyboardSoftInputRequestTests {
++    private final HardwareKeyboardSoftInputRequest mRequest =
++            new HardwareKeyboardSoftInputRequest();
++
++    @Test
++    public void testExplicitShowRequestsSoftInput() {
++        mRequest.onShowInputRequested(InputMethod.SHOW_EXPLICIT);
++
++        assertTrue(mRequest.isRequested());
++    }
++
++    @Test
++    public void testImplicitShowDoesNotRequestSoftInput() {
++        mRequest.onShowInputRequested(0);
++
++        assertFalse(mRequest.isRequested());
++    }
++
++    @Test
++    public void testImplicitShowKeepsExplicitRequest() {
++        mRequest.onShowInputRequested(InputMethod.SHOW_EXPLICIT);
++
++        mRequest.onShowInputRequested(0);
++
++        assertTrue(mRequest.isRequested());
++    }
++
++    @Test
++    public void testResetDropsRequest() {
++        mRequest.onShowInputRequested(InputMethod.SHOW_EXPLICIT);
++
++        mRequest.reset();
++
++        assertFalse(mRequest.isRequested());
++    }
++
++    @Test
++    public void testVirtualKeyIsNotFromHardwareKeyboard() {
++        final KeyEvent event = new KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A, 0, 0,
++                KeyCharacterMap.VIRTUAL_KEYBOARD, 0);
++
++        assertFalse(HardwareKeyboardSoftInputRequest.isFromHardwareKeyboard(event));
++    }
++
++    @Test
++    public void testSystemKeyIsNotFromHardwareKeyboard() {
++        final KeyEvent event = new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_UP);
++
++        assertFalse(HardwareKeyboardSoftInputRequest.isFromHardwareKeyboard(event));
++    }
++}
+-- 
+2.25.1
+

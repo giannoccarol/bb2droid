@@ -35,3 +35,12 @@ allow vendor_init gadget_serial_device:chr_file getattr;
 # "open" (the service gets an open descriptor) and without "ioctl" (this kernel does not filter ioctl commands,
 # and TIOCSTI on the root shell's terminal is what AOSP forbids on devpts).
 allow { binderservicedomain statsd } gadget_serial_device:chr_file { getattr read write };
+
+# mount and df in the root shell ask every mounted file system for its numbers. The firmware folder and the
+# card's first partition are mounted with a context option, so the file system itself has their file type
+# (file.te), which AOSP's list of what su does without a log line (fs_type:filesystem) does not cover. Audit
+# log (2026-12-18): "su q20_firmware_file filesystem getattr" for mount and df. su is not refused anything
+# either way; this only keeps the lines out of the log that is read for real denials.
+userdebug_or_eng(`
+  dontaudit su { q20_firmware_file q20_card_file }:filesystem *;
+')

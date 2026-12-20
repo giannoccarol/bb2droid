@@ -43,6 +43,12 @@ genfscon sysfs /module/bcmdhd/parameters/nvram_path                   u:object_r
 # The action of the special keys (board-q20-kbd.c). The other files of q20-keypad stay sysfs.
 genfscon sysfs /devices/platform/q20-keypad/special                   u:object_r:q20_sysfs_keypad:s0
 
+# The trackpad's mode and tuning (kernel patch 0196, upstream 0151). The other files of q20-trackpad (info, axes) stay sysfs.
+genfscon sysfs /devices/platform/q20-trackpad/mode                    u:object_r:q20_sysfs_trackpad:s0
+genfscon sysfs /devices/platform/q20-trackpad/threshold               u:object_r:q20_sysfs_trackpad:s0
+genfscon sysfs /devices/platform/q20-trackpad/flick                   u:object_r:q20_sysfs_trackpad:s0
+genfscon sysfs /devices/platform/q20-trackpad/guard_ms                u:object_r:q20_sysfs_trackpad:s0
+
 # Memory tunables init.classic.rc writes. Audit log: vendor_init writes swappiness, dirty_background_bytes
 # (both "proc") and dirty_expire_centisecs (already proc_dirty in AOSP).
 genfscon proc /sys/vm/dirty_background_bytes                          u:object_r:proc_dirty:s0

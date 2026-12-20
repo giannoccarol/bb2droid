@@ -55,6 +55,8 @@
 #   its verdict is taken before any step towards Android (emmc_bg_start). There are no card markers and no card read. When the
 #   installed map lists marker.img (installer/phone/emmc.sh), Android's markers are read from it instead (see "markers on the
 #   internal storage"); BB10 only reads that file.
+#   A launch that comes back with HANDOFF-ABORTED-CPU1-NOT-PARKED (nothing was switched) is repeated in the same watchdog
+#   window, from the card marker on, up to launch_retries times while the time left allows it (launch_again).
 # App (serve): the boot chooser app (uid 100, its own gid) writes requests to /pps/services/bb2droid/request
 #   (root:<app gid> 0620). Requests of the full-screen app: hello refresh seen go cancel set reset choose. Each is checked
 #   here for format, allow-list and value range; for go, the detached "go app" process takes the Android path only after
@@ -347,6 +349,10 @@ load_cfg() {
 	cfg_num MIN_BATTERY min_battery 0 100 15
 	cfg_num SD_PREFETCH_S sd_prefetch_s 1 10 2
 	cfg_num DRY_TRIES dry_tries 1 5 3
+	cfg_num LAUNCH_RETRIES launch_retries 0 2 2
+	# 0 = the loader's two threads keep the priority they are started with. 11..20 = handoff-loader --prio (dry run and launch)
+	cfg_word LOADER_PRIO loader_prio 0 0 11 12 13 14 15 16 17 18 19 20
+	PRIO_ARGS=; [ "$LOADER_PRIO" = 0 ] || PRIO_ARGS="--prio $LOADER_PRIO"
 	cfg_word COUNTDOWN_UPDATE countdown_update 1 1 0
 	cfg_num UNLOCK_WAIT_S unlock_wait_s 10 3600 900
 	# test phones only (1): the boot flow and its automatic start go on while the lock screen is up (an unknown lock state
@@ -620,6 +626,7 @@ ui_fail() {
 	*TrustZone*) UF_CAUSE="TrustZone timing did not line up."; UF_DO="Try again in a few minutes." ;;
 	*"memory reservation"*) UF_CAUSE="The memory reservation did not match."; UF_DO="Restart BB10 and try again." ;;
 	*watchdog*) UF_CAUSE="The hardware watchdog could not be paused."; UF_DO="Restart BB10 and try again." ;;
+	*CPU1-NOT-PARKED*) UF_CAUSE="The second processor core was not ready in time. Nothing was switched."; UF_DO="BB10 stays on. Try again." ;;
 	*"self-test"* | *CPU1*) UF_CAUSE="A handoff self-test failed."; UF_DO="BB10 stays on. Details are in boot.log." ;;
 	*"loader refused"*) UF_CAUSE="The loader refused to start Android."; UF_DO="Try again. Details are in boot.log." ;;
 	*"already running"*) UF_CAUSE="A switch is already in progress."; UF_DO="Wait for it, or cancel it in the app." ;;
@@ -767,9 +774,12 @@ reset_codes() { [ -r "$RESETINFO" ] && awk '/Reset Cause/ { for (i = 1; i <= NF;
 #               -> counts as success only when the previous attempt has stage=launch and nonce and token match
 #   B2DNEXT.TXT "bbos" is accepted as it is (it only leans towards BB10). "android n=<nonce> t=<sha256("<K>:next-android:<nonce>")>"
 #               is accepted only when nonce and token match the previous attempt, and only once
-#   K = state/marker.key (64 hex, 0600; the installer uploads the one made on the host). The Android side keeps the same K, root-only
-#   (/data/vendor/q20-marker/marker.key; q20-boot.sh boot-ok of the 12L device tree writes B2DOK.TXT with it; the fork's
-#   Android 11 tree writes its markers only to marker.img, with storage=emmc).
+#   K = state/marker.key (64 hex, 0600). installer/bb2droid makes it on the phone (step.sh marker-key) and it never leaves the phone;
+#   the development install.sh of this folder uploads one made on the host. The Android side keeps the same K, root-only
+#   (/data/vendor/q20-marker/marker.key; q20-boot.sh boot-ok of the 12L device tree writes B2DOK.TXT with it). It gets K from
+#   the last slot of the card's firmware area, which the installer fills from state/marker.key on the phone (installer/phone/firmware.sh)
+#   and Android copies into its data at boot (q20-boot.sh marker-key-import). The fork's Android 11 tree writes its markers
+#   only to marker.img, with storage=emmc.
 #   Without the key or sha256-file, token markers are not accepted.
 card_marker() { # name -> prints the path if it exists
 	for cm in "$SDMNT/$1" "$SDMNT/$(print -r - "$1" | awk '{ print tolower($0) }')"; do
@@ -1629,7 +1639,7 @@ dry_run() {
 	while :; do
 		recheck dry || { DRY_WHY="$RECHECK_WHY"; return 1; }
 		att_stage risk:dry
-		cpu_step dry 60 --dry handoff --blob "$BUNDLE" --pmem-base "$PMEM_PA" --park-base "$PARK_PA" --park wfe --tzwdt-state "$BIDES" --min-left-s 0 $TZ_VHOPT
+		cpu_step dry 60 --dry handoff --blob "$BUNDLE" --pmem-base "$PMEM_PA" --park-base "$PARK_PA" --park wfe --tzwdt-state "$BIDES" --min-left-s 0 $TZ_VHOPT $PRIO_ARGS
 		dr_rc=$RC
 		att_stage safe:dry-done
 		[ "$dr_rc" = 0 ] && return 0
@@ -1701,16 +1711,53 @@ launch() {
 	la_x=; [ "$STORAGE" = emmc ] && la_x=" storage=emmc map=$(kv "$SUMS" emmc.map)"
 	result "launch bundle=$(kv "$SUMS" bundle) pmem=$PMEM_PA park=$PARK_PA$la_x"
 	la_min=$LAUNCH_MIN_LEFT; [ "${TZ_EARLY:-0}" = 1 ] && la_min=$LAUNCH_MIN_LEFT_VH
-	say "LAUNCH handoff-loader handoff --blob $BUNDLE --pmem-base $PMEM_PA --park-base $PARK_PA --park wfe --tzwdt-state $BIDES --min-left-s $la_min${TZ_VHOPT:+ $TZ_VHOPT}"
+	say "LAUNCH handoff-loader handoff --blob $BUNDLE --pmem-base $PMEM_PA --park-base $PARK_PA --park wfe --tzwdt-state $BIDES --min-left-s $la_min${TZ_VHOPT:+ $TZ_VHOPT}${PRIO_ARGS:+ $PRIO_ARGS} (attempt $((LR_N + 1)) of at most $((LAUNCH_RETRIES + 1)))"
 	sync
 	sync
-	"$CPU" -l "$CPULOG" handoff --blob "$BUNDLE" --pmem-base "$PMEM_PA" --park-base "$PARK_PA" --park wfe --tzwdt-state "$BIDES" --min-left-s "$la_min" $TZ_VHOPT > "$S/handoff.out" 2>&1 < /dev/null 5<&- 6<&-
+	"$CPU" -l "$CPULOG" handoff --blob "$BUNDLE" --pmem-base "$PMEM_PA" --park-base "$PARK_PA" --park wfe --tzwdt-state "$BIDES" --min-left-s "$la_min" $TZ_VHOPT $PRIO_ARGS > "$S/handoff.out" 2>&1 < /dev/null 5<&- 6<&-
 	LRC=$?
+	LR_T0=$ATT_LAUNCH
 	ATT_LAUNCH=
 	att_stage safe:launch-returned
 	awk '{ print "    " $0 }' "$S/handoff.out"
 	LRES=$(last_line "$S/handoff.out" "LOADER RESULT")
 	say "handoff returned rc=$LRC ${LRES:-(no RESULT line)}"
+}
+
+# A launch came back with HANDOFF-ABORTED-CPU1-NOT-PARKED: CPU0 was masked for its poll, the loader's thread on CPU1 did
+# not park in that time, and the loader backed out. Nothing was switched, the loader has cleared its Q20Z block again and
+# both threads are back in QNX: the phone is as it was before the launch (seen on a phone once, 2026-12-19).
+# 0 = launch once more in the same watchdog window, with the same export and the dry run that passed with it. Everything
+#     after the dry run runs again: the card marker (same nonce: it is the same attempt), the screen, the watchdog pause,
+#     the card read, the sha256 recheck, and in the loader its last look at the TrustZone counter and the time left, the
+#     park page and the Q20Z block. The failure count was raised once when the Android path began and stays as it is.
+# 1 = no (LR_WHY): the launches are used up, or what is left of the window is below what a launch needs.
+# The time left is the loader's own figure from its last look, less the seconds since the loader was started; the loader
+# decides again at its next last look, and its refusal (REFUSED-TZ-LEFT) is handled as for a first launch.
+LR_N=0
+LR_T0=
+launch_again() {
+	# one thread list of the whole phone per launch that came back this way (name, priority, state of every thread): what
+	# else wanted the cores. Overwritten each time, at most 3000 lines, root-only like everything in state/
+	run_tool 10 pidin pidin
+	awk 'NR <= 3000' "$OUTF" > "$S/pidin-not-parked.txt" 2>/dev/null
+	rm -f "$OUTF"
+	say "thread list saved: $S/pidin-not-parked.txt (pidin rc=$RC)"
+	if [ "$LR_N" -ge "$LAUNCH_RETRIES" ]; then LR_WHY="CPU1 not parked in $((LR_N + 1)) launches"; return 1; fi
+	la_ms=$(awk 'index($0, "LOADER handoff tz last look:") == 1 { for (i = 1; i + 2 <= NF; i++) if ($i == "pet" && $(i + 1) == "in") v = $(i + 2) } END { print v }' "$S/handoff.out" 2>/dev/null)
+	la_now=$(epoch)
+	la_left=
+	if is_uint "$la_ms" && is_epoch "$la_now" && is_epoch "$LR_T0" && [ "$la_now" -ge "$LR_T0" ]; then la_left=$((la_ms / 1000 - (la_now - LR_T0))); fi
+	# the steps before the loader's next last look take the card prefetch and a few seconds more
+	la_need=$((${la_min:-$LAUNCH_MIN_LEFT} + SD_PREFETCH_S + 3))
+	if [ -z "$la_left" ] || [ "$la_left" -lt "$la_need" ]; then
+		LR_WHY="CPU1 not parked, and ${la_left:-an unknown number of} s are left of the watchdog window (another launch needs $la_need)"; return 1
+	fi
+	LR_N=$((LR_N + 1))
+	say "LAUNCH-RETRY $LR_N of $LAUNCH_RETRIES: CPU1 did not park in time and nothing was switched. $la_left s are left of the watchdog window (needs $la_need): launching again with every check from the card marker on"
+	result "launch-retry $LR_N of $LAUNCH_RETRIES left_s=$la_left (cpu1 not parked, nothing switched)"
+	fl_log "CPU1 did not park in time: nothing was switched. Launching again ($LR_N of $LAUNCH_RETRIES)"
+	return 0
 }
 
 android_path() {
@@ -1755,25 +1802,31 @@ android_path() {
 	PETS=0
 	TZ_NEXT=
 	TZ_NO_EARLY=0
+	LR_N=0
+	LR_AGAIN=0
 	while :; do
-		fl_step wait
-		tz_ready $TZ_NEXT
-		tz_rc=$?
-		TZ_NEXT=
-		case $tz_rc in
-		0) ;;
-		2) abort_android "cancelled ($CANCEL_HOW)" ;;
-		*) abort_android "$TZ_WHY" ;;
-		esac
-		fl_step dry
-		dry_run
-		case $? in
-		0) fl_log "Dry run passed" ;;
-		2) say "the dry run did not accept the TrustZone state ($DRY_WHY) -> next pet"; fl_log "Dry run: TrustZone state not accepted, next pet"; rm -f "$BIDEF" "$BIDES"; TZ_NO_EARLY=1; continue ;;
-		3) wait_close; result "cpu1-lost"; say "ANDROID-ABORT: $DRY_WHY"; fl_log "$DRY_WHY"; fl_end fail "CPU1 did not come back to BB10." "Hold the power key for 15 s to restart."; dlg_info "CPU1 did not come back to BB10.\nHold the power key for 15 s to restart." "Restart needed"; finish 1800 "$INFO_ID" ;;
-		4) abort_android "$DRY_WHY" ;;
-		*) abort_android "$DRY_WHY" ;;
-		esac
+		# LR_AGAIN=1: launch_again said yes. The window, the export and the passed dry run are those of the launch before
+		if [ $LR_AGAIN = 0 ]; then
+			fl_step wait
+			tz_ready $TZ_NEXT
+			tz_rc=$?
+			TZ_NEXT=
+			case $tz_rc in
+			0) ;;
+			2) abort_android "cancelled ($CANCEL_HOW)" ;;
+			*) abort_android "$TZ_WHY" ;;
+			esac
+			fl_step dry
+			dry_run
+			case $? in
+			0) fl_log "Dry run passed" ;;
+			2) say "the dry run did not accept the TrustZone state ($DRY_WHY) -> next pet"; fl_log "Dry run: TrustZone state not accepted, next pet"; rm -f "$BIDEF" "$BIDES"; TZ_NO_EARLY=1; continue ;;
+			3) wait_close; result "cpu1-lost"; say "ANDROID-ABORT: $DRY_WHY"; fl_log "$DRY_WHY"; fl_end fail "CPU1 did not come back to BB10." "Hold the power key for 15 s to restart."; dlg_info "CPU1 did not come back to BB10.\nHold the power key for 15 s to restart." "Restart needed"; finish 1800 "$INFO_ID" ;;
+			4) abort_android "$DRY_WHY" ;;
+			*) abort_android "$DRY_WHY" ;;
+			esac
+		fi
+		LR_AGAIN=0
 		ui_tick || abort_android "cancelled ($CANCEL_HOW)"
 		try_marker
 		fl_step wake
@@ -1819,6 +1872,11 @@ android_path() {
 			say "launch refused (TrustZone time or counter) -> next pet"
 			wait_show 480
 			continue
+			;;
+		*HANDOFF-ABORTED-CPU1-NOT-PARKED*)
+			if launch_again; then LR_AGAIN=1; continue; fi
+			say "no further launch: $LR_WHY"
+			abort_android "loader refused or failed: rc=$LRC ${LRES:-}"
 			;;
 		*) abort_android "loader refused or failed: rc=$LRC ${LRES:-}" ;;
 		esac
@@ -2072,7 +2130,7 @@ do_status() {
 	if base_ok; then say "folder permissions: OK ($A, data, init, state = drwx------ root)"; else say "folder permissions: $SEC_WHY"; fi
 	say "addon: $( [ -f "$A/init/start.sh" ] && print start.sh || print 'start.sh missing' ), disable: $( disabled && print yes || print no )"
 	say "config: default=$DEFAULT auto=$AUTO_CFG boot_dialog=$BOOT_DIALOG countdown=$COUNTDOWN skip_key=$SKIPKEY armed=$ARMED pmem=$PMEM_PA park=$PARK_PA"
-	say "config: max_fails=$MAX_FAILS quick_fail_s=$QUICK_FAIL_S selftest=$SELFTEST min_left_export=$MIN_LEFT_EXPORT launch_min_left=$LAUNCH_MIN_LEFT verified_h=$VERIFIED_H min_left_export_vh=$MIN_LEFT_EXPORT_VH launch_min_left_vh=$LAUNCH_MIN_LEFT_VH tz_cycles=$TZ_CYCLES settle_s=$SETTLE_S unlock_wait_s=$UNLOCK_WAIT_S countdown_update=$COUNTDOWN_UPDATE locked_ok=$LOCKED_OK devmode_on=$DEVMODE_ON"
+	say "config: max_fails=$MAX_FAILS quick_fail_s=$QUICK_FAIL_S selftest=$SELFTEST min_left_export=$MIN_LEFT_EXPORT launch_min_left=$LAUNCH_MIN_LEFT verified_h=$VERIFIED_H min_left_export_vh=$MIN_LEFT_EXPORT_VH launch_min_left_vh=$LAUNCH_MIN_LEFT_VH tz_cycles=$TZ_CYCLES settle_s=$SETTLE_S unlock_wait_s=$UNLOCK_WAIT_S countdown_update=$COUNTDOWN_UPDATE locked_ok=$LOCKED_OK devmode_on=$DEVMODE_ON launch_retries=$LAUNCH_RETRIES loader_prio=$LOADER_PRIO"
 	say "fails=$(get_fails) last: $(cat "$S/last" 2>/dev/null)"
 	ds_h=$(hook_count)
 	say "autostart hook start count: ${ds_h:-none} (the hook starts nothing at 3; deleted after a healthy start)"
@@ -2176,7 +2234,7 @@ do_wake_test() {
 	$SLEEP 4
 	panel_val; say "wake-test after 5 s: brightness=$(bright) panel=$PV"
 }
-SET_KEYS="default auto boot_dialog countdown skip_key armed pmem park max_fails quick_fail_s selftest min_left_export launch_min_left verified_h min_left_export_vh launch_min_left_vh tz_cycles settle_s ask_timeout min_battery sd_prefetch_s dry_tries countdown_update unlock_wait_s confirm_timeout dialog_icon go_confirm boot_app locked_ok devmode_on"
+SET_KEYS="default auto boot_dialog countdown skip_key armed pmem park max_fails quick_fail_s selftest min_left_export launch_min_left verified_h min_left_export_vh launch_min_left_vh tz_cycles settle_s ask_timeout min_battery sd_prefetch_s dry_tries launch_retries loader_prio countdown_update unlock_wait_s confirm_timeout dialog_icon go_confirm boot_app locked_ok devmode_on"
 do_set() {
 	[ $# = 2 ] || { say "usage: set <key> <value>"; return 1; }
 	ds_ok=0

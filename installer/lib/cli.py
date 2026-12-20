@@ -17,6 +17,7 @@ bb2droid install   --release FOLDER|ZIP [--flavour standard|dev] [--with-autosta
                    [--wipe-android-data | --wipe-data] [--storage sd|emmc] [--userdata-gib N] [--without-app]
                    [--gpu-driver FOLDER | --without-gpu-driver]
 bb2droid guided    --release FOLDER|ZIP [--flavour standard|dev]
+bb2droid gui       [--release FOLDER|ZIP] [--flavour standard|dev]
 bb2droid uninstall [--keep-hook] [--blank-card] [--dry-run]
 bb2droid status
 bb2droid logs      [--collect]
@@ -30,12 +31,13 @@ the phone and is written through it.
               `release` beside the installer, or the newest release folder in the current folder), waits for
               the phone, reads from the phone whether this is a first installation or an update, and shows ONE
               screen with what will be written, erased and kept. The phrases `install` asks for are typed
-              there, once (the dev flavour's, and the card's, which says what is erased). Then it runs
-              `install`, waits while you restart BB10 when the card was written, rehearses a start, arms the
-              boot chooser if the rehearsal passed, starts Android and waits for it. --dry-run ends after the
-              screen and changes nothing. Run again after a stop, it continues from what the phone says.
+              there, once (that of a release that leaves the phone open on USB, and the card's, which says what
+              is erased). Then it runs `install`, waits while you restart BB10 when the card was written,
+              rehearses a start, arms the boot chooser if the rehearsal passed, starts Android and waits for
+              it. --dry-run ends after the screen and changes nothing. Run again after a stop, it continues
+              from what the phone says.
               It takes the options of install as well. With --storage emmc nothing is written to the card,
-              no phrase is asked (yes, under what is written and kept) and no restart is needed; a phone
+              no card phrase is asked (yes, under what is written and kept) and no restart is needed; a phone
               installed on the internal storage is refused without it.
   install     checks the release files against release.json, looks at the phone (read-only) and refuses
               what it does not know, then places the boot chooser, its tools and the boot bundle, writes
@@ -46,6 +48,10 @@ the phone and is written through it.
               asks once for the path of your SSH key and remembers it, shows `status` and a dry run, asks
               before it starts, runs `install`, and when the app step finds the phone locked, waits for you
               to unlock it and continues. Ends with what to do next.
+  gui         a window in place of the terminal: the options of go and install as things to choose, a button
+              that looks at the phone and changes nothing, and a button that installs. It runs go (or install)
+              with what was chosen, shows what that says, and asks for the same typed phrases. The options
+              given here are what the window starts with. Needs Python's tkinter module.
   uninstall   removes what the manifest on the phone lists, and nothing else.
   status      read-only summary of what is on the phone.
   logs        shows the last log of this program; --collect also copies the boot chooser's logs from the
@@ -54,8 +60,9 @@ the phone and is written through it.
 Options
   --release FOLDER|ZIP  folder with release.json and the files it names, or a release zip (it is checked,
                         and its release folder unpacked into cache/releases/ of the configuration folder)
-  --flavour NAME        standard (default; for guided, the release's only flavour) or dev; dev asks for a
-                        typed confirmation
+  --flavour NAME        standard (default; for guided, the release's only flavour) or dev; a release that
+                        starts Android with a root shell on the USB port or a debug ramdisk (dev, unless
+                        its release.json says otherwise) asks for a typed confirmation
   --with-autostart      place the autostart hook when the phone has none (default: do not place one)
   --wipe-android-data   on a card that already has this layout: erase the Android user data (apps, their
                         data, accounts, settings) and nothing else. The partition table and the BB10
@@ -225,7 +232,7 @@ def main(arguments=None, ui=None, outcome=None):
     if options.version:
         print('bb2droid installer %s' % VERSION)
         return 0
-    if options.command not in ('go', 'install', 'guided', 'uninstall', 'status', 'logs'):
+    if options.command not in ('go', 'install', 'guided', 'gui', 'uninstall', 'status', 'logs'):
         sys.stderr.write(USAGE)
         return 2
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -253,9 +260,12 @@ def main(arguments=None, ui=None, outcome=None):
         sys.stderr.write('--userdata-gib goes with --storage emmc and takes %d to %d\n\n'
                          % (emmclib.MIN_USERDATA_GIB, emmclib.MAX_USERDATA_GIB) + USAGE)
         return 2
-    if 'restart' in options.skip_check and options.command != 'go':
+    if 'restart' in options.skip_check and options.command not in ('go', 'gui'):
         sys.stderr.write('--skip-check restart belongs to go\n\n' + USAGE)
         return 2
+    if options.command == 'gui':
+        from . import gui
+        return gui.run(options, config_dir, here)
     if options.command == 'guided':
         from . import guide
         return guide.run(options, config_dir, here, ui)

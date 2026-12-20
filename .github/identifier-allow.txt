@@ -21,6 +21,7 @@ devices/classic/boot/default.json serial 1
 devices/classic/boot/development.json serial 1
 devices/classic/boot/default-emmc.json serial 1
 devices/classic/boot/development-emmc.json serial 1
+devices/classic/boot/hardened.json serial 1
 # "@" in a repository@branch reference and in a service name with a version pattern.
 devices/classic/android/device/BoardConfig.mk email 1
 devices/classic/android/device/bluetooth/sepolicy/file_contexts email 1
@@ -30,6 +31,7 @@ android/patches/frameworks_base-31b4f34647-app-signature-spoofing.patch email 2
 android/patches/frameworks_base-78a960148b74-no-patterned-ripple.patch email 2
 android/patches/frameworks_base-c64137a25d5f-no-stretch-effect.patch email 2
 android/patches/kernel_sony_msm8x60-413b7c456f89-kbuild-create-build-dir.patch email 4
+android/patches/packages_inputmethods_LatinIME-q20-show-keyboard-on-tap.patch email 1
 # Contact addresses inside third-party licence texts and notices.
 LICENSES/NOTICE.qcom email 21
 THIRD-PARTY-NOTICES.md email 4

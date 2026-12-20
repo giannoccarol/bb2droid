@@ -45,4 +45,20 @@ off64_t shim_lseek64(int fd, off64_t offset, int whence);
 #define read shim_read
 #define close shim_close
 #define lseek64 shim_lseek64
+/* Scheduling: a thread starts round robin at 10, as on the phone; what it sets is kept per thread. */
+#include <pthread.h>
+#include <sched.h>
+int shim_pthread_getschedparam(pthread_t thread, int *policy, struct sched_param *param);
+int shim_pthread_setschedparam(pthread_t thread, int policy, const struct sched_param *param);
+#define pthread_getschedparam shim_pthread_getschedparam
+#define pthread_setschedparam shim_pthread_setschedparam
+/* The policy numbers are QNX's, not the host's: only the two calls above take them, and the loader
+ * prints the name of a number. A policy that could not be read stays 0, which is no policy on QNX
+ * ("?") but SCHED_OTHER on Linux. */
+#undef SCHED_FIFO
+#undef SCHED_RR
+#undef SCHED_OTHER
+#define SCHED_FIFO 1
+#define SCHED_RR 2
+#define SCHED_OTHER 3
 #endif

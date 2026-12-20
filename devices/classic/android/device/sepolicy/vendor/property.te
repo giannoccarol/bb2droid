@@ -3,8 +3,10 @@
 #
 # BlackBerry Classic (Q20): property types. The names they cover are in property_contexts.
 
-# persist.q20.key.*: the action of each special key, chosen in the key-settings app (system UID, system_app)
-# and read by the key helper and by the triggers of init.classic.rc. "Public" in AOSP's terms: a vendor
+# persist.q20.key.* and persist.q20.trackpad.*: the action of each special key and the trackpad's mode and
+# tuning, chosen in the key-settings app (system UID, system_app)
+# and read by the key helper and by the triggers of init.classic.rc. persist.q20.led.*: the app's two
+# switches for the camera and microphone light, which only the app itself reads. "Public" in AOSP's terms: a vendor
 # property the system side may set. Without a type the properties were default_prop, which system_app may
 # not set and vendor_init may not read under an enforcing policy.
 vendor_public_prop(q20_keys_prop)
@@ -12,9 +14,14 @@ vendor_public_prop(q20_keys_prop)
 # q20.keys.stop: asks init to take the key daemon down (init.classic.rc sets it back to 0).
 vendor_internal_prop(q20_keys_ctl_prop)
 
-# vendor.q20.data_state, vendor.q20.firmware.* and vendor.q20.boot_ok: results the boot helpers report. Set by those helpers,
+# vendor.q20.data_state, vendor.q20.firmware.*, vendor.q20.marker_key and vendor.q20.boot_ok: results the boot helpers report. Set by those helpers,
 # read by init.classic.rc's triggers, by the helpers and by a shell.
 vendor_restricted_prop(q20_state_prop)
+
+# vendor.q20.data_ram: the place init mounts a tmpfs on when the card's data partition did not mount (/data,
+# set by q20-boot.sh data-check; q20_boot.te). Only q20_data sets it, and only init, which may read every
+# property, uses it.
+vendor_internal_prop(q20_data_mount_prop)
 
 # The setters and readers that are not in a domain's own file.
 set_prop(system_app, q20_keys_prop)

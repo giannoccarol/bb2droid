@@ -10,10 +10,11 @@ one that has a line this installer does not write, nothing is removed. In order:
               the recorded SHA-256, together with its start count; any other hook is left and named
               in the output
     emmc      (fork) Android's image files on the internal storage, /var/bb2droid/emmc, are deleted
-              when the manifest has them, the copies of BB10's Wi-Fi, Bluetooth and GPU files in
-              firmware.img with them; BB10 gets the space back
-    wifi-bt   the copies of BB10's Wi-Fi, Bluetooth and GPU files in the card's firmware area (MiB 1
-              to 3, outside every partition) are overwritten with zeros, when the manifest says they
+              when the manifest has them, the copies of BB10's Wi-Fi, Bluetooth and GPU files and of
+              the boot chooser's marker key in firmware.img with them; BB10 gets the space back
+    wifi-bt   the copies of BB10's Wi-Fi, Bluetooth and GPU files and of the boot chooser's marker
+              key in the card's firmware area (MiB 1 to 3, outside every partition) are overwritten
+              with zeros, when the manifest says they
               were written and the card in the phone is a bb2droid card. Without the boot chooser
               Android on the card cannot start, and an installation writes them again
     card      kept as it is, unless --blank-card: then, after a typed confirmation, the partition
@@ -121,9 +122,8 @@ class Uninstaller:
             self.outcome('sticky', 'done', 'sticky bit on /var/rootdata cleared' if action == 'cleared'
                          else 'sticky bit on /var/rootdata left (the installer did not set it)')
             if not phone.legacy(DEVICE_REMOVE, '', 'CHOOSER remove OK'):
-                raise StepFailed('phone-script', 'Removing the boot chooser failed on the phone. Run the command '
-                                                 'again with --show-phone-output to see what the phone-side script '
-                                                 'said.')
+                raise StepFailed('phone-script', 'Removing the boot chooser failed on the phone. %s %s'
+                                 % (phone.reason(), install.SHOW_MORE))
             self.outcome('remove', 'done', 'boot chooser, tools and app removed')
             phone.must(STEP, 'un-dirs')
             self.outcome('dirs', 'done', 'folders outside the add-on removed')
@@ -203,7 +203,8 @@ class Uninstaller:
             self.phone.must(STEP, 'fw-drop')
             return self.outcome('wifi-bt', 'skip', 'WI-FI, BLUETOOTH AND GPU FILES LEFT ON THE CARD: %s. They are '
                                                    'copies of this phone\'s own BB10 files in MiB 1 to 3 of the card, '
-                                                   'outside its partitions; docs/removal.md says how to clear them.'
+                                                   'outside its partitions, next to a copy of the boot chooser\'s '
+                                                   'marker key; docs/removal.md says how to clear them.'
                                                    % left)
         card.stage()
         start, count = install.AREA

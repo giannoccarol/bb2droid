@@ -90,10 +90,12 @@ static void test_offsets(void)
         F(tramp3_entry, A_TRAMP3_ENTRY), F(park_va, A_PARK_VA), F(park_ret, A_PARK_RET),
         F(park_iters, A_PARK_ITERS), F(back_iters, A_BACK_ITERS), F(park_left, A_PARK_LEFT),
         F(park_seen, A_PARK_SEEN), F(back_left, A_BACK_LEFT), F(t1_back_seen, A_T1_BACK_SEEN),
+        F(beat_masked, A_BEAT_MASKED), F(beat_polled, A_BEAT_POLLED), F(poll_ticks, A_POLL_TICKS),
         F(t1_ttbr0_seen, A_T1_TTBR0_SEEN), F(t1_ttbcr_seen, A_T1_TTBCR_SEEN),
         F(t1_probe_ident, A_T1_PROBE_IDENT), F(t1_csselr_save, A_T1_CSSELR_SAVE),
         F(t1_sctlr_before, A_T1_SCTLR_BEFORE), F(t1_sctlr_after, A_T1_SCTLR_AFTER),
         F(t1_ttbr0_after, A_T1_TTBR0_AFTER), F(t1_ttbcr_after, A_T1_TTBCR_AFTER), F(t1_crumb, A_T1_CRUMB),
+        F(t1_beat, A_T1_BEAT),
 #undef F
     };
     size_t i, j;
@@ -106,10 +108,10 @@ static void test_offsets(void)
     }
     /* every word has exactly one name, but for the two paddings that keep what CPU1 writes on the
      * park path (0x140..) out of the cache line of what CPU0 writes there (0x100..0x13f) */
-    CHECK(sizeof(fields) / sizeof(fields[0]) + 5 + 7 == A_SIZE / 4);
-    CHECK(offsetof(struct crit_args, pad6) == A_T1_BACK_SEEN + 4 && sizeof(((struct crit_args *)0)->pad6) == 20);
-    CHECK(offsetof(struct crit_args, pad6b) == A_T1_CRUMB + 4 && sizeof(((struct crit_args *)0)->pad6b) == 28);
-    CHECK(A_T1_TTBR0_SEEN / 64 != A_T1_BACK_SEEN / 64 && A_T1_TTBR0_SEEN / 64 == A_T1_CRUMB / 64);
+    CHECK(sizeof(fields) / sizeof(fields[0]) + 2 + 6 == A_SIZE / 4);
+    CHECK(offsetof(struct crit_args, pad6) == A_POLL_TICKS + 4 && sizeof(((struct crit_args *)0)->pad6) == 8);
+    CHECK(offsetof(struct crit_args, pad6b) == A_T1_BEAT + 4 && sizeof(((struct crit_args *)0)->pad6b) == 24);
+    CHECK(A_T1_TTBR0_SEEN / 64 != A_POLL_TICKS / 64 && A_T1_TTBR0_SEEN / 64 == A_T1_BEAT / 64);
     CHECK(sizeof(struct crit_args) == A_SIZE && A_SIZE == 0x180);
     CHECK(A_OW_PARAM / 64 != A_T1_STATE / 64); /* handoff's own words are not in a line T1 writes */
     CHECK(OWP_SIZE == 20 && OW_PARAM_OFFSET + OWP_SIZE <= 0x1000 && OW_PARAM_OFFSET % 64 == 0);

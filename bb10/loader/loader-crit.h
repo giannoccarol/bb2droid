@@ -96,6 +96,11 @@
 #define A_PARK_SEEN 0x120    /* the stub's state word as T0 last read it */
 #define A_BACK_LEFT 0x124
 #define A_T1_BACK_SEEN 0x128 /* T1 state when T0's wait for T1_BACK ended */
+#define A_BEAT_MASKED 0x12C  /* A_T1_BEAT as T0 read it right after masking, before CMD_GO */
+#define A_BEAT_POLLED 0x130  /* A_T1_BEAT as T0 read it when its poll ended without PARKED: the same
+                                value as A_BEAT_MASKED means T1 did not run one turn of its wait */
+#define A_POLL_TICKS 0x134   /* timer ticks T0's poll for PARKED took, the timer's wraps counted (0 without
+                                a timer, 0x7fffffff when the count jumped) */
 /* outputs, T1 (a line of their own: only CPU1 writes here, and only while its data cache is on) */
 #define A_T1_TTBR0_SEEN 0x140
 #define A_T1_TTBCR_SEEN 0x144
@@ -106,6 +111,8 @@
 #define A_T1_TTBR0_AFTER 0x158
 #define A_T1_TTBCR_AFTER 0x15C
 #define A_T1_CRUMB 0x160     /* T1CR_* */
+#define A_T1_BEAT 0x164      /* handoff T1's heartbeat: the turns left of its wait for GO, stored on every
+                                turn (interrupts still enabled) */
 #define A_SIZE 0x180
 
 /* Trampoline parameter block of `handoff`: four words in the identity page, behind the code.
@@ -267,11 +274,11 @@ struct crit_args {
     uint32_t timer_period, ticks_left, clean_va, clean_len;
     uint32_t ow_param, words_va;
     uint32_t tramp3_entry, park_va, park_ret, park_iters, back_iters;
-    uint32_t park_left, park_seen, back_left, t1_back_seen;
-    uint32_t pad6[5];
+    uint32_t park_left, park_seen, back_left, t1_back_seen, beat_masked, beat_polled, poll_ticks;
+    uint32_t pad6[2];
     uint32_t t1_ttbr0_seen, t1_ttbcr_seen, t1_probe_ident, t1_csselr_save, t1_sctlr_before, t1_sctlr_after,
-        t1_ttbr0_after, t1_ttbcr_after, t1_crumb;
-    uint32_t pad6b[7];
+        t1_ttbr0_after, t1_ttbcr_after, t1_crumb, t1_beat;
+    uint32_t pad6b[6];
 };
 
 #define CRIT_AT(field, offset) \
@@ -351,6 +358,9 @@ CRIT_AT(park_left, A_PARK_LEFT);
 CRIT_AT(park_seen, A_PARK_SEEN);
 CRIT_AT(back_left, A_BACK_LEFT);
 CRIT_AT(t1_back_seen, A_T1_BACK_SEEN);
+CRIT_AT(beat_masked, A_BEAT_MASKED);
+CRIT_AT(beat_polled, A_BEAT_POLLED);
+CRIT_AT(poll_ticks, A_POLL_TICKS);
 CRIT_AT(t1_ttbr0_seen, A_T1_TTBR0_SEEN);
 CRIT_AT(t1_ttbcr_seen, A_T1_TTBCR_SEEN);
 CRIT_AT(t1_probe_ident, A_T1_PROBE_IDENT);
@@ -360,6 +370,7 @@ CRIT_AT(t1_sctlr_after, A_T1_SCTLR_AFTER);
 CRIT_AT(t1_ttbr0_after, A_T1_TTBR0_AFTER);
 CRIT_AT(t1_ttbcr_after, A_T1_TTBCR_AFTER);
 CRIT_AT(t1_crumb, A_T1_CRUMB);
+CRIT_AT(t1_beat, A_T1_BEAT);
 _Static_assert(sizeof(struct crit_args) == A_SIZE, "arg block size");
 
 /* The masked sections. Each takes the argument block and returns CRIT_*. `_real` lives between

@@ -1,0 +1,338 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: meowingwhitey <34893750+meowingwhitey@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 00:00:00 +0000
+Subject: [PATCH] ARM: msm: Q20: notification LED: raw PMIC register files,
+ debugging only
+
+On a phone the LED driver wrote what BB10's driver writes for a steady
+red light, without an error or a refusal, and the LED stayed dark.  What
+lights it has to be found by experiment, and q20l_wr() lets through only
+the writes the driver itself makes.
+
+CONFIG_Q20_LED_RAW (off by default; no configuration of the series sets
+it) adds two files for root to /sys/devices/platform/q20-led:
+
+  raw   (0600) "ADDR VALUE" in hex writes VALUE to ADDR in one SSBI
+        write that does not go through q20l_wr(); "ADDR" alone chooses
+        the register a read returns, any PMIC address 0x000-0x3FF; a
+        read gives "0xADDR 0xVAL"
+  dump  (0400) 0x12D, 0x12E, 0x130, 0x143, 0x144, 0x145-0x147, 0x216,
+        0x10C and 0x112-0x118, then 0x13C-0x142 and 0x14D of the LPG
+        banks 3, 4 and 5 (0x14D is one register per bank)
+
+A raw write is refused with -EPERM unless the address is 0x12D, 0x12E,
+0x130, 0x13C-0x146, 0x14D or 0x216 and the command line has q20_led=on.
+Of 0x216 only bits 5:4 change: "216 VAL" reads the register and writes
+(old & ~0x30) | (VAL & 0x30), and writes nothing when the read fails.
+A read changes nothing in the PMIC, so every address can be read.  With
+q20_led=on, dump writes 0x143 to select each bank and then the value it
+found there; with q20_led=probe it writes nothing and shows the bank
+that is selected.
+
+0x145-0x147 are named in pm8xxx-pwm.c of this tree: LPG_LUT_CFG0 holds
+bits 7:0 of a lookup-table value, LPG_LUT_CFG1 its bit 8 (in bit 7) and
+the table index (bits 5:0), and pm8xxx_pwm_change_table() stores an entry
+by writing 0x145, then 0x146.  0x147 is LPG_TEST, a test output; it is
+read only.  The table is one for all eight banks.
+
+After a raw write the driver forgets the bank selected, the gates and
+the set-up of every colour, so that the next light sets its bank up from
+the start.  Each raw write is logged, and the kernel says at boot that it
+is a debugging kernel.
+
+For debugging only, never in a release.  Without the option the object
+code of board-q20-led.c is as before.
+
+Used on one phone (2026-12-20, q20_led=on): with raw writes and dump it
+was found that the LED lights with a bank on the 32 kHz clock (0x140 =
+0x40) and stays dark on 19.2 MHz (0x6A), and that a PWM value lights
+only when 0x13F is written while the bank runs (0x13C bits 3:2 set); the
+driver now sets 32 kHz and writes the value after starting the bank.
+
+Taken from meowingwhitey/bb2droid, upstream patch 0154 of its main at
+35ea5f4 (commit e725623).
+---
+ arch/arm/mach-msm/Kconfig         |  22 +++
+ arch/arm/mach-msm/board-q20-led.c | 215 ++++++++++++++++++++++++++++++
+ 2 files changed, 237 insertions(+)
+
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index 67d7375..ea47115 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1492,6 +1492,28 @@ config Q20_LED
+ 	  3:2; nothing else.  Hidden while the q20_defconfig initramfs is
+ 	  built in, like Q20_USB.
+ 
++config Q20_LED_RAW
++	bool "Q20: notification LED: raw PMIC register files (debugging only)"
++	depends on Q20_LED
++	default n
++	help
++	  For debugging only, never in a release: a kernel built with it
++	  lets root write PMIC registers that Q20_LED otherwise filters.
++
++	  Adds two files for root to /sys/devices/platform/q20-led (there
++	  with q20_led=probe or on).  raw: "ADDR VALUE" in hex writes one
++	  register without the filter of board-q20-led.c, "ADDR" alone
++	  chooses the register a read returns, any PMIC address
++	  0x000-0x3FF.  Only 0x12D, 0x12E, 0x130, 0x13C-0x146, 0x14D and
++	  bits 5:4 of 0x216 are written, and only with q20_led=on.  dump:
++	  the LED registers, 0x216, 0x10C, 0x112-0x118, and 0x13C-0x142
++	  and 0x14D of the LPG banks 3, 4 and 5 (with q20_led=on it
++	  selects each bank and puts the selection back).  After a raw
++	  write the driver forgets what it knew of the registers and sets
++	  a bank up again at the next light.
++
++	  No configuration of the series sets it.  If unsure, say N.
++
+ config Q20_SENSORS
+ 	bool "Q20: sensor bus GSBI12, sensor chips, holster switch"
+ 	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+diff --git a/arch/arm/mach-msm/board-q20-led.c b/arch/arm/mach-msm/board-q20-led.c
+index 61ad501..ff23370 100644
+--- a/arch/arm/mach-msm/board-q20-led.c
++++ b/arch/arm/mach-msm/board-q20-led.c
+@@ -144,6 +144,10 @@
+  * the blink timer has no sleep to stop for.
+  *
+  * Hidden while the q20_defconfig initramfs is built in.
++ *
++ * CONFIG_Q20_LED_RAW (debugging only, never in a release) adds the files raw
++ * and dump for root, and with them the one other write to the PMIC,
++ * q20l_raw_wr(): see "Raw register access" below.
+  */
+ #include <linux/kernel.h>
+ #include <linux/init.h>
+@@ -803,6 +807,210 @@ static ssize_t q20l_regs_show(struct device *dev, struct device_attribute *attr,
+ 			 cntl[0], cntl[1]);
+ }
+ 
++#ifdef CONFIG_Q20_LED_RAW
++/* ======================================================================== */
++/* Raw register access (CONFIG_Q20_LED_RAW): debugging only                 */
++/* ======================================================================== */
++
++/*
++ * For finding by experiment what lights the LED.  Root only:
++ *   raw    write "ADDR VALUE" (hex): one write of VALUE to ADDR, not through
++ *          q20l_wr(); with q20_led=on only.  Write "ADDR": the register a
++ *          read returns, any PMIC address 0x000-0x3FF.  Read: "0xADDR 0xVAL".
++ *   dump   0x12D, 0x12E, 0x130, 0x143, 0x144, 0x145-0x147, 0x216, 0x10C and
++ *          0x112-0x118, then 0x13C-0x142 and 0x14D of banks 3, 4 and 5
++ *          (0x14D is one register per bank).  With q20_led=on it writes 0x143
++ *          to select each bank and then the value it found there; with
++ *          q20_led=probe it writes nothing and shows the bank selected.
++ * Written: 0x12D, 0x12E, 0x130, 0x13C-0x146, 0x14D, and bits 5:4 of 0x216
++ * ("216 VAL" writes (old & ~0x30) | (VAL & 0x30)); anything else is refused
++ * with -EPERM.  Reading changes nothing in the PMIC, so every address of the
++ * PMIC can be read.
++ *
++ * 0x145-0x147 as pm8xxx-pwm.c of this tree names them: LPG_LUT_CFG0 (0x145)
++ * holds bits 7:0 of a table value, LPG_LUT_CFG1 (0x146) bit 7 its bit 8 and
++ * bits 5:0 the table index; pm8xxx_pwm_change_table() stores one entry by
++ * writing 0x145, then 0x146.  That file defines bit 6 of 0x146 as "LUT read"
++ * and never uses it.  The table (64 entries) is one for all eight banks,
++ * 0-2 included.  0x147 is LPG_TEST (bits 5:3 a test output, 2:0 a bank).
++ *
++ * A raw write leaves the PMIC in a state the driver did not make, so it
++ * forgets the bank selected, the gates and every colour's set-up: the next
++ * light sets its bank up from the start.  A blinking light keeps writing the
++ * gates; switch the lights off before an experiment.
++ */
++#define Q20L_LUT_CFG0		0x145	/* a table value, bits 7:0 */
++#define Q20L_LUT_CFG1		0x146	/* b7 value bit 8, b5:0 the index */
++#define Q20L_LPG_TEST		0x147	/* read only here */
++#define Q20L_RAW_216		0x216	/* written in bits 5:4 only */
++#define Q20L_RAW_216_BITS	0x30
++#define Q20L_RAW_ADDR_MAX	0x3FF	/* the PMIC's last address */
++
++static unsigned int q20l_raw_addr = Q20L_RGB_CNTL1;
++
++static bool q20l_raw_writable(unsigned int reg)
++{
++	return reg == Q20L_RGB_CNTL1 || reg == Q20L_RGB_CNTL2 ||
++	       reg == Q20L_LPG_EN_LO || reg == Q20L_LPG_MODE ||
++	       reg == Q20L_RAW_216 ||
++	       (reg >= Q20L_LPG_CTL0 && reg <= Q20L_LUT_CFG1);
++}
++
++/* A read changes nothing: any address of the PMIC. */
++static bool q20l_raw_readable(unsigned int reg)
++{
++	return reg <= Q20L_RAW_ADDR_MAX;
++}
++
++/* What the driver believes of the PMIC is no longer true.  q20l_io held. */
++static void q20l_raw_forget(void)
++{
++	int i;
++
++	q20l_bank = -1;
++	q20l_gates = -1;
++	for (i = 0; i < ARRAY_SIZE(q20l_leds); i++) {
++		q20l_leds[i].ready = false;
++		q20l_leds[i].value = -1;
++	}
++}
++
++/* The write that does not go through q20l_wr().  q20l_io held. */
++static int q20l_raw_wr(u16 reg, u8 v)
++{
++	int rc = msm_ssbi_write(q20l_bus, reg, &v, 1);
++
++	q20l_st.writes++;
++	if (rc)
++		q20l_st.errors++;
++	return rc;
++}
++
++static ssize_t q20l_raw_show(struct device *dev, struct device_attribute *attr,
++			     char *buf)
++{
++	unsigned int reg;
++	u8 v = 0;
++	int rc;
++
++	mutex_lock(&q20l_io);
++	reg = q20l_raw_addr;
++	rc = q20l_rd(reg, &v);
++	mutex_unlock(&q20l_io);
++	if (rc)
++		return rc;
++	return scnprintf(buf, PAGE_SIZE, "0x%03X 0x%02x\n", reg, v);
++}
++
++static ssize_t q20l_raw_store(struct device *dev, struct device_attribute *attr,
++			      const char *buf, size_t count)
++{
++	unsigned int reg = 0, v = 0;
++	char junk;
++	u8 old = 0;
++	int n, rc = 0;
++
++	n = sscanf(buf, "%x %x %c", &reg, &v, &junk);
++	if (n != 1 && n != 2)
++		return -EINVAL;
++	if (n == 2 && v > 0xFF)
++		return -EINVAL;
++
++	mutex_lock(&q20l_io);
++	if (n == 1) {
++		if (q20l_raw_readable(reg))
++			q20l_raw_addr = reg;
++		else
++			rc = -EPERM;
++	} else if (!q20l_raw_writable(reg) || q20l_mode != Q20L_ON || q20l_dead) {
++		q20l_st.refused++;
++		rc = -EPERM;
++	} else if (reg == Q20L_RAW_216) {
++		/* Bits 5:4 alone; without the old value nothing is written. */
++		rc = q20l_rd(reg, &old);
++		if (!rc) {
++			v = (old & ~Q20L_RAW_216_BITS) | (v & Q20L_RAW_216_BITS);
++			rc = q20l_raw_wr(reg, v);
++			q20l_raw_forget();
++		}
++		q20l_raw_addr = reg;
++		pr_info("q20: led: raw: 0x%03X = 0x%02x (was 0x%02x, bits 5:4 only) %s\n",
++			reg, v, old, rc ? "FAILED" : "written");
++	} else {
++		rc = q20l_raw_wr(reg, v);
++		q20l_raw_forget();
++		q20l_raw_addr = reg;
++		pr_info("q20: led: raw: 0x%03X = 0x%02x %s\n", reg, v,
++			rc ? "FAILED" : "written");
++	}
++	mutex_unlock(&q20l_io);
++	return rc ? rc : count;
++}
++
++static ssize_t q20l_rawdump_show(struct device *dev,
++				 struct device_attribute *attr, char *buf)
++{
++	static const u16 plain[] = {
++		Q20L_RGB_CNTL1, Q20L_RGB_CNTL2, Q20L_LPG_EN_LO, Q20L_LPG_BANK_SEL,
++		Q20L_LPG_EN_HI, Q20L_LUT_CFG0, Q20L_LUT_CFG1, Q20L_LPG_TEST,
++		Q20L_RAW_216, 0x10C, 0x112, 0x113, 0x114, 0x115, 0x116, 0x117,
++		0x118,
++	};
++	bool walk, selected = false;
++	ssize_t n = 0;
++	u8 sel = 0, v = 0;
++	int bank, i, rc = 0, rc2;
++
++	mutex_lock(&q20l_io);
++	walk = q20l_mode == Q20L_ON && !q20l_dead;
++	for (i = 0; !rc && i < ARRAY_SIZE(plain); i++) {
++		rc = q20l_rd(plain[i], &v);
++		if (rc)
++			break;
++		if (plain[i] == Q20L_LPG_BANK_SEL)
++			sel = v;
++		n += scnprintf(buf + n, PAGE_SIZE - n, "0x%03X 0x%02x\n",
++			       plain[i], v);
++	}
++	for (bank = Q20L_BANK_MIN; !rc && bank <= Q20L_BANK_MAX; bank++) {
++		if (walk) {
++			selected = true;
++			rc = q20l_raw_wr(Q20L_LPG_BANK_SEL, bank);
++			if (rc)
++				break;
++			n += scnprintf(buf + n, PAGE_SIZE - n,
++				       "bank %d 0x13C-0x142:", bank);
++		} else {
++			n += scnprintf(buf + n, PAGE_SIZE - n,
++				       "bank as selected (0x143 0x%02x; nothing written without q20_led=on) 0x13C-0x142:",
++				       sel);
++		}
++		for (i = 0; !rc && i <= Q20L_LPG_CTL_LAST - Q20L_LPG_CTL0; i++) {
++			rc = q20l_rd(Q20L_LPG_CTL0 + i, &v);
++			if (!rc)
++				n += scnprintf(buf + n, PAGE_SIZE - n, " %02x", v);
++		}
++		/* One 0x14D for each bank, like 0x13C-0x142. */
++		if (!rc)
++			rc = q20l_rd(Q20L_LPG_MODE, &v);
++		if (!rc)
++			n += scnprintf(buf + n, PAGE_SIZE - n, " 0x14D: %02x", v);
++		n += scnprintf(buf + n, PAGE_SIZE - n, "\n");
++		if (!walk)
++			break;
++	}
++	if (selected) {
++		/* The selection found, also after a failed read. */
++		rc2 = q20l_raw_wr(Q20L_LPG_BANK_SEL, sel);
++		q20l_bank = -1;
++		if (!rc)
++			rc = rc2;
++	}
++	mutex_unlock(&q20l_io);
++	return rc ? rc : n;
++}
++#endif /* CONFIG_Q20_LED_RAW */
++
+ static struct device_attribute q20l_hal_attrs[] = {
+ 	__ATTR(lock, S_IRUGO | S_IWUSR, q20l_attr_show, q20l_attr_store),
+ 	__ATTR(blink, S_IRUGO | S_IWUSR, q20l_attr_show, q20l_attr_store),
+@@ -813,6 +1021,10 @@ static struct device_attribute q20l_hal_attrs[] = {
+ static struct device_attribute q20l_info_attrs[] = {
+ 	__ATTR(state, S_IRUGO, q20l_state_show, NULL),
+ 	__ATTR(regs, S_IRUSR, q20l_regs_show, NULL),
++#ifdef CONFIG_Q20_LED_RAW
++	__ATTR(raw, S_IRUSR | S_IWUSR, q20l_raw_show, q20l_raw_store),
++	__ATTR(dump, S_IRUSR, q20l_rawdump_show, NULL),
++#endif
+ };
+ 
+ /* ======================================================================== */
+@@ -880,6 +1092,9 @@ static int __init q20l_init(void)
+ 		if (device_create_file(&q20l_pdev->dev, &q20l_info_attrs[i]))
+ 			pr_err("q20: led: no sysfs %s\n", q20l_info_attrs[i].attr.name);
+ 
++#ifdef CONFIG_Q20_LED_RAW
++	pr_warn("q20: led: CONFIG_Q20_LED_RAW: a debugging kernel, not for release: root reads every PMIC register through /sys/devices/platform/q20-led/raw and dump and, with q20_led=on, writes the LED registers unfiltered\n");
++#endif
+ 	if (q20l_mode != Q20L_ON) {
+ 		pr_info("q20: led: probe: nothing written, no LED devices; q20_led=on drives the LED\n");
+ 		return 0;

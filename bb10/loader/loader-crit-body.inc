@@ -21,14 +21,19 @@
  * than one period apart; a missed period only lengthens the wait, and cnt still ends it. A period
  * that is too small or a count that jumps makes the difference large and ends the wait early.
  * In: tprev = count at the start of the wait. Out: r1 = WAIT_*, cnt = iterations left,
- * tleft = ticks left (0 after WAIT_TIMER), tprev = last count read. Clobbers r0, r1. */
-    .macro WAITEQ ptr, val, cnt, tva, tprev, tleft
+ * tleft = ticks left (0 after WAIT_TIMER), tprev = last count read. Clobbers r0, r1.
+ * beat (optional): a field of the argument block that gets cnt on every turn, so that the other
+ * core can see whether this loop is running. */
+    .macro WAITEQ ptr, val, cnt, tva, tprev, tleft, beat
     cmp     \cnt, #0
     moveq   \cnt, #1
 71: ldr     r0, [\ptr]
     cmp     r0, \val
     movne   r1, #WAIT_CHANGED
     bne     79f
+    .ifnb \beat
+    str     \cnt, [r4, #\beat]
+    .endif
     subs    \cnt, \cnt, #1
     moveq   r1, #WAIT_COUNT
     beq     79f
@@ -741,7 +746,7 @@ FN(handoff_t1):
     dsb
     ldr     r7, [r4, #A_T1_GO_ITERS]
     mov     r10, #CMD_IDLE
-    WAITEQ  r5, r10, r7, r9, r9, r9         @ interrupts still enabled
+    WAITEQ  r5, r10, r7, r9, r9, r9, A_T1_BEAT @ interrupts still enabled; the heartbeat T0 samples
     str     r7, [r4, #A_T1_GO_LEFT]
     cmp     r1, #WAIT_CHANGED
     movne   r2, #T1_TIMEOUT
@@ -927,7 +932,24 @@ FN(handoff):
     OWTRACE r2, OWS_MASKED
     TSAMPLE r0, r9
     str     r0, [r4, #A_T_START]
-    RALLY_GO L(ow_nopark)
+    mov     r3, r0                          @ the poll below counts the timer's ticks from here
+    ldr     r0, [r4, #A_T1_BEAT]            @ T1's heartbeat now, and again if the poll ends without PARKED
+    str     r0, [r4, #A_BEAT_MASKED]
+    mov     r0, #CMD_GO                     @ RALLY_GO with the timer: the same wait and the same cap; the
+    str     r0, [r5]                        @ ticks are only counted, their limit (2^31 - 1) is never reached
+    dsb
+    ldr     r7, [r4, #A_POLL_ITERS]
+    mov     r10, #T1_READY
+    mvn     r12, #0x80000000
+    WAITEQ  r6, r10, r7, r9, r3, r12
+    str     r7, [r4, #A_POLL_LEFT]
+    mvn     r0, #0x80000000
+    sub     r0, r0, r12
+    str     r0, [r4, #A_POLL_TICKS]
+    ldr     r0, [r6]
+    str     r0, [r4, #A_T1_SEEN]
+    cmp     r0, #T1_PARKED
+    bne     L(ow_nopark)
     orr     r8, r8, #CR_RALLIED
     OWTRACE r2, OWS_PARKED
     TSAMPLE r0, r9
@@ -1076,6 +1098,10 @@ L(ow_wrong):
     b       L(ow_abort)
 L(ow_nopark):
     mov     r11, #CRIT_E_NOPARK
+    ldr     r0, [r4, #A_T1_BEAT]
+    str     r0, [r4, #A_BEAT_POLLED]
+    TSAMPLE r0, r9                          @ this way out does not pass the sample of ow_restore
+    str     r0, [r4, #A_T_END]
 L(ow_abort):
     mov     r0, #CMD_ABORT
     str     r0, [r5]

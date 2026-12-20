@@ -5,7 +5,7 @@
 
     tools/release/assemble.py --flavour dev|standard --version ID --out FOLDER \\
         --kernel DIR --ramdisk FILE --system FILE --vendor FILE [--build-record FILE] \\
-        [--boot-config JSON] [--input ROLE=PATH ...] [--without-autostart-hook] \\
+        [--boot-config JSON] [--ramdisk-mode plain|debug] [--input ROLE=PATH ...] [--without-autostart-hook] \\
         [--platform-cert FILE] [--xz] [--work FOLDER] [--accept-stale-builtin-init] \\
         [--device-tree android|android-11] \\
         [--emmc-ramdisk FILE --emmc-vendor FILE [--emmc-build-record FILE] [--emmc-boot-config JSON]]
@@ -34,6 +34,14 @@ Inputs
                      standard; for dev it is checked when given
   --boot-config JSON boot configuration (default: boot_config of the flavour in flavours.json:
                      devices/classic/boot/development.json for dev, default.json for standard)
+  --ramdisk-mode plain|debug
+                     which ramdisk goes into the bundle (default: ramdisk of the flavour in
+                     flavours.json: debug for dev, plain for standard). plain with the dev flavour
+                     is the way to a dev release without the debug ramdisk's weakenings (adb asks
+                     for each computer's key, a crashing core service reboots the phone); with
+                     --boot-config devices/classic/boot/hardened.json and a kernel built with
+                     hardened.config it is the hardened release of docs/security.md. debug is
+                     refused for a flavour whose ramdisk is plain.
   --input ROLE=PATH  another file for one of the roles below (default in brackets, from the
                      repository this script is in)
         sha256-file       [bb10/boot-chooser/out/sha256-file]
@@ -89,6 +97,8 @@ need more.
 Output: FOLDER (must not exist yet) with one file per role, release.json, release-info.txt (what
 went in: hashes, kernel record, command line; no path of this computer) and, when the kernel has
 the GPU microcode built in, LICENSE.qcom and NOTICE.qcom. One folder holds one flavour.
+release.json also says what the bundle opens ("boot": USB root shell, debug ramdisk, SELinux mode,
+read back from the finished bundle): the installer asks for the phrase of an open phone by that.
 
 The same inputs give the same bytes. Nothing is taken from the clock. When SOURCE_DATE_EPOCH is
 set, it is recorded in release-info.txt and becomes the modification time of every file. (With
@@ -114,6 +124,13 @@ What is checked. Any failure refuses the whole release (exit status 3) and leave
       settings.example, the ramdisk segment is the ramdisk made here
     - the images: the platform certificate can be determined; the flavour property of the images
       (ro.vendor.q20.flavour in /vendor/build.prop), when present, names this flavour
+    - system.img and vendor.img are of one build: ro.system.build.fingerprint (/system/build.prop) and
+      ro.vendor.build.fingerprint (/vendor/build.prop), read from the image bytes, are equal. Android
+      compares the two at every start and shows "There's an internal problem with your device" when
+      they differ, which is what a release of a system image and a vendor image built at different
+      times gets: the build puts its date into the fingerprint. The refusal names both values and the
+      BUILD_DATETIME that builds one image again to go with the other (android/build/build.sh). A
+      fingerprint that is not found (an image that is not raw ext4) gives a NOTE, not a refusal
     - images with the Bluetooth HAL (ro.vendor.q20.bluetooth=1 in /vendor/build.prop, or the HAL
       service in the build record's file lists) come with q20_bt=on as the last q20_bt= word of
       the command line in the bundle: without it the kernel registers no Bluetooth UART, and the
@@ -272,7 +289,20 @@ PROPERTY_VALUE = rb'=([A-Za-z0-9._-]{1,64})\n'
 # and the HAL service as the build record lists it. Either means: the command line needs q20_bt=on.
 BLUETOOTH_PROPERTY = 'ro.vendor.q20.bluetooth'
 BLUETOOTH_HAL_FILES = ('/vendor/bin/hw/android.hardware.bluetooth@1.0-service',)
-READ_PROPERTIES = ('ro.build.type', 'ro.build.tags', BLUETOOTH_PROPERTY)
+# The build fingerprint each image carries, and the build date it was made from. Android's
+# Build.isBuildConsistent() compares the two fingerprints at every start and shows the dialog "There's an
+# internal problem with your device" when they differ. The build puts its date into the fingerprint (the
+# build number of a build without BUILD_NUMBER is the user name and the month, day, hour and minute of
+# BUILD_DATETIME), so images of two builds differ there unless the later build was given the date of the
+# earlier one. They are read from the image bytes, not from the build record: a record describes one run of
+# build.sh and names only the images that run made, so it cannot say which build another image is from.
+# Fork: vendor-emmc.img, Android's vendor image on the internal storage, is compared with system.img the same way.
+FINGERPRINTS = {'system.img': 'ro.system.build.fingerprint', 'vendor.img': 'ro.vendor.build.fingerprint'}
+BUILD_DATES = {'system.img': 'ro.system.build.date.utc', 'vendor.img': 'ro.vendor.build.date.utc'}
+# A fingerprint has / and : in it and is longer than the values above.
+FINGERPRINT_VALUE = rb'=([\x21-\x7e]{1,255})\n'
+READ_PROPERTIES = ('ro.build.type', 'ro.build.tags', BLUETOOTH_PROPERTY) + tuple(sorted(FINGERPRINTS.values())) \
+    + tuple(sorted(BUILD_DATES.values()))
 BLOCK = 1 << 24
 OVERLAP = 1 << 15
 
@@ -665,7 +695,10 @@ def check_bundle(data, kernel, ramdisk, pmem, park, rules, root, emmc=None):
     if rules['ramdisk'] == 'plain' and debug:
         raise Refused('%s: the ramdisk%s is a debug ramdisk (/%s)' % (rules['name'], ' of the eMMC bundle' if emmc else '',
                                                                       debug[0]))
-    return {'command_line': command_line, 'usb_shell': bool(usb), 'debug_ramdisk': bool(debug)}
+    # init takes the last androidboot.selinux= word (and only in an image that is not a user build)
+    selinux = [word.split('=', 1)[1] for word in words if word.startswith('androidboot.selinux=')]
+    return {'command_line': command_line, 'usb_shell': bool(usb), 'debug_ramdisk': bool(debug),
+            'permissive_word': bool(selinux) and selinux[-1] == 'permissive'}
 
 
 # ---------------------------------------------------------------- images
@@ -693,7 +726,9 @@ def place_image(source, target, packed, properties=READ_PROPERTIES, needles=None
     needles = needles or {}
     seen = {'ext4': False, 'hwtest': False, 'signers': set(), 'properties': dict((key, set()) for key in properties),
             'needles': set()}
-    patterns = [(key, re.compile(b'\n' + re.escape(key.encode()) + PROPERTY_VALUE)) for key in properties]
+    patterns = [(key, re.compile(b'\n' + re.escape(key.encode())
+                                 + (FINGERPRINT_VALUE if key in FINGERPRINTS.values() else PROPERTY_VALUE)))
+                for key in properties]
     digest, size, tail = hashlib.sha256(), 0, b''
     packer = lzma.LZMACompressor(format=lzma.FORMAT_XZ, check=lzma.CHECK_CRC64, preset=6) if packed else None
     packed_digest, packed_size = hashlib.sha256(), 0
@@ -744,6 +779,38 @@ def clone(source, target):
                                                    stderr=subprocess.DEVNULL).returncode == 0:
         return
     shutil.copyfile(source, target)
+
+
+def check_fingerprints(images, vendor='vendor.img'):
+    """system.img and the vendor image (vendor.img, or the fork's vendor-emmc.img) are of one build: their build
+    fingerprints are equal.
+
+    Returns ({image: fingerprint or None}, notes). A fingerprint that is not found, or found with more than one
+    value, cannot be compared: that is a note, not a refusal."""
+    kinds = {'system.img': 'system.img', vendor: 'vendor.img'}
+    values, dates, notes = {}, {}, []
+    for role, kind in sorted(kinds.items()):
+        key = FINGERPRINTS[kind]
+        seen = sorted(images[role]['properties'].get(key, ()))
+        values[role] = seen[0] if len(seen) == 1 else None
+        seen_dates = sorted(images[role]['properties'].get(BUILD_DATES[kind], ()))
+        dates[role] = seen_dates[0] if len(seen_dates) == 1 and seen_dates[0].isdigit() else None
+        if len(seen) != 1:
+            notes.append('%s was %s in %s' % (key, 'found with %d values' % len(seen) if seen else 'not found', role))
+    if notes:
+        return values, notes
+    if values['system.img'] != values[vendor]:
+        def again(role, other):
+            return 'BUILD_DATETIME=%s for %s' % (dates[other], role) if dates[other] else \
+                'the value of %s in %s for %s' % (BUILD_DATES[kinds[other]], other, role)
+        raise Refused('system.img and %s are not of one build: %s is %s and %s is %s. Android compares the two '
+                      'at every start and shows "There\'s an internal problem with your device" when they differ. '
+                      'Build both images in one run of android/build/build.sh, or build one of them again with '
+                      'BUILD_DATETIME set to the build date of the other, in seconds (%s; or %s): the fingerprint '
+                      'takes the build date'
+                      % (vendor, FINGERPRINTS['system.img'], values['system.img'], FINGERPRINTS['vendor.img'],
+                         values[vendor], again(vendor, 'system.img'), again('system.img', vendor)))
+    return values, notes
 
 
 # ---------------------------------------------------------------- the release
@@ -987,6 +1054,10 @@ def assemble(options, root=ROOT):
         inputs['autostart-hook'] = None
     if options.accept_stale_builtin_init and rules['release_kernel']:
         raise Refused('%s: --accept-stale-builtin-init is only for flavours without a release kernel' % flavour)
+    if options.ramdisk_mode == 'debug' and rules['ramdisk'] == 'plain':
+        raise Refused('%s: --ramdisk-mode debug is only for a flavour whose ramdisk is the debug ramdisk' % flavour)
+    # From here on the rules hold the ramdisk this release gets: check_bundle refuses a debug file in a plain one.
+    rules['ramdisk'] = options.ramdisk_mode or rules['ramdisk']
     boot_config = os.path.abspath(options.boot_config) if options.boot_config else \
         os.path.join(root, rules['boot_config'])
     check_command_line(boot_command_line(boot_config).split(), rules, os.path.basename(boot_config))
@@ -1133,6 +1204,11 @@ def assemble(options, root=ROOT):
             if 'emmc-fstab' in images['vendor.img']['needles']:
                 raise Refused('vendor.img holds the eMMC fstab: it is a vendor image for the internal storage; give the '
                               'one built for the microSD card (without Q20_STORAGE=emmc)')
+        fingerprints, fingerprint_notes = check_fingerprints(images)
+        if emmc:
+            emmc_fingerprints, emmc_notes = check_fingerprints(images, 'vendor-emmc.img')
+            fingerprints['vendor-emmc.img'] = emmc_fingerprints['vendor-emmc.img']
+            fingerprint_notes += [note for note in emmc_notes if note not in fingerprint_notes]
 
         signers = images['system.img']['signers']
         if len(signers) > 1:
@@ -1182,8 +1258,16 @@ def assemble(options, root=ROOT):
             emmc_bluetooth_hal = has_bluetooth_hal(images, ('system.img', 'vendor-emmc.img'), [emmc_record])
             emmc_bluetooth_switch = check_bluetooth(emmc_bundle['command_line'], emmc_bluetooth_hal, 'the eMMC bundle')
 
+        # What the bundle opens, for the installer: it asks for the phrase of an open phone and waits for the root
+        # shell's serial port by these facts, not by the flavour's name (installer/lib/release.py, "boot").
+        # Fork: with the eMMC bundle too, what either bundle opens (one set of facts per flavour in release.json).
+        made = [bundle, emmc_bundle] if emmc else [bundle]
+        permissive = any(one['permissive_word'] for one in made) and found['ro.build.type'] != {'user'}
+        boot = {'usb_root_shell': any(one['usb_shell'] for one in made),
+                'ramdisk_debug': any(one['debug_ramdisk'] for one in made),
+                'selinux': 'permissive' if permissive else 'enforcing'}
         description = {'schema': 1, 'release': version, 'device': 'classic',
-                       'platform_cert_sha256': {flavour: certificate}, 'assets': assets}
+                       'platform_cert_sha256': {flavour: certificate}, 'boot': {flavour: boot}, 'assets': assets}
         # Fork: a release for the internal storage says how many entries its kernel's write fence takes, so that
         # the installer can refuse a user data that would need more (installer/lib/release.py).
         fence = fence_entries(root) if emmc else None
@@ -1236,6 +1320,8 @@ def assemble(options, root=ROOT):
             'images_raw_ext4=%d' % all(images[role]['ext4'] for role in images),
             'android_build_type=%s' % value('ro.build.type'),
             'android_build_tags=%s' % value('ro.build.tags'),
+            'system_build_fingerprint=%s' % (fingerprints['system.img'] or 'not found'),
+            'vendor_build_fingerprint=%s' % (fingerprints['vendor.img'] or 'not found'),
         ]
         lines += ['image_%s=%s' % (key, value(key)) for key in sorted(rules['image_properties'])]
         lines += [
@@ -1265,6 +1351,7 @@ def assemble(options, root=ROOT):
                 'emmc_ramdisk_sha256=%s size=%d' % (sha256_bytes(emmc_ramdisk), len(emmc_ramdisk)),
                 'emmc_ramdisk_debug=%d' % emmc_bundle['debug_ramdisk'],
                 'vendor_emmc_sha256=%s' % images['vendor-emmc.img']['sha256'],
+                'vendor_emmc_build_fingerprint=%s' % (fingerprints['vendor-emmc.img'] or 'not found'),
                 'emmc_bluetooth_hal=%d' % emmc_bluetooth_hal,
                 'emmc_command_line_q20_bt=%s' % emmc_bluetooth_switch,
             ]
@@ -1312,6 +1399,10 @@ def assemble(options, root=ROOT):
     if test_keys:
         say('NOTE: a %s release signed with the public AOSP test keys (--test-keys). Anyone can sign an app or an '
             'update that this system takes as its own; docs/security.md, item 1 of the minimum bar.' % flavour)
+    if fingerprint_notes:
+        say('NOTE: %s: whether system.img and vendor.img are of one build was not checked. Android shows "There\'s '
+            'an internal problem with your device" at every start when their build fingerprints differ.'
+            % '; '.join(fingerprint_notes))
     if not checked_record:
         say('NOTE: no build record: which flavour, switches and keys built the images was not checked.')
     else:
@@ -1347,6 +1438,8 @@ def main(arguments=None):
     parser.add_argument('--vendor', required=True, help='vendor.img of the Android build (raw ext4)')
     parser.add_argument('--build-record', help='bb2droid-build.json of the Android build (required for standard)')
     parser.add_argument('--boot-config', help='boot configuration JSON (default by flavour)')
+    parser.add_argument('--ramdisk-mode', choices=('plain', 'debug'),
+                        help='ramdisk for the bundle (default by flavour; debug only where the flavour has it)')
     parser.add_argument('--input', action='append', default=[], metavar='ROLE=PATH')
     parser.add_argument('--without-autostart-hook', action='store_true')
     parser.add_argument('--platform-cert', help='platform certificate, PEM or DER')

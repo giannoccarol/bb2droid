@@ -192,7 +192,9 @@ it made, and then reads the finished bundle back.
 source checkout and output folder made before the project was renamed (about 39 minutes with a
 warm compiler cache, at the 40 GiB free-space override). The images of that run booted Android to
 the setup wizard on one phone. Later `dev` builds, with the flavours, the signing path and the
-build record described below, took 13 to 16 minutes each and were not booted. A fresh
+build record described below, took 13 to 16 minutes each and were not booted; images of builds
+made after them have booted on one phone, with the hardened configuration (2026-12-18,
+2026-12-19). A fresh
 `sync.sh sync` and a clean build have not been run: expect to fix small things on that first
 run, and please report them.
 
@@ -251,7 +253,8 @@ android/build/export.sh <new folder>
 `BB2DROID_ANDROID_DETACH=1` the command runs in the background; follow it with
 `docker logs -f bb2droid-android-build`. The lunch target is `lineage_classic-userdebug`.
 
-Every image of both flavours carries the hardware test app (`/vendor/app/Q20HwTest`):
+Every image of both flavours carries the hardware test app
+(`/system/system_ext/priv-app/Q20HwTest`, with its permission allow-list):
 `install-device-tree.sh` copies its sources from `tools/hwtest-app` into the device tree, and the
 build compiles it and signs it with the image's default key, like the other apps
 ([`tools/hwtest-app/README.md`](../tools/hwtest-app/README.md)).
@@ -298,6 +301,32 @@ the refusal's (2 for free space, 3 for the missing confirmation).
 
 The images and the build record end up in the Docker volume `bb2droid-android-out` under
 `target/product/classic/`.
+
+One image again. The system image and the vendor image of a release must come from one build:
+each carries a build fingerprint (`ro.system.build.fingerprint`, `ro.vendor.build.fingerprint`),
+Android compares the two at every start, and when they differ it shows "There's an internal
+problem with your device" after every boot (seen on one phone, 2026-12-19, with a vendor image
+built a day after the system image). The fingerprint holds the build's date, so an image built
+later differs even from unchanged sources. Either build both in one run, or give the later
+build the date of the image that stays, in `BUILD_DATETIME` (the build system's own variable,
+seconds since 1970; the value is that image's `ro.system.build.date.utc` or
+`ro.vendor.build.date.utc`):
+
+```sh
+BB2DROID_ANDROID_DETACH=1 android/build/run.sh \
+    'BB2DROID_FLAVOUR=dev BUILD_DATETIME=<seconds> BB2DROID_BUILD_CONFIRM=1 \
+     /bb2droid/android/build/build.sh vendorimage'
+```
+
+Seen on one build (2026-12-19): the variable alone was not enough, because nothing made the build
+write `vendor/build.prop` again; after deleting `vendor/build.prop` and `vendor/odm/etc/build.prop`
+in the product's out folder, the vendor image built this way carried the fingerprint of the older
+system image.
+`tools/release/assemble.py` reads both fingerprints out of the images and refuses a release in
+which they differ; its message names the value for `BUILD_DATETIME`. The build record of such a
+run names only the image it made, so `assemble.py` cannot take it as the record of both images:
+a `dev` release is assembled without `--build-record` then, and a `standard` release, which
+requires the record, needs all three images from one run.
 
 Build switches of the device tree. `run.sh` does not pass the host's environment into the
 container, so a switch is set inside the quoted command, in front of `build.sh`:

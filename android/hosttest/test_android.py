@@ -41,6 +41,8 @@ their own; no BlackBerry file is used. Also runs install-device-tree.sh against 
 Checks what the device tree does to keep full-screen layers and passes away from the GPU (class FillRate): the
 overlay values SystemUI and the framework read, the renderer property of the GPU path, and that the two source
 patches of android/patches are listed, name the files they change and agree with perf/product.prop.
+Checks the display density and what was sized for it (class SquareScreen): the same value in vendor.prop and
+BoardConfig.mk, the launcher grid and its default layout, the launcher patch, the lock screen values of the overlay.
 No sleeps, no timeouts, nothing from the clock.
 """
 import base64
@@ -762,6 +764,32 @@ class Implementation(unittest.TestCase):
                    if 'setprop sys.usb.configfs 3' in commands]
         self.assertEqual(setters, ['on init && property:ro.boot.q20.usb=acm-first' + dev])
 
+    def test_logcat_copy_has_the_decryption_tags(self):
+        # The copy of logcat lines into the kernel log is the only record of a boot whose password prompt
+        # ended in "Decryption unsuccessful": adb is not authorised before /data is open. So the tags of
+        # vold, keystore2, the software KeyMint and the Java side of the password check are in its filter.
+        # It must outlive the class_reset of vold.decrypt=trigger_shutdown_framework: no class (init's
+        # "default"), not oneshot, started before /data is mounted.
+        blocks = rc_blocks(self.dev_rc)
+        (line, commands), = [(trigger, commands) for trigger, commands in blocks.items()
+                             if trigger.startswith('service q20-logkmsg ')]
+        words = line.split()
+        self.assertEqual(words[2:8], ['/system/bin/logcat', '-b', 'main,system,crash,events', '-v', 'brief', '-f'])
+        self.assertEqual(words[8], '/dev/kmsg')
+        filters = dict(word.rsplit(':', 1) for word in words[9:])
+        self.assertEqual(len(filters), len(words[9:]))
+        for tag, level in (('vold', 'D'), ('Cryptfs', 'D'), ('keystore2', 'I'), ('SoftKeymaster', 'I'),
+                           ('android.hardware.security.keymint-impl', 'I'),
+                           ('android.hardware.security.keymint-service', 'I'),
+                           ('StorageManagerService', 'W'), ('CryptKeeper', 'D'),
+                           ('Zygote', 'D'), ('AndroidRuntime', 'E'), ('*', 'F')):
+            self.assertEqual(filters.get(tag), level, tag)
+        # everything that is not named stays out: the last filter is the catch-all at "fatal"
+        self.assertEqual(words[-1], '*:F')
+        self.assertFalse([command for command in commands if command.startswith(('class ', 'oneshot'))])
+        self.assertIn('start q20-logkmsg', blocks['on post-fs && property:ro.boot.q20.logkmsg=1'
+                                                  ' && property:ro.vendor.q20.flavour=dev'])
+
     def test_process_group_hierarchy_before_the_services(self):
         # 12L's init, zygote and system_server keep process groups under /sys/fs/cgroup and kill through them;
         # the 3.4 kernel has no cgroup v2, so a cgroup v1 hierarchy without controllers is mounted there. It has
@@ -864,7 +892,10 @@ class Implementation(unittest.TestCase):
             'on late-fs && property:vendor.q20.data=sd',
             'on property:vold.decrypt=trigger_post_fs_data && property:vendor.q20.data_state=encrypted-pending'])
         for trigger in loading:
-            self.assertEqual(blocks[trigger][-2:], [check, 'exec ' + tool + 'load'], trigger)
+            # last, after data-check; between the two only init's own mount commands of the fallback
+            self.assertEqual(blocks[trigger][-1], 'exec ' + tool + 'load', trigger)
+            between = blocks[trigger][blocks[trigger].index(check) + 1:-1]
+            self.assertTrue(all(command.split()[0] in ('mount', 'umount') for command in between), trigger)
         self.assertIn('exec_background ' + tool + 'save', blocks['on property:sys.boot_completed=1'])
         self.assertEqual(blocks['on shutdown'], ['exec ' + tool + 'save'])
         made = [trigger for trigger, commands in rc_sections(self.rc)
@@ -1437,6 +1468,9 @@ def gpu_list():
 def gpu_stand_in(slot):
     """Made-up bytes in place of a driver file (they compress, as the real ones do)."""
     return (noise('gpu driver ' + slot, 700) + bytes(900)) * (3 + len(slot) % 4)
+# The area's last slot: the boot chooser's marker key (64 hex digits and a line end), which firmware-import leaves
+# alone and marker-key-import takes.
+KEY_SLOT = 'marker-key'
 
 
 def sha256(data):
@@ -1453,7 +1487,10 @@ def firmware_area(files, lines=None, first='bb2droid-firmware-area 1', more=()):
     """MiB 1-3 of a card as installer/phone/firmware.sh composes them: a text header, each file at a 4 KiB boundary.
     more: (slot, bytes) of further slots after the four (the compressed files of the GPU driver)."""
     body, header, at = bytearray(3 << 20), [], 4096
-    for slot, data in [(slot, files[slot]) for slot in SLOTS if slot in files] + list(more):
+    entries = [(slot, files[slot]) for slot in SLOTS if slot in files] + list(more)
+    if KEY_SLOT in files:
+        entries.append((KEY_SLOT, files[KEY_SLOT]))
+    for slot, data in entries:
         body[at:at + len(data)] = data
         header.append('%s %d %d %s' % (slot, at, len(data), sha256(data)))
         at += -(-len(data) // 4096) * 4096
@@ -1589,6 +1626,18 @@ class FirmwareImport(unittest.TestCase):
     def test_good_area(self):
         kmsg = self.expect(self.phone(firmware_area(self.all_files())), ('ok', 'ok', 'ok', 'ok'))
         self.assertNotIn('no firmware area', kmsg)
+
+    def test_an_area_with_the_marker_key(self):
+        # The key's slot is not this step's: the four files as without it, and nothing of the key in the tmpfs
+        # (expect() compares the whole folder) or in the kernel log.
+        key = sha256(b'made-up marker key')
+        files = dict(self.all_files(), **{KEY_SLOT: (key + '\n').encode()})
+        kmsg = self.expect(self.phone(firmware_area(files)), ('ok', 'ok', 'ok', 'ok'))
+        self.assertNotIn(key, kmsg)
+        self.assertNotIn(KEY_SLOT, kmsg)
+        # While the copy of the area exists it is for root alone.
+        with open(BOOT_SH, encoding='utf-8') as source:
+            self.assertIn('if ! (umask 077; dd if="$disk" of="$area" bs=1048576 skip=1 count=3 2>/dev/null) ||', source.read())
 
     def test_a_changed_byte(self):
         files = self.all_files()
@@ -1744,7 +1793,9 @@ class UserData(unittest.TestCase):
             write(os.path.join(root, 'size'), size)
         write(os.path.join(root, 'mounts'), mounts.replace('P4', os.path.join(root, 'p4.img')))
         write(os.path.join(root, 'props'), props)
-        tool(os.path.join(root, 'bin'), 'setprop', 'echo "$1=$2" >> %s/props\n' % root)
+        # failing=('data_ram',): a property service that refuses the request for the tmpfs
+        refused = '[ "$1" = vendor.q20.data_ram ] && exit 1\n' if 'data_ram' in failing else ''
+        tool(os.path.join(root, 'bin'), 'setprop', refused + 'echo "$1=$2" >> %s/props\n' % root)
         tool(os.path.join(root, 'bin'), 'getprop', 'sed -n "s/^$1=//p" %s/props | tail -n 1\n' % root)
         for name in ('mke2fs', 'e2fsdroid', 'mount', 'restorecon'):
             tool(os.path.join(root, 'bin'), name, 'echo "%s $*" >> %s/calls\nexit %d\n' % (name, root, name in failing))
@@ -1902,14 +1953,19 @@ class UserData(unittest.TestCase):
 
     # ---- data-check
 
-    def check(self, image, mounts, props, want_status, want_props, mounted, size='image', failing=()):
+    def check(self, image, mounts, props, want_status, want_props, asked, size='image', failing=()):
+        """asked: the step asks init for the tmpfs (vendor.q20.data_ram=/data). It never mounts and never
+        relabels itself: init's next command does (init.classic.rc), so no stand-in is ever called."""
         root = self.phone(image, size=size, mounts=mounts, failing=failing)
-        tmpfs = 'mount -t tmpfs -o nosuid,nodev,noatime,mode=0771,uid=1000,gid=1000,size=640m tmpfs /data'
+        if asked and 'data_ram' not in failing:
+            want_props = dict(want_props, **{'vendor.q20.data_ram': '/data'})
         for shell in SHELLS:
             status, calls, set_props, kmsg, where = self.role(root, shell, 'data-check', props=props)
             self.assertEqual(status, want_status, where)
             self.assertEqual(set_props, want_props, where)
-            self.assertEqual(calls, ([tmpfs] + ([] if 'mount' in failing else ['restorecon /data'])) if mounted else [], where)
+            self.assertEqual(calls, [], where)
+            self.assertEqual('fallback asked of init (vendor.q20.data_ram=/data)' in kmsg,
+                             asked and 'data_ram' not in failing, where)
             self.assertIn('q20-data-check: ', kmsg, where)
             if image is not None:
                 self.assertEqual(self.read(root, 'p4.img', True), image, where)
@@ -1968,7 +2024,10 @@ class UserData(unittest.TestCase):
                 self.check(image, mounts, '', 0, trigger, True, size=size)
                 self.check(image, mounts, 'ro.crypto.state=unsupported\n', 0, {'vendor.q20.data_state': 'ram-fallback'},
                            True, size=size)
-        self.check(full, '', '', 1, {}, True, failing=('mount',))
+        # The request is refused (a policy without the rule for the property): status 1, and neither
+        # ro.crypto.state nor a state that would let init go on as if /data were there.
+        kmsg = self.check(full, '', '', 1, {}, True, failing=('data_ram',))
+        self.assertIn('could not ask init for the tmpfs', kmsg)
 
 
 # The stand-in for the kernel behind the made-up /proc/q20_gpu: the script's "echo rate <MHz> >" is a pipe
@@ -3548,7 +3607,12 @@ class SuccessMarker(unittest.TestCase):
         self.assertEqual(len(re.findall(r'q20-boot\.sh boot-ok\b', rc.replace('boot-ok-check', ''))), 2)  # one comment, one exec
         self.assertIn('mkdir /mnt/vendor/q20-card 0700 root root', blocks['on post-fs'])
         action = re.search(r'\non post-fs-data\n((?:(?: .*)?\n)*)', rc).group(1)
-        self.assertIn('\n    mkdir /data/vendor/q20-marker 0700 root root\n', action)
+        # The key's folder, then the step that fills it from the card's firmware area; both before boot-ok-check.
+        self.assertIn('\n    mkdir /data/vendor/q20-marker 0700 root root\n'
+                      '    exec u:r:q20_firmware:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh marker-key-import\n',
+                      action)
+        self.assertEqual(len(re.findall(r'^\s*exec .*marker-key-import', rc, re.M)), 1)
+        self.assertNotIn('by hand', '\n'.join(line for line in rc.splitlines() if 'marker' in line.lower()))
         # No fstab names p1: nothing else mounts it.
         for name in ('fstab.classic', 'fstab.classic.plain', 'fstab.classic.ram'):
             self.assertFalse([line for line in self.text('rootdir', 'etc', name).splitlines()
@@ -3570,19 +3634,29 @@ class SuccessMarker(unittest.TestCase):
         # The only use of the device name is the comparison with /proc/mounts.
         self.assertEqual(code.count('Q20_CARD_DEV'), 3)
         self.assertEqual(len(re.findall(r'Q20_CARD_DEV', script)), 4)
-        # The key file is only ever read by head.
+        # The key file is only ever read by head. marker-key-import, the step that writes it, names it as the
+        # file to check and to replace (its own reads are head's as well: slot_ok, in MarkerKeyImport).
         uses = [line.strip() for line in script.splitlines() if '$Q20_MARKER_KEY' in line and not line.strip().startswith('#')]
-        self.assertEqual(len(uses), 4)
-        for line in uses[1:]:
+        writer = ['new=$Q20_MARKER_KEY.new',
+                  'if slot_ok "$Q20_MARKER_KEY" "$4"; then',
+                  'if ! chmod 0600 "$new" || ! mv -f "$new" "$Q20_MARKER_KEY"; then']
+        self.assertEqual([line for line in uses if 'head -c' not in line],
+                         ['[ -f "$Q20_MARKER_KEY" ] && [ ! -L "$Q20_MARKER_KEY" ] || return 1'] + writer)
+        readers = [line for line in uses if 'head -c' in line]
+        self.assertEqual(len(readers), 3)
+        for line in readers:
             self.assertIn('head -c 64 "$Q20_MARKER_KEY"', line)
-        self.assertEqual(uses[0], '[ -f "$Q20_MARKER_KEY" ] && [ ! -L "$Q20_MARKER_KEY" ] || return 1')
 
     def test_policy_and_images(self):
         policy = dict((name, self.text('sepolicy', 'vendor', name))
                       for name in ('q20_boot.te', 'file.te', 'file_contexts', 'init.te', 'property_contexts'))
         self.assertIn('\nq20_boot_domain(q20_marker)\n', policy['q20_boot.te'])
-        self.assertIn("userdebug_or_eng(`permissive $1;')", policy['q20_boot.te'])
-        rules = [line for line in policy['q20_boot.te'].splitlines() if 'q20_marker' in line and not line.startswith('#')]
+        # No helper domain is permissive, in the macro or by a line of its own.
+        self.assertNotIn('permissive $1', policy['q20_boot.te'])
+        self.assertEqual(re.findall(r'^[^#\n]*\bpermissive\b.*$', policy['q20_boot.te'], re.M), [])
+        self.assertNotIn('\nuserdebug_or_eng(`permissive', self.text('sepolicy', 'vendor', 'q20_keys.te'))
+        rules = [line for line in policy['q20_boot.te'].splitlines() if 'q20_marker' in line
+                 and not line.startswith(('#', 'allow q20_firmware '))]
         self.assertEqual(rules, [
             'q20_boot_domain(q20_marker)',
             'allow q20_marker vendor_data_file:dir search;',
@@ -3599,7 +3673,28 @@ class SuccessMarker(unittest.TestCase):
                 if name.endswith('.te') and name != 'file.te':
                     for line in self.text(os.path.relpath(os.path.join(top, name), DEVICE)).splitlines():
                         if ('q20_marker_data_file' in line or 'q20_card_file' in line) and not line.startswith('#'):
+                            # The one line that is no allow rule gives nothing: it keeps what the root shell of a
+                            # userdebug build asks the file system (mount, df) out of the audit log.
+                            if (name, line) == ('q20_dev.te', '  dontaudit su { q20_firmware_file q20_card_file }:filesystem *;'):
+                                continue
+                            # q20_firmware, which reads the card's firmware area, puts the key file there.
+                            if name == 'q20_boot.te' and line in (
+                                    'allow q20_firmware q20_marker_data_file:dir rw_dir_perms;',
+                                    'allow q20_firmware q20_marker_data_file:file create_file_perms;'):
+                                continue
                             self.assertRegex(line, r'^allow (q20_marker q20_|init q20_card_file:filesystem )', name)
+        # What q20_firmware has for marker-key-import, and that it got no part of the marker helper's card access.
+        firmware = [line for line in policy['q20_boot.te'].splitlines()
+                    if line.startswith('allow q20_firmware ') or 'set_prop(q20_firmware' in line]
+        for line in ('allow q20_firmware vendor_data_file:dir search;',
+                     'allow q20_firmware q20_marker_data_file:dir rw_dir_perms;',
+                     'allow q20_firmware q20_marker_data_file:file create_file_perms;',
+                     'allow q20_firmware proc_mounts:file r_file_perms;',
+                     'allow q20_firmware root_block_device:blk_file r_file_perms;',
+                     'set_prop(q20_firmware, q20_state_prop)'):
+            self.assertEqual(firmware.count(line), 1, line)
+        self.assertFalse([line for line in firmware if 'q20_card_file' in line or 'userdata_block_device' in line])
+        self.assertRegex(policy['property_contexts'], r'\nvendor\.q20\.marker_key\s+u:object_r:q20_state_prop:s0 exact string\n')
         self.assertIn('\ntype q20_marker_data_file, file_type, data_file_type;\n', policy['file.te'])
         self.assertIn('\ntype q20_card_file, file_type;\nallow q20_card_file self:filesystem associate;\n', policy['file.te'])
         self.assertRegex(policy['file_contexts'], r'\n/data/vendor/q20-marker\(/\.\*\)\?\s+u:object_r:q20_marker_data_file:s0\n')
@@ -3610,6 +3705,246 @@ class SuccessMarker(unittest.TestCase):
             for name in names:
                 if name.endswith(('.mk', '.bp', '.prop')):
                     self.assertNotIn('marker.key', self.text(os.path.relpath(os.path.join(top, name), DEVICE)), name)
+
+
+class MarkerKeyImport(unittest.TestCase):
+    """q20-boot.sh marker-key-import: the boot chooser's marker key from the last slot of the card's firmware area
+    into Android's data. The card is a file here, /proc/mounts a file, /data's folder a folder; setprop and sync are
+    stand-ins that record."""
+
+    KEY = sha256(b'made-up marker key')
+    OTHER = sha256(b'another made-up marker key')
+    ON_CARD = 'P4 /data ext4 rw,seclabel,nosuid,nodev,noatime 0 0\n'
+
+    def slot(self, key=None):
+        return ((key or self.KEY) + '\n').encode()
+
+    def area(self, key='default', **more):
+        files = dict((slot, stand_in(slot)) for slot in SLOTS)
+        if key is not None:
+            files[KEY_SLOT] = self.slot() if key == 'default' else key
+        return firmware_area(files, **more)
+
+    def phone(self, card='default', key=None, mounts=None, folder=True):
+        root = scratch('key-%s-%d' % (self.id().rsplit('.', 1)[-1], len(os.listdir(W['work']))))
+        if card == 'default':
+            card = self.area()
+        if card is not None:
+            write(os.path.join(root, 'card.img'), bytes(1 << 20) + card)
+        if folder:
+            os.makedirs(os.path.join(root, 'data'))
+        if key is not None:
+            write(os.path.join(root, 'data', 'marker.key'), key)
+        write(os.path.join(root, 'mounts'), (self.ON_CARD if mounts is None else mounts).replace('P4', root + '/p4'))
+        tool(os.path.join(root, 'bin'), 'setprop', 'echo "$1=$2" >> %s/props\n' % root)
+        tool(os.path.join(root, 'bin'), 'sync', 'echo sync >> %s/calls\n' % root)
+        if not shutil.which('sha256sum'):
+            tool(os.path.join(root, 'bin'), 'sha256sum', 'shasum -a 256 "$@"\n')
+        local_copy(BOOT_SH, root, {
+            '/data/vendor/q20-marker/marker.key': root + '/data/marker.key', '/dev/block/mmcblk0p4': root + '/p4',
+            '/dev/block/mmcblk0': root + '/card.img', '/proc/mounts': root + '/mounts',
+            '> /dev/kmsg': '>> ' + root + '/kmsg'}, os.path.join(root, 'q20-boot.sh'))
+        return root
+
+    def read(self, root, name):
+        path = os.path.join(root, name)
+        if not os.path.exists(path):
+            return None
+        with open(path, 'rb') as source:
+            return source.read()
+
+    def role(self, root, shell, trace=False):
+        for name in ('props', 'kmsg', 'calls'):
+            if os.path.exists(os.path.join(root, name)):
+                os.remove(os.path.join(root, name))
+        done = subprocess.run([shell] + (['-x'] if trace else []) + [os.path.join(root, 'q20-boot.sh'), 'marker-key-import'],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              env=dict(os.environ, PATH=root + '/bin:' + os.environ['PATH']))
+        output = done.stdout.decode('utf-8', 'replace')
+        where = '%s: %s' % (shell, output)
+        self.assertEqual(done.returncode, 0, where)
+        if not trace:
+            self.assertEqual(output, '', where)
+        states = [line.split('=', 1) for line in (self.read(root, 'props') or b'').decode().splitlines()]
+        self.assertEqual([name for name, _ in states], ['vendor.q20.marker_key'], where)
+        kmsg = (self.read(root, 'kmsg') or b'').decode()
+        self.assertEqual(len(kmsg.splitlines()), 1, where)
+        self.assertTrue(kmsg.startswith('q20-marker-key: '), where)
+        for secret in (self.KEY, self.OTHER, sha256(self.slot()), sha256(self.slot(self.OTHER))):
+            self.assertNotIn(secret, kmsg, where)
+        # no temporary file is left
+        if os.path.isdir(os.path.join(root, 'data')):
+            self.assertIn(sorted(os.listdir(os.path.join(root, 'data'))), ([], ['marker.key']), where)
+        return states[0][1], kmsg, output, where
+
+    def placed(self, root, key=None):
+        """Every shell, each from the same start: the key file is written, for root alone, and synced."""
+        path = os.path.join(root, 'data', 'marker.key')
+        link = os.readlink(path) if os.path.islink(path) else None
+        start = self.read(root, 'data/marker.key')
+        for shell in SHELLS:
+            if os.path.lexists(path):
+                os.remove(path)
+            if link:
+                os.symlink(link, path)
+            elif start is not None:
+                write(path, start)
+            got, kmsg, _, where = self.role(root, shell)
+            self.assertEqual(got, 'placed', where)
+            self.assertIn('was put into /data', kmsg, where)
+            self.assertFalse(os.path.islink(path), where)
+            self.assertEqual(self.read(root, 'data/marker.key'), self.slot(key), where)
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600, where)
+            self.assertEqual(self.read(root, 'calls'), b'sync\n', where)
+
+    def left(self, root, state, said):
+        """Every shell: that state, that kernel line, and the folder of the key as it was."""
+        folder = os.path.join(root, 'data')
+        before = dict((name, self.read(root, 'data/' + name)) for name in os.listdir(folder)) if os.path.isdir(folder) else None
+        for shell in SHELLS:
+            got, kmsg, _, where = self.role(root, shell)
+            self.assertEqual(got, state, where)
+            self.assertIn(said, kmsg, where)
+            after = dict((name, self.read(root, 'data/' + name)) for name in os.listdir(folder)) if os.path.isdir(folder) else None
+            self.assertEqual(after, before, where)
+            self.assertIsNone(self.read(root, 'calls'), where)
+
+    def test_a_new_data_partition_gets_the_key(self):
+        # the first boot after an installation, and every boot after Android's data was reset or formatted
+        self.placed(self.phone())
+
+    def test_the_key_file_already_holds_it(self):
+        root = self.phone(key=self.KEY + '\n')
+        path = os.path.join(root, 'data', 'marker.key')
+        os.chmod(path, 0o600)
+        before = os.stat(path)
+        self.left(root, 'kept', 'is the one of the card\'s firmware area')
+        after = os.stat(path)
+        self.assertEqual((before.st_ino, before.st_mtime_ns), (after.st_ino, after.st_mtime_ns), 'not written again')
+
+    def test_a_key_file_that_holds_something_else_is_replaced(self):
+        # another key (BB10's side was installed anew), the same key in another form, rubbish, a link
+        for old in (self.OTHER + '\n', self.KEY, self.KEY + '\n\n', self.KEY + '\nmore\n', '', 'x' * 5000):
+            self.placed(self.phone(key=old))
+        root = self.phone()
+        write(os.path.join(root, 'elsewhere'), self.KEY + '\n')
+        os.symlink(os.path.join(root, 'elsewhere'), os.path.join(root, 'data', 'marker.key'))
+        self.placed(root)
+        self.assertEqual(self.read(root, 'elsewhere'), self.slot(), 'the link was replaced, not followed')
+        self.placed(self.phone(card=self.area(self.slot(self.OTHER)), key=self.KEY + '\n'), self.OTHER)
+
+    def test_the_answer_uses_the_key_that_was_placed(self):
+        # what boot-ok-check asks of the file (SuccessMarker) holds for the file this step writes
+        root = self.phone()
+        self.placed(root)
+        with open(os.path.join(root, 'q20-boot.sh'), encoding='utf-8') as source:
+            self.assertIn('marker_key_ok() {', source.read())
+        write(os.path.join(root, 'mounts'), SuccessMarker.FROM_CARD.replace('/dev/block/mmcblk0', root + '/card.img'))
+        done = subprocess.run([SHELLS[0], os.path.join(root, 'q20-boot.sh'), 'boot-ok-check'], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, env=dict(os.environ, PATH=root + '/bin:' + os.environ['PATH']))
+        self.assertEqual((done.returncode, done.stdout), (0, b''))
+        self.assertEqual(self.read(root, 'props').decode().splitlines()[-1], 'vendor.q20.boot_ok=mount')
+
+    def test_only_into_the_data_partition_of_the_card(self):
+        said = "/data is not the card's partition read-write"
+        for mounts in ('', 'tmpfs /data tmpfs rw,seclabel,nosuid,nodev,size=1048576k 0 0\n',
+                       'P4 /data ext4 ro,seclabel 0 0\n', 'P4 /data f2fs rw 0 0\n', 'P4 /database ext4 rw 0 0\n',
+                       '/dev/block/mmcblk1p4 /data ext4 rw 0 0\n', '/dev/block/dm-x /data ext4 rw 0 0\n',
+                       # the card's partition under vold's tmpfs: the last mount on /data counts
+                       self.ON_CARD + 'tmpfs /data tmpfs rw 0 0\n'):
+            self.left(self.phone(mounts=mounts), 'no-data', said)
+            self.left(self.phone(mounts=mounts, key=self.OTHER + '\n'), 'no-data', said)
+        # an encrypted /data that vold has opened
+        self.placed(self.phone(mounts='/dev/block/dm-0 /data ext4 rw,seclabel,noatime 0 0\n'))
+
+    def test_without_the_folder(self):
+        self.left(self.phone(folder=False), 'failed', 'no folder for the marker key')
+
+    def test_a_card_without_the_key(self):
+        self.left(self.phone(card=None), 'no-area', 'no firmware area on the card')
+        self.left(self.phone(card=bytes(3 << 20)), 'no-area', 'no firmware area on the card')
+        self.left(self.phone(card=self.area(first='bb2droid-firmware-area 2')), 'no-area', 'no firmware area on the card')
+        # an area from before the slot existed; the key file of an earlier installation by hand stays
+        self.left(self.phone(card=self.area(None)), 'no-slot', 'holds no marker key')
+        self.left(self.phone(card=self.area(None), key=self.OTHER + '\n'), 'no-slot', 'holds no marker key')
+
+    def test_a_slot_that_is_not_as_it_should_be(self):
+        good = self.area()
+        line = [text for text in good[:4096].decode('ascii', 'replace').splitlines() if text.startswith(KEY_SLOT)][0]
+        _, at, size, digest = line.split()
+        at = int(at)
+        self.assertEqual((size, digest), ('65', sha256(self.slot())))
+
+        def with_line(text):
+            head = good[:4096].decode('ascii', 'replace').replace(line, text).rstrip('\0').encode()
+            return head + bytes(4096 - len(head)) + good[4096:]
+
+        def with_bytes(data, digest=None):
+            area = good[:at] + data + bytes(4096 - len(data)) + good[at + 4096:]
+            if digest is None:
+                return area
+            head = area[:4096].decode('ascii', 'replace').replace(line, '%s %d 65 %s' % (KEY_SLOT, at, digest)).rstrip('\0').encode()
+            return head + bytes(4096 - len(head)) + area[4096:]
+
+        said = 'is not in the known format'
+        for text in ('%s %d 64 %s' % (KEY_SLOT, at, digest), '%s %d 66 %s' % (KEY_SLOT, at, digest),
+                     '%s %d 65 %s' % (KEY_SLOT, at, digest.upper()), '%s %d 65 %s' % (KEY_SLOT, at, digest[:63]),
+                     '%s 0%d 65 %s' % (KEY_SLOT, at, digest), '%s %d 65 %s x' % (KEY_SLOT, at, digest),
+                     '%s  %d 65 %s' % (KEY_SLOT, at, digest), '%s 0 65 %s' % (KEY_SLOT, digest),
+                     '%s $(echo 4096) 65 %s' % (KEY_SLOT, digest), '%s 99999999 65 %s' % (KEY_SLOT, digest)):
+            self.left(self.phone(card=with_line(text)), 'bad-slot', said)
+        said = 'place in the card\'s firmware area is not valid'
+        for text in ('%s %d 65 %s' % (KEY_SLOT, at + 1, digest), '%s %d 65 %s' % (KEY_SLOT, 3 << 20, digest),
+                     '%s %d 65 %s' % (KEY_SLOT, 4096 * 2000, digest)):
+            self.left(self.phone(card=with_line(text)), 'bad-slot', said)
+        said = 'does not have its recorded hash or is not 64 hex digits'
+        flipped = bytearray(self.slot())
+        flipped[10] ^= 1
+        upper, short, no_end, spaced = (self.KEY.upper() + '\n').encode(), (self.KEY[:63] + '\n\n').encode(), \
+            (self.KEY + 'a').encode(), (' ' + self.KEY[:63] + '\n').encode()
+        for area in (with_bytes(bytes(flipped)), with_bytes(bytes(65)), with_line('%s %d 65 %s' % (KEY_SLOT, at, sha256(b'x'))),
+                     # bytes that have the hash of the line but are no key
+                     with_bytes(upper, sha256(upper)), with_bytes(short, sha256(short)), with_bytes(no_end, sha256(no_end)),
+                     with_bytes(spaced, sha256(spaced)), with_bytes(b'x' * 65, sha256(b'x' * 65))):
+            self.left(self.phone(card=area), 'bad-slot', said)
+            self.left(self.phone(card=area, key=self.OTHER + '\n'), 'bad-slot', said)
+        # a slot at the end of the area is taken
+        last = (3 << 20) - 4096
+        moved = with_line('%s %d 65 %s' % (KEY_SLOT, last, digest))
+        self.placed(self.phone(card=moved[:last] + self.slot() + bytes(4096 - 65)))
+
+    def test_the_key_is_not_in_the_trace_of_the_shell(self):
+        # What a shell prints with -x is what it holds in variables and passes as arguments.
+        for key in (None, self.OTHER + '\n', self.KEY + '\n'):
+            root = self.phone(key=key)
+            for shell in SHELLS:
+                got, _, output, where = self.role(root, shell, trace=True)
+                self.assertIn(got, ('placed', 'kept'), where)
+                self.assertIn('marker-key', output, where)
+                self.assertNotIn(self.KEY, output, where)
+                self.assertNotIn(self.OTHER, output, where)
+
+    def test_the_step_reads_the_card_and_writes_the_key_file_only(self):
+        with open(BOOT_SH, encoding='utf-8') as source:
+            script = source.read()
+        start = script.index('\nmarker-key-import)\n')
+        action = script[start:script.index('\nboot-ok-check)\n', start)]
+        code = '\n'.join(line for line in action.splitlines() if not line.strip().startswith('#'))
+        targets = set(re.findall(r'(?<![0-9&])>>?\s*(\S+)', code))
+        self.assertEqual(targets, {'/dev/kmsg;', '"$new";'})
+        self.assertEqual(set(re.findall(r'\brm -f (\S+)', code)), {'"$new"'})
+        self.assertEqual(re.findall(r'\bmv .*', code), ['mv -f "$new" "$Q20_MARKER_KEY"; then'])
+        # the card is only read, with dd, at the area's place; no command substitution holds key bytes
+        self.assertEqual(re.findall(r'\bdd .*?2>/dev/null', code),
+                         ['dd if="$disk" bs=4096 skip=256 count=1 2>/dev/null',
+                          'dd if="$disk" bs=4096 skip=$((256 + $2 / 4096)) count=1 2>/dev/null'])
+        for word in ('of=', 'mount ', 'umount', 'mke2fs', 'mkdir', 'cp ', 'cat ', 'echo "$line"', '$4"; }', 'say "$'):
+            self.assertNotIn(word, code, word)
+        for found in re.findall(r'\$\(([^()]*(?:\([^()]*\)[^()]*)*)\)', code):
+            if 'head -c' in found:
+                self.assertRegex(found, r'\| (wc -[cl] \| tr -d \' \'|sha256sum \| cut -c1-64)$', found)
+        usage = script[script.rindex('echo "usage: q20-boot.sh'):]
+        self.assertIn('|marker-key-import|', usage)
 
 
 class BluetoothAddress(unittest.TestCase):
@@ -3748,7 +4083,8 @@ class InstallDeviceTree(unittest.TestCase):
 
 
 class HardwareTestApp(unittest.TestCase):
-    """tools/hwtest-app as the build takes it: in every image, an ordinary app, nothing written or logged."""
+    """tools/hwtest-app as the build takes it: in every image, privileged for the one permission of its LED
+    screen and nothing else, nothing written or logged."""
 
     def text(self, *path):
         with open(os.path.join(HWTEST_APP, *path), encoding='utf-8') as source:
@@ -3792,10 +4128,47 @@ class HardwareTestApp(unittest.TestCase):
         bp = re.sub(r'//[^\n]*', '', self.text('Android.bp'))
         self.assertIn('android_app {', bp)
         self.assertIn('name: "Q20HwTest"', bp)
-        self.assertIn('vendor: true', bp)
-        # Signed with the build's default key; nothing that widens what the app may do.
-        for word in ('certificate', 'privileged', 'platform_apis', 'presigned', 'android_app_import'):
+        # A privileged app of system_ext: a privileged app of the vendor image gets only vendorPrivileged
+        # permissions (PermissionManagerService), and CONTROL_DEVICE_LIGHTS is not one.
+        self.assertIn('system_ext_specific: true', bp)
+        self.assertIn('privileged: true', bp)
+        self.assertNotIn('vendor: true', bp)
+        self.assertIn('sdk_version: "current"', bp)
+        # Signed with the build's default key; nothing else that widens what the app may do.
+        for word in ('certificate', 'platform_apis', 'presigned', 'android_app_import', 'static_libs', 'libs:'):
             self.assertNotIn(word, bp)
+
+    def test_privileged_for_one_permission(self):
+        """The allow-list names the LED permission alone, device.mk installs it where the system reads the list
+        of a system_ext app, and the manifest asks for no other permission that needs the list."""
+        import xml.etree.ElementTree as ElementTree
+        name = 'privapp-permissions-org.bb2droid.hwtest.xml'
+        with open(os.path.join(DEVICE, 'configs', name), encoding='utf-8') as source:
+            root = ElementTree.fromstring(source.read())
+        self.assertEqual(root.tag, 'permissions')
+        self.assertEqual([(child.tag, child.get('package')) for child in root],
+                         [('privapp-permissions', 'org.bb2droid.hwtest')])
+        self.assertEqual([(entry.tag, entry.get('name')) for entry in root[0]],
+                         [('permission', 'android.permission.CONTROL_DEVICE_LIGHTS')])
+        with open(os.path.join(DEVICE, 'device.mk'), encoding='utf-8') as source:
+            device = source.read()
+        self.assertEqual(device.count(name), 2)
+        self.assertIn('    $(LOCAL_PATH)/configs/%s:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/permissions/%s\n' % (name, name),
+                      device)
+        # Nothing switches LineageOS' enforcement of the list off.
+        for folder, _, names in os.walk(DEVICE):
+            for entry in names:
+                if entry.endswith(('.mk', '.prop')):
+                    with open(os.path.join(folder, entry), encoding='utf-8') as source:
+                        self.assertNotIn('control_privapp_permissions=', re.sub(r'(?m)^\s*#.*$', '', source.read()), entry)
+        ns = '{http://schemas.android.com/apk/res/android}'
+        manifest = ElementTree.fromstring(self.text('AndroidManifest.xml'))
+        asked = {element.get(ns + 'name') for element in manifest.iter('uses-permission')}
+        # normal and runtime permissions, which need no list
+        ordinary = {'android.permission.ACCESS_NETWORK_STATE', 'android.permission.ACCESS_WIFI_STATE',
+                    'android.permission.HIGH_SAMPLING_RATE_SENSORS', 'android.permission.RECORD_AUDIO',
+                    'android.permission.VIBRATE'}
+        self.assertEqual(asked - ordinary, {'android.permission.CONTROL_DEVICE_LIGHTS'})
 
     def test_manifest(self):
         import xml.etree.ElementTree as ElementTree
@@ -3805,10 +4178,12 @@ class HardwareTestApp(unittest.TestCase):
         self.assertIsNone(manifest.get(ns + 'sharedUserId'))
         self.assertEqual(sorted(element.get(ns + 'name') for element in manifest.iter('uses-permission')),
                          ['android.permission.ACCESS_NETWORK_STATE', 'android.permission.ACCESS_WIFI_STATE',
-                          'android.permission.HIGH_SAMPLING_RATE_SENSORS', 'android.permission.RECORD_AUDIO',
-                          'android.permission.VIBRATE'])
+                          'android.permission.CONTROL_DEVICE_LIGHTS', 'android.permission.HIGH_SAMPLING_RATE_SENSORS',
+                          'android.permission.RECORD_AUDIO', 'android.permission.VIBRATE'])
+        self.assertGreaterEqual(int(manifest.get(ns + 'versionCode')), 3)
         application = manifest.find('application')
         self.assertEqual(application.get(ns + 'allowBackup'), 'false')
+        self.assertIsNone(application.get(ns + 'persistent'))
         self.assertEqual([child.tag for child in application], ['activity'])
         actions = [action.get(ns + 'name') for action in application.iter('action')]
         categories = [category.get(ns + 'name') for category in application.iter('category')]
@@ -3959,8 +4334,8 @@ class DeviceTree(unittest.TestCase):
         board = self.text('BoardConfig.mk')
         self.assertRegex(board, r'ifeq \(\$\(Q20_WITH_BLUETOOTH\),true\)\nBOARD_VENDOR_SEPOLICY_DIRS \+= '
                                 r'\$\(DEVICE_PATH\)/bluetooth/sepolicy\nTARGET_VENDOR_PROP \+= \$\(DEVICE_PATH\)/bluetooth/bluetooth.prop')
-        # Both boot configurations register the UART the HAL needs.
-        for name in ('default.json', 'development.json'):
+        # Every boot configuration registers the UART the HAL needs.
+        for name in ('default.json', 'development.json', 'hardened.json'):
             with open(os.path.join(ROOT, 'devices', 'classic', 'boot', name), encoding='utf-8') as source:
                 words = [word for word in json.load(source)['cmdline'].split() if word.startswith('q20_bt=')]
             self.assertEqual(words[-1:], ['q20_bt=on'], name)
@@ -4003,7 +4378,26 @@ class DeviceTree(unittest.TestCase):
             helper + 'data-fstab',
             'mount_all /vendor/etc/${vendor.q20.data_fstab:-fstab.classic.plain} --late',
             helper + 'data-check',
+            # the fallback's tmpfs: on /data when data-check named it, else on the idle folder and off again
+            'mount tmpfs tmpfs ${vendor.q20.data_ram:-/dev/q20-data-idle} nosuid nodev noatime '
+            'mode=0771,uid=1000,gid=1000,size=640m',
+            'umount /dev/q20-data-idle',
             seed])
+        rc_text = self.text('rootdir', 'etc', 'init.classic.rc')
+        # the same options as the tmpfs of data=ram, and the idle folder made before late-fs
+        self.assertIn('\n    mount tmpfs tmpfs /data nosuid nodev noatime mode=0771,uid=1000,gid=1000,size=640m\n', rc_text)
+        self.assertIn('\non init\n    mkdir /dev/q20-data-idle 0000 root root\n', rc_text)
+        # the helper mounts nothing itself, and the only place it names is /data
+        boot_sh = self.text('rootdir', 'bin', 'q20-boot.sh')
+        self.assertNotRegex(boot_sh, r'(?m)^\s*(mount|umount|restorecon)\s')
+        self.assertEqual(re.findall(r'setprop vendor\.q20\.data_ram (\S+)', boot_sh), ['/data'])
+        policy = {name: self.text('sepolicy', 'vendor', name) for name in ('q20_boot.te', 'property.te', 'property_contexts')}
+        self.assertRegex(policy['property_contexts'], r'\nvendor\.q20\.data_ram\s+u:object_r:q20_data_mount_prop:s0 exact string\n')
+        self.assertIn('\nvendor_internal_prop(q20_data_mount_prop)\n', policy['property.te'])
+        self.assertEqual(re.findall(r'(?m)^\w+\((\w+), q20_data_mount_prop\)', '\n'.join(policy.values())), ['q20_data'])
+        data_rules = policy['q20_boot.te'].split('q20_boot_domain(q20_data)')[1].split('# --- q20_firmware')[0]
+        for word in ('sys_admin', 'mounton', 'relabel', 'filesystem', 'selinuxfs', 'permissive'):
+            self.assertNotIn(word, re.sub(r'(?m)^#.*$', '', data_rules), word)
         self.assertEqual(blocks['on late-fs && property:vendor.q20.data=sd && property:vendor.q20.mkfs=nodiscard'],
                          [helper + 'data-prep'])
         order = list(blocks)
@@ -4055,6 +4449,206 @@ def series_lines(text):
         if line.strip() and not line.lstrip().startswith('#'):
             lines.append([field.strip() for field in line.split('|')])
     return lines
+
+
+class Lights(unittest.TestCase):
+    """The LED above the screen: the lights HAL of the device tree and the files around it name the same things,
+    the key-settings app asks for the camera and microphone light the way the framework allows, and the hardware
+    test app has its LED screen."""
+
+    def text(self, *path):
+        with open(os.path.join(DEVICE, *path), encoding='utf-8') as source:
+            return source.read()
+
+    def test_hal_choice(self):
+        # device.mk and BoardConfig.mk test the same two switches; each choice has its packages and its fragment.
+        product = self.text('device.mk')
+        self.assertIn('Q20_WITH_LIGHTS ?= true\nQ20_LIGHTS_HAL ?= q20\nifeq ($(Q20_WITH_LIGHTS),true)\n'
+                      'ifeq ($(Q20_LIGHTS_HAL),caf)\nPRODUCT_PACKAGES += \\\n    android.hardware.light@2.0-impl \\\n'
+                      '    android.hardware.light@2.0-service \\\n    lights.msm8960\nelse\nPRODUCT_PACKAGES += \\\n'
+                      '    android.hardware.light-service.q20\nendif\n', product)
+        self.assertIn('Q20_WITH_LIGHTS ?= true\nQ20_LIGHTS_HAL ?= q20\nifeq ($(Q20_WITH_LIGHTS),true)\n'
+                      'ifeq ($(Q20_LIGHTS_HAL),caf)\nDEVICE_MANIFEST_FILE += $(DEVICE_PATH)/manifest_lights.xml\nelse\n'
+                      'DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/manifest_lights_q20.xml\nendif\nendif\n',
+                      self.text('BoardConfig.mk'))
+        import xml.etree.ElementTree as ElementTree
+        hal = ElementTree.fromstring(self.text('manifest_lights_q20.xml')).find('hal')
+        self.assertEqual((hal.get('format'), hal.findtext('name'), hal.findtext('fqname')),
+                         ('aidl', 'android.hardware.light', 'ILights/default'))
+        hal = ElementTree.fromstring(self.text('manifest_lights.xml')).find('hal')
+        self.assertEqual((hal.get('format'), hal.findtext('name'), hal.findtext('version')),
+                         ('hidl', 'android.hardware.light', '2.0'))
+
+    def test_hal_module_service_and_label(self):
+        # One name in the module, the init file, the policy label and device.mk; the service runs as the user
+        # init.classic.rc gives the nodes to.
+        name = 'android.hardware.light-service.q20'
+        bp = re.sub(r'//[^\n]*', '', self.text('lights', 'Android.bp'))
+        self.assertIn('cc_binary {\n    name: "%s",\n    vendor: true,\n    relative_install_path: "hw",\n'
+                      '    init_rc: ["%s.rc"],' % (name, name), bp)
+        self.assertEqual(re.search(r'srcs: \[([^\]]*)\]', bp).group(1).split(),
+                         ['"Lights.cpp",', '"q20_lights.c",', '"service.cpp",'])
+        # The interface library is linked in: the device has no separate VNDK, and a vendor image built alone
+        # must not need a library the system image on the phone lacks (seen on a phone: Android stayed at its
+        # boot animation).
+        self.assertIn('"android.hardware.light-V1-ndk_platform"',
+                      re.search(r'static_libs: \[([^\]]*)\]', bp).group(1))
+        self.assertNotIn('android.hardware.light', re.search(r'shared_libs: \[([^\]]*)\]', bp).group(1))
+        self.assertEqual(rc_blocks(os.path.join(DEVICE, 'lights', name + '.rc')),
+                         {'service vendor.light-q20 /vendor/bin/hw/%s' % name:
+                          ['class hal', 'interface aidl android.hardware.light.ILights/default', 'user system',
+                           'group system', 'shutdown critical']})
+        labels = [line.split() for line in self.text('sepolicy', 'vendor', 'file_contexts').splitlines()
+                  if 'light' in line and not line.startswith('#')]
+        self.assertEqual(len(labels), 1)
+        self.assertTrue(re.fullmatch(labels[0][0], '/vendor/bin/hw/' + name))
+        self.assertEqual(labels[0][1], 'u:object_r:hal_light_default_exec:s0')
+        # Nothing of the device policy gives the HAL's domain more than AOSP does.
+        for policy in os.listdir(os.path.join(DEVICE, 'sepolicy', 'vendor')):
+            if policy.endswith('.te'):
+                rules = [line for line in self.text('sepolicy', 'vendor', policy).splitlines()
+                         if not line.startswith('#') and 'hal_light' in line]
+                self.assertEqual(rules, [], policy)
+
+    def test_hal_nodes_and_order(self):
+        # The HAL writes the nodes init.classic.rc hands to user system and the policy labels sysfs_leds (see
+        # Implementation.test_notification_led_nodes for those two and the kernel driver), plus the backlight.
+        source = self.text('lights', 'q20_lights.c')
+        self.assertIn('#define Q20_LEDS_DIR "/sys/class/leds"\n', source)
+        nodes = re.findall(r'\[N_\w+\] = Q20_LEDS_DIR "([^"]+)",', source)
+        led = ['/red/brightness', '/green/brightness', '/blue/brightness', '/red/device/lock', '/red/device/blink',
+               '/red/device/grpfreq', '/red/device/grppwm']
+        self.assertEqual(nodes, ['/lcd-backlight/brightness'] + led)
+        rc = self.text('rootdir', 'etc', 'init.classic.rc')
+        for node in nodes:
+            self.assertIn('    chown system system /sys/class/leds%s\n' % node, rc)
+        self.assertEqual(source.count('open('), 1)
+        self.assertIn('open(k_node[node], O_WRONLY | O_CLOEXEC)', source)
+        # Which light the LED shows: camera or microphone in use, then notifications, attention, battery.
+        header = self.text('lights', 'q20_lights.h')
+        numbers = dict((name, int(value)) for name, value in re.findall(r'Q20_LIGHT_(\w+) = (\d+),', header))
+        self.assertEqual(numbers, {'BACKLIGHT': 0, 'BATTERY': 3, 'NOTIFICATIONS': 4, 'ATTENTION': 5, 'INDICATOR': 8})
+        order = re.search(r'k_order\[\] = \{([^}]*)\}', source).group(1).replace('Q20_LIGHT_', '').replace(',', ' ').split()
+        self.assertEqual(order, ['INDICATOR', 'NOTIFICATIONS', 'ATTENTION', 'BATTERY'])
+        # The ids the binder side reports are those numbers (LightsService finds the system lights by id).
+        binder = self.text('lights', 'Lights.cpp')
+        self.assertIn('light.id = q20_lights_types[i];', binder)
+        self.assertIn('light.type = static_cast<LightType>(q20_lights_types[i]);', binder)
+
+    def test_framework_values(self):
+        self.assertIn('<bool name="config_intrusiveNotificationLed">true</bool>',
+                      self.text('overlay', 'frameworks', 'base', 'core', 'res', 'res', 'values', 'config.xml'))
+        # RGB notification 1, RGB battery 2, blinking 8, battery light 64
+        self.assertIn('<integer name="config_deviceLightCapabilities">75</integer>',
+                      self.text('overlay-lineage', 'lineage-sdk', 'lineage', 'res', 'res', 'values', 'config.xml'))
+
+    def test_key_settings_app_indicator(self):
+        import xml.etree.ElementTree as ElementTree
+        ns = '{http://schemas.android.com/apk/res/android}'
+        manifest = ElementTree.fromstring(self.text('keysapp', 'AndroidManifest.xml'))
+        self.assertEqual(manifest.get(ns + 'sharedUserId'), 'android.uid.system')
+        self.assertEqual(sorted(element.get(ns + 'name') for element in manifest.iter('uses-permission')),
+                         ['android.permission.CONTROL_DEVICE_LIGHTS', 'android.permission.QUERY_ALL_PACKAGES',
+                          'android.permission.WATCH_APPOPS'])
+        application = manifest.find('application')
+        self.assertEqual([application.get(ns + name) for name in ('name', 'persistent', 'directBootAware')],
+                         ['.KeysApp', 'true', 'true'])
+        # Still one activity and the one receiver only the system side can reach; no service, no provider.
+        self.assertEqual([child.tag for child in application], ['activity', 'receiver'])
+        self.assertEqual(application.find('receiver').get(ns + 'permission'), 'android.permission.STATUS_BAR_SERVICE')
+        self.assertIn('certificate: "platform"', self.text('keysapp', 'Android.bp'))
+        self.assertIn('Indicator.start(this);', self.text('keysapp', 'src', 'org', 'q20', 'keys', 'KeysApp.java'))
+        code = self.text('keysapp', 'src', 'org', 'q20', 'keys', 'Indicator.java')
+        # The public API only: the app-ops watch for the two operations and a request to LightsManager for the
+        # light of the type the HAL reports as its number 8. No file of the LED, no hidden call.
+        self.assertIn('new String[] {AppOpsManager.OPSTR_CAMERA, AppOpsManager.OPSTR_RECORD_AUDIO}', code)
+        self.assertIn('candidate.getType() == Light.LIGHT_TYPE_MICROPHONE', code)
+        for word in ('/sys/', 'java.io', 'java.lang.reflect', 'Class.forName', 'Runtime.getRuntime', 'ProcessBuilder'):
+            self.assertNotIn(word, code, word)
+        # Which app uses the camera or the microphone is not logged.
+        self.assertEqual([line for line in code.splitlines() if 'Log.' in line and re.search(r'user|uid|packageName', line)], [])
+        colours = dict(re.findall(r'static final int COLOR_(\w+) = (0x[0-9A-F]{8});', code))
+        self.assertEqual(sorted(colours), ['BOTH', 'CAMERA', 'MIC'])
+        self.assertEqual(len(set(colours.values())), 3)
+        for name, value in colours.items():     # lit, and never one of the battery light's red, yellow, green
+            self.assertTrue(int(value, 16) & 0xFF, (name, 'has no blue'))
+        # The two switches: properties of the type the app's domain may set, named in the settings screen in
+        # both languages.
+        properties = re.findall(r'static final String PROP_\w+ = "([^"]+)";', code)
+        self.assertEqual(properties, ['persist.q20.led.camera', 'persist.q20.led.mic'])
+        self.assertRegex(self.text('sepolicy', 'vendor', 'property_contexts'),
+                         r'\npersist\.q20\.led\.\s+u:object_r:q20_keys_prop:s0\n')
+        self.assertIn('\nset_prop(system_app, q20_keys_prop)\n', self.text('sepolicy', 'vendor', 'property.te'))
+        self.assertIn('SWITCHES = {"on", "off"};', code)
+        activity = self.text('keysapp', 'src', 'org', 'q20', 'keys', 'MainActivity.java')
+        self.assertIn('static final int ROWS = KEYS.length + 4;', activity)
+        for row, prop in (('ROW_LED_CAMERA', 'PROP_CAMERA'), ('ROW_LED_MIC', 'PROP_MIC')):
+            self.assertEqual(activity.count('Indicator.%s, Indicator.SWITCHES, mLedSwitches' % prop), 2, row)
+        self.assertIn('Indicator.refresh();', activity)
+        for folder in ('values', 'values-ko'):
+            strings = self.text('keysapp', 'res', folder, 'strings.xml')
+            for name in ('led_rows', 'led_switch_names'):
+                array = re.search(r'<string-array name="%s">(.*?)</string-array>' % name, strings, re.S).group(1)
+                self.assertEqual(array.count('<item>'), 2, (folder, name))
+
+    def test_hardware_test_app_led_screen(self):
+        def app(*path):
+            with open(os.path.join(HWTEST_APP, *path), encoding='utf-8') as source:
+                return source.read()
+        main = app('src', 'org', 'bb2droid', 'hwtest', 'MainActivity.java')
+        items = re.findall(r'^        \{"([^"]+)", "[^"]+"\},$', main, re.M)
+        self.assertEqual(len(items), 11)
+        self.assertEqual(items[-1], 'LED')
+        self.assertIn('default: s = new LedScreen(this); break;', main)
+        screen = app('src', 'org', 'bb2droid', 'hwtest', 'LedScreen.java')
+        names = re.search(r'NAMES = \{([^}]*)\};', screen).group(1).replace('"', '').replace(',', ' ').split()
+        colours = re.search(r'COLORS = \{([^}]*)\};', screen, re.S).group(1).replace(',', ' ').split()
+        self.assertEqual(dict(zip(names, colours)),
+                         {'Red': '0xFFFF0000', 'Green': '0xFF00FF00', 'Blue': '0xFF0000FF', 'White': '0xFFFFFFFF',
+                          'Yellow': '0xFFFFFF00', 'Cyan': '0xFF00FFFF', 'Magenta': '0xFFFF00FF'})
+        # Steady, directly: the public LightsManager API on the light the HAL reports as its number 8, in a
+        # LightsSession. Off asks for nothing (black would hold the light dark). Without the permission the screen
+        # says so before it touches the service.
+        # Fork: LightsManager through LightsAccess (reflection), so that the app builds against API 30 as well.
+        for line in ('private static final String PERMISSION = "android.permission.CONTROL_DEVICE_LIGHTS";',
+                     'if (act.checkSelfPermission(PERMISSION) != PackageManager.PERMISSION_GRANTED) {',
+                     'if (lights != null) light = lights.microphoneLight();',
+                     'if (held == null) held = lights.openSession();',
+                     'LightsAccess.request(held, light, i == OFF ? 0 : COLORS[i], i == OFF);'):
+            self.assertIn(line, screen)
+        self.assertNotIn('android.hardware.lights', screen)
+        self.assertLess(screen.index('checkSelfPermission(PERMISSION)'), screen.index('LightsAccess.of(act)'))
+        access = app('src', 'org', 'bb2droid', 'hwtest', 'LightsAccess.java')
+        for line in ('wanted = c.getField("LIGHT_TYPE_MICROPHONE").getInt(null);',
+                     'if ((Integer) call(candidate, "getType") == wanted.intValue()) return candidate;',
+                     'call(builder, "clearLight", light);',
+                     'if (has(builder, "addLight")) call(builder, "addLight", light, state);',
+                     'else call(builder, "setLight", light, state);',
+                     'call(session, "requestLights", call(builder, "build"));'):
+            self.assertIn(line, access)
+        # The LightsSession ends when the screen is left and when the app leaves the foreground, and before the
+        # notification blink (the HAL shows this light in place of the notification light).
+        body = lambda name: re.search(r'    (?:private )?void %s\(\) \{\n(.*?)\n    \}\n' % name, screen, re.S).group(1)
+        self.assertIn('s.close();', body('release'))
+        for name in ('onHide', 'onPause', 'blink'):
+            self.assertIn('release();', body(name), name)
+        self.assertLess(body('blink').index('release();'), body('blink').index('nm.notify(NOTE_ID, note);'))
+        # Blinking stays the notification's: silent, labelled as such, taken back on leaving.
+        for line in ('channel.enableLights(true);', 'channel.setLightColor(COLORS[i]);', 'channel.setSound(null, null);',
+                     'channel.enableVibration(false);', 'if (nm != null) nm.cancel(NOTE_ID);',
+                     'Ui.section(act, "Notification blink, screen off")'):
+            self.assertIn(line, screen)
+        # No file of the LED, no hidden call (a priority for the LightsSession is one), nothing behind the notification.
+        for word in ('/sys/', 'java.io', 'java.lang.reflect', 'Class.forName', 'openSession(1', 'PendingIntent',
+                     'setContentIntent'):
+            self.assertNotIn(word, screen)
+        # The indicator of the Q20 keys app opens its LightsSession when its process starts, so it is the older one.
+        indicator = self.text('keysapp', 'src', 'org', 'q20', 'keys', 'Indicator.java')
+        start = indicator[indicator.index('static void start(Context context)'):indicator.index('static void refresh()')]
+        self.assertIn('indicator.mSession = lights.openSession();', start)
+        readme = app('README.md')
+        self.assertIn('a grid of eleven tiles', readme)
+        self.assertIn('| · | LED |', readme)
 
 
 class FillRate(unittest.TestCase):
@@ -4151,6 +4745,9 @@ class FillRate(unittest.TestCase):
                                      'libs/WindowManager/Jetpack/androidx.window.sidecar.xml']),
             'packages_apps_Trebuchet-q20-opaque-surface-without-blur.patch':
                 ('packages/apps/Trebuchet', ['quickstep/src/com/android/launcher3/statehandlers/DepthController.java']),
+            'packages_apps_Trebuchet-q20-square-display-is-portrait.patch':
+                ('packages/apps/Trebuchet', ['src/com/android/launcher3/util/WindowBounds.java']),
+            'system_vold-q20-fde-password-check-holds.patch': ('system/vold', ['cryptfs.cpp']),
         }
         for name, (project, files) in expected.items():
             with self.subTest(patch=name):
@@ -4164,6 +4761,19 @@ class FillRate(unittest.TestCase):
                 self.assertNotIn('Signed-off-by', patch)
                 self.assertEqual(re.findall(r'^diff --git a/(\S+) b/\S+$', patch, re.M), files)
                 self.assertEqual(re.findall(r'^\+\+\+ b/(\S+)$', patch, re.M), files)
+        # The vold patch: every path it adds says so under the tag the logcat copy of the dev flavour
+        # carries into the kernel log (Cryptfs, test_logcat_copy_has_the_decryption_tags), and it prints
+        # neither the password nor a key.
+        with open(os.path.join(self.PATCHES, 'system_vold-q20-fde-password-check-holds.patch'), encoding='utf-8') as source:
+            added = [line[1:] for line in source.read().split('\n') if line.startswith('+') and not line.startswith('+++')]
+        logged = ' '.join(added)
+        for words in ('exists before the password check', 'Leftover dm-crypt device %s removed',
+                      'Leftover dm-crypt device %s could not be removed', 'after 10 s: removing the device',
+                      'could not be removed after the wait', 'of a failed password check stays behind',
+                      'Signing failed, trying once more', 'Signing succeeded at the second try'):
+            self.assertIn(words, logged, words)
+        self.assertIn('WaitForFile(crypto_blk_name->c_str(), 10s)', logged)
+        self.assertFalse([line for line in added if 'SLOG' in line and re.search(r'passwd|master_key|ikey', line)])
         # The framework patch was made against the merged tree.
         merge = [index for index, line in enumerate(lines) if line[1] == 'frameworks/base' and line[2] == 'merge']
         self.assertEqual(len(merge), 1)
@@ -4368,6 +4978,646 @@ class DevHelpers11(unittest.TestCase):
             body = re.search(r'\nacm-guard\)\n((?:\t.*\n)*?)\t;;\n', source.read()).group(1)
         commands = [line.strip() for line in body.splitlines() if not line.strip().startswith('#')]
         self.assertTrue(commands[0].startswith('if [ "$(getprop ro.vendor.q20.flavour)" != dev ]'), commands[0])
+
+
+class Trackpad(unittest.TestCase):
+    """The trackpad's two modes (kernel patch 0151): "q20-keys.sh trackpad" against a folder that stands for
+    /sys/devices/platform/q20-trackpad, with stand-ins for getprop and log, under every shell found; and that the
+    key layout, the device configurations, the policy, the init script, the app and the kernel patch use the
+    same names."""
+    KEYS_SH = os.path.join(DEVICE, 'rootdir', 'bin', 'q20-keys.sh')
+    FILES = ('threshold', 'flick', 'guard_ms', 'mode')
+
+    root = None
+
+    def apply(self, shell, props, files=FILES, expect_rc=0):
+        """One start of the action. Returns (what each file of the folder holds afterwards, the log lines)."""
+        if Trackpad.root is None:  # the stand-ins are made once: the first run of a new program file is slow
+            Trackpad.root = scratch('tpad')
+            tool(os.path.join(Trackpad.root, 'bin'), 'getprop', 'sed -n "s/^$1=//p" %s/props\n' % Trackpad.root)
+            tool(os.path.join(Trackpad.root, 'bin'), 'log', 'shift 2\necho "$*" >> %s/log\n' % Trackpad.root)
+        root = Trackpad.root
+        shutil.rmtree(os.path.join(root, 'sys'), ignore_errors=True)
+        if os.path.exists(os.path.join(root, 'log')):
+            os.remove(os.path.join(root, 'log'))
+        write(os.path.join(root, 'props'), ''.join('persist.q20.trackpad.%s=%s\n' % item for item in props.items()))
+        os.makedirs(os.path.join(root, 'sys'))
+        for name in files:
+            write(os.path.join(root, 'sys', name), 'as found\n')
+        done = subprocess.run([shell, self.KEYS_SH, 'trackpad'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              env=dict(os.environ, Q20_KEYS_PATH=root + '/bin:' + os.environ['PATH'],
+                                       Q20_KEYS_TRACKPAD=root + '/sys'))
+        where = '%s: %s' % (shell, done.stdout.decode('utf-8', 'replace'))
+        self.assertEqual((done.returncode, done.stdout), (expect_rc, b''), where)
+        held = {}
+        for name in sorted(os.listdir(os.path.join(root, 'sys'))):
+            with open(os.path.join(root, 'sys', name), encoding='utf-8') as source:
+                held[name] = source.read().strip()
+        log = []
+        if os.path.exists(os.path.join(root, 'log')):
+            with open(os.path.join(root, 'log'), encoding='utf-8') as source:
+                log = source.read().splitlines()
+        return held, log
+
+    def test_defaults_and_choices(self):
+        default = {'mode': 'keys', 'threshold': '26', 'flick': '0', 'guard_ms': '150'}
+        for shell in SHELLS:
+            held, log = self.apply(shell, {})
+            self.assertEqual(held, default, shell)
+            self.assertEqual(log, ['trackpad threshold <- 26', 'trackpad flick <- 0', 'trackpad guard_ms <- 150',
+                                   'trackpad mode <- keys'], shell)
+            # the app's word for the second mode is pointer, the kernel's is mouse
+            held, log = self.apply(shell, {'mode': 'pointer', 'threshold': '40', 'flick': '3', 'guard_ms': '0'})
+            self.assertEqual(held, {'mode': 'mouse', 'threshold': '40', 'flick': '3', 'guard_ms': '0'}, shell)
+            self.assertEqual(self.apply(shell, {'mode': 'keys', 'threshold': '4', 'guard_ms': '1000'})[0],
+                             dict(default, threshold='4', guard_ms='1000'), shell)
+            self.assertEqual(self.apply(shell, {'threshold': '255', 'flick': '10'})[0],
+                             dict(default, threshold='255', flick='10'), shell)
+
+    def test_values_that_are_not_allowed(self):
+        default = {'mode': 'keys', 'threshold': '26', 'flick': '0', 'guard_ms': '150'}
+        for shell in SHELLS:
+            for name, values in (('mode', ('mouse', 'Keys', 'keys;reboot', 'pointer x')),
+                                 ('threshold', ('3', '256', '026', '-5', '2 6', '26x', '$(reboot)', '99999')),
+                                 ('flick', ('1', '11', '03', 'on')),
+                                 ('guard_ms', ('1001', '15o', '00'))):
+                for value in values:
+                    held, log = self.apply(shell, {name: value})
+                    self.assertEqual(held, default, (shell, name, value))
+                    self.assertEqual(log[0], 'persist.q20.trackpad.%s: value not allowed, using default %s'
+                                     % (name, default[name]), (shell, name, value))
+
+    def test_a_kernel_without_the_files(self):
+        for shell in SHELLS:
+            # no mode file: an older kernel, or a trackpad that did not start; nothing is written
+            self.assertEqual(self.apply(shell, {'mode': 'pointer'}, files=()), ({}, []), shell)
+            self.assertEqual(self.apply(shell, {'mode': 'pointer'}, files=('threshold',)),
+                             ({'threshold': 'as found'}, []), shell)
+            # a file that is missing is skipped
+            held, log = self.apply(shell, {'mode': 'pointer'}, files=('mode', 'threshold'))
+            self.assertEqual(held, {'mode': 'mouse', 'threshold': '26'}, shell)
+            self.assertEqual(log, ['trackpad threshold <- 26', 'trackpad mode <- mouse'], shell)
+
+    def test_names_agree(self):
+        def text(*path):
+            with open(os.path.join(*path), encoding='utf-8') as source:
+                return source.read()
+        patches = os.path.join(ROOT, 'kernel', 'msm8960', 'patches')
+        # upstream's 0151 is this fork's 0196
+        found = [name for name in os.listdir(patches) if name.startswith('0196-')]
+        self.assertEqual(len(found), 1, found)
+        driver = text(patches, found[0])
+        # the key device, the words of the mode, the files of the platform device q20-trackpad and the defaults
+        # the script repeats (not assertIn: a failure would print the whole patch)
+        wanted = ['+\t\tin->name = "q20-trackpad-keys";',
+                  '+static const char * const q20_oj_mode_names[] = { "keys", "mouse" };',
+                  '+#define Q20_OJ_THR_DEF\t\t26\n+#define Q20_OJ_THR_MIN\t\t4\n+#define Q20_OJ_THR_MAX\t\t255\n',
+                  '+static unsigned int q20_oj_guard_ms = 150;']
+        wanted += ['+\t__ATTR(%s, S_IRUGO | S_IWUSR, ' % name for name in self.FILES]
+        self.assertEqual([line for line in wanted if line not in driver], [])
+        # the keys the driver sends and the one it only declares, by their numbers in linux/input.h
+        codes = {'KEY_UP': 103, 'KEY_PAGEUP': 104, 'KEY_LEFT': 105, 'KEY_RIGHT': 106, 'KEY_DOWN': 108,
+                 'KEY_PAGEDOWN': 109, 'KEY_SELECT': 353}
+        self.assertEqual(sorted(re.findall(r'^\+\t\t__set_bit\((KEY_\w+), in->keybit\);$', driver, re.M)), sorted(codes))
+        layout = dict(re.findall(r'^key (\d+)\s+(\w+)$', text(DEVICE, 'keylayout', 'q20-trackpad-keys.kl'), re.M))
+        self.assertEqual(layout, {'103': 'DPAD_UP', '108': 'DPAD_DOWN', '105': 'DPAD_LEFT', '106': 'DPAD_RIGHT',
+                                  '104': 'PAGE_UP', '109': 'PAGE_DOWN', '353': 'DPAD_CENTER'})
+        self.assertEqual(sorted(int(code) for code in layout), sorted(codes.values()))
+        # one configuration per device, each under the device's name; the pointer side draws an arrow
+        def settings(name):
+            return [line for line in text(DEVICE, 'idc', name).splitlines() if line and not line.startswith('#')]
+        self.assertEqual(settings('BlackBerry_Classic_Trackpad.idc'), ['cursor.mode = pointer', 'device.internal = 1'])
+        self.assertEqual(settings('q20-trackpad-keys.idc'), ['device.internal = 1'])
+        makefile = text(DEVICE, 'device.mk')
+        for source, target in (('idc/BlackBerry_Classic_Trackpad.idc', 'usr/idc/BlackBerry_Classic_Trackpad.idc'),
+                               ('idc/q20-trackpad-keys.idc', 'usr/idc/q20-trackpad-keys.idc'),
+                               ('keylayout/q20-trackpad-keys.kl', 'usr/keylayout/q20-trackpad-keys.kl')):
+            self.assertIn('    $(LOCAL_PATH)/%s:$(TARGET_COPY_OUT_VENDOR)/%s' % (source, target), makefile)
+        # policy: the four files have the type the key helper may write, and the properties the type the app sets
+        policy = os.path.join(DEVICE, 'sepolicy', 'vendor')
+        labels = dict(re.findall(r'^genfscon sysfs /devices/platform/q20-trackpad/(\S+)\s+u:object_r:(\w+):s0$',
+                                 text(policy, 'genfs_contexts'), re.M))
+        self.assertEqual(labels, dict.fromkeys(self.FILES, 'q20_sysfs_trackpad'))
+        self.assertIn('\ntype q20_sysfs_trackpad, sysfs_type, fs_type;\n', text(policy, 'file.te'))
+        self.assertIn('\nallow q20_keys q20_sysfs_trackpad:file rw_file_perms;\n', text(policy, 'q20_keys.te'))
+        self.assertRegex(text(policy, 'property_contexts'), r'\npersist\.q20\.trackpad\.\s+u:object_r:q20_keys_prop:s0\n')
+        # init: one service in the key helper's domain, started at boot and by each property
+        blocks = rc_blocks(os.path.join(DEVICE, 'rootdir', 'etc', 'init.classic.rc'))
+        self.assertEqual(blocks['service q20-trackpad-apply /vendor/bin/q20-keys.sh trackpad'],
+                         ['disabled', 'oneshot', 'user root', 'group root', 'seclabel u:r:q20_keys:s0'])
+        for name in self.FILES:
+            self.assertEqual(blocks['on property:persist.q20.trackpad.%s=*' % name], ['start q20-trackpad-apply'])
+        script = text(self.KEYS_SH)
+        self.assertIn('TRACKPAD=${Q20_KEYS_TRACKPAD:-/sys/devices/platform/q20-trackpad}\n', script)
+        # the app: the values it stores are ones the script takes, and both languages name every choice
+        app = text(DEVICE, 'keysapp', 'src', 'org', 'q20', 'keys', 'MainActivity.java')
+        self.assertIn('TRACKPAD_MODE = "persist.q20.trackpad.mode";', app)
+        self.assertIn('TRACKPAD_MODES = {"keys", "pointer"};', app)
+        self.assertIn('TRACKPAD_THRESHOLD = "persist.q20.trackpad.threshold";', app)
+        steps = re.search(r'TRACKPAD_THRESHOLDS = \{([^}]*)\};', app).group(1).replace('"', '').split(', ')
+        self.assertEqual(len(steps), 5)
+        self.assertTrue(all(4 <= int(step) <= 255 for step in steps), steps)
+        self.assertEqual(steps[int(re.search(r'TRACKPAD_THRESHOLD_DEFAULT = (\d);', app).group(1))], '26')
+        for folder in ('values', 'values-ko'):
+            strings = text(DEVICE, 'keysapp', 'res', folder, 'strings.xml')
+            for name, count in (('trackpad_rows', 2), ('trackpad_mode_names', 2), ('trackpad_threshold_names', len(steps))):
+                array = re.search(r'<string-array name="%s">(.*?)</string-array>' % name, strings, re.S).group(1)
+                self.assertEqual(array.count('<item>'), count, (folder, name))
+
+
+class SquareScreen(unittest.TestCase):
+    """The display density and what was sized for it: the launcher grid, the launcher patch that lays a square
+    screen out as portrait, and the lock screen values of the SystemUI overlay."""
+
+    PIXELS = 720
+    LAUNCHER = os.path.join(DEVICE, 'overlay', 'packages', 'apps', 'Trebuchet', 'res', 'xml')
+    NS = '{http://schemas.android.com/apk/res-auto}'
+    PATCH = 'packages_apps_Trebuchet-q20-square-display-is-portrait.patch'
+
+    def text(self, *path):
+        with open(os.path.join(DEVICE, *path), encoding='utf-8') as source:
+            return source.read()
+
+    def density(self):
+        values = re.findall(r'^ro\.sf\.lcd_density=(\d+)$', self.text('vendor.prop'), re.M)
+        self.assertEqual(len(values), 1)
+        return int(values[0])
+
+    def grids(self):
+        import xml.etree.ElementTree as ElementTree
+        return ElementTree.parse(os.path.join(self.LAUNCHER, 'device_profiles.xml')).getroot().findall('grid-option')
+
+    def test_one_density_below_the_tablet_layouts(self):
+        density = self.density()
+        self.assertEqual(density, 193)
+        # The build writes TARGET_SCREEN_DENSITY to /system/build.prop; vendor.prop is read after it.
+        self.assertEqual(re.findall(r'^TARGET_SCREEN_DENSITY\s*:=\s*(\d+)\s*$', self.text('BoardConfig.mk'), re.M),
+                         [str(density)])
+        # From sw600dp on, the framework and the apps take their tablet layouts.
+        self.assertLess(self.PIXELS * 160 / density, 600)
+        self.assertGreaterEqual(self.PIXELS * 160 / (density - 1), 600, 'not the largest screen below sw600dp')
+        # No file of the tree sets the density a second time.
+        for name in sorted(os.listdir(DEVICE)):
+            if name.endswith('.prop') and name != 'vendor.prop':
+                self.assertNotIn('ro.sf.lcd_density', [line.split('=')[0] for line in self.text(name).split('\n')], name)
+        self.assertIn('Default %d (ro.sf.lcd_density in vendor.prop)' % density,
+                      self.text('rootdir', 'etc', 'init.classic.rc'))
+
+    def test_resources_of_the_next_bucket_up(self):
+        device = self.text('device.mk')
+        self.assertEqual(re.findall(r'^PRODUCT_AAPT_PREF_CONFIG\s*:=\s*(.*)$', device, re.M), ['hdpi'])
+        self.assertEqual(re.findall(r'^PRODUCT_AAPT_PREBUILT_DPI\s*:=\s*(.*)$', device, re.M), ['hdpi xhdpi'])
+        buckets = {'mdpi': 160, 'hdpi': 240, 'xhdpi': 320}
+        self.assertEqual(min((value, name) for name, value in buckets.items() if value >= self.density())[1], 'hdpi')
+
+    def test_launcher_grid_is_the_nearest_default(self):
+        density = self.density()
+        width = self.PIXELS * 160 / density
+        height = (self.PIXELS - round(24 * density / 160)) * 160 / density      # under the 24 dp status bar
+        options = []
+        for grid in self.grids():
+            for option in grid.findall('display-option'):
+                if option.get(self.NS + 'canBeDefault') == 'true' and 'phone' in grid.get(self.NS + 'deviceCategory'):
+                    far = ((float(option.get(self.NS + 'minWidthDps')) - width) ** 2
+                           + (float(option.get(self.NS + 'minHeightDps')) - height) ** 2) ** 0.5
+                    options.append((far, grid.get(self.NS + 'name'), option.get(self.NS + 'name')))
+        options.sort()
+        self.assertEqual(options[0][1:], ('5_by_4', 'Q20 Square'))
+        self.assertLess(options[0][0], 1, 'the display-option is not at the size of the screen')
+        # InvariantDeviceProfile weights by distance ** -5: the next entry must be far enough to count for nothing.
+        self.assertGreater(options[1][0], 100)
+
+    def test_launcher_grid_fits_and_has_its_own_names(self):
+        grids = self.grids()
+        names = [grid.get(self.NS + 'name') for grid in grids]
+        self.assertEqual(len(names), len(set(names)))
+        # A phone that stored the earlier grid's name must not find it again (the head of device_profiles.xml).
+        self.assertNotIn('4_by_4', names)
+        files = [grid.get(self.NS + 'dbFile') for grid in grids]
+        self.assertEqual(len(files), len(set(files)), 'two grids that share a database file')
+        grid = grids[names.index('5_by_4')]
+        columns, rows = int(grid.get(self.NS + 'numColumns')), int(grid.get(self.NS + 'numRows'))
+        self.assertEqual((columns, rows, int(grid.get(self.NS + 'numHotseatIcons'))), (5, 4, 5))
+        self.assertIsNone(grid.get(self.NS + 'numAllAppsColumns'), 'All apps no longer follows the workspace columns')
+        # The default layout is the overlay's own file, and nothing in it lies outside the grid.
+        layout = grid.get(self.NS + 'defaultLayoutId')
+        self.assertEqual(layout, '@xml/default_workspace_5x4')
+        import xml.etree.ElementTree as ElementTree
+        prefix = '{http://schemas.android.com/apk/res-auto/com.android.launcher3}'
+        items = list(ElementTree.parse(os.path.join(self.LAUNCHER, 'default_workspace_5x4.xml')).getroot())
+        self.assertGreater(len(items), 8)
+        for item in items:
+            x, y = int(item.get(prefix + 'x')), int(item.get(prefix + 'y'))
+            if item.get(prefix + 'container') == '-101':
+                self.assertEqual((int(item.get(prefix + 'screen')), y), (x, 0))
+                self.assertLess(x, columns)
+                continue
+            self.assertLessEqual(x + int(item.get(prefix + 'spanX', '1')), columns, item.attrib)
+            self.assertLessEqual(max(y, 0) + int(item.get(prefix + 'spanY', '1')), rows, item.attrib)   # -1: last row
+
+    def test_launcher_patch(self):
+        with open(os.path.join(ANDROID, 'patches', self.PATCH), encoding='utf-8') as source:
+            patch = source.read()
+        self.assertIn('\nSubject: [PATCH] Launcher: a square display is not landscape\n', patch)
+        self.assertNotIn('Signed-off-by', patch)
+        files = ['src/com/android/launcher3/util/WindowBounds.java']
+        self.assertEqual(re.findall(r'^diff --git a/(\S+) b/\S+$', patch, re.M), files)
+        self.assertEqual(re.findall(r'^\+\+\+ b/(\S+)$', patch, re.M), files)
+        added = [line[1:].strip() for line in patch.split('\n') if line.startswith('+') and not line.startswith('+++')]
+        self.assertIn('if (bounds.width() == bounds.height()) {', added)
+        # The grid's comment names the patch its numbers depend on.
+        with open(os.path.join(self.LAUNCHER, 'device_profiles.xml'), encoding='utf-8') as source:
+            self.assertIn('android/patches/' + self.PATCH, source.read())
+
+    def test_lock_screen_values(self):
+        values = overlay_values(DEVICE)
+        where = os.path.join('overlay', 'frameworks', 'base', 'packages', 'SystemUI', 'res', 'values', 'dimens.xml')
+        expected = {'lock_icon_padding': '22px', 'keyguard_security_view_top_margin': '0dp',
+                    'keyguard_password_height': '40dp', 'num_pad_entry_row_margin_bottom': '6dp',
+                    'keyguard_eca_top_margin': '6dp', 'keyguard_eca_bottom_margin': '6dp'}
+        for name, value in expected.items():
+            self.assertEqual(values.get(('dimen', name)), [(where, value)], name)
+        # The lock icon's box is 2 x 36 dp at the display's density (LockIconViewController); the padding, in
+        # pixels, must leave an icon inside it.
+        box = 2 * int(self.density() / 160 * 36)
+        self.assertGreaterEqual(box - 2 * 22, box * 0.4)
+        # Names of the later Android the values were taken from, which 12L does not have.
+        for name in ('keyguard_security_container_padding_top', 'keyguard_security_view_bottom_margin'):
+            self.assertNotIn(('dimen', name), values)
+        # The PIN pad in dp, bottom to top: the emergency call area between its margins, the pad's bottom margin,
+        # four rows of keys with three gaps, the PIN box with its gap (keyguard_pin_view.xml).
+        gap = 6
+        used = (6 + 87 + 6) + 8 + (4 * 84 + 3 * gap) + (40 + gap)
+        self.assertLessEqual(used + 48, int(self.PIXELS * 160 / self.density()) - 24, 'no room for the message line')
+
+
+class VendorProperties(unittest.TestCase):
+    """Every property a file of the device tree puts into /vendor/build.prop has a type vendor_init may set.
+
+    init reads /vendor/build.prop with the rights of vendor_init. When SELinux enforces, a line whose type that
+    domain may not set is dropped with one line in the kernel log ("Do not have permissions to set ...") and
+    nothing else: the reader of the property sees it unset. A permissive phone sets them all, so the fault shows
+    only on the first boot that enforces, and only in a build with the option that adds the file.
+
+    The device tree's own contexts and rules are read from its files. What the rest of the policy says cannot be
+    read on this computer; the two tables hold it for the names in use, as the policy built on 2026-12-18 gave
+    it (LineageOS 19.1 with device/qcom/sepolicy-legacy). A new property outside them fails here: look its name
+    up in the built plat_property_contexts and vendor_property_contexts, and its type among the "set" rules of
+    vendor_init in the built policy, before adding a line.
+    """
+
+    # type -> None: system/sepolicy/public/vendor_init.te lets vendor_init set it. The other types need a
+    # set_prop(vendor_init, ...) of this device tree, which the test looks for.
+    PLATFORM = {'bluetooth_audio_hal_prop': None, 'debug_prop': None, 'exported_bluetooth_prop': None,
+                'exported_default_prop': None, 'graphics_config_prop': None, 'keyguard_config_prop': None,
+                'qemu_hw_prop': None, 'surfaceflinger_prop': None, 'telephony_config_prop': None,
+                'vendor_default_prop': None, 'wifi_hal_prop': None}
+    # name (or prefix, ending in a dot) -> type, outside the device tree's own property_contexts files
+    NAMES = {
+        'debug.': 'debug_prop', 'ro.vendor.': 'vendor_default_prop', 'vendor.': 'vendor_default_prop',
+        'persist.vendor.': 'vendor_default_prop', 'ro.surface_flinger.': 'surfaceflinger_prop',
+        'ro.sf.lcd_density': 'surfaceflinger_prop', 'ro.opengles.version': 'graphics_config_prop',
+        'ro.hardware.camera': 'exported_default_prop', 'ro.hardware.egl': 'exported_default_prop',
+        'ro.hardware.sensors': 'exported_default_prop', 'ro.bt.bdaddr_path': 'exported_bluetooth_prop',
+        'persist.bluetooth.bluetooth_audio_hal.disabled': 'bluetooth_audio_hal_prop',
+        'keyguard.no_require_sim': 'keyguard_config_prop', 'qemu.hw.mainkeys': 'qemu_hw_prop',
+        'ro.com.android.dataroaming': 'telephony_config_prop',
+        'ro.telephony.call_ring.multiple': 'telephony_config_prop',
+        'ro.telephony.default_network': 'telephony_config_prop', 'wifi.interface': 'wifi_hal_prop',
+        # device/qcom/sepolicy-legacy: types of its own, which only this tree lets vendor_init set
+        'debug.sf.nobootanimation': 'boot_animation_prop', 'vendor.rild.libpath': 'vendor_rild_libpath_prop',
+    }
+    NOT_VENDOR = ('system.prop', os.path.join('perf', 'product.prop'))
+
+    def files(self):
+        found = []
+        for top, _, names in os.walk(DEVICE):
+            found += [os.path.relpath(os.path.join(top, name), DEVICE) for name in names if name.endswith('.prop')]
+        return sorted(name for name in found if name not in self.NOT_VENDOR)
+
+    def tree_policy(self):
+        contexts, rules = [], set()
+        for top, _, names in os.walk(DEVICE):
+            for name in names:
+                if name == 'property_contexts' or name.endswith('.te'):
+                    with open(os.path.join(top, name), encoding='utf-8') as source:
+                        lines = [line.split('#')[0].strip() for line in source]
+                    if name.endswith('.te'):
+                        rules.update(re.findall(r'^set_prop\(vendor_init, (\w+)\)', '\n'.join(lines), re.M))
+                    else:
+                        for words in (line.split() for line in lines if line):
+                            contexts.append((words[0], words[1].split(':')[2], 'exact' in words[2:]))
+        return contexts, rules
+
+    def label(self, name, contexts):
+        """The type of a property: an exact name before a prefix, the longest prefix first, the device tree's
+        contexts and the table together (the build refuses a name that two files label)."""
+        table = [(key, kind, not key.endswith('.')) for key, kind in self.NAMES.items()]
+        exact = [kind for key, kind, whole in contexts + table if whole and key == name]
+        if exact:
+            return exact[0]
+        prefixes = sorted(((key, kind) for key, kind, whole in contexts + table if not whole and name.startswith(key)),
+                          key=lambda pair: -len(pair[0]))
+        return prefixes[0][1] if prefixes else None
+
+    def refusals(self, properties, contexts, rules):
+        bad = []
+        for where, name in properties:
+            kind = self.label(name, contexts)
+            if kind is None:
+                bad.append('%s: %s has no known type (default_prop, unless the built policy says otherwise)' % (where, name))
+            elif kind not in self.PLATFORM and kind not in rules:
+                bad.append('%s: %s is %s, which vendor_init may not set' % (where, name, kind))
+        return bad
+
+    def properties(self):
+        found = []
+        for name in self.files():
+            with open(os.path.join(DEVICE, name), encoding='utf-8') as source:
+                for line in source:
+                    if line.strip() and not line.startswith('#'):
+                        self.assertIn('=', line, name)
+                        found.append((name, line.split('=', 1)[0].strip()))
+        return found
+
+    def test_every_file_is_known(self):
+        """The files the makefiles add to TARGET_VENDOR_PROP are the .prop files this test reads."""
+        named = []
+        for makefile in ('BoardConfig.mk', os.path.join('modem', 'ril', 'BoardConfigRil.mk')):
+            with open(os.path.join(DEVICE, makefile), encoding='utf-8') as source:
+                named += re.findall(r'^TARGET_VENDOR_PROP \+= \$\(DEVICE_PATH\)/(.+)$', source.read(), re.M)
+        flavour = 'flavour/$(or $(BB2DROID_FLAVOUR),dev).prop'
+        self.assertIn(flavour, named)
+        named.remove(flavour)
+        named += ['flavour/dev.prop', 'flavour/standard.prop']
+        self.assertEqual(sorted(os.path.normpath(name) for name in named), self.files())
+        with open(os.path.join(DEVICE, 'BoardConfig.mk'), encoding='utf-8') as source:
+            board = source.read()
+        self.assertIn('TARGET_SYSTEM_PROP += $(DEVICE_PATH)/system.prop\n', board)
+        self.assertIn('TARGET_PRODUCT_PROP += $(DEVICE_PATH)/perf/product.prop\n', board)
+
+    def test_vendor_init_may_set_each(self):
+        contexts, rules = self.tree_policy()
+        properties = self.properties()
+        self.assertGreater(len(properties), 30)
+        self.assertEqual(self.refusals(properties, contexts, rules), [])
+        # What the first enforcing boot refused (2026-12-18) is refused here in the form it then had.
+        self.assertEqual(len(self.refusals([('vendor.prop', 'audio.offload.disable'),
+                                            ('vendor.prop', 'ro.kernel.ebpf.supported')], contexts, rules)), 2)
+        self.assertEqual(self.refusals([('ril.prop', 'vendor.rild.libpath')], contexts,
+                                       rules - {'vendor_rild_libpath_prop'}),
+                         ['ril.prop: vendor.rild.libpath is vendor_rild_libpath_prop, which vendor_init may not set'])
+        self.assertEqual(len(self.refusals([('camera.prop', 'ro.vendor.camera.req.fmq.size')], contexts,
+                                           rules - {'q20_camera_prop'})), 1)
+        # The two that moved are where their readers are, and nowhere else.
+        with open(os.path.join(DEVICE, 'system.prop'), encoding='utf-8') as source:
+            system = source.read()
+        self.assertIn('\nro.kernel.ebpf.supported=false\n', system)
+        self.assertIn('\naudio.offload.disable=1\n', system)
+        self.assertFalse([name for _, name in properties if name in ('ro.kernel.ebpf.supported', 'audio.offload.disable')])
+
+
+# ---------------------------------------------------------------- android/build/make-keys.py
+
+MAKE_KEYS = os.path.join(ANDROID, 'build', 'make-keys.py')
+PASSPHRASE = 'correct horse, battery staple'
+# The stand-in for macOS's hdiutil. Its state is in the folder FAKE_HDIUTIL names: what it was called with, what
+# it was given on standard input, whether the image is attached. The volume it "mounts" is a folder there, never
+# anything in /Volumes. Whatever of the passphrase reaches its arguments or its environment is recorded as a leak.
+FAKE_HDIUTIL = r"""
+import json, os, plistlib, sys
+state = os.environ['FAKE_HDIUTIL']
+words = sys.argv[1:]
+with open(os.path.join(state, 'calls'), 'a') as log:
+    log.write(json.dumps(words) + '\n')
+secret = sys.stdin.buffer.read() if '-stdinpass' in words else None
+probe = os.environ['FAKE_HDIUTIL_PROBE']
+if probe in ' '.join(words) or any(probe in value for name, value in os.environ.items() if name != 'FAKE_HDIUTIL_PROBE'):
+    open(os.path.join(state, 'leak'), 'w').close()
+volume, mark = os.path.join(state, 'volume'), os.path.join(state, 'attached')
+def entities():
+    return {'system-entities': [{'dev-entry': '/dev/disk9'}, {'dev-entry': '/dev/disk9s1', 'mount-point': volume}]}
+if words[:2] == ['info', '-plist']:
+    images = [dict(entities(), **{'image-path': open(mark).read()})] if os.path.exists(mark) else []
+    sys.stdout.buffer.write(plistlib.dumps({'images': images}))
+elif words[0] == 'create':
+    image = words[-1]
+    if os.path.exists(image):
+        sys.exit('hdiutil: create failed - File exists')
+    with open(image, 'wb') as target:
+        target.write(b'image')
+    with open(os.path.join(state, 'secret'), 'wb') as target:
+        target.write(secret)
+    os.makedirs(volume)
+elif words[0] == 'attach':
+    with open(os.path.join(state, 'secret'), 'rb') as known:
+        if known.read() != secret:
+            sys.exit('hdiutil: attach failed - Authentication error')
+    with open(mark, 'w') as target:
+        target.write(words[-1])
+    sys.stdout.buffer.write(plistlib.dumps(entities()))
+elif words[0] == 'detach' and words[1] == volume and os.path.exists(mark):
+    os.remove(mark)
+else:
+    sys.exit('hdiutil: not expected: %r' % (words,))
+"""
+# The stand-in for openssl: files of the right kind with contents of their own, and a record of what it made.
+FAKE_OPENSSL = r"""
+import base64, json, os, sys
+words = sys.argv[1:]
+state = os.environ['FAKE_HDIUTIL']
+if words == ['version']:
+    print('StandInSSL 1.0')
+    sys.exit(0)
+with open(os.path.join(state, 'openssl'), 'a') as log:
+    log.write(json.dumps(words) + '\n')
+out = words[words.index('-out') + 1]
+if os.environ.get('FAKE_OPENSSL_FAILS') == words[0]:
+    sys.exit('stand-in: %s fails' % words[0])
+body = os.urandom(600)
+with open(out, 'wb') as target:
+    if words[0] == 'req':
+        target.write(b'-----BEGIN CERTIFICATE-----\n' + base64.encodebytes(b'\x30\x82' + body) + b'-----END CERTIFICATE-----\n')
+    else:
+        target.write(b'\x30\x82' + body)
+"""
+
+
+class MakeKeys(unittest.TestCase):
+    """android/build/make-keys.py with stand-ins for hdiutil and openssl, in a home folder made here; and once with
+    the real openssl, into a folder made here. No disk image is made and nothing outside the work folder is touched."""
+
+    def home(self, name):
+        root = scratch('keys-%s-%d' % (name, len(os.listdir(W['work']))))
+        for folder in ('home', 'bin', 'state'):
+            os.makedirs(os.path.join(root, folder))
+        for program, text in (('hdiutil', FAKE_HDIUTIL), ('openssl', FAKE_OPENSSL)):
+            path = write(os.path.join(root, 'bin', program), '#!%s -B\n%s' % (sys.executable, text))
+            os.chmod(path, 0o755)
+        return root
+
+    def run_it(self, root, words=(), said=PASSPHRASE + '\n', **more):
+        env = dict(os.environ, HOME=os.path.join(root, 'home'), PATH=os.path.join(root, 'bin') + os.pathsep + os.environ['PATH'],
+                   FAKE_HDIUTIL=os.path.join(root, 'state'), FAKE_HDIUTIL_PROBE=PASSPHRASE[:12], **more)
+        done = subprocess.run([sys.executable, '-B', MAKE_KEYS] + list(words), input=said.encode(), env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        text = done.stdout.decode()
+        self.assertNotIn(PASSPHRASE[:12], text, 'the passphrase is never said')
+        self.assertFalse(os.path.exists(os.path.join(root, 'state', 'leak')), 'the passphrase in an argument or the environment')
+        return done.returncode, text
+
+    def calls(self, root, name='calls'):
+        path = os.path.join(root, 'state', name)
+        if not os.path.exists(path):
+            return []
+        with open(path) as log:
+            return [json.loads(line) for line in log]
+
+    def keys(self, root):
+        folder = os.path.join(root, 'state', 'volume', 'keys')
+        found = {}
+        for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+            with open(os.path.join(folder, name), 'rb') as source:
+                found[name] = source.read()
+        return found
+
+    def test_a_new_image_with_six_pairs(self):
+        root = self.home('new')
+        image = os.path.join(root, 'home', '.bb2droid-private', 'bb2droid-keys.dmg')
+        status, text = self.run_it(root)
+        self.assertEqual(status, 0, text)
+        self.assertEqual(os.stat(os.path.dirname(image)).st_mode & 0o777, 0o700)
+        self.assertEqual(os.stat(image).st_mode & 0o777, 0o600)
+        self.assertEqual(self.calls(root), [
+            ['create', '-size', '64m', '-fs', 'APFS', '-encryption', 'AES-256', '-volname', 'bb2droid-keys', '-stdinpass', image],
+            ['attach', '-stdinpass', '-plist', image],
+            ['detach', os.path.join(root, 'state', 'volume')]])
+        with open(os.path.join(root, 'state', 'secret'), 'rb') as given:
+            self.assertEqual(given.read(), PASSPHRASE.encode() + b'\0', 'on standard input, ended by a zero byte')
+        names = ('releasekey', 'platform', 'shared', 'media', 'networkstack', 'testkey')
+        keys = self.keys(root)
+        self.assertEqual(sorted(keys), sorted(name + end for name in names for end in ('.pk8', '.x509.pem')),
+                         'the pairs and no working file')
+        self.assertEqual(os.stat(os.path.join(root, 'state', 'volume', 'keys')).st_mode & 0o777, 0o700)
+        self.assertEqual(os.stat(os.path.join(root, 'state', 'volume', 'keys', 'platform.pk8')).st_mode & 0o777, 0o600)
+        # what the build's check says is passed on, the platform certificate's SHA-256 among it
+        sha = flavour.certificate_sha256(os.path.join(root, 'state', 'volume', 'keys', 'platform.x509.pem'))
+        self.assertIn('platform_cert_sha256=%s\n' % sha, text)
+        self.assertIn('aosp_test=0\n', text)
+        self.assertIn('The volume is detached again.', text)
+        self.assertTrue(text.rstrip().endswith('Keep two copies of the image on separate offline media.'))
+        # the calls of openssl: per pair a key of RSA 2048 with 65537, a self-signed certificate, the key as PKCS#8 DER
+        made = self.calls(root, 'openssl')
+        self.assertEqual([words[0] for words in made], ['genpkey', 'req', 'pkcs8'] * 6)
+        self.assertEqual(made[0][:7], ['genpkey', '-algorithm', 'RSA', '-pkeyopt', 'rsa_keygen_bits:2048', '-pkeyopt',
+                                       'rsa_keygen_pubexp:65537'])
+        self.assertEqual([word for word in made[1] if not word.startswith('/') or word.startswith('/CN')],
+                         ['req', '-new', '-x509', '-sha256', '-config', '-key', '-out', '-days', '10000', '-subj',
+                          '/CN=bb2droid/O=bb2droid'])
+        self.assertEqual([word for word in made[2] if not word.startswith('/')],
+                         ['pkcs8', '-topk8', '-nocrypt', '-inform', 'PEM', '-outform', 'DER', '-in', '-out'])
+        # every working copy of a private key was on the volume
+        volume = os.path.join(root, 'state', 'volume') + os.sep
+        self.assertTrue(all(word.startswith(volume) for words in made for word in words if word.startswith('/') and not word.startswith('/CN')))
+
+        # A second run: the image is not made again, no key is replaced, and --leave-attached leaves the volume.
+        status, text = self.run_it(root, ['--leave-attached'])
+        self.assertEqual(status, 0, text)
+        self.assertEqual([words[0] for words in self.calls(root)[3:]], ['info', 'attach'])
+        self.assertEqual(self.keys(root), keys)
+        self.assertIn('no key was missing; nothing was made', text)
+        self.assertIn('The volume stays attached at %s.' % volume.rstrip(os.sep), text)
+        # A third run finds it attached: no passphrase is read, missing pairs are made, and it stays as it was found.
+        for name in ('media.pk8', 'media.x509.pem'):
+            os.remove(os.path.join(volume, 'keys', name))
+        status, text = self.run_it(root, said='')
+        self.assertEqual(status, 0, text)
+        self.assertEqual([words[0] for words in self.calls(root)[5:]], ['info'])
+        self.assertIn('made media.x509.pem and media.pk8', text)
+        self.assertIn('kept as they are: releasekey, platform, shared, networkstack, testkey', text)
+        after = self.keys(root)
+        self.assertEqual(dict((name, data) for name, data in after.items() if not name.startswith('media.')),
+                         dict((name, data) for name, data in keys.items() if not name.startswith('media.')))
+        self.assertNotEqual(after['media.pk8'], keys['media.pk8'])
+        self.assertIn('The volume stays attached', text)
+
+    def test_what_is_refused(self):
+        root = self.home('refused')
+        image = os.path.join(root, 'home', '.bb2droid-private', 'bb2droid-keys.dmg')
+        for words, said, why in (([], '\n', 'no passphrase was given'), ([], 'short\n', 'at least 8 characters'),
+                                 (['--image', os.path.join(root, 'home', 'keys.img')], PASSPHRASE + '\n', 'must be named *.dmg')):
+            status, text = self.run_it(root, words, said)
+            self.assertEqual(status, 1, text)
+            self.assertIn('REFUSED: ', text)
+            self.assertIn(why, text)
+        self.assertEqual(self.calls(root), [], 'hdiutil was not asked for anything')
+        self.assertFalse(os.path.exists(os.path.dirname(image)))
+        self.assertEqual(self.run_it(root, ['--keys-folder', root, '--leave-attached'])[0], 2)
+        self.assertEqual(self.run_it(root, ['--passphrase', PASSPHRASE])[0], 2, 'no option takes the passphrase')
+        # an image that is there is never made again, and the wrong passphrase changes nothing
+        self.assertEqual(self.run_it(root)[0], 0)
+        keys, calls = self.keys(root), len(self.calls(root))
+        status, text = self.run_it(root, said='another passphrase\n')
+        self.assertEqual(status, 1, text)
+        self.assertIn('REFUSED: hdiutil could not attach the image (is the passphrase right?)', text)
+        self.assertNotIn('another passphrase', text)
+        self.assertEqual([words[0] for words in self.calls(root)[calls:]], ['info', 'attach'])
+        self.assertEqual(self.keys(root), keys)
+        # one file of a pair: nothing is made and nothing replaced; the volume is detached again
+        folder = os.path.join(root, 'state', 'volume', 'keys')
+        os.remove(os.path.join(folder, 'shared.pk8'))
+        os.remove(os.path.join(folder, 'testkey.pk8'))
+        os.remove(os.path.join(folder, 'testkey.x509.pem'))
+        status, text = self.run_it(root)
+        self.assertEqual(status, 1, text)
+        self.assertIn('holds one file of the pair shared and not the other', text)
+        self.assertNotIn('testkey.pk8', self.keys(root))
+        self.assertEqual(self.calls(root)[-1][0], 'detach')
+        # openssl fails in the middle of a pair: no file of that pair stays, no working copy of the key either
+        os.remove(os.path.join(folder, 'shared.x509.pem'))
+        status, text = self.run_it(root, FAKE_OPENSSL_FAILS='pkcs8')
+        self.assertEqual(status, 1, text)
+        self.assertIn('REFUSED: openssl could not write the key shared as PKCS#8: stand-in: pkcs8 fails', text)
+        self.assertEqual(sorted(self.keys(root)), sorted(name for name in keys if not name.startswith(('shared.', 'testkey.'))))
+        self.assertEqual(self.calls(root)[-1][0], 'detach')
+
+    def test_the_real_openssl_writes_what_the_build_reads(self):
+        program = shutil.which('openssl')
+        if not program:
+            self.skipTest('no openssl here')
+        root = scratch('keys-real-%d' % len(os.listdir(W['work'])))
+        folder = os.path.join(root, 'keys')
+        os.makedirs(folder)
+        done = subprocess.run([sys.executable, '-B', MAKE_KEYS, '--keys-folder', folder], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        text = done.stdout.decode()
+        self.assertEqual(done.returncode, 0, text)
+        self.assertEqual(len(os.listdir(folder)), 12, os.listdir(folder))
+        found = flavour.check_keys(flavour.load(), 'standard', 'keys', root)
+        self.assertEqual((found['kind'], found['aosp_test'], len(set(found['certificates'].values()))), ('folder', False, 6))
+        self.assertIn('platform_cert_sha256=%s\n' % found['platform_cert_sha256'], text)
+        for name in found['certificates']:
+            with open(os.path.join(folder, name + '.x509.pem'), 'rb') as source:
+                pem = source.read()
+            self.assertEqual(len(re.findall(rb'-----BEGIN CERTIFICATE-----', pem)), 1, name)
+            self.assertNotIn(b'PRIVATE KEY', pem, name)
+            der = base64.b64decode(b''.join(pem.split(b'-----')[2].split()))
+            # sha256WithRSAEncryption, an RSA key, and the subject's two names
+            for part in (bytes.fromhex('06092a864886f70d01010b'), bytes.fromhex('06092a864886f70d010101'), b'bb2droid'):
+                self.assertIn(part, der, name)
+            self.assertEqual(der.count(b'bb2droid'), 4, 'issuer and subject: CN and O')
+            with open(os.path.join(folder, name + '.pk8'), 'rb') as source:
+                key = source.read()
+            # PKCS#8, not encrypted: SEQUENCE { version 0, AlgorithmIdentifier { rsaEncryption, NULL }, OCTET STRING }
+            self.assertEqual((key[:2], key[4:7]), (b'\x30\x82', b'\x02\x01\x00'), name)
+            self.assertEqual(key[7:24], bytes.fromhex('300d06092a864886f70d0101010500') + b'\x04\x82', name)
+            self.assertEqual(int.from_bytes(key[2:4], 'big'), len(key) - 4, name)
+            self.assertTrue(1190 <= len(key) <= 1225, 'an RSA key of 2048 bits (%d bytes)' % len(key))
+            self.assertIn(bytes.fromhex('0203010001'), key, 'the exponent 65537')
+            self.assertEqual(os.stat(os.path.join(folder, name + '.pk8')).st_mode & 0o077, 0, name)
+            # the certificate holds the public half of this key: its modulus is in both
+            start = key.index(bytes.fromhex('02820101 00'.replace(' ', ''))) + 5
+            self.assertIn(key[start:start + 256], der, name)
 
 
 if __name__ == '__main__':

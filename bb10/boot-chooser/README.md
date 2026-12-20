@@ -10,7 +10,8 @@ countdown, and nothing starts Android at boot. Android is started from the [boot
 (Start Android) or with `boot-chooser.sh go` from a root shell. A chooser at every BB10 boot (a BB10 system dialog
 with a default and a countdown) is an option, `boot_dialog=1`; see "The chooser dialog at boot" below. That BB10 boots
 quietly by default has been seen on upstream's phone (2026-12-17) and is covered by the host test; not yet run on this
-fork's phone.
+fork's phone. With the setting `go_confirm=system` (default `app`) a start from the app is confirmed once more on a BB10
+system dialog; one start of Android that way has worked on upstream's phone (2026-12-20).
 
 When Android is started, the service runs the handoff procedure on the phone itself: it verifies the tools and the boot bundle, runs the loader's self-tests,
 reserves the preserved memory, waits for the TrustZone watchdog to be petted, exports the watchdog state, does a dry
@@ -66,6 +67,27 @@ and BB10 stays on.
    handover, so its start was a healthy one; whether Android then comes up is what the failure count is for.
 5. Any failure or cancellation undoes the watchdog and state changes and leaves BB10 running. With `boot_dialog=1`,
    after repeated attempts without a success marker, automatic start stops and the chooser only asks.
+6. A launch that comes back with `HANDOFF-ABORTED-CPU1-NOT-PARKED` is repeated, up to `launch_retries` times (default 2,
+   `0` turns it off). With that result the loader backed out before it switched anything: its thread on CPU1 did not park
+   in the time CPU0 waits for it (seen on a phone twice, 2026-12-19 and 2026-12-20, both with the loader and the chooser
+   from before the repeat existed). The repeat uses the same watchdog period, the same
+   export and the dry run that passed with it, and runs everything after the dry run again: the card marker (the same
+   nonce, because it is the same attempt), waking the screen, `watchdog -d 4`, reading the card, the sha256 comparison
+   of the bundle and `handoff-loader`, and in the loader its last look at the TrustZone counter and the time left. It
+   is not made when the time left in the period, by the loader's own figure less the seconds since, is below
+   `launch_min_left` plus the few seconds those steps take; the flow then stops as it does for any other loader
+   failure. The failure count is raised once when the Android path begins and is not raised again. After each such
+   launch one thread list of the phone (`pidin`) is saved to `state/pidin-not-parked.txt` (overwritten, root-only): it
+   shows what else wanted the processor cores. *On one phone (2026-12-20) this chooser, with `launch_retries` at its
+   default, ran rehearsals and three handoffs, with two releases; none of them backed out, so the repeat itself has
+   run in host tests only.* After the second back-out seen on a phone, with the earlier chooser, BB10 showed the notice
+   "A handoff self-test failed" and the `go` process, started over SSH, stayed: a new request was answered "already
+   running" until BB10 was restarted. A stopped run shows its notice and keeps `state/run.pid` for up to 300 s or until
+   OK is pressed, and that code is the same in this chooser; why the process stayed longer was not found, so it is not
+   known whether this chooser can still be left in that state. A restart of BB10
+   ended it.
+   `loader_prio` (default `0`: off) passes `--prio` to the loader for the dry run and the launch
+   ([`bb10/loader/README.md`](../loader/README.md)). *Not run on a phone.*
 
 ## The chooser dialog at boot (`boot_dialog=1`)
 
@@ -186,12 +208,24 @@ Android's side of `B2DOK.TXT` is in upstream's 12L device tree (`devices/classic
 and the two actions of `init.classic.rc` that run it once Android has booted). It mounts the first partition for that
 moment only, reads the nonce from `B2DTRY.TXT`, writes `B2DOK.TXT` and nothing else, and does nothing at all unless
 Android has the key: one line of 64 hex digits in `/data/vendor/q20-marker/marker.key`, owner root, mode `0600`
-(the folder exists after the first boot). The file is in `/data`, so no image holds it and it is gone after a reset
-of Android's data. **Nothing places it yet:** the installer makes `state/marker.key` on the phone and the value never
-leaves BB10, so the same value has to be put into Android's file by hand from a root shell of each system, without
-passing through a command line or a log that is kept. Until then the failure count is not reset and automatic start
-stops after `max_fails` starts ([#3](https://github.com/meowingwhitey/bb2droid/issues/3)). Android does not write
-`B2DNEXT.TXT`. None of this has run on a phone.
+(the folder exists after the first boot). The file is in `/data`, so no image holds it.
+
+How the key gets there ([#3](https://github.com/meowingwhitey/bb2droid/issues/3)): the installer makes
+`state/marker.key` on the phone, and its `wifi-bt` step has the phone copy the key into the last slot of the card's
+firmware area (MiB 1 to 3 of the card, outside every partition; `installer/phone/firmware.sh` has the format). The
+key does not pass through the computer and is in no record line or log. At every boot, once `/data` is the card's
+partition, `q20-boot.sh marker-key-import` reads the slot and writes Android's file when it is missing or holds
+something else, so the key is also back after a reset of Android's data. It reports `vendor.q20.marker_key`
+(`placed`, `kept`, or the reason nothing was taken) and one `q20-marker-key:` line in the kernel log. An installation
+made before the slot existed gets it when `bb2droid install` is run again: only the firmware area is written. A
+development installation made with this folder's `install.sh` has no firmware area and no slot; there the key still
+has to be put into Android's file by hand, without passing through a command line or a log that is kept. Without the
+key in Android the failure count is not reset and automatic start stops after `max_fails` starts. The copy on the card
+can be read by whoever reads the card in another device ([docs/security.md](../../docs/security.md)). Android does not
+write `B2DNEXT.TXT`. **The copy of the key into the area and into Android has been seen on upstream's phone** (after an
+update of an existing installation the first start reported `vendor.q20.marker_key=placed` and
+`vendor.q20.boot_ok=written`, under enforcing); before that the marker was written on upstream's phone once with the
+key put there by hand (2026-12-18). None of this has run on this fork's phone.
 The fork's Android 11 tree does not write `B2DOK.TXT`: on the card the failure count is reset only with Reset in the
 app or `boot-chooser.sh ok`. With `storage=emmc` it writes the markers of `marker.img` (next section).
 
@@ -245,8 +279,9 @@ the unlock, which is a touch. If a phone without a password is reported locked a
 1. `C set boot_dialog 1`, `C set default android`, `C set auto 1`, `C reset`, then `C status`: `fails=0`, the card and the marker key are
    reported present.
 2. Restart the phone and touch nothing. BB10 boots, the chooser counts down and Android starts. In Android, once the
-   launcher is up, `getprop vendor.q20.boot_ok` in a root shell says `written` (any other value names the reason; the
-   values are listed in `q20-boot.sh`), and the kernel log has one `q20-boot-ok:` line.
+   launcher is up, `getprop vendor.q20.marker_key` says `placed` or `kept` and `getprop vendor.q20.boot_ok` says
+   `written` (any other value names the reason; the values are listed in `q20-boot.sh`), and the kernel log has one
+   `q20-marker-key:` and one `q20-boot-ok:` line.
 3. Restart Android (this returns to BB10) and touch nothing; Android starts again. Do this until Android has started
    three times in a row.
 4. Restart Android once more and hold Volume Down while BB10 comes up, until the toast says the start was skipped.

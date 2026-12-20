@@ -17,11 +17,13 @@ rild.libpath=/vendor/lib/libril-q20.so
 # interface of BAM-DMUX channel 0. -l auto: rmnet0 (which the kernel starts in 802.3) gets raw IP and the QoS header
 # as WDA reports the port's format. Context vendor_rild_libpath_prop (telephony/sepolicy/property_contexts).
 rild.libargs=-d /dev/smdcntl0 -i rmnet0 -l auto
-# Data held at first (upstream's choice): SETUP_DATA_CALL answers a temporary failure (retry in 60 s) and the modem
-# and rmnet0 are left alone, so the A2 BAM takeover does not happen by itself in the first minute of boot. To let
-# it go ahead on the running phone: setprop vendor.q20.ril.data on (then "svc data disable; svc data enable");
-# setprop vendor.q20.ril.data hold holds new requests again. Context vendor_default_prop.
-ro.vendor.q20.ril.data_default=hold
+# Data goes ahead by default, as upstream's ril.prop has it since its commit 48d5155 (a freshly installed phone had
+# no mobile data until a root shell released it; with the default on, upstream's phone connected on LTE by itself on
+# 2026-12-19). With "hold" here SETUP_DATA_CALL answers a temporary failure (retry in 60 s) and the modem and rmnet0
+# are left alone. On the running phone: setprop vendor.q20.ril.data hold holds new requests, setprop
+# vendor.q20.ril.data on lets them go ahead again. Context vendor_default_prop. This fork's phone has no SIM: not run
+# here.
+ro.vendor.q20.ril.data_default=on
 
 # This image has telephony. For the release assembly, as ro.vendor.q20.bluetooth=1 is for Bluetooth (not checked
 # there yet: telephony stays out of releases until step T9 of the plan). Context vendor_default_prop.

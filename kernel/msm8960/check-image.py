@@ -6,12 +6,14 @@
     kernel/msm8960/check-image.py [OUT_NAME or path to out/<name>]    default q20_defconfig
     kernel/msm8960/check-image.py --android q20_android_defconfig     kernel built from q20_android_defconfig
     kernel/msm8960/check-image.py --android --test q20_android_test_defconfig
+    kernel/msm8960/check-image.py --android --test --hardened q20_android_test_defconfig-hardened
 
 --android runs the same checks and differs only in what q20_android_defconfig changes on purpose (see
 "Android profile" below). The rules for IMEM, SDCC1 (eMMC), the charger, pm8921-core, the UART, the display
 and the breadcrumb addresses stay the same. A kernel built from q20_android_defconfig fails without this
 option, and a kernel built from the minimal configuration (q20_defconfig) fails with it. --test adds the
-test aids of q20_android_test_defconfig (see "Test profile").
+test aids of q20_android_test_defconfig (see "Test profile"). --hardened is for that configuration built
+with the fragment hardened.config (see "Hardened test profile").
 
 Only kernel.config, vmlinux, zImage and build-info.txt, which build.sh copies to out/<name>/, are read.
 check-android-config.py checks what Android needs from the configuration; this script only asks "is it safe
@@ -96,6 +98,17 @@ Test profile (--android --test, default target q20_android_test_defconfig)
     CONFIG_Q20_INPUT_LOG=y (with the /proc/q20_input_trace symbols), CONFIG_Q20_TMPFS_USER_XATTR=y
   - The busybox and init sha256 of the initramfs recorded in build-info.txt must match
     initramfs/test/busybox.source and initramfs/test/init
+  - Hardened test profile (--android --test --hardened, default target q20_android_test_defconfig-hardened):
+    the test profile for a kernel built with the fragment hardened.config. Every driver of the test
+    configuration and every check of it stays; what differs is what the fragment closes: CONFIG_DEVMEM and
+    CONFIG_Q20_INPUT_LOG must be off (no /proc/q20_input_trace symbols; q20_devmem_ok then has no caller,
+    because there is no /dev/mem to keep out of the modem), CONFIG_SECURITY_DMESG_RESTRICT,
+    CONFIG_STRICT_MEMORY_RWX and CONFIG_SYN_COOKIES must be on, CONFIG_KALLSYMS_ALL and CONFIG_MAGIC_SYSRQ off,
+    and both mmap minimum addresses 32768. No initramfs is built in (CONFIG_INITRAMFS_SOURCE=""; since
+    patch 0198, upstream 0153, the drivers do not depend on the test initramfs): build-info.txt must name no busybox and
+    no /init, and what vmlinux holds between __initramfs_start and __initramfs_size must be the kernel's
+    own empty list (under 1 KiB), not a ramdisk with a shell. A kernel built without the fragment fails
+    with --hardened, and a hardened kernel fails without it
   - CONFIG_Q20_IDLE=y (patch 0092, board-q20-idle.c): its functions are roots of item 7, the SAW2 and TLMM
     addresses they hold are reviewed in item 8 (read only), and the hlt counter of the idle loop is changed
     only by the reviewed functions (item 7d). Since fork patch 0131 q20_android_defconfig has it too, and the
@@ -176,6 +189,7 @@ fails = 0
 warns = 0
 ANDROID = False     # --android
 TEST = False        # --android --test: q20_android_test_defconfig (built-in test initramfs)
+HARDENED = False    # --android --test --hardened: the same built with the fragment hardened.config
 TEST_INITRAMFS = '/src/q20-initramfs-test/initramfs.list'
 
 
@@ -464,7 +478,8 @@ CONFIG_RULES_ANDROID_EXTRA = [
 
 
 def check_config(cfg):
-    section('1. Configuration (kernel.config)' + (' [test profile]' if TEST else ' [Android profile]' if ANDROID else ''))
+    section('1. Configuration (kernel.config)' + (' [hardened test profile]' if HARDENED else ' [test profile]' if TEST
+                                                  else ' [Android profile]' if ANDROID else ''))
     rules = CONFIG_RULES
     if ANDROID:
         over = dict(CONFIG_RULES_ANDROID)
@@ -518,11 +533,12 @@ def check_config(cfg):
         # Patches 0054, 0055: vibrator, sensor bus, chip detection, holster switch
         extra.append(('Q20_VIB', 'y', '(patch 0054): board-q20-vib.c. Default q20_vib=off (no read, no write). '
                                       'The only PMIC write is 0x04A, with the values 0x00 and 0xC8-0xF0 (2.5-3.0 V)'))
-        # Patch 0186 (upstream 0142) in place of the fork's 0094, configurations of patch 0095: notification LED
-        extra.append(('Q20_LED', 'y', '(patch 0186): board-q20-led.c. Default q20_led=off (no read, no write); probe reads only. '
-                                      'on: the PMIC writes are 0x143 = 3..5, 0x13F up to the colour\'s value at full, 0x140 = 0x6A and changes of '
+        # Patch 0186 (upstream 0142) in place of the fork's 0094, with 0195 (upstream's later change), configurations of
+        # patch 0095: notification LED
+        extra.append(('Q20_LED', 'y', '(patches 0186, 0195): board-q20-led.c. Default q20_led=off (no read, no write); probe reads only. '
+                                      'on: the PMIC writes are 0x143 = 3..5, 0x13F up to the colour\'s value at full, 0x140 = 0x40 and changes of '
                                       '0x13C bits 3:0, 0x13D bit 6, 0x14D bits 3:2, 0x12D bits 2:0, 0x130/0x144 bits 5:3 (q20l_wr refuses anything else). '
-                                      'Not run on a phone yet'))
+                                      'These register values lit the LED on a phone by hand, the value written while the bank ran; the driver\'s sequence as it is now is not run there yet'))
         extra.append(('LEDS_PM8XXX', 'n', 'the leds-pm8xxx of the tree needs pm8921-core. board-q20-led.c drives the RGB outputs itself'))
         extra.append(('PM8XXX_PWM', 'n', 'the pm8xxx-pwm of the tree needs pm8921-core. board-q20-led.c writes the LPG banks 3-5 itself'))
         extra.append(('PM8XXX_VIBRATOR', 'n', 'the pm8xxx-vibrator of the tree needs pm8921-core. board-q20-vib.c writes 0x04A only'))
@@ -641,8 +657,23 @@ def check_config(cfg):
         if TEST:
             over['INITRAMFS_SOURCE'] = (('re', '^"%s"$' % re.escape(TEST_INITRAMFS)),
                                         'test initramfs (busybox + initramfs/test/init)')
-            extra.append(('DEVMEM', 'y', 'test: registers are read from the shell with busybox devmem'))
-            extra.append(('Q20_INPUT_LOG', 'y', 'test: input events in the kernel log and in /proc/q20_input_trace (patch 0061)'))
+            if HARDENED:
+                over['INITRAMFS_SOURCE'] = (('re', r'^""$'), 'hardened: no built-in initramfs (no busybox, no /init with a shell '
+                                                             'on the USB serial port). The Android ramdisk comes through ATAG_INITRD2')
+            if HARDENED:
+                # What the fragment hardened.config changes in the test configuration.
+                extra.append(('DEVMEM', 'n', 'hardened: no /dev/mem'))
+                extra.append(('Q20_INPUT_LOG', 'n', 'hardened: no input event log (typed text, touch positions; the kernel log goes to the RAM console)'))
+                extra.append(('SECURITY_DMESG_RESTRICT', 'y', 'hardened: the kernel log is for readers with CAP_SYSLOG only'))
+                extra.append(('STRICT_MEMORY_RWX', 'y', 'hardened: kernel text read-only, data not executable (sections padded to 1 MiB; items 5 and 6 see the layout)'))
+                extra.append(('KALLSYMS_ALL', 'n', 'hardened: no data symbols in /proc/kallsyms'))
+                extra.append(('MAGIC_SYSRQ', 'n', 'hardened: no SysRq key and no /proc/sysrq-trigger'))
+                extra.append(('SYN_COOKIES', 'y', 'hardened: SYN cookies (net.ipv4.tcp_syncookies)'))
+                extra.append(('DEFAULT_MMAP_MIN_ADDR', ('re', '^32768$'), 'hardened: no mapping below 32768 from the start'))
+                extra.append(('LSM_MMAP_MIN_ADDR', ('re', '^32768$'), 'hardened: SELinux asks for mmap_zero below 32768'))
+            else:
+                extra.append(('DEVMEM', 'y', 'test: registers are read from the shell with busybox devmem'))
+                extra.append(('Q20_INPUT_LOG', 'y', 'test: input events in the kernel log and in /proc/q20_input_trace (patch 0061)'))
             extra.append(('Q20_TMPFS_USER_XATTR', 'y', 'test: user.* attributes on tmpfs, for /data on tmpfs (androidboot.q20.data=ram)'))
         else:
             # The test aids q20_android_defconfig leaves out (patch 0064).
@@ -1180,7 +1211,11 @@ def check_vmlinux(elf, cfg):
             row('OK' if nm in names else 'FAIL', nm,
                 'present' if nm in names else 'missing (CONFIG_Q20_TORCH, CONFIG_Q20_CHARGE, fork patches 0150, 0151)')
         if TEST:
-            for nm in PRESENT_TEST_AIDS + PRESENT_TEST_SUSPEND + PRESENT_IDLE + PRESENT_CAMERA + PRESENT_POWER \
+            if HARDENED:
+                found = [nm for nm in PRESENT_TEST_AIDS if nm in names]
+                row('OK' if not found else 'FAIL', 'input event trace (/proc/q20_input_trace)',
+                    'none' if not found else ', '.join(found) + ': built without the fragment hardened.config (check without --hardened)')
+            for nm in ([] if HARDENED else PRESENT_TEST_AIDS) + PRESENT_TEST_SUSPEND + PRESENT_IDLE + PRESENT_CAMERA + PRESENT_POWER \
                     + PRESENT_STANDBY + PRESENT_CAPTURE + PRESENT_MODEM + PRESENT_AUDIO_VOICE + PRESENT_GPU_RATE:
                 row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else 'missing (not the test configuration)')
         else:
@@ -2588,6 +2623,23 @@ def check_test_initramfs(info):
         row('OK' if got and got == want else 'FAIL', what, 'build-info %s, repository %s' % (got, want))
 
 
+def check_no_builtin_initramfs(info, elf):
+    """Hardened test profile: nothing of the test initramfs is in the kernel."""
+    section('1b. No built-in initramfs')
+    named = sorted(key for key in info if key.startswith('test_initramfs_'))
+    row('OK' if not named else 'FAIL', 'build-info.txt names no file of the test initramfs',
+        'none' if not named else ', '.join(named))
+    start, size = elf.by_name.get('__initramfs_start'), elf.by_name.get('__initramfs_size')
+    if not start or not size:
+        row('FAIL', 'size of the built-in initramfs', '__initramfs_start or __initramfs_size is not in vmlinux')
+        return
+    # __initramfs_size is the address of the datum that follows the compressed list (usr/initramfs_data.S).
+    held = size[0][0] - start[0][0]
+    row('OK' if 0 < held < 1024 else 'FAIL', 'size of the built-in initramfs',
+        '%d bytes between __initramfs_start and __initramfs_size (the kernel\'s own list, /dev, /dev/console and /root, is about 512 bytes; '
+        'the test initramfs with busybox is several hundred KiB)' % held)
+
+
 # Android profiles: the same driver functions are also called for SDCC3 (board-q20-sd.c). That case is appended to the reason.
 _SD3_CLK_NOTE = (' [msm_sdcc.3 gets q20_sdc3_clk (SDC3_APPS_CLK_MD/NS, SDC3_RESET) and q20_sdc3_p_clk '
                  '(SDC3_HCLK_CTL) of board-q20-sd.c the same way. The parent is q20_sd_pll8_clk (only sets the vote). Registered only with q20_sd=on, debug, rw or rw-debug and with L6 and L7 on]')
@@ -3566,7 +3618,7 @@ def check_led_calls(start, edges):
     k_ok = ('q20l_rmw', 'q20l_select', 'q20l_gate', 'q20l_setup_bank', 'q20l_set_value')
     r = [c for c in callers_of('msm_ssbi_read') if c.startswith('q20l_')]
     row('OK' if w == ['q20l_wr'] and k and all(c in k_ok for c in k) and r == ['q20l_rd'] else 'FAIL', 'PMIC writes of board-q20-led.c',
-        'msm_ssbi_write is called by %s (must be q20l_wr alone: 0x143 = 3..5, 0x13F up to the value at full of the bank selected, 0x140 = 0x6A, '
+        'msm_ssbi_write is called by %s (must be q20l_wr alone: 0x143 = 3..5, 0x13F up to the value at full of the bank selected, 0x140 = 0x40, '
         'changes of 0x13C bits 3:0, 0x13D bit 6, 0x14D bits 3:2, 0x12D bits 2:0, 0x130/0x144 bits 5:3, refused otherwise); q20l_wr by %s '
         '(the read-change-write, the bank select, the bank set-up and the PWM value); msm_ssbi_read by %s (must be q20l_rd alone)'
         % (', '.join(w) or 'nothing', ', '.join(k) or 'nothing', ', '.join(r) or 'nothing'))
@@ -3615,9 +3667,11 @@ def check_modem_calls(start, edges):
             elif t2 not in seen:
                 todo.append(t2)
     dm = callers_of('q20_devmem_ok')
-    row('OK' if not any(nm.startswith('q20_mdm_') for nm in start.values()) or (dm and set(dm) <= {'read_mem', 'write_mem', 'mmap_mem'}
-                                                                             and 'mmap_mem' in dm) else 'FAIL',
+    no_devmem = HARDENED and not dm and 'mmap_mem' not in start.values()
+    row('OK' if not any(nm.startswith('q20_mdm_') for nm in start.values()) or no_devmem
+        or (dm and set(dm) <= {'read_mem', 'write_mem', 'mmap_mem'} and 'mmap_mem' in dm) else 'FAIL',
         '/dev/mem keeps out of the modem (patch 0164)',
+        'no /dev/mem in this kernel (CONFIG_DEVMEM is off: no mmap_mem, q20_devmem_ok has no caller)' if no_devmem else
         'q20_devmem_ok is called by %s (must be read_mem/write_mem through page_is_allowed and mmap_mem through range_is_allowed: '
         'with q20_modem= other than off, shared memory, the APCS IPC page and the A2 BAM are refused)' % (', '.join(dm) or 'nothing'))
     a2 = callers_of('q20_a2_map_io')
@@ -3913,7 +3967,7 @@ def apply_driver_notes():
 
 
 def main():
-    global ANDROID, TEST
+    global ANDROID, TEST, HARDENED
     args = sys.argv[1:]
     if '--android' in args:
         ANDROID = True
@@ -3923,6 +3977,11 @@ def main():
             raise SystemExit('--test is used together with --android')
         TEST = True
         args.remove('--test')
+    if '--hardened' in args:
+        if not TEST:
+            raise SystemExit('--hardened is used together with --android --test')
+        HARDENED = True
+        args.remove('--hardened')
     if ANDROID:
         apply_driver_notes()
         apply_idle_notes()
@@ -3936,7 +3995,7 @@ def main():
         apply_camstack_notes()
         apply_power_notes()
         apply_modem_notes()
-    arg = args[0] if args else ('q20_android_test_defconfig' if TEST else
+    arg = args[0] if args else ('q20_android_test_defconfig-hardened' if HARDENED else 'q20_android_test_defconfig' if TEST else
                                 'q20_android_defconfig' if ANDROID else 'q20_defconfig')
     if arg in ('-h', '--help'):
         print(__doc__)
@@ -3948,13 +4007,16 @@ def main():
             raise SystemExit('%s is missing: run build.sh first' % os.path.join(out, n))
     cfg = read_kv(os.path.join(out, 'kernel.config'))
     info = read_kv(os.path.join(out, 'build-info.txt'))
-    print('# Q20 static check, %s: %s' % ('test configuration (--android --test)' if TEST else
+    print('# Q20 static check, %s: %s' % ('test configuration with hardened.config (--android --test --hardened)' if HARDENED else
+                                         'test configuration (--android --test)' if TEST else
                                          'q20_android_defconfig (--android)' if ANDROID else 'minimal configuration', out))
     print('# tree_state=%s zImage_sha256=%s' % (info.get('tree_state'), info.get('zImage_sha256')))
     ma = load_make_atags()
     elf = Elf(os.path.join(out, 'vmlinux'))
     check_config(cfg)
-    if TEST:
+    if HARDENED:
+        check_no_builtin_initramfs(info, elf)
+    elif TEST:
         check_test_initramfs(info)
     img = check_vmlinux(elf, cfg)
     reach, func_at, start = check_callgraph(elf)

@@ -27,6 +27,10 @@
 # rules a DRM HAL needs.
 /(vendor|system/vendor)/bin/hw/android\.hardware\.gatekeeper@1\.0-service\.software   u:object_r:hal_gatekeeper_default_exec:s0
 /(vendor|system/vendor)/bin/hw/android\.hardware\.drm@1\.4-service\.clearkey          u:object_r:hal_drm_default_exec:s0
+# The lights HAL of lights/ (Q20_LIGHTS_HAL := q20) gets AOSP's domain of the default lights service, which may
+# write sysfs_leds and register ILights/default; the HAL needs nothing more. From the policy source; not yet
+# in an audit log.
+/(vendor|system/vendor)/bin/hw/android\.hardware\.light-service\.q20                 u:object_r:hal_light_default_exec:s0
 
 # The key helper and its event reader (q20_keys.te)
 /(vendor|system/vendor)/bin/q20-keys\.sh              u:object_r:q20_keys_exec:s0

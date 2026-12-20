@@ -231,7 +231,7 @@ J='^SHIM JUMP'
 s() { echo "handoff --blob $work/ow-seg-$1.bundle --pmem-base bfefb000 --park-base bff7b000"; }
 python3 -I "$here/mkfake.py" "$root/bb10/payload/make-payload.py" "$src/pack-bundle.py" "$work" ||
     { echo "flow: mkfake.py could not build the segment bundles"; exit 1; }
-t 0 HANDOFF-CHECK-OK 'version=8 ' "$E|$J|LAST LINE" -- --check $O
+t 0 HANDOFF-CHECK-OK 'version=9 ' "$E|$J|LAST LINE" -- --check $O
 t 0 HANDOFF-CHECK-OK 'header check: OK' "$E|$J" -- $O --check
 t 0 HANDOFF-CHECK-OK 'blob mem_size=0x3000 checksum=0x[0-9a-f]{8} id=0x12030001 kpss=0x0208a000 words=0xbfefb000 log=0xbfefd000\+0x3e000 ring=0x00000000 deny_ranges=6' - -- --check $O
 t 0 HANDOFF-CHECK-OK 'preservedmem object bb2droid_trace pa=0xbfefb000 size=0x80000 .*--pmem-base=0xbfefb000' - -- --check $O
@@ -286,10 +286,23 @@ j() {
         tail -5 "$out"
     fi
 }
+# x <what> <command...>: one more check on files of the case before (pass/fail counted here)
+x() {
+    local what=$1
+    shift
+    if "$@" > "$work/flow-x.txt" 2>&1; then
+        pass=$((pass + 1))
+        echo "ok   $what"
+    else
+        fail=$((fail + 1))
+        echo "FAIL $what"
+        tail -3 "$work/flow-x.txt"
+    fi
+}
 j 'SHIM JUMP pc=0x90909000 cpu=0 sctlr=0x10c57878 cpsr=0x600001df t1=PARKED t0_cmd=4 wdt_rst_written=1$' 'BACK handoff' -- $O
 j 'ENTER handoff REAL RUN ttbr0 0x81cc802b -> 0x9090402b ttbcr 1 -> 0 trampoline entry=0x90908000 param=0x90908800 blob=0x90909000; cpu1: trampoline 3=0x90908400 park=0xbff7b000 mode=wfe return=0x909084f0$' - -- $O
 j 'LAST LINE blob_pa=0x90909000 checksum=0x[0-9a-f]{8} id=0x12030001 segments=0 entry=0x00000000 ttbr0=0x9090402b ttbcr=0 cpu1_park=0xbff7b000 cpu1_release_word=0xbff7b208 park_mode=wfe: nothing comes back' - -- $O
-j 'SHIM JUMP blob id=0x12030001 rt_magic=0x4c443242 rt_words=484c0008,90909000,90904000,90908000,6000001f,10c5787d,[0-9a-f]{8},00000000$' - -- $O
+j 'SHIM JUMP blob id=0x12030001 rt_magic=0x4c443242 rt_words=484c0009,90909000,90904000,90908000,6000001f,10c5787d,[0-9a-f]{8},00000000$' - -- $O
 j 'SHIM JUMP word page w0=0x00000000 w1=0x12030001 w2=0x00000000 w80=0x00000000 loader: c0=513200c0 c1=513200c1 c2=513200c2 c3=513200c3 c8=513200c8 c9=513200c9 ca=513200ca cb=513200cb cc=513200cc cd=513200cd ce=513200ce cf=513200cf$' - -- $O
 j 'SHIM JUMP kpss writes: \+0x38=1$' - -- $O
 j 'SHIM JUMP kpss writes:$' - -- $O --no-pet
@@ -360,6 +373,40 @@ fi
 t 3 HANDOFF-ABORTED-CPU1-NOT-PARKED 'loader: c0=513200c0 c1=513200c1 c2=513200c2 c3=513200c3 c8=513200c8 d1=513200d1 kpss \+0x38=1$' "$J" $R BB2DROID_FAKE_T1_SLOW=1 -- $O
 t 3 HANDOFF-ABORTED-CPU1-NOT-PARKED 't1 state=DONE' "$J" BB2DROID_FAKE_T1_SLOW=1 -- --dry $O
 t 3 HANDOFF-ABORTED-CPU1-NOT-PARKED 'cpsr before=0x6000001f masked=0x600001df end=0x600001df after=0x6000001f' "$J" BB2DROID_FAKE_T1_SLOW=1 -- $O
+# the same back-out as a phone showed it once: T1 was READY, then did not run while T0 polled and saw only ABORT.
+# The lines say so: the heartbeat, T1's thread status, the poll's length, and no word that was never written
+A=BB2DROID_FAKE_T1_AWAY=1
+t 3 HANDOFF-ABORTED-CPU1-NOT-PARKED 't1 state=ABORTED result=6\(t1-aborted\)' "$J" $A -- $O
+t 3 HANDOFF-ABORTED-CPU1-NOT-PARKED 't1 heartbeat \(turns left of its wait for GO, of [1-9][0-9]*\): [1-9][0-9]* when T0 had masked, [1-9][0-9]* when T0.s poll ended, [1-9][0-9]* when T1 saw a command: T1 did NOT RUN one turn while T0 polled' 'T1 was running' $A -- $O
+x "the heartbeat did not move while T0 polled, and T1's wait ended one turn after it" awk '/t1 heartbeat/ { for (i = 1; i <= NF; i++) if ($i == "when") n[++k] = $(i - 1); ok = (k == 3 && n[1] == n[2] && n[3] == n[2] - 1) } END { exit ok ? 0 : 1 }' "$out"
+t 3 HANDOFF-ABORTED-CPU1-NOT-PARKED 'handoff t1 right after the section: state word=(READY|ABORTED); thread tid=[0-9]+ state=2\(READY\) priority=10 real_priority=10 policy=RR last_cpu=1$' 'NOT T1' $A -- $O
+t 3 HANDOFF-ABORTED-CPU1-NOT-PARKED 'handoff rally t1_seen=READY poll turns used=([1-9][0-9]*) of [1-9][0-9]* \([1-9][0-9]* us by the calibration\) timer ticks=[1-9][0-9]* \([1-9][0-9]* us, wraps counted' 'COUNT JUMPED' $A -- $O
+t 3 HANDOFF-ABORTED-CPU1-NOT-PARKED 'NOTE T0 left before the table switch \(crumb=0x80003\)' 't0 saw t1=IDLE|t0 saw state=0x00000000' $A -- $O
+t 3 HANDOFF-ABORTED-CPU1-NOT-PARKED 'cpu1 stub: T0 did not send CPU1 there \(it backed out before CMD_PARK\); park page now state=0x00000000\(none\) looks=0 release=0x00000000 taken=0x00000000$' - $A -- $O
+t 3 HANDOFF-ABORTED-CPU1-NOT-PARKED 'time timer=DGT period=[0-9]+ start=0x[0-9a-f]{8} rally=0x00000000 end=0x[0-9a-f]*[1-9a-f][0-9a-f]* ' - $A -- $O
+t 3 HANDOFF-ABORTED-CPU1-NOT-PARKED 'timer ticks=0 \(0 us, no timer\)' - $A BB2DROID_FAKE_TIMER=dead -- $O
+t 0 HANDOFF-DRY-OK 'handoff rally t1_seen=PARKED poll turns used=[0-9]+ of [1-9][0-9]* ' 't1 heartbeat|right after the section|NOTE T0 left' -- --dry $O
+# --- scheduling: printed always, changed only with --prio
+t 0 HANDOFF-CHECK-OK 'prepare sched policy=RR priority=10 \(read error=0\): what the loader was started with$' 'SHIM sched' -- --check $O
+t 0 HANDOFF-DRY-OK 'sched t1 policy=RR priority=10 \(read error=0\), left as it is \(no --prio\)$' 'SHIM sched|back to policy' -- --dry $O
+t 0 HANDOFF-DRY-OK 'sched t0 policy=RR priority=10 \(read error=0\), left as it is \(no --prio\)$' 'SHIM sched|back to policy' -- --dry $O
+t 0 RALLY-OK 'sched t1 policy=RR priority=10 \(read error=0\), left as it is \(no --prio\)$' 'SHIM sched' -- rally 10
+t 0 HANDOFF-DRY-OK 'sched t1 policy=RR priority=10 before; --prio 20: now FIFO at that level until the section returns \(error=0\)$' - -- --dry $O --prio 20
+t 0 HANDOFF-DRY-OK 'sched t0 policy=RR priority=10 before; --prio 20: now FIFO at that level until the section returns \(error=0\)$' - -- --dry $O --prio 20
+t 0 HANDOFF-DRY-OK 'sched t0 back to policy=RR priority=10 \(error=0\)$' - -- --dry $O --prio 20
+t 0 HANDOFF-DRY-OK 'sched t1 back to policy=RR priority=10 \(error=0\)$' - -- --dry $O --prio 20
+x "--prio: each thread is raised once and put back once, T1 first" awk '/^SHIM sched/ { s = s $3 ":" $4 ":" $5 " " } END { exit (s == "cpu=1:policy=FIFO:priority=20 cpu=0:policy=FIFO:priority=20 cpu=0:policy=RR:priority=10 cpu=1:policy=RR:priority=10 " || s == "cpu=1:policy=FIFO:priority=20 cpu=0:policy=FIFO:priority=20 cpu=1:policy=RR:priority=10 cpu=0:policy=RR:priority=10 ") ? 0 : 1 }' "$out"
+t 0 HANDOFF-DRY-OK 'sched t0 policy=RR priority=10 before; --prio 11: WARNING the change failed, the thread runs as before \(error=1\)$' 'SHIM sched|back to policy' BB2DROID_FAKE_SCHED=eperm -- --dry $O --prio 11
+t 0 HANDOFF-DRY-OK 'sched t0 policy=\? priority=0 \(read error=3\), left as it is: it could not be read, so --prio was not applied$' 'SHIM sched|back to policy' BB2DROID_FAKE_SCHED=noget -- --dry $O --prio 20
+j 'sched t0 policy=RR priority=10 before; --prio 20: now FIFO at that level until the section returns' 'back to policy' -- $O --prio 20
+t 3 HANDOFF-ABORTED-CPU1-NOT-PARKED 'thread tid=[0-9]+ state=2\(READY\) priority=20 real_priority=20 policy=FIFO last_cpu=1$' "$J" $A -- $O --prio 20
+t 3 HANDOFF-ABORTED-CPU1-NOT-PARKED 'sched t0 back to policy=RR priority=10 \(error=0\)$' "$J" $A -- $O --prio 20
+t 3 HANDOFF-ABORTED-CPU1-NOT-PARKED 'sched t1 back to policy=RR priority=10 \(error=0\)$' "$J" $A -- $O --prio 20
+t 1 USAGE - 'prepare|ENTER' -- $O --prio 10
+t 1 USAGE - 'prepare|ENTER' -- $O --prio 21
+t 1 USAGE - 'prepare|ENTER' -- $O --prio
+t 1 USAGE - 'prepare|ENTER' -- rally 10 --prio 20
+t 1 USAGE - 'prepare|ENTER' -- mmucycle --stage 5 --prio 20
 # --- CPU1's park stub: the bb2droid_park object, the stub page, the round trip, the back-outs
 P='SHIM EXIT park page first_word=0x0badc0de magic=0x00000000 state=0x4b500001 release=0x00000000 looks=0 taken=0x00000000'
 t 0 HANDOFF-CHECK-OK 'preservedmem object bb2droid_park pa=0xbff7b000 size=0x1000 .*--park-base=0xbff7b000' - -- --check $O
@@ -502,19 +549,6 @@ C=BB2DROID_FAKE_MONO_BASE=1000000000000
 D=BB2DROID_FAKE_TZ_DUMP=$work/tz-dump.bin
 K='[0-9a-f]{20}'       # no line may carry more of a token than its first eight bytes
 LEFT='4[45][0-9]{4}'   # 450 s minus what the run took
-# x <what> <command...>: one more check on files of the case before (pass/fail counted here)
-x() {
-    local what=$1
-    shift
-    if "$@" > "$work/flow-x.txt" 2>&1; then
-        pass=$((pass + 1))
-        echo "ok   $what"
-    else
-        fail=$((fail + 1))
-        echo "FAIL $what"
-        tail -3 "$work/flow-x.txt"
-    fi
-}
 # the line after the "tz last look" line is the ENTER line (lines of the tool only)
 last_look_then_enter() {
     [[ $(grep '^LOADER' "$out" | grep -A1 'handoff tz last look' | tail -1) == "LOADER ENTER handoff"* ]]
@@ -560,7 +594,7 @@ j "LAST LINE blob_pa=0x90909000 checksum=0x[0-9a-f]{8} id=0x1203a101 segments=0 
 x "the last look is the line before ENTER (real run)" last_look_then_enter
 x "the table of the real run == make_tz_table()" tzcmp "$work/bide-ok.txt" "$work/tz-dump.bin"
 j "SHIM TZ table at blob\+0x22d0 magic=0x5a303251 count=16 buf=0x81ed0000 first=0x000001a5 sum=0x[0-9a-f]{8} left_ms=$LEFT info=0x000001a4,[0-9]+\$" - $C -- $PET1 $(bs ok)
-j 'SHIM JUMP blob id=0x1203a101 rt_magic=0x4c443242 rt_words=484c0008,90909000,90904000,90908000,6000001f,10c5787d,[0-9a-f]{8},00000000$' - $C -- $PET1 $(bs ok)
+j 'SHIM JUMP blob id=0x1203a101 rt_magic=0x4c443242 rt_words=484c0009,90909000,90904000,90908000,6000001f,10c5787d,[0-9a-f]{8},00000000$' - $C -- $PET1 $(bs ok)
 j 'SHIM JUMP pc=0x90909000 cpu=0 sctlr=0x10c57878 cpsr=0x600001df t1=PARKED t0_cmd=4 wdt_rst_written=1$' - $C -- $PET1 $(bs ok) --min-left-s 60
 j 'tz_tokens=24 tz_left_ms=' - $C -- $PET8 $(bs 30) --park poll
 rm -f "$work/tz-dump.bin"
@@ -691,7 +725,7 @@ x "the block of the real run == the contract's layout" zcmp bide-ok.txt q20z-dum
 j "tz last look: .* q20z block pa=0xbff7b400 written, read back differing_bytes=0: OK\$" 'H cleared' $C -- $P $(bs ok)
 j "SHIM Q20Z block at park\+0x400 magic=0x5a303251 version=1 counter=0x000001a4 buf=0x81ed0000 period_ms=480000 left_ms=$LEFT pid=1957923 sum=0x[0-9a-f]{8} nsum=0x[0-9a-f]{8} h=present valid=1\$" 'MODEL FAULT' $C -- $P $(bs ok)
 j 'SHIM JUMP segments=2 entry=0x92000000 r1=4960 r2=0x90000100 kernel_page_nonzero_words=0 src0=0x9090c000->0x92000000\+0x401 src1=0x9090d000->0x90000100\+0x[0-9a-f]+$' 'MODEL FAULT' $C -- $P $(bs ok)
-j 'SHIM JUMP blob id=0x12030801 rt_magic=0x4c443242 rt_words=484c0008,' 'MODEL FAULT' $C -- $P $(bs ok) --min-left-s 60
+j 'SHIM JUMP blob id=0x12030801 rt_magic=0x4c443242 rt_words=484c0009,' 'MODEL FAULT' $C -- $P $(bs ok) --min-left-s 60
 j 'SHIM Q20Z block at park\+0x400 .* h=present valid=1$' 'MODEL FAULT' $C BB2DROID_FAKE_PHYS=device -- $P $(bs ok) --park poll
 x "30 tokens in the file: the block is the same (it takes none)" bash -c "env $C $Z '$bin' -l flow-handoff.log $P $(bs 30) > /dev/null 2>&1; python3 -I '$here/mkfake.py' zcmp bide-30.txt q20z-dump.bin"
 rm -f q20z-dump.bin
