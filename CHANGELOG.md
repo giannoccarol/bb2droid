@@ -1003,7 +1003,7 @@ are in UTC.
   (`android/patches/system_vold-q20-fde-password-check-holds.patch`, the first patch of this
   project for `system/vold`). **Seen on one phone: the fault, three times (2026-12-19 and
   2026-12-20, each time on the hardened configuration; a restart and the same password opened
-  the data). The patch has booted four times on that phone since: the right password opened
+  the data). The patch has booted three times on that phone since: the right password opened
   the data by the ordinary path each time; none of the added paths has run on a phone, and
   whether the fault is gone is not known.** The password prompt showed "Decryption unsuccessful" after the right password,
   with intact data: vold's check returns -1 for every failure that is not a wrong password. The

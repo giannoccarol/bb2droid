@@ -216,7 +216,7 @@ show a file system (not looked at).
 
 ### Decryption unsuccessful with the right password
 
-**The patch below was built for one phone (2026-12-20) and has booted there four times: each
+**The patch below was built for one phone (2026-12-20) and has booted there three times: each
 time the right password opened the data by the ordinary path, with none of the added steps
 taken. Whether it ends the fault is not known: the fault is occasional and none of the added
 paths has run on a phone.**
