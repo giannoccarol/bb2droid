@@ -154,6 +154,14 @@ def kernel(folder, devmem=True, state=None, sha256=None, defconfig='q20_android_
         # the camera options a q20_cam= word would need
         'CONFIG_Q20_CAMERA_POWER=y' if devmem else '# CONFIG_Q20_CAMERA_POWER is not set',
         'CONFIG_Q20_CAMERA_STACK=y' if devmem else '# CONFIG_Q20_CAMERA_STACK is not set',
+        # the other test aids that upstream's hardened.json switches on (q20_cpufreq=, q20_screenoff=, q20_standby=,
+        # q20_modem=, q20_modem_allow=)
+        'CONFIG_Q20_CPUFREQ_MUX=y' if devmem else '# CONFIG_Q20_CPUFREQ_MUX is not set',
+        'CONFIG_Q20_SCREENOFF=y' if devmem else '# CONFIG_Q20_SCREENOFF is not set',
+        'CONFIG_Q20_STANDBY=y' if devmem else '# CONFIG_Q20_STANDBY is not set',
+        'CONFIG_Q20_MODEM=y' if devmem else '# CONFIG_Q20_MODEM is not set',
+        'CONFIG_SND_SOC_VOICE=y' if devmem else '# CONFIG_SND_SOC_VOICE is not set',
+        'CONFIG_Q20_CAMERA_CAPTURE=y' if devmem else '# CONFIG_Q20_CAMERA_CAPTURE is not set',
         # the GPU microcode both Android configurations build in
         'CONFIG_EXTRA_FIRMWARE="%s"' % firmware, '']).encode())
     return folder
@@ -483,25 +491,19 @@ class Accepted(unittest.TestCase):
         self.assertEqual(chosen.boot, {'usb_root_shell': False, 'ramdisk_debug': False, 'selinux': 'enforcing'})
         self.assertFalse(chosen.usb_root_shell() or chosen.open_on_usb())
         info = folder_bytes(out)['release-info.txt'].decode()
-        for line in ('usb_root_shell=0', 'ramdisk_debug=0', 'command_line_q20_bt=on',
-                     'command_line_q20_audio=play,pll4vote,rebootbus,adoptsat', 'command_line_q20_audio_amp=pm:18'):
+        # (fork: no audio lines; this fork's assemble.py does not carry upstream's audio HAL check)
+        for line in ('usb_root_shell=0', 'ramdisk_debug=0', 'command_line_q20_bt=on'):
             self.assertIn(line + '\n', info)
         self.assertNotIn('open to anyone with a USB cable', output)
-        # hardened.json is development.json without the four words that open the phone, with the built-in
-        # /init's shell switched off, and with nothing else changed.
+        # Fork: upstream's test compares hardened.json with upstream's development.json (the same file less the words
+        # that open the phone). This fork's development.json is its own, so only those words are checked here.
         with open(hardened, encoding='utf-8') as source:
-            data = json.load(source)
-        with open(os.path.join(ROOT, 'devices', 'classic', 'boot', 'development.json'), encoding='utf-8') as source:
-            development = json.load(source)
-        words, all_words = data.pop('cmdline').split(), development.pop('cmdline').split()
-        self.assertEqual(data, development)
-        self.assertEqual([word for word in all_words if word not in words],
-                         ['ignore_loglevel', 'androidboot.selinux=permissive', 'androidboot.q20.logkmsg=1',
-                          'androidboot.q20.usb=acm'])
-        # the words it adds: no USB gadget from the ramdisk, and the modem's SMS and call control (development.json
-        # has no room left for that word)
-        self.assertEqual([word for word in words if word not in all_words],
-                         ['q20_modem_allow=wms,voice', 'q20init.usb=off', 'q20_led=on'])
+            words = json.load(source)['cmdline'].split()
+        for word in ('ignore_loglevel', 'androidboot.selinux=permissive', 'androidboot.q20.logkmsg=1',
+                     'androidboot.q20.usb=acm'):
+            self.assertNotIn(word, words)
+        for word in ('q20_modem_allow=wms,voice', 'q20init.usb=off', 'q20_led=on'):
+            self.assertIn(word, words)
         # The same command line with the debug ramdisk of the flavour is still a release, and says what it is.
         status, output, out = run('dev', boot=hardened)
         self.assertEqual(status, 0, output)
