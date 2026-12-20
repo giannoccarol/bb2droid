@@ -186,3 +186,15 @@ required | hardware/qcom-caf/msm8960/audio | patch | (own) | hardware_qcom-caf_m
 # index, so the call volume never changed. Only with ro.vendor.q20.audio.voice=true. No upstream
 # commit; written for this project.
 required | hardware/qcom-caf/msm8960/audio | patch | (own) | hardware_qcom-caf_msm8960_audio-q20-voice-call-codec-volume.patch | hal: msm8960: call volume as the codec's digital gain
+
+# Encryption of user data (docs/data-encryption.md). vold's password check (cryptfs.cpp) answers
+# every failure that is not a wrong password with -1, which the password prompt shows as
+# "Decryption unsuccessful", the screen with the reset button. On one phone that came up three
+# times after the right password, with intact data. The patch removes a dm-crypt device an
+# earlier check of the boot left behind, waits 10 s instead of 1 s for the node of the new
+# device and removes the device when the node does not come, reports a device it could not
+# remove after a wrong password, and tries the KeyMint signature a second time; each of these
+# logs under the tag Cryptfs. Which of the four the phone needs is not known. No upstream
+# commit; written for this project.
+# To undo: git -C system/vold reset --hard q20-base
+recommended | system/vold | patch | (own) | system_vold-q20-fde-password-check-holds.patch | cryptfs: a right password is not reported as corrupt data

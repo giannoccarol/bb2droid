@@ -40,6 +40,13 @@ at 29.76 fps.  The first open of the rear node powers the rear camera
 for its ID, so that the node reports the fitted sensor's Bayer order.  Power comes from board-q20-camera.c
 (q20_cam_hold); this file writes nothing in the TLMM, RPM or PMIC.
 
+The S5K3H7's order is GRBG.  The node first reported GBRG (BB10's
+colour filter code 3 read that way), and on one phone (2026-12-20) the
+preview then showed red objects blue and blue ones yellowish, the
+exchange of red and blue that GBRG gives on a GRBG sensor; the A2030,
+with the same BB10 code, had shown GRBG in its colour bars.  The order
+after this change is not yet seen on a phone.
+
 SoC: the camera clock branches and roots (raw writes: no clock driver
 runs on this board), the rates of the CSI, CSIPHY timer and VFE roots
 (written back as found afterwards), the VFE footswitch as
@@ -166,8 +173,8 @@ mutex across the wait).
 ---
  arch/arm/mach-msm/Kconfig                    |   22 +
  arch/arm/mach-msm/Makefile                   |    1 +
- arch/arm/mach-msm/board-q20-camera-capture.c | 5082 ++++++++++++++++++++++++++
- 3 files changed, 5105 insertions(+)
+ arch/arm/mach-msm/board-q20-camera-capture.c | 5087 ++++++++++++++++++++++++++
+ 3 files changed, 5110 insertions(+)
  create mode 100644 arch/arm/mach-msm/board-q20-camera-capture.c
 
 diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
@@ -217,10 +224,10 @@ index 0f22ea9..e7b1f4d 100644
  obj-$(CONFIG_Q20_STANDBY) += board-q20-standby.o
 diff --git a/arch/arm/mach-msm/board-q20-camera-capture.c b/arch/arm/mach-msm/board-q20-camera-capture.c
 new file mode 100644
-index 0000000..b425073
+index 0000000..390cb82
 --- /dev/null
 +++ b/arch/arm/mach-msm/board-q20-camera-capture.c
-@@ -0,0 +1,5082 @@
+@@ -0,0 +1,5087 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Copyright The bb2droid Authors */
 +/*
@@ -1024,7 +1031,7 @@ index 0000000..b425073
 +	int cam;
 +	int kind;		/* Q20_CAM_SENSOR_* */
 +	u8 addr;
-+	u32 fourcc;		/* Bayer order BB10 reports for the modes offered */
++	u32 fourcc;		/* Bayer order of the modes offered (MIPI code) */
 +	u32 vt_pix_hz;
 +	u8 phy, csid, lanes;
 +	u8 settle;		/* BB10's CSIPHY settle count at its 177.78 MHz timer */
@@ -1071,9 +1078,14 @@ index 0000000..b425073
 +	{ "1612x1208", 1612, 1208, 0x0934, 0x054b, 0x0532, Q20_CAP_TAB(q20_cap_a2030_mode0) },
 +};
 +
++/*
++ * GRBG: with GBRG here (BB10's colour filter code 3 read that way) one phone
++ * showed red objects blue and blue ones yellowish (2026-12-20); the A2030,
++ * with the same BB10 code, is GRBG.  GRBG is not yet seen on a phone.
++ */
 +static const struct q20_cap_sensor q20_cap_s5k3h7 = {
 +	.name = "S5K3H7", .cam = Q20_CAM_REAR, .kind = Q20_CAM_SENSOR_S5K3H7,
-+	.addr = Q20_CAP_S5K3H7, .fourcc = Q20_CAP_FMT_SGBRG10P, .vt_pix_hz = 280000000,
++	.addr = Q20_CAP_S5K3H7, .fourcc = Q20_CAP_FMT_SGRBG10P, .vt_pix_hz = 280000000,
 +	.phy = 0, .csid = 0, .lanes = 4, .settle = 15,
 +	.csid_core = 0x10003F93, .phy_pwr = 0x3F,
 +	.init = Q20_CAP_TAB(q20_cap_s5k3h7_init),

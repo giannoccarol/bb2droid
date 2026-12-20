@@ -592,6 +592,19 @@ It remains under its original licence.
 
 It remains under its original licence.
 
+### B11. vold (`system/vold`, Android's volume daemon)
+
+- **Purpose here:** `android/patches/system_vold-q20-fde-password-check-holds.patch`, written
+  for this project: the password check of full-disk encryption removes a leftover dm-crypt
+  device, waits longer for the device node and tries the KeyMint signature twice
+  (`docs/data-encryption.md`).
+- **Upstream:** the project `system/vold` of the LineageOS 19.1 source tree (C1).
+- **Licence:** `Apache-2.0`, <https://www.apache.org/licenses/LICENSE-2.0>.
+- **Modified by bb2droid:** yes, by that patch.
+- **Where it ends up:** patch file in this repository; the patched daemon is in release images.
+
+It remains under its original licence.
+
 ---
 
 ## C. Fetched at build or install time

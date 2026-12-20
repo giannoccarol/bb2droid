@@ -79,7 +79,7 @@ since.
  2 files changed, 183 insertions(+), 24 deletions(-)
 
 diff --git a/arch/arm/mach-msm/board-q20-camera-capture.c b/arch/arm/mach-msm/board-q20-camera-capture.c
-index d0980bf..429f2f2 100644
+index 424a691..8384301 100644
 --- a/arch/arm/mach-msm/board-q20-camera-capture.c
 +++ b/arch/arm/mach-msm/board-q20-camera-capture.c
 @@ -43,10 +43,11 @@
@@ -108,7 +108,7 @@ index d0980bf..429f2f2 100644
   *
   * The camera HAL uses the node through V4L2 alone; /proc/q20_cam_cap
   * serves the tests on the phone.
-@@ -1404,21 +1406,110 @@ static void q20_cap_vcm_park(const struct q20_cap_sensor *s)
+@@ -1409,21 +1411,110 @@ static void q20_cap_vcm_park(const struct q20_cap_sensor *s)
  
  static DEFINE_RATELIMIT_STATE(q20_cap_mem_rs, 5 * HZ, 1);
  
@@ -222,7 +222,7 @@ index d0980bf..429f2f2 100644
  	if (!size || ((unsigned long)(atomic_read(&q20_cap.mem_pages) + count) << PAGE_SHIFT) > Q20_CAP_MEM_MAX) {
  		q20_cap_note("memory: %zu bytes refused (%d pages in use, limit %d bytes)", size,
  			     atomic_read(&q20_cap.mem_pages), Q20_CAP_MEM_MAX);
-@@ -1782,7 +1873,8 @@ static struct {
+@@ -1787,7 +1878,8 @@ static struct {
  	int csi;
  	bool csi0_on;
  	bool pll2_started;
@@ -232,7 +232,7 @@ index d0980bf..429f2f2 100644
  	u32 vfe_version;
  } q20_cap_found;
  
-@@ -2135,8 +2227,17 @@ static int q20_cap_pll2_start(char *why, size_t len)
+@@ -2140,8 +2232,17 @@ static int q20_cap_pll2_start(char *why, size_t len)
   * PLL2 for a stream.  board-q20-gpu.c is asked first (mach/q20_gpu.h): when
   * it keeps PLL2 running for the GPU's clock, PLL2 is only looked at (output
   * on, locked, BB10's L, M and N) and used; q20_cap_pll2_off() then leaves
@@ -252,7 +252,7 @@ index d0980bf..429f2f2 100644
   */
  static int q20_cap_pll2_on(char *why, size_t len)
  {
-@@ -2144,10 +2245,26 @@ static int q20_cap_pll2_on(char *why, size_t len)
+@@ -2149,10 +2250,26 @@ static int q20_cap_pll2_on(char *why, size_t len)
  
  	q20_cap_found.pll2_started = false;
  	q20_cap_found.pll2_shared = false;
@@ -279,7 +279,7 @@ index d0980bf..429f2f2 100644
  	if (rc > 0) {
  		u32 mode = mm_r(MM_PLL2_MODE), st = mm_r(MM_PLL2_STATUS);
  		u32 l = mm_r(MM_PLL2_L), m = mm_r(MM_PLL2_M), n = mm_r(MM_PLL2_N);
-@@ -2176,8 +2293,10 @@ static void q20_cap_pll2_off(void)
+@@ -2181,8 +2298,10 @@ static void q20_cap_pll2_off(void)
  	if (q20_cap_found.pll2_shared) {
  		q20_cap_found.pll2_shared = false;
  		q20_gpu_pll2_camera(false);
@@ -292,7 +292,7 @@ index d0980bf..429f2f2 100644
  		return;
  	}
  	if (!q20_cap_found.pll2_started)
-@@ -4636,7 +4755,8 @@ static int q20_cap_pll2_check(void)
+@@ -4641,7 +4760,8 @@ static int q20_cap_pll2_check(void)
  	} else {
  		snprintf(q20_cap.grab_result, sizeof(q20_cap.grab_result),
  			 "pll2: locked (MODE 0x%x STATUS 0x%x); %s", mm_r(MM_PLL2_MODE),

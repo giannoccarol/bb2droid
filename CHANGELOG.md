@@ -13,6 +13,16 @@ are in UTC.
 
 ### Added
 
+- `androidboot.q20.logkmsg=1` (`dev` images) also copies what decides whether an encrypted
+  `/data` opens into the kernel log: the logcat tags of vold (`vold`, `Cryptfs`), keystore2, the
+  software KeyMint, and the errors of `StorageManagerService` and of the password prompt
+  (`CryptKeeper`). **Host tests only: not run on a phone.** Before the password is accepted
+  `adb` is not authorised, so on a configuration without the USB root shell a start that ended
+  in "Decryption unsuccessful" left no log of vold. The service starts before `/data` is
+  mounted and is not stopped when vold restarts the framework. None of the tags prints the
+  password, a key or the dm-crypt table (read in the sources); device paths and error codes do
+  end up in the RAM console, which BB10 can read after a reset. `docs/data-encryption.md`, "A
+  log of a failed decryption".
 - `CONFIG_Q20_LED_RAW` (kernel patch 0154, off in every configuration): two files for root in
   `/sys/devices/platform/q20-led`, `raw` and `dump`, that read and write the LED registers of
   the PMIC without the driver's filter, for finding by experiment what lights the LED. `raw`
@@ -959,6 +969,27 @@ are in UTC.
 
 ### Fixed
 
+- Encrypted `/data`: vold's password check holds where it could fail for a moment
+  (`android/patches/system_vold-q20-fde-password-check-holds.patch`, the first patch of this
+  project for `system/vold`). **Seen on one phone: the fault, three times (2026-12-19 and
+  2026-12-20). The patch was built and booted once on that phone (2026-12-20): the right
+  password opened the data by the ordinary path; none of the added paths has run on a phone,
+  and whether the fault is gone is not known.** The password prompt showed "Decryption unsuccessful" after the right password,
+  with intact data: vold's check returns -1 for every failure that is not a wrong password. The
+  patch removes a dm-crypt device left by an earlier check of the same boot, waits 10 s instead
+  of 1 s for the node of the new device and removes the device when the node does not come,
+  reports a device it could not remove after a wrong password, and tries the KeyMint signature
+  a second time. Which of these the phone needs is not known; each writes a line under the tag
+  `Cryptfs` when it acts. `docs/data-encryption.md`, "Decryption unsuccessful with the right
+  password".
+- Kernel, rear camera (patch 0112, test configuration): the capture node of the S5K3H7 reports
+  the Bayer order GRBG (`pgAA`, `Qg10` on the default path) instead of GBRG. **Seen on one phone
+  (2026-12-20): the fault, and after the change red objects red in the preview of the camera
+  app. Stills and the Q10's OV8835 are not checked.** With GBRG the
+  preview of the camera app showed red objects blue and blue ones yellowish, the exchange of red
+  and blue that GBRG gives on a GRBG sensor; the front camera, which BB10 reports with the same
+  colour filter code, showed the right colours as GRBG. The camera HAL takes the order from the
+  node and is unchanged. The order of the other rear module, the OV8835 (BGGR), is unchanged.
 - Android gets the boot chooser's marker key by itself (#3). Seen on one phone: after an update
   of an existing installation the first start reported `vendor.q20.marker_key=placed` and
   `vendor.q20.boot_ok=written` under enforcing, with no denial for the two domains; what the

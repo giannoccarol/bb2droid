@@ -83,7 +83,7 @@ index 99cba62..a7007f6 100644
  	  Hidden while the q20_defconfig initramfs is built in, like Q20_USB.
  
 diff --git a/arch/arm/mach-msm/board-q20-camera-capture.c b/arch/arm/mach-msm/board-q20-camera-capture.c
-index 01e4827..d0980bf 100644
+index 2f234a8..424a691 100644
 --- a/arch/arm/mach-msm/board-q20-camera-capture.c
 +++ b/arch/arm/mach-msm/board-q20-camera-capture.c
 @@ -44,7 +44,9 @@
@@ -105,7 +105,7 @@ index 01e4827..d0980bf 100644
  
  #include "board-q20-camera.h"
  
-@@ -1779,6 +1782,7 @@ static struct {
+@@ -1784,6 +1787,7 @@ static struct {
  	int csi;
  	bool csi0_on;
  	bool pll2_started;
@@ -113,7 +113,7 @@ index 01e4827..d0980bf 100644
  	u32 vfe_version;
  } q20_cap_found;
  
-@@ -2053,7 +2057,7 @@ static void q20_cap_rcg_rate(u32 cc, u32 md, u32 ns, u32 md_val, u32 ns_val, boo
+@@ -2058,7 +2062,7 @@ static void q20_cap_rcg_rate(u32 cc, u32 md, u32 ns, u32 md_val, u32 ns_val, boo
   */
  #define Q20_PLL2_LOCK	(BIT(0) | BIT(16))
  
@@ -122,7 +122,7 @@ index 01e4827..d0980bf 100644
  {
  	u32 mode = mm_r(MM_PLL2_MODE), l = mm_r(MM_PLL2_L), m = mm_r(MM_PLL2_M), n = mm_r(MM_PLL2_N);
  	u32 cfg = mm_r(MM_PLL2_CONFIG), tc = mm_r(MM_PLL2_TEST_CTL);
-@@ -2127,14 +2131,60 @@ static int q20_cap_pll2_on(char *why, size_t len)
+@@ -2132,14 +2136,60 @@ static int q20_cap_pll2_on(char *why, size_t len)
  	return 0;
  }
  
@@ -183,7 +183,7 @@ index 01e4827..d0980bf 100644
  	/* the lock bit lingers after the stop; the next start waits for it too */
  	for (i = 0; i < 2000 && (mm_r(MM_PLL2_STATUS) & Q20_PLL2_LOCK); i++)
  		udelay(1);
-@@ -4585,8 +4635,9 @@ static int q20_cap_pll2_check(void)
+@@ -4590,8 +4640,9 @@ static int q20_cap_pll2_check(void)
  			 why, rc);
  	} else {
  		snprintf(q20_cap.grab_result, sizeof(q20_cap.grab_result),

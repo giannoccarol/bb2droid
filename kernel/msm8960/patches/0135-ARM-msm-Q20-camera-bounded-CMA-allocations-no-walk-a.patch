@@ -52,7 +52,7 @@ return.
  4 files changed, 120 insertions(+), 18 deletions(-)
 
 diff --git a/arch/arm/mach-msm/board-q20-camera-capture.c b/arch/arm/mach-msm/board-q20-camera-capture.c
-index 710134b..01e4827 100644
+index 3ab9c25..2f234a8 100644
 --- a/arch/arm/mach-msm/board-q20-camera-capture.c
 +++ b/arch/arm/mach-msm/board-q20-camera-capture.c
 @@ -54,7 +54,9 @@
@@ -66,7 +66,7 @@ index 710134b..01e4827 100644
   *
   * The camera HAL uses the node through V4L2 alone; /proc/q20_cam_cap
   * serves the tests on the phone.
-@@ -1395,6 +1397,10 @@ static void q20_cap_vcm_park(const struct q20_cap_sensor *s)
+@@ -1400,6 +1402,10 @@ static void q20_cap_vcm_park(const struct q20_cap_sensor *s)
  /* Memory: contiguous blocks from the default CMA area, cached             */
  /* ======================================================================== */
  
@@ -77,7 +77,7 @@ index 710134b..01e4827 100644
  static void q20_cap_mem_free(struct q20_cap_mem *m)
  {
  	if (!m)
-@@ -1408,6 +1414,7 @@ static struct q20_cap_mem *q20_cap_mem_alloc(size_t size)
+@@ -1413,6 +1419,7 @@ static struct q20_cap_mem *q20_cap_mem_alloc(size_t size)
  {
  	struct q20_cap_mem *m;
  	int count = PAGE_ALIGN(size) >> PAGE_SHIFT;
@@ -85,7 +85,7 @@ index 710134b..01e4827 100644
  
  	if (!size || ((unsigned long)(atomic_read(&q20_cap.mem_pages) + count) << PAGE_SHIFT) > Q20_CAP_MEM_MAX) {
  		q20_cap_note("memory: %zu bytes refused (%d pages in use, limit %d bytes)", size,
-@@ -1417,9 +1424,19 @@ static struct q20_cap_mem *q20_cap_mem_alloc(size_t size)
+@@ -1422,9 +1429,19 @@ static struct q20_cap_mem *q20_cap_mem_alloc(size_t size)
  	m = kzalloc(sizeof(*m), GFP_KERNEL);
  	if (!m)
  		return NULL;
@@ -107,7 +107,7 @@ index 710134b..01e4827 100644
  		kfree(m);
  		return NULL;
  	}
-@@ -1462,8 +1479,15 @@ static void q20_cap_vb2_put(void *p)
+@@ -1467,8 +1484,15 @@ static void q20_cap_vb2_put(void *p)
  
  static void *q20_cap_vb2_alloc(void *ctx, unsigned long size)
  {

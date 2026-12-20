@@ -685,6 +685,32 @@ class Implementation(unittest.TestCase):
                    if 'setprop sys.usb.configfs 2' in commands]
         self.assertEqual(setters, [triggers[0]])
 
+    def test_logcat_copy_has_the_decryption_tags(self):
+        # The copy of logcat lines into the kernel log is the only record of a boot whose password prompt
+        # ended in "Decryption unsuccessful": adb is not authorised before /data is open. So the tags of
+        # vold, keystore2, the software KeyMint and the Java side of the password check are in its filter.
+        # It must outlive the class_reset of vold.decrypt=trigger_shutdown_framework: no class (init's
+        # "default"), not oneshot, started before /data is mounted.
+        blocks = rc_blocks(self.dev_rc)
+        (line, commands), = [(trigger, commands) for trigger, commands in blocks.items()
+                             if trigger.startswith('service q20-logkmsg ')]
+        words = line.split()
+        self.assertEqual(words[2:8], ['/system/bin/logcat', '-b', 'main,system,crash,events', '-v', 'brief', '-f'])
+        self.assertEqual(words[8], '/dev/kmsg')
+        filters = dict(word.rsplit(':', 1) for word in words[9:])
+        self.assertEqual(len(filters), len(words[9:]))
+        for tag, level in (('vold', 'D'), ('Cryptfs', 'D'), ('keystore2', 'I'), ('SoftKeymaster', 'I'),
+                           ('android.hardware.security.keymint-impl', 'I'),
+                           ('android.hardware.security.keymint-service', 'I'),
+                           ('StorageManagerService', 'W'), ('CryptKeeper', 'D'),
+                           ('Zygote', 'D'), ('AndroidRuntime', 'E'), ('*', 'F')):
+            self.assertEqual(filters.get(tag), level, tag)
+        # everything that is not named stays out: the last filter is the catch-all at "fatal"
+        self.assertEqual(words[-1], '*:F')
+        self.assertFalse([command for command in commands if command.startswith(('class ', 'oneshot'))])
+        self.assertIn('start q20-logkmsg', blocks['on post-fs && property:ro.boot.q20.logkmsg=1'
+                                                  ' && property:ro.vendor.q20.flavour=dev'])
+
     def test_process_group_hierarchy_before_the_services(self):
         # 12L's init, zygote and system_server keep process groups under /sys/fs/cgroup and kill through them;
         # the 3.4 kernel has no cgroup v2, so a cgroup v1 hierarchy without controllers is mounted there. It has
@@ -3854,6 +3880,7 @@ class FillRate(unittest.TestCase):
                 ('packages/apps/Trebuchet', ['quickstep/src/com/android/launcher3/statehandlers/DepthController.java']),
             'packages_apps_Trebuchet-q20-square-display-is-portrait.patch':
                 ('packages/apps/Trebuchet', ['src/com/android/launcher3/util/WindowBounds.java']),
+            'system_vold-q20-fde-password-check-holds.patch': ('system/vold', ['cryptfs.cpp']),
         }
         for name, (project, files) in expected.items():
             with self.subTest(patch=name):
@@ -3867,6 +3894,19 @@ class FillRate(unittest.TestCase):
                 self.assertNotIn('Signed-off-by', patch)
                 self.assertEqual(re.findall(r'^diff --git a/(\S+) b/\S+$', patch, re.M), files)
                 self.assertEqual(re.findall(r'^\+\+\+ b/(\S+)$', patch, re.M), files)
+        # The vold patch: every path it adds says so under the tag the logcat copy of the dev flavour
+        # carries into the kernel log (Cryptfs, test_logcat_copy_has_the_decryption_tags), and it prints
+        # neither the password nor a key.
+        with open(os.path.join(self.PATCHES, 'system_vold-q20-fde-password-check-holds.patch'), encoding='utf-8') as source:
+            added = [line[1:] for line in source.read().split('\n') if line.startswith('+') and not line.startswith('+++')]
+        logged = ' '.join(added)
+        for words in ('exists before the password check', 'Leftover dm-crypt device %s removed',
+                      'Leftover dm-crypt device %s could not be removed', 'after 10 s: removing the device',
+                      'could not be removed after the wait', 'of a failed password check stays behind',
+                      'Signing failed, trying once more', 'Signing succeeded at the second try'):
+            self.assertIn(words, logged, words)
+        self.assertIn('WaitForFile(crypto_blk_name->c_str(), 10s)', logged)
+        self.assertFalse([line for line in added if 'SLOG' in line and re.search(r'passwd|master_key|ikey', line)])
         # The framework patch was made against the merged tree.
         merge = [index for index, line in enumerate(lines) if line[1] == 'frameworks/base' and line[2] == 'merge']
         self.assertEqual(len(merge), 1)

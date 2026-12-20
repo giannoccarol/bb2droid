@@ -87,6 +87,7 @@ on this phone, which has no recovery system, is not known. Count your attempts.
 | `q20-boot.sh data-fstab` | Before `/data` is mounted, chooses the fstab for that mount: `fstab.classic` when partition 4 holds a crypto footer, has the 16 KiB of room, or is blank; `fstab.classic.plain` otherwise |
 | `q20-boot.sh data-check` | Never mounts the RAM fallback over a partition that holds a crypto footer; knows a `/data` on a `dm-*` device |
 | `init.classic.rc` | Runs the three helpers, and sets `vold.post_fs_data_done`, which vold waits for after it has mounted a decrypted `/data` |
+| `android/patches/system_vold-q20-fde-password-check-holds.patch` | vold's password check holds where it could fail for a moment; see "Decryption unsuccessful with the right password" below. One boot on a phone, by the ordinary path; the added paths have not run on a phone |
 
 Why two fstab files: with the flag, Android treats a `/data` that does not mount as an encrypted
 one and hands it to vold. On a card that was never encrypted that would replace the RAM fallback
@@ -205,6 +206,60 @@ show a file system (not looked at).
 - To get the data back, write the copy of step 1 to the card with the card in a reader.
 - On a `dev` image the USB root shell starts before `/data` is mounted, so the kernel log and
   `logcat -b all` of a failed decryption can be read there.
+- Without the USB root shell (the hardened configuration), a `dev` image can still leave a
+  record: see "A log of a failed decryption" below.
+
+### Decryption unsuccessful with the right password
+
+**The patch below was built and booted on one phone once (2026-12-20): the right password opened
+the data by the ordinary path, with none of the added steps taken. Whether it ends the fault is
+not known: the fault is occasional and none of the added paths has run on a phone.**
+
+The screen was seen three times on one phone, each time with intact data. In AOSP 12L it comes
+up when vold's password check (`cryptfs_check_passwd` in `system/vold/cryptfs.cpp`) returns -1.
+A wrong password returns the count of wrong attempts instead, so -1 is every other failure, and
+with the right password the check mounts nothing, which is why the kernel log of such a start
+has no mount attempt. No log of vold exists for those starts, so which step failed is not known.
+`android/patches/system_vold-q20-fde-password-check-holds.patch` changes the four steps that
+can fail for a moment, and each writes a line under the tag `Cryptfs` when it acts:
+
+| Step | Before | With the patch | Log line |
+|---|---|---|---|
+| A dm-crypt device `userdata` left by an earlier check of the same boot | Creating the device fails at every try, the check returns -1 | The leftover is removed before the new device is created | `dm-crypt device userdata exists before the password check: removing it`, then `Leftover dm-crypt device userdata removed` or `... could not be removed` |
+| The wait for `/dev/block/dm-0` after the device was created | 1 second; on a timeout -1, and the device stays, which makes the row above true for the rest of the boot | 10 seconds; on a timeout the device is removed, then -1 | `No node /dev/block/dm-0 for dm-crypt device userdata after 10 s: removing the device` |
+| Removing the device after a wrong password | A failure (five tries, 100 ms apart) is ignored | Unchanged, and reported; the next check removes it (first row) | `dm-crypt device userdata of a failed password check stays behind; the next check tries to remove it first` |
+| The KeyMint signature inside the key derivation | One failure returns -1 | A second try after one second | `Signing failed, trying once more in 1 s`, then `Signing succeeded at the second try` or `Signing failed` |
+
+A failure the patch does not cover still ends in the same screen: reading the crypto footer
+from the card, the scrypt computation, or a signature that fails twice. With
+`androidboot.q20.logkmsg=1` (next section) the lines above and vold's own reach the kernel log.
+
+### A log of a failed decryption
+
+Before the password is accepted `adb` is not authorised, so on a configuration without the USB
+root shell nothing can be read from a start that ends in "Decryption unsuccessful". A `dev`
+image has a second way: add the word `androidboot.q20.logkmsg=1` to the command line of the
+boot configuration (a copy of `hardened.json` with that one word added stays under the 1024
+bytes of the command line). The service `q20-logkmsg` (`init.classic.dev.rc`) then copies
+selected logcat lines into the kernel log, which is kept in the RAM console across the restart
+and can be read from BB10 or at the next start (`/proc/last_kmsg`). Its filter has the tags
+that decide whether `/data` opens: `vold` and `Cryptfs` (vold, with libfs_mgr and libdm inside
+it), `keystore2`, the software KeyMint, and the errors of `StorageManagerService` and
+`CryptKeeper`. It is started in `post-fs`, before `/data` is mounted, begins with the lines
+logd has kept since boot, and is not stopped when vold restarts the framework.
+
+What the lines of such a start tell (AOSP 12L, `system/vold/cryptfs.cpp`): the screen comes up
+when vold's password check returns -1. `Cryptfs: Signing failed` or `kdf failed` with a
+`keystore2` line before it is the KeyMint step; `Cannot load dm-crypt mapping table` or
+`vold: wait for '/dev/block/dm-0' timed out` is the creation of the dm-crypt device;
+`Could not get footer` is the read of the crypto footer. `Password matches` followed by
+nothing means the check passed and the failure is later.
+
+What this weakens: the lines of these tags (device paths, error codes, key sizes, the names of
+keystore operations) end up in the kernel log and the RAM console, which BB10 can read after a
+reset. None of them prints the password, a key or the dm-crypt table (checked by reading the
+sources named above, not on a phone). Take the word out again when the log has been read.
+**Not run on a phone**: the filter was written from the sources.
 - There is no way from encrypted back to plain that keeps the data.
 
 ## Open questions
@@ -247,7 +302,8 @@ Untested unless an item says what was seen.
     the password was accepted, the kernel log has no mount attempt of the data area, and the
     next start decrypted it. The cause is not known. A log of vold from such a start is what is
     missing; `adb` gives none before the decryption on a configuration without the USB root
-    shell.
+    shell. "A log of a failed decryption" above says how a `dev` image can leave one in the
+    kernel log.
 
 What is left to try, in this order: an unchanged card of an older installation with the new
 image (nothing may change), encryption with the default password on a spare card, the failure

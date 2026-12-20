@@ -47,10 +47,10 @@ numbers).
  1 file changed, 50 insertions(+), 28 deletions(-)
 
 diff --git a/arch/arm/mach-msm/board-q20-camera-capture.c b/arch/arm/mach-msm/board-q20-camera-capture.c
-index 41e0085..9a8aced 100644
+index b979418..3ab9c25 100644
 --- a/arch/arm/mach-msm/board-q20-camera-capture.c
 +++ b/arch/arm/mach-msm/board-q20-camera-capture.c
-@@ -1561,7 +1561,8 @@ static struct q20_cap_mem *q20_cap_vb_mem(struct vb2_buffer *vb)
+@@ -1566,7 +1566,8 @@ static struct q20_cap_mem *q20_cap_vb_mem(struct vb2_buffer *vb)
  #define MM_PLL2_M		0x324
  #define MM_PLL2_N		0x328
  #define MM_PLL2_CONFIG		0x32C
@@ -60,7 +60,7 @@ index 41e0085..9a8aced 100644
  #define Q20_CAP_PLL8_STATUS	(MSM_CLK_CTL_BASE + 0x3158)	/* b16 active */
  
  #define CC_BRANCH	BIT(0)
-@@ -1766,7 +1767,8 @@ static bool q20_cap_rdi_reg_forced;
+@@ -1771,7 +1772,8 @@ static bool q20_cap_rdi_reg_forced;
   * /proc/q20_cam_cap lists them.  The defaults follow BB10's own RDI0 set-up
   * (BB10's register values);
   * each one turned off gives the first set-up's value.  All write only VFE or ISPIF
@@ -70,7 +70,7 @@ index 41e0085..9a8aced 100644
   */
  enum {
  	Q20_VAR_DUMP,		/* register dump 300 ms after the start (reads only) */
-@@ -1790,11 +1792,13 @@ enum {
+@@ -1795,11 +1797,13 @@ enum {
  	Q20_VAR_SKIP0,		/* pix: CAMIF skip patterns 0 instead of BB10's 0xFFFFFFFF */
  	Q20_VAR_UBBIG,		/* WM0 UB 0x3BF (all of BB10's image UB space) instead of 0x217 */
  	Q20_VAR_VFEFAST,	/* front: VFE at the plan's rear rate (153.6 / 228.57 MHz) instead of BB10's 76.8 */
@@ -84,7 +84,7 @@ index 41e0085..9a8aced 100644
  };
  static unsigned long q20_cap_var = BIT(Q20_VAR_DUMP) | BIT(Q20_VAR_IRQEDGE) | BIT(Q20_VAR_BB10RDI) |
  	BIT(Q20_VAR_AXICFG) | BIT(Q20_VAR_REGALL) | BIT(Q20_VAR_BB10BUS) | BIT(Q20_VAR_BB10WM) |
-@@ -2012,16 +2016,25 @@ static void q20_cap_rcg_rate(u32 cc, u32 md, u32 ns, u32 md_val, u32 ns_val, boo
+@@ -2017,16 +2021,25 @@ static void q20_cap_rcg_rate(u32 cc, u32 md, u32 ns, u32 md_val, u32 ns_val, boo
   * PLL2 (MM_PLL1) for the pll2 plan, while a camera is held: started only
   * when it is found off (MODE 0: nothing uses it; it has no vote register)
   * and its L, M, N and CONFIG still hold the values found at boot, which are
@@ -114,7 +114,7 @@ index 41e0085..9a8aced 100644
  
  	q20_cap_found.pll2_started = false;
  	if (mode & 0xF) {
-@@ -2035,34 +2048,41 @@ static int q20_cap_pll2_on(char *why, size_t len)
+@@ -2040,34 +2053,41 @@ static int q20_cap_pll2_on(char *why, size_t len)
  		return -EINVAL;
  	}
  	/*
@@ -172,7 +172,7 @@ index 41e0085..9a8aced 100644
  		return -ETIMEDOUT;
  	}
  	if (stale >= 2000)
-@@ -2077,8 +2097,9 @@ static int q20_cap_pll2_on(char *why, size_t len)
+@@ -2082,8 +2102,9 @@ static int q20_cap_pll2_on(char *why, size_t len)
  		return -EIO;
  	}
  	q20_cap_found.pll2_started = true;
@@ -184,7 +184,7 @@ index 41e0085..9a8aced 100644
  	return 0;
  }
  
-@@ -2093,8 +2114,8 @@ static void q20_cap_pll2_off(void)
+@@ -2098,8 +2119,8 @@ static void q20_cap_pll2_off(void)
  	/* the lock bit lingers after the stop; the next start waits for it too */
  	for (i = 0; i < 2000 && (mm_r(MM_PLL2_STATUS) & Q20_PLL2_LOCK); i++)
  		udelay(1);
@@ -195,7 +195,7 @@ index 41e0085..9a8aced 100644
  }
  
  /* footswitch-8x60.c's enable, with the VFE core, AHB and AXI clocks running */
-@@ -5077,9 +5098,10 @@ static int __init q20_cap_init(void)
+@@ -5082,9 +5103,10 @@ static int __init q20_cap_init(void)
  	q20_cap_pll2_boot[2] = mm_r(MM_PLL2_M);
  	q20_cap_pll2_boot[3] = mm_r(MM_PLL2_N);
  	q20_cap_pll2_boot[4] = mm_r(MM_PLL2_CONFIG);
