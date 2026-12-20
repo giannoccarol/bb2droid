@@ -11,8 +11,15 @@ are in UTC.
 
 ## [Unreleased]
 
+## [0.3.4-testkeys] - 2026-12-20
+
 Upstream's main to 35ea5f4 (meowingwhitey/bb2droid, 18-20 December 2026) and its branch `fix/ims-probe-timer-and-tests`
-(0f64a24), with Mora 10 Launcher 0.7.11. Host tests only: not yet built into a release or run on this fork's phone.
+(0f64a24), with Mora 10 Launcher 0.7.11. It ran on one phone on 2026-12-20, installed over 0.3.3 with the user data
+kept: the rehearsal with the new loader passed, Android came up with the GPU, Wi-Fi and the launcher 0.7.11 as the home,
+`q20-trackpad-keys` came up with its key layout, Q20 keys showed the trackpad rows, the hardware test app held
+`CONTROL_DEVICE_LIGHTS` as a privileged app, and a red notification set the LED's bank with the new values and blinked it
+with no driver error. Not tried there: steps by a finger on the trackpad, how the LED looks, the rear camera's colours,
+mobile data (no SIM).
 
 ### Added
 
@@ -68,6 +75,8 @@ Upstream's main to 35ea5f4 (meowingwhitey/bb2droid, 18-20 December 2026) and its
 ### Fixed
 
 - Fork, from upstream: the IMS probe compares its transaction timer signed and builds without `memmem` (0f64a24).
+- Fork: on the internal storage the installer's note says the firmware files went into `firmware.img`, not into the
+  card's firmware area.
 
 ## [0.3.3-testkeys] - 2026-12-20
 
@@ -874,7 +883,8 @@ included. It ran on one phone ([README.md](README.md), Status).
   configuration fragment recorded a wrong tree state.
 - `bb10/loader/make-boot-bundle.sh` printed the command line cut short.
 
-[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.3.3-testkeys...main
+[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.3.4-testkeys...main
+[0.3.4-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.4-testkeys
 [0.3.3-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.3-testkeys
 [0.3.2-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.2-testkeys
 [0.3.1-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.1-testkeys
