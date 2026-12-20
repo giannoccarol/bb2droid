@@ -11,6 +11,19 @@ are in UTC.
 
 ## [Unreleased]
 
+## [0.3.5-testkeys] - 2026-12-20
+
+Mora 10 Launcher 0.7.12 as the home. The kernel, the ramdisks and the BB10-side tools are those of 0.3.4; the Android
+images were built again from the same LineageOS tree and patches with the new launcher. Published without being started
+on a phone as a whole; 0.3.4, with 0.7.11, ran on one phone the same day.
+
+### Changed
+
+- Fork: Mora 10 Launcher is pinned at 87599f7 (0.7.12, code 71200), up from 0.7.11: BB10's peek on a swipe up that is
+  held (the strip of unread counts comes in, and bending right draws the Hub in), widgets moved, sized and taken off the
+  page as on Android's own home, the keyboards of the Titan phones moving the focus as a trackpad does, and ready
+  answers in the Hub drawn as bubbles to send. Its manifest and its allow-list are those of 0.7.11.
+
 ## [0.3.4-testkeys] - 2026-12-20
 
 Upstream's main to 35ea5f4 (meowingwhitey/bb2droid, 18-20 December 2026) and its branch `fix/ims-probe-timer-and-tests`
@@ -883,7 +896,8 @@ included. It ran on one phone ([README.md](README.md), Status).
   configuration fragment recorded a wrong tree state.
 - `bb10/loader/make-boot-bundle.sh` printed the command line cut short.
 
-[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.3.4-testkeys...main
+[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.3.5-testkeys...main
+[0.3.5-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.5-testkeys
 [0.3.4-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.4-testkeys
 [0.3.3-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.3-testkeys
 [0.3.2-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.2-testkeys
