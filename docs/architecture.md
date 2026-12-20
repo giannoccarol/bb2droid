@@ -105,7 +105,7 @@ Any failure or cancellation undoes the watchdog and state changes and leaves BB1
 
 One way back from the loader is repeated instead: `HANDOFF-ABORTED-CPU1-NOT-PARKED`. The loader
 had masked CPU0, its thread on CPU1 did not park within the time CPU0 waits for it, and the
-loader backed out before it switched anything (seen on a phone once, 2026-12-19; the phone stayed
+loader backed out before it switched anything (seen on a phone twice, 2026-12-19 and 2026-12-20; the phone stayed
 on BB10 unchanged). The chooser then repeats steps 6 and 7 in the same watchdog period, up to two
 more times, as long as the time left in the period still meets what a launch needs; the loader
 makes its own last checks again each time. *The repeat has run in host tests only, not on a
@@ -243,7 +243,7 @@ MBR partition table with a fixed disk signature that the boot chooser checks.
 
 | Partition | Size | Contents |
 |---|---|---|
-| 1 | 256 MiB, FAT32 | The partition BB10 sees. It must exist: BB10 reading the card is what keeps the card powered at the moment of the handoff. Also carries the chooser's marker files; Android mounts it only while it writes the success marker |
+| 1 | 256 MiB, FAT32 | The partition BB10 sees. It must exist: BB10 reading the card is what keeps the card powered at the moment of the handoff. Also carries the chooser's marker files; Android mounts it only while it writes the success marker. After a handoff BB10 can report it as full although it is empty ([status.md](status.md), known defects) |
 | 2 | 3 GiB, ext4 | `system` |
 | 3 | 256 MiB, ext4 | `vendor` |
 | 4 | the rest, ext4 | `/data`, formatted by Android on first boot, 16 KiB short of the partition's end. Not encrypted unless the user starts it ([data-encryption.md](data-encryption.md), seen on one phone) |

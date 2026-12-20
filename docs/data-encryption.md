@@ -9,7 +9,9 @@
 > password at each start. ["What was seen on a phone"](#what-was-seen-on-a-phone) has the
 > details and what is still open. **Not seen on a phone**: encryption without a screen-lock
 > password (Android's default password), a `/data` with much data on it, the shrink of an older
-> installation (step 2 below), a failure during the encryption pass, and every recovery path.
+> installation (step 2 below), a failure during the encryption pass, and every recovery path
+> but one: three times the prompt said "Decryption unsuccessful" after the right password, and
+> each time a restart and the same password opened the data.
 > Have a copy of anything you cannot lose before you start. Tracked in
 > [#38](https://github.com/meowingwhitey/bb2droid/issues/38).
 
@@ -57,15 +59,18 @@ screen-lock password (letters and digits) was set before the start.
    (`vendor.q20.marker_key=kept`, `vendor.q20.boot_ok=written`, and the boot chooser's
    `android-ok (card marker, token verified)`).
 
-Seen once (2026-12-19) and not explained: at one start the prompt took the password and then
+Seen three times (once on 2026-12-19, twice on 2026-12-20, each time on the hardened
+configuration) and not explained: at a start the prompt took the password and then
 showed **"Decryption unsuccessful"**, the screen that says the password is right but the data is
-damaged and offers a button to reset the phone. Nothing was wrong with the data: the phone was
-restarted, Android was started again, and the same password opened `/data`. The kernel log of
-that start shows no attempt to mount the data area at all, so the step after the password check
-failed before it reached the partition. Why is not known, and no log of vold exists for that
-start: before the decryption `adb` is not authorised, because the keys it accepts are on
+damaged and offers a button to reset the phone. Nothing was wrong with the data: each time the
+phone was restarted, Android was started again, and the same password opened `/data`. The kernel
+log of the first such start shows no attempt to mount the data area at all, so the step after the password check
+failed before it reached the partition. Why is not known, and no log of vold exists for those
+starts: before the decryption `adb` is not authorised, because the keys it accepts are on
 `/data`. **On that screen do not press the reset button.** Restart the phone, which brings up BB10,
-start Android again and type the password again.
+start Android again and type the password again. A patch to vold has been in the image since
+("Decryption unsuccessful with the right password" below); whether it ends the fault is not
+known.
 
 Observed once and not explained: after one boot the lock screen did not accept the password
 typed on the physical keyboard, while the same password typed on the on-screen keyboard was
@@ -87,7 +92,7 @@ on this phone, which has no recovery system, is not known. Count your attempts.
 | `q20-boot.sh data-fstab` | Before `/data` is mounted, chooses the fstab for that mount: `fstab.classic` when partition 4 holds a crypto footer, has the 16 KiB of room, or is blank; `fstab.classic.plain` otherwise |
 | `q20-boot.sh data-check` | Never mounts the RAM fallback over a partition that holds a crypto footer; knows a `/data` on a `dm-*` device |
 | `init.classic.rc` | Runs the three helpers, and sets `vold.post_fs_data_done`, which vold waits for after it has mounted a decrypted `/data` |
-| `android/patches/system_vold-q20-fde-password-check-holds.patch` | vold's password check holds where it could fail for a moment; see "Decryption unsuccessful with the right password" below. One boot on a phone, by the ordinary path; the added paths have not run on a phone |
+| `android/patches/system_vold-q20-fde-password-check-holds.patch` | vold's password check holds where it could fail for a moment; see "Decryption unsuccessful with the right password" below. Four boots on one phone, by the ordinary path; the added paths have not run on a phone |
 
 Why two fstab files: with the flag, Android treats a `/data` that does not mount as an encrypted
 one and hands it to vold. On a card that was never encrypted that would replace the RAM fallback
@@ -198,8 +203,8 @@ show a file system (not looked at).
 ### 5. Recovery
 
 - The prompt accepts the password and then says "Decryption unsuccessful": do not press its
-  reset button. Restart the phone and try again; once on a phone the data was intact and the
-  next start opened it (see "What was seen on a phone").
+  reset button. Restart the phone and try again; three times on one phone the data was intact
+  and the next start opened it (see "What was seen on a phone").
 - The phone does not start, or stays at the prompt: reset it; BB10 starts. From BB10 the
   installer can erase the Android user data (`--wipe-android-data`); the next start formats
   partition 4 again, with the room for a footer, unencrypted.
@@ -211,11 +216,13 @@ show a file system (not looked at).
 
 ### Decryption unsuccessful with the right password
 
-**The patch below was built and booted on one phone once (2026-12-20): the right password opened
-the data by the ordinary path, with none of the added steps taken. Whether it ends the fault is
-not known: the fault is occasional and none of the added paths has run on a phone.**
+**The patch below was built for one phone (2026-12-20) and has booted there four times: each
+time the right password opened the data by the ordinary path, with none of the added steps
+taken. Whether it ends the fault is not known: the fault is occasional and none of the added
+paths has run on a phone.**
 
-The screen was seen three times on one phone, each time with intact data. In AOSP 12L it comes
+The screen was seen three times on one phone (2026-12-19 once, 2026-12-20 twice), each time on
+the hardened configuration and with intact data; a restart and the same password opened it. In AOSP 12L it comes
 up when vold's password check (`cryptfs_check_passwd` in `system/vold/cryptfs.cpp`) returns -1.
 A wrong password returns the count of wrong attempts instead, so -1 is every other failure, and
 with the right password the check mounts nothing, which is why the kernel log of such a start
@@ -259,7 +266,10 @@ What this weakens: the lines of these tags (device paths, error codes, key sizes
 keystore operations) end up in the kernel log and the RAM console, which BB10 can read after a
 reset. None of them prints the password, a key or the dm-crypt table (checked by reading the
 sources named above, not on a phone). Take the word out again when the log has been read.
-**Not run on a phone**: the filter was written from the sources.
+**Seen on one phone (2026-12-20)**: with the word on the command line and a `dev` image, lines
+of the tag `Cryptfs` reached the kernel log under an enforcing policy. A start that ended in
+"Decryption unsuccessful" has not been recorded this way, and the other tags of the filter were
+not looked for.
 - There is no way from encrypted back to plain that keeps the data.
 
 ## Open questions
@@ -298,9 +308,10 @@ Untested unless an item says what was seen.
 
 9. **Wrong passwords at the prompt.** The cool-down after 10 and the factory reset after 30
    wrong passwords (see "What was seen on a phone") have not been tried.
-10. **"Decryption unsuccessful" with intact data.** Seen once (see "What was seen on a phone"):
-    the password was accepted, the kernel log has no mount attempt of the data area, and the
-    next start decrypted it. The cause is not known. A log of vold from such a start is what is
+10. **"Decryption unsuccessful" with intact data.** Seen three times (see "What was seen on a
+    phone"): the password was accepted and the next start decrypted the data; the kernel log
+    of the first such start has no mount attempt of the data area. The cause is not known, and
+    neither is whether the vold patch ends it. A log of vold from such a start is what is
     missing; `adb` gives none before the decryption on a configuration without the USB root
     shell. "A log of a failed decryption" above says how a `dev` image can leave one in the
     kernel log.

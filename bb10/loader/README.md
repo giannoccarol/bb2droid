@@ -36,8 +36,8 @@ QNX.
 masked code runs, including the park of CPU1 and MMU off on CPU0, but it turns everything back on
 and returns to QNX.
 
-A real run can still come back before the point of no return. The one seen on a phone (once,
-2026-12-19) is `LOADER RESULT rc=3 HANDOFF-ABORTED-CPU1-NOT-PARKED`: CPU0 had masked interrupts and
+A real run can still come back before the point of no return. The one seen on a phone (twice,
+2026-12-19 and 2026-12-20, both with the version before this one) is `LOADER RESULT rc=3 HANDOFF-ABORTED-CPU1-NOT-PARKED`: CPU0 had masked interrupts and
 written GO, the loader's second thread, which waits on CPU1 with interrupts enabled, did not park
 within the 50 ms CPU0 polls for it, and CPU0 backed out. Nothing was switched, the H of the
 Q20Z block was cleared again, both threads returned and BB10 went on. The likely cause is that the
@@ -63,8 +63,8 @@ gets its own scheduling back when its section returns. The range lies above the 
 threads start with (10) and below 21, the default of the event threads of QNX's drivers, which
 therefore still preempt a thread that spins at that level. Without the option nothing is changed.
 *On one phone (2026-12-20) this version passed the steps `info`, `dry`, `mmucycle1` and
-`dry-mmucycle` of `loader-stage.sh` and then one rehearsal and one handoff through the boot chooser,
-with the scheduling line printed (`policy=RR priority=10`). A return with
+`dry-mmucycle` of `loader-stage.sh` and then rehearsals and three handoffs through the boot chooser
+(two releases), with the scheduling line printed (`policy=RR priority=10`). A return with
 `HANDOFF-ABORTED-CPU1-NOT-PARKED` and `--prio` have run in host tests only: the lines printed after
 such a return and the boot chooser's repeat of the launch are not seen on a phone.*
 

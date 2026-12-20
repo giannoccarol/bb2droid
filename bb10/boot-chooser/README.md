@@ -9,7 +9,9 @@ The BB10-side service that hands the phone over from BB10 to Android. By default
 countdown, and nothing starts Android at boot. Android is started from the [boot chooser app](../boot-chooser-app/)
 (Start Android) or with `boot-chooser.sh go` from a root shell. A chooser at every BB10 boot (a BB10 system dialog
 with a default and a countdown) is an option, `boot_dialog=1`; see "The chooser dialog at boot" below. That BB10 boots
-quietly by default has been seen on a phone (2026-12-17) and is covered by the host test.
+quietly by default has been seen on a phone (2026-12-17) and is covered by the host test. With the setting
+`go_confirm=system` (default `app`) a start from the app is confirmed once more on a BB10 system dialog; one start of
+Android that way has worked on a phone (2026-12-20).
 
 When Android is started, the service runs the handoff procedure on the phone itself: it verifies the tools and the boot bundle, runs the loader's self-tests,
 reserves the preserved memory, waits for the TrustZone watchdog to be petted, exports the watchdog state, does a dry
@@ -59,7 +61,8 @@ and BB10 stays on.
    after repeated attempts without a success marker, automatic start stops and the chooser only asks.
 6. A launch that comes back with `HANDOFF-ABORTED-CPU1-NOT-PARKED` is repeated, up to `launch_retries` times (default 2,
    `0` turns it off). With that result the loader backed out before it switched anything: its thread on CPU1 did not park
-   in the time CPU0 waits for it (seen on a phone once, 2026-12-19). The repeat uses the same watchdog period, the same
+   in the time CPU0 waits for it (seen on a phone twice, 2026-12-19 and 2026-12-20, both with the loader and the chooser
+   from before the repeat existed). The repeat uses the same watchdog period, the same
    export and the dry run that passed with it, and runs everything after the dry run again: the card marker (the same
    nonce, because it is the same attempt), waking the screen, `watchdog -d 4`, reading the card, the sha256 comparison
    of the bundle and `handoff-loader`, and in the loader its last look at the TrustZone counter and the time left. It
@@ -67,7 +70,14 @@ and BB10 stays on.
    `launch_min_left` plus the few seconds those steps take; the flow then stops as it does for any other loader
    failure. The failure count is raised once when the Android path begins and is not raised again. After each such
    launch one thread list of the phone (`pidin`) is saved to `state/pidin-not-parked.txt` (overwritten, root-only): it
-   shows what else wanted the processor cores. *Host tests only; the repeat has not run on a phone.*
+   shows what else wanted the processor cores. *On one phone (2026-12-20) this chooser, with `launch_retries` at its
+   default, ran rehearsals and three handoffs, with two releases; none of them backed out, so the repeat itself has
+   run in host tests only.* After the second back-out seen on a phone, with the earlier chooser, BB10 showed the notice
+   "A handoff self-test failed" and the `go` process, started over SSH, stayed: a new request was answered "already
+   running" until BB10 was restarted. A stopped run shows its notice and keeps `state/run.pid` for up to 300 s or until
+   OK is pressed, and that code is the same in this chooser; why the process stayed longer was not found, so it is not
+   known whether this chooser can still be left in that state. A restart of BB10
+   ended it.
    `loader_prio` (default `0`: off) passes `--prio` to the loader for the dry run and the launch
    ([`bb10/loader/README.md`](../loader/README.md)). *Not run on a phone.*
 
@@ -151,8 +161,9 @@ development installation made with this folder's `install.sh` has no firmware ar
 has to be put into Android's file by hand. Without the key in Android the failure count is not reset and automatic
 start stops after `max_fails` starts. The copy on the card can be read by whoever reads the card in another device
 ([docs/security.md](../../docs/security.md)). Android does not write `B2DNEXT.TXT`. **The copy of the key into the
-area and into Android has run in the host tests only, not on a phone**; the marker itself was written on a phone
-once, with the key put there by hand (2026-12-18).
+area and into Android has been seen on one phone** (after an update of an existing installation the first start
+reported `vendor.q20.marker_key=placed` and `vendor.q20.boot_ok=written`, under enforcing); before that the marker
+was written on a phone once with the key put there by hand (2026-12-18).
 
 ## Verifying unattended start on a phone
 

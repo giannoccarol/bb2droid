@@ -37,7 +37,10 @@ ramdisk, it has `/dev/mem`, and it logs the first key and touch events
 ([docs/security.md](docs/security.md)). The release kernel, `q20_android_defconfig`, has the same
 drivers without those test aids and is what `bb10/loader/make-boot-bundle.sh` takes by default.
 It builds and passes its static checks, but has not been booted on a phone yet. Both have the GPU
-microcode built in.
+microcode built in. One phone now runs the hardened configuration
+([docs/security.md](docs/security.md)) in the form meant for daily use: the test configuration
+built with the fragment `kernel/msm8960/hardened.config`, without those three aids, with SELinux
+enforcing and the user data encrypted.
 
 | Feature | State | Notes |
 |---|---|---|
@@ -45,7 +48,7 @@ microcode built in.
 | AP, PMIC and TrustZone watchdogs serviced by Linux | working | |
 | Android boots to the launcher from the microSD card | working | About one minute; about three minutes on the first boot |
 | Starting Android from the phone (boot chooser app) | working | BB10 boots as usual; Android starts when you ask for it in the app |
-| Chooser dialog and automatic start at power-on | partly | Off by default. Android writes the success marker only with the marker key; the installer now leaves the key on the card for Android to take at boot, which has run in the host tests only, so expect that automatic start stops after two attempts ([#3](https://github.com/meowingwhitey/bb2droid/issues/3), [#4](https://github.com/meowingwhitey/bb2droid/issues/4)) |
+| Chooser dialog and automatic start at power-on | partly | Off by default. Android writes the success marker only with the marker key; the installer leaves the key on the card and Android takes it at boot, seen on one phone. Automatic start itself has not been verified end to end (see [docs/status.md](docs/status.md)) ([#3](https://github.com/meowingwhitey/bb2droid/issues/3), [#4](https://github.com/meowingwhitey/bb2droid/issues/4)) |
 | Return to BB10 | working | By restarting Android. Power-off from Android is untested ([#9](https://github.com/meowingwhitey/bb2droid/issues/9)) |
 | Display, backlight, boot picture | working | The screen must be on at the handoff; with the screen off the panel stays dark ([#7](https://github.com/meowingwhitey/bb2droid/issues/7)) |
 | GPU (Adreno 225) | working | Needs the proprietary driver, which you fetch yourself. Software rendering without it |
@@ -58,20 +61,20 @@ microcode built in.
 | Battery level, voltage, temperature | working | Read-out only |
 | Charging control | not working | The charger runs on the limits BB10 left in the PMIC. Linux applies no temperature limits ([#24](https://github.com/meowingwhitey/bb2droid/issues/24)) |
 | Thermal read-out | partly | Sensor values are uncalibrated ([#25](https://github.com/meowingwhitey/bb2droid/issues/25)) |
-| microSD (system, vendor, user data) | working | |
+| microSD (system, vendor, user data) | working | After a handoff BB10 can report the memory card as full although nothing is on it; no fix yet ([docs/status.md](docs/status.md), known defects) |
 | Internal storage (eMMC) | not used | By design, not a defect. Linux never registers it |
-| USB | partly | Observed on one phone: the development serial shell, and adb with authorisation as the user shell (hardened boot configuration). MTP is untested ([#37](https://github.com/meowingwhitey/bb2droid/issues/37), [#29](https://github.com/meowingwhitey/bb2droid/issues/29)) |
+| USB | partly | Observed on one phone: the development serial shell, and adb with authorisation as the user shell (hardened boot configuration). Twice on 2026-12-20 the link came back only after the cable was plugged in again; the cause has not been looked into. MTP is untested ([#37](https://github.com/meowingwhitey/bb2droid/issues/37), [#29](https://github.com/meowingwhitey/bb2droid/issues/29)) |
 | Lock screen | partly | PIN and password work. Swipe lock is not available in `dev` images; `standard` images keep the stock lock screen, not verified on a phone ([#45](https://github.com/meowingwhitey/bb2droid/issues/45)) |
 | Suspend | not working | The kernel is held awake. The power key turns the screen off only ([#23](https://github.com/meowingwhitey/bb2droid/issues/23)) |
 | Speaker, microphone, headset | not working | `dev` images carry an audio HAL for the speaker and the handset microphone (test kernel only); the speaker has played on a phone, the microphone has not run through the HAL yet; no headset ([#40](https://github.com/meowingwhitey/bb2droid/issues/40), [#41](https://github.com/meowingwhitey/bb2droid/issues/41), [#63](https://github.com/meowingwhitey/bb2droid/issues/63)) |
 | Calls, SMS, mobile data | partly | `dev` images built with telephony, with the test kernel only. On one phone with a SIM: registration on LTE and 3G, mobile data, calls out and in with audio through the earpiece, an SMS received and one sent. No VoLTE, no emergency calls, no airplane mode. On BB10, set your carrier's LTE APN first ([android/README.md](android/README.md)) ([#42](https://github.com/meowingwhitey/bb2droid/issues/42)) |
 | GPS | not working | Depends on the modem ([#42](https://github.com/meowingwhitey/bb2droid/issues/42)) |
-| Camera, flash | partly | `dev` images with the test kernel: preview of both cameras and stills seen on the phone with the Q20 Camera Test app; rear stills only at the preview size; torch from Quick Settings not yet run on a phone ([#43](https://github.com/meowingwhitey/bb2droid/issues/43), [#79](https://github.com/meowingwhitey/bb2droid/issues/79)) |
-| Notification LED | not working | ([#26](https://github.com/meowingwhitey/bb2droid/issues/26)) |
+| Camera, flash | partly | `dev` images with the test kernel: preview of both cameras and stills seen on the phone with the Q20 Camera Test app; rear stills only at the preview size; the rear camera's colours are right in the camera app's preview since a fix of 2026-12-20 (stills not checked); torch from Quick Settings not yet run on a phone ([#43](https://github.com/meowingwhitey/bb2droid/issues/43), [#79](https://github.com/meowingwhitey/bb2droid/issues/79)) |
+| Notification LED | partly | Needs `q20_led=on` on the command line, which `hardened.json` and `default.json` have and `development.json` has not. Seen on one phone with the hardened configuration: blue while the camera is in use and off when it closes, and the colours of the hardware test app; a green blink with the screen off once, on an earlier build of the driver. Not seen: the light for the microphone, the LED going dark at a restart ([#26](https://github.com/meowingwhitey/bb2droid/issues/26)) |
 | NFC, FM radio, video out | untested | No support written |
 | SELinux enforcing | partly | Permissive with the default and the development boot configuration. Enforcing from boot with the hardened one, seen on one phone ([docs/security.md](docs/security.md)) ([#35](https://github.com/meowingwhitey/bb2droid/issues/35)) |
-| Encryption of user data | partly | `/data` is plain ext4 on the card unless you start encryption in Settings; that has worked on one phone, once, on a nearly empty `/data` ([docs/data-encryption.md](docs/data-encryption.md), [#38](https://github.com/meowingwhitey/bb2droid/issues/38)) |
-| Google apps | untested | Optional, from a package you supply. Worked in earlier builds; not rebuilt from this tree |
+| Encryption of user data | partly | `/data` is plain ext4 on the card unless you start encryption in Settings; that has worked on one phone, once, on a nearly empty `/data`, and the phone has started from it since. Three times there the password prompt said "Decryption unsuccessful" after the right password; each time a restart and the same password opened the data, and it is not known whether a later change ended that ([docs/data-encryption.md](docs/data-encryption.md), [#38](https://github.com/meowingwhitey/bb2droid/issues/38)) |
+| Google apps | untested | Optional, from a package you supply. Worked in earlier builds. The release folder that runs on the maintainer's phone has them; see [docs/status.md](docs/status.md) for what has booted |
 
 ## Risks
 
@@ -123,7 +126,10 @@ images to download. On one phone the installer has installed bb2droid, as an upd
 2026-12-19, as a first installation, and the phone has gone through the handoff and booted
 Android ([docs/install.md](docs/install.md) says which steps have run on a device). Uninstalling has run
 once on that phone, with an earlier version of the installer (before the firmware area and the
-hook failsafe were added). The BB10-side programs and the kernel build and pass their host tests.
+hook failsafe were added). On 2026-12-20 that phone was in the form meant for daily use: the
+hardened configuration with SELinux enforcing, the user data encrypted, USB debugging and the
+developer options off, and on the BB10 side `/var/addons` locked
+([tools/hardening](tools/hardening/README.md)). The BB10-side programs and the kernel build and pass their host tests.
 The Android images that ran on that phone were built from this tree with the documented scripts, as
 incremental builds; a fresh sync and clean build has
 not been run. Built and tested on the computer only, never run on a phone: the release kernel

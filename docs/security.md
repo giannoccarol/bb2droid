@@ -20,7 +20,7 @@ To report a vulnerability, see [Reporting a vulnerability](#reporting-a-vulnerab
 | Image signing | `dev`: public AOSP test keys, or the builder's own (a `dev` image signed with keys made by `android/build/make-keys.py` booted on one phone, 2026-12-19). `standard`: the builder's own keys, required by the build (no `standard` image has been built yet) |
 | SELinux | Permissive with `default.json` and `development.json`. Enforcing from boot with `hardened.json`, seen on one phone (2026-12-18, [the hardened configuration](#the-hardened-configuration)). No domain of the vendor policy is permissive by declaration any more (one phone has booted in that form, 2026-12-19); neverallow checks ignored at build time |
 | Verified boot | None. Boot state reported as `orange` |
-| User data | Unencrypted ext4 on a removable card unless the user starts encryption. Android's full-disk encryption is optional and has worked on one phone, once (2026-12-19, [data-encryption.md](data-encryption.md)) |
+| User data | Unencrypted ext4 on a removable card unless the user starts encryption. Android's full-disk encryption is optional and has worked on one phone, once (2026-12-19, [data-encryption.md](data-encryption.md)); that phone has started from the encrypted data since, and three times its password prompt said "Decryption unsuccessful" after the right password, with the data intact |
 | Key storage, lock-screen credential check | Software only, no hardware backing |
 | adb | Unauthenticated with the debug ramdisk of the `dev` flavour, and with `development.json` it is offered beside the USB root shell and runs as root. The plain ramdisk, the default, keeps stock adb authorisation: seen on one phone with the hardened configuration (a computer whose key was already accepted gets the user shell, `adb root` is refused by the system setting; the dialog for a new computer was accepted on that phone on 2026-12-19) |
 | USB root shell | Only a `dev` image opens it, with `development.json`. The test kernel opens one when no ramdisk is passed |
@@ -34,7 +34,8 @@ line of `development.json`. The hardened configuration, a `dev` image with the d
 table closed that can be closed without losing hardware, has booted on one phone as it is in
 the repository (2026-12-18), plain ramdisk included, and again after a first installation
 (2026-12-19), then with a kernel without the built-in ramdisk, no permissive domain and images
-signed with the builder's own keys. What this page says about the `standard`
+signed with the builder's own keys. On 2026-12-20 that phone had it in the form meant for daily
+use, with the user data encrypted and USB debugging off. What this page says about the `standard`
 flavour and the release kernel is read from the source and checked by host tests only.
 
 ## Android side
@@ -395,6 +396,22 @@ Seen then:
   `/data` did not return, and the kernel did not panic. The next start of the same image
   booted. The cause is not known.
 
+On 2026-12-20 that phone had the configuration in the form meant for daily use: SELinux
+enforcing, the user data encrypted ([User data](#user-data)), USB debugging and the developer
+options switched off in Settings, and on the BB10 side `/var/addons` locked with
+`tools/hardening` (`lock-addons`, applied earlier), with BB10's SSH server taking keys only and
+listening on the USB network address only. Seen in that form:
+
+- The notification LED (`q20_led=on` is in `hardened.json`): blue while the camera is in use,
+  dark when it closes, and the hardware test app's red, green, blue and white, set with its
+  privileged permission. The magenta light for the microphone was not seen.
+- The start-up password prompt showed "Decryption unsuccessful" after the right password three
+  times in all (once on 2026-12-19, twice on 2026-12-20); a restart and the same password
+  opened the data each time ([data-encryption.md](data-encryption.md)).
+- With `androidboot.q20.logkmsg=1` added to the command line (a `dev` image), the diagnostic
+  log copy put `Cryptfs` lines into the kernel log under the enforcing policy. That word is one of the
+  doors this configuration closes; it is for finding a fault and comes out again afterwards.
+
 **Not exercised on a phone** with it: the special keys and the trackpad by hand (the key helper
 under the enforcing policy), sound by ear, the success marker for the boot chooser (the
 first boot after an installation makes no attempt), MTP to a
@@ -722,7 +739,8 @@ bb2droid:
 - the system accepts unsigned apps;
 - the root boot chain registers the add-ons' files as trusted for execution at each boot.
 
-`tools/hardening` holds an optional, unsupported script that tightens one of these points.
+`tools/hardening` holds an optional, unsupported script that tightens one of these points; its
+`lock-addons` step has been applied on the phone this project was developed on.
 
 ### What the boot chooser adds
 
@@ -734,7 +752,8 @@ bb2droid:
 - The app is unprivileged and unsigned. It can only write requests to one PPS object that is
   writable by the app's group; the boot chooser checks every request against allow-lists. With
   `go_confirm=app`, the default, a real start is confirmed only on the app's own screen;
-  `go_confirm=system` adds a system dialog that an app cannot imitate.
+  `go_confirm=system` adds a system dialog that an app cannot imitate (one start of Android
+  through that dialog has worked on a phone, 2026-12-20).
 - **What that channel can undo.** The allow-list for the app's `set` request includes
   `boot_dialog=1`, `auto=1` and `default=android`, and `go` is one of its requests. So a
   process that can write the request object (the app's group) can turn the chooser at boot
@@ -785,7 +804,9 @@ bb2droid:
   check, which stops automatic start and does nothing else. What the key is good for stays
   as above: forging the two markers. It unlocks no data and gives no access to either system.
   `uninstall` overwrites the area, and the key with it, with zeros when the card is in the
-  phone. Host tests only: not run on a phone.
+  phone. Seen on one phone: the copy into the area and from there into Android's data
+  (`vendor.q20.marker_key=placed`, under enforcing). The overwrite at `uninstall` has run in
+  host tests only.
 
 ### TrustZone watchdog state
 

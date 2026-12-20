@@ -716,11 +716,13 @@ The state came up once in 17 recorded kernel logs and nothing here makes it at w
 "does not get idle" line appears, its register values say what to try next (a soft reset through
 `RBBM_SOFT_RESET`, the reset of the GPU's bus port).
 
-### Notification LED (both Android configurations; lit on a phone by hand, the driver's present sequence not yet)
+### Notification LED (both Android configurations; seen on a phone with `q20_led=on`)
 
 The red, green and blue LED above the screen hang off the RGB outputs of the PM8922, each fed by
 one bank of the PMIC's light pulse generator (LPG). `CONFIG_Q20_LED`
-(`arch/arm/mach-msm/board-q20-led.c`, patches 0142-0143) is off unless the command line says so:
+(`arch/arm/mach-msm/board-q20-led.c`, patches 0142-0143) is off unless the command line says so.
+`devices/classic/boot/hardened.json` and `default.json` have `q20_led=on`; `development.json` has
+not, because its command line has no room left under the 1024-byte limit.
 
 | `q20_led=` | What happens |
 |---|---|
@@ -759,10 +761,15 @@ brightness above 0 gives the value 0. What the driver writes:
 | Dark | the gate bit cleared; 0x13F = 0; 0x13C bits 3:0 cleared |
 | A turn of the blink | the gate bits of 0x12D alone. The banks keep running with their values while the gates are closed, so no value is written again |
 
+Seen on one phone with this sequence (2026-12-20, the hardened configuration, through Android's
+lights HAL): blue while the camera was in use and dark when the camera closed; red, green, blue and
+white from the LED screen of the hardware test app; and the same on a boot where BB10 handed over
+with its LED off, the case the earlier order left dark. A green blink for a notification with the
+screen off was seen once, on an earlier build of this driver.
+
 Not confirmed on a phone:
 
-- The driver's sequence as it is now. In the experiment the gate was open already when 0x13F was
-  written again; the driver opens the gate after the value.
+- That the LED goes dark at a restart (step 5 below).
 - That a running bank keeps its value while its gate is closed and opened again. The blink relies
   on it.
 - The period of the PWM, and so which fraction of full brightness the values at full are.
@@ -839,10 +846,12 @@ Android's side: `init.classic.rc` gives user `system` the three `brightness` fil
 `/sys/class/leds/red/device/{lock,grpfreq,grppwm,blink}`, and the lights HAL of the device tree
 (`devices/classic/android/device/lights`, or `lights.msm8960` with `Q20_LIGHTS_HAL := caf`) writes
 them in the order `lock` 1, the colours, `grpfreq` and `grppwm` for a blinking light, `blink`,
-`lock` 0. Once steps 1 to 5 have been seen, the same can be watched from Android with the LED
+`lock` 0. The same can be watched from Android with the LED
 screen of the hardware test app (steady colours set at once; a notification light that blinks
 with the screen off) and with the camera or the sound recorder open (blue, magenta); `logcat -s lights.q20` shows a node the HAL could not
-write. Not run on a phone.
+write. Seen on one phone (2026-12-20): the test app's red, green, blue and white, and blue with the
+camera open. Not seen: magenta with the microphone in use. Steps 1 to 5 above have not been gone
+through one by one on a phone with the driver as it is now.
 
 A defconfig of the base tree (for example `blue_mint_defconfig`) builds the
 unpatched base commit, which is useful for checking the toolchain.

@@ -21,7 +21,12 @@
 > newer release over that installation: only the 61 MiB that had changed were written, and the
 > Android user data were kept. While the card was written, the USB link dropped when BB10's
 > screen locked; the same command with `--break-lock` went on.
-> **Not yet run on a device:** starting Android from the app's button, `--with-autostart` on a
+> On 2026-12-20 that phone ran the present loader and boot chooser: rehearsals and three starts
+> of Android through the boot chooser, with two releases; and one start from the app with the
+> system confirmation dialog (`go_confirm=system`). Twice, with the earlier loader (2026-12-19
+> and 2026-12-20), a start backed out before it switched anything and BB10 went on
+> ([When something fails](#when-something-fails)).
+> **Not yet run on a device:** `--with-autostart` on a
 > phone without a hook, `--wipe-android-data`, `--wipe-data`, the `standard` flavour, stopping
 > before the app on a locked phone, the window and `go` as corrected after that run, and the
 > path on which the installer starts BB10's installer daemon itself.
@@ -717,7 +722,8 @@ starting Android by itself after two of them. The same script copies the key on 
 the boot chooser's folder into the area. The key does not pass through the computer, and it is
 in no message and no log. At every start Android reads the slot and puts the key into its own
 data when it is not there yet, so nothing has to be done by hand, also after Android's data was
-reset or wiped. **This has run in the host tests only, not on a phone.**
+reset or wiped. *Seen on one phone: after an update of an existing installation Android took the
+key from the slot at its first start and wrote the success marker.*
 
 If the phone was installed before the installer did this, run `bb2droid install` again with the
 same release or a newer one: the step `wifi-bt` writes the area again with the key, and the
@@ -832,9 +838,11 @@ Seen once and not explained: the lock screen after a boot did not accept the pas
 the physical keyboard and accepted it from the on-screen keyboard; later the physical keyboard
 worked. If your password is refused, try the on-screen keyboard before you count it as wrong.
 
-Seen once (2026-12-19) and not explained: the prompt took the password and then showed
-"Decryption unsuccessful", with a button that resets the phone. **Do not press that button.**
-Nothing was wrong with the data: after a restart the same password opened it. Restart the phone,
+Seen three times on that phone (once on 2026-12-19, twice on 2026-12-20) and not explained: the
+prompt took the password and then showed "Decryption unsuccessful", with a button that resets
+the phone. **Do not press that button.** Nothing was wrong with the data: each time, after a
+restart, the same password opened it. A change to Android that may end this is in the tree;
+whether it does is not known. Restart the phone,
 which brings up BB10, start Android again and type the password again.
 [data-encryption.md](data-encryption.md) has what is known about that start.
 
@@ -898,6 +906,21 @@ stock firmware, which bb2droid does not do.
   rooted phone without the hook; or hold Volume Down while BB10 comes up to skip it once. Opening
   BlackBerry World then starts the chain by hand, and if BB10 keeps running ten minutes after that,
   the hook is active again from the next boot. *Not yet run on a device.*
+- **A start comes back with "The second processor core was not ready in time" or "A handoff
+  self-test failed".** The loader backed out before it switched anything; BB10 goes on. *Seen on
+  a device twice, with an earlier loader and boot chooser.* The present boot chooser tries such a
+  start again by itself, up to twice (*not yet run on a device*). After the second of those two,
+  every new start was answered "already running" until BB10 was restarted; if you see that,
+  restart BB10. Whether the present boot chooser can still be left in that state is not known.
+- **BB10 says the memory card is full after Android has run.** *Seen on a device.* The card's
+  first partition, the only one BB10 sees, is reported as 100 % used although it holds no files,
+  and a file can still be written to it: the space is not really used. The likely cause (from
+  reading, not confirmed on a device) is that the handoff stops BB10 with the partition mounted,
+  so the free count stored on it is not valid at the next BB10 boot. There is no fix yet.
+- **The computer does not see the phone although the cable is in.** *Seen on a device twice
+  (2026-12-20):* once BB10's USB network right after a restart of BB10, once adb under Android.
+  Pulling the cable and plugging it in again brought the link back. The cause has not been
+  looked into.
 - **The Boot Chooser app reports a failed step.** It shows the cause and what to do. The boot
   chooser's logs are under `/var/addons/bb2droid/state/` (`boot.log`, `steps.log`,
   `handoff.log`); `installer/bb2droid logs --collect` copies them.

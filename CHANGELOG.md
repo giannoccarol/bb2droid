@@ -16,7 +16,9 @@ are in UTC.
 - `androidboot.q20.logkmsg=1` (`dev` images) also copies what decides whether an encrypted
   `/data` opens into the kernel log: the logcat tags of vold (`vold`, `Cryptfs`), keystore2, the
   software KeyMint, and the errors of `StorageManagerService` and of the password prompt
-  (`CryptKeeper`). **Host tests only: not run on a phone.** Before the password is accepted
+  (`CryptKeeper`). **Seen on one phone (2026-12-20): with the word on the command line and a
+  `dev` image, `Cryptfs` lines reached the kernel log under an enforcing policy. No start that
+  ended in "Decryption unsuccessful" has been recorded this way.** Before the password is accepted
   `adb` is not authorised, so on a configuration without the USB root shell a start that ended
   in "Decryption unsuccessful" left no log of vold. The service starts before `/data` is
   mounted and is not stopped when vold restarts the framework. None of the tags prints the
@@ -31,9 +33,14 @@ are in UTC.
   `check-image.py` fails every kernel that has it. Used on one phone (2026-12-20) for the
   finding in the LED entry under "Changed" below.
 - A launch that backs out because CPU1 did not park is repeated, and says more about why.
-  **Seen on a phone: the back-out (2026-12-19 and, with the earlier loader, 2026-12-20), and
-  one rehearsal and one handoff with this loader and boot chooser (2026-12-20). The repeat and
-  the lines printed after a back-out have run in host tests only.** That launch ended in `LOADER RESULT rc=3
+  **Seen on a phone: the back-out, twice, both with the earlier loader and boot chooser
+  (2026-12-19 and 2026-12-20); with this loader and boot chooser the steps `info`, `dry`,
+  `mmucycle1` and `dry-mmucycle` of `loader-stage.sh`, then rehearsals and three handoffs
+  through the boot chooser, with two releases (2026-12-20). No back-out has occurred with
+  them: the repeat and the lines printed after a back-out have run in host tests only. After
+  the second back-out BB10 showed the notice "A handoff self-test failed" and the `go` process
+  stayed, so a new request was answered "already running" until BB10 was restarted; whether
+  this boot chooser can still be left in that state is not known (`docs/status.md`).** The first of those launches ended in `LOADER RESULT rc=3
   HANDOFF-ABORTED-CPU1-NOT-PARKED`: CPU0 had masked interrupts, the loader's thread on CPU1 did
   not park within the 50 ms CPU0 waits, and the loader backed out before it switched anything.
   BB10 went on unchanged, with 466 s of the TrustZone watchdog period left against the 420 s a
@@ -67,11 +74,26 @@ are in UTC.
   start opened it; the kernel log of that start has no mount attempt of the data area, and the
   cause is not known. `docs/data-encryption.md` and `docs/install.md` now say: do not press the
   reset button on that screen; restart and try again.
+- Documentation, from one phone on 2026-12-20. That phone had the hardened configuration in
+  the form meant for daily use (enforcing, encrypted user data, USB debugging and the
+  developer options off, `/var/addons` locked with `tools/hardening`). One start of Android
+  through the app with `go_confirm=system` and its system dialog worked. Known and without a
+  fix: after a handoff BB10 can say "memory card full" for the card's first partition, which
+  is empty and takes a write (likely the free count stored on a FAT partition that was
+  mounted when QNX stopped; read, not confirmed); twice a USB link needed the cable plugged
+  in again. `docs/status.md` has both in its list of known defects. Release folders are
+  assembled with the hardened kernel, `hardened.json` and the plain ramdisk; the one on the
+  phone has the maintainer's own Google apps package and is not for publication. One without
+  Google apps from the present sources has not been booted on a phone.
 - Android's side of the LED above the screen, and a light while the camera or the microphone
-  is in use. **Host tests only; not run on a phone, and no Android build has compiled it.** The
-  kernel driver's present sequence has not run on a phone (by hand the LED lit there, see the
-  LED entry under "Changed"): it is off unless the command line has `q20_led=on`, and no boot configuration
-  sets it (see the entry on patches 0142-0143 below and `kernel/msm8960/README.md`).
+  is in use. **Seen on one phone with the hardened configuration (2026-12-20): the LED blue
+  while the camera is in use and dark when the camera closes; the hardware test app's red,
+  green, blue and white; a green blink with the screen off once, on an earlier build of the
+  kernel driver. Not seen: magenta for the microphone, the LED going dark at a restart.** The
+  kernel driver is off unless the command line has `q20_led=on`, which `hardened.json` and
+  `default.json` now have (see the LED entry under "Changed", the entry on patches 0142-0143
+  below and `kernel/msm8960/README.md`). Before the interface library was linked into the
+  service, a vendor image built alone left Android at its boot animation on a phone.
   - A lights HAL of the device tree (`devices/classic/android/device/lights`,
     `android.hardware.light-service.q20`, AIDL `ILights/default`), the default in place of
     `lights.msm8960`; `Q20_LIGHTS_HAL=caf` builds the old one. It writes the same kernel files:
@@ -101,7 +123,8 @@ are in UTC.
   out of the image bytes and refuses the release when they differ, naming both values and the
   `BUILD_DATETIME` that builds one image again to go with the other. Android compares the two
   at every start and shows "There's an internal problem with your device" when they differ;
-  one phone showed that dialog after every boot (2026-12-19) with a release assembled from a
+  one phone showed that dialog after every boot (2026-12-19; on 2026-12-20, with a later
+  release, it no longer came up) with a release assembled from a
   system image of one day and a vendor image built alone the next day, because the build puts
   its date into the fingerprint. A fingerprint that is not found in an image gives a NOTE and
   no refusal; `release-info.txt` records both (`system_build_fingerprint`,
@@ -424,11 +447,12 @@ are in UTC.
   properties a type. `tools/perf` `gpu-rates` takes `PERF_GPU_KEEP=<MHz>` and sets the property
   when the sweep drew cleanly at that rate. "GPU clock rate kept across boots" in
   `kernel/msm8960/README.md` has the steps.
-- Kernel driver for the notification LED (patches 0142-0143, in both Android kernels; compiled, not
-  run on a phone; its clock and values changed since, see "Changed"): the LED class devices `red`, `green` and `blue` on the PM8922 RGB outputs with
+- Kernel driver for the notification LED (patches 0142-0143, in both Android kernels; its clock,
+  values and order of writes changed since and it has lit the LED on a phone in that form, see
+  "Changed"): the LED class devices `red`, `green` and `blue` on the PM8922 RGB outputs with
   the blink files `lights.msm8960` writes. Off by default: the boot word `q20_led=probe` only reads
-  and logs the PMIC registers, `q20_led=on` registers the LEDs. No boot configuration sets the
-  word, so nothing changes on a phone until the registers are confirmed there; the steps are in
+  and logs the PMIC registers, `q20_led=on` registers the LEDs. No boot configuration set the
+  word at first (`hardened.json` and `default.json` have it now, see "Changed"); the steps to try the registers are in
   `kernel/msm8960/README.md`. `make-atags.py` knows the word and `check-image.py` checks that the
   driver's PMIC writes go through its one checked function.
 
@@ -655,8 +679,9 @@ are in UTC.
 
 ### Changed
 
-- Notification LED driver (kernel patch 0142, rewritten; `q20_led=on` only, which no boot
-  configuration sets): the LPG banks run from the 32 kHz clock (PMIC 0x140 = `40`) in place of
+- Notification LED driver (kernel patch 0142, rewritten; `q20_led=on` only, which
+  `hardened.json` and `default.json` now carry; `development.json` has no room for it under
+  the 1024-byte limit of the command line): the LPG banks run from the 32 kHz clock (PMIC 0x140 = `40`) in place of
   the 19.2 MHz BB10's driver sets (`6A`), the PWM values at full are red `36`, green `26`, blue
   `26`, and a light is made in the order bank started (0x13C bits 3:2), then the value (0x13F),
   then the gate. **Seen on one phone (2026-12-20), by hand with the raw register files of
@@ -666,8 +691,10 @@ are in UTC.
   must be written while the bank runs. The driver as it was then, value first and 0x13C after
   it, left the LED dark on a boot where BB10 handed over with its LED off, with every register
   as intended (`dc 46 c5 36 40 40 64`, gate set); one more write of 0x13F, of the very value
-  that was there, lit it at once, for each colour. The driver's sequence as it is now has not
-  run on a phone.** BB10's own driver writes in that order (read from its code). On a boot
+  that was there, lit it at once, for each colour. With the driver's sequence as it is now the LED lit on that
+  phone, hardened configuration: blue for the camera, the hardware test app's red, green, blue
+  and white, also on a boot where BB10 handed over with its LED off. The LED going dark at a
+  restart has not been seen.** BB10's own driver writes in that order (read from its code). On a boot
   where BB10 handed over with its LED blinking, the earlier order did light the LED; why is not
   explained. Why the 19.2 MHz clock does not reach the LPG after the handoff is not established
   either. Android's 1-255 scales onto 1 to the value at full, so no brightness above 0 is dark;
@@ -682,8 +709,9 @@ are in UTC.
   a bank up, so BB10's LED should work after a restart into BB10, which has not been checked on
   a phone. Patches 0145, 0146 and 0153 change only in the blob ids of their `index` lines.
 - The hardware test app switches the LED on and off itself, and is a privileged app for that.
-  **Host tests only; not run on a phone, and no Android build has compiled it** (the changed
-  Java compiles against the API 32 SDK). **This weakens the app's isolation**:
+  **Seen on one phone (2026-12-20, hardened configuration): the screen set red, green, blue and
+  white directly, with the permission. The other colours and the reading back were not
+  recorded.** **This weakens the app's isolation**:
   `docs/security.md` says what it can and cannot do now.
   - The LED screen's colour buttons (red, green, blue, white, yellow, cyan, magenta, off) set
     the light steadily and at once through `LightsManager`: a `LightsSession` on the one light the
@@ -709,7 +737,8 @@ are in UTC.
     API), that the allow-list holds the one permission and is installed in the app's
     partition, that the manifest asks for nothing else the list would have to name, and that
     the screen closes its `LightsSession` on leaving.
-- The hardened kernel has no built-in initramfs. **Compiled; not run on a phone.** Kernel patch
+- The hardened kernel has no built-in initramfs. **Seen on one phone: a kernel built this way
+  booted (2026-12-19).** Kernel patch
   0153 lets the test configuration's drivers (sound, camera, torch, modem, charging, standby
   and the others of `arch/arm/mach-msm/Kconfig`) be built with an empty
   `CONFIG_INITRAMFS_SOURCE` as well as with the test list, and `kernel/msm8960/hardened.config`
@@ -973,9 +1002,10 @@ are in UTC.
 - Encrypted `/data`: vold's password check holds where it could fail for a moment
   (`android/patches/system_vold-q20-fde-password-check-holds.patch`, the first patch of this
   project for `system/vold`). **Seen on one phone: the fault, three times (2026-12-19 and
-  2026-12-20). The patch was built and booted once on that phone (2026-12-20): the right
-  password opened the data by the ordinary path; none of the added paths has run on a phone,
-  and whether the fault is gone is not known.** The password prompt showed "Decryption unsuccessful" after the right password,
+  2026-12-20, each time on the hardened configuration; a restart and the same password opened
+  the data). The patch has booted four times on that phone since: the right password opened
+  the data by the ordinary path each time; none of the added paths has run on a phone, and
+  whether the fault is gone is not known.** The password prompt showed "Decryption unsuccessful" after the right password,
   with intact data: vold's check returns -1 for every failure that is not a wrong password. The
   patch removes a dm-crypt device left by an earlier check of the same boot, waits 10 s instead
   of 1 s for the node of the new device and removes the device when the node does not come,
