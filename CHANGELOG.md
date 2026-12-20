@@ -11,6 +11,12 @@ are in UTC.
 
 ## [Unreleased]
 
+## [0.3.3-testkeys] - 2026-12-20
+
+Mora 10 Launcher 0.7.5 as the home. The kernel and the BB10-side tools are those of 0.3.2-testkeys; the Android images
+were built again, from the same LineageOS tree and patches, with the new launcher. As a whole this release has not
+been started on a phone yet ([README.md](README.md), Status).
+
 ### Changed
 
 - Fork: Mora 10 Launcher is pinned at 6a7c7f7 (0.7.5, code 70500), up from 0.3.0. It brings a Hub that sorts its rows,
@@ -21,7 +27,8 @@ are in UTC.
   hand the words to chosen apps and can open on a swipe down; a pile in the Hub shows its newest unread entry. Its privapp allowlist gains `BIND_APPWIDGET`, for other apps' widgets. The
   permissions it did not have before (`READ_CALENDAR`, `READ_CALL_LOG`, `READ_SMS`, `SEND_SMS`) are not granted by the
   image: the launcher asks for each when its part is turned on. Built in the LineageOS 18.1 tree (`m Mora10Launcher`)
-  and read back from the APK (0.7.2, the allowlist with its new entry); 0.7.5 needs no new permission.
+  and read back from the APK (0.7.2, the allowlist with its new entry); 0.7.5 needs no new permission. The APK taken
+  out of this release's system image is 0.7.5 (code 70500), signed with the platform key.
 
 ### Fixed
 
@@ -808,7 +815,8 @@ included. It ran on one phone ([README.md](README.md), Status).
   configuration fragment recorded a wrong tree state.
 - `bb10/loader/make-boot-bundle.sh` printed the command line cut short.
 
-[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.3.2-testkeys...main
+[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.3.3-testkeys...main
+[0.3.3-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.3-testkeys
 [0.3.2-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.2-testkeys
 [0.3.1-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.1-testkeys
 [0.3.0-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.0-testkeys

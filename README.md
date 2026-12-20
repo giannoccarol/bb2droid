@@ -69,9 +69,9 @@ Read [Risks](#risks) first. Step 1 wipes the phone.
    take the zip and its `.sha256` file, check it and unpack it:
 
    ```sh
-   sha256sum -c bb2droid-classic-0.3.2-testkeys-standard-test-keys.zip.sha256
-   unzip bb2droid-classic-0.3.2-testkeys-standard-test-keys.zip
-   cd bb2droid-0.3.2-testkeys-standard-test-keys
+   sha256sum -c bb2droid-classic-0.3.3-testkeys-standard-test-keys.zip.sha256
+   unzip bb2droid-classic-0.3.3-testkeys-standard-test-keys.zip
+   cd bb2droid-0.3.3-testkeys-standard-test-keys
    ```
 4. **Look at the phone, then install.** Keep the phone connected, unlocked and with its screen on:
    BB10 installs the Boot Chooser app last, and installs no app while it is locked.
@@ -151,7 +151,7 @@ is this repository.
 | Media codecs (stock browser, WebView, players) | working | fork | The codec list was empty (OMX service missing from the VINTF manifest) |
 | Stock browser (Jelly) | partly | upstream | Opens pages (example.com in 1.6 s) without crashing, but pages draw badly: Chromium keeps logging that its tile memory limit is exceeded. Since 2026-12-10 the image carries upstream's WebView change, found again in LineageOS 18.1's Chromium 156: its GPU context may fall back to OpenGL ES 2.0, WebGL stays off for pages, and only the system WebView may be used ([webview/](devices/classic/android-11/device/webview/patch-webview.py)); not yet tried |
 | Lock screen | working | | Swipe tried |
-| Mora 10 Launcher (default home), Aurora Store | working | fork | In the image since 2026-12-09: [Mora 10 Launcher](https://github.com/giannoccarol/mora-10-launcher) is the home with every permission it asks for (on a phone set up before, after the one-time commands of `apps.mk`) and lists the apps; Aurora Store is installed, not yet opened. `main` pins the launcher at 0.7.5, not yet in a release and not run on the phone: that one asks by itself for the calendar, the call log and text messages when those parts of its Hub are turned on |
+| Mora 10 Launcher (default home), Aurora Store | working | fork | In the image since 2026-12-09: [Mora 10 Launcher](https://github.com/giannoccarol/mora-10-launcher) is the home with every permission it asks for (on a phone set up before, after the one-time commands of `apps.mk`) and lists the apps; Aurora Store is installed, not yet opened. `0.3.3-testkeys` carries the launcher 0.7.5, not yet run on the phone in that image; the launcher asks by itself for the calendar, the call log and text messages when those parts of its Hub are turned on |
 | USB | partly | upstream, fork | The serial root shell works. File transfer next to it (`acm-first`) failed on 2026-12-09: with the debug ramdisk's adb setting the whole USB gadget stayed disconnected once Android started, so the development configurations are back to the shell alone. adb (FunctionFS fix, fork 0092) worked on 2026-12-11 on the release kernel with the `standard` image, with the adb setting and the computer's key carried over in the user data of a `dev` installation: `adb devices` listed the phone and gave a shell. Whether adb is on after a first installation is not known. Upstream's fix for a serial shell that hung after two quick USB re-plugs (fork 0142, upstream's 0105) is in both kernels since 2026-12-10, not yet tried here. With the cable in at 100 % the USB input carried the whole load (iusb 1500 mA, 0 mA from the battery); charging is its own row below |
 | Battery level, voltage, temperature | working | upstream, fork | Upstream's fuel-gauge read-out, read on Android 11 on 2026-12-10 (test kernel, `q20_batt=on,rt,adc`): 100 %, 4334 mV, no read error in 40 polls. With `adc` the battery temperature comes from the PMIC's ADC (25.2 °C at room temperature, battery ID recognised) and also feeds the thermal protection |
 | Charging control | partly | upstream, fork | Upstream's charge supervisor (fork 0144-0146, upstream's 0107/0110; `q20_charge=on` with `q20_batt=on,rt,adc`) starts and stops a charge the way BB10 does, with BB10's values only: 425 mA at 6-18 and 42-53 °C, 1075 mA at 18-42 °C, end of charge in software, 8 hours at most, off until reboot on any surprise. On the phone on 2026-12-10 (test kernel, `dev` image) it charged with no failure: at 100 % with the cable in, 4334 mV, 75 mA going in, 25.2 °C from the ADC, 40 writes and no error or refusal. On that run it started a charge again about every 40 s on the full battery (10 starts and 10 end-of-charge stops in 405 s), because its start threshold, 4290 mV, is above the voltage the full cell rests at. The fork's 0152 fixes that with a rest after an end of charge: the threshold counts once per source, and a rested charge starts again only when the PMIC reports the cell below 4280 mV, no sooner than 30 minutes later (the fork's own guard), or with the cell below 4220 mV. On the phone on 2026-12-11 (test kernel, battery full, the cable in the whole time): 1 start and 1 end of charge in 1919 s, `rest_starts 0`, resting for 1878 s with the cell at 4286 mV, above VBATDET (4280 mV). On 2026-12-11 taking the cable out for nine minutes ended the rest, and the replug started a charge (the cell at 4148 mV, 316 mA going in a little later, no error). Not tried: a charge from a low battery to its end, the rows outside 18-42 °C. Since 2026-12-10 the release kernel builds it too (0151) and the release boot configurations carry its words; that kernel ran on the phone on 2026-12-11 and started a charge ([#24](https://github.com/meowingwhitey/bb2droid/issues/24)). The fork's `q20_chg=limit` is not tried; only one of the two may run |
@@ -271,7 +271,7 @@ Read this before you do anything to a phone.
   charging unattended while it runs Android.
 - **Security is weak, on both sides.** A phone rooted with AutoRoot lets any BB10 app become
   root, and it stays that way. The Android image is a `userdebug` build, SELinux is permissive,
-  and user data is not encrypted. `dev` images are signed with the public AOSP test keys, and so are the releases so far, `0.1.0-testkeys`, `0.2.0-testkeys`, `0.2.1-testkeys`, `0.2.2-testkeys`, `0.3.0-testkeys`, `0.3.1-testkeys` and `0.3.2-testkeys`: anyone can sign an app or an update that it takes as its own. The
+  and user data is not encrypted. `dev` images are signed with the public AOSP test keys, and so are the releases so far, `0.1.0-testkeys`, `0.2.0-testkeys`, `0.2.1-testkeys`, `0.2.2-testkeys`, `0.3.0-testkeys`, `0.3.1-testkeys`, `0.3.2-testkeys` and `0.3.3-testkeys`: anyone can sign an app or an update that it takes as its own. The
   development boot configuration opens a root shell on the USB port without authentication. See
   [docs/security.md](docs/security.md).
 - **Not reversible by this project:** rooting. Returning to an unrooted phone means reflashing
@@ -295,12 +295,13 @@ Read this before you do anything to a phone.
 
 ## Project state
 
-Latest release: `0.3.2-testkeys` (2026-12-18), the `standard` flavour for the internal storage, signed with the public AOSP
+Latest release: `0.3.3-testkeys` (2026-12-20), the `standard` flavour for the internal storage, signed with the public AOSP
 test keys, as one zip with the installer inside ([releases](https://github.com/giannoccarol/bb2droid/releases)). It brings
-Mora 10 Launcher 0.3.0 as the home: settings in pages, panels of its own, icons and frames after BB10's, and movement
-everywhere. Its kernel and BB10-side tools are 0.3.1's and its Android images were built again with the new launcher;
-as a whole it has not been started on a phone, where the launcher of this build ran installed over 0.3.1's system.
-`0.3.1-testkeys`, the same day, turned on the notification LED for Android, and `0.3.0-testkeys` brought upstream's GPU work (a GPU handed over busy,
+Mora 10 Launcher 0.7.5 as the home: a Hub with an agenda, people and pictures, a search that hands words to apps, a page
+of widgets (off until it is turned on), the apps of a work profile, shortcuts pinned by other apps and an option to hide the status bar. Its kernel
+and BB10-side tools are those of 0.3.1 and 0.3.2, and its Android images were built again with the new launcher; as a
+whole it has not been started on a phone yet. `0.3.2-testkeys` (2026-12-18) brought Mora 10 Launcher 0.3.0, settings in
+pages and movement everywhere, and was not started on a phone as a whole either. `0.3.1-testkeys`, the same day, turned on the notification LED for Android, and `0.3.0-testkeys` brought upstream's GPU work (a GPU handed over busy,
 clock rates up to 400 MHz), upstream's settings for a GPU limited by fill rate where Android 11 reads them, the black
 theme in the shade, and the boot chooser without a dialog at boot for new installations. `0.2.2-testkeys` before them
 brought upstream's kernel fixes, `0.2.1-testkeys` drew the Quick Settings in
