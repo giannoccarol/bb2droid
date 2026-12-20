@@ -35,7 +35,7 @@ Compiled; not run on a phone.
  1 file changed, 26 insertions(+), 29 deletions(-)
 
 diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
-index 5c8fb4ed..27dc3ce3 100644
+index 2f94b1e5..23cb2b37 100644
 --- a/arch/arm/mach-msm/Kconfig
 +++ b/arch/arm/mach-msm/Kconfig
 @@ -1228,7 +1228,7 @@ config Q20_FB
@@ -76,7 +76,7 @@ index 5c8fb4ed..27dc3ce3 100644
  
  config Q20_CLK_MEASURE
  	bool "Q20: measure clocks with the SoC's frequency counter"
-@@ -1469,7 +1469,7 @@ config Q20_BT
+@@ -1475,7 +1475,7 @@ config Q20_BT
  
  config Q20_AUDIO_PROBE
  	bool "Q20: find the WCD9310 codec over SLIMbus (test aid)"
@@ -85,7 +85,7 @@ index 5c8fb4ed..27dc3ce3 100644
  	depends on MACH_BB_CLASSIC && Q20_TFT_WDT && MSM_SSBI
  	depends on SLIMBUS_MSM_CTRL=y && WCD9310_CODEC=y
  	help
-@@ -1486,8 +1486,7 @@ config Q20_AUDIO_PROBE
+@@ -1492,8 +1492,7 @@ config Q20_AUDIO_PROBE
  	  By itself it registers no sound card, never writes a speaker
  	  amplifier pin and does not address the audio DSP (no shared
  	  memory, RPM or firmware); Q20_AUDIO_PLAY adds that, behind its own
@@ -95,7 +95,7 @@ index 5c8fb4ed..27dc3ce3 100644
  	  See arch/arm/mach-msm/board-q20-audio.c.
  
  config Q20_AUDIO_PLAY
-@@ -1513,7 +1512,7 @@ config Q20_AUDIO_PLAY
+@@ -1519,7 +1518,7 @@ config Q20_AUDIO_PLAY
  
  config Q20_IDLE
  	bool "Q20: WFI in the idle loop after a check of the SPMs (test aid)"
@@ -104,7 +104,7 @@ index 5c8fb4ed..27dc3ce3 100644
  	depends on MACH_BB_CLASSIC && ARCH_MSM8960 && Q20_NO_WFI
  	depends on CPU_IDLE && MSM_PM8X60
  	help
-@@ -1531,8 +1530,8 @@ config Q20_IDLE
+@@ -1537,8 +1536,8 @@ config Q20_IDLE
  	  counter of the idle loop changes.  At every boot retention and
  	  both power collapse modes are marked unsupported in the sleep
  	  mode table of pm-data.c.  Without the switch nothing else
@@ -115,7 +115,7 @@ index 5c8fb4ed..27dc3ce3 100644
  
  config Q20_GSBI8_I2C
  	bool
-@@ -1550,7 +1549,7 @@ config Q20_GSBI8_I2C
+@@ -1556,7 +1555,7 @@ config Q20_GSBI8_I2C
  
  config Q20_TORCH
  	bool "Q20: torch through the MAX77387 on GSBI8 (test aid)"
@@ -124,7 +124,7 @@ index 5c8fb4ed..27dc3ce3 100644
  	depends on MACH_BB_CLASSIC && ARCH_MSM8960 && I2C_QUP && MSM_SSBI
  	depends on LEDS_CLASS && Q20_BATT
  	select Q20_GSBI8_I2C
-@@ -1570,12 +1569,12 @@ config Q20_TORCH
+@@ -1576,12 +1575,12 @@ config Q20_TORCH
  	  at 45 C or more, the SoC warm, or without the battery and SoC
  	  readings of board-q20-batt.c (q20_batt=on, q20_thermal=ro|on).
  	  /proc/q20_torch (root) shows the state.  For bringing up the
@@ -139,7 +139,7 @@ index 5c8fb4ed..27dc3ce3 100644
  	depends on MACH_BB_CLASSIC && ARCH_MSM8960 && I2C_QUP && MSM_SSBI
  	help
  	  Builds board-q20-camera.c.  With q20_cam=on on the command line it
-@@ -1591,7 +1590,7 @@ config Q20_CAMERA_PROBE
+@@ -1597,7 +1596,7 @@ config Q20_CAMERA_PROBE
  	  again in BB10's order.  Powered at most 2 s; a timer, the panic
  	  notifier, reboot and suspend end or refuse it.  TLMM 2, 3 and 91
  	  are never accessed; no CSI, VFE or V4L2 device.  For bringing up
@@ -148,7 +148,7 @@ index 5c8fb4ed..27dc3ce3 100644
  	  See arch/arm/mach-msm/board-q20-camera.c.
  
  config Q20_CAMERA_CAPTURE
-@@ -1613,12 +1612,12 @@ config Q20_CAMERA_CAPTURE
+@@ -1619,12 +1618,12 @@ config Q20_CAMERA_CAPTURE
  	  and lens registers inside BB10's ranges.  A stall watchdog, an
  	  interrupt limit, close, suspend, reboot and the panic notifier
  	  stop the receiver and power down.  For bringing up the cameras
@@ -163,7 +163,7 @@ index 5c8fb4ed..27dc3ce3 100644
  	depends on MACH_BB_CLASSIC && ARCH_MSM8960 && ARCH_MSM_KRAIT
  	help
  	  Builds board-q20-cpufreq.c.  With q20_cpufreq=on on the command
-@@ -1630,12 +1629,12 @@ config Q20_CPUFREQ_MUX
+@@ -1636,12 +1635,12 @@ config Q20_CPUFREQ_MUX
  	  read back.  No voltage, HFPLL, L2, RPM, SPM or PLL vote write; the
  	  core stays at the voltage BB10 left, which is above what 384 and
  	  756 MHz need.  No cpufreq driver is registered.  For bringing up
@@ -179,7 +179,7 @@ index 5c8fb4ed..27dc3ce3 100644
  	depends on MACH_BB_CLASSIC
  	help
  	  Builds board-q20-screenoff.c.  With q20_screenoff=on on the
-@@ -1648,12 +1647,12 @@ config Q20_SCREENOFF
+@@ -1654,12 +1653,12 @@ config Q20_SCREENOFF
  	  are not changed; nothing here touches hardware.  Without the
  	  option the hooks in those drivers compile to what they were.
  	  /proc/q20_screenoff (root).  For bringing up screen-off idle only:
@@ -194,7 +194,7 @@ index 5c8fb4ed..27dc3ce3 100644
  	depends on MACH_BB_CLASSIC && Q20_BATT
  	help
  	  Adds the charge supervisor at the end of board-q20-batt.c.  With
-@@ -1666,12 +1665,11 @@ config Q20_CHARGE
+@@ -1672,12 +1671,11 @@ config Q20_CHARGE
  	  IBAT_MAX 425/1075 mA (back to the handoff value at every stop),
  	  0x213 VBATDET 4340/4280 mV and 0x216 bit 7 (CHG_EN).  The other
  	  limits BB10 left are never written.
@@ -209,7 +209,7 @@ index 5c8fb4ed..27dc3ce3 100644
  	depends on MACH_BB_CLASSIC && Q20_SCREENOFF && Q20_FB && Q20_CLK_MEASURE
  	help
  	  Builds board-q20-standby.c and the parts of it at the end of
-@@ -1681,12 +1679,11 @@ config Q20_STANDBY
+@@ -1687,12 +1685,11 @@ config Q20_STANDBY
  	  multimedia fabric request of q20_mmfab= at 0 kHz while the GPU
  	  sleeps (back to its value before the GPU wakes, and on the
  	  unblank).  A part that fails is undone and switched off until
@@ -224,7 +224,7 @@ index 5c8fb4ed..27dc3ce3 100644
  	depends on MACH_BB_CLASSIC && MSM_SMD && MSM_N_WAY_SMSM
  	depends on !MSM_SMD_PKT && !MSM_RMNET && !MSM_BAM_DMUX && !MSM_RMNET_BAM
  	help
-@@ -1708,7 +1705,7 @@ config Q20_MODEM
+@@ -1714,7 +1711,7 @@ config Q20_MODEM
  	  rmnet1 on DMUX channels 0 and 1 (the data channels of DATA5_CNTL
  	  and DATA6_CNTL) with msm_rmnet_bam.c's ioctls (raw IP, QoS header).
  	  bam_dmux.c and msm_rmnet_bam.c are not built with this option.

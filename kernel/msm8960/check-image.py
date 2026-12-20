@@ -519,9 +519,9 @@ def check_config(cfg):
                                       'The only PMIC write is 0x04A, with the values 0x00 and 0xC8-0xF0 (2.5-3.0 V)'))
         # Patches 0142, 0143: notification LED
         extra.append(('Q20_LED', 'y', '(patch 0142): board-q20-led.c. Default q20_led=off (no read, no write); probe reads only. '
-                                      'on: the PMIC writes are 0x143 = 3..5, 0x13F up to the colour\'s value at full, 0x140 = 0x6A and changes of '
+                                      'on: the PMIC writes are 0x143 = 3..5, 0x13F up to the colour\'s value at full, 0x140 = 0x40 and changes of '
                                       '0x13C bits 3:0, 0x13D bit 6, 0x14D bits 3:2, 0x12D bits 2:0, 0x130/0x144 bits 5:3 (q20l_wr refuses anything else). '
-                                      'Not run on a phone yet'))
+                                      'These register values lit the LED on a phone by hand, the value written while the bank ran; the driver\'s sequence as it is now is not run there yet'))
         extra.append(('LEDS_PM8XXX', 'n', 'the leds-pm8xxx of the tree needs pm8921-core. board-q20-led.c drives the RGB outputs itself'))
         extra.append(('PM8XXX_PWM', 'n', 'the pm8xxx-pwm of the tree needs pm8921-core. board-q20-led.c writes the LPG banks 3-5 itself'))
         extra.append(('PM8XXX_VIBRATOR', 'n', 'the pm8xxx-vibrator of the tree needs pm8921-core. board-q20-vib.c writes 0x04A only'))
@@ -3584,7 +3584,7 @@ def check_led_calls(start, edges):
     k_ok = ('q20l_rmw', 'q20l_select', 'q20l_gate', 'q20l_setup_bank', 'q20l_set_value')
     r = [c for c in callers_of('msm_ssbi_read') if c.startswith('q20l_')]
     row('OK' if w == ['q20l_wr'] and k and all(c in k_ok for c in k) and r == ['q20l_rd'] else 'FAIL', 'PMIC writes of board-q20-led.c',
-        'msm_ssbi_write is called by %s (must be q20l_wr alone: 0x143 = 3..5, 0x13F up to the value at full of the bank selected, 0x140 = 0x6A, '
+        'msm_ssbi_write is called by %s (must be q20l_wr alone: 0x143 = 3..5, 0x13F up to the value at full of the bank selected, 0x140 = 0x40, '
         'changes of 0x13C bits 3:0, 0x13D bit 6, 0x14D bits 3:2, 0x12D bits 2:0, 0x130/0x144 bits 5:3, refused otherwise); q20l_wr by %s '
         '(the read-change-write, the bank select, the bank set-up and the PWM value); msm_ssbi_read by %s (must be q20l_rd alone)'
         % (', '.join(w) or 'nothing', ', '.join(k) or 'nothing', ', '.join(r) or 'nothing'))

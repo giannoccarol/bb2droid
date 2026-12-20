@@ -716,7 +716,7 @@ The state came up once in 17 recorded kernel logs and nothing here makes it at w
 "does not get idle" line appears, its register values say what to try next (a soft reset through
 `RBBM_SOFT_RESET`, the reset of the GPU's bus port).
 
-### Notification LED (both Android configurations, not run on a phone yet)
+### Notification LED (both Android configurations; lit on a phone by hand, the driver's present sequence not yet)
 
 The red, green and blue LED above the screen hang off the RGB outputs of the PM8922, each fed by
 one bank of the PMIC's light pulse generator (LPG). `CONFIG_Q20_LED`
@@ -733,21 +733,80 @@ Where the register use comes from:
 | Fact | Source |
 |---|---|
 | LPG bank 5 is red, 4 green, 3 blue; 0x12D gates the outputs with bit 2 red, bit 1 green, bit 0 blue | BB10's LED driver for this board, its PM8922 branch run on a computer against a made-up SSBI bus |
-| Setting a bank up: 0x143 = bank, 0x13C bits 3:0 cleared, 0x14D bits 3:2 set, 0x13D bit 6 set, 0x140 = `6A`, 0x13F = 0, the bank's bit of 0x130 and 0x144 set. A light: 0x13F = the PWM value, 0x13C bits 3:2, the gate bit | the same run |
-| The PWM value of a colour at full: red `DC`, green `50`, blue `B4` | BB10's LED configuration for this board |
-| 0x13C-0x142 are the LPG controls of the bank 0x143 selects, 0x130/0x144 the bank enables, 0x12D/0x12E `RGB_CNTL1/2` | `pm8xxx-pwm.c` and `leds-pm8xxx.c` of the base tree, which drive the same PMIC family |
+| Setting a bank up: 0x143 = bank, 0x13C bits 3:0 cleared, 0x14D bits 3:2 set, 0x13D bit 6 set, 0x140 = `6A`, 0x13F = 0, the bank's bit of 0x130 and 0x144 set. A light: 0x13C bits 3:2, 0x13F = the PWM value, the gate bit | the same run |
+| BB10's driver writes bit 2 of 0x13C (PWM on) first and 0x13F after it. It treats the PWM value as 8 bits on this PMIC, up to `FF`; 0x14D bits 3:2 seem to choose that (an inference) | read from its code |
+| BB10's PWM value of a colour at full: red `DC`, green `50`, blue `B4` | BB10's LED configuration for this board |
+| 0x13C-0x142 are the LPG controls of the bank 0x143 selects, 0x130/0x144 the bank enables, 0x12D/0x12E `RGB_CNTL1/2`; 0x140 bits 6:5 choose the clock (1 = 1 kHz, 2 = 32 kHz, 3 = 19.2 MHz), bits 4:3 the pre-divider, bits 2:0 the exponent; 0x141 bit 0 set means a PWM value of 9 bits, clear 6 bits, in those drivers | `pm8xxx-pwm.c` and `leds-pm8xxx.c` of the base tree, which drive the same PMIC family |
 | 0x12D = `00` and 0x12E = `06` under BB10 with the LED dark | read on a phone |
-| A read of 0x13C-0x140 and 0x14D shows the selected bank; 0x12E needs no write (only read here); the order of the writes inside a step; Android's 0-255 scales linearly onto 0 to the value at full | inference, not confirmed |
+| Under Linux the LED stays dark with a bank on the 19.2 MHz clock (0x140 = `6A`): in BB10's set-up above, and in the state BB10 itself had lit it in (table mode, 0x13C-0x142 = `de 06 c5 dc 6a 42 64`, gates `07`) | seen on one phone, 2026-12-20, with the raw register files below, every register read back |
+| BB10's set-up with only 0x140 changed to `40` (32 kHz, pre-divider bits 0, exponent 0) lights the LED at once: bank 5 with 0x13C-0x142 = `dc 46 c5 3f 40 40 64` and 0x12D = `04` is red | the same phone and day |
+| 0x141 bit 0 is clear on every boot (`40` after BB10 had the LED dark, `42` after it had it lit). By `pm8xxx-pwm.c` that is a value of 6 bits; BB10's code treats it as 8 bits, and `FF` written to 0x13F was accepted and lit. The period of the PWM is not established. 0x12E stayed `06` and blue lit with it, so 0x12E needs no write | the same phone and day |
+| With all three banks on 0x140 = `40`, red/green/blue: the low 6 bits of BB10's values (`1C`/`10`/`34`) looked plain blue, `36`/`14`/`2C` light purple, `36`/`26`/`26` close to white; red alone at `3F` is clearly visible | the same phone and day, judged by eye |
+| The value must be written while the bank runs. On a boot where BB10 handed over with its LED off (banks as found `d8 4x cx 00 6a 40 64`, 0x14D `0c` in each bank), the driver as it was then (0x13F = the value first, 0x13C bits 3:2 after it) left the bank at `dc 46 c5 36 40 40 64` with its gate set, and the LED was dark. Clearing and setting the bank's bit of 0x130 and 0x144 did not light it. One more write of 0x13F while 0x13C held `dc` lit it at once: with `FF`, and with the very `36` that was there already, nothing else changed. The same for green and blue | the same phone and day, the lights service stopped, every register read back |
+| On another boot, where BB10 handed over with its LED blinking (banks as found `da 0x cx 00 6a 42 64`, gates `07`), the driver as it was then lit the LED: blue steady for the camera, green blinking for a notification. Why there and not on the other boot is not explained | the same phone and day |
+| 0x216 (charger block; bits 5:4 choose the supply of the LED) reads `18` under Linux, BB10's setting (`01` = VPH_PWR): no write is needed, and the driver does not touch it | the same phone and day |
+
+So after the handoff the 19.2 MHz clock does not reach the LPG. That is what was seen; the reason
+is not established, and 0x140 = `20` (1 kHz) was not tried in a valid state. The driver therefore
+sets a bank up as BB10 does except 0x140 = `40`, and its values at full are red `36`, green `26`,
+blue `26`: the ones that looked close to white, not a known fraction of the PWM period. Android's 1-255 scales linearly onto 1 to the colour's value at full, rounded up, so no
+brightness above 0 gives the value 0. What the driver writes:
+
+| Step | Writes, in this order |
+|---|---|
+| A bank's set-up, once before its first light, whatever BB10 left in it (BB10 hands a bank it had lit over running in table mode) | its gate bit of 0x12D cleared; 0x143 = bank; 0x13C bits 3:0 cleared; 0x14D bits 3:2 set; 0x13D bit 6 set; 0x140 = `40`; 0x13F = 0; the bank's bit of 0x130 and of 0x144 set |
+| A light, and every change of its value | 0x143 = bank; 0x13C bits 3:2 set and bits 1:0 clear (PWM and output on, no ramp; written when it does not hold that already); then 0x13F = the value, written every time; then the gate bit of 0x12D |
+| Dark | the gate bit cleared; 0x13F = 0; 0x13C bits 3:0 cleared |
+| A turn of the blink | the gate bits of 0x12D alone. The banks keep running with their values while the gates are closed, so no value is written again |
+
+Not confirmed on a phone:
+
+- The driver's sequence as it is now. In the experiment the gate was open already when 0x13F was
+  written again; the driver opens the gate after the value.
+- That a running bank keeps its value while its gate is closed and opened again. The blink relies
+  on it.
+- The period of the PWM, and so which fraction of full brightness the values at full are.
+- What 0x14D is, and whether the light needs its bits 3:2 or the bank enables.
+- BB10's LED after a restart into BB10. The driver leaves 0x140 = `40` in the banks it used.
+  BB10's driver writes 0x140 = `6A` itself when it sets a bank up (the run on a computer above),
+  so BB10's LED should work again; this has not been checked on a phone.
+- 0x141 is not written. The bank that lit had `40`; a light with the `42` BB10 leaves after a lit
+  LED was not recorded.
 
 Every PMIC write goes through one function that lets through only: 0x143 = 3, 4 or 5; 0x13F up to
-the value at full of the bank selected; 0x140 = `6A`; changes of 0x13C bits 3:0, 0x13D bit 6, 0x14D
-bits 3:2, 0x12D bits 2:0 and 0x130/0x144 bits 5:3. No regulator, charger or boot area; LPG banks
-0-2 and the keyboard light's block (0x270-0x27F) are not touched. Blinking is done by the gate bits
+the value at full of the bank selected; 0x140 = `40`; changes of 0x13C bits
+3:0, 0x13D bit 6, 0x14D bits 3:2, 0x12D bits 2:0 and 0x130/0x144 bits 5:3. No regulator, charger
+or boot area; LPG banks 0-2 and the keyboard light's block (0x270-0x27F) are not touched. Blinking is done by the gate bits
 on a timer, all lit colours together. The lights go off at reboot, halt and power off; at a panic
 or a hang a lit LED stays lit. `/sys/devices/platform/q20-led/state` shows what was asked for, what
 was written and the counters without touching the bus.
 
-To try it on a phone, with a test kernel and a `dev` image (root shell), one step at a time:
+For finding out by experiment what lights the LED, patch 0154 adds `CONFIG_Q20_LED_RAW`. It is for
+debugging only and never part of a release: no configuration sets it, `check-android-config.py`
+fails a release or hardened kernel that has it, and `check-image.py` fails every kernel that has it
+(`PMIC writes of board-q20-led.c`: a second function calls `msm_ssbi_write`), which is expected for
+such a build. A kernel with it has two more files for root in
+`/sys/devices/platform/q20-led`:
+
+| File | What it does |
+|---|---|
+| `raw` (0600) | `echo "ADDR VALUE" > raw` (hex) writes one register without the filter above, with `q20_led=on` only. Refused (`EPERM`) unless the address is 0x12D, 0x12E, 0x130, 0x13C-0x146, 0x14D or 0x216. Of 0x216 only bits 5:4 change: `echo "216 VAL" > raw` writes `(old & ~0x30) \| (VAL & 0x30)`. `echo ADDR > raw` chooses the register `cat raw` returns as `0xADDR 0xVAL`: any PMIC address 0x000-0x3FF, since a read changes nothing |
+| `dump` (0400) | 0x12D, 0x12E, 0x130, 0x143, 0x144, 0x145-0x147, 0x216, 0x10C and 0x112-0x118, one per line, then a line for each of banks 3, 4 and 5 with 0x13C-0x142 and that bank's 0x14D. With `q20_led=on` it selects each bank through 0x143 and writes back the selection it found; with `q20_led=probe` it writes nothing and shows the bank that is selected |
+
+0x145 and 0x146 are `LPG_LUT_CFG0/1` of `pm8xxx-pwm.c`: the lookup table of the LPG's ramp mode, one
+table of 64 values for all eight banks. An entry is stored by writing bits 7:0 of the value to
+0x145, then bit 8 of the value (in bit 7) and the index (bits 5:0) to 0x146. 0x147 is `LPG_TEST`
+and is only read. After a raw write the driver forgets the bank selected, the gates and every
+colour's set-up, so the next light sets its bank up from the start; a blinking light keeps writing
+the gates, so switch the lights off before an experiment. To build such a kernel, put the line
+`CONFIG_Q20_LED_RAW=y` in a file under `kernel/msm8960/out/work/` and build with
+
+    CONFIG_FRAGMENT=out/work/led-raw.config OUT_NAME=q20_android_test_defconfig-ledraw \
+        kernel/msm8960/build.sh q20_android_test_defconfig
+
+Used on one phone (2026-12-20, `q20_led=on`) for the findings in the table above.
+
+To try the driver on a phone, with a test kernel and a `dev` image (root shell), one step at a time:
 
 1. Boot with `q20_led=probe` added to the command line of a copy of
    `devices/classic/boot/development.json` (`BB2DROID_BUNDLE_CONFIG` names the copy when the boot
@@ -763,14 +822,18 @@ To try it on a phone, with a test kernel and a `dev` image (root shell), one ste
    on LPG banks 5, 4, 3 ...`. The LED must stay dark.
 3. `echo 255 > /sys/class/leds/red/brightness`: the log shows `q20: led: red: bank 5 as found ...`
    once, and the LED should light red. `cat /sys/devices/platform/q20-led/state` must show
-   `errors=0 refused=0`, `value=220` for red and `gates=4`. `echo 0` switches it off. Repeat with
-   `green` (`value=80`, `gates=2`) and `blue` (`value=180`, `gates=1`). A colour that lights the
-   wrong LED, or none, is the finding: note it with the `state` and `regs` output.
+   `errors=0 refused=0`, `value=54` for red and `gates=4`. `echo 0` switches it off. Repeat with
+   `green` (`value=38`, `gates=2`) and `blue` (`value=38`, `gates=1`), then all three at 255,
+   which should look close to white, and red at 255, then 128, then 1 without a 0 between
+   (`value=54`, `28`, `1`): the light must dim at each step. A colour that lights the wrong LED,
+   or none, or a value that does not show, is the finding: note it with the `state` and `regs`
+   output.
 4. Blink: `echo 255 > /sys/class/leds/green/brightness`, then in `/sys/devices/platform/q20-led`
    `echo 40 > grpfreq; echo 64 > grppwm; echo 1 > blink` gives 0.5 s lit every 2 s; `echo 0 >
    blink` makes it steady again.
 5. Restart into BB10 with a colour lit: the LED must go dark at the restart, and BB10's own LED
-   must still work afterwards.
+   must still work afterwards (the driver leaves 0x140 = `40` in the banks it used; see "Not
+   confirmed" above).
 
 Android's side: `init.classic.rc` gives user `system` the three `brightness` files and
 `/sys/class/leds/red/device/{lock,grpfreq,grppwm,blink}`, and the lights HAL of the device tree

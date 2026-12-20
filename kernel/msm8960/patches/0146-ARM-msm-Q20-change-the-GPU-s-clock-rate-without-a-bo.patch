@@ -63,7 +63,7 @@ Compiled; not run on a phone.
  4 files changed, 480 insertions(+), 2 deletions(-)
 
 diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
-index f2e45da..5c8fb4e 100644
+index a7007f6..2f94b1e 100644
 --- a/arch/arm/mach-msm/Kconfig
 +++ b/arch/arm/mach-msm/Kconfig
 @@ -1327,6 +1327,24 @@ config Q20_GPU

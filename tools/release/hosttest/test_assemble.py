@@ -117,7 +117,7 @@ def kernel(folder, devmem=True, state=None, sha256=None, defconfig='q20_android_
         'CONFIG_Q20_BREADCRUMB=y', 'CONFIG_Q20_BREADCRUMB_PHYS=0xBFEFC000', 'CONFIG_Q20_TZ_WDT=y',
         # the options the switches of devices/classic/boot/*.json need (make-atags.py --kernel-config)
         ] + ['CONFIG_%s=y' % o for o in (
-            'Q20_USB', 'Q20_STAY_AWAKE', 'Q20_TFT_WDT', 'Q20_WIFI', 'Q20_SD', 'Q20_FB', 'Q20_INPUT', 'Q20_SMP', 'Q20_GPU',
+            'Q20_USB', 'Q20_STAY_AWAKE', 'Q20_TFT_WDT', 'Q20_WIFI', 'Q20_SD', 'Q20_FB', 'Q20_INPUT', 'Q20_SMP', 'Q20_GPU', 'Q20_LED',
             'MSM_KGSL', 'KGSL_PER_PROCESS_PAGE_TABLE', 'Q20_CLK_MEASURE', 'Q20_USB_WATCH', 'Q20_BATT', 'Q20_VIB',
             'Q20_SENSORS', 'Q20_BT')] + [
         # the test aids of the test configuration, and what the release configuration has instead
@@ -403,7 +403,7 @@ class Accepted(unittest.TestCase):
         # the words it adds: no USB gadget from the ramdisk, and the modem's SMS and call control (development.json
         # has no room left for that word)
         self.assertEqual([word for word in words if word not in all_words],
-                         ['q20_modem_allow=wms,voice', 'q20init.usb=off'])
+                         ['q20_modem_allow=wms,voice', 'q20init.usb=off', 'q20_led=on'])
         # The same command line with the debug ramdisk of the flavour is still a release, and says what it is.
         status, output, out = run('dev', boot=hardened)
         self.assertEqual(status, 0, output)

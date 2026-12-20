@@ -24,7 +24,7 @@ therefore carry no licence header; they are covered by the repository's Apache-2
 
 ## The hardened configuration
 
-`hardened.json` is `development.json` with four words taken out and one added. Every other word,
+`hardened.json` is `development.json` with four words taken out and three added. Every other word,
 and every other key of the file, is the same, so the hardware a `dev` image drives with
 `development.json` is driven with it too.
 
@@ -35,6 +35,8 @@ and every other key of the file, is the same, so the hardware a `dev` image driv
 | `androidboot.q20.logkmsg=1` | removed | No copy of logcat lines in the kernel log and the RAM console. A boot that fails leaves the kernel's own lines only |
 | `ignore_loglevel` | removed | The kernel's console level decides which kernel messages reach the consoles, the RAM console among them: fewer lines for a failed boot |
 | `q20init.usb=off` | added | Read only by the `/init` built into a test-configuration kernel, which runs when no Android ramdisk came with the kernel or the ramdisk could not be unpacked: it then opens no shell on the USB port. A kernel built with `hardened.config` has no such `/init` and ignores the word; it stays for a test kernel built without the fragment |
+| `q20_modem_allow=wms,voice` | added | Text messages and calls reach the modem (`kernel/msm8960/README.md`) |
+| `q20_led=on` | added | The notification LED driver writes to the PMIC (`kernel/msm8960/README.md`, "Notification LED"). `default.json` has it too; `development.json` has no room for it under the 1024-byte limit of the command line |
 
 `q20_wdt_max=0` is unchanged: a hung Android whose kernel still runs is not reset, as with the
 other two files.

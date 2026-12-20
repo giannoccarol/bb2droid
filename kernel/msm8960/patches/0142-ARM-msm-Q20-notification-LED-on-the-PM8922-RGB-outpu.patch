@@ -18,24 +18,77 @@ What is known, and from where:
    is red, 4 green, 3 blue; PMIC 0x12D gates the outputs with bit 2 red,
    bit 1 green, bit 0 blue; a bank is set up with 0x143 = bank, 0x13C
    bits 3:0 cleared, 0x14D bits 3:2 set, 0x13D bit 6 set, 0x140 = 0x6A,
-   0x13F = 0 and its bit of 0x130 and 0x144 set; a light is 0x13F = the
-   PWM value, 0x13C bits 3:2 and the gate bit; the PWM value of a colour
-   at full is 0xDC red, 0x50 green, 0xB4 blue.
+   0x13F = 0 and its bit of 0x130 and 0x144 set; a light is 0x13C bits
+   3:2, 0x13F = the PWM value and the gate bit; the PWM value of a colour
+   at full is 0xDC red, 0x50 green, 0xB4 blue.  Read from its code: bit 2
+   of 0x13C (PWM on) is written first and 0x13F after it, and the value
+   is treated as 8 bits on this PMIC, up to 0xFF (0x14D bits 3:2 seem to
+   choose that: an inference from the code).
  - From pm8xxx-pwm.c and leds-pm8xxx.c of this tree, which name the same
    registers for this PMIC family: 0x13C-0x142 are the LPG controls of
    the bank 0x143 selects, 0x130/0x144 the bank enables, 0x12D/0x12E
-   RGB_CNTL1/2 with red, green, blue on bits 2, 1, 0.
+   RGB_CNTL1/2 with red, green, blue on bits 2, 1, 0; 0x140 bits 6:5
+   choose the clock (1 kHz, 32 kHz or 19.2 MHz), and 0x141 bit 0 a PWM
+   value of 9 bits in place of 6 in those drivers.
  - Read on a phone under BB10 with the LED dark: 0x12D 0x00, 0x12E 0x06.
 
-Inference, not confirmed on a phone: that a read of 0x13C-0x140 and 0x14D
-shows the selected bank (the driver reads before it changes bits there);
-what 0x14D is; that 0x12E needs no write (BB10's driver wrote 0x12D only,
-so 0x12E is only read; a fork wrote bits 2:0 of both and marked the
-addresses a guess); the order of the writes inside a step; the linear
-scale of Android's 0-255 onto 0-<value at full>.  Blinking is done by the
-gate bits on a delayed work, not by the LPG's ramp.
+Confirmed on one phone under Linux (2026-12-20, with the raw register
+files of a later patch, CONFIG_Q20_LED_RAW, every register read back):
 
-Because none of it has lit an LED yet, q20_led= chooses:
+ - With a bank on the 19.2 MHz clock (0x140 = 0x6A) the LED stays dark,
+   in BB10's set-up above and in the state BB10 itself had lit it in
+   (table mode, 0x13C-0x142 = de 06 c5 dc 6a 42 64, gates 0x07).
+ - BB10's set-up with nothing but 0x140 changed to 0x40 (32 kHz,
+   pre-divider bits 0, exponent 0) lights it at once: bank 5 with
+   0x13C-0x142 = dc 46 c5 3f 40 40 64 and 0x12D = 0x04 is red.  So after
+   the handoff the 19.2 MHz clock does not reach the LPG.  That is what
+   was seen; why is not established.  0x140 = 0x20 (1 kHz) was not tried
+   in a valid state.
+ - 0x141 bit 0 was clear on every boot.  By pm8xxx-pwm.c that is a
+   value of 6 bits; BB10's code treats it as 8 bits, and 0xFF written to
+   0x13F was accepted and lit.  The period of the PWM is not established.
+ - 0x12E stayed 0x06 and blue lit with it: 0x12E needs no write.
+ - With all three banks on 0x140 = 0x40, the low 6 bits of BB10's values
+   (red 0x1C, green 0x10, blue 0x34) looked plain blue, 0x36/0x14/0x2C
+   light purple and 0x36/0x26/0x26 close to white, judged by eye.
+ - The value must be written while the bank runs.  On a boot where BB10
+   handed over with its LED off (banks as found d8 4x cx 00 6a 40 64,
+   0x14D 0x0c in each), the driver as it was, 0x13F first and 0x13C bits
+   3:2 after it, left the bank at dc 46 c5 36 40 40 64 with its gate set
+   and the LED dark.  Clearing and setting the bank's bit of 0x130 and
+   0x144 did not light it.  One more write of 0x13F while 0x13C held 0xdc
+   lit it at once, with 0xFF and with the very 0x36 that was there
+   already, nothing else changed; the same for green and blue.
+ - On another boot, where BB10 handed over with its LED blinking (banks
+   as found da 0x cx 00 6a 42 64, gates 0x07), the driver as it was lit
+   the LED (blue steady, green blinking).  Why there and not on the
+   other boot is not explained.
+ - 0x216 (charger block, bits 5:4 the supply of the LED) read 0x18,
+   BB10's setting (01 = VPH_PWR): it needs no write and gets none.
+
+So the driver sets a bank up as BB10 does except 0x140 = 0x40, and the
+values at full are red 0x36, green 0x26, blue 0x26, the ones that looked
+close to white, not a known fraction of the period; Android's 1-255
+scales linearly onto 1 to that value, rounded up.  A bank is set up
+before its first light whatever BB10 left in it: 0x13C bits 3:0 cleared
+first, then 0x14D, 0x13D bit 6, 0x140, 0x13F = 0 and the enables.  A
+light and every change of its value is 0x143 = bank, 0x13C bits 3:2 set
+and 1:0 clear (written when it does not hold that already), then 0x13F,
+written every time, then the gate.  Dark is the gate cleared, 0x13F = 0
+and 0x13C bits 3:0 cleared.  Blinking is done by the gate bits on a
+delayed work, not by the LPG's ramp: the bank keeps running with its
+value while its gate is closed, so a turn of the blink writes 0x12D
+alone.
+
+Not confirmed on a phone: the sequence as it is now (in the experiment
+the gate was open already when 0x13F was written again; the driver opens
+it after the value); that a running bank keeps its value while its gate
+is closed and opened again; what 0x14D is; and BB10's LED after a restart
+into BB10: the driver leaves 0x140 = 0x40 in the banks it used, and
+BB10's driver writes 0x140 = 0x6A itself when it sets a bank up, so it
+should work.
+
+q20_led= chooses:
 
   off    (default) nothing is read or written
   probe  reads and logs the PMIC model, 0x12D, 0x12E, 0x130, 0x143,
@@ -47,26 +100,25 @@ Because none of it has lit an LED yet, q20_led= chooses:
          until a light is asked for
 
 Every write goes through q20l_wr(), which lets through 0x143 = 3..5,
-0x13F up to the value at full of the bank selected, 0x140 = 0x6A, and
-changes of 0x13C bits 3:0, 0x13D bit 6, 0x14D bits 3:2, 0x12D bits 2:0
-and 0x130/0x144 bits 5:3 only.  No regulator, charger, 0x129/0x12A, boot
-or calibration area; the LPG banks 0-2 and the keypad backlight block
-(0x270-0x27F) are not touched.  The lights go off at reboot, halt and
-power off; at a panic a lit LED stays lit.
+0x13F up to the value at full of the bank selected, 0x140 = 0x40, and changes of 0x13C bits 3:0, 0x13D bit 6, 0x14D bits
+3:2, 0x12D bits 2:0 and 0x130/0x144 bits 5:3 only.  No regulator,
+charger, 0x129/0x12A, boot or calibration area; the LPG banks 0-2 and
+the keypad backlight block (0x270-0x27F) are not touched.  The lights go
+off at reboot, halt and power off; at a panic a lit LED stays lit.
 
-Compiled; not run on a phone.
+Compiled; the sequence as it is now is not run on a phone.
 ---
- arch/arm/mach-msm/Kconfig         |  18 +
+ arch/arm/mach-msm/Kconfig         |  24 +
  arch/arm/mach-msm/Makefile        |   1 +
- arch/arm/mach-msm/board-q20-led.c | 814 ++++++++++++++++++++++++++++++++++++++
- 3 files changed, 833 insertions(+)
+ arch/arm/mach-msm/board-q20-led.c | 922 ++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 947 insertions(+)
  create mode 100644 arch/arm/mach-msm/board-q20-led.c
 
 diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
-index 7698d4d..34a2598 100644
+index 7698d4d..99cba62 100644
 --- a/arch/arm/mach-msm/Kconfig
 +++ b/arch/arm/mach-msm/Kconfig
-@@ -1393,6 +1393,24 @@ config Q20_VIB
+@@ -1393,6 +1393,30 @@ config Q20_VIB
  	  command themselves).  Hidden while the q20_defconfig initramfs is
  	  built in, like Q20_USB.
  
@@ -78,8 +130,14 @@ index 7698d4d..34a2598 100644
 +	  Builds board-q20-led.c: the LED class devices red, green and
 +	  blue on the RGB outputs of the PM8922 (LPG banks 5, 4, 3, gates
 +	  in PMIC 0x12D), with the group blink files lights.msm8960 writes.
-+	  The banks and the gate register come from BB10's LED driver; not
-+	  run on a phone yet.
++	  The banks and the gate register come from BB10's LED driver.  On
++	  a phone the LED lit with a bank on the 32 kHz clock (0x140 = 0x40)
++	  and stayed dark with BB10's 19.2 MHz (0x6A), and a PWM value lit
++	  only when written while the bank ran.  So the driver sets 32 kHz,
++	  starts the bank (0x13C) and then writes the value (0x13F).  The
++	  values at full (red 0x36, green 0x26, blue 0x26) were judged by
++	  eye; the PWM period is not established.  The sequence as it is
++	  now is not run on a phone yet.
 +
 +	  Off unless the command line says so: q20_led=probe only reads
 +	  and logs the registers, q20_led=on registers the LEDs.  Writes
@@ -105,10 +163,10 @@ index 75ef134..bf8ce6c 100644
  CFLAGS_board-9615.o += -Idrivers/usb/gadget
 diff --git a/arch/arm/mach-msm/board-q20-led.c b/arch/arm/mach-msm/board-q20-led.c
 new file mode 100644
-index 0000000..51d28ed
+index 0000000..61ad501
 --- /dev/null
 +++ b/arch/arm/mach-msm/board-q20-led.c
-@@ -0,0 +1,814 @@
+@@ -0,0 +1,922 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Copyright The bb2droid Authors */
 +/*
@@ -116,7 +174,7 @@ index 0000000..51d28ed
 + *
 + * The red, green and blue LED above the screen hang off the RGB outputs of
 + * the PM8922, each fed by one bank of the PMIC's light pulse generator
-+ * (LPG).  Not run on a phone yet: what is known and where it comes from.
++ * (LPG).  What is known and where it comes from:
 + *
 + * From BB10's LED driver (pmic8921_led.so with led-classic.conf; its PM8922
 + * branch run on a computer against a made-up SSBI bus):
@@ -125,23 +183,94 @@ index 0000000..51d28ed
 + *   - setting a bank up: 0x143 = bank; 0x13C bits 3:0 cleared; 0x14D bits
 + *     3:2 set; 0x13D bit 6 set (PWM value from 0x13F, no ramp table);
 + *     0x140 = 0x6A; 0x13F = 0; bit <bank> of 0x130 and of 0x144 set;
-+ *   - lighting: 0x13F = the PWM value, 0x13C bits 3:2 set, the gate bit;
-+ *   - the PWM value of a colour at full: red 0xDC, green 0x50, blue 0xB4.
++ *   - lighting: 0x13C bits 3:2 set, 0x13F = the PWM value, the gate bit;
++ *     read from its code, bit 2 of 0x13C (PWM on) is written first and
++ *     0x13F after it;
++ *   - the PWM value of a colour at full: red 0xDC, green 0x50, blue 0xB4;
++ *     its code treats the value as 8 bits on this PMIC, up to 0xFF (0x14D
++ *     bits 3:2 seem to choose that: an inference from the code).
 + * From this tree's drivers for the same PMIC family (pm8xxx-pwm.c,
 + * leds-pm8xxx.c), which name the same registers: 0x13C-0x142 LPG control
 + * 0-6 of the bank 0x143 selects (0x13C b3 output on, b2 PWM on, b1:0 ramp;
-+ * 0x13D b6 bypass the table; 0x13F the value; 0x140 b6:5 clock 19.2 MHz,
-+ * b4:3 pre-divider 3, b2:0 exponent 2), 0x130/0x144 the bank enables,
-+ * 0x12D/0x12E RGB_CNTL1/2 with red, green, blue on bits 2, 1, 0.
++ * 0x13D b6 bypass the table; 0x13F the value; 0x140 b6:5 the clock, 1 for
++ * 1 kHz, 2 for 32 kHz, 3 for 19.2 MHz, b4:3 the pre-divider, b2:0 the
++ * exponent; 0x141 b0 set for a PWM value of 9 bits, clear for 6 in those
++ * drivers),
++ * 0x130/0x144 the bank enables, 0x12D/0x12E RGB_CNTL1/2 with red, green,
++ * blue on bits 2, 1, 0.
 + * Read on a phone under BB10 with the LED dark: 0x12D 0x00, 0x12E 0x06.
 + *
-+ * Inference, not confirmed: that a read of 0x13C-0x140 and 0x14D shows the
-+ * selected bank (the bits around the ones set here are kept by a read
-+ * before each write); what 0x14D is (the tree's drivers do not name it);
-+ * that 0x12E needs no write (BB10's driver wrote 0x12D only, so this file
-+ * only reads 0x12E); the order of the writes inside each step; that
-+ * Android's 0-255 scales linearly onto 0-<the colour's value at full>.
-+ * Blinking is done here by the gate bits on a timer, not by the LPG.
++ * Confirmed on one phone under Linux (2026-12-20, a kernel with
++ * CONFIG_Q20_LED_RAW, the lights service stopped, the registers read back
++ * after every step):
++ *   - With a bank on the 19.2 MHz clock (0x140 = 0x6A) the LED stays dark:
++ *     in BB10's set-up above with the value from 0x13F, and in the state
++ *     BB10 itself had lit it in (table mode, 0x13C-0x142 = de 06 c5 dc 6a
++ *     42 64, gates 0x07).
++ *   - The first of those states with nothing but 0x140 changed to 0x40
++ *     (32 kHz, pre-divider bits 0, exponent 0) lights it at once: bank 5
++ *     with 0x13C-0x142 = dc 46 c5 3f 40 40 64 and 0x12D = 0x04 is red.
++ *     So after the handoff the 19.2 MHz clock does not reach the LPG.
++ *     That is what was seen; why is not established.  0x140 = 0x20
++ *     (1 kHz) was not tried in a valid state.
++ *   - 0x141 bit 0 was clear on every boot (0x141 = 0x40 after BB10 had the
++ *     LED dark, 0x42 after it had it lit).  By pm8xxx-pwm.c that is a PWM
++ *     value of 6 bits; BB10's code treats it as 8 bits, and 0xFF written
++ *     to 0x13F was accepted and lit.  Which period the PWM has is not
++ *     established.
++ *   - 0x12E stayed 0x06 throughout and blue lit with it: it needs no
++ *     write, and this file only reads it.
++ *   - Colours, all three banks on 0x140 = 0x40, red/green/blue: the low 6
++ *     bits of BB10's values (0x1C/0x10/0x34) looked plain blue,
++ *     0x36/0x14/0x2C light purple, 0x36/0x26/0x26 close to white.  Red
++ *     alone at 0x3F is clearly visible.  Judged by eye.
++ *   - The value must be written while the bank runs.  On a boot where
++ *     BB10 handed over with its LED off (banks as found d8 4x cx 00 6a 40
++ *     64, 0x14D 0x0c in each bank), an earlier version of this file wrote
++ *     0x13F = the value first and set 0x13C bits 3:2 after it: the bank
++ *     then read dc 46 c5 36 40 40 64 with its gate set, and the LED was
++ *     dark.  Clearing and setting the bank's bit of 0x130 and 0x144 did
++ *     not light it.  One more write of 0x13F while 0x13C held 0xdc lit it
++ *     at once, with 0xFF and with the very 0x36 that was there already,
++ *     nothing else changed; the same for green and for blue.  That is
++ *     the order of BB10's code above.
++ *   - On another boot, where BB10 handed over with its LED blinking
++ *     (banks as found da 0x cx 00 6a 42 64, gates 0x07), that earlier
++ *     version lit the LED as it was (blue steady, green blinking).  Why
++ *     it did there and not on the other boot is not explained.
++ *   - 0x216 (charger block; bits 5:4 choose the supply of the LED) read
++ *     0x18, BB10's setting (01 = VPH_PWR), under Linux: no write is
++ *     needed, and this file does not touch it.
++ *
++ * So this file sets a bank up as BB10 does, except 0x140 = 0x40, and the
++ * values at full are red 0x36, green 0x26, blue 0x26: the ones that looked
++ * close to white, not a known fraction of the PWM period.  Android's 1-255
++ * scales linearly onto 1-<the colour's value at full>, rounded up, so that
++ * no brightness above 0 gives the value 0.  A bank is set up before its
++ * first light whatever BB10 left in it (BB10 hands a bank it had lit over
++ * in table mode): 0x13C bits 3:0 cleared first, then 0x14D, 0x13D bit 6,
++ * 0x140, 0x13F = 0 and the bank enables.  A light, and every change of its
++ * value: 0x13C bits 3:2 set and bits 1:0 clear (written when it does not
++ * hold that already), then 0x13F = the value, and last the gate.  Dark:
++ * the gate cleared, 0x13F = 0, 0x13C bits 3:0 cleared.  Blinking is done
++ * here by the gate bits on a timer, not by the LPG: the bank keeps running
++ * with its value while its gate is closed, so a turn of the blink writes
++ * 0x12D alone.
++ *
++ * Not confirmed:
++ *   - This file's sequence as it is now has not run on a phone.  In the
++ *     experiment the gate was open already when 0x13F was written again;
++ *     here the gate opens after the value.
++ *   - That a running bank keeps its value while its gate is closed and
++ *     opened again (the blink relies on it).
++ *   - What 0x14D is (the tree's drivers do not name it), and whether the
++ *     light needs its bits 3:2 or the bank enables.
++ *   - BB10's LED after a restart into BB10.  This file leaves 0x140 = 0x40
++ *     in the banks it used.  BB10's driver writes 0x140 = 0x6A itself when
++ *     it sets a bank up (the run on a computer above), so BB10's LED
++ *     should work again; not checked on a phone.
++ *   - 0x141 is not written.  The bank that lit had 0x40; a light with the
++ *     0x42 BB10 leaves after a lit LED was not recorded.
 + *
 + *   q20_led=off     (default) nothing is read or written
 + *   q20_led=probe   read only: the PMIC model, 0x12D, 0x12E, 0x130, 0x143,
@@ -160,7 +289,7 @@ index 0000000..51d28ed
 + * only (anything else is refused before it reaches the bus):
 + *   0x143  3, 4 or 5
 + *   0x13F  0..the value at full of the colour of the bank selected
-+ *   0x140  0x6A
++ *   0x140  0x40
 + *   0x13C  a change of bits 3:0        0x13D  a change of bit 6
 + *   0x14D  a change of bits 3:2        0x12D  a change of bits 2:0
 + *   0x130, 0x144  a change of bits 5:3
@@ -213,8 +342,9 @@ index 0000000..51d28ed
 +#define Q20L_LPG_EN_LO		0x130	/* bit n: bank n */
 +#define Q20L_LPG_CTL0		0x13C	/* b3 output, b2 PWM, b1:0 ramp */
 +#define Q20L_LPG_CTL1		0x13D	/* b6: value from 0x13F */
-+#define Q20L_LPG_VALUE		0x13F	/* PWM value, low 8 bits */
++#define Q20L_LPG_VALUE		0x13F	/* PWM value; written while the bank runs */
 +#define Q20L_LPG_CLK		0x140	/* b7 value bit 8, clock, dividers */
++#define Q20L_LPG_CTL5		0x141	/* b0, see the top; read only here */
 +#define Q20L_LPG_CTL_LAST	0x142
 +#define Q20L_LPG_BANK_SEL	0x143
 +#define Q20L_LPG_EN_HI		0x144	/* bit n: bank n */
@@ -224,7 +354,8 @@ index 0000000..51d28ed
 +#define Q20L_CTL0_BITS		0x0F
 +#define Q20L_CTL0_RUN		0x0C	/* output and PWM on */
 +#define Q20L_CTL1_BYPASS	0x40
-+#define Q20L_CLK_VAL		0x6A	/* 19.2 MHz, /3, 2^2, value bit 8 clear */
++#define Q20L_CLK_VAL		0x40	/* 32 kHz, b4:0 0, value bit 8 clear */
++#define Q20L_CTL5_9BIT		0x01
 +#define Q20L_MODE_BITS		0x0C
 +#define Q20L_BANK_MIN		3
 +#define Q20L_BANK_MAX		5
@@ -261,7 +392,7 @@ index 0000000..51d28ed
 +	struct led_classdev cdev;
 +	u8 bank;		/* LPG bank */
 +	u8 gate;		/* bit of 0x12D */
-+	u8 full;		/* BB10's PWM value of the colour at full */
++	u8 full;		/* PWM value of the colour at full */
 +	/* q20l_lock */
 +	u8 want;		/* 0-255 as asked for */
 +	/* q20l_io */
@@ -284,9 +415,10 @@ index 0000000..51d28ed
 +}
 +
 +static struct q20l_led q20l_leds[] = {
-+	Q20L_LED("red", 5, 0xDC),
-+	Q20L_LED("green", 4, 0x50),
-+	Q20L_LED("blue", 3, 0xB4),
++	/* Together close to white on one phone, by eye; BB10's DC/50/B4 are not. */
++	Q20L_LED("red", 5, 0x36),
++	Q20L_LED("green", 4, 0x26),
++	Q20L_LED("blue", 3, 0x26),
 +};
 +
 +static DEFINE_SPINLOCK(q20l_lock);	/* what was asked for; the LED core may call with interrupts off */
@@ -490,7 +622,14 @@ index 0000000..51d28ed
 +/* Lighting                                                                 */
 +/* ======================================================================== */
 +
-+/* BB10's set-up of one bank, once, before its first light. */
++/*
++ * BB10's set-up of one bank with the 32 kHz clock in place of BB10's
++ * 19.2 MHz, once, before its first light.  It does not rely on what was
++ * found: the output and the ramp are stopped first (BB10 hands a bank it
++ * had lit over running from the table), then the value is taken from 0x13F
++ * and the clock set; q20l_set_value() starts the bank and writes the value,
++ * and q20l_program() opens the gate last.
++ */
 +static int q20l_setup_bank(struct q20l_led *led)
 +{
 +	u8 ctl[Q20L_LPG_CTL_LAST - Q20L_LPG_CTL0 + 1];
@@ -507,6 +646,9 @@ index 0000000..51d28ed
 +	pr_info("q20: led: %s: bank %d as found, 0x13C-0x142: %02x %02x %02x %02x %02x %02x %02x\n",
 +		led->cdev.name, led->bank, ctl[0], ctl[1], ctl[2], ctl[3],
 +		ctl[4], ctl[5], ctl[6]);
++	if (ctl[Q20L_LPG_CTL5 - Q20L_LPG_CTL0] & Q20L_CTL5_9BIT)
++		pr_warn("q20: led: %s: 0x141 bit 0 is set: not as found on a phone so far, the brightness may differ (0x141 is not written)\n",
++			led->cdev.name);
 +	rc = q20l_rmw(Q20L_LPG_CTL0, Q20L_CTL0_BITS, 0, NULL);
 +	if (!rc)
 +		rc = q20l_rmw(Q20L_LPG_MODE, Q20L_MODE_BITS, Q20L_MODE_BITS, NULL);
@@ -528,7 +670,30 @@ index 0000000..51d28ed
 +	return 0;
 +}
 +
-+/* The PWM of one bank; its gate is closed here when the value is 0. */
++/*
++ * Android's 0-255 onto 0-<the colour's value at full>: 0 is 0, and 1-255
++ * go linearly onto 1-full, rounded up, so that no light asked for is dark.
++ */
++static u8 q20l_scale(const struct q20l_led *led, u8 want)
++{
++	return DIV_ROUND_UP(want * led->full, 255);
++}
++
++/*
++ * The PWM of one bank; its gate is closed here when the value is 0.
++ *
++ * A value above 0: 0x13C is brought to output and PWM on with the ramp
++ * bits clear (a write when it does not hold that: the start of the bank),
++ * and only then 0x13F is written.  On a phone a value written before the
++ * bank ran gave no light, and the same value written again while it ran
++ * lit the LED at once, so the order matters and 0x13F is written on every
++ * pass through here, a start of the bank included.  The early return is
++ * for a value above 0 that was written this way already: led->value is
++ * above 0 only after such a write, and stays -1 when a step failed.
++ *
++ * The blink does not come here: q20l_program() toggles the gates and
++ * leaves the bank running with its value.
++ */
 +static int q20l_set_value(struct q20l_led *led, u8 value)
 +{
 +	int rc;
@@ -551,11 +716,12 @@ index 0000000..51d28ed
 +	}
 +	led->value = -1;
 +	rc = q20l_select(led);
++	if (!rc && value)
++		rc = q20l_rmw(Q20L_LPG_CTL0, Q20L_CTL0_BITS, Q20L_CTL0_RUN, NULL);
 +	if (!rc)
 +		rc = q20l_wr(Q20L_LPG_VALUE, 0, value);
-+	if (!rc)
-+		rc = q20l_rmw(Q20L_LPG_CTL0, Q20L_CTL0_RUN,
-+			      value ? Q20L_CTL0_RUN : 0, NULL);
++	if (!rc && !value)
++		rc = q20l_rmw(Q20L_LPG_CTL0, Q20L_CTL0_BITS, 0, NULL);
 +	if (!rc)
 +		led->value = value;
 +	return rc;
@@ -620,7 +786,7 @@ index 0000000..51d28ed
 +	if (restart) {
 +		for (i = 0; !rc && i < ARRAY_SIZE(q20l_leds); i++)
 +			rc = q20l_set_value(&q20l_leds[i],
-+					    DIV_ROUND_UP(want[i] * q20l_leds[i].full, 255));
++					    q20l_scale(&q20l_leds[i], want[i]));
 +	}
 +	if (!rc && q20l_gates != gates)
 +		rc = q20l_gate(gates);
@@ -918,8 +1084,8 @@ index 0000000..51d28ed
 +			pr_err("q20: led: no sysfs %s\n", q20l_hal_attrs[i].attr.name);
 +	register_reboot_notifier(&q20l_reboot_nb);
 +
-+	pr_info("q20: led: /sys/class/leds/red, green, blue on LPG banks 5, 4, 3 (PWM value at full 0x%02x, 0x%02x, 0x%02x), gates 0x12D bits 2:0; blink by the gates through /sys/devices/platform/q20-led; nothing more is written until a light is asked for\n",
-+		q20l_leds[0].full, q20l_leds[1].full, q20l_leds[2].full);
++	pr_info("q20: led: /sys/class/leds/red, green, blue on LPG banks 5, 4, 3 (32 kHz clock, 0x140 = 0x%02x; PWM value at full 0x%02x, 0x%02x, 0x%02x, written while the bank runs), gates 0x12D bits 2:0; blink by the gates through /sys/devices/platform/q20-led; nothing more is written until a light is asked for\n",
++		Q20L_CLK_VAL, q20l_leds[0].full, q20l_leds[1].full, q20l_leds[2].full);
 +	return 0;
 +}
 +late_initcall(q20l_init);

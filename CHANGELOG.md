@@ -13,6 +13,13 @@ are in UTC.
 
 ### Added
 
+- `CONFIG_Q20_LED_RAW` (kernel patch 0154, off in every configuration): two files for root in
+  `/sys/devices/platform/q20-led`, `raw` and `dump`, that read and write the LED registers of
+  the PMIC without the driver's filter, for finding by experiment what lights the LED. `raw`
+  reads any PMIC address 0x000-0x3FF and also writes bits 5:4 of 0x216. Debugging
+  only: `check-android-config.py` fails a release or hardened kernel that has it and
+  `check-image.py` fails every kernel that has it. Used on one phone (2026-12-20) for the
+  finding in the LED entry under "Changed" below.
 - A launch that backs out because CPU1 did not park is repeated, and says more about why.
   **Seen on a phone: the back-out, once (2026-12-19). Host tests only for everything added
   here: not run on a phone.** That launch ended in `LOADER RESULT rc=3
@@ -51,9 +58,9 @@ are in UTC.
   reset button on that screen; restart and try again.
 - Android's side of the LED above the screen, and a light while the camera or the microphone
   is in use. **Host tests only; not run on a phone, and no Android build has compiled it.** The
-  LED itself still waits for its first run under Linux: the kernel driver is off unless the
-  command line has `q20_led=on`, and no boot configuration sets it (see the entry on patches
-  0142-0143 below and `kernel/msm8960/README.md`).
+  kernel driver's present sequence has not run on a phone (by hand the LED lit there, see the
+  LED entry under "Changed"): it is off unless the command line has `q20_led=on`, and no boot configuration
+  sets it (see the entry on patches 0142-0143 below and `kernel/msm8960/README.md`).
   - A lights HAL of the device tree (`devices/classic/android/device/lights`,
     `android.hardware.light-service.q20`, AIDL `ILights/default`), the default in place of
     `lights.msm8960`; `Q20_LIGHTS_HAL=caf` builds the old one. It writes the same kernel files:
@@ -407,7 +414,7 @@ are in UTC.
   when the sweep drew cleanly at that rate. "GPU clock rate kept across boots" in
   `kernel/msm8960/README.md` has the steps.
 - Kernel driver for the notification LED (patches 0142-0143, in both Android kernels; compiled, not
-  run on a phone): the LED class devices `red`, `green` and `blue` on the PM8922 RGB outputs with
+  run on a phone; its clock and values changed since, see "Changed"): the LED class devices `red`, `green` and `blue` on the PM8922 RGB outputs with
   the blink files `lights.msm8960` writes. Off by default: the boot word `q20_led=probe` only reads
   and logs the PMIC registers, `q20_led=on` registers the LEDs. No boot configuration sets the
   word, so nothing changes on a phone until the registers are confirmed there; the steps are in
@@ -637,6 +644,32 @@ are in UTC.
 
 ### Changed
 
+- Notification LED driver (kernel patch 0142, rewritten; `q20_led=on` only, which no boot
+  configuration sets): the LPG banks run from the 32 kHz clock (PMIC 0x140 = `40`) in place of
+  the 19.2 MHz BB10's driver sets (`6A`), the PWM values at full are red `36`, green `26`, blue
+  `26`, and a light is made in the order bank started (0x13C bits 3:2), then the value (0x13F),
+  then the gate. **Seen on one phone (2026-12-20), by hand with the raw register files of
+  patch 0154: with the 19.2 MHz clock the LED stays dark under Linux, in BB10's set-up and in
+  the very state BB10 had lit it in; with nothing but 0x140 changed to `40` it lights at once,
+  and `36`/`26`/`26` looked close to white. Confirmed on the same phone the same day: the value
+  must be written while the bank runs. The driver as it was then, value first and 0x13C after
+  it, left the LED dark on a boot where BB10 handed over with its LED off, with every register
+  as intended (`dc 46 c5 36 40 40 64`, gate set); one more write of 0x13F, of the very value
+  that was there, lit it at once, for each colour. The driver's sequence as it is now has not
+  run on a phone.** BB10's own driver writes in that order (read from its code). On a boot
+  where BB10 handed over with its LED blinking, the earlier order did light the LED; why is not
+  explained. Why the 19.2 MHz clock does not reach the LPG after the handoff is not established
+  either. Android's 1-255 scales onto 1 to the value at full, so no brightness above 0 is dark;
+  the write filter lets 0x140 = `40` and values up to the colour's value at full through. The
+  values at full are the ones that looked close to white: the period of the PWM is not
+  established (the tree's `pm8xxx-pwm.c` would make it 6 bits, BB10's code treats the value as
+  8 bits, and `FF` was accepted and lit). The blink toggles the gate bits alone and leaves the
+  banks running, so no value is written again at a turn; that a bank keeps its value across a
+  closed gate is not confirmed. 0x216 (bits 5:4, the supply of the LED) read BB10's setting and
+  is not written. Open: the
+  driver leaves 0x140 = `40` in the banks it used; BB10's driver writes `6A` itself when it sets
+  a bank up, so BB10's LED should work after a restart into BB10, which has not been checked on
+  a phone. Patches 0145, 0146 and 0153 change only in the blob ids of their `index` lines.
 - The hardware test app switches the LED on and off itself, and is a privileged app for that.
   **Host tests only; not run on a phone, and no Android build has compiled it** (the changed
   Java compiles against the API 32 SDK). **This weakens the app's isolation**:

@@ -337,6 +337,9 @@ TEST_AIDS = [
      'vendor-image path, where the Wi-Fi diagnostics ramdisk (tools/wifi-diagnostics/mk-wifi-initrd.py) puts them'),
     ('BCMDHD_NVRAM_PATH', '"/mnt/vendor/q20-firmware/nvram_net.txt"', '"/vendor/etc/wifi/nvram_net.txt"',
      'default Wi-Fi calibration (NVRAM) path; as BCMDHD_FW_PATH'),
+    ('Q20_LED_RAW', 'n', 'n', 'raw PMIC register files of the notification LED (patch 0154): root writes 0x12D, 0x12E, 0x130, '
+                              '0x13C-0x146, 0x14D and bits 5:4 of 0x216 without the driver\'s filter and reads any PMIC register. For a debugging kernel built by hand; no '
+                              'configuration of the series sets it'),
 ]
 
 # Symbols that must not be in System.map (regular expressions): checks whether the code came in even
