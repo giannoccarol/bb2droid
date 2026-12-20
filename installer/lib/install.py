@@ -620,8 +620,9 @@ class Installer:
         lost = [(slot, states.get(slot, 'missing')) for slot in profile.RADIO_SLOTS if states.get(slot) != 'ok']
         notes = []
         if acted and not lost:
-            notes.append('Wi-Fi, Bluetooth and GPU: BB10\'s own firmware files were copied on the phone into the '
-                         'card\'s firmware area. They did not pass through this computer.')
+            where = 'the file firmware.img' if self.storage == 'emmc' else 'the card\'s firmware area'
+            notes.append('Wi-Fi, Bluetooth and GPU: BB10\'s own firmware files were copied on the phone into %s. They '
+                         'did not pass through this computer.' % where)
         for slot, state in lost:
             if slot == 'gpu-pm4p5':
                 # used only with a chip id of patch level 5 (a test aid), never with the Classic's default
