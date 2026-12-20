@@ -31,8 +31,9 @@ are in UTC.
   `check-image.py` fails every kernel that has it. Used on one phone (2026-12-20) for the
   finding in the LED entry under "Changed" below.
 - A launch that backs out because CPU1 did not park is repeated, and says more about why.
-  **Seen on a phone: the back-out, once (2026-12-19). Host tests only for everything added
-  here: not run on a phone.** That launch ended in `LOADER RESULT rc=3
+  **Seen on a phone: the back-out (2026-12-19 and, with the earlier loader, 2026-12-20), and
+  one rehearsal and one handoff with this loader and boot chooser (2026-12-20). The repeat and
+  the lines printed after a back-out have run in host tests only.** That launch ended in `LOADER RESULT rc=3
   HANDOFF-ABORTED-CPU1-NOT-PARKED`: CPU0 had masked interrupts, the loader's thread on CPU1 did
   not park within the 50 ms CPU0 waits, and the loader backed out before it switched anything.
   BB10 went on unchanged, with 466 s of the TrustZone watchdog period left against the 420 s a

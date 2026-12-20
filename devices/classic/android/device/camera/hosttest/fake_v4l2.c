@@ -117,7 +117,7 @@ void fake_reset(int rear_present, int front_present, struct fake_cam **rear, str
         struct fake_cam *c = &g_nodes[i].cam;
         g_nodes[i].owner = -1;
         c->index = i;
-        c->fourcc = i == 0 ? FAKE_FMT_QGBRG10 : FAKE_FMT_QGRBG10; /* the driver's default layout and orders */
+        c->fourcc = FAKE_FMT_QGRBG10; /* the driver's default layout and order (both sensors, kernel patch 0112) */
         c->illum[0] = c->illum[1] = c->illum[2] = 1.0f;
         c->light = 1.0f;
         c->best_focus = 400;

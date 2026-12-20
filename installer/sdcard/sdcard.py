@@ -784,6 +784,19 @@ def cmd_selftest(_a):
     fat1 = (g['rsvd'] + g['fatsz']) * 512
     ok(meta[fat0:fat0 + 16] == meta[fat1:fat1 + 16] and meta[fat0:fat0 + 4] == b'\xf8\xff\xff\x0f', 'FAT copies')
     ok(len(meta) % 512 == 0 and len(meta) <= 8 * MIB, 'metadata size %d' % len(meta))
+    # The FSInfo sector (sector 1, backup in sector 7): BB10 mounts a card's FAT with fsi=use,fat=lazy
+    # (its /etc/fsmon.conf), so the free space it shows is this count and not a count of the FAT.
+    entries = struct.unpack_from('<%dI' % (g['clusters'] + 2), meta, fat0)
+    free = sum(1 for e in entries[2:] if e == 0)
+    for sector in (1, 7):
+        o = sector * 512
+        ok(struct.unpack_from('<I', meta, o)[0] == 0x41615252 and struct.unpack_from('<I', meta, o + 484)[0] == 0x61417272
+           and struct.unpack_from('<I', meta, o + 508)[0] == 0xAA550000, 'FSInfo signatures in sector %d' % sector)
+        ok(struct.unpack_from('<I', meta, o + 488)[0] == free == g['clusters'] - 2,
+           'FSInfo free count in sector %d is the number of free FAT entries' % sector)
+        ok(entries[struct.unpack_from('<I', meta, o + 492)[0]] == 0, 'FSInfo next free cluster in sector %d is free' % sector)
+    ok(struct.unpack_from('<HH', meta, 48) == (1, 6), 'BPB names the FSInfo sector and the backup boot sector')
+    ok(not any(meta[fat0 + 16:fat1]) and not any(meta[fat1 + 16:g['first_data'] * 512]), 'the rest of both FATs is zero')
     # 5. joining units into runs
     ok(units_to_runs({0, 1, 2, 5, 9, 10}, 2, 64) == [(0, 6), (9, 2)], 'joining runs %r' % units_to_runs({0, 1, 2, 5, 9, 10}, 2, 64))
     ok(units_to_runs(set(range(10)), 0, 4) == [(0, 4), (4, 4), (8, 2)], 'cutting runs')

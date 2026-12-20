@@ -442,6 +442,7 @@ SWITCH_OPTIONS = {
     'q20_charge': (('Q20_CHARGE',), ('off',)),
     'q20_standby': (('Q20_STANDBY',), ('off',)),
     'q20_modem': (('Q20_MODEM',), ('off',)),
+    'q20_modem_allow': (('Q20_MODEM',), ('off',)),
     'kgsl.perprocess': (('KGSL_PER_PROCESS_PAGE_TABLE',), ('0',)),
 }
 # Switches named by a prefix (module parameters): prefix -> options.

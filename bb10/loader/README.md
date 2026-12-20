@@ -62,7 +62,11 @@ waiting thread before it reports READY, the other before the last look and the `
 gets its own scheduling back when its section returns. The range lies above the priority QNX
 threads start with (10) and below 21, the default of the event threads of QNX's drivers, which
 therefore still preempt a thread that spins at that level. Without the option nothing is changed.
-*The lines above and `--prio` have run in host tests only, not on a phone.*
+*On one phone (2026-12-20) this version passed the steps `info`, `dry`, `mmucycle1` and
+`dry-mmucycle` of `loader-stage.sh` and then one rehearsal and one handoff through the boot chooser,
+with the scheduling line printed (`policy=RR priority=10`). A return with
+`HANDOFF-ABORTED-CPU1-NOT-PARKED` and `--prio` have run in host tests only: the lines printed after
+such a return and the boot chooser's repeat of the launch are not seen on a phone.*
 
 The other commands (`info`, `irqoff`, `rally`, `cache`, `flush`, `ttbr`, `mmucycle`) exercise one
 piece of that sequence each and return; `handoff-loader` without arguments prints the usage, and the

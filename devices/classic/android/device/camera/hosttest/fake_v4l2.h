@@ -75,7 +75,7 @@ struct fake_cam {
 /* The table to hand to the HAL (open, ioctl, mmap, munmap, poll, close). */
 extern const struct q20_sys fake_sys;
 
-/* Resets the driver to two nodes: rear (S5K3H7-like: QCOM-packed GBRG, 1640x926@60, 3280x2464@24, 3280x1852@30,
+/* Resets the driver to two nodes: rear (S5K3H7-like: QCOM-packed GRBG, 1640x926@60, 3280x2464@24, 3280x1852@30,
  * gain 1x..16x, lens 0..744) as /dev/video0 and front (A2030-like: QCOM-packed GRBG, 1612x1208@29.8, gain
  * 1.4375x..14.375x, fixed focus) as /dev/video1. rear_present/front_present 0 removes a node. Returns the two (NULL when absent). */
 void fake_reset(int rear_present, int front_present, struct fake_cam **rear, struct fake_cam **front);
