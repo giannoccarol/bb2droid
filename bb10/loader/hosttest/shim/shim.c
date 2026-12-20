@@ -39,7 +39,9 @@
  *                          did once): its heartbeat stands still, it never sees GO, and its thread
  *                          status says READY at the priority it has
  *   BB2DROID_FAKE_SCHED         "eperm": pthread_setschedparam fails with EPERM; "noget":
- *                          pthread_getschedparam fails with ESRCH
+ *                          pthread_getschedparam fails with ESRCH (3) and writes nothing, so
+ *                          the loader prints the policy it started from, 0: "?" with QNX's
+ *                          policy numbers, which shim.h sets
  *   BB2DROID_FAKE_RWFAIL        writable physical mappings fail with EPERM ("kernel": only that of the
  *                          Linux kernel's breadcrumb page)
  *   BB2DROID_FAKE_RING          "bad": the kernel ring half at 0xbfffb000 does not start with its magic
