@@ -22,6 +22,9 @@ Default mode, no network:
 --external fetches every http(s) URL once (HEAD, then GET) and reports the ones that do
 not answer with a 2xx or 3xx status. A dead link may be the far end's fault, so this mode
 is for a scheduled run, not for gating a change.
+  401, 403 and 429 say that the far end refuses this client (a login wall, a filter
+  against automated requests, a rate limit), not that the page is gone: they are printed
+  as notes and do not fail the run. A 429 gets one more try after a pause first.
 """
 
 import os
@@ -36,6 +39,8 @@ import cilib  # noqa: E402
 
 FENCE = re.compile(r'^(\s*)(```|~~~)')
 LINK = re.compile(r'(?<!\\)\[(?:[^\]\[]|\[[^\]]*\])*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)')
+# answers that say "not for this client" and nothing about whether the page exists
+REFUSES_THE_CLIENT = (401, 403, 429)
 CODE = re.compile(r'(?<!`)`([^`\n]+)`(?!`)')
 HEADING = re.compile(r'^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$')
 # A URL that runs into an ellipsis is a shortened example, not a link.
@@ -185,7 +190,20 @@ def main():
                 status = '%s (%s)' % (type(error).__name__, error)
             if isinstance(status, int) and (status < 400 or method == 'GET'):
                 break
-        if not (isinstance(status, int) and status < 400):
+        if status == 429:
+            # a rate limit: one more GET after a pause
+            time.sleep(30)
+            try:
+                with opener.open(urllib.request.Request(url, method='GET'), timeout=30) as response:
+                    status = response.status
+            except urllib.error.HTTPError as error:
+                status = error.code
+            except (OSError, ValueError) as error:
+                status = '%s (%s)' % (type(error).__name__, error)
+        if status in REFUSES_THE_CLIENT:
+            result.note('not checked, the far end refuses this client: %s: %s -> %s'
+                        % (where, url, status))
+        elif not (isinstance(status, int) and status < 400):
             result.fail('%s: %s -> %s' % (where, url, status))
     result.finish('%d Markdown files, %d distinct URLs' % (len(markdown), len(urls)))
 
