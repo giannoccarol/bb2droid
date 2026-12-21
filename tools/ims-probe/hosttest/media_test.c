@@ -6,7 +6,8 @@
 //
 //   media_test selftest                 WAV parsing, the sample rate converter, the codecs
 //                                       (every mode, DTX, a frame that did not arrive), the
-//                                       buffer of received frames. Lines "ok <name>" or
+//                                       buffer of received frames, the time-out of a request
+//                                       sent after the loop read the clock. Lines "ok <name>" or
 //                                       "FAIL <name> ..."; exit status 1 when one failed.
 //   media_test compare REF.wav GOT.wav  Both files one channel at the same rate. REF is cut into
 //                                       blocks of a quarter of a second; for each block that is not
@@ -503,6 +504,33 @@ static int compare(const char *ref_path, const char *got_path)
     return 0;
 }
 
+// ---------------------------------------------------------------------------------------------
+// The time-out of a request
+
+// The loop reads the clock once a turn, and a signal makes it send the BYE (or the CANCEL) before
+// it looks at the timers with that reading. When the clock moved on in between, the request
+// starts after the reading: it has waited for nothing and must not count as unanswered.
+static void test_request_timeout(void)
+{
+    u32 now = now_ms();
+    memset(tx, 0, sizeof(tx));
+    use_tcp = 1;
+    cs = CS_ENDING;
+    for (u32 later = 1; later <= 3; later += 2) {
+        tx[K_BYE].used = 1;
+        tx[K_BYE].start = now + later;
+        tx[K_BYE].next = tx[K_BYE].start + T1;
+        timers(now);
+        check(tx[K_BYE].used && cs == CS_ENDING, "time-out: a request sent after the clock was read still waits",
+              "ms_after", (double)later);
+    }
+    timers(now + TIMER_F - 1u);
+    check(tx[K_BYE].used && cs == CS_ENDING, "time-out: not before 32 s", "used", (double)tx[K_BYE].used);
+    timers(tx[K_BYE].start + TIMER_F);
+    check(!tx[K_BYE].used && cs == CS_DONE, "time-out: after 32 s the request is given up", "used", (double)tx[K_BYE].used);
+    cs = CS_IDLE;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 4 && !strcmp(argv[1], "compare"))
@@ -515,6 +543,7 @@ int main(int argc, char **argv)
     test_resampler();
     test_codecs();
     test_buffer();
+    test_request_timeout();
     printf("MEDIA pass_or_fail failures=%d\n", failures);
     return failures ? 1 : 0;
 }

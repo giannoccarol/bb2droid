@@ -792,7 +792,8 @@ sh tools/ims-probe/hosttest/run.sh    # no phone; macOS or Linux, python3, cc
 conversion, the codecs' glue, the buffer of received frames), `ims-audio.h` (`-a`) and the
 codec sources under `third_party/`, which `codecs.sh` compiles to objects (`-O2`; the program
 itself stays `-Oz`). `hosttest/media_test.c` is `ims-call.c` with another `main`: its `selftest`
-checks those parts alone, its `compare` is what the call tests use to find the sound sent in
+checks those parts alone (and the time-out of a request the loop sent after it read the clock),
+its `compare` is what the call tests use to find the sound sent in
 the sound received.
 
 The ARM build checks the program's XFRM and rtnetlink message layouts and numbers against the

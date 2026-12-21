@@ -50,7 +50,7 @@
 #      identifier in the output.
 #   6. media_test.c (ims-call.c with another main): WAV parsing, the sample rate converter, every
 #      mode of both codecs on two signals, DTX, frames that did not arrive, the buffer of
-#      received frames.
+#      received frames, the time-out of a request sent after the loop read the clock.
 #   7. The ARM build: when the NDK is there, build.sh (two identical builds of ims-reg, of
 #      ims-call and of imsd, static ELF checks).
 # Output under tools/ims-probe/out/work/hosttest/. Last line HOSTTEST pass=<n> fail=<m>.
