@@ -653,6 +653,7 @@ static struct {
     u16 sip_port; // -P, or 0
 #ifdef IMS_REG_HOST
     u16 dns_port;
+    u16 port_base; // --port-base: the protected ports come from the 16 ports that start here
     const char *xfrm_log, *rtnl_log;
     u32 xfrm_fail, rtnl_fail;
 #endif
@@ -1654,15 +1655,35 @@ static int sock_new_family(int six, int type, u16 port, u16 *bound)
 // A socket of the run's family (SIP). DNS stays on IPv4 (sock_new_family).
 static int sock_new(int type, u16 port, u16 *bound) { return sock_new_family(v6, type, port, bound); }
 
-// A UDP socket on a random port in 33000..60999 (the protected ports).
+// A UDP socket on a random port in 33000..60999 (the protected ports) that TCP can bind too. The
+// port goes into Security-Client and the SAs are made for it, so it cannot be changed after the
+// 401: a port whose TCP side another socket holds (one that listens, or one without SO_REUSEADDR,
+// on this address or on any) is passed over here, where another one can still be taken. TCP is
+// asked by binding a socket the way tcp_connect_once and the listener will, and closing it.
 static int sock_random_port(u16 *port)
 {
+    u32 first = 33000u, count = 28000u;
+    int e = EADDRINUSE;
+#ifdef IMS_REG_HOST
+    if (O.port_base)
+        first = O.port_base, count = 16u;
+#endif
     for (int i = 0; i < 40; i++) {
-        u16 p = (u16)(33000u + rnd32() % 28000u);
+        u16 p = (u16)(first + rnd32() % count);
         int fd = sock_new(SOCK_DGRAM, p, port);
-        if (fd >= 0)
+        if (fd < 0) {
+            e = errno;
+            continue;
+        }
+        int t = sock_new(SOCK_STREAM, p, 0);
+        if (t >= 0) {
+            close(t);
             return fd;
+        }
+        e = errno;
+        close(fd);
     }
+    errno = e;
     return -1;
 }
 
@@ -2900,8 +2921,9 @@ static int transact(int prot, const char *branch, size_t len, struct sendinfo *s
             tcp_abort(tfd);
             si->reconnect = "closed_by_peer";
         }
+        int kept = *tfd >= 0;
         int r = tcp_start(tfd, lport, dport, len, si, start, &fresh);
-        if (r && !fresh && !got_signal) { // the kept connection was dead after all
+        if (r && kept && !got_signal) { // the kept connection was dead after all
             si->reconnect = "send_failed";
             r = tcp_start(tfd, lport, dport, len, si, start, &fresh);
         }
@@ -4707,6 +4729,8 @@ static int parse_args_with(int argc, char **argv, int (*extra)(const char *a, co
 #ifdef IMS_REG_HOST
         else if (str_eq(a, "--dns-port") && parse_u32z(b, &v) && v && v <= 65535u)
             O.dns_port = (u16)v, i++;
+        else if (str_eq(a, "--port-base") && parse_u32z(b, &v) && v >= 1024u && v <= 65520u)
+            O.port_base = (u16)v, i++;
         else if (str_eq(a, "--xfrm-log") && b[0] == '/')
             O.xfrm_log = b, i++;
         else if (str_eq(a, "--xfrm-fail") && parse_u32z(b, &v) && v)

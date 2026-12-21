@@ -86,7 +86,8 @@
 // datagram socket ("unix:<path>"), the DNS port can be moved (--dns-port; the SIP port of
 // address-only P-CSCFs by -P, as on the phone), and the XFRM and rtnetlink requests are written as hex to files
 // (--xfrm-log, --rtnl-log) instead of going to a kernel, each answered "done" (or an error with
-// --xfrm-fail N, --rtnl-fail N); the interface index is 7.
+// --xfrm-fail N, --rtnl-fail N); the interface index is 7; the protected ports can be drawn from 16
+// ports the test names (--port-base N: N..N+15) instead of 33000..60999.
 
 
 #include "ims-common.h"

@@ -12,6 +12,7 @@ folder (TMPDIR). No phone, no Docker.
 
 import base64
 import os
+import random
 import re
 import shutil
 import signal
@@ -405,7 +406,9 @@ class RegTest(unittest.TestCase):
         out = self.register(pcscf={'tcp_close': 'gone'})
         self.assertEqual(self.stages(), ['initial', 'protected'])
         self.lines_in(out, 'IMSR deregister outcome=no_answer', 'IMSR RESULT rc=0 registered')
-        self.assertRegex(out, r'IMSR reconnect stage=deregister reason=(closed_by_peer|send_failed) outcome=failed\n')
+        # The reason depends on when the close is seen: before the write, at it or after it.
+        self.assertRegex(out, r'IMSR reconnect stage=deregister reason=(closed_by_peer|send_failed|receive_failed) '
+                              r'outcome=failed\n')
         self.assertRegex(out, r'IMSR answer stage=deregister status=send_failed step=connect error=ECONNREFUSED '
                               r'ms=\d+ retransmits=0 provisional=0\n')
         self.assertRegex(out, r'IMSR counts .* registered=yes deregistered=no kept=no\n')
@@ -415,6 +418,76 @@ class RegTest(unittest.TestCase):
         out = self.register('-T', 'tcp')
         self.assertEqual(self.pcscf.accepted, ['unprotected', 'protected'])
         self.assertNotIn('IMSR reconnect', out)
+
+    # --- the protected ports: TCP as well as UDP ------------------------------------------------------
+    def port_window(self, taken):
+        """16 ports in a row, below the ports a kernel gives out by itself, free for UDP and TCP.
+        Those of taken (0..15) are then held the way another program's TCP socket holds a port:
+        bound, without SO_REUSEADDR. Returns the first port and the sockets that hold."""
+        for _ in range(200):
+            base = random.randrange(20000, 30000, 16)
+            socks = []
+            try:
+                for port in range(base, base + 16):
+                    for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
+                        socks.append(socket.socket(socket.AF_INET, kind))
+                        socks[-1].bind((fake_ims.LOOPBACK, port))
+            except OSError:
+                for s in socks:
+                    s.close()
+                continue
+            held = [socks[2 * i + 1] for i in taken]
+            for s in socks:
+                if s not in held:
+                    s.close()
+            return base, held
+        self.fail('no 16 ports in a row free for UDP and TCP')
+
+    def test_protected_ports_are_free_for_tcp_too(self):
+        # Only UDP was bound when the ports were chosen: a port whose TCP side another socket held
+        # went into Security-Client, and the protected REGISTER, sent over TCP for its size, could
+        # not leave from it (connect: EADDRINUSE). Half of the ports are held here.
+        base, held = self.port_window(range(0, 16, 2))
+        try:
+            for args in ((), ('-T', 'tcp'), (), (), (), ()):
+                out = self.register('--port-base', str(base), *args)
+                m = re.search(r'IMSR sockets bound=ok protected_port_c=(\d+) protected_port_s=(\d+)\n', out)
+                port_c, port_s = int(m.group(1)), int(m.group(2))
+                self.assertEqual(((port_c - base) % 2, (port_s - base) % 2), (1, 1), out)
+                self.assertTrue(base <= port_c < base + 16 and base <= port_s < base + 16 and port_c != port_s, out)
+                self.assertEqual(self.pcscf.seen[-2:], [('protected', 'tcp', port_c), ('deregister', 'tcp', port_c)])
+                self.assertNotIn('IMSR reconnect', out)
+                self.lines_in(out, 'IMSR RESULT rc=0 registered')
+        finally:
+            for s in held:
+                s.close()
+
+    def test_no_protected_port_free_for_tcp(self):
+        base, held = self.port_window(range(16))
+        try:
+            out = self.register('--port-base', str(base), rc=3)
+        finally:
+            for s in held:
+                s.close()
+        self.assertRegex(out, r'IMSR sockets bound=failed errno=\d+\n')
+        self.assertEqual((self.dns.queries, self.pcscf.seen), ([], []))
+        self.lines_in(out, 'IMSR RESULT rc=3 setup_failed')
+        self.check_policy()
+
+    def test_protected_port_taken_after_the_401(self):
+        # The TCP side of the protected client port is taken between the choice and the protected
+        # REGISTER. The port is in Security-Client, so no other one can be used: the connection is
+        # tried for a second, once, and the run ends; there was no connection to replace.
+        out = self.register(pcscf={'take_port_c': True}, rc=3)
+        self.assertEqual(self.stages(), ['initial'])
+        self.assertRegex(out, r'IMSR send stage=protected transport=tcp tcp_because=size protected=yes ')
+        m = re.search(r'IMSR answer stage=protected status=send_failed step=connect error=EADDRINUSE ms=(\d+) '
+                      r'retransmits=0 provisional=0\n', out)
+        self.assertTrue(m and 1000 <= int(m.group(1)) < 1900, out)
+        self.assertNotIn('IMSR reconnect', out)
+        self.lines_in(out, 'IMSR RESULT rc=3 setup_failed')
+        self.check_xfrm(SET1)
+        self.check_policy()
 
     # --- -P: the SIP port of a P-CSCF that comes without one ----------------------------------------
     # command() gives every run -P with the P-CSCF's port, so the tests of the PCO's address and
@@ -965,7 +1038,7 @@ class RegTest(unittest.TestCase):
         bad = [[], ['-t', '4'], ['-t', '601'], ['-x', '59'], ['-T', 'sctp'], ['-i', 'rmnet/1'], ['-i', ''],
                ['-p', '300.1.1.1'], ['-p', '10.0.0.1:0'], ['-p', '10.0.0.1:70000'], ['-e', 'relative.env'],
                ['-d', '/dev/smdcntl2'], ['-m', 'imei'], ['--xfrm-fail', '0'], ['-k', 'extra'], ['-t'],
-               ['--rtnl-fail', '0'], ['-P', '0'], ['-P', '65536'], ['-P', 'sip'], ['-P'], ['--rtnl-log', 'relative'], ['-N', 'extra'],
+               ['--rtnl-fail', '0'], ['--port-base', '1023'], ['--port-base', '65521'], ['-P', '0'], ['-P', '65536'], ['-P', 'sip'], ['-P'], ['--rtnl-log', 'relative'], ['-N', 'extra'],
                ['-p', '[::1'], ['-p', '[::1]:0'], ['-p', '[::1]x'], ['-p', '1::2::3'], ['-p', '1:2:3:4:5:6:7:8:9'],
                ['-p', '1:2:3:4:5:6:7'], ['-p', '::'], ['-p', '12345::1'], ['-p', '::g'], ['-6', '-p', '10.0.0.1'],
                ['-A', ''], ['-A', 'a\r\nVia: x'], ['-A', 'x' * 129], ['-A', ' lead'], ['-D', 'bad_domain'],

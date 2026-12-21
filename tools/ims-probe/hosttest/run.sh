@@ -15,10 +15,11 @@
 #      DNS server and P-CSCF on loopback: ISIM and USIM registrations, P-CSCF from EF_P-CSCF (FQDN
 #      and IPv4 entries), the home and the default domain, sync failure, MAC failure, algorithm
 #      choice, UDP and TCP, a TCP connection closed by the P-CSCF after the 200 or on the
-#      de-REGISTER, -P, 423, 513, provisional answers, refusals, time-outs, a signal, XFRM and
-#      rule failures, -C, -N (P-Access-Network-Info from NAS get system info), -v (shown and
-#      hidden values), -A, -D, IPv6 (-6, -p with an IPv6 address: Via, Contact, the stop after
-#      the 401); the digest,
+#      de-REGISTER, protected ports whose TCP side another socket holds (when they are chosen,
+#      all of them, after the 401), -P, 423, 513, provisional answers, refusals, time-outs, a
+#      signal, XFRM and rule failures, -C, -N (P-Access-Network-Info from NAS get system info),
+#      -v (shown and hidden values), -A, -D, IPv6 (-6, -p with an IPv6 address: Via, Contact, the
+#      stop after the 401); the digest,
 #      Security-Verify, the XFRM requests (keys, SPIs, ports) and the rule and table entry
 #      checked; no identifier in the output; the source rules.
 #   4. test_ims_call.py: ims-call built the same way against fake_call.py's P-CSCF and called

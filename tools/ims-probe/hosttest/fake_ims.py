@@ -355,15 +355,19 @@ class Pcscf(threading.Thread):
     'forbidden-initial': 403 to the first REGISTER, with the header fields of refusal.
     tcp_close: what the P-CSCF does to the protected TCP connection: 'after-200' closes it right
     after the 200 to the protected REGISTER; 'on-deregister' reads the first de-REGISTER and closes
-    the connection without an answer; 'gone' closes it after the 200 and takes no new one."""
+    the connection without an answer; 'gone' closes it after the 200 and takes no new one.
+    take_port_c: before the 401 leaves, the TCP side of the protected client port the REGISTER
+    announced is bound by a socket of this test, as another program's would be (no SO_REUSEADDR)."""
 
     def __init__(self, card, xfrm_log, impi, impu, mode='ok', server=(('hmac-sha-1-96', 'aes-cbc', None),),
-                 instance=None, home=DOMAIN, pani=None, agent=None, v6=False, refusal=(), tcp_close=None):
+                 instance=None, home=DOMAIN, pani=None, agent=None, v6=False, refusal=(), tcp_close=None,
+                 take_port_c=False):
         super().__init__(daemon=True)
         self.card, self.xfrm_log, self.mode, self.home = card, xfrm_log, mode, home
         self.impi, self.impu, self.server, self.instance = impi, impu, server, instance
         self.pani, self.agent, self.refusal = pani, agent, refusal
         self.tcp_close = tcp_close
+        self.take_port_c, self.taken = take_port_c, None
         self.accepted = []       # 'unprotected' or 'protected', one per TCP connection taken
         self.dropped = 0         # requests read and not answered (tcp_close 'on-deregister')
         self.family = socket.AF_INET6 if v6 else socket.AF_INET
@@ -372,8 +376,7 @@ class Pcscf(threading.Thread):
         self.requests = []       # every request, as a Msg
         self.udp, self.tcp, self.port = self.bind_pair()
         self.ps, self.ps_tcp, self.port_ps = self.bind_pair()
-        self.pc = self.bind(socket.SOCK_DGRAM, 0)
-        self.port_pc = self.pc.getsockname()[1]
+        self.pc, self.port_pc = self.bind_client_port()
         self.spi_pc, self.spi_ps = 0x1000 + os.getpid() % 1000, 0x2000 + os.getpid() % 1000
         self.mil = milenage.Milenage(SET1['k'], SET1['opc'] if mode != 'mac' else SET2['opc'])
         self.conns = {}          # TCP connection -> (kind, buffer)
@@ -401,11 +404,32 @@ class Pcscf(threading.Thread):
                 udp.close()
         raise OSError('no port free for both UDP and TCP')
 
+    def bind_client_port(self):
+        """A UDP socket on a free port that TCP can bind too (fake_call.py's to_phone connects from
+        it): asked by binding a TCP socket there and closing it."""
+        for _ in range(50):
+            udp = self.bind(socket.SOCK_DGRAM, 0)
+            port = udp.getsockname()[1]
+            tcp = socket.socket(self.family, socket.SOCK_STREAM)
+            try:
+                tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                tcp.bind((self.host, port))
+                return udp, port
+            except OSError:
+                udp.close()
+            finally:
+                tcp.close()
+        raise OSError('no port free for both UDP and TCP')
+
     def bind(self, kind, port):
         s = socket.socket(self.family, kind)
         if kind == socket.SOCK_STREAM:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        s.bind((self.host, port))
+        try:
+            s.bind((self.host, port))
+        except OSError:
+            s.close()
+            raise
         if kind == socket.SOCK_STREAM:
             s.listen(4)
         return s
@@ -478,6 +502,9 @@ class Pcscf(threading.Thread):
             mine = {k: int(p[k]) for k in ('spi-c', 'spi-s', 'port-c', 'port-s')}
             if self.client is None:
                 self.client = mine
+                if self.take_port_c:
+                    self.taken = socket.socket(self.family, socket.SOCK_STREAM)
+                    self.taken.bind((self.host, mine['port-c']))
             if stage == 'deregister':
                 # inside the SAs the UE asks for a new set: new SPIs and client port, same server port
                 self.check(mine['port-s'] == self.client['port-s'] and mine['port-c'] != self.client['port-c']
@@ -679,6 +706,8 @@ class Pcscf(threading.Thread):
         self.join(5)
         for s in [self.udp, self.tcp, self.ps, self.ps_tcp, self.pc] + list(self.conns) + list(self.extra):
             s.close()
+        if self.taken:
+            self.taken.close()
 
 
 # ------------------------------------------------------------------------------------------------
