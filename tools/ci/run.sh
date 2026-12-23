@@ -130,6 +130,7 @@ host-tests)
     step "12L device performance properties host test" python3 -I devices/classic/android/device/perf/hosttest/test_perf_props.py
     step "12L WebView change host test" python3 -I devices/classic/android/device/webview/hosttest/test_patch_webview.py
     step "thermal HAL host test" devices/classic/android-11/device/thermal/hosttest/run.sh
+    step "Android 11 gralloc host test" sh devices/classic/android-11/device/gralloc-ion/hosttest/run.sh
     step "Android 11 audio HAL configuration host test" sh devices/classic/android-11/device/audio/hosttest/run.sh
     step "Android 11 telephony switch host test" python3 -I devices/classic/android-11/device/telephony/hosttest/test_telephony.py
     step "Android 11 WebView change host test" python3 -I devices/classic/android-11/device/webview/hosttest/test_patch_webview.py
