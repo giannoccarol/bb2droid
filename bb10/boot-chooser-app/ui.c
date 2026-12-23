@@ -174,7 +174,6 @@ void ui_status(const char *t, int svc)
 {
     char cfg[200], info[300], v[64], steps[600];
     int old_left = M.left, old_ch_left = M.ch_left;
-    long old_tw = M.tw;
     char snapshot[sizeof M];
     memcpy(snapshot, &M, sizeof M);
     memset(&M, 0, sizeof M);
@@ -240,8 +239,11 @@ void ui_status(const char *t, int svc)
     attr(t, "chdef", M.ch_def, sizeof M.ch_def);
     attr(t, "chwhy", M.ch_why, sizeof M.ch_why);
 
-    if (M.left != old_left || M.tw != old_tw) left_at_ms = now_ms;
-    if (M.ch_left != old_ch_left || M.tw != old_tw) ch_left_at_ms = now_ms;
+    /* A countdown starts again only with a new value. The service writes the seconds left once, when a wait begins
+     * (a new step clears them first), and its status every 20 s: starting again at each status made the wait for a
+     * safe window jump back to the same number. */
+    if (M.left != old_left) left_at_ms = now_ms;
+    if (M.ch_left != old_ch_left) ch_left_at_ms = now_ms;
     if (memcmp(snapshot, &M, sizeof M) != 0) dirty = 1;
 
     /* screen changes driven by the boot chooser */

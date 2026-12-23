@@ -43,7 +43,7 @@ def main():
     argv = ['ssh', '-i', key, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=20',
             '-o', 'ServerAliveInterval=15', '-o', 'LogLevel=ERROR',
             # BB10's OpenSSH 6.2 closes the connection during the key exchange a current client picks by default.
-            '-o', 'HostKeyAlgorithms=ssh-rsa', '-o', 'PubkeyAcceptedAlgorithms=ssh-rsa',
+            '-o', 'HostKeyAlgorithms=ssh-rsa', '-o', 'PubkeyAcceptedKeyTypes=ssh-rsa',
             '-o', 'KexAlgorithms=diffie-hellman-group14-sha1', '-o', 'Ciphers=aes128-ctr', '-o', 'MACs=hmac-sha1',
             '%s@%s' % (login, phone), helper]
     process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE)

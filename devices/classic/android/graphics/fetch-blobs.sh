@@ -35,7 +35,9 @@ C_18=9f5a81ba2ec1a3f95e5869678ee7ea0fedbc794a
 get() { # url out
     mkdir -p "$(dirname "$2")"
     if [ -s "$2" ]; then return 0; fi
-    curl -sfL --retry 3 --max-time 300 --remove-on-error -o "$2" "$1" || { echo "download failed: $1" >&2; return 1; }
+    # By hand, not with --remove-on-error, which curl has only since 7.83: a download that stopped half way must not
+    # be taken for the file at the next run.
+    curl -sfL --retry 3 --max-time 300 -o "$2" "$1" || { rm -f "$2"; echo "download failed: $1" >&2; return 1; }
 }
 
 ORIG="$DEST/original"

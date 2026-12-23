@@ -17,7 +17,7 @@
 #						 passes standard input through:	 "$BB2DROID_SSH" '<command>' < file
 #	BB2DROID_MARKER_KEY	 (required) path of the secret key file of the card markers (one line of 64 hex digits, 0600).
 #						 Created if missing. Keep it outside the repository; the Android side needs the same value.
-# What it does: local checks (the four tool builds exist; sha256-file matches its recorded sha256; script syntax; the bundle
+# What it does: local checks (the tool builds exist; sha256-file matches its recorded sha256; script syntax; the bundle
 #	with the loader's pack-bundle.py split and the payload's make-payload.py show) -> uploads with cat to
 #	/var/addons/bb2droid/stage/ (0700 root), comparing cksum on both sides -> manifest (name=sha256:size, computed on the
 #	host) -> device-install.sh install (the phone first checks sha256-file by cksum, then compares the rest by sha256).
@@ -36,6 +36,8 @@ STG=/var/addons/bb2droid/stage
 BUNDLE=${1:-}
 
 TOOLS="handoff-loader pmem-object tzwdt-state physmem-read"
+# the map of the image files on the internal storage: without it the chooser starts nothing with storage=emmc
+[ -f "$ROOT/bb10/emmc-map/out/emmc-map" ] && TOOLS="$TOOLS emmc-map"
 # host path of a tool's build
 src_of() {
 	case $1 in
@@ -43,6 +45,7 @@ src_of() {
 	pmem-object) echo "$ROOT/bb10/preserved-memory/out/pmem-object" ;;
 	tzwdt-state) echo "$ROOT/bb10/tz-watchdog-state/out/tzwdt-state" ;;
 	physmem-read) echo "$ROOT/bb10/physmem-read/out/physmem-read" ;;
+	emmc-map) echo "$ROOT/bb10/emmc-map/out/emmc-map" ;;
 	esac
 }
 
@@ -60,7 +63,7 @@ if [ -f "$H/out/sha256-file.sha256" ]; then
 fi
 for s in boot-chooser.sh start.sh device-install.sh; do /bin/ksh -n "$H/$s" || die "syntax error in $s"; done
 
-# the tool builds: all four must exist before anything is sent to the phone
+# the tool builds: all must exist before anything is sent to the phone
 for t in $TOOLS; do
 	b=$(src_of "$t")
 	[ -f "$b" ] || die "no $t executable ($b): build it first"

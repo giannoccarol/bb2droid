@@ -130,6 +130,10 @@ static int make_window(void)
     s.set_window_property_iv(win, SCREEN_PROPERTY_USAGE, &value);
     value = SCREEN_FORMAT_RGBX8888;
     s.set_window_property_iv(win, SCREEN_PROPERTY_FORMAT, &value);
+    /* BB10 holds off the display timeout while a window with this idle mode is visible. Android needs a lit panel at
+     * the handoff, and the waits before it are longer than the timeout. */
+    value = SCREEN_IDLE_MODE_KEEP_AWAKE;
+    s.set_window_property_iv(win, SCREEN_PROPERTY_IDLE_MODE, &value);
     if (s.get_window_property_iv(win, SCREEN_PROPERTY_SIZE, size) == 0 && size[0] >= 320 && size[1] >= 320) {
         W = size[0];
         H = size[1];

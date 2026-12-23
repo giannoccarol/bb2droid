@@ -161,7 +161,9 @@ def ssh_command(config_dir, key=None):
             # The phone's sshd is from 2015. It offers only an ssh-rsa host key, and it closes the
             # connection during the key exchange a current ssh picks by default (seen on a phone:
             # ecdh-sha2-nistp256 with aes128-gcm). These are the algorithms it completes.
-            '-o', 'HostKeyAlgorithms=ssh-rsa', '-o', 'PubkeyAcceptedAlgorithms=ssh-rsa',
+            # PubkeyAcceptedKeyTypes is the name of PubkeyAcceptedAlgorithms before OpenSSH 8.5: a current
+            # ssh takes both, an older one (Windows 10, Ubuntu 20.04) stops at the new name.
+            '-o', 'HostKeyAlgorithms=ssh-rsa', '-o', 'PubkeyAcceptedKeyTypes=ssh-rsa',
             '-o', 'KexAlgorithms=diffie-hellman-group14-sha1',
             '-o', 'Ciphers=aes128-ctr', '-o', 'MACs=hmac-sha1']
     for option in config['ssh_option']:
