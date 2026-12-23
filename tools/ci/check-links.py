@@ -22,10 +22,17 @@ Default mode, no network:
 --external fetches every http(s) URL once (HEAD, then GET) and reports the ones that do
 not answer with a 2xx or 3xx status. A dead link may be the far end's fault, so this mode
 is for a scheduled run, not for gating a change.
+  The run fails for an answer that says the page is gone (404, 410 and the other 4xx
+  codes) and for a host name that does not resolve. What says nothing about the page is
+  printed as a note and does not fail the run: 401, 403 and 429 (the far end refuses
+  this client: a login wall, a filter against automated requests, a rate limit; a 429
+  gets one more try after a pause first), a 5xx answer, and a connection that could not
+  be made or timed out (seen from the hosted runners for hosts that answer elsewhere).
 """
 
 import os
 import re
+import socket
 import sys
 import time
 import urllib.error
@@ -36,6 +43,8 @@ import cilib  # noqa: E402
 
 FENCE = re.compile(r'^(\s*)(```|~~~)')
 LINK = re.compile(r'(?<!\\)\[(?:[^\]\[]|\[[^\]]*\])*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)')
+# answers that say "not for this client" and nothing about whether the page exists
+REFUSES_THE_CLIENT = (401, 403, 429)
 CODE = re.compile(r'(?<!`)`([^`\n]+)`(?!`)')
 HEADING = re.compile(r'^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$')
 # A URL that runs into an ellipsis is a shortened example, not a link.
@@ -180,13 +189,36 @@ def main():
             except urllib.error.HTTPError as error:
                 status = error.code
             except urllib.error.URLError as error:
-                status = 'URLError (%s)' % (getattr(error, 'reason', error),)
+                reason = getattr(error, 'reason', error)
+                status = '%s (%s)' % ('no such host' if isinstance(reason, socket.gaierror)
+                                      else 'URLError', reason)
             except (OSError, ValueError) as error:
                 status = '%s (%s)' % (type(error).__name__, error)
             if isinstance(status, int) and (status < 400 or method == 'GET'):
                 break
-        if not (isinstance(status, int) and status < 400):
+        if status == 429:
+            # a rate limit: one more GET after a pause
+            time.sleep(30)
+            try:
+                with opener.open(urllib.request.Request(url, method='GET'), timeout=30) as response:
+                    status = response.status
+            except urllib.error.HTTPError as error:
+                status = error.code
+            except (OSError, ValueError) as error:
+                status = '%s (%s)' % (type(error).__name__, error)
+        if isinstance(status, int) and status < 400:
+            continue
+        if status in REFUSES_THE_CLIENT:
+            result.note('not checked, the far end refuses this client: %s: %s -> %s'
+                        % (where, url, status))
+        elif isinstance(status, int) and status >= 500:
+            result.note('not checked, the far end has an error of its own: %s: %s -> %s'
+                        % (where, url, status))
+        elif isinstance(status, int) or str(status).startswith('no such host'):
             result.fail('%s: %s -> %s' % (where, url, status))
+        else:
+            result.note('not checked, no connection from here: %s: %s -> %s'
+                        % (where, url, status))
     result.finish('%d Markdown files, %d distinct URLs' % (len(markdown), len(urls)))
 
 

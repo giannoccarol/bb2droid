@@ -15,10 +15,11 @@
 #      DNS server and P-CSCF on loopback: ISIM and USIM registrations, P-CSCF from EF_P-CSCF (FQDN
 #      and IPv4 entries), the home and the default domain, sync failure, MAC failure, algorithm
 #      choice, UDP and TCP, a TCP connection closed by the P-CSCF after the 200 or on the
-#      de-REGISTER, -P, 423, 513, provisional answers, refusals, time-outs, a signal, XFRM and
-#      rule failures, -C, -N (P-Access-Network-Info from NAS get system info), -v (shown and
-#      hidden values), -A, -D, IPv6 (-6, -p with an IPv6 address: Via, Contact, the stop after
-#      the 401); the digest,
+#      de-REGISTER, protected ports whose TCP side another socket holds (when they are chosen,
+#      all of them, after the 401), -P, 423, 513, provisional answers, refusals, time-outs, a
+#      signal, XFRM and rule failures, -C, -N (P-Access-Network-Info from NAS get system info),
+#      -v (shown and hidden values), -A, -D, IPv6 (-6, -p with an IPv6 address: Via, Contact, the
+#      stop after the 401); the digest,
 #      Security-Verify, the XFRM requests (keys, SPIs, ports) and the rule and table entry
 #      checked; no identifier in the output; the source rules.
 #   4. test_ims_call.py: ims-call built the same way against fake_call.py's P-CSCF and called
@@ -50,7 +51,7 @@
 #      identifier in the output.
 #   6. media_test.c (ims-call.c with another main): WAV parsing, the sample rate converter, every
 #      mode of both codecs on two signals, DTX, frames that did not arrive, the buffer of
-#      received frames.
+#      received frames, the time-out of a request sent after the loop read the clock.
 #   7. The ARM build: when the NDK is there, build.sh (two identical builds of ims-reg, of
 #      ims-call and of imsd, static ELF checks).
 # Output under tools/ims-probe/out/work/hosttest/. Last line HOSTTEST pass=<n> fail=<m>.

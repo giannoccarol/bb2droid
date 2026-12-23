@@ -98,6 +98,10 @@ One run, in order:
    7.2A.4; TAC as 4 and the 28-bit cell ID as 7 lowercase hex digits). Without a usable LTE cell
    the run goes on without the header. The header makes each REGISTER about 80 bytes longer, so
    the first REGISTER can pass 1300 bytes and go over TCP; `-T udp` keeps it on UDP.
+   Its Security-Client carries the two protected ports, drawn at random from 33000..60999 before
+   it is sent. A port is taken only when both UDP and TCP can bind it on the call's address: the
+   SAs are made for these ports, so they cannot be changed after the 401, and a protected
+   REGISTER that is too long for UDP leaves over TCP from the protected client port.
 5. On **401**: AKA on the card (IMS AKA context on the ISIM, 3G context on the USIM; one sync
    failure answered with `auts`), the digest response with RES as the password (RFC 3310), four
    ESP transport-mode SAs and four policies through XFRM netlink, then REGISTER again, protected,
@@ -792,7 +796,8 @@ sh tools/ims-probe/hosttest/run.sh    # no phone; macOS or Linux, python3, cc
 conversion, the codecs' glue, the buffer of received frames), `ims-audio.h` (`-a`) and the
 codec sources under `third_party/`, which `codecs.sh` compiles to objects (`-O2`; the program
 itself stays `-Oz`). `hosttest/media_test.c` is `ims-call.c` with another `main`: its `selftest`
-checks those parts alone, its `compare` is what the call tests use to find the sound sent in
+checks those parts alone (and the time-out of a request the loop sent after it read the clock),
+its `compare` is what the call tests use to find the sound sent in
 the sound received.
 
 The ARM build checks the program's XFRM and rtnetlink message layouts and numbers against the
