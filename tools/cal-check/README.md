@@ -38,7 +38,7 @@ write-protected, and not part of the user area.
 
 - It reads the whole-disk node (`/dev/block/mmcblk0` under Android, `/dev/mmcblk0` in the test
   shell) with `dd if=` only, after checking that the node is this phone's eMMC: type `MMC` and
-  30777344 sectors, the size of the user area, as `android/emmc-init` checks it. Any other disk
+  30777344 or 30535680 sectors, the sizes of the user area seen in Classics. Any other disk
   (a microSD card, for example) is refused.
 - It keeps the hashes in a file in RAM on the phone (`/tmp` when that is a RAM file system, else
   `/mnt` or `/dev`, which are tmpfs under Android), readable by root only. They go away at the next

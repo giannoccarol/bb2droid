@@ -18,6 +18,10 @@ Toshiba (MID 0x11), product `016G93`, made 04/2013. eMMC 4.5 (EXT_CSD_REV 6), 8-
 running at 52 MHz high speed (HS_TIMING 1), HS200-capable (DEVICE_TYPE 0x17).
 30777344 sectors of 512 bytes (15028 MiB). Two boot areas of 4 MiB, RPMB of 512 KiB. Write-protect group: 16 MiB (32768 sectors). Erase group: 4 MiB.
 
+Other Classics have another size: two forks (vietsman, lvdanseni) report phones with **30535680** sectors, where user0
+also starts at 2883584 and has 27652096. On both, user0 ends where the eMMC ends. The installer and `q20-emmc-init`
+take either; the table below is the phone measured here.
+
 ## Write protection (verified)
 
 | What | Register | State |

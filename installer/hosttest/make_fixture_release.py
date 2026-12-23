@@ -96,7 +96,8 @@ exit 0
 # lies is made up: the files follow each other from a fixed sector, in pieces of 124 MiB with a gap after each, so
 # that a map has several extents per file. Knobs in <root>/.fake: emmc-map-shift (a number of sectors added to every
 # position, as if the file system had moved the files), emmc-verify-fails (verify finds a difference), emmc-map-piece
-# (the size of a piece in sectors, for a more fragmented file system). "grow" makes an existing file longer (it must
+# (the size of a piece in sectors, for a more fragmented file system), emmc-user0-size (the sectors of user0: another
+# eMMC chip). "grow" makes an existing file longer (it must
 # be one "prepare" made: the stand-in does not keep in-place modes, so any regular file).
 EMMC_MAP = r'''#!@PYTHON@
 import os, sys, zlib
@@ -121,6 +122,7 @@ def result(rc, verdict):
 print('EMMCMAP begin stand-in args=%s' % ' '.join(sys.argv[1:]))
 if offset != USER0: result(6, 'unknown partition offset')
 PIECE = int(knob('emmc-map-piece') or 253952)
+SIZE = int(knob('emmc-user0-size') or SIZE)
 command, files = args[0], args[1:]
 if command == 'prepare':
     path, size = files[0], int(files[1])

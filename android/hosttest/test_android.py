@@ -1725,22 +1725,29 @@ class FirmwareImport(unittest.TestCase):
                 self.assertIn(why % root, kmsg, shell)
 
     def test_the_lists_of_the_device_tree(self):
-        """wifi/q20-firmware.txt: one known file per slot, the same hashes as the lists of the files a development
+        """wifi/q20-firmware.txt: one known file per slot, for the Wi-Fi calibration one per hardware variant of the
+        Classic, the same in both device trees; among them the files of the lists of what a development
         image may carry (wifi/proprietary-files-wifi.txt; for the GPU microcode graphics/proprietary-files-graphics.txt,
         and kernel/msm8960/gpu-fw.sha256 does not list it: it is never built into the kernel)."""
         with open(os.path.join(DEVICE, 'wifi', 'q20-firmware.txt'), encoding='utf-8') as source:
             pins = [line.split() for line in source if line.strip() and not line.startswith('#')]
+        with open(os.path.join(ROOT, 'devices', 'classic', 'android-11', 'device', 'wifi', 'q20-firmware.txt'),
+                  encoding='utf-8') as source:
+            self.assertEqual([line.split() for line in source if line.strip() and not line.startswith('#')], pins)
         image = {}
         for path in (os.path.join(DEVICE, 'wifi', 'proprietary-files-wifi.txt'),
                      os.path.join(os.path.dirname(DEVICE), 'graphics', 'proprietary-files-graphics.txt')):
             with open(path, encoding='utf-8') as source:
                 image.update(line.strip().split('|') for line in source if '|' in line and not line.startswith('#'))
         self.assertEqual(sorted(set(slot for slot, _, _ in pins)), sorted(SLOTS))
+        known = [slot for slot, _, _ in pins]
+        self.assertEqual({slot: known.count(slot) for slot in SLOTS},
+                         {slot: 5 if slot == 'wifi-cal' else 1 for slot in SLOTS})
         for slot, digest, size in pins:
             self.assertRegex(digest, r'\A[0-9a-f]{64}\Z')
             self.assertRegex(size, r'\A[1-9][0-9]{0,6}\Z')
             listed = 'etc/firmware/a225p5_pm4.fw' if slot == 'gpu-pm4p5' else 'vendor/' + IMAGE_COPY[slot]
-            self.assertEqual(image[listed], digest, slot)
+            self.assertIn(image[listed], [value for name, value, _ in pins if name == slot], slot)
         with open(os.path.join(ROOT, 'kernel', 'msm8960', 'gpu-fw.sha256'), encoding='utf-8') as source:
             built_in = source.read()
         self.assertIn('  a225_pm4.fw\n', built_in)
@@ -4624,7 +4631,7 @@ class Lights(unittest.TestCase):
                      'call(builder, "clearLight", light);',
                      'if (has(builder, "addLight")) call(builder, "addLight", light, state);',
                      'else call(builder, "setLight", light, state);',
-                     'call(session, "requestLights", call(builder, "build"));'):
+                     'call(lights, "requestLights", call(builder, "build"));'):
             self.assertIn(line, access)
         # The LightsSession ends when the screen is left and when the app leaves the foreground, and before the
         # notification blink (the HAL shows this light in place of the notification light).

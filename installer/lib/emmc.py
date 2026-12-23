@@ -22,8 +22,12 @@ MIB = 1 << 20
 FILES = ('system', 'vendor', 'userdata', 'firmware', 'marker')
 FIRMWARE_BYTES = 3 * MIB
 MARKER_BYTES = MIB
-# user0, BB10's data partition: first sector and size (docs/research/emmc.md); emmc-map verify proves the first sector
-USER0 = (2883584, 27893760)
+# user0, BB10's data partition (docs/research/emmc.md): its first sector is the same on every Classic seen, and
+# emmc-map verify proves it on the phone. It ends where the eMMC ends, and that is not the same everywhere: the chips
+# seen have 30777344 and 30535680 sectors. The larger is also where the kernel's write fence ends (patch 0081), so a
+# partition that ends later is refused. q20-emmc-init compares the end with the size of the chip Linux finds.
+USER0_FIRST = 2883584
+USER0_END_MAX = 30777344
 MAP_HEADER = 'BB2DROID-EMMC-MAP 1'
 MAP_SLOT_LINE = b'BB2DROID-EMMC-MAP-SLOT 1\n'
 MAP_SLOT_BYTES = 16384
@@ -67,6 +71,11 @@ def file_bytes(sizes):
     return out
 
 
+def user0_known(first, sectors):
+    """Is this BB10's data partition, on an eMMC that the kernel's write fence covers to its end?"""
+    return first == USER0_FIRST and 0 < sectors <= USER0_END_MAX - USER0_FIRST
+
+
 def map_from_records(records):
     """The map text (bytes) rebuilt from the records of `emmc.sh map`, checked against the CRC-32 and SHA-256 the
     phone gave. Raises MapError when they differ or a record is missing."""
@@ -78,7 +87,7 @@ def map_from_records(records):
         if step == 'emmc-device':
             if len(lines) != 1:
                 raise MapError('a second device line')
-            if (int(fields['offset']), int(fields['size'])) != USER0:
+            if not user0_known(int(fields['offset']), int(fields['size'])):
                 raise MapError('the map is of another partition')
             lines.append('device /dev/emmc/user0 offset %s size %s' % (fields['offset'], fields['size']))
         elif step == 'emmc-mfile':

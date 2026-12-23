@@ -6,7 +6,7 @@
  *
  *   1. mounts a tmpfs on /dev, proc and sysfs for itself, and makes the three nodes it needs
  *      (/dev/kmsg, /dev/mmcblk0, /dev/mapper/control);
- *   2. waits for mmcblk0 and checks it is the eMMC (type MMC, the size of this phone's user area);
+ *   2. waits for mmcblk0 and checks it is the eMMC (type MMC, no larger than the write fence reaches);
  *   3. reads /emmc.map, the map bb10/emmc-map printed and verified on BB10, and checks it: the
  *      format and its CRC-32, user0 where it is, the three files system, vendor and userdata, and
  *      optionally firmware (the 3 MiB firmware area: BB10's Wi-Fi, Bluetooth and GPU files) and
@@ -38,9 +38,11 @@
 #include <sys/sysmacros.h>
 #include <unistd.h>
 
+/* user0, BB10's data partition, starts at the same sector on every Classic seen and runs to the end
+ * of the eMMC. The chips differ: 30777344 sectors on one phone, 30535680 on others. The larger is
+ * where the kernel's write fence ends (Q20_USER0_SECTORS, patch 0081); a larger chip is refused. */
 #define USER0_FIRST 2883584u
-#define USER0_SECTORS 27893760u
-#define EMMC_SECTORS 30777344u      /* the whole user area: /sys/block/mmcblk0/size */
+#define EMMC_SECTORS_MAX 30777344u
 #define MAX_EXTENTS 256
 #ifndef MAP_PATH
 #define MAP_PATH "/emmc.map"       /* hosttest/ gives its own */
@@ -71,6 +73,7 @@ struct extent {
 
 static struct extent extents[MAX_EXTENTS];
 static int n_extents;
+static uint32_t emmc_sectors;       /* /sys/block/mmcblk0/size: the whole user area, where user0 ends */
 static uint64_t file_bytes[N_FILES];
 static int kmsg = -1;
 
@@ -171,8 +174,9 @@ static int read_map(void)
             }
             header = 1;
         } else if (sscanf(line, "device /dev/emmc/user0 offset %llu size %llu", &a, &b) == 2) {
-            if (a != USER0_FIRST || b != USER0_SECTORS) {
-                say("user0 in the map is %llu+%llu, not %u+%u", a, b, USER0_FIRST, USER0_SECTORS);
+            if (a != USER0_FIRST || b != emmc_sectors - USER0_FIRST) {
+                say("user0 in the map is %llu+%llu, not %u+%u: not the map of this eMMC", a, b, USER0_FIRST,
+                    emmc_sectors - USER0_FIRST);
                 return -1;
             }
             device = 1;
@@ -188,8 +192,7 @@ static int read_map(void)
         } else if (sscanf(line, "extent %31s %llu %llu %llu", name, &a, &b, &c) == 4) {
             i = file_index(name);
             if (i < 0 || !seen_file[i] || n_extents == MAX_EXTENTS || !c ||
-                b < USER0_FIRST || b >= USER0_FIRST + USER0_SECTORS ||
-                c > USER0_FIRST + USER0_SECTORS - b || a > 0xffffffffull) {
+                b < USER0_FIRST || b >= emmc_sectors || c > emmc_sectors - b || a > 0xffffffffull) {
                 say("extent line refused: %.60s", line);
                 return -1;
             }
@@ -266,6 +269,7 @@ static int read_text(const char *path, char *buf, size_t size)
 static int wait_emmc(void)
 {
     char buf[64];
+    unsigned long sectors;
     int i;
 
     for (i = 0; i < 200; i++) {
@@ -277,10 +281,13 @@ static int wait_emmc(void)
         say("mmcblk0 did not appear in 10 s (q20_emmc=rw on the command line?)");
         return -1;
     }
-    if (strtoul(buf, NULL, 10) != EMMC_SECTORS) {
-        say("mmcblk0 has %lu sectors, not the %u of this eMMC", strtoul(buf, NULL, 10), EMMC_SECTORS);
+    sectors = strtoul(buf, NULL, 10);
+    if (sectors <= USER0_FIRST || sectors > EMMC_SECTORS_MAX) {
+        say("mmcblk0 has %lu sectors: not the eMMC of a Classic (more than %u, at most %u)", sectors, USER0_FIRST,
+            EMMC_SECTORS_MAX);
         return -1;
     }
+    emmc_sectors = sectors;
     if (read_text("/sys/block/mmcblk0/device/type", buf, sizeof(buf)) <= 0 || strncmp(buf, "MMC", 3)) {
         say("mmcblk0 is not an MMC card");
         return -1;

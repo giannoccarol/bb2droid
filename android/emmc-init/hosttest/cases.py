@@ -7,6 +7,7 @@ import sys
 import zlib
 
 USER0, USER0_SIZE, MIB = 2883584, 27893760, 2048          # sectors
+SMALL_SIZE = 27652096                                     # user0 on the smaller of the two eMMC chips seen
 FIRMWARE = 3145728
 MARKER = 1048576
 
@@ -62,6 +63,8 @@ CASES = [
     ('a gap in a file', build(BASE_FILES, [BASE_EXT[0], ('system.img', 601 * MIB, at + 700 * MIB, 599 * MIB)]
                               + BASE_EXT[2:]), -1, ['system: extent at file sector']),
     ('another user0', build(BASE_FILES, BASE_EXT, device=(0, USER0_SIZE)), -1, ['user0 in the map is 0+']),
+    ('another end of user0', build(BASE_FILES, BASE_EXT, device=(USER0, USER0_SIZE - 8)), -1,
+     ['not %d+%d: not the map of this eMMC' % (USER0, USER0_SIZE)]),
     ('an unknown file', build(BASE_FILES + [('other.img', 512)], BASE_EXT), -1, ['file line refused']),
     ('a line after the crc32 line', build(BASE_FILES, BASE_EXT) + b'extent x 0 0 1\n', -1,
      ['a line after the crc32 line']),
@@ -85,6 +88,19 @@ CASES = [
      ['map ok: 81 extents', 'userdata=%d' % (GROWN * 512)]),
 ]
 
+# The same reader on a phone with the smaller chip (30535680 sectors): its own map is read, the map of a phone with
+# the larger one is not, and neither is an extent that ends past the chip.
+SMALL_CASES = [
+    ('the smaller eMMC', build(ALL_FILES, ALL_EXT, device=(USER0, SMALL_SIZE)), 0, ['map ok: 7 extents']),
+    ('the map of a phone with the larger eMMC', build(ALL_FILES, ALL_EXT), -1, ['not the map of this eMMC']),
+    ('an extent past the end of the smaller eMMC',
+     build(BASE_FILES, BASE_EXT[:3] + [('userdata.img', 0, USER0 + SMALL_SIZE - DATA + 8, DATA)],
+           device=(USER0, SMALL_SIZE)), -1, ['extent line refused']),
+    ('an extent up to the end of the smaller eMMC',
+     build(BASE_FILES, BASE_EXT[:3] + [('userdata.img', 0, USER0 + SMALL_SIZE - DATA, DATA)],
+           device=(USER0, SMALL_SIZE)), 0, ['map ok: 4 extents']),
+]
+
 # The write fence: the lines fence() writes for a map that was read (it then finds no sealed fence on the computer).
 FENCE_CASES = [
     ('the fence gets userdata and marker only', build(ALL_FILES, ALL_EXT), FENCE_ALL),
@@ -100,11 +116,12 @@ FENCE_CASES = [
 def main():
     tool, work = sys.argv[1], sys.argv[2]
     failed = 0
-    for n, (name, data, rc, wanted) in enumerate(CASES):
+    runs = [case + (USER0 + USER0_SIZE,) for case in CASES] + [case + (USER0 + SMALL_SIZE,) for case in SMALL_CASES]
+    for n, (name, data, rc, wanted, sectors) in enumerate(runs):
         path = os.path.join(work, 'map%d' % n)
         with open(path, 'wb') as out:
             out.write(data)
-        done = subprocess.run([tool, path], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        done = subprocess.run([tool, path, str(sectors)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         text = done.stdout.decode() + done.stderr.decode()
         good = done.returncode == 0 and ('rc=%d ' % rc) in text and all(w in text for w in wanted)
         print('%s %s' % ('PASS' if good else 'FAIL', name))
@@ -116,7 +133,8 @@ def main():
         with open(path, 'wb') as out:
             out.write(data)
         open(fence, 'w').close()
-        done = subprocess.run([tool, path, fence], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        done = subprocess.run([tool, path, str(USER0 + USER0_SIZE), fence], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE)
         text = done.stdout.decode() + done.stderr.decode()
         with open(fence) as written:
             got = written.read()
@@ -125,7 +143,7 @@ def main():
         if not good:
             failed += 1
             print('  ' + text.replace('\n', '\n  ') + '  written to the fence:\n  ' + got.replace('\n', '\n  '))
-    print('emmc-init map reader: %d cases, %d failed' % (len(CASES) + len(FENCE_CASES), failed))
+    print('emmc-init map reader: %d cases, %d failed' % (len(runs) + len(FENCE_CASES), failed))
     sys.exit(1 if failed else 0)
 
 

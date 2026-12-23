@@ -30,7 +30,7 @@
 RANGES='ptable:0:128 nvram0:128:8064 cal_work0:8192:73728 unnamed:81920:114688 dmi0:196608:65536 os0:262144:1048576 os1:1310720:1048576 radio0:2359296:524288'
 NRANGES=8
 USER0_FIRST=2883584
-EMMC_SECTORS=30777344
+EMMC_SIZES='30777344 30535680'     # the chips seen in a Classic
 STATE_NAME=q20-cal-check.sums
 
 say() { echo "CALCHECK $*"; }
@@ -89,7 +89,10 @@ check_dev() {
 	if [ -n "$SYS" ]; then
 		[ -r "$SYS/size" ] || fail "no $SYS/size"
 		size=$(cat "$SYS/size")
-		[ "$size" = "$EMMC_SECTORS" ] || fail "mmcblk0 has $size sectors, not $EMMC_SECTORS: not this phone's eMMC"
+		case " $EMMC_SIZES " in
+		*" $size "*) ;;
+		*) fail "mmcblk0 has $size sectors, not one of $EMMC_SIZES: not this phone's eMMC" ;;
+		esac
 		type=$(cat "$SYS/device/type" 2>/dev/null)
 		[ "$type" = MMC ] || fail "mmcblk0 is of type '$type', not MMC"
 	fi

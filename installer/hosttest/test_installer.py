@@ -1483,6 +1483,10 @@ class RadioFiles(Case):
                 self.assertEqual([entry[0] for entry in entries], ['-'], 'one variant')
             elif slot != 'wifi-cal':
                 self.assertIn('"$FWD/%s"' % SLOT_PATHS[slot][len('lib/firmware/'):], script, slot)
+        # every Classic: the calibration files of the five variants in BB10's image, no two the same
+        self.assertEqual([entry[0] for entry in profile.RADIO['wifi-cal']],
+                         ['classicrow_7', 'classicna_7', 'classicatt_7', 'classicvzw_7', 'classicvzwnc_7'])
+        self.assertEqual(len(set(entry[2] for entry in profile.RADIO['wifi-cal'])), 5)
         self.assertEqual(profile.radio_pins(), ['%s=%s:%d' % (slot, sha256, size) for slot in SLOTS
                                                 for _variant, size, sha256 in profile.RADIO[slot]])
         tree = os.path.join(INSTALLER, '..', 'devices', 'classic', 'android', 'device', 'wifi')
@@ -3067,7 +3071,7 @@ class Transport(unittest.TestCase):
         options = dict(argv[index + 1].split('=', 1) for index, word in enumerate(argv) if word == '-o')
         # The phone's sshd (2015) completes these and closes the connection on what a current ssh picks by itself.
         self.assertEqual(options['HostKeyAlgorithms'], 'ssh-rsa')
-        self.assertEqual(options['PubkeyAcceptedAlgorithms'], 'ssh-rsa')
+        self.assertEqual(options['PubkeyAcceptedKeyTypes'], 'ssh-rsa')
         self.assertEqual(options['KexAlgorithms'], 'diffie-hellman-group14-sha1')
         self.assertEqual(options['Ciphers'], 'aes128-ctr')
         self.assertEqual(options['MACs'], 'hmac-sha1')
@@ -3403,6 +3407,26 @@ class Emmc(Case):
             self.assertIn('\n%-9s already in place\n' % name, output, name)
         self.assertIn('\nfinish    already in place\n', output)
         self.assertSame(before, phone.state(), 'a second run changes nothing')
+
+    def test_the_other_emmc_chip(self):
+        """Some Classics have an eMMC of 30535680 sectors, where BB10's data partition ends earlier: the map is taken as
+        the phone gives it. A partition that would end past the kernel's write fence is refused."""
+        phone = self.emmc_phone()
+        phone.knob('emmc-user0-size', '27652096\n')
+        status, output = self.emmc_install(phone, '--userdata-gib', '1')
+        self.assertEqual(status, 0, output)
+        text = phone.read(ADDON + '/state/emmc.map')
+        self.assertTrue(text.startswith(b'BB2DROID-EMMC-MAP 1\ndevice /dev/emmc/user0 offset 2883584 size 27652096\n'))
+        chosen = releaselib.Release(W['release-emmc'], 'standard')
+        self.assertEqual(phone.read(ADDON + '/state/boot.bundle'), emmclib.fill_slot(chosen.data('boot-emmc.bundle'), text))
+        phone = self.emmc_phone()
+        phone.knob('emmc-user0-size', '27893761\n')
+        status, output = self.emmc_install(phone, '--userdata-gib', '1')
+        self.assertNotEqual(status, 0, output)
+        self.assertIn('another partition', output)
+        for first, sectors, known in ((2883584, 27893760, True), (2883584, 27652096, True), (2883584, 27893761, False),
+                                      (2883584, 0, False), (2883583, 27652096, False), (0, 30777344, False)):
+            self.assertEqual(emmclib.user0_known(first, sectors), known, (first, sectors))
 
     def test_a_card_in_the_phone_is_not_touched(self):
         phone = self.emmc_phone(card=True)

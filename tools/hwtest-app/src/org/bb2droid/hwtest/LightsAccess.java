@@ -68,8 +68,8 @@ final class LightsAccess {
         return (AutoCloseable) call(manager, "openSession");
     }
 
-    /** Asks for the light in that colour, or with clear for no request at all, in the session. */
-    static void request(AutoCloseable session, Object light, int color, boolean clear) {
+    /** Asks for the light in that colour, or with clear for no request at all, through what open() gave. */
+    static void request(AutoCloseable lights, Object light, int color, boolean clear) {
         Class<?> builderType = type("android.hardware.lights.LightsRequest$Builder");
         if (builderType == null) throw missing("LightsRequest.Builder");
         Object builder;
@@ -85,7 +85,7 @@ final class LightsAccess {
             if (has(builder, "addLight")) call(builder, "addLight", light, state);
             else call(builder, "setLight", light, state);
         }
-        call(session, "requestLights", call(builder, "build"));
+        call(lights, "requestLights", call(builder, "build"));
     }
 
     private static Object state(int color) {
