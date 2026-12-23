@@ -154,10 +154,10 @@ def kernel(folder, devmem=True, state=None, sha256=None, defconfig='q20_android_
         # the camera options a q20_cam= word would need
         'CONFIG_Q20_CAMERA_POWER=y' if devmem else '# CONFIG_Q20_CAMERA_POWER is not set',
         'CONFIG_Q20_CAMERA_STACK=y' if devmem else '# CONFIG_Q20_CAMERA_STACK is not set',
-        # the other test aids that upstream's hardened.json switches on (q20_cpufreq=, q20_screenoff=, q20_standby=,
-        # q20_modem=, q20_modem_allow=)
-        'CONFIG_Q20_CPUFREQ_MUX=y' if devmem else '# CONFIG_Q20_CPUFREQ_MUX is not set',
-        'CONFIG_Q20_SCREENOFF=y' if devmem else '# CONFIG_Q20_SCREENOFF is not set',
+        # the screen-off polls, the clock switch and BB10's clock (q20_screenoff=, q20_cpufreq=, q20_rtc=): both Android
+        # configurations since kernel patches 0201 and 0203; the BAM path of q20_sd_dma=, q20_emmc_dma= and q20_wifi_dma=
+        'CONFIG_Q20_CPUFREQ_MUX=y', 'CONFIG_Q20_SCREENOFF=y', 'CONFIG_Q20_RTC=y', 'CONFIG_MMC_MSM_SPS_SUPPORT=y',
+        # the other test aids that upstream's hardened.json switches on (q20_standby=, q20_modem=, q20_modem_allow=)
         'CONFIG_Q20_STANDBY=y' if devmem else '# CONFIG_Q20_STANDBY is not set',
         'CONFIG_Q20_MODEM=y' if devmem else '# CONFIG_Q20_MODEM is not set',
         'CONFIG_SND_SOC_VOICE=y' if devmem else '# CONFIG_SND_SOC_VOICE is not set',

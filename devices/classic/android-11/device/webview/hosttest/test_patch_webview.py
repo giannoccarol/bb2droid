@@ -393,7 +393,10 @@ class BuildFiles(unittest.TestCase):
 
     def test_device_makefile_adds_both_modules_for_every_flavour(self):
         depth, found = 0, []
-        for line in self.read(DEVICE, 'device.mk').split('\n'):
+        text = self.read(DEVICE, 'device.mk')
+        # not the list of the apps compiled in full, which names Q20WebView too
+        text = re.sub(r'(?m)^PRODUCT_DEXPREOPT_SPEED_APPS \+= (?:.*\\\n)*.*\n', '', text)
+        for line in text.split('\n'):
             word = line.split(' ', 1)[0]
             if word in ('ifeq', 'ifneq', 'ifdef', 'ifndef'):
                 depth += 1
