@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 00:43:06 +0100
+Subject: [PATCH] SystemUI: the lock screen's clock stays under the lock icon
+
+getExpandedClockPosition() first keeps the clock below the status bar and
+the lock icon (mMinTopMargin), then moves it up when its base would be
+below the middle of the screen. On a tall screen only one of the two ever
+acts. On the 720x720 screen of the BlackBerry Classic the second undid the
+first: the lock icon was drawn at 89 to 139 pixels and the clock from 121.
+
+The two limits change places, so that the room of the icon wins. A row
+more under the date (the next alarm) cannot push the clock up into the
+icon either.
+
+Change-Id: I6b0d1f7c2e5a4938b7d60c81f3a29e54d7086b12
+---
+ .../phone/KeyguardClockPositionAlgorithm.java          | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/phone/KeyguardClockPositionAlgorithm.java b/packages/SystemUI/src/com/android/systemui/statusbar/phone/KeyguardClockPositionAlgorithm.java
+index a3f14ba2..25f27c1c 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/phone/KeyguardClockPositionAlgorithm.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/phone/KeyguardClockPositionAlgorithm.java
+@@ -200,9 +200,6 @@ public class KeyguardClockPositionAlgorithm {
+ 
+         float y = containerCenter - mKeyguardStatusHeight * CLOCK_HEIGHT_WEIGHT
+                 - mClockNotificationsMargin - mNotificationStackHeight / 2;
+-        if (y < mMinTopMargin) {
+-            y = mMinTopMargin;
+-        }
+ 
+         // Don't allow the clock base to be under half of the screen
+         final float maxClockY = getMaxClockY();
+@@ -210,6 +207,13 @@ public class KeyguardClockPositionAlgorithm {
+             y = maxClockY;
+         }
+ 
++        // The room of the lock icon comes last, so that it wins: on a square screen half of the
++        // height is less than the icon, the clock and the date need, and the clock was drawn over
++        // the icon.
++        if (y < mMinTopMargin) {
++            y = mMinTopMargin;
++        }
++
+         return (int) y;
+     }
+ 

@@ -58,3 +58,8 @@ required | frameworks/base | patch | (own) | frameworks_base-q20-black-shade.pat
 # such mark; 12L's BlurUtils sets it). Off unless persist.sysui.opaque_shade_scrim=true. The idea
 # and the 12L patch are upstream's (ff15914); this one is written for Android 11's code.
 required | frameworks/base | patch | (own) | frameworks_base-q20-opaque-shade-11.patch | SystemUI: opaque shade scrim and an opaque shade window, by property
+
+# SystemUI: on a square screen the lock screen's clock was drawn over the lock icon, because the rule that keeps the
+# clock in the upper half came after the one that leaves room for the icon. The patch changes their order. The sizes
+# around the icon are smaller in the device overlay (SystemUI, res/values/dimens.xml), so that the clock hardly moves.
+required | frameworks/base | patch | (own) | frameworks_base-q20-lock-screen-clock.patch | SystemUI: the lock screen's clock stays under the lock icon

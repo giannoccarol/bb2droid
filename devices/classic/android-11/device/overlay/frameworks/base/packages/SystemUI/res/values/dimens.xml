@@ -27,4 +27,12 @@
 
     <!-- A lighter scrim, so the home stays in view around the panel (stock: 0.85). -->
     <item name="q20_shade_scrim_alpha" format="float" type="dimen">0.5</item>
+
+    <!-- The lock screen on a square screen: the lock icon (28 dp as drawn) in a box of 32 dp instead of 42, 5 dp under
+         the status bar instead of 20, and the clock right after it (stock: 16 dp). With the stock sizes the icon and
+         the clock need 78 dp of the 411 the screen is high. -->
+    <dimen name="keyguard_lock_height">32dp</dimen>
+    <dimen name="keyguard_lock_padding">5dp</dimen>
+    <dimen name="keyguard_clock_lock_margin">2dp</dimen>
+    <dimen name="keyguard_clock_top_margin">36dp</dimen>
 </resources>

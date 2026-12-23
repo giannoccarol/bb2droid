@@ -51,6 +51,9 @@ What was good in the other forks on 2026-12-23, and upstream's main to b1232da. 
 - Fork, Android 11: videos decoded in software stayed black. The decoders write into YV12 buffers through
   `lock_ycbcr()`, which `gralloc.q20ion` refused in every image without upstream's camera HAL3. It now serves them, and
   a `YCbCr_420_888` buffer for the processor, also one to be shown by SurfaceFlinger, becomes YV12.
+- Fork, Android 11: on the lock screen the clock was drawn over the lock icon, because half of a square screen is less
+  than the icon, the clock and the date need. The room of the icon wins now, and the icon sits closer to the status bar
+  (`frameworks_base-q20-lock-screen-clock.patch` and the SystemUI overlay).
 - Fork: the installer runs with OpenSSH before 8.5 (Windows 10, Ubuntu 20.04), which stopped at the option
   `PubkeyAcceptedAlgorithms`; `fetch-blobs.sh` with curl before 7.83.
 - Fork: the wait for a safe window in the boot chooser app no longer jumps back to its first value every 20 s.
