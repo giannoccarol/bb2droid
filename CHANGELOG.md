@@ -11,6 +11,53 @@ are in UTC.
 
 ## [Unreleased]
 
+What was good in the other forks on 2026-12-23, and upstream's main to b1232da. Not yet run on a phone as a whole.
+
+### Added
+
+- Fork: the installer and Android know the Wi-Fi calibration files of all five Classic variants in BB10 10.3.3.3216
+  (`classicrow_7`, `classicna_7`, `classicatt_7`, `classicvzw_7`, `classicvzwnc_7`). Up to 0.3.5 they took the first
+  one only, so on other models the Wi-Fi stayed off (seen by a user on an SQC100-4). The five files differ in one
+  comment line; each is still checked by its SHA-256, on the phone at the installation and by Android at every boot.
+- Fork: kernel 0201, `board-q20-rtc.c`: BB10's real-time clock as `/dev/rtc0` with `q20_rtc=on`, read only. Android
+  starts at the right time without a network instead of at the date of its build. The driver has no operation that sets
+  the clock, and `check-image.py` checks that. After the driver of lvdanseni's fork, which writes the clock too.
+- Fork: kernel 0202, `q20_cpufreq=idle`: both cores at 384 MHz while the screen is off, with the checks of the switch of
+  0123 and no voltage change. After lvdanseni's fork.
+- Fork: kernel 0200: the touch controller's own jitter filter at strength 4 (BB10 sets 1), readable and settable in
+  `/sys/devices/platform/q20-touch/f12_jitter`. From vietsman's fork, where 4 measured flat for a finger at rest.
+- Fork: a host test of the graphics allocator (`devices/classic/android-11/device/gralloc-ion/hosttest/run.sh`), from
+  lvdanseni's fork, extended.
+- Fork: `bb10/boot-chooser/install.sh` installs `emmc-map` when it is built; without it a phone with `storage=emmc`
+  starts nothing.
+
+### Changed
+
+- Fork: the release kernel builds the screen-off polls and the clock switch (kernel 0203), and the boot configurations
+  `default.json`, `default-emmc.json` and `development.json` turn them on (`q20_screenoff=on q20_cpufreq=idle`), with
+  `q20_rtc=on` in `development-emmc.json` as well, which has no room for the other two words.
+- Fork: both eMMC chips seen in Classics are accepted, of 30777344 and 30535680 sectors. The installer takes BB10's data
+  partition as the phone reports it and refuses one that ends past the kernel's write fence; `q20-emmc-init` compares
+  its end with the size of the chip Linux finds, so the map of another phone is refused. The write fence is unchanged.
+- Fork: the boot chooser app keeps the display on while it is open.
+- Fork: Mora 10 Launcher is pinned at e879547 (0.7.14, code 71400), up from 0.7.12: a swipe down starts anywhere on a
+  page, the swipes are felt, the page of widgets is there as soon as it is turned on, and the peek's strip of unread
+  counts lies on the wallpaper. Its manifest and its allow-list are those of 0.7.12.
+- Fork, from upstream: the Python lint uses ruff; the check of external links fails only for a page that is gone.
+
+### Fixed
+
+- Fork, Android 11: videos decoded in software stayed black. The decoders write into YV12 buffers through
+  `lock_ycbcr()`, which `gralloc.q20ion` refused in every image without upstream's camera HAL3. It now serves them, and
+  a `YCbCr_420_888` buffer for the processor, also one to be shown by SurfaceFlinger, becomes YV12.
+- Fork: the installer runs with OpenSSH before 8.5 (Windows 10, Ubuntu 20.04), which stopped at the option
+  `PubkeyAcceptedAlgorithms`; `fetch-blobs.sh` with curl before 7.83.
+- Fork: the wait for a safe window in the boot chooser app no longer jumps back to its first value every 20 s.
+- Fork: `check-image.py` no longer pairs a `movw` and a `movt` across a register copy, which could report an address the
+  kernel never uses.
+- Fork, from upstream: in `ims-call` a request sent after the clock was read has not timed out; `ims-reg` takes a
+  protected port only if TCP can bind it too.
+
 ## [0.3.5-testkeys] - 2026-12-20
 
 Mora 10 Launcher 0.7.12 as the home. The kernel, the ramdisks and the BB10-side tools are those of 0.3.4; the Android

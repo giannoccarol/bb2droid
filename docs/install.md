@@ -79,9 +79,10 @@ What it places on the phone is listed in [removal.md](removal.md).
 
 ### The phone
 
-- A **BlackBerry Classic, model SQC100-1**, running **BB10 10.3.3.3216**. No other model and no
-  other OS version is supported: part of the software is tied to this exact firmware build and
-  refuses to run on anything else.
+- A **BlackBerry Classic** running **BB10 10.3.3.3216**. No other OS version is supported: part of
+  the software is tied to this exact firmware build and refuses to run on anything else. The model
+  this is developed on is the SQC100-1; an SQC100-4 has been reported to work, and the README's
+  "Supported devices" says what is known of the others.
 - How to check by hand: on the phone, Settings → About shows the model and the OS version. Not
   verified for this page.
 - The installer checks it too, and refuses any other phone before it changes anything: it
@@ -745,7 +746,7 @@ The installer's `wifi-bt` step takes them from your own phone:
 A file that is missing on the phone or is not the known one is left out, and the installer says
 so. Android then runs without Wi-Fi when a Wi-Fi file is left out, and Bluetooth runs on the
 chip's own firmware without the patch (how well that works is not known). If the installer says
-your phone's calibration file is not one it knows, your phone may be another hardware variant:
+your phone's calibration file is not one it knows (it knows those of the five Classic variants):
 please report it ([Filing an issue](#filing-an-issue)). For the GPU microcode, see below.
 
 An update leaves the area alone when the files are unchanged. `uninstall` overwrites the area
