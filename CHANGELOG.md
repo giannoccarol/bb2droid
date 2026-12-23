@@ -22,8 +22,9 @@ What was good in the other forks on 2026-12-23, and upstream's main to b1232da. 
 - Fork: kernel 0201, `board-q20-rtc.c`: BB10's real-time clock as `/dev/rtc0` with `q20_rtc=on`, read only. Android
   starts at the right time without a network instead of at the date of its build. The driver has no operation that sets
   the clock, and `check-image.py` checks that. After the driver of lvdanseni's fork, which writes the clock too.
-- Fork: kernel 0202, `q20_cpufreq=idle`: both cores at 384 MHz while the screen is off, with the checks of the switch of
-  0123 and no voltage change. After lvdanseni's fork.
+- Fork: kernel 0202 and 0204, `q20_cpufreq=idle`: both cores at 384 MHz while the screen is off, and back at the clock
+  BB10 left when it comes on, without a voltage change. The checks compare with what was found at boot, because BB10 does
+  not always leave 1512 MHz (1242 MHz on 2026-12-24). After lvdanseni's fork.
 - Fork: kernel 0200: the touch controller's own jitter filter at strength 4 (BB10 sets 1), readable and settable in
   `/sys/devices/platform/q20-touch/f12_jitter`. From vietsman's fork, where 4 measured flat for a finger at rest.
 - Fork: a host test of the graphics allocator (`devices/classic/android-11/device/gralloc-ion/hosttest/run.sh`), from

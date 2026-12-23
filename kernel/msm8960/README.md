@@ -570,30 +570,31 @@ it slows a fast drag was not measured.
 
 ### Krait clock switch (both Android configurations; not run on this fork's phone yet)
 
-`CONFIG_Q20_CPUFREQ_MUX` (`arch/arm/mach-msm/board-q20-cpufreq.c`, patch 0123) moves both cores
-between the clock BB10 left (1512 MHz on each core's HFPLL) and PLL8 (384 MHz), or HFPLL/2
-(756 MHz), with each core's clock multiplexer alone. No cpufreq driver is registered.
+`CONFIG_Q20_CPUFREQ_MUX` (`arch/arm/mach-msm/board-q20-cpufreq.c`, patches 0123, 0202, 0204) moves both cores
+between the clock BB10 left (each core's HFPLL) and PLL8 (384 MHz), or HFPLL/2, with each core's clock multiplexer
+alone. No cpufreq driver is registered. BB10 changes its clocks with the load, so the clock it leaves differs from one
+handoff to the next: 1512 MHz at 1150 mV was measured first, 1242 MHz at 1100 mV on 2026-12-24.
 
 | `q20_cpufreq=` | What happens |
 |---|---|
 | `off` (default) | nothing is read or written |
-| `on` | at boot: each core's L2CPMR, AUX_CLK_SEL, HFPLL and SAW2 VCTL read and logged; `/proc/q20_cpufreq` (root only). The cores stay at 1512 MHz |
-| `idle` | the same, and 384 MHz while the backlight is at 0 (patch 0202). Needs `q20_screenoff=on`, whose blank signal it follows; the clock found at the blank comes back first when the screen comes on. A switch that a check refuses leaves the clock as it is |
+| `on` | at boot: each core's L2CPMR, AUX_CLK_SEL, HFPLL and SAW2 VCTL read and logged; `/proc/q20_cpufreq` (root only). The cores stay as BB10 left them |
+| `idle` | the same, and 384 MHz while the backlight is at 0. Needs `q20_screenoff=on`, whose blank signal it follows; the clock found at the blank comes back first when the screen comes on. A switch that a check refuses leaves the clock as it is |
 
 `echo 384`, `echo 756` or `echo 1512 > /proc/q20_cpufreq` switches every online core, each from
 itself (`smp_call_function_single`), with the writes of `acpuclock-krait.c`'s
 `set_sec_clk_src()` and `set_pri_clk_src()` to its L2CPMR (L2 indirect `0x4501`, `0x5501`): once
 per core the secondary mux to AUX (`AUX_CLK_SEL` is already 3, PLL8) with SECCLKAGD around it,
-then the primary mux (0 PLL8, 1 HFPLL, 2 HFPLL/2); 1512 and 756 MHz pass through 384 MHz. Every
-write is read back; a field that differs puts the core back on the HFPLL and no switch is made
-until the next boot. Before every switch, read only: AUX_CLK_SEL 3 and HFPLL MODE 7, L `0x38` on
-both cores, SAW2 VCTL `0xa4` (1150 mV) or more, and PLL8 running before a move onto it. No
-voltage, HFPLL, L2, RPM, SPM or PLL vote is written: in this phone's fast PVS column 384 MHz needs
-850 mV and 756 MHz 975 mV, so the core runs above its table voltage, and BB10 itself parks a core
-on PLL8 at its present voltage on every clock change. `udelay`, `sched_clock` and the clock
-events run from the TMR block (DGT, GPT), not from the CPU clock, so the watchdog pets and the
+then the primary mux (0 PLL8, 1 HFPLL, 2 HFPLL/2). 1512 and 756 are the names of the HFPLL and of HFPLL/2, whatever
+they run at, and between them the core passes through 384 MHz. Every write is read back; when a field differs, every
+core goes back to its HFPLL and no switch is made until the next boot. Before every switch, read only: AUX_CLK_SEL 3,
+HFPLL MODE 7, L and SAW2 VCTL of both cores as they were at boot, the voltage 950 mV (`0x94`) or more, and PLL8 running
+before a move onto it. No voltage, HFPLL, L2, RPM, SPM or PLL vote is written: 384 MHz needs 950 mV in the slowest PVS
+column of `acpuclock-8960.c` (850 mV in this phone's), and the way back leads to the clock and the voltage BB10 had
+together. BB10 itself parks a core on PLL8 at its present voltage on every clock change. `udelay`, `sched_clock` and the
+clock events run from the TMR block (DGT, GPT), not from the CPU clock, so the watchdog pets and the
 idle loop keep their times. `cat` shows each core's mux state and clock, the checks, the switch
-counts, the time at each clock and the last switches; a reboot puts the cores back on 1512 MHz.
+counts, the time at each clock and the last switches; a reboot puts the cores back on their HFPLLs.
 `echo cpu > /proc/q20_clk` measures the real core clocks independently.
 
 ### Slower polls while the screen is blanked (both Android configurations; not run on this fork's phone yet)

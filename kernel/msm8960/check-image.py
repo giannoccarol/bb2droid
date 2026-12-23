@@ -628,7 +628,7 @@ def check_config(cfg):
             extra.append(('MEDIA_SUPPORT', 'n', 'the media core comes with the camera code of the test configuration only'))
         # Patches 0123-0125, 0202: Krait clock switch by the multiplexer, slower polls while blanked. In both Android
         # configurations since fork patch 0203.
-        extra.append(('Q20_CPUFREQ_MUX', 'y', 'patches 0123, 0202: board-q20-cpufreq.c. Default q20_cpufreq=off. on: /proc/q20_cpufreq, cores left at 1512 MHz; '
+        extra.append(('Q20_CPUFREQ_MUX', 'y', 'patches 0123, 0202, 0204: board-q20-cpufreq.c. Default q20_cpufreq=off. on: /proc/q20_cpufreq, cores as BB10 left them; '
                                               '"echo 384|756|1512" writes each core\'s L2CPMR mux fields from that core (item 8d); idle: also 384 MHz while the '
                                               'screen is off. No voltage, PLL, RPM or SPM write'))
         extra.append(('Q20_SCREENOFF', 'y', 'patch 0124: board-q20-screenoff.c. Default q20_screenoff=off. on: slower keypad, display, holster, USB, '
