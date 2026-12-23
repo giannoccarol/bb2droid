@@ -125,8 +125,7 @@ Test profile (--android --test, default target q20_android_test_defconfig)
   - CONFIG_Q20_CHARGE=y (patches 0144-0146): the charge supervisor writes the PMIC only through q20k_wr() (0x205 IBAT_MAX
     codes 4/17, 0x213 0x34/0x37, 0x216 bit 7, refused otherwise), called by q20k_start(), q20k_stop() and q20k_set_ibat()
     alone, and its hooks are called by the battery poll and the screen-off pick alone. Since fork patch 0151
-    q20_android_defconfig has it too, and the release profile applies the same checks (there the screen-off hook has no
-    caller: CONFIG_Q20_SCREENOFF stays a test aid)
+    q20_android_defconfig has it too, and the release profile applies the same checks
   - CONFIG_Q20_CAMERA_POWER=y (patch 0121, board-q20-campower.c): its functions are roots of item 7, its TLMM, clock, MMCC,
     RPM and IPC accesses are reviewed in item 8, item 7 checks that i2c_transfer is called by q20_cam_i2c_read() alone and
     that nothing of it writes over SSBI, and item 8c reads its tables from vmlinux: the TLMM pins it may write (22, 25, 1,
@@ -164,8 +163,10 @@ Test profile (--android --test, default target q20_android_test_defconfig)
     vote), used by q20_cf_peek() alone, which stores nothing but to the stack (no voltage, PLL or mux register write);
     no q20_cf_ or q20_so_ function holds a static I/O address; board-q20-screenoff.c calls no SSBI, I2C, ioremap or L2
     accessor (no PMIC, regulator or RPM write), its hooks are called by the polling functions of the reviewed drivers,
-    and none by a watchdog pet. q20_android_defconfig must not have them, and there the hooks of mach/q20_screenoff.h are
-    macros that leave those drivers as they were
+    and none by a watchdog pet; q20_cf_screen() (patch 0202, q20_cpufreq=idle) is called by the blank state change alone.
+    Since fork patch 0203 q20_android_defconfig has them too, and the release profile applies the same checks
+  - CONFIG_Q20_RTC=y (patch 0201, board-q20-rtc.c, both Android profiles): its q20_rtc_ functions are roots of item 7, which
+    checks that they write nothing over SSBI, and that the clock has no operation that sets it
   - Giving only --android for a test configuration kernel, or --test for a q20_android_defconfig kernel,
     fails in items 1 and 4
 
@@ -350,6 +351,10 @@ class Image:
             last_lo[rd] = (i, val)
             if interesting(val):
                 self.pairs.setdefault(val, []).append(loc)
+        elif (v & 0x0fef0000) == 0x01a00000:                # mov rd, rm (shifted or not)
+            # rd no longer holds the lower half of an earlier movw. The scan is linear, so without this a movw of one
+            # branch was paired with the movt of another, and gave an address the code never forms.
+            last_lo.pop(rd, None)
         elif op == 0x03400000:                              # movt rd, #imm16
             lw = last_lo.get(rd)
             if lw and i - lw[0] <= 16:
@@ -621,15 +626,16 @@ def check_config(cfg):
         else:
             extra.append(('Q20_CAMERA_CAPTURE', 'n', 'camera capture (patches 0156-0158) belongs to the test configuration'))
             extra.append(('MEDIA_SUPPORT', 'n', 'the media core comes with the camera code of the test configuration only'))
-        # Patches 0123-0125: Krait clock switch by the multiplexer, slower polls while blanked. Test configuration only.
-        if TEST:
-            extra.append(('Q20_CPUFREQ_MUX', 'y', 'test (patch 0123): board-q20-cpufreq.c. Default q20_cpufreq=off. on: /proc/q20_cpufreq, cores left at 1512 MHz; '
-                                                  '"echo 384|756|1512" writes each core\'s L2CPMR mux fields from that core (item 8d). No voltage, PLL, RPM or SPM write'))
-            extra.append(('Q20_SCREENOFF', 'y', 'test (patch 0124): board-q20-screenoff.c. Default q20_screenoff=off. on: slower keypad, display, holster, USB, '
-                                                'TSENS and gauge polls while the backlight is at 0; the watchdog pets unchanged; no hardware access (item 8d)'))
-        else:
-            extra.append(('Q20_CPUFREQ_MUX', 'n', 'the Krait clock switch (patch 0123) belongs to the test configuration'))
-            extra.append(('Q20_SCREENOFF', 'n', 'the screen-off poll slow-down (patch 0124) belongs to the test configuration'))
+        # Patches 0123-0125, 0202: Krait clock switch by the multiplexer, slower polls while blanked. In both Android
+        # configurations since fork patch 0203.
+        extra.append(('Q20_CPUFREQ_MUX', 'y', 'patches 0123, 0202: board-q20-cpufreq.c. Default q20_cpufreq=off. on: /proc/q20_cpufreq, cores left at 1512 MHz; '
+                                              '"echo 384|756|1512" writes each core\'s L2CPMR mux fields from that core (item 8d); idle: also 384 MHz while the '
+                                              'screen is off. No voltage, PLL, RPM or SPM write'))
+        extra.append(('Q20_SCREENOFF', 'y', 'patch 0124: board-q20-screenoff.c. Default q20_screenoff=off. on: slower keypad, display, holster, USB, '
+                                            'TSENS and gauge polls while the backlight is at 0; the watchdog pets unchanged; no hardware access (item 8d)'))
+        # Patch 0201: BB10's real-time clock, both Android configurations.
+        extra.append(('Q20_RTC', 'y', 'patch 0201: board-q20-rtc.c. Default q20_rtc=off (nothing read). on: PM8922 0x0E8, 0x11D and 0x123-0x126 read over '
+                                      'SSBI, /dev/rtc0 without set_time. No PMIC write (item 7)'))
         # Patches 0144-0146 (upstream's 0107, 0109, 0110): the charge supervisor. In both Android configurations since fork patch 0151.
         extra.append(('Q20_CHARGE', 'y', 'patches 0144, 0146: the end of board-q20-batt.c. Default q20_charge=off. on (with '
                                          'q20_batt=on,rt,adc, q20_chg=leave): starts and stops a charge as BB10 does over its 6-53 C rows, '
@@ -1243,9 +1249,10 @@ def check_vmlinux(elf, cfg):
             found = sorted(n for n in names if re.match(ABSENT_NO_VOICE, n))
             row('OK' if not found else 'FAIL', 'CS voice through the DSP (q6voice.c, the voice gate of apr_tal_q20.c, patches 0169-0172)',
                 'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
-            found = sorted(n for n in names if re.match(ABSENT_NO_POWER, n))
-            row('OK' if not found else 'FAIL', 'Krait clock switch, screen-off polls (board-q20-cpufreq.c, board-q20-screenoff.c, patches 0123-0125)',
-                'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
+            # the clock switch and the screen-off polls are in the release kernel since fork patch 0203
+            for nm in PRESENT_POWER:
+                row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else
+                    'missing (CONFIG_Q20_CPUFREQ_MUX, CONFIG_Q20_SCREENOFF, fork patch 0203)')
             found = sorted(n for n in names if re.match(ABSENT_NO_GPU_RATE, n))
             row('OK' if not found else 'FAIL', 'GPU clock rate switch without a boot (patches 0190-0191)',
                 'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
@@ -1688,10 +1695,11 @@ def check_callgraph(elf):
             callers = sorted(start[f] for f, ts in edges.items() if any(x in ts for x in w) and start[f].startswith('q20_cap_'))
             row('OK' if not callers else 'FAIL', 'PMIC writes of the camera capture',
                 'none (power is board-q20-campower.c\'s q20_cam_hold)' if not callers else 'msm_ssbi_write is called by %s' % ', '.join(callers))
-        check_power_calls(start, edges)
         check_standby_calls(start, edges)
         check_modem_calls(start, edges)
     if ANDROID:
+        check_power_calls(start, edges)
+        check_rtc_calls(elf, start, edges)
         check_led_calls(start, edges)
         # u_serial.c (patch 0142): the hangup of ttyGS* discards what the host has not taken (flush_buffer), and
         # gs_chars_in_buffer() reports nothing while the tty is hung up, so a shell in tcsetattr(TCSADRAIN) cannot hold it up.
@@ -3357,9 +3365,9 @@ def check_camera(elf, img):
         ', '.join('%s [%s]' % (k, ', '.join('0x%08x' % x for x in sorted(v))) for k, v in sorted(other.items())))
 
 
-# Patches 0123-0125 (test profile): board-q20-cpufreq.c and board-q20-screenoff.c. The proc files, the IPI function, the reboot notifier
+# Patches 0123-0125 (both Android profiles since fork patch 0203): board-q20-cpufreq.c and board-q20-screenoff.c. The proc files, the IPI function, the reboot notifier
 # and the hooks (called from the drivers' work functions) are made roots by name.
-POWER_ROOTS = r'|q20_cf_.*|q20_so_.*'
+POWER_ROOTS = r'|q20_cf_.*|q20_so_.*|q20_rtc_.*'
 # Stock callers of set_l2_indirect_reg that may be in the image: name -> what it writes.
 _ACPU_WHY = ('acpuclock-krait.c, reached only from acpuclk_krait_init() in the probe of acpuclk-8960, whose device '
              'msm8960_device_acpuclk the Q20 board never registers (item 8d checks it is referenced from nowhere)')
@@ -3778,14 +3786,14 @@ def check_voice(elf):
 
 
 def apply_power_notes():
-    """Test profile: roots of board-q20-cpufreq.c and board-q20-screenoff.c (no reviewed call or I/O entry: they need none)."""
+    """Roots of board-q20-cpufreq.c, board-q20-screenoff.c and board-q20-rtc.c (no reviewed call or I/O entry: they need none)."""
     global CG_ROOTS_ANDROID
     assert CG_ROOTS_ANDROID.pattern.endswith(')$')
     CG_ROOTS_ANDROID = re.compile(CG_ROOTS_ANDROID.pattern[:-2] + POWER_ROOTS + ')$')
 
 
 def check_power_calls(start, edges):
-    """Test profile, item 7 part: who writes L2CPMR, what the screen-off code calls, who calls its hooks."""
+    """Both Android profiles, item 7 part: who writes L2CPMR, what the screen-off code calls, who calls its hooks."""
     def callers_of(name):
         fs = [f for f, nm in start.items() if nm == name]
         return sorted(start[f] for f, ts in edges.items() if any(x in ts for x in fs))
@@ -3813,6 +3821,36 @@ def check_power_calls(start, edges):
         else 'not called: ' + ', '.join(missing))
     row('OK' if not pets else 'FAIL', 'watchdog pets and the screen-off hooks',
         'no AP, PMIC or TrustZone watchdog function calls a q20_so_ hook' if not pets else ', '.join(pets))
+    # patch 0202, q20_cpufreq=idle: the clock follows the blank state, nothing else
+    got = sorted(set(c.split('.')[0] for c in callers_of('q20_cf_screen')))
+    row('OK' if got and all(c in ('q20_so_set', 'q20_so_screen', 'q20_so_proc_write') for c in got) else 'FAIL', 'callers of q20_cf_screen',
+        '%s (must be the change of the blank state in board-q20-screenoff.c alone)' % (', '.join(got) or 'nothing'))
+
+
+def check_rtc_calls(elf, start, edges):
+    """Both Android profiles, item 7 part (patch 0201): BB10's clock is read and never written."""
+    calls = {}
+    for f, ts in edges.items():
+        if start[f].startswith('q20_rtc_'):
+            calls.setdefault(start[f].split('.')[0], set()).update(start[t].split('.')[0] for t in ts if t in start)
+    bad = sorted('%s -> %s' % (f, t) for f, ts in calls.items() for t in ts
+                 if re.match(r'^(msm_ssbi_write|ssbi_write|i2c_transfer|msm_rpm.*|regulator_.*)$', t))
+    reads = sorted(f for f, ts in calls.items() if 'msm_ssbi_read' in ts)
+    row('OK' if reads and not bad else 'FAIL', 'PMIC accesses of board-q20-rtc.c',
+        'msm_ssbi_read by %s; no write' % ', '.join(reads) if reads and not bad else
+        ('writes: ' + ', '.join(bad)) if bad else 'no reader found (CONFIG_Q20_RTC=y expected)')
+    # struct rtc_class_ops of 3.4: open, release, ioctl, read_time, set_time, read_alarm, set_alarm, proc, set_mmss, read_callback,
+    # alarm_irq_enable. Only read_time may be there.
+    ops = elf.by_name.get('q20_rtc_ops')
+    words = None
+    if ops:
+        a, sz, _nm, _t = ops[0]
+        sec = elf.section_of(a)
+        if sec is not None and sec['type'] != 8 and sz % 4 == 0:
+            words = struct.unpack_from('<%dI' % (sz // 4), elf.data, a - sec['addr'] + sec['off'])
+    used = [(i, elf.symbol_at(w & ~1)[2]) for i, w in enumerate(words or ()) if w]
+    row('OK' if used == [(3, 'q20_rtc_read_time')] else 'FAIL', 'q20_rtc_ops',
+        'read_time alone: nothing in Linux can set BB10\'s clock' if used == [(3, 'q20_rtc_read_time')] else 'not found' if words is None else repr(used))
 
 
 def check_charge_calls(start, edges):
@@ -3847,8 +3885,8 @@ def check_charge_calls(start, edges):
 
 
 def check_power(elf, img):
-    """Test profile, item 8d: the tables of board-q20-cpufreq.c, its only register reader, and no I/O address in either file."""
-    section('8d. Krait clock switch and screen-off polls (vmlinux, test profile)')
+    """Both Android profiles, item 8d: the tables of board-q20-cpufreq.c, its only register reader, and no I/O address in either file."""
+    section('8d. Krait clock switch and screen-off polls (vmlinux)')
 
     def table(name, fmt):
         if name not in elf.by_name:
@@ -3990,10 +4028,10 @@ def main():
         apply_camera_notes()
     if ANDROID:
         apply_torch_notes()
+        apply_power_notes()
     if TEST:
         apply_campower_notes()
         apply_camstack_notes()
-        apply_power_notes()
         apply_modem_notes()
     arg = args[0] if args else ('q20_android_test_defconfig-hardened' if HARDENED else 'q20_android_test_defconfig' if TEST else
                                 'q20_android_defconfig' if ANDROID else 'q20_defconfig')
@@ -4023,11 +4061,11 @@ def main():
     check_iomap(img, elf, reach, func_at, start)
     if ANDROID:
         check_torch(elf)
+        check_power(elf, img)
     if TEST:
         check_camera(elf, img)
         if 'q20_cap_rt' in elf.by_name or cfg.get('CONFIG_Q20_CAMERA_CAPTURE') == 'y':
             check_capture(elf, img)
-        check_power(elf, img)
         check_standby(elf)
         check_cap_v4l2_name(elf)
         check_modem(elf)

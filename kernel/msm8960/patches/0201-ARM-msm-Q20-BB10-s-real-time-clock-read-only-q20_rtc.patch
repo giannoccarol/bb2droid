@@ -1,0 +1,235 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 22:25:39 +0100
+Subject: [PATCH] ARM: msm: Q20: BB10's real-time clock, read only (q20_rtc=on)
+
+The board starts no pm8xxx MFD core, so rtc-pm8xxx.c cannot bind and
+Android ran without a clock: every start began at the date of the build
+until the network gave the time, and without a network it stayed there.
+
+board-q20-rtc.c reads the PM8922's clock over the SSBI bus, as the other
+Q20 drivers read their registers. BB10 keeps it in UTC. It becomes
+/dev/rtc0, and RTC_HCTOSYS sets the system clock from it at boot.
+
+It has no set_time and writes nothing, so BB10 finds its clock as it left
+it. Off without q20_rtc=on.
+---
+ arch/arm/configs/q20_android_defconfig      |   1 +
+ arch/arm/configs/q20_android_test_defconfig |   1 +
+ arch/arm/mach-msm/Kconfig                   |  11 ++
+ arch/arm/mach-msm/Makefile                  |   1 +
+ arch/arm/mach-msm/board-q20-rtc.c           | 147 ++++++++++++++++++++
+ 5 files changed, 161 insertions(+)
+ create mode 100644 arch/arm/mach-msm/board-q20-rtc.c
+
+diff --git a/arch/arm/configs/q20_android_defconfig b/arch/arm/configs/q20_android_defconfig
+index c3e3b9b4..d11361b8 100644
+--- a/arch/arm/configs/q20_android_defconfig
++++ b/arch/arm/configs/q20_android_defconfig
+@@ -443,6 +443,7 @@ CONFIG_SPS=y
+ CONFIG_MMC_MSM_SPS_SUPPORT=y
+ CONFIG_Q20_VIB=y
+ CONFIG_Q20_LED=y
++CONFIG_Q20_RTC=y
+ CONFIG_Q20_SENSORS=y
+ CONFIG_SERIAL_MSM_HSL=y
+ CONFIG_RFKILL=y
+diff --git a/arch/arm/configs/q20_android_test_defconfig b/arch/arm/configs/q20_android_test_defconfig
+index 834a0de9..f80cb5ef 100644
+--- a/arch/arm/configs/q20_android_test_defconfig
++++ b/arch/arm/configs/q20_android_test_defconfig
+@@ -469,6 +469,7 @@ CONFIG_SPS=y
+ CONFIG_MMC_MSM_SPS_SUPPORT=y
+ CONFIG_Q20_VIB=y
+ CONFIG_Q20_LED=y
++CONFIG_Q20_RTC=y
+ CONFIG_Q20_SENSORS=y
+ CONFIG_SERIAL_MSM_HSL=y
+ CONFIG_RFKILL=y
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index ea471153..77faa3d0 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1731,6 +1731,17 @@ config Q20_CAMERA_CAPTURE
+ 	  only: off in q20_android_defconfig.
+ 	  See arch/arm/mach-msm/board-q20-camera-capture.c.
+ 
++config Q20_RTC
++	bool "Q20: BB10's real-time clock, read only"
++	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on MACH_BB_CLASSIC && RTC_CLASS=y && MSM_SSBI
++	help
++	  Builds board-q20-rtc.c.  With q20_rtc=on on the command line the
++	  PM8922's clock, which BB10 keeps in UTC, is read over the SSBI bus
++	  and is /dev/rtc0; RTC_HCTOSYS sets the system clock from it at boot.
++	  Without it Android starts at the date of its build until the
++	  network gives the time.  Nothing is written to the PMIC.
++
+ config Q20_CPUFREQ_MUX
+ 	bool "Q20: Krait clock switch between HFPLL and PLL8 (test aid)"
+ 	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+diff --git a/arch/arm/mach-msm/Makefile b/arch/arm/mach-msm/Makefile
+index 37aa01d7..d8de33c7 100644
+--- a/arch/arm/mach-msm/Makefile
++++ b/arch/arm/mach-msm/Makefile
+@@ -357,6 +357,7 @@ obj-$(CONFIG_Q20_USB_WATCH) += board-q20-usbwatch.o
+ obj-$(CONFIG_Q20_BATT) += board-q20-batt.o board-q20-tsens-cal.o
+ obj-$(CONFIG_Q20_VIB) += board-q20-vib.o
+ obj-$(CONFIG_Q20_LED) += board-q20-led.o
++obj-$(CONFIG_Q20_RTC) += board-q20-rtc.o
+ obj-$(CONFIG_Q20_SENSORS) += board-q20-sensors.o board-q20-sensor-chips.o
+ obj-$(CONFIG_Q20_BT) += board-q20-bt.o
+ obj-$(CONFIG_Q20_AUDIO_PROBE) += board-q20-audio.o
+diff --git a/arch/arm/mach-msm/board-q20-rtc.c b/arch/arm/mach-msm/board-q20-rtc.c
+new file mode 100644
+index 00000000..b8e2cfcb
+--- /dev/null
++++ b/arch/arm/mach-msm/board-q20-rtc.c
+@@ -0,0 +1,147 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): the real-time clock of the PM8922, read only
++ * (CONFIG_Q20_RTC).
++ *
++ *   q20_rtc=off   (default) nothing is read
++ *   q20_rtc=on    /dev/rtc0; CONFIG_RTC_HCTOSYS sets the system clock from it
++ *
++ * BB10 keeps this clock, in UTC.  Without a driver Linux starts in 1970 and
++ * Android at the date of its build, until the network gives the time.
++ *
++ * rtc-pm8xxx.c needs the pm8xxx MFD core, which this board does not start, so
++ * the registers are read over the SSBI bus as the other Q20 drivers do.  They
++ * are those of rtc-pm8xxx.c with the PM8921's base:
++ *
++ *   0x11D            control, bit 7: the clock runs
++ *   0x123 to 0x126   seconds, least significant byte first
++ *
++ * Nothing is written: there is no set_time, so Android's own attempts to set
++ * the hardware clock fail with an error it only logs, and BB10 finds its
++ * clock as it left it.  No alarm either: the kernel does not suspend.
++ *
++ * msm_ssbi_read() with a length reads one register that many times, so each
++ * byte is read by itself, and the whole twice, because the clock may count
++ * on between two bytes.
++ */
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/err.h>
++#include <linux/module.h>
++#include <linux/platform_device.h>
++#include <linux/rtc.h>
++#include <linux/string.h>
++#include <linux/msm_ssbi.h>
++
++#include <asm/mach-types.h>
++
++#define Q20_RTC_BUS		"msm_ssbi.0"
++#define Q20_RTC_PM_MODEL	0x0E8
++#define Q20_RTC_PM8922		0x0A
++#define Q20_RTC_CTRL		0x11D
++#define Q20_RTC_RUNS		BIT(7)
++#define Q20_RTC_READ		0x123
++
++static struct device *q20_rtc_bus;
++static bool q20_rtc_enabled;
++
++static int __init q20_rtc_setup(char *p)
++{
++	if (p && !strcmp(p, "on"))
++		q20_rtc_enabled = true;
++	else if (p && !strcmp(p, "off"))
++		q20_rtc_enabled = false;
++	else
++		pr_warn("q20: rtc: q20_rtc=%s ignored: off or on\n", p ? p : "");
++	return 0;
++}
++early_param("q20_rtc", q20_rtc_setup);
++
++static int q20_rtc_once(u32 *secs)
++{
++	u8 b[4];
++	int i, rc;
++
++	for (i = 0; i < 4; i++) {
++		rc = msm_ssbi_read(q20_rtc_bus, Q20_RTC_READ + i, &b[i], 1);
++		if (rc)
++			return rc;
++	}
++	*secs = b[0] | b[1] << 8 | b[2] << 16 | (u32)b[3] << 24;
++	return 0;
++}
++
++static int q20_rtc_secs(u32 *secs)
++{
++	u32 again;
++	int rc, tries;
++
++	for (tries = 0; tries < 5; tries++) {
++		rc = q20_rtc_once(secs);
++		if (!rc)
++			rc = q20_rtc_once(&again);
++		if (rc)
++			return rc;
++		if (again == *secs)
++			return 0;
++	}
++	return -EIO;
++}
++
++static int q20_rtc_read_time(struct device *dev, struct rtc_time *tm)
++{
++	u32 secs;
++	int rc = q20_rtc_secs(&secs);
++
++	if (rc)
++		return rc;
++	rtc_time_to_tm(secs, tm);
++	return rtc_valid_tm(tm);
++}
++
++static const struct rtc_class_ops q20_rtc_ops = {
++	.read_time = q20_rtc_read_time,
++};
++
++/* device_initcall: after the RTC class and the SSBI bus, before rtc_hctosys() (late_initcall). */
++static int __init q20_rtc_init(void)
++{
++	struct platform_device *pdev;
++	struct rtc_device *rtc;
++	u8 model = 0, ctrl = 0;
++	u32 secs = 0;
++
++	if (!machine_is_bb_classic() || !q20_rtc_enabled)
++		return 0;
++	q20_rtc_bus = bus_find_device_by_name(&platform_bus_type, NULL, Q20_RTC_BUS);
++	if (!q20_rtc_bus || !q20_rtc_bus->driver || !dev_get_drvdata(q20_rtc_bus)) {
++		pr_err("q20: rtc: no SSBI bus\n");
++		goto out;
++	}
++	if (msm_ssbi_read(q20_rtc_bus, Q20_RTC_PM_MODEL, &model, 1) || model != Q20_RTC_PM8922) {
++		pr_err("q20: rtc: PMIC model register reads 0x%02x, not 0x%02x (PM8922): not used\n", model,
++		       Q20_RTC_PM8922);
++		goto out;
++	}
++	if (msm_ssbi_read(q20_rtc_bus, Q20_RTC_CTRL, &ctrl, 1) || !(ctrl & Q20_RTC_RUNS) || q20_rtc_secs(&secs)) {
++		pr_err("q20: rtc: control 0x%02x: the clock does not run or cannot be read: not used\n", ctrl);
++		goto out;
++	}
++	pdev = platform_device_register_simple("q20-rtc", -1, NULL, 0);
++	if (IS_ERR(pdev))
++		goto out;
++	rtc = rtc_device_register("q20-rtc", &pdev->dev, &q20_rtc_ops, THIS_MODULE);
++	if (IS_ERR(rtc)) {
++		pr_err("q20: rtc: not registered: %ld\n", PTR_ERR(rtc));
++		platform_device_unregister(pdev);
++		goto out;
++	}
++	pr_info("q20: rtc: BB10's clock, read only: %u s since 1970, control 0x%02x\n", secs, ctrl);
++	return 0;
++out:
++	put_device(q20_rtc_bus);
++	q20_rtc_bus = NULL;
++	return 0;
++}
++device_initcall(q20_rtc_init);

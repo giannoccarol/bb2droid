@@ -1,0 +1,128 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 22:25:39 +0100
+Subject: [PATCH] ARM: msm: Q20: screen-off idle in the release kernel
+
+CONFIG_Q20_SCREENOFF and CONFIG_Q20_CPUFREQ_MUX in q20_android_defconfig.
+Both do nothing without their words on the command line. Texts that called
+them test aids say what they are.
+---
+ arch/arm/configs/q20_android_defconfig         |  2 ++
+ arch/arm/mach-msm/Kconfig                      | 13 ++++++-------
+ arch/arm/mach-msm/board-q20-cpufreq.c          |  5 ++---
+ arch/arm/mach-msm/board-q20-screenoff.c        |  3 +--
+ arch/arm/mach-msm/include/mach/q20_screenoff.h |  7 +++----
+ 5 files changed, 14 insertions(+), 16 deletions(-)
+
+diff --git a/arch/arm/configs/q20_android_defconfig b/arch/arm/configs/q20_android_defconfig
+index d11361b8..2e49ec43 100644
+--- a/arch/arm/configs/q20_android_defconfig
++++ b/arch/arm/configs/q20_android_defconfig
+@@ -448,6 +448,8 @@ CONFIG_Q20_SENSORS=y
+ CONFIG_SERIAL_MSM_HSL=y
+ CONFIG_RFKILL=y
+ CONFIG_Q20_BT=y
++CONFIG_Q20_CPUFREQ_MUX=y
++CONFIG_Q20_SCREENOFF=y
+ CONFIG_Q20_IDLE=y
+ CONFIG_SLIMBUS=y
+ CONFIG_SLIMBUS_MSM_CTRL=y
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index 77faa3d0..e3dc8f50 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1743,7 +1743,7 @@ config Q20_RTC
+ 	  network gives the time.  Nothing is written to the PMIC.
+ 
+ config Q20_CPUFREQ_MUX
+-	bool "Q20: Krait clock switch between HFPLL and PLL8 (test aid)"
++	bool "Q20: Krait clock switch between HFPLL and PLL8"
+ 	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on MACH_BB_CLASSIC && ARCH_MSM8960 && ARCH_MSM_KRAIT
+ 	help
+@@ -1755,12 +1755,12 @@ config Q20_CPUFREQ_MUX
+ 	  secondary mux to AUX once, the primary mux per switch, each write
+ 	  read back.  No voltage, HFPLL, L2, RPM, SPM or PLL vote write; the
+ 	  core stays at the voltage BB10 left, which is above what 384 and
+-	  756 MHz need.  No cpufreq driver is registered.  For bringing up
+-	  CPU clock scaling only: off in q20_android_defconfig.
+-	  See arch/arm/mach-msm/board-q20-cpufreq.c.
++	  756 MHz need.  No cpufreq driver is registered.  With
++	  q20_cpufreq=idle and q20_screenoff=on the cores also run at 384 MHz
++	  while the screen is off.  See arch/arm/mach-msm/board-q20-cpufreq.c.
+ 
+ config Q20_SCREENOFF
+-	bool "Q20: slower polls while the screen is blanked (test aid)"
++	bool "Q20: slower polls while the screen is blanked"
+ 	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on MACH_BB_CLASSIC
+ 	help
+@@ -1773,8 +1773,7 @@ config Q20_SCREENOFF
+ 	  backlight comes back and for 5 s after a key.  The watchdog pets
+ 	  are not changed; nothing here touches hardware.  Without the
+ 	  option the hooks in those drivers compile to what they were.
+-	  /proc/q20_screenoff (root).  For bringing up screen-off idle only:
+-	  off in q20_android_defconfig.  See
++	  /proc/q20_screenoff (root).  See
+ 	  arch/arm/mach-msm/board-q20-screenoff.c.
+ 
+ config Q20_CHARGE
+diff --git a/arch/arm/mach-msm/board-q20-cpufreq.c b/arch/arm/mach-msm/board-q20-cpufreq.c
+index e8a5a73f..81ddc280 100644
+--- a/arch/arm/mach-msm/board-q20-cpufreq.c
++++ b/arch/arm/mach-msm/board-q20-cpufreq.c
+@@ -3,8 +3,7 @@
+ /*
+  * BlackBerry Classic (Q20): switch both Krait cores between the clock BB10
+  * left (1512 MHz on each core's HFPLL) and PLL8 (384 MHz), optionally HFPLL/2
+- * (756 MHz), with the clock multiplexer alone (CONFIG_Q20_CPUFREQ_MUX, test
+- * configuration only).
++ * (756 MHz), with the clock multiplexer alone (CONFIG_Q20_CPUFREQ_MUX).
+  *
+  *   q20_cpufreq=off   (default) nothing is read or written
+  *   q20_cpufreq=on    /proc/q20_cpufreq (root); the cores stay at 1512 MHz
+@@ -62,7 +61,7 @@
+  * /proc/q20_cpufreq shows each core's mux state and clock, the checks, a
+  * switch count and the time at each clock per core, and the last switches
+  * with their times.  A reboot or power off puts every core back on 1512 MHz
+- * first.  Hidden unless the test initramfs is built in.
++ * first.
+  */
+ #include <linux/kernel.h>
+ #include <linux/init.h>
+diff --git a/arch/arm/mach-msm/board-q20-screenoff.c b/arch/arm/mach-msm/board-q20-screenoff.c
+index e8f4c0b4..83793f27 100644
+--- a/arch/arm/mach-msm/board-q20-screenoff.c
++++ b/arch/arm/mach-msm/board-q20-screenoff.c
+@@ -73,8 +73,7 @@
+  * Nothing here reads or writes hardware: no register, PMIC, regulator, RPM
+  * or clock.  /proc/q20_screenoff (root): state, intervals, blank/unblank
+  * cycles and times, the polls counted per hook on and off, and
+- * echo blank|unblank to test without Android.  Hidden unless the test
+- * initramfs is built in.
++ * echo blank|unblank to test without Android.
+  */
+ #include <linux/kernel.h>
+ #include <linux/init.h>
+diff --git a/arch/arm/mach-msm/include/mach/q20_screenoff.h b/arch/arm/mach-msm/include/mach/q20_screenoff.h
+index 50653ab1..f3445ff0 100644
+--- a/arch/arm/mach-msm/include/mach/q20_screenoff.h
++++ b/arch/arm/mach-msm/include/mach/q20_screenoff.h
+@@ -2,14 +2,13 @@
+ /* Copyright The bb2droid Authors */
+ /*
+  * BlackBerry Classic (Q20): the hooks of the screen-off idle
+- * (board-q20-screenoff.c, CONFIG_Q20_SCREENOFF, test configuration only) in
+- * the drivers that poll.
++ * (board-q20-screenoff.c, CONFIG_Q20_SCREENOFF) in the drivers that poll.
+  *
+  * Without the option every hook is a macro that gives back what the driver
+  * does without it, and this header declares nothing at all: not even an
+  * inline function or an enum, whose declarations would renumber the compiler's
+- * local symbols (bar.26840 -> bar.26874 in kallsyms), so the release kernel
+- * stays byte for byte the same.
++ * local symbols (bar.26840 -> bar.26874 in kallsyms), so a kernel without the
++ * option stays byte for byte the same.
+  */
+ #ifndef __ARCH_ARM_MACH_MSM_Q20_SCREENOFF_H
+ #define __ARCH_ARM_MACH_MSM_Q20_SCREENOFF_H

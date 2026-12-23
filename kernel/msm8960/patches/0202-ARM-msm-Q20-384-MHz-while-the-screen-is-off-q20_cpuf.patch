@@ -1,0 +1,179 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 22:25:39 +0100
+Subject: [PATCH] ARM: msm: Q20: 384 MHz while the screen is off
+ (q20_cpufreq=idle)
+
+The cores stay at the 1512 MHz BB10 left all the time, also in a pocket.
+With q20_cpufreq=idle they go to PLL8 (384 MHz) when the backlight goes
+to 0 and back when it leaves 0. It follows the blank signal of
+q20_screenoff=on and uses the switch of q20_cpufreq=on with all its checks:
+the clock multiplexer alone, no voltage, PLL, RPM or SPM write.
+
+The clock comes back before the other parts of standby wake.
+/proc/q20_cpufreq says what the screen does to the clock.
+q20_cpufreq=on keeps its meaning: nothing moves without an echo.
+---
+ arch/arm/mach-msm/board-q20-cpufreq.c        | 52 +++++++++++++++++---
+ arch/arm/mach-msm/board-q20-screenoff.c      |  8 ++-
+ arch/arm/mach-msm/include/mach/q20_cpufreq.h | 16 ++++++
+ 3 files changed, 69 insertions(+), 7 deletions(-)
+ create mode 100644 arch/arm/mach-msm/include/mach/q20_cpufreq.h
+
+diff --git a/arch/arm/mach-msm/board-q20-cpufreq.c b/arch/arm/mach-msm/board-q20-cpufreq.c
+index d5cff6ac..e8a5a73f 100644
+--- a/arch/arm/mach-msm/board-q20-cpufreq.c
++++ b/arch/arm/mach-msm/board-q20-cpufreq.c
+@@ -8,6 +8,8 @@
+  *
+  *   q20_cpufreq=off   (default) nothing is read or written
+  *   q20_cpufreq=on    /proc/q20_cpufreq (root); the cores stay at 1512 MHz
++ *   q20_cpufreq=idle  the same, and 384 MHz while the screen is off (needs
++ *                     q20_screenoff=on, whose blank signal it follows)
+  *
+  *   echo 384  > /proc/q20_cpufreq     both online cores to PLL8
+  *   echo 756  > /proc/q20_cpufreq     both to HFPLL/2
+@@ -81,6 +83,7 @@
+ #include <linux/uaccess.h>
+ 
+ #include <asm/mach-types.h>
++#include <mach/q20_cpufreq.h>
+ #include <mach/msm_iomap.h>
+ #include <mach/msm-krait-l2-accessors.h>
+ 
+@@ -138,15 +141,18 @@ static const u8 q20_cf_vctl[Q20_CF_NCPU] = { Q20_CF_VCTL0, Q20_CF_VCTL1 };
+ static const unsigned int q20_cf_mhz[3] = { 384, 1512, 756 };
+ 
+ static bool q20_cf_enabled;
++static bool q20_cf_idle;		/* q20_cpufreq=idle */
+ 
+ static int __init q20_cf_setup(char *p)
+ {
+-	if (p && !strcmp(p, "on"))
++	if (p && (!strcmp(p, "on") || !strcmp(p, "idle"))) {
+ 		q20_cf_enabled = true;
+-	else if (p && !strcmp(p, "off"))
+-		q20_cf_enabled = false;
+-	else
+-		pr_warn("q20: cpufreq: q20_cpufreq=%s ignored: off or on\n", p ? p : "");
++		q20_cf_idle = p[0] == 'i';
++	} else if (p && !strcmp(p, "off")) {
++		q20_cf_enabled = q20_cf_idle = false;
++	} else {
++		pr_warn("q20: cpufreq: q20_cpufreq=%s ignored: off, on or idle\n", p ? p : "");
++	}
+ 	return 0;
+ }
+ early_param("q20_cpufreq", q20_cf_setup);
+@@ -433,6 +439,38 @@ static int q20_cf_set(unsigned int mhz)
+ 	return rc;
+ }
+ 
++/* ======================================================================== */
++/* The screen                                                               */
++/* ======================================================================== */
++
++/*
++ * q20_cpufreq=idle: board-q20-screenoff.c calls this when the blank state
++ * changes (process context).  Off: the clock the cores have is kept in mind
++ * and they go to 384 MHz.  On: they go back to it.  A switch that a check
++ * refuses is logged by q20_cf_set() and leaves the clock as it is.  An echo
++ * to /proc/q20_cpufreq while blanked holds until the screen comes on.
++ */
++static unsigned int q20_cf_back;	/* MHz to go back to; 0: not lowered by the screen */
++
++void q20_cf_screen(bool blank)
++{
++	int pri;
++
++	if (!q20_cf_idle)
++		return;
++	mutex_lock(&q20_cf_lock);
++	pri = q20_cf_core[0].pri;
++	if (blank) {
++		if (!q20_cf_back && (pri == Q20_CF_PRI_HFPLL || pri == Q20_CF_PRI_HFPLL_DIV2) &&
++		    !q20_cf_set(q20_cf_mhz[Q20_CF_PRI_SEC]))
++			q20_cf_back = q20_cf_mhz[pri];
++	} else if (q20_cf_back) {
++		q20_cf_set(q20_cf_back);
++		q20_cf_back = 0;
++	}
++	mutex_unlock(&q20_cf_lock);
++}
++
+ /* ======================================================================== */
+ /* Reboot                                                                   */
+ /* ======================================================================== */
+@@ -484,6 +522,8 @@ static int q20_cf_proc_show(struct seq_file *m, void *v)
+ 	now = ktime_get();
+ 	seq_printf(m, "state: %s\n", q20_cf_dead ? "NO SWITCH until the next boot (a read-back differed)" :
+ 		   q20_cf_down ? "reboot or power off under way" : "switches allowed (echo 384|756|1512)");
++	seq_printf(m, "screen off: %s\n", !q20_cf_idle ? "clock not changed (q20_cpufreq=idle for 384 MHz)" :
++		   q20_cf_back ? "384 MHz, now" : "384 MHz");
+ 	seq_printf(m, "last refusal: %s\n", q20_cf_why);
+ 	for (cpu = 0; cpu < Q20_CF_NCPU; cpu++) {
+ 		u32 c = q20_cf_core[cpu].cpmr;
+@@ -574,7 +614,7 @@ static int __init q20_cf_init(void)
+ 	if (!machine_is_bb_classic())
+ 		return 0;
+ 	if (!q20_cf_enabled) {
+-		pr_info("q20: cpufreq: off (q20_cpufreq=on for the 384/756/1512 MHz switch)\n");
++		pr_info("q20: cpufreq: off (q20_cpufreq=on for the 384/756/1512 MHz switch, idle for 384 MHz with the screen off)\n");
+ 		return 0;
+ 	}
+ 	for (cpu = 0; cpu < Q20_CF_NCPU; cpu++) {
+diff --git a/arch/arm/mach-msm/board-q20-screenoff.c b/arch/arm/mach-msm/board-q20-screenoff.c
+index ead7d9ef..e8f4c0b4 100644
+--- a/arch/arm/mach-msm/board-q20-screenoff.c
++++ b/arch/arm/mach-msm/board-q20-screenoff.c
+@@ -60,7 +60,9 @@
+  * charger's state must be seen in time).  With q20_standby= (CONFIG_Q20_STANDBY)
+  * every change of the blank state is passed on to board-q20-standby.c, which
+  * puts the panel (Display Off) and the multimedia fabric request to
+- * rest; that file does its own hardware writes, this one still does none.
++ * rest; with q20_cpufreq=idle also to board-q20-cpufreq.c, which lowers the
++ * CPU clock.  Those files do their own hardware writes, this one still does
++ * none.
+  *
+  * Back to normal at once when the backlight leaves 0, with echo unblank, and
+  * for 5 s after a key or side key event while blanked.  A work already
+@@ -87,6 +89,7 @@
+ #include <linux/uaccess.h>
+ 
+ #include <asm/mach-types.h>
++#include <mach/q20_cpufreq.h>
+ #include <mach/q20_screenoff.h>
+ #include <mach/q20_charge.h>
+ #include <mach/q20_standby.h>
+@@ -239,6 +242,9 @@ static void q20_so_set(bool blank, const char *by)
+ 	if (changed)
+ 		pr_info("q20: screenoff: %s (%s): polls %s\n", blank ? "blanked" : "unblanked", by,
+ 			blank ? "slower (see /proc/q20_screenoff)" : "back to normal");
++	/* the clock first: what wakes with the screen then runs at full speed */
++	if (changed)
++		q20_cf_screen(blank);
+ #ifdef CONFIG_Q20_STANDBY
+ 	if (changed)
+ 		q20_sb_screen(blank);
+diff --git a/arch/arm/mach-msm/include/mach/q20_cpufreq.h b/arch/arm/mach-msm/include/mach/q20_cpufreq.h
+new file mode 100644
+index 00000000..ecb35d70
+--- /dev/null
++++ b/arch/arm/mach-msm/include/mach/q20_cpufreq.h
+@@ -0,0 +1,16 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright The bb2droid Authors */
++/* BlackBerry Classic (Q20): the Krait clock switch (board-q20-cpufreq.c, CONFIG_Q20_CPUFREQ_MUX). */
++#ifndef __ARCH_ARM_MACH_MSM_Q20_CPUFREQ_H
++#define __ARCH_ARM_MACH_MSM_Q20_CPUFREQ_H
++
++#include <linux/types.h>
++
++#ifdef CONFIG_Q20_CPUFREQ_MUX
++/* q20_cpufreq=idle: 384 MHz while the screen is off.  board-q20-screenoff.c calls it; may sleep. */
++void q20_cf_screen(bool blank);
++#else
++static inline void q20_cf_screen(bool blank) { }
++#endif
++
++#endif

@@ -32,8 +32,7 @@ It checks three things.
      drivers below it stay forbidden.
   C. Are the test aids of q20_android_test_defconfig off: the built-in initramfs (its /init opens a
      root shell on the USB serial port), /dev/mem, the input event log, user.* attributes on tmpfs, the
-     camera power and ID probe and the camera capture (q20_cam=), the Krait clock switch (q20_cpufreq=),
-     slower polls and standby while blanked (q20_screenoff=, q20_standby=), the modem (q20_modem=) and
+     camera power and ID probe and the camera capture (q20_cam=), standby while blanked (q20_standby=), the modem (q20_modem=) and
      the call voice (q20_audio_voice=); and
      is the kernel log restricted. With --test these items are only listed, as the differences the
      test configuration has on purpose.
@@ -258,6 +257,12 @@ REQUIRED = [
     (REC, 'cfg', 'Q20_BATT', 'y', 'battery gauge, charger state, thermal shutdown (board-q20-batt.c)'),
     (REC, 'cfg', 'Q20_VIB', 'y', 'vibrator (board-q20-vib.c)'),
     (REC, 'cfg', 'Q20_LED', 'y', 'notification LED (board-q20-led.c, q20_led=probe|on)'),
+    (REC, 'cfg', 'Q20_RTC', 'y', 'BB10\'s real-time clock, read only (board-q20-rtc.c, q20_rtc=on): without it Android starts at the date of its build'),
+    (REC, 'cfg', 'RTC_HCTOSYS', 'y', 'the system clock from /dev/rtc0 at boot'),
+    (REC, 'cfg', 'Q20_SCREENOFF', 'y', 'slower polls while the backlight is at 0 (board-q20-screenoff.c, q20_screenoff=on): keypad 40 ms with the matrix '
+                                      'every 200 ms, no display refresh frame, holster 500 ms, USB watch and TSENS 10 s, gauge 60 s; the watchdog pets unchanged'),
+    (REC, 'cfg', 'Q20_CPUFREQ_MUX', 'y', 'the Krait clock switch (board-q20-cpufreq.c, q20_cpufreq=on|idle): 384, 756 and 1512 MHz with the L2CPMR mux fields '
+                                        'alone; idle: 384 MHz while the screen is off. No voltage, PLL, RPM or SPM write'),
     (REC, 'cfg', 'Q20_SENSORS', 'y', 'accelerometer, gyroscope, magnetometer, light, proximity, holster (board-q20-sensors.c)'),
     (REC, 'cfg', 'Q20_BT', 'y', 'Bluetooth UART and BT_EN rfkill (board-q20-bt.c)'),
     (REC, 'cfg', 'Q20_USB_WATCH', 'y', 'plugs the USB device in again after a bus suspend without end (board-q20-usbwatch.c)'),
@@ -357,12 +362,6 @@ TEST_AIDS = [
                                      'ISPIF and the VFE; sensor writes only from BB10\'s tables and runtime ranges; /proc/q20_cam_cap grabs single '
                                      'frames. Power through the hold of board-q20-campower.c. Not run on this fork\'s phone'),
     ('MEDIA_SUPPORT', 'n', 'y', 'the V4L2 core and videobuf2, for the camera stack and the camera capture nodes'),
-    ('Q20_CPUFREQ_MUX', 'n', 'y', 'the Krait clock switch (q20_cpufreq=, board-q20-cpufreq.c, patch 0123): with q20_cpufreq=on, "echo 384|756|1512" '
-                                  'to /proc/q20_cpufreq moves every core between PLL8, HFPLL/2 and the HFPLL with its L2CPMR mux fields alone '
-                                  '(no voltage, PLL, RPM or SPM write). Not run on a phone yet'),
-    ('Q20_SCREENOFF', 'n', 'y', 'slower polls while the backlight is at 0 (q20_screenoff=, board-q20-screenoff.c, patch 0124): keypad 40 ms with '
-                                'the matrix every 200 ms, no display refresh frame, holster 500 ms, USB watch and TSENS 10 s, gauge 60 s; '
-                                'the watchdog pets unchanged. Not run on a phone yet'),
     ('Q20_STANDBY', 'n', 'y', 'standby while blanked (q20_standby=, board-q20-standby.c, patches 0154, 0155, 0159, upstream 0108, 0109, 0115): '
                               'panel Display Off, MM fabric request 0 while the GPU sleeps and no camera is held; each part switchable. '
                               'Not run on this fork\'s phone'),

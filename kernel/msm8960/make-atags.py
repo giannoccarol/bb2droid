@@ -443,6 +443,7 @@ SWITCH_OPTIONS = {
     'q20_cam': (('Q20_CAMERA_POWER',), ('off',)),
     'q20_cpufreq': (('Q20_CPUFREQ_MUX',), ('off',)),
     'q20_screenoff': (('Q20_SCREENOFF',), ('off',)),
+    'q20_rtc': (('Q20_RTC',), ('off',)),
     'q20_charge': (('Q20_CHARGE',), ('off',)),
     'q20_standby': (('Q20_STANDBY',), ('off',)),
     'q20_modem': (('Q20_MODEM',), ('off',)),
@@ -653,6 +654,11 @@ def check(blob, opt):
         # board-q20-led.c.
         if w.startswith('q20_led=') and w.split('=', 1)[1] not in ('off', 'probe', 'on'):
             errs.append('q20_led must be one of off, probe, on: %s' % w)
+        # board-q20-rtc.c, board-q20-screenoff.c, board-q20-cpufreq.c.
+        if w.startswith(('q20_rtc=', 'q20_screenoff=')) and w.split('=', 1)[1] not in ('off', 'on'):
+            errs.append('%s must be off or on: %s' % (w.split('=', 1)[0], w))
+        if w.startswith('q20_cpufreq=') and w.split('=', 1)[1] not in ('off', 'on', 'idle'):
+            errs.append('q20_cpufreq must be one of off, on, idle: %s' % w)
         # board-q20-sensors.c, board-q20-sensor-chips.c.
         if w.startswith('q20_sensors='):
             _v = w.split('=', 1)[1].split(',')
@@ -715,6 +721,10 @@ def check(blob, opt):
             errs.append('q20_charge=on needs q20_chg=leave (one charge controller), not q20_chg=%s' % _chg[-1])
         else:
             warns.append("q20_charge=on: writes PMIC 0x216 bit 7, 0x213 and 0x205 (BB10's start and stop of a charge, its 425/1075 mA). Watch the first charge")
+    # q20_cpufreq=idle (fork patch 0202) follows the blank signal of q20_screenoff=on.
+    if [w for w in words if w.startswith('q20_cpufreq=')][-1:] == ['q20_cpufreq=idle'] and \
+            [w for w in words if w.startswith('q20_screenoff=')][-1:] != ['q20_screenoff=on']:
+        errs.append('q20_cpufreq=idle needs q20_screenoff=on (the blank signal)')
     # q20_standby= (fork patches 0154, 0159, upstream's 0108, 0115): its parts, and the blank signal of q20_screenoff=on.
     # Upstream's first patch 0108 had a third part, gpu (the GFX3D branch off while kgsl idles); it is gone, and the kernel
     # ignores a value that names it.
@@ -1486,6 +1496,12 @@ def cmd_selftest(_args):
     ok(errs_of(b, 'q20_cpufreq=on q20_screenoff=on', kernel_cfg=kc('Q20_CPUFREQ_MUX', 'Q20_SCREENOFF')) == [] and
        errs_of(b, 'q20_cpufreq=off q20_screenoff=off', kernel_cfg=kc()) == [],
        'q20_cpufreq=on and q20_screenoff=on with the options, off without them')
+    ok(errs_of(b, 'q20_cpufreq=idle q20_screenoff=on', kernel_cfg=kc('Q20_CPUFREQ_MUX', 'Q20_SCREENOFF')) == [] and
+       any('needs q20_screenoff=on' in x for x in errs_of(b, 'q20_cpufreq=idle')) and
+       any('needs q20_screenoff=on' in x for x in errs_of(b, 'q20_cpufreq=idle q20_screenoff=on q20_screenoff=off')) and
+       errs_of(b, 'q20_cpufreq=384') and errs_of(b, 'q20_screenoff=yes'), 'q20_cpufreq=idle only with q20_screenoff=on; bad values')
+    ok(errs_of(b, 'q20_rtc=on', kernel_cfg=kc('Q20_RTC')) == [] and errs_of(b, 'q20_rtc=off', kernel_cfg=kc()) == [] and
+       errs_of(b, 'q20_rtc=on', kernel_cfg=kc()) and errs_of(b, 'q20_rtc=rw'), 'q20_rtc: off or on, on with CONFIG_Q20_RTC')
     e = errs_of(b, 'q20_batt=on,rt,adc q20_charge=on q20_screenoff=on q20_standby=on', kernel_cfg=kc('Q20_BATT', 'Q20_SCREENOFF'))
     ok(len(e) == 2 and any('CONFIG_Q20_CHARGE' in x for x in e) and any('CONFIG_Q20_STANDBY' in x for x in e),
        'q20_charge=on and q20_standby=on without their options: %r' % (e,))

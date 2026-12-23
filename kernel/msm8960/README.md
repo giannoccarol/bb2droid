@@ -45,13 +45,15 @@ configuration adds what helps bring hardware up and must not be in a kernel for 
 | `CONFIG_Q20_IDLE` | off | WFI in the idle loop after a check of the SPMs (`q20_idle=`), see below. Upstream's phone has booted with `q20_idle=wfi` (`hardened.json`, 2026-12-18); what it changes was not measured |
 | `CONFIG_Q20_CAMERA_POWER` | off | camera power and sensor ID probe on GSBI4 (`q20_cam=`), see below. Run on a phone on 2026-12-09: rear OV8835, front A2030 |
 | `CONFIG_Q20_CAMERA_STACK` (with `CONFIG_MSM_CAMERA`, `CONFIG_OV8835`, `CONFIG_MSM_CAMERA_PHYS_ADDR`, `CONFIG_MSM_MULTIMEDIA_USE_ION`) | off | the rear camera's kernel stack (`q20_cam=stack`, `docs/hardware/camera.md` section 7b): the camera server and the OV8835 registered at boot, powered through the probe's tables (patches 0127-0130, run on a phone: the sensor registers); CSI PHY 0, CSID 0, ISPIF and VFE with clocks at the LOW corner and the VFE power domain of `board-q20-camclk.c`, a 64 MiB carve-out ION heap with id 25, the DRV201 lens, Motorola's daemon commands, the sensor clock at 24 MHz and `/proc/q20_camstack` (patches 0132-0139, not run on a phone yet) |
-| `CONFIG_Q20_CPUFREQ_MUX` | off | Krait clock switch between 1512 MHz (HFPLL), 756 MHz (HFPLL/2) and 384 MHz (PLL8) by the clock multiplexer alone (`q20_cpufreq=`), see below. Not run on a phone yet |
-| `CONFIG_Q20_SCREENOFF` | off | slower polls while the screen is blanked (`q20_screenoff=`), see below. Not run on a phone yet |
 | `CONFIG_Q20_CAMERA_CAPTURE` | off | camera capture: V4L2 nodes and a one-frame test node (`q20_cam=v4l2`), see below. From upstream, where it ran: preview and stills through the camera HAL; not run on this fork's phone |
 | `CONFIG_Q20_STANDBY` | off | panel Display Off and multimedia fabric at rest while blanked (`q20_standby=`), see below. From upstream; not run on this fork's phone |
 | `CONFIG_Q20_MODEM` | off | the modem's QMUX control channels as `/dev/smdcntl0-9` and packet data over the A2 BAM-DMUX as `rmnet0` and `rmnet1` (`q20_modem=`), see below; `MSM_SMD_PKT` and `MSM_RMNET` off. From upstream, where it ran on a phone with the RIL (SIM, registration, mobile data, SMS and calls); not run on this fork's phone |
 | `CONFIG_SND_SOC_VOICE` | off | the voice of circuit-switched calls through the audio DSP (`q20_audio_voice=on`), see "Speaker playback" below. From upstream, where a call had audio; not run on this fork's phone |
 | `CONFIG_BCMDHD_FW_PATH`, `CONFIG_BCMDHD_NVRAM_PATH` | `/mnt/vendor/q20-firmware/…`: the tmpfs Android fills at boot with the checked Wi-Fi files from the card's firmware area | `/vendor/etc/wifi/…`, where the Wi-Fi diagnostics ramdisk (`tools/wifi-diagnostics`) puts them |
+
+The Krait clock switch (`CONFIG_Q20_CPUFREQ_MUX`, `q20_cpufreq=`) and the slower polls with the screen off
+(`CONFIG_Q20_SCREENOFF`, `q20_screenoff=`) are in both Android configurations since patch 0203, and BB10's
+real-time clock (`CONFIG_Q20_RTC`, `q20_rtc=`) since patch 0201; all three are off without their words.
 
 The torch (`CONFIG_Q20_TORCH` with `CONFIG_Q20_GSBI8_I2C`, `q20_torch=`) and the charge supervisor
 (`CONFIG_Q20_CHARGE`, `q20_charge=`) are in both Android configurations since fork patches 0150 and
@@ -543,7 +545,30 @@ The last frame is read from `/proc/q20_cam_frame`; `tools/camera-probe/pull-fram
 the host and `tools/camera-probe/raw2png.py` makes a PNG.
 
 
-### Krait clock switch (test configuration, not run on a phone yet)
+### BB10's real-time clock (both Android configurations; not run on this fork's phone yet)
+
+The board starts no pm8xxx MFD core, so `rtc-pm8xxx.c` cannot bind. `CONFIG_Q20_RTC`
+(`arch/arm/mach-msm/board-q20-rtc.c`, patch 0201) reads the PM8922's clock over the SSBI bus: control 0x11D (bit 7: it
+runs) and the seconds in 0x123 to 0x126, each byte by itself and the whole twice. BB10 keeps it in UTC (lvdanseni's fork
+read it on a phone on 2026-12-15, and it was right).
+
+| `q20_rtc=` | What happens |
+|---|---|
+| `off` (default) | nothing is read |
+| `on` | `/dev/rtc0`; `CONFIG_RTC_HCTOSYS` sets the system clock from it at boot |
+
+There is no operation that sets the clock and no alarm: BB10 finds its clock as it left it, and Android logs that it
+could not set the hardware clock.
+
+### Touch: the controller's jitter filter (both Android configurations; not run on this fork's phone yet)
+
+Patch 0200 writes byte 8 of the F12 control 11 register of the S2716 to 4 after the controller is set up and after each
+reset it reports. BB10's `libmtouch` writes 1 there. `/sys/devices/platform/q20-touch/f12_jitter` reads and sets it, 0 to
+255; 0 switches the filter off. Measured on the phone of vietsman's fork (one 5 s hold per value, what is left after the
+slow drift is taken out): 0 1.04 px, 1 0.66 to 0.91 px, 4 0.00 to 0.37 px, 8 0.00 px, at the same report rate. How much
+it slows a fast drag was not measured.
+
+### Krait clock switch (both Android configurations; not run on this fork's phone yet)
 
 `CONFIG_Q20_CPUFREQ_MUX` (`arch/arm/mach-msm/board-q20-cpufreq.c`, patch 0123) moves both cores
 between the clock BB10 left (1512 MHz on each core's HFPLL) and PLL8 (384 MHz), or HFPLL/2
@@ -553,6 +578,7 @@ between the clock BB10 left (1512 MHz on each core's HFPLL) and PLL8 (384 MHz), 
 |---|---|
 | `off` (default) | nothing is read or written |
 | `on` | at boot: each core's L2CPMR, AUX_CLK_SEL, HFPLL and SAW2 VCTL read and logged; `/proc/q20_cpufreq` (root only). The cores stay at 1512 MHz |
+| `idle` | the same, and 384 MHz while the backlight is at 0 (patch 0202). Needs `q20_screenoff=on`, whose blank signal it follows; the clock found at the blank comes back first when the screen comes on. A switch that a check refuses leaves the clock as it is |
 
 `echo 384`, `echo 756` or `echo 1512 > /proc/q20_cpufreq` switches every online core, each from
 itself (`smp_call_function_single`), with the writes of `acpuclock-krait.c`'s
@@ -570,7 +596,7 @@ idle loop keep their times. `cat` shows each core's mux state and clock, the che
 counts, the time at each clock and the last switches; a reboot puts the cores back on 1512 MHz.
 `echo cpu > /proc/q20_clk` measures the real core clocks independently.
 
-### Slower polls while the screen is blanked (test configuration, not run on a phone yet)
+### Slower polls while the screen is blanked (both Android configurations; not run on this fork's phone yet)
 
 `CONFIG_Q20_SCREENOFF` (`arch/arm/mach-msm/board-q20-screenoff.c`, patch 0124) lengthens the
 board drivers' polls while the panel backlight is at 0, the screen-off signal the kernel already
@@ -585,8 +611,7 @@ panel command, no rail).
 The AP, PMIC and TrustZone watchdog pets are not changed, and nothing in the file touches hardware.
 The drivers call the hooks of `mach/q20_screenoff.h` on the lines that held the intervals; without
 the option the hooks are macros that give back the old expressions and the header declares
-nothing, so those drivers compile to the same code and the release kernel stays byte for byte the
-same. `cat /proc/q20_screenoff` shows the state, the intervals, the blank/unblank cycles and the
+nothing, so those drivers compile to the same code. `cat /proc/q20_screenoff` shows the state, the intervals, the blank/unblank cycles and the
 polls counted per hook with the screen on and blanked; `echo blank` and `echo unblank` test it
 without Android.
 
