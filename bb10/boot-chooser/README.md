@@ -43,8 +43,9 @@ and BB10 stays on.
 2. `boot` waits `settle_s`, judges the previous attempt (the `attempt` record and the card marker `B2DOK.TXT`, or
    with `storage=emmc` the started-fine marker of `marker.img`: the failure count is reset or kept), and reads and
    deletes the card marker `B2DNEXT.TXT` (or reads the next-boot marker of `marker.img`, see
-   [Markers on the internal storage](#markers-on-the-internal-storage)). With `boot_dialog=0` (the default) it ends
-   there and BB10 stays: no dialog, no wait for the unlock, no preflight, no tool is run, and neither `auto=1`,
+   [Markers on the internal storage](#markers-on-the-internal-storage)). When Android was turned off, BB10 turns the
+   phone off here, with either value of `boot_dialog` ([Power off in Android](#power-off-in-android)). Otherwise, with
+   `boot_dialog=0` (the default), it ends there and BB10 stays: no dialog, no wait for the unlock, no preflight, no tool is run, and neither `auto=1`,
    `default=android` nor a next-boot marker that says `android` starts Android. `serve` keeps running for the app.
    The steps below start when the app sends its `go` request or `go` is run by hand (those check the lock, the
    battery, the tools, the bundle and the card or the map themselves).
@@ -243,6 +244,7 @@ write fence, like those of userdata, and maps it as the writable device-mapper d
 | 0 | `bb2droid-marker 1`, then `key <K>` (K = `state/marker.key`) | the installer, on the phone (`installer/phone/emmc.sh marker write`) |
 | 1 | `b2dok v1 n=<nonce> t=<sha256(K:ok:nonce)>` | Android, once `sys.boot_completed=1` has held for 60 s without a restart of system_server, and before "Restart to BB10" when that start has none yet |
 | 2 | `b2dnext v1 bbos n=<nonce> t=<sha256(K:next-bbos:nonce)>` | Android's "Restart to BB10" in the power menu, before the restart |
+| 2 | `b2dnext v1 off up=<s> n=<nonce> t=<sha256(K:next-off:<s>:nonce)>` | Android when it shuts down (power menu, empty battery, high temperature), `<s>` seconds after Linux started |
 
 Android makes a new nonce for every marker (`q20-boot.sh marker` of the Android 11 device tree). At the next start of
 BB10 the boot flow reads both:
@@ -251,7 +253,8 @@ BB10 the boot flow reads both:
   automatic start (`auto=1`) keeps going after `max_fails` starts;
 - the next-boot marker keeps that start on BB10: no chooser, a toast, `last` says `bbos: chosen in Android (Restart to BB10
   in Android, marker on the internal storage)`. A plain restart in Android leaves no such marker, so with `auto=1` Android
-  comes back after the countdown.
+  comes back after the countdown;
+- a power-off request in the same sector has BB10 turn the phone off ([Power off in Android](#power-off-in-android)).
 
 The chooser never writes `marker.img`. Each marker is used once: its nonce goes to `state/marker.seen` (`ok=`, `next=`), and
 a marker whose nonce is recorded there is an old one ("already used" in the log). A marker without a valid token is ignored
@@ -261,7 +264,59 @@ Android only root through the device, so the token mainly keeps a marker made wi
 
 `status` prints the marker key's state and one line: the header against `state/marker.key`, and each marker as `none`,
 `new` (not used yet), `old` or `bad (<reason>)`. `go` judges the previous attempt the same way but leaves the next-boot
-marker for the boot flow. Host tests S80 to S84.
+marker for the boot flow. Host tests S80 to S87.
+
+## Power off in Android
+
+Only with `storage=emmc` and the marker file. Linux cannot switch the Classic off: the kernel's power off is a reset, and
+BB10 starts. So Android leaves a power-off request when it shuts down (init's `shutdown` trigger; a restart leaves none),
+and the boot flow of the start that follows has BB10 turn the phone off. That is about four minutes after the reset, when
+AutoRoot's chain has started the chooser. `boot_dialog`, `auto` and the lock screen make no difference.
+
+1. A dialog says "Android was turned off. The phone turns off in 10 s." and offers "Keep it on" and "Turn off now". The
+   first button, the back key, `skip_key`, `cancel` and the off file keep BB10 running. When the dialog cannot be shown the
+   phone is turned off all the same once the time is over. A dialog that goes away because the phone got locked does not
+   count as an answer.
+2. With a cable plugged in (`ChargerInfo` in `/pps/services/BattMgr/status`) the phone would start again right after it is
+   off, and go on to Android with `auto=1`. So the dialog says that it turns off when the cable is unplugged, offers only
+   "Keep it on", and waits for as long as it takes. The countdown starts when the cable has been out for 3 s, and plugging it
+   in again stops it. The back key closes this dialog without keeping the phone on; the countdown still comes.
+3. `last` and `history` get `off: Android was turned off, BB10 turns the phone off`, and one `shutdown` command with
+   `shutdownType` 1 goes to the service that [`restart`](#restarting-bb10) uses.
+4. When BB10 still runs 120 s later the flow says so and ends on BB10.
+
+A phone that is off starts when a cable is plugged in (seen with a USB cable), and with `auto=1` ends in Android. So it
+cannot be charged while off.
+
+A request counts once, with a valid token, and only when
+
+- its nonce reads back from `state/marker.seen`: a file system that takes no writes must not leave a phone that turns itself
+  off at every start;
+- this start of BB10 follows a launch of Android (the `attempt` record);
+- Android was turned off at most 15 minutes ago. BB10 can go off before the chooser reads the request (an empty battery),
+  and the phone would then turn itself off when it is next switched on. The age is by BB10's clock alone: now, less the time
+  of the launch, less Android's uptime from the request. Without a usable time the request counts.
+
+With the [autostart hook](../autostart-hook/README.md#boot-loop-failsafe) there is a third guard: such a start does not
+delete the hook's start count, so after three of them in a row the hook would no longer start the chain.
+
+Android clears a request it finds at its own start. The chooser of 0.3.6 and earlier takes the line for one of a wrong
+format and goes on as usual. Host tests S85 to S87d, and `Marker` in `android/hosttest` for Android's side.
+
+On the phone on 2026-12-24, with a USB cable plugged in, the whole round in two halves that overlap (a request made by hand
+up to the phone that is off; Android's own power-off up to the wait for the cable):
+
+| Tried | Seen |
+|---|---|
+| Android's power-off (`svc power shutdown`, what the power menu does) | init's `shutdown` trigger ran the script, and the request was in `marker.img` with a valid token; none for a restart; cleared by the check at Android's start |
+| The start of BB10 that followed | "power-off request: Android was turned off 217 s ago", the attempt before as `android-ok`, then the wait for the cable. From Android's reset to the chooser about 3 min 50 s |
+| The cable unplugged | BB10 went down 11 s later (3 s and the countdown), and the phone stayed off for the 13 minutes it was left alone |
+| The cable plugged in again | the phone started by itself, took the request for a used one, and Android was up 4 min 30 s after the cable |
+| `cancel` during the wait | "The phone stays on, with BB10." |
+| `shutdownType` 1 with the cable plugged in | BB10 down in about 20 s, the bootloader 4 s later, BB10 running again 40 s after that: the reason for the wait |
+
+*Not yet seen on a phone:* a start of BB10 without a cable (the countdown at once), the buttons of the dialogs, a wall
+charger. `ChargerInfo` was read as `PLUGGED` (full battery) and `NONE`; `CHARGING` and `BAD` are from `bps/battery.h`.
 
 ## Verifying unattended start on a phone
 
@@ -327,7 +382,8 @@ sh /var/addons/bb2droid/data/boot-chooser.sh restart
 
 This asks BB10 for a clean restart, the same one the power menu's Restart does. It writes one `shutdown` command (`reason`,
 `shutdownType` 0 = reboot) to coreServices2's shutdown service, `/pps/services/power/shutdown/control`. That service runs
-`/base/scripts/shutdown.sh`. The value 1 would power the phone off, and 2 is a warm restart (both read from coreServices2).
+`/base/scripts/shutdown.sh`. The value 1 powers the phone off ([Power off in Android](#power-off-in-android) sends it), and 2
+is a warm restart (both read from coreServices2).
 While an Android flow runs the command is refused, since the PMIC watchdog may be paused. Cancel the flow first. After
 the restart, AutoRoot's root chain comes back 2 min 20 s to 2 min 40 s after BB10's boot time, and then the boot flow
 starts. With `devmode_on=1` Development Mode is then on again, but `blackberry-connect` must be run again on the computer.
@@ -408,7 +464,8 @@ No phone is involved. It needs a C compiler, Docker and network access (the `alp
   when the dialog comes (unchanged, changed, BB10 chosen, longer than 30 s, `boot_dialog=0`). S74 to S74f cover `locked_ok`,
   S75 to S75e `devmode_on`, S76 and S76b the end of `go` over SSH, S77 `restart`, S78 to S78c `cancel` and the final notice,
   S80 to S84 the markers on the internal storage (five files mapped, the started-fine marker, used once, forged ones refused,
-  the next-boot marker, a missing `marker.img`, `status` and the app's info line). The success marker of scenario S52 is written by
+  the next-boot marker, a missing `marker.img`, `status` and the app's info line), S85 to S85f the power-off request (turned off,
+  kept on, requests that do not count), S86 to S87d the same with a cable plugged in and with a dialog that goes away. The success marker of scenario S52 is written by
   Android's own helper of the 12L tree (`q20-boot.sh boot-ok`, run under `mksh` on the fake card).
 
 Success is `FAIL=0` on every summary line and exit code 0. `SHELLS=ksh ONLY="S40 S42" SHOW=1` narrows the run and

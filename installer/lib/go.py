@@ -210,6 +210,14 @@ class Go:
     def heading(self, text):
         self.say('', '== ' + text, '')
 
+    def way_back(self):
+        """How to leave Android again. Fork: on the internal storage Android asks BB10 to turn the phone off."""
+        lines = ['Back to BB10: restart Android from its power menu, or hold the power key for about 15 seconds.']
+        if self.storage == 'emmc':
+            lines += ['Power off in Android turns the phone off by way of BB10, which takes about 4 minutes. With a',
+                      'cable plugged in BB10 stays on and turns the phone off when you unplug it.']
+        return lines
+
     def enter(self, stage):
         self.stage = stage
 
@@ -520,7 +528,7 @@ class Go:
                  % number,
                  '   the phone is handed to Linux. Up to about 8 minutes until the handoff, then up to about 7 until',
                  '   Android shows %s.' % ('on USB' if self.release.usb_root_shell() else 'on the phone\'s screen'),
-                 '   Back to BB10: restart Android from its power menu, or hold the power key for about 15 seconds.')
+                 *['   ' + line for line in self.way_back()])
 
     def confirm(self):
         wanted = self.phrases()
@@ -735,8 +743,7 @@ class Go:
                          'Port: %s' % new[0],
                          'The first screens can take a few minutes more; a first start formats the user data and ends',
                          'in the setup wizard.',
-                         'Back to BB10: restart Android from its power menu, or hold the power key for about 15 '
-                         'seconds.')
+                         *self.way_back())
                 return 0
             present = self.bb10_back()
             if present is False:
@@ -762,5 +769,5 @@ class Go:
                  % minutes(clock() - self.gone),
                  'nothing shows here: look at the phone\'s screen. A first start formats the user data and ends in the',
                  'setup wizard.',
-                 'Back to BB10: restart Android from its power menu, or hold the power key for about 15 seconds.')
+                 *self.way_back())
         return 0

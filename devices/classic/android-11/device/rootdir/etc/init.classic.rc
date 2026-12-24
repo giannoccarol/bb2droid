@@ -609,13 +609,16 @@ on post-fs-data && property:vendor.q20.data=sd && property:vendor.q20.wdtguard=1
 
 # The boot chooser's markers (fork, installation on the internal storage; bb10/boot-chooser/README.md, "Markers on the
 # internal storage"). q20-emmc-init maps BB10's file marker.img as the device-mapper device "marker", writable (the
-# kernel's write fence lets its sectors through). Android leaves two markers there, which the chooser reads at the next
+# kernel's write fence lets its sectors through). Android leaves its markers there, which the chooser reads at the next
 # start of BB10 ("q20-boot.sh marker"):
 #   started fine     60 s after sys.boot_completed=1, if it still holds (q20-marker-ok): the chooser sets its failure
 #                    count to 0, so its automatic start (auto=1) keeps going
 #   next boot: BB10  "Restart to BB10" in the power menu: SystemUI sets sys.q20.bb10next to a request number,
 #                    q20-marker-next writes the marker and answers in sys.q20.bb10next.result, and SystemUI restarts
 #                    only after "<number> ok". A plain restart leaves no such marker: with auto=1 Android comes back
+#   power off        at a shutdown, whoever asked for it (the shutdown trigger below; a restart fires it too, and the
+#                    script then writes nothing): the kernel cannot switch this phone off, its power off is a reset into
+#                    BB10, and the chooser has BB10 turn the phone off. At most 5 s, so that it cannot hold a shutdown up
 # vendor.q20.marker = ready (SystemUI then offers "Restart to BB10"), none (the card, or an installation from before the
 # marker file) or bad. userdebug only (seclabel su), as the other services of q20-boot.sh.
 on post-fs
@@ -640,6 +643,9 @@ service q20-marker-next /system/bin/sh /vendor/bin/q20-boot.sh marker next-bbos
 
 on property:sys.q20.bb10next=*
     start q20-marker-next
+
+on shutdown
+    exec u:r:su:s0 root root -- /system/bin/timeout -k 1 5 /system/bin/sh /vendor/bin/q20-boot.sh marker power-off
 
 # ---------------------------------------------------------------------------------------------------
 # Special keys: action assignment for the six keys (call, BlackBerry, end, back, trackpad click,
@@ -850,6 +856,5 @@ on boot
 #   device.mk) and all its nodes are read-only (0444). Android reads thermal zones only through a
 #   Thermal HAL: thermal/ (Q20_WITH_THERMAL_HAL, device.mk, off by default) starts from its own rc.
 #   On a kernel with the switches off the nodes are simply absent and this file behaves the same.
-# - Power off and reboot → back to BB10: whether the restart path of Linux (PS_HOLD, restart reason)
-#   leads to a normal BB10 boot is a kernel matter. If a hook on the init side becomes necessary it
-#   goes here.
+# - Reboot → back to BB10: whether the restart path of Linux (PS_HOLD, restart reason) leads to a
+#   normal BB10 boot is a kernel matter. Power off: "on shutdown" above (internal storage only).

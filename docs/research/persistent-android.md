@@ -6,7 +6,8 @@
 Research of 2026-12-18 for this fork's internal-storage installation. It collects what is known
 from the code, the documents and earlier runs on the test phone, says what is still missing for a
 phone that behaves as an Android phone, and lists the experiments that would settle the open
-points. Nothing here has been built or run yet unless it says so.
+points. Nothing here has been built or run yet unless it says so. Updated on 2026-12-24 with the
+power-off (missing piece 1).
 
 ## What cannot change: BB10 starts first
 
@@ -55,17 +56,21 @@ Two ways, which can be combined:
   kernel writes a word into preserved memory before the bite, which also covers shutdowns that do
   not pass through init). At the next BB10 start the chooser takes the request, starts nothing
   and sends BB10's own shutdown: it already restarts BB10 through
-  `/pps/services/power/shutdown/control` (`msg::shutdown`, `shutdownType 0` = reboot); the value for
-  power-off is to be confirmed on the phone. Cost: the phone spends about three minutes in BB10
-  before it is off. No new hardware access.
+  `/pps/services/power/shutdown/control` (`msg::shutdown`, `shutdownType 0` = reboot, 1 = power
+  off). Cost: the phone spends about four minutes in BB10 before it is off. No new hardware access.
+  **Written on 2026-12-24** with `on shutdown` and the marker
+  ([bb10/boot-chooser/README.md](../../bb10/boot-chooser/README.md), "Power off in Android"). On the
+  phone that day the command turned it off without a cable; with a USB cable the phone started
+  again by itself, so the chooser waits for the cable to be unplugged. The whole round ran on the
+  phone the same day.
 - **B. Turn the PMIC off from Linux.** The stock MSM8960 sequence (`__msm_power_off` and
   `__pm8921_reset_pwr_off` in the kernel tree) is two masked writes in the PMIC, `PON_CTRL_1`
   (0x01C: PS_HOLD low means shutdown, not reset) and `SLEEP_CTRL` (0x10A: SMPL off), then PS_HOLD
   low. The fork's kernel already has an SSBI path to the PMIC (`board-q20-tft.c`, which writes
   only 0x2B1, the PMIC watchdog). This writes registers no fork code has written, so the first
   step is read-only: log 0x01C, 0x01E, 0x01F and 0x10A as BB10 left them. If BB10 already has
-  PS_HOLD set to shutdown, the power-off is PS_HOLD low and nothing else. What happens with a
-  charger plugged in (the PMIC powers up for charging) must be seen on the phone.
+  PS_HOLD set to shutdown, the power-off is PS_HOLD low and nothing else. With a USB cable plugged
+  in the phone starts again after BB10's own power-off, and the same is to be expected here.
 
 A is safe and enough for a first permanent mode; B makes power-off instant and is worth the
 read-only probe.
@@ -147,6 +152,7 @@ be tried without risk to BB10). Not needed for a first permanent mode.
 ## Suggested order
 
 1. Power-off through BB10 (missing piece 1, way A), with a host test in the chooser's test set.
+   Written and run on the phone on 2026-12-24.
 2. The switch "Android at power-on" in the app and the installer (piece 3), and the lock-screen
    rule (piece 2) once the boot without a BB10 password has been seen.
 3. Read-only probes on the phone: the PMIC registers (1B), `bslauncher`'s groups and `install.sh`'s
@@ -159,7 +165,8 @@ be tried without risk to BB10). Not needed for a first permanent mode.
 
 | Question | How | Risk |
 |---|---|---|
-| `shutdownType` for power-off | strings of BB10's shutdown service and of Settings (`coreServices2`); one call on the test phone | the phone turns off; it is a test phone |
+| Done on 2026-12-24. `shutdownType` 1 (power off, read from `coreServices2`): does the phone go off, and what does it do with a charger plugged in? | one call on the test phone without a cable: it goes off, and plugging the cable in starts it. One with a USB cable: it starts again by itself after a few seconds. Not tried: a wall charger | the phone turns off; it is a test phone |
+| Done on 2026-12-24. The whole round: Android's power-off, BB10, the dialog, off when the cable is unplugged | an image with the new `init.classic.rc` and the new chooser on the test phone: off 11 s after the cable was unplugged, on again with the cable. Not tried: no cable from the start | the phone turns off; it is a test phone |
 | PMIC power-off registers as BB10 left them | a read-only sysfs file in `board-q20-tft.c` (test kernel) that reads 0x01C, 0x01E, 0x01F, 0x10A | none (reads) |
 | Does BB10 report itself locked after boot without a password? | one boot with `locked_ok=0` and no BB10 password; the chooser logs `isDeviceLocked` | none |
 | Where `bslauncher` keeps its autostart groups | `find` and `grep` in `/var` and `/base/etc` as root, the system log of one boot | none (reads) |

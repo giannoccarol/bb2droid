@@ -252,6 +252,11 @@ MBR partition table with a fixed disk signature that the boot chooser checks.
 
 - **Restart from Android.** The kernel programs a short AP watchdog timeout and lets it bite.
   The SoC resets and the stock boot chain boots BB10.
+- **Power off from Android.** The kernel cannot switch the phone off, so this is the same reset.
+  Installed on the internal storage, the fork's Android 11 images leave a power-off request first,
+  and the boot chooser has BB10 turn the phone off at the start that follows, once no cable is
+  plugged in ([bb10/boot-chooser/README.md](../bb10/boot-chooser/README.md), "Power off in
+  Android"). In every other case the phone stays on.
 - **Hang.** If the kernel stops, a watchdog resets the phone into BB10. A hang in Android
   user space with a live kernel is not caught. The boot configurations set `q20_wdt_max=0`
   because that word is a maximum uptime: a number would end such a run, and every healthy one

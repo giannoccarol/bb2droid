@@ -2503,6 +2503,8 @@ class OneClick(Case):
                      'then up to about 7 until', 'Android shows on the phone\'s screen.'):
             self.assertIn(text, output)
         self.assertNotIn('Start Android from the Boot Chooser app', output, 'the advice for doing it by hand')
+        self.assertIn('Back to BB10: restart Android from its power menu', output.partition('== Android was started')[2])
+        self.assertNotIn('Power off in Android', output, 'Android on the card leaves no request to turn the phone off')
         self.assertEqual(card_differences(phone.root, W['release2']), [])
         calls = self.chooser_calls(phone)
         self.assertEqual([call for call in calls if call in ('go', 'set armed 1')], ['go', 'set armed 1', 'go'])
@@ -2843,7 +2845,8 @@ class OneClick(Case):
                      'This run:  FIRST INSTALLATION on this phone',
                      'The internal storage: Android goes into five files in BB10\'s own data partition',
                      'NEW: the Android user data, 1024 MiB, empty', 'The microSD card is not touched.',
-                     'into the file firmware.img', 'A rehearsal', 'Dry run: nothing was changed'):
+                     'into the file firmware.img', 'A rehearsal', '   Back to BB10: restart Android',
+                     '   Power off in Android turns the phone off by way of BB10', 'Dry run: nothing was changed'):
             self.assertIn(text, output)
         for text in ('You restart the phone', 'erase card', 'ERASED'):
             self.assertNotIn(text, output)
@@ -2855,6 +2858,8 @@ class OneClick(Case):
                      'The rehearsal passed (', 'The boot chooser is armed (armed=1).', '== Android was started'):
             self.assertIn(text, output)
         self.assertNotIn('== Restart the phone now', output, 'nothing for BB10 to read again')
+        self.assertIn('Power off in Android turns the phone off by way of BB10',
+                      output.partition('== Android was started')[2])
         self.assertIn(b'\nstorage=emmc\n', b'\n' + phone.read(ADDON + '/state/settings'))
         self.assertEqual([call for call in self.chooser_calls(phone) if call in ('go', 'set armed 1')],
                          ['go', 'set armed 1', 'go'])

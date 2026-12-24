@@ -38,6 +38,8 @@
 #   deleted) -> with boot_dialog=0 (the default) the flow ends here: BB10 stays, no dialog, no lock wait, no preflight,
 #   and nothing starts Android (not auto=1, not default=android, not a next-boot marker that says android). Android is
 #   then started only by `go` or by the app's go request.
+#   Before that, with either boot_dialog: when Android was turned off (its power-off request in marker.img, storage=emmc),
+#   BB10 turns the phone off after a dialog with a countdown, once no cable is plugged in (power_off).
 #   With boot_dialog=1: lock state (navigator/state isDeviceLocked: wait while locked, or with locked_ok=1 go on behind
 #   the lock screen; never proceed automatically when unknown) -> preflight (sha256 of tools and bundle, trust, card
 #   signature or, with storage=emmc, the map of the image files, battery) -> chooser as a BB10 system dialog -> done if
@@ -835,6 +837,9 @@ try_marker() {
 #               a while. Counts as success when the previous attempt reached the launch
 #     sector 2  "b2dnext v1 bbos n=<nonce> t=<sha256("<K>:next-bbos:<nonce>")>": written by Android's "Restart to BB10" right
 #               before the restart. This boot stays on BB10
+#               or "b2dnext v1 off up=<s> n=<nonce> t=<sha256("<K>:next-off:<s>:<nonce>")>": written when Android shuts
+#               down, <s> seconds after Linux started. Linux cannot switch the phone off (its power off is a reset into
+#               BB10), so this boot turns it off (power_off)
 #   Android makes a new nonce for each marker. BB10 never writes the file: its map and the installer's header stay as they are,
 #   and nothing needs to reach the eMMC before a handoff. A marker counts once: its nonce goes to state/marker.seen (ok=,
 #   next=), and a marker whose nonce is recorded there is an old one. Only a process that can write the file can leave a
@@ -864,7 +869,17 @@ em_marker() {
 	return 0
 }
 em_ok_marker() { em_marker ok "b2dok v1" 1; }
-em_next_marker() { em_marker next-bbos "b2dnext v1 bbos" 2; }
+# MS_NEXT = what the line of sector 2 asks for: off (MS_UP = its up=), or bbos (also for a line that is neither)
+em_next_marker() {
+	MS_NEXT=bbos; MS_UP=
+	em_slot 2
+	case $MSLOT in
+	"b2dnext v1 off up="*)
+		MS_NEXT=off; MS_UP=$(field "$MSLOT" up=)
+		em_marker "next-off:$MS_UP" "b2dnext v1 off up=$MS_UP" 2 ;;
+	*) em_marker next-bbos "b2dnext v1 bbos" 2 ;;
+	esac
+}
 # record a marker's nonce as used (ok=, next=)
 em_seen() {
 	{ awk -v k="$1" 'index($0, k "=") != 1' "$MSEEN" 2>/dev/null; print -r - "$1=$2"; } > "$MSEEN.new" && mv -f "$MSEEN.new" "$MSEEN"
@@ -1114,7 +1129,7 @@ recheck() {
 #   The card markers count only with storage=sd: otherwise there is no card, and the card is neither read nor written.
 #   storage=emmc with the marker file: its "started fine" marker (sector 1) in place of B2DOK.TXT, when it is new and valid.
 eval_prev() {
-	QUICK=0; PREV_NOTE=none
+	QUICK=0; PREV_NOTE=none; PREV_STAGE=; PREV_LAUNCH=
 	ep_ok=0
 	ep_okm=
 	ep_em=none
@@ -1127,8 +1142,8 @@ eval_prev() {
 		esac
 	fi
 	if [ -f "$S/attempt" ]; then
-		ep_st=$(kv "$S/attempt" stage)
-		ep_le=$(kv "$S/attempt" launch_epoch)
+		ep_st=$(kv "$S/attempt" stage); PREV_STAGE=$ep_st
+		ep_le=$(kv "$S/attempt" launch_epoch); PREV_LAUNCH=$ep_le
 		ep_fb=$(kv "$S/attempt" fails_before)
 		ep_n=$(kv "$S/attempt" nonce)
 		if [ -n "$ep_okm" ]; then
@@ -1185,7 +1200,8 @@ eval_prev() {
 	sync
 	FAILS=$(get_fails)
 }
-# card B2DNEXT.TXT (the "next time" left by Android). Read and deleted (once only). NEXT=bbos|android|empty
+# card B2DNEXT.TXT (the "next time" left by Android). Read and deleted (once only). NEXT=bbos|android|off|empty (off: only
+#   from the internal storage)
 read_next() {
 	NEXT=; NEXT_SRC=B2DNEXT.TXT=bbos
 	[ "$STORAGE" = sd ] && read_next_file
@@ -1196,15 +1212,40 @@ read_next() {
 	fi
 	if [ "$STORAGE" = sd ]; then say "card marker B2DNEXT.TXT: ${NEXT:-(none or rejected)}"; else say "card markers not used (storage=$STORAGE: no card)"; fi
 }
-# the "next boot" marker of the internal storage (sector 2 of marker.img): bbos, used once (its nonce is recorded)
+# the "next boot" marker of the internal storage (sector 2 of marker.img): bbos or off, used once (its nonce is recorded)
+# A power-off request that counted at every boot would leave a phone that cannot be used, so two things that do not depend on
+#   each other keep it to one boot: its nonce must read back as recorded, and this boot must follow a launch of Android (the
+#   attempt record, which eval_prev has moved away by now).
+# An old request does not count either: BB10 may go off before the chooser reads it (an empty battery), and the phone would
+#   then turn itself off when it is next switched on. Its age is by BB10's clock alone: now - the launch - Android's uptime.
+#   Without a usable time (or with a clock set back) it counts, and the dialog's countdown is there for the user
+POWER_OFF_FRESH_S=900
 read_next_emmc() {
 	em_next_marker
 	case $MS_ST in
-	new) NEXT=bbos; NEXT_SRC="Restart to BB10 in Android, marker on the internal storage" ;;
+	new)
+		NEXT=$MS_NEXT; NEXT_SRC="Restart to BB10 in Android, marker on the internal storage"
+		[ "$NEXT" = off ] && NEXT_SRC="power off in Android, marker on the internal storage"
+		;;
 	old) say "internal storage marker (next boot): already used" ;;
 	bad) say "internal storage marker (next boot) rejected: $MS_WHY" ;;
 	esac
 	case $MS_ST in new | bad) [ -n "$MS_N" ] && em_seen next "$MS_N" ;; esac
+	if [ "$NEXT" = off ]; then
+		if [ "$(kv "$MSEEN" next)" != "$MS_N" ]; then
+			NEXT=; say "power-off request ignored: it could not be recorded as used"
+		elif [ "$PREV_STAGE" != launch ]; then
+			NEXT=; say "power-off request ignored: this start of BB10 does not follow a start of Android (stage=${PREV_STAGE:-none})"
+		else
+			ro_now=$(epoch); ro_age=
+			if is_epoch "$MS_UP" && is_epoch "$PREV_LAUNCH" && is_epoch "$ro_now"; then ro_age=$((ro_now - PREV_LAUNCH - MS_UP)); fi
+			if [ -n "$ro_age" ] && [ "$ro_age" -gt $POWER_OFF_FRESH_S ]; then
+				NEXT=; say "power-off request ignored: Android was turned off ${ro_age} s ago"
+			else
+				say "power-off request: Android was turned off ${ro_age:-(time unknown)} s ago"
+			fi
+		fi
+	fi
 	say "internal storage marker (next boot): ${NEXT:-none}"
 }
 read_next_file() {
@@ -1937,14 +1978,127 @@ devmode_up() {
 # A clean BB10 restart: coreServices2's shutdown service serves the server object services/power/shutdown/control (owner
 # root, 0660 plus ACLs). Its command shutdown takes reason (text, required), initiator, shutdownType (0 = reboot, 1 = power
 # off, 2 = warm restart; read from coreServices2), showDialog and fast; it runs /base/scripts/shutdown.sh like the power menu.
+shut_send() { # shutdownType id reason
+	sync
+	print -r - "msg::shutdown${NL}id::$2${NL}dat:json:{\"reason\":\"$3\",\"initiator\":\"bb2droid\",\"shutdownType\":$1}" >> "$SHUTC" 2>/dev/null
+}
 # Refused while an Android flow runs (the PMIC watchdog may be paused, the attempt record half written).
 do_restart() {
 	if alive "$S/run.pid"; then say "restart refused: an Android flow is running (pid $(pid_of "$S/run.pid")); cancel it first"; return 1; fi
 	[ -e "$SHUTC" ] || { say "restart: $SHUTC is missing"; return 1; }
-	sync
 	say "restart: asking BB10 for a clean restart (coreServices2 shutdown, shutdownType 0 = reboot)"
-	print -r - "msg::shutdown${NL}id::bb2droid_restart${NL}dat:json:{\"reason\":\"bb2droid restart\",\"initiator\":\"bb2droid\",\"shutdownType\":0}" >> "$SHUTC" 2>/dev/null || { say "restart: could not write to $SHUTC"; return 1; }
+	shut_send 0 bb2droid_restart "bb2droid restart" || { say "restart: could not write to $SHUTC"; return 1; }
 	return 0
+}
+
+# ---------------------------------------------------------------- power off asked in Android
+# Android was turned off (by its power menu, an empty battery or a high temperature) and the kernel's reset brought BB10 up:
+#   BB10 turns the phone off, whatever boot_dialog and auto say and without waiting for the unlock.
+# shutdownType 1 on a phone (2026-12-24): BB10 is down in about 20 s. Without a cable the phone then stays off; with a USB cable
+#   plugged in it starts again by itself after a few seconds. A phone that is off starts when a cable is plugged in.
+# The autostart hook's start count stays as it is (launch deletes it): should a phone turn itself off at every start after all,
+#   the hook stops starting this chain after the third
+POWER_OFF_S=10
+POWER_OFF_UNPLUGGED_S=3
+POWER_OFF_WAIT_S=120
+# A cable that gives power is plugged in: ChargerInfo of the battery object. Read on a phone: PLUGGED with a cable (battery full)
+#   and NONE without; CHARGING and BAD (a weak charger) are from bps/battery.h. Anything else counts as no cable
+charger_on() { CHG=$(pps_get "$BATT" ChargerInfo); case $CHG in PLUGGED | CHARGING | BAD) return 0 ;; esac; return 1; }
+# The dialog, for whoever has the phone in hand. 0 = turn it off (time over, the button, or no dialog possible), 1 = it stays on.
+#   PO_HOW = how. "Keep it on" is the highlighted (Enter) button.
+# With a cable plugged in the phone would start again as soon as it is off, and go on to Android with auto=1. So the countdown
+#   starts only when the cable has been out for POWER_OFF_UNPLUGGED_S, however long that takes. The dialog that says so is not
+#   updated: nothing in it changes, and the wait can last a night.
+# A dialog that goes away while the phone is unlocked was closed by the user, and the phone stays on. When the phone got locked
+#   it was not the user: the wait goes on, and the dialog is shown again after the unlock (at most 20 dialogs in all).
+#   The back key gives no answer of its own: it is noticed by the updates of the countdown, and not in the dialog about the cable
+power_off_ask() {
+	PO_HOW=timeout
+	po_left=$POWER_OFF_S; po_on=0; po_fb=0; po_plug=0; po_out=0; po_back=0; po_n=0
+	po_key=; [ "$SKIPKEY" = bid_minus ] && po_key="\nHold Volume Down to keep it on."
+	[ "$SKIPKEY" = bid_plus ] && po_key="\nHold Volume Up to keep it on."
+	po_text() {
+		if [ $po_plug = 1 ]; then
+			print -r - "Android was turned off. With the cable plugged in the phone would start again, so it turns off when you unplug it.$po_key"
+		else
+			print -r - "Android was turned off. The phone turns off in ${po_left} s.$po_key"
+		fi
+	}
+	po_show() {
+		if [ $po_plug = 1 ]; then po_btn=$(j_buttons "stay=Keep it on"); else po_btn=$(j_buttons "stay=Keep it on" "off=Turn off now"); fi
+		po_on=0; po_back=0; po_n=$((po_n + 1))
+		dlg_newid chooser_off; po_id=$DLG_ID
+		dlg_show "$po_id" AlertDialog "$(j_alert "Turning off" "$(po_text)" "$po_btn" 0 "")" && po_on=1
+	}
+	po_turn() { # the cable was plugged in or unplugged: the other dialog
+		say "power off: $1"
+		[ $po_on = 1 ] && dlg_cancel "$po_id"
+		po_left=$POWER_OFF_S; po_show
+	}
+	if charger_on; then po_plug=1; say "power off: a cable is plugged in ($CHG), waiting until it is unplugged"; fi
+	po_show
+	while [ "$po_left" -gt 0 ]; do
+		if [ $po_on = 1 ] && dlg_poll; then
+			# this button counts from the dialog before the last change of the cable too
+			if [ "$DR_CTX" = stay ]; then PO_HOW=button; return 1; fi
+			# "not found" names the dialog only in its text, and may be about the one cancelled at the last change of the cable
+			po_re=$DR_ID; case $DR_ERR in *"with id: "*) [ -n "$po_re" ] || po_re=${DR_ERR##*: } ;; esac
+			if [ -z "$po_re" ] || [ "$po_re" = "$po_id" ]; then
+				if [ "$DR_CTX" = off ]; then
+					PO_HOW=button; return 0
+				elif [ "$DR_GONE" = 1 ]; then
+					# the lock state may change just after the dialog has gone
+					$SLEEP 2; lock_now
+					case $LOCK in
+					screenLocked | passwordLocked) po_on=0; po_back=1; say "power-off dialog gone with the phone locked ($LOCK), going on without it" ;;
+					*) PO_HOW=closed; return 1 ;;
+					esac
+				elif [ -n "$DR_ERR" ] && [ "$DR_RES" = show ] && [ $po_fb = 0 ] && [ "$DLG_SHAPE" = full ]; then
+					say "power-off dialog error reply -> showing again in the plain shape: $DR_ERR"
+					DLG_SHAPE=plain; po_fb=1
+					po_show
+				fi
+			fi
+		fi
+		if key_down; then PO_HOW=key; break; fi
+		if [ -f "$S/cancel" ]; then rm -f "$S/cancel"; PO_HOW=cancel-file; break; fi
+		if disabled; then PO_HOW=off-file; break; fi
+		$SLEEP 1
+		if charger_on; then
+			po_out=0
+			[ $po_plug = 1 ] || { po_plug=1; po_turn "a cable was plugged in ($CHG), waiting until it is unplugged"; }
+		elif [ $po_plug = 1 ]; then
+			po_out=$((po_out + 1))
+			[ $po_out -lt $POWER_OFF_UNPLUGGED_S ] || { po_plug=0; po_out=0; po_turn "the cable was unplugged (${CHG:-no charger state})"; }
+		else
+			po_left=$((po_left - 1))
+			[ $po_on = 1 ] && [ "$po_left" -gt 0 ] && dlg_update "$po_id" "{\"messageText\":\"$(po_text)\"}"
+		fi
+		if [ $po_back = 1 ] && [ $po_n -lt 20 ]; then lock_now; [ "$LOCK" = notLocked ] && po_show; fi
+	done
+	[ $po_on = 1 ] && dlg_cancel "$po_id"
+	[ "$PO_HOW" = timeout ]
+}
+power_off() {
+	say "power off asked in Android: reset cause codes (latest first): $(reset_codes)"
+	if ! power_off_ask; then
+		result "bbos: Android was turned off, the phone kept on ($PO_HOW)"
+		toast "The phone stays on, with BB10."
+		finish 6
+	fi
+	# written before the command: BB10 ends this process on its way down
+	result "off: Android was turned off, BB10 turns the phone off ($PO_HOW)"
+	say "power off: asking BB10 to turn the phone off (coreServices2 shutdown, shutdownType 1 = power off)"
+	if [ -e "$SHUTC" ] && shut_send 1 bb2droid_poweroff "bb2droid power off"; then
+		po_w=0
+		while [ $po_w -lt $POWER_OFF_WAIT_S ]; do $SLEEP 1; po_w=$((po_w + 1)); done
+		say "power off: BB10 still runs $POWER_OFF_WAIT_S s after the command"
+	else
+		say "power off: could not write to $SHUTC"
+	fi
+	result "bbos: BB10 did not turn the phone off"
+	toast "BB10 did not turn the phone off. Hold the power key to do it."
+	finish 6
 }
 
 # ---------------------------------------------------------------- off signal and run lock
@@ -1980,6 +2134,7 @@ do_boot() {
 	eval_prev
 	say "fails=$FAILS quick=$QUICK prev=$PREV_NOTE"
 	read_next
+	[ "$NEXT" = off ] && power_off
 	# boot_dialog=0 (the default): this boot is BB10 and ends here. Nothing below runs, so no setting (auto, default,
 	# countdown, skip_key, unlock_wait_s, ask_timeout, boot_app) and no card marker can start Android at boot
 	if [ "$BOOT_DIALOG" = 0 ]; then
@@ -2161,7 +2316,8 @@ do_status() {
 			if em_head_ok; then ds_h=ok; else ds_h="differs from state/marker.key (Android's markers will be refused: run the installer again)"; fi
 			em_ok_marker; ds_o=$MS_ST; [ "$MS_ST" = bad ] && ds_o="bad ($MS_WHY)"
 			em_next_marker; ds_n=$MS_ST; [ "$MS_ST" = bad ] && ds_n="bad ($MS_WHY)"
-			say "markers: marker.img header $ds_h; started fine: $ds_o; next boot BB10: $ds_n (new = not used yet)"
+			ds_w="next boot BB10"; [ "$MS_NEXT" = off ] && ds_w="power-off request"
+			say "markers: marker.img header $ds_h; started fine: $ds_o; $ds_w: $ds_n (new = not used yet)"
 		fi
 	elif [ "$STORAGE" != sd ]; then say "card marker key: not used (storage=$STORAGE)"
 		[ "$STORAGE" = emmc ] && say "markers: none (the installed map has no marker.img; the installer makes it)"

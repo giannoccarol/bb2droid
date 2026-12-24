@@ -3102,6 +3102,7 @@ class Marker(unittest.TestCase):
             write(os.path.join(root, 'dev', 'block', 'dm-4'), head + bytes((1 << 20) - len(head)))
         os.makedirs(os.path.join(root, 'tmp'))
         write(os.path.join(root, 'getprops'), ''.join('%s=%s\n' % item for item in (props or {}).items()))
+        write(os.path.join(root, 'uptime'), '5021.47 9034.12\n')
         tool(os.path.join(root, 'bin'), 'setprop', 'echo "$1=$2" >> %s/props\n' % root)
         tool(os.path.join(root, 'bin'), 'getprop',
              'awk -v k="$1" \'index($0, k "=") == 1 { v = substr($0, length(k) + 2) } END { print v }\' %s/getprops\n' % root)
@@ -3111,7 +3112,8 @@ class Marker(unittest.TestCase):
         # mksh has sleep built in, so the stand-in is called by its path
         local_copy(BOOT_SH_11, root, {'> /dev/kmsg': '>> ' + root + '/kmsg', '/sys/block/': root + '/sys/block/',
                                       '/dev/block/': root + '/dev/block/', '/dev/.q20-marker': root + '/tmp/.q20-marker',
-                                      '\t\tsleep 60\n': '\t\t%s/bin/sleep 60\n' % root},
+                                      '\t\tsleep 60\n': '\t\t%s/bin/sleep 60\n' % root,
+                                      '< /proc/uptime': '< ' + root + '/uptime'},
                    os.path.join(root, 'q20-boot.sh'))
         return root
 
@@ -3229,8 +3231,65 @@ class Marker(unittest.TestCase):
                 status, output, out = self.run_marker(root, shell, 'next-bbos', {'sys.q20.bb10next': '9x'})
                 self.assertEqual((status, out['props']), (1, {'sys.q20.bb10next.result': '0 failed'}), (shell, output))
 
+    def test_power_off(self):
+        """The shutdown trigger: a power-off request with Android's uptime, only when a shutdown was asked for."""
+        for shell in SHELLS:
+            for asked in ('shutdown,userrequested', 'shutdown,battery', 'shutdown,', 'shutdown', 'thermal-shutdown,x'):
+                root = self.phone()
+                status, output, out = self.run_marker(root, shell, 'power-off', {'sys.powerctl': asked,
+                                                                                  'sys.boot_completed': '1'})
+                self.assertEqual((status, out['props']), (0, {'vendor.q20.marker.ok': 'written'}), (shell, asked, output))
+                self.assertMarker(out['device'], 1, 'b2dok v1', 'ok')
+                self.assertMarker(out['device'], 2, 'b2dnext v1 off up=5021', 'next-off:5021')
+                self.assertEqual(out['device'][1536:], bytes((1 << 20) - 1536))
+            # not up yet, or its started-fine marker already there: only the request
+            for props in ({}, {'sys.boot_completed': '1', 'vendor.q20.marker.ok': 'written'}):
+                root = self.phone()
+                status, output, out = self.run_marker(root, shell, 'power-off', dict(props, **{'sys.powerctl': 'shutdown'}))
+                self.assertEqual((status, out['props']), (0, {}), (shell, props, output))
+                self.assertEqual(self.sector(out['device'], 1), bytes(512))
+                self.assertMarker(out['device'], 2, 'b2dnext v1 off up=5021', 'next-off:5021')
+            # an uptime that cannot be read is no reason to leave the phone on
+            root = self.phone()
+            write(os.path.join(root, 'uptime'), 'x\n')
+            status, output, out = self.run_marker(root, shell, 'power-off', {'sys.powerctl': 'shutdown'})
+            self.assertEqual(status, 0, (shell, output))
+            self.assertMarker(out['device'], 2, 'b2dnext v1 off up=0', 'next-off:0')
+
+    def test_a_restart_asks_for_no_power_off(self):
+        for shell in SHELLS:
+            for asked in ('reboot', 'reboot,userrequested', 'reboot,shutdown', 'shutdownx', ''):
+                root = self.phone()
+                status, output, out = self.run_marker(root, shell, 'power-off', {'sys.powerctl': asked,
+                                                                                  'sys.boot_completed': '1'})
+                self.assertEqual((status, out['props']), (0, {}), (shell, asked, output))
+                self.assertEqual(out['device'][512:], bytes((1 << 20) - 512), (shell, asked))
+
+    def test_power_off_without_the_device(self):
+        for shell in SHELLS:
+            for kwargs in ({'device': False}, {'header': b'x\n'}):
+                root = self.phone(**kwargs)
+                status, output, out = self.run_marker(root, shell, 'power-off', {'sys.powerctl': 'shutdown'})
+                self.assertEqual((status, out['props']), (1, {}), (shell, output))
+                self.assertIn('power off: no marker device or header', out['kmsg'])
+
+    def test_a_start_clears_an_old_power_off_request(self):
+        for shell in SHELLS:
+            root = self.phone()
+            self.run_marker(root, shell, 'power-off', {'sys.powerctl': 'shutdown', 'sys.boot_completed': '1'})
+            status, output, out = self.run_marker(root, shell, 'check', {})
+            self.assertEqual((status, out['props']), (0, {'vendor.q20.marker': 'ready'}), (shell, output))
+            self.assertIn('an old power-off request cleared', out['kmsg'])
+            self.assertMarker(out['device'], 1, 'b2dok v1', 'ok')
+            self.assertEqual(out['device'][1024:], bytes((1 << 20) - 1024))
+            # Restart to BB10 is left alone, the chooser uses it once
+            root = self.phone()
+            self.run_marker(root, shell, 'next-bbos', {'sys.q20.bb10next': '1'})
+            status, output, out = self.run_marker(root, shell, 'check', {})
+            self.assertMarker(out['device'], 2, 'b2dnext v1 bbos', 'next-bbos')
+
     def test_init_and_overlay(self):
-        """init starts the three steps as the script expects them, and SystemUI's item has its key in the list."""
+        """init starts the steps as the script expects them, and SystemUI's item has its key in the list."""
         blocks = rc_blocks(MARKER_RC_11)
         self.assertIn('exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh marker check',
                       blocks['on post-fs'])
@@ -3240,6 +3299,9 @@ class Marker(unittest.TestCase):
             self.assertEqual(blocks['service %s /system/bin/sh /vendor/bin/q20-boot.sh marker %s' % (service, action)],
                              ['disabled', 'oneshot', 'user root', 'group root', 'seclabel u:r:su:s0'])
             self.assertEqual(blocks[trigger], ['start ' + service])
+        # exec holds init's queue until it ends, so the shutdown waits for the request, with a limit
+        self.assertEqual(blocks['on shutdown'], ['exec u:r:su:s0 root root -- /system/bin/timeout -k 1 5 /system/bin/sh '
+                                                 '/vendor/bin/q20-boot.sh marker power-off'])
         overlay = os.path.join(DEVICE_11, 'overlay-lineage', 'lineage-sdk', 'lineage', 'res', 'res', 'values',
                                'config.xml')
         with open(overlay, encoding='utf-8') as source:

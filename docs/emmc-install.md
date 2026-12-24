@@ -184,6 +184,11 @@ first": BB10 starts, the chooser counts down and hands over. Two things make tha
 - **Restart to BB10.** The power menu's restart submenu has "Restart to BB10": it leaves a marker
   that keeps the next start of BB10 on BB10, then restarts. A plain restart leaves none, so with
   `auto=1` Android comes back.
+- **Power off** (after 0.3.6). The kernel's power off is a reset into BB10. When Android shuts down it
+  leaves a power-off request in the sector of that marker, and at the start that follows BB10 turns
+  the phone off, after a dialog with a countdown; with a cable plugged in, when the cable is
+  unplugged (on a phone on 2026-12-24;
+  [bb10/boot-chooser/README.md](../bb10/boot-chooser/README.md), "Power off in Android").
 
 The markers live in `marker.img`, the fifth file: a header with the chooser's secret marker key,
 written by the installer on the phone, then one sector per marker, written by Android through the
@@ -193,7 +198,7 @@ file's extents alongside userdata's; its rules are unchanged. The chooser reads 
 next start of BB10 and uses each once by recording its nonce; it never writes the file, so the
 file's place on the eMMC and the map stay as the installer left them. Formats and checks:
 [bb10/boot-chooser/README.md](../bb10/boot-chooser/README.md), "Markers on the internal storage".
-Host-tested (chooser S80 to S84, the installer's `Emmc` class, android/hosttest `Marker`,
+Host-tested (chooser S80 to S85, the installer's `Emmc` class, android/hosttest `Marker`,
 q20-emmc-init's map reader and fence lines); not yet run on a phone.
 
 ### Growing the user data (2026-12-11)

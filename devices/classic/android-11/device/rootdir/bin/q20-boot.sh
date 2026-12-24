@@ -35,7 +35,7 @@
 #               NVRAM file carries the same placeholder address on every phone).
 #   firmware-import  check BB10's Wi-Fi, Bluetooth and GPU files in the card's firmware area against
 #               the vendor image's list and put those that match into /mnt/vendor/q20-firmware.
-#   marker check|ok-later|ok|next-bbos  (fork, internal storage) the boot chooser's markers: tell
+#   marker check|ok-later|ok|next-bbos|power-off  (fork, internal storage) the boot chooser's markers: tell
 #               BB10's boot chooser that this start went fine, or that the next start of BB10 stays on
 #               BB10 ("Restart to BB10" in the power menu). See the action below.
 
@@ -536,14 +536,22 @@ marker)
 	#   sector 1  b2dok v1 n=<nonce> t=<token of ok>              this start of Android went fine: the chooser sets
 	#             its failure count to 0, so that its automatic start (auto=1) keeps going
 	#   sector 2  b2dnext v1 bbos n=<nonce> t=<token of next-bbos>  the next start of BB10 stays on BB10
+	#             b2dnext v1 off up=<s> n=<nonce> t=<token of next-off:<s>>  the next start of BB10 turns the phone
+	#             off. <s> = seconds since Linux started: with its own time of the launch the chooser knows how long ago
+	#             that was, whatever Android's clock says, and does not act on an old request
 	# The chooser reads them at the next start of BB10 and uses each once (it records the nonce; it never writes the file).
 	#   check      at boot: vendor.q20.marker = ready (the device and a header with a key), none (no such device: the
-	#              card, or an installation from before the marker file) or bad (a header without a key)
+	#              card, or an installation from before the marker file) or bad (a header without a key). A power-off
+	#              request still in sector 2 is cleared: Android runs again, so it is an old one
 	#   ok-later   sys.boot_completed=1 has held for 60 s and system_server did not start again meanwhile -> ok
 	#   ok         write the ok marker; vendor.q20.marker.ok = written or failed
 	#   next-bbos  "Restart to BB10" of the power menu: SystemUI sets sys.q20.bb10next to a request number and restarts
 	#              only after sys.q20.bb10next.result says "<number> ok". Writes the ok marker first when this start has
 	#              none yet and sys.boot_completed=1 (Android is up, so it started fine), then the next-boot marker
+	#   power-off  init's shutdown trigger, which a restart fires too: only when sys.powerctl asks for a shutdown (the
+	#              power menu, an empty battery, a high temperature). The kernel cannot switch the phone off: its power
+	#              off is a reset into BB10 (q20_power_off in board-q20.c), and the chooser has BB10 turn the phone off.
+	#              The started-fine marker first, as for next-bbos
 	# Each write is read back (fsync first). The key stays inside this shell: echo is a builtin, so it is in no
 	# process's arguments, and it is never logged.
 	say() { echo "q20-marker: $*" > /dev/kmsg; }
@@ -582,11 +590,24 @@ marker)
 		say "started fine: not written"
 		return 1
 	}
+	# the started-fine marker of a start that is up and has none yet
+	ok_if_up() {
+		if [ "$(getprop vendor.q20.marker.ok)" != written ] && [ "$(getprop sys.boot_completed)" = 1 ]; then
+			write_ok
+		fi
+	}
 	case "$2" in
 	check)
 		if [ -z "$dev" ]; then state=none; elif key; then state=ready; else state=bad; fi
 		setprop vendor.q20.marker $state
 		say "${dev:-no marker device}: $state"
+		[ $state = ready ] || exit 0
+		case $(dd if="$dev" bs=512 skip=2 count=1 2>/dev/null | tr -d '\000' | sed -n 1p) in
+		"b2dnext v1 off "*)
+			dd if=/dev/zero of="$dev" bs=512 seek=2 count=1 conv=notrunc,fsync 2>/dev/null
+			say "an old power-off request cleared"
+			;;
+		esac
 		;;
 	ok-later)
 		c0=$(getprop sys.system_server.start_count)
@@ -608,9 +629,7 @@ marker)
 			say "next boot BB10: no marker device or header"
 			exit 1
 		fi
-		if [ "$(getprop vendor.q20.marker.ok)" != written ] && [ "$(getprop sys.boot_completed)" = 1 ]; then
-			write_ok
-		fi
+		ok_if_up
 		if put 2 next-bbos "b2dnext v1 bbos"; then
 			setprop sys.q20.bb10next.result "$id ok"
 		else
@@ -618,8 +637,24 @@ marker)
 			exit 1
 		fi
 		;;
+	power-off)
+		pc=$(getprop sys.powerctl)
+		case ${pc%%,*} in
+		shutdown | thermal-shutdown) ;;
+		*) exit 0 ;;
+		esac
+		if ! key; then
+			say "power off: no marker device or header, the phone restarts into BB10"
+			exit 1
+		fi
+		ok_if_up
+		read -r up _ < /proc/uptime
+		up=${up%%.*}
+		case $up in "" | *[!0-9]*) up=0 ;; esac
+		put 2 "next-off:$up" "b2dnext v1 off up=$up" || exit 1
+		;;
 	*)
-		echo "usage: q20-boot.sh marker check|ok-later|ok|next-bbos" >&2
+		echo "usage: q20-boot.sh marker check|ok-later|ok|next-bbos|power-off" >&2
 		exit 64
 		;;
 	esac

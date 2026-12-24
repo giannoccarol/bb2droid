@@ -229,6 +229,41 @@ battery() { # the battery object as it is on a phone (/pps/services/BattMgr/stat
 	{ echo "@status"; echo "BatteryInfo:json:{\"BatteryState\":\"READY\",\"BatteryStatus\":{\"BatteryPresent\":\"YES\",\"BatteryId\":346,\"StateOfBattery\":\"OK\",\"StateOfCharge\":$1,\"StateOfHealth\":91}}"; } > "$T/pps/battery.t"
 	mv "$T/pps/battery.t" "$T/pps/battery"
 }
+charger() { battery 80; echo "ChargerInfo::$1" >> "$T/pps/battery"; } # NONE | PLUGGED | CHARGING | BAD: the line the object has on a phone
+# what happens at the given virtual sleeps of a run, e.g. "80 NONE" (the cable is out from the 80th on). s/steps.done lists the
+# steps, each with the number of shutdown commands sent until then
+steps() {
+	printf '%s\n' "$@" > "$S/steps"
+	cat > "$S/sleep_hook" <<'EOF'
+#!/bin/sh
+T=/tmp/chooser-test; S=$T/s; R=$T/addon/state
+echo x >> $S/sleeps; n=$(grep -c x $S/sleeps)
+while read -r k a; do
+	[ "$k" = "$n" ] || continue
+	echo "$n $a: $(grep -c '^msg::shutdown' $T/pps/shutc) sent" >> $S/steps.done
+	case $a in
+	NONE | PLUGGED | CHARGING | BAD) sed "s/^ChargerInfo::.*/ChargerInfo::$a/" $T/pps/battery > $T/pps/battery.t && mv $T/pps/battery.t $T/pps/battery ;;
+	passwordLocked | notLocked) { echo "@state"; echo "[n]isDeviceLocked::$a"; } > $T/pps/navst.t && mv $T/pps/navst.t $T/pps/navst ;;
+	navclose) printf 'res::show\nid::%s\nerr::dialog cancelled by navigator\n' "$(sed -n 's/^id::\(chooser_off_.*\)/\1/p' $T/mock/req | tail -1)" > $T/mock/resp.t && mv $T/mock/resp.t $T/mock/resp ;;
+	backkey) sed -n 's/^id::\(chooser_off_.*\)/\1/p' $T/mock/req | tail -1 > $S/closed ;;
+	keydown) { echo "@status"; echo "bid_minus::b_down"; echo "bid_plus::b_up"; } > $T/pps/buttons ;;
+	cancel | disable) : > $R/$a ;;
+	esac
+done < $S/steps
+# the back key closed that dialog without a word. Assumed here: a later cancel for it is answered like an update, with the id only in the error text
+if [ -s $S/closed ] && read -r id < $S/closed && grep -q "^dat:json:{\"id\":\"$id\"}$" $T/mock/req; then
+	printf 'res::cancel\nerr::dialog not found with id: %s\n' "$id" > $T/mock/resp.t && mv $T/mock/resp.t $T/mock/resp; rm -f $S/closed
+fi
+exit 0
+EOF
+	chmod 755 "$S/sleep_hook"
+}
+POFF='msg::shutdown|id::bb2droid_poweroff|dat:json:{"reason":"bb2droid power off","initiator":"bb2droid","shutdownType":1}|'
+PLUGTXT="it turns off when you unplug it"; CNTTXT="The phone turns off in 10 s"
+sent() { awk '{ printf "%s|", $0 }' "$T/pps/shutc"; }
+shows() { # how many power-off dialogs were shown with the text $1
+	awk -v w="$1" 'index($0, "id::chooser_off_") == 1 { f = 1; next } f { if (index($0, w)) n++; f = 0 } END { print n + 0 }' "$T/mock/req"
+}
 devmode_obj() { # Development Mode state object as coreServices2 writes it. $1 = true|false
 	{ echo "@devmode"; echo "[n]debug_token_installed:b:false"; echo "[n]dev_mode_enabled:b:$1"; echo "[n]dev_mode_expiration::10d"; echo "[n]dev_mode_waiting:b:true"; } > "$T/pps/devmode.t"
 	mv "$T/pps/devmode.t" "$T/pps/devmode"
@@ -269,6 +304,12 @@ mslot() { # sector line
 	{ printf '%s\n' "$2"; head -c $((511 - ${#2})) /dev/zero; } | dd of="$T/emmc/marker.img" bs=512 seek="$1" count=1 conv=notrunc 2>/dev/null
 }
 newnonce() { head -c 32 /dev/urandom | sha256sum | awk '{print $1}'; }
+# Android was turned off $1 s ago, $2 s after its launch: the attempt record of that launch and the request Android leaves. NB = its nonce
+off_request() {
+	{ echo "stage=launch"; echo "launch_epoch=$(($(cat "$S/epoch") - $1 - $2))"; echo "fails_before=0"; echo "nonce=$(newnonce)"; } > "$R/attempt"
+	NB=$(newnonce)
+	mslot 2 "b2dnext v1 off up=$2 n=$NB t=$(token "next-off:$2" "$NB")"
+}
 # The phone as the installer leaves it for storage=emmc: the four image files, data/emmc-map, state/emmc.map (0600) and both in
 # data/sums, storage=emmc in the settings, and no card at all (so any use of the card fails the test).
 # The emmc-map stand-in prints $S/emmc_now as the map (the layout now). $S/emmc_rc: fails with that code. $S/emmc_nomap: success
@@ -2437,6 +2478,199 @@ for SH in $SHELLS; do
 	stop_serve_later 1.2
 	CMD=serve TMO=20 run_boot $SH
 	check "info without marker.img" "$T/ch/status" "ready=0;storage=emmc;map=missing"
+	teardown
+
+	fi
+	if want S85; then
+	for bd in 0 1; do
+		echo "== $SH S85: Android was turned off (power-off request, boot_dialog=$bd) -> a dialog with a countdown, then one power-off command to BB10"
+		setup; emmc_setup marker; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+		setkv "$R/settings" boot_dialog $bd
+		navst passwordLocked
+		mkdir -p "${HC%/*}"; echo 1 > "$HC"
+		charger NONE
+		off_request 200 5000
+		m0=$(sha "$T/emmc/marker.img")
+		run_boot $SH
+		check "request read" "$T/out" "internal storage marker (next boot): off"
+		check "its age by BB10's clock" "$T/out" "power-off request: Android was turned off 20[0-9] s ago"
+		check "dialog" "$T/mock/req" "^id::chooser_off_"
+		check "countdown in the dialog" "$T/mock/req" "The phone turns off in 10 s"
+		check "the key that keeps it on is named" "$T/mock/req" "Hold Volume Down to keep it on"
+		eqv "one power-off command" "$POFF" "$(awk '{ printf "%s|", $0 }' "$T/pps/shutc")"
+		check "result written before the command" "$R/history" "off: Android was turned off, BB10 turns the phone off (timeout)"
+		check_not "no wait for the unlock" "$T/out" "waiting up to"
+		check_not "no chooser" "$T/mock/req" "chooser_choice"
+		check_not "handoff-loader not called" "$S/calls" "^handoff-loader "
+		check "nonce recorded as used" "$R/marker.seen" "^next=$NB$"
+		eqv "marker.img unchanged by BB10" "$m0" "$(sha "$T/emmc/marker.img")"
+		eqv "the autostart hook's start count left alone" 1 "$(val "$HC")"
+		check "a phone that stays on: said so" "$T/out" "BB10 still runs 120 s after the command"
+		check "a phone that stays on: result" "$R/last" "bbos: BB10 did not turn the phone off"
+		[ ! -f "$R/run.pid" ] && ok "run.pid deleted" || bad "run.pid left"
+		echo "== $SH S85b: the next boot with the same request (boot_dialog=$bd) -> already used, nothing sent"
+		: > "$T/pps/shutc"; : > "$S/calls"; : > "$T/mock/req"; navst notLocked
+		run_boot $SH
+		check "said already used" "$T/out" "internal storage marker (next boot): already used"
+		eqv "nothing sent" "" "$(cat "$T/pps/shutc")"
+		if [ $bd = 1 ]; then check "automatic start as usual" "$T/out" "armed=0: rehearsal finished"; else check "BB10 as usual" "$R/last" "bbos: no chooser at boot"; fi
+		teardown
+	done
+	for how in button closed key cancel-file off-file; do
+		echo "== $SH S85c: the user keeps the phone on ($how) -> BB10, nothing sent, the request is used up"
+		setup; emmc_setup marker; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+		off_request 200 5000
+		f=
+		case $how in
+		button) plan "chooser_off stay" ;;
+		closed) plan "chooser_off back" ;;
+		key) { echo "@status"; echo "bid_minus::b_down"; echo "bid_plus::b_up"; } > "$T/pps/buttons" ;;
+		cancel-file) f=cancel ;;
+		off-file) f=disable ;;
+		esac
+		if [ -n "$f" ]; then
+			printf '#!/bin/sh\ngrep -q "^id::chooser_off_" %s && : > %s\nexit 0\n' "$T/mock/req" "$R/$f" > "$S/sleep_hook"
+			chmod 755 "$S/sleep_hook"
+		fi
+		run_boot $SH
+		eqv "$how: nothing sent" "" "$(cat "$T/pps/shutc")"
+		check "$how: result" "$R/last" "bbos: Android was turned off, the phone kept on ($how)"
+		check "$how: toast" "$T/mock/req" "The phone stays on, with BB10."
+		check "$how: nonce recorded as used" "$R/marker.seen" "^next=$NB$"
+		check_not "$how: no chooser" "$T/mock/req" "chooser_choice"
+		teardown
+	done
+	fi
+	if want S85d; then
+	for kind in now no-dialog no-clock; do
+		echo "== $SH S85d: turned off as well: the button Turn off now, no dialog possible, a launch time that cannot be used ($kind)"
+		setup; emmc_setup marker; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+		off_request 200 5000
+		how=timeout
+		case $kind in
+		now) plan "chooser_off off"; how=button ;;
+		no-dialog) : > "$T/mock/noshow" ;;
+		no-clock) setkv "$R/attempt" launch_epoch "" ;;
+		esac
+		run_boot $SH
+		eqv "$kind: one power-off command" "$POFF" "$(awk '{ printf "%s|", $0 }' "$T/pps/shutc")"
+		check "$kind: result" "$R/history" "off: Android was turned off, BB10 turns the phone off ($how)"
+		teardown
+	done
+	for kind in norecord notlaunch old notrecorded wrongtok purpose otherup plain; do
+		echo "== $SH S85e: a power-off request that does not count ($kind) -> nothing sent, the chooser runs as usual"
+		setup; emmc_setup marker; RESP_CHOICE=bbos RESP_CHK=false RESP_WAIT=none
+		off_request 200 5000
+		why="internal storage marker (next boot) rejected: token does not match"
+		case $kind in
+		norecord) rm -f "$R/attempt"; why="does not follow a start of Android (stage=none)" ;;
+		notlaunch) setkv "$R/attempt" stage risk:dry; why="does not follow a start of Android (stage=risk:dry)" ;;
+		old) off_request 7200 5000; why="power-off request ignored: Android was turned off 720[0-9] s ago" ;;
+		notrecorded) mkdir "$R/marker.seen"; why="could not be recorded as used" ;;
+		wrongtok) mslot 2 "b2dnext v1 off up=5000 n=$NB t=$(newnonce)" ;;
+		purpose) mslot 2 "b2dnext v1 off up=5000 n=$NB t=$(token next-bbos "$NB")" ;;
+		otherup) mslot 2 "b2dnext v1 off up=12000 n=$NB t=$(token next-off:5000 "$NB")" ;;
+		plain) mslot 2 "b2dnext v1 off"; why="internal storage marker (next boot) rejected: wrong format" ;;
+		esac
+		run_boot $SH
+		check "$kind: reason" "$T/out" "$why"
+		check "$kind: none taken" "$T/out" "internal storage marker (next boot): none"
+		eqv "$kind: nothing sent" "" "$(cat "$T/pps/shutc")"
+		check_not "$kind: no power-off dialog" "$T/mock/req" "chooser_off"
+		check "$kind: chooser shown" "$T/mock/req" "chooser_choice"
+		teardown
+	done
+	echo "== $SH S85f: BB10's shutdown object missing -> said so, BB10 stays; status names an unused request"
+	setup; emmc_setup marker; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	off_request 200 5000
+	CMD=status TMO=20 run_boot $SH
+	check "status" "$T/out" "started fine: none; power-off request: new (new = not used yet)"
+	CMD=
+	rm -f "$T/pps/shutc"
+	run_boot $SH
+	check "said so" "$T/out" "power off: could not write to $T/pps/shutc"
+	check "result" "$R/last" "bbos: BB10 did not turn the phone off"
+	[ ! -e "$T/pps/shutc" ] && ok "the object is not created" || bad "the object was created"
+	teardown
+
+	fi
+	if want S86; then
+	for kind in PLUGGED CHARGING BAD no-dialog; do
+		echo "== $SH S86: Android was turned off with a cable plugged in ($kind) -> nothing is sent until the cable is out, then the countdown"
+		setup; emmc_setup marker; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+		off_request 200 5000
+		chg=$kind; [ $kind = no-dialog ] && { chg=PLUGGED; : > "$T/mock/noshow"; }
+		charger $chg; steps "80 NONE"
+		run_boot $SH
+		check "$kind: said so" "$T/out" "a cable is plugged in ($chg), waiting until it is unplugged"
+		eqv "$kind: nothing sent before the cable is out" "80 NONE: 0 sent" "$(cat "$S/steps.done")"
+		check "$kind: the cable is out" "$T/out" "power off: the cable was unplugged (NONE)"
+		eqv "$kind: then one power-off command" "$POFF" "$(sent)"
+		check "$kind: result" "$R/history" "off: Android was turned off, BB10 turns the phone off (timeout)"
+		if [ $kind != no-dialog ]; then
+			eqv "$kind: one dialog about the cable, one with the countdown" "1 1" "$(shows "$PLUGTXT") $(shows "$CNTTXT")"
+			check_not "$kind: no Turn off now while the cable is in" "$T/mock/req" "$PLUGTXT.*Turn off now"
+			eqv "$kind: the text about the cable is sent once" 1 "$(grep -c "$PLUGTXT" "$T/mock/req")"
+		fi
+		check_not "$kind: no chooser" "$T/mock/req" "chooser_choice"
+		teardown
+	done
+	echo "== $SH S86b: a cable that loses contact for 2 s, is unplugged, plugged in during the countdown and unplugged again"
+	setup; emmc_setup marker; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	off_request 200 5000
+	charger CHARGING; steps "20 NONE" "22 CHARGING" "40 NONE" "47 PLUGGED" "80 NONE"
+	run_boot $SH
+	eqv "nothing sent before the last change" "20 NONE: 0 sent|22 CHARGING: 0 sent|40 NONE: 0 sent|47 PLUGGED: 0 sent|80 NONE: 0 sent|" "$(awk '{ printf "%s|", $0 }' "$S/steps.done")"
+	eqv "two dialogs about the cable, two countdowns" "2 2" "$(shows "$PLUGTXT") $(shows "$CNTTXT")"
+	check "plugged in during the countdown: said so" "$T/out" "power off: a cable was plugged in (PLUGGED), waiting until it is unplugged"
+	eqv "one power-off command" "$POFF" "$(sent)"
+	teardown
+	fi
+	if want S87; then
+	for how in button key cancel-file off-file closed; do
+		echo "== $SH S87: the user keeps the phone on while the cable is in ($how) -> BB10, nothing sent"
+		setup; emmc_setup marker; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+		off_request 200 5000; charger PLUGGED
+		case $how in
+		button) plan "chooser_off stay" ;;
+		key) steps "30 keydown" ;;
+		cancel-file) steps "30 cancel" ;;
+		off-file) steps "30 disable" ;;
+		closed) steps "30 navclose" ;;
+		esac
+		run_boot $SH
+		eqv "$how: nothing sent" "" "$(sent)"
+		check "$how: result" "$R/last" "bbos: Android was turned off, the phone kept on ($how)"
+		check "$how: nonce recorded as used" "$R/marker.seen" "^next=$NB$"
+		[ ! -f "$R/run.pid" ] && ok "$how: run.pid deleted" || bad "$how: run.pid left"
+		teardown
+	done
+	for kind in lock-first close-first; do
+		echo "== $SH S87b: the phone locks during the wait and its dialog goes away ($kind) -> the wait goes on, the dialog is back after the unlock"
+		setup; emmc_setup marker; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+		off_request 200 5000; charger PLUGGED
+		if [ $kind = lock-first ]; then steps "20 passwordLocked" "25 navclose" "50 notLocked" "80 NONE"; else steps "20 navclose" "21 passwordLocked" "50 notLocked" "80 NONE"; fi
+		run_boot $SH
+		check "$kind: said so" "$T/out" "power-off dialog gone with the phone locked (passwordLocked), going on without it"
+		eqv "$kind: the dialog about the cable twice, one countdown" "2 1" "$(shows "$PLUGTXT") $(shows "$CNTTXT")"
+		check "$kind: nothing sent before the cable is out" "$S/steps.done" "^80 NONE: 0 sent$"
+		eqv "$kind: one power-off command" "$POFF" "$(sent)"
+		teardown
+	done
+	echo "== $SH S87c: the dialog about the cable closed with the back key -> the countdown still comes when the cable is out, and counts"
+	setup; emmc_setup marker; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	off_request 200 5000; charger PLUGGED; steps "20 backkey" "40 NONE"
+	run_boot $SH
+	check "the answer about the closed dialog came" "$T/out" "dialog< err::dialog not found with id: chooser_off_"
+	eqv "one dialog about the cable, one countdown" "1 1" "$(shows "$PLUGTXT") $(shows "$CNTTXT")"
+	eqv "one power-off command" "$POFF" "$(sent)"
+	teardown
+	echo "== $SH S87d: no cable, the phone is locked and the dialog with the countdown goes away -> turned off all the same"
+	setup; emmc_setup marker; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	off_request 200 5000; charger NONE; navst passwordLocked; plan "chooser_off back"
+	run_boot $SH
+	check "said so" "$T/out" "power-off dialog gone with the phone locked (passwordLocked), going on without it"
+	eqv "one power-off command" "$POFF" "$(sent)"
 	teardown
 
 	fi

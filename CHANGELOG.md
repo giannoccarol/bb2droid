@@ -11,6 +11,14 @@ are in UTC.
 
 ## [Unreleased]
 
+### Added
+
+- Fork: "Power off" in Android turns the phone off (internal storage). The kernel can only reset the phone into BB10, so
+  Android 11 leaves a power-off request in `marker.img` when it shuts down, and at that start of BB10 the boot chooser
+  shows a 10 s countdown with "Keep it on" and then has BB10 power off, about four minutes after Android went down. With
+  a cable plugged in the phone would start again, so it waits in BB10 and turns off when the cable is unplugged. A
+  request counts once, only after a start of Android, and for 15 minutes. On a phone on 2026-12-24, with a USB cable.
+
 ## [0.3.6-testkeys] - 2026-12-24
 
 What was good in the other forks on 2026-12-23, upstream's main to b1232da, and Mora 10 Launcher 0.7.14. It ran on one
