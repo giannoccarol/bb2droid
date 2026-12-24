@@ -347,7 +347,8 @@ TEST_AIDS = [
     ('Q20_CAMERA_PROBE', 'n', 'y', 'read-only report of the camera and flash pins, clocks, RPM words and PMIC rails BB10 left '
                                    '(q20_camera=state, board-q20-camera.c); /proc/q20_camera'),
 
-    ('Q20_CAMERA_POWER', 'n', 'y', 'the camera power and sensor ID probe (q20_cam=, board-q20-campower.c, patch 0121): with q20_cam=on, GSBI4 as I2C '
+    ('Q20_CAMERA_POWER', 'y', 'y', 'the camera power and sensor ID probe (q20_cam=, board-q20-campower.c, patch 0121; in the release kernel since '
+                                   'fork patch 0205, nothing runs without q20_cam=on or v4l2): with q20_cam=on, GSBI4 as I2C '
                                    'adapter 4 and /proc/q20_cam; "echo probe rear|front" powers one camera as BB10 does (TLMM 22, 25, 1, 4, 5, '
                                    'CAMCLK0/1, RPM requests for L16 and L12 with BB10\'s words), reads the sensor ID and powers down. Run on a phone on 2026-12-09: '
                                    'rear OV8835, front A2030. With q20_cam=stack also the hold for the camera driver (patch 0127)'),
@@ -357,11 +358,11 @@ TEST_AIDS = [
     ('OV8835', 'n', 'y', 'the OV8835 sensor driver (patch 0128), ported from Motorola\'s MSM8960DT kernel, for the camera stack'),
     ('MSM_CAMERA', 'n', 'y', 'the MSM camera core with V4L2 and videobuf2 (patch 0129), for the camera stack; its CSI, ISPIF and VFE drivers '
                              'are built but get no device'),
-    ('Q20_CAMERA_CAPTURE', 'n', 'y', 'camera capture (q20_cam=v4l2, board-q20-camera-capture.c, patches 0156-0158 and 0166, upstream 0111-0113 '
-                                     'and 0122): two V4L2 capture nodes (q20-rear, q20-front) with raw 10-bit Bayer frames through CSIPHY, CSID, '
+    ('Q20_CAMERA_CAPTURE', 'y', 'y', 'camera capture (q20_cam=v4l2, board-q20-camera-capture.c, patches 0156-0158 and 0166, upstream 0111-0113 '
+                                     'and 0122; in the release kernel since fork patch 0205): two V4L2 capture nodes (q20-rear, q20-front) with raw 10-bit Bayer frames through CSIPHY, CSID, '
                                      'ISPIF and the VFE; sensor writes only from BB10\'s tables and runtime ranges; /proc/q20_cam_cap grabs single '
                                      'frames. Power through the hold of board-q20-campower.c. Not run on this fork\'s phone'),
-    ('MEDIA_SUPPORT', 'n', 'y', 'the V4L2 core and videobuf2, for the camera stack and the camera capture nodes'),
+    ('MEDIA_SUPPORT', 'y', 'y', 'the V4L2 core and videobuf2, for the camera capture nodes (test kernel: the camera stack too)'),
     ('Q20_STANDBY', 'n', 'y', 'standby while blanked (q20_standby=, board-q20-standby.c, patches 0154, 0155, 0159, upstream 0108, 0109, 0115): '
                               'panel Display Off, MM fabric request 0 while the GPU sleeps and no camera is held; each part switchable. '
                               'Not run on this fork\'s phone'),

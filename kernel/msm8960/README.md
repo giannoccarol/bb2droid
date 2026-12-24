@@ -43,9 +43,7 @@ configuration adds what helps bring hardware up and must not be in a kernel for 
 | `CONFIG_Q20_CAMERA_PROBE` | off | what BB10 left of the cameras and the flash (`q20_camera=state`), read only, see below |
 | `CONFIG_Q20_GPU_RATE` | off | `echo rate <MHz> > /proc/q20_gpu`: the GPU's clock rate changed without a boot, see "GPU clock rate without a boot" |
 | `CONFIG_Q20_IDLE` | off | WFI in the idle loop after a check of the SPMs (`q20_idle=`), see below. Upstream's phone has booted with `q20_idle=wfi` (`hardened.json`, 2026-12-18); what it changes was not measured |
-| `CONFIG_Q20_CAMERA_POWER` | off | camera power and sensor ID probe on GSBI4 (`q20_cam=`), see below. Run on a phone on 2026-12-09: rear OV8835, front A2030 |
 | `CONFIG_Q20_CAMERA_STACK` (with `CONFIG_MSM_CAMERA`, `CONFIG_OV8835`, `CONFIG_MSM_CAMERA_PHYS_ADDR`, `CONFIG_MSM_MULTIMEDIA_USE_ION`) | off | the rear camera's kernel stack (`q20_cam=stack`, `docs/hardware/camera.md` section 7b): the camera server and the OV8835 registered at boot, powered through the probe's tables (patches 0127-0130, run on a phone: the sensor registers); CSI PHY 0, CSID 0, ISPIF and VFE with clocks at the LOW corner and the VFE power domain of `board-q20-camclk.c`, a 64 MiB carve-out ION heap with id 25, the DRV201 lens, Motorola's daemon commands, the sensor clock at 24 MHz and `/proc/q20_camstack` (patches 0132-0139, not run on a phone yet) |
-| `CONFIG_Q20_CAMERA_CAPTURE` | off | camera capture: V4L2 nodes and a one-frame test node (`q20_cam=v4l2`), see below. From upstream, where it ran: preview and stills through the camera HAL; not run on this fork's phone |
 | `CONFIG_Q20_STANDBY` | off | panel Display Off and multimedia fabric at rest while blanked (`q20_standby=`), see below. From upstream; not run on this fork's phone |
 | `CONFIG_Q20_MODEM` | off | the modem's QMUX control channels as `/dev/smdcntl0-9` and packet data over the A2 BAM-DMUX as `rmnet0` and `rmnet1` (`q20_modem=`), see below; `MSM_SMD_PKT` and `MSM_RMNET` off. From upstream, where it ran on a phone with the RIL (SIM, registration, mobile data, SMS and calls); not run on this fork's phone |
 | `CONFIG_SND_SOC_VOICE` | off | the voice of circuit-switched calls through the audio DSP (`q20_audio_voice=on`), see "Speaker playback" below. From upstream, where a call had audio; not run on this fork's phone |
@@ -54,6 +52,8 @@ configuration adds what helps bring hardware up and must not be in a kernel for 
 The Krait clock switch (`CONFIG_Q20_CPUFREQ_MUX`, `q20_cpufreq=`) and the slower polls with the screen off
 (`CONFIG_Q20_SCREENOFF`, `q20_screenoff=`) are in both Android configurations since patch 0203, and BB10's
 real-time clock (`CONFIG_Q20_RTC`, `q20_rtc=`) since patch 0201; all three are off without their words.
+So are the cameras, in both since patch 0205: their power file (`CONFIG_Q20_CAMERA_POWER`) and upstream's
+capture driver (`CONFIG_Q20_CAMERA_CAPTURE`), `q20_cam=`.
 
 The torch (`CONFIG_Q20_TORCH` with `CONFIG_Q20_GSBI8_I2C`, `q20_torch=`) and the charge supervisor
 (`CONFIG_Q20_CHARGE`, `q20_charge=`) are in both Android configurations since fork patches 0150 and
@@ -62,13 +62,13 @@ without the chip timer, a charge at 100 % with no failure. On that run the super
 charge again about every 40 s on the full battery; patch 0152 adds a rest after an end of charge
 (`mach/q20_charge_rest.h`, host test `charge-rest-test.py`): on the phone on 2026-12-11, 1 start
 in 1919 s on a full battery, where there had been 10 in 405 s. The release
-kernel has not been booted on a phone.
+kernel with both has run on a phone since 2026-12-11.
 
 Patches 0154-0178 are upstream's work of 2026-12-09 to 2026-12-11 (its patches 0108, the standby
 half of 0109, 0111-0113 and 0115-0134), taken into this series on 2026-12-11 with upstream's
 `From:` lines: standby while blanked, camera capture, the modem and the voice of calls. They have
-run on upstream's phone, as the sections below say, and not on this fork's; they are in the test
-configuration only. Patch 0179 is this fork's: it keeps the voice code of patch 0169 out of the
+run on upstream's phone, as the sections below say, and of this fork's phone only camera capture
+has; the others are in the test configuration only. Patch 0179 is this fork's: it keeps the voice code of patch 0169 out of the
 release kernel, which has sound here and not upstream. The release kernel built from patches
 0001-0179 has the symbols of the one built from 0001-0153 (checked with System.map on
 2026-12-11).
@@ -79,7 +79,7 @@ Sound is in both Android configurations since fork patch 0148 (2026-12-10): `CON
 (with `CONFIG_SLIMBUS`, `CONFIG_SLIMBUS_MSM_CTRL`, `CONFIG_WCD9310_CODEC`) and `CONFIG_Q20_AUDIO_PLAY`
 (with `CONFIG_SND_SOC`, `CONFIG_SND_SOC_Q20_CLASSIC`). Until then they were test aids. On a phone
 the speaker and the handset microphone ran with the test kernel (2026-12-08 and since); the release
-kernel has not been booted on a phone.
+kernel has run on a phone since 2026-12-11.
 
 `CONFIG_Q20_AUDIO_PROBE` (`arch/arm/mach-msm/board-q20-audio.c`) is the first step towards
 sound: it only finds the WCD9310 codec over SLIMbus and reads its identification. By itself it
@@ -418,7 +418,7 @@ suspend, reboot and power off, and on a fault or a failed check while lit. `/pro
 registers again, `echo chiptimer` lights the torch once without re-triggers so that the chip's
 timer must end it.
 
-### Camera power and sensor ID probe (test configuration, not run on a phone yet)
+### Camera power and sensor ID probe (both Android configurations; run on this fork's phone since 2026-12-09)
 
 `CONFIG_Q20_CAMERA_POWER` (`arch/arm/mach-msm/board-q20-campower.c`, patches 0121-0122) is the first
 step towards the cameras: it powers one camera the way BB10 does, reads the sensor's identification
@@ -467,12 +467,14 @@ again (no write). The tables `q20_cam_up_rear`, `q20_cam_up_front`, `q20_cam_dow
 `q20_cam_down_front` at the top of the file are where order and delays change; `check-image.py`
 checks the pin, RPM and I2C tables (item 8c).
 
-### Camera capture (test configuration, from upstream; run on upstream's phone, not on this fork's)
+### Camera capture (both Android configurations, from upstream; run on this fork's phone since 2026-12-24)
 
 `CONFIG_Q20_CAMERA_CAPTURE` (`arch/arm/mach-msm/board-q20-camera-capture.c`, patches 0156-0158)
 takes raw 10-bit Bayer frames from the rear camera (S5K3H7 or OV8835, picked by the ID read at
 power-up) and the front A2030 through CSIPHY, CSID, ISPIF RDI0 and a VFE32 write master into
-memory. It brings in the V4L2 core and videobuf2 and nothing else of `drivers/media`.
+memory. It brings in the V4L2 core and videobuf2 and nothing else of `drivers/media`. In the test configuration only
+until patch 0205; what the pictures of this fork's phone are like is in
+[docs/hardware/camera.md](../../docs/hardware/camera.md).
 
 | `q20_cam=` | What happens |
 |---|---|
@@ -484,8 +486,11 @@ memory. It brings in the V4L2 core and videobuf2 and nothing else of `drivers/me
 Power comes from the probe's tables (patch 0121, `board-q20-campower.c`) through `q20_cam_hold()`; this file writes nothing in the
 TLMM, the RPM or the PMIC. Sensor writes go through `q20_cap_i2c_write()` alone, which accepts the
 registers and values of BB10's tables of the fitted sensor (init, modes, stream on/off, colour bars)
-and, at runtime, only the exposure, gain and lens registers BB10 writes at runtime, inside BB10's
-ranges (`q20_cap_rt`, checked by `check-image.py` item 8c2). The SoC side: the camera clocks (found
+and, at runtime, only the exposure, gain, frame length and lens registers BB10 writes at runtime, inside BB10's
+ranges (`q20_cap_rt`, checked by `check-image.py` item 8c2). The frame length is the mode's, and an exposure is clamped
+to it, unless the client sets `V4L2_CID_EXPOSURE_AUTO_PRIORITY` (patch 0206): then an exposure longer than the mode's
+frame makes the frame longer, up to 250 ms, as BB10 does in low light. Without it the rear preview, whose frames last
+16.6 ms, stayed dark in a room lit by a lamp. The SoC side: the camera clocks (found
 off as BB10 leaves them, written back as found afterwards), the VFE footswitch as
 `footswitch-8x60.c` does it, CSIPHY and CSID with BB10's register values, ISPIF and the VFE as the
 vendor VFE32 code sets up an RDI0 dump, and SCTLR.M of the VFE SMMU's context banks when found on.
@@ -514,11 +519,17 @@ cached, at most 40 MiB together. Patch 0147 (upstream's 0114, in both configurat
 `cma_mutex` after the allocation loop of `dma_alloc_from_contiguous()`, which let two CMA
 allocations run at once; it changes the release kernel. Freed blocks are kept for 10 s (at most 6)
 and given to the next allocation of the same size, so that a HAL that starts the same stream again
-and again takes its buffers from the CMA area once (patch 0197, upstream 0152; the kernel ran on a phone, five
-open and close cycles of the camera app without an `alloc_contig_range` failure, but such a loop
-has not occurred again): on the
-phone a loop of ten such starts a second ended with the Normal zone's free counter at 0 while its
-free lists held 563 MB. Where the count is lost in `mm/` is not known. A stall watchdog (no frame for 1 s, or 8 bus overflows in a row),
+and again takes its buffers from the CMA area once (patch 0197, upstream 0152): on upstream's phone a loop of ten
+such starts a second had ended with the Normal zone's free counter at 0 while its free lists held 563 MB.
+Patch 0207 corrects what loses the count. A pageblock has three bits for its type and one that lets compaction skip it,
+and `set_pageblock_skip()` also cleared the lowest type bit of the block after it. `alloc_contig_range()` marks the
+blocks it has isolated, so in a range over two blocks or more the second one was not isolated any more: the allocation
+failed at once, or the block's 4 MB stayed on the isolate list and the next allocation took them out of the counter
+again. On this fork's phone the second full-size picture got no buffers, and 24 starts had cost 128 MB of the counter
+(2026-12-24, before the patch). Both corrections are Linux's own of 2012 and 2013, which this kernel had taken the change
+without: [627260595ca6](https://github.com/torvalds/linux/commit/627260595ca6abcb16d68a3732bac6b547e112d6) (3.7) and
+[6815bf3f233e](https://github.com/torvalds/linux/commit/6815bf3f233e0b10c99a758497d5d236063b010b) (3.13).
+A stall watchdog (no frame for 1 s, or 8 bus overflows in a row),
 an interrupt limit, close, suspend, reboot and the panic notifier stop the receiver and power down.
 The HAL contract is in the notes (`camera-v4l2-interface.md`); the test node:
 
