@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright The bb2droid Authors
+// BlackBerry Classic (Q20), fork: an update of Android from within Android (docs/update-from-android.md).
+//   q20-update   the root program: prepares an update in /data/q20-update and hands it over to BB10
+//                (/vendor/bin/q20-update; services in init.classic.rc)
+//   Q20Updater   the app that finds or takes a release zip and asks q20-update for the rest (/vendor/app/Q20Updater;
+//                Settings, System, and the launcher). It takes the place of LineageOS's Updater, which looks for builds
+//                that do not exist for this phone
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+cc_binary {
+    name: "q20-update",
+    vendor: true,
+    srcs: [
+        "platform.cpp",
+        "q20-update.cpp",
+        "zip.cpp",
+    ],
+    cflags: [
+        "-D_FILE_OFFSET_BITS=64",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+    shared_libs: [
+        "libcrypto",
+        "liblog",
+        "libz",
+    ],
+}
+
+android_app {
+    name: "Q20Updater",
+    vendor: true,
+    certificate: "platform",
+    sdk_version: "current",
+    manifest: "app/AndroidManifest.xml",
+    srcs: ["app/src/**/*.java"],
+    resource_dirs: ["app/res"],
+    overrides: ["Updater"],
+    optimize: {
+        enabled: false,
+    },
+    dex_preopt: {
+        enabled: false,
+    },
+}

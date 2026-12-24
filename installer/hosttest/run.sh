@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright The bb2droid Authors
 #
-# Host tests of the installer (installer/bb2droid) against a fake phone. Needs python3, a C compiler and a ksh
-# (ksh93, mksh or the OpenBSD ksh; set B2D_FAKE_SH to choose). No container, no phone, no network.
+# Host tests of the installer (installer/bb2droid) against a fake phone. Needs python3, a C and a C++ compiler, zlib
+# with its header and a ksh (ksh93, mksh or the OpenBSD ksh; set B2D_FAKE_SH to choose). No container, no phone, no network.
 #
 #   installer/hosttest/run.sh [unittest arguments, e.g. -k Resume]
 #

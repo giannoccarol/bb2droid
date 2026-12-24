@@ -523,6 +523,27 @@ kernel.
   Settings. `standard` images keep the stock lock screen (not verified on a phone). See
   [hardware/lock-screen.md](hardware/lock-screen.md).
 
+### The updater app and its root helper (fork, Android 11)
+
+- The app `Q20Updater` (`devices/classic/android-11/device/update/app`) is signed with the platform key and runs as the
+  **system user**, for two things: a folder that no other app can write to (`/data/q20-update/app`, 0700 system), and the
+  restart. It has one exported activity, which ignores what the intent carries. It opens connections to GitHub
+  only (`api.github.com` for the list of this repository's releases, and the address of the zip that list gives), when the user
+  taps "Check for updates" or "Download". Nothing about the phone or its user is sent.
+- Setting `sys.q20.update` starts `/vendor/bin/q20-update` as **root in the domain `su`**. With SELinux permissive any
+  process allowed to set properties can do that; the program then finds no request file and ends. Its input is the
+  request (one line of at most 200 bytes) and a zip from the network, read by a small reader of its own (`zip.cpp`: one
+  top folder, stored or deflated, sizes checked against the central directory). It writes only inside `/data/q20-update`,
+  the plan's sectors of `marker.img` and, through `q20-boot.sh`, the request in its sector 2.
+- **It moves a boundary.** Up to 0.3.6, root on Android ended at the kernel's write fence: Android's user data and
+  the marker file. An update replaces the boot chooser and its tools, which run as root in BB10, and it brings the
+  script that puts it in place. So whoever has root on Android can now also run code as root in BB10. The marker's token does not prevent
+  that, because root on Android can read the marker key. The images are `userdebug`, and "Rooted debugging" gives
+  `adb root` to a computer the user has allowed. What would close it is a signature that BB10 checks, made with a key
+  that is not on the phone; there is none yet.
+- A release is accepted when its platform certificate is the running system's. With the public AOSP test keys that says nothing
+  about who made it: the origin of a zip you choose yourself is up to you.
+
 ### The key-mapping app and its root helper
 
 - The app `Q20Keys` (`devices/classic/android/device/keysapp`) is signed with the platform key

@@ -12,9 +12,11 @@
 # Installation
 #	lock [break]              take the lock folder (one installer at a time); `break` removes a leftover one first
 #	unlock                    give it back
-#	prepare <release> <flavour>
+#	prepare <release> <flavour> [update]
 #	                          add-on and state folders 0700 root, manifest with state=installing, and the off file
-#	                          state/disable so that nothing starts Android from a half-placed installation
+#	                          state/disable so that nothing starts Android from a half-placed installation. `update`
+#	                          (fork; update.sh) makes no off file: BB10 would then not go on with an update that was cut
+#	                          short, and the chooser starts nothing while update/state says it is not finished
 #	stage / unstage           make the upload folder stage/ (0700 root, emptied) / delete it
 #	trust-stage card.sh|emmc.sh
 #	                          make the uploaded card writer (or eMMC file writer) executable and register it as trusted
@@ -56,8 +58,9 @@
 #	storage-state             read-only: storage result=ok storage=sd|emmc (no line, or no settings file, is sd)
 #	phone-lock                read-only: phone-lock state=unlocked|locked|unknown. The stock app installer answers no
 #	                          install job while the phone is locked (seen on a phone), so the app step asks first
-#	finish                    turn the chooser back on if the installer turned it off, state=installed; then start
-#	                          the chooser's app service, which otherwise starts only at the next start of BB10
+#	finish [update]           turn the chooser back on if the installer turned it off, state=installed; then start
+#	                          the chooser's app service, which otherwise starts only at the next start of BB10. Without
+#	                          `update` the folder of an update left by Android goes: this installation has replaced it
 #	chooser-check             read-only, after finish: what the chooser's own `status` says about its app service
 #	                          (running | stopped | off = the chooser is turned off) and its run folder (ok | bad)
 # Starting Android (`bb2droid go`)
@@ -88,13 +91,13 @@ path_of() {
 	sha256-file | boot-chooser.sh | handoff-loader | pmem-object | tzwdt-state | physmem-read) print -r - "$DATA/$1" ;;
 	start.sh) print -r - "$A/init/start.sh" ;;
 	boot.bundle) print -r - "$S/boot.bundle" ;;
-	emmc-map) print -r - "$DATA/emmc-map" ;;
+	emmc-map | emmc-update) print -r - "$DATA/$1" ;;
 	emmc.map) print -r - "$S/emmc.map" ;;
 	*) return 1 ;;
 	esac
 }
 mode_of() { case $1 in boot.bundle | emmc.map) print 600 ;; *) print 755 ;; esac; }
-ADDON_FILES=" $DATA/sha256-file $DATA/boot-chooser.sh $DATA/handoff-loader $DATA/pmem-object $DATA/tzwdt-state $DATA/physmem-read $A/init/start.sh $S/boot.bundle $DATA/sums $DATA/trusted $DATA/trusted.full $S/settings $S/marker.key $DATA/emmc-map $S/emmc.map "
+ADDON_FILES=" $DATA/sha256-file $DATA/boot-chooser.sh $DATA/handoff-loader $DATA/pmem-object $DATA/tzwdt-state $DATA/physmem-read $A/init/start.sh $S/boot.bundle $DATA/sums $DATA/trusted $DATA/trusted.full $S/settings $S/marker.key $DATA/emmc-map $S/emmc.map $DATA/emmc-update "
 # The image files of the internal storage live outside the add-on, in this folder (installer/phone/emmc.sh).
 EMMC_DIR=/var/bb2droid
 # Folders outside the add-on: `prepare` records the first two at every installation, `emmc-begin` the third.
@@ -201,10 +204,10 @@ prepare)
 	# Nothing may start Android from a half-placed installation: the off file comes before any other file. Who made it
 	# is recorded, so that a chooser the user had turned off stays off.
 	st_r=$(man_rec disable)
-	if [ -z "$st_r" ]; then
+	if [ -z "$st_r" ] && [ "${3:-}" != update ]; then
 		if [ -f "$S/disable" ]; then man_put disable - placed=0; else man_put disable - placed=1; fi
 	fi
-	if [ ! -f "$S/disable" ]; then
+	if [ ! -f "$S/disable" ] && [ "${3:-}" != update ]; then
 		if [ -f "$DATA/boot-chooser.sh" ] && [ -f "$DATA/trusted" ]; then
 			sh "$DATA/boot-chooser.sh" disable > /dev/null 2>&1
 		fi
@@ -505,6 +508,7 @@ finish)
 	fi
 	man_drop disable
 	man_head state installed
+	[ "${1:-}" = update ] || rm -rf "$A/update"
 	rm -rf "$STG"
 	sync
 	# The app talks to the chooser's resident loop (`serve`). start.sh starts it at every start of BB10, but during

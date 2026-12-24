@@ -17,6 +17,8 @@ bb2droid-<release>-<flavour>:
   - the licence and notice texts: LICENSE, NOTICE, THIRD-PARTY-NOTICES.md, the texts in LICENSES/
     and bb10/boot-chooser-app/FONT-LICENSE.txt (the font of the app);
   - README.txt, made here, and "Install bb2droid.command" (installer/macos/install-bb2droid.command);
+  - fork: android-update.txt, made here, for a release with the files of the internal storage: what
+    Android's own updater needs to know of the zip (update_list() below, docs/update-from-android.md);
   - SHA256SUMS of every other file.
 Next to the zip it writes OUT.zip.sha256 ("<sha256>  <name of the zip>", for shasum -a 256 -c).
 
@@ -64,7 +66,9 @@ from lib import package as packagelib, release as releaselib  # noqa: E402
 from lib.transport import Refusal  # noqa: E402
 
 # What installer/bb2droid loads or sends to the phone at run time (a host test compares this with the modules).
-INSTALLER = ('installer/bb2droid', 'installer/lib/*.py', 'installer/phone/*.sh', 'installer/sdcard/sdcard.py',
+# installer/phone/update-files and what it names are read by Android's updater (fork; docs/update-from-android.md).
+INSTALLER = ('installer/bb2droid', 'installer/lib/*.py', 'installer/phone/*.sh', 'installer/phone/radio-pins',
+             'installer/phone/update-files', 'installer/sdcard/sdcard.py',
              'bb10/boot-chooser/device-install.sh', 'bb10/boot-chooser/device-remove.sh',
              'bb10/autostart-hook/device-hook.sh')
 # The licence and notice texts of what the zip holds: the project's own code (Apache-2.0), the kernel in the boot
@@ -137,7 +141,8 @@ def not_for_publication(flavours, info):
     return reasons
 
 
-def readme(release, flavour, top, reasons, info=None):
+def readme(release, flavour, top, reasons, info=None, from_android=False):
+    """README.txt. from_android (fork): Android can install this zip itself, it has android-update.txt."""
     info = info or {}
     android_11 = 'android-11' in info.get('device_tree', '')
     emmc = 'emmc_command_line' in info
@@ -215,7 +220,11 @@ def readme(release, flavour, top, reasons, info=None):
         '    installer/bb2droid go --storage emmc%s' % (' --flavour dev' if flavour == 'dev' else ''),
         'or step by step:',
         '    installer/bb2droid install --release release --storage emmc%s' % (' --flavour dev' if flavour == 'dev' else ''),
-    ] if emmc else []) + [
+    ] if emmc else []) + ([
+        'A phone that already runs release 0.3.7 or a later one from its internal storage does not need the',
+        'computer for this release. In Android: Settings, System, Advanced, System update, which downloads it',
+        'or takes this zip ("Choose a file"). Apps and files stay.',
+    ] if from_android else []) + [
         'Removing bb2droid from the phone again:',
         '    installer/bb2droid uninstall',
         'The installer needs Python 3.8 or later (standard library only) and ssh; it builds nothing. It writes',
@@ -294,6 +303,43 @@ def check_folder(folder, allow_dev):
     return description, flavours, info, reasons, hashes
 
 
+def update_list(folder, flavour, files, root):
+    """android-update.txt (fork; docs/update-from-android.md): the release as Android's updater reads it, one thing a
+    line, so that a program running as root needs no JSON. None when Android cannot install this release by itself: no
+    files for the internal storage, or images packed with xz (the updater unpacks what the zip itself packs).
+
+        BB2DROID-PACKAGE 1
+        release <release> <flavour>
+        device classic
+        cert <SHA-256 of the platform certificate>
+        image system|vendor <path in the zip, below the top folder> <bytes> <SHA-256>
+        file <name in the update's plan> <path> <bytes> <SHA-256>          (installer/phone/update-files)
+        end <number of lines above>
+    """
+    release = releaselib.Release(folder, flavour)
+    if not release.has_emmc() or 'emmc-update' not in release.assets:
+        return None
+    if any('packed' in release.assets[role] for role in ('system.img', 'vendor-emmc.img')):
+        return None
+
+    def of(words, relative):
+        path, sha256 = files[relative]
+        return '%s %s %d %s' % (words, relative, os.path.getsize(path), sha256)
+    lines = ['BB2DROID-PACKAGE 1', 'release %s %s' % (release.id, flavour), 'device classic', 'cert ' + release.cert]
+    for name, role in (('system', 'system.img'), ('vendor', 'vendor-emmc.img')):
+        lines.append(of('image ' + name, '%s/%s' % (packagelib.RELEASE, release.assets[role]['file'])))
+    with open(os.path.join(root, 'installer', 'phone', 'update-files'), encoding='ascii') as listing:
+        for line in listing:
+            if line.startswith('#'):
+                continue
+            name, place = line.split()
+            if place.startswith('release:'):
+                place = '%s/%s' % (packagelib.RELEASE, release.assets[place[len('release:'):]]['file'])
+            lines.append(of('file ' + name, place))
+    lines.append('end %d' % len(lines))
+    return ('\n'.join(lines) + '\n').encode('ascii')
+
+
 def contents(folder, hashes, root):
     """{path in the zip, below the top folder: (source path, sha256)}, without README.txt and SHA256SUMS."""
     files = dict(('%s/%s' % (packagelib.RELEASE, name), (os.path.join(folder, name), sha256))
@@ -367,9 +413,12 @@ def make(options, root=ROOT):
             raise Refused('this release is signed with the public AOSP test keys: the name of the zip must contain %s '
                           '(e.g. %s.zip), got %s' % (TEST_KEYS_NAME, top, os.path.basename(out)))
     files = contents(folder, hashes, root)
-    extra = {packagelib.README: readme(release, flavour, top, reasons, info)}
+    listing = update_list(folder, flavour, files, root) if len(flavours) == 1 else None
+    extra = {packagelib.README: readme(release, flavour, top, reasons, info, from_android=listing is not None)}
+    if listing is not None:
+        extra[packagelib.UPDATE_LIST] = listing
     sums = dict((relative, sha256) for relative, (_path, sha256) in files.items())
-    sums[packagelib.README] = hashlib.sha256(extra[packagelib.README]).hexdigest()
+    sums.update((relative, hashlib.sha256(data).hexdigest()) for relative, data in extra.items())
     extra[packagelib.SUMS] = packagelib.sums_text(sums).encode('ascii')
     part = out + '.part'
     say('Writing %s ...' % os.path.basename(out))

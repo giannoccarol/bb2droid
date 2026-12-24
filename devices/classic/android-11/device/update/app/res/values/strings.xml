@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright The bb2droid Authors -->
+<resources>
+    <string name="app_name">System update</string>
+    <string name="installed">Installed: bb2droid %1$s</string>
+    <string name="installed_unknown">Installed: unknown release</string>
+    <string name="unable">This installation can\'t be updated from Android. Use the installer on the computer.\n\nThat is so for Android on the memory card, and until a release from 0.3.7 on was installed with the computer once.</string>
+
+    <!-- nothing going on -->
+    <string name="idle">An update is a whole release, about 600 MB. Your apps and files stay.</string>
+    <string name="newest">This is the newest release.</string>
+    <string name="look">Check for updates</string>
+    <string name="choose">Choose a file</string>
+    <string name="available">bb2droid %1$s is available (%2$s).</string>
+    <string name="download">Download</string>
+    <string name="metered">The download is %1$s, and this connection may cost money. Download it now?</string>
+    <string name="older">The file is bb2droid %1$s, older than the installed %2$s. What the newer one saved may not work with it.</string>
+    <string name="go_on">Go on</string>
+
+    <!-- at work -->
+    <string name="starting">One moment\u2026</string>
+    <string name="looking">Looking for a newer release\u2026</string>
+    <string name="downloading">Downloading bb2droid %1$s</string>
+    <string name="copying">Copying the file</string>
+    <string name="comparing">Comparing it with the running system</string>
+    <string name="rereading">Checking what was prepared</string>
+    <string name="stop">Stop</string>
+
+    <!-- prepared -->
+    <string name="ready">bb2droid %1$s is ready.\n\nThe phone restarts into BB10, which puts it in place and starts Android again. That takes some minutes. Don\'t turn the phone off meanwhile. BB10 may ask for its password. If Android only starts after you open BlackBerry World, open it this time too.</string>
+    <string name="ready_note">bb2droid %1$s is ready to be installed</string>
+    <string name="refused">BB10 did not put it in place at the last restart. Android is as it was.</string>
+    <string name="install">Restart and install</string>
+    <string name="discard">Discard</string>
+    <string name="asked">bb2droid %1$s is put in place at the next restart.</string>
+    <string name="restart">Restart</string>
+    <string name="battery">The battery is below 30 %. Connect the charger first.</string>
+
+    <!-- afterwards -->
+    <string name="trial">bb2droid %1$s is in place. Whether it works is checked for a minute after the start.</string>
+    <string name="done">Updated from %1$s to %2$s.</string>
+    <string name="undone">bb2droid %1$s did not start, so BB10 put %2$s back. Your apps and files stayed.</string>
+
+    <!-- what can go wrong -->
+    <string name="stopped">Stopped.</string>
+    <string name="no_connection">No connection to GitHub. A download that was cut short goes on from there.</string>
+    <string name="no_file">The file can\'t be read.</string>
+    <string name="no_answer">The part of the system that prepares updates does not answer. Restart Android and try again.</string>
+    <string name="why_package">This file is not a bb2droid release that Android can install. Releases before 0.3.7 need the installer on the computer.</string>
+    <string name="why_other">This release is not for this installation.</string>
+    <string name="why_cert">This release is signed with other keys: Android\'s user data would have to be erased. Use the installer on the computer.</string>
+    <string name="why_same">This release is installed already.</string>
+    <string name="why_size">The system images of this release have another size than the installed ones. That takes a new installation from the computer, which erases Android\'s data.</string>
+    <string name="why_damaged">The file is damaged. Download it again.</string>
+    <string name="why_space">There is not enough free space: %1$d MB more are needed.</string>
+    <string name="why_else">The update could not be prepared (%1$s). Android is as it was.</string>
+</resources>

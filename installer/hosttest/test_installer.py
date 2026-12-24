@@ -14,15 +14,18 @@ import concurrent.futures
 import gzip
 import hashlib
 import itertools
+import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import traceback
 import unittest
 import unittest.mock
+import zipfile
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -112,9 +115,9 @@ class Phone:
     def path(self, relative):
         return os.path.join(self.root, relative)
 
-    def read(self, relative):
+    def read(self, relative, size=-1):
         with open(self.path(relative), 'rb') as data:
-            return data.read()
+            return data.read(size)
 
     def write(self, relative, data, mode=0o644):
         os.makedirs(os.path.dirname(self.path(relative)), exist_ok=True)
@@ -293,13 +296,333 @@ def beyond_the_area(root):
 WRITES = re.compile(r'sh -s (lock|prepare|stage|pre-files|install|done-files|marker-key|sticky|card-begin|card-done|'
                     r'compose|fw-begin|fw-done|fw-drop|'
                     r'app|app-record|disarm|finish|hook-note|hook-place|hook-remove|un-|trust-stage|unstage|unlock|'
-                    r'emmc-begin|emmc-done|emmc-drop|storage |bundle|dialog(?!-))'
+                    r'emmc-begin|emmc-done|emmc-drop|storage |bundle|marker have|dialog(?!-))'
                     r'|cat >|card\.sh (put|unmount|area)|emmc\.sh (create|put|zero|area|map|quickmap|remove)')
 
 
 def writing_calls(calls):
     return [call for call in calls if WRITES.search(call) and not call.startswith('sh -s sticky-check')
             and not call.startswith('sh -s app-check')]
+
+
+def change_release(folder, role, data):
+    """Put another file for a role into a release folder (and its size and SHA-256 into release.json)."""
+    path = os.path.join(folder, 'release.json')
+    with open(path, encoding='utf-8') as source:
+        description = json.load(source)
+    (asset,) = [asset for asset in description['assets'] if asset['role'] == role]
+    asset.update(size=len(data), sha256=hashlib.sha256(data).hexdigest())
+    with open(os.path.join(folder, asset['file']), 'wb') as target:
+        target.write(data)
+    with open(path, 'w', encoding='utf-8') as target:
+        json.dump(description, target, indent=1)
+
+
+def firmware_area(phone, files):
+    """The firmware area with these files and the phone's marker key, and its manifest record."""
+    files = dict(files, **{KEY_SLOT: phone.read(KEY_FILE).split()[0] + b'\n'})
+    body, lines, at = bytearray(3 * MIB), ['bb2droid-firmware-area 1'], 4096
+    for slot in [slot for slot in SLOTS + GPU_SLOTS + (KEY_SLOT,) if slot in files]:
+        data = files[slot]
+        body[at:at + len(data)] = data
+        lines.append('%s %d %d %s' % (slot, at, len(data), hashlib.sha256(data).hexdigest()))
+        at += (len(data) + 4095) // 4096 * 4096
+    header = ('\n'.join(lines + ['end']) + '\n').encode()
+    body[:len(header)] = header
+    return bytes(body), 'firmware - state=written header=%s area=%s' % (hashlib.sha256(header).hexdigest(),
+                                                                        hashlib.sha256(body).hexdigest())
+
+
+def fixture_pins():
+    """The pins of the fake phone's firmware files, as installer/phone/radio-pins lists the real ones."""
+    return ['%s=%s:%d' % (slot, sha256, size) for slot, entries in fakephone.radio_profile().items()
+            for _variant, size, sha256 in entries]
+
+
+class Worker:
+    """An update on the phone's side: the worker, and the programs it runs, built for this phone's folder."""
+
+    def __init__(self, phone, work):
+        self.phone = phone
+        self.program(work)
+
+    def program(self, work):
+        """emmc-update, built for this phone's folder."""
+        self.work_folder = work
+        source = os.path.join(INSTALLER, '..', 'bb10', 'emmc-update')
+        subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu11', '-O1', '-Wno-unused-function',
+                        '-DEMMC_DIR="%s"' % self.phone.path(EMMC_DIR), '-DSTAGE_DIR="%s"' % self.phone.path(ADDON + '/stage'),
+                        '-I', source + '/hosttest/shim', '-I', os.path.join(INSTALLER, '..', 'devices', 'classic', 'bb10'),
+                        '-include', source + '/hosttest/shim/shim.h', source + '/emmc-update.c',
+                        '-o', self.phone.path('.fake/emmc-update')], check=True)
+
+    def rooted(self, text):
+        """A script as the fake phone's ssh hands it to the shell: every phone path under the phone's folder."""
+        with open(os.path.join(HERE, 'fake-phone', 'ssh'), encoding='utf-8') as source:
+            program = source.read()
+        # this phone's folder, not an environment variable: tests make phones in several threads
+        assert program.count("os.environ['B2D_FAKE_ROOT']") == 1
+        space = {'__name__': 'fake_ssh'}
+        exec(compile(program.replace("os.environ['B2D_FAKE_ROOT']", repr(self.phone.root)), 'fake-phone/ssh', 'exec'), space)
+        return space['rooted'](text)
+
+    def unrooted(self, text):
+        """The phone's scripts go into the stage with a mark in the place of the phone's folder; the fake sh puts the
+        folder in (see fakephone.py): the same stage serves a copy of the phone."""
+        return self.rooted(text).replace(self.phone.root, '@PHONE@').encode()
+
+    def started(self):
+        """What the boot chooser leaves when it hands the phone over to Android."""
+        attempt = ADDON + '/state/attempt'
+        self.phone.write(attempt, b'stage=launch\nlaunch_epoch=946683700\nfails_before=0\nnonce=' + b'cd' * 32 + b'\n', 0o600)
+
+    def environment(self, **more):
+        return dict(os.environ, B2D_FAKE_ROOT=self.phone.root, B2D_FAKE_SH=SHELL,
+                    PATH='%s/proc/boot:%s/bin' % (self.phone.root, self.phone.root), **more)
+
+    def boot(self):
+        """BB10 has started: the real boot chooser of this tree, while the installed one stays the release's stand-in.
+        What it printed."""
+        with open(os.path.join(INSTALLER, '..', 'bb10', 'boot-chooser', 'boot-chooser.sh'), encoding='utf-8') as source:
+            self.phone.knob('boot-chooser.sh', self.rooted(source.read()))
+        self.phone.write('pps/services/navigator/state', (fakephone.NAVIGATOR % 'notLocked').encode())
+        done = subprocess.run([SHELL, self.phone.path('.fake/boot-chooser.sh'), 'boot'], stdin=subprocess.DEVNULL,
+                              env=self.environment(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        return done.stdout.decode()
+
+    def work(self, operation, first='', **more):
+        """The worker as the boot chooser runs it: (exit status, output). `first` is shell text that runs before it, in the
+        same process group."""
+        folder = self.phone.path(AndroidUpdate.UPD)
+        command = first + 'cat "%s/common.sh" "%s/update.sh" | sh -s %s 4242' % (folder, folder, operation)
+        # a process group of its own: the phone that goes off (.fake/cut) takes every process of the group with it
+        done = subprocess.run([SHELL, '-c', command], stdin=subprocess.DEVNULL, env=self.environment(**more),
+                              cwd=self.phone.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              start_new_session=True)
+        return done.returncode, done.stdout.decode('utf-8', 'replace').replace(self.phone.root, '')
+
+    def restart(self):
+        """The phone started again: no file is registered as trusted but those BB10's root chain registers."""
+        names = self.phone.read(ADDON + '/data/trusted').decode().split() if os.path.exists(
+            self.phone.path(ADDON + '/data/trusted')) else []
+        self.phone.knob('trusted', ''.join(self.phone.path('%s/data/%s\n' % (ADDON, name)) for name in names)
+                        + self.phone.path(ADDON + '/init/start.sh\n'))
+
+    def steps(self, output):
+        return [line for line in output.splitlines() if line.startswith('  B2D ') and ' result=' in line]
+
+    def state(self):
+        text = self.phone.read(AndroidUpdate.UPD + '/state').decode()
+        (state,) = [line[6:] for line in text.splitlines() if line.startswith('state=')]
+        return state
+
+
+class Android:
+    """Android on a fake phone, as far as an update goes: its updater, built for this computer (devices/classic/android-11/
+    device/update, with the tests' own platform_host.cpp), and the marker part of its boot script. Both have the phone's
+    image files for their devices."""
+    # where the stage lies in userdata.img: places that are not in order, the last one takes the rest
+    LAYOUT = ((40 * MIB, 300 * 4096), (4096, 77 * 4096), (90 * MIB, 1000 * 4096), (200 * MIB, 64 * MIB))
+
+    def __init__(self, phone, work):
+        self.phone, self.root = phone, tempfile.mkdtemp(prefix='android-', dir=work)
+        self.number = 0
+        self.program = os.path.join(work, 'q20-update')
+        update = os.path.join(INSTALLER, '..', 'devices', 'classic', 'android-11', 'device', 'update')
+        if not os.path.exists(self.program):
+            subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++17', '-O1', '-D_FILE_OFFSET_BITS=64',
+                            '-I' + update + '/hosttest/shim', '-I' + update, '-o', self.program, update + '/q20-update.cpp',
+                            update + '/zip.cpp', update + '/hosttest/platform_host.cpp', '-lz', '-lpthread'], check=True)
+        for folder in ('data/app', 'sys/block/dm-0/dm', 'dev/block', 'bin'):
+            os.makedirs(self.path(folder))
+        os.symlink(phone.path(EMMC_DIR), self.path('emmc'))
+        os.symlink(phone.path(EMMC_DIR + '/marker.img'), self.path('dev/block/dm-0'))
+        self.write('sys/block/dm-0/dm/name', 'marker\n')
+        self.write('layout', ''.join('%d %d\n' % piece for piece in self.LAYOUT))
+        self.write('uptime', '905.12 1700.00\n')
+        self.write('props', 'sys.boot_completed=1\n')
+        self.tool('bin/setprop', 'echo "$1=$2" >> %s/props\n' % self.root)
+        self.tool('bin/getprop', 'awk -v k="$1" \'index($0, k "=") == 1 { v = substr($0, length(k) + 2) } END { print v }\' '
+                  '%s/props\n' % self.root)
+        with open(os.path.join(update, '..', 'rootdir', 'bin', 'q20-boot.sh'), encoding='utf-8') as source:
+            text = source.read()
+        for old, new in (('> /dev/kmsg', '>> ' + self.path('kmsg')), ('/sys/block/', self.path('sys/block/')),
+                         ('/dev/block/', self.path('dev/block/')), ('/dev/.q20-marker', self.path('marker-sector')),
+                         ('< /proc/uptime', '< ' + self.path('uptime'))):
+            assert old in text, old
+            text = text.replace(old, new)
+        self.write('q20-boot.sh', text)
+        self.tool('ask', 'exec sh %s/q20-boot.sh marker "$@"\n' % self.root)
+        self.marker('check')
+
+    def path(self, name):
+        return os.path.join(self.root, name)
+
+    def write(self, name, text):
+        with open(self.path(name), 'w', encoding='utf-8') as target:
+            target.write(text)
+
+    def tool(self, name, text):
+        self.write(name, '#!/bin/sh\n' + text)
+        os.chmod(self.path(name), 0o755)
+
+    def run(self, command):
+        done = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              env=dict(os.environ, Q20_HOST=self.root, PATH=self.path('bin') + ':' + os.environ['PATH']))
+        return done.returncode, done.stdout.decode('utf-8', 'replace')
+
+    def marker(self, *what):
+        status, output = self.run(['sh', self.path('q20-boot.sh'), 'marker'] + list(what))
+        assert status == 0, output
+
+    def property(self, name):
+        with open(self.path('props'), encoding='utf-8') as source:
+            values = [line.split('=', 1)[1].rstrip('\n') for line in source if line.startswith(name + '=')]
+        return values[-1] if values else ''
+
+    def request(self, text):
+        """What the app asks for: (exit status, output, the answer as {word: rest of the line})."""
+        self.number += 1
+        self.write('data/app/request', '%d %s\n' % (self.number, text))
+        status, output = self.run([self.program, 'serve'])
+        with open(self.path('data/status'), encoding='utf-8') as source:
+            return status, output, dict(line.rstrip('\n').split(' ', 1) for line in source)
+
+    def left(self):
+        return sorted(set(os.listdir(self.path('data'))) - {'app', 'lock', 'status'}) + os.listdir(self.path('data/app'))
+
+
+class Prepared(Worker):
+    """What Android's updater leaves: the stage (the changed parts of the images, the small files, the old parts and the
+    plan for the way back) in pieces of its user data, the plan in marker.img, the marker. And, unless taken=False, what
+    the boot chooser makes of it: the folder update/ (boot-chooser.sh, up_take)."""
+    CHUNK = MIB
+    UNDO_SPACE = 64 * 1024
+
+    def __init__(self, phone, folder, work, way_back=True, taken=True, pins=None):
+        super().__init__(phone, work)
+        self.release = releaselib.Release(folder, 'standard')
+        self.stage, self.lines = bytearray(), []
+        cache = os.path.join(W['work'], 'plan-cache')
+        images, runs, back = [], [], []
+        for name, role in (('system', 'system.img'), ('vendor', 'vendor-emmc.img')):
+            old = phone.read('%s/%s.img' % (EMMC_DIR, name))
+            with open(self.release.image(role, cache, lambda text: None), 'rb') as image:
+                new = image.read()
+            assert len(old) == len(new)
+            images.append((name, new, old))
+            at = 0
+            while at < len(new):
+                size = min(self.CHUNK, len(new) - at)
+                if new[at:at + size] != old[at:at + size]:
+                    runs.append((name, at, new[at:at + size]))
+                    back.append((name, at, old[at:at + size]))
+                at += size
+        installed = phone.manifest().split('\nrelease=')[1].split('\n')[0]
+        self.put([('run %s %d %d' % (name, at, len(data)), data) for name, at, data in runs])
+        self.files(pins)
+        if way_back:
+            undo = self.put([('run %s %d %d' % (name, at, len(data)), data) for name, at, data in back], keep=False)
+            # the undo plan names the pieces of the stage it lies in, so its place is kept free before they are known
+            self.lay_out(len(self.stage) + self.UNDO_SPACE)
+            text = self.text(self.release.id, installed + ' standard', images, undo, old=True)
+            self.lines.append('file undo.plan %d %d %s' % (len(text), len(self.stage), hashlib.sha256(text).hexdigest()))
+            assert len(text) <= self.UNDO_SPACE
+            self.stage += text + bytes(self.UNDO_SPACE - len(text))
+        else:
+            self.lay_out(len(self.stage))
+        self.plan = self.text(installed, self.release.id + ' standard', images, self.lines)
+        self.write()
+        if taken:
+            self.take()
+
+    @classmethod
+    def again(cls, phone, other):
+        """The same update on a copy of the phone."""
+        self = cls.__new__(cls)
+        self.__dict__.update(other.__dict__)
+        self.phone = phone
+        self.program(other.work_folder)
+        for name in ('common.sh', 'update.sh', 'step.sh', 'device-install.sh', 'firmware.sh', 'emmc.sh'):
+            path = phone.path(AndroidUpdate.UPD + '/' + name)
+            if os.path.exists(path):
+                with open(path, encoding='utf-8') as source:
+                    assert other.phone.root not in source.read()
+        return self
+
+    def put(self, parts, keep=True):
+        lines = []
+        for head, data in parts:
+            lines.append('%s %d %s' % (head, len(self.stage), hashlib.sha256(data).hexdigest()))
+            self.stage += data + bytes(-len(data) % 512)
+        if keep:
+            self.lines += lines
+        return lines
+
+    def files(self, pins):
+        with open(os.path.join(INSTALLER, 'phone', 'update-files'), encoding='ascii') as listing:
+            listed = [line.split() for line in listing if not line.startswith('#')]
+        for name, place in listed:
+            if place.startswith('release:'):
+                data = self.release.data(name)
+            elif name == 'radio-pins':
+                data = ('# pins\n' + ''.join(pin + '\n' for pin in pins or fixture_pins())).encode()
+            else:
+                with open(os.path.join(INSTALLER, '..', place), encoding='utf-8') as source:
+                    data = self.unrooted(source.read())
+            self.put([('file %s %d' % (name, len(data)), data)])
+
+    def lay_out(self, total):
+        """Where the stage, of this many bytes, lies in userdata.img: four pieces, not in order."""
+        quarter = total // 2048 * 512
+        cuts = [0, quarter + 512, 2 * quarter, 3 * quarter + 1024, total]
+        assert cuts == sorted(set(cuts)) and total < 20 * MIB, total
+        starts = [40 * MIB, 4096, 90 * MIB, 20 * MIB + 512]
+        self.total = total
+        self.pieces = [(cuts[i], starts[i], cuts[i + 1] - cuts[i]) for i in range(4)]
+
+    def text(self, before, after, images, runs, old=False):
+        lines = ['BB2DROID-UPDATE 1', 'from ' + before, 'to ' + after, 'stage %d' % self.total]
+        lines += ['piece %d %d %d' % piece for piece in self.pieces]
+        lines += ['image %s %d %s' % (name, len(new), hashlib.sha256(was if old else new).hexdigest())
+                  for name, new, was in images]
+        lines += runs
+        lines.append('end %d' % len(lines))
+        return ''.join(line + '\n' for line in lines).encode('ascii')
+
+    def write(self):
+        with open(self.phone.path(EMMC_DIR + '/userdata.img'), 'r+b') as data:
+            data.write(b'an ext4 file system')
+            for stage, at, size in self.pieces:
+                data.seek(at)
+                data.write(self.stage[stage:stage + size])
+        self.reach = max(at + size for _stage, at, size in self.pieces) + MIB
+        self.userdata = self.phone.read(EMMC_DIR + '/userdata.img', self.reach)
+        key = self.phone.read(KEY_FILE).split()[0].decode()
+        digest, nonce, up = hashlib.sha256(self.plan).hexdigest(), 'ab' * 32, 900
+        token = hashlib.sha256(('%s:next-update:%d:%s:%d:%s' % (key, up, digest, len(self.plan), nonce)).encode())
+        with open(self.phone.path(EMMC_DIR + '/marker.img'), 'r+b') as marker:
+            marker.seek(64 * 512)
+            marker.write(self.plan)
+            marker.seek(2 * 512)
+            marker.write(('b2dnext v1 update up=%d plan=%s len=%d n=%s t=%s\n'
+                          % (up, digest, len(self.plan), nonce, token.hexdigest())).encode().ljust(512, b'\0'))
+        self.started()
+
+    def take(self):
+        """The folder update/ as the boot chooser makes it."""
+        folder = self.phone.path(AndroidUpdate.UPD)
+        os.mkdir(folder, 0o700)
+        small = {line.split()[1]: line.split() for line in self.lines if line.startswith('file ')}
+        for name in ('common.sh', 'update.sh'):
+            _file, _name, size, at, _sum = small[name]
+            self.phone.write(AndroidUpdate.UPD + '/' + name, bytes(self.stage[int(at):int(at) + int(size)]), 0o600)
+        self.phone.write(AndroidUpdate.UPD + '/plan', self.plan, 0o600)
+        for name, place in (('emmc-update', 'data'), ('sha256-file', 'data'), ('emmc-map', 'data'), ('emmc.map', 'state')):
+            source = self.phone.path('%s/%s/%s' % (ADDON, place, name))
+            shutil.copyfile(source, os.path.join(folder, name))
+            os.chmod(os.path.join(folder, name), 0o700 if place == 'data' else 0o600)
+        self.phone.write(AndroidUpdate.UPD + '/state', b'from=0.3.7-test\nto=0.3.8-test\nstate=ready\n', 0o600)
 
 
 class Case(unittest.TestCase):
@@ -3382,12 +3705,16 @@ class Emmc(Case):
         return text
 
     def assertMarkerFile(self, phone):
-        """marker.img: the header with the key of state/marker.key, then zero bytes to 1 MiB (Android writes its
-        tokens there; bb10/boot-chooser/README.md, "Markers on the internal storage")."""
+        """marker.img: the header with the key of state/marker.key; in the fourth sector the release that is installed,
+        for Android's updater; zero bytes everywhere else to 1 MiB (Android writes its tokens there;
+        bb10/boot-chooser/README.md, "Markers on the internal storage")."""
         key = phone.read(ADDON + '/state/marker.key').split()[0]
         self.assertRegex(key.decode(), r'\A[0-9a-f]{64}\Z')
-        head = b'bb2droid-marker 1\nkey ' + key + b'\n'
-        self.assertEqual(phone.read(EMMC_DIR + '/marker.img'), head + bytes(MIB - len(head)))
+        expected = bytearray(MIB)
+        for sector, text in ((0, b'bb2droid-marker 1\nkey ' + key + b'\n'),
+                             (3, b'b2dhave v1 release=0.1.0-test flavour=standard update=1 last=none\n')):
+            expected[512 * sector:512 * sector + len(text)] = text
+        self.assertEqual(phone.read(EMMC_DIR + '/marker.img'), bytes(expected))
         return key
 
     def test_installation_on_the_internal_storage(self):
@@ -3789,10 +4116,473 @@ class Emmc(Case):
         self.assertRefused(self.emmc_install(phone, '--userdata-gib', '1'), 'never made smaller')
 
 
+class AndroidUpdate(Case):
+    """An update that Android has prepared, put in place on the phone without a computer (fork; phone/update.sh, the
+    worker the boot chooser runs): docs/update-from-android.md. The programs are the real ones, built for this
+    computer; what Android does (the stage in its user data, the plan) is made here, by Prepared."""
+    UPD = ADDON + '/update'
+    TOOLS = ('sha256-file', 'boot-chooser.sh', 'start.sh', 'handoff-loader', 'pmem-object', 'tzwdt-state', 'physmem-read',
+             'emmc-map', 'emmc-update')
+
+    @classmethod
+    def setUpClass(cls):
+        tool = os.path.join(W['work'], 'sha256-file')
+        cls.work = tempfile.mkdtemp(prefix='update-', dir=W['work'])
+        W['release-old'] = os.path.join(cls.work, 'release-old')
+        W['release-new'] = os.path.join(cls.work, 'release-new')
+        make_fixture_release.make(W['release-old'], tool, release='0.3.7-test', emmc=True, flavours=('standard',))
+        make_fixture_release.make(W['release-new'], tool, release='0.3.8-test', generation=2, emmc=True,
+                                  flavours=('standard',), info=True, raw=True)
+        # a system image that differs in two places, the new release's own loader and a newer sha256-file (another
+        # program that does the same), so that every kind of file changes; the rest stays as it was
+        with open(os.path.join(W['release-old'], 'system-standard.img'), 'rb') as image:
+            system = bytearray(image.read())
+        system[5:9], system[3 * MIB + 70000:3 * MIB + 70004] = b'new!', b'too!'
+        change_release(W['release-new'], 'system.img', bytes(system))
+        change_release(W['release-new'], 'handoff-loader', b'#!/bin/sh\n# the loader of the new release\n')
+        newer = os.path.join(cls.work, 'sha256-file-newer')
+        subprocess.run([os.environ.get('CC', 'cc'), '-std=c17', '-O1', '-o', newer,
+                        os.path.join(INSTALLER, '..', 'bb10', 'boot-chooser', 'sha256-file.c')], check=True)
+        with open(newer, 'rb') as data:
+            change_release(W['release-new'], 'sha256-file', data.read())
+        phone = Phone()
+        os.remove(phone.path('dev/emmc/sd0'))
+        phone.knob('df-free-kb', '9000000\n')
+        status, output = phone.install('--storage', 'emmc', '--userdata-gib', '1', stdin='', release='release-old')
+        if status != 0:
+            raise AssertionError('the installation of the old release failed:\n' + output)
+        W['android'] = phone.root
+
+    def updated(self, **how):
+        """A phone with the old release, on which Android has left an update, up to where the worker begins."""
+        return Prepared(self.phone('android'), W['release-new'], self.work, **how)
+
+    def assertRelease(self, phone, folder, last):
+        """Everything of the release in `folder` is in place, as an installation from the computer leaves it."""
+        chosen = releaselib.Release(folder, 'standard')
+        cache = os.path.join(W['work'], 'plan-cache')
+        images = {}
+        for name, role in (('system', 'system.img'), ('vendor', 'vendor-emmc.img')):
+            with open(chosen.image(role, cache, lambda text: None), 'rb') as image:
+                images[name] = image.read()
+            self.assertTrue(phone.read('%s/%s.img' % (EMMC_DIR, name)) == images[name], name)
+        for role in self.TOOLS:
+            place = ADDON + ('/init/' if role == 'start.sh' else '/data/') + role
+            self.assertTrue(phone.read(place) == chosen.data(role), role)
+            self.assertEqual(os.stat(phone.path(place)).st_mode & 0o777, 0o755, role)
+        text = phone.read(ADDON + '/state/emmc.map')
+        bundle = emmclib.fill_slot(chosen.data('boot-emmc.bundle'), text)
+        self.assertTrue(phone.read(ADDON + '/state/boot.bundle') == bundle, 'the bundle with this phone\'s map')
+        sums = dict(line.split('=', 1) for line in phone.read(ADDON + '/data/sums').decode().splitlines())
+        self.assertEqual(sorted(sums), sorted(['sha256-file', 'handoff-loader', 'pmem-object', 'tzwdt-state', 'physmem-read',
+                                               'emmc-map', 'emmc-update', 'bundle', 'emmc.map']))
+        self.assertEqual(sums['bundle'], '%s:%d' % (hashlib.sha256(bundle).hexdigest(), len(bundle)))
+        self.assertEqual(sums['handoff-loader'], '%s:%d' % (chosen.sha256('handoff-loader'),
+                                                            len(chosen.data('handoff-loader'))))
+        self.assertEqual(phone.read(ADDON + '/data/trusted'), phone.read(ADDON + '/data/trusted.full'))
+        manifest = phone.manifest()
+        for line in ('release=%s' % chosen.id, 'flavour=standard', 'state=installed',
+                     'emmc - state=written system=%s vendor=%s userdata=%d map=%s' % (
+                         hashlib.sha256(images['system']).hexdigest(), hashlib.sha256(images['vendor']).hexdigest(),
+                         1 << 30, hashlib.sha256(text).hexdigest())):
+            self.assertIn('\n%s\n' % line, manifest)
+        self.assertNotIn('done=0', manifest)
+        self.assertEqual(read_area(phone.root, (EMMC_DIR + '/firmware.img', 0)), radio(*SLOTS))
+        self.assertEqual(phone.read(EMMC_DIR + '/marker.img')[1536:2048].rstrip(b'\0').decode(),
+                         'b2dhave v1 release=%s flavour=standard update=1 last=%s\n' % (chosen.id, last))
+        for name in ('stage', 'lock', 'state/disable'):
+            self.assertFalse(os.path.exists(phone.path(ADDON + '/' + name)), name)
+        # the installer on the computer finds nothing left to do
+        before = phone.state()
+        (release,) = [name for name, path in W.items() if path == folder]
+        status, output = phone.install('--storage', 'emmc', stdin='', release=release)
+        self.assertEqual(status, 0, output)
+        self.assertIn('finish    already in place', output)
+        self.assertSame(before, phone.state(), 'the installer changes nothing after it')
+
+    def test_an_update_and_the_way_back(self):
+        update = self.updated()
+        phone = update.phone
+        settings, key = phone.read(ADDON + '/state/settings'), phone.read(ADDON + '/state/marker.key')
+        status, output = update.work('run')
+        self.assertEqual((status, output.splitlines()[-1]), (0, 'UPDATE result=ok'), output)
+        self.assertEqual(update.state(), 'trial')
+        phases = [line for line in output.splitlines() if line.startswith('UPDATE phase ')]
+        self.assertEqual(phases, ['UPDATE phase 1 5 Checking the update', 'UPDATE phase 2 5 Writing Android 0.3.8-test',
+                                  'UPDATE phase 3 5 Placing the tools', 'UPDATE phase 4 5 Placing the kernel',
+                                  'UPDATE phase 5 5 Finishing'])
+        self.assertRegex(output, r'(?m)^EMMCUPDATE progress write \d+ \d+$')
+        self.assertEqual(phone.read(ADDON + '/state/settings'), settings, 'the settings stay, armed= too')
+        self.assertEqual(phone.read(ADDON + '/state/marker.key'), key)
+        self.assertNotIn(key.split()[0].decode(), output)
+        userdata = phone.read(EMMC_DIR + '/userdata.img', update.reach)
+        self.assertTrue(userdata == update.userdata, 'Android\'s user data is only read')
+        after = self.clone(phone)
+        self.assertRelease(phone, W['release-new'], 'ok')
+        # the way back, from the same stage
+        back = Prepared.again(after, update)
+        status, output = back.work('undo')
+        self.assertEqual((status, output.splitlines()[-1]), (0, 'UPDATE result=ok'), output)
+        self.assertEqual(back.state(), 'undone')
+        self.assertIn('UPDATE phase 2 5 Writing Android 0.3.7-test', output)
+        self.assertRelease(after, W['release-old'], 'undone')
+
+    def test_a_release_with_the_same_images(self):
+        """Only the kernel and a tool of BB10 are new: no part of an image is written, there and on the way back."""
+        W['release-kernel'] = folder = os.path.join(self.work, 'release-kernel')
+        make_fixture_release.make(folder, os.path.join(W['work'], 'sha256-file'), release='0.3.9-test', generation=3,
+                                  emmc=True, flavours=('standard',), info=True, raw=True)
+        old = releaselib.Release(W['release-old'], 'standard')
+        for role in ('system.img', 'vendor-emmc.img'):
+            with open(old.image(role, os.path.join(W['work'], 'plan-cache'), lambda text: None), 'rb') as image:
+                change_release(folder, role, image.read())
+        change_release(folder, 'handoff-loader', b'#!/bin/sh\n# another loader\n')
+        update = Prepared(self.phone('android'), folder, self.work)
+        self.assertNotIn(b'\nrun ', update.plan)
+        status, output = update.work('run')
+        self.assertEqual((status, output.splitlines()[-1]), (0, 'UPDATE result=ok'), output)
+        back = Prepared.again(self.clone(update.phone), update)
+        self.assertRelease(update.phone, folder, 'ok')
+        status, output = back.work('undo')
+        self.assertEqual((status, output.splitlines()[-1]), (0, 'UPDATE result=ok'), output)
+        self.assertRelease(back.phone, W['release-old'], 'undone')
+
+    def test_back_to_a_release_from_before_the_updater(self):
+        """The installer of this release puts an older one, without emmc-update, over a newer one and keeps Android's user
+        data. (The older release's own installer refuses such a phone: it does not know every file of its manifest.)"""
+        W['release-before'] = folder = os.path.join(self.work, 'release-before')
+        make_fixture_release.make(folder, os.path.join(W['work'], 'sha256-file'), release='0.3.6-test', generation=2,
+                                  emmc=True, flavours=('standard',))
+        path = os.path.join(folder, 'release.json')
+        with open(path, encoding='utf-8') as source:
+            description = json.load(source)
+        description['assets'] = [asset for asset in description['assets'] if asset['role'] != 'emmc-update']
+        with open(path, 'w', encoding='utf-8') as target:
+            json.dump(description, target, indent=1)
+        phone = self.phone('android')
+        with open(phone.path(EMMC_DIR + '/userdata.img'), 'r+b') as image:
+            image.write(b'what the user has')
+        status, output = phone.install('--storage', 'emmc', stdin='', release='release-before')
+        self.assertEqual(status, 0, output)
+        self.assertEqual(phone.read(EMMC_DIR + '/userdata.img', 17), b'what the user has')
+        self.assertIn('\nrelease=0.3.6-test\n', phone.manifest())
+        chosen = releaselib.Release(folder, 'standard')
+        for role in self.TOOLS[:-1]:
+            place = ADDON + ('/init/' if role == 'start.sh' else '/data/') + role
+            self.assertTrue(phone.read(place) == chosen.data(role), role)
+        before = phone.state()
+        status, output = phone.install('--storage', 'emmc', stdin='', release='release-before')
+        self.assertEqual(status, 0, output)
+        self.assertIn('finish    already in place', output)
+        self.assertSame(before, phone.state(), 'nothing is left to do')
+        status, output = phone.install('--storage', 'emmc', stdin='', release='release-new')
+        self.assertEqual(status, 0, output)
+        self.assertEqual(phone.read(EMMC_DIR + '/userdata.img', 17), b'what the user has')
+        self.assertRelease(phone, W['release-new'], 'none')
+
+    def clone(self, phone):
+        other = Phone.__new__(Phone)
+        other.root = os.path.join(W['work'], 'phone-%d' % next(Phone.numbers))
+        other.config, other.keep = other.root + '-config', False
+        fakephone.clone(phone.root, other.root)
+        self.addCleanup(other.remove)
+        return other
+
+    def test_cut_short_anywhere_and_run_again(self):
+        """The battery gives up after any step of the installer's scripts, or while the images are written: the same
+        worker, run again, ends in the same state."""
+        update = self.updated()
+        status, output = update.work('run')
+        self.assertEqual(status, 0, output)
+        steps = len(update.steps(output))
+        self.assertGreater(steps, 15)
+
+        def cut(number):
+            one = self.updated()
+            one.phone.knob('cut', '%d\n' % number)
+            status, output = one.work('run')
+            self.assertNotEqual(status, 0, (number, output))
+            one.phone.knob('cut')
+            one.restart()
+            state = one.state()
+            status, output = one.work('run')
+            self.assertEqual((status, output.splitlines()[-1]), (0, 'UPDATE result=ok'), (number, state, output))
+            self.assertRelease(one.phone, W['release-new'], 'ok')
+            return state
+        with concurrent.futures.ThreadPoolExecutor(JOBS) as pool:
+            states = list(pool.map(cut, range(1, steps + 1)))
+        self.assertEqual(sorted(set(states)), ['place', 'ready', 'write'])
+
+        # in the middle of a run of an image, and then on the way back as well
+        one = self.updated()
+        status, output = one.work('run', BB2DROID_FAKE_DIE_AFTER='5000000')
+        self.assertNotEqual(status, 0, output)
+        self.assertEqual(one.state(), 'write')
+        one.restart()
+        other = Prepared.again(self.clone(one.phone), one)
+        status, output = one.work('run')
+        self.assertEqual(status, 0, output)
+        self.assertRelease(one.phone, W['release-new'], 'ok')
+        status, output = other.work('undo', BB2DROID_FAKE_DIE_AFTER='1000000')
+        self.assertNotEqual(status, 0, output)
+        self.assertEqual(other.state(), 'undo-write')
+        other.restart()
+        status, output = other.work('undo')
+        self.assertEqual(status, 0, output)
+        self.assertRelease(other.phone, W['release-old'], 'undone')
+
+    def test_the_installer_on_the_computer_ends_an_open_update(self):
+        """The way out BB10 names when an update does not get done: the installer with the same release, however far the
+        update was. A worker that failed has given its lock back; one that was cut short has not, and that run needs
+        --break-lock."""
+        whole = self.updated()
+        steps = len(whole.steps(whole.work('run')[1]))
+        for state, how in (('write', {'BB2DROID_FAKE_DIE_AFTER': '5000000'}), ('place', {})):
+            with self.subTest(state=state):
+                update = self.updated()
+                phone = update.phone
+                if state == 'place':
+                    phone.knob('cut', '%d\n' % (steps - 3))
+                status, output = update.work('run', **how)
+                self.assertNotEqual(status, 0, output)
+                phone.knob('cut')
+                update.restart()
+                self.assertEqual(update.state(), state)
+                userdata = phone.read(EMMC_DIR + '/userdata.img', update.reach)
+                more = ()
+                self.assertEqual(os.path.exists(phone.path(ADDON + '/lock')), state == 'place')
+                if state == 'place':
+                    self.assertRefused(phone.install('--storage', 'emmc', stdin='', release='release-new'), '--break-lock')
+                    self.assertEqual(update.state(), state)
+                    more = ('--break-lock',)
+                status, output = phone.install('--storage', 'emmc', *more, stdin='', release='release-new')
+                self.assertEqual(status, 0, output)
+                self.assertFalse(os.path.exists(phone.path(self.UPD)), 'the update is closed')
+                self.assertTrue(phone.read(EMMC_DIR + '/userdata.img', update.reach) == userdata,
+                                'Android\'s user data stays')
+                self.assertRelease(phone, W['release-new'], 'none')
+
+    def test_what_is_wrong_before_anything_is_changed(self):
+        def damaged(update):
+            with open(update.phone.path(EMMC_DIR + '/userdata.img'), 'r+b') as data:
+                data.seek(update.pieces[0][1] + 5)
+                data.write(b'?')
+
+        def no_tool(update):
+            os.remove(update.phone.path(self.UPD + '/emmc-update'))
+
+        def not_private(update):
+            os.chmod(update.phone.path(self.UPD), 0o755)
+        for spoil, why in ((damaged, 'check'), (no_tool, 'tools'), (not_private, 'records')):
+            update = self.updated()
+            spoil(update)
+            before = update.phone.state()
+            status, output = update.work('run')
+            self.assertEqual((status, output.splitlines()[-1]), (1, 'UPDATE result=fail why=' + why), output)
+            after = update.phone.state()
+            for path in set(before) | set(after):
+                if not path.startswith((self.UPD, ADDON + '/stage')):
+                    self.assertEqual(before.get(path), after.get(path), (why, path))
+
+    def test_a_failure_after_the_images_were_changed(self):
+        """The tools cannot be placed: the state says so, and the way back works from there."""
+        update = self.updated()
+        update.phone.knob('untrustable', 'handoff-loader\n')
+        status, output = update.work('run')
+        self.assertEqual((status, output.splitlines()[-1]), (1, 'UPDATE result=fail why=tools'), output)
+        self.assertEqual(update.state(), 'place')
+        self.assertFalse(os.path.exists(update.phone.path(ADDON + '/lock')), 'the lock is given back')
+        update.phone.knob('untrustable')
+        status, output = update.work('undo')
+        self.assertEqual((status, output.splitlines()[-1]), (0, 'UPDATE result=ok'), output)
+        self.assertRelease(update.phone, W['release-old'], 'undone')
+
+    def test_the_app_channel_keeps_running(self):
+        """start.sh starts the chooser's flow and its app channel in one process group, and a shell of BB10 that ends by
+        SIGTERM sends the signal on to its whole group (seen on a phone: the flow and the worker ended as well, at every
+        start of BB10 again). The channel played here does the same, so the worker must not restart it."""
+        update = self.updated()
+        place = ADDON + '/state/serve.pid'
+        boot = update.phone.read(place).split()[1].decode()
+        channel = ('"$B2D_FAKE_SH" -c \'trap "trap - TERM; kill -TERM 0" TERM; while :; do /bin/sleep 0.1; done\' '
+                   '> /dev/null 2>&1 & print -r - "$! %s" > "%s"; ' % (boot, update.phone.path(place)))
+        status, output = update.work('run', first=channel)
+        pid = int(update.phone.read(place).split()[0])
+        self.assertLess(pid, 2147483646, 'the channel is the one from before')
+        self.assertEqual((status, output.splitlines()[-1]), (0, 'UPDATE result=ok'), output)
+        os.kill(pid, signal.SIGKILL)        # fails when it has ended
+        self.assertIn('CHOOSER install OK', output)
+        self.assertEqual(update.state(), 'trial')
+
+    def test_files_that_moved(self):
+        update = self.updated()
+        update.phone.knob('emmc-map-shift', '8192\n')
+        status, output = update.work('run')
+        self.assertEqual((status, output.splitlines()[-1]), (1, 'UPDATE result=fail why=map'), output)
+        self.assertEqual(update.state(), 'write')
+
+    def test_an_update_without_a_way_back(self):
+        """Android had no space for the old parts: the plan has no undo.plan. The update works; going back says no."""
+        update = self.updated(way_back=False)
+        status, output = update.work('run')
+        self.assertEqual(status, 0, output)
+        status, output = update.work('undo')
+        self.assertEqual((status, output.splitlines()[-1]), (1, 'UPDATE result=fail why=check'), output)
+        self.assertEqual(update.state(), 'trial')
+        self.assertRelease(update.phone, W['release-new'], 'ok')
+
+    def test_a_leftover_lock_and_a_leftover_stage(self):
+        update = self.updated()
+        os.mkdir(update.phone.path(ADDON + '/lock'))
+        os.makedirs(update.phone.path(ADDON + '/stage/old'))
+        status, output = update.work('run')
+        self.assertEqual(status, 0, output)
+        self.assertRelease(update.phone, W['release-new'], 'ok')
+
+    def test_other_firmware_files_in_the_new_release(self):
+        """The new release knows another Bluetooth file: the firmware area is made anew on the phone, with the GPU
+        driver's files of the area there is, since the plan does not carry them."""
+        phone = self.phone('android')
+        driver = {slot: gzip.compress(data, mtime=0) for slot, data in fakephone.gpu_driver_files().items()}
+        area, record = firmware_area(phone, dict(radio(*SLOTS), **driver))
+        phone.write(EMMC_DIR + '/firmware.img', area, 0o600)
+        phone.write(ADDON + '/manifest', re.sub(r'(?m)^firmware .*$', record, phone.read(ADDON + '/manifest').decode())
+                    .encode(), 0o600)
+        update = Prepared(phone, W['release-new'], self.work, pins=[pin for pin in fixture_pins()
+                                                                  if not pin.startswith('bt-patch=')])
+        status, output = update.work('run')
+        self.assertEqual((status, output.splitlines()[-1]), (0, 'UPDATE result=ok'), output)
+        self.assertEqual(read_area(phone.root, (EMMC_DIR + '/firmware.img', 0)),
+                         dict(radio(*[slot for slot in SLOTS if slot != 'bt-patch']), **driver))
+        self.assertRegex(phone.manifest(), r'\nfirmware - state=written header=[0-9a-f]{64} area=%s\n'
+                         % hashlib.sha256(phone.read(EMMC_DIR + '/firmware.img')).hexdigest())
+        self.assertEqual(update.state(), 'trial')
+
+    def test_the_boot_chooser_and_the_worker_together(self):
+        """The real boot chooser finds the marker, takes the plan and runs the worker of the new release; then it hands
+        over to the boot chooser that came with the update (here the stand-in, which records how it is called)."""
+        update = self.updated(taken=False)
+        phone = update.phone
+        output = update.boot()
+        self.assertIn('internal storage marker (next boot): update', output)
+        self.assertIn('UPDATE result=ok', output)
+        self.assertEqual(update.state(), 'trial', output)
+        self.assertTrue(phone.read(ADDON + '/state/chooser-calls').decode().endswith('\nboot\n'), output)
+        boot, lock = phone.read(ADDON + '/state/update.go').decode().split()
+        self.assertEqual(lock, 'notLocked')
+        self.assertIn('boot=%s ' % boot, phone.read(ADDON + '/state/last').decode())
+        self.assertRelease(phone, W['release-new'], 'ok')
+
+    def package(self, worker):
+        """The new release's zip, as tools/release/package.py makes it. Two things in it are changed for the fake phone:
+        the phone's folder in the scripts (Worker.unrooted), and the Wi-Fi files a phone has (radio-pins)."""
+        target = os.path.join(self.work, 'package.zip')
+        if os.path.exists(target):
+            return target
+        made = os.path.join(self.work, 'made.zip')
+        done = subprocess.run([sys.executable, '-B', os.path.join(INSTALLER, '..', 'tools', 'release', 'package.py'),
+                               '--release', W['release-new'], '--zip', made], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(done.returncode, 0, done.stdout.decode())
+        with zipfile.ZipFile(made) as archive:
+            data = {name: archive.read(name) for name in archive.namelist()}
+        (listing,) = [name for name in data if name.endswith('/android-update.txt')]
+        top, lines = listing.split('/')[0], data[listing].decode('ascii').splitlines()
+        for n, line in enumerate(lines):
+            word, name, path = (line.split() + ['', ''])[:3]
+            if word != 'file' or path.startswith('release/') or path.endswith('/update-files'):
+                continue
+            new = ('# pins\n' + ''.join(pin + '\n' for pin in fixture_pins())).encode() if name == 'radio-pins' \
+                else worker.unrooted(data[top + '/' + path].decode())
+            data[top + '/' + path] = new
+            lines[n] = 'file %s %s %d %s' % (name, path, len(new), hashlib.sha256(new).hexdigest())
+        data[listing] = ''.join(line + '\n' for line in lines).encode('ascii')
+        with zipfile.ZipFile(target, 'w', zipfile.ZIP_DEFLATED) as archive:
+            for name, content in data.items():
+                archive.writestr(name, content)
+        return target
+
+    def from_android(self):
+        """Android has prepared the new release and asked BB10 for it: (the BB10 side, the Android side)."""
+        phone = self.phone('android')
+        worker, android = Worker(phone, self.work), Android(phone, self.work)
+        self.assertEqual([android.property('vendor.q20.' + name) for name in ('marker', 'release', 'flavour', 'update')],
+                         ['ready', '0.3.7-test', 'standard', '1'])
+        shutil.copyfile(self.package(worker), android.path('data/app/package.zip'))
+        cert = hashlib.sha256(b'cert standard').hexdigest()
+        status, output, answer = android.request('prepare ' + cert)
+        self.assertEqual((status, answer['state'], answer.get('from'), answer.get('to')),
+                         (0, 'ready', '0.3.7-test', '0.3.8-test'), output)
+        self.assertRelease(phone, W['release-old'], 'none')
+        status, output, answer = android.request('install')
+        self.assertEqual((status, answer['state']), (0, 'asked'), output)
+        worker.started()
+        return worker, android
+
+    def test_from_the_zip_to_the_new_release(self):
+        """The whole way with the real part at every step: the zip, Android's updater and its marker script, the boot
+        chooser, the worker, and Android again."""
+        worker, android = self.from_android()
+        output = worker.boot()
+        self.assertIn('UPDATE result=ok', output)
+        self.assertRelease(worker.phone, W['release-new'], 'ok')
+        self.assertEqual(worker.state(), 'trial')
+        android.marker('check')
+        self.assertEqual(android.property('vendor.q20.release'), '0.3.8-test')
+        for step, state in (('boot', 'installed'), ('confirm', 'done')):
+            self.assertEqual(android.run([android.program, step])[0], 0)
+            with open(android.path('data/status'), encoding='utf-8') as source:
+                self.assertIn('state %s\n' % state, source.read())
+            self.assertEqual(android.left(), [] if step == 'confirm' else ['plan', 'stage.img', 'package.zip'])
+
+    def test_from_the_zip_and_back_again(self):
+        """The plan of the way back is the one Android's updater wrote into its stage."""
+        worker, android = self.from_android()
+        self.assertIn('UPDATE result=ok', worker.boot())
+        self.assertRelease(worker.phone, W['release-new'], 'ok')
+        status, output = worker.work('undo')
+        self.assertEqual((status, output.splitlines()[-1]), (0, 'UPDATE result=ok'), output)
+        self.assertRelease(worker.phone, W['release-old'], 'undone')
+        android.marker('check')
+        self.assertEqual(android.property('vendor.q20.release'), '0.3.7-test')
+        self.assertEqual(android.run([android.program, 'boot'])[0], 0)
+        with open(android.path('data/status'), encoding='utf-8') as source:
+            self.assertIn('state undone\n', source.read())
+        self.assertEqual(android.left(), [])
+
+    def test_the_lists_agree(self):
+        """The names in the worker, in the boot chooser and in the list Android's updater reads."""
+        with open(os.path.join(INSTALLER, 'phone', 'update-files'), encoding='ascii') as listing:
+            listed = [line.split() for line in listing if not line.startswith('#')]
+        for name, place in listed:
+            if place.startswith('release:'):
+                self.assertEqual(place, 'release:' + name)
+                self.assertIn(name, releaselib.REQUIRED + releaselib.OPTIONAL)
+            else:
+                self.assertTrue(os.path.isfile(os.path.join(INSTALLER, '..', place)), place)
+        names = [name for name, _place in listed]
+        self.assertEqual(len(set(names)), len(names))
+        self.assertLess(len(names), 32, 'undo.plan has a place in the plan as well')
+        with open(os.path.join(INSTALLER, 'phone', 'update.sh'), encoding='utf-8') as source:
+            worker = source.read()
+        parts = re.search(r'(?m)^PARTS="(.*)"$', worker).group(1).split()
+        tools = re.search(r'(?m)^TOOLS="(.*)"$', worker).group(1).split()
+        self.assertEqual(tools, list(self.TOOLS))
+        self.assertEqual(sorted(names), sorted(parts + tools + ['settings.example', 'boot-emmc.bundle', 'common.sh',
+                                                                'update.sh']))
+        with open(os.path.join(INSTALLER, '..', 'bb10', 'boot-chooser', 'boot-chooser.sh'), encoding='utf-8') as source:
+            chooser = source.read()
+        self.assertEqual(sorted(re.search(r'(?m)^UPF="(.*)"$', chooser).group(1).split()),
+                         sorted(['plan', 'common.sh', 'update.sh', 'emmc-update', 'sha256-file', 'emmc-map', 'emmc.map']))
+
+    def test_the_pins_are_the_profiles(self):
+        with open(os.path.join(INSTALLER, 'phone', 'radio-pins'), encoding='ascii') as listing:
+            self.assertEqual([line.strip() for line in listing if not line.startswith('#')], profile.radio_pins())
+
+
 class Sources(Case):
     """Checks of the text of the scripts and modules."""
     SCRIPTS = ('phone/common.sh', 'phone/probe.sh', 'phone/step.sh', 'phone/card.sh', 'phone/firmware.sh',
-               'phone/emmc.sh', '../bb10/autostart-hook/device-hook.sh')
+               'phone/emmc.sh', 'phone/update.sh', '../bb10/autostart-hook/device-hook.sh')
     # Every script that runs in the phone's shell, whoever sends it there.
     PHONE_SCRIPTS = SCRIPTS + (
         '../bb10/boot-chooser/boot-chooser.sh', '../bb10/boot-chooser/start.sh',

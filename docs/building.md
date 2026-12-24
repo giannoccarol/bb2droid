@@ -440,7 +440,7 @@ devices/classic/android/device/sensors/hosttest/run.sh  # Linux and a C compiler
 python3 bb10/loader/pack-bundle.py selftest
 bb10/loader/hosttest/bundle-test.sh                     # needs the payload build
 tools/release/hosttest/run.sh                           # needs the payload build
-installer/hosttest/run.sh                               # needs ksh and a C compiler; takes minutes
+installer/hosttest/run.sh                               # needs ksh, a C++ compiler and zlib; takes minutes
 python3 -I installer/sdcard/sdcard.py selftest
 bash tools/register-dump/host-test.sh
 sh tools/audio-probe/hosttest/run.sh                    # needs ksh

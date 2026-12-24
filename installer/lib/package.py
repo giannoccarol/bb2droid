@@ -15,6 +15,8 @@ top folder (bb2droid-<release>-<flavour>):
                                has GPU microcode built in
     installer/, bb10/...       the installer and the phone-side scripts it sends, at the same
                                places as in the repository
+    android-update.txt         fork, only in a release Android can install itself: what its updater
+                               reads (docs/update-from-android.md; written by tools/release/package.py)
     LICENSE, NOTICE, ...       the licence and notice texts
 
 `bb2droid install --release <zip>` takes the zip itself. Before anything is unpacked, and before
@@ -59,6 +61,7 @@ SUMS = 'SHA256SUMS'
 RELEASE = 'release'
 LAUNCHER = 'Install bb2droid.command'
 README = 'README.txt'
+UPDATE_LIST = 'android-update.txt'
 # Files a release folder holds besides release.json and its assets (tools/release/assemble.py writes them).
 RELEASE_EXTRAS = ('release-info.txt', 'LICENSE.qcom', 'NOTICE.qcom')
 SMALL = 16 << 20

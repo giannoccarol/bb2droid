@@ -51,6 +51,9 @@ release.json (schema 1):
                          bundle for the internal storage whose ramdisk holds an empty map slot,
                          android/ramdisk/mk-q20-ramdisk.py --emmc-map-slot), vendor-emmc.img (the vendor image
                          built with Q20_STORAGE=emmc). system.img is the same for both
+                         optional (fork, docs/update-from-android.md): emmc-update (the BB10 tool
+                         bb10/emmc-update), with which an installation on the internal storage takes updates that
+                         Android has prepared
   role boot-chooser.bar  also "dname" and "package_id" (what the BB10 package installs as)
   roles system.img, vendor.img, vendor-emmc.img
                          may be xz-compressed: "packed": "xz", with "size"/"sha256" of the file as
@@ -71,7 +74,7 @@ from .transport import Refusal
 REQUIRED = ('sha256-file', 'handoff-loader', 'pmem-object', 'tzwdt-state', 'physmem-read',
             'boot-chooser.sh', 'start.sh', 'settings.example', 'boot.bundle', 'boot-chooser.bar',
             'system.img', 'vendor.img')
-OPTIONAL = ('autostart-hook', 'emmc-map', 'boot-emmc.bundle', 'vendor-emmc.img')
+OPTIONAL = ('autostart-hook', 'emmc-map', 'boot-emmc.bundle', 'vendor-emmc.img', 'emmc-update')
 # what an installation on the internal storage needs besides the required roles
 EMMC = ('emmc-map', 'boot-emmc.bundle', 'vendor-emmc.img')
 IMAGES = ('system.img', 'vendor.img', 'vendor-emmc.img')

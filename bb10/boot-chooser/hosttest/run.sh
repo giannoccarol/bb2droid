@@ -58,7 +58,7 @@ mk_sums() {
 		for t in handoff-loader pmem-object tzwdt-state physmem-read; do echo "$t=$(sha "$T/addon/data/$t"):$(wc -c < "$T/addon/data/$t" | awk '{print $1}')"; done
 		echo "bundle=$(sha "$R/boot.bundle"):$(wc -c < "$R/boot.bundle" | awk '{print $1}')"
 		# storage=emmc (emmc_setup): the map tool and the installed map
-		[ -f "$T/addon/data/emmc-map" ] && echo "emmc-map=$(sha "$T/addon/data/emmc-map"):$(wc -c < "$T/addon/data/emmc-map" | awk '{print $1}')"
+		for t in emmc-map emmc-update; do [ -f "$T/addon/data/$t" ] && echo "$t=$(sha "$T/addon/data/$t"):$(wc -c < "$T/addon/data/$t" | awk '{print $1}')"; done
 		[ -f "$R/emmc.map" ] && echo "emmc.map=$(sha "$R/emmc.map"):$(wc -c < "$R/emmc.map" | awk '{print $1}')"
 	} > "$T/addon/data/sums"
 	chmod 600 "$T/addon/data/sums"
@@ -244,7 +244,7 @@ while read -r k a; do
 	case $a in
 	NONE | PLUGGED | CHARGING | BAD) sed "s/^ChargerInfo::.*/ChargerInfo::$a/" $T/pps/battery > $T/pps/battery.t && mv $T/pps/battery.t $T/pps/battery ;;
 	passwordLocked | notLocked) { echo "@state"; echo "[n]isDeviceLocked::$a"; } > $T/pps/navst.t && mv $T/pps/navst.t $T/pps/navst ;;
-	navclose) printf 'res::show\nid::%s\nerr::dialog cancelled by navigator\n' "$(sed -n 's/^id::\(chooser_off_.*\)/\1/p' $T/mock/req | tail -1)" > $T/mock/resp.t && mv $T/mock/resp.t $T/mock/resp ;;
+	navclose) printf 'res::show\nid::%s\nerr::dialog cancelled by navigator\n' "$(sed -n -e 's/^id::\(chooser_off_.*\)/\1/p' -e 's/^id::\(chooser_update_.*\)/\1/p' $T/mock/req | tail -1)" > $T/mock/resp.t && mv $T/mock/resp.t $T/mock/resp ;;
 	backkey) sed -n 's/^id::\(chooser_off_.*\)/\1/p' $T/mock/req | tail -1 > $S/closed ;;
 	keydown) { echo "@status"; echo "bid_minus::b_down"; echo "bid_plus::b_up"; } > $T/pps/buttons ;;
 	cancel | disable) : > $R/$a ;;
@@ -351,6 +351,69 @@ EOF
 	rm -f "$T/sd0"
 	mk_sums
 }
+# An installation that takes updates left by Android (after emmc_setup marker): stand-ins of data/emmc-update, which gives the
+# plan and the files of $S/up, and of the worker that comes with the new release (installer/phone/update.sh; its own tests are
+# in installer/hosttest). What the worker does is in $S/up/does, one word per call, top down (the last stays):
+#   ok       it goes through the states to trial or undone      ready   it fails before anything was changed
+#   write    it fails after the images were changed             cut     the phone goes off in the middle (the flow is killed)
+# $S/up/ticks: seconds of the virtual clock it takes. $S/up/undo: it makes what the way back needs.
+update_setup() {
+	mkdir -p "$S/up/files"
+	echo ok > "$S/up/does"; echo 9 > "$S/up/ticks"; : > "$S/up/undo"
+	{ echo "BB2DROID-UPDATE 1"; echo "from 0.3.7-testkeys"; echo "to 0.3.8-testkeys standard"; echo "the rest is for the tool"; } > "$S/up/plan"
+	cat > "$T/addon/data/emmc-update" <<'EOF'
+#!/bin/sh
+S=/tmp/chooser-test/s
+echo "emmc-update $*" >> $S/calls
+case $1 in
+plan) [ "$2" = "$(wc -c < $S/up/plan | awk '{print $1}')" ] && [ "$3" = "$(sha256sum < $S/up/plan | awk '{print $1}')" ] || { echo "EMMCUPDATE RESULT rc=3 the plan differs"; exit 3; }
+	cp $S/up/plan "$4" ;;
+extract) [ -f "$S/up/files/$3" ] && cp "$S/up/files/$3" "$4" || { echo "EMMCUPDATE RESULT rc=6 refused"; exit 6; } ;;
+*) exit 1 ;;
+esac
+echo "EMMCUPDATE RESULT rc=0 done"
+EOF
+	chmod 755 "$T/addon/data/emmc-update"
+	echo "FROM_COMMON=yes" > "$S/up/files/common.sh"
+	cat > "$S/up/files/update.sh" <<'EOF'
+main() {
+T=/tmp/chooser-test; S=$T/s; R=$T/addon/state; U=$T/addon/update
+st() { sed 's/^state=.*/state='"$1"'/' "$U/state" > "$U/state.t" && mv "$U/state.t" "$U/state"; }
+ticks() { t0=$(cat $S/epoch); k=0; while [ "$(cat $S/epoch)" -lt $((t0 + $1)) ] && [ $k -lt 3000 ]; do /bin/sleep 0.01; k=$((k + 1)); done; }
+does=$(sed -n 1p $S/up/does); [ "$(wc -l < $S/up/does)" -gt 1 ] && sed -i 1d $S/up/does
+if [ "$2" = "$(cut -d' ' -f1 $R/run.pid)" ]; then f=own; else f=OTHER; fi
+echo "worker $1 flow=$f common=${FROM_COMMON:-no} state=$(sed -n 's/^state=//p' $U/state) does=$does" >> $S/calls
+echo "UPDATE phase 1 5 Checking the update"
+echo "EMMCUPDATE progress check 176 176"
+[ "$does" = ready ] && { echo "UPDATE result=fail why=check"; exit 1; }
+if [ "$1" = undo ]; then a=undo-write; b=undo-place; z=undone; else a=write; b=place; z=trial; fi
+[ -f $S/up/undo ] && { mkdir -p $U/old; : > $U/undo.plan; echo "sha256-file=x" > $U/old/sums; }
+st $a
+echo "UPDATE phase 2 5 Writing Android 0.3.8-testkeys"
+echo "EMMCUPDATE progress write 64 176"
+ticks "$(cat $S/up/ticks)"
+[ "$does" = cut ] && { kill -9 $2; exit 1; }
+[ "$does" = write ] && { echo "UPDATE result=fail why=write"; exit 1; }
+st $b
+echo "UPDATE phase 3 5 Placing the tools"
+ticks 6
+st $z
+echo "UPDATE result=ok"
+exit 0
+}
+main "$@" < /dev/null
+EOF
+	mk_sums
+}
+# Android left an update $1 s ago, $2 s after its launch: the attempt record, the plan's length and sum in the marker. NU = its nonce
+update_request() {
+	{ echo "stage=launch"; echo "launch_epoch=$(($(cat "$S/epoch") - $1 - $2))"; echo "fails_before=0"; echo "nonce=$(newnonce)"; } > "$R/attempt"
+	NU=$(newnonce); up_p=$(sha "$S/up/plan"); up_l=$(wc -c < "$S/up/plan" | awk '{print $1}')
+	mslot 2 "b2dnext v1 update up=$2 plan=$up_p len=$up_l n=$NU t=$(token "next-update:$2:$up_p:$up_l" "$NU")"
+}
+android_fine() { NA=$(newnonce); mslot 1 "b2dok v1 n=$NA t=$(token ok "$NA")"; } # the started-fine marker of the Android that ran last
+upstate() { sed -n 's/^state=//p' "$T/addon/update/state" 2>/dev/null; }
+no_update_left() { if [ -d "$T/addon/update" ]; then bad "$1: the folder update/ is left"; else ok "$1: the folder update/ is gone"; fi; }
 EMMC_CMD="emmc-map --offset 2883584 map $T/emmc/system.img $T/emmc/vendor.img $T/emmc/userdata.img $T/emmc/firmware.img"
 EMMC_CMD5="$EMMC_CMD $T/emmc/marker.img"
 # line number of the last line with the first string comes after the first line with the second one
@@ -1399,6 +1462,18 @@ for SH in $SHELLS; do
 	check "serve ended by disable" "$T/out" "serve: disable"
 	na=$(LC_ALL=C tr -d '\000-\177' < "$T/ch/status" | wc -c | awk '{print $1}')
 	eqv "status is ASCII" 0 "$na"
+	teardown
+
+	fi
+	if want S40b; then
+	echo "== $SH S40b: serve ended by SIGTERM (serve-restart) ends by itself: a shell of BB10 without a trap would send the signal on to its process group"
+	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	( n=0; while [ $n -lt 200 ] && ! grep -q "==== boot-chooser serve" "$T/out" 2>/dev/null; do /bin/sleep 0.05; n=$((n + 1)); done
+	  kill "$(awk '{ print $1 }' "$R/serve.pid")"; /bin/sleep 0.2; printf 'req::refresh\nn::0.0\n' > "$T/ch/request" ) &
+	CMD=serve TMO=20 run_boot $SH
+	check "serve started" "$T/out" "==== boot-chooser serve"
+	check "exit status 0, not 143" "$T/out" "rc=0"
+	check_not "the request that woke it up is left to the next serve" "$T/out" "serve: app"
 	teardown
 
 	fi
@@ -2673,6 +2748,272 @@ for SH in $SHELLS; do
 	eqv "one power-off command" "$POFF" "$(sent)"
 	teardown
 
+	fi
+	if want S88; then
+	for bd in 0 1; do
+		echo "== $SH S88: Android left an update (boot_dialog=$bd) -> the plan and the worker of the new release are taken, the worker runs, and the same start goes on to Android"
+		setup; emmc_setup marker; update_setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+		armed_once_tested; setkv "$R/settings" boot_dialog $bd; echo "settle_s=25" >> "$R/settings"
+		android_fine; update_request 60 5000; echo 20 > "$S/up/ticks"
+		m0=$(sha "$T/emmc/marker.img")
+		run_boot $SH
+		check "request read" "$T/out" "internal storage marker (next boot): update"
+		check "nonce recorded as used" "$R/marker.seen" "^next=$NU$"
+		check "the plan asked for with its length and sum" "$S/calls" "^emmc-update plan $up_l $up_p $T/addon/stage/plan$"
+		check "the worker: this flow's pid, after common.sh, nothing changed yet" "$S/calls" "^worker run flow=own common=yes state=ready does=ok$"
+		eqv "the worker ran once" 1 "$(grep -c '^worker ' "$S/calls")"
+		check "a dialog says what goes on" "$T/mock/req" "BB10 is updating Android to 0.3.8-testkeys."
+		check "with the step and how far it is" "$T/mock/req" "Step 2 of 5: Writing Android 0.3.8-testkeys: 64 of 176 MB"
+		order "the dialog goes away before the start of Android is announced" "$T/mock/req" "chooser_update_.*\"}$" "chooser_choice"
+		eqv "one pause before the work, none after it" 1 "$(grep -c "settle 25 s" "$T/out")"
+		order "the worker, then the launch in the same start" "$S/calls" "^worker " "LAUNCHED"
+		eqv "the update is on trial" trial "$(upstate)"
+		eqv "fails counted from the new release's first start" 1 "$(val "$R/fails")"
+		check "history" "$R/history" "update: Android 0.3.8-testkeys is in place (run)"
+		[ ! -e "$R/update.go" ] && ok "the note for the second half is gone" || bad "update.go left"
+		[ ! -e "$T/addon/stage" ] && ok "the stage folder is gone" || bad "stage/ left"
+		eqv "marker.img unchanged by the boot chooser" "$m0" "$(sha "$T/emmc/marker.img")"
+		echo "== $SH S88b: the next start, Android says it started fine -> the update is over (boot_dialog=$bd)"
+		next_power_on boot2; rm -f "$T/sd0"; android_fine
+		CMD=; RESP_CHOICE=bbos
+		run_boot $SH
+		check "said so" "$T/out" "update: Android 0.3.8-testkeys has started fine"
+		no_update_left "over"
+		check_not "the request does not count twice" "$S/calls" "^worker "
+		if [ $bd = 0 ]; then check "BB10 as usual" "$R/last" "bbos: no chooser at boot"; else check "the chooser as usual" "$R/last" "bbos: chosen"; fi
+		teardown
+	done
+	fi
+	if want S89; then
+	for how in timeout button keep locked gone; do
+		echo "== $SH S89: the new release was started twice and never said it started fine ($how)"
+		setup; emmc_setup marker; update_setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+		bd=0; case $how in button | keep) bd=1 ;; esac
+		armed_once_tested; setkv "$R/settings" boot_dialog $bd
+		update_request 60 5000
+		run_boot $SH
+		eqv "$how: on trial after the first start" "trial 1" "$(upstate) $(val "$R/fails")"
+		next_power_on boot2; rm -f "$T/sd0"
+		run_boot $SH
+		check "$how: BB10 came back early" "$T/out" "previous attempt: quick-fail"
+		check "$how: one start without a word: once more" "$T/out" "update: one start without the started-fine marker, once more"
+		check_not "$how: nothing asked yet" "$T/mock/req" "chooser_undo"
+		check "$how: started by itself (boot_dialog=$bd)" "$S/calls" "LAUNCHED"
+		eqv "$how: on trial after the second start" "trial 2" "$(upstate) $(val "$R/fails")"
+		next_power_on boot3; rm -f "$T/sd0"
+		case $how in
+		button) plan "chooser_undo undo" ;;
+		keep) plan "chooser_undo keep" ;;
+		locked) navst passwordLocked ;;
+		gone) echo ready > "$S/up/does" ;;
+		esac
+		run_boot $SH
+		check "$how: asked" "$T/mock/req" "Android 0.3.8-testkeys does not start"
+		if [ $how = locked ]; then check "locked: the log says what it waits for" "$T/out" "update: locked (passwordLocked), waiting for the unlock"
+		else check_not "$how: no wait for an unlock" "$T/out" "waiting for the unlock"; fi
+		case $how in
+		keep)
+			check_not "keep: nothing changed" "$S/calls" "^worker "
+			eqv "keep: still on trial, so asked again" trial "$(upstate)"
+			check_not "keep: Android not started" "$S/calls" "LAUNCHED" ;;
+		gone)
+			check "gone: tried" "$S/calls" "^worker undo flow=own common=yes state=trial does=ready$"
+			check "gone: said what to do" "$T/mock/req" "Run the installer on the computer."
+			check_not "gone: Android not started" "$S/calls" "LAUNCHED"
+			next_power_on boot4; rm -f "$T/sd0"
+			run_boot $SH
+			check_not "gone: not asked again" "$T/mock/req" "chooser_undo"
+			check_not "gone: not tried again" "$S/calls" "^worker " ;;
+		*)
+			check "$how: the worker puts the old release back" "$S/calls" "^worker undo flow=own common=yes state=trial does=ok$"
+			check "$how: the dialog names the old release" "$T/mock/req" "BB10 is putting Android 0.3.7-testkeys back."
+			no_update_left "$how"
+			if [ $how = locked ]; then
+				check "locked: Android waits for the unlock, as at every start" "$R/last" "bbos: still locked after 60 s (passwordLocked)"
+				eqv "locked: no failed start counted" 0 "$(val "$R/fails")"
+			else
+				order "$how: then Android starts" "$S/calls" "^worker undo" "LAUNCHED"
+				eqv "$how: fails counted anew" 1 "$(val "$R/fails")"
+			fi ;;
+		esac
+		teardown
+	done
+	fi
+	if want S89; then
+	echo "== $SH S89b: the second start is the user's to refuse, and is not tried again without a start of Android in between"
+	setup; emmc_setup marker; update_setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	armed_once_tested; setkv "$R/settings" boot_dialog 0; update_request 60 5000
+	run_boot $SH
+	next_power_on boot2; rm -f "$T/sd0"; plan "chooser_choice bbos"
+	run_boot $SH
+	check "the countdown is there" "$T/mock/req" "chooser_choice"
+	check_not "BB10 chosen: not started" "$S/calls" "LAUNCHED"
+	next_power_on boot3; rm -f "$T/sd0"
+	run_boot $SH
+	check "BB10 as usual" "$R/last" "bbos: no chooser at boot"
+	eqv "still on trial" "trial 1" "$(upstate) $(val "$R/fails")"
+	CMD=go; run_boot $SH; CMD=
+	eqv "started by hand" 2 "$(val "$R/fails")"
+	next_power_on boot4; rm -f "$T/sd0"
+	run_boot $SH
+	check "asked after that one" "$T/mock/req" "Android 0.3.8-testkeys does not start"
+	teardown
+	echo "== $SH S89c: Restart to BB10, chosen in Android before its started-fine marker -> BB10"
+	setup; emmc_setup marker; update_setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	armed_once_tested; update_request 60 5000
+	run_boot $SH
+	next_power_on boot2; rm -f "$T/sd0"
+	NB=$(newnonce); mslot 2 "b2dnext v1 bbos n=$NB t=$(token next-bbos "$NB")"
+	run_boot $SH
+	check "BB10, as chosen" "$R/last" "bbos: chosen in Android"
+	check_not "not started" "$S/calls" "LAUNCHED"
+	teardown
+	fi
+	if want S90; then
+	for st in ready write place undo-write undo-place; do
+		echo "== $SH S90: an update that was cut short (state=$st) goes on at the next start, without a marker"
+		setup; emmc_setup marker; update_setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+		armed_once_tested; setkv "$R/settings" boot_dialog 0
+		echo cut > "$S/up/does"; echo ok >> "$S/up/does"
+		update_request 60 5000
+		run_boot $SH
+		eqv "$st: cut short while the images were written" write "$(upstate)"
+		check_not "$st: Android not started" "$S/calls" "LAUNCHED"
+		setkv "$T/addon/update/state" state $st; chmod 600 "$T/addon/update/state"
+		next_power_on boot2; rm -f "$T/sd0"
+		case $st in ready) ;; *)
+			CMD=go; run_boot $SH; CMD=
+			check "$st: go is refused" "$T/out" "go stopped: an update of Android is not finished ($st)"
+			check_not "$st: nothing launched by go" "$S/calls" "LAUNCHED"
+			CMD=status; run_boot $SH; CMD=
+			check "$st: status names it" "$T/out" "update from Android: $st (Android 0.3.7-testkeys -> 0.3.8-testkeys)" ;;
+		esac
+		: > "$S/calls"
+		run_boot $SH
+		w=run; case $st in undo-*) w=undo ;; esac
+		check "$st: the worker goes on" "$S/calls" "^worker $w flow=own common=yes state=$st does=ok$"
+		order "$st: then Android starts" "$S/calls" "^worker " "LAUNCHED"
+		if [ $w = undo ]; then no_update_left "$st"; else eqv "$st: on trial" trial "$(upstate)"; fi
+		teardown
+	done
+	echo "== $SH S90b: cut short, and a file of update/ has changed since -> not run; BB10 says what to do"
+	setup; emmc_setup marker; update_setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	armed_once_tested; echo cut > "$S/up/does"; update_request 60 5000
+	run_boot $SH
+	echo "# changed" >> "$T/addon/update/update.sh"
+	next_power_on boot2; rm -f "$T/sd0"; plan "chooser_info ok"
+	run_boot $SH
+	check_not "the worker did not run" "$S/calls" "^worker "
+	check "said why" "$T/out" "the files in update/ are not as they were left"
+	check "a notice" "$T/mock/req" "The update of Android to 0.3.8-testkeys is not finished"
+	check_not "Android not started" "$S/calls" "LAUNCHED"
+	check "result" "$R/last" "bbos: the update of Android is not finished"
+	teardown
+	fi
+	if want S91; then
+	echo "== $SH S91: the worker fails before anything is changed -> a notice, and Android starts as it was"
+	setup; emmc_setup marker; update_setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	armed_once_tested; setkv "$R/settings" boot_dialog 0; echo ready > "$S/up/does"; update_request 60 5000; plan "chooser_info ok"
+	run_boot $SH
+	check "said why" "$T/out" "update: not put in place: UPDATE result=fail why=check"
+	check "a notice" "$T/mock/req" "The update of Android was not put in place. Android stays as it is."
+	no_update_left "failed before"
+	check "Android starts" "$S/calls" "LAUNCHED"
+	teardown
+	echo "== $SH S91b: it fails after the images were changed -> the old release is put back at once, and starts"
+	setup; emmc_setup marker; update_setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	armed_once_tested; setkv "$R/settings" boot_dialog 0; { echo write; echo ok; } > "$S/up/does"; update_request 60 5000
+	run_boot $SH
+	order "run, then undo" "$S/calls" "^worker run " "^worker undo flow=own common=yes state=write does=ok$"
+	no_update_left "put back"
+	check "history" "$R/history" "update: Android 0.3.7-testkeys is in place (undo)"
+	check "Android starts" "$S/calls" "LAUNCHED"
+	teardown
+	for kind in nothing-kept undo-fails; do
+		echo "== $SH S91c: it fails after the images were changed and cannot go back ($kind) -> BB10, a notice, and the next start tries again"
+		setup; emmc_setup marker; update_setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+		armed_once_tested; echo write > "$S/up/does"; [ $kind = undo-fails ] || rm -f "$S/up/undo"
+		update_request 60 5000; plan "chooser_info ok"
+		run_boot $SH
+		check "$kind: a notice" "$T/mock/req" "is not finished, so Android can't start."
+		check_not "$kind: Android not started" "$S/calls" "LAUNCHED"
+		check "$kind: result" "$R/last" "bbos: the update of Android is not finished (UPDATE result=fail why=write)"
+		[ ! -f "$R/run.pid" ] && ok "$kind: run.pid deleted" || bad "$kind: run.pid left"
+		w=write; [ $kind = undo-fails ] && w=undo-write
+		eqv "$kind: state" $w "$(upstate)"
+		echo ok > "$S/up/does"; next_power_on boot2; rm -f "$T/sd0"
+		run_boot $SH
+		order "$kind: the next start finishes it" "$S/calls" "^worker " "LAUNCHED"
+		teardown
+	done
+	fi
+	if want S92; then
+	for kind in tok plan-changed length used no-file no-tool untrusted tool-changed; do
+		echo "== $SH S92: an update that is not taken ($kind) -> nothing is changed"
+		setup; emmc_setup marker; update_setup; RESP_CHOICE=bbos RESP_CHK=false RESP_WAIT=none
+		armed_once_tested; update_request 60 5000; plan "chooser_info ok"
+		took=0
+		case $kind in
+		tok) mslot 2 "b2dnext v1 update up=5000 plan=$up_p len=$up_l n=$NU t=$(token next-bbos "$NU")" ;;
+		length) mslot 2 "b2dnext v1 update up=5000 plan=$up_p len=$((up_l + 1)) n=$NU t=$(token "next-update:5000:$up_p:$up_l" "$NU")" ;;
+		used) echo "next=$NU" > "$R/marker.seen"; chmod 600 "$R/marker.seen" ;;
+		plan-changed) echo x >> "$S/up/plan"; took=1 ;;
+		no-file) rm -f "$S/up/files/update.sh"; took=1 ;;
+		no-tool) rm -f "$T/addon/data/emmc-update"; mk_sums; took=1 ;;
+		untrusted) echo "$T/addon/data/emmc-update" > "$S/untrusted.paths"; took=1 ;;
+		tool-changed) echo "# changed" >> "$T/addon/data/emmc-update"; took=1 ;;
+		esac
+		run_boot $SH
+		check_not "$kind: the worker did not run" "$S/calls" "^worker "
+		no_update_left "$kind"
+		if [ $took = 1 ]; then
+			check "$kind: said so" "$T/mock/req" "The update of Android was not put in place."
+			check "$kind: why, in the log" "$T/out" "update: not put in place: "
+		else
+			check_not "$kind: a marker that does not count is no update" "$T/mock/req" "Android update"
+		fi
+		check "$kind: the chooser" "$T/mock/req" "chooser_choice"
+		teardown
+	done
+	fi
+	if want S93; then
+	echo "== $SH S93: the phone gets locked during the work -> the dialog is back after the unlock; a lock at the end does not stop the start of Android"
+	setup; emmc_setup marker; update_setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	armed_once_tested; echo 60 > "$S/up/ticks"; update_request 60 5000
+	steps "10 passwordLocked" "10 navclose" "30 notLocked" "50 passwordLocked"
+	run_boot $SH
+	eqv "two dialogs about the update" 2 "$(grep -c '^id::chooser_update_' "$T/mock/req")"
+	check "said why it goes on behind the lock screen" "$T/out" "update: on to Android (the phone was notLocked when the work began)"
+	check "Android starts" "$S/calls" "LAUNCHED"
+	teardown
+	echo "== $SH S93b: the phone was locked from the start -> the update is put in place, but Android waits for the unlock"
+	setup; emmc_setup marker; update_setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	armed_once_tested; update_request 60 5000; navst passwordLocked
+	run_boot $SH
+	eqv "on trial" trial "$(upstate)"
+	check "waited for the unlock" "$R/last" "bbos: still locked after 60 s (passwordLocked)"
+	check_not "Android not started" "$S/calls" "LAUNCHED"
+	teardown
+	echo "== $SH S93c: Hide and the back key only close the dialog"
+	setup; emmc_setup marker; update_setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	armed_once_tested; echo 30 > "$S/up/ticks"; update_request 60 5000; plan "chooser_update hide"
+	run_boot $SH
+	eqv "one dialog about the update" 1 "$(grep -c '^id::chooser_update_' "$T/mock/req")"
+	eqv "on trial" trial "$(upstate)"
+	check "Android starts" "$S/calls" "LAUNCHED"
+	teardown
+	fi
+	if want S94; then
+	echo "== $SH S94: a low battery without a charger -> it waits for one before anything is changed"
+	setup; emmc_setup marker; update_setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
+	armed_once_tested; update_request 60 5000
+	battery 12; echo "ChargerInfo::NONE" >> "$T/pps/battery"; steps "40 PLUGGED"
+	run_boot $SH
+	check "said so" "$T/mock/req" "The battery is at 12%. Connect the charger: BB10 then goes on with the update of Android."
+	check "the charger came" "$S/steps.done" "^40 PLUGGED"
+	check "then the worker" "$S/calls" "^worker run "
+	eqv "on trial" trial "$(upstate)"
+	teardown
 	fi
 done
 echo "== result PASS=$PASS FAIL=$FAIL"

@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright The bb2droid Authors -->
+<resources>
+    <string name="app_name">Aggiornamento di sistema</string>
+    <string name="installed">Installata: bb2droid %1$s</string>
+    <string name="installed_unknown">Installata: versione sconosciuta</string>
+    <string name="unable">Questa installazione non si può aggiornare da Android. Usa l\'installer sul computer.\n\nÈ così con Android sulla scheda di memoria, e finché una versione dalla 0.3.7 in poi non è stata installata una volta dal computer.</string>
+
+    <string name="idle">Un aggiornamento è una versione intera, circa 600 MB. App e file restano.</string>
+    <string name="newest">Hai già la versione più recente.</string>
+    <string name="look">Cerca aggiornamenti</string>
+    <string name="choose">Scegli un file</string>
+    <string name="available">È disponibile bb2droid %1$s (%2$s).</string>
+    <string name="download">Scarica</string>
+    <string name="metered">Il download è di %1$s e questa connessione potrebbe essere a pagamento. Scaricare adesso?</string>
+    <string name="older">Il file è bb2droid %1$s, più vecchia della %2$s installata. I dati salvati dalla più recente potrebbero non andare d\'accordo.</string>
+    <string name="go_on">Continua</string>
+
+    <string name="starting">Un momento\u2026</string>
+    <string name="looking">Cerco una versione più recente\u2026</string>
+    <string name="downloading">Scarico bb2droid %1$s</string>
+    <string name="copying">Copio il file</string>
+    <string name="comparing">Confronto con il sistema in uso</string>
+    <string name="rereading">Controllo ciò che è stato preparato</string>
+    <string name="stop">Ferma</string>
+
+    <string name="ready">bb2droid %1$s è pronta.\n\nIl telefono si riavvia in BB10, che la mette al suo posto e riavvia Android. Ci vogliono alcuni minuti: non spegnere il telefono intanto. BB10 potrebbe chiedere la sua password. Se di solito Android parte solo dopo aver aperto BlackBerry World, aprilo anche questa volta.</string>
+    <string name="ready_note">bb2droid %1$s è pronta da installare</string>
+    <string name="refused">All\'ultimo riavvio BB10 non l\'ha installata. Android è rimasto com\'era.</string>
+    <string name="install">Riavvia e installa</string>
+    <string name="discard">Elimina</string>
+    <string name="asked">bb2droid %1$s viene installata al prossimo riavvio.</string>
+    <string name="restart">Riavvia</string>
+    <string name="battery">La batteria è sotto il 30 %. Collega prima il caricatore.</string>
+
+    <string name="trial">bb2droid %1$s è installata. Per un minuto dopo l\'avvio si controlla che funzioni.</string>
+    <string name="done">Aggiornata dalla %1$s alla %2$s.</string>
+    <string name="undone">bb2droid %1$s non è partita, quindi BB10 ha rimesso la %2$s. App e file sono rimasti.</string>
+
+    <string name="stopped">Fermato.</string>
+    <string name="no_connection">Nessuna connessione a GitHub. Un download interrotto riprende da dove era arrivato.</string>
+    <string name="no_file">Il file non si può leggere.</string>
+    <string name="no_answer">La parte del sistema che prepara gli aggiornamenti non risponde. Riavvia Android e riprova.</string>
+    <string name="why_package">Questo file non è una versione di bb2droid installabile da Android. Le versioni prima della 0.3.7 richiedono l\'installer sul computer.</string>
+    <string name="why_other">Questa versione non è per questa installazione.</string>
+    <string name="why_cert">Questa versione è firmata con altre chiavi: i dati di Android andrebbero cancellati. Usa l\'installer sul computer.</string>
+    <string name="why_same">Questa versione è già installata.</string>
+    <string name="why_size">Le immagini di sistema di questa versione hanno una dimensione diversa da quelle installate. Serve una nuova installazione dal computer, che cancella i dati di Android.</string>
+    <string name="why_damaged">Il file è danneggiato. Scaricalo di nuovo.</string>
+    <string name="why_space">Lo spazio libero non basta: servono altri %1$d MB.</string>
+    <string name="why_else">Non è stato possibile preparare l\'aggiornamento (%1$s). Android è rimasto com\'era.</string>
+</resources>

@@ -82,7 +82,7 @@ if [ "${1:-}" = all ]; then
 	[ -d "$A" ] && { say "remove FAIL could not delete $A"; exit 1; }
 	say "remove deleted all of $A"
 else
-	rm -rf "$A/data" "$A/init" "$A/stage"
+	rm -rf "$A/data" "$A/init" "$A/stage" "$A/update"
 	[ -d "$A/data" ] || [ -d "$A/init" ] && { say "remove FAIL could not delete $A/data or init"; exit 1; }
 	rm -f "$S/cancel" "$S/run.pid" "$S/serve.pid" "$S/tzwdt.txt" "$S/app"
 	say "remove kept $S (config, boot.log, bundle, marker.key, the disable file). After a reinstall it is still off: sh .../boot-chooser.sh enable"

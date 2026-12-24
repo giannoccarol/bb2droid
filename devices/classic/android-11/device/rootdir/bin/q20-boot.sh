@@ -35,9 +35,10 @@
 #               NVRAM file carries the same placeholder address on every phone).
 #   firmware-import  check BB10's Wi-Fi, Bluetooth and GPU files in the card's firmware area against
 #               the vendor image's list and put those that match into /mnt/vendor/q20-firmware.
-#   marker check|ok-later|ok|next-bbos|power-off  (fork, internal storage) the boot chooser's markers: tell
-#               BB10's boot chooser that this start went fine, or that the next start of BB10 stays on
-#               BB10 ("Restart to BB10" in the power menu). See the action below.
+#   marker check|ok-later|ok|next-bbos|power-off|update  (fork, internal storage) the boot chooser's markers:
+#               tell BB10's boot chooser that this start went fine, that the next start of BB10 stays on
+#               BB10 ("Restart to BB10" in the power menu), that it turns the phone off, or that it puts an
+#               update of Android in place. See the action below.
 
 case "$1" in
 stayon)
@@ -539,11 +540,19 @@ marker)
 	#             b2dnext v1 off up=<s> n=<nonce> t=<token of next-off:<s>>  the next start of BB10 turns the phone
 	#             off. <s> = seconds since Linux started: with its own time of the launch the chooser knows how long ago
 	#             that was, whatever Android's clock says, and does not act on an old request
+	#             b2dnext v1 update up=<s> plan=<p> len=<l> n=<nonce> t=<token of next-update:<s>:<p>:<l>>  the next
+	#             start of BB10 puts an update of Android in place (docs/update-from-android.md). Its plan is in this
+	#             device from sector 64 on, <l> bytes with the SHA-256 <p>
+	# One line the other way, from BB10 and without a token, because nothing depends on it:
+	#   sector 3  b2dhave v1 release=<r> flavour=<f> update=<0|1> last=<none|ok|undone>  what is installed (the images do
+	#             not say), whether BB10 can take an update from Android, and what became of the last one
 	# The chooser reads them at the next start of BB10 and uses each once (it records the nonce; it never writes the file).
 	#   check      at boot: vendor.q20.marker = ready (the device and a header with a key), none (no such device: the
 	#              card, or an installation from before the marker file) or bad (a header without a key). A power-off
-	#              request still in sector 2 is cleared: Android runs again, so it is an old one
-	#   ok-later   sys.boot_completed=1 has held for 60 s and system_server did not start again meanwhile -> ok
+	#              or update request still in sector 2 is cleared: Android runs again, so it is an old one. What sector 3
+	#              says goes to vendor.q20.release, vendor.q20.flavour and vendor.q20.update, for the updater app
+	#   ok-later   sys.boot_completed=1 has held for 60 s and system_server did not start again meanwhile -> ok. An
+	#              update on trial is confirmed with that, and q20-update deletes the parts it kept for the way back
 	#   ok         write the ok marker; vendor.q20.marker.ok = written or failed
 	#   next-bbos  "Restart to BB10" of the power menu: SystemUI sets sys.q20.bb10next to a request number and restarts
 	#              only after sys.q20.bb10next.result says "<number> ok". Writes the ok marker first when this start has
@@ -552,6 +561,7 @@ marker)
 	#              power menu, an empty battery, a high temperature). The kernel cannot switch the phone off: its power
 	#              off is a reset into BB10 (q20_power_off in board-q20.c), and the chooser has BB10 turn the phone off.
 	#              The started-fine marker first, as for next-bbos
+	#   update <p> <l>  for q20-update, which has written the plan: the update marker, the started-fine marker first
 	# Each write is read back (fsync first). The key stays inside this shell: echo is a builtin, so it is in no
 	# process's arguments, and it is never logged.
 	say() { echo "q20-marker: $*" > /dev/kmsg; }
@@ -590,6 +600,12 @@ marker)
 		say "started fine: not written"
 		return 1
 	}
+	# whole seconds since Linux started
+	uptime_s() {
+		read -r up _ < /proc/uptime
+		up=${up%%.*}
+		case $up in "" | *[!0-9]*) up=0 ;; esac
+	}
 	# the started-fine marker of a start that is up and has none yet
 	ok_if_up() {
 		if [ "$(getprop vendor.q20.marker.ok)" != written ] && [ "$(getprop sys.boot_completed)" = 1 ]; then
@@ -602,12 +618,22 @@ marker)
 		setprop vendor.q20.marker $state
 		say "${dev:-no marker device}: $state"
 		[ $state = ready ] || exit 0
+		old=
 		case $(dd if="$dev" bs=512 skip=2 count=1 2>/dev/null | tr -d '\000' | sed -n 1p) in
-		"b2dnext v1 off "*)
-			dd if=/dev/zero of="$dev" bs=512 seek=2 count=1 conv=notrunc,fsync 2>/dev/null
-			say "an old power-off request cleared"
-			;;
+		"b2dnext v1 off "*) old=power-off ;;
+		"b2dnext v1 update "*) old=update ;;
 		esac
+		if [ -n "$old" ]; then
+			dd if=/dev/zero of="$dev" bs=512 seek=2 count=1 conv=notrunc,fsync 2>/dev/null
+			say "an old $old request cleared"
+		fi
+		set -- $(dd if="$dev" bs=512 skip=3 count=1 2>/dev/null | tr -d '\000' | sed -n \
+			'1s/^b2dhave v1 release=\([A-Za-z0-9._-]\{1,47\}\) flavour=\([a-z]\{1,16\}\) update=\([01]\) last=[a-z]*$/\1 \2 \3/p')
+		if [ $# = 3 ]; then
+			setprop vendor.q20.release "$1"
+			setprop vendor.q20.flavour "$2"
+			setprop vendor.q20.update "$3"
+		fi
 		;;
 	ok-later)
 		c0=$(getprop sys.system_server.start_count)
@@ -617,6 +643,7 @@ marker)
 			exit 0
 		fi
 		write_ok || exit 1
+		/vendor/bin/q20-update confirm
 		;;
 	ok)
 		write_ok || exit 1
@@ -648,13 +675,25 @@ marker)
 			exit 1
 		fi
 		ok_if_up
-		read -r up _ < /proc/uptime
-		up=${up%%.*}
-		case $up in "" | *[!0-9]*) up=0 ;; esac
+		uptime_s
 		put 2 "next-off:$up" "b2dnext v1 off up=$up" || exit 1
 		;;
+	update)
+		case ${#3}:$3:$4 in
+		64:*[!0-9a-f]*:* | *:*:*[!0-9]* | *:*:) exit 64 ;;
+		64:*) ;;
+		*) exit 64 ;;
+		esac
+		if ! key; then
+			say "update: no marker device or header"
+			exit 1
+		fi
+		ok_if_up
+		uptime_s
+		put 2 "next-update:$up:$3:$4" "b2dnext v1 update up=$up plan=$3 len=$4" || exit 1
+		;;
 	*)
-		echo "usage: q20-boot.sh marker check|ok-later|ok|next-bbos|power-off" >&2
+		echo "usage: q20-boot.sh marker check|ok-later|ok|next-bbos|power-off|update" >&2
 		exit 64
 		;;
 	esac

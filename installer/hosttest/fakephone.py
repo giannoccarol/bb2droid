@@ -19,7 +19,8 @@ differs from the computer's:
              pps/system/installer/upd/current that was not writable by others before a chmod made it so was there
              already, and the service took it up when it appeared and could not open it. It goes to
              .fake/jobs-missed (path, inode, modification time), and sleep never answers it
-  pathtrust  `!path` registers, `-t path` asks (.fake/trusted)
+  pathtrust  `!path` registers, `-t path` asks (.fake/trusted). A file whose name .fake/untrustable lists cannot
+             be registered
   mount, umount   .fake/mounts; umount fails while .fake/umount-fails exists
   df         free space from .fake/df-free-kb; no output while .fake/df-fails exists
   dd         refuses skip= on the card (on BB10 that reads from the start of the card, so no code
@@ -31,7 +32,9 @@ differs from the computer's:
   grep       has no -o and no -A, takes a backslash and bar in a pattern for an error and refuses an empty
              pattern, as on BB10
   pidin      `pidin info` with the BootTime of .fake/boot
-  sh         the shell under test
+  sh         the shell under test. A script on its standard input has @PHONE@ replaced by the phone's folder (the scripts
+             of an update, which the tests put into Android's stage). With .fake/cut (a number) the phone goes off when that
+             many `sh -s` have ended: every process of the caller's group is killed
   mkdir      refuses a folder under /tmp: on BB10 /tmp is a link to /dev/shmem, which holds files but no folders
              (seen on a phone)
   sleep      (fakebin/sleep, also bin/sleep) does not wait: it plays the stock installer service,
@@ -144,7 +147,7 @@ done
     'pathtrust': r'''#!/bin/sh
 @HOST@R='@ROOT@'
 case $1 in
--t) grep -qxF -- "$2" "$R/.fake/trusted" ;;
+-t) ! grep -qxF -- "${2##*/}" "$R/.fake/untrustable" 2>/dev/null && grep -qxF -- "$2" "$R/.fake/trusted" ;;
 !*) echo "${1#!}" >> "$R/.fake/trusted" ;;
 *) exit 2 ;;
 esac
@@ -219,7 +222,17 @@ exec grep "$@"
 [ "${1:-}" = info ] || exit 1
 echo "CPU:ARM Release:8.0.0 FreeMem:1311MB/2048MB BootTime:$(cat "$R/.fake/boot")"
 ''',
-    'sh': '#!/bin/sh\nexec "@SHELL@" "$@"\n',
+    'sh': r'''#!/bin/sh
+R='@ROOT@'
+[ "${1:-}" = -s ] || exec "@SHELL@" "$@"
+if [ ! -f "$R/.fake/cut" ]; then PATH=/usr/bin:/bin sed "s|@PHONE@|$R|g" | exec "@SHELL@" "$@"; exit $?; fi
+PATH=/usr/bin:/bin sed "s|@PHONE@|$R|g" | "@SHELL@" "$@"
+r=$?
+case $1:${2:-} in -s:run | -s:undo) exit $r ;; esac
+n=$(PATH=/usr/bin:/bin cat "$R/.fake/cut"); n=$((n - 1)); echo $n > "$R/.fake/cut"
+[ $n = 0 ] && PATH=/usr/bin:/bin kill -9 0
+exit $r
+''',
 }
 
 _SLEEP = r'''#!@PYTHON@

@@ -105,7 +105,11 @@ Read [Risks](#risks) first. Step 1 wipes the phone.
    `auto 1` the same way as `armed`; then a plain restart of Android comes back to Android, and
    "Restart to BB10" in the power menu's restart submenu keeps the next start on BB10. BB10 still
    starts first every time, and the chooser acts about three minutes after it.
-7. **To remove everything** bb2droid placed: `installer/bb2droid uninstall`. BB10 gets its space
+7. **To update**, once a release from 0.3.7 on is installed: in Android, Settings, System, Advanced, System update.
+   Android finds the release, prepares it and restarts, and BB10 puts it in place; no computer is needed
+   ([docs/update-from-android.md](docs/update-from-android.md)). Running step 4 with the newer release does the same
+   from the computer, and is the only way to it from 0.3.6 and earlier.
+8. **To remove everything** bb2droid placed: `installer/bb2droid uninstall`. BB10 gets its space
    back. Rooting is not undone ([docs/removal.md](docs/removal.md)).
 
 The same with more detail: [docs/emmc-install-guide.md](docs/emmc-install-guide.md) (a real run
@@ -135,6 +139,7 @@ is this repository.
 | Release kernel `q20_android_defconfig` | working | upstream, fork | Upstream's drivers with the fork's eMMC support. With sound, the torch, charging and the 256-entry write fence (0148, 0150-0153) it started Android on the phone on 2026-12-11, under a `dev` image and under the `standard` image. Its log repeats one warning, `q20_in_gsbi9_p_clk status stuck at 'on'`, with no effect seen |
 | Automatic start at power-on | working | upstream, fork | Needs the chooser dialog at boot, off in a new installation since 2026-12-17. Since 2026-12-11 Android writes the started-fine marker on the internal storage 60 s after its boot, and the boot chooser takes it at the next start of BB10: the failure count goes back to 0. With `auto=1` the phone went from a restart of BB10 to Android's launcher by itself in about 6 min 30 s, three times, behind the lock screen with the test-phone setting `locked_ok=1`. Without that setting the countdown waits for the unlock ([#3](https://github.com/meowingwhitey/bb2droid/issues/3), [#4](https://github.com/meowingwhitey/bb2droid/issues/4)) |
 | Return to BB10 | working | upstream, fork | By restarting Android. With `auto=1` a plain restart comes back to Android; "Restart to BB10" in the restart submenu of the power menu keeps the next start on BB10 (fork: a marker on the internal storage, used once; on the phone on 2026-12-11 under both kernels and both flavours). Power-off from Android restarts the phone into BB10: the kernel has no power-off path on this board and resets through the watchdog (`q20_power_off` in `board-q20.c`); with `auto=1` Android then comes back. After 0.3.6, on the internal storage, Android leaves a power-off request and BB10 turns the phone off about four minutes later, or when the cable is unplugged (on the phone on 2026-12-24) ([#9](https://github.com/meowingwhitey/bb2droid/issues/9), [docs/research/persistent-android.md](docs/research/persistent-android.md)) |
+| Updating Android from Android | working | fork | After 0.3.6, internal storage only: the app System update prepares a release, BB10 puts it in place at the restart and starts Android again, 9 to 11 minutes after the tap. On the phone on 2026-12-24, with a USB cable: a release found on GitHub and downloaded (interrupted and continued), updates of 1, 211 and 900 MiB, one that BB10 was restarted in the middle of, and two that did not start, which BB10 tried once more each and then took back, with nobody at the phone. The user's files and apps were the same after each of them. Not tried: a phone without a cable, a full `/data`, and a phone that goes off while BB10 writes ([docs/update-from-android.md](docs/update-from-android.md)) |
 | Growing the user data | working | fork | `install --storage emmc --userdata-gib N` with a larger N: from 6 to 8 GiB on the phone on 2026-12-11, files kept. BB10 did not answer for about 3.5 minutes while it made the file bigger and the installer's connection ended; the next run, with `--break-lock`, did the rest. Android grew its file system at the next start, after the `resize2fs -f` fix of that day |
 | `standard` flavour (the release, signed with the AOSP test keys) | working | upstream, fork | Installed on the phone on 2026-12-11 over a `dev` installation, keeping the user data, and started by the boot chooser: the launcher, the GPU driver brought by the installer, the markers, and the screen time-out left as set. The tester found nothing that did not work, the speaker and the torch among what was asked. Not tried: a first installation with an empty user data (the setup wizard), and the software rendering of an installation without the GPU driver |
 | Display, backlight | working | upstream, fork | Upstream's display driver. The screen must be on at the handoff ([#7](https://github.com/meowingwhitey/bb2droid/issues/7)); the boot chooser lights it itself. Density 280 since 2026-12-09 (240 was too small) |
@@ -212,6 +217,12 @@ build it.
 - **A desktop installer with a BB10-style interface** for Linux and Windows (`installer/gui`), and
   a way in through Development Mode and a root helper
   ([docs/emmc-install-guide.md](docs/emmc-install-guide.md)).
+- **Updating Android from Android** ([docs/update-from-android.md](docs/update-from-android.md)). Upstream is updated with
+  the installer on a computer. In this fork an app in the image, System update, finds a newer release or takes a zip, a
+  root program compares it with the running system and keeps only what differs, and at the restart BB10 writes that into
+  Android's images and starts Android again. An update that was cut short goes on at the next start, and one that does
+  not start is taken back. Only on the
+  internal storage.
 - **Power off that turns the phone off.** The kernel can only reset the phone into BB10, so Android leaves a request and
   BB10 does it ([bb10/boot-chooser/README.md](bb10/boot-chooser/README.md), "Power off in Android"). Only on the
   internal storage.

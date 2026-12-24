@@ -126,9 +126,10 @@ All add-on folders are `0700` root. Nothing trusted is kept under `/var/rootdata
 
 | Path | Content |
 |---|---|
-| `/var/addons/bb2droid/data/` | `boot-chooser.sh`, `sha256-file`, `handoff-loader`, `pmem-object`, `tzwdt-state`, `physmem-read`, `emmc-map` (only with `storage=emmc`), `sums` (expected sha256, written only by the installer), `trusted`, `trusted.full` |
+| `/var/addons/bb2droid/data/` | `boot-chooser.sh`, `sha256-file`, `handoff-loader`, `pmem-object`, `tzwdt-state`, `physmem-read`, `emmc-map` and `emmc-update` (only with `storage=emmc`), `sums` (expected sha256, written only by the installer), `trusted`, `trusted.full` |
 | `/var/addons/bb2droid/init/` | `start.sh` |
-| `/var/addons/bb2droid/state/` | `settings`, `boot.bundle`, `marker.key`, `app`, `fails`, `attempt`, `attempt.prev`, `last`, `history`, `boot.log`, `steps.log`, `handoff.log`, `tzwdt.txt`, `out.*`, `disable`, `cancel`, `run.pid`, `serve.pid`, `flow.cur`, `app.fg`, `choose.on`, `choice`; with `storage=emmc` also `emmc.map`, `emmc.check`, `emmc.map.now`, `marker.seen` |
+| `/var/addons/bb2droid/state/` | `settings`, `boot.bundle`, `marker.key`, `app`, `fails`, `attempt`, `attempt.prev`, `last`, `history`, `boot.log`, `steps.log`, `handoff.log`, `tzwdt.txt`, `out.*`, `disable`, `cancel`, `run.pid`, `serve.pid`, `flow.cur`, `app.fg`, `choose.on`, `choice`; with `storage=emmc` also `emmc.map`, `emmc.check`, `emmc.map.now`, `marker.seen`, `update.go` |
+| `/var/addons/bb2droid/update/` | An [update left by Android](#an-update-left-by-android), from the moment it is taken until the new release has started fine: `state`, `plan`, the worker, copies of the tools, and `old/` with the files of the release before |
 | `/var/addons/bb2droid/stage/` | Upload area of the installer; deleted when the installation ends |
 | `/pps/services/bb2droid/` | `request` (root:<app gid> `0620`) and `status` (root:<app gid> `0640`), created without persistence by `serve` at every boot |
 | `/var/rootdata/bb2droid/chooser-tzwdt.txt` | Output of `tzwdt-state export` (the only folder `tzwdt-state` accepts); copied to `state/tzwdt.txt` and deleted at once |
@@ -136,7 +137,7 @@ All add-on folders are `0700` root. Nothing trusted is kept under `/var/rootdata
 | `/pps/system/installer/upd/current/job.boot-chooser.bar` | The install or uninstall job for the stock installer service (`device-install.sh app`, `app-remove`, `device-remove.sh`). Written in one go and mode 0666 from the moment it exists (umask 000): the service takes a job up when it appears, and on a Classic a job that was 0600 at first and chmodded right after got no answer. Deleted once answered |
 | `/var/rootdata/bb2droid-autostart-hook.count` | The [autostart hook](../autostart-hook/)'s start count. Written by the hook; only deleted here (`hook-confirm`, the launch, `reset`), never written or trusted |
 | SD card, partition 1 | Marker files `B2DTRY.TXT` (written), `B2DOK.TXT`, `B2DNEXT.TXT` (read and deleted). Only with `storage=sd` |
-| `/var/bb2droid/emmc/` | With `storage=emmc`: `system.img`, `vendor.img`, `userdata.img`, `firmware.img` and `marker.img`, placed by the installer. Only mapped here (`emmc-map map`) and `marker.img` only read, never opened for writing |
+| `/var/bb2droid/emmc/` | With `storage=emmc`: `system.img`, `vendor.img`, `userdata.img`, `firmware.img` and `marker.img`, placed by the installer. Only mapped here (`emmc-map map`) and `marker.img` only read; an update left by Android writes `system.img`, `vendor.img` and one line of `marker.img` |
 
 The executables listed in `data/trusted` are registered with `pathtrust` by `btool` at every boot. The boot areas, OS
 slots, `qcnv` and the eMMC are never written, and no stock file is modified.
@@ -245,6 +246,9 @@ write fence, like those of userdata, and maps it as the writable device-mapper d
 | 1 | `b2dok v1 n=<nonce> t=<sha256(K:ok:nonce)>` | Android, once `sys.boot_completed=1` has held for 60 s without a restart of system_server, and before "Restart to BB10" when that start has none yet |
 | 2 | `b2dnext v1 bbos n=<nonce> t=<sha256(K:next-bbos:nonce)>` | Android's "Restart to BB10" in the power menu, before the restart |
 | 2 | `b2dnext v1 off up=<s> n=<nonce> t=<sha256(K:next-off:<s>:nonce)>` | Android when it shuts down (power menu, empty battery, high temperature), `<s>` seconds after Linux started |
+| 2 | `b2dnext v1 update up=<s> plan=<sha256> len=<bytes> n=<nonce> t=<sha256(K:next-update:<s>:<plan>:<len>:nonce)>` | Android's updater, right before the restart |
+| 3 | `b2dhave v1 release=<id> flavour=<flavour> update=<0 or 1> last=<none, ok or undone>` | BB10 (`installer/phone/emmc.sh marker have`), at the end of an installation and of an update: Android's images do not say which release they are. Only information, so without a token |
+| 64 and on | the plan of the update that sector 2 names ([`bb10/emmc-update`](../emmc-update/README.md)) | Android's updater |
 
 Android makes a new nonce for every marker (`q20-boot.sh marker` of the Android 11 device tree). At the next start of
 BB10 the boot flow reads both:
@@ -254,9 +258,10 @@ BB10 the boot flow reads both:
 - the next-boot marker keeps that start on BB10: no chooser, a toast, `last` says `bbos: chosen in Android (Restart to BB10
   in Android, marker on the internal storage)`. A plain restart in Android leaves no such marker, so with `auto=1` Android
   comes back after the countdown;
-- a power-off request in the same sector has BB10 turn the phone off ([Power off in Android](#power-off-in-android)).
+- a power-off request in the same sector has BB10 turn the phone off ([Power off in Android](#power-off-in-android));
+- an update request there has BB10 put a newer Android in place ([An update left by Android](#an-update-left-by-android)).
 
-The chooser never writes `marker.img`. Each marker is used once: its nonce goes to `state/marker.seen` (`ok=`, `next=`), and
+The chooser itself never writes `marker.img`. Each marker is used once: its nonce goes to `state/marker.seen` (`ok=`, `next=`), and
 a marker whose nonce is recorded there is an old one ("already used" in the log). A marker without a valid token is ignored
 and its nonce recorded. Writing nothing keeps the file's place on the eMMC and its contents as the installer left them, and
 nothing has to reach the eMMC before a handoff. Only root on BB10 can write the file (`/var/bb2droid` is `0700` root), and on
@@ -318,6 +323,35 @@ up to the phone that is off; Android's own power-off up to the wait for the cabl
 *Not yet seen on a phone:* a start of BB10 without a cable (the countdown at once), the buttons of the dialogs, a wall
 charger. `ChargerInfo` was read as `PLUGGED` (full battery) and `NONE`; `CHARGING` and `BAD` are from `bps/battery.h`.
 
+## An update left by Android
+
+Only with `storage=emmc` and an installation that has `data/emmc-update`. Android prepares a newer release in its own user
+data, leaves the plan in `marker.img` with a request in sector 2, and restarts. The whole way is in
+[docs/update-from-android.md](../../docs/update-from-android.md); this is the chooser's part. It comes after the power-off
+request and before the dialog, whatever `boot_dialog` and `auto` say.
+
+1. A request counts once, with a valid token. `emmc-update`, checked and trusted like the other tools, copies the plan
+   into `update/` if it has the SHA-256 of the request, and takes the worker (`common.sh`, `update.sh`) out of the new
+   release. Copies of the installed tools and of the map go there too: the installed ones are replaced during the work.
+2. With less than 20 % battery and no charger the flow waits for one.
+3. The worker runs for an hour at most, with a dialog that shows its steps. "Hide" and the back key only close the dialog.
+   When it went away because the phone got locked it is shown again after the unlock.
+4. Then the flow hands over to the boot chooser that was just installed (`exec`), and that one goes on with the same
+   start, to Android. When the phone was unlocked as the work began, a lock screen that came up meanwhile does not stop
+   it (as with `locked_ok=1`); a phone that was locked from the start waits for the unlock.
+
+`update/state` says how far it is. In the states `write`, `place`, `undo-write` and `undo-place` neither release is whole:
+no way leads to Android then, not the boot flow, not `go`, not the app, and the next start of BB10 goes on with the work.
+An update that fails after something was changed is taken back at once; one that fails before is dropped, with a notice,
+and Android starts as it was. `trial` lasts until Android's started-fine marker. When BB10 comes back from the first start
+without it, the flow starts Android once more by itself, also with `boot_dialog=0` and also when that start failed early;
+the countdown is there to stop it. After two starts without the marker the flow asks whether to put the release before
+back; it waits for an unlock first (`unlock_wait_s`), and does it without an answer after 60 s.
+
+A chooser without this (0.3.6 and earlier) takes the request for a marker of a wrong format and goes on as usual, and
+Android offers no update there: sector 3 is missing. Host tests S88 to S94, and `AndroidUpdate` in `installer/hosttest`
+for the worker.
+
 ## Verifying unattended start on a phone
 
 Automatic start needs the chooser dialog at boot (`boot_dialog=1`, above) and `auto=1`. Both are off after installation,
@@ -358,6 +392,13 @@ The defaults in `settings.example` are `boot_dialog=0` and `auto=0`.
 - Off: `boot-chooser.sh disable` creates `state/disable`, reduces `data/trusted` to `boot-chooser.sh` alone and stops `serve`.
   From the next boot on neither `boot` nor `serve` runs; only `hook-confirm` does.
   `boot-chooser.sh enable` reverses it; tools that were not registered in the current boot work again after a reboot.
+- Ending `serve` (fork). A shell of BB10 that ends by SIGTERM passes the signal on to its whole process group, and `start.sh`
+  starts `hook-confirm`, `serve` and `boot` in one group. *Seen on a phone (2026-12-24): the app channel was restarted while
+  an update of Android was being put in place, and the boot flow and the worker ended in the same second.* So `serve` has a
+  trap for the signal and ends alone (tried on the phone: with the trap the neighbours stayed, without it they were gone),
+  and `device-install.sh` does not restart it when the update flow runs the script: Android starts next, and the next start
+  of BB10 brings the new one. The shells of a computer do not pass the signal on. S40b therefore looks at the exit status, and
+  `AndroidUpdate.test_the_app_channel_keeps_running` in `installer/hosttest` plays what BB10 does.
 - `device-remove.sh` (fed to a root shell on the phone) cancels a running flow, stops `serve`, uninstalls the app
   through the BB10 installer, deletes `/pps/services/bb2droid`, turns the PMIC watchdog back on if it was left off, and
   deletes `data/`, `init/` and `stage/`. `state/` (settings, logs, bundle, key) is kept unless the argument `all` is
@@ -436,7 +477,8 @@ Inputs, from the git-ignored `local/` folder at the repository root: the BB10 ND
 `BB2DROID_NDK_BIN` with the toolchain's `bin` folder) and the Docker image `bb2droid-bb10-build` (built once with `docker build -t bb2droid-bb10-build bb10/common`) (override
 `BB2DROID_BB10_IMAGE`). The build is reproducible: the same inputs give the same file.
 
-`install.sh` takes `handoff-loader`, `pmem-object`, `tzwdt-state` and `physmem-read` from the `out/` folders of
+`install.sh` takes `handoff-loader`, `pmem-object`, `tzwdt-state` and `physmem-read` (and `emmc-map` and `emmc-update` when
+they are built) from the `out/` folders of
 [`loader`](../loader/), [`preserved-memory`](../preserved-memory/), [`tz-watchdog-state`](../tz-watchdog-state/) and
 [`physmem-read`](../physmem-read/). It needs `BB2DROID_SSH` (a helper that runs a command in the phone's root shell) and
 `BB2DROID_MARKER_KEY` (path of the secret marker key file). Every uploaded file is compared by `cksum` after the
@@ -465,7 +507,9 @@ No phone is involved. It needs a C compiler, Docker and network access (the `alp
   S75 to S75e `devmode_on`, S76 and S76b the end of `go` over SSH, S77 `restart`, S78 to S78c `cancel` and the final notice,
   S80 to S84 the markers on the internal storage (five files mapped, the started-fine marker, used once, forged ones refused,
   the next-boot marker, a missing `marker.img`, `status` and the app's info line), S85 to S85f the power-off request (turned off,
-  kept on, requests that do not count), S86 to S87d the same with a cable plugged in and with a dialog that goes away. The success marker of scenario S52 is written by
+  kept on, requests that do not count), S86 to S87d the same with a cable plugged in and with a dialog that goes away.
+  S88 to S94 cover an update left by Android, with a stand-in for the worker: put in place and confirmed, never started fine,
+  cut short, failed before and after something was changed, not taken, the lock screen, the dialog's buttons, a low battery. The success marker of scenario S52 is written by
   Android's own helper of the 12L tree (`q20-boot.sh boot-ok`, run under `mksh` on the fake card).
 
 Success is `FAIL=0` on every summary line and exit code 0. `SHELLS=ksh ONLY="S40 S42" SHOW=1` narrows the run and

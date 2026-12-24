@@ -190,6 +190,10 @@ first": BB10 starts, the chooser counts down and hands over. Two things make tha
   unplugged (on a phone on 2026-12-24;
   [bb10/boot-chooser/README.md](../bb10/boot-chooser/README.md), "Power off in Android").
 
+- **Update** (from 0.3.7 on). Android prepares a newer release in its own user data and leaves a request, and at
+  the start that follows BB10 puts it into `system.img` and `vendor.img`, without a computer
+  ([update-from-android.md](update-from-android.md)).
+
 The markers live in `marker.img`, the fifth file: a header with the chooser's secret marker key,
 written by the installer on the phone, then one sector per marker, written by Android through the
 dm device `marker` (`q20-boot.sh marker` of the Android 11 tree, SystemUI patch

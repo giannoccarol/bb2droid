@@ -321,6 +321,7 @@ def setUpModule():
     build_record(os.path.join(inputs, 'record-standard.json'))
     # the installation on the internal storage
     with_record(os.path.join(inputs, 'emmc-map'), arm_elf('emmc-map'))
+    with_record(os.path.join(inputs, 'emmc-update'), arm_elf('emmc-update'))
     with_record(os.path.join(inputs, 'q20-emmc-init'), arm_elf('emmc-init'))
     ramdisk(os.path.join(inputs, 'ramdisk-emmc.img'), fstab=EMMC_FSTAB)
     fstab = contents(EMMC_FSTAB)
@@ -378,7 +379,7 @@ def run(flavour, version='0.1.0-test', out=None, replace=None, more=(), environm
         values.update({'system': 'system-std-mib.img' if standard else 'system-mib.img',
                        'emmc-ramdisk': 'ramdisk-emmc.img',
                        'emmc-vendor': 'vendor-emmc-std.img' if standard else 'vendor-emmc.img'})
-        roles.update({'emmc-map': 'emmc-map', 'emmc-init': 'q20-emmc-init'})
+        roles.update({'emmc-map': 'emmc-map', 'emmc-update': 'emmc-update', 'emmc-init': 'q20-emmc-init'})
     if record == 'default':
         record = os.path.join(inputs, 'record-standard-11.json' if emmc else 'record-standard.json') \
             if standard else None
@@ -733,10 +734,10 @@ class Accepted(unittest.TestCase):
         self.assertEqual(status, 0, output)
         number = W['count']
         chosen = releaselib.Release(out, 'dev')
-        self.assertEqual(chosen.verify(lambda text: None), 16)
+        self.assertEqual(chosen.verify(lambda text: None), 17)
         self.assertTrue(chosen.has_emmc())
-        self.assertEqual(chosen.data('emmc-map'), contents(os.path.join(W['in'], 'emmc-map')))
-        self.assertEqual(chosen.data('vendor-emmc.img'), contents(os.path.join(W['in'], 'vendor-emmc.img')))
+        for role in ('emmc-map', 'emmc-update', 'vendor-emmc.img'):
+            self.assertEqual(chosen.data(role), contents(os.path.join(W['in'], role)), role)
         # The eMMC ramdisk: the build's files in the gzip archive with emmc-init as /init, then the empty map slot.
         made, (files, second) = self.emmc_ramdisk(number)
         self.assertEqual(files['init'], contents(os.path.join(W['in'], 'q20-emmc-init')))
@@ -767,20 +768,22 @@ class Accepted(unittest.TestCase):
         self.assertIn('open to anyone with a USB cable', output)
 
     def test_emmc_files_leave_the_others_as_they_are(self):
-        """The same inputs without the eMMC options give the same files, less the three of the internal storage."""
+        """The same inputs without the eMMC options give the same files, less the four of the internal storage."""
         status, output, with_emmc = run('dev', emmc=True)
         self.assertEqual(status, 0, output)
         status, output, without = run('dev', tree='android-11', replace={'system': 'system-mib.img'})
         self.assertEqual(status, 0, output)
         self.assertFalse(releaselib.Release(without, 'dev').has_emmc())
         first, second = folder_bytes(with_emmc), folder_bytes(without)
-        self.assertEqual(sorted(set(first) - set(second)), ['boot-emmc.bundle', 'emmc-map', 'vendor-emmc.img'])
+        self.assertEqual(sorted(set(first) - set(second)), ['boot-emmc.bundle', 'emmc-map', 'emmc-update',
+                                                            'vendor-emmc.img'])
         for name in second:
             if name not in ('release.json', 'release-info.txt'):
                 self.assertEqual(first[name], second[name], name)
         assets = json.loads(first['release.json'])['assets']
-        self.assertEqual(assets[:-3], json.loads(second['release.json'])['assets'])
-        self.assertEqual([asset['role'] for asset in assets[-3:]], ['emmc-map', 'boot-emmc.bundle', 'vendor-emmc.img'])
+        self.assertEqual(assets[:-4], json.loads(second['release.json'])['assets'])
+        self.assertEqual([asset['role'] for asset in assets[-4:]], ['emmc-map', 'boot-emmc.bundle', 'vendor-emmc.img',
+                                                                   'emmc-update'])
         self.assertTrue(first['release-info.txt'].startswith(second['release-info.txt']))
 
     def test_emmc_same_inputs_same_bytes(self):
@@ -794,7 +797,7 @@ class Accepted(unittest.TestCase):
         self.assertEqual(status, 0, output)
         number = W['count']
         chosen = releaselib.Release(out, 'standard')
-        self.assertEqual(chosen.verify(lambda text: None), 16)
+        self.assertEqual(chosen.verify(lambda text: None), 17)
         self.assertTrue(chosen.has_emmc())
         with self.assertRaises(Refusal):
             releaselib.Release(out, 'dev')
@@ -850,7 +853,8 @@ class Refused(unittest.TestCase):
                                                                  os.path.join(inputs, 'record-emmc-standard.json')])
         self.refused('go with --emmc-ramdisk', 'dev', more=['--emmc-boot-config', os.path.join(
             ROOT, 'devices', 'classic', 'boot', 'development-emmc.json')])
-        self.refused('--input emmc-map goes with', 'dev', more=['--input', 'emmc-map=' + os.path.join(inputs, 'emmc-map')])
+        for role in ('emmc-map', 'emmc-update'):
+            self.refused('--input %s goes with' % role, 'dev', more=['--input', '%s=%s' % (role, os.path.join(inputs, role))])
 
     def test_emmc_needs_a_tree_with_the_emmc_fstab(self):
         self.refused('has no rootdir/etc/fstab.classic.emmc', 'dev', emmc=True, tree='android')
@@ -894,18 +898,19 @@ class Refused(unittest.TestCase):
                          lambda words: [w for w in words if not w.startswith('q20_bt=')], 'development-emmc.json'))
 
     def test_emmc_programs(self):
-        changed = os.path.join(W['in'], 'changed', 'emmc-map')
-        write(changed, arm_elf('emmc-map') + b'x')
-        shutil.copyfile(os.path.join(W['in'], 'emmc-map.sha256'), changed + '.sha256')
-        self.refused('emmc-map differs from the record', 'dev', emmc=True, replace={'emmc-map': 'changed/emmc-map'})
-        with_record(os.path.join(W['in'], 'host', 'emmc-map'), b'\xcf\xfa\xed\xfe' + noise('host', 300))
-        self.refused('emmc-map is not a 32-bit little-endian ARM ELF', 'dev', emmc=True,
-                     replace={'emmc-map': 'host/emmc-map'})
+        for role in ('emmc-map', 'emmc-update'):
+            changed = os.path.join(W['in'], 'changed', role)
+            write(changed, arm_elf(role) + b'x')
+            shutil.copyfile(os.path.join(W['in'], role + '.sha256'), changed + '.sha256')
+            self.refused(role + ' differs from the record', 'dev', emmc=True, replace={role: 'changed/' + role})
+            with_record(os.path.join(W['in'], 'host', role), b'\xcf\xfa\xed\xfe' + noise('host', 300))
+            self.refused(role + ' is not a 32-bit little-endian ARM ELF', 'dev', emmc=True,
+                         replace={role: 'host/' + role})
+            self.refused('the input for %s is missing' % role, 'dev', emmc=True, replace={role: 'no-such-file'})
         changed = os.path.join(W['in'], 'changed', 'q20-emmc-init')
         write(changed, arm_elf('emmc-init') + b'x')
         shutil.copyfile(os.path.join(W['in'], 'q20-emmc-init.sha256'), changed + '.sha256')
         self.refused('emmc-init differs from the record', 'dev', emmc=True, replace={'emmc-init': 'changed/q20-emmc-init'})
-        self.refused('the input for emmc-map is missing', 'dev', emmc=True, replace={'emmc-map': 'no-such-file'})
 
     def test_standard_emmc_build_record(self):
         def record(name, change=None, **arguments):

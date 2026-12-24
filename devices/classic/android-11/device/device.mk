@@ -239,6 +239,13 @@ PRODUCT_PACKAGES += \
 # Q20Keys (keysapp/): the key-settings entry in the launcher. Signed with the platform key and
 # running as android.uid.system so that it can write persist.q20.key.*.
 
+# Fork: an update of Android from within Android, on the internal storage (update/, docs/update-from-android.md).
+# Q20Updater finds or takes a release zip, q20-update (root) prepares it, and BB10 puts it in place at the next restart.
+# The app overrides LineageOS's Updater, which looks for builds that do not exist for this phone.
+PRODUCT_PACKAGES += \
+    q20-update \
+    Q20Updater
+
 # Q20 Hardware Test (org.bb2droid.hwtest): test app for sensors, keyboard, trackpad, touch, display,
 # LED, battery, audio and radios, in every image of both flavours as /system/system_ext/priv-app/Q20HwTest.
 # Its source is tools/hwtest-app in the repository; install-device-tree.sh copies it to hwtest-app/ of

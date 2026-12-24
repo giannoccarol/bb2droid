@@ -38,6 +38,8 @@ BUNDLE=${1:-}
 TOOLS="handoff-loader pmem-object tzwdt-state physmem-read"
 # the map of the image files on the internal storage: without it the chooser starts nothing with storage=emmc
 [ -f "$ROOT/bb10/emmc-map/out/emmc-map" ] && TOOLS="$TOOLS emmc-map"
+# the tool that puts an update left by Android in place (docs/update-from-android.md)
+[ -f "$ROOT/bb10/emmc-update/out/emmc-update" ] && TOOLS="$TOOLS emmc-update"
 # host path of a tool's build
 src_of() {
 	case $1 in
@@ -46,6 +48,7 @@ src_of() {
 	tzwdt-state) echo "$ROOT/bb10/tz-watchdog-state/out/tzwdt-state" ;;
 	physmem-read) echo "$ROOT/bb10/physmem-read/out/physmem-read" ;;
 	emmc-map) echo "$ROOT/bb10/emmc-map/out/emmc-map" ;;
+	emmc-update) echo "$ROOT/bb10/emmc-update/out/emmc-update" ;;
 	esac
 }
 

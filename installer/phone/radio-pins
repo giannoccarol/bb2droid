@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+# The pins of BB10's own Wi-Fi, Bluetooth and GPU files, one argument of firmware.sh a line, for an update from Android
+# (update.sh), which has no Python. The values of installer/lib/profile.py: a host test compares the two.
+wifi-fw=88b544951be2bbea9c50177ef8cb86480235301d1015e1e63ac14ddd4360b48a:402240
+wifi-cal=87f76029ea4899fdf42819d473dad524ba968a509c17cff8f040a30c1c942225:1831
+wifi-cal=a427484a5bca7ec09e8ce5907b2c0094e48b9e82506afe09697276b3bf5a25df:1831
+wifi-cal=dff0ce5c7588bdba39ee49003b4b060e4ac9dc1da57a632f08603a8dd574f1bb:1831
+wifi-cal=da7c071197c573ff698974e3b3bd8a4333c6992001288cf13dbeecf3ea953133:1831
+wifi-cal=04456394b09e2a887ddb8261d203038e254a4ba96afebaa79c3c2295ad4a7067:1831
+bt-patch=99856a92be72df50df6bf67a675073ed1a7eb950de1f2b5ef33fd6635db5d460:55295
+gpu-pm4p5=096a8abaf484e74a4f084d3cdd396cc2809d7f89cee3f25645a629a845ea37cf:9220

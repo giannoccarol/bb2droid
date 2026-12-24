@@ -202,7 +202,8 @@ never smaller: see "Growing the user data") and
 `firmware.img` (the 3 MiB firmware area). A fifth, `marker.img` (1 MiB), carries the boot chooser's
 markers ([bb10/boot-chooser/README.md](../bb10/boot-chooser/README.md), "Markers on the internal
 storage"): Android writes there that it started fine, or that the next start of BB10 stays on BB10.
-The steps, after `tools` (which then brings `emmc-map` and leaves the boot bundle for later),
+The marker file also tells Android which release is installed (`emmc.sh marker have`), because its images do not say.
+The steps, after `tools` (which then brings `emmc-map` and `emmc-update` and leaves the boot bundle for later),
 `firmware` and `sticky`:
 
 - **emmc**: `phone/emmc.sh` creates the files with `emmc-map prepare` (full size, in-place mode,
@@ -225,6 +226,26 @@ The steps, after `tools` (which then brings `emmc-map` and leaves the boot bundl
   (`lib/emmc.py fill_slot`: only the slot and two checksums change), placed together with the map
   by `device-install.sh bundle`; the chooser's setting `storage=emmc`, which makes it re-check the
   map before every start of Android.
+
+### An update from within Android
+
+Android can install a newer release without a computer ([docs/update-from-android.md](../docs/update-from-android.md)).
+The writing is done in BB10 by `phone/update.sh`, which runs on the phone alone and calls the same phone-side scripts as
+the installer (`step.sh`, `device-install.sh`, `firmware.sh`, `emmc.sh`), in the order of `lib/install.py`. Android brings
+them from the new release's zip:
+
+- `phone/update-files` names the files of a release that BB10 needs for it. `tools/release/package.py` puts them, with
+  their SHA-256, into the zip's `android-update.txt`. A step added to the installer that needs another file needs a line
+  here;
+- `phone/radio-pins` holds the SHA-256 of BB10's Wi-Fi files, which the installer gives `firmware.sh` as arguments. A test
+  compares it with the profile;
+- `step.sh prepare` and `finish` take `update` as their last argument: the same work, with the boot chooser's own flow running, and
+  with what an update cannot do on the phone left out.
+
+After an update the installer finds the new release in the phone's records, as if it had placed it. `install` over an
+update that is not finished puts its own release in place and removes the folder `update/`. The host tests are the
+class `AndroidUpdate`; two of them go the whole way, from the release zip through `q20-update` and the boot chooser to the
+new release, and back.
 
 ### Growing the user data
 

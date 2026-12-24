@@ -14,7 +14,7 @@ It builds no program and no image. It takes what the builds left, checks it, mak
 that exist only per release (the ramdisk for the boot bundle, and the boot bundle), and writes a
 folder with every file the installer places plus the release.json that installer/lib/release.py
 reads. With --emmc-ramdisk and --emmc-vendor (fork, docs/emmc-install.md) the folder also carries
-the files of the installation on the internal storage: the BB10 tool emmc-map, a second boot bundle
+the files of the installation on the internal storage: the BB10 tools emmc-map and emmc-update, a second boot bundle
 (boot-emmc.bundle) whose ramdisk holds the first step of android/emmc-init and an empty map slot,
 and the vendor image built with Q20_STORAGE=emmc (vendor-emmc.img); system.img serves both.
 What each flavour is (boot configuration, ramdisk, signing, forbidden files and command-line
@@ -53,6 +53,7 @@ Inputs
         autostart-hook    [bb10/autostart-hook/out/libslog2.so.1]   (left out with --without-autostart-hook)
         boot-chooser.sh, start.sh, settings.example   [bb10/boot-chooser/<name>]
         emmc-map          [bb10/emmc-map/out/emmc-map]   (only with --emmc-ramdisk and --emmc-vendor)
+        emmc-update       [bb10/emmc-update/out/emmc-update]   (the same)
         emmc-init         [android/emmc-init/out/q20-emmc-init]   (the same; not a file of the release: it
                           becomes /init of the eMMC ramdisk)
   --device-tree NAME the Android device tree the images were built from: android (default,
@@ -178,7 +179,7 @@ What is checked. Any failure refuses the whole release (exit status 3) and leave
   with --emmc-ramdisk and --emmc-vendor, both flavours, in addition
     - the device tree has rootdir/etc/fstab.classic.emmc (the Android 11 tree has; the 12L tree has
       none, so an eMMC release needs --device-tree android-11)
-    - emmc-map is checked like the other BB10 programs; emmc-init equals the .sha256 file its build
+    - emmc-map and emmc-update are checked like the other BB10 programs; emmc-init equals the .sha256 file its build
       wrote next to it and is a 32-bit ARM ELF file
     - the eMMC ramdisk is made by android/ramdisk/mk-q20-ramdisk.py with --emmc-init and
       --emmc-map-slot (and --debug for a debug ramdisk, as the other); its /fstab.classic equals the
@@ -251,11 +252,12 @@ DEFAULTS = {
     'boot-chooser.bar': 'bb10/boot-chooser-app/out/boot-chooser.bar',
     'autostart-hook': 'bb10/autostart-hook/out/libslog2.so.1',
     'emmc-map': 'bb10/emmc-map/out/emmc-map',
+    'emmc-update': 'bb10/emmc-update/out/emmc-update',
     'emmc-init': 'android/emmc-init/out/q20-emmc-init',
 }
 # Inputs of the installation on the internal storage only. emmc-init is no file of the release: it becomes /init of
 # the eMMC ramdisk.
-EMMC_INPUTS = ('emmc-map', 'emmc-init')
+EMMC_INPUTS = ('emmc-map', 'emmc-update', 'emmc-init')
 # The Android device trees of the repository a release can be built from (--device-tree). The first is the default.
 DEVICE_TREES = {'android': flavourlib.DEVICE_TREE.replace(os.sep, '/'),
                 'android-11': 'devices/classic/android-11/device'}
@@ -1097,7 +1099,7 @@ def assemble(options, root=ROOT):
         data = read(inputs[role], 'the input for %s' % role)
         if not data:
             raise Refused('the input for %s is empty: %s' % (role, inputs[role]))
-        if role in TOOLS or role in ('autostart-hook', 'emmc-map'):
+        if role in TOOLS or role in ('autostart-hook', 'emmc-map', 'emmc-update'):
             recorded_sha256(inputs[role], data, role)
             check_arm_elf(data, role)
         if role == 'boot-chooser.bar':

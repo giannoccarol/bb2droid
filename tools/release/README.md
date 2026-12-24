@@ -100,13 +100,14 @@ state in the build records are then checked against `devices/classic/android-11/
 release is what it was, and `release-info.txt` gets a `device_tree=` line only for the Android 11 tree.
 
 `--emmc-ramdisk` and `--emmc-vendor` (both or neither) add the files of the installation on the internal storage
-([docs/emmc-install.md](../../docs/emmc-install.md)), the three optional roles of
+([docs/emmc-install.md](../../docs/emmc-install.md)), the optional roles of
 [`installer/lib/release.py`](../../installer/lib/release.py), all of which `installer/bb2droid install --storage emmc`
-(and `go --storage emmc`) needs:
+(and `go --storage emmc`) needs, except `emmc-update`:
 
 | Role | Made from |
 |---|---|
 | `emmc-map` | `bb10/emmc-map/out/emmc-map` (`--input emmc-map=PATH`), checked against its `.sha256` and as an ARM program like the other BB10 programs |
+| `emmc-update` | `bb10/emmc-update/out/emmc-update`, the same way. For [updates from within Android](../../docs/update-from-android.md); a release without it can only be installed from a computer |
 | `boot-emmc.bundle` | `bb10/loader/make-boot-bundle.sh` with the kernel, the preserved-memory and parked core addresses and the run id of `boot.bundle`, the eMMC boot configuration (`devices/classic/boot/development-emmc.json` for `dev`, `default-emmc.json` for `standard`, or `--emmc-boot-config`) and the eMMC ramdisk: `--emmc-ramdisk` passed through `android/ramdisk/mk-q20-ramdisk.py --emmc-init android/emmc-init/out/q20-emmc-init --emmc-map-slot`, with `--debug` for `dev` as the other ramdisk (`--input emmc-init=PATH` names another first step; it must equal its `.sha256`) |
 | `vendor-emmc.img` | `--emmc-vendor`; xz-compressed with `--xz` like the other images |
 

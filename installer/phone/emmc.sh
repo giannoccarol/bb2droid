@@ -39,6 +39,11 @@
 #	                          it never appears in a process's arguments nor in an answer. Android reads it from there
 #	                          to make the tokens of the boot chooser's markers; the zero sectors after the header are
 #	                          where it writes them (bb10/boot-chooser/README.md, "Markers on the internal storage")
+#	marker have <release> <flavour> none|ok|undone
+#	                          sector 3 of marker.img, for Android: which release is installed (its images do not say),
+#	                          whether BB10 takes updates left by Android (update=1: data/emmc-update is there), and how
+#	                          the last one ended (none = installed from a computer). Read back. Only information: nothing
+#	                          acts on it on this side, so it has no token
 #	map                       emmc-map verify of system, vendor, firmware and marker (every extent read back through the
 #	                          partition and through the whole user area, and compared with the file) and of userdata
 #	                          with --sample (the start and the end of each extent: its contents are Android's), then
@@ -238,7 +243,7 @@ area)
 	;;
 marker)
 	STEP=emmc-marker
-	[ $# = 1 ] || fail usage
+	case ${1:-}:$# in check:1 | write:1 | have:4) ;; *) fail usage ;; esac
 	em_p=$ED/marker.img
 	case $1 in
 	check)
@@ -269,7 +274,27 @@ marker)
 		rm -f "$em_h" "$em_w"
 		rec "emmc-marker result=ok state=ok"
 		;;
-	*) fail usage ;;
+	have)
+		case $2 in "" | *[!A-Za-z0-9._-]*) fail usage ;; esac
+		case $3:$4 in standard:none | standard:ok | standard:undone | dev:none | dev:ok | dev:undone) ;; *) fail usage ;; esac
+		[ "$(em_kind "$em_p")" = - ] && [ "$(size_of "$em_p")" = $MIB ] && em_head_ok || fail not-file
+		em_u=0; [ -f "$DATA/emmc-update" ] && em_u=1
+		# The sector as it must be, in a file of /tmp (on BB10 /dev/shmem: files, no folders), and the first four
+		# sectors as they must then be: the three before it, which hold the header and Android's markers, stay
+		em_h=/tmp/bb2droid-have.$$
+		em_w=/tmp/bb2droid-four.$$
+		rm -f "$em_h" "$em_w"
+		dd if=/dev/zero of="$em_h" bs=512 count=1 > /dev/null 2>&1 < /dev/null || fail write
+		print -r - "b2dhave v1 release=$2 flavour=$3 update=$em_u last=$4" | dd of="$em_h" conv=notrunc > /dev/null 2>&1 || fail write
+		{ dd if="$em_p" bs=512 count=3 2> /dev/null < /dev/null; cat "$em_h"; } > "$em_w" || fail write
+		dd if="$em_h" of="$em_p" bs=512 seek=3 count=1 conv=notrunc > /dev/null 2>&1 < /dev/null || fail write
+		sync
+		em_x=$(cksum < "$em_w" | awk '{ print $1 ":" $2 }')
+		em_u=$(dd if="$em_p" bs=512 count=4 2> /dev/null < /dev/null | cksum | awk '{ print $1 ":" $2 }')
+		rm -f "$em_h" "$em_w"
+		[ "${em_x#*:}" = 2048 ] && [ "$em_u" = "$em_x" ] && em_head_ok || fail readback
+		rec "emmc-marker result=ok state=ok"
+		;;
 	esac
 	;;
 map | quickmap)

@@ -85,7 +85,7 @@ These need more:
 |---|---|---|
 | `BB2DROID_EMU_PYTHON=<python> bb10/payload/hosttest/run.sh` | the payload under a CPU emulator | a built payload (`bb10/payload/build.sh`), Python with the `unicorn` package |
 | `BB2DROID_EMU_PYTHON=<python> bb10/loader/hosttest/run.sh` | the loader's checks, its privileged sections and the handoff sequence | a built payload and loader, Python with `unicorn` |
-| `installer/hosttest/run.sh` | the installer and uninstaller against a fake phone: fresh install, re-run, resume after an interruption, removal, refusals, what the log may hold | Python 3, a C compiler, `ksh`; several minutes |
+| `installer/hosttest/run.sh` | the installer and uninstaller against a fake phone: fresh install, re-run, resume after an interruption, removal, refusals, an update prepared by Android, what the log may hold | Python 3, a C and a C++ compiler, zlib with its header, `ksh`; several minutes |
 | `installer/hosttest/run-gui.sh` | the installer's window (`installer/bb2droid gui`) against the same fake phone: what its choices stand for, the installer run as the window runs it, and the window itself where one can be opened | Python 3, a C compiler, `ksh`; for the window itself, `tkinter` with Tk 8.6 or later and a display (skipped otherwise) |
 | `bb10/loader/hosttest/bundle-test.sh` | the boot bundle script with made-up kernel builds and the real boot configurations: its defaults, and the refusal of a command line whose switches the kernel has no code for | a built payload (`bb10/payload/build.sh`) |
 | `tools/release/hosttest/run.sh` | release assembly with made-up inputs: both flavours, with and without the files of the internal storage, every refusal, same inputs give the same bytes | a built payload (`bb10/payload/build.sh`) |

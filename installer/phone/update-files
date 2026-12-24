@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+# For Android's updater (docs/update-from-android.md): the small files of this release that BB10 needs to put it in place
+# (update.sh). One a line: <name in the plan> <where it is in the release zip>. A release: names a role of release.json.
+# The updater that reads this comes with the release before, so a file added here reaches every phone with the first update.
+sha256-file release:sha256-file
+boot-chooser.sh release:boot-chooser.sh
+start.sh release:start.sh
+settings.example release:settings.example
+handoff-loader release:handoff-loader
+pmem-object release:pmem-object
+tzwdt-state release:tzwdt-state
+physmem-read release:physmem-read
+emmc-map release:emmc-map
+emmc-update release:emmc-update
+boot-emmc.bundle release:boot-emmc.bundle
+common.sh installer/phone/common.sh
+update.sh installer/phone/update.sh
+step.sh installer/phone/step.sh
+firmware.sh installer/phone/firmware.sh
+emmc.sh installer/phone/emmc.sh
+radio-pins installer/phone/radio-pins
+device-install.sh bb10/boot-chooser/device-install.sh

@@ -21,6 +21,7 @@ card. A wrong change can leave a phone that does not start.
 | `bb10/boot-chooser`, `bb10/boot-chooser-app` | The BB10-side service that chooses BB10 or Android at boot, and its app |
 | `bb10/autostart-hook`, `bb10/preserved-memory`, `bb10/tz-watchdog-state`, `bb10/physmem-read` | BB10-side helpers of the handoff |
 | `bb10/emmc-map` | Fork: extent map of the image files for the installation on the internal storage (`docs/emmc-install.md`); never writes to a device |
+| `bb10/emmc-update` | Fork: reads an update that Android left in its user data and writes it into `system.img` and `vendor.img` (`docs/update-from-android.md`); never opens a device |
 | `bb10/common` | Shared header, symbol check, build image for the BB10 side |
 | `kernel/msm8960` | Kernel recipe: pinned base commit, `patches/` series, build and check scripts |
 | `android/` | LineageOS build environment, manifests, source patches, ramdisk tool; `android/hosttest` checks the flavour definition and the files that implement it, the firmware import and the Bluetooth address script |
@@ -142,7 +143,7 @@ android/hosttest/run.sh                             # also the firmware import a
 devices/classic/android/device/sensors/hosttest/run.sh   # Linux and a C compiler; elsewhere Docker
 python3 -I tools/perf/hosttest/test_perf.py         # runs the phone scripts under sh, ksh, dash if found
 sh tools/selinux/hosttest/run.sh                    # the SELinux denial list on made-up logs
-installer/hosttest/run.sh                           # also needs ksh and a C compiler; takes minutes
+installer/hosttest/run.sh                           # also needs ksh, a C++ compiler and zlib; takes minutes
 installer/gui/hosttest/run.sh                       # the desktop installer's server; same needs
 tools/release/hosttest/package-test.sh              # release zip and launcher; also needs ksh and a C compiler
 ```
@@ -173,6 +174,7 @@ With Docker:
 sh bb10/boot-chooser/host-test.sh
 bb10/physmem-read/hosttest/build-and-run.sh
 bb10/emmc-map/hosttest/build-and-run.sh
+bb10/emmc-update/hosttest/build-and-run.sh
 bb10/preserved-memory/hosttest/build-and-run.sh
 bb10/tz-watchdog-state/hosttest/build-and-run.sh
 sh tools/bluetooth-hci/host-test.sh

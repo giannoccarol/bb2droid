@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* Copyright The bb2droid Authors */
 /*
- * sha256.h - SHA-256 (FIPS 180-4) for the BB10-side tools: sha256-file (bb10/boot-chooser). BB10 has
+ * sha256.h - SHA-256 (FIPS 180-4) for the BB10-side tools: sha256-file (bb10/boot-chooser) and emmc-update. BB10 has
  * cksum (CRC32) but no SHA-256 in its libc. Plain C, no library call but memcpy.
  */
 #ifndef BB2DROID_SHA256_H

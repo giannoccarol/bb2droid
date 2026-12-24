@@ -270,9 +270,10 @@ class Installer:
 
     def placed(self):
         """The roles the tools step places. On the internal storage the boot bundle needs the phone's map, so the
-        bundle step places it later; emmc-map comes with the tools."""
+        bundle step places it later; emmc-map comes with the tools, and emmc-update when the release has it."""
         if self.storage == 'emmc':
-            return tuple(role for role in releaselib.PLACED if role != 'boot.bundle') + ('emmc-map',)
+            return tuple(role for role in releaselib.PLACED if role != 'boot.bundle') + ('emmc-map',) \
+                + tuple(role for role in ('emmc-update',) if role in self.release.assets)
         return releaselib.PLACED
 
     def pairs(self):
@@ -324,6 +325,9 @@ class Installer:
                     self.outcome('finish', 'would-act')
                 else:
                     self.begin()
+                    if self.storage == 'emmc':
+                        # for Android's own updater: the release that is installed (its images do not say)
+                        self.phone.must(EMMC, 'marker', 'have', self.release.id, self.release.flavour, 'none')
                     self.phone.must(STEP, 'finish')
                     self.chooser = self.phone.must(STEP, 'chooser-check').first('chooser') or {}
                     self.outcome('finish', 'done')

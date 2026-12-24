@@ -18,6 +18,12 @@ are in UTC.
   shows a 10 s countdown with "Keep it on" and then has BB10 power off, about four minutes after Android went down. With
   a cable plugged in the phone would start again, so it waits in BB10 and turns off when the cable is unplugged. A
   request counts once, only after a start of Android, and for 15 minutes. On a phone on 2026-12-24, with a USB cable.
+- Fork: updates of Android from within Android (internal storage; [docs/update-from-android.md](docs/update-from-android.md)).
+  The app System update (Settings, System, Advanced) finds a newer release on GitHub or takes a zip, `q20-update` compares it with
+  the running system and writes what differs into one file, and at the next restart BB10 puts it in place and starts
+  Android again. A release that does not start is tried once more and then taken back. New: `bb10/emmc-update`, the worker
+  `installer/phone/update.sh`, `android-update.txt` in the release zip. The first installation of a release that can do
+  this still needs the computer. On a phone on 2026-12-24.
 
 ## [0.3.6-testkeys] - 2026-12-24
 

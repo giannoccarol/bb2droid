@@ -3113,17 +3113,18 @@ class Marker(unittest.TestCase):
         local_copy(BOOT_SH_11, root, {'> /dev/kmsg': '>> ' + root + '/kmsg', '/sys/block/': root + '/sys/block/',
                                       '/dev/block/': root + '/dev/block/', '/dev/.q20-marker': root + '/tmp/.q20-marker',
                                       '\t\tsleep 60\n': '\t\t%s/bin/sleep 60\n' % root,
+                                      '/vendor/bin/q20-update ': 'echo >> %s/slept q20-update ' % root,
                                       '< /proc/uptime': '< ' + root + '/uptime'},
                    os.path.join(root, 'q20-boot.sh'))
         return root
 
-    def run_marker(self, root, shell, action, props=None):
+    def run_marker(self, root, shell, action, props=None, more=()):
         if props is not None:
             write(os.path.join(root, 'getprops'), ''.join('%s=%s\n' % item for item in props.items()))
         for name in ('props', 'kmsg', 'slept'):
             if os.path.exists(os.path.join(root, name)):
                 os.remove(os.path.join(root, name))
-        done = subprocess.run([shell, os.path.join(root, 'q20-boot.sh'), 'marker', action], stdout=subprocess.PIPE,
+        done = subprocess.run([shell, os.path.join(root, 'q20-boot.sh'), 'marker', action] + list(more), stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, env=dict(os.environ, PATH=root + '/bin:' + os.environ['PATH']))
         out = {}
         for name in ('props', 'kmsg', 'slept'):
@@ -3197,11 +3198,12 @@ class Marker(unittest.TestCase):
             root = self.phone()
             status, output, out = self.run_marker(root, shell, 'ok-later', {'sys.boot_completed': '1',
                                                                              'sys.system_server.start_count': '1'})
-            self.assertEqual((status, out['slept']), (0, '60\n'), (shell, output))
+            # and after the marker the updater hears of it: an update on trial is confirmed
+            self.assertEqual((status, out['slept']), (0, '60\nq20-update confirm\n'), (shell, output))
             self.assertMarker(out['device'], 1, 'b2dok v1', 'ok')
             root = self.phone()
             status, output, out = self.run_marker(root, shell, 'ok-later', {'sys.boot_completed': '0'})
-            self.assertEqual((status, out['props']), (0, {}), (shell, output))
+            self.assertEqual((status, out['props'], out['slept']), (0, {}, '60\n'), (shell, output))
             self.assertIn('not written (the boot did not hold for 60 s)', out['kmsg'])
             self.assertEqual(out['device'][512:], bytes((1 << 20) - 512))
 
@@ -3288,6 +3290,64 @@ class Marker(unittest.TestCase):
             status, output, out = self.run_marker(root, shell, 'check', {})
             self.assertMarker(out['device'], 2, 'b2dnext v1 bbos', 'next-bbos')
 
+    def have(self, root, line):
+        with open(os.path.join(root, 'dev', 'block', 'dm-4'), 'r+b') as device:
+            device.seek(3 * 512)
+            device.write(line.encode().ljust(512, b'\0'))
+
+    def test_update(self):
+        """Fork: q20-update has written the plan; the request names its SHA-256 and length, and the chooser's token covers
+        both and the time."""
+        plan = sha256(b'a plan')
+        for shell in SHELLS:
+            root = self.phone()
+            up = {'sys.boot_completed': '1'}
+            status, output, out = self.run_marker(root, shell, 'update', up, (plan, '12345'))
+            self.assertEqual((status, out['props']), (0, {'vendor.q20.marker.ok': 'written'}), (shell, output))
+            self.assertMarker(out['device'], 1, 'b2dok v1', 'ok')
+            self.assertMarker(out['device'], 2, 'b2dnext v1 update up=5021 plan=%s len=12345' % plan,
+                              'next-update:5021:%s:12345' % plan)
+            self.assertEqual(out['device'][3 * 512:], bytes((1 << 20) - 3 * 512))
+            # the next start of Android clears it: BB10 has seen it
+            status, output, out = self.run_marker(root, shell, 'check', {})
+            self.assertEqual((status, out['props']), (0, {'vendor.q20.marker': 'ready'}), (shell, output))
+            self.assertIn('an old update request cleared', out['kmsg'])
+            self.assertEqual(self.sector(out['device'], 2), bytes(512))
+            self.assertMarker(out['device'], 1, 'b2dok v1', 'ok')
+            # turned off instead of restarted: the later request is the one that counts
+            self.run_marker(root, shell, 'update', up, (plan, '12345'))
+            status, output, out = self.run_marker(root, shell, 'power-off', dict(up, **{'sys.powerctl': 'shutdown'}))
+            self.assertMarker(out['device'], 2, 'b2dnext v1 off up=5021', 'next-off:5021')
+            before = out['device']
+            for more in ((), (plan,), (plan, ''), ('', '12345'), (plan[:63], '12345'), (plan[:63] + 'G', '12345'),
+                         (plan, '12x'), (plan, '-1'), (plan + '0', '12345'), (plan[:60] + '; id', '12345'), (plan, '1 2')):
+                status, output, out = self.run_marker(root, shell, 'update', up, more)
+                self.assertEqual((status, out['device'], out['props']), (64, before, {}), (shell, more, output))
+            for kwargs in ({'device': False}, {'header': (MARKER_HEAD + '\n').encode()}):
+                root = self.phone(**kwargs)
+                status, output, out = self.run_marker(root, shell, 'update', up, (plan, '12345'))
+                self.assertEqual((status, out['props']), (1, {}), (shell, output))
+                self.assertIn('update: no marker device or header', out['kmsg'])
+
+    def test_which_release_is_installed(self):
+        """Fork: BB10 says it in sector 3 (installer/phone/emmc.sh, marker have); anything else there says nothing."""
+        good = 'b2dhave v1 release=0.3.7-testkeysrc2 flavour=standard update=1 last=none'
+        none = {'vendor.q20.marker': 'ready'}
+        for shell in SHELLS:
+            for line, props in (
+                    (good + '\n', {'vendor.q20.release': '0.3.7-testkeysrc2', 'vendor.q20.flavour': 'standard',
+                                   'vendor.q20.update': '1'}),
+                    (good.replace('update=1', 'update=0').replace('none', 'undone') + '\n',
+                     {'vendor.q20.release': '0.3.7-testkeysrc2', 'vendor.q20.flavour': 'standard', 'vendor.q20.update': '0'}),
+                    ('', {}), ('x' + good, {}), (good + ' more', {}), (good.replace('0.3.7', '$(id)'), {}),
+                    (good.replace('0.3.7', '0.3.7 x'), {}), (good.replace('0.3.7', '3' * 60), {}),
+                    (good.replace('update=1', 'update=2'), {}), (good.replace('standard', ''), {}), ('\n' + good, {})):
+                root = self.phone()
+                self.have(root, line)
+                status, output, out = self.run_marker(root, shell, 'check', {})
+                self.assertEqual((status, out['props']), (0, dict(none, **props)), (shell, line, output))
+                self.assertEqual(self.sector(out['device'], 3), line.encode().ljust(512, b'\0'))
+
     def test_init_and_overlay(self):
         """init starts the steps as the script expects them, and SystemUI's item has its key in the list."""
         blocks = rc_blocks(MARKER_RC_11)
@@ -3302,6 +3362,16 @@ class Marker(unittest.TestCase):
         # exec holds init's queue until it ends, so the shutdown waits for the request, with a limit
         self.assertEqual(blocks['on shutdown'], ['exec u:r:su:s0 root root -- /system/bin/timeout -k 1 5 /system/bin/sh '
                                                  '/vendor/bin/q20-boot.sh marker power-off'])
+        # the updater: its folder is root's, the app writes only in app/, and the root program runs once a request
+        with open(MARKER_RC_11, encoding='utf-8') as source:
+            rc = source.read()
+        self.assertIn('on post-fs-data\n    mkdir /data/q20-update 0711 root root\n'
+                      '    mkdir /data/q20-update/app 0700 system system\n    start q20-update-boot\n', rc)
+        self.assertEqual(blocks['service q20-update-boot /vendor/bin/q20-update boot'],
+                         ['disabled', 'oneshot', 'user root', 'group root', 'seclabel u:r:su:s0'])
+        self.assertEqual(blocks['service q20-update /vendor/bin/q20-update serve'],
+                         ['disabled', 'oneshot', 'user root', 'group root', 'priority 5', 'ioprio be 6', 'seclabel u:r:su:s0'])
+        self.assertEqual(blocks['on property:sys.q20.update=*'], ['start q20-update'])
         overlay = os.path.join(DEVICE_11, 'overlay-lineage', 'lineage-sdk', 'lineage', 'res', 'res', 'values',
                                'config.xml')
         with open(overlay, encoding='utf-8') as source:

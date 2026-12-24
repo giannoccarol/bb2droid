@@ -131,6 +131,7 @@ host-tests)
     step "12L WebView change host test" python3 -I devices/classic/android/device/webview/hosttest/test_patch_webview.py
     step "thermal HAL host test" devices/classic/android-11/device/thermal/hosttest/run.sh
     step "Android 11 gralloc host test" sh devices/classic/android-11/device/gralloc-ion/hosttest/run.sh
+    step "Android 11 updater host test" sh devices/classic/android-11/device/update/hosttest/run.sh
     step "Android 11 audio HAL configuration host test" sh devices/classic/android-11/device/audio/hosttest/run.sh
     step "Android 11 telephony switch host test" python3 -I devices/classic/android-11/device/telephony/hosttest/test_telephony.py
     step "Android 11 WebView change host test" python3 -I devices/classic/android-11/device/webview/hosttest/test_patch_webview.py
@@ -158,6 +159,7 @@ bb10-host)
     step "preserved-memory host test" bb10/preserved-memory/hosttest/build-and-run.sh
     step "physmem-read host test" bb10/physmem-read/hosttest/build-and-run.sh
     step "emmc-map host test" bb10/emmc-map/hosttest/build-and-run.sh
+    step "emmc-update host test" bb10/emmc-update/hosttest/build-and-run.sh
     step "boot chooser app host test" sh bb10/boot-chooser-app/hosttest.sh
     if [ -f "${BB2DROID_STOCK_DIR:-local/stock}/bide-msm8x60" ]; then
         step "tz-watchdog-state host test" bb10/tz-watchdog-state/hosttest/build-and-run.sh

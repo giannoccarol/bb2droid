@@ -27,7 +27,7 @@
 #      replaced when uploaded.
 #   Fork, internal storage: when the manifest names emmc-map, that tool is placed, registered and listed like the
 #   others (data/emmc-map); state/emmc.map, the verified map, is replaced when uploaded and otherwise carried on like the
-#   bundle.
+#   bundle. The same for emmc-update (data/emmc-update), the tool for updates left by Android.
 # What app does: compares boot-chooser.bar in the stage folder by sha256 -> puts it directly under /var/rootdata/bb2droid-install as
 #   one file, mode 0666 -> writes the installer job object /pps/system/installer/upd/current/job.boot-chooser.bar in one
 #   go, mode 0666 from the moment it exists (umask 000) -> waits for the result -> records the gid of /apps/<dname> in state/app -> restarts serve. An
@@ -71,7 +71,12 @@ pps_val() { cat "$1" 2>/dev/null | awk -v k="$2" '{ l = $0; if (substr(l, 1, 1) 
 
 [ "$(ls -ldn /proc/$$/as 2>/dev/null | awk '{print $3}')" = 0 ] || die "not a root shell"
 # while the Android flow is running, tools, bundle and sums are not changed (this prevents a launch with a bundle that was never rehearsed)
-flow_running() { [ -s "$S/run.pid" ] && kill -0 "$(awk 'NR == 1 { print $1 }' "$S/run.pid")" 2>/dev/null; }
+#   Fork: the flow that puts an update in place runs this script itself (installer/phone/update.sh gives its pid)
+flow_running() {
+	[ -s "$S/run.pid" ] || return 1
+	fr_p=$(awk 'NR == 1 { print $1 }' "$S/run.pid")
+	[ "$fr_p" != "${BB2DROID_UPDATE_FLOW:-}" ] && kill -0 "$fr_p" 2>/dev/null
+}
 
 # place one file as a new inode: $1 source, $2 destination, $3 mode. Afterwards the sha256 is checked again ($4 expected value; if empty, cksum $5)
 place() {
@@ -242,9 +247,9 @@ if [ "$mode" = bundle ]; then
 	print -r - "emmc.map=$(man_get emmc.map)" >> "$DATA/sums.new"
 	chmod 600 "$DATA/sums.new"
 	mv -f "$DATA/sums.new" "$DATA/sums" || die "could not move to data/sums"
+	say "bundle bundle sha256:size=$(man_get boot.bundle) emmc.map sha256:size=$(man_get emmc.map)"
 	rm -rf "$STG"
 	sync
-	say "bundle bundle sha256:size=$(man_get boot.bundle) emmc.map sha256:size=$(man_get emmc.map)"
 	say "bundle OK $(date '+%Y-%m-%d %H:%M:%S')"
 	exit 0
 fi
@@ -254,8 +259,8 @@ flow_running && die "the Android flow is running (pid $(awk 'NR == 1 { print $1 
 say "install begin $(date '+%Y-%m-%d %H:%M:%S')"
 root_dir "$A"; root_dir "$DATA"; root_dir "$A/init"; root_dir "$S"
 stage_ok
-# the eMMC map tool travels with the other tools when the installation is on the internal storage
-[ -n "$(man_get emmc-map)" ] && TOOLS="$TOOLS emmc-map"
+# the eMMC map tool and the update tool travel with the other tools when the installation is on the internal storage
+for t in emmc-map emmc-update; do [ -n "$(man_get $t)" ] && TOOLS="$TOOLS $t"; done
 
 # sha256-file: checked by cksum (the transfer is SSH, the stage folder 0700 root) -> placed and registered before its first execution
 qw=$(man_get sha256-file.cksum)
@@ -348,7 +353,10 @@ chmod 600 "$DATA/trusted"
 rm -rf "$STG"
 sync
 # if the app channel is running, restart it with the new script (otherwise it starts at the next boot or when the app is installed)
-if [ -s "$S/serve.pid" ] && kill -0 "$(awk 'NR == 1 { print $1 }' "$S/serve.pid")" 2>/dev/null; then
+#   Fork: not in the flow that puts an update in place. A shell of BB10 that ends by SIGTERM sends the signal on to its whole
+#   process group (seen on a phone), and the app channel, that flow and this script are one group: start.sh started them.
+#   Android starts next anyway, and the next start of BB10 runs the new script
+if [ -z "${BB2DROID_UPDATE_FLOW:-}" ] && [ -s "$S/serve.pid" ] && kill -0 "$(awk 'NR == 1 { print $1 }' "$S/serve.pid")" 2>/dev/null; then
 	sh "$DATA/boot-chooser.sh" serve-restart > /dev/null 2>&1
 	say "install serve restarted with the new script"
 fi

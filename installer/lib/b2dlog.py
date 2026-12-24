@@ -78,7 +78,7 @@ GRAMMAR = {
                    # the Adreno user-space driver of the fork: the installer's step and the slots of the area
                    'gpu-drv', 'adreno-egl', 'adreno-gles2', 'adreno-gles1', 'adreno-eglsub', 'adreno-q3d',
                    'adreno-s3d', 'adreno-gsl', 'adreno-utils', 'adreno-sc', 'adreno-stl',
-                   'system', 'vendor', 'userdata', 'emmc', 'emmc-map', 'emmc.map', 'bundle', 'marker',
+                   'system', 'vendor', 'userdata', 'emmc', 'emmc-map', 'emmc.map', 'emmc-update', 'bundle', 'marker',
                    # the chooser's dialog at boot, which --without-app turns on (fork)
                    'dialog',
                    # the stages of `bb2droid go`

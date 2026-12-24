@@ -22,7 +22,7 @@ for both flavours. The files are stand-ins:
   - with --emmc, the files of the internal storage too: emmc-map is a stand-in program (EMMC_MAP) that
     makes and maps files the way bb10/emmc-map does, with made-up sectors; boot-emmc.bundle is a boot
     bundle with a valid header and segments whose ramdisk ends in the empty map slot; vendor-emmc.img
-    is a few MiB like the other images.
+    is a few MiB like the other images; emmc-update starts the program a test has built for the phone.
 The same arguments always give the same bytes. --generation changes the boot bundle and the
 vendor image (for update tests) and nothing else.
 """
@@ -77,7 +77,9 @@ go)
 	print -r - "t=2000-01-01 00:00:00 boot=$BOOT $w" >> "$S/history"
 	print -r - "t=2000-01-01 00:00:00 boot=$BOOT $w n=$(awk 'END { print NR }' "$S/history")" > "$S/last"
 	;;
-serve-restart) rm -f "$S/serve.pid"; sh "$0" serve >> "$S/boot.log" 2>&1 ;;
+serve-restart)
+	serving && kill "$(awk 'NR == 1 { print $1 }' "$S/serve.pid")" 2> /dev/null
+	rm -f "$S/serve.pid"; sh "$0" serve >> "$S/boot.log" 2>&1 ;;
 status)
 	# the two lines the installer reads, with the conditions the real chooser has for them
 	p=$(ls -ldn "$R/var/rootdata/bb2droid" 2> /dev/null | awk 'NR == 1 { print $1 " " $3 " " $4 }')
@@ -157,6 +159,14 @@ result(0, 'map' if command == 'map' else 'map sampled' if sample else 'map verif
 '''
 
 
+# Stand-in for bb10/emmc-update: the program itself, built for this computer by the test that needs it and put into the
+# phone's .fake folder. The folders it works in are fixed when it is built, so it cannot be the same for every phone.
+EMMC_UPDATE = '''#!@PYTHON@
+import os, sys
+os.execv(os.path.join(os.environ.get('B2D_FAKE_ROOT', '/nonexistent'), '.fake', 'emmc-update'), sys.argv)
+'''
+
+
 def emmc_bundle(label):
     """A boot bundle as bb10/loader/make-boot-bundle.sh makes one for the internal storage: the blob's header with
     three segments (kernel, boot parameters, ramdisk) and their checksums; the ramdisk is made-up bytes followed by
@@ -227,9 +237,9 @@ OPEN = {'usb_root_shell': True, 'ramdisk_debug': True, 'selinux': 'permissive'} 
 
 
 def make(out, sha256_file, release='0.1.0-test', generation=1, emmc=False, flavours=('standard', 'dev'), info=False,
-         boot=None):
-    """emmc: also the files of the installation on the internal storage. flavours: the flavours the folder
-    has. info: also write release-info.txt with the lines tools/release/package.py reads, as a release for
+         boot=None, raw=False):
+    """emmc: also the files of the installation on the internal storage. raw: its images as they are, not packed
+    with xz, as Android's updater needs them. flavours: the flavours the folder has. info: also write release-info.txt with the lines tools/release/package.py reads, as a release for
     publication has them (dev: as a dev release). boot: {flavour: what its boot bundle opens}, as
     tools/release/assemble.py writes it into release.json; without it the folder is a release from before
     release.json said that."""
@@ -264,10 +274,14 @@ def make(out, sha256_file, release='0.1.0-test', generation=1, emmc=False, flavo
             add('boot-emmc-%s.bundle' % flavour, 'boot-emmc.bundle', [flavour],
                 emmc_bundle('%s %d' % (flavour, generation)))
             vendor = noise('vendor emmc %s %d' % (flavour, generation), 3 * MIB)
-            add('vendor-emmc-%s.img.xz' % flavour, 'vendor-emmc.img', [flavour], lzma.compress(vendor, preset=0),
-                packed='xz', unpacked_size=len(vendor), unpacked_sha256=hashlib.sha256(vendor).hexdigest())
+            if raw:
+                add('vendor-emmc-%s.img' % flavour, 'vendor-emmc.img', [flavour], vendor)
+            else:
+                add('vendor-emmc-%s.img.xz' % flavour, 'vendor-emmc.img', [flavour], lzma.compress(vendor, preset=0),
+                    packed='xz', unpacked_size=len(vendor), unpacked_sha256=hashlib.sha256(vendor).hexdigest())
     if emmc:
         add('emmc-map', 'emmc-map', both, EMMC_MAP.replace('@PYTHON@', sys.executable).encode())
+        add('emmc-update', 'emmc-update', both, EMMC_UPDATE.replace('@PYTHON@', sys.executable).encode())
     description = {'schema': 1, 'release': release, 'device': 'classic',
                    'platform_cert_sha256': {flavour: hashlib.sha256(('cert ' + flavour).encode()).hexdigest()
                                             for flavour in both},

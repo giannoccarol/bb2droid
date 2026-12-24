@@ -671,6 +671,9 @@ hang.
   data, the installer prints a note with the question: user data from a build with a different
   set of system apps may keep Android from starting. That was seen on a device: over user data
   left by a build that had Google apps, Android's system server restarted in a loop.
+- **Updating from Android itself** (fork, internal storage, from 0.3.7 on). *Run on a device.* Settings, System, Advanced,
+  System update. No computer is needed; [update-from-android.md](update-from-android.md) says what it needs and what it
+  cannot do.
 - **Erasing only the Android user data: `--wipe-android-data`.** For the case above, and for
   images signed with another certificate than the ones on the card (the installer refuses to
   update over those, because Android cannot use the existing user data then). On a card that
@@ -877,7 +880,9 @@ the installer:
 
 Restart Android from its power menu. The phone resets and boots BB10.
 
-Not verified: powering off from Android, and what the phone does afterwards.
+Powering off from Android also ends in BB10: the kernel can only reset the phone. Installed on the
+internal storage, releases after 0.3.6 have BB10 turn the phone off then, about four minutes later;
+with a cable plugged in, when the cable is unplugged. On the microSD card the phone stays on.
 
 If Android hangs: hold the power key for about 15 seconds. The phone resets and boots BB10.
 

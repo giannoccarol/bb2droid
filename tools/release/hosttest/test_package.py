@@ -11,6 +11,7 @@ network. What a fake phone cannot show is listed in installer/README.md.
 """
 import hashlib
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -260,6 +261,47 @@ class Packing(unittest.TestCase):
             named.add('installer/phone/' + script)
         named |= {'bb10/boot-chooser-app/FONT-LICENSE.txt'}
         self.assertEqual(set(name for name in names if name.split('/')[0] in ('installer', 'bb10')), named)
+
+    def test_the_list_for_androids_updater(self):
+        """Fork: android-update.txt is there when Android can install the release itself, and says of every file what
+        the zip holds."""
+        def packed(name, raw):
+            folder = os.path.join(W['work'], name)
+            make_fixture_release.make(folder, W['tool'], release=RELEASE, emmc=True, flavours=('standard',), info=True,
+                                      raw=raw)
+            target = os.path.join(W['work'], name + '-zip', 'bb2droid.zip')
+            os.makedirs(os.path.dirname(target))
+            status, output = run_packer(folder, target)
+            self.assertEqual(status, 0, output)
+            return zipfile.ZipFile(target)
+
+        def text(archive):
+            return archive.read(TOP + '/' + packagelib.README).decode('ascii')
+
+        with packed('emmc-xz', raw=False) as archive:
+            self.assertNotIn(TOP + '/' + packagelib.UPDATE_LIST, archive.namelist())
+            self.assertNotIn('System update', text(archive))
+        with zipfile.ZipFile(W['zip']) as archive:
+            self.assertNotIn(TOP + '/' + packagelib.UPDATE_LIST, archive.namelist())
+            self.assertNotIn('System update', text(archive))
+        with packed('emmc-raw', raw=True) as archive:
+            self.assertIn('Settings, System, Advanced, System update', text(archive))
+            lines = archive.read(TOP + '/' + packagelib.UPDATE_LIST).decode('ascii').splitlines()
+            described = json.loads(archive.read(TOP + '/release/release.json'))
+            self.assertEqual(lines[:4], ['BB2DROID-PACKAGE 1', 'release %s standard' % RELEASE, 'device classic',
+                                         'cert ' + described['platform_cert_sha256']['standard']])
+            self.assertEqual(lines[-1], 'end %d' % (len(lines) - 1))
+            self.assertEqual([line.split()[:2] for line in lines[4:6]], [['image', 'system'], ['image', 'vendor']])
+            with open(os.path.join(INSTALLER, 'phone', 'update-files'), encoding='ascii') as listing:
+                wanted = [line.split()[0] for line in listing if not line.startswith('#')]
+            self.assertEqual([line.split()[:2] for line in lines[6:-1]], [['file', name] for name in wanted])
+            for line in lines[4:-1]:
+                _word, _name, path, size, sha256 = line.split()
+                data = archive.read(TOP + '/' + path)
+                self.assertEqual((len(data), hashlib.sha256(data).hexdigest()), (int(size), sha256), path)
+            roles = dict((asset['role'], asset['file']) for asset in described['assets'])
+            self.assertEqual(lines[4].split()[2], 'release/' + roles['system.img'])
+            self.assertEqual(lines[5].split()[2], 'release/' + roles['vendor-emmc.img'])
 
     def test_dev_only_with_allow_dev(self):
         target = os.path.join(W['work'], 'dev-refused', 'bb2droid.zip')
