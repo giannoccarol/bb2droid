@@ -41,8 +41,8 @@ video, the trackpad up and down zooms.
 - **App.** Snap, with the fork's patch for the keys (`android/patches/packages_apps_Snap-q20-shutter-and-zoom-keys.patch`)
   and zero shutter lag off (`overlay/packages/apps/Snap`): that mode restarted the preview over and over.
 
-Properties for trials, read when a camera is opened, are listed in `camera/v4l2/camera.c`. `dev` images also have
-upstream's Q20 Camera Test and the test commands of `/proc/q20_cam_cap`.
+Properties for trials, read when a camera is opened, are listed in `camera/v4l2/camera.c`. `/proc/q20_cam_cap` has the
+driver's state and test commands, for root and in both kernels; `dev` images also have upstream's Q20 Camera Test.
 
 ## What is missing
 
