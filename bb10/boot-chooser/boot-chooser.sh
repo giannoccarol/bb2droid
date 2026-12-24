@@ -1987,6 +1987,15 @@ devmode_up() {
 	return 0
 }
 
+# start.sh, after an installation that was cut short: the off file is there and nothing else of the chooser runs, but the
+# computer has to come in once more to finish it
+do_devmode() {
+	base_ok || { say "devmode: security check failed: $SEC_WHY"; exit 1; }
+	load_cfg
+	[ "$DEVMODE_ON" = 1 ] && say "devmode_on=1: an installation is not finished, Development Mode for the installer"
+	devmode_up
+}
+
 # ---------------------------------------------------------------- restart
 # A clean BB10 restart: coreServices2's shutdown service serves the server object services/power/shutdown/control (owner
 # root, 0660 plus ACLs). Its command shutdown takes reason (text, required), initiator, shutdownType (0 = reboot, 1 = power
@@ -2858,6 +2867,7 @@ case $cmd in
 boot) do_boot ;;
 serve) do_serve ;;
 hook-confirm) do_hook_confirm ;;
+devmode) do_devmode ;;
 go) do_go "$@" ;;
 status) do_status ;;
 probe) do_probe ;;

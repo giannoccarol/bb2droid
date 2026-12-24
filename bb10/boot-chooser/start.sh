@@ -49,7 +49,15 @@ if [ -f "$S/boot.log" ]; then
 fi
 trap "" HUP
 ( sh "$A/data/boot-chooser.sh" hook-confirm >> "$S/boot.log" 2>&1 < /dev/null & )
-[ -f "$S/disable" ] && exit 0
+if [ -f "$S/disable" ]; then
+	# An installation that was cut short keeps the chooser off until the installer has finished it. The installer comes in over
+	# Development Mode, which BB10 switches off at every restart: on a test phone (devmode_on=1) it is switched on again, and
+	# nothing else is done. A chooser that somebody turned off stays off as a whole
+	case $(awk -F= '$1 == "state" { print $2; exit }' "$A/manifest" 2>/dev/null) in
+	installing) ( sh "$A/data/boot-chooser.sh" devmode >> "$S/boot.log" 2>&1 < /dev/null & ) ;;
+	esac
+	exit 0
+fi
 ( sh "$A/data/boot-chooser.sh" serve >> "$S/boot.log" 2>&1 < /dev/null & )
 ( sh "$A/data/boot-chooser.sh" boot >> "$S/boot.log" 2>&1 < /dev/null & )
 exit 0

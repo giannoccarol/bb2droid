@@ -25,9 +25,9 @@ and BB10 stays on.
 
 | File | On the phone | Purpose |
 |---|---|---|
-| `boot-chooser.sh` | `/var/addons/bb2droid/data/boot-chooser.sh` | The chooser. `boot` (flow at boot), `serve` (request loop for the app), `hook-confirm` (the autostart hook's failsafe), and commands used by hand (`status`, `probe`, `dialog-test`, `wait-test`, `toast-test`, `wake-test`, `set`, `disable`, `enable`, `serve-restart`, `cancel`, `reset`, `ok`, `log`, `go`, `restart`) |
+| `boot-chooser.sh` | `/var/addons/bb2droid/data/boot-chooser.sh` | The chooser. `boot` (flow at boot), `serve` (request loop for the app), `hook-confirm` (the autostart hook's failsafe), `devmode` (Development Mode alone, after an installation that was cut short), and commands used by hand (`status`, `probe`, `dialog-test`, `wait-test`, `toast-test`, `wake-test`, `set`, `disable`, `enable`, `serve-restart`, `cancel`, `reset`, `ok`, `log`, `go`, `restart`) |
 | `sha256-file.c`, `build.sh` | `data/sha256-file` | SHA-256 tool (QNX has no `sha256sum`); used to verify tools, bundle and card marker tokens |
-| `start.sh` | `/var/addons/bb2droid/init/start.sh` | Run as root at every boot by AutoRoot's `btool`. Checks folder permissions, starts `hook-confirm` detached, then, unless the off file is there, `serve` and `boot`; exits |
+| `start.sh` | `/var/addons/bb2droid/init/start.sh` | Run as root at every boot by AutoRoot's `btool`. Checks folder permissions, starts `hook-confirm` detached, then, unless the off file is there, `serve` and `boot` (with the off file of an installation that was cut short, `devmode`); exits |
 | `settings.example` | `/var/addons/bb2droid/state/settings` | Settings. Copied only at the first installation (`armed=0`, `boot_dialog=0`); a settings file that is already on the phone is left as it is by an update |
 | `device-install.sh` | (standard input) | Phone side of the installation: `install`, `app`, `app-remove`, `check` |
 | `device-remove.sh` | (standard input) | Removal; with the argument `all` the state is deleted too |
@@ -463,8 +463,11 @@ without anyone touching it. Turn them on only on a test phone that holds no pers
   `qconnDoor` opens SSH on the USB network as it does after the Settings switch, and the service's own 10-day timer runs.
   `blackberry-connect` on the computer still needs the device password to send its SSH key. A command that does not take
   effect within 5 s is only logged. The boot flow runs only when the chooser is on, so after `disable` Development Mode
-  stays off at the next boot. Host tests S75 to S75e. Mechanism read from the phone's binaries on a Classic with
-  10.3.3.3216; switching it this way is not yet run on a phone.
+  stays off at the next boot. An installation that was cut short leaves the off file as well (`state=installing` in the
+  manifest), and the installer has to come in once more: then `start.sh` runs `boot-chooser.sh devmode`, which does this
+  one step and nothing else. Host tests S75 to S75f, and `hosttest/start-test.sh`. Mechanism read from the phone's
+  binaries on a Classic with 10.3.3.3216. It runs on one phone at every start; after an installation that was cut short it
+  was missing there on 2026-12-24, and the correction is host-tested only.
 
 ## Build
 

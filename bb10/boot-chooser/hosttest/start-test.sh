@@ -46,6 +46,18 @@ setup
 : > $S/disable
 eqv "only hook-confirm" "hook-confirm,test=unset,hookc=unset " "$(run_start)"
 
+echo "== start-test $SH: an installation that was cut short: Development Mode as well, so that the installer can come in"
+setup
+: > $S/disable
+printf 'manifest=1\nrelease=x\nflavour=standard\nstate=installing\n' > $A/manifest
+eqv "hook-confirm and devmode" "devmode,test=unset,hookc=unset hook-confirm,test=unset,hookc=unset " "$(run_start)"
+
+echo "== start-test $SH: turned off, and the installation is finished: only hook-confirm"
+setup
+: > $S/disable
+printf 'manifest=1\nrelease=x\nflavour=standard\nstate=installed\n' > $A/manifest
+eqv "only hook-confirm" "hook-confirm,test=unset,hookc=unset " "$(run_start)"
+
 echo "== start-test $SH: a folder that is not root-only: nothing at all"
 for d in $A $A/data $A/init $S; do
 	setup

@@ -717,10 +717,11 @@ hang.
 - **BB10 stops answering.** *Seen once, on 2026-12-24, at "Reading the system image ...", before any
   part of an image was written; the cause is not known.* The installer then waits without a word. That line
   normally stays for about a minute: after five, end the installer with Ctrl+C and hold the phone's
-  power key for about 15 seconds, until it restarts. Switch Development Mode on by hand (the
-  installer suspends the boot chooser while it works, so `devmode_on=1` does not do it this time),
-  unlock the phone, and run the same command with `--break-lock`. *On that phone the same step then
-  took 46 seconds and the run went through.*
+  power key for about 15 seconds, until it restarts. Switch Development Mode on by hand, unlock the
+  phone, and run the same command with `--break-lock`. *On that phone the same step then took 46
+  seconds and the run went through.* On a test phone with `devmode_on=1` the boot chooser of a
+  release after 0.3.7 switches Development Mode on by itself then; the one of 0.3.7 does not,
+  because the installer suspends it while it works.
 - **Battery or free space cannot be read.** `--skip-check battery` or `--skip-check space`
   continues without that check.
 - **A locked phone.** *Not yet run on a device; what it guards against was seen on one:* the

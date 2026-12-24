@@ -11,6 +11,14 @@ are in UTC.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Development Mode after an installation that was cut short** (`bb10/boot-chooser`, test phones with `devmode_on=1`). The
+  installer turns the chooser off while it works, and it is the chooser that switches Development Mode on at a start. So
+  after a restart in the middle of an installation it had to be switched on by hand before the installer could go on (on the
+  phone on 2026-12-24, with 0.3.7). Now `start.sh` runs `boot-chooser.sh devmode` when the installation is not finished:
+  that one step and nothing else. Host test only.
+
 ## [0.3.7-testkeys] - 2026-12-24
 
 Android installs the releases after this one by itself, and "Power off" turns the phone off. This release still has to be

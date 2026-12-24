@@ -2292,6 +2292,23 @@ for SH in $SHELLS; do
 	eqv "default: nothing sent" 0 "$(wc -c < "$T/pps/devc" | awk '{print $1}')"
 	check_not "default: no line" "$T/out" "devmode_on"
 	teardown
+	echo "== $SH S75f: devmode, for an installation that was cut short: with the off file there, Development Mode and nothing else"
+	setup; RESP_CHOICE=bbos RESP_CHK=false RESP_WAIT=none
+	echo "devmode_on=1" >> "$R/settings"
+	: > "$R/disable"
+	devmode_service
+	CMD=devmode TMO=20 run_boot $SH
+	eqv "one enable command" "msg::enable|id::bb2droid_devmode|" "$(awk '{ printf "%s|", $0 }' "$T/pps/devc")"
+	check "switched on" "$T/out" "devmode_on=1: Development Mode switched on"
+	check_not "no boot flow" "$T/out" "boot-chooser boot begin"
+	[ -f "$R/disable" ] && ok "the chooser stays off" || bad "the off file is gone"
+	teardown
+	setup; RESP_CHOICE=bbos RESP_CHK=false RESP_WAIT=none
+	: > "$R/disable"
+	devmode_service
+	CMD=devmode TMO=20 run_boot $SH
+	eqv "without devmode_on nothing is sent" 0 "$(wc -c < "$T/pps/devc" | awk '{print $1}')"
+	teardown
 	echo "== $SH S75e: set devmode_on and locked_ok from a root shell (validated); the app may not set them"
 	setup; RESP_CHOICE=none RESP_CHK=false RESP_WAIT=none
 	CMD=set ARGS="devmode_on 1" TMO=20 run_boot $SH
