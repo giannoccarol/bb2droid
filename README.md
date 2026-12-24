@@ -70,9 +70,9 @@ Read [Risks](#risks) first. Step 1 wipes the phone.
    take the zip and its `.sha256` file, check it and unpack it:
 
    ```sh
-   sha256sum -c bb2droid-classic-0.3.6-testkeys-standard-test-keys.zip.sha256
-   unzip bb2droid-classic-0.3.6-testkeys-standard-test-keys.zip
-   cd bb2droid-0.3.6-testkeys-standard-test-keys
+   sha256sum -c bb2droid-classic-0.3.7-testkeys-standard-test-keys.zip.sha256
+   unzip bb2droid-classic-0.3.7-testkeys-standard-test-keys.zip
+   cd bb2droid-0.3.7-testkeys-standard-test-keys
    ```
 4. **Look at the phone, then install.** Keep the phone connected, unlocked and with its screen on:
    BB10 installs the Boot Chooser app last, and installs no app while it is locked.
@@ -86,7 +86,8 @@ Read [Risks](#risks) first. Step 1 wipes the phone.
    a rooted phone, the folder `/var/addons` is missing; [the walkthrough](docs/emmc-install-guide.md)
    says what to do. `--userdata-gib N` sets Android's user data (1 to 12 GiB, 4 without it); it can
    be made bigger later. The installer fetches the GPU driver itself and checks it. A run that
-   stops can be run again: it goes on from where it was.
+   stops can be run again: it goes on from where it was. `installer/bb2droid go --storage emmc` in place
+   of `install` does this step and the next two in one run, up to Android.
 5. **Rehearse, then arm.** A new installation is in rehearsal mode. Open **Boot Chooser** on BB10's
    home screen and choose Start Android: the first start does every step up to the handoff and
    undoes it. When it says the rehearsal passed, arm the chooser from a root shell on the phone:
@@ -138,8 +139,8 @@ is this repository.
 | Speed with the first performance settings | working | fork | Cold app start 0.5-1.5 s (home 0.5 s, Settings 1.5 s), warm 0.2-0.3 s; 0.3 % late frames scrolling Settings ([docs/performance-research.md](docs/performance-research.md)). With upstream's fill-rate settings (0.3.0, one boot of the `standard` image on 2026-12-18): ten pulls of the notification shade 506 frames, 21.5 % late, median 7 ms, 95th percentile 27 ms; Settings cold start 1.0-1.3 s. No run of 0.2.2 on the same day to compare with (its GPU did not start in that boot) |
 | Release kernel `q20_android_defconfig` | working | upstream, fork | Upstream's drivers with the fork's eMMC support. With sound, the torch, charging and the 256-entry write fence (0148, 0150-0153) it started Android on the phone on 2026-12-11, under a `dev` image and under the `standard` image. Its log repeats one warning, `q20_in_gsbi9_p_clk status stuck at 'on'`, with no effect seen |
 | Automatic start at power-on | working | upstream, fork | Needs the chooser dialog at boot, off in a new installation since 2026-12-17. Since 2026-12-11 Android writes the started-fine marker on the internal storage 60 s after its boot, and the boot chooser takes it at the next start of BB10: the failure count goes back to 0. With `auto=1` the phone went from a restart of BB10 to Android's launcher by itself in about 6 min 30 s, three times, behind the lock screen with the test-phone setting `locked_ok=1`. Without that setting the countdown waits for the unlock ([#3](https://github.com/meowingwhitey/bb2droid/issues/3), [#4](https://github.com/meowingwhitey/bb2droid/issues/4)) |
-| Return to BB10 | working | upstream, fork | By restarting Android. With `auto=1` a plain restart comes back to Android; "Restart to BB10" in the restart submenu of the power menu keeps the next start on BB10 (fork: a marker on the internal storage, used once; on the phone on 2026-12-11 under both kernels and both flavours). Power-off from Android restarts the phone into BB10: the kernel has no power-off path on this board and resets through the watchdog (`q20_power_off` in `board-q20.c`); with `auto=1` Android then comes back. After 0.3.6, on the internal storage, Android leaves a power-off request and BB10 turns the phone off about four minutes later, or when the cable is unplugged (on the phone on 2026-12-24) ([#9](https://github.com/meowingwhitey/bb2droid/issues/9), [docs/research/persistent-android.md](docs/research/persistent-android.md)) |
-| Updating Android from Android | working | fork | After 0.3.6, internal storage only: the app System update prepares a release, BB10 puts it in place at the restart and starts Android again, 9 to 11 minutes after the tap. On the phone on 2026-12-24, with a USB cable: a release found on GitHub and downloaded (interrupted and continued), updates of 1, 211 and 900 MiB, one that BB10 was restarted in the middle of, and two that did not start, which BB10 tried once more each and then took back, with nobody at the phone. The user's files and apps were the same after each of them. Not tried: a phone without a cable, a full `/data`, and a phone that goes off while BB10 writes ([docs/update-from-android.md](docs/update-from-android.md)) |
+| Return to BB10 | working | upstream, fork | By restarting Android. With `auto=1` a plain restart comes back to Android; "Restart to BB10" in the restart submenu of the power menu keeps the next start on BB10 (fork: a marker on the internal storage, used once; on the phone on 2026-12-11 under both kernels and both flavours). Power-off from Android restarts the phone into BB10: the kernel has no power-off path on this board and resets through the watchdog (`q20_power_off` in `board-q20.c`); with `auto=1` Android then comes back. Since 0.3.7, on the internal storage, Android leaves a power-off request and BB10 turns the phone off about four minutes later, or when the cable is unplugged (on the phone on 2026-12-24) ([#9](https://github.com/meowingwhitey/bb2droid/issues/9), [docs/research/persistent-android.md](docs/research/persistent-android.md)) |
+| Updating Android from Android | working | fork | Since 0.3.7, internal storage only: the app System update prepares a release, BB10 puts it in place at the restart and starts Android again, 9 to 11 minutes after the tap. On the phone on 2026-12-24, with a USB cable: a release found on GitHub and downloaded (interrupted and continued), updates of 1, 211 and 900 MiB, one that BB10 was restarted in the middle of, and two that did not start, which BB10 tried once more each and then took back, with nobody at the phone. The user's files and apps were the same after each of them. Not tried: a phone without a cable, a full `/data`, and a phone that goes off while BB10 writes ([docs/update-from-android.md](docs/update-from-android.md)) |
 | Growing the user data | working | fork | `install --storage emmc --userdata-gib N` with a larger N: from 6 to 8 GiB on the phone on 2026-12-11, files kept. BB10 did not answer for about 3.5 minutes while it made the file bigger and the installer's connection ended; the next run, with `--break-lock`, did the rest. Android grew its file system at the next start, after the `resize2fs -f` fix of that day |
 | `standard` flavour (the release, signed with the AOSP test keys) | working | upstream, fork | Installed on the phone on 2026-12-11 over a `dev` installation, keeping the user data, and started by the boot chooser: the launcher, the GPU driver brought by the installer, the markers, and the screen time-out left as set. The tester found nothing that did not work, the speaker and the torch among what was asked. Not tried: a first installation with an empty user data (the setup wizard), and the software rendering of an installation without the GPU driver |
 | Display, backlight | working | upstream, fork | Upstream's display driver. The screen must be on at the handoff ([#7](https://github.com/meowingwhitey/bb2droid/issues/7)); the boot chooser lights it itself. Density 280 since 2026-12-09 (240 was too small) |
@@ -300,7 +301,7 @@ Read this before you do anything to a phone.
   charging unattended while it runs Android.
 - **Security is weak, on both sides.** A phone rooted with AutoRoot lets any BB10 app become
   root, and it stays that way. The Android image is a `userdebug` build, SELinux is permissive,
-  and user data is not encrypted. `dev` images are signed with the public AOSP test keys, and so are the releases so far, `0.1.0-testkeys`, `0.2.0-testkeys`, `0.2.1-testkeys`, `0.2.2-testkeys`, `0.3.0-testkeys`, `0.3.1-testkeys`, `0.3.2-testkeys`, `0.3.3-testkeys`, `0.3.4-testkeys` `0.3.5-testkeys` and `0.3.6-testkeys`: anyone can sign an app or an update that it takes as its own. The
+  and user data is not encrypted. `dev` images are signed with the public AOSP test keys, and so are the releases so far, `0.1.0-testkeys`, `0.2.0-testkeys`, `0.2.1-testkeys`, `0.2.2-testkeys`, `0.3.0-testkeys`, `0.3.1-testkeys`, `0.3.2-testkeys`, `0.3.3-testkeys`, `0.3.4-testkeys`, `0.3.5-testkeys`, `0.3.6-testkeys` and `0.3.7-testkeys`: anyone can sign an app or an update that it takes as its own. The
   development boot configuration opens a root shell on the USB port without authentication. See
   [docs/security.md](docs/security.md).
 - **Not reversible by this project:** rooting. Returning to an unrooted phone means reflashing
@@ -318,17 +319,22 @@ Read this before you do anything to a phone.
   `tools/release/package.py`): `installer/bb2droid install --release <zip>` takes it as it takes
   a folder. [docs/install.md, "From a release zip"](docs/install.md#from-a-release-zip-macos)
   describes it and its macOS launcher, which guides an installation on a microSD card. In this
-  fork the zip and the launcher have run against the fake phone only.
+  fork an unpacked zip and its `installer/bb2droid go --storage emmc` ran on the phone on 2026-12-24;
+  the launcher has run against the fake phone only.
 - Building Android 11 from source: [android/lineage-18.1/README.md](android/lineage-18.1/README.md);
   the kernel: [kernel/msm8960/README.md](kernel/msm8960/README.md).
 
 ## Project state
 
-Latest release: `0.3.6-testkeys` (2026-12-24), the `standard` flavour for the internal storage, signed with the public AOSP
-test keys, as one zip with the installer inside ([releases](https://github.com/giannoccarol/bb2droid/releases)). It brings
-the Wi-Fi of every Classic model and the smaller of the two eMMC chips, videos that are no longer black, BB10's clock, a
-processor that slows down with the screen off, a lock screen whose clock no longer lies on the lock icon, and Mora 10
-Launcher 0.7.14; much of it comes from the forks of vietsman and lvdanseni. It ran on one phone on 2026-12-24, installed
+Latest release: `0.3.7-testkeys` (2026-12-24), the `standard` flavour for the internal storage, signed with the public
+AOSP test keys, as one zip with the installer inside ([releases](https://github.com/giannoccarol/bb2droid/releases)).
+With it Android updates itself from the releases that follow, without a computer
+([docs/update-from-android.md](docs/update-from-android.md)), and "Power off" in Android turns the phone off. It ran on
+one phone on 2026-12-24, installed from Android over its candidate and from a computer over 0.3.6, with the user data
+kept. `0.3.6-testkeys`, the same day, brought the Wi-Fi of every Classic model and the smaller of the two eMMC chips,
+videos that are no longer black, BB10's clock, a processor that slows down with the screen off, a lock screen whose
+clock no longer lies on the lock icon, and Mora 10 Launcher 0.7.14; much of it comes from the forks of vietsman and
+lvdanseni. It ran on one phone on 2026-12-24, installed
 over 0.3.4 with the user data kept. `0.3.5-testkeys` (2026-12-20) brought Mora 10 Launcher 0.7.12 and was published without
 being started on this phone. `0.3.4-testkeys`, the same day as 0.3.5, brought upstream's work of 18-20 December: the trackpad as arrow keys (or a pointer, in
 Q20 keys), the rear camera's colours, the notification LED's bank on the 32 kHz clock, a launch that backed out with

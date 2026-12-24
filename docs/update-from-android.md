@@ -30,8 +30,7 @@ What it needs: a release from 0.3.7 on installed once **with the computer** (it 
 - so are a release of the other flavour, one with system images of another size (the installer refuses that too, until the
   installation is removed), and one from before 0.3.7. To go back that far, run the installer of the newer release on the
   computer, with the older zip: `installer/bb2droid go --release <older zip> --storage emmc`. Apps and files stay. The older
-  release's own installer refuses the phone, because it does not know every file it finds there (host test, not tried on a
-  phone);
+  release's own installer refuses the phone, because it does not know every file it finds there;
 - Android on the microSD card cannot be updated this way.
 
 BB10 can ask for its password before it starts Android again, as at every start
@@ -165,9 +164,9 @@ and nothing has been changed.
 
 ## On a phone
 
-Tried on one Classic (SQC100-1) on 2026-12-24, with candidates of 0.3.7 made for it. The phone lay on a desk with a
-USB cable, BB10 has a password and `locked_ok=1`, and nobody unlocked it. The times count from the restart request to
-Android on USB.
+Tried on one Classic (SQC100-1) on 2026-12-24, with candidates of 0.3.7 made for it and with 0.3.7. The phone lay on a
+desk with a USB cable, BB10 has a password and `locked_ok=1`, and nobody unlocked it. The times count from the restart
+request to Android on USB.
 
 | Tried | Seen |
 |---|---|
@@ -180,6 +179,9 @@ Android on USB.
 | A release that does not start (Android restarted from the computer about 20 s after its start, twice) | BB10 started it a second time by itself. After that it waited 15 minutes for somebody to unlock the phone, asked for 60 s, and put the old release back in less than 2 minutes; 39 min 51 s in all. Both images had the SHA-256 of the old release again |
 | A release with the same images, only a file of BB10 was new, stopped twice in the same way | nothing was written into the images, on the way there and back; BB10 started it a second time and put the old release back, both by itself; 24 min 11 s in all, with the wait for the unlock set to 60 s |
 | An older release in the app | it asks before it takes it; "Discard" and "Go on" do what they say |
+| 0.3.7 itself, over its last candidate, which has the same images | prepared in 2 min 8 s; 9 min 28 s in all |
+| Back to 0.3.6 from the computer: `go --release <0.3.6 zip> --storage emmc` with the installer of 0.3.7 | 15 min from the command to Android; both images were those of the 0.3.6 zip. The first run had ended before it wrote an image: BB10 stopped answering ([docs/install.md](install.md#options-and-special-cases), "BB10 stops answering") |
+| 0.3.7 over 0.3.6 from the computer: `go --storage emmc` | 14 min 38 s from the command to Android |
 
 After each of them the user's files had the same SHA-256 and the same apps were installed (LineageOS' own updater
 went with the first one: 0.3.7 leaves it out).

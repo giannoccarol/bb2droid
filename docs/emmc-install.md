@@ -184,7 +184,7 @@ first": BB10 starts, the chooser counts down and hands over. Two things make tha
 - **Restart to BB10.** The power menu's restart submenu has "Restart to BB10": it leaves a marker
   that keeps the next start of BB10 on BB10, then restarts. A plain restart leaves none, so with
   `auto=1` Android comes back.
-- **Power off** (after 0.3.6). The kernel's power off is a reset into BB10. When Android shuts down it
+- **Power off** (from 0.3.7 on). The kernel's power off is a reset into BB10. When Android shuts down it
   leaves a power-off request in the sector of that marker, and at the start that follows BB10 turns
   the phone off, after a dialog with a countdown; with a cable plugged in, when the cable is
   unplugged (on a phone on 2026-12-24;

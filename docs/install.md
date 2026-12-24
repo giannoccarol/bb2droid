@@ -26,9 +26,12 @@
 > system confirmation dialog (`go_confirm=system`). Twice, with the earlier loader (2026-12-19
 > and 2026-12-20), a start backed out before it switched anything and BB10 went on
 > ([When something fails](#when-something-fails)).
+> On this fork's phone, with `--storage emmc`: the `standard` flavour since 2026-12-11, and on
+> 2026-12-24 `go` as corrected after the run of 2026-12-19, as an update and back to an older
+> release.
 > **Not yet run on a device:** `--with-autostart` on a
-> phone without a hook, `--wipe-android-data`, `--wipe-data`, the `standard` flavour, stopping
-> before the app on a locked phone, the window and `go` as corrected after that run, and the
+> phone without a hook, `--wipe-android-data`, `--wipe-data`, stopping
+> before the app on a locked phone, the window as corrected after that run, and the
 > path on which the installer starts BB10's installer daemon itself.
 > Each step below says which of the two it is. The output blocks come from the fake phone.
 > There is also no published release yet: the files the installer takes have to come from your
@@ -197,7 +200,9 @@ the tool's own help and add them here once checked.
 ## Quick start: one command
 
 *Run on a device once, started from the [window](#from-a-window), as a first installation
-(2026-12-19); `go` as corrected after that run has run against the fake phone only. Each thing it
+(2026-12-19). As corrected after that run it ran on this fork's phone on 2026-12-24, with
+`--storage emmc`, as an update. That phone was locked and has `locked_ok=1`, so the wait for an
+unlocked phone was left out there. On the card it has run against the fake phone only. Each thing it
 does is one of the [steps](#steps) below, and those say for themselves whether they have run on
 a device. Fork: `go` is upstream's (meowingwhitey, upstream commits 18bbe14, d79a666, b0094bb,
 880664d and da87feb); here it also takes the fork's options, `--storage emmc` among them.*
@@ -709,6 +714,13 @@ hang.
   the same command with `--break-lock` went on.* If the
   installer says its lock is still held and no other run is active, add `--break-lock`. To give
   up instead, `installer/bb2droid uninstall` removes what was placed.
+- **BB10 stops answering.** *Seen once, on 2026-12-24, at "Reading the system image ...", before any
+  part of an image was written; the cause is not known.* The installer then waits without a word. That line
+  normally stays for about a minute: after five, end the installer with Ctrl+C and hold the phone's
+  power key for about 15 seconds, until it restarts. Switch Development Mode on by hand (the
+  installer suspends the boot chooser while it works, so `devmode_on=1` does not do it this time),
+  unlock the phone, and run the same command with `--break-lock`. *On that phone the same step then
+  took 46 seconds and the run went through.*
 - **Battery or free space cannot be read.** `--skip-check battery` or `--skip-check space`
   continues without that check.
 - **A locked phone.** *Not yet run on a device; what it guards against was seen on one:* the
@@ -881,7 +893,7 @@ the installer:
 Restart Android from its power menu. The phone resets and boots BB10.
 
 Powering off from Android also ends in BB10: the kernel can only reset the phone. Installed on the
-internal storage, releases after 0.3.6 have BB10 turn the phone off then, about four minutes later;
+internal storage, releases from 0.3.7 on have BB10 turn the phone off then, about four minutes later;
 with a cable plugged in, when the cable is unplugged. On the microSD card the phone stays on.
 
 If Android hangs: hold the power key for about 15 seconds. The phone resets and boots BB10.

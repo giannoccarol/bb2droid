@@ -11,6 +11,13 @@ are in UTC.
 
 ## [Unreleased]
 
+## [0.3.7-testkeys] - 2026-12-24
+
+Android installs the releases after this one by itself, and "Power off" turns the phone off. This release still has to be
+installed from a computer. It ran on one phone (SQC100-1) on 2026-12-24, installed from Android over its candidate and from
+a computer over 0.3.6, with the user data kept. Not tried: an update without a cable, with a full storage, or on a phone
+that goes off while BB10 writes.
+
 ### Added
 
 - Fork: "Power off" in Android turns the phone off (internal storage). The kernel can only reset the phone into BB10, so
@@ -27,6 +34,10 @@ are in UTC.
 - Fork: `tools/release/blockmap.py` and the build switch `Q20_KEEP_LAYOUT` give the files of a new Android 11 image the
   places they had in the release before, so that an update brings what changed and not what only moved
   ([docs/building.md](docs/building.md#keep-the-files-where-they-are)).
+
+### Removed
+
+- Fork, Android 11: LineageOS' own Updater. It looked for builds that do not exist for this phone.
 
 ## [0.3.6-testkeys] - 2026-12-24
 
@@ -967,7 +978,8 @@ included. It ran on one phone ([README.md](README.md), Status).
   configuration fragment recorded a wrong tree state.
 - `bb10/loader/make-boot-bundle.sh` printed the command line cut short.
 
-[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.3.6-testkeys...main
+[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.3.7-testkeys...main
+[0.3.7-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.7-testkeys
 [0.3.6-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.6-testkeys
 [0.3.5-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.5-testkeys
 [0.3.4-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.4-testkeys

@@ -15,13 +15,15 @@ release zip and removes it again. How to use it: [docs/install.md](../docs/insta
 > `wifi-bt` step), the Boot Chooser app installed and Android started; then, twice, `install`
 > with a newer release over that installation, which wrote only the 61 MiB that had changed
 > and kept the Android user data. While the card was written the USB link dropped when BB10's
-> screen locked, and the same command with `--break-lock` went on. Not run on a device:
-> `uninstall`, `--with-autostart` on a phone without a
-> hook, `--wipe-android-data`, `--wipe-data`, the `standard`
-> flavour, the stop before the app on a locked phone, the window and `go` as corrected after
+> screen locked, and the same command with `--break-lock` went on. On this fork's phone, with
+> `--storage emmc`: the `standard` flavour since 2026-12-11, and on 2026-12-24 `go` as corrected
+> after that run, from a release zip, as an update and back to an older release. Not run on a
+> device: `uninstall`, `--with-autostart` on a phone without a
+> hook, `--wipe-android-data`, `--wipe-data`, the stop before the app on a locked phone, the
+> window as corrected after
 > that run, and the path on which the installer starts BB10's installer daemon itself. Those
 > have been exercised only against a
-> fake phone on a computer (`hosttest/`). Also only against the fake phone: a release zip,
+> fake phone on a computer (`hosttest/`). Also only against the fake phone:
 > `guided` and the macOS launcher (`tools/release/hosttest/package-test.sh`).
 
 ```sh
