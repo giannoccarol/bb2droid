@@ -221,7 +221,8 @@ build it.
   the installer on a computer. In this fork an app in the image, System update, finds a newer release or takes a zip, a
   root program compares it with the running system and keeps only what differs, and at the restart BB10 writes that into
   Android's images and starts Android again. An update that was cut short goes on at the next start, and one that does
-  not start is taken back. Only on the
+  not start is taken back. A release is built with its files in the places they had in the one before
+  (`tools/release/blockmap.py`), so that little differs: 8 of 1328 MiB for a change that was 900 without it. Only on the
   internal storage.
 - **Power off that turns the phone off.** The kernel can only reset the phone into BB10, so Android leaves a request and
   BB10 does it ([bb10/boot-chooser/README.md](bb10/boot-chooser/README.md), "Power off in Android"). Only on the

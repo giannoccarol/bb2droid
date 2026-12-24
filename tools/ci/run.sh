@@ -145,6 +145,7 @@ host-tests)
     step "desktop installer host test" installer/gui/hosttest/run.sh
     step "installer window host test" installer/hosttest/run-gui.sh
     step "release zip and launcher host test" tools/release/hosttest/package-test.sh
+    step "image layout lists host test" python3 -I tools/release/hosttest/test_blockmap.py
     ;;
 bb10-host)
     step "fetch NDK r23c and the fonts" $ci/fetch-inputs.sh ndk fonts

@@ -75,7 +75,8 @@ two images, the small files BB10 needs, their SHA-256 and the platform certifica
 1. refuses a zip whose list, device, flavour or certificate is not right, before it writes anything;
 2. unpacks `system.img` and `vendor-emmc.img` from the zip as a stream and compares them with the devices Android
    runs from, page by page. Every page that differs goes into the stage, and so does the **old** page, for the way
-   back;
+   back. How much that is depends on how the release was built: see
+   [Files that stay where they are](#files-that-stay-where-they-are);
 3. checks the SHA-256 of both images and of every small file against the list;
 4. asks where the stage lies, and writes the plan, and the plan of the way back into the stage;
 5. drops the page cache, reads the whole stage back from the device at the places the plan names, and compares
@@ -121,6 +122,17 @@ change. No boot area and no device node is ever opened.
 
 With less than 20 % battery and no charger the chooser waits before it begins.
 
+## Files that stay where they are
+
+The comparison knows no files, only what lies at the same place of an image. And the Android build puts the files of
+an image one after the other. So one app of 4 MB less in `/system` moved 2,356 of 3,532 files by a few blocks each, and
+866 of 1,200 MiB were different. Such an update works, but it needs more room and more time.
+
+`tools/release/blockmap.py` reads from a release where every file lies, and the next build gives the files the same
+places again (`Q20_KEEP_LAYOUT`, [building.md](building.md#keep-the-files-where-they-are)). The same change is then
+8 MiB, both images together. Every release that people install from Android should be built with the lists of the one
+before it.
+
 ## What the checks are for
 
 - **Damage**: every part has a SHA-256 in the plan, checked in memory before it is written, and the images are
@@ -144,8 +156,10 @@ Changed parts between two releases of this fork (4 KiB pages, neighbours joined)
 | 0.3.4 | 0.3.6 | 186 runs, 177 MiB | |
 | 0.3.5 | 0.3.6 | 186 runs, 177.4 MiB | 5 runs |
 | 0.3.6 | a candidate of 0.3.7 | 883 runs, 865.8 MiB | 36 runs, 34.4 MiB |
+| 0.3.6 | the same, built with the lists of 0.3.6 | 170 runs, 7.4 MiB | 19 runs, 0.6 MiB |
+| that candidate | the next one, with a few lines of the updater changed | 7 runs, 0.9 MiB | 13 runs, 0.3 MiB |
 
-The stage holds each part twice, the new and the old: 1,806 MiB for the last one. The app wants 1.2 GB free
+The stage holds each part twice, the new and the old: 1,806, 21 and 9 MiB for the last three. The app wants 1.2 GB free
 before it begins: the zip, 480 MB for the parts and a margin. When the parts need more, it says how much is missing,
 and nothing has been changed.
 
@@ -160,7 +174,7 @@ Android on USB.
 | Finding a release on GitHub and downloading it | the app found the published one; a download that was interrupted went on from where it was |
 | An update with 222 changed parts, 211 MiB | 10 min 12 s; the parts are in the table below |
 | A small one, 20 changed parts, 1.2 MiB, with a new boot chooser | prepared in 53 s, put in place in 2 min 30 s; 9 min 28 s in all |
-| A large one, 918 changed parts, 900 MiB | prepared in 4 min 18 s, written in 3 min 36 s; 11 min 15 s in all |
+| A large one, 918 changed parts, 900 MiB: a release built without the lists of the one before | prepared in 4 min 18 s, written in 3 min 36 s; 11 min 15 s in all |
 | The whole way in the app, another 900 MiB: "Choose a file", the home screen meanwhile, the notification, "Restart and install" | as from the computer |
 | BB10 restarted in the middle of that, with 434 of 901 MiB written | the next start of BB10 went on by itself and wrote the 277 MiB that were still missing; both images were right |
 | A release that does not start (Android restarted from the computer about 20 s after its start, twice) | BB10 started it a second time by itself. After that it waited 15 minutes for somebody to unlock the phone, asked for 60 s, and put the old release back in less than 2 minutes; 39 min 51 s in all. Both images had the SHA-256 of the old release again |

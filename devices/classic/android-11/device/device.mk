@@ -174,6 +174,19 @@ PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/rootdir/etc/init.classic.usb.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/hw/init.classic.usb.rc \
     $(LOCAL_PATH)/rootdir/etc/ueventd.classic.rc:$(TARGET_COPY_OUT_VENDOR)/ueventd.rc
 
+# Fork: Q20_KEEP_LAYOUT names a folder, relative to the root of the source tree, with system.base_fs and vendor.base_fs:
+# where the files lay in the images of the release before. tools/release/blockmap.py makes both from that release. A file
+# that is in the lists gets the blocks it had, so that the update from within Android brings what changed and not what
+# only moved (docs/update-from-android.md, "Files that stay where they are"). The files in the images are the same with
+# and without it. The build does not notice when the content of the lists changes: run "m installclean" before.
+ifneq ($(Q20_KEEP_LAYOUT),)
+ifneq ($(words $(wildcard $(Q20_KEEP_LAYOUT)/system.base_fs $(Q20_KEEP_LAYOUT)/vendor.base_fs)),2)
+$(error Q20: Q20_KEEP_LAYOUT=$(Q20_KEEP_LAYOUT) must be a folder with system.base_fs and vendor.base_fs (tools/release/blockmap.py makes them))
+endif
+PRODUCT_SYSTEM_BASE_FS_PATH := $(Q20_KEEP_LAYOUT)/system.base_fs
+PRODUCT_VENDOR_BASE_FS_PATH := $(Q20_KEEP_LAYOUT)/vendor.base_fs
+endif
+
 # The dev flavour's root helpers: every service of the device tree that only the dev flavour starts
 # is defined in this file, and only a dev image gets it. init.classic.rc imports it by name; in a
 # standard image the import finds no file, so init knows no such service there and nothing can

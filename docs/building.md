@@ -343,6 +343,36 @@ BB2DROID_ANDROID_DETACH=1 android/build/run.sh \
 | `Q20_FIRMWARE_IN_IMAGE=true` | off | Puts the staged Wi-Fi and Bluetooth files into the vendor image (bring-up without the installer). `install-device-tree.sh` removes a staged copy from the source tree unless it is run with the same switch. `dev` only: the `standard` flavour fixes it to `false`, the build stops on it and `tools/release/assemble.py` refuses a record that has it or lists one of the four files |
 | `Q20_WITH_TELEPHONY=true` | off | Makes a telephony product: TeleService, the Dialer, `rild` with the vendor RIL `libril-q20`, the QMUX device nodes for the radio user (with `androidboot.q20.modem=on` on the command line), the radio HAL in the VINTF manifest, mobile data and roaming off by default. Prepared for the port of upstream's RIL ([docs/hardware/telephony.md](hardware/telephony.md), step T4): the RIL is not in the tree yet and the build stops on the switch until it is |
 | `Q20_WITH_GMS=true` | off | Adds Google apps, if you staged a package ([`android/gapps/README.md`](../android/gapps/README.md)) |
+| `Q20_KEEP_LAYOUT=<folder>` (Android 11, fork) | off | The files of `system.img` and `vendor.img` lie where they lay in the release before. For every release after the first one: see below |
+
+### Keep the files where they are
+
+Fork, Android 11. The build puts the files of an image one after the other, so one file more or less moves thousands
+of others. The installer on the computer does not mind; an update from within Android does, because it brings every
+part of the images that is different ([update-from-android.md](update-from-android.md)). So a release is built with
+the places the files had in the release before it:
+
+```sh
+python3 -I tools/release/blockmap.py bb2droid-classic-<version before>-standard-test-keys.zip \
+    <LineageOS tree>/vendor/bb2droid-layout
+```
+
+and then `m installclean` (the build does not notice that the content of the lists changed) and `build.sh` with
+`Q20_KEEP_LAYOUT=vendor/bb2droid-layout` inside the quoted command, for the pass of the microSD card and for the one
+with `Q20_STORAGE=emmc`. The folder is relative to the root of the source tree. The build record names the switch and
+the SHA-256 of both lists, because the images depend on them as well.
+
+Two builds of the same sources against 0.3.6, with one app less in `/system` and three files more in `/vendor`
+(2026-12-24). What an update brings are the pages of 4 KiB that differ, with the gaps of up to 8 pages between them:
+
+| | system.img, 1200 MiB | vendor-emmc.img, 128 MiB |
+|---|---|---|
+| laid out anew | 865.8 MiB in 883 parts | 34.4 MiB in 36 parts |
+| with the lists of 0.3.6 | 7.4 MiB in 170 parts | 0.6 MiB in 19 parts |
+
+Both ways the images hold the same files with the same contents, owners, rights and labels (compared inode by inode).
+The lists are what the Android build calls `PRODUCT_SYSTEM_BASE_FS_PATH`; `e2fsdroid` gives a file that is in them the
+blocks it had, and puts what is new into the gaps.
 
 ### Ramdisk
 
@@ -440,6 +470,7 @@ devices/classic/android/device/sensors/hosttest/run.sh  # Linux and a C compiler
 python3 bb10/loader/pack-bundle.py selftest
 bb10/loader/hosttest/bundle-test.sh                     # needs the payload build
 tools/release/hosttest/run.sh                           # needs the payload build
+python3 -I tools/release/hosttest/test_blockmap.py      # needs mke2fs and debugfs (e2fsprogs)
 installer/hosttest/run.sh                               # needs ksh, a C++ compiler and zlib; takes minutes
 python3 -I installer/sdcard/sdcard.py selftest
 bash tools/register-dump/host-test.sh

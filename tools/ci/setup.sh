@@ -5,7 +5,7 @@
 # Prepares a machine for tools/ci/run.sh: the Python packages of requirements.txt in a
 # virtual environment, and on a Debian or Ubuntu system the distribution packages the jobs
 # need and that are missing (ksh, shellcheck, patch, curl, unzip, bzip2, a C and a C++
-# compiler, zlib's header).
+# compiler, zlib's header, e2fsprogs).
 #
 #   tools/ci/setup.sh
 #
@@ -24,6 +24,8 @@ for tool in python3 git cc g++ ksh shellcheck patch curl unzip bzip2 shasum; do
     command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
 done
 [ -e /usr/include/zlib.h ] || missing="$missing zlib.h"
+# not in everybody's PATH
+PATH=$PATH:/usr/sbin:/sbin command -v mke2fs >/dev/null 2>&1 || missing="$missing e2fsprogs"
 if [ -n "$missing" ] && command -v apt-get >/dev/null 2>&1; then
     packages=""
     for tool in $missing; do

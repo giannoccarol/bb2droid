@@ -464,6 +464,21 @@ class Record(unittest.TestCase):
         data = flavour.record(flavour.load(), 'dev', root, out, 'keys', 'l', ['droid'], {})
         self.assertEqual(sorted(data['images']), ['ramdisk.img', 'system.img', 'vendor.img'])
 
+    def test_record_names_the_layout_it_was_built_with(self):
+        """Fork: with Q20_KEEP_LAYOUT the images depend on two files that are not in the repository."""
+        root = scratch('record-layout')
+        out = self.product(root)
+        key_folder(os.path.join(root, 'keys'), flavour.load()['signing']['key_names'])
+        hashes = {}
+        for name in ('system.base_fs', 'vendor.base_fs'):
+            write(os.path.join(root, 'vendor', 'layout', name), 'Base EXT4 version 1.0\n/%s 7-9\n' % name)
+            hashes[name] = hashlib.sha256(('Base EXT4 version 1.0\n/%s 7-9\n' % name).encode()).hexdigest()
+        made = flavour.record(flavour.load(), 'dev', root, out, 'keys', 'l', ['droid'], {'Q20_KEEP_LAYOUT': 'vendor/layout'})
+        self.assertEqual((made['switches'], made['layout_sha256']), ({'Q20_KEEP_LAYOUT': 'vendor/layout'}, hashes))
+        for environ in ({}, {'Q20_KEEP_LAYOUT': ''}):
+            made = flavour.record(flavour.load(), 'dev', root, out, 'keys', 'l', ['droid'], environ)
+            self.assertIsNone(made['layout_sha256'])
+
     def test_record_refuses_test_keys_for_standard(self):
         root = scratch('record-test-keys')
         out = self.product(root)
@@ -5000,6 +5015,27 @@ class FillRate11(unittest.TestCase):
         self.assertIn('+        if (ScrimController.OPAQUE_SHADE_SCRIM) {\n'
                       '+            blurUtils.applyOpaque(blurRoot?.viewRootImpl ?: root.viewRootImpl, scrimsVisible)\n', patch)
         self.assertIn('OPAQUE_SHADE_SCRIM && mState == ScrimState.UNLOCKED && behindFraction > 0f', patch)
+
+
+class KeepLayout11(unittest.TestCase):
+    """Fork: Q20_KEEP_LAYOUT gives both images the block lists of the release before (tools/release/blockmap.py)."""
+
+    def test_switch(self):
+        with open(os.path.join(DEVICE_11, 'device.mk'), encoding='utf-8') as source:
+            rules = source.read()
+        start = rules.index('ifneq ($(Q20_KEEP_LAYOUT),)\n')
+        block = rules[start:rules.index('endif\n\n', start)]
+        # both lists or a build that stops: with one of them missing the other image would be laid out anew unnoticed
+        self.assertRegex(block, r'ifneq \(\$\(words \$\(wildcard \$\(Q20_KEEP_LAYOUT\)/system\.base_fs '
+                                r'\$\(Q20_KEEP_LAYOUT\)/vendor\.base_fs\)\),2\)\n\$\(error [^\n]*\)\nendif\n')
+        self.assertIn('\nPRODUCT_SYSTEM_BASE_FS_PATH := $(Q20_KEEP_LAYOUT)/system.base_fs\n', block)
+        self.assertIn('\nPRODUCT_VENDOR_BASE_FS_PATH := $(Q20_KEEP_LAYOUT)/vendor.base_fs\n', block)
+        # nothing without the switch, and the names are those the tool writes and the build record reads
+        self.assertEqual(len(re.findall(r'^[^#\n]*_BASE_FS_PATH', rules, re.M)), 2)
+        self.assertEqual(flavour.LAYOUT_FILES, ('system.base_fs', 'vendor.base_fs'))
+        with open(os.path.join(ROOT, 'tools', 'release', 'blockmap.py'), encoding='utf-8') as source:
+            listed = re.findall(r"\('(\w+\.base_fs)', ", source.read())
+        self.assertEqual(tuple(listed), flavour.LAYOUT_FILES)
 
 
 class DevHelpers11(unittest.TestCase):

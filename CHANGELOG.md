@@ -24,6 +24,9 @@ are in UTC.
   Android again. A release that does not start is tried once more and then taken back. New: `bb10/emmc-update`, the worker
   `installer/phone/update.sh`, `android-update.txt` in the release zip. The first installation of a release that can do
   this still needs the computer. On a phone on 2026-12-24.
+- Fork: `tools/release/blockmap.py` and the build switch `Q20_KEEP_LAYOUT` give the files of a new Android 11 image the
+  places they had in the release before, so that an update brings what changed and not what only moved
+  ([docs/building.md](docs/building.md#keep-the-files-where-they-are)).
 
 ## [0.3.6-testkeys] - 2026-12-24
 

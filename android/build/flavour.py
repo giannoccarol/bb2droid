@@ -77,6 +77,8 @@ FILE_LISTS = {'system.img': 'installed-files.txt', 'vendor.img': 'installed-file
 # assemble.py looks there for the files of the Adreno user-space driver, which a standard image must not carry
 # (the paths alone do not tell: such an image has links at them).
 FILE_HASHES = {'vendor.img': 'installed-files-vendor.json'}
+# Fork: with Q20_KEEP_LAYOUT the images also depend on these two lists (devices/classic/android-11/device/device.mk).
+LAYOUT_FILES = ('system.base_fs', 'vendor.base_fs')
 SHA256 = re.compile(r'[0-9a-f]{64}\Z')
 NAME = re.compile(r'[a-z][a-z0-9_]{0,31}\Z')
 COMMAND_LINE_WORD = re.compile(r'[A-Za-z0-9_.]+=[!-~]+\Z')
@@ -364,6 +366,10 @@ def file_hash(path):
             size += len(block)
 
 
+def layout_state(folder):
+    return dict((name, file_hash(os.path.join(folder, name))[0]) for name in LAYOUT_FILES)
+
+
 def file_list(path):
     """Paths of an installed-files*.txt ("<size>  <path>" per line), sorted."""
     paths = []
@@ -437,12 +443,14 @@ def record(definition, name, root, product_out, keys, lunch, targets, environ):
                          if key.startswith('Q20_')
                          or key in ('BB2DROID_FLAVOUR', 'BB2DROID_SIGNING_KEYS', 'BB2DROID_TEST_KEYS'))
     tree = os.path.join(root, 'device', 'blackberry', 'classic')
+    layout = environ.get('Q20_KEEP_LAYOUT')
     return {
         'schema': 1,
         'flavour': name,
         'lunch': lunch,
         'targets': list(targets),
         'switches': dict(sorted(switches_used.items())),
+        'layout_sha256': layout_state(os.path.join(root, layout)) if layout else None,
         'signing': signing,
         'properties': properties,
         'device_tree_sha256': tree_state(installed_tree_entries(tree)) if os.path.isdir(tree) else None,

@@ -205,11 +205,19 @@ then the release has to be assembled with `--xz`.
 checks before it unpacks anything and before it contacts the phone, and where it unpacks the release folder, is
 described at the top of `installer/lib/package.py`.
 
+## Where the files lie (fork)
+
+`blockmap.py RELEASE FOLDER` reads the two images of a finished release (its zip, or the release folder) and writes
+`system.base_fs` and `vendor.base_fs`: which blocks each file has. The next Android build takes them with
+`Q20_KEEP_LAYOUT`, so that an update from within Android brings what changed and not what only moved
+([docs/building.md](../../docs/building.md#keep-the-files-where-they-are)).
+
 ## Test
 
 ```sh
 tools/release/hosttest/run.sh
 tools/release/hosttest/package-test.sh
+python3 -I tools/release/hosttest/test_blockmap.py
 ```
 
 Tiny made-up inputs, no phone, no container, no network. `run.sh` tests `assemble.py`. It runs the real
