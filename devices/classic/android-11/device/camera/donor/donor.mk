@@ -28,9 +28,9 @@
 # (run from the source root, or with the absolute path of that folder; the repository copy of the script works the
 # same). install-device-tree.sh leaves that folder alone: it lives beside vendor/blackberry/q20/proprietary (the
 # GPU driver), not inside the device tree, which the script deletes and copies again on every run. A copy left there
-# from an earlier donor build cannot reach a torch or none image: only this file names it.
+# from an earlier donor build cannot reach an image without this stack: only this file names it.
 
-# The standard flavour carries no file it may not pass on (flavours.json fixes Q20_CAMERA_HAL=torch for it and lists
+# The standard flavour carries no file it may not pass on (flavours.json fixes Q20_CAMERA_HAL=camera for it and lists
 # the donor files as forbidden; this is the same refusal inside the build, as for Q20_FIRMWARE_IN_IMAGE).
 ifeq ($(BB2DROID_FLAVOUR),standard)
 $(error Q20: the standard flavour carries no donor camera files (Q20_CAMERA_HAL=donor))

@@ -9,9 +9,9 @@
     android.hardware.camera.flash              its flash unit, the torch LED; also what the flashlight tile of
                                                Quick Settings needs (SystemUI FlashlightControllerImpl)
     android.hardware.camera.front              the front camera (2 MP, fixed focus)
-  The kernel decides at boot whether the cameras exist (q20_cam=v4l2 on a test kernel). A boot
-  without them keeps the features: apps then find fewer cameras than declared (CameraX waits a few seconds at
-  start, the AOSP Camera2 app cannot open one); the torch still works.
+  The kernel decides at boot whether the cameras exist (q20_cam=v4l2, in the boot configurations of
+  devices/classic/boot). A boot without them keeps the features: apps then find fewer cameras than declared (CameraX
+  waits a few seconds at start, the camera app cannot open one); the torch still works.
   Not declared: camera.level.full, camera.capability.* (the cameras are LEGACY level), camera.external.
 -->
 <permissions>

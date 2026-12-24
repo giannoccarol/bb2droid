@@ -42,7 +42,7 @@ and every other key of the file, is the same, so the hardware a `dev` image driv
 | `ignore_loglevel` | removed | The kernel's console level decides which kernel messages reach the consoles, the RAM console among them: fewer lines for a failed boot |
 | `q20init.usb=off` | added | Read only by the `/init` built into a test-configuration kernel, which runs when no Android ramdisk came with the kernel or the ramdisk could not be unpacked: it then opens no shell on the USB port. A kernel built with `hardened.config` has no such `/init` and ignores the word; it stays for a test kernel built without the fragment |
 | `q20_modem_allow=wms,voice` | added | Text messages and calls reach the modem (`kernel/msm8960/README.md`) |
-| `q20_led=on` | added | The notification LED driver writes to the PMIC (`kernel/msm8960/README.md`, "Notification LED"). `default.json` has it too; `development.json` has no room for it under the 1024-byte limit of the command line |
+| `q20_led=on` | added | The notification LED driver writes to the PMIC (`kernel/msm8960/README.md`, "Notification LED"). All four files have it |
 
 `q20_wdt_max=0` is unchanged: a hung Android whose kernel still runs is not reset, as with the
 other two files.
@@ -242,7 +242,7 @@ the HAL in the build record) while the last `q20_bt=` word of the command line i
 | `q20_bl=on` | Display backlight control |
 | `androidboot.q20.gfx=adreno` | Renderer: `sw` (software, the default), `sw-ion`, or `adreno` (GPU; needs the driver described in `devices/classic/android/graphics`). Fork, Android 11 images: when the phone has no complete driver (an image without it, and none put into the firmware area by the installer), `adreno` falls back to `sw` at boot and the kernel log says so. With a 12L image built without the driver, use `sw` |
 | `androidboot.q20.fps=60` | Refresh rate the graphics HAL reports (10 to 60) |
-| `androidboot.q20.headless=0` | `1` would boot without the display services |
+| `androidboot.q20.headless=1` (not in these files) | Boots without the display services. Without the word they start; the four files carried `=0`, which says the same, until 2026-12-24, when the room was needed for the camera's words |
 | `androidboot.q20.bootanim=1` | Shows the boot animation |
 
 ### Audio (test kernel only)
@@ -267,16 +267,19 @@ without a pop (44.1 kHz still underruns); Android has no audio HAL for the card 
 [`kernel/msm8960/README.md`](../../../kernel/msm8960/README.md),
 "Finding the audio codec", says what the kernel reads and writes.
 
-### Camera (test kernel only, not run on a phone yet)
+### Camera
 
 | Switch | What it does |
 |---|---|
-| `q20_camera=state` | Logs what BB10 left of the cameras and the flash: their pins, the GSBI4 and GSBI8 clocks, the camera, CSI and VFE clocks, the RPM words and PMIC control bytes of L11, L12, L16, LVS4 and LVS5, and the PMIC flash sinks; `/proc/q20_camera` (root) reads them again. Reads only. Needs `CONFIG_Q20_CAMERA_PROBE` (test configuration); not in `default.json` or `development.json` |
-| `q20_cam=on` (not in these files) | The camera power and sensor ID probe (`/proc/q20_cam`). Needs `CONFIG_Q20_CAMERA_POWER` (test configuration) |
-| `q20_cam=v4l2` or `v4l2,pll2` (not in these files) | The probe, and upstream's capture driver: two V4L2 capture nodes (`q20-rear`, `q20-front`) for the camera HAL of `dev` images, and `/proc/q20_cam_cap`; `pll2` runs the camera clocks at BB10's rates. Needs `CONFIG_Q20_CAMERA_CAPTURE` (test configuration, kernel patches 0156-0158 and 0166 from upstream). Upstream's development line pairs it with `cma=64M` for the frame buffers. Run on upstream's phone, not on this fork's |
-| `q20_cam=stack` (not in these files) | The fork's msm_camera stack of patches 0127-0139, a path the fork left on 2026-12-10 for upstream's capture driver. One `q20_cam=` value at a time |
+| `q20_cam=v4l2,pll2` | Both cameras: upstream's capture driver, one V4L2 capture node each (`q20-rear`, `q20-front`) for the camera HAL, and `/proc/q20_cam_cap` (root). Nothing is powered until an app opens a camera. `pll2` runs the camera clocks at BB10's rates while a camera streams, which the rear one needs for its preview; `v4l2` alone stays on PLL8. In all four files since 2026-12-24. Needs `CONFIG_Q20_CAMERA_CAPTURE`, which both Android kernels have since kernel patch 0205 |
+| `cma=64M` | The size of the memory area the frame buffers come from. The kernel's own 16 MiB hold the preview, not the three buffers of 8 MB of a full-size picture. While no camera runs the kernel lends the area to movable pages |
+| `q20_camera=state` (not in these files) | Logs what BB10 left of the cameras and the flash: their pins, the GSBI4 and GSBI8 clocks, the camera, CSI and VFE clocks, the RPM words and PMIC control bytes of L11, L12, L16, LVS4 and LVS5, and the PMIC flash sinks; `/proc/q20_camera` (root) reads them again. Reads only. Needs `CONFIG_Q20_CAMERA_PROBE` (test configuration) |
+| `q20_cam=on` (not in these files) | The camera power and sensor ID probe alone (`/proc/q20_cam`), without the capture driver |
+| `q20_cam=stack` (not in these files) | The fork's msm_camera stack of patches 0127-0139 (test configuration), a path the fork left on 2026-12-10 for upstream's capture driver. One `q20_cam=` value at a time |
 
-[`docs/hardware/camera.md`](../../../docs/hardware/camera.md) has the camera study and the phone test.
+[`docs/hardware/camera.md`](../../../docs/hardware/camera.md) says how the cameras work, what was tried on a phone and
+what is missing.
+
 `development.json` carries `q20_audio=play,pll4vote,rebootbus,adoptsat q20_audio_amp=pm:18`, so a `dev`
 image's test kernel brings up the speaker at boot. Since 2026-12-10 (kernel patch 0148) the release
 kernel has these options too, and `default.json` and `default-emmc.json` carry the same words; that
@@ -301,9 +304,10 @@ need the test configuration (kernel patches 0154-0178, upstream's 0108-0134).
 
 Upstream's `development.json` of 2026-12-11 carries, for its test kernel, `q20_audio_voice=on
 q20_idle=wfi q20_cam=v4l2,pll2 cma=64M q20_cpufreq=on q20_screenoff=on q20_standby=mmfab
-q20_modem=data` (no `q20_modem_allow=`). The fork's four files are written for the release kernel,
-which reads none of these words, so they stay out; a boot bundle for the test kernel with them is
-made from a copy of `development.json` named in `BB2DROID_BUNDLE_CONFIG`.
+q20_modem=data` (no `q20_modem_allow=`). The fork's four files are written for the release kernel.
+They carry the words of this list that it reads (`q20_cam=v4l2,pll2 cma=64M`, and as far as the line has room
+`q20_idle=wfi`, `q20_screenoff=on` and `q20_cpufreq=idle`); the others stay out, and a boot bundle for the test kernel
+with them is made from a copy of `development.json` named in `BB2DROID_BUNDLE_CONFIG`.
 [`kernel/msm8960/README.md`](../../../kernel/msm8960/README.md) says what each part reads and writes.
 
 ### CPU idle (test kernel only, not run on a phone yet)

@@ -4,10 +4,10 @@
 """Static host test of the camera HAL camera.q20 (Q20_CAMERA_HAL=camera). Run by run.sh.
 
 Fork: this is the copy in the Android 11 tree (camera/v4l2/), where the module is camera.q20v4l2
-(ro.hardware.camera=q20v4l2), Q20_CAMERA_HAL=camera is a dev-only choice next to torch (the default of
-both flavours, fixed by standard), none and donor, and the boot configurations are written for the
-release kernel (torch on, no camera driver). The checks of those three parts follow this tree; the rest
-is upstream's test as it is.
+(ro.hardware.camera=q20v4l2), Q20_CAMERA_HAL=camera is the default of both flavours (fixed by standard)
+next to torch, none and donor, and the boot configurations are written for the release kernel, which has
+the capture driver since kernel patch 0205. The checks of those three parts follow this tree; the rest is
+upstream's test as it is.
 
   camera.c          module API 2.4, device API 3.3 (3.2 crashes the wrapper without CONTROL_AVAILABLE_SCENE_MODES);
                     set_torch_mode() returns 0, -EINVAL, -EBUSY or -EUSERS only (anything else becomes an
@@ -31,8 +31,9 @@ is upstream's test as it is.
                     camera HAL may use; ICameraProvider 2.4 legacy/0; the five camera features; camcorder profiles for
                     both cameras at sizes the HAL offers; hw_get_module finds camera.q20; every source is built.
   device.mk, BoardConfig.mk, flavours.json, the boot configurations
-                    dev builds it by default, standard fixes none; product and board configuration agree; the dev boot
-                    configuration switches the kernel's torch and camera on and the default one does not.
+                    both flavours build it by default and standard fixes it; product and board configuration agree;
+                    the camera test app is for dev images alone; the four boot configurations switch the kernel's
+                    torch and cameras on and give the frames their memory (cma=64M).
 
 Every check is also run against altered copies, which it must refuse. No phone, no Android source tree, no network.
 """
@@ -381,16 +382,15 @@ def check_prop_and_bp(prop, bp, names):
 
 # ---------------------------------------------------------------- build switches and boot configurations
 
-# Fork: torch is the default of both flavours; camera is chosen by the build (dev only), and the standard flavour
-# fixes torch (flavours.json).
-CAMERA_DEFAULT = 'Q20_CAMERA_HAL ?= torch\nifeq ($(filter torch camera none donor,$(Q20_CAMERA_HAL)),)\n'
+# Fork: camera is the default of both flavours, and the standard flavour fixes it (flavours.json).
+CAMERA_DEFAULT = 'Q20_CAMERA_HAL ?= camera\nifeq ($(filter torch camera none donor,$(Q20_CAMERA_HAL)),)\n'
 
 
 def check_build(device_mk, board, flavours):
-    if CAMERA_DEFAULT not in device_mk or 'Q20_CAMERA_HAL ?= torch\n' not in board:
-        raise Refused('device.mk and BoardConfig.mk must compute the same default (torch), camera one of the values')
+    if CAMERA_DEFAULT not in device_mk or 'Q20_CAMERA_HAL ?= camera\n' not in board:
+        raise Refused('device.mk and BoardConfig.mk must compute the same default (camera)')
     start = device_mk.index('ifeq ($(Q20_CAMERA_HAL),camera)\n')
-    # Fork: the block holds the dev-only check (its own ifneq ... endif); it ends before the donor's block.
+    # Fork: it ends before the donor's block.
     block = device_mk[start:device_mk.index('\nendif\nifeq ($(Q20_CAMERA_HAL),donor)\n', start)]
     for needed in ('android.hardware.camera.provider@2.4-impl', 'android.hardware.camera.provider@2.4-service',
                    'camera.q20v4l2', '$(LOCAL_PATH)/camera/v4l2/init.q20.camera.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.q20.camera.rc',
@@ -401,8 +401,12 @@ def check_build(device_mk, board, flavours):
     code = '\n'.join(line for line in device_mk.splitlines() if not line.lstrip().startswith('#'))
     if re.search(r'camera\.q20v4l2|camera/v4l2/|q20-camera\.xml|media_profiles', code.replace(block, '')):
         raise Refused('device.mk adds pieces of the HAL3 outside its camera block')
-    if 'BB2DROID_FLAVOUR' not in block or '$(error' not in block:
-        raise Refused('the camera block must stop a build of the standard flavour')
+    if 'BB2DROID_FLAVOUR' in block:
+        raise Refused('the camera block must be the same for both flavours')
+    # Fork: the camera test app is a tool for work on the camera, not for people who use the phone.
+    if code.count('Q20CamTest') != 1 or not re.search(
+            r'ifeq \(\$\(Q20_CAMERA_HAL\)-\$\(or \$\(BB2DROID_FLAVOUR\),dev\),camera-dev\)\nPRODUCT_PACKAGES \+= \\\n    Q20CamTest\nendif', code):
+        raise Refused('Q20CamTest belongs to dev images with the camera HAL alone')
     # Fork: the torch block adds the same manifest fragment; what counts is that each line is in a camera block.
     inside, outside, stack = [], [], []
     for line in board.splitlines():
@@ -427,26 +431,32 @@ def check_build(device_mk, board, flavours):
     if [line for line in outside if 'camera/v4l2/' in line]:
         raise Refused('BoardConfig.mk names camera/v4l2/ outside a Q20_CAMERA_HAL=camera block')
     data = json.loads(flavours)
-    if data['flavours']['standard']['fixed_switches'].get('Q20_CAMERA_HAL') != 'torch':
-        raise Refused('the standard flavour must fix Q20_CAMERA_HAL=torch (the release kernel has the torch, no camera driver)')
+    if data['flavours']['standard']['fixed_switches'].get('Q20_CAMERA_HAL') != 'camera':
+        raise Refused('the standard flavour must fix Q20_CAMERA_HAL=camera (the release kernel has the capture driver)')
     if 'Q20_CAMERA_HAL' in data['flavours']['dev']['fixed_switches']:
         raise Refused('the dev flavour must not fix Q20_CAMERA_HAL')
 
 
-def check_boot(development, default):
-    # Fork: both files are written for the release kernel, which has the torch (kernel patch 0150) and no capture
-    # driver: both switch the torch on once and neither names q20_cam= (the test kernel's word, in a copy).
-    dev = json.loads(development)['cmdline'].split()
-    std = json.loads(default)['cmdline'].split()
-    for name, words in (('development.json', dev), ('default.json', std)):
-        if [w for w in words if w.startswith('q20_torch=')] != ['q20_torch=on']:
-            raise Refused('%s must switch the torch on once (q20_torch=on)' % name)
-        if any(w.startswith('q20_cam=') for w in words):
-            raise Refused('%s must not name q20_cam= (the release kernel has no camera driver)' % name)
-    # The kernel refuses every torch switch-on without these readings.
-    for prefix in ('q20_batt=on', 'q20_thermal=on', 'q20_tft=pet'):
-        if not any(w == prefix or w.startswith(prefix + ',') for w in dev):
-            raise Refused('development.json lacks %s, without which the kernel refuses the torch' % prefix)
+# Fork: the boot files of both flavours, for the SD card and for the internal storage.
+BOOT_FILES = ('development.json', 'default.json', 'development-emmc.json', 'default-emmc.json')
+
+
+def check_boot(*configurations):
+    # Fork: the files are written for the release kernel, which has the torch (kernel patch 0150) and the capture driver
+    # (0205). pll2: the camera clocks at BB10's rates. cma=64M: the frames are contiguous blocks (a still of the rear
+    # camera takes three of 8 MiB), and the 16 MiB of the kernel configuration hold no still.
+    for name, configuration in zip(BOOT_FILES, configurations):
+        words = json.loads(configuration)['cmdline'].split()
+        for prefix, want in (('q20_torch=', 'q20_torch=on'), ('q20_cam=', 'q20_cam=v4l2,pll2'), ('cma=', 'cma=64M')):
+            if [w for w in words if w.startswith(prefix)] != [want]:
+                raise Refused('%s must carry %s once' % (name, want))
+        # The multimedia fabric needs a vote while a camera runs, and its standby part stops the GPU on two phones.
+        if not any(w.startswith('q20_mmfab=') for w in words) or any(w.startswith('q20_standby=') for w in words):
+            raise Refused('%s must keep q20_mmfab= and must not name q20_standby=' % name)
+        # The kernel refuses every torch switch-on without these readings.
+        for prefix in ('q20_batt=on', 'q20_thermal=on', 'q20_tft=pet'):
+            if not any(w == prefix or w.startswith(prefix + ',') for w in words):
+                raise Refused('%s lacks %s, without which the kernel refuses the torch' % (name, prefix))
 
 
 # ---------------------------------------------------------------- tests
@@ -650,20 +660,24 @@ class Configuration(Base):
     def test_build_switches(self):
         args = [text(DEVICE, 'device.mk'), text(DEVICE, 'BoardConfig.mk'), text(ROOT, 'devices', 'classic', 'android', 'flavours.json')]
         check_build(*args)
-        self.refused(check_build, args, 0, 'Q20_CAMERA_HAL ?= torch\n', 'Q20_CAMERA_HAL ?= camera\n')
+        self.refused(check_build, args, 0, 'Q20_CAMERA_HAL ?= camera\n', 'Q20_CAMERA_HAL ?= torch\n')
+        self.refused(check_build, args, 1, 'Q20_CAMERA_HAL ?= camera\n', 'Q20_CAMERA_HAL ?= torch\n')
         self.refused(check_build, args, 0, '    camera.q20v4l2\n', '    camera.default\n')
-        self.refused(check_build, args, 2, '"Q20_CAMERA_HAL": "torch",', '"Q20_CAMERA_HAL": "camera",')
+        self.refused(check_build, args, 0, 'ifeq ($(Q20_CAMERA_HAL)-$(or $(BB2DROID_FLAVOUR),dev),camera-dev)\n',
+                     'ifeq ($(Q20_CAMERA_HAL),camera)\n')
+        self.refused(check_build, args, 2, '"Q20_CAMERA_HAL": "camera",', '"Q20_CAMERA_HAL": "torch",')
         self.refused(check_build, args, 1, 'ifeq ($(Q20_CAMERA_HAL),camera)\nBOARD_VENDOR_SEPOLICY_DIRS',
                      'ifeq ($(Q20_CAMERA_HAL),camera)\nendif\nBOARD_VENDOR_SEPOLICY_DIRS')
 
     def test_boot_configurations(self):
         boot = os.path.join(ROOT, 'devices', 'classic', 'boot')
-        args = [text(boot, 'development.json'), text(boot, 'default.json')]
+        args = [text(boot, name) for name in BOOT_FILES]
         check_boot(*args)
-        self.refused(check_boot, args, 0, ' q20_torch=on', '')
-        self.refused(check_boot, args, 1, ' q20_torch=on', '')
-        self.refused(check_boot, args, 1, '"cmdline": "', '"cmdline": "q20_cam=v4l2 ')
-        self.refused(check_boot, args, 0, '"cmdline": "', '"cmdline": "q20_cam=v4l2,pll2 ')
+        for index in range(len(args)):
+            for word in (' q20_torch=on', ' q20_cam=v4l2,pll2', ' cma=64M', ' q20_mmfab=76800'):
+                self.refused(check_boot, args, index, word, '')
+            self.refused(check_boot, args, index, ' q20_cam=v4l2,pll2', ' q20_cam=v4l2,pll2 q20_cam=stack')
+            self.refused(check_boot, args, index, '"cmdline": "', '"cmdline": "q20_standby=mmfab ')
 
 
 if __name__ == '__main__':

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright The bb2droid Authors
+
+  BlackBerry Classic (Q20) static overlay: defaults of the camera app.
+  Target: packages/apps/Snap/res/values/qcomstrings.xml (built into Snap).
+  A static overlay: system must be rebuilt.
+-->
+<resources>
+
+    <!-- Zero shutter lag is off (Snap's default is on). It asks the camera for a ring of finished full-size pictures,
+         which camera.q20v4l2 does not have. With it on, Snap took the difference between what it asked for and what
+         it got for a change of settings and started the preview again two or three times whenever it was opened; once
+         it stopped answering (seen on a phone, 2026-12-24). -->
+    <string name="pref_camera_zsl_default" translatable="false">off</string>
+
+</resources>

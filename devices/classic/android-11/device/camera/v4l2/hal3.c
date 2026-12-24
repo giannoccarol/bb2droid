@@ -7,7 +7,9 @@
  *
  * Streams:  IMPLEMENTATION_DEFINED outputs become RGBA_8888 (the format override of configure_streams): what
  *           gralloc.q20ion allocates for that format anyway, what the GPU composes and samples, and a layout
- *           the software video encoder can read (it cannot read an implementation-defined one).
+ *           the software video encoder can read (it cannot read an implementation-defined one). A stream kept
+ *           from one configuration to the next comes back with that format: the camera service hands a device
+ *           below 3.5 the format the HAL chose (an old app's photo adds the JPEG stream to its running preview).
  *           YCbCr_420_888 outputs are written through the gralloc's lock_ycbcr (CPU-only YUV buffers).
  *           BLOB outputs get a JPEG and the camera3_jpeg_blob trailer at the end of the buffer.
  *           At most 3 processed outputs and 1 JPEG; no input, no rotation, no high-speed mode.
@@ -327,6 +329,12 @@ static int op_configure_streams(const camera3_device_t *dev, camera3_stream_conf
             }
             njpeg++;
             break;
+        case HAL_PIXEL_FORMAT_RGBA_8888:
+            if (s->priv != &k_mark_image) {
+                ALOGE("configure: a new stream of format 0x%x", s->format);
+                return -EINVAL;
+            }
+            /* fall through */
         case HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED:
         case HAL_PIXEL_FORMAT_YCbCr_420_888:
             if (!q20_streams_has_proc(&d->cam->streams, (int)s->width, (int)s->height)) {

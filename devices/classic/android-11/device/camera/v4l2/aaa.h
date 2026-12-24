@@ -7,9 +7,11 @@
  *
  *   AE   from the luma statistics of each frame (isp.h). A damped step in log space towards a target mean;
  *        one step only after the frame shows the previous step (sensor latency). The total exposure is split
- *        into exposure time (first up to 1/30 s, then up to the frame time the frame-rate range allows),
- *        analogue gain (the sensor's range) and a digital gain (applied in the tone tables, at most 2x).
- *        Anti-banding keeps exposure times at whole flicker periods. Precapture runs until converged, with the
+ *        into exposure time (up to 1/30 s, then with more gain up to 1/20 s, then up to the frame time the
+ *        frame-rate range allows; a still goes there with less gain than the preview), analogue gain (the
+ *        sensor's range) and a digital gain (applied in the tone tables, at most 2x).
+ *        Anti-banding keeps exposure times at whole flicker periods; AUTO takes the mains frequency of the
+ *        phone's time zone (nothing here measures the flicker). Precapture runs until converged, with the
  *        flash (the torch LED) lit when the AE mode asks for it.
  *   AWB  grey world over the cells that are not clipped or too dark, smoothed over frames; presets for the
  *        other modes (rough sensor gains: no calibration data exists for these modules).
@@ -92,6 +94,7 @@ struct q20_exposure_limits {
     int64_t frame_max_ns;           /* longest frame time the sensor can stretch to (= frame_ns if it cannot) */
     float again_min, again_max;     /* analogue gain */
     float dgain_max;                /* digital gain in the tone tables */
+    int mains_hz;                   /* 50 or 60: what anti-banding AUTO goes by (0: 50) */
 };
 
 /* One exposure: what a frame was taken with, or what the AE asks for. */
@@ -124,6 +127,10 @@ void q20_ae_frame(struct q20_ae *ae, const struct q20_ctl *ctl, const struct q20
 void q20_ae_resplit(struct q20_ae *ae, const struct q20_ctl *ctl, const struct q20_exposure_limits *lim);
 /* ISO the result reports for a gain (100 at 1x). */
 int32_t q20_ae_iso(const struct q20_exposure *e);
+/* The frame time an exposure needs: the mode's, or longer (the same margin after the exposure). */
+int64_t q20_ae_frame_ns(const struct q20_exposure_limits *lim, int64_t exp_ns);
+/* The mains frequency where a time zone lies (an Olson name such as Europe/Rome): 50 or 60, 50 when unknown. */
+int q20_mains_hz(const char *timezone);
 /* Exposure for manual control (control mode OFF or AE mode OFF), clamped to the limits. */
 void q20_ae_manual(const struct q20_ctl *ctl, const struct q20_exposure_limits *lim, struct q20_exposure *out);
 

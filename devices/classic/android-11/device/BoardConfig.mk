@@ -210,18 +210,18 @@ Q20_WITH_TELEPHONY ?= false
 ifeq ($(Q20_WITH_TELEPHONY),true)
 DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/manifest_telephony.xml
 endif
-# The torch-only camera HAL (Q20_CAMERA_HAL in device.mk, "Camera"; the same default, torch for both
-# flavours): the camera provider's fragment (ICameraProvider 2.4 legacy/0), ro.hardware.camera=q20
-# (camera/camera.prop → /vendor/build.prop) and the policy of camera/sepolicy/ (the "SELinux"
-# section below adds it). A build with none changes neither.
-Q20_CAMERA_HAL ?= torch
+# The camera HAL (Q20_CAMERA_HAL in device.mk, "Camera"; the same default, camera for both flavours).
+Q20_CAMERA_HAL ?= camera
+# The torch-only camera HAL: the camera provider's fragment (ICameraProvider 2.4 legacy/0),
+# ro.hardware.camera=q20 (camera/camera.prop → /vendor/build.prop) and the policy of camera/sepolicy/
+# (the "SELinux" section below adds it). A build with none changes neither.
 ifeq ($(Q20_CAMERA_HAL),torch)
 DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/manifest_camera.xml
 TARGET_VENDOR_PROP += $(DEVICE_PATH)/camera/camera.prop
 endif
 # The donor HAL1 stack (dev only; device.mk, "Camera"): its VINTF fragment (passthrough provider), properties, SELinux
 # directories, the process SDK overrides and the shims are in camera/donor/BoardConfigDonor.mk.
-# Upstream's camera HAL3 (Q20_CAMERA_HAL=camera, dev only): the same fragment, ro.hardware.camera=q20v4l2
+# Upstream's camera HAL3 (Q20_CAMERA_HAL=camera): the same fragment, ro.hardware.camera=q20v4l2
 # (camera/v4l2/camera.prop) and the policy of camera/v4l2/sepolicy/ (the "SELinux" section).
 ifeq ($(Q20_CAMERA_HAL),camera)
 DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/manifest_camera.xml
@@ -394,8 +394,9 @@ endif
 # LineageOS-UL/android_device_qcom_sepolicy@lineage-19.1-legacy at this path.
 include device/qcom/sepolicy-legacy/sepolicy.mk
 BOARD_VENDOR_SEPOLICY_DIRS += $(DEVICE_PATH)/sepolicy/vendor
-# The torch node's type and the camera HAL's access to it, only with the torch-only camera HAL (Q20_CAMERA_HAL=donor
-# adds the same directory with its own in camera/donor/BoardConfigDonor.mk).
+# The torch node's type and the camera HAL's access to it: camera/v4l2/sepolicy with the cameras (the capture nodes'
+# type is there too), camera/sepolicy with the torch-only camera HAL (Q20_CAMERA_HAL=donor adds that directory with
+# its own in camera/donor/BoardConfigDonor.mk).
 ifeq ($(Q20_CAMERA_HAL),camera)
 BOARD_VENDOR_SEPOLICY_DIRS += $(DEVICE_PATH)/camera/v4l2/sepolicy
 endif

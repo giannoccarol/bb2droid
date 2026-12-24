@@ -8,7 +8,8 @@
  * to 16 bytes) or MIPI RAW10 (fake_cam.fourcc; the order is in the fourcc), discrete sizes with one frame
  * interval each, MMAP buffers (2..6, at least 2 queued before STREAMON), the first 3 frames after STREAMON not
  * delivered, sequence numbers with gaps for dropped frames, CLOCK_MONOTONIC timestamps at the start of readout,
- * EXPOSURE in microseconds clamped to the mode, GAIN in 1/256 clamped to the node's range, FOCUS_ABSOLUTE, a
+ * EXPOSURE in microseconds clamped to the mode, or to 250 ms with EXPOSURE_AUTO_PRIORITY at 1 (a frame is then as
+ * long as its exposure needs; kernel patch 0206), GAIN in 1/256 clamped to the node's range, FOCUS_ABSOLUTE, a
  * colour-bar test pattern, controls that reach the frames two frames after they are written.
  *
  * Frames are made in real time (one per frame interval) from a synthetic scene: six colour patches, a grey
@@ -53,6 +54,8 @@ struct fake_cam {
     int gain_min, gain_max;
     int has_focus, focus_max, focus_def;
     int black;
+    int no_stretch;         /* 1: a kernel without EXPOSURE_AUTO_PRIORITY (before patch 0206) */
+    int line_ns;            /* exposures are kept in whole lines of this length, as in the driver (0: to the us) */
     /* The scene. */
     float illum[3];         /* illuminant colour */
     float light;            /* scene brightness */
@@ -68,6 +71,8 @@ struct fake_cam {
     /* Counters the tests read. */
     int streamons, streamoffs, delivered, s_ctrls, focus_writes;
     int exp_us, gain, focus, pattern;   /* last written */
+    int stretch;            /* EXPOSURE_AUTO_PRIORITY, last written */
+    int exp_us_max;         /* longest exposure of a stream since the reset */
     int mode;               /* current format */
     int streaming;
 };

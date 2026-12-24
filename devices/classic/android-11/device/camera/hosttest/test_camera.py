@@ -20,8 +20,9 @@
                     that only the camera HAL may write; the provider is declared as ICameraProvider 2.4 legacy/0;
                     the feature file declares the flash alone; hw_get_module finds camera.q20.
   device.mk, BoardConfig.mk, flavours.json, the boot configurations
-                    dev builds it by default, standard fixes none; product and board configuration agree; the dev boot
-                    configuration switches the kernel's torch on and the default one does not.
+                    built only with Q20_CAMERA_HAL=torch; both flavours build upstream's camera HAL3 instead, which has
+                    the torch too (camera/v4l2/, its own host test), and standard fixes that; product and board
+                    configuration agree; the boot configurations switch the kernel's torch on.
 
 Q20_CAMERA_HAL=donor (camera/donor/, the Motorola HAL1 stack fetched at build time):
   fetch-donor.sh    39 files over https from TheMuppets at the pinned commit, each with a sha256; none of the files
@@ -267,14 +268,15 @@ def check_prop_and_bp(prop, bp):
 
 # ---------------------------------------------------------------- build switches and boot configurations
 
-# The torch HAL for both flavours since the release kernel has the torch (kernel patch 0150); before, dev: torch, else none.
-CAMERA_DEFAULT = '\nQ20_CAMERA_HAL ?= torch\n'
+# Upstream's camera HAL3, with the torch in it, for both flavours since the release kernel has the capture driver (kernel
+# patch 0205); before, the torch HAL (kernel patch 0150).
+CAMERA_DEFAULT = '\nQ20_CAMERA_HAL ?= camera\n'
 
 
 def check_build(device_mk, board, flavours):
     for name, makefile in (('device.mk', device_mk), ('BoardConfig.mk', board)):
         if CAMERA_DEFAULT not in makefile or len(re.findall(r'(?m)^Q20_CAMERA_HAL \?=', makefile)) != 1:
-            raise Refused('%s must set the default once, torch for both flavours (the same in device.mk and BoardConfig.mk)' % name)
+            raise Refused('%s must set the default once, camera for both flavours (the same in device.mk and BoardConfig.mk)' % name)
     start = device_mk.index('ifeq ($(Q20_CAMERA_HAL),torch)\n')
     block = device_mk[start:device_mk.index('\nendif\n', start)]
     for needed in ('android.hardware.camera.provider@2.4-impl', 'android.hardware.camera.provider@2.4-service',
@@ -299,8 +301,8 @@ def check_build(device_mk, board, flavours):
                 board.rfind('endif', board.rfind('ifeq ($(Q20_CAMERA_HAL),torch)\n', 0, found), found) >= 0:
             raise Refused('BoardConfig.mk must add %s under Q20_CAMERA_HAL=torch only' % needed)
     data = json.loads(flavours)
-    if data['flavours']['standard']['fixed_switches'].get('Q20_CAMERA_HAL') != 'torch':
-        raise Refused('the standard flavour must fix Q20_CAMERA_HAL=torch (the release kernel has the torch; never the donor HAL)')
+    if data['flavours']['standard']['fixed_switches'].get('Q20_CAMERA_HAL') != 'camera':
+        raise Refused('the standard flavour must fix Q20_CAMERA_HAL=camera (cameras and torch; never the donor HAL)')
     if 'Q20_CAMERA_HAL' in data['flavours']['dev']['fixed_switches']:
         raise Refused('the dev flavour must not fix Q20_CAMERA_HAL')
 
@@ -579,8 +581,8 @@ def check_flavours_donor(flavours, mk):
     for path in forbidden + unpublishable:
         if re.search(r'camera\.msm8960\.so|libqc-opt|libshim_q20_', path):
             raise Refused('%s is ours (open source) and may be published' % path)
-    if data['flavours']['standard']['fixed_switches'].get('Q20_CAMERA_HAL') != 'torch':
-        raise Refused('the standard flavour fixes Q20_CAMERA_HAL=torch, so never the donor HAL')
+    if data['flavours']['standard']['fixed_switches'].get('Q20_CAMERA_HAL') != 'camera':
+        raise Refused('the standard flavour fixes Q20_CAMERA_HAL=camera, so never the donor HAL')
 
 
 def check_device_hooks(device_mk, board):
@@ -802,13 +804,13 @@ class Configuration(Base):
     def test_build_switches(self):
         args = [text(DEVICE, 'device.mk'), text(DEVICE, 'BoardConfig.mk'), text(ROOT, 'devices', 'classic', 'android', 'flavours.json')]
         check_build(*args)
-        self.refused(check_build, args, 0, '\nQ20_CAMERA_HAL ?= torch\n', '\nQ20_CAMERA_HAL ?= none\n')
-        self.refused(check_build, args, 1, '\nQ20_CAMERA_HAL ?= torch\n', '\nQ20_CAMERA_HAL ?= none\n')
-        self.refused(check_build, args, 0, '\nQ20_CAMERA_HAL ?= torch\n',
-                     '\nifeq ($(BB2DROID_FLAVOUR),dev)\nQ20_CAMERA_HAL ?= torch\nelse\nQ20_CAMERA_HAL ?= none\nendif\n')
+        self.refused(check_build, args, 0, '\nQ20_CAMERA_HAL ?= camera\n', '\nQ20_CAMERA_HAL ?= torch\n')
+        self.refused(check_build, args, 1, '\nQ20_CAMERA_HAL ?= camera\n', '\nQ20_CAMERA_HAL ?= none\n')
+        self.refused(check_build, args, 0, '\nQ20_CAMERA_HAL ?= camera\n',
+                     '\nifeq ($(BB2DROID_FLAVOUR),dev)\nQ20_CAMERA_HAL ?= camera\nelse\nQ20_CAMERA_HAL ?= none\nendif\n')
         self.refused(check_build, args, 0, '    camera.q20\n', '    camera.default\n')
-        self.refused(check_build, args, 2, '"Q20_CAMERA_HAL": "torch",', '"Q20_CAMERA_HAL": "none",')
-        self.refused(check_build, args, 2, '"Q20_CAMERA_HAL": "torch",', '"Q20_CAMERA_HAL": "donor",')
+        self.refused(check_build, args, 2, '"Q20_CAMERA_HAL": "camera",', '"Q20_CAMERA_HAL": "none",')
+        self.refused(check_build, args, 2, '"Q20_CAMERA_HAL": "camera",', '"Q20_CAMERA_HAL": "donor",')
         self.refused(check_build, args, 1, 'ifeq ($(Q20_CAMERA_HAL),torch)\nBOARD_VENDOR_SEPOLICY_DIRS',
                      'ifeq ($(Q20_CAMERA_HAL),torch)\nendif\nBOARD_VENDOR_SEPOLICY_DIRS')
 
@@ -930,7 +932,7 @@ class Donor(Base):
         check_flavours_donor(flavours, self.mk)
         self.refused(check_flavours_donor, [flavours, self.mk], 0, '{"path": "/vendor/lib/libmmjpeg.so", ',
                      '{"path": "/vendor/lib/x", ', count=2)
-        self.refused(check_flavours_donor, [flavours, self.mk], 0, '"Q20_CAMERA_HAL": "torch",', '"Q20_CAMERA_HAL": "donor",')
+        self.refused(check_flavours_donor, [flavours, self.mk], 0, '"Q20_CAMERA_HAL": "camera",', '"Q20_CAMERA_HAL": "donor",')
 
     def test_gralloc(self):
         args = [text(GRALLOC, 'q20_ion.h'), text(GRALLOC, 'gralloc_priv.h'), text(GRALLOC, 'gralloc.cpp')]

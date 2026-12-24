@@ -44,6 +44,8 @@ static int stride_of(uint32_t fourcc, int w)
 }
 
 #define OFFSET_STEP 0x1000000
+/* Longest exposure with longer frames allowed (Q20_CAP_FRAME_MAX_US less the margin of a sensor). */
+#define STRETCH_MAX_US 249000
 #define MAX_BUF 6
 #define HISTORY 16
 
@@ -64,7 +66,7 @@ struct state {
     } done[MAX_BUF + 1];
     int ndone;
     uint32_t next_seq;         /* next frame the sensor makes */
-    int64_t t0;
+    int64_t next_ts;           /* and when it is there */
     struct {
         uint32_t from;
         int exp_us, gain, focus, pattern;
@@ -328,18 +330,43 @@ static void make_frame(struct state *s, int index, uint32_t seq)
         memcpy(s->cache, s->buf[index], s->len);
 }
 
+/* How long frame seq is: the mode's time, or its exposure and the mode's margin. */
+static int64_t frame_length(const struct state *s, uint32_t seq)
+{
+    const struct fake_mode *m = &s->cam.modes[s->cam.mode];
+    int exp_us, gain, focus, pattern;
+    int64_t need;
+
+    settings_at(s, seq, &exp_us, &gain, &focus, &pattern);
+    need = (int64_t)exp_us * 1000 + (m->frame_ns - (int64_t)m->exp_max_us * 1000);
+    return need > m->frame_ns ? need : m->frame_ns;
+}
+
+/* The exposure the driver keeps. */
+static int clamp_exposure(const struct fake_cam *c, int us)
+{
+    int max = c->stretch ? STRETCH_MAX_US : c->modes[c->mode].exp_max_us;
+
+    us = us < 1 ? 1 : us > max ? max : us;
+    if (c->line_ns > 0) {
+        int64_t lines = ((int64_t)us * 1000 + c->line_ns / 2) / c->line_ns;
+        us = (int)(((lines < 1 ? 1 : lines) * c->line_ns + 500) / 1000);
+    }
+    return us;
+}
+
 /* Makes every frame whose time has come; a frame with no buffer queued is dropped. */
 static void advance(struct state *s)
 {
-    const struct fake_mode *m;
     int64_t t;
 
     if (!s->cam.streaming || s->stalled)
         return;
-    m = &s->cam.modes[s->cam.mode];
     t = now_ns();
-    while (s->t0 + (int64_t)(s->next_seq - 2) * m->frame_ns <= t) {
+    while (s->next_ts <= t) {
         uint32_t seq = s->next_seq++;
+        int64_t ts = s->next_ts;
+        s->next_ts += frame_length(s, s->next_seq);
         if (s->nqueued > 0 && s->ndone < MAX_BUF) {
             int index = s->queued[0];
             memmove(s->queued, s->queued + 1, sizeof(int) * (size_t)(s->nqueued - 1));
@@ -347,7 +374,7 @@ static void advance(struct state *s)
             make_frame(s, index, seq);
             s->done[s->ndone].index = index;
             s->done[s->ndone].seq = seq;
-            s->done[s->ndone].ts = s->t0 + (int64_t)(seq - 2) * m->frame_ns;
+            s->done[s->ndone].ts = ts;
             s->done[s->ndone].error = 0;
             if (s->cam.stall_after > 0 && s->cam.delivered + s->ndone + 1 >= s->cam.stall_after) {
                 /* The driver gives up: this buffer comes back flagged, the stream is stopped. */
@@ -466,8 +493,7 @@ static int f_ioctl(int fd, unsigned long req, void *arg)
             }
         }
         c->mode = pick;
-        if (c->exp_us > c->modes[pick].exp_max_us)
-            c->exp_us = c->modes[pick].exp_max_us;
+        c->exp_us = clamp_exposure(c, c->exp_us);
         fill_fmt(s, f);
         return 0;
     }
@@ -553,9 +579,10 @@ static int f_ioctl(int fd, unsigned long req, void *arg)
         }
         c->streaming = 1;
         c->streamons++;
+        if (c->exp_us > c->exp_us_max)
+            c->exp_us_max = c->exp_us;
         s->stalled = 0;
         s->next_seq = 3;
-        s->t0 = now_ns();
         s->nhist = 0;
         s->hist[0].from = 0;
         s->hist[0].exp_us = c->exp_us;
@@ -563,6 +590,7 @@ static int f_ioctl(int fd, unsigned long req, void *arg)
         s->hist[0].focus = c->focus;
         s->hist[0].pattern = c->pattern;
         s->nhist = 1;
+        s->next_ts = now_ns() + frame_length(s, s->next_seq);
         return 0;
     case VIDIOC_STREAMOFF:
         c->streamoffs++;
@@ -587,7 +615,7 @@ static int f_ioctl(int fd, unsigned long req, void *arg)
             q->minimum = 0;
             q->maximum = c->focus_max;
             q->default_value = c->focus_def;
-        } else if (id == Q20_CID_TEST_PATTERN) {
+        } else if (id == Q20_CID_TEST_PATTERN || (id == V4L2_CID_EXPOSURE_AUTO_PRIORITY && !c->no_stretch)) {
             q->minimum = 0;
             q->maximum = 1;
         } else {
@@ -599,8 +627,12 @@ static int f_ioctl(int fd, unsigned long req, void *arg)
         struct v4l2_control *k = arg;
         c->s_ctrls++;
         if (k->id == V4L2_CID_EXPOSURE) {
-            int v = k->value < 1 ? 1 : k->value;
-            c->exp_us = v > c->modes[c->mode].exp_max_us ? c->modes[c->mode].exp_max_us : v;
+            c->exp_us = clamp_exposure(c, k->value);
+            if (c->streaming && c->exp_us > c->exp_us_max)
+                c->exp_us_max = c->exp_us;
+        } else if (k->id == V4L2_CID_EXPOSURE_AUTO_PRIORITY && !c->no_stretch) {
+            c->stretch = k->value != 0;
+            c->exp_us = clamp_exposure(c, c->exp_us);
         } else if (k->id == V4L2_CID_GAIN) {
             int v = k->value < c->gain_min ? c->gain_min : k->value > c->gain_max ? c->gain_max : k->value;
             c->gain = v / 8 * 8;
@@ -625,6 +657,8 @@ static int f_ioctl(int fd, unsigned long req, void *arg)
             k->value = c->focus;
         else if (k->id == Q20_CID_TEST_PATTERN)
             k->value = c->pattern;
+        else if (k->id == V4L2_CID_EXPOSURE_AUTO_PRIORITY && !c->no_stretch)
+            k->value = c->stretch;
         else
             return fail(EINVAL);
         return 0;
