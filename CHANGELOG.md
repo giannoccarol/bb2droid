@@ -14,7 +14,8 @@ are in UTC.
 ## [0.3.8-testkeys] - 2026-12-25
 
 Both cameras work: preview, photos, video and the flash, in Android's camera app. Android installs this release by itself over
-0.3.7 (System update).
+0.3.7 (System update). A candidate of it ran on one phone (SQC100-1) in the night to 2026-12-25, installed from Android over
+0.3.7, with the user data kept. Not tried: a Classic with the Samsung sensor at the back, other camera apps.
 
 ### Added
 

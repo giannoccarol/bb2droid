@@ -18,9 +18,9 @@ its hardware tables still hold, its plans are past.
 |---|---|---|
 | Sensor on this phone | OmniVision OV8835 (8 MP) with a TI DRV201 lens driver | Aptina MT9D015 (2 MP), BB10's "A2030", fixed focus |
 | Raw frames | 1640x926 for preview and video, 3280x1852 for photos | 1612x1208 |
-| Preview | 30 frames per second | 30 frames per second |
+| Preview | 30 frames per second, down to 17 in the dark, where the exposure gets longer | the same |
 | Photo | up to 3280x1852 (6 MP, 16:9), about 1.3 s | up to 1612x1208 |
-| Video | 720x480, H.264 and AAC, 24 to 25 frames per second | not tried |
+| Video | 720x480, H.264 and AAC, 24 to 27 frames per second | the same size, 26 frames per second |
 | Focus | when the app asks for it, by contrast, over the whole range of the lens | fixed |
 | Flash | the white LED at its torch current (100 mA), also in the app's automatic mode | none |
 
@@ -68,8 +68,18 @@ On 2026-12-24, SQC100-1, a `dev` image and the test kernel (0201-0204, before 02
   sharpest (code 372 of 0 to 744, on a chair in the room);
 - 47 starts and stops of the stream, more than 250000 writes to the sensors, none refused.
 
+In the night to 2026-12-25, a `standard` candidate of 0.3.8 with the release kernel (0201-0207), installed from Android over
+0.3.7, in a dark room and without the phone's light:
+
+- both previews, photos and recordings with sound with both cameras, and a video played in the gallery in its colours;
+- the longer frames of 0206: the preview at a frame time of 60 ms, a photo with 1/17 s;
+- 0207: after more than 100 starts of the stream no memory is missing, where 279 MiB were after 47;
+- the zoom of the trackpad is in the photo: the one taken at 1.64 times is the middle of the one without zoom;
+- Space, Enter and the trackpad click right after a touch took no photo in that candidate, the second press did. With the
+  camera app that is in 0.3.8, put over the candidate's, the first one does, and it also zooms and starts a video.
+
 Not tried: a Classic with the Samsung S5K3H7 as its rear camera (upstream's phone has it, with upstream's images),
-video with the front camera, other camera apps.
+other camera apps.
 
 ## The fork's changes to the HAL
 

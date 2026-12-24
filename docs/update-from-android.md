@@ -165,16 +165,17 @@ Changed parts between two releases of this fork (4 KiB pages, neighbours joined)
 | 0.3.6 | a candidate of 0.3.7 | 883 runs, 865.8 MiB | 36 runs, 34.4 MiB |
 | 0.3.6 | the same, built with the lists of 0.3.6 | 170 runs, 7.4 MiB | 19 runs, 0.6 MiB |
 | that candidate | the next one, with a few lines of the updater changed | 7 runs, 0.9 MiB | 13 runs, 0.3 MiB |
+| 0.3.7 | a candidate of 0.3.8, with the cameras, built with the lists of 0.3.7 | 23 runs, 10.1 MiB | 15 runs, 1.9 MiB |
 
-The stage holds each part twice, the new and the old: 1,806, 21 and 9 MiB for the last three. The app wants 1.2 GB free
+The stage holds each part twice, the new and the old: 1,806, 21, 9 and 30 MiB for the last four. The app wants 1.2 GB free
 before it begins: the zip, 480 MB for the parts and a margin. When the parts need more, it says how much is missing,
 and nothing has been changed.
 
 ## On a phone
 
-Tried on one Classic (SQC100-1) on 2026-12-24, with candidates of 0.3.7 made for it and with 0.3.7. The phone lay on a
-desk with a USB cable, BB10 has a password and `locked_ok=1`, and nobody unlocked it. The times count from the restart
-request to Android on USB.
+Tried on one Classic (SQC100-1) on 2026-12-24, with candidates of 0.3.7 made for it and with 0.3.7, and in the night
+after with a candidate of 0.3.8. The phone lay on a desk with a USB cable, BB10 has a password and `locked_ok=1`, and
+nobody unlocked it. The times count from the restart request to Android on USB.
 
 | Tried | Seen |
 |---|---|
@@ -190,6 +191,7 @@ request to Android on USB.
 | 0.3.7 itself, over its last candidate, which has the same images | prepared in 2 min 8 s; 9 min 28 s in all |
 | Back to 0.3.6 from the computer: `go --release <0.3.6 zip> --storage emmc` with the installer of 0.3.7 | 15 min from the command to Android; both images were those of the 0.3.6 zip. The first run had ended before it wrote an image: BB10 stopped answering ([docs/install.md](install.md#options-and-special-cases), "BB10 stops answering") |
 | 0.3.7 over 0.3.6 from the computer: `go --storage emmc` | 14 min 38 s from the command to Android |
+| A candidate of 0.3.8 over 0.3.7: 38 changed parts, 12 MiB, and a new kernel | prepared in 3 min 37 s; 9 min 28 s in all |
 
 After each of them the user's files had the same SHA-256 and the same apps were installed (LineageOS' own updater
 went with the first one: 0.3.7 leaves it out).

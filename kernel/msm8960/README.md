@@ -526,8 +526,8 @@ and `set_pageblock_skip()` also cleared the lowest type bit of the block after i
 blocks it has isolated, so in a range over two blocks or more the second one was not isolated any more: the allocation
 failed at once, or the block's 4 MB stayed on the isolate list and the next allocation took them out of the counter
 again. On this fork's phone the second full-size picture got no buffers, and 24 starts had cost 128 MB of the counter
-(2026-12-24, before the patch). Both corrections are Linux's own of 2012 and 2013, which this kernel had taken the change
-without: [627260595ca6](https://github.com/torvalds/linux/commit/627260595ca6abcb16d68a3732bac6b547e112d6) (3.7) and
+(2026-12-24, before the patch); with it, after more than 100 starts, none of it is missing. Both corrections are Linux's
+own of 2012 and 2013, which this kernel had taken the change without: [627260595ca6](https://github.com/torvalds/linux/commit/627260595ca6abcb16d68a3732bac6b547e112d6) (3.7) and
 [6815bf3f233e](https://github.com/torvalds/linux/commit/6815bf3f233e0b10c99a758497d5d236063b010b) (3.13).
 A stall watchdog (no frame for 1 s, or 8 bus overflows in a row),
 an interrupt limit, close, suspend, reboot and the panic notifier stop the receiver and power down.
