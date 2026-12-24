@@ -25,7 +25,7 @@ its hardware tables still hold, its plans are past.
 | Flash | the white LED at its torch current (100 mA), also in the app's automatic mode | none |
 
 The camera app is LineageOS's Snap. Space, Enter and a click of the trackpad take the picture or start and stop a
-video, the trackpad up and down zooms.
+video, the trackpad up and down zooms. They also work as the first key after a touch.
 
 ## How it works
 

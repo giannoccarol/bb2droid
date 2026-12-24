@@ -17,18 +17,31 @@ opened the camera, does nothing. D-pad up and down zoom in the steps the
 app has for the volume keys, D-pad left and right do nothing. With a menu
 open and in the filmstrip the keys work as before.
 
+The first key after a touch ends touch mode, and Android spends it on
+giving a view the focus: Space right after a touch on the picture took no
+photo. While the viewfinder is in use no view can take the focus at that
+moment, so the key reaches the app.
+
 Change-Id: Iae77fd3ca5dcdcb160572f93f1e6b6a8f26f7f34
 ---
- src/com/android/camera/CameraActivity.java | 57 ++++++++++++++++++++++
- src/com/android/camera/PhotoModule.java    |  6 +++
- src/com/android/camera/VideoModule.java    |  4 ++
- 3 files changed, 67 insertions(+)
+ src/com/android/camera/CameraActivity.java | 85 ++++++++++++++++++++++
+ src/com/android/camera/PhotoModule.java    |  6 ++
+ src/com/android/camera/VideoModule.java    |  4 +
+ 3 files changed, 95 insertions(+)
 
 diff --git a/src/com/android/camera/CameraActivity.java b/src/com/android/camera/CameraActivity.java
-index 6cca8da..f49ade5 100755
+index 6cca8da..e9a0078 100755
 --- a/src/com/android/camera/CameraActivity.java
 +++ b/src/com/android/camera/CameraActivity.java
-@@ -250,6 +250,8 @@ public class CameraActivity extends Activity
+@@ -81,6 +81,7 @@ import android.view.MotionEvent;
+ import android.view.OrientationEventListener;
+ import android.view.View;
+ import android.view.ViewGroup;
++import android.view.ViewTreeObserver;
+ import android.view.Window;
+ import android.view.WindowManager;
+ import android.widget.FrameLayout;
+@@ -250,6 +251,8 @@ public class CameraActivity extends Activity
      private View mPreviewCover;
      private FrameLayout mPreviewContentLayout;
      private boolean mPaused = true;
@@ -37,13 +50,47 @@ index 6cca8da..f49ade5 100755
      private boolean mForceReleaseCamera = false;
  
      private Uri[] mNfcPushUris = new Uri[1];
-@@ -2007,6 +2009,61 @@ public class CameraActivity extends Activity
+@@ -1632,6 +1635,7 @@ public class CameraActivity extends Activity
+         setContentView(R.layout.camera_filmstrip);
+         mFilmStripView = (FilmStripView) findViewById(R.id.filmstrip_view);
+         setModuleFromIndex(moduleIndex);
++        keepFirstKeyAfterTouch();
+ 
+         mActionBar = getActionBar();
+         mActionBar.addOnMenuVisibilityListener(this);
+@@ -2007,6 +2011,87 @@ public class CameraActivity extends Activity
          mCurrentModule.onConfigurationChanged(config);
      }
  
 +    private boolean isViewfinderInUse() {
 +        return mCurrentModule != null && mFilmStripView != null
 +                && mFilmStripView.inCameraFullscreen() && arePreviewControlsVisible();
++    }
++
++    /**
++     * The first key after a touch ends touch mode, and never reaches the app
++     * if a view takes the focus then. With the viewfinder in use that key is
++     * the shutter or the zoom, so no view may take the focus at that moment.
++     */
++    private void keepFirstKeyAfterTouch() {
++        final ViewGroup decor = (ViewGroup) getWindow().getDecorView();
++        final int focusability = decor.getDescendantFocusability();
++        decor.getViewTreeObserver().addOnTouchModeChangeListener(
++                new ViewTreeObserver.OnTouchModeChangeListener() {
++            @Override
++            public void onTouchModeChanged(boolean isInTouchMode) {
++                if (isInTouchMode || !isViewfinderInUse()) {
++                    return;
++                }
++                decor.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
++                decor.post(new Runnable() {
++                    @Override
++                    public void run() {
++                        decor.setDescendantFocusability(focusability);
++                    }
++                });
++            }
++        });
 +    }
 +
 +    /**

@@ -26,7 +26,8 @@ Both cameras work: preview, photos, video and the flash, in Android's camera app
 - Fork, kernel 0206: the control `V4L2_CID_EXPOSURE_AUTO_PRIORITY`. With it an exposure longer than the frame of the mode makes
   the frame longer, up to 250 ms, so that a dark room gets light and not only gain.
 - Fork: the keys of the phone in the camera app (Snap). Space, Enter and a click of the trackpad take the picture, or start and
-  stop a video, and the trackpad up and down zooms. The choice of keys is upstream's, from its change to another camera app.
+  stop a video, and the trackpad up and down zooms, also as the first key after a touch, which Android otherwise spends on
+  leaving touch mode. The choice of keys is upstream's, from its change to another camera app.
 
 ### Changed
 
