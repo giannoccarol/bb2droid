@@ -414,7 +414,7 @@ static void base_ctl(struct q20_ctl *c)
 
 static void case_ae_converges(void)
 {
-    struct q20_exposure_limits lim = {13000, 16588000, 16651000, 16651000, 1.0f, 16.0f, 2.0f};
+    struct q20_exposure_limits lim = {13000, 16588000, 16651000, 16651000, 1.0f, 16.0f, 2.0f, 50};
     struct q20_ctl ctl;
     static const double scenes[] = {3e-6, 3e-5, 3e-4, 3e-3};
     double target = 0.15 * 959, luma;
@@ -495,7 +495,7 @@ static void case_ae_converges(void)
 
 static void case_anti_banding(void)
 {
-    struct q20_exposure_limits lim = {13000, 33263000, 33326000, 33326000, 1.0f, 16.0f, 2.0f};
+    struct q20_exposure_limits lim = {13000, 33263000, 33326000, 33326000, 1.0f, 16.0f, 2.0f, 50};
     struct q20_ctl ctl;
     struct q20_ae ae;
     double luma;
@@ -511,6 +511,114 @@ static void case_anti_banding(void)
     q20_ae_init(&ae, &lim);
     ae_run(3e-4, 40, &ae, &lim, &ctl, &at, &luma, 0);
     CHECK(ae.want.exp_ns < 10000000, "bright: exposure %lld ns", (long long)ae.want.exp_ns);
+    /* AUTO goes by the mains frequency of the place. */
+    ctl.antibanding = Q20_ANTIBANDING_AUTO;
+    q20_ae_init(&ae, &lim);
+    ae_run(5e-6, 40, &ae, &lim, &ctl, &at, &luma, 0);
+    CHECK(ae.want.exp_ns >= 10000000 && ae.want.exp_ns % 10000000 == 0, "auto at 50 Hz: exposure %lld ns",
+          (long long)ae.want.exp_ns);
+    lim.mains_hz = 60;
+    q20_ae_init(&ae, &lim);
+    ae_run(5e-6, 40, &ae, &lim, &ctl, &at, &luma, 0);
+    CHECK(ae.want.exp_ns >= 8333333 && ae.want.exp_ns % 8333333 == 0, "auto at 60 Hz: exposure %lld ns",
+          (long long)ae.want.exp_ns);
+}
+
+static void case_mains_frequency(void)
+{
+    static const struct {
+        const char *zone;
+        int hz;
+    } k[] = {
+        {"Europe/Rome", 50}, {"Europe/London", 50}, {"Asia/Jakarta", 50}, {"Asia/Tokyo", 50}, {"Africa/Lagos", 50},
+        {"Australia/Sydney", 50}, {"America/New_York", 60}, {"America/Toronto", 60}, {"America/Mexico_City", 60},
+        {"America/Sao_Paulo", 60}, {"America/Bogota", 60}, {"America/Caracas", 60}, {"America/Indiana/Knox", 60},
+        {"America/Argentina/Buenos_Aires", 50}, {"America/Santiago", 50}, {"America/Santo_Domingo", 60},
+        {"America/Santarem", 60}, {"America/La_Paz", 50}, {"America/Montevideo", 50}, {"America/Jamaica", 50},
+        {"Asia/Seoul", 60}, {"Asia/Taipei", 60}, {"Asia/Manila", 60}, {"Asia/Riyadh", 60}, {"Asia/Shanghai", 50},
+        {"Pacific/Honolulu", 60}, {"Pacific/Auckland", 50}, {"Pacific/Midway", 50}, {"GMT", 50}, {"", 50},
+    };
+    unsigned i;
+
+    for (i = 0; i < sizeof(k) / sizeof(k[0]); i++)
+        CHECK(q20_mains_hz(k[i].zone) == k[i].hz, "%s: %d Hz", k[i].zone, q20_mains_hz(k[i].zone));
+    CHECK(q20_mains_hz(NULL) == 50, "no zone");
+}
+
+/* The exposure the AE settles on in a scene that needs total ms at 1x (as the engine asks: latency 2). */
+static struct q20_exposure settle(double total_ms, const struct q20_exposure_limits *lim, const struct q20_ctl *ctl,
+                                  int *state)
+{
+    struct q20_ae ae;
+    double luma;
+    int at;
+
+    q20_ae_init(&ae, lim);
+    ae_run(0.15 * 959 / (total_ms * 1e6), 200, &ae, lim, ctl, &at, &luma, 0);
+    if (state)
+        *state = ae.state;
+    return ae.want;
+}
+
+/* Where the light goes: 1/30 s before gain, longer frames only in the dark and only where the request has room. */
+static void case_ae_long_frames(void)
+{
+    /* The rear sensor's preview mode as the driver gives it, and its still mode. */
+    const struct q20_exposure_limits pre = {17000, 16402000, 16651000, 250000000, 1.0f, 15.0f, 2.0f, 50};
+    const struct q20_exposure_limits old = {17000, 16402000, 16651000, 16651000, 1.0f, 15.0f, 2.0f, 50};
+    const struct q20_exposure_limits full = {17000, 33087000, 33322000, 250000000, 1.0f, 15.0f, 2.0f, 50};
+    struct q20_exposure_limits us = pre;
+    struct q20_exposure e, s;
+    struct q20_ctl ctl;
+    double ms;
+    int state;
+
+    base_ctl(&ctl);
+    ctl.antibanding = Q20_ANTIBANDING_AUTO;
+    /* Daylight and a bright room: inside the sensor's own frame, so that every second frame makes 30 per second. */
+    for (ms = 0.1; ms < 27.0; ms *= 1.3) {
+        e = settle(ms, &pre, &ctl, NULL);
+        CHECK(e.exp_ns <= pre.exp_max_ns && e.frame_ns == pre.frame_ns, "%.1f ms: exposure %lld ns, frame %lld ns", ms,
+              (long long)e.exp_ns, (long long)e.frame_ns);
+    }
+    /* A room in the evening: still 30 frames per second. */
+    e = settle(150.0, &pre, &ctl, &state);
+    CHECK(e.exp_ns == 30000000 && e.again > 3.8f && e.again < 6.5f && e.frame_ns < 33400000,
+          "evening: %lld ns at %.1fx, frame %lld ns", (long long)e.exp_ns, e.again, (long long)e.frame_ns);
+    CHECK(state == Q20_AE_STATE_CONVERGED, "evening: state %d", state);
+    /* Darker: longer frames, never longer than the range allows, always whole periods, converged at the end. */
+    e = settle(600.0, &pre, &ctl, NULL);
+    CHECK(e.exp_ns == 50000000, "dark: %lld ns", (long long)e.exp_ns);
+    e = settle(5000.0, &pre, &ctl, &state);
+    CHECK(e.exp_ns == 60000000 && e.again > 14.9f && e.dgain > 1.99f && e.frame_ns <= 66700000,
+          "darkest: %lld ns at %.1fx %.1fx, frame %lld ns", (long long)e.exp_ns, e.again, e.dgain,
+          (long long)e.frame_ns);
+    CHECK(state == Q20_AE_STATE_CONVERGED, "darkest: state %d (nothing more can be done)", state);
+    /* A still takes the time first. */
+    ctl.intent = Q20_INTENT_STILL_CAPTURE;
+    s = settle(250.0, &full, &ctl, NULL);
+    ctl.intent = Q20_INTENT_PREVIEW;
+    e = settle(250.0, &pre, &ctl, NULL);
+    CHECK(s.exp_ns == 50000000 && e.exp_ns == 30000000 && s.again < e.again, "still %lld ns at %.1fx, preview %lld at %.1fx",
+          (long long)s.exp_ns, s.again, (long long)e.exp_ns, e.again);
+    /* A fixed 30 frames per second (video): no longer frame, however dark. */
+    ctl.fps_min = 30;
+    e = settle(5000.0, &pre, &ctl, &state);
+    CHECK(e.exp_ns == 30000000 && e.frame_ns <= 33400000, "fixed 30: %lld ns, frame %lld ns", (long long)e.exp_ns,
+          (long long)e.frame_ns);
+    CHECK(state == Q20_AE_STATE_CONVERGED, "fixed 30: state %d", state);
+    ctl.fps_min = 15;
+    /* A driver that cannot make a frame longer: whole periods inside the mode's frame. */
+    e = settle(600.0, &old, &ctl, &state);
+    CHECK(e.exp_ns == 10000000 && e.frame_ns == old.frame_ns, "old driver: %lld ns", (long long)e.exp_ns);
+    CHECK(state == Q20_AE_STATE_CONVERGED, "old driver in the dark: state %d", state);
+    /* 60 Hz: two periods are a little more than the preview mode's frame takes. */
+    us.mains_hz = 60;
+    e = settle(25.0, &us, &ctl, NULL);
+    CHECK(e.exp_ns == 16666666 && e.frame_ns < 17000000, "60 Hz: %lld ns, frame %lld ns", (long long)e.exp_ns,
+          (long long)e.frame_ns);
+    e = settle(150.0, &us, &ctl, NULL);
+    CHECK(e.exp_ns == 33333332, "60 Hz, evening: %lld ns", (long long)e.exp_ns);
 }
 
 static void case_awb_grey_world(void)
@@ -648,6 +756,8 @@ static void case_nodes_and_sizes(void)
 
 /* ------------------------------------------------------------------ engine */
 
+extern int q20_stub_quality;     /* jpeg_stub.c */
+
 struct treq {
     struct q20_req r;
     uint8_t *mem[Q20_MAX_OUTPUTS];
@@ -664,6 +774,7 @@ struct trec {
     int status[256][Q20_MAX_OUTPUTS];
     int jpeg_size[256];
     int nonzero[256];
+    int locked_most;             /* outputs locked at the same time, at most */
     uint8_t bars[8][3];          /* centres of the 8 colour bars of the last 640x360 RGBA output */
     uint32_t frame[256];
     int shutter_seen[256];
@@ -671,12 +782,16 @@ struct trec {
 
 static struct trec g_rec;
 
+static int g_locked;
+
 static int t_lock(void *ctx, struct q20_req *r, int i, struct q20_image *img, uint8_t **blob, size_t *cap)
 {
     struct treq *q = (struct treq *)r;
     struct q20_out *o = &r->out[i];
 
     (void)ctx;
+    if (++g_locked > g_rec.locked_most)
+        g_rec.locked_most = g_locked;
     if (o->kind == Q20_OUT_JPEG) {
         q->mem[i] = calloc(1, 1 << 20);
         *blob = q->mem[i];
@@ -707,6 +822,7 @@ static void t_unlock(void *ctx, struct q20_req *r, int i)
     (void)ctx;
     (void)r;
     (void)i;
+    g_locked--;
 }
 
 static void t_shutter(void *ctx, struct q20_req *r, int64_t ts)
@@ -819,6 +935,7 @@ static struct q20_engine *open_engine(const char *card, int flash)
     cfg.latency = 2;
     cfg.dgain_max = 2.0f;
     cfg.saturation = 1.25f;
+    cfg.mains_hz = 50;
     memset(&ops, 0, sizeof(ops));
     ops.lock = t_lock;
     ops.unlock = t_unlock;
@@ -912,6 +1029,89 @@ static void case_engine_preview(void)
     CHECK(!rear->streaming, "stream stopped at close");
 }
 
+/* The dark: the frames grow with the exposure where the driver can, inside the request's frame-rate range. */
+static void engine_in_the_dark(int no_stretch, int fps_min, int *exp_us, int *gap_ms, struct q20_res *last)
+{
+    struct fake_cam *rear;
+    struct q20_engine *eng;
+    uint32_t f;
+
+    memset(last, 0, sizeof(*last));
+    fake_reset(1, 0, &rear, NULL);
+    rear->light = 0.002f;
+    rear->no_stretch = no_stretch;
+    eng = open_engine(Q20_CARD_REAR, 0);
+    if (eng == NULL)
+        return;
+    for (f = 0; f < 60; f++) {
+        struct treq *q = new_req(f, 640, 360, 0, 0, 0, 0);
+        q->r.ctl.fps_min = fps_min;
+        q20_engine_submit(eng, &q->r);
+    }
+    wait_done(60, 15);
+    CHECK(g_rec.done == 60 && g_rec.order_bad == 0, "done %d, order %d", g_rec.done, g_rec.order_bad);
+    CHECK(g_rec.res[59].ae_state == Q20_AE_STATE_CONVERGED, "AE state %d", g_rec.res[59].ae_state);
+    *exp_us = rear->exp_us_max;
+    *last = g_rec.res[59];
+    *gap_ms = (int)((g_rec.res[59].timestamp_ns - g_rec.res[49].timestamp_ns) / 10000000);
+    q20_engine_free(eng);
+}
+
+static void case_engine_dark(void)
+{
+    struct q20_res r;
+    int us = 0, gap = 0;
+
+    engine_in_the_dark(0, 15, &us, &gap, &r);
+    CHECK(us == 60000 && r.exposure_ns == 60000000, "15 to 30 frames per second: exposure %d us, result %lld ns", us,
+          (long long)r.exposure_ns);
+    CHECK(r.frame_ns > 60000000 && r.frame_ns < 66700000, "frame duration %lld ns", (long long)r.frame_ns);
+    CHECK(gap >= 58 && gap <= 70, "frames every %d ms", gap);
+    engine_in_the_dark(0, 30, &us, &gap, &r);
+    CHECK(us == 30000 && r.exposure_ns == 30000000, "fixed 30: exposure %d us, result %lld ns", us,
+          (long long)r.exposure_ns);
+    CHECK(gap >= 29 && gap <= 37, "fixed 30: frames every %d ms", gap);
+    engine_in_the_dark(1, 15, &us, &gap, &r);
+    CHECK(us <= 16588 && r.exposure_ns == 10000000 && r.frame_ns == 16651000,
+          "driver without longer frames: exposure %d us, result %lld ns, frame %lld ns", us, (long long)r.exposure_ns,
+          (long long)r.frame_ns);
+    CHECK(gap >= 30 && gap <= 37, "driver without longer frames: every %d ms", gap);
+}
+
+/* Nothing changes in front of the camera: nothing is written to the sensor either (every write is I2C time on the
+ * capture thread). The driver keeps whole lines, so what it kept is never quite what was asked for. */
+static void case_engine_steady(void)
+{
+    static const float light[] = {0.002f, 0.05f, 1.0f};
+    size_t i;
+
+    for (i = 0; i < sizeof(light) / sizeof(light[0]); i++) {
+        struct fake_cam *rear;
+        struct q20_engine *eng;
+        uint32_t f;
+        int before;
+
+        fake_reset(1, 0, &rear, NULL);
+        rear->light = light[i];
+        rear->line_ns = 17931;
+        eng = open_engine(Q20_CARD_REAR, 0);
+        if (eng == NULL)
+            return;
+        for (f = 0; f < 45; f++)
+            q20_engine_submit(eng, &new_req(f, 640, 360, 0, 0, 0, 0)->r);
+        wait_done(45, 15);
+        before = rear->s_ctrls;
+        for (; f < 60; f++)
+            q20_engine_submit(eng, &new_req(f, 640, 360, 0, 0, 0, 0)->r);
+        wait_done(60, 15);
+        CHECK(g_rec.done == 60 && g_rec.res[59].ae_state == Q20_AE_STATE_CONVERGED, "light %.3f: done %d, AE state %d",
+              light[i], g_rec.done, g_rec.res[59].ae_state);
+        CHECK(rear->s_ctrls == before, "light %.3f: %d controls written over 15 still frames", light[i],
+              rear->s_ctrls - before);
+        q20_engine_free(eng);
+    }
+}
+
 static void case_engine_still(void)
 {
     struct fake_cam *rear;
@@ -942,6 +1142,32 @@ static void case_engine_still(void)
     CHECK(rear->streamons == ons + 2, "one switch there and one back: %d", rear->streamons - ons);
     CHECK(g_rec.res[10].flash_state == Q20_FLASH_STATE_READY && g_rec.flash_on == 0, "no flash asked: %d",
           g_rec.res[10].flash_state);
+    q20_engine_free(eng);
+}
+
+/* A preview and the same picture for the app or an encoder: drawn in one go; another size is drawn by itself. */
+static void case_engine_same_size(void)
+{
+    struct q20_engine *eng;
+    struct treq *q;
+
+    fake_reset(1, 0, NULL, NULL);
+    eng = open_engine(Q20_CARD_REAR, 0);
+    if (eng == NULL)
+        return;
+    q20_engine_submit(eng, &new_req(0, 640, 360, 320, 240, 0, 0)->r);
+    wait_done(1, 5);
+    CHECK(g_rec.locked_most == 1 && g_rec.status[0][0] == 0 && g_rec.status[0][1] == 0, "two sizes: %d locked, "
+          "status %d %d", g_rec.locked_most, g_rec.status[0][0], g_rec.status[0][1]);
+    q = new_req(1, 640, 360, 640, 360, 1280, 720);
+    q->r.jpeg.quality = 100;
+    q20_engine_submit(eng, &q->r);
+    wait_done(2, 5);
+    CHECK(g_rec.locked_most == 2 && g_rec.status[1][0] == 0 && g_rec.status[1][1] == 0 && g_rec.status[1][2] == 0,
+          "one size: %d locked, status %d %d %d", g_rec.locked_most, g_rec.status[1][0], g_rec.status[1][1],
+          g_rec.status[1][2]);
+    CHECK(g_rec.nonzero[1] && g_locked == 0, "filled %d, still locked %d", g_rec.nonzero[1], g_locked);
+    CHECK(q20_stub_quality == 95, "JPEG quality 100 is taken as %d", q20_stub_quality);
     q20_engine_free(eng);
 }
 
@@ -1262,11 +1488,16 @@ static const struct {
     {"statistics", case_statistics},
     {"ae_converges", case_ae_converges},
     {"anti_banding", case_anti_banding},
+    {"mains_frequency", case_mains_frequency},
+    {"ae_long_frames", case_ae_long_frames},
     {"awb_grey_world", case_awb_grey_world},
     {"af_sweep", case_af_sweep},
     {"nodes_and_sizes", case_nodes_and_sizes},
     {"engine_preview", case_engine_preview},
+    {"engine_dark", case_engine_dark},
+    {"engine_steady", case_engine_steady},
     {"engine_still", case_engine_still},
+    {"engine_same_size", case_engine_same_size},
     {"engine_still_without_memory", case_engine_still_without_memory},
     {"engine_flash", case_engine_flash},
     {"engine_autofocus", case_engine_autofocus},

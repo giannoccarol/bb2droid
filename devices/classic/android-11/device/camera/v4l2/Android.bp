@@ -3,10 +3,11 @@
 //
 // BlackBerry Classic (Q20): camera.q20v4l2, upstream's camera HAL3 (meowingwhitey/bb2droid,
 // devices/classic/android/device/camera, module camera.q20 there), for Q20_CAMERA_HAL=camera of this
-// tree (dev flavour only). The module has its own name because camera/ builds camera.q20, the
-// torch-only HAL of the standard flavour, and Soong takes one module per name: hw_get_module("camera")
-// finds this one through ro.hardware.camera=q20v4l2 (camera.prop here). The sources are upstream's as
-// they are; the comments in them name camera.q20 and ro.hardware.camera=q20. Host test: hosttest/run.sh.
+// tree, the default of both flavours. The module has its own name because camera/ builds camera.q20, the
+// torch-only HAL (Q20_CAMERA_HAL=torch), and Soong takes one module per name: hw_get_module("camera")
+// finds this one through ro.hardware.camera=q20v4l2 (camera.prop here). The comments in upstream's sources
+// name camera.q20 and ro.hardware.camera=q20. The fork's changes to them: docs/hardware/camera.md, "The fork's
+// changes to the HAL". Host test: hosttest/run.sh.
 package {
     default_applicable_licenses: ["Android-Apache-2.0"],
 }
@@ -23,6 +24,7 @@ cc_library_shared {
         "isp.c",
         "jpeg.c",
         "metadata.c",
+        "preview.c",
         "streams.c",
         "torch.c",
         "torch_node.c",

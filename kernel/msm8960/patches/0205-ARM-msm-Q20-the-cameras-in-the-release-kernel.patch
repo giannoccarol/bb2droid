@@ -1,0 +1,136 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 21:57:40 +0100
+Subject: [PATCH] ARM: msm: Q20: the cameras in the release kernel
+
+CONFIG_Q20_CAMERA_POWER and CONFIG_Q20_CAMERA_CAPTURE in
+q20_android_defconfig, with the V4L2 core and videobuf2 they need and
+nothing else of drivers/media: no remote controls, no tuners, no capture
+or radio drivers.  Without q20_cam=v4l2 on the command line nothing of
+both runs.  The camera stack (q20_cam=stack) and the state check
+(q20_camera=state) stay in the test configuration.  Texts that called the
+two files test aids say what they are.
+---
+ arch/arm/configs/q20_android_defconfig       | 30 ++++++++++++++++++++
+ arch/arm/mach-msm/Kconfig                    | 13 ++++-----
+ arch/arm/mach-msm/board-q20-camera-capture.c | 10 +++----
+ arch/arm/mach-msm/board-q20-campower.c       |  2 +-
+ 4 files changed, 42 insertions(+), 13 deletions(-)
+
+diff --git a/arch/arm/configs/q20_android_defconfig b/arch/arm/configs/q20_android_defconfig
+index 2e49ec43..cc41e2e0 100644
+--- a/arch/arm/configs/q20_android_defconfig
++++ b/arch/arm/configs/q20_android_defconfig
+@@ -459,3 +459,33 @@ CONFIG_Q20_AUDIO_PLAY=y
+ CONFIG_SND_SOC_Q20_CLASSIC=y
+ CONFIG_Q20_TORCH=y
+ CONFIG_Q20_CHARGE=y
++CONFIG_Q20_CAMERA_POWER=y
++CONFIG_Q20_CAMERA_CAPTURE=y
++CONFIG_MEDIA_SUPPORT=y
++CONFIG_VIDEO_DEV=y
++# CONFIG_RC_CORE is not set
++CONFIG_MEDIA_TUNER_CUSTOMISE=y
++# CONFIG_MEDIA_TUNER_SIMPLE is not set
++# CONFIG_MEDIA_TUNER_TDA8290 is not set
++# CONFIG_MEDIA_TUNER_TDA827X is not set
++# CONFIG_MEDIA_TUNER_TDA18271 is not set
++# CONFIG_MEDIA_TUNER_TDA9887 is not set
++# CONFIG_MEDIA_TUNER_TEA5761 is not set
++# CONFIG_MEDIA_TUNER_TEA5767 is not set
++# CONFIG_MEDIA_TUNER_MT20XX is not set
++# CONFIG_MEDIA_TUNER_MT2060 is not set
++# CONFIG_MEDIA_TUNER_MT2063 is not set
++# CONFIG_MEDIA_TUNER_MT2266 is not set
++# CONFIG_MEDIA_TUNER_MT2131 is not set
++# CONFIG_MEDIA_TUNER_QT1010 is not set
++# CONFIG_MEDIA_TUNER_XC2028 is not set
++# CONFIG_MEDIA_TUNER_XC5000 is not set
++# CONFIG_MEDIA_TUNER_XC4000 is not set
++# CONFIG_MEDIA_TUNER_MXL5005S is not set
++# CONFIG_MEDIA_TUNER_MXL5007T is not set
++# CONFIG_MEDIA_TUNER_MC44S803 is not set
++# CONFIG_MEDIA_TUNER_MAX2165 is not set
++# CONFIG_MEDIA_TUNER_TDA18218 is not set
++# CONFIG_MEDIA_TUNER_TDA18212 is not set
++# CONFIG_VIDEO_CAPTURE_DRIVERS is not set
++# CONFIG_RADIO_ADAPTERS is not set
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index e3dc8f50..707a2934 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1673,7 +1673,7 @@ config Q20_TORCH
+ 	  arch/arm/mach-msm/board-q20-torch.c.
+ 
+ config Q20_CAMERA_POWER
+-	bool "Q20: camera power and sensor ID probe (test aid)"
++	bool "Q20: camera power and sensor ID probe"
+ 	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on MACH_BB_CLASSIC && ARCH_MSM8960 && I2C_QUP && MSM_SSBI
+ 	help
+@@ -1689,9 +1689,9 @@ config Q20_CAMERA_POWER
+ 	  the reset pin), reads the sensor's ID over I2C, and powers down
+ 	  again in BB10's order.  Powered at most 2 s; a timer, the panic
+ 	  notifier, reboot and suspend end or refuse it.  TLMM 2, 3 and 91
+-	  are never accessed; no CSI, VFE or V4L2 device.  For bringing up
+-	  the cameras only: off in q20_android_defconfig.
+-	  See arch/arm/mach-msm/board-q20-campower.c.
++	  are never accessed; no CSI, VFE or V4L2 device.  With
++	  q20_cam=v4l2 the capture driver below asks this file for the
++	  power.  See arch/arm/mach-msm/board-q20-campower.c.
+ 
+ config Q20_CAMERA_STACK
+ 	bool "Q20: camera stack: the rear camera's sensor, CSI, ISPIF and VFE (test aid)"
+@@ -1710,7 +1710,7 @@ config Q20_CAMERA_STACK
+ 	  selects it.
+ 
+ config Q20_CAMERA_CAPTURE
+-	bool "Q20: camera capture through CSI and the VFE, V4L2 nodes (test aid)"
++	bool "Q20: camera capture through CSI and the VFE, V4L2 nodes"
+ 	depends on Q20_CAMERA_POWER && VIDEO_V4L2 && CMA
+ 	select VIDEOBUF2_CORE
+ 	select VIDEOBUF2_MEMOPS
+@@ -1727,8 +1727,7 @@ config Q20_CAMERA_CAPTURE
+ 	  are only BB10's table entries and, at runtime, its exposure, gain
+ 	  and lens registers inside BB10's ranges.  A stall watchdog, an
+ 	  interrupt limit, close, suspend, reboot and the panic notifier
+-	  stop the receiver and power down.  For bringing up the cameras
+-	  only: off in q20_android_defconfig.
++	  stop the receiver and power down.
+ 	  See arch/arm/mach-msm/board-q20-camera-capture.c.
+ 
+ config Q20_RTC
+diff --git a/arch/arm/mach-msm/board-q20-camera-capture.c b/arch/arm/mach-msm/board-q20-camera-capture.c
+index 8384301e..0d5ab6f9 100644
+--- a/arch/arm/mach-msm/board-q20-camera-capture.c
++++ b/arch/arm/mach-msm/board-q20-camera-capture.c
+@@ -1,11 +1,11 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ /* Copyright The bb2droid Authors */
+ /*
+- * BlackBerry Classic (Q20): camera capture (CONFIG_Q20_CAMERA_CAPTURE, test
+- * configuration only).  Raw Bayer frames from the rear camera (an S5K3H7 or
+- * an OV8835: both modules are in the field, picked by the ID read at
+- * power-up) and the front A2030 (Aptina MT9D015) into memory, as V4L2
+- * capture nodes and as a one-frame test node.
++ * BlackBerry Classic (Q20): camera capture (CONFIG_Q20_CAMERA_CAPTURE).
++ * Raw Bayer frames from the rear camera (an S5K3H7 or an OV8835: both
++ * modules are in the field, picked by the ID read at power-up) and the
++ * front A2030 (Aptina MT9D015) into memory, as V4L2 capture nodes and as a
++ * one-frame test node.
+  *
+  *   q20_cam=v4l2        the probe of board-q20-camera.c and this file
+  *   q20_cam=v4l2,pll2   the same with BB10's clock rates (starts PLL2)
+diff --git a/arch/arm/mach-msm/board-q20-campower.c b/arch/arm/mach-msm/board-q20-campower.c
+index 6c722212..bf96002c 100644
+--- a/arch/arm/mach-msm/board-q20-campower.c
++++ b/arch/arm/mach-msm/board-q20-campower.c
+@@ -2,7 +2,7 @@
+ /* Copyright The bb2droid Authors */
+ /*
+  * BlackBerry Classic (Q20): camera power and sensor ID probe
+- * (CONFIG_Q20_CAMERA_POWER, test configuration only).
++ * (CONFIG_Q20_CAMERA_POWER).
+  *
+  *   q20_cam=off   (default) nothing is read or written
+  *   q20_cam=on    at boot: prepare only (below); power only on request

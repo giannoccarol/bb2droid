@@ -180,7 +180,7 @@ class Definition(unittest.TestCase):
         standard, dev = data['flavours']['standard'], data['flavours']['dev']
         self.assertEqual((standard['ramdisk'], standard['signing'], standard['build_record']), ('plain', 'own-keys', 'required'))
         self.assertTrue(standard['release_kernel'])
-        self.assertEqual(standard['fixed_switches'], {'Q20_CAMERA_HAL': 'torch', 'Q20_FIRMWARE_IN_IMAGE': 'false',
+        self.assertEqual(standard['fixed_switches'], {'Q20_CAMERA_HAL': 'camera', 'Q20_FIRMWARE_IN_IMAGE': 'false',
                                                       'Q20_GPU_DRIVER_IN_IMAGE': 'false', 'Q20_WITH_TELEPHONY': 'false'})
         self.assertEqual((dev['ramdisk'], dev['signing']), ('debug', 'any'))
         # Item 11 of the minimum bar: the kernel pets the three watchdogs itself and for ever. q20_wdt_max=0 is
@@ -229,7 +229,7 @@ class Definition(unittest.TestCase):
 
     def test_switches(self):
         data = flavour.load()
-        fixed = {'Q20_CAMERA_HAL': 'torch', 'Q20_FIRMWARE_IN_IMAGE': 'false', 'Q20_GPU_DRIVER_IN_IMAGE': 'false',
+        fixed = {'Q20_CAMERA_HAL': 'camera', 'Q20_FIRMWARE_IN_IMAGE': 'false', 'Q20_GPU_DRIVER_IN_IMAGE': 'false',
                  'Q20_WITH_TELEPHONY': 'false'}
         self.assertEqual(flavour.switches(data, 'standard', {}), fixed)
         self.assertEqual(flavour.switches(data, 'standard', {'Q20_FIRMWARE_IN_IMAGE': 'false'}), fixed)
@@ -239,9 +239,9 @@ class Definition(unittest.TestCase):
         with self.assertRaises(flavour.Refused):
             flavour.switches(data, 'standard', {'Q20_GPU_DRIVER_IN_IMAGE': 'true'})
         self.assertEqual(flavour.switches(data, 'dev', {'Q20_GPU_DRIVER_IN_IMAGE': 'true'}), {})
-        # The standard flavour has the torch HAL (the release kernel has the torch, kernel patch 0150): no HAL, the
-        # donor's and upstream's HAL3 (camera, which needs the test kernel's capture driver) are refused.
-        for hal in ('none', 'donor', 'camera'):
+        # The standard flavour has upstream's camera HAL3, with the torch in it (the release kernel has the torch, kernel
+        # patch 0150, and the capture driver, 0205): no HAL, the torch-only one and the donor's are refused.
+        for hal in ('none', 'donor', 'torch'):
             with self.assertRaises(flavour.Refused, msg=hal):
                 flavour.switches(data, 'standard', {'Q20_CAMERA_HAL': hal})
         self.assertEqual(flavour.switches(data, 'dev', {'Q20_FIRMWARE_IN_IMAGE': 'true'}), {})
@@ -254,7 +254,7 @@ class Definition(unittest.TestCase):
 
     def test_command_line(self):
         status, output = run([FLAVOUR_PY, 'switches', 'standard'], {'Q20_FIRMWARE_IN_IMAGE': 'false'})
-        self.assertEqual((status, output), (0, 'Q20_CAMERA_HAL=torch\nQ20_FIRMWARE_IN_IMAGE=false\n'
+        self.assertEqual((status, output), (0, 'Q20_CAMERA_HAL=camera\nQ20_FIRMWARE_IN_IMAGE=false\n'
                                                'Q20_GPU_DRIVER_IN_IMAGE=false\nQ20_WITH_TELEPHONY=false\n'))
         status, output = run([FLAVOUR_PY, 'switches', 'standard'], {'Q20_WITH_TELEPHONY': 'true'})
         self.assertEqual(status, 3, output)

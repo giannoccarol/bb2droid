@@ -7,6 +7,7 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <time.h>
 
 #include <linux/videodev2.h>
@@ -25,6 +26,15 @@
 #define MAX_FAILURES 3
 /* A precapture flash waits this many frames for its still before it goes dark. */
 #define FLASH_HOLD_FRAMES 90
+/* JPEG quality is not taken above this: the last steps of the scale make a file several times the size, which
+ * takes a second longer and holds nothing but the sensor's noise. Snap asks for 100. */
+#define JPEG_QUALITY_MAX 95
+/* Status of an output that was not handled yet (0 and negative numbers are results). */
+#define OUT_WAITS 1
+/* Priority of the capture thread: that of Android's video threads (ANDROID_PRIORITY_VIDEO), so that a software encoder,
+ * which has it too, does not take the processor away from the pictures it waits for. At 0 a recording had a picture
+ * every 39 ms on the phone, at 15 ms of work each. */
+#define CAPTURE_NICE (-10)
 /* STREAMON gets EBUSY while the other camera is in its 2 s idle hold: retry for this long. */
 #define BUSY_RETRY_MS 2600
 
@@ -52,6 +62,7 @@ struct q20_engine {
     struct hist hist[HISTORY];
     int nhist;
     struct q20_exposure applied;
+    int32_t asked_us, asked_gain; /* exposure and gain last written; applied is what the driver made of them */
     int applied_focus, applied_pattern;
     uint32_t newest_seq;
     int64_t last_ts;          /* timestamp of the last frame handed out, 0: none since streaming began */
@@ -210,7 +221,9 @@ static struct q20_exposure history_at(const struct q20_engine *eng, uint32_t seq
     return eng->hist[0].e;
 }
 
-/* Writes an exposure (only what changed, unless force); what the driver kept becomes the AE's last request. */
+/* Writes an exposure (only what changed, unless force); what the driver kept becomes the AE's last request. The driver
+ * keeps whole lines and gain steps, so a request is new when it differs from the last one as well: in the dark the AE
+ * asks for the longest exposure at every frame. */
 static void write_exposure(struct q20_engine *eng, int mode, const struct q20_exposure *want, uint32_t from,
                            int force)
 {
@@ -222,13 +235,17 @@ static void write_exposure(struct q20_engine *eng, int mode, const struct q20_ex
         int32_t us = (int32_t)((want->exp_ns + 500) / 1000);
         if (us < 1)
             us = 1;
-        if (force || us != (int32_t)((eng->applied.exp_ns + 500) / 1000) || want->exp_ns < eng->applied.exp_ns - 1000 ||
-            want->exp_ns > eng->applied.exp_ns + 1000) {
+        if (force || (us != eng->asked_us && us != (int32_t)((eng->applied.exp_ns + 500) / 1000))) {
             if (q20_v4l2_set_ctrl(eng->v, V4L2_CID_EXPOSURE, us, &applied) == 0 && applied > 0) {
+                eng->asked_us = us;
                 got.exp_ns = (int64_t)applied * 1000;
                 /* The driver clamps to the mode's limits: learn them. */
-                if (got.exp_ns < want->exp_ns * 97 / 100 && got.exp_ns < lim->exp_max_ns)
-                    lim->exp_max_ns = got.exp_ns;
+                if (got.exp_ns < want->exp_ns * 97 / 100) {
+                    if (got.exp_ns < lim->exp_max_ns)
+                        lim->exp_max_ns = got.exp_ns;
+                    else if (q20_ae_frame_ns(lim, got.exp_ns) < lim->frame_max_ns)
+                        lim->frame_max_ns = q20_ae_frame_ns(lim, got.exp_ns);
+                }
                 if (got.exp_ns > want->exp_ns * 103 / 100 + 1000 && got.exp_ns > lim->exp_min_ns)
                     lim->exp_min_ns = got.exp_ns;
             }
@@ -238,8 +255,9 @@ static void write_exposure(struct q20_engine *eng, int mode, const struct q20_ex
     }
     if (eng->cfg.node.gain.present) {
         int32_t code = (int32_t)lrintf(want->again * 256.0f);
-        if (force || code != (int32_t)lrintf(eng->applied.again * 256.0f)) {
+        if (force || (code != eng->asked_gain && code != (int32_t)lrintf(eng->applied.again * 256.0f))) {
             if (q20_v4l2_set_ctrl(eng->v, V4L2_CID_GAIN, code, &applied) == 0 && applied > 0) {
+                eng->asked_gain = code;
                 got.again = applied / 256.0f;
                 if (got.again < want->again * 0.97f && got.again < lim->again_max)
                     lim->again_max = got.again;
@@ -249,7 +267,7 @@ static void write_exposure(struct q20_engine *eng, int mode, const struct q20_ex
         got.again = 1.0f;
     }
     got.dgain = want->dgain;
-    got.frame_ns = lim->frame_ns;
+    got.frame_ns = q20_ae_frame_ns(lim, got.exp_ns);
     if (force || got.exp_ns != eng->applied.exp_ns || got.again != eng->applied.again ||
         got.dgain != eng->applied.dgain)
         history_push(eng, from, &got);
@@ -266,16 +284,25 @@ static void probe_limits(struct q20_engine *eng, int mode)
     int32_t v;
 
     lim->frame_ns = frame;
-    lim->frame_max_ns = frame; /* the driver never stretches a frame */
+    lim->frame_max_ns = frame;
+    lim->mains_hz = eng->cfg.mains_hz;
     lim->exp_min_ns = 100000;
     lim->exp_max_ns = frame * 95 / 100;
     lim->again_min = 1.0f;
     lim->again_max = 1.0f;
     lim->dgain_max = eng->cfg.dgain_max > 1.0f ? eng->cfg.dgain_max : 1.0f;
     if (n->exposure.present) {
+        if (n->stretch.present)
+            q20_v4l2_set_ctrl(eng->v, V4L2_CID_EXPOSURE_AUTO_PRIORITY, 0, NULL);
         if (q20_v4l2_set_ctrl(eng->v, V4L2_CID_EXPOSURE, n->exposure.max, &v) == 0 && v > 0 &&
-            (int64_t)v * 1000 < frame)
+            (int64_t)v * 1000 <= frame)
             lim->exp_max_ns = (int64_t)v * 1000;
+        /* From here on longer exposures make longer frames; the 3A asks for them only where the request's
+         * frame-rate range has room. */
+        if (n->stretch.present && q20_v4l2_set_ctrl(eng->v, V4L2_CID_EXPOSURE_AUTO_PRIORITY, 1, &v) == 0 && v == 1 &&
+            q20_v4l2_set_ctrl(eng->v, V4L2_CID_EXPOSURE, n->exposure.max, &v) == 0 &&
+            (int64_t)v * 1000 > lim->exp_max_ns)
+            lim->frame_max_ns = q20_ae_frame_ns(lim, (int64_t)v * 1000);
         if (q20_v4l2_set_ctrl(eng->v, V4L2_CID_EXPOSURE, n->exposure.min > 0 ? n->exposure.min : 1, &v) == 0 &&
             v > 0 && (int64_t)v * 1000 < lim->exp_max_ns)
             lim->exp_min_ns = (int64_t)v * 1000;
@@ -290,9 +317,10 @@ static void probe_limits(struct q20_engine *eng, int mode)
             lim->again_max = lim->again_min;
     }
     eng->lim_known[mode] = 1;
-    ALOGI("%s %dx%d: frame %lld us, exposure %lld..%lld us, analogue gain %.2f..%.2f", n->card, n->modes[mode].width,
-          n->modes[mode].height, (long long)(frame / 1000), (long long)(lim->exp_min_ns / 1000),
-          (long long)(lim->exp_max_ns / 1000), lim->again_min, lim->again_max);
+    ALOGI("%s %dx%d: frame %lld..%lld us, exposure %lld..%lld us in the shortest, analogue gain %.2f..%.2f, mains %d Hz",
+          n->card, n->modes[mode].width, n->modes[mode].height, (long long)(frame / 1000),
+          (long long)(lim->frame_max_ns / 1000), (long long)(lim->exp_min_ns / 1000),
+          (long long)(lim->exp_max_ns / 1000), lim->again_min, lim->again_max, lim->mains_hz);
 }
 
 static void write_focus(struct q20_engine *eng, int pos)
@@ -364,7 +392,7 @@ static int grab(struct q20_engine *eng, int mode, const struct q20_req *req, int
                 struct q20_frame *f)
 {
     int64_t frame_ns = eng->cfg.node.modes[mode].frame_ns;
-    int timeout = (int)(4 * frame_ns / 1000000);
+    int timeout = (int)(4 * (eng->applied.frame_ns > frame_ns ? eng->applied.frame_ns : frame_ns) / 1000000);
     int64_t period = fps_period_ns(req, has_jpeg);
     int rc, tries;
 
@@ -461,6 +489,8 @@ static int render_jpeg(struct q20_engine *eng, struct q20_req *req, int i, const
         exif_len = q20_exif_build(&exif, NULL, 0, eng->exif, Q20_EXIF_MAX);
 
     quality = req->jpeg.quality > 0 ? req->jpeg.quality : 90;
+    if (quality > JPEG_QUALITY_MAX)
+        quality = JPEG_QUALITY_MAX;
     rc = -ENOSPC;
     for (; quality >= 40 && rc == -ENOSPC; quality -= 20) {
         struct q20_rect jc = q20_engine_fit(mcrop, o->width, o->height);
@@ -479,26 +509,39 @@ static int render_jpeg(struct q20_engine *eng, struct q20_req *req, int i, const
     return rc > 0 ? 0 : rc;
 }
 
-static int render_image(struct q20_engine *eng, struct q20_req *req, int i, const struct q20_raw *raw,
-                        struct q20_rect mcrop)
+/* Draws output first and every image of its size after it that waits: one picture, several buffers (an old app's
+ * preview and its callback, a preview and the video encoder). Sets their status. */
+static void render_images(struct q20_engine *eng, struct q20_req *req, int first, const struct q20_raw *raw,
+                          struct q20_rect mcrop)
 {
-    struct q20_out *o = &req->out[i];
-    struct q20_image img;
-    struct q20_rect c;
-    uint8_t *blob = NULL;
-    size_t cap = 0;
-    int rc;
+    const struct q20_out *o = &req->out[first];
+    struct q20_rect c = q20_engine_fit(mcrop, o->width, o->height);
+    struct q20_image img[Q20_MAX_OUTPUTS];
+    int which[Q20_MAX_OUTPUTS], n = 0, i, rc;
 
-    memset(&img, 0, sizeof(img));
-    rc = eng->ops.lock(eng->ops.ctx, req, i, &img, &blob, &cap);
-    if (rc < 0)
-        return rc;
-    img.width = o->width;
-    img.height = o->height;
-    c = q20_engine_fit(mcrop, o->width, o->height);
-    rc = q20_isp_render(raw, &c, &eng->tone, &img, 0);
-    eng->ops.unlock(eng->ops.ctx, req, i);
-    return rc;
+    for (i = first; i < req->n_out; i++) {
+        struct q20_out *p = &req->out[i];
+        uint8_t *blob = NULL;
+        size_t cap = 0;
+        if (p->status != OUT_WAITS || p->kind != Q20_OUT_IMAGE || p->width != o->width || p->height != o->height)
+            continue;
+        memset(&img[n], 0, sizeof(img[n]));
+        rc = eng->ops.lock(eng->ops.ctx, req, i, &img[n], &blob, &cap);
+        if (rc < 0) {
+            p->status = rc;
+            continue;
+        }
+        img[n].width = p->width;
+        img[n].height = p->height;
+        which[n++] = i;
+    }
+    if (n == 0)
+        return;
+    rc = q20_preview_render(raw, &c, &eng->tone, img, n);
+    for (i = 0; i < n; i++) {
+        eng->ops.unlock(eng->ops.ctx, req, which[i]);
+        req->out[which[i]].status = rc;
+    }
 }
 
 /* ------------------------------------------------------------------ requests */
@@ -635,7 +678,7 @@ static void process(struct q20_engine *eng, struct q20_req *req)
     memset(&res, 0, sizeof(res));
     res.timestamp_ns = f.timestamp_ns - got.exp_ns;
     res.exposure_ns = got.exp_ns;
-    res.frame_ns = eng->cfg.node.modes[mode].frame_ns;
+    res.frame_ns = got.frame_ns;
     res.iso = q20_ae_iso(&got);
     res.ae_state = eng->ae.state;
     res.af_state = eng->af.state;
@@ -656,14 +699,18 @@ static void process(struct q20_engine *eng, struct q20_req *req)
     eng->ops.shutter(eng->ops.ctx, req, res.timestamp_ns);
 
     update_tone(eng, got.dgain);
+    for (i = 0; i < req->n_out; i++)
+        req->out[i].status = OUT_WAITS;
     for (i = 0; i < req->n_out; i++) {
         struct q20_out *o = &req->out[i];
-        if (is_flushing(eng)) {
+        if (o->status == OUT_WAITS && is_flushing(eng)) {
             o->status = -EINTR;
             continue;
         }
-        o->status = o->kind == Q20_OUT_JPEG ? render_jpeg(eng, req, i, &raw, mcrop, &res)
-                                            : render_image(eng, req, i, &raw, mcrop);
+        if (o->status == OUT_WAITS && o->kind == Q20_OUT_JPEG)
+            o->status = render_jpeg(eng, req, i, &raw, mcrop, &res);
+        else if (o->status == OUT_WAITS)
+            render_images(eng, req, i, &raw, mcrop);
         if (o->status < 0)
             ALOGE("frame %u: output %d (%dx%d) not filled: %s", req->frame_number, i, o->width, o->height,
                   strerror(-o->status));
@@ -692,6 +739,8 @@ static void *capture_thread(void *arg)
     struct q20_req *req;
     int flushing;
 
+    if (setpriority(PRIO_PROCESS, 0, CAPTURE_NICE) != 0) /* on Linux: of this thread alone */
+        ALOGW("the capture thread keeps its priority: %s", strerror(errno));
     pthread_mutex_lock(&eng->lock);
     for (;;) {
         if (eng->head == NULL && !eng->stop) {
@@ -780,6 +829,7 @@ int q20_engine_new(const struct q20_camera_cfg *cfg, const struct q20_engine_ops
             l->again_min = 1.0f;
             l->again_max = cfg->node.gain.present ? cfg->node.gain.max / 256.0f : 1.0f;
             l->dgain_max = cfg->dgain_max > 1.0f ? cfg->dgain_max : 1.0f;
+            l->mains_hz = cfg->mains_hz;
         }
     }
     q20_ae_init(&eng->ae, &eng->lim[cfg->preview_mode]);

@@ -15,7 +15,7 @@
 # ls -lZ on the phone.
 /sys/devices/platform/q20-torch/leds/torch/brightness   u:object_r:q20_sysfs_torch:s0
 
-# Capture nodes of the test kernel (q20_cam=v4l2): "q20-rear" and "q20-front", the only V4L2 devices
+# Capture nodes of the kernel (q20_cam=v4l2): "q20-rear" and "q20-front", the only V4L2 devices
 # of this kernel. AOSP labels /dev/video[0-9]* video_device, which other policy hands to other domains; a type of
 # its own keeps the sensors to the camera HAL. The lens (DRV201) is a control of the rear node: no node of its own.
 # The expression differs from AOSP's "/dev/video[0-9]*" on purpose: checkfc refuses the same expression with two

@@ -151,8 +151,9 @@ def kernel(folder, devmem=True, state=None, sha256=None, defconfig='q20_android_
         # the torch and the charge supervisor (q20_torch=, q20_charge=): both Android configurations since kernel patches
         # 0150 and 0151
         'CONFIG_Q20_TORCH=y', 'CONFIG_Q20_CHARGE=y',
-        # the camera options a q20_cam= word would need
-        'CONFIG_Q20_CAMERA_POWER=y' if devmem else '# CONFIG_Q20_CAMERA_POWER is not set',
+        # the camera options of q20_cam=: the power file and the capture driver are in both Android configurations since
+        # kernel patch 0205, the vendor's camera stack is in the test configuration only
+        'CONFIG_Q20_CAMERA_POWER=y', 'CONFIG_Q20_CAMERA_CAPTURE=y',
         'CONFIG_Q20_CAMERA_STACK=y' if devmem else '# CONFIG_Q20_CAMERA_STACK is not set',
         # the screen-off polls, the clock switch and BB10's clock (q20_screenoff=, q20_cpufreq=, q20_rtc=): both Android
         # configurations since kernel patches 0201 and 0203; the BAM path of q20_sd_dma=, q20_emmc_dma= and q20_wifi_dma=
@@ -161,7 +162,6 @@ def kernel(folder, devmem=True, state=None, sha256=None, defconfig='q20_android_
         'CONFIG_Q20_STANDBY=y' if devmem else '# CONFIG_Q20_STANDBY is not set',
         'CONFIG_Q20_MODEM=y' if devmem else '# CONFIG_Q20_MODEM is not set',
         'CONFIG_SND_SOC_VOICE=y' if devmem else '# CONFIG_SND_SOC_VOICE is not set',
-        'CONFIG_Q20_CAMERA_CAPTURE=y' if devmem else '# CONFIG_Q20_CAMERA_CAPTURE is not set',
         # the GPU microcode both Android configurations build in
         'CONFIG_EXTRA_FIRMWARE="%s"' % firmware, '']).encode())
     return folder

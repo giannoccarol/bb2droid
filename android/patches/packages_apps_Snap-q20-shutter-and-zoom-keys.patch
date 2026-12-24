@@ -1,0 +1,180 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 23:24:16 +0100
+Subject: [PATCH] Snap: shutter and zoom keys for a keyboard and a trackpad
+
+On a phone with a hardware keyboard and a trackpad that reports its
+motion as D-pad keys, Space and Enter went to whatever view had the key
+focus, and the D-pad centre moved the focus to the shutter button instead
+of taking a picture.
+
+Take these keys in CameraActivity.dispatchKeyEvent(), before the views
+see them, while the viewfinder is on the screen and no menu is open.
+Space, Enter and the D-pad centre focus when they are pressed, where the
+focus mode asks for it, and take the picture, or start and stop a video,
+when they are released. A release without its press, of the key that
+opened the camera, does nothing. D-pad up and down zoom in the steps the
+app has for the volume keys, D-pad left and right do nothing. With a menu
+open and in the filmstrip the keys work as before.
+
+The first key after a touch ends touch mode, and Android spends it on
+giving a view the focus: Space right after a touch on the picture took no
+photo. While the viewfinder is in use no view can take the focus at that
+moment, so the key reaches the app.
+
+Change-Id: Iae77fd3ca5dcdcb160572f93f1e6b6a8f26f7f34
+---
+ src/com/android/camera/CameraActivity.java | 85 ++++++++++++++++++++++
+ src/com/android/camera/PhotoModule.java    |  6 ++
+ src/com/android/camera/VideoModule.java    |  4 +
+ 3 files changed, 95 insertions(+)
+
+diff --git a/src/com/android/camera/CameraActivity.java b/src/com/android/camera/CameraActivity.java
+index 6cca8da..e9a0078 100755
+--- a/src/com/android/camera/CameraActivity.java
++++ b/src/com/android/camera/CameraActivity.java
+@@ -81,6 +81,7 @@ import android.view.MotionEvent;
+ import android.view.OrientationEventListener;
+ import android.view.View;
+ import android.view.ViewGroup;
++import android.view.ViewTreeObserver;
+ import android.view.Window;
+ import android.view.WindowManager;
+ import android.widget.FrameLayout;
+@@ -250,6 +251,8 @@ public class CameraActivity extends Activity
+     private View mPreviewCover;
+     private FrameLayout mPreviewContentLayout;
+     private boolean mPaused = true;
++    // The key that pressed the shutter and is still down.
++    private int mShutterKey = KeyEvent.KEYCODE_UNKNOWN;
+     private boolean mForceReleaseCamera = false;
+ 
+     private Uri[] mNfcPushUris = new Uri[1];
+@@ -1632,6 +1635,7 @@ public class CameraActivity extends Activity
+         setContentView(R.layout.camera_filmstrip);
+         mFilmStripView = (FilmStripView) findViewById(R.id.filmstrip_view);
+         setModuleFromIndex(moduleIndex);
++        keepFirstKeyAfterTouch();
+ 
+         mActionBar = getActionBar();
+         mActionBar.addOnMenuVisibilityListener(this);
+@@ -2007,6 +2011,87 @@ public class CameraActivity extends Activity
+         mCurrentModule.onConfigurationChanged(config);
+     }
+ 
++    private boolean isViewfinderInUse() {
++        return mCurrentModule != null && mFilmStripView != null
++                && mFilmStripView.inCameraFullscreen() && arePreviewControlsVisible();
++    }
++
++    /**
++     * The first key after a touch ends touch mode, and never reaches the app
++     * if a view takes the focus then. With the viewfinder in use that key is
++     * the shutter or the zoom, so no view may take the focus at that moment.
++     */
++    private void keepFirstKeyAfterTouch() {
++        final ViewGroup decor = (ViewGroup) getWindow().getDecorView();
++        final int focusability = decor.getDescendantFocusability();
++        decor.getViewTreeObserver().addOnTouchModeChangeListener(
++                new ViewTreeObserver.OnTouchModeChangeListener() {
++            @Override
++            public void onTouchModeChanged(boolean isInTouchMode) {
++                if (isInTouchMode || !isViewfinderInUse()) {
++                    return;
++                }
++                decor.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
++                decor.post(new Runnable() {
++                    @Override
++                    public void run() {
++                        decor.setDescendantFocusability(focusability);
++                    }
++                });
++            }
++        });
++    }
++
++    /**
++     * Keys of a hardware keyboard, and of a trackpad that reports its motion
++     * as D-pad keys. With the viewfinder on the screen and no menu open,
++     * Space, Enter and the D-pad centre press the shutter, D-pad up and down
++     * zoom, and D-pad left and right do nothing. They are taken here, before
++     * the views see them, so that key focus never decides what a press does.
++     */
++    @Override
++    public boolean dispatchKeyEvent(KeyEvent event) {
++        final int keyCode = event.getKeyCode();
++        final boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
++
++        if (!down && keyCode == mShutterKey) {
++            mShutterKey = KeyEvent.KEYCODE_UNKNOWN;
++            if (isViewfinderInUse()) {
++                if (!event.isCanceled()) {
++                    mCurrentModule.onKeyDown(KeyEvent.KEYCODE_CAMERA, event);
++                    mCurrentModule.onKeyUp(KeyEvent.KEYCODE_CAMERA, event);
++                }
++                mCurrentModule.onKeyUp(KeyEvent.KEYCODE_FOCUS, event);
++            }
++            return true;
++        }
++        if (isViewfinderInUse()) {
++            switch (keyCode) {
++                case KeyEvent.KEYCODE_SPACE:
++                case KeyEvent.KEYCODE_ENTER:
++                case KeyEvent.KEYCODE_NUMPAD_ENTER:
++                case KeyEvent.KEYCODE_DPAD_CENTER:
++                    // Pressed: a camera key half way down. Released: the picture. The
++                    // release of a key that opened the camera is not one of ours.
++                    if (down && event.getRepeatCount() == 0) {
++                        mShutterKey = keyCode;
++                        mCurrentModule.onKeyDown(KeyEvent.KEYCODE_FOCUS, event);
++                    }
++                    return true;
++                case KeyEvent.KEYCODE_DPAD_UP:
++                case KeyEvent.KEYCODE_DPAD_DOWN:
++                    if (down) {
++                        mCurrentModule.onKeyDown(keyCode, event);
++                    }
++                    return true;
++                case KeyEvent.KEYCODE_DPAD_LEFT:
++                case KeyEvent.KEYCODE_DPAD_RIGHT:
++                    return true;
++            }
++        }
++        return super.dispatchKeyEvent(event);
++    }
++
+     @Override
+     public boolean onKeyDown(int keyCode, KeyEvent event) {
+         if (mFilmStripView.inCameraFullscreen()) {
+diff --git a/src/com/android/camera/PhotoModule.java b/src/com/android/camera/PhotoModule.java
+index fb988b4..3261b15 100755
+--- a/src/com/android/camera/PhotoModule.java
++++ b/src/com/android/camera/PhotoModule.java
+@@ -2960,6 +2960,12 @@ public class PhotoModule
+                     mUI.pressShutterButton();
+                 }
+                 return true;
++            case KeyEvent.KEYCODE_DPAD_UP:
++            case KeyEvent.KEYCODE_DPAD_DOWN:
++                if (mFirstTimeInitialized && mUI.mMenuInitialized) {
++                    mUI.onScaleStepResize(keyCode == KeyEvent.KEYCODE_DPAD_UP);
++                }
++                return true;
+             case KeyEvent.KEYCODE_POWER:
+                 if (mFirstTimeInitialized && event.getRepeatCount() == 0
+                         && CameraActivity.mPowerShutter && !CameraUtil.hasCameraKey()) {
+diff --git a/src/com/android/camera/VideoModule.java b/src/com/android/camera/VideoModule.java
+index d4b8664..91c6aec 100755
+--- a/src/com/android/camera/VideoModule.java
++++ b/src/com/android/camera/VideoModule.java
+@@ -1568,6 +1568,10 @@ public class VideoModule implements CameraModule,
+                     mUI.clickShutter();
+                 }
+                 return true;
++            case KeyEvent.KEYCODE_DPAD_UP:
++            case KeyEvent.KEYCODE_DPAD_DOWN:
++                mUI.onScaleStepResize(keyCode == KeyEvent.KEYCODE_DPAD_UP);
++                return true;
+             case KeyEvent.KEYCODE_POWER:
+                 if (event.getRepeatCount() == 0 && CameraActivity.mPowerShutter &&
+                         !CameraUtil.hasCameraKey()) {

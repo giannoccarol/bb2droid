@@ -34,8 +34,9 @@
 > before the app on a locked phone, the window as corrected after that run, and the
 > path on which the installer starts BB10's installer daemon itself.
 > Each step below says which of the two it is. The output blocks come from the fake phone.
-> There is also no published release yet: the files the installer takes have to come from your
-> own build ([building.md](building.md)).
+> Upstream has not published a release: the files the installer takes have to come from your
+> own build ([building.md](building.md)). This fork has
+> [releases](https://github.com/giannoccarol/bb2droid/releases), for the internal storage.
 
 This guide is for a developer who is at home in a terminal and has never seen this project. It
 takes you from a rooted BlackBerry Classic to a running Android, and back.
@@ -48,9 +49,8 @@ takes you from a rooted BlackBerry Classic to a running Android, and back.
   every BB10 boot is an option, off by default.
 - Android 12L (LineageOS 19.1) on a microSD card. Restarting Android brings BB10 back.
 
-Android on this phone is not complete. There is no sound, no telephony, no camera and no GPS, and
-the battery is charged without supervision by Android. Read the
-[status table](status.md) before you start.
+Android on this phone is not complete. There is no telephony, emergency calls included, and no GPS. Read the
+[status table](status.md) before you start, or the one in the [README](../README.md#status) for a release of this fork.
 
 ## Risks
 
@@ -461,9 +461,10 @@ are from the installer's host tests, where a folder stands in for the phone.
 ### Step 1: Get a release folder
 
 *This step does not touch the phone. A `dev` folder made this way is what was installed on a
-device; a `standard` folder has not been made or installed.*
+device; this fork's releases for the internal storage are `standard` folders and run on its phone.*
 
-There is no published release. A release folder is a plain folder with `release.json` and the
+Upstream has no published release; this fork's are zips on its
+[releases page](https://github.com/giannoccarol/bb2droid/releases). A release folder is a plain folder with `release.json` and the
 files it names; the format is described at the top of
 [`installer/lib/release.py`](../installer/lib/release.py), and
 [`tools/release/assemble.py`](../tools/release/README.md) makes one from build outputs. The

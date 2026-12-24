@@ -63,3 +63,9 @@ required | frameworks/base | patch | (own) | frameworks_base-q20-opaque-shade-11
 # clock in the upper half came after the one that leaves room for the icon. The patch changes their order. The sizes
 # around the icon are smaller in the device overlay (SystemUI, res/values/dimens.xml), so that the clock hardly moves.
 required | frameworks/base | patch | (own) | frameworks_base-q20-lock-screen-clock.patch | SystemUI: the lock screen's clock stays under the lock icon
+
+# Camera app (Snap). Space, Enter and the centre of the trackpad take the picture or start and stop a video, up and
+# down on the trackpad zoom; before, they moved the key focus between the buttons. Upstream's idea and choice of keys
+# (its patch for the AOSP Camera2 app, in android/patches and not in this series), written for Snap's code. To undo:
+# git -C packages/apps/Snap reset --hard q20-base
+required | packages/apps/Snap | patch | (own) | packages_apps_Snap-q20-shutter-and-zoom-keys.patch | Snap: shutter and zoom keys for a keyboard and a trackpad

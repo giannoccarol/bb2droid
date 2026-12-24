@@ -71,7 +71,7 @@ works on them in Android 11 and offers what it finds back upstream.
 | 7 | Notification LED | not working | no driver | [#26](https://github.com/meowingwhitey/bb2droid/issues/26) |
 | 8 | Calls, SMS, mobile data | not yet tried | upstream's modem driver (test kernel 0160-0178) and QMI RIL (`dev` images with telephony) came in on 2026-12-11; they worked on upstream's phone, not tried on this fork's ([docs/hardware/telephony.md](docs/hardware/telephony.md)) | [#42](https://github.com/meowingwhitey/bb2droid/issues/42) |
 | 9 | GPS | not working | depends on the modem | [#42](https://github.com/meowingwhitey/bb2droid/issues/42) |
-| 10 | Camera, flash | partly | the torch works; upstream's capture driver (test kernel 0156-0158, 0166) and camera HAL3 (`Q20_CAMERA_HAL=camera`, `dev` only) came in on 2026-12-11, not tried on this fork's phone ([docs/hardware/camera.md](docs/hardware/camera.md)) | [#43](https://github.com/meowingwhitey/bb2droid/issues/43) |
+| 10 | Camera, flash | working | both cameras and the flash since 0.3.8; missing are a focus that works by itself, the whole 8 megapixels, and a try on a Classic with the Samsung sensor at the back ([docs/hardware/camera.md](docs/hardware/camera.md)) | [#43](https://github.com/meowingwhitey/bb2droid/issues/43) |
 | 11 | NFC, FM radio, video out | untested | no support written | |
 | | Hang watchdog | not there | A hung Android with a live kernel is reset by nothing: the kernel pets its three watchdogs itself, and `q20_wdt_max` is a maximum uptime, not a hang detector ([docs/security.md](docs/security.md), item 11 of the minimum bar). Wanted after the first release: a deadline in the kernel that a small Android service renews while `system_server` answers, with a grace period for the boot, so that pets stop when Android stops; and the hard-lockup detector, which `CONFIG_MSM_WATCHDOG` switches off although its driver never runs on this board. Both need runs on a phone before a release carries them | |
 | | Internal storage (eMMC) | fork: Android 11 starts from it | upstream leaves it out by design. In the fork the kernel reaches it behind a write fence; the installer and boot chooser integration is under way ([docs/emmc-install.md](docs/emmc-install.md)) | |
@@ -82,9 +82,12 @@ works on them in Android 11 and offers what it finds back upstream.
   0.26 s at the full clock, because the clock comes back only with the backlight. The kernel sees the key before Android
   does (`q20_so_key()` in `board-q20-screenoff.c`): bring the clock back there, and lower it again when the screen has not
   come on after a few seconds. Measure with `sendevent` on the power key, five tries at each clock.
-- **The camera on this phone.** A `dev` image with `Q20_CAMERA_HAL=camera`, the test kernel and `q20_cam=v4l2` with
-  `cma=64M`. The front camera first: it is of the kind upstream has taken pictures with. The rear one here is the OmniVision
-  OV8835; the pictures upstream has seen came from a Samsung S5K3H7. Then a look at what of it can go into a `standard` image.
+- **A rear camera that focuses by itself.** The lens moves only when an app asks for it; otherwise it rests at its far end.
+  Look for the sharpest place when the camera starts and whenever the scene has changed and is still again (`q20_af_frame()` in
+  `camera/v4l2/aaa.c`), and lock at once when an app asks. The measure has to change first: in a room lit by the phone's own
+  light it was 630 out of focus, all of it noise, and 700 at the sharpest place, and half of that peak is gone 22 lens codes
+  away, while the first pass of the search goes in steps of 93. A second measure on pictures reduced by four or eight has a
+  wider peak and less noise.
 - **What the screen-off changes save.** The battery level over some hours with the screen off and the cable out, with
   `q20_cpufreq=idle` and without.
 

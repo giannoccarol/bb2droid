@@ -3,7 +3,10 @@
 
 # Camera: sources for the kernel drivers and the Android 11 user space
 
-State on 2026-12-09. This page goes with the [feasibility study](camera.md). It lists, for each of
+> The cameras work since 2026-12-24 without any of the donors below: with upstream's capture driver and camera HAL
+> ([camera.md](camera.md)). This page is kept for its register tables and sources.
+
+State on 2026-12-09. This page goes with the [feasibility study](camera.md#the-study-of-2026-12-08). It lists, for each of
 the two possible rear sensors (Samsung S5K3H7, OmniVision OV8835) and for the front sensor
 (Aptina MT9D015, the part BB10 calls "A2030"), where a kernel driver and a donor user space
 can come from, what each would cost, and what can break. Nothing here was run on a phone, and

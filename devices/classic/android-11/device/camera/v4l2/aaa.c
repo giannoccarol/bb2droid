@@ -13,8 +13,18 @@
 #define AE_TOLERANCE 0.17
 /* Share of the ratio applied per step (log space), when the error is small. */
 #define AE_DAMPING 0.75
-/* Longest exposure before the gain is raised: 1/30 s, against camera shake. */
+/* Longest exposure before the gain is raised: 1/30 s, against camera shake and for a smooth preview. */
 #define AE_FAST_EXPOSURE_NS 33333333LL
+/* The one of a sensor that gives two frames per 1/30 s: longer ones would leave less than 30 frames, so the
+ * exposure goes from here straight to 1/30 s, once there is light enough for that at 1x. */
+#define AE_HALF_EXPOSURE_NS 16666667LL
+/* Next step in the dark, then what the frame-rate range allows. */
+#define AE_SLOW_EXPOSURE_NS 50000000LL
+/* Gains above which each of the two goes longer: the preview would rather be smooth, a still clean. */
+#define AE_FAST_GAIN_PREVIEW 8.0
+#define AE_SLOW_GAIN_PREVIEW 16.0
+#define AE_FAST_GAIN_STILL 4.0
+#define AE_SLOW_GAIN_STILL 12.0
 /* Precapture gives up after this many frames and reports what it has. */
 #define AE_PRECAPTURE_MAX 30
 /* Frames a precapture with the flash runs at least: one to light the LED, the exposure latency, two to settle. */
@@ -25,17 +35,51 @@ static double clampd(double v, double lo, double hi)
     return v < lo ? lo : v > hi ? hi : v;
 }
 
-static int64_t flicker_period_ns(int antibanding)
+/* Lamps flicker at twice the mains frequency. */
+static int64_t flicker_period_ns(int antibanding, int mains_hz)
 {
+    if (antibanding == Q20_ANTIBANDING_AUTO)
+        antibanding = mains_hz == 60 ? Q20_ANTIBANDING_60HZ : Q20_ANTIBANDING_50HZ;
     switch (antibanding) {
     case Q20_ANTIBANDING_50HZ:
         return 10000000LL;
     case Q20_ANTIBANDING_60HZ:
-    case Q20_ANTIBANDING_AUTO: /* no flicker detection: the 60 Hz period (8.33 ms) */
         return 8333333LL;
     default:
         return 0;
     }
+}
+
+int q20_mains_hz(const char *tz)
+{
+    /* 60 Hz: the Americas but for these places, and the places of the second list. Not in it: Pacific/Midway, where
+     * nobody lives. It is the first zone of Android's list, and a phone that was never told its zone can have it. */
+    static const char *const americas_50[] = {
+        "Argentina/", "Asuncion", "Barbados", "Buenos_Aires", "Catamarca", "Cayenne", "Cordoba", "Coyhaique",
+        "Curacao", "Danmarkshavn", "Dominica", "Godthab", "Grenada", "Guadeloupe", "Jamaica", "Jujuy", "Kralendijk",
+        "La_Paz", "Martinique", "Mendoza", "Miquelon", "Montevideo", "Nuuk", "Punta_Arenas", "Rosario", "Santiago",
+        "Scoresbysund", "St_Lucia", "St_Vincent",
+    };
+    static const char *const others_60[] = {
+        "Asia/Manila", "Asia/Riyadh", "Asia/Seoul", "Asia/Taipei", "Canada/", "Pacific/Chuuk", "Pacific/Guam",
+        "Pacific/Honolulu", "Pacific/Johnston", "Pacific/Kosrae", "Pacific/Kwajalein", "Pacific/Majuro",
+        "Pacific/Pago_Pago", "Pacific/Palau", "Pacific/Pohnpei", "Pacific/Saipan", "Pacific/Truk", "Pacific/Wake",
+        "Pacific/Yap", "US/",
+    };
+    unsigned i;
+
+    if (tz == NULL)
+        return 50;
+    if (strncmp(tz, "America/", 8) == 0) {
+        for (i = 0; i < sizeof(americas_50) / sizeof(americas_50[0]); i++)
+            if (strncmp(tz + 8, americas_50[i], strlen(americas_50[i])) == 0)
+                return 50;
+        return 60;
+    }
+    for (i = 0; i < sizeof(others_60) / sizeof(others_60[0]); i++)
+        if (strncmp(tz, others_60[i], strlen(others_60[i])) == 0)
+            return 60;
+    return 50;
 }
 
 /* Longest frame time the request's frame-rate range allows, within what the sensor can do. */
@@ -71,46 +115,61 @@ static void split_gain(double gain, const struct q20_exposure_limits *lim, struc
     e->dgain = (float)dgain;
 }
 
+int64_t q20_ae_frame_ns(const struct q20_exposure_limits *lim, int64_t exp_ns)
+{
+    int64_t margin = lim->frame_ns - lim->exp_max_ns;
+    int64_t frame = exp_ns + (margin > 0 ? margin : 0);
+
+    return frame > lim->frame_ns ? frame : lim->frame_ns;
+}
+
+/* The longest whole number of flicker periods in an exposure time (the time itself below one period). */
+static double whole_periods(double exp, int64_t period, const struct q20_exposure_limits *lim)
+{
+    double whole;
+
+    if (period <= 0 || exp < (double)period)
+        return exp;
+    whole = floor(exp / (double)period) * (double)period;
+    return whole >= (double)lim->exp_min_ns ? whole : exp;
+}
+
 /* Total exposure (ns x gain) into exposure time and gains. */
 static void split(double total, const struct q20_ctl *ctl, const struct q20_exposure_limits *lim,
                   struct q20_exposure *e)
 {
     int64_t frame_cap = frame_cap_ns(ctl, lim);
-    int64_t exp_cap = exposure_cap_ns(lim, frame_cap);
-    int64_t fast = exp_cap < AE_FAST_EXPOSURE_NS ? exp_cap : AE_FAST_EXPOSURE_NS;
-    int64_t period = flicker_period_ns(ctl ? ctl->antibanding : Q20_ANTIBANDING_AUTO);
-    double exp, gain;
+    double cap = (double)exposure_cap_ns(lim, frame_cap);
+    double fast = cap < (double)AE_FAST_EXPOSURE_NS ? cap : (double)AE_FAST_EXPOSURE_NS;
+    double slow = cap < (double)AE_SLOW_EXPOSURE_NS ? cap : (double)AE_SLOW_EXPOSURE_NS;
+    double half = fast < (double)AE_HALF_EXPOSURE_NS ? fast : (double)AE_HALF_EXPOSURE_NS;
+    int64_t period = flicker_period_ns(ctl ? ctl->antibanding : Q20_ANTIBANDING_AUTO, lim->mains_hz);
+    int still = ctl != NULL && ctl->intent == Q20_INTENT_STILL_CAPTURE;
+    double fast_gain = still ? AE_FAST_GAIN_STILL : AE_FAST_GAIN_PREVIEW;
+    double slow_gain = still ? AE_SLOW_GAIN_STILL : AE_SLOW_GAIN_PREVIEW;
+    double exp;
 
-    if (fast < lim->exp_min_ns)
-        fast = lim->exp_min_ns;
-    if (total <= (double)fast) {
-        exp = total;
-        gain = 1.0;
+    /* What fits in the mode's own frame needs no longer one. */
+    if ((double)lim->exp_max_ns > half)
+        half = (double)lim->exp_max_ns < fast ? (double)lim->exp_max_ns : fast;
+    fast = whole_periods(fast, period, lim);
+    half = whole_periods(half, period, lim);
+    if (total < fast) {
+        exp = total < half ? whole_periods(total, period, lim) : half;
+    } else if (total <= fast * fast_gain || slow <= fast) {
+        exp = fast;
     } else {
-        exp = (double)fast;
-        gain = total / exp;
-        if (gain > 2.0 && exp_cap > fast) {
-            /* Dark: longer exposure (lower frame rate within the range) before more gain. */
-            exp = clampd(total / 2.0, (double)fast, (double)exp_cap);
-            gain = total / exp;
-        }
+        /* Dark: a longer exposure (fewer frames per second, within the range) before more gain. */
+        exp = clampd(total / fast_gain, fast, slow);
+        if (total > slow * slow_gain && cap > slow)
+            exp = clampd(total / slow_gain, slow, cap);
+        exp = whole_periods(exp, period, lim);
     }
-    if (exp < (double)lim->exp_min_ns) {
+    if (exp < (double)lim->exp_min_ns)
         exp = (double)lim->exp_min_ns;
-        gain = 1.0;
-    }
-    if (period > 0 && exp >= (double)period) {
-        double whole = floor(exp / (double)period) * (double)period;
-        if (whole >= (double)lim->exp_min_ns) {
-            gain = total / whole;
-            exp = whole;
-        }
-    }
     e->exp_ns = (int64_t)exp;
-    split_gain(gain, lim, e);
-    e->frame_ns = lim->frame_ns;
-    if (e->exp_ns > lim->exp_max_ns)
-        e->frame_ns = e->exp_ns + (lim->frame_ns - lim->exp_max_ns);
+    split_gain(total / exp, lim, e);
+    e->frame_ns = q20_ae_frame_ns(lim, e->exp_ns);
     if (e->frame_ns > frame_cap)
         e->frame_ns = frame_cap;
 }
@@ -157,9 +216,7 @@ void q20_ae_manual(const struct q20_ctl *ctl, const struct q20_exposure_limits *
         exp = cap;
     out->exp_ns = exp;
     split_gain(ctl->iso > 0 ? ctl->iso / 100.0 : 1.0, lim, out);
-    out->frame_ns = lim->frame_ns;
-    if (exp > lim->exp_max_ns)
-        out->frame_ns = exp + (lim->frame_ns - lim->exp_max_ns);
+    out->frame_ns = q20_ae_frame_ns(lim, exp);
 }
 
 void q20_ae_frame(struct q20_ae *ae, const struct q20_ctl *ctl, const struct q20_exposure_limits *lim,
@@ -211,14 +268,12 @@ void q20_ae_frame(struct q20_ae *ae, const struct q20_ctl *ctl, const struct q20
 
     {
         struct q20_exposure lo, hi;
-        int64_t frame_cap = frame_cap_ns(ctl, lim);
         lo.exp_ns = lim->exp_min_ns;
         lo.again = lim->again_min > 0.0f ? lim->again_min : 1.0f;
         lo.dgain = 1.0f;
-        hi.exp_ns = exposure_cap_ns(lim, frame_cap);
-        hi.again = lim->again_max;
-        hi.dgain = lim->dgain_max > 1.0f ? lim->dgain_max : 1.0f;
         min_total = total_of(&lo);
+        /* What split() can reach: the longest exposure of whole flicker periods, not the longest one. */
+        split(1e15, ctl, lim, &hi);
         max_total = total_of(&hi);
     }
     total = total_of(got);

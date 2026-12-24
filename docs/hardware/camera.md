@@ -1,16 +1,127 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Copyright The bb2droid Authors -->
 
-# Camera and flash: feasibility study
+# Camera and flash
 
-State on 2026-12-08: the Classic has no camera and no torch under Linux or Android. This page
+Both cameras of the Classic work in Android 11 on this fork's phone since 2026-12-24: preview, photos and video in
+the camera app. They go the open way of [meowingwhitey/bb2droid](https://github.com/meowingwhitey/bb2droid)
+(upstream): a capture driver in the kernel, and a camera HAL that makes the pictures out of the sensors' raw frames
+on the processor. No file of another phone's camera software is used.
+
+The first part of this page says what works, how, and what is missing. From
+[The study of 2026-12-08](#the-study-of-2026-12-08) on it is the record of the way there, kept as it was written:
+its hardware tables still hold, its plans are past.
+
+## What works
+
+| | Rear | Front |
+|---|---|---|
+| Sensor on this phone | OmniVision OV8835 (8 MP) with a TI DRV201 lens driver | Aptina MT9D015 (2 MP), BB10's "A2030", fixed focus |
+| Raw frames | 1640x926 for preview and video, 3280x1852 for photos | 1612x1208 |
+| Preview | 30 frames per second, down to 17 in the dark, where the exposure gets longer | the same |
+| Photo | up to 3280x1852 (6 MP, 16:9), about 1.3 s | up to 1612x1208 |
+| Video | 720x480, H.264 and AAC, 24 to 27 frames per second | the same size, 26 frames per second |
+| Focus | when the app asks for it, by contrast, over the whole range of the lens | fixed |
+| Flash | the white LED at its torch current (100 mA), also in the app's automatic mode | none |
+
+The camera app is LineageOS's Snap. Space, Enter and a click of the trackpad take the picture or start and stop a
+video, the trackpad up and down zooms. They also work as the first key after a touch.
+
+## How it works
+
+- **Kernel.** `board-q20-camera-capture.c` (upstream's patches 0156-0158, 0166, 0183 and 0194, the fork's 0205-0207)
+  powers a sensor with BB10's own sequence and register tables, takes its raw frames through the CSI receiver and the
+  VFE into contiguous memory, and offers one V4L2 node per sensor. The boot words `q20_cam=v4l2,pll2` turn it on and
+  `cma=64M` reserves the memory; the four boot configurations of `devices/classic/boot` have them. Since 0205 it is in
+  the release kernel too. [kernel/msm8960/README.md](../../kernel/msm8960/README.md), "Camera capture", has the details.
+- **Android.** `camera.q20v4l2` (`devices/classic/android-11/device/camera/v4l2/`, `Q20_CAMERA_HAL=camera`, the default
+  of both flavours) is a camera HAL3 device. It sets exposure, white balance and focus from each frame and draws the
+  preview, the video frames and the JPEG on the processor. On a kernel without the capture nodes it offers what the
+  torch-only HAL did: a rear camera that has only the torch.
+- **App.** Snap, with the fork's patch for the keys (`android/patches/packages_apps_Snap-q20-shutter-and-zoom-keys.patch`)
+  and zero shutter lag off (`overlay/packages/apps/Snap`): that mode restarted the preview over and over.
+
+Properties for trials, read when a camera is opened, are listed in `camera/v4l2/camera.c`. `/proc/q20_cam_cap` has the
+driver's state and test commands, for root and in both kernels; `dev` images also have upstream's Q20 Camera Test.
+
+## What is missing
+
+- **Focus by itself.** Without a touch the lens rests at its far end: a landscape or a room is sharp, a page or a face
+  close to the phone is not until it is touched on the screen. A focus that follows the scene is the next step.
+- **The whole 8 MP.** A photo has to show what the preview shows. The sensor's 4:3 mode (3280x2464) sees more than the
+  1640x926 preview does, so it is not offered.
+- **Smoother video.** The encoder is software and takes two thirds of a core. With the camera beside it both cores are
+  full at 720x480, so larger sizes are not offered for recording.
+- **Colour and lens correction.** There is white balance, a tone curve and a fixed saturation, but no colour matrix of the
+  sensor and no correction of the lens' shading: colours are close, not exact.
+- **Brighter flash.** The LED never gets more than BB10's torch current.
+
+## Tried on the phone, and not tried
+
+On 2026-12-24, SQC100-1, a `dev` image and the test kernel (0201-0204, before 0205-0207):
+
+- the first frames of both sensors with their own colour bars, then of a room; the colours of the rear one were
+  confirmed by eye (`BGGR`);
+- Snap: preview, photos with both cameras, the automatic flash in a dark room, a recording with sound; Space, Enter and
+  the trackpad click each took a photo;
+- a touch to focus, with the phone's own light on: the lens went through its range and stayed where the picture was
+  sharpest (code 372 of 0 to 744, on a chair in the room);
+- 47 starts and stops of the stream, more than 250000 writes to the sensors, none refused.
+
+In the night to 2026-12-25, a `standard` candidate of 0.3.8 with the release kernel (0201-0207), installed from Android over
+0.3.7, in a dark room and without the phone's light:
+
+- both previews, photos and recordings with sound with both cameras, and a video played in the gallery in its colours;
+- the longer frames of 0206: the preview at a frame time of 60 ms, a photo with 1/17 s;
+- 0207: after more than 100 starts of the stream no memory is missing, where 279 MiB were after 47;
+- the zoom of the trackpad is in the photo: the one taken at 1.64 times is the middle of the one without zoom;
+- Space, Enter and the trackpad click right after a touch took no photo in that candidate, the second press did. With the
+  camera app that is in 0.3.8, put over the candidate's, the first one does, and it also zooms and starts a video.
+
+Not tried: a Classic with the Samsung S5K3H7 as its rear camera (upstream's phone has it, with upstream's images),
+other camera apps.
+
+## The fork's changes to the HAL
+
+The sources in `camera/v4l2/` are those of upstream's Android 12L tree as they came in on 2026-12-11, with these changes. All
+but the priority have a case in `camera/v4l2/hosttest`.
+
+- **The preview has a drawing path of its own** (`preview.c`), in whole numbers and with NEON: 16 ms for a picture instead
+  of 34. The rear preview went from 17 to 30 frames per second. The NEON loops give the same bytes as the
+  plain ones, checked on the phone with 400 random pictures.
+- **One picture, several buffers.** The outputs of a request that have the same size are drawn once: a preview and the
+  video encoder's frame, an old app's preview and its callback.
+- **Exposure.** 1/60 s, 1/30 s, then with more gain 1/20 s and what the request's frame rate allows (1/15 s in the usual
+  range of 15 to 30). A photo goes to the longer times with less gain than the preview. Times beyond the length of a frame
+  need kernel patch 0206, which makes the frame longer; without it the HAL stays inside the frame as before.
+- **Flicker of lamps.** Exposure times are whole periods of the lamps' flicker. "Auto" takes 50 or 60 Hz from the phone's
+  time zone, where upstream has 60 Hz for everybody.
+- **The sensor is written only when something changes.** In the dark it was written at every frame.
+- **JPEG quality** stops at 95: Snap asks for 100, which made files several times the size and took a second longer.
+- **Priority.** The capture thread has the one of Android's video threads, so that a recording does not starve it.
+- **Old apps.** A preview that goes on when the app adds its photo stream keeps its format. Snap got no photo without this.
+
+## The study of 2026-12-08
+
+What followed it, in short:
+
+- 2026-12-09: the torch and both sensors answered on the phone (section 7a). The way with another phone's binary HAL1 was
+  chosen and begun (section 7b); its first step ran, the rest never did.
+- 2026-12-10: upstream's open way took its place. The kernel's `q20_cam=stack` (test configuration) and `camera/donor`
+  stay in the tree for reference; there is one value of `q20_cam=` at a time.
+- 2026-12-11: upstream's capture driver (kernel patches 0156-0158 and 0166, and 0159, which keeps the multimedia fabric up
+  while a camera is held) and its HAL3 came in, for the test kernel and `dev` images. `tools/camera-probe` has the
+  read-only camera finder for BB10, `raw2png.py` and `pull-frame.sh` for the test node's frames.
+- 2026-12-24: they ran on this fork's phone and went into the release kernel and both flavours.
+
+State on 2026-12-08: the Classic has no camera and no torch under Linux or Android. This study
 collects what is known about the hardware, what open and closed paths exist to a working
 camera on the kernel base and Android 11 (LineageOS 18.1) of this fork, what each would cost
 and risk, and what has to happen first. It also describes the small, read-only kernel step
 this branch adds and how to run it on a phone. Upstream tracks the item as
 [meowingwhitey/bb2droid#43](https://github.com/meowingwhitey/bb2droid/issues/43).
 
-Nothing on this page has been run on a phone by this fork. Statements carry one of these
+Nothing in the study had been run on a phone by this fork when it was written. Statements carry one of these
 labels:
 
 | Label | Meaning |
@@ -20,29 +131,6 @@ labels:
 | **inferred** | follows from verified or reported facts, not observed directly |
 | **unknown** | nobody has looked, or the evidence disagrees |
 | **guess** | a value or plan that rests on an assumption; it must not be written to hardware unchecked |
-
-## Update of 2026-12-11: upstream's capture driver and camera HAL3
-
-On 2026-12-10 the fork chose upstream's open path (V4L2 capture in the kernel, a HAL3 that
-processes the raw frames on the CPU) over the donor's HAL1 of section 7b, which stays in the tree
-for reference. On 2026-12-11 upstream's work came in, **not run on this fork's phone**:
-
-- Kernel, test configuration: patches 0156-0158 and 0166 (upstream 0111-0113, 0122), the capture
-  driver behind `q20_cam=v4l2` (or `v4l2,pll2`), with the hold for capture in
-  `board-q20-campower.c` (this fork's name for upstream's probe file); patch 0159 keeps the
-  multimedia fabric up while a camera is held. `q20_cam=stack` (the msm_camera stack of section
-  7b) remains, one value of `q20_cam=` at a time.
-  [kernel/msm8960/README.md](../../kernel/msm8960/README.md), "Camera capture", has the details.
-- Android 11: `Q20_CAMERA_HAL=camera` (dev flavour only, never a default) builds upstream's HAL3 as
-  `camera.q20v4l2` from `devices/classic/android-11/device/camera/v4l2/` (upstream's sources as
-  they are; `ro.hardware.camera=q20v4l2`). Without capture nodes it offers the torch-only camera
-  of before. In such an image gralloc.q20ion gives upstream's YUV buffers (CPU use only) and
-  `lock_ycbcr`; every other image keeps the msm8960 layouts the donor needs. The standard flavour
-  stays on the torch-only HAL. Host test: `camera/v4l2/hosttest/run.sh` (the part against AOSP's
-  camera metadata library did not run against LineageOS 18.1's: its `camera_metadata.c` needs
-  `android_errorWriteLog`, which the test's stub does not have).
-- Tools: `tools/camera-probe` (the read-only camera finder for BB10, `raw2png.py`,
-  `pull-frame.sh` for the test node's frames).
 
 ## Summary
 
@@ -260,6 +348,9 @@ user's request; until the HAL gives frames it reports that the camera cannot be 
 to 3 of the table are done in the fork as kernel patches 0117-0125 and the torch HAL; the sensor ID
 read on a phone is still open. The sources found for the drivers and donors are in
 [camera-sources.md](camera-sources.md).
+
+**Decision of 2026-12-10.** Option B after all: upstream had written the open path, so the fork took that over and stopped
+the work on the donor's stack.
 
 ## 5. Risks
 
