@@ -48,9 +48,8 @@ takes you from a rooted BlackBerry Classic to a running Android, and back.
   every BB10 boot is an option, off by default.
 - Android 12L (LineageOS 19.1) on a microSD card. Restarting Android brings BB10 back.
 
-Android on this phone is not complete. There is no sound, no telephony, no camera and no GPS, and
-the battery is charged without supervision by Android. Read the
-[status table](status.md) before you start.
+Android on this phone is not complete. There is no telephony, emergency calls included, and no GPS. Read the
+[status table](status.md) before you start, or the one in the [README](../README.md#status) for a release of this fork.
 
 ## Risks
 

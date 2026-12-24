@@ -21,6 +21,10 @@ while the phone is used; at the restart BB10 puts it in place and starts Android
 files kept and no computer ([how it works](docs/update-from-android.md)). And "Power off" in Android turns the phone
 off, by way of BB10. Both are this fork's, for the internal storage.
 
+**Since 0.3.8 both cameras work**, the rear and the front one: preview, photos and video in Android's camera app, with the
+flash, and with Space, Enter or a click of the trackpad as the shutter
+([how, and what is still missing](docs/hardware/camera.md)).
+
 <p align="center">
   <img src="docs/images/system-update/comparing.png" width="240" alt="System update: comparing the release with the running system, 35 %">
   <img src="docs/images/system-update/ready.png" width="240" alt="System update: the release is ready, with the buttons Discard and Restart and install">
@@ -83,9 +87,9 @@ Read [Risks](#risks) first. Step 1 wipes the phone.
    take the zip and its `.sha256` file, check it and unpack it:
 
    ```sh
-   sha256sum -c bb2droid-classic-0.3.7-testkeys-standard-test-keys.zip.sha256
-   unzip bb2droid-classic-0.3.7-testkeys-standard-test-keys.zip
-   cd bb2droid-0.3.7-testkeys-standard-test-keys
+   sha256sum -c bb2droid-classic-0.3.8-testkeys-standard-test-keys.zip.sha256
+   unzip bb2droid-classic-0.3.8-testkeys-standard-test-keys.zip
+   cd bb2droid-0.3.8-testkeys-standard-test-keys
    ```
 4. **Look at the phone, then install.** Keep the phone connected, unlocked and with its screen on:
    BB10 installs the Boot Chooser app last, and installs no app while it is locked.
@@ -178,7 +182,7 @@ is this repository.
 | Vibration, sensors, thermal read-out | not yet tried | upstream | Upstream's drivers, observed on Android 12L ([#44](https://github.com/meowingwhitey/bb2droid/issues/44), [#25](https://github.com/meowingwhitey/bb2droid/issues/25)) |
 | Suspend | not working | | The kernel is held awake ([#23](https://github.com/meowingwhitey/bb2droid/issues/23)). WFI in the idle loop, switched on live in the test kernel on 2026-12-09, kept the cores resting about 98 % of the time when idle, with the SoC about 3 °C cooler and nothing hung. It is now in the release kernel too and on from the boot (`q20_idle=wfi`) in the boot configurations; from the boot it was tried on release-all5 the same day: switched on, its check passed and every IPI round was answered. On release-final2 (2026-12-10) the two cores spent 67 % and 78 % of the first 405 s in WFI while Android started, with 40 of 40 IPI rounds answered. Upstream's CPU clock switch and slower polls with the screen off (0123-0125) are not yet tried ([docs/performance-research.md](docs/performance-research.md)) Since 2026-12-23 the release configurations turn on slower polls (`q20_screenoff=on`) and 384 MHz (`q20_cpufreq=idle`, kernel 0202) while the screen is off. On the phone on 2026-12-24 both cores went down at every blank and came back at every wake, without a refused or failed switch and without a restart; what it saves was not measured. |
 | Flashlight (torch) | working | upstream, fork | The Quick Settings tile turns it on and off. Upstream's MAX77387 driver (kernel 0117-0120, `q20_torch=on`) and upstream's torch-only camera HAL, ported to Android 11. Without the chip timer since upstream's 0106 (fork 0143): on the phone on 2026-12-10 it stayed on for 35 s and went off on request (before, the chip ended it at 23 s), with no fault, bus error or failed read-back. Its 300 s software limit and the supply cut at a panic were not exercised. Since 2026-12-10 the release kernel builds it too (0150), the release boot configurations carry `q20_torch=on` and the `standard` flavour carries the HAL; that kernel and flavour ran on the phone on 2026-12-11 |
-| Camera | not working | upstream, fork | No picture yet on this fork's phone. Upstream's probe (kernel 0121-0122, `q20_cam=on`) read the sensors on the test phone: rear OmniVision OV8835 with a DRV201 lens driver, front Aptina MT9D015 (BB10's "A2030"). Upstream's capture driver (test kernel 0156-0158, 0166, `q20_cam=v4l2`) and camera HAL3 (`Q20_CAMERA_HAL=camera`, `dev` only) came in on 2026-12-11, not tried here ([docs/hardware/camera.md](docs/hardware/camera.md), [#43](https://github.com/meowingwhitey/bb2droid/issues/43)). LineageOS's Snap is the camera app since 2026-12-09 and opens; it shows in the app list a minute after boot, once it has found a camera |
+| Camera | working | upstream, fork | Rear and front, since 0.3.8: preview at 30 frames per second, photos, video with sound and the flash, in Android's camera app (LineageOS's Snap). Space, Enter and a click of the trackpad take the picture, the trackpad up and down zooms. **What is still missing:** the rear camera focuses when the picture is touched, not by itself: untouched it stays on far things, and near ones come out soft. Its photos have 6 of the 8 megapixels (3280x1852, 16:9), those of the front camera 1.9 (1612x1208). Video is 720x480 at 24 to 25 frames per second. Colours are close, not exact, and the flash gets no more than the torch's current. Upstream's capture driver (kernel 0156-0158, 0166, `q20_cam=v4l2`) and camera HAL3, with the fork's faster preview, longer exposures and memory fix (kernel 0205-0207). On the phone since 2026-12-24, with an OmniVision OV8835 at the back; Classics with a Samsung S5K3H7 there were not tried with this fork ([docs/hardware/camera.md](docs/hardware/camera.md), [#43](https://github.com/meowingwhitey/bb2droid/issues/43)) |
 | Calls, SMS, mobile data | not yet tried | upstream | Upstream's modem driver (test kernel 0160-0168, 0173-0178, `q20_modem=data`) and QMI RIL (`libril-q20`, `dev` images with `Q20_WITH_TELEPHONY=true`) came in on 2026-12-11. On upstream's phone mobile data, SMS and calls with audio worked that day; on this fork's phone nothing of it has run, and the release kernel and the `standard` flavour have none of it ([docs/hardware/telephony.md](docs/hardware/telephony.md), [#42](https://github.com/meowingwhitey/bb2droid/issues/42)) |
 | GPS | not working | | Needs the modem's IPC router, which nobody has written ([#42](https://github.com/meowingwhitey/bb2droid/issues/42)) |
 | Notification LED | working | upstream, fork | Upstream's driver (patch 0186, in place of the fork's 0094), turned on by `q20_led=on` in the boot configurations since 0.3.1 (fork). On the phone on 2026-12-18: red, green and blue each lit and turned off, and a notification with the screen off blinked the LED until the screen came on, through LineageOS's lights HAL. Before, the LED kept blinking as BB10 had left it while Android ran. Since 0.3.4 the driver runs the LED's bank on the 32 kHz clock with upstream's values at full (0195): on the phone on 2026-12-20 a red notification set the bank and blinked it with no driver error; how it looks was not judged. No battery or charging light ([#26](https://github.com/meowingwhitey/bb2droid/issues/26)) |
@@ -202,10 +206,10 @@ Everything the fork's results stand on was written upstream, in
 | Sound | The speaker and microphone kernel work (upstream's 0081-0091, 0094, 0095, here 0099-0113) and the CAF audio HAL configuration | `kernel/msm8960/patches/` (0099-0113), `devices/classic/android-11/device/audio/` (copies of upstream's 12L files) |
 | Torch, camera probe, CPU clock switch, screen-off polls | Upstream's 0096-0104 (here 0117-0125, test kernel), and the torch-only camera HAL behind the Quick Settings flashlight | `kernel/msm8960/patches/` (0117-0125), `devices/classic/android-11/device/camera/` (from upstream's 12L tree) |
 | USB serial fix, torch without the chip timer, charging, CMA fix | Upstream's 0105-0107, 0109, 0110 and 0114 (here 0142-0147; 0145 without the standby option), with their checks in `check-image.py`, `check-android-config.py` and `make-atags.py` | `kernel/msm8960/patches/` (0142-0147) |
-| Standby, camera capture, modem, call voice (2026-12-11, not tried on this fork's phone) | Upstream's 0108, the standby half of 0109, 0111-0113 and 0115-0134 (here 0154-0178, test kernel only): standby while blanked, the V4L2 capture driver, the modem's QMUX channels and BAM-DMUX data path with SMS, call and IMS messages behind an allow-list, the voice of calls through the audio DSP; with upstream's rules in the three check scripts. The fork's 0179 keeps the voice gate out of its release kernel | `kernel/msm8960/patches/` (0154-0179) |
-| QMI RIL, call audio, camera HAL3 (2026-12-11, not tried on this fork's phone) | Upstream's RIL (here `libril-q20`), its CAF audio HAL patches and voice paths, and its camera HAL3 (here `camera.q20v4l2`, with upstream's YUV buffers in gralloc), all for `dev` images and the test kernel | `devices/classic/android-11/device/ril/`, `audio/`, `camera/v4l2/` |
+| Standby, camera capture, modem, call voice (2026-12-11; the camera capture works on this fork's phone and is in the release since 0.3.8, the rest is not tried) | Upstream's 0108, the standby half of 0109, 0111-0113 and 0115-0134 (here 0154-0178, test kernel only): standby while blanked, the V4L2 capture driver, the modem's QMUX channels and BAM-DMUX data path with SMS, call and IMS messages behind an allow-list, the voice of calls through the audio DSP; with upstream's rules in the three check scripts. The fork's 0179 keeps the voice gate out of its release kernel | `kernel/msm8960/patches/` (0154-0179) |
+| QMI RIL, call audio, camera HAL3 (2026-12-11; the camera HAL3 works on this fork's phone and is in the release since 0.3.8, the rest is not tried) | Upstream's RIL (here `libril-q20`), its CAF audio HAL patches and voice paths, and its camera HAL3 (here `camera.q20v4l2`, with upstream's YUV buffers in gralloc). The RIL and the call audio are for `dev` images and the test kernel only | `devices/classic/android-11/device/ril/`, `audio/`, `camera/v4l2/` |
 | Fixes, LED driver, AES (2026-12-12, in the release kernel since 0.2.2; the LED is off) | Upstream's 0135, 0137, 0139, 0141 (here 0182-0185): fixes on top of the fork's own patches 0092, 0114 and 0115 that upstream took from the fork's pull requests, and bounded CMA allocations for the capture. Upstream's notification LED driver from its branch `next/1213` (0142, here 0186, in place of the fork's 0094) and ARM assembler AES (0144, here 0187) | `kernel/msm8960/patches/` (0182-0187) |
-| Camera test app, IMS calls, SELinux tools (2026-12-12, not tried on this fork's phone) | Upstream's Q20 Camera Test (in `dev` images with the camera HAL3), `ims-call` and `imsd` with the AMR codecs, `tools/selinux/denials.sh`; its device SELinux policy and optional `/data` encryption stay in the 12L tree copy | `tools/camera-test-app`, `tools/ims-probe`, `tools/selinux`, `devices/classic/android/device` |
+| Camera test app, IMS calls, SELinux tools (2026-12-12; the camera test app ran on this fork's phone on 2026-12-24, the rest is not tried) | Upstream's Q20 Camera Test (in `dev` images with the camera HAL3), `ims-call` and `imsd` with the AMR codecs, `tools/selinux/denials.sh`; its device SELinux policy and optional `/data` encryption stay in the 12L tree copy | `tools/camera-test-app`, `tools/ims-probe`, `tools/selinux`, `devices/classic/android/device` |
 | GPU clock rates, a GPU handed over busy, no chooser dialog at boot (2026-12-17; the kernel and the Android 11 settings in the release since 0.3.0, started once on this fork's phone) | Upstream's 0145-0149 of its branch `next/1215` (here 0189-0193): `q20_gpu_mhz=` up to 400 MHz from PLL2, the rate switch of the test kernel, and the end of a GPU access BB10 left stalled, with a first open that fails at once instead of a hang; `tools/perf/phone/gpu-rates.sh`; the boot chooser's new default `boot_dialog=0`; the installer's `go`; the `dev` flavour's root services in a file that only `dev` images install (upstream 0217f42, also in the Android 11 tree). Its performance work is in the Android 11 images where Android 11 reads it (an opaque shade, the wallpaper never scaled, whole-window redraw on the GPU path, the home and the apps used most compiled in full; not yet measured). The clock tuner app, adb beside the serial shell, the success marker on the card, the random seed kept across boots and two dex2oat threads after boot stay in the 12L tree copy | `kernel/msm8960/patches/` (0189-0193), `bb10/boot-chooser`, `installer/lib/go.py`, `tools/perf`, `devices/classic/android` |
 | Trackpad keys, camera and LED fixes, a repeated launch, fingerprints (2026-12-20, in the release since 0.3.4, started on this fork's phone) | Upstream's main to 35ea5f4 (18-20 December): its changes to its 0112 and 0142 (here 0194: the rear S5K3H7 reports GRBG; 0195: the LED's bank on the 32 kHz clock, the value written while the bank runs, values at full red 0x36, green 0x26, blue 0x26) and its new 0151-0154 (here 0196-0199: the trackpad as arrow keys by default or as a mouse, camera handoff states, the test aids without a built-in initramfs, raw LED register files for debugging). Android 11 gets the trackpad's key layout, a Trackpad row in Q20 keys and mobile data on by default; the boot chooser repeats a launch that backed out with CPU1 not parked; the installer asks for the open-phone phrase by what the release says it opens and has upstream's window (`bb2droid gui`, microSD only); `assemble.py` refuses system and vendor images of two builds, `vendor-emmc.img` included; the hardware test app has an LED screen. The hardened configuration, the square-screen patches, the AIDL lights service, `/data` encryption and the marker key import stay in the 12L tree copy | `kernel/msm8960/patches/` (0194-0199), `bb10/`, `installer/`, `tools/release/`, `devices/classic/android-11/device/` |
 | IMS probe timing, checks of links and Python code (2026-12-23) | Upstream's main to b1232da (21 December), without its patches 0155-0157, which are this fork's eMMC write fence taken from pull request 77: a request sent after the clock was read has not timed out, a protected port is taken only if TCP can bind it too, ruff for the Python lint, and an external link is reported only when its page is gone | `tools/ims-probe`, `tools/ci` |
@@ -241,6 +245,11 @@ build it.
 - **Power off that turns the phone off.** The kernel can only reset the phone into BB10, so Android leaves a request and
   BB10 does it ([bb10/boot-chooser/README.md](bb10/boot-chooser/README.md), "Power off in Android"). Only on the
   internal storage.
+- **The cameras in the release** ([docs/hardware/camera.md](docs/hardware/camera.md)). Upstream's capture driver and camera
+  HAL ran on this fork's phone for the first time on 2026-12-24 and went into the release kernel and the `standard`
+  flavour. The fork's part: a preview drawn in half the time (30 frames per second instead of 17), longer exposures in the
+  dark (kernel 0206), exposure times for the mains of the phone's time zone, photos in Android's own camera app, keys as the
+  shutter, and a fault of Linux 3.4 that took free memory away at every start of the camera (kernel 0207).
 - **Android 11 (LineageOS 18.1)** in place of 12L ([android/lineage-18.1/README.md](android/lineage-18.1/README.md)),
   with the fixes it needed on this phone: codec list, Codec2 buffers, Quick Settings, screen
   density, the end key, the keyboard light on touch (0115), the ROW I/O scheduler (0116) and a
@@ -314,7 +323,7 @@ Read this before you do anything to a phone.
   charging unattended while it runs Android.
 - **Security is weak, on both sides.** A phone rooted with AutoRoot lets any BB10 app become
   root, and it stays that way. The Android image is a `userdebug` build, SELinux is permissive,
-  and user data is not encrypted. `dev` images are signed with the public AOSP test keys, and so are the releases so far, `0.1.0-testkeys`, `0.2.0-testkeys`, `0.2.1-testkeys`, `0.2.2-testkeys`, `0.3.0-testkeys`, `0.3.1-testkeys`, `0.3.2-testkeys`, `0.3.3-testkeys`, `0.3.4-testkeys`, `0.3.5-testkeys`, `0.3.6-testkeys` and `0.3.7-testkeys`: anyone can sign an app or an update that it takes as its own. The
+  and user data is not encrypted. `dev` images are signed with the public AOSP test keys, and so are the releases so far, `0.1.0-testkeys`, `0.2.0-testkeys`, `0.2.1-testkeys`, `0.2.2-testkeys`, `0.3.0-testkeys`, `0.3.1-testkeys`, `0.3.2-testkeys`, `0.3.3-testkeys`, `0.3.4-testkeys`, `0.3.5-testkeys`, `0.3.6-testkeys`, `0.3.7-testkeys` and `0.3.8-testkeys`: anyone can sign an app or an update that it takes as its own. The
   development boot configuration opens a root shell on the USB port without authentication. See
   [docs/security.md](docs/security.md).
 - **Not reversible by this project:** rooting. Returning to an unrooted phone means reflashing
@@ -339,12 +348,13 @@ Read this before you do anything to a phone.
 
 ## Project state
 
-Latest release: `0.3.7-testkeys` (2026-12-24), the `standard` flavour for the internal storage, signed with the public
+Latest release: `0.3.8-testkeys` (2026-12-25), the `standard` flavour for the internal storage, signed with the public
 AOSP test keys, as one zip with the installer inside ([releases](https://github.com/giannoccarol/bb2droid/releases)).
-With it Android updates itself from the releases that follow, without a computer
-([docs/update-from-android.md](docs/update-from-android.md)), and "Power off" in Android turns the phone off. It ran on
-one phone on 2026-12-24, installed from Android over its candidate and from a computer over 0.3.6, with the user data
-kept. `0.3.6-testkeys`, the same day, brought the Wi-Fi of every Classic model and the smaller of the two eMMC chips,
+With it both cameras work ([docs/hardware/camera.md](docs/hardware/camera.md)). `0.3.7-testkeys` (2026-12-24) brought the
+updates from within Android, without a computer ([docs/update-from-android.md](docs/update-from-android.md)), and a "Power
+off" that turns the phone off. It ran on one phone on 2026-12-24, installed from Android over its candidate and from a
+computer over 0.3.6, with the user data kept. `0.3.6-testkeys`, the same day, brought the Wi-Fi of every Classic model and
+the smaller of the two eMMC chips,
 videos that are no longer black, BB10's clock, a processor that slows down with the screen off, a lock screen whose
 clock no longer lies on the lock icon, and Mora 10 Launcher 0.7.14; much of it comes from the forks of vietsman and
 lvdanseni. It ran on one phone on 2026-12-24, installed
@@ -461,6 +471,10 @@ bb2droid stands on the work of many others. Thank you to:
 
 - **Masahiro Yamada** – the kbuild change that creates the kernel output directory, without
   which the Android build cannot build a 3.4 kernel.
+- **Bartlomiej Zolnierkiewicz and Joonsoo Kim** – two later corrections of Linux's memory management
+  ([627260595ca6](https://github.com/torvalds/linux/commit/627260595ca6abcb16d68a3732bac6b547e112d6), Linux 3.7, and
+  [6815bf3f233e](https://github.com/torvalds/linux/commit/6815bf3f233e0b10c99a758497d5d236063b010b), 3.13), which kernel patch
+  0207 brings to 3.4: without them every start of the camera took free memory away.
 
 **BlackBerry 10 groundwork**
 

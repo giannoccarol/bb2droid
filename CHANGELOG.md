@@ -11,8 +11,39 @@ are in UTC.
 
 ## [Unreleased]
 
+## [0.3.8-testkeys] - 2026-12-25
+
+Both cameras work: preview, photos, video and the flash, in Android's camera app. Android installs this release by itself over
+0.3.7 (System update).
+
+### Added
+
+- Fork: the cameras in the release ([docs/hardware/camera.md](docs/hardware/camera.md)). Upstream's capture driver and its
+  camera HAL3, here since 2026-12-11 for `dev` images and the test kernel, ran on this fork's phone for the first time on
+  2026-12-24, with an OmniVision OV8835 at the back. Now they are in the release kernel (patch 0205) and in both flavours
+  (`Q20_CAMERA_HAL=camera`), and the four boot configurations turn them on (`q20_cam=v4l2,pll2`, `cma=64M`). 64 MiB of memory
+  are kept so that the camera finds them in one piece; other programs can use them in the meantime.
+- Fork, kernel 0206: the control `V4L2_CID_EXPOSURE_AUTO_PRIORITY`. With it an exposure longer than the frame of the mode makes
+  the frame longer, up to 250 ms, so that a dark room gets light and not only gain.
+- Fork: the keys of the phone in the camera app (Snap). Space, Enter and a click of the trackpad take the picture, or start and
+  stop a video, and the trackpad up and down zooms. The choice of keys is upstream's, from its change to another camera app.
+
+### Changed
+
+- Fork, camera HAL: the preview is drawn in half the time (30 frames per second instead of 17 at the back), one drawing
+  serves all outputs of a size, exposure times follow the mains of the phone's time zone, a photo in the dark takes a
+  longer exposure and less gain, the sensor is written only when something changes, and JPEG quality stops at 95.
+- Fork, boot configurations: `androidboot.q20.headless=0`, which only repeats the default, is gone to make room.
+
 ### Fixed
 
+- Fork, kernel 0207: free memory was lost at every start of the camera. Where a part of the reserved memory was cleared for
+  the camera, Linux 3.4 wrote a flag into the next part's type and counted that part out of the free memory. After 47 starts
+  279 MiB were missing. Two later corrections of Linux, brought to 3.4.
+- Fork, camera HAL: Snap got no photo, because the preview it keeps running while it adds the photo was refused.
+- Fork: zero shutter lag is off in Snap. The mode started the preview again and again.
+- Fork, gralloc: with the camera's buffer layouts in an image the software video decoders keep their own, so that videos
+  are not black (0.3.6 had fixed that for images without them).
 - **Development Mode after an installation that was cut short** (`bb10/boot-chooser`, test phones with `devmode_on=1`). The
   installer turns the chooser off while it works, and it is the chooser that switches Development Mode on at a start. So
   after a restart in the middle of an installation it had to be switched on by hand before the installer could go on (on the
@@ -986,7 +1017,8 @@ included. It ran on one phone ([README.md](README.md), Status).
   configuration fragment recorded a wrong tree state.
 - `bb10/loader/make-boot-bundle.sh` printed the command line cut short.
 
-[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.3.7-testkeys...main
+[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.3.8-testkeys...main
+[0.3.8-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.8-testkeys
 [0.3.7-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.7-testkeys
 [0.3.6-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.6-testkeys
 [0.3.5-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.5-testkeys
