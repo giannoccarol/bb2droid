@@ -545,7 +545,7 @@ The last frame is read from `/proc/q20_cam_frame`; `tools/camera-probe/pull-fram
 the host and `tools/camera-probe/raw2png.py` makes a PNG.
 
 
-### BB10's real-time clock (both Android configurations; not run on this fork's phone yet)
+### BB10's real-time clock (both Android configurations; run on this fork's phone on 2026-12-24)
 
 The board starts no pm8xxx MFD core, so `rtc-pm8xxx.c` cannot bind. `CONFIG_Q20_RTC`
 (`arch/arm/mach-msm/board-q20-rtc.c`, patch 0201) reads the PM8922's clock over the SSBI bus: control 0x11D (bit 7: it
@@ -560,7 +560,7 @@ read it on a phone on 2026-12-15, and it was right).
 There is no operation that sets the clock and no alarm: BB10 finds its clock as it left it, and Android logs that it
 could not set the hardware clock.
 
-### Touch: the controller's jitter filter (both Android configurations; not run on this fork's phone yet)
+### Touch: the controller's jitter filter (both Android configurations; run on this fork's phone on 2026-12-24)
 
 Patch 0200 writes byte 8 of the F12 control 11 register of the S2716 to 4 after the controller is set up and after each
 reset it reports. BB10's `libmtouch` writes 1 there. `/sys/devices/platform/q20-touch/f12_jitter` reads and sets it, 0 to
@@ -568,7 +568,7 @@ reset it reports. BB10's `libmtouch` writes 1 there. `/sys/devices/platform/q20-
 slow drift is taken out): 0 1.04 px, 1 0.66 to 0.91 px, 4 0.00 to 0.37 px, 8 0.00 px, at the same report rate. How much
 it slows a fast drag was not measured.
 
-### Krait clock switch (both Android configurations; not run on this fork's phone yet)
+### Krait clock switch (both Android configurations; `idle` run on this fork's phone on 2026-12-24)
 
 `CONFIG_Q20_CPUFREQ_MUX` (`arch/arm/mach-msm/board-q20-cpufreq.c`, patches 0123, 0202, 0204) moves both cores
 between the clock BB10 left (each core's HFPLL) and PLL8 (384 MHz), or HFPLL/2, with each core's clock multiplexer
@@ -597,7 +597,7 @@ idle loop keep their times. `cat` shows each core's mux state and clock, the che
 counts, the time at each clock and the last switches; a reboot puts the cores back on their HFPLLs.
 `echo cpu > /proc/q20_clk` measures the real core clocks independently.
 
-### Slower polls while the screen is blanked (both Android configurations; not run on this fork's phone yet)
+### Slower polls while the screen is blanked (both Android configurations; run on this fork's phone on 2026-12-24)
 
 `CONFIG_Q20_SCREENOFF` (`arch/arm/mach-msm/board-q20-screenoff.c`, patch 0124) lengthens the
 board drivers' polls while the panel backlight is at 0, the screen-off signal the kernel already

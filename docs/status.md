@@ -104,7 +104,7 @@ data) has been tried.
 
 | Feature | State | Observed | Notes |
 |---|---|---|---|
-| Touch screen | working | device | Since kernel 0200 the controller's jitter filter is at 4 (BB10: 1), not run on this fork's phone yet |
+| Touch screen | working | device | Since kernel 0200 the controller's jitter filter is at 4 (BB10: 1), in use on this fork's phone on 2026-12-24 |
 | Keyboard | working | device | All keys, including the top-row keys, tested with the hardware test app |
 | Keyboard backlight | working | device | |
 | Trackpad | partly | device | Two modes, set in the Q20 keys app or by `persist.q20.trackpad.mode`. "Keys" (the default): the kernel (patch 0151) sends arrow keys, one per 26 counts of movement, on the input device `q20-trackpad-keys`. "Pointer": an arrow on the screen, the click taps where it points. The kernel and the vendor image must be updated together. Seen on the phone on 2026-12-18: the keys device is registered, the mode and the threshold are applied at boot, setting the property changes the kernel's `mode` file, no SELinux denial for it, and the app shows its two trackpad rows. Movement was exercised by injecting key events. Not seen on a phone: steps from a finger in Keys mode, movement and click in Pointer mode, the guard time after typing. Before this change the trackpad worked as Android's trackball navigation |
@@ -120,7 +120,7 @@ data) has been tried.
 
 | Feature | State | Observed | Notes |
 |---|---|---|---|
-| Wi-Fi (BCM4334) | working | device | Association, DHCP, DNS, HTTP. Needs firmware and calibration data from your own phone. The firmware and calibration file come from the phone's own BB10: the installer copies them into the card's firmware area, Android checks them against `/vendor/etc/q20-firmware.txt` at boot and places them in a read-only tmpfs. Not yet run on a phone in this form (before: files in the vendor image). Uses a locally administered address generated on the phone. Regulatory power limits and LTE coexistence are not configured. The driver is a debug build and the supplicant logs verbosely The calibration files of the five Classic variants are known since 2026-12-23; before, a phone other than the SQC100-1 had no Wi-Fi |
+| Wi-Fi (BCM4334) | working | device | Association, DHCP, DNS, HTTP. Needs firmware and calibration data from your own phone. The firmware and calibration file come from the phone's own BB10: the installer copies them into the card's firmware area, Android checks them against `/vendor/etc/q20-firmware.txt` at boot and places them in a read-only tmpfs. Not yet run on a phone in this form (before: files in the vendor image). Uses a locally administered address generated on the phone. Regulatory power limits and LTE coexistence are not configured. The driver is a debug build and the supplicant logs verbosely. The calibration files of the five Classic variants are known since 2026-12-23; before, a phone other than the SQC100-1 had no Wi-Fi |
 | Wi-Fi tethering | untested | not verified | Out of scope so far |
 | Bluetooth (BCM4334, UART) | partly | device | In the default image (`Q20_WITH_BLUETOOTH` on), radio off after a fresh installation. Patch file from the card's firmware area; without a valid one libbt runs the chip on its ROM firmware (quality unknown). Seen working once with the patch (on, used, off), with an earlier build that had the patch file in the vendor image; pairing, data and LE not recorded. The default-on image and the patch from the firmware area have not run on a phone ([#60](https://github.com/meowingwhitey/bb2droid/issues/60)) |
 | Bluetooth audio | untested | not verified | The A2DP software path is configured. There is no other audio |
@@ -140,7 +140,7 @@ data) has been tried.
 | Charging control | not working | | Linux does not program the charger and applies no temperature bands. Not shown to be safe for long, unattended charging. The intended limits are tabulated in `devices/classic/hardware/charge-limits.tsv` |
 | Low-voltage and over-temperature shutdown | untested | not verified | Implemented in the battery and thermal board code; never triggered |
 | Thermal sensors | partly | device | Values are read; the calibration offsets are guesses |
-| CPU frequency scaling | not working | device | Both cores stay at the clock BB10 left, measured at about 1.5 GHz No governor. Since 2026-12-23 `q20_cpufreq=idle` takes them to 384 MHz while the screen is off (kernel 0202), not run on this fork's phone yet |
+| CPU frequency scaling | not working | device | Both cores stay at the clock BB10 left, measured at about 1.5 GHz; on 2026-12-24 one handoff left them at 1242 MHz. No governor. Since 2026-12-23 `q20_cpufreq=idle` takes them to 384 MHz while the screen is off (kernel 0202, 0204), run on this fork's phone on 2026-12-24 |
 | Suspend | not working | | The kernel holds a wakelock and refuses suspend. The power key turns the screen off and locks. Upstream's standby while blanked (test kernel 0154, 0159, `q20_standby=`) came in on 2026-12-11, not run on this fork's phone |
 
 ## Storage

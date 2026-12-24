@@ -11,7 +11,10 @@ are in UTC.
 
 ## [Unreleased]
 
-What was good in the other forks on 2026-12-23, and upstream's main to b1232da. Not yet run on a phone as a whole.
+## [0.3.6-testkeys] - 2026-12-24
+
+What was good in the other forks on 2026-12-23, upstream's main to b1232da, and Mora 10 Launcher 0.7.14. It ran on one
+phone (SQC100-1) on 2026-12-24, installed over 0.3.4 with the user data kept. Not tried: another Classic model, the smaller eMMC chip, Windows.
 
 ### Added
 
@@ -947,7 +950,8 @@ included. It ran on one phone ([README.md](README.md), Status).
   configuration fragment recorded a wrong tree state.
 - `bb10/loader/make-boot-bundle.sh` printed the command line cut short.
 
-[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.3.5-testkeys...main
+[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.3.6-testkeys...main
+[0.3.6-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.6-testkeys
 [0.3.5-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.5-testkeys
 [0.3.4-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.4-testkeys
 [0.3.3-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.3-testkeys
