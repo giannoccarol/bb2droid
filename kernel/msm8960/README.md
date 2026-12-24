@@ -597,6 +597,11 @@ idle loop keep their times. `cat` shows each core's mux state and clock, the che
 counts, the time at each clock and the last switches; a reboot puts the cores back on their HFPLLs.
 `echo cpu > /proc/q20_clk` measures the real core clocks independently.
 
+`idle` on this fork's phone, 2026-12-24: 26 blanks of 1 to 150 s in 17 minutes, 144 switches, none refused or failed, the
+cores 85 % of that time at 384 MHz. From the power key to the backlight it takes 490 to 580 ms (5 tries), against 230 to
+270 ms when the cores are put back on their HFPLLs before the key: Android gets the screen ready at 384 MHz, because the
+clock comes back only with the backlight. What it saves was not measured.
+
 ### Slower polls while the screen is blanked (both Android configurations; run on this fork's phone on 2026-12-24)
 
 `CONFIG_Q20_SCREENOFF` (`arch/arm/mach-msm/board-q20-screenoff.c`, patch 0124) lengthens the

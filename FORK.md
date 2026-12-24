@@ -75,6 +75,18 @@ works on them in Android 11 and offers what it finds back upstream.
 | | Hang watchdog | not there | A hung Android with a live kernel is reset by nothing: the kernel pets its three watchdogs itself, and `q20_wdt_max` is a maximum uptime, not a hang detector ([docs/security.md](docs/security.md), item 11 of the minimum bar). Wanted after the first release: a deadline in the kernel that a small Android service renews while `system_server` answers, with a grace period for the boot, so that pets stop when Android stops; and the hard-lockup detector, which `CONFIG_MSM_WATCHDOG` switches off although its driver never runs on this board. Both need runs on a phone before a release carries them | |
 | | Internal storage (eMMC) | fork: Android 11 starts from it | upstream leaves it out by design. In the fork the kernel reaches it behind a write fence; the installer and boot chooser integration is under way ([docs/emmc-install.md](docs/emmc-install.md)) | |
 
+### Next, noted on 2026-12-24
+
+- **The screen on as fast as before.** With `q20_cpufreq=idle` the screen comes on about 0.55 s after the power key, against
+  0.26 s at the full clock, because the clock comes back only with the backlight. The kernel sees the key before Android
+  does (`q20_so_key()` in `board-q20-screenoff.c`): bring the clock back there, and lower it again when the screen has not
+  come on after a few seconds. Measure with `sendevent` on the power key, five tries at each clock.
+- **The camera on this phone.** A `dev` image with `Q20_CAMERA_HAL=camera`, the test kernel and `q20_cam=v4l2` with
+  `cma=64M`. The front camera first: it is of the kind upstream has taken pictures with. The rear one here is the OmniVision
+  OV8835; the pictures upstream has seen came from a Samsung S5K3H7. Then a look at what of it can go into a `standard` image.
+- **What the screen-off changes save.** The battery level over some hours with the screen off and the cable out, with
+  `q20_cpufreq=idle` and without.
+
 ## Ideas for later
 
 - **Android as the default system, chosen from either side.** BB10 still boots first (the boot
