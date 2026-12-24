@@ -18,6 +18,14 @@ Settings, System, Advanced, **System update** (also an app in the launcher). The
    shows how far it is, and starts Android again;
 4. says afterwards what became of it.
 
+<p align="center">
+  <img src="images/system-update/comparing.png" width="240" alt="System update: comparing the release with the running system, 35 %">
+  <img src="images/system-update/ready.png" width="240" alt="System update: the release is ready, with the buttons Discard and Restart and install">
+  <img src="images/system-update/done.png" width="240" alt="System update after the restart: updated, with the buttons Choose a file and Check for updates">
+</p>
+<p align="center"><sub>One update on the test phone, with trial builds: compared with the running system, ready, and done
+after the restart.</sub></p>
+
 Apps and files stay. If the new release does not start, BB10 tries it once more, and then offers to put the old
 one back; when nobody answers it does so by itself.
 

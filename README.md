@@ -22,6 +22,14 @@ files kept and no computer ([how it works](docs/update-from-android.md)). And "P
 off, by way of BB10. Both are this fork's, for the internal storage.
 
 <p align="center">
+  <img src="docs/images/system-update/comparing.png" width="240" alt="System update: comparing the release with the running system, 35 %">
+  <img src="docs/images/system-update/ready.png" width="240" alt="System update: the release is ready, with the buttons Discard and Restart and install">
+  <img src="docs/images/system-update/done.png" width="240" alt="System update after the restart: updated, with the buttons Choose a file and Check for updates">
+</p>
+<p align="center"><sub>One update on the test phone, with trial builds: compared with the running system, ready, and done
+after the restart.</sub></p>
+
+<p align="center">
   <img src="docs/images/quick-settings/light-closed.png" width="240" alt="Quick Settings collapsed: a row of six keys and the brightness key over the home screen">
   <img src="docs/images/quick-settings/light-open.png" width="240" alt="Quick Settings open: date, wide Wi-Fi and Bluetooth keys, smaller keys, brightness, alarm and ringer">
   <img src="docs/images/quick-settings/light-brightness-right.png" width="240" alt="Quick Settings open with the brightness key upright on the right of the tiles">
