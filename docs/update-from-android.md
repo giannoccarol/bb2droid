@@ -175,8 +175,9 @@ and nothing has been changed.
 ## On a phone
 
 Tried on one Classic (SQC100-1) on 2026-12-24, with candidates of 0.3.7 made for it and with 0.3.7, and in the night
-after with a candidate of 0.3.8, and on 2026-12-25 with candidates of 0.3.9 and with 0.3.9. The phone lay on a desk with a USB
-cable, BB10 has a password and `locked_ok=1`, and nobody unlocked it. The times count from the restart request to Android on USB.
+after with a candidate of 0.3.8, and on 2026-12-25 with candidates of 0.3.9, with 0.3.9 and with 0.3.10. BB10 has a password and
+`locked_ok=1`. Up to 0.3.9 the phone lay on a desk with a USB cable, and nobody unlocked it. The times count from the restart
+request to Android on USB.
 
 | Tried | Seen |
 |---|---|
@@ -195,9 +196,10 @@ cable, BB10 has a password and `locked_ok=1`, and nobody unlocked it. The times 
 | A candidate of 0.3.8 over 0.3.7: 38 changed parts, 12 MiB, and a new kernel | prepared in 3 min 37 s; 9 min 28 s in all |
 | A candidate of 0.3.9 over an earlier one of it: 37 changed parts, 14 MiB, and a new kernel | prepared in 3 min 32 s; 9 min 28 s in all |
 | 0.3.9 itself, over its last candidate, which has the same images | prepared in 2 min 19 s; 9 min 27 s in all |
+| 0.3.10 itself, in the app, over the last candidate of 0.3.9: the first one without a cable, which was in only for the first 23 seconds of the restart | Android was back within 11 minutes |
 
-After each of them the user's files had the same SHA-256 and the same apps were installed (LineageOS' own updater
-went with the first one: 0.3.7 leaves it out).
+After each of them but the last, where nothing was compared, the user's files had the same SHA-256 and the same apps were
+installed (LineageOS' own updater went with the first one: 0.3.7 leaves it out).
 
 Two faults showed up only there, and were corrected and tried again the same day:
 
