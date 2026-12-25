@@ -205,6 +205,24 @@ on early-init && property:ro.boot.q20.navbar=1
 on init && property:vendor.q20.suspend=never
     write /sys/power/wake_lock q20_android_no_suspend
 
+# Kernel settings that the kernel configuration of a phone in daily use has anyway
+# (kernel/msm8960/hardened.config) and that every other kernel of this series leaves open. The same lines as in the 12L
+# tree, where they were read back on a phone; without them the two link protections were 0 on a phone with 0.3.8.
+#   dmesg_restrict 1        the kernel log only for readers with CAP_SYSLOG. logd, dumpstate and a
+#                           root shell have it; an app and "adb shell dmesg" as shell do not
+#   suid_dumpable 0         no core dump of a process that changed its user or may not be read (the
+#                           kernel's default, set again so that it does not depend on it)
+#   protected_symlinks 1    a link in a sticky folder everyone may write is followed only by its
+#   protected_hardlinks 1   owner or the folder's; a hard link only to a file one could write.
+#                           Both are in this 3.4 tree (fs/namei.c), off by default
+# sysrq needs no line: AOSP's init.rc writes 0 to /proc/sys/kernel/sysrq, and kptr_restrict 2,
+# randomize_va_space 2 and mmap_min_addr 32768 are its work too.
+on init
+    write /proc/sys/kernel/dmesg_restrict 1
+    write /proc/sys/fs/suid_dumpable 0
+    write /proc/sys/fs/protected_symlinks 1
+    write /proc/sys/fs/protected_hardlinks 1
+
 on init
     # CPU groups of the task profiles (/vendor/etc/task_profiles.json, configs/task_profiles.json).
     # Android 11 puts app threads into schedtune groups, and 3.4 has no schedtune and no cpuset:

@@ -3441,6 +3441,17 @@ class Marker(unittest.TestCase):
                        '"sys.q20.bb10next.result"'):
             self.assertIn(needed, text)
 
+    def test_kernel_settings_of_every_image(self):
+        """The kernel settings that close what the kernels of this series leave open are in both device trees. docs/security.md
+        promises them for every image; the Android 11 tree did not have them up to 0.3.8."""
+        needed = ['write /proc/sys/kernel/dmesg_restrict 1', 'write /proc/sys/fs/suid_dumpable 0',
+                  'write /proc/sys/fs/protected_symlinks 1', 'write /proc/sys/fs/protected_hardlinks 1']
+        for tree in (DEVICE, DEVICE_11):
+            sections = rc_sections(os.path.join(tree, 'rootdir', 'etc', 'init.classic.rc'))
+            lines = [command for section, commands in sections if section == 'on init' for command in commands]
+            for command in needed:
+                self.assertEqual(lines.count(command), 1, (tree, command))
+
 
 class DataGrow(unittest.TestCase):
     """Fork, internal storage: "q20-boot.sh data-grow" of the Android 11 tree grows the ext4 file system of dm-2 to the
