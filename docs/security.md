@@ -80,9 +80,9 @@ flavour and the release kernel is read from the source and checked by host tests
   images after 0.3.8, `android/patches/system_core-q20-app-properties.patch`). init asks SELinux about every property, and
   in permissive mode the answer is always yes. **Up to 0.3.8 any installed app could therefore set any property**, and one of
   them, `wrap.<process>`, makes the zygote run a command as the user of that process: a way from an ordinary app to the system
-  user. On a phone with the images of 0.3.8 a program with an app's
-  user ID and SELinux domain could set such a property (2026-12-25); the rest is read in the source. For the user IDs of apps init now asks the policy itself. The one app of the images
-  that sets a property with such a user ID is SystemUI ("Restart to BB10"); that property has a type of its own.
+  user. On a phone with the images of 0.3.8 a program with an app's user ID and SELinux domain could set such a property
+  (2026-12-25); the rest is read in the source. For the user IDs of apps init now asks the policy itself. The one app of the
+  images that sets a property with such a user ID is SystemUI ("Restart to BB10"); that property has a type of its own.
 - **One phone has booted enforcing** (2026-12-18). The first such boot used the hardened
   kernel, the plain ramdisk and `hardened.json` with `androidboot.q20.usb=acm` added. It reached
   the launcher and Wi-Fi worked. Two things did not, from one cause: init reads `/vendor/build.prop` with the rights of

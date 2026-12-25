@@ -18,9 +18,10 @@
 `/data` stays plain ext4 unless you start encryption yourself. What is offered is Android 12's
 full-disk encryption: dm-crypt with `aes-cbc-essiv:sha256` and a 128-bit key over partition 4,
 with the key data in a *crypto footer*, the last 16 KiB of the partition (`encryptable=footer`
-in the fstab). File-based encryption is not possible on this kernel (3.4 has no ext4
-encryption), and Android 13 removed full-disk encryption, so an encrypted `/data` ties the card
-to Android 12L.
+in the fstab). File-based encryption is not offered: Linux 3.4 has none for ext4. The f2fs in this
+kernel's source has one of its own; it is switched off, would need some adaptation, and nobody has
+tried Android with it here. Android 13 removed full-disk encryption, so an encrypted `/data` ties
+the card to Android 12L.
 
 ## What it protects, and what it does not
 

@@ -11,7 +11,9 @@ are in UTC.
 
 ## [Unreleased]
 
-The rear camera focuses by itself and takes photos with all 8 megapixels.
+The rear camera focuses by itself and takes photos with all 8 megapixels. And what a review of the whole system on 2026-12-25
+found is corrected: keys that reached a shell, properties that every app could set, and three parts of the phone that BB10 left
+at work in memory that is Android's. **All of these are in the releases up to 0.3.8**; the known problems are named under "Fixed".
 
 ### Added
 
@@ -25,12 +27,36 @@ The rear camera focuses by itself and takes photos with all 8 megapixels.
 ### Changed
 
 - Fork, Snap: the preview has the shape of the photo on the square screen, and the list of sizes names 3:4.
+- Fork, loader (`bb10/loader`): before the jump it waits until BB10's GPU has had nothing to draw for 40 ms, at most 3 s. Of
+  seven recorded handoffs three gave the kernel a GPU in the middle of a frame.
+- Fork, kernel 0210 and the boot configurations: no virtual terminals and no framebuffer console, so the lines that kept the text
+  console off the panel are gone.
 
 ### Fixed
 
+- **Fork, kernel 0210: every key of the keyboard also went to a shell**, with the screen locked too. Android's init keeps a shell
+  (user `shell`) on `/dev/console` in debuggable builds, and the kernel's virtual terminals handed it the keys: a line that ended
+  with Enter was run as a command. Upstream's kernel has the same configuration.
+- **Fork, Android 11: any installed app could set any system property.** init asks SELinux, and SELinux says yes to everything
+  while the phone is permissive. One of them can make Android run a command as the user of another process. For apps init now
+  asks the policy itself (`android/patches/system_core-q20-app-properties.patch`). See [docs/security.md](docs/security.md#selinux).
+- **Fork, kernel 0211: the modem kept its receive buffers in memory that Linux had taken**, so that with mobile data on in BB10
+  a packet could arrive in the middle of Android's data. Only the test kernel with `q20_modem=` kept clear of them. Now every
+  kernel reads where they are and leaves them alone. On the phone, without a SIM, there were 32 (64 KiB in 8 pieces), all of them in
+  Linux' memory. With 0.3.8 or earlier, switch mobile data off in BB10 before Android starts.
+- Fork, kernel 0212: a GPU that BB10 left drawing finishes, or is halted, in the first moments of Linux; kernel 0213: the USB
+  controller, which BB10 leaves running, is stopped there too. Both went on reading or writing where BB10 had its buffers.
+- Fork, Android 11: when the kernel has no GPU after all, the screen is drawn in software until the next start, instead of a phone
+  that stays on the boot picture.
 - Fork, kernel 0208: after some hours of use photos came out small (1640x926) until a restart. Pages that KSM had merged stood in
   the memory the camera needs in one piece, and Linux 3.4 never moves them.
 - Fork, camera HAL: the lens rested below the place for infinity, so that far things were soft without a touch as well.
+- Fork, Android 11: three groups of properties were written under a name that only Android 12 knows, and the build dropped them
+  without a word. Bluetooth has 8 s to start again instead of 2.9; in `dev` images the telephony defaults are back.
+- Fork, audio HAL: a recording had a hole of 32 ms when a sound started on the speaker, because the path of the microphone was
+  taken down and put up again. All microphones have the same path here, so it stays.
+- Fork, Android 11: `dmesg_restrict`, `suid_dumpable`, `protected_symlinks` and `protected_hardlinks` are set as in the 12L tree;
+  the two last ones were off.
 
 ## [0.3.8-testkeys] - 2026-12-25
 
