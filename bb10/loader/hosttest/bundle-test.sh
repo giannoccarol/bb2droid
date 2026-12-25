@@ -27,12 +27,13 @@ mkdir -p "$work"
 # The options of q20_android_defconfig that the boot configurations ask for (the Classic's drivers).
 release_options="Q20_USB Q20_STAY_AWAKE Q20_TFT_WDT Q20_WIFI Q20_TZ_WDT Q20_SD Q20_FB Q20_INPUT Q20_SMP Q20_GPU Q20_LED
 MSM_KGSL KGSL_PER_PROCESS_PAGE_TABLE Q20_CLK_MEASURE Q20_USB_WATCH Q20_BATT Q20_VIB Q20_SENSORS Q20_BT Q20_IDLE
-Q20_AUDIO_PROBE Q20_AUDIO_PLAY Q20_TORCH Q20_CHARGE"
+Q20_AUDIO_PROBE Q20_AUDIO_PLAY Q20_TORCH Q20_CHARGE Q20_SCREENOFF Q20_CPUFREQ_MUX Q20_RTC Q20_CAMERA_POWER Q20_CAMERA_CAPTURE"
 # q20_android_test_defconfig: the release options and the test aids that the words of development.json switch on
-# (androidboot.q20.usb=acm needs none), and the options a q20_cam=, q20_cpufreq= or q20_screenoff= word would need.
+# (androidboot.q20.usb=acm needs none), and the options a q20_cam=stack or q20_standby= word would need.
 # It builds in the test initramfs. Sound, the torch and the charge supervisor are in the release options since
-# kernel patches 0148, 0150 and 0151.
-test_options="$release_options Q20_CAMERA_POWER Q20_CAMERA_STACK Q20_CPUFREQ_MUX Q20_SCREENOFF"
+# kernel patches 0148, 0150 and 0151; the real-time clock, the CPU clock switch, the slower polls and the cameras
+# since 0201, 0203 and 0205.
+test_options="$release_options Q20_CAMERA_STACK Q20_STANDBY"
 test_initramfs=/src/q20-initramfs-test/initramfs.list
 # What q20_android_defconfig had before it got the drivers: the watchdogs, USB and Wi-Fi only.
 minimal_options="Q20_USB Q20_STAY_AWAKE Q20_TFT_WDT Q20_WIFI Q20_TZ_WDT"
@@ -123,15 +124,15 @@ t "development.json with the release kernel" 0 '^BUNDLE OK ' 'BUNDLE FAIL' \
     BB2DROID_BUNDLE_KERNEL="$work/release" BB2DROID_BUNDLE_CONFIG="$boot/development.json"
 rm -f "$work/bundle/boot.bundle"
 # A word of the test configuration is still refused by the release kernel, and named.
-python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); d["cmdline"] += " q20_screenoff=on"; json.dump(d, open(sys.argv[2], "w"))' \
-    "$boot/development.json" "$work/development-screenoff.json"
+python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); d["cmdline"] += " q20_standby=on"; json.dump(d, open(sys.argv[2], "w"))' \
+    "$boot/development.json" "$work/development-standby.json"
 t "a test word with the release kernel is refused" 1 \
-    'q20_screenoff=on: the kernel has no CONFIG_Q20_SCREENOFF' '^BUNDLE OK' \
-    BB2DROID_BUNDLE_KERNEL="$work/release" BB2DROID_BUNDLE_CONFIG="$work/development-screenoff.json"
+    'q20_standby=on: the kernel has no CONFIG_Q20_STANDBY' '^BUNDLE OK' \
+    BB2DROID_BUNDLE_KERNEL="$work/release" BB2DROID_BUNDLE_CONFIG="$work/development-standby.json"
 [[ ! -e $work/bundle/boot.bundle ]] && pass=$((pass + 1)) ||
     { fail=$((fail + 1)); echo "FAIL a bundle was written for a command line the release kernel refuses"; }
 t "the same word with the test kernel" 0 '^BUNDLE OK ' 'BUNDLE FAIL' \
-    BB2DROID_BUNDLE_KERNEL="$work/test" BB2DROID_BUNDLE_CONFIG="$work/development-screenoff.json"
+    BB2DROID_BUNDLE_KERNEL="$work/test" BB2DROID_BUNDLE_CONFIG="$work/development-standby.json"
 rm -f "$work/bundle/boot.bundle"
 t "default.json with the test kernel" 0 '^BUNDLE OK ' 'BUNDLE FAIL' BB2DROID_BUNDLE_KERNEL="$work/test"
 rm -f "$work/bundle/boot.bundle"
