@@ -35,8 +35,15 @@ status=0
 
 jpeg_test() {
     if command -v pkg-config >/dev/null 2>&1 && pkg-config --exists libjpeg; then
-        # shellcheck disable=SC2046 # pkg-config prints a list of words
-        "${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter -I"$here/stub" -I"$hal" \
+        # GCC warns about two things clang does not: -Wmaybe-uninitialized in test_jpeg.c and -Wformat-truncation of
+        # the EXIF date in jpeg.c.
+        gcc_only=""
+        case $("${CC:-cc}" --version 2>/dev/null | head -n 1) in
+            *clang*) ;;
+            *) gcc_only="-Wno-maybe-uninitialized -Wno-format-truncation" ;;
+        esac
+        # shellcheck disable=SC2046,SC2086 # pkg-config prints a list of words; so is gcc_only
+        "${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter $gcc_only -I"$here/stub" -I"$hal" \
             $(pkg-config --cflags libjpeg) -o "$1/test_jpeg" "$here/test_jpeg.c" "$hal/jpeg.c" "$hal/isp.c" \
             $(pkg-config --libs libjpeg) -lm && "$1/test_jpeg"
     else
