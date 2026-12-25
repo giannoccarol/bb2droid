@@ -1007,6 +1007,14 @@ are in UTC.
 
 ### Fixed
 
+- Kernel, memory (patch 0158, every configuration): marking a pageblock for compaction also
+  changed the type of the block after it, so an allocation from the contiguous area that covered
+  two blocks or more failed at once, or lost 4 MB of the free counter. **Seen on one phone (a
+  Classic with the OV8835 under Android 11, 2026-12-24): before it the second full-size picture
+  got no buffers and 128 MB were missing after 24 starts of the camera; with it nothing was
+  missing after more than 100. Not run with 12L or with the S5K3H7.** It is the likely cause of
+  the full-size rear stills that are refused (#43) and of the lost free memory behind #79. Two
+  corrections Linux got in 3.7 and 3.13.
 - Encrypted `/data`: vold's password check holds where it could fail for a moment
   (`android/patches/system_vold-q20-fde-password-check-holds.patch`, the first patch of this
   project for `system/vold`). **Seen on one phone: the fault, three times (2026-12-19 and

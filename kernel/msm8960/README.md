@@ -269,7 +269,17 @@ and again takes its buffers from the CMA area once (patch 0152; the kernel ran o
 open and close cycles of the camera app without an `alloc_contig_range` failure, but such a loop
 has not occurred again): on the
 phone a loop of ten such starts a second ended with the Normal zone's free counter at 0 while its
-free lists held 563 MB. Where the count is lost in `mm/` is not known. A stall watchdog (no frame for 1 s, or 8 bus overflows in a row),
+free lists held 563 MB. Patch 0158 (in every configuration) corrects what most likely lost the
+count. A pageblock has three bits for its type and one that lets compaction skip it, and
+`set_pageblock_skip()` also cleared the lowest type bit of the block after it.
+`alloc_contig_range()` marks the blocks it has isolated, so in a range over two blocks or more the
+second one was not isolated any more: the allocation failed at once, or the block's 4 MB stayed on
+the isolate list and the next allocation took them out of the counter again. On a phone with the
+OV8835 the second full-size picture got no buffers, and 24 starts had cost 128 MB of the counter
+(2026-12-24, before the patch); with it, after more than 100 starts, none of it was missing. Both
+corrections are Linux's own, from 3.7 and 3.13 (627260595ca6 and 6815bf3f233e); this kernel had
+taken the change they belong to without them.
+A stall watchdog (no frame for 1 s, or 8 bus overflows in a row),
 an interrupt limit, close, suspend, reboot and the panic notifier stop the receiver and power down.
 The HAL contract is in the notes (`camera-v4l2-interface.md`); the test node:
 
