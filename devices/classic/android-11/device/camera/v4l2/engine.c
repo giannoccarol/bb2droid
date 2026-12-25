@@ -39,6 +39,9 @@
 #define LENS_SETTLE_NS 8000000LL
 /* A picture waits this many frames of the preview mode at most for a focus search (1.5 s). */
 #define FOCUS_WAIT_FRAMES 90
+/* The photo mode's buffers are asked for this many times before the photo comes from the preview mode. */
+#define STILL_TRIES 4
+#define STILL_RETRY_MS 80
 /* STREAMON gets EBUSY while the other camera is in its 2 s idle hold: retry for this long. */
 #define BUSY_RETRY_MS 2600
 
@@ -58,7 +61,9 @@ struct q20_engine {
     int queued, busy, flushing, stop;
 
     /* Capture thread only from here on. */
+    const struct q20_field *field; /* the pair of modes in use */
     struct q20_exposure_limits lim[Q20_MAX_MODES];
+    int64_t readout_ns[Q20_MAX_MODES]; /* from the first row of a mode's picture to the last */
     int lim_known[Q20_MAX_MODES];
     struct q20_ae ae;
     struct q20_awb awb;
@@ -107,33 +112,59 @@ static double aspect_of(int w, int h)
     return h > 0 ? (double)w / h : 0.0;
 }
 
-int q20_engine_pick_modes(const struct q20_node_info *node, int *preview_mode, int *still_mode)
+/* small shows the field of big: the same aspect ratio within 1 %, at a scale of 1/n. */
+static int same_field(const struct q20_mode *big, const struct q20_mode *small)
 {
-    int i, p = -1, s = -1;
+    double ratio = aspect_of(big->width, big->height) / aspect_of(small->width, small->height);
 
-    /* Preview: the mode with the shortest frame time (ties: the smaller one). */
-    for (i = 0; i < node->n_modes; i++) {
-        const struct q20_mode *m = &node->modes[i];
-        if (p < 0 || m->frame_ns < node->modes[p].frame_ns ||
-            (m->frame_ns == node->modes[p].frame_ns &&
-             (long)m->width * m->height < (long)node->modes[p].width * node->modes[p].height))
+    return ratio >= 0.99 && ratio <= 1.01 && big->width >= small->width && big->width % small->width == 0 &&
+           big->height % small->height == 0;
+}
+
+static long area_of(const struct q20_mode *m)
+{
+    return (long)m->width * m->height;
+}
+
+int q20_engine_pick_modes(const struct q20_node_info *node, struct q20_field *quick, struct q20_field *whole)
+{
+    const struct q20_mode *m = node->modes;
+    int i, k, p = -1, s;
+
+    /* The quick pair's preview: the mode with the shortest frame time (ties: the smaller one). */
+    for (i = 0; i < node->n_modes; i++)
+        if (p < 0 || m[i].frame_ns < m[p].frame_ns ||
+            (m[i].frame_ns == m[p].frame_ns && area_of(&m[i]) < area_of(&m[p])))
             p = i;
-    }
     if (p < 0)
         return -EINVAL;
-    /* Still: the largest mode that shows the same field (same aspect ratio within 1 %, a whole multiple of
-     * the preview size), so that preview and still frame the same picture. */
-    for (i = 0; i < node->n_modes; i++) {
-        const struct q20_mode *m = &node->modes[i], *pm = &node->modes[p];
-        double ratio = aspect_of(m->width, m->height) / aspect_of(pm->width, pm->height);
-        if (ratio < 0.99 || ratio > 1.01 || m->width < pm->width || m->width % pm->width || m->height % pm->height)
-            continue;
-        if (s < 0 || (long)m->width * m->height > (long)node->modes[s].width * node->modes[s].height)
+    /* Its photo: the largest mode that shows the same. */
+    s = p;
+    for (i = 0; i < node->n_modes; i++)
+        if (same_field(&m[i], &m[p]) && area_of(&m[i]) > area_of(&m[s]))
             s = i;
+    *quick = (struct q20_field){p, s, 0, 0, m[s].width, m[s].height};
+    *whole = *quick;
+    /* A photo as wide as that one and higher shows more of the scene. It counts where a preview can show the same. */
+    for (i = 0; i < node->n_modes; i++) {
+        if (m[i].width != quick->w || m[i].height <= whole->h)
+            continue;
+        p = -1;
+        for (k = 0; k < node->n_modes; k++)
+            if (k != i && same_field(&m[i], &m[k]) && (p < 0 || m[k].frame_ns < m[p].frame_ns))
+                p = k;
+        if (p >= 0)
+            *whole = (struct q20_field){p, i, 0, 0, m[i].width, m[i].height};
     }
-    *preview_mode = p;
-    *still_mode = s >= 0 ? s : p;
+    /* The quick pair reads the middle rows of it. */
+    quick->x = (whole->w - quick->w) / 2;
+    quick->y = (whole->h - quick->h) / 2;
     return 0;
+}
+
+int q20_engine_needs_whole(const struct q20_camera_cfg *cfg, int w, int h)
+{
+    return aspect_of(w, h) < 0.99 * aspect_of(cfg->quick.w, cfg->quick.h);
 }
 
 struct q20_rect q20_engine_fit(struct q20_rect crop, int out_w, int out_h)
@@ -178,19 +209,46 @@ static struct q20_rect request_crop(const struct q20_engine *eng, const struct q
     return r;
 }
 
-/* Active-array rectangle -> the coordinates of a mode. */
+/* What the modes in use see of the crop region. */
+static struct q20_rect seen(const struct q20_engine *eng, struct q20_rect r)
+{
+    const struct q20_field *f = eng->field;
+    int x1 = r.x + r.w < f->x + f->w ? r.x + r.w : f->x + f->w;
+    int y1 = r.y + r.h < f->y + f->h ? r.y + r.h : f->y + f->h;
+
+    r.x = r.x > f->x ? r.x : f->x;
+    r.y = r.y > f->y ? r.y : f->y;
+    r.w = x1 - r.x;
+    r.h = y1 - r.y;
+    return r;
+}
+
+/* The part of the scene an output of w x h shows of the crop region. */
+static struct q20_rect part_for(const struct q20_engine *eng, struct q20_rect crop, int w, int h)
+{
+    return q20_engine_fit(seen(eng, crop), w, h);
+}
+
+/* Active-array rectangle -> the coordinates of one of the modes in use, inside its picture. */
 static struct q20_rect to_mode(const struct q20_engine *eng, int mode, struct q20_rect r)
 {
     const struct q20_mode *m = &eng->cfg.node.modes[mode];
-    double sx = (double)m->width / eng->cfg.active_w, sy = (double)m->height / eng->cfg.active_h;
+    const struct q20_field *f = eng->field;
+    double sx = (double)m->width / f->w, sy = (double)m->height / f->h;
     struct q20_rect o;
 
-    o.x = (int)lrint(r.x * sx);
-    o.y = (int)lrint(r.y * sy);
+    o.x = (int)lrint((r.x - f->x) * sx);
+    o.y = (int)lrint((r.y - f->y) * sy);
     o.w = (int)lrint(r.w * sx);
     o.h = (int)lrint(r.h * sy);
     if (o.w < 2) o.w = 2;
     if (o.h < 2) o.h = 2;
+    if (o.w > m->width) o.w = m->width;
+    if (o.h > m->height) o.h = m->height;
+    if (o.x < 0) o.x = 0;
+    if (o.y < 0) o.y = 0;
+    if (o.x + o.w > m->width) o.x = m->width - o.w;
+    if (o.y + o.h > m->height) o.y = m->height - o.h;
     return o;
 }
 
@@ -297,6 +355,10 @@ static void probe_limits(struct q20_engine *eng, int mode)
     lim->again_min = 1.0f;
     lim->again_max = 1.0f;
     lim->dgain_max = eng->cfg.dgain_max > 1.0f ? eng->cfg.dgain_max : 1.0f;
+    eng->readout_ns[mode] = frame * 9 / 10;
+    if (q20_v4l2_get_ctrl(eng->v, Q20_CID_LINE_TIME_NS, &v) == 0 && v > 0 &&
+        (int64_t)v * n->modes[mode].height < frame)
+        eng->readout_ns[mode] = (int64_t)v * n->modes[mode].height;
     if (n->exposure.present) {
         if (n->stretch.present)
             q20_v4l2_set_ctrl(eng->v, V4L2_CID_EXPOSURE_AUTO_PRIORITY, 0, NULL);
@@ -370,7 +432,7 @@ static int ensure_stream(struct q20_engine *eng, int mode, const struct q20_req 
     eng->applied_pattern = -1;
     write_pattern(eng, req->test_pattern);
     for (;;) {
-        rc = q20_v4l2_start(eng->v, mode, mode == eng->cfg.preview_mode ? 4 : 3);
+        rc = q20_v4l2_start(eng->v, mode, mode == eng->field->preview_mode ? 4 : 3);
         if (rc != -EBUSY || waited >= BUSY_RETRY_MS)
             break;
         /* The other camera is still powered (its idle hold after a close of a stream). */
@@ -449,9 +511,10 @@ static void update_tone(struct q20_engine *eng, float dgain)
 }
 
 static int render_jpeg(struct q20_engine *eng, struct q20_req *req, int i, const struct q20_raw *raw,
-                       struct q20_rect mcrop, const struct q20_res *res)
+                       const struct q20_res *res)
 {
     struct q20_out *o = &req->out[i];
+    struct q20_rect part = part_for(eng, res->crop, o->width, o->height);
     struct q20_image unused;
     struct q20_exif exif;
     struct q20_rowsrc *src;
@@ -463,9 +526,9 @@ static int render_jpeg(struct q20_engine *eng, struct q20_req *req, int i, const
     if (rc < 0)
         return rc;
 
-    /* Thumbnail: its own aspect ratio, cut from the same crop. */
+    /* Thumbnail: its own aspect ratio, cut from the picture. */
     if (req->jpeg.thumb_w > 0 && req->jpeg.thumb_h > 0) {
-        struct q20_rect tc = q20_engine_fit(mcrop, req->jpeg.thumb_w, req->jpeg.thumb_h);
+        struct q20_rect tc = to_mode(eng, res->mode, q20_engine_fit(part, req->jpeg.thumb_w, req->jpeg.thumb_h));
         int q = req->jpeg.thumb_quality > 0 ? req->jpeg.thumb_quality : 85;
         for (; q >= 30; q -= 25) {
             if (q20_rowsrc_new(&src, raw, &tc, &eng->tone, req->jpeg.thumb_w, req->jpeg.thumb_h, 0) < 0)
@@ -500,7 +563,7 @@ static int render_jpeg(struct q20_engine *eng, struct q20_req *req, int i, const
         quality = JPEG_QUALITY_MAX;
     rc = -ENOSPC;
     for (; quality >= 40 && rc == -ENOSPC; quality -= 20) {
-        struct q20_rect jc = q20_engine_fit(mcrop, o->width, o->height);
+        struct q20_rect jc = to_mode(eng, res->mode, part);
         rc = q20_rowsrc_new(&src, raw, &jc, &eng->tone, o->width, o->height, 1);
         if (rc < 0)
             break;
@@ -519,10 +582,10 @@ static int render_jpeg(struct q20_engine *eng, struct q20_req *req, int i, const
 /* Draws output first and every image of its size after it that waits: one picture, several buffers (an old app's
  * preview and its callback, a preview and the video encoder). Sets their status. */
 static void render_images(struct q20_engine *eng, struct q20_req *req, int first, const struct q20_raw *raw,
-                          struct q20_rect mcrop)
+                          const struct q20_res *res)
 {
     const struct q20_out *o = &req->out[first];
-    struct q20_rect c = q20_engine_fit(mcrop, o->width, o->height);
+    struct q20_rect c = to_mode(eng, res->mode, part_for(eng, res->crop, o->width, o->height));
     struct q20_image img[Q20_MAX_OUTPUTS];
     int which[Q20_MAX_OUTPUTS], n = 0, i, rc;
 
@@ -594,6 +657,7 @@ static struct q20_rect focus_window(const struct q20_engine *eng, int mode, cons
     struct q20_rect r = ctl->af_region;
 
     if (r.w <= 0) {
+        crop = seen(eng, crop);
         r.w = crop.w / 3;
         r.h = crop.h / 3;
         r.x = crop.x + (crop.w - r.w) / 2;
@@ -608,12 +672,13 @@ static void focus_frame(struct q20_engine *eng, int mode, const struct q20_ctl *
                         const struct q20_exposure *got, const struct q20_stats *st, const struct q20_rect *win)
 {
     const struct q20_mode *m = &eng->cfg.node.modes[mode];
-    int64_t start = f->timestamp_ns - got->exp_ns + m->frame_ns * 9 / 10 * win->y / m->height;
+    int64_t start = f->timestamp_ns - got->exp_ns + eng->readout_ns[mode] * win->y / m->height;
     struct q20_af_view v;
 
     v.contrast = st->contrast;
     v.light = st->luma / ((double)(got->exp_ns > 0 ? got->exp_ns : 1) * 1e-6 * got->again);
-    v.settled = mode == eng->cfg.preview_mode && eng->applied_focus == eng->af.pos && start - eng->lens_ns >= LENS_SETTLE_NS;
+    v.settled = mode == eng->field->preview_mode && eng->applied_focus == eng->af.pos &&
+                start - eng->lens_ns >= LENS_SETTLE_NS;
     v.steady = ctl->mode == Q20_MODE_OFF || ctl->ae_mode == Q20_AE_OFF || eng->ae.state == Q20_AE_STATE_CONVERGED ||
                eng->ae.state == Q20_AE_STATE_LOCKED || eng->ae.state == Q20_AE_STATE_FLASH_REQUIRED;
     v.lit = f->timestamp_ns - got->exp_ns > eng->flash_change_ns ? eng->flash_lit : !eng->flash_lit;
@@ -633,7 +698,7 @@ static void focus_frame(struct q20_engine *eng, int mode, const struct q20_ctl *
 /* A picture waits for the focus where that looks for a new place for the lens, or was about to. */
 static void focus_first(struct q20_engine *eng, const struct q20_req *req)
 {
-    int mode = eng->cfg.preview_mode, n;
+    int mode = eng->field->preview_mode, n;
 
     if (q20_v4l2_streaming_mode(eng->v) != mode || req->ctl.mode == Q20_MODE_OFF || req->ctl.af_mode != eng->af.mode ||
         req->ctl.af_trigger != Q20_TRIGGER_IDLE || !q20_af_hurry(&eng->af))
@@ -657,15 +722,30 @@ static void focus_first(struct q20_engine *eng, const struct q20_req *req)
     }
 }
 
+/* Streams in the photo mode. Its buffers are large, and lie in memory the system uses meanwhile: what cannot be moved
+ * out of there at once often can a moment later. 0 or a negative errno. */
+static int ensure_still(struct q20_engine *eng, const struct q20_req *req)
+{
+    int rc, tries;
+
+    for (tries = 1;; tries++) {
+        rc = ensure_stream(eng, eng->field->still_mode, req);
+        if (rc != -ENOMEM || tries >= STILL_TRIES || is_flushing(eng))
+            return rc;
+        sleep_ms(STILL_RETRY_MS);
+    }
+}
+
 static void process(struct q20_engine *eng, struct q20_req *req)
 {
+    const struct q20_field *field = eng->field;
     const struct q20_ctl *ctl = &req->ctl;
     struct q20_frame f;
     struct q20_raw raw;
     struct q20_stats st;
     struct q20_res res;
     struct q20_exposure got;
-    struct q20_rect crop, mcrop, afwin;
+    struct q20_rect crop, afwin;
     int has_jpeg = 0, mode, rc, i, attempt, lit;
     int ae_on = ctl->mode != Q20_MODE_OFF && ctl->ae_mode != Q20_AE_OFF;
     int64_t not_before = 0;
@@ -677,7 +757,7 @@ static void process(struct q20_engine *eng, struct q20_req *req)
     for (i = 0; i < req->n_out; i++)
         if (req->out[i].kind == Q20_OUT_JPEG)
             has_jpeg = 1;
-    mode = has_jpeg ? eng->cfg.still_mode : eng->cfg.preview_mode;
+    mode = has_jpeg ? field->still_mode : field->preview_mode;
 
     /* Flash: torch mode, a precapture that asked for it, or a still that needs it. */
     if (eng->cfg.has_flash) {
@@ -701,12 +781,12 @@ static void process(struct q20_engine *eng, struct q20_req *req)
     }
 
     for (attempt = 0;; attempt++) {
-        rc = ensure_stream(eng, mode, req);
-        if (rc < 0 && has_jpeg && mode != eng->cfg.preview_mode) {
+        rc = mode == field->preview_mode ? ensure_stream(eng, mode, req) : ensure_still(eng, req);
+        if (rc < 0 && mode != field->preview_mode) {
             /* No memory for the still mode's buffers: a still from the preview mode is better than none. */
             ALOGW("still mode %dx%d unavailable (%s): the still comes from the preview mode",
                   eng->cfg.node.modes[mode].width, eng->cfg.node.modes[mode].height, strerror(-rc));
-            mode = eng->cfg.preview_mode;
+            mode = field->preview_mode;
             continue;
         }
         if (rc == 0) {
@@ -746,7 +826,6 @@ static void process(struct q20_engine *eng, struct q20_req *req)
 
     /* 3A on this frame. */
     crop = request_crop(eng, req);
-    mcrop = to_mode(eng, mode, crop);
     afwin = focus_window(eng, mode, ctl, crop);
     q20_isp_stats(&raw, eng->cfg.black, eng->cfg.white, &afwin, &st);
     q20_ae_frame(&eng->ae, ctl, &eng->lim[mode], &got, &st, eng->cfg.white - eng->cfg.black, eng->cfg.has_flash);
@@ -775,6 +854,7 @@ static void process(struct q20_engine *eng, struct q20_req *req)
     res.crop = crop;
     res.sequence = f.sequence;
     res.mode = mode;
+    res.readout_ns = eng->readout_ns[mode];
     eng->last_ts = f.timestamp_ns;
 
     eng->ops.shutter(eng->ops.ctx, req, res.timestamp_ns);
@@ -789,9 +869,9 @@ static void process(struct q20_engine *eng, struct q20_req *req)
             continue;
         }
         if (o->status == OUT_WAITS && o->kind == Q20_OUT_JPEG)
-            o->status = render_jpeg(eng, req, i, &raw, mcrop, &res);
+            o->status = render_jpeg(eng, req, i, &raw, &res);
         else if (o->status == OUT_WAITS)
-            render_images(eng, req, i, &raw, mcrop);
+            render_images(eng, req, i, &raw, &res);
         if (o->status < 0)
             ALOGE("frame %u: output %d (%dx%d) not filled: %s", req->frame_number, i, o->width, o->height,
                   strerror(-o->status));
@@ -872,6 +952,12 @@ static void *capture_thread(void *arg)
     return NULL;
 }
 
+static int usable(const struct q20_camera_cfg *cfg, const struct q20_field *f)
+{
+    return f->preview_mode >= 0 && f->preview_mode < cfg->node.n_modes && f->still_mode >= 0 &&
+           f->still_mode < cfg->node.n_modes && f->w > 0 && f->h > 0;
+}
+
 int q20_engine_new(const struct q20_camera_cfg *cfg, const struct q20_engine_ops *ops, struct q20_engine **out)
 {
     struct q20_engine *eng;
@@ -879,14 +965,14 @@ int q20_engine_new(const struct q20_camera_cfg *cfg, const struct q20_engine_ops
     int rc;
 
     *out = NULL;
-    if (cfg->preview_mode < 0 || cfg->preview_mode >= cfg->node.n_modes || cfg->still_mode < 0 ||
-        cfg->still_mode >= cfg->node.n_modes || ops->lock == NULL || ops->unlock == NULL || ops->shutter == NULL ||
-        ops->done == NULL)
+    if (!usable(cfg, &cfg->quick) || !usable(cfg, &cfg->whole) || ops->lock == NULL || ops->unlock == NULL ||
+        ops->shutter == NULL || ops->done == NULL)
         return -EINVAL;
     eng = calloc(1, sizeof(*eng));
     if (eng == NULL)
         return -ENOMEM;
     eng->cfg = *cfg;
+    eng->field = &eng->cfg.quick;
     eng->ops = *ops;
     eng->thumb = malloc(65536);
     eng->exif = malloc(Q20_EXIF_MAX);
@@ -911,9 +997,10 @@ int q20_engine_new(const struct q20_camera_cfg *cfg, const struct q20_engine_ops
             l->again_max = cfg->node.gain.present ? cfg->node.gain.max / 256.0f : 1.0f;
             l->dgain_max = cfg->dgain_max > 1.0f ? cfg->dgain_max : 1.0f;
             l->mains_hz = cfg->mains_hz;
+            eng->readout_ns[m] = l->frame_ns * 9 / 10;
         }
     }
-    q20_ae_init(&eng->ae, &eng->lim[cfg->preview_mode]);
+    q20_ae_init(&eng->ae, &eng->lim[cfg->quick.preview_mode]);
     q20_awb_init(&eng->awb);
     q20_af_init(&eng->af, cfg->fixed_focus || !cfg->node.focus.present, cfg->focus_min, cfg->focus_max, cfg->focus_far,
                 cfg->hyperfocal);
@@ -966,6 +1053,13 @@ int q20_engine_submit(struct q20_engine *eng, struct q20_req *req)
     pthread_cond_signal(&eng->wake);
     pthread_mutex_unlock(&eng->lock);
     return 0;
+}
+
+void q20_engine_set_field(struct q20_engine *eng, int whole)
+{
+    pthread_mutex_lock(&eng->lock);
+    eng->field = whole ? &eng->cfg.whole : &eng->cfg.quick;
+    pthread_mutex_unlock(&eng->lock);
 }
 
 void q20_engine_flush(struct q20_engine *eng)

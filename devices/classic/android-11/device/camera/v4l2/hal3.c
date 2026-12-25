@@ -308,7 +308,8 @@ static int op_initialize(const camera3_device_t *dev, const camera3_callback_ops
 static int op_configure_streams(const camera3_device_t *dev, camera3_stream_configuration_t *list)
 {
     struct hdev *d = dev_of(dev);
-    int nproc = 0, njpeg = 0;
+    const struct q20_field *f;
+    int nproc = 0, njpeg = 0, whole = 0;
     uint32_t i;
 
     if (d == NULL || d->cb == NULL || list == NULL || list->streams == NULL || list->num_streams < 1)
@@ -366,8 +367,14 @@ static int op_configure_streams(const camera3_device_t *dev, camera3_stream_conf
             s->priv = &k_mark_image;
         }
         ALOGI("configure: output %ux%u format 0x%x usage 0x%x", s->width, s->height, s->format, s->usage);
+        if (q20_engine_needs_whole(&d->cam->cfg, (int)s->width, (int)s->height))
+            whole = 1;
     }
     q20_engine_flush(d->eng);
+    q20_engine_set_field(d->eng, whole);
+    f = whole ? &d->cam->cfg.whole : &d->cam->cfg.quick;
+    ALOGI("configure: from %dx%d, a photo from %dx%d", d->cam->cfg.node.modes[f->preview_mode].width,
+          d->cam->cfg.node.modes[f->preview_mode].height, f->w, f->h);
     d->configured = 1;
     return 0;
 }
@@ -553,8 +560,6 @@ int q20_hal3_open(struct q20_cam *cam, const hw_module_t *module, hw_device_t **
         return rc;
     }
     *device = &d->base.common;
-    ALOGI("camera %d opened: %s (%s), preview %dx%d, still %dx%d", cam->id, cam->cfg.node.card, cam->cfg.node.path,
-          cam->cfg.node.modes[cam->cfg.preview_mode].width, cam->cfg.node.modes[cam->cfg.preview_mode].height,
-          cam->cfg.node.modes[cam->cfg.still_mode].width, cam->cfg.node.modes[cam->cfg.still_mode].height);
+    ALOGI("camera %d opened: %s (%s)", cam->id, cam->cfg.node.card, cam->cfg.node.path);
     return 0;
 }
