@@ -13,6 +13,11 @@ are in UTC.
 
 ### Added
 
+- Kernel, rear camera (test configuration): exposures longer than the mode's frame, up to 250 ms
+  (patch 0159, the control `V4L2_CID_EXPOSURE_AUTO_PRIORITY`), and for the OV8835 a 4:3 preview
+  mode that shows the whole sensor, 1640x1232 at 30 frames per second (patch 0160). **Seen on one
+  phone with the OV8835 under Android 11 (2026-12-24 and 2026-12-25); not run with 12L or with
+  the S5K3H7.**
 - `androidboot.q20.logkmsg=1` (`dev` images) also copies what decides whether an encrypted
   `/data` opens into the kernel log: the logcat tags of vold (`vold`, `Cryptfs`), keystore2, the
   software KeyMint, and the errors of `StorageManagerService` and of the password prompt
