@@ -472,13 +472,15 @@ on early-boot && property:ro.boot.q20.headless=1
     stop vendor.gralloc-2-0
 
 # Boot with a display (software rendering: gfx-sw.mk). surfaceflinger, bootanim, composer and
-# allocator start from their own rc files in class core/hal/animation. All that is left to do here
-# is to give fb0 to Android alone.
-# fbcon: the kernel has FRAMEBUFFER_CONSOLE=y. When fbcon=map:9 is missing from the command line,
-# the kernel console keeps printing on fb0 over SurfaceFlinger's picture. Detach vtcon1 ("frame
-# buffer device"); when it does not exist this ends with one error line.
-on early-boot && property:vendor.q20.headless=0
-    write /sys/class/vtconsole/vtcon1/bind 0
+# allocator start from their own rc files in class core/hal/animation. Nothing is left to do here:
+# fb0 is Android's alone, the kernel has no text console (patch 0210).
+
+# No shell on the console. init.rc starts one on debuggable builds ("service console", user shell),
+# and on a kernel with virtual terminals it is given every key of the keyboard, with the screen
+# locked as well. Ours has none since patch 0210, so the service cannot open /dev/console and init
+# switches it off; this is for a kernel that has them.
+on early-boot
+    stop console
 
 # q20fb refresh period (optional). A module parameter of the driver, so it can be changed at run
 # time (board_q20_display.refresh_ms; see the parameter list in the kernel documentation).

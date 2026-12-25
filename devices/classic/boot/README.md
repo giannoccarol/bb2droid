@@ -232,7 +232,6 @@ the HAL in the build record) while the last `q20_bt=` word of the command line i
 | Switch | What it does |
 |---|---|
 | `q20_fb=takeover` | Takes over the panel as BB10 left it (no panel reset), draws the boot picture and creates the framebuffer device. Accepted: `off`, `takeover`, `reinit`, `snap`, `manual` |
-| `fbcon=map:9` | Standard kernel switch: maps the text console to a framebuffer that does not exist, so that it never draws over the screen |
 | `q20_gpu=kgsl` | Brings up the Adreno 225 and registers the kgsl and ION devices. Accepted: `off`, `probe`, `kgsl`, `manual` |
 | `q20_gpu_mhz=192` | GPU core clock of 192 MHz instead of 128 MHz, only when the core voltage reads high enough. Accepted: `128`, `192`, and `200`, `228`, `266`, `320`, `400`, which start a second clock source (PLL2) and keep it running; those five have not run on a phone yet. See "GPU core clock" in [kernel/msm8960/README.md](../../../kernel/msm8960/README.md); with the test kernel and the `dev` image a rate can also be set after boot and kept across boots with the property `persist.vendor.q20.gpu_mhz` ("GPU clock rate kept across boots" there) |
 | `kgsl.mmutype=gpummu` | The GPU uses its own MMU instead of the IOMMU |
@@ -384,6 +383,7 @@ says what the kernel reads and writes.
 | `androidboot.serialno=Q20LINEAGE` | A fixed placeholder serial number (also the USB serial string), the same on every phone |
 | `androidboot.q20.suw=run` | Lets the set-up wizard run. Without the switch a `dev` image skips it (`skip` marks the device as provisioned) and a `standard` image runs it |
 
-The descriptions were written from the code that parses each switch. `ignore_loglevel`,
-`fbcon=` and the default of `kgsl.mmutype` are standard kernel behaviour and were not
-re-read.
+The descriptions were written from the code that parses each switch. `ignore_loglevel`
+and the default of `kgsl.mmutype` are standard kernel behaviour and were not re-read.
+`fbcon=map:9`, which older configurations have, does nothing since kernel patch 0210: the kernel
+has no text console any more.
