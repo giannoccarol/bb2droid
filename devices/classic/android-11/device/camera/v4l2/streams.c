@@ -110,8 +110,10 @@ int q20_streams_build(const struct q20_node_info *node, const struct q20_field *
     sort_by_area(c->jpeg, c->n_jpeg);
     for (k = 0; k < c->n_jpeg; k++) {
         long px = (long)c->jpeg[k].w * c->jpeg[k].h;
-        /* Mode switch, frame, demosaic and encoding on one core: about 1 s for 6 MP, less below 2 MP. */
-        c->jpeg_min_ns[k] = px > 2100000 ? 1000000000LL : 500000000LL;
+        /* The sensor's change to the mode of the photo and the first good frame there, then demosaic and encoding on
+         * one core. Measured on the phone (2026-12-25): the rear camera 1.34 to 1.41 s for 8.1 MP, 1.04 to 1.18 s for
+         * 6.1 MP, 0.78 to 0.87 s for 1.9 MP; the front camera, whose photo needs no other mode, 0.28 to 0.36 s. */
+        c->jpeg_min_ns[k] = (whole->still_mode != whole->preview_mode ? 700000000LL : 200000000LL) + px * 90LL;
         c->jpeg_stall_ns[k] = c->jpeg_min_ns[k];
     }
     /* JPEG of the largest size at 0.75 byte per pixel (quality 90 of a noisy 6 MP picture stays well below;

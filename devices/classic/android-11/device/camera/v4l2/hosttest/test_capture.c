@@ -1054,6 +1054,13 @@ static void case_nodes_and_sizes(void)
     CHECK(s.proc_min_ns <= 33370000, "an output at 30 fps (the old camera API needs one): %lld",
           (long long)s.proc_min_ns);
     CHECK(s.jpeg_max_bytes > 3280 * 2464 / 2, "JPEG buffer %d", s.jpeg_max_bytes);
+    /* No less than the phone took (measured on 2026-12-25), and not far above. */
+    CHECK(s.jpeg_min_ns[0] >= 1410000000LL && s.jpeg_min_ns[0] <= 1500000000LL && s.jpeg_min_ns[1] >= 1180000000LL &&
+              s.jpeg_min_ns[1] <= 1300000000LL, "photo times %lld %lld", (long long)s.jpeg_min_ns[0],
+          (long long)s.jpeg_min_ns[1]);
+    for (k = 0; k < s.n_jpeg; k++)
+        CHECK(s.jpeg_stall_ns[k] == s.jpeg_min_ns[k] && (k == 0 || s.jpeg_min_ns[k] <= s.jpeg_min_ns[k - 1]),
+              "photo time of %dx%d", s.jpeg[k].w, s.jpeg[k].h);
 
     /* A kernel before patch 0209 cannot preview the whole field: photos stay 16:9 or a part of that. */
     rear->nmodes = 3;
@@ -1073,6 +1080,8 @@ static void case_nodes_and_sizes(void)
     CHECK(q20_streams_build(&n, &q, &w, &s) == 0 && q20_streams_has_jpeg(&s, 1612, 1208) &&
               q20_streams_has_jpeg(&s, 1600, 1200) && q20_streams_has_jpeg(&s, 1600, 900) &&
               q20_streams_has_jpeg(&s, 1208, 1208) && q20_streams_has_jpeg(&s, 904, 1208), "front JPEG sizes");
+    CHECK(s.jpeg_min_ns[0] >= 360000000LL && s.jpeg_min_ns[0] <= 500000000LL, "front photo time %lld",
+          (long long)s.jpeg_min_ns[0]);
 
     fake_reset(0, 1, &rear, &front);
     CHECK(q20_v4l2_find(&fake_sys, Q20_CARD_REAR, &n) == -ENOENT, "no rear node: -ENOENT");
