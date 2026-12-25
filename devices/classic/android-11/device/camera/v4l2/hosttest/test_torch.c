@@ -156,7 +156,8 @@ static void report(void *ctx, int on) {
         r_state_seen[r_count] = state;
         r_value[r_count++] = on;
     }
-    r_inside_set |= g_in_set;
+    /* Inside means on the caller's thread: the report thread can be at work before q20_torch_set() has returned. */
+    r_inside_set |= g_in_set && pthread_equal(pthread_self(), g_main);
     r_wrong_thread |= pthread_equal(pthread_self(), g_main);
     pthread_cond_broadcast(&r_cond);
     pthread_mutex_unlock(&r_lock);
@@ -331,9 +332,7 @@ static void case_quick_toggle(void) {
     for (i = 1; i < r_count; i++) CHECK(r_value[i] != r_value[i - 1], "report %d repeats the state", i);
     if (r_count) CHECK(r_value[0] == 1, "first report on");
     pthread_mutex_unlock(&r_lock);
-    /* Not check_reports_clean(): the report of one change comes while the next one is under way, so "no change was
-     * under way" holds or not by chance here. The report thread made it, and that is what the unit promises. */
-    CHECK(!r_wrong_thread, "a report was made on the caller's thread");
+    check_reports_clean();
     q20_torch_close(g_torch);
 }
 
