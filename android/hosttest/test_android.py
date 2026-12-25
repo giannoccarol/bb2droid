@@ -1232,8 +1232,12 @@ class Implementation(unittest.TestCase):
                                    r'\$\(error [^\n]*\)\nendif\nendif\n', tree)
             self.assertRegex(text, r'\nifneq \(\$\(BB2DROID_SIGNING_KEYS\),\)\nifeq \(\$\(BB2DROID_TEST_KEYS\),1\)\n'
                                    r'\$\(error [^\n]*\)\nendif\nPRODUCT_DEFAULT_DEV_CERTIFICATE := ', tree)
-            self.assertRegex(text, r'\nifeq \(\$\(BB2DROID_FLAVOUR\),dev\)\nPRODUCT_SYSTEM_PROPERTIES \+= \\\n'
-                                   r'    ro\.lockscreen\.disable\.default=true\nendif\n', tree)
+            # Android 11 knows the variable by another name, and takes the name of 12 without a word and drops the value.
+            name = 'PRODUCT_SYSTEM_DEFAULT_PROPERTIES' if tree == DEVICE_11 else 'PRODUCT_SYSTEM_PROPERTIES'
+            self.assertRegex(text, r'\nifeq \(\$\(BB2DROID_FLAVOUR\),dev\)\n%s \+= \\\n'
+                                   r'    ro\.lockscreen\.disable\.default=true\nendif\n' % name, tree)
+            wrong = {'PRODUCT_SYSTEM_PROPERTIES', 'PRODUCT_SYSTEM_DEFAULT_PROPERTIES'} - {name}
+            self.assertNotRegex(text, r'(?m)^\s*%s\b' % wrong.pop(), tree)
 
     def test_optional_libraries_of_the_compiled_apps(self):
         # An app compiled in the image against an optional library that the image lacks loses its compiled

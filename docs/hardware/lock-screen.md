@@ -42,8 +42,11 @@ either value.
 ## Approach (this branch)
 
 - `overlay-dev` is removed from both trees. `config_disableLockscreenByDefault` is set nowhere.
-- `dev` images set `ro.lockscreen.disable.default=true` in `/system/build.prop`
-  (`PRODUCT_SYSTEM_PROPERTIES` in the `dev` block of `device.mk`). `LockSettingsService`
+- `dev` images set `ro.lockscreen.disable.default=true` in a property file of the system image
+  (in the `dev` block of `device.mk`: `PRODUCT_SYSTEM_PROPERTIES` in 12L, `/system/build.prop`;
+  `PRODUCT_SYSTEM_DEFAULT_PROPERTIES` in Android 11, `/system/etc/prop.default`. The 11 tree had
+  the name of 12 up to 0.3.8, which its build drops without a word, so its `dev` images came
+  without the property). `LockSettingsService`
   reads it once, when it creates `locksettings.db` on empty user data, and stores
   `lockscreen.disabled=1` for the owner. The phone on the bench still shows the launcher after a
   reboot, and any choice in Settings, Swipe included, replaces the stored value. AOSP's emulator

@@ -121,7 +121,8 @@ class Switch(unittest.TestCase):
                       'permissions/android.hardware.telephony.gsm.xml', copies)
         self.assertIn('$(LOCAL_PATH)/telephony/init.q20.telephony.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/'
                       'init.q20.telephony.rc', copies)
-        defaults = [line for line in lines if line.startswith('PRODUCT_SYSTEM_PROPERTIES')]
+        # (PRODUCT_SYSTEM_PROPERTIES is the name of Android 12: the build of 11 drops it without a word.)
+        defaults = [line for line in lines if line.startswith('PRODUCT_SYSTEM_DEFAULT_PROPERTIES')]
         self.assertEqual(len(defaults), 1)
         self.assertEqual(defaults[0].split()[2:], ['ro.com.android.mobiledata=false', 'ro.com.android.dataroaming=false',
                                                    'ro.telephony.default_network=9', 'ro.telephony.call_ring.multiple=false',

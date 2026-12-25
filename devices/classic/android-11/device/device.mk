@@ -117,10 +117,12 @@ endif
 # so every stock lock type stays selectable. The overlay value config_disableLockscreenByDefault
 # used before cannot be overridden that way (LockPatternUtils.isLockScreenDisabled ORs it with the
 # stored value), which is why Swipe could not be chosen. A vendor property file cannot set it:
-# vendor_init may not write default_prop, so it goes to /system/build.prop.
+# vendor_init may not write default_prop, so it goes to /system/etc/prop.default, whose variable in
+# Android 11 is PRODUCT_SYSTEM_DEFAULT_PROPERTIES. (PRODUCT_SYSTEM_PROPERTIES is Android 12's: the
+# build of 11 takes it without a word and drops it.)
 # The standard flavour keeps the stock behaviour (swipe lock after a fresh installation).
 ifeq ($(BB2DROID_FLAVOUR),dev)
-PRODUCT_SYSTEM_PROPERTIES += \
+PRODUCT_SYSTEM_DEFAULT_PROPERTIES += \
     ro.lockscreen.disable.default=true
 endif
 
@@ -450,8 +452,8 @@ endif
 # Time limit for HCI start-up (power, patch download, address write). Past the default 2900 ms the
 # Bluetooth process aborts (system/bt hci/src/hci_layer.cc). 8 seconds also covers trials at a low
 # baud rate (at 115200 the download alone takes about 5 seconds).
-# The bluetooth_prop context cannot be written by vendor_init, so the value goes to /system/build.prop.
-PRODUCT_SYSTEM_PROPERTIES += \
+# The bluetooth_prop context cannot be written by vendor_init, so the value goes to /system/etc/prop.default.
+PRODUCT_SYSTEM_DEFAULT_PROPERTIES += \
     bluetooth.enable_timeout_ms=8000
 # A2DP: the AOSP default path. The audio HAL service also registers Bluetooth audio HAL 2.1
 # (hardware/interfaces/audio/common/all-versions/default/service/service.cpp) and the stack looks
@@ -755,7 +757,7 @@ PRODUCT_PACKAGES += \
 PRODUCT_COPY_FILES += \
     frameworks/native/data/etc/android.hardware.telephony.gsm.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.telephony.gsm.xml \
     $(LOCAL_PATH)/telephony/init.q20.telephony.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.q20.telephony.rc
-PRODUCT_SYSTEM_PROPERTIES += \
+PRODUCT_SYSTEM_DEFAULT_PROPERTIES += \
     ro.com.android.mobiledata=false \
     ro.com.android.dataroaming=false \
     ro.telephony.default_network=9 \
