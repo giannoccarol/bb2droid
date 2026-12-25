@@ -48,6 +48,8 @@ static int stride_of(uint32_t fourcc, int w)
 #define STRETCH_MAX_US 249000
 #define MAX_BUF 6
 #define HISTORY 16
+/* The lens needs this long to come to rest. */
+#define LENS_NS 8000000LL
 
 struct state {
     struct fake_cam cam;
@@ -69,9 +71,14 @@ struct state {
     int64_t next_ts;           /* and when it is there */
     struct {
         uint32_t from;
-        int exp_us, gain, focus, pattern;
+        int exp_us, gain, pattern;
     } hist[HISTORY];
     int nhist;
+    struct {
+        int64_t when;
+        int pos;
+    } lens[HISTORY];           /* where the lens was sent, and when */
+    int nlens;
     int stalled;
     /* The last picture made and what it was made from (making a 6 MP frame costs more than a frame time on a
      * slow machine; the scene changes only with the settings). */
@@ -214,23 +221,37 @@ static int f_close(int fd)
 }
 
 /* The settings frame seq was taken with. */
-static void settings_at(const struct state *s, uint32_t seq, int *exp_us, int *gain, int *focus, int *pattern)
+static void settings_at(const struct state *s, uint32_t seq, int *exp_us, int *gain, int *pattern)
 {
     int i;
 
     *exp_us = s->cam.exp_us;
     *gain = s->cam.gain;
-    *focus = s->cam.focus;
     *pattern = s->cam.pattern;
     for (i = s->nhist - 1; i >= 0; i--) {
         if (s->hist[i].from <= seq) {
             *exp_us = s->hist[i].exp_us;
             *gain = s->hist[i].gain;
-            *focus = s->hist[i].focus;
             *pattern = s->hist[i].pattern;
             return;
         }
     }
+}
+
+/* Where the lens was while a frame's texture (between 0.55 and 0.85 of its height) was exposed; -1: on its way. */
+static int lens_during(const struct state *s, int64_t ts, int exp_us)
+{
+    int64_t readout = s->cam.modes[s->cam.mode].frame_ns * 9 / 10;
+    int64_t from = ts - (int64_t)exp_us * 1000 + readout * 55 / 100, to = ts + readout * 85 / 100;
+    int i, pos = s->nlens > 0 ? s->lens[0].pos : s->cam.focus;
+
+    for (i = 1; i < s->nlens; i++) {
+        if (s->lens[i].when + LENS_NS <= from)
+            pos = s->lens[i].pos;
+        else if (s->lens[i].when < to)
+            return -1;
+    }
+    return pos;
 }
 
 /* One line of 10-bit values into the node's layout. */
@@ -279,14 +300,15 @@ static float radiance(const struct fake_cam *c, float u, float v, int col, float
     return 0.20f;
 }
 
-static void make_frame(struct state *s, int index, uint32_t seq)
+static void make_frame(struct state *s, int index, uint32_t seq, int64_t ts)
 {
     const struct fake_cam *c = &s->cam;
     const struct fake_mode *m = &c->modes[c->mode];
     int exp_us, gain, focus, pattern, x, y;
     float scale, sharp, d;
 
-    settings_at(s, seq, &exp_us, &gain, &focus, &pattern);
+    settings_at(s, seq, &exp_us, &gain, &pattern);
+    focus = lens_during(s, ts, exp_us);
     if (c->make_ms > 0) {
         struct timespec ts = {c->make_ms / 1000, (long)(c->make_ms % 1000) * 1000000L};
         while (nanosleep(&ts, &ts) != 0 && errno == EINTR)
@@ -305,7 +327,7 @@ static void make_frame(struct state *s, int index, uint32_t seq)
     /* 0.20 grey, white light 1.0, 10 ms at 1x: 140 above black. */
     scale = c->light * exp_us * (gain / 256.0f) / 10000.0f * 700.0f;
     d = c->has_focus ? fabsf((float)(focus - c->best_focus)) / 60.0f : 0.0f;
-    sharp = 1.0f / (1.0f + d * d);
+    sharp = focus < 0 ? 0.0f : 1.0f / (1.0f + d * d);
     {
         int f = fmt_index(c->fourcc);
         uint16_t *row = malloc(sizeof(uint16_t) * (size_t)m->w);
@@ -334,10 +356,10 @@ static void make_frame(struct state *s, int index, uint32_t seq)
 static int64_t frame_length(const struct state *s, uint32_t seq)
 {
     const struct fake_mode *m = &s->cam.modes[s->cam.mode];
-    int exp_us, gain, focus, pattern;
+    int exp_us, gain, pattern;
     int64_t need;
 
-    settings_at(s, seq, &exp_us, &gain, &focus, &pattern);
+    settings_at(s, seq, &exp_us, &gain, &pattern);
     need = (int64_t)exp_us * 1000 + (m->frame_ns - (int64_t)m->exp_max_us * 1000);
     return need > m->frame_ns ? need : m->frame_ns;
 }
@@ -371,7 +393,7 @@ static void advance(struct state *s)
             int index = s->queued[0];
             memmove(s->queued, s->queued + 1, sizeof(int) * (size_t)(s->nqueued - 1));
             s->nqueued--;
-            make_frame(s, index, seq);
+            make_frame(s, index, seq, ts);
             s->done[s->ndone].index = index;
             s->done[s->ndone].seq = seq;
             s->done[s->ndone].ts = ts;
@@ -403,7 +425,6 @@ static void push_settings(struct state *s)
     s->hist[s->nhist].from = from;
     s->hist[s->nhist].exp_us = s->cam.exp_us;
     s->hist[s->nhist].gain = s->cam.gain;
-    s->hist[s->nhist].focus = s->cam.focus;
     s->hist[s->nhist].pattern = s->cam.pattern;
     s->nhist++;
 }
@@ -587,7 +608,6 @@ static int f_ioctl(int fd, unsigned long req, void *arg)
         s->hist[0].from = 0;
         s->hist[0].exp_us = c->exp_us;
         s->hist[0].gain = c->gain;
-        s->hist[0].focus = c->focus;
         s->hist[0].pattern = c->pattern;
         s->nhist = 1;
         s->next_ts = now_ns() + frame_length(s, s->next_seq);
@@ -637,8 +657,18 @@ static int f_ioctl(int fd, unsigned long req, void *arg)
             int v = k->value < c->gain_min ? c->gain_min : k->value > c->gain_max ? c->gain_max : k->value;
             c->gain = v / 8 * 8;
         } else if (k->id == V4L2_CID_FOCUS_ABSOLUTE && c->has_focus) {
+            if (s->nlens == 0) {
+                s->lens[0].when = 0;
+                s->lens[s->nlens++].pos = c->focus;
+            }
+            if (s->nlens == HISTORY) {
+                memmove(s->lens, s->lens + 1, sizeof(s->lens[0]) * (HISTORY - 1));
+                s->nlens--;
+            }
             c->focus = k->value < 0 ? 0 : k->value > c->focus_max ? c->focus_max : k->value;
             c->focus_writes++;
+            s->lens[s->nlens].when = now_ns();
+            s->lens[s->nlens++].pos = c->focus;
         } else if (k->id == Q20_CID_TEST_PATTERN) {
             c->pattern = k->value != 0;
         } else {

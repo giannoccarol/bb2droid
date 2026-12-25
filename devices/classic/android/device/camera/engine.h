@@ -114,8 +114,9 @@ struct q20_camera_cfg {
     int black, white;               /* raw levels, 10-bit */
     int has_flash;
     int fixed_focus;
-    float min_focus_diopters;
-    int hyperfocal;                 /* lens DAC code for preview */
+    float min_focus_diopters;       /* focus distance at the far end of the codes, focus_max */
+    int focus_min, focus_max;       /* lens DAC codes the focus searches */
+    int focus_far, hyperfocal;      /* those of infinity and of the hyperfocal distance */
     float fnumber, focal_mm;
     const char *make, *model;
     int latency;                    /* frames from a control write to the first frame taken with it */

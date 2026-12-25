@@ -10,7 +10,8 @@
  * delivered, sequence numbers with gaps for dropped frames, CLOCK_MONOTONIC timestamps at the start of readout,
  * EXPOSURE in microseconds clamped to the mode, or to 250 ms with EXPOSURE_AUTO_PRIORITY at 1 (a frame is then as
  * long as its exposure needs; kernel patch 0159), GAIN in 1/256 clamped to the node's range, FOCUS_ABSOLUTE, a
- * colour-bar test pattern, controls that reach the frames two frames after they are written.
+ * colour-bar test pattern. Exposure and gain reach the frames two frames after they are written; the lens sets off at
+ * once and is there 8 ms later: a frame whose texture was exposed meanwhile shows it blurred.
  *
  * Frames are made in real time (one per frame interval) from a synthetic scene: six colour patches, a grey
  * background and a fine texture in the centre whose contrast falls off with the distance of the lens from its

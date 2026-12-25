@@ -35,6 +35,10 @@
  * which has it too, does not take the processor away from the pictures it waits for. At 0 a recording had a picture
  * every 39 ms on the phone, at 15 ms of work each. */
 #define CAPTURE_NICE (-10)
+/* The lens takes this long to come to rest at a new place (measured on the phone, steps of 24 and 48 codes). */
+#define LENS_SETTLE_NS 8000000LL
+/* A picture waits this many frames of the preview mode at most for a focus search (1.5 s). */
+#define FOCUS_WAIT_FRAMES 90
 /* STREAMON gets EBUSY while the other camera is in its 2 s idle hold: retry for this long. */
 #define BUSY_RETRY_MS 2600
 
@@ -64,6 +68,8 @@ struct q20_engine {
     struct q20_exposure applied;
     int32_t asked_us, asked_gain; /* exposure and gain last written; applied is what the driver made of them */
     int applied_focus, applied_pattern;
+    int64_t lens_ns;          /* when the lens was last sent somewhere */
+    int64_t search_ns;        /* when the focus search that runs began, 0: none runs */
     uint32_t newest_seq;
     int64_t last_ts;          /* timestamp of the last frame handed out, 0: none since streaming began */
     int flash_lit;
@@ -331,6 +337,7 @@ static void write_focus(struct q20_engine *eng, int pos)
         return;
     if (q20_v4l2_set_ctrl(eng->v, V4L2_CID_FOCUS_ABSOLUTE, pos, &applied) == 0)
         eng->applied_focus = pos;
+    eng->lens_ns = now_ns();
 }
 
 static void write_pattern(struct q20_engine *eng, int on)
@@ -580,6 +587,76 @@ static void set_flash(struct q20_engine *eng, int on)
     }
 }
 
+/* Where the focus looks: the region the app chose, else the centre third of what the picture shows. */
+static struct q20_rect focus_window(const struct q20_engine *eng, int mode, const struct q20_ctl *ctl,
+                                    struct q20_rect crop)
+{
+    struct q20_rect r = ctl->af_region;
+
+    if (r.w <= 0) {
+        r.w = crop.w / 3;
+        r.h = crop.h / 3;
+        r.x = crop.x + (crop.w - r.w) / 2;
+        r.y = crop.y + (crop.h - r.h) / 2;
+    }
+    return to_mode(eng, mode, r);
+}
+
+/* The focus's share of a frame. A frame of the still mode is not one to compare with those of the preview; one whose
+ * focus window was exposed before the lens came to rest says nothing about the place it is at. */
+static void focus_frame(struct q20_engine *eng, int mode, const struct q20_ctl *ctl, const struct q20_frame *f,
+                        const struct q20_exposure *got, const struct q20_stats *st, const struct q20_rect *win)
+{
+    const struct q20_mode *m = &eng->cfg.node.modes[mode];
+    int64_t start = f->timestamp_ns - got->exp_ns + m->frame_ns * 9 / 10 * win->y / m->height;
+    struct q20_af_view v;
+
+    v.contrast = st->contrast;
+    v.light = st->luma / ((double)(got->exp_ns > 0 ? got->exp_ns : 1) * 1e-6 * got->again);
+    v.settled = mode == eng->cfg.preview_mode && eng->applied_focus == eng->af.pos && start - eng->lens_ns >= LENS_SETTLE_NS;
+    v.steady = ctl->mode == Q20_MODE_OFF || ctl->ae_mode == Q20_AE_OFF || eng->ae.state == Q20_AE_STATE_CONVERGED ||
+               eng->ae.state == Q20_AE_STATE_LOCKED || eng->ae.state == Q20_AE_STATE_FLASH_REQUIRED;
+    v.lit = f->timestamp_ns - got->exp_ns > eng->flash_change_ns ? eng->flash_lit : !eng->flash_lit;
+    q20_af_frame(&eng->af, ctl, &v, eng->cfg.min_focus_diopters);
+    write_focus(eng, eng->af.pos);
+    if (eng->af.search && eng->search_ns == 0)
+        eng->search_ns = now_ns();
+    if (!eng->af.search && eng->search_ns != 0) {
+        const struct q20_af *af = &eng->af;
+        if (af->n > 0)
+            ALOGD("focus: lens %d from %d, %d places in %d ms, measure %.1f to %.1f, state %d", af->pos, af->at[0], af->n,
+                  (int)((now_ns() - eng->search_ns) / 1000000), af->value[0], af->value[af->best], af->state);
+        eng->search_ns = 0;
+    }
+}
+
+/* A picture waits for the focus where that looks for a new place for the lens, or was about to. */
+static void focus_first(struct q20_engine *eng, const struct q20_req *req)
+{
+    int mode = eng->cfg.preview_mode, n;
+
+    if (q20_v4l2_streaming_mode(eng->v) != mode || req->ctl.mode == Q20_MODE_OFF || req->ctl.af_mode != eng->af.mode ||
+        req->ctl.af_trigger != Q20_TRIGGER_IDLE || !q20_af_hurry(&eng->af))
+        return;
+    for (n = 0; n < FOCUS_WAIT_FRAMES && !is_flushing(eng); n++) {
+        struct q20_frame f;
+        struct q20_raw raw;
+        struct q20_stats st;
+        struct q20_exposure got;
+        struct q20_rect win;
+        if (grab(eng, mode, req, 1, 0, &f) < 0)
+            return;
+        raw = (struct q20_raw){f.data, f.width, f.height, f.stride, eng->cfg.node.order, eng->cfg.node.packing};
+        got = history_at(eng, f.sequence);
+        win = focus_window(eng, mode, &req->ctl, request_crop(eng, req));
+        q20_isp_stats(&raw, eng->cfg.black, eng->cfg.white, &win, &st);
+        q20_v4l2_requeue(eng->v, &f);
+        focus_frame(eng, mode, &req->ctl, &f, &got, &st, &win);
+        if (!q20_af_hurry(&eng->af))
+            return;
+    }
+}
+
 static void process(struct q20_engine *eng, struct q20_req *req)
 {
     const struct q20_ctl *ctl = &req->ctl;
@@ -616,6 +693,11 @@ static void process(struct q20_engine *eng, struct q20_req *req)
         /* A still lit only now must not take a frame exposed before the LED came on. */
         if (eng->flash_lit && !was && has_jpeg)
             not_before = eng->flash_change_ns;
+    }
+    if (has_jpeg) {
+        focus_first(eng, req);
+        if (eng->lens_ns > 0 && eng->lens_ns + LENS_SETTLE_NS > not_before)
+            not_before = eng->lens_ns + LENS_SETTLE_NS;
     }
 
     for (attempt = 0;; attempt++) {
@@ -665,14 +747,13 @@ static void process(struct q20_engine *eng, struct q20_req *req)
     /* 3A on this frame. */
     crop = request_crop(eng, req);
     mcrop = to_mode(eng, mode, crop);
-    afwin = ctl->af_region.w > 0 ? to_mode(eng, mode, ctl->af_region) : (struct q20_rect){0, 0, 0, 0};
-    q20_isp_stats(&raw, eng->cfg.black, eng->cfg.white, afwin.w > 0 ? &afwin : NULL, &st);
+    afwin = focus_window(eng, mode, ctl, crop);
+    q20_isp_stats(&raw, eng->cfg.black, eng->cfg.white, &afwin, &st);
     q20_ae_frame(&eng->ae, ctl, &eng->lim[mode], &got, &st, eng->cfg.white - eng->cfg.black, eng->cfg.has_flash);
     q20_awb_frame(&eng->awb, ctl, &st);
-    q20_af_frame(&eng->af, ctl, &st, eng->cfg.min_focus_diopters);
+    focus_frame(eng, mode, ctl, &f, &got, &st, &afwin);
     if (eng->ae.state != Q20_AE_STATE_LOCKED)
         write_exposure(eng, mode, &eng->ae.want, eng->newest_seq + (uint32_t)eng->cfg.latency, 0);
-    write_focus(eng, eng->af.pos);
     write_pattern(eng, req->test_pattern);
 
     memset(&res, 0, sizeof(res));
@@ -834,7 +915,7 @@ int q20_engine_new(const struct q20_camera_cfg *cfg, const struct q20_engine_ops
     }
     q20_ae_init(&eng->ae, &eng->lim[cfg->preview_mode]);
     q20_awb_init(&eng->awb);
-    q20_af_init(&eng->af, cfg->fixed_focus || !cfg->node.focus.present, cfg->node.focus.min, cfg->node.focus.max,
+    q20_af_init(&eng->af, cfg->fixed_focus || !cfg->node.focus.present, cfg->focus_min, cfg->focus_max, cfg->focus_far,
                 cfg->hyperfocal);
     eng->applied = eng->ae.want;
     history_reset(eng, &eng->applied);

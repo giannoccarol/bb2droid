@@ -118,7 +118,7 @@ int q20_isp_render(const struct q20_raw *raw, const struct q20_rect *crop, const
  */
 int q20_preview_render(const struct q20_raw *raw, const struct q20_rect *crop, const struct q20_tone *tone,
                        const struct q20_image *out, int n);
-/* The focus measure of q20_isp_stats() in the window f (raw coordinates). */
+/* The focus measure of q20_isp_stats() in the window f (raw coordinates); 0 where all of it is burnt out. */
 double q20_preview_contrast(const struct q20_raw *raw, int black, struct q20_rect f);
 /* For the test: 0 runs the plain loops where the NEON ones are built in, 1 (the start) the NEON ones. */
 void q20_preview_neon(int on);
@@ -131,7 +131,9 @@ struct q20_stats {
     double clipped;         /* share of sampled cells with a clipped channel, 0..1 */
     uint32_t hist[Q20_HIST_BINS]; /* luma of the sampled cells, linear, 0..white-black */
     uint32_t samples;
-    double contrast;        /* focus measure in the focus window (mean absolute green difference) */
+    double contrast;        /* focus measure in the focus window: the mean square of the green differences over the
+                             * square of the mean green, x 1000 (blur wipes out the edge of an object in the squares,
+                             * in the plain differences it only wipes out texture) */
 };
 
 /*

@@ -316,8 +316,11 @@ static int make_cam(int rear)
     cam->cfg.white = 1023;
     cam->cfg.has_flash = rear;
     cam->cfg.fixed_focus = !cam->cfg.node.focus.present;
-    cam->cfg.min_focus_diopters = cam->cfg.fixed_focus ? 0.0f : 10.0f;
-    cam->cfg.hyperfocal = cam->cfg.node.focus.def;
+    cam->cfg.min_focus_diopters = cam->cfg.fixed_focus ? 0.0f : 16.0f;
+    cam->cfg.focus_min = 220;
+    cam->cfg.focus_max = cam->cfg.node.focus.max;
+    cam->cfg.focus_far = 316;
+    cam->cfg.hyperfocal = 325;
     cam->cfg.fnumber = 2.2f;
     cam->cfg.focal_mm = 3.5f;
     cam->cfg.make = "BlackBerry";

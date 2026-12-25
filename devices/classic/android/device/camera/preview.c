@@ -497,6 +497,51 @@ int q20_preview_render(const struct q20_raw *raw, const struct q20_rect *crop, c
 
 /* ------------------------------------------------------------------ focus measure */
 
+/* Greens of a line that are counted or left out together. */
+#define FOCUS_BLOCK 8
+/* A green at this level is as good as burnt out (10-bit). */
+#define FOCUS_BURNT 1000
+
+/* The squares of the differences of n greens to the one before and to the one of the other line; their sum; whether one
+ * of them is burnt out. */
+static uint32_t focus_block(const uint16_t *a, const uint16_t *b, int n, uint32_t *sum, uint8_t *burnt)
+{
+    uint32_t d = 0, s = 0;
+    int i, top = 0;
+
+    for (i = 0; i < n; i++) {
+        int x = a[i] - a[i - 1], y = a[i] - b[i];
+        d += (uint32_t)(x * x + y * y);
+        s += a[i];
+        top = a[i] > top ? a[i] : top;
+        top = b[i] > top ? b[i] : top;
+    }
+    *sum = s;
+    *burnt = top >= FOCUS_BURNT;
+    return d;
+}
+
+#ifdef Q20_NEON
+static uint32_t focus_block_neon(const uint16_t *a, const uint16_t *b, uint32_t *sum, uint8_t *burnt)
+{
+    uint16x8_t v = vld1q_u16(a), u = vld1q_u16(b), x = vabdq_u16(v, vld1q_u16(a - 1)), y = vabdq_u16(v, u);
+    uint16x8_t m = vmaxq_u16(v, u);
+    uint32x4_t d = vmull_u16(vget_low_u16(x), vget_low_u16(x)), s = vpaddlq_u16(v);
+    uint32x2_t both;
+    uint16x4_t top = vpmax_u16(vget_low_u16(m), vget_high_u16(m));
+
+    d = vmlal_u16(d, vget_high_u16(x), vget_high_u16(x));
+    d = vmlal_u16(d, vget_low_u16(y), vget_low_u16(y));
+    d = vmlal_u16(d, vget_high_u16(y), vget_high_u16(y));
+    both = vpadd_u32(vadd_u32(vget_low_u32(d), vget_high_u32(d)), vadd_u32(vget_low_u32(s), vget_high_u32(s)));
+    top = vpmax_u16(top, top);
+    top = vpmax_u16(top, top);
+    *sum = vget_lane_u32(both, 1);
+    *burnt = vget_lane_u16(top, 0) >= FOCUS_BURNT;
+    return vget_lane_u32(both, 0);
+}
+#endif
+
 double q20_preview_contrast(const struct q20_raw *raw, int black, struct q20_rect f)
 {
     static const uint8_t green_first[4] = {
@@ -505,55 +550,55 @@ double q20_preview_contrast(const struct q20_raw *raw, int black, struct q20_rec
     int x1 = clamp_int(f.x + f.w, x0 + 1, raw->width - 2), y1 = clamp_int(f.y + f.h, y0 + 1, raw->height - 2);
     /* At most about 200 lines of the window. */
     int step = (y1 - y0) / 200 > 1 ? (y1 - y0) / 200 : 1;
-    size_t room = ((size_t)(x1 - x0) / 2 + 12) * sizeof(uint16_t);
-    uint16_t *mem = malloc(4 * room);
+    size_t room = ((size_t)(x1 - x0) / 2 + 12) * sizeof(uint16_t), blocks = (size_t)(x1 - x0) / (2 * FOCUS_BLOCK) + 2;
+    uint32_t *part = malloc(blocks * (2 * sizeof(uint32_t) + 1) + 4 * room), *level;
+    uint16_t *mem;
+    uint8_t *burnt;
     uint64_t diff = 0, sum = 0;
     uint32_t n = 0;
     double g;
     int y;
 
-    if (mem == NULL)
+    if (part == NULL)
         return 0.0;
+    level = part + blocks;
+    mem = (uint16_t *)(void *)(level + blocks);
+    burnt = (uint8_t *)mem + 4 * room;
     for (y = y0; y < y1; y += step) {
         /* The greens of the line are its even or its odd pixels. */
         int odd = (green_first[raw->order] ^ (y & 1)) ? 0 : 1;
-        int gx = (x0 & 1) == odd ? x0 : x0 + 1, count = (x1 - gx + 1) / 2, i = 1, skip;
+        int gx = (x0 & 1) == odd ? x0 : x0 + 1, count = (x1 - gx + 1) / 2, last = (count - 2) / FOCUS_BLOCK, k, skip;
         uint16_t *cur[2] = {mem, mem + room / 2}, *low[2] = {mem + room, mem + room / 2 * 3};
         const uint16_t *a, *b;
-        uint32_t ds = 0, gs = 0;
         if (count < 2)
             continue;
         skip = cells(raw, y, gx / 2, count, cur[0], cur[1]);
         cells(raw, y + 2 < raw->height ? y + 2 : y, gx / 2, count, low[0], low[1]);
         a = cur[odd] + skip;
         b = low[odd] + skip;
+        for (k = 0; k <= last; k++) {
+            int i = 1 + k * FOCUS_BLOCK, many = k < last ? FOCUS_BLOCK : count - i;
 #ifdef Q20_NEON
-        if (use_neon) {
-            uint32x4_t vd = vdupq_n_u32(0), vg = vdupq_n_u32(0);
-            uint32_t t[4];
-            for (; i + 8 <= count; i += 8) {
-                uint16x8_t v = vld1q_u16(a + i);
-                vd = vpadalq_u16(vd, vabdq_u16(v, vld1q_u16(a + i - 1)));
-                vd = vpadalq_u16(vd, vabdq_u16(v, vld1q_u16(b + i)));
-                vg = vpadalq_u16(vg, v);
+            if (use_neon && many == FOCUS_BLOCK) {
+                part[k] = focus_block_neon(a + i, b + i, &level[k], &burnt[k]);
+                continue;
             }
-            vst1q_u32(t, vd);
-            ds = t[0] + t[1] + t[2] + t[3];
-            vst1q_u32(t, vg);
-            gs = t[0] + t[1] + t[2] + t[3];
-        }
 #endif
-        for (; i < count; i++) {
-            ds += (uint32_t)(abs(a[i] - a[i - 1]) + abs(a[i] - b[i]));
-            gs += a[i];
+            part[k] = focus_block(a + i, b + i, many, &level[k], &burnt[k]);
         }
-        diff += ds;
-        sum += gs;
-        n += (uint32_t)(count - 1);
+        /* The edge of a burnt-out spot is a sharp one at any focus, so what touches such a spot does not count. */
+        for (k = 0; k <= last; k++) {
+            if (burnt[k] || (k > 0 && burnt[k - 1]) || (k < last && burnt[k + 1]))
+                continue;
+            diff += part[k];
+            sum += level[k];
+            n += (uint32_t)(k < last ? FOCUS_BLOCK : count - 1 - k * FOCUS_BLOCK);
+        }
     }
-    free(mem);
+    free(part);
     if (n == 0)
         return 0.0;
     g = (double)sum / n - black;
-    return ((double)diff / n) / (g > 16.0 ? g : 16.0) * 1000.0;
+    g = g > 16.0 ? g : 16.0;
+    return (double)diff / n / (g * g) * 1000.0;
 }
