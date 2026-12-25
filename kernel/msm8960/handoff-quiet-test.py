@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # Copyright The bb2droid Authors
-"""Host check of what the kernel does with the GPU and the USB controller BB10 left at work (patches 0212, 0213).
+"""Host check of what the kernel does with what BB10 left at work (patches 0212, 0213 and 0216).
 
     handoff-quiet-test.py            run every item; exit status 1 if one fails
     handoff-quiet-test.py -v         also print the items that pass
 
-q20_gpu_quiet() of board-q20-gpu.c and q20_usb_quiet() of board-q20-usb.c (taken from the patch series, see
-series_files.py) are compiled as they are with the host's cc against stand-ins for the kernel's helpers.  A small
-model answers their register reads.  Nothing here touches or describes a device.
+q20_gpu_quiet() of board-q20-gpu.c, q20_usb_quiet() of board-q20-usb.c and board-q20-a2-reserve.c (taken from the
+patch series, see series_files.py) are compiled as they are with the host's cc against stand-ins for the kernel's
+helpers.  A small model answers their register reads, or stands for the phone's memory.  Nothing here touches or
+describes a device.
 
   1. A GPU that is stopped (clock branch off, clock halted, domain off or clamped, core in reset) is not read and
      nothing is written.
@@ -17,9 +18,16 @@ model answers their register reads.  Nothing here touches or describes a device.
      processor is busy; one that never gets there ends the wait at the bound.
   4. With the interface clock off, or its reset on, no register of the GPU is read.
   5. In no case is a reset or clock register written: a core reset with reads on their way blocks the fabric.
-  6. A running USB controller loses its run bit and nothing else; a stopped one, and one without a clock, is left.
+  6. A running USB controller loses its run bit and nothing else; a stopped one is left; one without its clocks, as
+     BB10 leaves it without a cable, is not read either.
+  7. The modem's queue is found in memory, wherever BB10 stopped in it, and every buffer still posted there and the
+     queue's page are kept from Linux; nothing else is.
+  8. Pages that only look a little like it are not taken for it.
+  9. Pages the boot allocator, the area for contiguous buffers or the kernel have are dealt with as such.
+ 10. No register of the modem's data block is read: without a cable it does not answer, and the boot ends there.
 """
 import os
+import random
 import re
 import subprocess
 import sys
@@ -32,7 +40,8 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, HERE)
 from series_files import extract        # noqa: E402
 
-MSM = os.path.join(extract(['arch/arm/mach-msm/board-q20-gpu.c', 'arch/arm/mach-msm/board-q20-usb.c'],
+MSM = os.path.join(extract(['arch/arm/mach-msm/' + f for f in ('board-q20-gpu.c', 'board-q20-usb.c', 'board-q20-a2-reserve.c',
+                                                              'board-q20-a2.h')],
                            os.path.join(WORK, 'kernel')), 'arch', 'arm', 'mach-msm')
 
 fails = []
@@ -74,6 +83,10 @@ GPU = text('board-q20-gpu.c')
 USB = text('board-q20-usb.c')
 gpu_code = between(GPU, 'static struct {\n\tu32 cc, gfs, status0, status;', '/* ---- step: found ---')
 usb_code = between(USB, 'void __init q20_usb_quiet(void)', '\n}\n') + '\n}\n'
+A2 = text('board-q20-a2-reserve.c')
+a2_code = '\n'.join(line for line in A2.splitlines() if not line.startswith('#include'))
+A2_H = text('board-q20-a2.h')
+a2_head = between(A2_H, '/* What q20_a2_init_early() found', '#endif')
 
 STUBS = r'''
 #include <stdbool.h>
@@ -195,6 +208,119 @@ int main(int argc, char **argv)
 }
 '''
 
+# Memory for board-q20-a2-reserve.c: Linux has 0x90000000-0xBF0FFFFF (up to there the boot allocator has it) and
+# 0xC0000000-0xFFFFEFFF, as on the phone. The pages that are not zero come from standard input, "<address> <word> ...";
+# "used <address>" is a page something has already, "cma <start> <end>" the area for contiguous buffers.
+A2_STUBS = r'''
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+typedef uint32_t u32;
+#define __init
+#define __initdata
+#define __iomem
+#define PAGE_SHIFT 12
+#define PAGE_SIZE 0x1000u
+#define PAGE_MASK (~(PAGE_SIZE - 1))
+#define PAGE_ALIGN(a) (((a) + PAGE_SIZE - 1) & PAGE_MASK)
+#define __phys_to_pfn(p) ((unsigned long)(u32)(p) >> 12)
+#define __pfn_to_phys(p) ((u32)((p) << 12))
+#define PHYS_PFN_OFFSET 0x90000ul
+#define swap(a, b) do { __typeof__(a) t_ = (a); (a) = (b); (b) = t_; } while (0)
+#define max(a, b) ((a) > (b) ? (a) : (b))
+#define machine_is_bb_classic() 1
+#define pr_info(...) printf(__VA_ARGS__)
+#define pr_err(...) printf("ERR " __VA_ARGS__)
+#define core_initcall_sync(f)
+#define MSM_RPM_MPM_BASE ((uintptr_t)0x40000000)
+#define BOOTMEM_EXCLUSIVE 1
+static unsigned long max_low_pfn = 0xBF100 - 0x90000;
+static unsigned regs;
+static u32 readl_relaxed(uintptr_t a)
+{
+	if (a != MSM_RPM_MPM_BASE + 0x24) { printf("REGISTER 0x%lx\n", (unsigned long)a); exit(9); }
+	return 1000 + 328 * regs++;
+}
+struct memblock_region { u32 base, size; };
+static struct memblock_region mem_[] = { { 0x90000000, 0x2F100000 }, { 0xC0000000, 0x3FFFF000 } };
+#define for_each_memblock(type, r) for (r = mem_; r < mem_ + 2; r++)
+#define memblock_region_memory_base_pfn(r) ((unsigned long)(r)->base >> 12)
+#define memblock_region_memory_end_pfn(r) ((unsigned long)(((uint64_t)(r)->base + (r)->size) >> 12))
+static struct { u32 pa; u32 w[1024]; } pages[64]; static int npages;
+static u32 used[64], cma0, cma1; static int nused;
+static unsigned char taken[1u << 20];
+static bool memblock_is_memory(u32 a)
+{
+	int i;
+	for (i = 0; i < 2; i++)
+		if (a >= mem_[i].base && a - mem_[i].base < mem_[i].size)
+			return true;
+	return false;
+}
+static bool in_use(u32 a)
+{
+	int i;
+	for (i = 0; i < nused; i++)
+		if (used[i] == a)
+			return true;
+	return (a >= cma0 && a < cma1) || taken[a >> 12];
+}
+static bool memblock_is_reserved(u32 a) { return in_use(a); }
+static int memblock_reserve(u32 a, u32 n)
+{
+	if (n != PAGE_SIZE || (a & 0xfff) || !memblock_is_memory(a) || a < 0xC0000000u) { printf("WRONG memblock 0x%x\n", a); exit(9); }
+	taken[a >> 12] = 1; printf("keep 0x%08x\n", a); return 0;
+}
+static int reserve_bootmem(u32 a, u32 n, int f)
+{
+	if (n != PAGE_SIZE || (a & 0xfff) || a < 0x90000000u || a >= 0xBF100000u || f != BOOTMEM_EXCLUSIVE) { printf("WRONG bootmem 0x%x\n", a); exit(9); }
+	if (in_use(a)) return -16;
+	taken[a >> 12] = 1; printf("keep 0x%08x\n", a); return 0;
+}
+static int dma_contiguous_take_out(u32 a, u32 n)
+{
+	if (a < cma0 || a + n > cma1) return -22;
+	printf("out 0x%08x 0x%x\n", a, n); return 0;
+}
+static int mapped;
+static void *kmap_atomic_pfn(unsigned long pfn)
+{
+	static u32 zero[1024];
+	int i;
+	if (mapped++) { printf("TWO MAPPED\n"); exit(9); }
+	if (!memblock_is_memory(pfn << 12)) { printf("NOT OURS 0x%lx\n", pfn); exit(9); }
+	for (i = 0; i < npages; i++)
+		if (pages[i].pa == (u32)(pfn << 12))
+			return pages[i].w;
+	return zero;
+}
+static void kunmap_atomic(const void *p) { (void)p; mapped--; }
+'''
+A2_MAIN = r'''
+int main(void)
+{
+	static char line[16384];
+	char *p; int k;
+
+	while (fgets(line, sizeof(line), stdin)) {
+		if (!strncmp(line, "used ", 5)) { used[nused++] = strtoul(line + 5, 0, 0); continue; }
+		if (!strncmp(line, "cma ", 4)) { cma0 = strtoul(line + 4, &p, 0); cma1 = strtoul(p, 0, 0); continue; }
+		pages[npages].pa = strtoul(line, &p, 0);
+		for (k = 0; k < 1024 && *p && *p != '\n'; k++)
+			pages[npages].w[k] = strtoul(p, &p, 0);
+		npages++;
+	}
+	q20_a2_init_early();
+	printf("state1 %d inuse %u\n", q20_a2_rsv.state, q20_a2_rsv.inuse);
+	q20_a2_from_cma();
+	printf("state %d queues %u posted %u reserved %u cma %u inuse %u fifo 0x%08x\n", q20_a2_rsv.state, q20_a2_rsv.queues,
+	       q20_a2_rsv.posted, q20_a2_rsv.reserved, q20_a2_rsv.cma, q20_a2_rsv.inuse, q20_a2_rsv.fifo);
+	return 0;
+}
+'''
+
 
 def build(name, parts):
     src, exe = os.path.join(WORK, name + '.c'), os.path.join(WORK, name)
@@ -205,13 +331,14 @@ def build(name, parts):
     return exe
 
 
-def run(exe, *args):
-    done = subprocess.run([exe] + [str(a) for a in args], stdout=subprocess.PIPE, universal_newlines=True, check=False)
+def run(exe, *args, stdin=''):
+    done = subprocess.run([exe] + [str(a) for a in args], input=stdin, stdout=subprocess.PIPE, universal_newlines=True, check=False)
     return done.returncode, done.stdout
 
 
 gpu = build('gpu', [STUBS, defines(GPU, GPU_NAMES), gpu_code, GPU_MODEL])
 usb = build('usb', [STUBS, defines(USB, USB_NAMES), usb_code, USB_MODEL])
+a2 = build('a2', [A2_STUBS, a2_head, a2_code, A2_MAIN])
 BOUND = int(re.search(r'#define\s+Q20_GPU_QUIET_READS\s+(\d+)', GPU).group(1))
 
 # clock controller words of recorded handoffs: a GPU at work, and a stopped one
@@ -266,8 +393,124 @@ code, out = run(usb, 0, 0x00080b01, 0)
 ok('usbcmd 0x80b00' in out, 'usb, running: only the run bit goes')
 code, out = run(usb, 0, 0x00080b00, 0)
 ok('usbcmd' not in out and 'WRITE' not in out and 'not running' in out, 'usb, not running: nothing written')
-code, out = run(usb, 2, 1, 1)
-ok('usbcmd' not in out and 'map' not in out and "clock is stopped" in out, 'usb, no clock: not touched')
+# the halt word read in BB10 on 2026-12-25: with a cable to a computer b0 (core clock) and b1 (interface clock) are clear.
+# Without one b0 is set and b1 is not, the interface clock is left to the hardware's gating, and USBCMD read as 0x40000000
+code, out = run(usb, 0x178df7bc, 1, 0x3c8)
+ok('running, stopped now' in out, 'usb, the recorded clocks with a cable: stopped')
+for what, halt in (('no cable (recorded)', 0x178df7bd), ('interface clock stopped', 2), ('both stopped', 3)):
+    code, out = run(usb, halt, 1, 1)
+    ok(code == 0 and 'usbcmd' not in out and 'map' not in out and 'clocks are stopped' in out,
+       'usb, %s: not touched' % what)
+
+# The modem's queue read in BB10 on 2026-12-25, with a cable to a computer and no SIM: 11 descriptors the modem had used
+# (8 bytes each, flags 0x6000) and 32 posted ones, the rest of the 128 never written. Without a cable a read of the
+# registers that say where it is did not come back, in BB10 as in Linux.
+FIFO = 0xef535000
+USED = [
+    0xefb2c800, 0xefb2e000, 0xefa09800, 0xefb2c000, 0xefa09000, 0xef85d800, 0xef85d000, 0xef533800, 0xef533000,
+    0xef532800, 0xef532000,
+]
+POSTED = [
+    0xef531800, 0xef531000, 0xef530800, 0xef530000, 0xef52f800, 0xef52f000, 0xef52e800, 0xef52e000, 0xef52d800,
+    0xef52d000, 0xef52c800, 0xef52c000, 0xef52b800, 0xef52b000, 0xef52a800, 0xef52a000, 0xef529800, 0xef529000,
+    0xef528800, 0xef528000, 0xef527800, 0xef526800, 0xef526000, 0xefb2c800, 0xefb2e000, 0xefa09800, 0xefb2c000,
+    0xefa09000, 0xef85d800, 0xef85d000, 0xef533800, 0xef533000,
+]
+OK, NONE, IN_USE = 1, 2, 3
+
+
+def page(at, desc):
+    return '0x%x %s\n' % (at, ' '.join('0x%x 0x%x' % d for d in desc))
+
+
+def look(stdin):
+    code, out = run(a2, stdin=stdin)
+    m = re.search(r'state (\d+) queues (\d+) posted (\d+) reserved (\d+) cma (\d+) inuse (\d+) fifo (\w+)', out)
+    ok(code == 0 and m, 'queue: the search ends as it should: %s' % out.strip().replace('\n', ' | ')[-300:])
+    r = dict(zip(('state', 'queues', 'posted', 'reserved', 'cma', 'inuse'), (int(x) for x in m.groups()[:6]))) if m else {}
+    r['fifo'] = int(m.group(7), 16) if m else 0
+    r['kept'] = set(int(x, 16) for x in re.findall(r'(?m)^keep (\w+)', out))
+    return r, out
+
+
+def pages_of(*addresses):
+    return set(a & ~0xfff for a in addresses)
+
+
+def ring(first, posted, laps=True):
+    """128 descriptors: <posted> of the 32 buffers waiting from <first> on, the others used; or zero beyond the first lap."""
+    bufs = [0xefa00000 + 0x800 * i for i in range(32)]
+    out = []
+    for i in range(128):
+        if (i - first) % 128 < posted:
+            out.append((bufs[i % 32], 0x800))
+        else:
+            out.append((bufs[i % 32], 0x60000000 | (40 + i)) if laps or i < first else (0, 0))
+    return out, set(bufs[i % 32] for i in range(first, first + posted))
+
+
+# 7. found, and exactly what is posted is kept
+r, out = look(page(FIFO, [(a, 0x60000008) for a in USED] + [(a, 0x800) for a in POSTED]))
+ok(r['state'] == OK and r['queues'] == 1 and r['posted'] == 32 and r['fifo'] == FIFO, 'queue, recorded: found: %s' % out.strip())
+ok(r['kept'] == pages_of(FIFO, *POSTED) and r['reserved'] == 4096 * len(r['kept']), 'queue, recorded: its 32 buffers and its page, nothing else')
+ok('reservation done' in out and 'looked for 10 ms' in out, 'queue, recorded: the line in the log')
+for first, posted, laps in ((0, 32, False), (1, 32, False), (96, 32, False), (0, 32, True), (5, 32, True), (100, 32, True),
+                            (127, 32, True), (17, 31, True), (120, 9, True), (64, 1, True)):
+    desc, bufs = ring(first, posted, laps)
+    r, out = look(page(0xef3bb000, desc))
+    ok(r['state'] == OK and r['posted'] == posted and r['kept'] == pages_of(0xef3bb000, *bufs),
+       'queue, %d posted from %d%s: %s' % (posted, first, '' if laps else ', first lap', out.strip().split('\n')[-1]))
+desc, _ = ring(40, 0)
+r, out = look(page(0xef3bb000, desc))
+ok(r['state'] == NONE and not r['kept'], 'queue, every buffer used: the modem has nowhere to write, nothing is kept')
+r, out = look('')
+ok(r['state'] == NONE and not r['kept'] and 'no such queue' in out, 'queue, none: said so, nothing is kept')
+both = page(0xef3bb000, ring(5, 32)[0]) + page(FIFO, [(a, 0x800) for a in POSTED])
+r, out = look(both)
+ok(r['queues'] == 2 and r['posted'] == 64 and r['kept'] == pages_of(0xef3bb000, *ring(5, 32)[1]) | pages_of(FIFO, *POSTED),
+   'queue, two pages like it: both are kept')
+
+# 8. not a queue
+GOOD = [(a, 0x800) for a in POSTED]
+
+
+def without(i, desc):
+    return GOOD[:i] + [desc] + GOOD[i + 1:]
+
+
+for what, desc in (('31 descriptors', GOOD[:31]), ('a buffer not at 2 KiB', without(9, (0xef530400, 0x800))),
+                   ('an address below memory', without(9, (0x7ffff800, 0x800))), ('no address', without(9, (0, 0x800))),
+                   ('another length without a flag', without(9, (0xef530800, 0x400))),
+                   ('a length above the buffer', without(9, (0xef530800, 0x60000801))),
+                   ('nothing in the first descriptor', [(0, 0)] + GOOD), ('a word behind the last one', GOOD + [(0, 0)] * 40 + [(1, 0)])):
+    r, out = look(page(0xef3bb000, desc))
+    ok(r['state'] == NONE and not r['kept'], 'queue, %s: not taken for it' % what)
+rnd = random.Random(216)
+noise = [[(rnd.getrandbits(32), rnd.getrandbits(32)) for _ in range(128)] for _ in range(8)]                    # anything
+noise += [[(0x90000000 + 0x1000 * rnd.getrandbits(18), 0x800 * rnd.getrandbits(3)) for _ in range(128)] for _ in range(8)]  # lists
+noise += [[(0x90000000 + 0x2000 * i, 0x90001000 + 0x2000 * i) for i in range(128)]]                             # page addresses
+noise += [[(0xffffffff, 0xffffffff)] * 128, [(0x800, 0x800)] * 128, [(0x80000000, 0)] * 128]
+r, out = look(''.join(page(0xe0000000 + 0x1000 * i, d) for i, d in enumerate(noise)))
+ok(r['state'] == NONE and not r['kept'], 'queue, %d pages of other things: none is taken for it' % len(noise))
+
+# 9. whose the pages are
+desc = [(0xbf200000 + 0x800 * i, 0x800) for i in range(4)] + GOOD[4:]        # BB10's own area, which Linux does not get
+r, out = look(page(FIFO, desc))
+ok(r['state'] == OK and r['kept'] == pages_of(FIFO, *POSTED[4:]), 'queue, buffers outside Linux memory: left, the others kept')
+desc = [(0xa0000000 + 0x800 * i, 0x800) for i in range(4)] + GOOD[4:]
+r, out = look(page(FIFO, desc))
+ok(r['state'] == OK and r['kept'] == pages_of(FIFO, 0xa0000000, 0xa0001000, *POSTED[4:]), 'queue, buffers in low memory: kept from the boot allocator')
+desc = [(0xbb000000 + 0x800 * i, 0x800) for i in range(4)] + GOOD[4:]
+r, out = look('cma 0xbb000000 0xbf000000\n' + page(FIFO, desc))
+ok('state1 3 inuse 8192' in out and 'out 0xbb000000 0x2000' in out and r['state'] == OK and r['cma'] == 8192 and r['inuse'] == 0 and
+   r['kept'] == pages_of(FIFO, *POSTED[4:]), 'queue, buffers in the area for contiguous buffers: taken out of it')
+desc = [(0x90100000, 0x800)] + GOOD[1:]
+r, out = look('used 0x90100000\n' + page(FIFO, desc))
+ok(r['state'] == IN_USE and r['inuse'] == 4096 and 'ERR' in out and 'is in use' in out, 'queue, a buffer in memory in use: said so')
+
+# 10. memory alone
+ok(not re.search(r'ioremap|iotable_init|map_desc|Q20_A2_PHYS|BAM_|P_CTRL|smem_get_entry|writel', a2_code.split('#define pr_fmt')[1]) and
+   len(re.findall(r'readl', a2_code)) == 2, 'queue: no register is mapped or read but the sleep clock')
 
 print('%d checks, %d failed' % (count, len(fails)))
 sys.exit(1 if fails else 0)

@@ -855,8 +855,8 @@ PRESENT_MODEM = ['q20_mdm_setup', 'q20_mdm_init', 'q20_mdm_open', 'q20_mdm_read'
                  'q20_bd_quiesce', 'q20_bd_proc_show', 'q20_bd_reboot_event', 'q20_bd_watch_fn', 'q20_bd_smp_fn', 'q20_bd_diag_fn',
                  'q20_devmem_ok']
 ABSENT_NO_MODEM = r'^(q20_(mdm|bd)_.*|q20_devmem_ok)$'
-# Both Android configurations since fork patches 0211-0213: what BB10 left running at the handoff is kept off Linux's memory.
-PRESENT_HANDOFF = ['q20_a2_map_io', 'q20_a2_from_cma', 'dma_contiguous_take_out', 'q20_gpu_quiet', 'q20_usb_quiet']
+# Both Android configurations since fork patches 0211-0213 and 0216: what BB10 left running at the handoff is kept off Linux's memory.
+PRESENT_HANDOFF = ['q20_a2_init_early', 'q20_a2_from_cma', 'dma_contiguous_take_out', 'q20_gpu_quiet', 'q20_usb_quiet']
 # Both Android configurations since fork patch 0205 (patches 0156-0158, upstream's 0111-0113, CONFIG_Q20_CAMERA_CAPTURE): camera capture.
 PRESENT_CAPTURE = ['q20_cam_hold', 'q20_cam_unhold', 'q20_cam_bus', 'q20_cap_setup', 'q20_cap_init', 'q20_cap_i2c_write',
                    'q20_cap_irq', 'q20_cap_rt', 'q20_cap_panic_event', 'q20_cap_s5k3h7_init',
@@ -1224,7 +1224,7 @@ def check_vmlinux(elf, cfg):
             row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else
                 'missing (CONFIG_Q20_CAMERA_POWER, CONFIG_Q20_CAMERA_CAPTURE, fork patch 0205)')
         for nm in PRESENT_HANDOFF:
-            row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else 'missing (fork patches 0211-0213)')
+            row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else 'missing (fork patches 0211-0213 and 0216)')
         if TEST:
             if HARDENED:
                 found = [nm for nm in PRESENT_TEST_AIDS if nm in names]
@@ -1346,8 +1346,6 @@ CALL_OK = {
     ('__arm_ioremap', 'persistent_ram_buffer_map'): 'when ram_console is outside the banks (patch 0001)',
     ('__arm_ioremap', 'persistent_ram_init_ringbuffer'): 'when ram_console is outside the banks (patch 0001)',
     ('__arm_ioremap', '__persistent_ram_init'): 'when ram_console is outside the banks (patch 0001)',
-    ('smem_get_entry', 'q20_a2_map_io'): 'patch 0211, in q20_map_io after the SMEM mapping: reads the SMEM table of contents for item 85 (SMSM states), '
-                                         'read only, before msm_smd_init() (no lock)',
 }
 # --android: what is called through function pointers because the USB devices are registered (probe, interrupts,
 # work, PM, sysfs) and the USB and wakelock code of the board. Selected by name. Every sensitive function reached
@@ -1893,8 +1891,9 @@ IOMAP = [
     (0xFA700000, 'QFPROM'), (0xFA701000, 'L2CC'), (0xFA702000, 'APCS_GLB'), (0xFA703000, 'SAW2'),
     (0xFA704000, 'SAW3'), (0xFA705000, '?'), (0xFA800000, 'HDMI'), (0xFA801000, 'RPM'),
     (0xFA802000, 'RPM_MPM'), (0xFA803000, '?'),
-    # patch 0211 (0163, upstream's 0119, had them in the test kernel): q20_a2_map_io's static mappings of the A2 BAM and of QNX's
-    # pipe 5 descriptor FIFO. Patches 0212 and 0213: the GPU's registers for q20_gpu_quiet, the USB controller for q20_usb_quiet
+    # patch 0211 (0163, upstream's 0119, had them in the test kernel) mapped the A2 BAM and QNX's pipe 5 descriptor FIFO here for
+    # map_io. Nobody has a reason for them below since patch 0216: without a cable a read of the BAM never comes back.
+    # Patches 0212 and 0213: the GPU's registers for q20_gpu_quiet, the USB controller for q20_usb_quiet
     (0xFA880000, 'A2_BAM'), (0xFA882000, '?'), (0xFA884000, 'A2_FIFO'), (0xFA888000, 'GPU'), (0xFA88A000, 'HSUSB'),
     (0xFA88B000, '?'),
 ]
@@ -1910,11 +1909,7 @@ IOMAP_OK = [
     ('RPM_MPM', r'^msm_timer_get_sclk_ticks$', 'only reads the MPM sleep clock counter (timer.c 413-430)'),
     ('QGIC_DIST', r'^msm_pm_power_collapse$', 'power collapse path. The minimal configuration allows WFI only (item 7)'),
     ('QGIC_CPU', r'^msm_pm_spm_power_collapse$', 'power collapse path. The minimal configuration allows WFI only (item 7)'),
-    ('A2_BAM', r'^q20_a2_map_io$', 'only with the modem\'s SMSM word showing the A2 powered, read only: REVISION, pipe 5 P_CTRL, P_DESC_FIFO_ADDR, '
-                                   'P_FIFO_SIZES, P_SW_OFSTS, P_EVNT_REG and pipe 4 P_FIFO_SIZES, P_SW_OFSTS, P_EVNT_REG (static mapping 0xFA880000 '
-                                   'of 0x124C2000). No write'),
-    ('A2_FIFO', r'^q20_a2_map_io$', 'QNX\'s pipe 5 descriptor FIFO (static mapping 0xFA884000), read only: the address and size words of the '
-                                    'outstanding descriptors. No buffer content is read; nothing is written'),
+    ('RPM_MPM', r'^q20_a2_init_early$', 'patch 0216: only reads the MPM sleep clock counter, for the time in its line of the log'),
 ]
 
 
@@ -1958,8 +1953,8 @@ IOMAP_OK_ANDROID = [
     ('MMSS_CLK_CTL', r'^q20_gpu_quiet$', 'read only: GFX3D_CC, GFX3D_GFS_CTL, the halt and reset registers'),
     ('GPU', r'^q20_gpu_quiet$', 'only with the domain, the core clock and the interface clock on and no reset asserted: reads RBBM_STATUS. One '
                                 'write, only when the GPU does not get idle by itself: CP_ME_CNTL b28 (micro engine halt)'),
-    ('CLK_CTL', r'^q20_usb_quiet$', 'read only: CLK_HALT_DFAB_STATE (b1, usb_hs1_p_clk)'),
-    ('HSUSB', r'^q20_usb_quiet$', 'only with usb_hs1_p_clk running: reads USBCMD and ENDPTSTAT, clears the run bit of USBCMD (msm_otg resets the '
+    ('CLK_CTL', r'^q20_usb_quiet$', 'read only: CLK_HALT_DFAB_STATE (b0 usb_hs1_xcvr_clk, b1 usb_hs1_p_clk)'),
+    ('HSUSB', r'^q20_usb_quiet$', 'only with both clocks running: reads USBCMD and ENDPTSTAT, clears the run bit of USBCMD (msm_otg resets the '
                                   'controller 0.8 s later)'),
 ]
 
@@ -3653,20 +3648,22 @@ def check_led_calls(start, edges):
 
 
 def check_handoff_calls(start, edges):
-    """Android profile, item 7 part: what BB10 left running is dealt with at map_io (patches 0211-0213)."""
+    """Android profile, item 7 part: what BB10 left running is dealt with before the page allocator starts (patches 0211-0213, 0216)."""
     def callers_of(name):
         fs = [f for f, nm in start.items() if nm.split('.')[0] == name]
         return sorted(set(start[f].split('.')[0] for f, ts in edges.items() if any(x in ts for x in fs)))
 
-    for fn in ('q20_a2_map_io', 'q20_gpu_quiet', 'q20_usb_quiet'):
+    for fn, at in (('q20_gpu_quiet', 'q20_map_io'), ('q20_usb_quiet', 'q20_map_io'), ('q20_a2_init_early', 'q20_init_early')):
         c = callers_of(fn)
-        row('OK' if c == ['q20_map_io'] else 'FAIL', '%s, before the page allocator has given anything out' % fn,
-            'called by %s (must be q20_map_io alone)' % (', '.join(c) or 'nothing'))
-    mr = [c for c in callers_of('memblock_reserve') if c.startswith('q20_a2_') or c.startswith('q20_bd_') or c.startswith('q20_mdm_')]
+        row('OK' if c == [at] else 'FAIL', '%s, before the page allocator has given anything out' % fn,
+            'called by %s (must be %s alone)' % (', '.join(c) or 'nothing', at))
+    ours = ('q20_a2_', 'q20_bd_', 'q20_mdm_')
+    mr = [c for name in ('memblock_reserve', 'reserve_bootmem') for c in callers_of(name) if c.startswith(ours)]
     to = callers_of('dma_contiguous_take_out')
-    row('OK' if mr == ['q20_a2_map_io'] and to == ['q20_a2_from_cma'] else 'FAIL', 'reservation of QNX\'s posted downlink buffers (patch 0211)',
-        'memblock_reserve is called by %s of the modem files (must be q20_a2_map_io alone), dma_contiguous_take_out by %s (must be '
-        'q20_a2_from_cma alone)' % (', '.join(mr) or 'nothing', ', '.join(to) or 'nothing'))
+    row('OK' if mr == ['q20_a2_init_early'] * 2 and to == ['q20_a2_from_cma'] else 'FAIL',
+        'reservation of QNX\'s posted downlink buffers (patches 0211 and 0216)',
+        'memblock_reserve and reserve_bootmem are called by %s of the modem files (must be q20_a2_init_early for both, and nothing else), '
+        'dma_contiguous_take_out by %s (must be q20_a2_from_cma alone)' % (', '.join(mr) or 'nothing', ', '.join(to) or 'nothing'))
 
 
 def check_modem_calls(start, edges):

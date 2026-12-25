@@ -696,9 +696,9 @@ writes or PIL:
 | `dataearly` | `data`, with the BAM taken over at arch_initcall, so the A2 stops writing into the buffers QNX had posted (now Linux memory) a few seconds after the handoff instead of at the first `up`, and the takeover is minutes apart from the first uplink frame |
 
 Patch 0163 reserves, at boot and read only, the downlink buffers QNX left posted on pipe 5 and its
-descriptor FIFO (`q20_a2_map_io()` in `q20_map_io()`, before the page allocator runs); the takeover
-is refused unless that succeeded. Since patch 0211 every kernel does that at every boot, see
-"What BB10 leaves running" below. Patch 0164 cuts the QMI allow-list to what qmi-query and the RIL
+descriptor FIFO (since patch 0216 `q20_a2_init_early()` in `q20_init_early()`, before the page
+allocator runs); the takeover is refused unless that succeeded, and for the FIFO that the BAM names.
+Since patch 0211 every kernel does that at every boot, see "What BB10 leaves running" below. Patch 0164 cuts the QMI allow-list to what qmi-query and the RIL
 send, restricts the TLVs of the requests that change state, ties client IDs to the open file that
 obtained them (the kernel releases leftovers at the last close), reads every ring index once, keeps
 `/dev/mem` out of shared memory, the APCS IPC page and the A2 BAM while `q20_modem` is not `off`,
@@ -992,7 +992,8 @@ command processor halted (`CP_ME_CNTL` b28) and is read as many times again, unt
 nothing left. A stopped GPU is left alone. Nothing is put into reset and no clock is touched: a master that is reset with
 accesses on their way leaves them open in the fabric, and Qualcomm's `footswitch-8x60.c` halts the GPU's port there
 first, which goes through the RPM. The line is `q20: gpu: at the handoff: ...`, and `handoff:` in `/proc/q20_gpu`.
-`handoff-quiet-test.py` runs this function and the one of 0213 against a model of the registers.
+`handoff-quiet-test.py` runs this function and the one of 0213 against a model of the registers, and the search of 0216
+against made-up memory.
 
 **No GPU at all**: when the chain ends with an error, `/dev/kgsl-3d0` does not appear, and Android 11 draws in software
 for that start (`q20-boot.sh firmware-import`, `vendor.q20.gfx.fallback=1`). `q20_gpu=probe` gives that state at will.
@@ -1000,17 +1001,27 @@ for that start (`q20-boot.sh firmware-import`, `vendor.q20.gfx.fallback=1`). `q2
 A defconfig of the base tree (for example `blue_mint_defconfig`) builds the
 unpatched base commit, which is useful for checking the toolchain.
 
-### What BB10 leaves running (both Android configurations, patches 0211-0213)
+### What BB10 leaves running (both Android configurations, patches 0211-0213 and 0216)
 
 The handoff stops BB10's processors, not the parts of the chip that work on their own. Three of them go on using memory
-that BB10 had given them and that is Linux's from then on. `q20_map_io()` deals with each before the page allocator gives
-the first page out:
+that BB10 had given them and that is Linux's from then on. The kernel deals with each before the page allocator gives the
+first page out: with the GPU and the USB controller in `q20_map_io()`, with the modem in `q20_init_early()`.
 
 | Part | What it would write | What the kernel does | Line in the log |
 |---|---|---|---|
-| Modem (A2 BAM) | with a SIM and a data connection, each packet from the network, into the next of 32 buffers of 2 KiB BB10 left posted, and its descriptor into QNX's queue | `q20_a2_map_io()` (`board-q20-a2-reserve.c`) reserves the buffers and the queue, page by page. It only reads, and only when the modem's SMSM word shows the A2 powered. Pages in the area for contiguous buffers are taken out of that area for good once it is set up (`dma_contiguous_take_out()`) | `q20: a2: QNX's downlink queue at the handoff (pipe 5): ...` and, for the second part, `... taken out of the area for contiguous buffers ...` |
+| Modem (A2 BAM) | with a SIM and a data connection, each packet from the network, into the next of 32 buffers of 2 KiB BB10 left posted, and its descriptor into QNX's queue | `q20_a2_init_early()` (`board-q20-a2-reserve.c`) looks for the queue in memory and reserves it and the buffers still posted in it, page by page. It only reads, and only memory. Pages in the area for contiguous buffers are taken out of that area for good once it is set up (`dma_contiguous_take_out()`) | `q20: a2: QNX's downlink queue at the handoff (pipe 5): ...` and, for the second part, `... taken out of the area for contiguous buffers ...` |
 | GPU | what BB10 was drawing | `q20_gpu_quiet()` waits until it has finished, see above | `q20: gpu: at the handoff: ...` |
-| USB controller | with a cable to a computer, what the computer goes on sending to BB10's USB network | `q20_usb_quiet()` clears the controller's run bit; `msm_otg` resets it 0.8 s later, as before | `q20: usb: at the handoff: ...` |
+| USB controller | with a cable to a computer, what the computer goes on sending to BB10's USB network | `q20_usb_quiet()` clears the controller's run bit; `msm_otg` resets it 0.8 s later, as before. Without a cable BB10 has stopped the controller's core clock, and it is left alone | `q20: usb: at the handoff: ...` |
+
+**A register of a block that is asleep never answers.** The processor that reads it stands still until the watchdog resets
+the phone, a minute after the handoff, and BB10 starts again. Patch 0211 asked the A2 BAM where the queue is when the
+modem's SMSM word showed the A2 powered, but that word shows it at all times. On 2026-12-25 the A2 answered with a computer
+on the cable and never without one: five starts of 0.3.9 and of its last candidate ended there, and so did BB10 itself when
+it read the same register, with the bus clock (DFAB) at 27 MHz and at 64 MHz. Every start tried before that release had the
+cable. Since 0216 the kernel knows the queue by its look: a page that begins with 128 descriptors, at least 32 of them used,
+each with a buffer at a multiple of 2 KiB and either posted by QNX (2048 bytes, no flag) or written back by the BAM (a flag
+and a length). In the breadcrumb page the stages 0x28, 0x29 and 0x30 are around the checks of `q20_map_io()`, and 0x32 comes
+after the search, so a boot that ends in one of them says in which.
 
 The first was in the test kernel alone, and only with `q20_modem=` other than `off` (patch 0163): with a SIM whose data
 connection was up when Android started, every release up to 0.3.8 could have memory overwritten without a word. Nobody has
@@ -1283,7 +1294,7 @@ None of these needs the phone.
 | `python3 tz-proto-test.py` | the data formats of the TrustZone watchdog pet driver agree with the payload and the loader (`bb10/payload`, `bb10/loader`); needs a host C compiler |
 | `python3 chg-policy-test.py` | the decisions of `q20_chg=limit` (`mach/q20_chg_policy.h`, taken from the series): its limits against `devices/classic/hardware/charge-limits.tsv`, the register encodings, the write gate, the bands with their hysteresis, the stops on failed reads, and 300000 made-up polls in which charging is never allowed above what BB10 left or outside 6-53 C; also that `board-q20-batt.c` routes the writes through the gate. Needs a host C compiler |
 | `python3 charge-rest-test.py` | when the charge supervisor of `q20_charge=on` may start a charge while none runs (`mach/q20_charge_rest.h`, taken from the series): the thresholds of a new source and of the rest after an end of charge, a full battery that relaxes as the phone's did (10 starts in 40 polls without the rest, one with it), made-up polls, and that `board-q20-batt.c` takes every start from it; needs a host C compiler |
-| `python3 handoff-quiet-test.py` | what `q20_gpu_quiet()` and `q20_usb_quiet()` (patches 0212 and 0213, compiled with the host's cc) read and write, against a model of the registers: a stopped GPU, an idle one, one that finishes, one that has to be halted and one that never ends, and that no reset and no clock register is written; needs a host C compiler |
+| `python3 handoff-quiet-test.py` | what `q20_gpu_quiet()` and `q20_usb_quiet()` (patches 0212 and 0213, compiled with the host's cc) read and write, against a model of the registers: a stopped GPU, an idle one, one that finishes, one that has to be halted and one that never ends, a USB controller without its clocks, and that no reset and no clock register is written. And `board-q20-a2-reserve.c` (0216) against made-up memory: the queue read on a phone, queues stopped at other places, pages that only look like one, whose the pages are, and that no register is read; needs a host C compiler |
 | `python3 smp-entry-test.py [out dir]` | the second core's entry code of a built Android-configuration kernel (default `out/q20_android_defconfig`), run under the Unicorn emulator (needs the `unicorn` Python package) |
 | `python3 asid-switch-test.py [-v] [out dir]` | the switch from one process to the next in a built kernel (default `out/q20_android_defconfig`), run under the Unicorn emulator beside a model of the TLB and the branch predictor, in which the processor looks up every page it may after each register write: no process finds a page of another one, or one that is gone, also after its number has been used again. A kernel without patches 0214 and 0215 fails it. Ten scenarios side by side, half a minute (needs the `unicorn` Python package) |
 | `python3 gesture-initcall-test.py [out dir]` | the camera core's gesture initcall of a built test kernel (default `out/q20_android_test_defconfig`), run under the Unicorn emulator with no camera server, as a boot without `q20_cam=stack` runs it: it must return 0, touch no unmapped address and leave no pointer to the subdevice it frees. Written after the panic of 2026-12-10 (patch 0149); a kernel without that patch fails it at the instruction where the phone died |

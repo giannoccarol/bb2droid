@@ -11,6 +11,14 @@ are in UTC.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Fork, kernel 0216: 0.3.9 starts only with a computer on the USB cable.** Without one the phone stands still for a minute after
+  the switch, its watchdog resets it, and BB10 comes back. The kernel asked the modem's data block where BB10 had its receive
+  queue (0211), and without that cable the block is asleep and never answers. Now the kernel looks for the queue in memory, which
+  takes 0.3 s, and it leaves the USB controller alone when BB10 has stopped its clock. Every start tried before the release had
+  the cable; from now on a candidate is started without it too.
+
 ## [0.3.9-testkeys] - 2026-12-25
 
 The rear camera focuses by itself and takes photos with all 8 megapixels. And what a review of the whole system on 2026-12-25
