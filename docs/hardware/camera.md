@@ -17,15 +17,34 @@ its hardware tables still hold, its plans are past.
 | | Rear | Front |
 |---|---|---|
 | Sensor on this phone | OmniVision OV8835 (8 MP) with a TI DRV201 lens driver | Aptina MT9D015 (2 MP), BB10's "A2030", fixed focus |
-| Raw frames | 1640x926 for preview and video, 3280x1852 for photos | 1612x1208 |
+| Raw frames | 1640x1232 for preview and video, 3280x2464 for photos: the whole sensor. For 16:9 pictures 1640x926 and 3280x1852 | 1612x1208 |
 | Preview | 30 frames per second, down to 17 in the dark, where the exposure gets longer | the same |
-| Photo | up to 3280x1852 (6 MP, 16:9), about 1.3 s | up to 1612x1208 |
+| Photo | up to 3280x2464 (8 MP), in the file about 1.2 s after the key; 16:9, square and upright ones too (below) | up to 1612x1208, a third of a second |
 | Video | 720x480, H.264 and AAC, 24 to 27 frames per second | the same size, 26 frames per second |
-| Focus | when the app asks for it, by contrast, over the whole range of the lens | fixed |
+| Focus | by itself, following the scene, and where the picture is touched | fixed |
 | Flash | the white LED at its torch current (100 mA), also in the app's automatic mode | none |
 
 The camera app is LineageOS's Snap. Space, Enter and a click of the trackpad take the picture or start and stop a
 video, the trackpad up and down zooms. They also work as the first key after a touch.
+
+**Up to 0.3.8** the rear camera focused only after a touch, and until then everything was a little soft, far things as well: the
+lens rested below the place for infinity. Photos had 6 megapixels at most. And after some hours of use they came out small
+(1640x926) until the phone was restarted ([the memory for the frames](#the-memory-for-the-frames)).
+
+## Picture sizes and the way the phone is held
+
+The menu "Picture size" of the camera app lists every size of the camera, with its shape:
+
+| Shape | Rear camera | On the square screen, phone upright | The photo, phone upright | The photo, phone on its side |
+|---|---|---|---|---|
+| 4:3 | 3280x2464, 2592x1944, 2048x1536 and smaller | as wide as the screen | wide | upright |
+| 16:9 | 3280x1852, 1920x1080, 1280x720 | as wide as the screen, lower | wide | upright |
+| Square | 2464x2464, 1080x1080 | the whole screen | square | square |
+| 3:4 | 1848x2464, 1080x1440 | as high as the screen | upright | wide |
+
+A photo shows what the preview showed. The sensor lies across the phone, so with the keyboard below the ordinary sizes give a wide
+picture; 3:4 is for an upright one without turning the phone. How the phone was held comes from the motion sensor and goes into
+the file (EXIF orientation), and programs turn the picture by it.
 
 ## How it works
 
@@ -33,28 +52,28 @@ video, the trackpad up and down zooms. They also work as the first key after a t
   powers a sensor with BB10's own sequence and register tables, takes its raw frames through the CSI receiver and the
   VFE into contiguous memory, and offers one V4L2 node per sensor. The boot words `q20_cam=v4l2,pll2` turn it on and
   `cma=64M` reserves the memory; the four boot configurations of `devices/classic/boot` have them. Since 0205 it is in
-  the release kernel too. [kernel/msm8960/README.md](../../kernel/msm8960/README.md), "Camera capture", has the details.
+  the release kernel too, 0208 keeps its memory free of pages that cannot be moved, and 0209 adds the mode 1640x1232.
+  [kernel/msm8960/README.md](../../kernel/msm8960/README.md), "Camera capture", has the details.
 - **Android.** `camera.q20v4l2` (`devices/classic/android-11/device/camera/v4l2/`, `Q20_CAMERA_HAL=camera`, the default
   of both flavours) is a camera HAL3 device. It sets exposure, white balance and focus from each frame and draws the
   preview, the video frames and the JPEG on the processor. On a kernel without the capture nodes it offers what the
   torch-only HAL did: a rear camera that has only the torch.
-- **App.** Snap, with the fork's patch for the keys (`android/patches/packages_apps_Snap-q20-shutter-and-zoom-keys.patch`)
-  and zero shutter lag off (`overlay/packages/apps/Snap`): that mode restarted the preview over and over.
+- **App.** Snap, with the fork's patches for the keys (`android/patches/packages_apps_Snap-q20-shutter-and-zoom-keys.patch`)
+  and for a square screen (`packages_apps_Snap-q20-square-screen.patch`: the preview has the picture's shape, the list names
+  3:4), and zero shutter lag off (`overlay/packages/apps/Snap`): that mode restarted the preview over and over.
 
 Properties for trials, read when a camera is opened, are listed in `camera/v4l2/camera.c`. `/proc/q20_cam_cap` has the
 driver's state and test commands, for root and in both kernels; `dev` images also have upstream's Q20 Camera Test.
 
 ## What is missing
 
-- **Focus by itself.** Without a touch the lens rests at its far end: a landscape or a room is sharp, a page or a face
-  close to the phone is not until it is touched on the screen. A focus that follows the scene is the next step.
-- **The whole 8 MP.** A photo has to show what the preview shows. The sensor's 4:3 mode (3280x2464) sees more than the
-  1640x926 preview does, so it is not offered.
 - **Smoother video.** The encoder is software and takes two thirds of a core. With the camera beside it both cores are
   full at 720x480, so larger sizes are not offered for recording.
 - **Colour and lens correction.** There is white balance, a tone curve and a fixed saturation, but no colour matrix of the
   sensor and no correction of the lens' shading: colours are close, not exact.
 - **Brighter flash.** The LED never gets more than BB10's torch current.
+- **A quicker photo.** Of the 1.4 s that the camera is busy with an 8 MP photo, the sensor's change of mode takes 0.35 s and
+  drawing and JPEG on one core 0.85 s.
 
 ## Tried on the phone, and not tried
 
@@ -78,8 +97,26 @@ In the night to 2026-12-25, a `standard` candidate of 0.3.8 with the release ker
 - Space, Enter and the trackpad click right after a touch took no photo in that candidate, the second press did. With the
   camera app that is in 0.3.8, put over the candidate's, the first one does, and it also zooms and starts a video.
 
+On 2026-12-25, by day, a kernel with 0208 and 0209 and the new HAL and app put over the running 0.3.8:
+
+- photos of 3280x2464, 3280x1852, 2464x2464 and 1848x2464: each shows exactly what its preview did, and the 8 MP one has the
+  colours of the 6 MP one of the same scene;
+- the preview at 30 frames per second in all four shapes, a video of 9 s with 26.1 frames per second, both with the phone's
+  other work going on; the front camera's preview at 17 (1/16 s of exposure) and its photo;
+- the focus by itself: 1.4 to 15 times the detail of 0.3.8 in the parts at the distance in focus, about 0.4 s for a search, no
+  movement in 45 s of a still scene, a touch on something near in 1.1 s;
+- the flash and the torch by day, a video with the light on.
+
 Not tried: a Classic with the Samsung S5K3H7 as its rear camera (upstream's phone has it, with upstream's images),
 other camera apps.
+
+## The memory for the frames
+
+The camera needs 40 MB in one piece, and Linux keeps 64 MB (`cma=64M`) that other programs may use in the meantime as long as
+their pages can be moved away. KSM, which shares equal pages between programs, made pages that Linux 3.4 never moves. A single one
+in the wrong place was enough, after some hours: the photo's large buffers found no room, and the HAL took the photo from the
+preview's mode instead. Patch 0208 keeps KSM out of that memory. In a trial on 2026-12-25 that made KSM merge as fast as it can
+(1143 pages that stood for 13917 others), none of the shared pages stood there, and three photos in a row had all 8 megapixels.
 
 ## The fork's changes to the HAL
 
@@ -94,6 +131,15 @@ but the priority have a case in `camera/v4l2/hosttest`.
 - **Exposure.** 1/60 s, 1/30 s, then with more gain 1/20 s and what the request's frame rate allows (1/15 s in the usual
   range of 15 to 30). A photo goes to the longer times with less gain than the preview. Times beyond the length of a frame
   need kernel patch 0206, which makes the frame longer; without it the HAL stays inside the frame as before.
+- **Focus.** In the continuous modes the HAL watches the contrast and the light of the focus window. When they have become
+  different for some frames and the picture is calm again, it searches: from where the lens is towards the side that gets sharper,
+  in steps of 24 codes, until it has passed the sharpest place on both sides. Upstream's search measured the whole range, at a
+  request only. The lens of the OV8835 starts to move at code 260 or so, infinity is at about 316 and 744, the end, is 6 cm; it rests
+  at the hyperfocal distance (325), where upstream's rests at 0. A film waits longer before it searches, and a photo waits for a
+  search that runs.
+- **Two pairs of modes.** Outputs that are all 16:9 or wider come from the modes that show the middle of the sensor, any
+  others from the modes that show all of it, so that preview and photo always have the same field. Without kernel patch
+  0209 there is one pair.
 - **Flicker of lamps.** Exposure times are whole periods of the lamps' flicker. "Auto" takes 50 or 60 Hz from the phone's
   time zone, where upstream has 60 Hz for everybody.
 - **The sensor is written only when something changes.** In the dark it was written at every frame.

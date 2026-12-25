@@ -11,6 +11,27 @@ are in UTC.
 
 ## [Unreleased]
 
+The rear camera focuses by itself and takes photos with all 8 megapixels.
+
+### Added
+
+- Fork, camera HAL and kernel 0209: photos with the rear sensor's 8 megapixels (3280x2464), square ones (2464x2464, 1080x1080)
+  and upright ones (1848x2464, 1080x1440) that need no turning of the phone. For the first the kernel has a new mode of the
+  OV8835, 1640x1232 at 30 frames per second, whose preview shows the same field as the photo.
+- Fork, camera HAL: the rear camera focuses by itself. It watches the contrast in the focus window, searches when the scene has
+  changed, and waits until the picture is calm. In the same room by day the parts in focus have 1.4 to 15 times the detail of
+  0.3.8. A search takes about 0.4 s; before, it measured the lens' whole range, and only at a touch.
+
+### Changed
+
+- Fork, Snap: the preview has the shape of the photo on the square screen, and the list of sizes names 3:4.
+
+### Fixed
+
+- Fork, kernel 0208: after some hours of use photos came out small (1640x926) until a restart. Pages that KSM had merged stood in
+  the memory the camera needs in one piece, and Linux 3.4 never moves them.
+- Fork, camera HAL: the lens rested below the place for infinity, so that far things were soft without a touch as well.
+
 ## [0.3.8-testkeys] - 2026-12-25
 
 Both cameras work: preview, photos, video and the flash, in Android's camera app. Android installs this release by itself over
