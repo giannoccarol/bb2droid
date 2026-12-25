@@ -62,6 +62,7 @@ data) has been tried.
 | Feature | State | Observed | Notes |
 |---|---|---|---|
 | Handoff: stop QNX on both cores, MMU and caches off, enter the kernel | working | device, host test | The loader's and the payload's machine code also runs under a CPU emulator in the host tests |
+| The same without a computer on the USB cable | working | device, host test | Since 0.3.10 (kernel 0216). 0.3.9 stood still in its first moments then and came back to BB10 a minute later: five starts of five on the phone on 2026-12-25. The next one, with 0216, had the cable pulled before it and went to Android. A wall charger was not tried ([kernel/msm8960/README.md](../kernel/msm8960/README.md#what-bb10-leaves-running-both-android-configurations-patches-0211-0213-and-0216)) |
 | AP watchdog under Linux | working | device | Reprogrammed and petted by the kernel. With `q20_wdt_max=0` a hung Android with a live kernel is never reset |
 | PMIC watchdog under Linux | working | device | Paused by the boot chooser before the launch, armed again and petted by the kernel |
 | TrustZone watchdog under Linux | working | device | Runs of several hours. Tied to this exact firmware build |

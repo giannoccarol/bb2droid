@@ -11,6 +11,10 @@ are in UTC.
 
 ## [Unreleased]
 
+## [0.3.10-testkeys] - 2026-12-25
+
+0.3.9 with one correction. **If 0.3.9 does not start on your phone and BB10 comes back, this is why.**
+
 ### Fixed
 
 - **Fork, kernel 0216: 0.3.9 starts only with a computer on the USB cable.** Without one the phone stands still for a minute after
@@ -20,6 +24,8 @@ are in UTC.
   the cable; from now on a candidate is started without it too.
 
 ## [0.3.9-testkeys] - 2026-12-25
+
+**This release starts only with a computer on the USB cable. Take 0.3.10.**
 
 The rear camera focuses by itself and takes photos with all 8 megapixels. And what a review of the whole system on 2026-12-25
 found is corrected: keys that reached a shell, properties that every app could set, and three parts of the phone that BB10 left
@@ -1091,7 +1097,8 @@ included. It ran on one phone ([README.md](README.md), Status).
   configuration fragment recorded a wrong tree state.
 - `bb10/loader/make-boot-bundle.sh` printed the command line cut short.
 
-[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.3.9-testkeys...main
+[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.3.10-testkeys...main
+[0.3.10-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.10-testkeys
 [0.3.9-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.9-testkeys
 [0.3.8-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.8-testkeys
 [0.3.7-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.7-testkeys

@@ -25,8 +25,10 @@ off, by way of BB10. Both are this fork's, for the internal storage.
 flash, and with Space, Enter or a click of the trackpad as the shutter. Since 0.3.9 the rear one focuses by itself and takes
 photos with all its 8 megapixels ([how, and what is still missing](docs/hardware/camera.md)).
 
-**0.3.9 closes holes that every release before it had**: what was typed also reached a shell, and any installed app could set
-any system property ([docs/security.md](docs/security.md), [CHANGELOG.md](CHANGELOG.md)). Please update.
+**Please update to 0.3.10.** 0.3.9 closed holes that every release before it had: what was typed also reached a shell, and any
+installed app could set any system property ([docs/security.md](docs/security.md)). But 0.3.9 starts only with a computer on the
+USB cable. Without one the phone stands still for a minute and is back in BB10. 0.3.10 is 0.3.9 without that fault
+([CHANGELOG.md](CHANGELOG.md)).
 
 <p align="center">
   <img src="docs/images/system-update/comparing.png" width="240" alt="System update: comparing the release with the running system, 35 %">
@@ -90,9 +92,9 @@ Read [Risks](#risks) first. Step 1 wipes the phone.
    take the zip and its `.sha256` file, check it and unpack it:
 
    ```sh
-   sha256sum -c bb2droid-classic-0.3.9-testkeys-standard-test-keys.zip.sha256
-   unzip bb2droid-classic-0.3.9-testkeys-standard-test-keys.zip
-   cd bb2droid-0.3.9-testkeys-standard-test-keys
+   sha256sum -c bb2droid-classic-0.3.10-testkeys-standard-test-keys.zip.sha256
+   unzip bb2droid-classic-0.3.10-testkeys-standard-test-keys.zip
+   cd bb2droid-0.3.10-testkeys-standard-test-keys
    ```
 4. **Look at the phone, then install.** Keep the phone connected, unlocked and with its screen on:
    BB10 installs the Boot Chooser app last, and installs no app while it is locked.
@@ -256,7 +258,7 @@ build it.
   focus that follows the scene, photos with all 8 megapixels, square and upright ones (kernel 0209).
 - **Nothing of BB10 goes on in Android's memory** (since 0.3.9). The jump into Linux leaves the modem, the GPU and the USB
   controller as BB10 had them, at work on buffers that Linux takes for free memory. The kernel keeps clear of the modem's
-  (0211), lets the GPU finish (0212) and stops the USB controller (0213) before it uses any memory, and the loader waits
+  (0211, 0216), lets the GPU finish (0212) and stops the USB controller (0213) before it uses any memory, and the loader waits
   until the GPU has nothing left to draw ([kernel/msm8960/README.md](kernel/msm8960/README.md)).
 - **No shell behind the keyboard, and properties that apps cannot set** (since 0.3.9; [docs/security.md](docs/security.md)).
   Two ways into the system that a debuggable, permissive Android on this kernel leaves open.
@@ -333,7 +335,7 @@ Read this before you do anything to a phone.
   charging unattended while it runs Android.
 - **Security is weak, on both sides.** A phone rooted with AutoRoot lets any BB10 app become
   root, and it stays that way. The Android image is a `userdebug` build, SELinux is permissive,
-  and user data is not encrypted. `dev` images are signed with the public AOSP test keys, and so are the releases so far, `0.1.0-testkeys`, `0.2.0-testkeys`, `0.2.1-testkeys`, `0.2.2-testkeys`, `0.3.0-testkeys`, `0.3.1-testkeys`, `0.3.2-testkeys`, `0.3.3-testkeys`, `0.3.4-testkeys`, `0.3.5-testkeys`, `0.3.6-testkeys`, `0.3.7-testkeys`, `0.3.8-testkeys` and `0.3.9-testkeys`: anyone can sign an app or an update that it takes as its own. The
+  and user data is not encrypted. `dev` images are signed with the public AOSP test keys, and so are the releases so far, `0.1.0-testkeys`, `0.2.0-testkeys`, `0.2.1-testkeys`, `0.2.2-testkeys`, `0.3.0-testkeys`, `0.3.1-testkeys`, `0.3.2-testkeys`, `0.3.3-testkeys`, `0.3.4-testkeys`, `0.3.5-testkeys`, `0.3.6-testkeys`, `0.3.7-testkeys`, `0.3.8-testkeys`, `0.3.9-testkeys` and `0.3.10-testkeys`: anyone can sign an app or an update that it takes as its own. The
   development boot configuration opens a root shell on the USB port without authentication. See
   [docs/security.md](docs/security.md).
 - **Not reversible by this project:** rooting. Returning to an unrooted phone means reflashing
@@ -358,8 +360,11 @@ Read this before you do anything to a phone.
 
 ## Project state
 
-Latest release: `0.3.9-testkeys` (2026-12-25), the `standard` flavour for the internal storage, signed with the public
+Latest release: `0.3.10-testkeys` (2026-12-25), the `standard` flavour for the internal storage, signed with the public
 AOSP test keys, as one zip with the installer inside ([releases](https://github.com/giannoccarol/bb2droid/releases)).
+It is 0.3.9 with one correction in the kernel (0216): Android starts without a computer on the USB cable. That kernel ran on
+one phone on 2026-12-25, once with the cable and once without, with the images of the last candidate of 0.3.9.
+`0.3.9-testkeys`, the same day, starts only with that cable, which all its trials had ([CHANGELOG.md](CHANGELOG.md)).
 With it the rear camera focuses by itself and takes photos with all 8 megapixels, and what a review of the whole system found is
 corrected: keys that reached a shell, properties that every app could set, and parts of the phone that BB10 left at work in
 memory that is Android's ([CHANGELOG.md](CHANGELOG.md)). It ran on one phone on 2026-12-25, installed from Android over its last
