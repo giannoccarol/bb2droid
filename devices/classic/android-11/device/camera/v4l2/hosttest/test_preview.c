@@ -320,10 +320,19 @@ static double contrast_slowly(const struct q20_raw *raw, int black, struct q20_r
     if (y1 > raw->height - 2) y1 = raw->height - 2;
     step = (y1 - y0) / 200 > 1 ? (y1 - y0) / 200 : 1;
     for (y = y0; y < y1; y += step) {
-        int gx = (x0 & 1) == k_green_x[raw->order][y & 1] ? x0 : x0 + 1;
-        for (x = gx + 2; x < x1; x += 2) {
-            int v = q20_raw_pixel(raw, x, y);
-            d += abs(v - q20_raw_pixel(raw, x - 2, y)) + abs(v - q20_raw_pixel(raw, x, y + 2));
+        int first = ((x0 & 1) == k_green_x[raw->order][y & 1] ? x0 : x0 + 1) + 2;
+        for (x = first; x < x1; x += 2) {
+            /* In blocks of 8 greens (16 pixels): nothing of a block with a burnt-out green in it, in this line or in
+             * the one below, and nothing of the blocks on its two sides. */
+            int block = (x - first) / 16, k, v = q20_raw_pixel(raw, x, y), burnt = 0, l, u;
+            for (k = first + (block - 1) * 16; k < first + (block + 2) * 16; k += 2)
+                if (k >= first && k < x1 && (q20_raw_pixel(raw, k, y) >= 1000 || q20_raw_pixel(raw, k, y + 2) >= 1000))
+                    burnt = 1;
+            if (burnt)
+                continue;
+            l = v - q20_raw_pixel(raw, x - 2, y);
+            u = v - q20_raw_pixel(raw, x, y + 2);
+            d += (double)(l * l + u * u);
             s += v;
             n++;
         }
@@ -331,7 +340,8 @@ static double contrast_slowly(const struct q20_raw *raw, int black, struct q20_r
     if (n == 0)
         return 0.0;
     g = s / n - black;
-    return d / n / (g > 16.0 ? g : 16.0) * 1000.0;
+    g = g > 16.0 ? g : 16.0;
+    return d / n / (g * g) * 1000.0;
 }
 
 static void case_focus(void)

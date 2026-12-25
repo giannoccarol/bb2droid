@@ -714,7 +714,7 @@ void q20_isp_stats(const struct q20_raw *raw, int black, int white, const struct
     st->luma = wsum > 0.0 ? lsum / wsum : 0.0;
     st->clipped = st->samples ? (double)clipped / st->samples : 0.0;
 
-    /* Focus measure: absolute differences of horizontally and vertically neighbouring greens (2 apart). */
+    /* Focus measure: the differences of horizontally and vertically neighbouring greens (2 apart), squared. */
     {
         struct q20_rect f;
         if (focus != NULL && focus->w > 8 && focus->h > 8) {
