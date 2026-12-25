@@ -92,8 +92,9 @@ import /vendor/etc/init/hw/init.classic.dev.rc
 #                                             /dev/kgsl-3d0 and /dev/ion to exist, or surfaceflinger
 #                                             keeps dying. Fork: when the phone has no complete
 #                                             driver (an image without it, and none in the firmware
-#                                             area), the boot goes on as sw; vendor.q20.gfx is the
-#                                             path in use and vendor.q20.gfx.fallback is 1 then
+#                                             area), or the kernel has no /dev/kgsl-3d0, the boot
+#                                             goes on as sw; vendor.q20.gfx is the path in use and
+#                                             vendor.q20.gfx.fallback is 1 then
 #   androidboot.q20.gltest=1        run /vendor/bin/q20-gltest -k once during boot (early-boot,
 #                                   before SurfaceFlinger). Its result line "Q20-GLTEST RESULT: …"
 #                                   goes to logcat and /dev/kmsg (→ ram_console). dev only
@@ -329,8 +330,9 @@ on late-fs && property:vendor.q20.data=ram
 # Fork: these actions ran at early-init, init and post-fs on ro.boot.q20.gfx. They now run at
 # late-fs on vendor.q20.gfx, the path in use: a published image carries no Adreno driver, the
 # installer puts it into the firmware area, and only the import at post-fs ("q20-boot.sh
-# firmware-import") knows whether a complete driver is there. Without one it sets vendor.q20.gfx to
-# sw, and everything below takes the software path. Nothing reads these properties or opens EGL
+# firmware-import") knows whether a complete driver is there. Without one, or without the kernel's
+# /dev/kgsl-3d0, it sets vendor.q20.gfx to sw, and everything below takes the software path. Nothing
+# reads these properties or opens EGL
 # before zygote-start and boot; late-fs is dequeued after post-fs has finished, so its conditions
 # see what the import set.
 on late-fs && property:vendor.q20.gfx=adreno

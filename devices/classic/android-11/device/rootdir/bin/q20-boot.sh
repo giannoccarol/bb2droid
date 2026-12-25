@@ -396,10 +396,13 @@ firmware-import)
 	#   ok          all files came from the area and match
 	#   absent      the area has none of them (installed with --without-gpu-driver, or no installer ran)
 	#   incomplete  some are missing or differ; none is kept
-	# The graphics path: androidboot.q20.gfx=adreno needs the driver. Without it (absent or incomplete) the copy
-	# of the switch that init acts on, vendor.q20.gfx, is set to sw here, vendor.q20.gfx.fallback to 1, and the
-	# kernel log says so: the phone then renders with SwiftShader, as an image without the driver always did.
-	# init.classic.rc takes its graphics actions from vendor.q20.gfx after this step (late-fs and later).
+	# The graphics path: androidboot.q20.gfx=adreno needs the driver, and /dev/kgsl-3d0 from the kernel. Its GPU
+	# chain (board-q20-gpu.c) starts 8 s into the boot and has ended when this step runs; it registers no device for
+	# a GPU that BB10 left in a state it does not get out of, and surfaceflinger would then die at every start.
+	# Without the one (absent or incomplete) or the other the copy of the switch that init acts on, vendor.q20.gfx,
+	# is set to sw here, vendor.q20.gfx.fallback to 1, and the kernel log says so: the phone then renders with
+	# SwiftShader, as an image without the driver always did. init.classic.rc takes its graphics actions from
+	# vendor.q20.gfx after this step (late-fs and later). The next start asks for adreno again.
 	disk=/dev/block/mmcblk0
 	skip=1
 	where="on the card"
@@ -516,10 +519,26 @@ firmware-import)
 	fi
 	setprop vendor.q20.gpu.driver "$gpu"
 	say "gpu driver $gpu"
-	if [ "$(getprop vendor.q20.gfx)" = adreno ] && [ "$gpu" != ok ] && [ "$gpu" != image ]; then
-		setprop vendor.q20.gfx sw
-		setprop vendor.q20.gfx.fallback 1
-		say "androidboot.q20.gfx=adreno asked, GPU driver $gpu: graphics fall back to sw (SwiftShader)"
+	if [ "$(getprop vendor.q20.gfx)" = adreno ]; then
+		why="GPU driver $gpu"
+		if [ "$gpu" = ok ] || [ "$gpu" = image ]; then
+			why=
+			n=0
+			while [ ! -e /dev/kgsl-3d0 ]; do
+				# the chain has ended with an error, or 15 s have passed
+				if [ $n -ge 150 ] || grep -q '^state: idle, last step [a-z]* rc -' /proc/q20_gpu 2>/dev/null; then
+					why="no /dev/kgsl-3d0, chain $(sed -n 's/^state: //p' /proc/q20_gpu 2>/dev/null | head -n 1)"
+					break
+				fi
+				sleep 0.1
+				n=$((n + 1))
+			done
+		fi
+		if [ -n "$why" ]; then
+			setprop vendor.q20.gfx sw
+			setprop vendor.q20.gfx.fallback 1
+			say "androidboot.q20.gfx=adreno asked, $why: graphics fall back to sw (SwiftShader)"
+		fi
 	fi
 	rm -f "$area"
 	for f in "$dst"/*; do [ -f "$f" ] && chmod 0444 "$f"; done

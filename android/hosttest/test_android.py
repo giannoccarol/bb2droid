@@ -57,6 +57,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -1542,9 +1543,10 @@ class FirmwareImport(unittest.TestCase):
         """Where the firmware area is read from: MiB 1 to 3 of the card."""
         return {'/dev/block/mmcblk0': root + '/card.img'}, bytes(1 << 20)
 
-    def phone(self, card=None, image=None, pins=None, tmpfs=True, gpu_pins=None, gfx='sw'):
+    def phone(self, card=None, image=None, pins=None, tmpfs=True, gpu_pins=None, gfx='sw', kgsl=True, chain=None):
         """gpu_pins: the text of /vendor/etc/q20-gpu-driver.txt (None: the image has no such list). gfx: what
-        getprop vendor.q20.gfx answers, the graphics path the command line asked for."""
+        getprop vendor.q20.gfx answers, the graphics path the command line asked for. kgsl: the kernel has registered
+        /dev/kgsl-3d0. chain: the "state:" line of /proc/q20_gpu."""
         root = scratch('fw-%s-%d' % (self.id().rsplit('.', 1)[-1], len(os.listdir(W['work']))))
         devices, before = self.devices(root)
         if card is not None:
@@ -1563,6 +1565,10 @@ class FirmwareImport(unittest.TestCase):
         tool(os.path.join(root, 'bin'), 'getprop', '[ "$1" = vendor.q20.gfx ] && cat %s/gfx\n' % root)
         write(os.path.join(root, 'gfx'), gfx + '\n')
         os.makedirs(os.path.join(root, 'gputmpfs'))
+        if kgsl:
+            write(os.path.join(root, 'kgsl-3d0'), '')
+        if chain is not None:
+            write(os.path.join(root, 'q20_gpu'), 'mode: kgsl\nstate: %s\nsteps: found=ok\n' % chain)
         if gpu_pins is not None:
             write(os.path.join(root, 'vendor', 'etc', 'q20-gpu-driver.txt'), '# pins\n' + gpu_pins)
         if not shutil.which('sha256sum'):
@@ -1573,6 +1579,7 @@ class FirmwareImport(unittest.TestCase):
             '/vendor/etc/q20-firmware.txt': root + '/vendor/etc/q20-firmware.txt', TMPFS: root + '/tmpfs',
             '/vendor/etc/q20-gpu-driver.txt': root + '/vendor/etc/q20-gpu-driver.txt', GPU_TMPFS: root + '/gputmpfs',
             '/vendor/lib/egl/libEGL_adreno.so': root + '/vendor/lib/egl/libEGL_adreno.so',
+            '/dev/kgsl-3d0': root + '/kgsl-3d0', '/proc/q20_gpu': root + '/q20_gpu',
             '/vendor/etc/wifi/': root + '/vendor/etc/wifi/', '/vendor/firmware/': root + '/vendor/firmware/',
             '/sys/module/bcmdhd/parameters': root + '/sys'}), os.path.join(root, 'q20-boot.sh'))
         return root
@@ -1596,11 +1603,11 @@ class FirmwareImport(unittest.TestCase):
                     placed[name] = (source.read(), os.stat(os.path.join(root, 'tmpfs', name)).st_mode & 0o777)
         return done.returncode, done.stdout.decode('utf-8', 'replace'), props, kmsg, placed
 
-    def expect(self, root, states, files=None, gpu='absent', gpu_files=None, fallback=False):
+    def expect(self, root, states, files=None, gpu='absent', gpu_files=None, fallback=False, why=None):
         """Every shell: exit 0, the property and kernel line of each slot, exactly the files of the slots that are
         ok (read-only, the given bytes), the driver paths pointing into the tmpfs. For a script that imports the
         GPU driver: its state, exactly gpu_files ({name: bytes}) in its tmpfs, and whether the graphics path fell
-        back to sw."""
+        back to sw, with the reason in the log (why: the driver's state when None)."""
         for shell in SHELLS:
             for folder in ('tmpfs', 'gputmpfs'):
                 for name in os.listdir(os.path.join(root, folder)):
@@ -1621,7 +1628,7 @@ class FirmwareImport(unittest.TestCase):
                 self.assertIn('q20-firmware: gpu driver %s\n' % gpu, kmsg, where)
                 if fallback:
                     want_props.update({'vendor.q20.gfx': 'sw', 'vendor.q20.gfx.fallback': '1'})
-                    self.assertIn('GPU driver %s: graphics fall back to sw' % gpu, kmsg, where)
+                    self.assertIn('asked, %s: graphics fall back to sw' % (why or 'GPU driver ' + gpu), kmsg, where)
                 else:
                     self.assertNotIn('fall back', kmsg, where)
                 found = {}
@@ -2956,6 +2963,36 @@ class FirmwareImportEmmc(FirmwareImport):
         # sw or sw-ion asked: nothing to fall back from
         for gfx in ('sw', 'sw-ion'):
             self.expect(self.phone(area, gpu_pins=pins, gfx=gfx), ('ok', 'ok', 'ok', 'ok'), gpu='absent')
+
+    def test_no_gpu_in_the_kernel_falls_back_to_sw(self):
+        pins, packed, files = self.driver()
+        area = firmware_area(self.all_files(), more=packed)
+        # The kernel's chain ended with an error: no wait for a device that does not come.
+        root = self.phone(area, gpu_pins=pins, gfx='adreno', kgsl=False, chain='idle, last step smmu rc -16, aborts 0')
+        begin = time.monotonic()
+        self.expect(root, ('ok', 'ok', 'ok', 'ok'), gpu='ok', gpu_files=files, fallback=True,
+                    why='no %s/kgsl-3d0, chain idle, last step smmu rc -16, aborts 0' % root)
+        self.assertLess(time.monotonic() - begin, 10 * len(SHELLS))
+        # Nobody can say what became of it (q20_gpu=probe ends without an error and without a device): the wait is bounded.
+        for chain in ('idle, last step smmu rc 0, aborts 0', None):
+            root = self.phone(area, gpu_pins=pins, gfx='adreno', kgsl=False, chain=chain)
+            script = os.path.join(root, 'q20-boot.sh')
+            with open(script, encoding='utf-8') as source:
+                text = source.read()
+            self.assertEqual(text.count('[ $n -ge 150 ]'), 1)
+            write(script, text.replace('[ $n -ge 150 ]', '[ $n -ge 2 ]'))
+            self.expect(root, ('ok', 'ok', 'ok', 'ok'), gpu='ok', gpu_files=files, fallback=True,
+                        why='no %s/kgsl-3d0, chain %s' % (root, chain or ''))
+        # The chain is still at work and the device comes a little later: adreno stays.
+        for shell in SHELLS:
+            root = self.phone(area, gpu_pins=pins, gfx='adreno', kgsl=False, chain='running, last step id rc 0, aborts 0')
+            late = threading.Timer(0.5, write, (os.path.join(root, 'kgsl-3d0'), ''))
+            late.start()
+            status, output, props, kmsg, _placed = self.run_import(root, shell)
+            late.join()
+            self.assertEqual((status, output), (0, ''), shell)
+            self.assertNotIn('vendor.q20.gfx', props, shell)
+            self.assertNotIn('fall back', kmsg, shell)
 
     def test_gpu_driver_incomplete_is_not_kept(self):
         pins, packed, _files = self.driver()
