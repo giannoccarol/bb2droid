@@ -76,6 +76,13 @@ flavour and the release kernel is read from the source and checked by host tests
 - `default.json` and `development.json` pass `androidboot.selinux=permissive`. Nothing is
   enforced, and the SELinux labels mentioned below restrict nothing. `hardened.json` leaves the
   word out, so a phone booted with it enforces from the first process.
+- **One thing the policy decides although the phone is permissive: which properties an app may set** (fork, Android 11
+  images after 0.3.8, `android/patches/system_core-q20-app-properties.patch`). init asks SELinux about every property, and
+  in permissive mode the answer is always yes. **Up to 0.3.8 any installed app could therefore set any property**, and one of
+  them, `wrap.<process>`, makes the zygote run a command as the user of that process: a way from an ordinary app to the system
+  user. On a phone with the images of 0.3.8 a program with an app's
+  user ID and SELinux domain could set such a property (2026-12-25); the rest is read in the source. For the user IDs of apps init now asks the policy itself. The one app of the images
+  that sets a property with such a user ID is SystemUI ("Restart to BB10"); that property has a type of its own.
 - **One phone has booted enforcing** (2026-12-18). The first such boot used the hardened
   kernel, the plain ramdisk and `hardened.json` with `androidboot.q20.usb=acm` added. It reached
   the launcher and Wi-Fi worked. Two things did not, from one cause: init reads `/vendor/build.prop` with the rights of
@@ -460,8 +467,10 @@ Every image built from this tree, of either flavour and with any boot configurat
 these from `init.classic.rc` (read back on a phone, 2026-12-18, all but `protected_hardlinks`,
 which was not read): `kernel.dmesg_restrict=1`,
 `fs.suid_dumpable=0`, `fs.protected_symlinks=1`, `fs.protected_hardlinks=1`,
-`net.ipv4.tcp_syncookies=1` (only a kernel with the fragment has that file), and debugfs, in a
-`dev` image, reachable by root alone. With `dmesg_restrict`, `adb shell dmesg` needs root.
+`net.ipv4.tcp_syncookies=1` (only a kernel with the fragment has that file, and only the 12L tree has the line), and debugfs,
+in a `dev` image, reachable by root alone (12L tree). With `dmesg_restrict`, `adb shell dmesg` needs root.
+**The fork's Android 11 images have the first four only after 0.3.8**: until then that tree lacked the lines, and
+`protected_symlinks` and `protected_hardlinks` were 0 on the phone (2026-12-25).
 
 What it leaves open:
 
@@ -530,8 +539,9 @@ kernel.
   restart. It has one exported activity, which ignores what the intent carries. It opens connections to GitHub
   only (`api.github.com` for the list of this repository's releases, and the address of the zip that list gives), when the user
   taps "Check for updates" or "Download". Nothing about the phone or its user is sent.
-- Setting `sys.q20.update` starts `/vendor/bin/q20-update` as **root in the domain `su`**. With SELinux permissive any
-  process allowed to set properties can do that; the program then finds no request file and ends. Its input is the
+- Setting `sys.q20.update` starts `/vendor/bin/q20-update` as **root in the domain `su`**. An ordinary app cannot set it
+  (after 0.3.8; before, any app could, see [SELinux](#selinux)), and without a request file in the system user's folder the
+  program ends. Whoever is the system user can leave a request, and a package that nobody checked is then installed. Its input is the
   request (one line of at most 200 bytes) and a zip from the network, read by a small reader of its own (`zip.cpp`: one
   top folder, stored or deflated, sizes checked against the central directory). It writes only inside `/data/q20-update`,
   the plan's sectors of `marker.img` and, through `q20-boot.sh`, the request in its sector 2.
@@ -556,7 +566,8 @@ kernel.
 - `persist.q20.key.*` has a property type of its own (`q20_keys_prop`), which only the domain
   of system-UID apps (`system_app`, the key-settings app among them) and init may set and the
   helper reads. **With SELinux permissive that restricts nothing**: any process allowed to set
-  properties can write them. The helper validates each value against a fixed list (16 action
+  properties can write them (in the fork's Android 11 images after 0.3.8 no ordinary app can, see [SELinux](#selinux)). The
+  helper validates each value against a fixed list (16 action
   words, a key code, or `app:` plus a package name), which limits the result to "send a key" or
   "open an installed app".
 - The app's process is **persistent** since the LED for the camera and the microphone was added:
@@ -721,6 +732,11 @@ alternative manifest for the official LineageOS base, which was never built.
 - The test configuration enables `/dev/mem`, logs the first input events and leaves the kernel
   log readable without privileges. The release configuration has none of these; it has not been
   booted on a phone yet.
+- **Up to 0.3.8 every key of the keyboard also went to a shell**, with the screen locked as well. In debuggable builds
+  Android's init starts a shell on `/dev/console`, as the user `shell`; the kernel had virtual terminals, and those are given
+  what the keyboard types. A line that ended with Enter was run as a command, a password typed into an app included. Seen on
+  a phone on 2026-12-25 with key events sent from a computer; upstream's kernel has the same configuration. Since kernel patch
+  0210 there are no virtual terminals, so nothing hands the keys on, and the device's init stops the shell.
 - `/dev/kgsl-3d0` is mode `0666`; `/dev/ion` is `0664`. Per-process GPU page tables are switched
   on by the boot configurations (`kgsl.perprocess=1`).
 - The display and GPU IOMMUs are switched off.
@@ -913,7 +929,7 @@ made yet.**
 | 3 | Non-debug ramdisk by default; adb requires host authorisation | Required. The ramdisk tool makes the plain ramdisk by default; `assemble.py` makes the plain one for `standard` and refuses a debug ramdisk. adb as in stock LineageOS `userdebug`. The plain ramdisk has booted on one phone in a `dev` release (the hardened configuration), where adb asked for the computer's key; no `standard` image has booted with it |
 | 4 | A kernel configuration without `/dev/mem`, without the built-in shell and without input logging | Required. `q20_android_defconfig`; `assemble.py` checks the kernel's configuration. Never booted |
 | 5 | No key or touch events in the kernel log; logcat not copied to the kernel log | Required. The release kernel has no input event log and restricts the kernel log; a `standard` image never starts the logcat copy; `assemble.py` refuses `androidboot.q20.logkmsg=1` and the `debug` words of `q20_touch=`/`q20_tpad=`. `default.json` and `default-emmc.json` carry `androidboot.q20.logkmsg=0`; a host test checks that neither has a word of this item |
-| 6 | A property context for `persist.q20.key.*`; the key helper in its own SELinux domain | Documented weakness. Default label; `su` domain. The 12L tree copy has upstream's policy for it (type `q20_keys_prop`, domain `q20_keys`), not in the Android 11 images; it ran on upstream's phone with SELinux enforcing (2026-12-18; what a key press does was not recorded as used then), not on this fork's phone. Without effect while SELinux is permissive |
+| 6 | A property context for `persist.q20.key.*`; the key helper in its own SELinux domain | Documented weakness. Default label; `su` domain. The 12L tree copy has upstream's policy for it (type `q20_keys_prop`, domain `q20_keys`), not in the Android 11 images; it ran on upstream's phone with SELinux enforcing (2026-12-18; what a key press does was not recorded as used then), not on this fork's phone. Without effect while SELinux is permissive, except that no ordinary app can set the properties in the Android 11 images after 0.3.8 |
 | 7 | The key-mapping app without the system user id | Documented weakness. Runs as system |
 | 8 | SELinux enforcing | Documented weakness. Permissive with `default.json`; the policy has enforced on one phone booted with the hardened configuration (2026-12-18), with three helper domains still permissive by declaration then; no domain of the vendor policy is declared permissive now, and one phone has booted that way (2026-12-19; "Moving to enforcing") |
 | 9 | A `user` build | Documented weakness. `userdebug` only |
