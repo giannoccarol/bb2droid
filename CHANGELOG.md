@@ -21,7 +21,8 @@ at work in memory that is Android's. **All of these are in the releases up to 0.
 
 - Fork, camera HAL and kernel 0209: photos with the rear sensor's 8 megapixels (3280x2464), square ones (2464x2464, 1080x1080)
   and upright ones (1848x2464, 1080x1440) that need no turning of the phone. For the first the kernel has a new mode of the
-  OV8835, 1640x1232 at 30 frames per second, whose preview shows the same field as the photo.
+  OV8835, 1640x1232 at 30 frames per second, whose preview shows the same field as the photo. The camera app keeps the size it
+  had, so after an update from 0.3.8 choose 3280x2464 once under "Picture size" in its settings.
 - Fork, camera HAL: the rear camera focuses by itself. It watches the contrast in the focus window, searches when the scene has
   changed, and waits until the picture is calm. In the same room by day the parts in focus have 1.4 to 15 times the detail of
   0.3.8. A search takes about 0.4 s; before, it measured the lens' whole range, and only at a touch.

@@ -46,6 +46,9 @@ A photo shows what the preview showed. The sensor lies across the phone, so with
 picture; 3:4 is for an upright one without turning the phone. How the phone was held comes from the motion sensor and goes into
 the file (EXIF orientation), and programs turn the picture by it.
 
+The app takes the largest size when it is opened for the first time, and from then on the one it has noted. Where it was used
+with 0.3.8 that is 3280x1852, and an update does not change it: choose 3280x2464 once.
+
 ## How it works
 
 - **Kernel.** `board-q20-camera-capture.c` (upstream's patches 0156-0158, 0166, 0183 and 0194, the fork's 0205-0207)
