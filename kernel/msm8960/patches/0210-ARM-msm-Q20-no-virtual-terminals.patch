@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 11:47:34 +0100
+Subject: [PATCH] ARM: msm: Q20: no virtual terminals
+
+The configurations had CONFIG_VT, on by default, and a framebuffer console.
+Every key of the keyboard then also goes to the terminal in front, whose
+other end is /dev/console, and there Android's init keeps a shell on
+debuggable builds (the service console of init.rc, user shell, no password).
+What is typed on the phone, the passwords included, was run line by line as
+commands, with the screen locked as well.
+
+Seen on a phone on 2026-12-25: with the screen locked, the keys c, a, t and
+Enter left a process "cat" as a child of that shell.
+
+Nothing uses the terminals: the boot picture is drawn by q20_fb, the
+framebuffer console had been unbound at boot since the screen belongs to
+Android, and kernel messages go to the RAM console. That one has no terminal
+behind it, so without CONFIG_VT opening /dev/console fails (ENODEV) and init
+switches the service off.
+---
+ arch/arm/configs/q20_android_defconfig      | 2 +-
+ arch/arm/configs/q20_android_test_defconfig | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm/configs/q20_android_defconfig b/arch/arm/configs/q20_android_defconfig
+index cc41e2e0..65eadfd0 100644
+--- a/arch/arm/configs/q20_android_defconfig
++++ b/arch/arm/configs/q20_android_defconfig
+@@ -383,6 +383,7 @@ CONFIG_SND_SOC=y
+ CONFIG_Q20_USB=y
+ CONFIG_Q20_STAY_AWAKE=y
+ # CONFIG_DEVMEM is not set
++# CONFIG_VT is not set
+ # CONFIG_DEVKMEM is not set
+ CONFIG_PROFILING=y
+ CONFIG_IKCONFIG_PROC=y
+@@ -419,7 +420,6 @@ CONFIG_SECURITY_DMESG_RESTRICT=y
+ CONFIG_Q20_SD=y
+ CONFIG_Q20_EMMC=y
+ CONFIG_FB=y
+-CONFIG_FRAMEBUFFER_CONSOLE=y
+ CONFIG_Q20_FB=y
+ CONFIG_I2C_QUP=y
+ CONFIG_Q20_INPUT=y
+diff --git a/arch/arm/configs/q20_android_test_defconfig b/arch/arm/configs/q20_android_test_defconfig
+index f80cb5ef..6def933d 100644
+--- a/arch/arm/configs/q20_android_test_defconfig
++++ b/arch/arm/configs/q20_android_test_defconfig
+@@ -409,6 +409,7 @@ CONFIG_SND_SOC=y
+ CONFIG_Q20_USB=y
+ CONFIG_Q20_STAY_AWAKE=y
+ CONFIG_Q20_SUSPEND_TEST=y
++# CONFIG_VT is not set
+ # CONFIG_DEVKMEM is not set
+ CONFIG_PROFILING=y
+ CONFIG_IKCONFIG_PROC=y
+@@ -442,7 +443,6 @@ CONFIG_Q20_TZ_WDT=y
+ CONFIG_Q20_SD=y
+ CONFIG_Q20_EMMC=y
+ CONFIG_FB=y
+-CONFIG_FRAMEBUFFER_CONSOLE=y
+ CONFIG_Q20_FB=y
+ CONFIG_Q20_TMPFS_USER_XATTR=y
+ CONFIG_I2C_QUP=y

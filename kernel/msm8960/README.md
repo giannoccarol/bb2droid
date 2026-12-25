@@ -55,6 +55,13 @@ real-time clock (`CONFIG_Q20_RTC`, `q20_rtc=`) since patch 0201; all three are o
 So are the cameras, in both since patch 0205: their power file (`CONFIG_Q20_CAMERA_POWER`) and upstream's
 capture driver (`CONFIG_Q20_CAMERA_CAPTURE`), `q20_cam=`.
 
+Neither Android configuration has virtual terminals (`CONFIG_VT`) or a framebuffer console since patch 0210. With them
+every key of the keyboard also went to `/dev/console`, where Android's `init` keeps a shell on debuggable builds (user
+`shell`, no password): a line typed anywhere on the phone was run as a command, with the screen locked as well. Seen on a
+phone on 2026-12-25. Kernel messages go to the RAM console, which has no terminal behind it, so opening `/dev/console` now
+fails (`ENODEV`) and `init` switches that service off; the log then has `unable to open an initial console` once. The boot
+picture is `q20_fb`'s own and never was a console.
+
 The torch (`CONFIG_Q20_TORCH` with `CONFIG_Q20_GSBI8_I2C`, `q20_torch=`) and the charge supervisor
 (`CONFIG_Q20_CHARGE`, `q20_charge=`) are in both Android configurations since fork patches 0150 and
 0151 (2026-12-10), after they ran on a phone with the test kernel that day: the torch on for 35 s
@@ -690,7 +697,8 @@ writes or PIL:
 
 Patch 0163 reserves, at boot and read only, the downlink buffers QNX left posted on pipe 5 and its
 descriptor FIFO (`q20_a2_map_io()` in `q20_map_io()`, before the page allocator runs); the takeover
-is refused unless that succeeded. Patch 0164 cuts the QMI allow-list to what qmi-query and the RIL
+is refused unless that succeeded. Since patch 0211 every kernel does that at every boot, see
+"What BB10 leaves running" below. Patch 0164 cuts the QMI allow-list to what qmi-query and the RIL
 send, restricts the TLVs of the requests that change state, ties client IDs to the open file that
 obtained them (the kernel releases leftovers at the last close), reads every ring index once, keeps
 `/dev/mem` out of shared memory, the APCS IPC page and the A2 BAM while `q20_modem` is not `off`,
@@ -935,9 +943,10 @@ current); the empty page-table command kgsl sends before every submission on thi
 pages allocated, zeroed and flushed per allocation without a pool (an allocation trace during
 app start); the bus fraction `io_fraction` (unused without a bus driver).
 
-### GPU busy at the handoff (both Android configurations, not run on a phone yet)
+### GPU busy at the handoff (both Android configurations; the smmu step ran on this fork's phone on 2026-12-24)
 
-BB10 normally stops the GPU's clock before the handoff. Once a phone was handed over with the
+BB10 stops the GPU's clock when it has nothing to draw, but the handoff can come in the middle of a
+frame (3 of 7 recorded starts of this fork's phone). Once a phone was handed over with the
 GPU drawing: `GFX3D_CC 0x80ff08a5` (branch on) in the `found:` line, `FSR 0x4000000a` in context
 0 of the GPU's SMMU (a fault with the access stalled: QNX's driver, like `msm_iommu.c`, makes a
 faulting access wait until `RESUME` is written) and `RBBM_STATUS 0x80050110` instead of the idle
@@ -971,13 +980,41 @@ Lines to look for (`q20: gpu:` in the kernel log):
 `/proc/q20_gpu` has the same in its `smmu:` line (`fsr_found`, `fsr_now`, `faults_cleared`,
 `rbbm_status`, `reset_again`) and the writes in its write list.
 
-**Not known**: whether the terminated access and the second reset bring the GPU back to `0x110`.
-The state came up once in 17 recorded kernel logs and nothing here makes it at will. If the
-"does not get idle" line appears, its register values say what to try next (a soft reset through
-`RBBM_SOFT_RESET`, the reset of the GPU's bus port).
+Seen at work on this fork's phone on 2026-12-24, in the first start of a candidate of 0.3.6: `FSR 0x4000000a`
+in context 0, as in the two starts of 0.2.2 that had ended without a picture, `cleared and terminated 4 time(s)`,
+`RBBM_STATUS 0x80010110 -> 0x00000110 0 ms after a second core reset`, and Android drew with the GPU.
+
+**A GPU handed over at work** (patch 0212). Until it stalls, a GPU that BB10 left drawing follows commands and page
+tables in memory Linux has already taken, and the chain above looks at it only after 8 s. `q20_gpu_quiet()` runs in
+`q20_map_io()`, before any page has been given out, whatever `q20_gpu=` says. With the GPU's domain and core clock on it
+reads `RBBM_STATUS` until the GPU is idle, at most 200,000 times. One that does not get there has the micro engine of its
+command processor halted (`CP_ME_CNTL` b28) and is read as many times again, until the pipeline and the memory hub have
+nothing left. A stopped GPU is left alone. Nothing is put into reset and no clock is touched: a master that is reset with
+accesses on their way leaves them open in the fabric, and Qualcomm's `footswitch-8x60.c` halts the GPU's port there
+first, which goes through the RPM. The line is `q20: gpu: at the handoff: ...`, and `handoff:` in `/proc/q20_gpu`.
+`handoff-quiet-test.py` runs this function and the one of 0213 against a model of the registers.
+
+**No GPU at all**: when the chain ends with an error, `/dev/kgsl-3d0` does not appear, and Android 11 draws in software
+for that start (`q20-boot.sh firmware-import`, `vendor.q20.gfx.fallback=1`). `q20_gpu=probe` gives that state at will.
 
 A defconfig of the base tree (for example `blue_mint_defconfig`) builds the
 unpatched base commit, which is useful for checking the toolchain.
+
+### What BB10 leaves running (both Android configurations, patches 0211-0213)
+
+The handoff stops BB10's processors, not the parts of the chip that work on their own. Three of them go on using memory
+that BB10 had given them and that is Linux's from then on. `q20_map_io()` deals with each before the page allocator gives
+the first page out:
+
+| Part | What it would write | What the kernel does | Line in the log |
+|---|---|---|---|
+| Modem (A2 BAM) | with a SIM and a data connection, each packet from the network, into the next of 32 buffers of 2 KiB BB10 left posted, and its descriptor into QNX's queue | `q20_a2_map_io()` (`board-q20-a2-reserve.c`) reserves the buffers and the queue, page by page. It only reads, and only when the modem's SMSM word shows the A2 powered. Pages in the area for contiguous buffers are taken out of that area for good once it is set up (`dma_contiguous_take_out()`) | `q20: a2: QNX's downlink queue at the handoff (pipe 5): ...` and, for the second part, `... taken out of the area for contiguous buffers ...` |
+| GPU | what BB10 was drawing | `q20_gpu_quiet()` waits until it has finished, see above | `q20: gpu: at the handoff: ...` |
+| USB controller | with a cable to a computer, what the computer goes on sending to BB10's USB network | `q20_usb_quiet()` clears the controller's run bit; `msm_otg` resets it 0.8 s later, as before | `q20: usb: at the handoff: ...` |
+
+The first was in the test kernel alone, and only with `q20_modem=` other than `off` (patch 0163): with a SIM whose data
+connection was up when Android started, every release up to 0.3.8 could have memory overwritten without a word. Nobody has
+reported it; the phone of this fork has no SIM.
 
 ### Trackpad: arrow keys or a pointer (both Android configurations)
 
@@ -1221,6 +1258,7 @@ None of these needs the phone.
 | `python3 tz-proto-test.py` | the data formats of the TrustZone watchdog pet driver agree with the payload and the loader (`bb10/payload`, `bb10/loader`); needs a host C compiler |
 | `python3 chg-policy-test.py` | the decisions of `q20_chg=limit` (`mach/q20_chg_policy.h`, taken from the series): its limits against `devices/classic/hardware/charge-limits.tsv`, the register encodings, the write gate, the bands with their hysteresis, the stops on failed reads, and 300000 made-up polls in which charging is never allowed above what BB10 left or outside 6-53 C; also that `board-q20-batt.c` routes the writes through the gate. Needs a host C compiler |
 | `python3 charge-rest-test.py` | when the charge supervisor of `q20_charge=on` may start a charge while none runs (`mach/q20_charge_rest.h`, taken from the series): the thresholds of a new source and of the rest after an end of charge, a full battery that relaxes as the phone's did (10 starts in 40 polls without the rest, one with it), made-up polls, and that `board-q20-batt.c` takes every start from it; needs a host C compiler |
+| `python3 handoff-quiet-test.py` | what `q20_gpu_quiet()` and `q20_usb_quiet()` (patches 0212 and 0213, compiled with the host's cc) read and write, against a model of the registers: a stopped GPU, an idle one, one that finishes, one that has to be halted and one that never ends, and that no reset and no clock register is written; needs a host C compiler |
 | `python3 smp-entry-test.py [out dir]` | the second core's entry code of a built Android-configuration kernel (default `out/q20_android_defconfig`), run under the Unicorn emulator (needs the `unicorn` Python package) |
 | `python3 gesture-initcall-test.py [out dir]` | the camera core's gesture initcall of a built test kernel (default `out/q20_android_test_defconfig`), run under the Unicorn emulator with no camera server, as a boot without `q20_cam=stack` runs it: it must return 0, touch no unmapped address and leave no pointer to the subdevice it frees. Written after the panic of 2026-12-10 (patch 0149); a kernel without that patch fails it at the instruction where the phone died |
 | `tools/ci/kernel-series.sh` (from the repository root) | the series applies to the base commit and gives the tree recorded in `series.tree`; needs git and, the first time, the network |
@@ -1230,8 +1268,8 @@ None of these needs the phone.
 the series changes, refresh it in the same commit:
 `tools/ci/kernel-series.sh --print > kernel/msm8960/series.tree`.
 
-`tz-proto-test.py`, `chg-policy-test.py`, `charge-rest-test.py`, `tsens-cal-test.py` and `smp-entry-test.py` read kernel files that exist only
-in the series; `series_files.py` rebuilds them from `patches/` into
+`tz-proto-test.py`, `chg-policy-test.py`, `charge-rest-test.py`, `tsens-cal-test.py`, `handoff-quiet-test.py` and
+`smp-entry-test.py` read kernel files that exist only in the series; `series_files.py` rebuilds them from `patches/` into
 `out/work/`.
 
 ## Files

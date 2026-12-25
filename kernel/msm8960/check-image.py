@@ -497,7 +497,9 @@ def check_config(cfg):
         over['FB'] = ('y', 'fbdev core (/dev/fb0). board-q20-display.c touches MDP and DSI only when q20_fb= is given (default off)')
         extra.append(('Q20_FB', 'y', 'first picture = MDP4 + DSI1 command mode (board-q20-display.c). Default q20_fb=off'))
         extra.append(('FB_MSM', 'n', 'the msm_fb, MDP4 and mipi_dsi drivers of the tree are not used (they call the clock framework and regulators)'))
-        extra.append(('FRAMEBUFFER_CONSOLE', 'y', 'font (font_vga_8x16) and fbcon. With fbcon=map:9 on the command line no console attaches to the panel'))
+        # No terminal takes the keys: Android's init keeps a shell on /dev/console of debuggable builds
+        extra.append(('VT', 'n', 'virtual terminals (patch 0210): with them every key also goes to the shell on /dev/console'))
+        extra.append(('FRAMEBUFFER_CONSOLE', 'n', '(patch 0210): no text console on the panel'))
         # Keyboard, touch screen, trackpad
         extra.append(('Q20_INPUT', 'y', 'keyboard (PM8922 keypad, polled over SSBI), touch (RMI4, GSBI11), trackpad (GSBI2). '
                                         'board-q20-input.c. Default q20_kbd=off q20_touch=off q20_tpad=off'))
@@ -851,8 +853,10 @@ PRESENT_MODEM = ['q20_mdm_setup', 'q20_mdm_init', 'q20_mdm_open', 'q20_mdm_read'
                  'q20_mdm_reboot_event',
                  'q20_bd_early', 'q20_bd_prepare', 'q20_bd_attach', 'q20_bd_w', 'q20_bd_wr_ok', 'q20_bd_irq', 'q20_bd_xmit', 'q20_bd_ioctl', 'q20_bd_init',
                  'q20_bd_quiesce', 'q20_bd_proc_show', 'q20_bd_reboot_event', 'q20_bd_watch_fn', 'q20_bd_smp_fn', 'q20_bd_diag_fn',
-                 'q20_a2_map_io', 'q20_devmem_ok']
-ABSENT_NO_MODEM = r'^(q20_(mdm|bd|a2)_.*|q20_devmem_ok)$'
+                 'q20_devmem_ok']
+ABSENT_NO_MODEM = r'^(q20_(mdm|bd)_.*|q20_devmem_ok)$'
+# Both Android configurations since fork patches 0211-0213: what BB10 left running at the handoff is kept off Linux's memory.
+PRESENT_HANDOFF = ['q20_a2_map_io', 'q20_a2_from_cma', 'dma_contiguous_take_out', 'q20_gpu_quiet', 'q20_usb_quiet']
 # Both Android configurations since fork patch 0205 (patches 0156-0158, upstream's 0111-0113, CONFIG_Q20_CAMERA_CAPTURE): camera capture.
 PRESENT_CAPTURE = ['q20_cam_hold', 'q20_cam_unhold', 'q20_cam_bus', 'q20_cap_setup', 'q20_cap_init', 'q20_cap_i2c_write',
                    'q20_cap_irq', 'q20_cap_rt', 'q20_cap_panic_event', 'q20_cap_s5k3h7_init',
@@ -1219,6 +1223,8 @@ def check_vmlinux(elf, cfg):
         for nm in PRESENT_CAMERA + PRESENT_CAPTURE:
             row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else
                 'missing (CONFIG_Q20_CAMERA_POWER, CONFIG_Q20_CAMERA_CAPTURE, fork patch 0205)')
+        for nm in PRESENT_HANDOFF:
+            row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else 'missing (fork patches 0211-0213)')
         if TEST:
             if HARDENED:
                 found = [nm for nm in PRESENT_TEST_AIDS if nm in names]
@@ -1373,6 +1379,8 @@ _RAIL_WHY = ('HSUSB_3p3, HSUSB_1p8 and HSUSB_VDDCX are regulators of board-q20-u
 _HOST_WHY = ('host mode only. The board has mode=USB_PERIPHERAL, so msm_otg_set_host() returns -ENODEV (lines 1436-1439) '
              'and no vbus_otg regulator is taken either (returns at lines 1405-1408)')
 CALL_OK_ANDROID = {
+    ('smem_get_entry', 'q20_a2_map_io'): 'patch 0211, in q20_map_io after the SMEM mapping: reads the SMEM table of contents for item 85 (SMSM states), '
+                                         'read only, before msm_smd_init() (no lock)',
     ('__arm_ioremap', 'msm_otg_probe'): 'one page of the HS-USB core 0x12500000 (resource given by the board, item 3b)',
     ('__arm_ioremap', 'ci13xxx_msm_probe'): 'one page of the HS-USB core 0x12500000 (resource given by the board, item 3b)',
     ('gpio_request', 'ci13xxx_msm_probe'): 'only with an IORESOURCE_IO "USB_RESUME" resource (ci13xxx_msm.c lines 189-191). The board gives MEM and IRQ only',
@@ -1698,6 +1706,7 @@ def check_callgraph(elf):
         check_standby_calls(start, edges)
         check_modem_calls(start, edges)
     if ANDROID:
+        check_handoff_calls(start, edges)
         check_power_calls(start, edges)
         check_rtc_calls(elf, start, edges)
         check_led_calls(start, edges)
@@ -1884,8 +1893,10 @@ IOMAP = [
     (0xFA700000, 'QFPROM'), (0xFA701000, 'L2CC'), (0xFA702000, 'APCS_GLB'), (0xFA703000, 'SAW2'),
     (0xFA704000, 'SAW3'), (0xFA705000, '?'), (0xFA800000, 'HDMI'), (0xFA801000, 'RPM'),
     (0xFA802000, 'RPM_MPM'), (0xFA803000, '?'),
-    # test (patch 0163, upstream's 0119): q20_a2_map_io's static mappings of the A2 BAM and of QNX's pipe 5 descriptor FIFO
-    (0xFA880000, 'A2_BAM'), (0xFA882000, '?'), (0xFA884000, 'A2_FIFO'), (0xFA888000, '?'),
+    # patch 0211 (0163, upstream's 0119, had them in the test kernel): q20_a2_map_io's static mappings of the A2 BAM and of QNX's
+    # pipe 5 descriptor FIFO. Patches 0212 and 0213: the GPU's registers for q20_gpu_quiet, the USB controller for q20_usb_quiet
+    (0xFA880000, 'A2_BAM'), (0xFA882000, '?'), (0xFA884000, 'A2_FIFO'), (0xFA888000, 'GPU'), (0xFA88A000, 'HSUSB'),
+    (0xFA88B000, '?'),
 ]
 # (region, function name regex) -> reason. For a function reached from the init path that holds an address of that region as a constant.
 IOMAP_OK = [
@@ -1938,6 +1949,18 @@ IOMAP_OK_ANDROID = [
     ('TLMM', r'^(q20_touch_.*|q20_oj_.*)$',
      'read only: GPIO_IN_OUT bit 0 of the attention lines TLMM 67 (touch) and 7 (trackpad) (the chip is read only while the line is low), the levels of 11 and 18 for sysfs info'),
     ('CLK_CTL', r'^q20_sd_dbg_set_ios$', 'only with q20_sd=debug or rw-debug, read only: SDC3_HCLK_CTL, CLK_HALT_DFAB_STATE (the controller is read only after seeing the bus clock run), SDC3_APPS_CLK_NS'),
+    # At map_io (patches 0211-0213): what BB10 left running
+    ('A2_BAM', r'^q20_a2_map_io$', 'only with the modem\'s SMSM word showing the A2 powered, read only: REVISION, pipe 5 P_CTRL, P_DESC_FIFO_ADDR, '
+                                   'P_FIFO_SIZES, P_SW_OFSTS, P_EVNT_REG and pipe 4 P_FIFO_SIZES, P_SW_OFSTS, P_EVNT_REG (static mapping 0xFA880000 '
+                                   'of 0x124C2000). No write'),
+    ('A2_FIFO', r'^q20_a2_map_io$', 'QNX\'s pipe 5 descriptor FIFO (static mapping 0xFA884000), read only: the address and size words of the '
+                                    'outstanding descriptors. No buffer content is read; nothing is written'),
+    ('MMSS_CLK_CTL', r'^q20_gpu_quiet$', 'read only: GFX3D_CC, GFX3D_GFS_CTL, the halt and reset registers'),
+    ('GPU', r'^q20_gpu_quiet$', 'only with the domain, the core clock and the interface clock on and no reset asserted: reads RBBM_STATUS. One '
+                                'write, only when the GPU does not get idle by itself: CP_ME_CNTL b28 (micro engine halt)'),
+    ('CLK_CTL', r'^q20_usb_quiet$', 'read only: CLK_HALT_DFAB_STATE (b1, usb_hs1_p_clk)'),
+    ('HSUSB', r'^q20_usb_quiet$', 'only with usb_hs1_p_clk running: reads USBCMD and ENDPTSTAT, clears the run bit of USBCMD (msm_otg resets the '
+                                  'controller 0.8 s later)'),
 ]
 
 
@@ -3528,13 +3551,8 @@ def check_standby(elf):
 
 # Patches 0160-0168 and 0173-0178 (upstream's 0116-0124, 0129-0134, test profile): board-q20-modem.c and board-q20-bamdmux.c.
 # The device operations, the interrupt handlers, the proc files and the notifiers are called through pointers; made roots by name.
-MODEM_ROOTS = r'|q20_mdm_.*|q20_bd_.*|q20_a2_.*|q20_devmem_ok'
+MODEM_ROOTS = r'|q20_mdm_.*|q20_bd_.*|q20_devmem_ok'
 MODEM_IOMAP_OK = [
-    ('A2_BAM', r'^q20_a2_map_io$', 'test (patch 0163), q20_modem= other than off, only with the modem\'s SMSM word showing the A2 powered, '
-                                   'read only: REVISION, pipe 5 P_CTRL, P_DESC_FIFO_ADDR, P_FIFO_SIZES, P_SW_OFSTS, P_EVNT_REG and pipe 4 '
-                                   'P_FIFO_SIZES, P_SW_OFSTS, P_EVNT_REG (static mapping 0xFA880000 of 0x124C2000). No write'),
-    ('A2_FIFO', r'^q20_a2_map_io$', 'test (patch 0163): QNX\'s pipe 5 descriptor FIFO (static mapping 0xFA884000), read only: the address '
-                                    'and size words of the outstanding descriptors. No buffer content is read; nothing is written'),
     ('SHARED_RAM', r'^q20_bd_smem_text(\..*)?$', 'test (patch 0167), q20_modem=data or dataearly, read only: the SMEM table of contents '
                                                  'entries of items 421 (SSR reason), 6 (DIAG error message) and 408 (error crash log) and at '
                                                  'most 200 bytes of each item, without smem_get_entry() (no SFPB mutex), at late_initcall and '
@@ -3550,8 +3568,6 @@ MODEM_CALL_OK = {
                                          'spinlocks_initialized, so these late_initcall reads take and release SFPB hardware mutex 3 '
                                          '(q20_mdm_find, inlined)'),
     ('smem_get_entry', 'q20_mdm_find'): ('test (patch 0160): as for q20_mdm_init, when q20_mdm_find is not inlined'),
-    ('smem_get_entry', 'q20_a2_map_io'): ('test (patch 0163), q20_modem= other than off, in q20_map_io after the SMEM mapping: reads the '
-                                          'SMEM table of contents for item 85 (SMSM states), read only'),
     ('smem_get_entry', 'q20_bd_prepare'): ('test (patch 0162), q20_modem=data: reads the SMEM table of contents for item 85 (SMSM states); the '
                                            'words are only read (applications and modem A2 power bits). Once at boot: before msm_smd_init() '
                                            'with dataearly (no lock), after it with data (SFPB mutex 3 taken and released); never after a stop'),
@@ -3636,6 +3652,23 @@ def check_led_calls(start, edges):
         else ', '.join(bad))
 
 
+def check_handoff_calls(start, edges):
+    """Android profile, item 7 part: what BB10 left running is dealt with at map_io (patches 0211-0213)."""
+    def callers_of(name):
+        fs = [f for f, nm in start.items() if nm.split('.')[0] == name]
+        return sorted(set(start[f].split('.')[0] for f, ts in edges.items() if any(x in ts for x in fs)))
+
+    for fn in ('q20_a2_map_io', 'q20_gpu_quiet', 'q20_usb_quiet'):
+        c = callers_of(fn)
+        row('OK' if c == ['q20_map_io'] else 'FAIL', '%s, before the page allocator has given anything out' % fn,
+            'called by %s (must be q20_map_io alone)' % (', '.join(c) or 'nothing'))
+    mr = [c for c in callers_of('memblock_reserve') if c.startswith('q20_a2_') or c.startswith('q20_bd_') or c.startswith('q20_mdm_')]
+    to = callers_of('dma_contiguous_take_out')
+    row('OK' if mr == ['q20_a2_map_io'] and to == ['q20_a2_from_cma'] else 'FAIL', 'reservation of QNX\'s posted downlink buffers (patch 0211)',
+        'memblock_reserve is called by %s of the modem files (must be q20_a2_map_io alone), dma_contiguous_take_out by %s (must be '
+        'q20_a2_from_cma alone)' % (', '.join(mr) or 'nothing', ', '.join(to) or 'nothing'))
+
+
 def check_modem_calls(start, edges):
     """Test profile, item 7 part: who writes the modem's SMD FIFO, checks the QMI messages, and what board-q20-modem.c never reaches."""
     if not any(nm.startswith('q20_mdm_') for nm in start.values()):
@@ -3682,12 +3715,6 @@ def check_modem_calls(start, edges):
         'no /dev/mem in this kernel (CONFIG_DEVMEM is off: no mmap_mem, q20_devmem_ok has no caller)' if no_devmem else
         'q20_devmem_ok is called by %s (must be read_mem/write_mem through page_is_allowed and mmap_mem through range_is_allowed: '
         'with q20_modem= other than off, shared memory, the APCS IPC page and the A2 BAM are refused)' % (', '.join(dm) or 'nothing'))
-    a2 = callers_of('q20_a2_map_io')
-    mr = [c for c in callers_of('memblock_reserve') if c.startswith('q20_a2_') or c.startswith('q20_bd_') or c.startswith('q20_mdm_')]
-    row('OK' if not any(nm.startswith('q20_bd_') for nm in start.values()) or (a2 == ['q20_map_io'] and mr == ['q20_a2_map_io']) else 'FAIL',
-        'reservation of QNX\'s posted downlink buffers (patch 0163)',
-        'q20_a2_map_io is called by %s (must be q20_map_io, before bootmem takes over); memblock_reserve by %s of the modem files '
-        '(must be q20_a2_map_io alone); it writes no BAM register (q20_bd_w row)' % (', '.join(a2) or 'nothing', ', '.join(mr) or 'nothing'))
     w = callers_of('q20_bd_w')
     row('OK' if not any(nm.startswith('q20_bd_') for nm in start.values()) or (w and all(c.startswith('q20_bd_') for c in w)) else 'FAIL',
         'A2 BAM writes', 'q20_bd_w (the only writer of the A2 BAM, registers of item 8h) is called by %s (must be board-q20-bamdmux.c '

@@ -1,0 +1,151 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 11:48:50 +0100
+Subject: [PATCH] ARM: msm: Q20: usb: stop the controller BB10 left running
+
+With a cable to a computer BB10's receive buffers stay armed in the device
+controller, and the computer goes on sending to BB10's USB network by itself.
+What arrives is written into those buffers, in memory that is Linux's now,
+until msm_otg resets the controller 0.8 s into the boot.
+
+The run bit goes off at map_io instead, before any page has been given out.
+The log says which endpoints were armed. Nothing is written when the
+controller's clock is stopped or it was not running.
+---
+ arch/arm/mach-msm/board-q20-usb.c        | 54 +++++++++++++++++++++++-
+ arch/arm/mach-msm/board-q20.c            |  2 +
+ arch/arm/mach-msm/include/mach/q20_usb.h | 16 +++++++
+ 3 files changed, 71 insertions(+), 1 deletion(-)
+ create mode 100644 arch/arm/mach-msm/include/mach/q20_usb.h
+
+diff --git a/arch/arm/mach-msm/board-q20-usb.c b/arch/arm/mach-msm/board-q20-usb.c
+index 6dfcc030..c13ac835 100644
+--- a/arch/arm/mach-msm/board-q20-usb.c
++++ b/arch/arm/mach-msm/board-q20-usb.c
+@@ -33,7 +33,8 @@
+  * PHY tuning (ULPI 0x80-0x83) is the set BB10 uses on this board.
+  *
+  * Kernel command line:
+- *   q20_usb=off		register nothing
++ *   q20_usb=off		register nothing (a controller BB10 left running is
++ *				stopped all the same, see q20_usb_quiet())
+  *   board_q20_usb.vbus=0	start with "no VBUS"; later
+  *				/sys/module/board_q20_usb/parameters/vbus
+  *				(0 or 1) plays cable out / cable in
+@@ -44,6 +45,7 @@
+ #include <linux/moduleparam.h>
+ #include <linux/platform_device.h>
+ #include <linux/clkdev.h>
++#include <linux/io.h>
+ #include <linux/mutex.h>
+ #include <linux/string.h>
+ #include <linux/sizes.h>
+@@ -53,9 +55,12 @@
+ #include <linux/usb/android.h>
+ 
+ #include <asm/mach-types.h>
++#include <asm/mach/map.h>
+ 
+ #include <mach/clk-provider.h>
+ #include <mach/irqs.h>
++#include <mach/msm_iomap.h>
++#include <mach/q20_usb.h>
+ 
+ #define Q20_USB_SHIM_DECLARE_ONLY
+ #include <mach/q20_usb_shim.h>
+@@ -80,6 +85,53 @@ static int __init q20_usb_setup(char *p)
+ }
+ early_param("q20_usb", q20_usb_setup);
+ 
++/* ------------------------------------------------------------------ */
++/* At the handoff: the controller BB10 left running                    */
++/* ------------------------------------------------------------------ */
++#define Q20_HSUSB_VIRT		0xFA88A000	/* static mapping, for map_io */
++#define Q20_GCC_HALT_DFAB	0x2FC8		/* CLK_HALT_DFAB_STATE: b1 usb_hs1_p_clk */
++#define Q20_HSUSB_USBCMD	0x140		/* b0: run */
++#define Q20_HSUSB_ENDPTSTAT	0x1B8		/* armed endpoints: b0-15 OUT, b16-31 IN */
++
++/*
++ * With a cable to a computer BB10's receive buffers stay armed in the
++ * controller, and a computer sends by itself (its network stack talks to
++ * BB10's USB network).  Each transfer goes into the next of those buffers and
++ * its descriptor is written back, in memory that is Linux's now, until
++ * msm_otg resets the controller 0.8 s into the boot.  So the run bit goes off
++ * at map_io, before the page allocator has given anything out: the controller
++ * leaves the bus, as it does at that reset.  Nothing is written when its
++ * interface clock is stopped or the run bit is off.
++ */
++void __init q20_usb_quiet(void)
++{
++	static struct map_desc regs __initdata = {
++		.virtual = Q20_HSUSB_VIRT,
++		.pfn = __phys_to_pfn(Q20_HSUSB_PHYS),
++		.length = Q20_HSUSB_SIZE,
++		.type = MT_DEVICE,
++	};
++	void __iomem *usb = (void __iomem *)Q20_HSUSB_VIRT;
++	u32 cmd, armed;
++
++	if (!machine_is_bb_classic())
++		return;
++	if (readl_relaxed(MSM_CLK_CTL_BASE + Q20_GCC_HALT_DFAB) & BIT(1)) {
++		pr_info("q20: usb: at the handoff: the controller's clock is stopped\n");
++		return;
++	}
++	iotable_init(&regs, 1);
++	cmd = readl_relaxed(usb + Q20_HSUSB_USBCMD);
++	armed = readl_relaxed(usb + Q20_HSUSB_ENDPTSTAT);
++	if (cmd & BIT(0)) {
++		writel_relaxed(cmd & ~BIT(0), usb + Q20_HSUSB_USBCMD);
++		mb();
++	}
++	pr_info("q20: usb: at the handoff: USBCMD 0x%08x, endpoints armed 0x%08x: %s (USBCMD 0x%08x)\n",
++		cmd, armed, (cmd & BIT(0)) ? "running, stopped now" : "not running",
++		readl_relaxed(usb + Q20_HSUSB_USBCMD));
++}
++
+ /* ------------------------------------------------------------------ */
+ /* CXO buffer vote: nothing to do, BB10's vote stands                  */
+ /* ------------------------------------------------------------------ */
+diff --git a/arch/arm/mach-msm/board-q20.c b/arch/arm/mach-msm/board-q20.c
+index 5137a0ed..bacf2c7e 100644
+--- a/arch/arm/mach-msm/board-q20.c
++++ b/arch/arm/mach-msm/board-q20.c
+@@ -72,6 +72,7 @@
+ #include <mach/q20_gpu.h>
+ #include <mach/q20_suspend.h>
+ #include <mach/q20_modem.h>
++#include <mach/q20_usb.h>
+ 
+ #include "timer.h"
+ 
+@@ -394,6 +395,7 @@ static void __init q20_map_io(void)
+ 	msm_map_msm8960_io();
+ 	q20_a2_map_io();
+ 	q20_gpu_quiet();
++	q20_usb_quiet();
+ 	q20_map_breadcrumb();
+ 	q20_breadcrumb(0x30);
+ #ifdef CONFIG_Q20_BREADCRUMB
+diff --git a/arch/arm/mach-msm/include/mach/q20_usb.h b/arch/arm/mach-msm/include/mach/q20_usb.h
+new file mode 100644
+index 00000000..e3552367
+--- /dev/null
++++ b/arch/arm/mach-msm/include/mach/q20_usb.h
+@@ -0,0 +1,16 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): what board-q20-usb.c shares with board-q20.c.
++ */
++#ifndef __MACH_Q20_USB_H
++#define __MACH_Q20_USB_H
++
++/* q20_map_io(): the USB controller BB10 left running is stopped. */
++#ifdef CONFIG_Q20_USB
++void q20_usb_quiet(void);
++#else
++static inline void q20_usb_quiet(void) { }
++#endif
++
++#endif

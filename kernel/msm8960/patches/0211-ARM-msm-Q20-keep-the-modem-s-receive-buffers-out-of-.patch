@@ -1,0 +1,761 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 11:48:35 +0100
+Subject: [PATCH] ARM: msm: Q20: keep the modem's receive buffers out of use,
+ in every kernel
+
+BB10 leaves 32 receive buffers of 2 KiB posted on pipe 5 of the A2 BAM, the
+modem's packet data path, and the modem goes on running across the handoff.
+With a SIM whose data connection is up when Android starts, each packet from
+the network is written into the next of these buffers, and its descriptor
+back into QNX's queue. The pages were free memory for Linux.
+
+The kernel with CONFIG_Q20_MODEM could already reserve them at map_io, but
+only with a q20_modem= other than off. The release kernel had an empty macro
+in its place. q20_a2_map_io() moves into a file of its own, is built into
+every kernel and runs at every boot. It still only reads, and only when the
+modem's SMSM word shows the A2 powered.
+
+Two things are new. The reservation goes page by page, so that one page in
+use does not leave the rest of its range to Linux. And a page in the area for
+contiguous buffers, which is reserved before map_io and was counted as in
+use, is taken out of that area for good right after it is set up, with the
+new dma_contiguous_take_out().
+---
+ arch/arm/mach-msm/Makefile                 |   2 +-
+ arch/arm/mach-msm/board-q20-a2-reserve.c   | 237 +++++++++++++++++++++
+ arch/arm/mach-msm/board-q20-a2.h           |  67 ++++++
+ arch/arm/mach-msm/board-q20-bamdmux.c      | 214 +------------------
+ arch/arm/mach-msm/board-q20.c              |   3 +-
+ arch/arm/mach-msm/include/mach/q20_modem.h |  14 +-
+ drivers/base/dma-contiguous.c              |  36 ++++
+ include/linux/dma-contiguous.h             |   8 +
+ 8 files changed, 366 insertions(+), 215 deletions(-)
+ create mode 100644 arch/arm/mach-msm/board-q20-a2-reserve.c
+ create mode 100644 arch/arm/mach-msm/board-q20-a2.h
+
+diff --git a/arch/arm/mach-msm/Makefile b/arch/arm/mach-msm/Makefile
+index d8de33c7..a72ec392 100644
+--- a/arch/arm/mach-msm/Makefile
++++ b/arch/arm/mach-msm/Makefile
+@@ -338,7 +338,7 @@ obj-$(CONFIG_MACH_VISKAN_HUASHAN) += board-viskan-all.o board-viskan_huashan-gpi
+ obj-$(CONFIG_MACH_VISKAN_HUASHAN) += board-viskan_huashan-camera.o
+ 
+ #BlackBerry Classic (Q20)
+-obj-$(CONFIG_MACH_BB_CLASSIC) += board-q20.o
++obj-$(CONFIG_MACH_BB_CLASSIC) += board-q20.o board-q20-a2-reserve.o
+ obj-$(CONFIG_Q20_USB) += board-q20-usb.o
+ obj-$(CONFIG_Q20_STAY_AWAKE) += board-q20-awake.o
+ obj-$(CONFIG_Q20_SUSPEND_TEST) += board-q20-sleep-test.o
+diff --git a/arch/arm/mach-msm/board-q20-a2-reserve.c b/arch/arm/mach-msm/board-q20-a2-reserve.c
+new file mode 100644
+index 00000000..0589127a
+--- /dev/null
++++ b/arch/arm/mach-msm/board-q20-a2-reserve.c
+@@ -0,0 +1,237 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): the receive buffers BB10 left with the modem,
++ * kept out of Linux's hands.
++ *
++ * BB10 posts receive buffers (32 of 2 KiB) on pipe 5 of the A2 BAM, the
++ * modem's packet data path, and the modem goes on running across the handoff.
++ * The descriptors stay armed: each downlink packet is written into the next
++ * of those buffers, and the BAM writes each descriptor back into QNX's
++ * descriptor FIFO.  For Linux these pages are free memory like any other.
++ * With a SIM whose data connection is up when Android starts, a packet from
++ * the network lands in whatever Linux keeps there, and nothing reports it.
++ *
++ * q20_a2_map_io() runs at every boot from q20_map_io(), after the SMEM
++ * mapping and before bootmem and the page allocator take over from memblock:
++ * it maps the A2 BAM (static, 0xFA880000) and QNX's FIFO (static,
++ * 0xFA884000), reads pipe 5's registers and the outstanding descriptors, and
++ * memblock_reserve()s every buffer and the FIFO that lie in Linux memory.
++ * Buffers in the area for contiguous buffers (CMA, reserved before this runs)
++ * are taken out of it once it is set up, q20_a2_from_cma().  The pages stay
++ * out of use for the whole boot (at most 64 KiB and the FIFO's page).
++ *
++ * Nothing is written to the BAM, the FIFO or a buffer; packet contents are
++ * never read; no SMSM word is written.  The BAM is read only when the modem's
++ * SMSM word shows the A2 powered: without power a BAM does not write either,
++ * and a read could stall the bus.
++ *
++ * Fail-safe: values that are not as BB10 leaves them reserve nothing, and
++ * board-q20-bamdmux.c then refuses to take the BAM over; so does a page that
++ * is in use already (the kernel, early page tables): that is logged, as it
++ * cannot be put right without writing.
++ */
++#define pr_fmt(fmt) "q20: a2: " fmt
++
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/types.h>
++#include <linux/string.h>
++#include <linux/io.h>
++#include <linux/mm.h>
++#include <linux/memblock.h>
++#include <linux/dma-contiguous.h>
++#include <asm/mach-types.h>
++#include <asm/mach/map.h>
++#include <mach/msm_iomap.h>
++#include <mach/msm_smsm.h>
++#include <mach/q20_modem.h>
++#include "board-q20-a2.h"
++
++#define Q20_A2_VIRT		0xFA880000		/* static mapping of the A2 BAM */
++#define Q20_A2_FIFO_VIRT	0xFA884000		/* QNX's pipe 5 FIFO, up to 16 KiB */
++#define Q20_A2_FIFO_MAX		0x2000
++#define Q20_RSV_MAX		(Q20_A2_FIFO_MAX / 8 + 1)
++#define Q20_HELD_MAX		64
++
++struct q20_a2_rsv q20_a2_rsv;
++
++const char *q20_a2_rsv_word(void)
++{
++	static const char *const words[] = {
++		"not run", "done", "not needed: the A2 was not powered",
++		"not done: pipe 5 not as BB10 leaves it", "incomplete: a buffer lies in memory already in use",
++	};
++
++	return words[q20_a2_rsv.state];
++}
++
++static struct q20_rsv_range {
++	u32 start, end;			/* whole pages, end not included */
++} q20_rsv_r[Q20_RSV_MAX] __initdata,	/* QNX's buffers and FIFO */
++  q20_held[Q20_HELD_MAX] __initdata;	/* what of them was reserved already */
++static unsigned q20_nheld __initdata;
++
++static void __init q20_rsv_add(u32 start, u32 len, unsigned *n)
++{
++	q20_rsv_r[*n].start = start & PAGE_MASK;
++	q20_rsv_r[*n].end = PAGE_ALIGN(start + len);
++	(*n)++;
++}
++
++/* A page of theirs that is in use already; pages come in rising order. */
++static void __init q20_rsv_hold(u32 page)
++{
++	q20_a2_rsv.inuse += PAGE_SIZE;
++	if (q20_nheld && q20_held[q20_nheld - 1].end == page) {
++		q20_held[q20_nheld - 1].end += PAGE_SIZE;
++	} else if (q20_nheld < Q20_HELD_MAX) {
++		q20_held[q20_nheld].start = page;
++		q20_held[q20_nheld++].end = page + PAGE_SIZE;
++	}
++}
++
++/* Sort by start and merge overlapping or adjacent ranges; returns the new count. */
++static unsigned __init q20_rsv_merge(unsigned n)
++{
++	unsigned i, j, k = 0;
++
++	for (i = 1; i < n; i++)
++		for (j = i; j > 0 && q20_rsv_r[j - 1].start > q20_rsv_r[j].start; j--)
++			swap(q20_rsv_r[j - 1], q20_rsv_r[j]);
++	for (i = 0; i < n; i++) {
++		if (k && q20_rsv_r[i].start <= q20_rsv_r[k - 1].end)
++			q20_rsv_r[k - 1].end = max(q20_rsv_r[k - 1].end, q20_rsv_r[i].end);
++		else
++			q20_rsv_r[k++] = q20_rsv_r[i];
++	}
++	return k;
++}
++
++void __init q20_a2_map_io(void)
++{
++	static struct map_desc bam __initdata = {
++		.virtual = Q20_A2_VIRT,
++		.pfn = __phys_to_pfn(Q20_A2_PHYS),
++		.length = Q20_A2_SIZE,
++		.type = MT_DEVICE,
++	};
++	static struct map_desc fifo __initdata = {
++		.virtual = Q20_A2_FIFO_VIRT,
++		.type = MT_DEVICE,
++	};
++	struct q20_a2_rsv *r = &q20_a2_rsv;
++	void __iomem *a2 = (void __iomem *)Q20_A2_VIRT;
++	void __iomem *f;
++	u32 __iomem *sm;
++	unsigned size = 0, n = 0, i;
++	u32 m, rev, c5, base, fsize, rd, wr, off, addr, len;
++
++	if (!machine_is_bb_classic())
++		return;
++	sm = (u32 __iomem *)smem_get_entry(SMEM_SMSM_SHARED_STATE, &size);
++	if (!sm || size < 4 * (SMSM_MODEM_STATE + 1)) {
++		r->state = Q20_RSV_ODD;
++		goto out;
++	}
++	m = __raw_readl(sm + SMSM_MODEM_STATE);
++	if (!(m & SMSM_A2_POWER_CONTROL) || (m & SMSM_RESET)) {
++		r->state = Q20_RSV_NO_A2;
++		goto out;
++	}
++	iotable_init(&bam, 1);
++	rev = readl_relaxed(a2 + BAM_REVISION);
++	c5 = readl_relaxed(a2 + P_CTRL(Q20_DL));
++	fsize = readl_relaxed(a2 + P_FIFO_SIZES(Q20_UL)) & 0xffff;
++	if (fsize >= 8 && !(fsize & (fsize - 1)))
++		r->ul = (((readl_relaxed(a2 + P_EVNT_REG(Q20_UL)) & 0xffff) -
++			  (readl_relaxed(a2 + P_SW_OFSTS(Q20_UL)) & 0xffff)) & (fsize - 1)) / 8;
++	if (!q20_bd_rev_ok(rev)) {
++		r->state = Q20_RSV_ODD;
++		goto out;
++	}
++	if (!(c5 & P_EN)) {
++		r->state = Q20_RSV_OK;	/* pipe 5 off: the BAM writes nothing */
++		goto out;
++	}
++	base = readl_relaxed(a2 + P_DESC_FIFO_ADDR(Q20_DL));
++	fsize = readl_relaxed(a2 + P_FIFO_SIZES(Q20_DL)) & 0xffff;
++	rd = readl_relaxed(a2 + P_SW_OFSTS(Q20_DL)) & 0xffff;
++	wr = readl_relaxed(a2 + P_EVNT_REG(Q20_DL)) & 0xffff;
++	r->fifo = base;
++	r->fifo_size = fsize;
++	if ((c5 & 0x3A) != 0x2A || fsize < 8 || fsize > Q20_A2_FIFO_MAX || (fsize & (fsize - 1)) ||
++	    !base || (base & 7) || rd >= fsize || wr >= fsize || (rd & 7) || (wr & 7)) {
++		r->state = Q20_RSV_ODD;
++		goto out;
++	}
++	fifo.pfn = __phys_to_pfn(base & PAGE_MASK);
++	fifo.length = PAGE_ALIGN((base & ~PAGE_MASK) + fsize);
++	iotable_init(&fifo, 1);
++	f = (void __iomem *)(Q20_A2_FIFO_VIRT + (base & ~PAGE_MASK));
++	r->posted = ((wr - rd) & (fsize - 1)) / 8;
++	for (i = 0, off = rd; i < r->posted; i++, off = (off + 8) & (fsize - 1)) {
++		addr = readl_relaxed(f + off);
++		len = readl_relaxed(f + off + 4) & 0xffff;
++		if (!addr || !len || (addr & 3) || addr + len < addr) {
++			r->state = Q20_RSV_ODD;
++			goto out;
++		}
++		r->bytes += len;
++		q20_rsv_add(addr, len, &n);
++	}
++	q20_rsv_add(base, fsize, &n);	/* the BAM writes the descriptors back */
++	n = q20_rsv_merge(n);
++	r->ranges = n;
++	for (i = 0; i < n; i++) {
++		bool ours = false;
++
++		for (addr = q20_rsv_r[i].start; addr != q20_rsv_r[i].end; addr += PAGE_SIZE) {
++			if (!memblock_is_memory(addr))
++				continue;	/* not memory Linux was given */
++			ours = true;
++			if (!memblock_is_reserved(addr) && !memblock_reserve(addr, PAGE_SIZE))
++				r->reserved += PAGE_SIZE;
++			else
++				q20_rsv_hold(addr);
++		}
++		r->in_linux += ours;
++	}
++	r->state = r->inuse ? Q20_RSV_IN_USE : Q20_RSV_OK;
++out:
++	pr_info("QNX's downlink queue at the handoff (pipe 5): %u buffer(s) posted, %u bytes, FIFO 0x%08x/0x%x; %u range(s), %u in Linux memory, %u bytes reserved, %u bytes already in use; uplink: %u descriptor(s) pending; reservation %s\n",
++		r->posted, r->bytes, r->fifo, r->fifo_size, r->ranges, r->in_linux,
++		r->reserved, r->inuse, r->ul, q20_a2_rsv_word());
++}
++
++/*
++ * What was reserved already: the area for contiguous buffers is, before
++ * map_io, but its pages are first given out by cma_init_reserved_areas()
++ * (core_initcall).  Right after that ours are taken out of it for good.  A
++ * page outside the area stays in use, as logged.
++ */
++static int __init q20_a2_from_cma(void)
++{
++	struct q20_a2_rsv *r = &q20_a2_rsv;
++	unsigned i;
++
++	if (!machine_is_bb_classic() || !r->inuse)
++		return 0;
++	for (i = 0; i < q20_nheld; i++) {
++		u32 start = q20_held[i].start, len = q20_held[i].end - start;
++		int rc = dma_contiguous_take_out(start, len);
++
++		if (rc) {
++			pr_err("0x%08x-0x%08x, where the modem may write, is in use (%d)\n",
++			       start, start + len - 1, rc);
++			continue;
++		}
++		r->cma += len;
++		r->inuse -= len;
++	}
++	r->state = r->inuse ? Q20_RSV_IN_USE : Q20_RSV_OK;
++	pr_info("%u bytes taken out of the area for contiguous buffers, %u bytes in use; reservation %s\n",
++		r->cma, r->inuse, q20_a2_rsv_word());
++	return 0;
++}
++core_initcall_sync(q20_a2_from_cma);
+diff --git a/arch/arm/mach-msm/board-q20-a2.h b/arch/arm/mach-msm/board-q20-a2.h
+new file mode 100644
+index 00000000..93d5415f
+--- /dev/null
++++ b/arch/arm/mach-msm/board-q20-a2.h
+@@ -0,0 +1,67 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): the A2 BAM, the modem's packet data path, for
++ * board-q20-a2-reserve.c (in every kernel) and board-q20-bamdmux.c
++ * (CONFIG_Q20_MODEM).
++ */
++#ifndef __ARCH_ARM_MACH_MSM_BOARD_Q20_A2_H
++#define __ARCH_ARM_MACH_MSM_BOARD_Q20_A2_H
++
++#include <linux/types.h>
++
++#define Q20_A2_PHYS		0x124C2000		/* bam_dmux.c A2_PHYS_BASE */
++#define Q20_A2_SIZE		0x2000
++#define Q20_UL			4			/* memory to the A2 (consumer) */
++#define Q20_DL			5			/* the A2 to memory (producer) */
++
++/* BAM registers, legacy layout (drivers/platform/msm/sps/bam.c) */
++#define BAM_CTRL		0xF80
++#define BAM_REVISION		0xF84
++#define BAM_IRQ_STTS		0xF94
++#define BAM_IRQ_CLR		0xF98
++#define BAM_IRQ_EN		0xF9C
++#define BAM_NUM_PIPES		0xFBC
++#define BAM_IRQ_SRCS_EE0	0x1800
++#define BAM_IRQ_SRCS_MSK_EE0	0x1804
++#define P_CTRL(n)		(0x000 + 128 * (n))
++#define P_RST(n)		(0x004 + 128 * (n))
++#define P_IRQ_STTS(n)		(0x010 + 128 * (n))
++#define P_IRQ_CLR(n)		(0x014 + 128 * (n))
++#define P_IRQ_EN(n)		(0x018 + 128 * (n))
++#define P_SW_OFSTS(n)		(0x1000 + 64 * (n))
++#define P_EVNT_REG(n)		(0x1018 + 64 * (n))
++#define P_DESC_FIFO_ADDR(n)	(0x101C + 64 * (n))
++#define P_FIFO_SIZES(n)		(0x1020 + 64 * (n))
++#define P_EVNT_GEN_TRSHLD(n)	(0x1028 + 64 * (n))
++
++#define BAM_EN			0x2
++#define P_EN			0x2
++#define P_DIRECTION		0x8			/* 1: producer */
++#define P_SYS_STRM		0x10
++#define P_SYS_MODE		0x20			/* 1: system memory */
++#define P_IRQ_EOT		0x20
++#define P_IRQ_ERR		0x10
++#define BAM_IRQ_ERRORS		0x6			/* ERROR, HRESP_ERROR */
++
++static inline bool q20_bd_rev_ok(u32 r)
++{
++	r &= 0xff;
++	return (r >= 3 && r <= 5) || (r >= 0x10 && r <= 0x12);	/* BB10's bamcore_check */
++}
++
++/* What q20_a2_map_io() found and did (board-q20-a2-reserve.c). */
++enum { Q20_RSV_NOT_RUN, Q20_RSV_OK, Q20_RSV_NO_A2, Q20_RSV_ODD, Q20_RSV_IN_USE };
++
++struct q20_a2_rsv {
++	int state;
++	unsigned posted, bytes;		/* descriptors outstanding on pipe 5 */
++	unsigned ranges, in_linux;	/* their pages and the FIFO's, merged */
++	unsigned reserved, cma, inuse;	/* bytes: from memblock, from CMA, neither */
++	unsigned ul;			/* descriptors QNX left on pipe 4 */
++	u32 fifo, fifo_size;
++};
++extern struct q20_a2_rsv q20_a2_rsv;
++const char *q20_a2_rsv_word(void);
++
++#endif
+diff --git a/arch/arm/mach-msm/board-q20-bamdmux.c b/arch/arm/mach-msm/board-q20-bamdmux.c
+index 4722f1ae..696f2ff1 100644
+--- a/arch/arm/mach-msm/board-q20-bamdmux.c
++++ b/arch/arm/mach-msm/board-q20-bamdmux.c
+@@ -18,9 +18,9 @@
+  * no global BAM reset, OPEN as command 4, never CLOSE.
+  * bam_dmux.c itself is not used.
+  *
+- * At boot (map_io, with any q20_modem= other than off) QNX's posted downlink
+- * buffers are reserved read-only before the page allocator runs (see
+- * q20_a2_map_io() below); the takeover is refused unless that succeeded.
++ * At every boot QNX's posted downlink buffers are reserved before the page
++ * allocator runs (board-q20-a2-reserve.c); the takeover is refused unless
++ * that succeeded.
+  * At the first "ip link set rmnet0 up" or rmnet1 (q20_modem=data; at
+  * arch_initcall with q20_modem=dataearly, so that the A2 stops writing into
+  * QNX's buffers sooner), after read-only checks
+@@ -129,7 +129,6 @@
+ #include <linux/reboot.h>
+ #include <linux/seq_file.h>
+ #include <linux/ratelimit.h>
+-#include <linux/memblock.h>
+ #include <linux/capability.h>
+ #include <linux/hrtimer.h>
+ #include <linux/ktime.h>
+@@ -138,47 +137,14 @@
+ #include <linux/sched.h>
+ #include <asm/div64.h>
+ #include <asm/mach-types.h>
+-#include <asm/mach/map.h>
+ #include <mach/msm_iomap.h>
+ #include <mach/msm_smsm.h>
+ #include <mach/irqs.h>
+ #include <mach/q20_modem.h>
++#include "board-q20-a2.h"
+ #include "smd_private.h"	/* struct smem_shared, BASE_ADDR_MASK, SZ_DIAG_ERR_MSG: read only */
+ 
+-#define Q20_A2_PHYS		0x124C2000		/* bam_dmux.c A2_PHYS_BASE */
+-#define Q20_A2_SIZE		0x2000
+ #define Q20_A2_IRQ		A2_BAM_IRQ		/* SPI 209 */
+-#define Q20_UL			4			/* memory to the A2 (consumer) */
+-#define Q20_DL			5			/* the A2 to memory (producer) */
+-
+-/* BAM registers, legacy layout (drivers/platform/msm/sps/bam.c) */
+-#define BAM_CTRL		0xF80
+-#define BAM_REVISION		0xF84
+-#define BAM_IRQ_STTS		0xF94
+-#define BAM_IRQ_CLR		0xF98
+-#define BAM_IRQ_EN		0xF9C
+-#define BAM_NUM_PIPES		0xFBC
+-#define BAM_IRQ_SRCS_EE0	0x1800
+-#define BAM_IRQ_SRCS_MSK_EE0	0x1804
+-#define P_CTRL(n)		(0x000 + 128 * (n))
+-#define P_RST(n)		(0x004 + 128 * (n))
+-#define P_IRQ_STTS(n)		(0x010 + 128 * (n))
+-#define P_IRQ_CLR(n)		(0x014 + 128 * (n))
+-#define P_IRQ_EN(n)		(0x018 + 128 * (n))
+-#define P_SW_OFSTS(n)		(0x1000 + 64 * (n))
+-#define P_EVNT_REG(n)		(0x1018 + 64 * (n))
+-#define P_DESC_FIFO_ADDR(n)	(0x101C + 64 * (n))
+-#define P_FIFO_SIZES(n)		(0x1020 + 64 * (n))
+-#define P_EVNT_GEN_TRSHLD(n)	(0x1028 + 64 * (n))
+-
+-#define BAM_EN			0x2
+-#define P_EN			0x2
+-#define P_DIRECTION		0x8			/* 1: producer */
+-#define P_SYS_STRM		0x10
+-#define P_SYS_MODE		0x20			/* 1: system memory */
+-#define P_IRQ_EOT		0x20
+-#define P_IRQ_ERR		0x10
+-#define BAM_IRQ_ERRORS		0x6			/* ERROR, HRESP_ERROR */
+ 
+ #define Q20_FIFO		0x800			/* descriptor FIFO bytes, 256 descriptors */
+ #define Q20_RXN			32			/* receive buffers posted */
+@@ -865,168 +831,6 @@ static void q20_bd_watch_fn(unsigned long data)
+ 	spin_unlock_irqrestore(&q20bd.lock, flags);
+ }
+ 
+-/* ---- QNX's posted downlink buffers, reserved before the allocator runs ----------------- */
+-
+-/*
+- * Until pipe 5 is taken over, the descriptors QNX posted on it stay armed:
+- * each downlink frame is written into the next of QNX's receive buffers
+- * (32 of 2 KiB on BB10), and the BAM writes each descriptor back into
+- * QNX's descriptor FIFO.  Those pages are, after the handoff, most likely
+- * memory Linux owns.  q20_a2_map_io() runs from q20_map_io(), after the
+- * SMEM mapping and before bootmem and the page allocator take over from
+- * memblock, with q20_modem=cntl, data or dataearly: it maps the A2 BAM
+- * (static, 0xFA880000) and QNX's FIFO (static, 0xFA884000), reads pipe 5's
+- * registers and the outstanding descriptors, and memblock_reserve()s every
+- * buffer and the FIFO that lie in Linux memory.  Nothing is written to the
+- * BAM, the FIFO or a buffer; packet contents are never read.  The pages stay
+- * reserved for the whole boot (at most 64 KiB and the FIFO's page).
+- * Fail-safe: values that are not as BB10 leaves them reserve nothing and
+- * the data path refuses to take the BAM over; so does a range that overlaps
+- * memory already in use (the kernel, early page tables, CMA): that is
+- * logged, as it cannot be fixed without writing.
+- */
+-#define Q20_A2_VIRT		0xFA880000		/* static mapping of the A2 BAM */
+-#define Q20_A2_FIFO_VIRT	0xFA884000		/* QNX's pipe 5 FIFO, up to 16 KiB */
+-#define Q20_A2_FIFO_MAX		0x2000
+-#define Q20_RSV_MAX		(Q20_A2_FIFO_MAX / 8 + 1)
+-
+-enum { Q20_RSV_NOT_RUN, Q20_RSV_OK, Q20_RSV_NO_A2, Q20_RSV_ODD, Q20_RSV_IN_USE };
+-static const char *const q20_rsv_words[] = {
+-	"not run (q20_modem=off at boot)", "done", "not done: the A2 was not powered",
+-	"not done: pipe 5 not as BB10 leaves it", "incomplete: a buffer overlaps memory already in use",
+-};
+-static int q20_rsv_state;
+-static unsigned q20_rsv_posted, q20_rsv_bytes, q20_rsv_ranges, q20_rsv_linux, q20_rsv_inuse, q20_rsv_ul;
+-static u32 q20_rsv_fifo, q20_rsv_fifo_size, q20_rsv_reserved;
+-
+-static struct { u32 start, end; } q20_rsv_r[Q20_RSV_MAX] __initdata;
+-
+-static void __init q20_rsv_add(u32 start, u32 len, unsigned *n)
+-{
+-	q20_rsv_r[*n].start = start & PAGE_MASK;
+-	q20_rsv_r[*n].end = PAGE_ALIGN(start + len);
+-	(*n)++;
+-}
+-
+-/* Sort by start and merge overlapping or adjacent ranges; returns the new count. */
+-static unsigned __init q20_rsv_merge(unsigned n)
+-{
+-	unsigned i, j, k = 0;
+-
+-	for (i = 1; i < n; i++)
+-		for (j = i; j > 0 && q20_rsv_r[j - 1].start > q20_rsv_r[j].start; j--)
+-			swap(q20_rsv_r[j - 1], q20_rsv_r[j]);
+-	for (i = 0; i < n; i++) {
+-		if (k && q20_rsv_r[i].start <= q20_rsv_r[k - 1].end)
+-			q20_rsv_r[k - 1].end = max(q20_rsv_r[k - 1].end, q20_rsv_r[i].end);
+-		else
+-			q20_rsv_r[k++] = q20_rsv_r[i];
+-	}
+-	return k;
+-}
+-
+-static bool q20_bd_rev_ok(u32 r)
+-{
+-	r &= 0xff;
+-	return (r >= 3 && r <= 5) || (r >= 0x10 && r <= 0x12);	/* BB10's bamcore_check */
+-}
+-
+-void __init q20_a2_map_io(void)
+-{
+-	static struct map_desc bam __initdata = {
+-		.virtual = Q20_A2_VIRT,
+-		.pfn = __phys_to_pfn(Q20_A2_PHYS),
+-		.length = Q20_A2_SIZE,
+-		.type = MT_DEVICE,
+-	};
+-	static struct map_desc fifo __initdata = {
+-		.virtual = Q20_A2_FIFO_VIRT,
+-		.type = MT_DEVICE,
+-	};
+-	void __iomem *a2 = (void __iomem *)Q20_A2_VIRT;
+-	void __iomem *f;
+-	u32 __iomem *sm;
+-	unsigned size = 0, n = 0, i;
+-	u32 m, rev, c5, base, fsize, rd, wr, off, addr, len;
+-
+-	if (!machine_is_bb_classic() || q20_mdm_mode == Q20_MDM_OFF)
+-		return;
+-	sm = (u32 __iomem *)smem_get_entry(SMEM_SMSM_SHARED_STATE, &size);
+-	if (!sm || size < 4 * (SMSM_MODEM_STATE + 1)) {
+-		q20_rsv_state = Q20_RSV_ODD;
+-		goto out;
+-	}
+-	m = __raw_readl(sm + SMSM_MODEM_STATE);
+-	if (!(m & SMSM_A2_POWER_CONTROL) || (m & SMSM_RESET)) {
+-		q20_rsv_state = Q20_RSV_NO_A2;	/* a BAM without power does not write either */
+-		goto out;
+-	}
+-	iotable_init(&bam, 1);
+-	rev = readl_relaxed(a2 + BAM_REVISION);
+-	c5 = readl_relaxed(a2 + P_CTRL(Q20_DL));
+-	fsize = readl_relaxed(a2 + P_FIFO_SIZES(Q20_UL)) & 0xffff;
+-	if (fsize >= 8 && !(fsize & (fsize - 1)))
+-		q20_rsv_ul = (((readl_relaxed(a2 + P_EVNT_REG(Q20_UL)) & 0xffff) -
+-			       (readl_relaxed(a2 + P_SW_OFSTS(Q20_UL)) & 0xffff)) & (fsize - 1)) / 8;
+-	if (!q20_bd_rev_ok(rev)) {
+-		q20_rsv_state = Q20_RSV_ODD;
+-		goto out;
+-	}
+-	if (!(c5 & P_EN)) {
+-		q20_rsv_state = Q20_RSV_OK;	/* pipe 5 off: the BAM writes nothing */
+-		goto out;
+-	}
+-	base = readl_relaxed(a2 + P_DESC_FIFO_ADDR(Q20_DL));
+-	fsize = readl_relaxed(a2 + P_FIFO_SIZES(Q20_DL)) & 0xffff;
+-	rd = readl_relaxed(a2 + P_SW_OFSTS(Q20_DL)) & 0xffff;
+-	wr = readl_relaxed(a2 + P_EVNT_REG(Q20_DL)) & 0xffff;
+-	q20_rsv_fifo = base;
+-	q20_rsv_fifo_size = fsize;
+-	if ((c5 & 0x3A) != 0x2A || fsize < 8 || fsize > Q20_A2_FIFO_MAX || (fsize & (fsize - 1)) ||
+-	    !base || (base & 7) || rd >= fsize || wr >= fsize || (rd & 7) || (wr & 7)) {
+-		q20_rsv_state = Q20_RSV_ODD;
+-		goto out;
+-	}
+-	fifo.pfn = __phys_to_pfn(base & PAGE_MASK);
+-	fifo.length = PAGE_ALIGN((base & ~PAGE_MASK) + fsize);
+-	iotable_init(&fifo, 1);
+-	f = (void __iomem *)(Q20_A2_FIFO_VIRT + (base & ~PAGE_MASK));
+-	q20_rsv_posted = ((wr - rd) & (fsize - 1)) / 8;
+-	for (i = 0, off = rd; i < q20_rsv_posted; i++, off = (off + 8) & (fsize - 1)) {
+-		addr = readl_relaxed(f + off);
+-		len = readl_relaxed(f + off + 4) & 0xffff;
+-		if (!addr || !len || (addr & 3) || addr + len < addr) {
+-			q20_rsv_state = Q20_RSV_ODD;
+-			goto out;
+-		}
+-		q20_rsv_bytes += len;
+-		q20_rsv_add(addr, len, &n);
+-	}
+-	q20_rsv_add(base, fsize, &n);	/* the BAM writes the descriptors back */
+-	n = q20_rsv_merge(n);
+-	q20_rsv_ranges = n;
+-	for (i = 0; i < n; i++) {
+-		u32 s0 = q20_rsv_r[i].start, l0 = q20_rsv_r[i].end - s0;
+-
+-		if (!memblock_is_memory(s0) && !memblock_is_memory(s0 + l0 - 1))
+-			continue;	/* not memory Linux was given */
+-		q20_rsv_linux++;
+-		if (memblock_is_region_reserved(s0, l0)) {
+-			q20_rsv_inuse++;
+-			continue;
+-		}
+-		if (!memblock_reserve(s0, l0))
+-			q20_rsv_reserved += l0;
+-		else
+-			q20_rsv_inuse++;
+-	}
+-	q20_rsv_state = q20_rsv_inuse ? Q20_RSV_IN_USE : Q20_RSV_OK;
+-out:
+-	pr_info("QNX's downlink queue at the handoff (pipe 5): %u buffer(s) posted, %u bytes, FIFO 0x%08x/0x%x; %u range(s), %u in Linux memory, %u bytes reserved, %u already in use; uplink: %u descriptor(s) pending; reservation %s\n",
+-		q20_rsv_posted, q20_rsv_bytes, q20_rsv_fifo, q20_rsv_fifo_size, q20_rsv_ranges, q20_rsv_linux,
+-		q20_rsv_reserved, q20_rsv_inuse, q20_rsv_ul, q20_rsv_words[q20_rsv_state]);
+-}
+-
+ /* ---- set-up at arch_initcall --------------------------------------------------------- */
+ 
+ /* bam_pipe_init(): system mode, our FIFO; the pipe is off on entry. */
+@@ -1103,9 +907,9 @@ static noinline int q20_bd_attach(void)
+ 
+ 	if (q20bd.attached || q20bd.stopped)
+ 		return q20bd.attached && !q20bd.stopped ? 0 : -ENETDOWN;
+-	if (q20_rsv_state != Q20_RSV_OK) {
++	if (q20_a2_rsv.state != Q20_RSV_OK) {
+ 		pr_err("QNX's posted downlink buffers were not all reserved at boot (%s): BAM not touched\n",
+-		       q20_rsv_words[q20_rsv_state]);
++		       q20_a2_rsv_word());
+ 		q20bd.why = "the boot-time reservation of QNX's buffers did not succeed";
+ 		return -ENETDOWN;
+ 	}
+@@ -1480,9 +1284,9 @@ void q20_bd_proc_show(struct seq_file *m)
+ 	unsigned long flags;
+ 	unsigned s, i;
+ 
+-	seq_printf(m, "a2 boot reservation: %s; %u buffer(s) posted by QNX (%u bytes), %u range(s), %u in Linux memory, %u bytes reserved, %u in use; uplink %u pending\n",
+-		   q20_rsv_words[q20_rsv_state], q20_rsv_posted, q20_rsv_bytes, q20_rsv_ranges, q20_rsv_linux,
+-		   q20_rsv_reserved, q20_rsv_inuse, q20_rsv_ul);
++	seq_printf(m, "a2 boot reservation: %s; %u buffer(s) posted by QNX (%u bytes), %u range(s), %u in Linux memory, %u bytes reserved, %u from the contiguous area, %u in use; uplink %u pending\n",
++		   q20_a2_rsv_word(), q20_a2_rsv.posted, q20_a2_rsv.bytes, q20_a2_rsv.ranges, q20_a2_rsv.in_linux,
++		   q20_a2_rsv.reserved, q20_a2_rsv.cma, q20_a2_rsv.inuse, q20_a2_rsv.ul);
+ 	if (q20_mdm_mode != Q20_MDM_DATA)
+ 		return;
+ 	spin_lock_irqsave(&q20bd.lock, flags);
+diff --git a/arch/arm/mach-msm/board-q20.c b/arch/arm/mach-msm/board-q20.c
+index 67769c1d..04fda6c3 100644
+--- a/arch/arm/mach-msm/board-q20.c
++++ b/arch/arm/mach-msm/board-q20.c
+@@ -390,7 +390,8 @@ static void __init q20_map_breadcrumb(void) { }
+ static void __init q20_map_io(void)
+ {
+ 	msm_shared_ram_phys = Q20_SHARED_RAM_PHYS;
+-	msm_map_msm8960_io(); Q20_A2_MAP_IO();
++	msm_map_msm8960_io();
++	q20_a2_map_io();
+ 	q20_map_breadcrumb();
+ 	q20_breadcrumb(0x30);
+ #ifdef CONFIG_Q20_BREADCRUMB
+diff --git a/arch/arm/mach-msm/include/mach/q20_modem.h b/arch/arm/mach-msm/include/mach/q20_modem.h
+index 62e6be81..d1c96eb1 100644
+--- a/arch/arm/mach-msm/include/mach/q20_modem.h
++++ b/arch/arm/mach-msm/include/mach/q20_modem.h
+@@ -5,13 +5,16 @@
+  * data path (board-q20-modem.c, board-q20-bamdmux.c, CONFIG_Q20_MODEM,
+  * test configuration only).
+  *
+- * Without the option this header holds three macros (empty, or 1) and
+- * declares nothing, so board-q20.c and drivers/char/mem.c, which the
+- * release kernel builds, stay byte for byte the same.
++ * Without the option only q20_a2_map_io() is left of it: the buffers BB10
++ * posted for the modem are kept out of use in every kernel
++ * (board-q20-a2-reserve.c).
+  */
+ #ifndef __ARCH_ARM_MACH_MSM_Q20_MODEM_H
+ #define __ARCH_ARM_MACH_MSM_Q20_MODEM_H
+ 
++/* board-q20.c, q20_map_io() after the SMEM mapping: QNX's posted downlink buffers reserved, read only. */
++void q20_a2_map_io(void);
++
+ #ifdef CONFIG_Q20_MODEM
+ #define Q20_MDM_OFF	0	/* q20_modem=off (default) */
+ #define Q20_MDM_CNTL	1	/* q20_modem=cntl: /dev/smdcntl0-9 */
+@@ -26,16 +29,11 @@ void q20_bd_init(void);				/* late_initcall, q20_modem=data */
+ void q20_bd_quiesce(void);			/* panic and restart: no write */
+ void q20_bd_proc_show(struct seq_file *m);	/* /proc/q20_modem */
+ 
+-/* board-q20.c, q20_map_io() after the SMEM mapping: QNX's posted downlink buffers reserved, read only. */
+-void q20_a2_map_io(void);
+-#define Q20_A2_MAP_IO()	q20_a2_map_io()
+-
+ /* drivers/char/mem.c: /dev/mem keeps out of shared memory, the IPC page and the A2 BAM. */
+ int q20_devmem_ok(unsigned long pfn, unsigned long size);
+ #define Q20_DEVMEM_PAGE_OK(pfn)		q20_devmem_ok(pfn, PAGE_SIZE)
+ #define Q20_DEVMEM_RANGE_OK(pfn, size)	q20_devmem_ok(pfn, size)
+ #else
+-#define Q20_A2_MAP_IO()	do { } while (0)
+ #define Q20_DEVMEM_PAGE_OK(pfn)		1
+ #define Q20_DEVMEM_RANGE_OK(pfn, size)	1
+ #endif
+diff --git a/drivers/base/dma-contiguous.c b/drivers/base/dma-contiguous.c
+index 0da1d477..57c195f6 100644
+--- a/drivers/base/dma-contiguous.c
++++ b/drivers/base/dma-contiguous.c
+@@ -560,6 +560,42 @@ static int __init cma_init_reserved_areas(void)
+ }
+ core_initcall(cma_init_reserved_areas);
+ 
++/**
++ * dma_contiguous_take_out() - take pages out of the contiguous areas for good
++ * @base: start of the range, page aligned
++ * @size: its length, whole pages
++ *
++ * For memory that something outside Linux still writes to.  The pages are
++ * allocated from the area that holds them and never freed.  To be called right
++ * after cma_init_reserved_areas(), while nothing uses the area yet.  Returns 0,
++ * -EINVAL when the range does not lie in one area, or the error of
++ * alloc_contig_range().
++ */
++int __init dma_contiguous_take_out(phys_addr_t base, phys_addr_t size)
++{
++	unsigned long pfn = PFN_DOWN(base), count = size >> PAGE_SHIFT;
++	struct cma *cma;
++	int i, ret = 0;
++
++	for (i = 0; i < cma_area_count; i++) {
++		cma = cma_areas[i].cma;
++		if (!cma || !count || pfn < cma->base_pfn ||
++		    pfn + count > cma->base_pfn + cma->count)
++			continue;
++		mutex_lock(&cma_mutex);
++		if (cma->in_system)
++			ret = alloc_contig_range(pfn, pfn + count, MIGRATE_CMA);
++		mutex_unlock(&cma_mutex);
++		if (ret)
++			return ret;
++		mutex_lock(&cma->lock);
++		bitmap_set(cma->bitmap, pfn - cma->base_pfn, count);
++		mutex_unlock(&cma->lock);
++		return 0;
++	}
++	return -EINVAL;
++}
++
+ phys_addr_t cma_get_base(struct device *dev)
+ {
+ 	struct cma *cma = dev_get_cma_area(dev);
+diff --git a/include/linux/dma-contiguous.h b/include/linux/dma-contiguous.h
+index 1f5384c2..5a3192e4 100644
+--- a/include/linux/dma-contiguous.h
++++ b/include/linux/dma-contiguous.h
+@@ -79,6 +79,8 @@ int dma_contiguous_reserve_area(phys_addr_t size, phys_addr_t *res_base,
+ 
+ int dma_contiguous_add_device(struct device *dev, phys_addr_t base);
+ 
++int dma_contiguous_take_out(phys_addr_t base, phys_addr_t size);
++
+ /**
+  * dma_declare_contiguous() - reserve area for contiguous memory handling
+  *			      for particular device
+@@ -130,6 +132,12 @@ bool dma_release_from_contiguous(struct device *dev, unsigned long pfn,
+ 
+ static inline void dma_contiguous_reserve(phys_addr_t limit) { }
+ 
++static inline
++int dma_contiguous_take_out(phys_addr_t base, phys_addr_t size)
++{
++	return -ENOSYS;
++}
++
+ static inline
+ int dma_declare_contiguous(struct device *dev, phys_addr_t size,
+ 			   phys_addr_t base, phys_addr_t limit)
