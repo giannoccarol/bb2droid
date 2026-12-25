@@ -675,6 +675,56 @@ static void case_device_flow(void)
     CHECK(g_closed == 1, "the module heard of the close");
 }
 
+/*
+ * The camera API of old apps (the camera service's Camera2Client) opens the preview alone and adds the JPEG stream
+ * when a photo is taken: the preview comes back as the wrapper of a 3.3 device keeps it, with the format this HAL
+ * gave it and not the one it was asked for.
+ */
+static void case_device_add_jpeg(void)
+{
+    camera3_device_t *dev;
+    const camera_metadata_t *preview, *still;
+    camera3_stream_t *list[2] = {&g_preview, &g_jpeg};
+    camera3_stream_configuration_t c;
+    camera3_stream_t other;
+
+    fake_reset(1, 1, NULL, NULL);
+    if (make_cam(1) < 0)
+        return;
+    dev = open_dev();
+    if (dev == NULL)
+        return;
+    preview = dev->ops->construct_default_request_settings(dev, CAMERA3_TEMPLATE_PREVIEW);
+    still = dev->ops->construct_default_request_settings(dev, CAMERA3_TEMPLATE_STILL_CAPTURE);
+    CHECK(configure(dev, 0) == 0, "configure preview + YUV");
+    CHECK(submit(dev, 0, preview, 0, -1) == 0, "request 0");
+    wait_results(1, 10);
+    CHECK(g_preview.format == HAL_PIXEL_FORMAT_RGBA_8888, "format 0x%x", g_preview.format);
+    /* Without the YUV stream, with a JPEG one; then once more, as every later photo does. */
+    memset(&c, 0, sizeof(c));
+    c.num_streams = 2;
+    c.streams = list;
+    c.operation_mode = CAMERA3_STREAM_CONFIGURATION_NORMAL_MODE;
+    CHECK(dev->ops->configure_streams(dev, &c) == 0, "the preview stream, kept, and a JPEG stream");
+    CHECK(dev->ops->configure_streams(dev, &c) == 0, "both kept");
+    CHECK(g_preview.format == HAL_PIXEL_FORMAT_RGBA_8888 && g_preview.max_buffers >= 1, "preview: format 0x%x",
+          g_preview.format);
+    CHECK(configure(dev, 1) == 0, "all three");
+    CHECK(submit(dev, 1, still, 1, -1) == 0, "still request");
+    wait_results(2, 15);
+    CHECK(g_fw.results == 2 && g_fw.jpeg_ok[1], "results %d, JPEG %d", g_fw.results, g_fw.jpeg_ok[1]);
+    /* A new stream that asks for RGBA_8888 by itself is still not one of ours. */
+    memset(&other, 0, sizeof(other));
+    other.stream_type = CAMERA3_STREAM_OUTPUT;
+    other.width = 960;
+    other.height = 720;
+    other.format = HAL_PIXEL_FORMAT_RGBA_8888;
+    list[0] = &other;
+    c.num_streams = 1;
+    CHECK(dev->ops->configure_streams(dev, &c) == -EINVAL, "a new RGBA_8888 stream is refused");
+    dev->common.close(&dev->common);
+}
+
 static void case_device_flush_and_errors(void)
 {
     camera3_device_t *dev;
@@ -773,6 +823,7 @@ static const struct {
     {"static_front", case_static_front},
     {"static_torch_only", case_static_torch_only},
     {"device_flow", case_device_flow},
+    {"device_add_jpeg", case_device_add_jpeg},
     {"device_flush_and_errors", case_device_flush_and_errors},
     {"device_dead_camera", case_device_dead_camera},
 };

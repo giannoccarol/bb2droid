@@ -8,7 +8,8 @@
  * One capture thread per open camera takes the requests in order. For each request it makes sure the sensor
  * streams in the right mode (preview mode for requests without a JPEG output, still mode with one), takes
  * the newest frame (frames older than the frame-rate cap allows are passed over: the rear sensor runs at
- * 60 fps in its preview mode and the clients get at most the request's fps maximum, 30 by default), runs
+ * 60 fps in its preview mode and the clients get at most the request's fps maximum, 30 by default; in the
+ * dark its frames grow with the exposure, down to the request's fps minimum), runs
  * the 3A on that frame, writes the new exposure, gain and lens position, reports the shutter, renders every
  * output into the buffers the glue maps, and hands the request back with what the frame was taken with.
  *
@@ -120,6 +121,7 @@ struct q20_camera_cfg {
     int latency;                    /* frames from a control write to the first frame taken with it */
     float dgain_max;
     float saturation;
+    int mains_hz;                   /* 50 or 60, for anti-banding AUTO (q20_mains_hz()) */
 };
 
 /* Chooses the preview and still modes of a node and the active array (see the top of this file).

@@ -8,7 +8,7 @@
  * hw_get_module("camera"): ro.hardware.camera=q20 (camera.prop). Module API 2.4 (set_torch_mode), device API 3.3.
  *
  * Cameras, found once when the provider starts (nothing is powered for that):
- *   "0"  rear: the capture node "q20-rear" (S5K3H7 or OV8835, test kernel with q20_cam=v4l2), with the torch
+ *   "0"  rear: the capture node "q20-rear" (S5K3H7 or OV8835, boot word q20_cam=v4l2), with the torch
  *        as its flash unit when the torch node exists (q20_torch=on). Without the capture node but with the
  *        torch: the torch-only camera of before (back-facing, flash unit, no capability, open fails), so the
  *        flashlight tile keeps working.
@@ -353,6 +353,12 @@ static int q20_open(const hw_module_t *module, const char *id, hw_device_t **dev
         } else if (q20_torch_is_on(g_torch)) {
             q20_torch_set(g_torch, 0);
         }
+    }
+    {
+        /* Read at every open: the time zone follows the network and the settings. */
+        char tz[PROPERTY_VALUE_MAX];
+        property_get("persist.sys.timezone", tz, "");
+        cam->cfg.mains_hz = q20_mains_hz(tz);
     }
     rc = q20_hal3_open(cam, module, device);
     if (rc < 0) {
