@@ -107,6 +107,13 @@ On 2026-12-25, by day, a kernel with 0208 and 0209 and the new HAL and app put o
   movement in 45 s of a still scene, a touch on something near in 1.1 s;
 - the flash and the torch by day, a video with the light on.
 
+Later that day, a complete `standard` candidate with kernel patches up to 0215, installed from Android over an earlier one:
+
+- photos of the same four sizes, again as their previews; Space right after a touch took the picture at once, at 8 megapixels and
+  upright; two photos with the front camera;
+- a photo with the flash (1/33 s) and the torch from the quick settings; a video of 9 s with sound and 25.6 frames per second;
+- in the last light of the day the frames of the preview were 60 ms long, as they should be then: 17 per second, none dropped.
+
 Not tried: a Classic with the Samsung S5K3H7 as its rear camera (upstream's phone has it, with upstream's images),
 other camera apps.
 

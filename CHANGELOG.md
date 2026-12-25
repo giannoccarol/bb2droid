@@ -40,6 +40,8 @@ at work in memory that is Android's. **All of these are in the releases up to 0.
 - **Fork, Android 11: any installed app could set any system property.** init asks SELinux, and SELinux says yes to everything
   while the phone is permissive. One of them can make Android run a command as the user of another process. For apps init now
   asks the policy itself (`android/patches/system_core-q20-app-properties.patch`). See [docs/security.md](docs/security.md#selinux).
+  On the phone a program with an app's user ID and domain was refused, and one with SystemUI's could still ask for "Restart to
+  BB10", as the power menu does.
 - **Fork, kernel 0211: the modem kept its receive buffers in memory that Linux had taken**, so that with mobile data on in BB10
   a packet could arrive in the middle of Android's data. Only the test kernel with `q20_modem=` kept clear of them. Now every
   kernel reads where they are and leaves them alone. On the phone, without a SIM, there were 32 (64 KiB in 8 pieces), all of them in
@@ -52,7 +54,8 @@ at work in memory that is Android's. **All of these are in the releases up to 0.
   phone's own firmware and the GPU driver, and had no limit for it. On 2026-12-25 one start of a candidate, the only one of about
   forty recorded ones, never got past it: one of its programs ran on and on until the power key was held. The cause is not known.
   Now init ends that step after 40 s and runs it once more, and if the second run does not get to its end either, Android starts
-  and draws in software. Two shorter steps have a limit too.
+  and draws in software. Two shorter steps have a limit too. Tried on the phone in a running Android, with a step that was made
+  to hang: init ended it after 40 s, and the second run went through.
 - Fork, kernel 0214 and 0215: two mistakes in the switch from one process to the next, both older than this project. The number of
   the next process was set while the page tables of the last one were still in use, and a process could get another number while a
   thread on the other core went on with the old one. Either can make a process find a page that is not its own. On the phone
@@ -63,7 +66,8 @@ at work in memory that is Android's. **All of these are in the releases up to 0.
 - Fork, Android 11: three groups of properties were written under a name that only Android 12 knows, and the build dropped them
   without a word. Bluetooth has 8 s to start again instead of 2.9; in `dev` images the telephony defaults are back.
 - Fork, audio HAL: a recording had a hole of 32 ms when a sound started on the speaker, because the path of the microphone was
-  taken down and put up again. All microphones have the same path here, so it stays.
+  taken down and put up again. All microphones have the same path here, so it stays. On the phone 5 of 6 recordings had the
+  hole before, and none of 3 after.
 - Fork, Android 11: `dmesg_restrict`, `suid_dumpable`, `protected_symlinks` and `protected_hardlinks` are set as in the 12L tree;
   the two last ones were off.
 
