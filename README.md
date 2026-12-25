@@ -21,9 +21,12 @@ while the phone is used; at the restart BB10 puts it in place and starts Android
 files kept and no computer ([how it works](docs/update-from-android.md)). And "Power off" in Android turns the phone
 off, by way of BB10. Both are this fork's, for the internal storage.
 
-**Since 0.3.8 both cameras work**, the rear and the front one: preview, photos and video in Android's camera app, with the
-flash, and with Space, Enter or a click of the trackpad as the shutter
-([how, and what is still missing](docs/hardware/camera.md)).
+**Both cameras work** (since 0.3.8), the rear and the front one: preview, photos and video in Android's camera app, with the
+flash, and with Space, Enter or a click of the trackpad as the shutter. Since 0.3.9 the rear one focuses by itself and takes
+photos with all its 8 megapixels ([how, and what is still missing](docs/hardware/camera.md)).
+
+**0.3.9 closes holes that every release before it had**: what was typed also reached a shell, and any installed app could set
+any system property ([docs/security.md](docs/security.md), [CHANGELOG.md](CHANGELOG.md)). Please update.
 
 <p align="center">
   <img src="docs/images/system-update/comparing.png" width="240" alt="System update: comparing the release with the running system, 35 %">
@@ -87,9 +90,9 @@ Read [Risks](#risks) first. Step 1 wipes the phone.
    take the zip and its `.sha256` file, check it and unpack it:
 
    ```sh
-   sha256sum -c bb2droid-classic-0.3.8-testkeys-standard-test-keys.zip.sha256
-   unzip bb2droid-classic-0.3.8-testkeys-standard-test-keys.zip
-   cd bb2droid-0.3.8-testkeys-standard-test-keys
+   sha256sum -c bb2droid-classic-0.3.9-testkeys-standard-test-keys.zip.sha256
+   unzip bb2droid-classic-0.3.9-testkeys-standard-test-keys.zip
+   cd bb2droid-0.3.9-testkeys-standard-test-keys
    ```
 4. **Look at the phone, then install.** Keep the phone connected, unlocked and with its screen on:
    BB10 installs the Boot Chooser app last, and installs no app while it is locked.
@@ -161,7 +164,7 @@ is this repository.
 | Growing the user data | working | fork | `install --storage emmc --userdata-gib N` with a larger N: from 6 to 8 GiB on the phone on 2026-12-11, files kept. BB10 did not answer for about 3.5 minutes while it made the file bigger and the installer's connection ended; the next run, with `--break-lock`, did the rest. Android grew its file system at the next start, after the `resize2fs -f` fix of that day |
 | `standard` flavour (the release, signed with the AOSP test keys) | working | upstream, fork | Installed on the phone on 2026-12-11 over a `dev` installation, keeping the user data, and started by the boot chooser: the launcher, the GPU driver brought by the installer, the markers, and the screen time-out left as set. The tester found nothing that did not work, the speaker and the torch among what was asked. Not tried: a first installation with an empty user data (the setup wizard), and the software rendering of an installation without the GPU driver |
 | Display, backlight | working | upstream, fork | Upstream's display driver. The screen must be on at the handoff ([#7](https://github.com/meowingwhitey/bb2droid/issues/7)); the boot chooser lights it itself. Density 280 since 2026-12-09 (240 was too small) |
-| GPU (Adreno 225) | working | upstream | 60 Hz. Needs the proprietary driver, which you fetch yourself. Once in three starts of the 0.2.2 candidate the GPU did not start and the kernel panicked back to BB10; since kernel patch 0188 that is no longer a panic. On 2026-12-18 a start of 0.2.2 hung on the boot picture with the GPU not started (`adreno_idle: spun too long`, `Device start failed`). Upstream's 0191-0193 (in 0.3.0) end an access BB10 left stalled in the GPU's SMMU and reset the core again: seen at work on 2026-12-24, in the first start of a candidate of 0.3.6. After 0.3.8 the loader waits until BB10's GPU has nothing left to draw, the kernel lets one that still draws finish before it uses any memory (0212), and when there is no GPU all the same Android draws in software until the next start |
+| GPU (Adreno 225) | working | upstream | 60 Hz. Needs the proprietary driver, which you fetch yourself. Once in three starts of the 0.2.2 candidate the GPU did not start and the kernel panicked back to BB10; since kernel patch 0188 that is no longer a panic. On 2026-12-18 a start of 0.2.2 hung on the boot picture with the GPU not started (`adreno_idle: spun too long`, `Device start failed`). Upstream's 0191-0193 (in 0.3.0) end an access BB10 left stalled in the GPU's SMMU and reset the core again: seen at work on 2026-12-24, in the first start of a candidate of 0.3.6. Since 0.3.9 the loader waits until BB10's GPU has nothing left to draw, the kernel lets one that still draws finish before it uses any memory (0212), and when there is no GPU all the same Android draws in software until the next start |
 | Memory (RAM) | partly | fork | In one Android boot of 2026-12-18 (candidate 0.3.1-testkeysrc1) four bits of two cached pages of libc had turned from 1 to 0, while the same blocks read from the internal storage were right; the network stack then crashed on an illegal instruction and the system restarted its framework every 40 s, with Wi-Fi going off. A restart of the phone cleared it and the next boot was clean. No storage or DMA error was logged; the cause is not known, and no earlier boot has shown it |
 | Touch screen, keyboard, trackpad, keys | working | upstream, fork | Upstream's input drivers; every hardware key tried by hand. The end key goes to the home screen as on BB10 (fork, 2026-12-09). Since 0.3.4 the trackpad sends arrow keys by default (upstream's kernel 0151, here 0196), with a pointer mode and a sensitivity in Q20 keys; on the phone on 2026-12-20 the new input device came up with its key layout and the Q20 keys rows were there, steps by a finger not yet tried Kernel 0200 sets the touch controller's jitter filter to 4 (BB10 sets 1), against a finger at rest that wobbles by half a pixel to a pixel; measured on another fork's phone. On this one it is set at boot and the touch screen was used with it on 2026-12-24, nothing measured. |
 | Keyboard light | working | upstream, fork | Upstream's driver lights it with a key. A touch on the screen lighting it too (fork, kernel 0115) is not yet tried on a phone |
@@ -182,7 +185,7 @@ is this repository.
 | Vibration, sensors, thermal read-out | not yet tried | upstream | Upstream's drivers, observed on Android 12L ([#44](https://github.com/meowingwhitey/bb2droid/issues/44), [#25](https://github.com/meowingwhitey/bb2droid/issues/25)) |
 | Suspend | not working | | The kernel is held awake ([#23](https://github.com/meowingwhitey/bb2droid/issues/23)). WFI in the idle loop, switched on live in the test kernel on 2026-12-09, kept the cores resting about 98 % of the time when idle, with the SoC about 3 °C cooler and nothing hung. It is now in the release kernel too and on from the boot (`q20_idle=wfi`) in the boot configurations; from the boot it was tried on release-all5 the same day: switched on, its check passed and every IPI round was answered. On release-final2 (2026-12-10) the two cores spent 67 % and 78 % of the first 405 s in WFI while Android started, with 40 of 40 IPI rounds answered. Upstream's CPU clock switch and slower polls with the screen off (0123-0125) are not yet tried ([docs/performance-research.md](docs/performance-research.md)) Since 2026-12-23 the release configurations turn on slower polls (`q20_screenoff=on`) and 384 MHz (`q20_cpufreq=idle`, kernel 0202) while the screen is off. On the phone on 2026-12-24 both cores went down at every blank and came back at every wake, without a refused or failed switch and without a restart; what it saves was not measured. |
 | Flashlight (torch) | working | upstream, fork | The Quick Settings tile turns it on and off. Upstream's MAX77387 driver (kernel 0117-0120, `q20_torch=on`) and upstream's torch-only camera HAL, ported to Android 11. Without the chip timer since upstream's 0106 (fork 0143): on the phone on 2026-12-10 it stayed on for 35 s and went off on request (before, the chip ended it at 23 s), with no fault, bus error or failed read-back. Its 300 s software limit and the supply cut at a panic were not exercised. Since 2026-12-10 the release kernel builds it too (0150), the release boot configurations carry `q20_torch=on` and the `standard` flavour carries the HAL; that kernel and flavour ran on the phone on 2026-12-11 |
-| Camera | working | upstream, fork | Rear and front, since 0.3.8: preview at 30 frames per second (17 in the dark), photos, video with sound and the flash, in Android's camera app (LineageOS's Snap). Space, Enter and a click of the trackpad take the picture, the trackpad up and down zooms. After 0.3.8 the rear camera focuses by itself, and its photos have all 8 megapixels (3280x2464) or are square or upright; those of the front camera have 1.9 (1612x1208). **Up to 0.3.8** it focuses only when the picture is touched, its photos have 6 megapixels (3280x1852, 16:9), and after some hours of use they come out small until a restart. **What is still missing:** video is 720x480 at 24 to 27 frames per second. Colours are close, not exact, and the flash gets no more than the torch's current. Upstream's capture driver (kernel 0156-0158, 0166, `q20_cam=v4l2`) and camera HAL3, with the fork's faster preview, focus, longer exposures, 8 MP mode and memory fixes (kernel 0205-0209). On the phone since 2026-12-24, with an OmniVision OV8835 at the back; Classics with a Samsung S5K3H7 there were not tried with this fork ([docs/hardware/camera.md](docs/hardware/camera.md), [#43](https://github.com/meowingwhitey/bb2droid/issues/43)) |
+| Camera | working | upstream, fork | Rear and front, since 0.3.8: preview at 30 frames per second (17 in the dark), photos, video with sound and the flash, in Android's camera app (LineageOS's Snap). Space, Enter and a click of the trackpad take the picture, the trackpad up and down zooms. Since 0.3.9 the rear camera focuses by itself, and its photos have all 8 megapixels (3280x2464) or are square or upright; those of the front camera have 1.9 (1612x1208). **Up to 0.3.8** it focuses only when the picture is touched, its photos have 6 megapixels (3280x1852, 16:9), and after some hours of use they come out small until a restart. **What is still missing:** video is 720x480 at 24 to 27 frames per second. Colours are close, not exact, and the flash gets no more than the torch's current. Upstream's capture driver (kernel 0156-0158, 0166, `q20_cam=v4l2`) and camera HAL3, with the fork's faster preview, focus, longer exposures, 8 MP mode and memory fixes (kernel 0205-0209). On the phone since 2026-12-24, with an OmniVision OV8835 at the back; Classics with a Samsung S5K3H7 there were not tried with this fork ([docs/hardware/camera.md](docs/hardware/camera.md), [#43](https://github.com/meowingwhitey/bb2droid/issues/43)) |
 | Calls, SMS, mobile data | not yet tried | upstream | Upstream's modem driver (test kernel 0160-0168, 0173-0178, `q20_modem=data`) and QMI RIL (`libril-q20`, `dev` images with `Q20_WITH_TELEPHONY=true`) came in on 2026-12-11. On upstream's phone mobile data, SMS and calls with audio worked that day; on this fork's phone nothing of it has run, and the release kernel and the `standard` flavour have none of it ([docs/hardware/telephony.md](docs/hardware/telephony.md), [#42](https://github.com/meowingwhitey/bb2droid/issues/42)) |
 | GPS | not working | | Needs the modem's IPC router, which nobody has written ([#42](https://github.com/meowingwhitey/bb2droid/issues/42)) |
 | Notification LED | working | upstream, fork | Upstream's driver (patch 0186, in place of the fork's 0094), turned on by `q20_led=on` in the boot configurations since 0.3.1 (fork). On the phone on 2026-12-18: red, green and blue each lit and turned off, and a notification with the screen off blinked the LED until the screen came on, through LineageOS's lights HAL. Before, the LED kept blinking as BB10 had left it while Android ran. Since 0.3.4 the driver runs the LED's bank on the 32 kHz clock with upstream's values at full (0195): on the phone on 2026-12-20 a red notification set the bank and blinked it with no driver error; how it looks was not judged. No battery or charging light ([#26](https://github.com/meowingwhitey/bb2droid/issues/26)) |
@@ -249,13 +252,13 @@ build it.
   HAL ran on this fork's phone for the first time on 2026-12-24 and went into the release kernel and the `standard`
   flavour. The fork's part: a preview drawn in half the time (30 frames per second instead of 17), longer exposures in the
   dark (kernel 0206), exposure times for the mains of the phone's time zone, photos in Android's own camera app, keys as the
-  shutter, and a fault of Linux 3.4 that took free memory away at every start of the camera (kernel 0207). After 0.3.8: a
+  shutter, and a fault of Linux 3.4 that took free memory away at every start of the camera (kernel 0207). Since 0.3.9: a
   focus that follows the scene, photos with all 8 megapixels, square and upright ones (kernel 0209).
-- **Nothing of BB10 goes on in Android's memory** (after 0.3.8). The jump into Linux leaves the modem, the GPU and the USB
+- **Nothing of BB10 goes on in Android's memory** (since 0.3.9). The jump into Linux leaves the modem, the GPU and the USB
   controller as BB10 had them, at work on buffers that Linux takes for free memory. The kernel keeps clear of the modem's
   (0211), lets the GPU finish (0212) and stops the USB controller (0213) before it uses any memory, and the loader waits
   until the GPU has nothing left to draw ([kernel/msm8960/README.md](kernel/msm8960/README.md)).
-- **No shell behind the keyboard, and properties that apps cannot set** (after 0.3.8; [docs/security.md](docs/security.md)).
+- **No shell behind the keyboard, and properties that apps cannot set** (since 0.3.9; [docs/security.md](docs/security.md)).
   Two ways into the system that a debuggable, permissive Android on this kernel leaves open.
 - **Android 11 (LineageOS 18.1)** in place of 12L ([android/lineage-18.1/README.md](android/lineage-18.1/README.md)),
   with the fixes it needed on this phone: codec list, Codec2 buffers, Quick Settings, screen
@@ -330,7 +333,7 @@ Read this before you do anything to a phone.
   charging unattended while it runs Android.
 - **Security is weak, on both sides.** A phone rooted with AutoRoot lets any BB10 app become
   root, and it stays that way. The Android image is a `userdebug` build, SELinux is permissive,
-  and user data is not encrypted. `dev` images are signed with the public AOSP test keys, and so are the releases so far, `0.1.0-testkeys`, `0.2.0-testkeys`, `0.2.1-testkeys`, `0.2.2-testkeys`, `0.3.0-testkeys`, `0.3.1-testkeys`, `0.3.2-testkeys`, `0.3.3-testkeys`, `0.3.4-testkeys`, `0.3.5-testkeys`, `0.3.6-testkeys`, `0.3.7-testkeys` and `0.3.8-testkeys`: anyone can sign an app or an update that it takes as its own. The
+  and user data is not encrypted. `dev` images are signed with the public AOSP test keys, and so are the releases so far, `0.1.0-testkeys`, `0.2.0-testkeys`, `0.2.1-testkeys`, `0.2.2-testkeys`, `0.3.0-testkeys`, `0.3.1-testkeys`, `0.3.2-testkeys`, `0.3.3-testkeys`, `0.3.4-testkeys`, `0.3.5-testkeys`, `0.3.6-testkeys`, `0.3.7-testkeys`, `0.3.8-testkeys` and `0.3.9-testkeys`: anyone can sign an app or an update that it takes as its own. The
   development boot configuration opens a root shell on the USB port without authentication. See
   [docs/security.md](docs/security.md).
 - **Not reversible by this project:** rooting. Returning to an unrooted phone means reflashing
@@ -355,10 +358,14 @@ Read this before you do anything to a phone.
 
 ## Project state
 
-Latest release: `0.3.8-testkeys` (2026-12-25), the `standard` flavour for the internal storage, signed with the public
+Latest release: `0.3.9-testkeys` (2026-12-25), the `standard` flavour for the internal storage, signed with the public
 AOSP test keys, as one zip with the installer inside ([releases](https://github.com/giannoccarol/bb2droid/releases)).
-With it both cameras work ([docs/hardware/camera.md](docs/hardware/camera.md)). A candidate of it ran on one phone in the
-night to 2026-12-25, installed from Android over 0.3.7, with the user data kept. `0.3.7-testkeys` (2026-12-24) brought the
+With it the rear camera focuses by itself and takes photos with all 8 megapixels, and what a review of the whole system found is
+corrected: keys that reached a shell, properties that every app could set, and parts of the phone that BB10 left at work in
+memory that is Android's ([CHANGELOG.md](CHANGELOG.md)). A candidate of it ran on one phone on 2026-12-25, installed from
+Android over an earlier candidate, with the user data kept.
+`0.3.8-testkeys`, the same day, brought both cameras ([docs/hardware/camera.md](docs/hardware/camera.md)). A candidate of it ran
+on one phone in the night to 2026-12-25, installed from Android over 0.3.7, with the user data kept. `0.3.7-testkeys` (2026-12-24) brought the
 updates from within Android, without a computer ([docs/update-from-android.md](docs/update-from-android.md)), and a "Power
 off" that turns the phone off. It ran on one phone on 2026-12-24, installed from Android over its candidate and from a
 computer over 0.3.6, with the user data kept. `0.3.6-testkeys`, the same day, brought the Wi-Fi of every Classic model and

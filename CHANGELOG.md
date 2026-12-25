@@ -11,6 +11,8 @@ are in UTC.
 
 ## [Unreleased]
 
+## [0.3.9-testkeys] - 2026-12-25
+
 The rear camera focuses by itself and takes photos with all 8 megapixels. And what a review of the whole system on 2026-12-25
 found is corrected: keys that reached a shell, properties that every app could set, and three parts of the phone that BB10 left
 at work in memory that is Android's. **All of these are in the releases up to 0.3.8**; the known problems are named under "Fixed".
@@ -70,6 +72,7 @@ at work in memory that is Android's. **All of these are in the releases up to 0.
   hole before, and none of 3 after.
 - Fork, Android 11: `dmesg_restrict`, `suid_dumpable`, `protected_symlinks` and `protected_hardlinks` are set as in the 12L tree;
   the two last ones were off.
+- Fork, `android/patches/apply-patches.sh`: on a busy computer it could report a patch that is there as one that does not apply.
 
 ## [0.3.8-testkeys] - 2026-12-25
 
@@ -1079,7 +1082,8 @@ included. It ran on one phone ([README.md](README.md), Status).
   configuration fragment recorded a wrong tree state.
 - `bb10/loader/make-boot-bundle.sh` printed the command line cut short.
 
-[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.3.8-testkeys...main
+[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.3.9-testkeys...main
+[0.3.9-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.9-testkeys
 [0.3.8-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.8-testkeys
 [0.3.7-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.7-testkeys
 [0.3.6-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.6-testkeys
