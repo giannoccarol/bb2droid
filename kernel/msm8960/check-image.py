@@ -1346,6 +1346,8 @@ CALL_OK = {
     ('__arm_ioremap', 'persistent_ram_buffer_map'): 'when ram_console is outside the banks (patch 0001)',
     ('__arm_ioremap', 'persistent_ram_init_ringbuffer'): 'when ram_console is outside the banks (patch 0001)',
     ('__arm_ioremap', '__persistent_ram_init'): 'when ram_console is outside the banks (patch 0001)',
+    ('smem_get_entry', 'q20_a2_map_io'): 'patch 0211, in q20_map_io after the SMEM mapping: reads the SMEM table of contents for item 85 (SMSM states), '
+                                         'read only, before msm_smd_init() (no lock)',
 }
 # --android: what is called through function pointers because the USB devices are registered (probe, interrupts,
 # work, PM, sysfs) and the USB and wakelock code of the board. Selected by name. Every sensitive function reached
@@ -1379,8 +1381,6 @@ _RAIL_WHY = ('HSUSB_3p3, HSUSB_1p8 and HSUSB_VDDCX are regulators of board-q20-u
 _HOST_WHY = ('host mode only. The board has mode=USB_PERIPHERAL, so msm_otg_set_host() returns -ENODEV (lines 1436-1439) '
              'and no vbus_otg regulator is taken either (returns at lines 1405-1408)')
 CALL_OK_ANDROID = {
-    ('smem_get_entry', 'q20_a2_map_io'): 'patch 0211, in q20_map_io after the SMEM mapping: reads the SMEM table of contents for item 85 (SMSM states), '
-                                         'read only, before msm_smd_init() (no lock)',
     ('__arm_ioremap', 'msm_otg_probe'): 'one page of the HS-USB core 0x12500000 (resource given by the board, item 3b)',
     ('__arm_ioremap', 'ci13xxx_msm_probe'): 'one page of the HS-USB core 0x12500000 (resource given by the board, item 3b)',
     ('gpio_request', 'ci13xxx_msm_probe'): 'only with an IORESOURCE_IO "USB_RESUME" resource (ci13xxx_msm.c lines 189-191). The board gives MEM and IRQ only',
@@ -1910,6 +1910,11 @@ IOMAP_OK = [
     ('RPM_MPM', r'^msm_timer_get_sclk_ticks$', 'only reads the MPM sleep clock counter (timer.c 413-430)'),
     ('QGIC_DIST', r'^msm_pm_power_collapse$', 'power collapse path. The minimal configuration allows WFI only (item 7)'),
     ('QGIC_CPU', r'^msm_pm_spm_power_collapse$', 'power collapse path. The minimal configuration allows WFI only (item 7)'),
+    ('A2_BAM', r'^q20_a2_map_io$', 'only with the modem\'s SMSM word showing the A2 powered, read only: REVISION, pipe 5 P_CTRL, P_DESC_FIFO_ADDR, '
+                                   'P_FIFO_SIZES, P_SW_OFSTS, P_EVNT_REG and pipe 4 P_FIFO_SIZES, P_SW_OFSTS, P_EVNT_REG (static mapping 0xFA880000 '
+                                   'of 0x124C2000). No write'),
+    ('A2_FIFO', r'^q20_a2_map_io$', 'QNX\'s pipe 5 descriptor FIFO (static mapping 0xFA884000), read only: the address and size words of the '
+                                    'outstanding descriptors. No buffer content is read; nothing is written'),
 ]
 
 
@@ -1950,11 +1955,6 @@ IOMAP_OK_ANDROID = [
      'read only: GPIO_IN_OUT bit 0 of the attention lines TLMM 67 (touch) and 7 (trackpad) (the chip is read only while the line is low), the levels of 11 and 18 for sysfs info'),
     ('CLK_CTL', r'^q20_sd_dbg_set_ios$', 'only with q20_sd=debug or rw-debug, read only: SDC3_HCLK_CTL, CLK_HALT_DFAB_STATE (the controller is read only after seeing the bus clock run), SDC3_APPS_CLK_NS'),
     # At map_io (patches 0211-0213): what BB10 left running
-    ('A2_BAM', r'^q20_a2_map_io$', 'only with the modem\'s SMSM word showing the A2 powered, read only: REVISION, pipe 5 P_CTRL, P_DESC_FIFO_ADDR, '
-                                   'P_FIFO_SIZES, P_SW_OFSTS, P_EVNT_REG and pipe 4 P_FIFO_SIZES, P_SW_OFSTS, P_EVNT_REG (static mapping 0xFA880000 '
-                                   'of 0x124C2000). No write'),
-    ('A2_FIFO', r'^q20_a2_map_io$', 'QNX\'s pipe 5 descriptor FIFO (static mapping 0xFA884000), read only: the address and size words of the '
-                                    'outstanding descriptors. No buffer content is read; nothing is written'),
     ('MMSS_CLK_CTL', r'^q20_gpu_quiet$', 'read only: GFX3D_CC, GFX3D_GFS_CTL, the halt and reset registers'),
     ('GPU', r'^q20_gpu_quiet$', 'only with the domain, the core clock and the interface clock on and no reset asserted: reads RBBM_STATUS. One '
                                 'write, only when the GPU does not get idle by itself: CP_ME_CNTL b28 (micro engine halt)'),
