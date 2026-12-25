@@ -136,10 +136,11 @@ void fake_reset(int rear_present, int front_present, struct fake_cam **rear, str
     {
         struct fake_cam *c = &g_nodes[0].cam;
         c->card = Q20_CARD_REAR;
-        c->nmodes = 3;
-        c->modes[0] = (struct fake_mode){1640, 926, 16651000, 16588};
-        c->modes[1] = (struct fake_mode){3280, 2464, 41657000, 41594};
-        c->modes[2] = (struct fake_mode){3280, 1852, 33326000, 33263};
+        c->nmodes = 4;
+        c->modes[0] = (struct fake_mode){1640, 926, 16651000, 16588, 0, 1852};
+        c->modes[1] = (struct fake_mode){3280, 2464, 41657000, 41594, 306, 2464};
+        c->modes[2] = (struct fake_mode){3280, 1852, 33326000, 33263, 0, 1852};
+        c->modes[3] = (struct fake_mode){1640, 1232, 33352000, 33289, 306, 2464};
         c->gain_min = 256;
         c->gain_max = 4096;
         c->has_focus = 1;
@@ -153,7 +154,7 @@ void fake_reset(int rear_present, int front_present, struct fake_cam **rear, str
         struct fake_cam *c = &g_nodes[1].cam;
         c->card = Q20_CARD_FRONT;
         c->nmodes = 1;
-        c->modes[0] = (struct fake_mode){1612, 1208, 33604000, 33604};
+        c->modes[0] = (struct fake_mode){1612, 1208, 33604000, 33604, 0, 1208};
         c->gain_min = 368;
         c->gain_max = 3680;
         c->gain = 368;
@@ -238,11 +239,25 @@ static void settings_at(const struct state *s, uint32_t seq, int *exp_us, int *g
     }
 }
 
-/* Where the lens was while a frame's texture (between 0.55 and 0.85 of its height) was exposed; -1: on its way. */
+/* A sensor row takes as long in every mode, so a picture with fewer rows than its frame has room for is read early. */
+static int line_ns(const struct fake_cam *c)
+{
+    return (int)(c->modes[0].frame_ns * 9 / 10 / c->modes[0].h);
+}
+
+/* Height in the quick mode's picture (0 to 1) of row y of a mode's. */
+static float scene_v(const struct fake_mode *m, const struct fake_mode *quick, float y)
+{
+    return (y / m->h * m->rows - m->above) / quick->rows;
+}
+
+/* Where the lens was while a frame's texture (0.55 to 0.85 of the quick mode's height) was exposed; -1: on its way. */
 static int lens_during(const struct state *s, int64_t ts, int exp_us)
 {
-    int64_t readout = s->cam.modes[s->cam.mode].frame_ns * 9 / 10;
-    int64_t from = ts - (int64_t)exp_us * 1000 + readout * 55 / 100, to = ts + readout * 85 / 100;
+    const struct fake_mode *m = &s->cam.modes[s->cam.mode], *q = &s->cam.modes[0];
+    int64_t readout = (int64_t)line_ns(&s->cam) * m->h;
+    int64_t from = ts - (int64_t)exp_us * 1000 + (int64_t)(readout * ((0.55 * q->rows + m->above) / m->rows));
+    int64_t to = ts + (int64_t)(readout * ((0.85 * q->rows + m->above) / m->rows));
     int i, pos = s->nlens > 0 ? s->lens[0].pos : s->cam.focus;
 
     for (i = 1; i < s->nlens; i++) {
@@ -332,7 +347,7 @@ static void make_frame(struct state *s, int index, uint32_t seq, int64_t ts)
         int f = fmt_index(c->fourcc);
         uint16_t *row = malloc(sizeof(uint16_t) * (size_t)m->w);
         for (y = 0; y < m->h && row != NULL; y++) {
-            float v = (y + 0.5f) / m->h;
+            float v = scene_v(m, &c->modes[0], y + 0.5f);
             for (x = 0; x < m->w; x++) {
                 int col = k_fmts[f].cfa[y & 1][x & 1];
                 float r = radiance(c, (x + 0.5f) / m->w, v, col, sharp, x, y, pattern) * c->illum[col] * scale;
@@ -689,6 +704,8 @@ static int f_ioctl(int fd, unsigned long req, void *arg)
             k->value = c->pattern;
         else if (k->id == V4L2_CID_EXPOSURE_AUTO_PRIORITY && !c->no_stretch)
             k->value = c->stretch;
+        else if (k->id == Q20_CID_LINE_TIME_NS)
+            k->value = line_ns(c);
         else
             return fail(EINVAL);
         return 0;

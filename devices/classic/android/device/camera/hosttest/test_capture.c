@@ -1017,35 +1017,71 @@ static void case_nodes_and_sizes(void)
     struct fake_cam *rear, *front;
     struct q20_node_info n;
     struct q20_stream_cfg s;
-    int p, st;
+    struct q20_field q, w;
+    struct q20_camera_cfg cfg;
+    int k;
 
     fake_reset(1, 1, &rear, &front);
     CHECK(q20_v4l2_find(&fake_sys, Q20_CARD_REAR, &n) == 0, "rear found");
-    CHECK(!strcmp(n.path, "/dev/video0") && n.n_modes == 3 && n.order == Q20_BAYER_GRBG &&
+    CHECK(!strcmp(n.path, "/dev/video0") && n.n_modes == 4 && n.order == Q20_BAYER_GRBG &&
               n.packing == Q20_RAW10_QCOM, "rear: %s %d modes order %d packing %d", n.path, n.n_modes, n.order,
           n.packing);
     CHECK(n.exposure.present && n.gain.present && n.focus.present && n.focus.max == 744 && n.focus.def == 284,
           "rear controls");
     CHECK(n.modes[0].frame_ns > 16000000 && n.modes[0].frame_ns < 17000000, "rear preview interval %lld",
           (long long)n.modes[0].frame_ns);
-    CHECK(q20_engine_pick_modes(&n, &p, &st) == 0 && p == 0 && st == 2, "rear modes %d %d", p, st);
-    CHECK(q20_streams_build(&n, p, st, &s) == 0, "rear sizes");
-    CHECK(s.active_w == 3280 && s.active_h == 1852, "active %dx%d", s.active_w, s.active_h);
-    CHECK(q20_streams_has_jpeg(&s, 3280, 1852) && q20_streams_has_jpeg(&s, 2464, 1848) &&
-              q20_streams_has_jpeg(&s, 640, 480), "rear JPEG sizes");
+    CHECK(q20_engine_pick_modes(&n, &q, &w) == 0 && q.preview_mode == 0 && q.still_mode == 2 && q.x == 0 &&
+              q.y == 306 && q.w == 3280 && q.h == 1852, "rear, quick: modes %d %d, %dx%d at %d", q.preview_mode,
+          q.still_mode, q.w, q.h, q.y);
+    CHECK(w.preview_mode == 3 && w.still_mode == 1 && w.x == 0 && w.y == 0 && w.w == 3280 && w.h == 2464,
+          "rear, whole: modes %d %d, %dx%d", w.preview_mode, w.still_mode, w.w, w.h);
+    cfg.quick = q;
+    cfg.whole = w;
+    CHECK(!q20_engine_needs_whole(&cfg, 1280, 720) && !q20_engine_needs_whole(&cfg, 3280, 1852) &&
+              !q20_engine_needs_whole(&cfg, 640, 360) && q20_engine_needs_whole(&cfg, 960, 720) &&
+              q20_engine_needs_whole(&cfg, 720, 480) && q20_engine_needs_whole(&cfg, 3280, 2464), "which field");
+    CHECK(q20_streams_build(&n, &q, &w, &s) == 0, "rear sizes");
+    CHECK(s.active_w == 3280 && s.active_h == 2464, "active %dx%d", s.active_w, s.active_h);
+    CHECK(s.jpeg[0].w == 3280 && s.jpeg[0].h == 2464 && s.jpeg[1].w == 3280 && s.jpeg[1].h == 1852 &&
+              q20_streams_has_jpeg(&s, 2048, 1536) && q20_streams_has_jpeg(&s, 640, 480), "rear JPEG sizes");
+    CHECK(q20_streams_has_jpeg(&s, 2464, 2464) && q20_streams_has_jpeg(&s, 1848, 2464) &&
+              q20_streams_has_proc(&s, 720, 720) && q20_streams_has_proc(&s, 540, 720), "square and upright pictures");
+    for (k = 0; k < s.n_jpeg; k++)
+        CHECK(s.jpeg[k].h != 2460 && s.jpeg[k].h != 1845, "%dx%d is hardly a size of its own", s.jpeg[k].w, s.jpeg[k].h);
     CHECK(q20_streams_has_proc(&s, 1280, 720) && q20_streams_has_proc(&s, 640, 480) &&
               q20_streams_has_proc(&s, 320, 240) && q20_streams_has_proc(&s, 720, 480) &&
               !q20_streams_has_proc(&s, 1920, 1080), "rear processed sizes");
     CHECK(s.proc_min_ns <= 33370000, "an output at 30 fps (the old camera API needs one): %lld",
           (long long)s.proc_min_ns);
-    CHECK(s.jpeg_max_bytes > 3280 * 1852 / 2, "JPEG buffer %d", s.jpeg_max_bytes);
+    CHECK(s.jpeg_max_bytes > 3280 * 2464 / 2, "JPEG buffer %d", s.jpeg_max_bytes);
+    /* No less than the phone took (measured on 2026-12-25), and not far above. */
+    CHECK(s.jpeg_min_ns[0] >= 1410000000LL && s.jpeg_min_ns[0] <= 1500000000LL && s.jpeg_min_ns[1] >= 1180000000LL &&
+              s.jpeg_min_ns[1] <= 1300000000LL, "photo times %lld %lld", (long long)s.jpeg_min_ns[0],
+          (long long)s.jpeg_min_ns[1]);
+    for (k = 0; k < s.n_jpeg; k++)
+        CHECK(s.jpeg_stall_ns[k] == s.jpeg_min_ns[k] && (k == 0 || s.jpeg_min_ns[k] <= s.jpeg_min_ns[k - 1]),
+              "photo time of %dx%d", s.jpeg[k].w, s.jpeg[k].h);
+
+    /* A kernel before patch 0160 cannot preview the whole field: photos stay 16:9 or a part of that. */
+    rear->nmodes = 3;
+    CHECK(q20_v4l2_find(&fake_sys, Q20_CARD_REAR, &n) == 0 && n.n_modes == 3 && q20_engine_pick_modes(&n, &q, &w) == 0,
+          "rear with three modes");
+    CHECK(q.preview_mode == 0 && q.still_mode == 2 && q.y == 0 && !memcmp(&q, &w, sizeof(q)), "one pair: %d %d",
+          w.preview_mode, w.still_mode);
+    CHECK(q20_streams_build(&n, &q, &w, &s) == 0 && s.active_w == 3280 && s.active_h == 1852 &&
+              q20_streams_has_jpeg(&s, 3280, 1852) && q20_streams_has_jpeg(&s, 2464, 1848) &&
+              !q20_streams_has_jpeg(&s, 3280, 2464) && s.proc_min_ns == 33333333, "its sizes");
 
     CHECK(q20_v4l2_find(&fake_sys, Q20_CARD_FRONT, &n) == 0, "front found");
     CHECK(!n.focus.present && n.gain.min == 368, "front controls");
     CHECK(n.order == Q20_BAYER_GRBG && n.packing == Q20_RAW10_QCOM, "front: 'Qg10' is QCOM-packed GRBG");
-    CHECK(q20_engine_pick_modes(&n, &p, &st) == 0 && p == 0 && st == 0, "front modes");
-    CHECK(q20_streams_build(&n, p, st, &s) == 0 && q20_streams_has_jpeg(&s, 1612, 1208) &&
-              q20_streams_has_jpeg(&s, 1600, 1200) && q20_streams_has_jpeg(&s, 1600, 900), "front JPEG sizes");
+    CHECK(q20_engine_pick_modes(&n, &q, &w) == 0 && q.preview_mode == 0 && q.still_mode == 0 &&
+              !memcmp(&q, &w, sizeof(q)), "front modes");
+    CHECK(q20_streams_build(&n, &q, &w, &s) == 0 && q20_streams_has_jpeg(&s, 1612, 1208) &&
+              q20_streams_has_jpeg(&s, 1600, 1200) && q20_streams_has_jpeg(&s, 1600, 900) &&
+              q20_streams_has_jpeg(&s, 1208, 1208) && q20_streams_has_jpeg(&s, 904, 1208), "front JPEG sizes");
+    CHECK(s.jpeg_min_ns[0] >= 360000000LL && s.jpeg_min_ns[0] <= 500000000LL, "front photo time %lld",
+          (long long)s.jpeg_min_ns[0]);
 
     fake_reset(0, 1, &rear, &front);
     CHECK(q20_v4l2_find(&fake_sys, Q20_CARD_REAR, &n) == -ENOENT, "no rear node: -ENOENT");
@@ -1055,6 +1091,7 @@ static void case_nodes_and_sizes(void)
 /* ------------------------------------------------------------------ engine */
 
 extern int q20_stub_quality;     /* jpeg_stub.c */
+extern uint8_t q20_stub_pic[240][320];
 
 struct treq {
     struct q20_req r;
@@ -1074,6 +1111,7 @@ struct trec {
     int nonzero[256];
     int locked_most;             /* outputs locked at the same time, at most */
     uint8_t bars[8][3];          /* centres of the 8 colour bars of the last 640x360 RGBA output */
+    uint8_t pic[240][320];       /* the last RGBA output's green at 320x240 points */
     uint32_t frame[256];
     int shutter_seen[256];
 };
@@ -1168,6 +1206,12 @@ static void t_done(void *ctx, struct q20_req *r, const struct q20_res *res)
                     for (b = 0; b < 8; b++)
                         memcpy(g_rec.bars[b], q->mem[i] + ((size_t)180 * 640 + (size_t)(b * 80 + 40)) * 4, 3);
                 }
+                if (q->kind[i] == Q20_IMG_RGBA) {
+                    int x, y, w = r->out[i].width, h = r->out[i].height;
+                    for (y = 0; y < 240; y++)
+                        for (x = 0; x < 320; x++)
+                            g_rec.pic[y][x] = q->mem[i][((size_t)((2 * y + 1) * h / 480) * w + (2 * x + 1) * w / 640) * 4 + 1];
+                }
                 for (k = 0; k < n; k += 97)
                     if (q->mem[i][k]) {
                         g_rec.nonzero[f] = 1;
@@ -1217,9 +1261,9 @@ static struct q20_engine *open_engine(const char *card, int flash)
     cfg.sys = &fake_sys;
     if (q20_v4l2_find(&fake_sys, card, &cfg.node) < 0)
         return NULL;
-    q20_engine_pick_modes(&cfg.node, &cfg.preview_mode, &cfg.still_mode);
-    cfg.active_w = cfg.node.modes[cfg.still_mode].width;
-    cfg.active_h = cfg.node.modes[cfg.still_mode].height;
+    q20_engine_pick_modes(&cfg.node, &cfg.quick, &cfg.whole);
+    cfg.active_w = cfg.whole.w;
+    cfg.active_h = cfg.whole.h;
     cfg.black = strcmp(card, Q20_CARD_REAR) ? 42 : 64;
     cfg.white = 1023;
     cfg.has_flash = flash;
@@ -1447,6 +1491,91 @@ static void case_engine_still(void)
     q20_engine_free(eng);
 }
 
+/* Upper and lower edge of the scene's white patch in a picture of 320x240 points, along the column at u: parts of its
+ * height; an edge outside the picture is 0 or 1. */
+static void white_patch(uint8_t pic[240][320], float u, float *top, float *bottom)
+{
+    int x = (int)(u * 320.0f), y, best = 0, half;
+
+    for (y = 0; y < 240; y++)
+        best = pic[y][x] > best ? pic[y][x] : best;
+    half = best * 3 / 4; /* the ground around it is a fifth as bright, and the tone curve lifts that */
+    for (y = 0; y < 240 && pic[y][x] < half; y++)
+        ;
+    *top = y / 240.0f;
+    for (; y < 240 && pic[y][x] >= half; y++)
+        ;
+    *bottom = y / 240.0f;
+}
+
+/*
+ * The two pairs of modes. With 4:3 outputs they show all the sensor sees, with 16:9 ones its middle rows, and in each
+ * of them the photo has the frame of the preview, at any zoom. The scene's white patch is 0.10 to 0.40 of the quick
+ * mode's height down, which are rows 491 to 1047 of 2464.
+ */
+static void case_engine_fields(void)
+{
+    static const struct {
+        int whole, pw, ph, jw, jh, preview_mode, still_mode;
+        struct q20_rect crop;
+        float u, top, bottom;
+    } k[] = {
+        {1, 640, 480, 3280, 2464, 3, 1, {0, 0, 0, 0}, 0.56f, 0.199f, 0.425f},
+        {0, 640, 360, 3280, 1852, 0, 2, {0, 0, 0, 0}, 0.56f, 0.099f, 0.400f},
+        {0, 640, 360, 1280, 720, 0, 2, {0, 0, 3280, 2464}, 0.56f, 0.099f, 0.400f},
+        {1, 640, 360, 1280, 720, 3, 1, {0, 0, 3280, 2464}, 0.56f, 0.099f, 0.400f},
+        /* 2x zoom: rows 617 to 1847 of 4:3, 771 to 1693 of 16:9 */
+        {1, 640, 480, 2048, 1536, 3, 1, {820, 616, 1640, 1232}, 0.62f, 0.0f, 0.350f},
+        {0, 640, 360, 1920, 1080, 0, 2, {820, 616, 1640, 1232}, 0.62f, 0.0f, 0.299f},
+    };
+    struct fake_cam *rear;
+    struct q20_engine *eng;
+    struct treq *q;
+    uint32_t f = 0;
+    unsigned c;
+    int i;
+
+    fake_reset(1, 0, &rear, NULL);
+    rear->light = 0.6f;
+    eng = open_engine(Q20_CARD_REAR, 0);
+    if (eng == NULL)
+        return;
+    for (c = 0; c < sizeof(k) / sizeof(k[0]); c++) {
+        float pt, pb, jt, jb;
+        q20_engine_set_field(eng, k[c].whole);
+        for (i = 0; i < 12; i++) {
+            q = new_req(f++, k[c].pw, k[c].ph, 0, 0, i == 10 ? k[c].jw : 0, k[c].jh);
+            q->r.crop = k[c].crop;
+            q20_engine_submit(eng, &q->r);
+        }
+        wait_done((int)f, 15);
+        white_patch(g_rec.pic, k[c].u, &pt, &pb);
+        white_patch(q20_stub_pic, k[c].u, &jt, &jb);
+        CHECK(g_rec.res[f - 3].mode == k[c].preview_mode && g_rec.res[f - 2].mode == k[c].still_mode &&
+                  g_rec.res[f - 1].mode == k[c].preview_mode, "%u: modes %d %d %d", c, g_rec.res[f - 3].mode,
+              g_rec.res[f - 2].mode, g_rec.res[f - 1].mode);
+        CHECK(g_rec.jpeg_size[f - 2] > 0 && g_rec.status[f - 2][0] == 0 && g_rec.status[f - 2][1] == 0, "%u: the photo", c);
+        CHECK(fabsf(pt - k[c].top) < 0.009f && fabsf(pb - k[c].bottom) < 0.009f, "%u: preview %.3f to %.3f, not %.3f to %.3f",
+              c, pt, pb, k[c].top, k[c].bottom);
+        CHECK(fabsf(jt - pt) < 0.009f && fabsf(jb - pb) < 0.009f, "%u: photo %.3f to %.3f, preview %.3f to %.3f", c, jt, jb,
+              pt, pb);
+        CHECK(g_rec.res[f - 1].crop.w == (k[c].crop.w ? k[c].crop.w : 3280) &&
+                  g_rec.res[f - 1].crop.h == (k[c].crop.h ? k[c].crop.h : 2464), "%u: the crop reported: %dx%d", c,
+              g_rec.res[f - 1].crop.w, g_rec.res[f - 1].crop.h);
+    }
+    /* A crop above what the quick modes see: the part that is there, not a stretched one. */
+    q20_engine_set_field(eng, 0);
+    q = new_req(f++, 640, 360, 0, 0, 0, 0);
+    q->r.crop = (struct q20_rect){0, 0, 3280, 700};
+    q20_engine_submit(eng, &q->r);
+    wait_done((int)f, 5);
+    CHECK(g_rec.res[f - 1].error == 0 && g_rec.status[f - 1][0] == 0, "a crop beyond the field: %d", g_rec.res[f - 1].error);
+    /* The rows are read at the same pace in every mode. */
+    CHECK(llabs(g_rec.res[0].readout_ns - 19940000) < 20000 && llabs(g_rec.res[f - 1].readout_ns - 14986000) < 20000,
+          "readout %lld and %lld ns", (long long)g_rec.res[0].readout_ns, (long long)g_rec.res[f - 1].readout_ns);
+    q20_engine_free(eng);
+}
+
 /* A preview and the same picture for the app or an encoder: drawn in one go; another size is drawn by itself. */
 static void case_engine_same_size(void)
 {
@@ -1491,6 +1620,21 @@ static void case_engine_still_without_memory(void)
     CHECK(g_rec.res[3].error == 0 && g_rec.res[3].mode == 0 && g_rec.jpeg_size[3] > 0,
           "still from the preview mode when the still mode has no memory: error %d mode %d size %d",
           g_rec.res[3].error, g_rec.res[3].mode, g_rec.jpeg_size[3]);
+    /* The same with the whole field: the photo keeps the frame of the preview. */
+    q20_engine_set_field(eng, 1);
+    rear->memory = 20L << 20;
+    for (f = 4; f < 7; f++)
+        q20_engine_submit(eng, &new_req(f, 640, 480, 0, 0, f == 6 ? 3280 : 0, 2464)->r);
+    wait_done(7, 10);
+    CHECK(g_rec.res[6].error == 0 && g_rec.res[6].mode == 3 && g_rec.jpeg_size[6] > 0, "whole field: error %d mode %d size %d",
+          g_rec.res[6].error, g_rec.res[6].mode, g_rec.jpeg_size[6]);
+    /* Memory that comes free a moment later is waited for. */
+    q20_engine_submit(eng, &new_req(7, 640, 480, 0, 0, 3280, 2464)->r);
+    usleep(100000);
+    rear->memory = 0;
+    wait_done(8, 10);
+    CHECK(g_rec.res[7].error == 0 && g_rec.res[7].mode == 1 && g_rec.jpeg_size[7] > 0, "a moment later: error %d mode %d size %d",
+          g_rec.res[7].error, g_rec.res[7].mode, g_rec.jpeg_size[7]);
     q20_engine_free(eng);
 }
 
@@ -1576,7 +1720,7 @@ static void case_engine_autofocus(void)
 }
 
 /* The continuous mode in the engine: the lens follows the scene, and a picture waits for it. */
-static void case_engine_focus_follows(void)
+static void focus_follows(int whole)
 {
     struct timespec from, to;
     struct fake_cam *rear;
@@ -1590,6 +1734,7 @@ static void case_engine_focus_follows(void)
     eng = open_engine(Q20_CARD_REAR, 0);
     if (eng == NULL)
         return;
+    q20_engine_set_field(eng, whole);
     for (f = 0; f < 80; f++)
         q20_engine_submit(eng, &new_req(f, 640, 480, 0, 0, 0, 0)->r);
     wait_done(80, 15);
@@ -1626,12 +1771,23 @@ static void case_engine_focus_follows(void)
     wait_done(199, 15);
     clock_gettime(CLOCK_MONOTONIC, &to);
     ms = (int)((to.tv_sec - from.tv_sec) * 1000 + (to.tv_nsec - from.tv_nsec) / 1000000);
-    CHECK(g_rec.res[198].error == 0 && g_rec.res[198].mode == 2 && rear->streamons == streams + 1, "the picture: %d, mode %d",
+    CHECK(g_rec.res[198].error == 0 && g_rec.res[198].mode == (whole ? 1 : 2) && rear->streamons == streams + 1,
+          "the picture: %d, mode %d",
           g_rec.res[198].error, g_rec.res[198].mode);
     CHECK(abs(rear->focus - 560) <= 10 && g_rec.res[198].af_state == Q20_AF_STATE_PASSIVE_FOCUSED,
           "taken with the lens at %d (state %d), the scene is sharp at 560", rear->focus, g_rec.res[198].af_state);
     CHECK(ms < 3000, "it took %d ms", ms);
     q20_engine_free(eng);
+}
+
+static void case_engine_focus_follows(void)
+{
+    focus_follows(0);
+}
+
+static void case_engine_focus_whole_field(void)
+{
+    focus_follows(1);
 }
 
 static void case_engine_stall_recovers(void)
@@ -1829,7 +1985,7 @@ static void case_engine_crop_zoom(void)
     q20_engine_submit(eng, &q->r);
     wait_done(2, 5);
     CHECK(g_rec.res[0].crop.w == 1640 && g_rec.res[0].crop.x == 820, "2x crop kept");
-    CHECK(g_rec.res[1].crop.w == 820 && g_rec.res[1].crop.h == 463, "zoom limited to 4x: %dx%d", g_rec.res[1].crop.w,
+    CHECK(g_rec.res[1].crop.w == 820 && g_rec.res[1].crop.h == 616, "zoom limited to 4x: %dx%d", g_rec.res[1].crop.w,
           g_rec.res[1].crop.h);
     {
         struct q20_rect r = q20_engine_fit((struct q20_rect){0, 0, 3280, 1852}, 640, 480);
@@ -1862,11 +2018,13 @@ static const struct {
     {"engine_dark", case_engine_dark},
     {"engine_steady", case_engine_steady},
     {"engine_still", case_engine_still},
+    {"engine_fields", case_engine_fields},
     {"engine_same_size", case_engine_same_size},
     {"engine_still_without_memory", case_engine_still_without_memory},
     {"engine_flash", case_engine_flash},
     {"engine_autofocus", case_engine_autofocus},
     {"engine_focus_follows", case_engine_focus_follows},
+    {"engine_focus_whole_field", case_engine_focus_whole_field},
     {"engine_stall_recovers", case_engine_stall_recovers},
     {"engine_slow_driver", case_engine_slow_driver},
     {"colour_bars_per_order", case_colour_bars_per_order},

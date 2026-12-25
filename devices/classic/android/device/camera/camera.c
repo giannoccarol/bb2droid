@@ -123,14 +123,15 @@ static int add_capture_camera(const struct sensor_facts *f, int has_flash)
 {
     struct q20_cam *cam = &g_cams[g_ncams];
     struct q20_node_info node;
-    int preview, still, rc;
+    struct q20_field quick, whole;
+    int rc;
 
     rc = q20_v4l2_find(&q20_sys_libc, f->card, &node);
     if (rc < 0) {
         ALOGI("no capture node \"%s\" (a kernel without q20_cam=v4l2, or the sensor is absent)", f->card);
         return rc;
     }
-    if (q20_engine_pick_modes(&node, &preview, &still) < 0) {
+    if (q20_engine_pick_modes(&node, &quick, &whole) < 0) {
         ALOGE("%s (%s): no usable sensor mode", f->card, node.path);
         return -EINVAL;
     }
@@ -142,10 +143,10 @@ static int add_capture_camera(const struct sensor_facts *f, int has_flash)
     cam->has_flash = has_flash;
     cam->cfg.sys = &q20_sys_libc;
     cam->cfg.node = node;
-    cam->cfg.preview_mode = preview;
-    cam->cfg.still_mode = still;
-    cam->cfg.active_w = node.modes[still].width;
-    cam->cfg.active_h = node.modes[still].height;
+    cam->cfg.quick = quick;
+    cam->cfg.whole = whole;
+    cam->cfg.active_w = whole.w;
+    cam->cfg.active_h = whole.h;
     cam->cfg.black = property_get_int32(f->facing == CAMERA_FACING_BACK ? "persist.vendor.camera.q20.black_rear"
                                                                          : "persist.vendor.camera.q20.black_front",
                                         f->black);
@@ -179,7 +180,7 @@ static int add_capture_camera(const struct sensor_facts *f, int has_flash)
     }
     cam->hyperfocal_diopters = cam->cfg.fixed_focus ? 0.0f : f->hyperfocal_diopters;
     cam->resource_cost = 100;
-    if (q20_streams_build(&node, preview, still, &cam->streams) < 0) {
+    if (q20_streams_build(&node, &quick, &whole, &cam->streams) < 0) {
         ALOGE("%s: no output size can be offered", f->card);
         return -EINVAL;
     }
@@ -188,10 +189,9 @@ static int add_capture_camera(const struct sensor_facts *f, int has_flash)
         ALOGE("%s: characteristics could not be built", f->card);
         return -ENOMEM;
     }
-    ALOGI("camera %d: %s-facing %s at %s, %d modes, preview %dx%d, still %dx%d, %d JPEG sizes, flash unit %s",
-          cam->id, f->facing == CAMERA_FACING_BACK ? "back" : "front", node.card, node.path, node.n_modes,
-          node.modes[preview].width, node.modes[preview].height, node.modes[still].width, node.modes[still].height,
-          cam->streams.n_jpeg, has_flash ? "= the torch" : "none");
+    ALOGI("camera %d: %s-facing %s at %s, %d modes, photos of %dx%d%s, %d JPEG sizes, flash unit %s", cam->id,
+          f->facing == CAMERA_FACING_BACK ? "back" : "front", node.card, node.path, node.n_modes, whole.w, whole.h,
+          whole.h > quick.h ? " and a quick 16:9 field" : "", cam->streams.n_jpeg, has_flash ? "= the torch" : "none");
     g_ncams++;
     return 0;
 }
