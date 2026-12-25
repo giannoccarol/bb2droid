@@ -34,6 +34,13 @@ required | hardware/qcom-caf/msm8960/audio | patch | (own) | hardware_qcom-caf_m
 # of every call over the network. Now a capture whose path stays the same is left alone.
 required | hardware/qcom-caf/msm8960/audio | patch | (own) | hardware_qcom-caf_msm8960_audio-q20-same-microphone-path.patch | hal: msm8960: a recording goes on when only the microphone's name changes
 
+# Security. The phone boots with SELinux permissive, and then init let every app set every property; with
+# wrap.<process> an app could run a command as the system user. For the user IDs of apps init now takes the policy's
+# answer in that mode too. The one property an app of this tree sets with such a user ID is SystemUI's sys.q20.bb10next
+# (the restart patch below): it has a type of its own in the device's policy (sepolicy/vendor/property.te).
+# To undo: git -C system/core reset --hard q20-base
+required | system/core | patch | (own) | system_core-q20-app-properties.patch | init: the policy decides about the properties of apps in permissive mode too
+
 # SystemUI. The Classic has no navigation bar, so nothing creates the assist manager at startup,
 # and its first user was a background task of the status bar: its Handler found no Looper there
 # and SystemUI stopped whenever a Quick Settings tile opened an activity (seen on a phone,

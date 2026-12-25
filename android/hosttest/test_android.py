@@ -3452,6 +3452,30 @@ class Marker(unittest.TestCase):
             for command in needed:
                 self.assertEqual(lines.count(command), 1, (tree, command))
 
+    def test_only_what_the_policy_lets_apps_set(self):
+        """init asks the policy about apps also while the phone is permissive (system_core-q20-app-properties.patch). So a
+        property that an app with a user ID of its own sets needs a type which that app may set."""
+        with open(os.path.join(ANDROID, 'lineage-18.1', 'series.txt'), encoding='utf-8') as source:
+            series = series_lines(source.read())
+        self.assertIn('system_core-q20-app-properties.patch', [line[4] for line in series])
+        policy = os.path.join(DEVICE_11, 'sepolicy', 'vendor')
+        with open(os.path.join(policy, 'property_contexts'), encoding='utf-8') as source:
+            contexts = [line.split() for line in source if line.strip() and not line.startswith('#')]
+        self.assertIn(['sys.q20.bb10next', 'u:object_r:q20_marker_prop:s0', 'exact', 'string'], contexts)
+        with open(os.path.join(policy, 'property.te'), encoding='utf-8') as source:
+            rules = [line.strip() for line in source if line.strip() and not line.startswith('#')]
+        for rule in ('vendor_public_prop(q20_marker_prop)', 'set_prop(platform_app, q20_marker_prop)'):
+            self.assertIn(rule, rules)
+        # the patches of the apps: what they set, and nothing new unseen. Settings and the setup run as the system user
+        setters = {}
+        for project, name in [(line[1], line[4]) for line in series]:
+            if project.startswith(('packages/apps/', 'packages/inputmethods/', 'frameworks/base')):
+                with open(os.path.join(ANDROID, 'patches', name), encoding='utf-8') as source:
+                    found = re.findall(r'^\+.*SystemProperties\.set\(([^,]*),', source.read(), re.M)
+                if found:
+                    setters[name] = found
+        self.assertEqual(setters, {'frameworks_base-q20-restart-to-bb10.patch': ['PROP_REQUEST']})
+
 
 class DataGrow(unittest.TestCase):
     """Fork, internal storage: "q20-boot.sh data-grow" of the Android 11 tree grows the ext4 file system of dm-2 to the

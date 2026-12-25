@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+#
+# BlackBerry Classic (Q20): property types. The names they cover are in property_contexts.
+
+# sys.q20.bb10next: "Restart to BB10" in the power menu. SystemUI (platform_app) sets it and init.classic.rc starts
+# q20-marker-next for it. The other sys. names are system_prop, which no app may set, and init keeps to the policy for
+# apps although the phone boots permissive (android/patches/system_core-q20-app-properties.patch): without this type the
+# menu item would do nothing. "Public" in AOSP's terms: a vendor property the system side may set.
+vendor_public_prop(q20_marker_prop)
+set_prop(platform_app, q20_marker_prop)
+get_prop(vendor_init, q20_marker_prop)

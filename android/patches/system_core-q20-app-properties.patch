@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 12:19:08 +0100
+Subject: [PATCH] init: the policy decides about the properties of apps in
+ permissive mode too
+
+selinux_check_access() logs a denial and returns success while SELinux is
+permissive. On a phone that boots permissive every app could therefore set
+every property. wrap.<process> is one of them: the zygote runs its value
+as a command, as the user of that process, so an app could become the
+system user.
+
+For the user IDs of apps init now asks the policy itself, through
+selinuxfs, which gives the same answer in both modes. Users below
+AID_APP_START, root and the shell among them, are treated as before. An
+enforcing phone sees no difference.
+---
+ init/property_service.cpp | 27 +++++++++++++++++++++++++++
+ 1 file changed, 27 insertions(+)
+
+diff --git a/init/property_service.cpp b/init/property_service.cpp
+index 42dd5af..5ea2ae8 100644
+--- a/init/property_service.cpp
++++ b/init/property_service.cpp
+@@ -54,6 +54,7 @@
+ #include <android-base/properties.h>
+ #include <android-base/stringprintf.h>
+ #include <android-base/strings.h>
++#include <private/android_filesystem_config.h>
+ #include <property_info_parser/property_info_parser.h>
+ #include <property_info_serializer/property_info_serializer.h>
+ #include <selinux/android.h>
+@@ -146,6 +147,25 @@ bool CanReadProperty(const std::string& source_context, const std::string& name)
+                                 &audit_data) == 0;
+ }
+ 
++// What the policy itself says, whatever mode SELinux is in: selinux_check_access() allows everything
++// while the phone is permissive. The question goes to selinuxfs the way security_compute_av() asks
++// it, which libselinux keeps to itself. "set" is the only permission of the class property_service.
++static bool PolicyAllowsSet(const char* source_context, const char* target_context) {
++    const unsigned int kSet = 1;
++    unsigned int allowed = 0;
++    char answer[128] = {};
++    const std::string question =
++            StringPrintf("%s %s %hu %x", source_context, target_context,
++                         string_to_security_class("property_service"), kSet);
++    unique_fd fd(open("/sys/fs/selinux/access", O_RDWR | O_CLOEXEC));
++
++    return fd != -1 &&
++           TEMP_FAILURE_RETRY(write(fd, question.data(), question.size())) ==
++                   static_cast<ssize_t>(question.size()) &&
++           TEMP_FAILURE_RETRY(read(fd, answer, sizeof(answer) - 1)) > 0 &&
++           sscanf(answer, "%x", &allowed) == 1 && (allowed & kSet) != 0;
++}
++
+ static bool CheckMacPerms(const std::string& name, const char* target_context,
+                           const char* source_context, const ucred& cr) {
+     if (!target_context || !source_context) {
+@@ -160,6 +180,13 @@ static bool CheckMacPerms(const std::string& name, const char* target_context,
+     bool has_access = (selinux_check_access(source_context, target_context, "property_service",
+                                             "set", &audit_data) == 0);
+ 
++    // With SELinux permissive an app could set every property, and with wrap.<process> have the
++    // zygote run a command as the user of that process. So for apps the policy counts in that mode
++    // too; the denial is in the log above. Nothing changes for the users below the apps'.
++    if (has_access && cr.uid % AID_USER_OFFSET >= AID_APP_START) {
++        has_access = PolicyAllowsSet(source_context, target_context);
++    }
++
+     return has_access;
+ }
+ 
