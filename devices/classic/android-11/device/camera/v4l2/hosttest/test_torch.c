@@ -331,7 +331,9 @@ static void case_quick_toggle(void) {
     for (i = 1; i < r_count; i++) CHECK(r_value[i] != r_value[i - 1], "report %d repeats the state", i);
     if (r_count) CHECK(r_value[0] == 1, "first report on");
     pthread_mutex_unlock(&r_lock);
-    check_reports_clean();
+    /* Not check_reports_clean(): the report of one change comes while the next one is under way, so "no change was
+     * under way" holds or not by chance here. The report thread made it, and that is what the unit promises. */
+    CHECK(!r_wrong_thread, "a report was made on the caller's thread");
     q20_torch_close(g_torch);
 }
 
