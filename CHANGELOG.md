@@ -48,6 +48,10 @@ at work in memory that is Android's. **All of these are in the releases up to 0.
   controller, which BB10 leaves running, is stopped there too. Both went on reading or writing where BB10 had its buffers.
 - Fork, Android 11: when the kernel has no GPU after all, the screen is drawn in software until the next start, instead of a phone
   that stays on the boot picture.
+- Fork, kernel 0214 and 0215: two mistakes in the switch from one process to the next, both older than this project. The number of
+  the next process was set while the page tables of the last one were still in use, and a process could get another number while a
+  thread on the other core went on with the old one. Either can make a process find a page that is not its own. On the phone
+  neither could be made to happen, so nobody is known to have been hurt by them. The code now does what later Linux versions do.
 - Fork, kernel 0208: after some hours of use photos came out small (1640x926) until a restart. Pages that KSM had merged stood in
   the memory the camera needs in one piece, and Linux 3.4 never moves them.
 - Fork, camera HAL: the lens rested below the place for infinity, so that far things were soft without a touch as well.

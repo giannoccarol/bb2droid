@@ -459,6 +459,7 @@ python3 kernel/msm8960/check-image.py --android --test q20_android_test_defconfi
 python3 kernel/msm8960/check-android-config.py q20_android_defconfig
 python3 kernel/msm8960/check-android-config.py --test q20_android_test_defconfig
 <python> kernel/msm8960/smp-entry-test.py                # default out/q20_android_defconfig
+<python> kernel/msm8960/asid-switch-test.py              # default out/q20_android_defconfig
 <python> kernel/msm8960/gesture-initcall-test.py         # default out/q20_android_test_defconfig
 
 # Android: flavour definition, flavour.py, ramdisk tool, firmware import, Bluetooth address

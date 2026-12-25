@@ -1016,6 +1016,31 @@ The first was in the test kernel alone, and only with `q20_modem=` other than `o
 connection was up when Android started, every release up to 0.3.8 could have memory overwritten without a word. Nobody has
 reported it; the phone of this fork has no SIM.
 
+### From one process to the next (both Android configurations, patches 0214 and 0215)
+
+Two mistakes in `arch/arm/mm/context.c` and `proc-v7-2level.S` that this source tree had before the project began. Every
+process has a number of 8 bits, its ASID, and the TLB keeps translations by that number.
+
+- **0214.** A switch set the number of the next process while `TTBR0` still had the tables of the last one. The processor
+  looks up pages on its own account at any time, and what it read in that moment stayed as a page of the next process. The
+  tree had one half of each of two methods. Now `TTBR0` goes to the tables of `TTBR1` first, which have no user pages.
+- **0215.** After 255 processes the numbers are used again. A process that a core is still running keeps its number, but
+  only once: at the second time it could get another one while a thread on the other core went on with the old number and no
+  longer heard what its process unmapped. Now it keeps the number until that core has switched. Each core also empties its
+  branch predictor when it empties its TLB.
+
+The code follows Linux: "ARM: Use TTBR1 instead of reserved context ID" (`3c5f7e7b4a03`), "ARM: 7661/1: mm: perform explicit
+branch predictor maintenance when required" (`89c7e4b8bbb3`) and "ARM: 8465/1: mm: keep reserved ASIDs in sync with mm after
+multiple rollovers" (`40ee068ec09b`), all by Will Deacon, and "ARM: 7767/1: let the ASID allocator handle suspended
+animation" (`ae120d9edfe9`) by Marc Zyngier.
+
+`asid-switch-test.py` runs this code of a built kernel and finds both in a kernel of the series up to 0213. On the phone neither
+could be made to happen (2026-12-25). With the old order, also with the moment between the two writes made longer, processes
+with different pages at the same addresses gave each other the core 5.7 million times, and none found a page of another one.
+And a thread saw all 456 changes that its process made to a page it was reading, with 50 to 600 new processes before each
+change; in 164 of them it had its core to itself. They are corrected because they are wrong, not because a fault was traced
+to them.
+
 ### Trackpad: arrow keys or a pointer (both Android configurations)
 
 Patch 0196 (upstream 0151) gives the trackpad (`q20_tpad=on`, `arch/arm/mach-msm/board-q20-input.c`) two modes, after the
@@ -1260,6 +1285,7 @@ None of these needs the phone.
 | `python3 charge-rest-test.py` | when the charge supervisor of `q20_charge=on` may start a charge while none runs (`mach/q20_charge_rest.h`, taken from the series): the thresholds of a new source and of the rest after an end of charge, a full battery that relaxes as the phone's did (10 starts in 40 polls without the rest, one with it), made-up polls, and that `board-q20-batt.c` takes every start from it; needs a host C compiler |
 | `python3 handoff-quiet-test.py` | what `q20_gpu_quiet()` and `q20_usb_quiet()` (patches 0212 and 0213, compiled with the host's cc) read and write, against a model of the registers: a stopped GPU, an idle one, one that finishes, one that has to be halted and one that never ends, and that no reset and no clock register is written; needs a host C compiler |
 | `python3 smp-entry-test.py [out dir]` | the second core's entry code of a built Android-configuration kernel (default `out/q20_android_defconfig`), run under the Unicorn emulator (needs the `unicorn` Python package) |
+| `python3 asid-switch-test.py [-v] [out dir]` | the switch from one process to the next in a built kernel (default `out/q20_android_defconfig`), run under the Unicorn emulator beside a model of the TLB and the branch predictor, in which the processor looks up every page it may after each register write: no process finds a page of another one, or one that is gone, also after its number has been used again. A kernel without patches 0214 and 0215 fails it. Ten scenarios side by side, half a minute (needs the `unicorn` Python package) |
 | `python3 gesture-initcall-test.py [out dir]` | the camera core's gesture initcall of a built test kernel (default `out/q20_android_test_defconfig`), run under the Unicorn emulator with no camera server, as a boot without `q20_cam=stack` runs it: it must return 0, touch no unmapped address and leave no pointer to the subdevice it frees. Written after the panic of 2026-12-10 (patch 0149); a kernel without that patch fails it at the instruction where the phone died |
 | `tools/ci/kernel-series.sh` (from the repository root) | the series applies to the base commit and gives the tree recorded in `series.tree`; needs git and, the first time, the network |
 | `initramfs/test/sim-init.py` | the `/init` of the test initramfs, run with the real busybox inside the build image against fake sysfs files; the command is at the top of the file |
