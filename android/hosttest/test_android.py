@@ -53,6 +53,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -1562,7 +1563,9 @@ class FirmwareImport(unittest.TestCase):
         for name, value in (('firmware_path', '/vendor/etc/wifi/bcmdhd_sta.bin'), ('nvram_path', '/vendor/etc/wifi/nvram_net.txt')):
             write(os.path.join(root, 'sys', name), value + '\n')
         tool(os.path.join(root, 'bin'), 'setprop', 'echo "$1=$2" >> %s/props\n' % root)
-        tool(os.path.join(root, 'bin'), 'getprop', '[ "$1" = vendor.q20.gfx ] && cat %s/gfx\n' % root)
+        # what the script has set itself comes first
+        tool(os.path.join(root, 'bin'), 'getprop', 'v=$(grep "^$1=" %s/props 2>/dev/null | tail -n 1)\n'
+             'if [ -n "$v" ]; then echo "${v#*=}"; elif [ "$1" = vendor.q20.gfx ]; then cat %s/gfx; fi\n' % (root, root))
         write(os.path.join(root, 'gfx'), gfx + '\n')
         os.makedirs(os.path.join(root, 'gputmpfs'))
         if kgsl:
@@ -1580,15 +1583,17 @@ class FirmwareImport(unittest.TestCase):
             '/vendor/etc/q20-gpu-driver.txt': root + '/vendor/etc/q20-gpu-driver.txt', GPU_TMPFS: root + '/gputmpfs',
             '/vendor/lib/egl/libEGL_adreno.so': root + '/vendor/lib/egl/libEGL_adreno.so',
             '/dev/kgsl-3d0': root + '/kgsl-3d0', '/proc/q20_gpu': root + '/q20_gpu',
+            '/proc/sys/vm/drop_caches': root + '/drop_caches',
             '/vendor/etc/wifi/': root + '/vendor/etc/wifi/', '/vendor/firmware/': root + '/vendor/firmware/',
             '/sys/module/bcmdhd/parameters': root + '/sys'}), os.path.join(root, 'q20-boot.sh'))
         return root
 
-    def run_import(self, root, shell):
-        for name in ('props', 'kmsg'):
+    def run_import(self, root, shell, again=False):
+        """again: the second run init asks for, on what the first one has left."""
+        for name in ('kmsg',) if again else ('props', 'kmsg'):
             if os.path.exists(os.path.join(root, name)):
                 os.remove(os.path.join(root, name))
-        done = subprocess.run([shell, os.path.join(root, 'q20-boot.sh'), 'firmware-import'], stdout=subprocess.PIPE,
+        done = subprocess.run([shell, os.path.join(root, 'q20-boot.sh'), 'firmware-import'] + ['again'] * again, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, env=dict(os.environ, PATH=root + '/bin:' + os.environ['PATH']))
         props, kmsg, placed = {}, '', {}
         if os.path.exists(os.path.join(root, 'props')):
@@ -1624,13 +1629,16 @@ class FirmwareImport(unittest.TestCase):
                     for name in SLOT_NAMES[slot]:
                         want_files[name] = ((files or {}).get(slot, stand_in(slot)), 0o444)
             if self.GPU:
-                want_props['vendor.q20.gpu.driver'] = gpu
+                want_props.update({'vendor.q20.gpu.driver': gpu, 'vendor.q20.firmware.step': 'done'})
                 self.assertIn('q20-firmware: gpu driver %s\n' % gpu, kmsg, where)
                 if fallback:
                     want_props.update({'vendor.q20.gfx': 'sw', 'vendor.q20.gfx.fallback': '1'})
                     self.assertIn('asked, %s: graphics fall back to sw' % (why or 'GPU driver ' + gpu), kmsg, where)
                 else:
                     self.assertNotIn('fall back', kmsg, where)
+                    with open(os.path.join(root, 'gfx')) as source:
+                        if source.read() == 'adreno\n':
+                            want_props.update({'vendor.q20.gfx': 'adreno', 'vendor.q20.gfx.fallback': '0'})
                 found = {}
                 for name in os.listdir(os.path.join(root, 'gputmpfs')):
                     with open(os.path.join(root, 'gputmpfs', name), 'rb') as source:
@@ -2991,8 +2999,77 @@ class FirmwareImportEmmc(FirmwareImport):
             status, output, props, kmsg, _placed = self.run_import(root, shell)
             late.join()
             self.assertEqual((status, output), (0, ''), shell)
-            self.assertNotIn('vendor.q20.gfx', props, shell)
+            self.assertEqual((props['vendor.q20.gfx'], props['vendor.q20.gfx.fallback']), ('adreno', '0'), shell)
             self.assertNotIn('fall back', kmsg, shell)
+
+    def test_a_run_that_init_ends(self):
+        """One program of the step runs on and on, init ends the step, and the second run does all of it. In between
+        the phone is one that draws without the GPU."""
+        pins, packed, files = self.driver()
+        for shell in SHELLS:
+            root = self.phone(firmware_area(self.all_files(), more=packed), gpu_pins=pins, gfx='adreno')
+            stuck = os.path.join(root, 'stuck')
+            tool(os.path.join(root, 'bin'), 'gzip', 'cat > /dev/null; echo > %s; exec sleep 100\n' % stuck)
+            step = subprocess.Popen([shell, os.path.join(root, 'q20-boot.sh'), 'firmware-import'], start_new_session=True,
+                                    env=dict(os.environ, PATH=root + '/bin:' + os.environ['PATH']))
+            until = time.monotonic() + 30
+            while not os.path.exists(stuck) and time.monotonic() < until:
+                time.sleep(0.02)
+            os.killpg(step.pid, signal.SIGKILL)
+            step.wait()
+            self.assertTrue(os.path.exists(stuck), shell)
+            with open(os.path.join(root, 'props')) as source:
+                props = dict(line.strip().split('=', 1) for line in source)
+            self.assertEqual((props['vendor.q20.gfx'], props['vendor.q20.gfx.fallback']), ('sw', '1'), shell)
+            self.assertNotIn('vendor.q20.firmware.step', props, shell)
+            with open(os.path.join(root, 'sys', 'nvram_path')) as source:
+                self.assertEqual(source.read(), root + '/tmpfs/nvram_net.txt\n', shell)
+            os.remove(os.path.join(root, 'bin', 'gzip'))
+            status, output, props, kmsg, placed = self.run_import(root, shell, again=True)
+            self.assertEqual((status, output), (0, ''), shell)
+            self.assertIn('the first run did not get to its end: once more\n', kmsg, shell)
+            with open(os.path.join(root, 'drop_caches')) as source:
+                self.assertEqual(source.read(), '1\n', shell)
+            self.assertEqual((props['vendor.q20.gfx'], props['vendor.q20.gfx.fallback'], props['vendor.q20.gpu.driver'],
+                              props['vendor.q20.firmware.step']), ('adreno', '0', 'ok', 'done'), shell)
+            self.assertEqual(sorted(placed), sorted(name for names in SLOT_NAMES.values() for name in names), shell)
+            self.assertEqual(sorted(os.listdir(os.path.join(root, 'gputmpfs'))), sorted(files), shell)
+            # and the second run after one that went through does nothing
+            os.remove(os.path.join(root, 'drop_caches'))
+            status, output, after, kmsg, _placed = self.run_import(root, shell, again=True)
+            self.assertEqual((status, output, after, kmsg), (0, '', props, ''), shell)
+            self.assertFalse(os.path.exists(os.path.join(root, 'drop_caches')), shell)
+
+    def test_a_driver_missing_in_both_runs(self):
+        """The second run still knows that adreno was asked for, and falls back as the first would have."""
+        pins, _packed, _files = self.driver()
+        for shell in SHELLS:
+            root = self.phone(firmware_area(self.all_files()), gpu_pins=pins, gfx='adreno')
+            write(os.path.join(root, 'props'), 'vendor.q20.gfx=sw\nvendor.q20.gfx.fallback=1\n')
+            status, output, props, kmsg, _placed = self.run_import(root, shell, again=True)
+            self.assertEqual((status, output), (0, ''), shell)
+            self.assertEqual((props['vendor.q20.gfx'], props['vendor.q20.gfx.fallback']), ('sw', '1'), shell)
+            self.assertIn('asked, GPU driver absent: graphics fall back to sw', kmsg, shell)
+
+    def test_init_ends_a_step_that_takes_too_long(self):
+        """Every step of q20-boot.sh that init waits for at each start has a limit of time."""
+        rc = os.path.join(DEVICE_11, 'rootdir', 'etc', 'init.classic.rc')
+        blocks = rc_blocks(rc)
+        for service, action, seconds in (('q20-firmware', 'firmware-import', 40), ('q20-firmware-again', 'firmware-import again', 40),
+                                         ('q20-wifi-mac', 'wifi-mac', 20), ('q20-marker-check', 'marker check', 20)):
+            self.assertEqual(blocks['service %s /system/bin/sh /vendor/bin/q20-boot.sh %s' % (service, action)],
+                             ['disabled', 'oneshot', 'user root', 'group root', 'seclabel u:r:su:s0', 'timeout_period %d' % seconds])
+        waits = [(trigger, command) for trigger, commands in rc_sections(rc) for command in commands
+                 if command.startswith(('exec ', 'exec_start '))]
+        self.assertEqual([command for _trigger, command in waits if command.startswith('exec_start ')],
+                         ['exec_start q20-firmware', 'exec_start q20-firmware-again', 'exec_start q20-wifi-mac',
+                          'exec_start q20-marker-check'])
+        # without one: only what prepares /data, which may take long, and the shutdown, which has timeout(1)
+        self.assertEqual([command.split('q20-boot.sh ')[1] for _trigger, command in waits if command.startswith('exec ')],
+                         ['data-prep', 'data-grow', 'data-check', 'marker power-off'])
+        # longer than the step's own wait for the GPU
+        with open(BOOT_SH_11, encoding='utf-8') as source:
+            self.assertIn('if [ $n -ge 150 ] ||', source.read())
 
     def test_gpu_driver_incomplete_is_not_kept(self):
         pins, packed, _files = self.driver()
@@ -3123,12 +3200,12 @@ class GpuDriverOutsideTheImage(unittest.TestCase):
                         text.index('on early-boot && property:vendor.q20.gfx.fallback=1'))
         # post-fs: both tmpfs, the import, both read-only; the driver's tmpfs allows execution
         post = blocks['on post-fs']
-        self.assertEqual(post[:7], [
+        self.assertEqual(post[:8], [
             'mkdir %s 0755 root root' % TMPFS,
             'mount tmpfs tmpfs %s nosuid nodev noexec mode=0755,uid=0,gid=0,size=8m,context=u:object_r:firmware_file:s0' % TMPFS,
             'mkdir %s 0755 root root' % GPU_TMPFS,
             'mount tmpfs tmpfs %s nosuid nodev mode=0755,uid=0,gid=0,size=8m,context=u:object_r:same_process_hal_file:s0' % GPU_TMPFS,
-            'exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh firmware-import',
+            'exec_start q20-firmware', 'exec_start q20-firmware-again',
             'mount tmpfs tmpfs %s remount nosuid nodev noexec ro' % TMPFS,
             'mount tmpfs tmpfs %s remount nosuid nodev ro' % GPU_TMPFS])
         script = self.text('rootdir', 'bin', 'q20-boot.sh')
@@ -3407,8 +3484,7 @@ class Marker(unittest.TestCase):
     def test_init_and_overlay(self):
         """init starts the steps as the script expects them, and SystemUI's item has its key in the list."""
         blocks = rc_blocks(MARKER_RC_11)
-        self.assertIn('exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh marker check',
-                      blocks['on post-fs'])
+        self.assertIn('exec_start q20-marker-check', blocks['on post-fs'])
         for service, action, trigger in (
                 ('q20-marker-ok', 'ok-later', 'on property:sys.boot_completed=1 && property:vendor.q20.marker=ready'),
                 ('q20-marker-next', 'next-bbos', 'on property:sys.q20.bb10next=*')):

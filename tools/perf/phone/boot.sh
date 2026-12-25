@@ -70,8 +70,11 @@ while IFS= read -r b_line; do
 		fi
 		continue
 		;;
-	*"Service 'exec "*" waiting took "*)
-		b_x=$(printf '%s\n' "$b_line" | sed -n "s/.*Service 'exec [0-9]* (\([^)]*\))'.* waiting took \([0-9.]*\) seconds.*/\2 \1/p")
+	*"Service '"*" waiting took "*)
+		# 'exec <number> (<command>)', or the name of the service init waited for
+		b_x=$(printf '%s\n' "$b_line" | sed -n \
+			-e "s/.*Service 'exec [0-9]* (\([^)]*\))'.* waiting took \([0-9.]*\) seconds.*/\2 \1/p" \
+			-e "s/.*Service '\([A-Za-z0-9._-]*\)' .* waiting took \([0-9.]*\) seconds.*/\2 \1/p")
 		if [ -n "$b_x" ]; then
 			# shellcheck disable=SC2086
 			set -- $b_x

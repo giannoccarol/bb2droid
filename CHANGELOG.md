@@ -48,6 +48,11 @@ at work in memory that is Android's. **All of these are in the releases up to 0.
   controller, which BB10 leaves running, is stopped there too. Both went on reading or writing where BB10 had its buffers.
 - Fork, Android 11: when the kernel has no GPU after all, the screen is drawn in software until the next start, instead of a phone
   that stays on the boot picture.
+- **Fork, Android 11: a start could stay on the boot picture for ever.** init waits for the step that checks and unpacks the
+  phone's own firmware and the GPU driver, and had no limit for it. On 2026-12-25 one start of a candidate, the only one of about
+  forty recorded ones, never got past it: one of its programs ran on and on until the power key was held. The cause is not known.
+  Now init ends that step after 40 s and runs it once more, and if the second run does not get to its end either, Android starts
+  and draws in software. Two shorter steps have a limit too.
 - Fork, kernel 0214 and 0215: two mistakes in the switch from one process to the next, both older than this project. The number of
   the next process was set while the page tables of the last one were still in use, and a process could get another number while a
   thread on the other core went on with the old one. Either can make a process find a page that is not its own. On the phone

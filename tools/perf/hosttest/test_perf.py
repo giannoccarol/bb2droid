@@ -525,6 +525,7 @@ cat <<'EOF'
 [    9.000000] init: processing action (late-fs && property:vendor.q20.data=sd) from (/vendor/etc/init/hw/init.classic.rc:238)
 [    9.400000] init: Command 'mount_all /vendor/etc/fstab.classic --late' action=late-fs && property:vendor.q20.data=sd (/vendor/etc/init/hw/init.classic.rc:239) took 2300ms and succeeded
 [    9.500000] init: Service 'exec 4 (/system/bin/sh /vendor/bin/q20-boot.sh data-check)' (pid 300) exited with status 0 waiting took 1.250000 seconds
+[    9.700000] init: Service 'q20-wifi-mac' (pid 301) exited with status 0 waiting took 0.180000 seconds
 [   59.000000] init: processing action (sys.boot_completed=1) from (/system/etc/init/hw/init.rc:1100)
 [  130.500000] lowmemorykiller: Killing 'm.example.privateapp' (4321), adj 900,
 [  130.600000] lowmemorykiller: Killing 'droid.launcher3' (4322), adj 600,
@@ -1056,6 +1057,7 @@ class PhoneScriptTest(unittest.TestCase):
                 self.assertEqual(m['boot.completed_s'], 59.0)
                 self.assertEqual(m['boot.launcher_shown_s'], 57.2)
                 self.assertEqual(m['boot.data_check_s'], 1.25)
+                self.assertEqual(m['boot.wifi_mac_s'], 0.18)     # a service that init waits for
                 self.assertIn('component=other', out)
                 self.assertNotIn('TinyStep', out)
                 self.assertIn('PERF env key=cmdline.nohlt value=1', out)

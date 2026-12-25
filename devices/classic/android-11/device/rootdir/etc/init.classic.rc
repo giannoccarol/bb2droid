@@ -443,11 +443,13 @@ on post-fs
     # them into the area, into a second tmpfs that allows execution (libraries are mapped from it),
     # checks each against /vendor/etc/q20-gpu-driver.txt, and sets vendor.q20.gpu.driver and, without
     # a complete driver, vendor.q20.gfx to sw. An image that carries the driver leaves it empty.
+    # The step has a limit of time and a second try, see the services after this action.
     mkdir /mnt/vendor/q20-firmware 0755 root root
     mount tmpfs tmpfs /mnt/vendor/q20-firmware nosuid nodev noexec mode=0755,uid=0,gid=0,size=8m,context=u:object_r:firmware_file:s0
     mkdir /mnt/vendor/q20-gpu 0755 root root
     mount tmpfs tmpfs /mnt/vendor/q20-gpu nosuid nodev mode=0755,uid=0,gid=0,size=8m,context=u:object_r:same_process_hal_file:s0
-    exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh firmware-import
+    exec_start q20-firmware
+    exec_start q20-firmware-again
     mount tmpfs tmpfs /mnt/vendor/q20-firmware remount nosuid nodev noexec ro
     mount tmpfs tmpfs /mnt/vendor/q20-gpu remount nosuid nodev ro
 
@@ -461,6 +463,45 @@ on post-fs
     # as Sony blue-common and HTC m7-common do. Boot has memory to spare on 2 GiB, and swapping
     # then only competes with the I/O-bound boot.
 
+# The steps of q20-boot.sh that init waits for at every start are services, because only to a service it gives a time: after
+# timeout_period seconds init ends it, with everything it has started, and goes on. On 2026-12-25 one start of the phone
+# came as far as firmware-import and stayed there: one of its programs ran and ran, init waited, and the screen showed the
+# boot picture until somebody held the power key. That step takes 5 s, at most about 20 (15 of them waiting for the GPU).
+# It is the one that cannot be left out, so it gets a second run, which ends at once after a first one that went through.
+service q20-firmware /system/bin/sh /vendor/bin/q20-boot.sh firmware-import
+    disabled
+    oneshot
+    user root
+    group root
+    seclabel u:r:su:s0
+    timeout_period 40
+
+service q20-firmware-again /system/bin/sh /vendor/bin/q20-boot.sh firmware-import again
+    disabled
+    oneshot
+    user root
+    group root
+    seclabel u:r:su:s0
+    timeout_period 40
+
+# without it Wi-Fi keeps the placeholder address
+service q20-wifi-mac /system/bin/sh /vendor/bin/q20-boot.sh wifi-mac
+    disabled
+    oneshot
+    user root
+    group root
+    seclabel u:r:su:s0
+    timeout_period 20
+
+# without it the boot chooser is not told that this start went fine
+service q20-marker-check /system/bin/sh /vendor/bin/q20-boot.sh marker check
+    disabled
+    oneshot
+    user root
+    group root
+    seclabel u:r:su:s0
+    timeout_period 20
+
 on post-fs-data
     # Wi-Fi [klte]
     mkdir /data/vendor/wifi 0770 wifi wifi
@@ -470,7 +511,7 @@ on post-fs-data
     # phone. A copy with only that line changed is kept in /data/vendor/wifi/ and the nvram_path of
     # bcmdhd is pointed at it. This must happen before Wi-Fi is turned on (wlan0 up).
     # userdebug only (su domain). The value is not logged.
-    exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh wifi-mac
+    exec_start q20-wifi-mac
 
     # Bluetooth
     mkdir /data/vendor/bluetooth 0770 bluetooth bluetooth
@@ -645,7 +686,7 @@ on post-fs-data && property:vendor.q20.data=sd && property:vendor.q20.wdtguard=1
 # vendor.q20.marker = ready (SystemUI then offers "Restart to BB10"), none (the card, or an installation from before the
 # marker file) or bad. userdebug only (seclabel su), as the other services of q20-boot.sh.
 on post-fs
-    exec u:r:su:s0 root root -- /system/bin/sh /vendor/bin/q20-boot.sh marker check
+    exec_start q20-marker-check
 
 service q20-marker-ok /system/bin/sh /vendor/bin/q20-boot.sh marker ok-later
     disabled

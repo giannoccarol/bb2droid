@@ -382,8 +382,11 @@ firmware-import)
 	# bcmdhd's firmware_path and nvram_path are pointed into $dst whatever the result, so that the driver never
 	# reads an unchecked file (the test kernel's defaults name /vendor/etc/wifi); "wifi-mac" later points
 	# nvram_path at its per-phone copy of the checked file.
-	# Runs once per boot and retries nothing. Result per slot: vendor.q20.firmware.<slot> = ok, absent or differs,
-	# and one kernel log line.
+	# Result per slot: vendor.q20.firmware.<slot> = ok, absent or differs, and one kernel log line.
+	#
+	# init waits for this step, and gives it a time (timeout_period of q20-firmware in init.classic.rc): when that is
+	# over it ends the step with everything it has started. "firmware-import again" follows in any case. It has nothing
+	# to do when the first run got to its end (vendor.q20.firmware.step = done), otherwise it does all of it once more.
 	#
 	# The Adreno user-space driver (fork). An image built with Q20_GPU_DRIVER_IN_IMAGE=false (every standard image)
 	# carries none of its files: their source states no licence that allows passing them on. The installer fetches
@@ -400,9 +403,11 @@ firmware-import)
 	# chain (board-q20-gpu.c) starts 8 s into the boot and has ended when this step runs; it registers no device for
 	# a GPU that BB10 left in a state it does not get out of, and surfaceflinger would then die at every start.
 	# Without the one (absent or incomplete) or the other the copy of the switch that init acts on, vendor.q20.gfx,
-	# is set to sw here, vendor.q20.gfx.fallback to 1, and the kernel log says so: the phone then renders with
+	# is sw after this step, vendor.q20.gfx.fallback is 1, and the kernel log says so: the phone then renders with
 	# SwiftShader, as an image without the driver always did. init.classic.rc takes its graphics actions from
-	# vendor.q20.gfx after this step (late-fs and later). The next start asks for adreno again.
+	# vendor.q20.gfx after this step (late-fs and later). The next start asks for adreno again. The two properties
+	# say sw from the first moment on and adreno only when all is there, so that a step that init has to end leaves
+	# a phone that draws slowly and not one without a picture.
 	disk=/dev/block/mmcblk0
 	skip=1
 	where="on the card"
@@ -415,6 +420,20 @@ firmware-import)
 	dst=/mnt/vendor/q20-firmware
 	par=/sys/module/bcmdhd/parameters
 	say() { echo "q20-firmware: $*" > /dev/kmsg; }
+	if [ "$2" = again ]; then
+		[ "$(getprop vendor.q20.firmware.step)" = done ] && exit 0
+		say "the first run did not get to its end: once more"
+		# What it had read may be wrong in memory and right on the disk.
+		echo 1 > /proc/sys/vm/drop_caches
+	fi
+	gfx=$(getprop vendor.q20.gfx)
+	[ "$(getprop vendor.q20.gfx.fallback)" = 1 ] && gfx=adreno
+	if [ "$gfx" = adreno ]; then
+		setprop vendor.q20.gfx sw
+		setprop vendor.q20.gfx.fallback 1
+	fi
+	[ -e "$par/firmware_path" ] && echo "$dst/bcmdhd_sta.bin" > "$par/firmware_path"
+	[ -e "$par/nvram_path" ] && echo "$dst/nvram_net.txt" > "$par/nvram_path"
 	[ -d "$dst" ] || { say "no $dst"; exit 1; }
 	[ -f "$pins" ] || { say "no $pins"; exit 1; }
 	area=$dst/.area
@@ -519,7 +538,7 @@ firmware-import)
 	fi
 	setprop vendor.q20.gpu.driver "$gpu"
 	say "gpu driver $gpu"
-	if [ "$(getprop vendor.q20.gfx)" = adreno ]; then
+	if [ "$gfx" = adreno ]; then
 		why="GPU driver $gpu"
 		if [ "$gpu" = ok ] || [ "$gpu" = image ]; then
 			why=
@@ -535,15 +554,15 @@ firmware-import)
 			done
 		fi
 		if [ -n "$why" ]; then
-			setprop vendor.q20.gfx sw
-			setprop vendor.q20.gfx.fallback 1
 			say "androidboot.q20.gfx=adreno asked, $why: graphics fall back to sw (SwiftShader)"
+		else
+			setprop vendor.q20.gfx.fallback 0
+			setprop vendor.q20.gfx adreno
 		fi
 	fi
 	rm -f "$area"
 	for f in "$dst"/*; do [ -f "$f" ] && chmod 0444 "$f"; done
-	[ -e "$par/firmware_path" ] && echo "$dst/bcmdhd_sta.bin" > "$par/firmware_path"
-	[ -e "$par/nvram_path" ] && echo "$dst/nvram_net.txt" > "$par/nvram_path"
+	setprop vendor.q20.firmware.step done
 	exit 0
 	;;
 marker)
