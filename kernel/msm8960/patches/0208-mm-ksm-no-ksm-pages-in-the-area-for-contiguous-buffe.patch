@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 11:14:06 +0100
+Subject: [PATCH] mm: ksm: no ksm pages in the area for contiguous buffers
+
+A ksm page is never migrated: unmap_and_move() returns -EBUSY for it as
+long as it exists. When ksm finds two equal pages it makes one of them,
+where it stands, the page both processes share. If that one stands in the
+CMA area, the area has a page in the middle that cannot be moved away.
+
+Seen on a phone on 2026-12-25 after 10 hours, with 954 shared pages. 23 to
+30 of them were in the camera's area, and every range of 8 MB the capture
+driver tried had one or more of them ("every range tried was busy", -16).
+The camera HAL then took its picture from the preview mode: a quarter of the
+pixels, and no word of it to the user. With the pages separated again
+(2 in /sys/kernel/mm/ksm/run) the next four pictures got their three
+buffers at once.
+
+An anonymous page of a CMA block, or of an isolated one, which a CMA block
+is while a buffer is taken from it, no longer becomes a ksm page. It is
+still merged into one that stands elsewhere, which frees it. Two equal
+pages of which the second one found is in the area stay two until a third
+one comes; the area is 64 MB of 2 GB.
+---
+ mm/ksm.c | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/mm/ksm.c b/mm/ksm.c
+index efadc527..974786bc 100644
+--- a/mm/ksm.c
++++ b/mm/ksm.c
+@@ -848,6 +848,19 @@ static int page_trans_compound_anon_split(struct page *page)
+ 	return ret;
+ }
+ 
++/*
++ * A ksm page is never migrated (unmap_and_move() gives -EBUSY), but the area
++ * for large contiguous buffers (CMA) needs every page in it to move when a
++ * driver asks for its buffer.  MIGRATE_ISOLATE is what a block of that area
++ * is while a buffer is taken from it.
++ */
++static bool page_has_to_stay_movable(struct page *page)
++{
++	int mt = get_pageblock_migratetype(page);
++
++	return is_migrate_cma(mt) || mt == MIGRATE_ISOLATE;
++}
++
+ /*
+  * try_to_merge_one_page - take two pages and merge them into one
+  * @vma: the vma that holds the pte pointing to page
+@@ -873,6 +886,12 @@ static int try_to_merge_one_page(struct vm_area_struct *vma,
+ 	BUG_ON(PageTransCompound(page));
+ 	if (!PageAnon(page))
+ 		goto out;
++	/*
++	 * Without a kpage it is this page that becomes the ksm page.  Merged
++	 * into one that stands elsewhere it goes away, which is fine.
++	 */
++	if (!kpage && page_has_to_stay_movable(page))
++		goto out;
+ 
+ 	/*
+ 	 * We need the page lock to read a stable PageSwapCache in

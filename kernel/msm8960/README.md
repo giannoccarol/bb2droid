@@ -529,6 +529,13 @@ again. On this fork's phone the second full-size picture got no buffers, and 24 
 (2026-12-24, before the patch); with it, after more than 100 starts, none of it is missing. Both corrections are Linux's
 own of 2012 and 2013, which this kernel had taken the change without: [627260595ca6](https://github.com/torvalds/linux/commit/627260595ca6abcb16d68a3732bac6b547e112d6) (3.7) and
 [6815bf3f233e](https://github.com/torvalds/linux/commit/6815bf3f233e0b10c99a758497d5d236063b010b) (3.13).
+Patch 0208 keeps KSM's pages out of the area. Linux 3.4 never moves a page that KSM shares between processes, so one of
+them in the middle of the area blocks every buffer around it. After 10 hours on this fork's phone 23 to 30 of 954 shared
+pages stood there, no range of 8 MB was free of them, and the HAL took its photos from the preview, with a quarter of the
+pixels (2026-12-25). With the pages separated again the next four photos were whole.
+Patch 0209 gives the OV8835 a fourth mode, 1640x1232 at 30 frames per second: binned like 1640x926, with the rows of
+3280x2464. BB10 has no such mode. A 4:3 preview then shows what an 8 MP photo takes; from 1640x926 it would lack a quarter
+of the height. The other three modes, and the S5K3H7, are as before.
 A stall watchdog (no frame for 1 s, or 8 bus overflows in a row),
 an interrupt limit, close, suspend, reboot and the panic notifier stop the receiver and power down.
 The HAL contract is in the notes (`camera-v4l2-interface.md`); the test node:
