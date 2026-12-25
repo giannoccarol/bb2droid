@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 11:37:08 +0100
+Subject: [PATCH] Snap: square and upright pictures on a square screen
+
+The screen of this phone is square, so the app takes it for a tall one and
+for a wide one at the same time. A 4:3 preview was 540 pixels wide instead
+of 720: the space of the controls was taken from the width. A 3:4 preview
+lost that space from its height only and was squashed.
+
+Give a 4:3 picture the width of the screen and the height between the
+controls, and a picture that is higher than wide the whole height, with the
+controls over it. A square picture already filled the screen.
+
+The menu names the shape of a 3:4 picture; it was "1848x2464" before.
+
+Change-Id: Ia91b5aeeb19b3b5a6579a2bb496aca36171f0a59
+---
+ res/values/cm_strings.xml                     | 1 +
+ src/com/android/camera/CameraSettings.java    | 1 +
+ src/com/android/camera/PhotoUI.java           | 9 ++++++---
+ src/com/android/camera/ui/CameraControls.java | 4 +++-
+ 4 files changed, 11 insertions(+), 4 deletions(-)
+
+diff --git a/res/values/cm_strings.xml b/res/values/cm_strings.xml
+index 7c1f02a..7494429 100644
+--- a/res/values/cm_strings.xml
++++ b/res/values/cm_strings.xml
+@@ -23,6 +23,7 @@
+     <string name="pref_camera_aspectratio_53" translatable="false">5:3</string>
+     <string name="pref_camera_aspectratio_169" translatable="false">16:9</string>
+     <string name="pref_camera_aspectratio_11" translatable="false">1:1</string>
++    <string name="pref_camera_aspectratio_34" translatable="false">3:4</string>
+     <!-- aspect ratio greater than 16:9, so "widescreen" or "cinematic" -->
+     <string name="pref_camera_aspectratio_wide">Wide</string>
+ 
+diff --git a/src/com/android/camera/CameraSettings.java b/src/com/android/camera/CameraSettings.java
+index ad0c30a..07c18d2 100755
+--- a/src/com/android/camera/CameraSettings.java
++++ b/src/com/android/camera/CameraSettings.java
+@@ -1729,6 +1729,7 @@ public class CameraSettings {
+         FiveThree(1.63, 1.73, R.string.pref_camera_aspectratio_53),
+         SixteenNine(1.73, 1.81, R.string.pref_camera_aspectratio_169),
+         OneOne(0.95, 1.05, R.string.pref_camera_aspectratio_11),
++        ThreeFour(0.70, 0.79, R.string.pref_camera_aspectratio_34),
+         Wide(1.81, Float.MAX_VALUE, R.string.pref_camera_aspectratio_wide),
+         Other(Float.MIN_VALUE, 1.27, 0);
+ 
+diff --git a/src/com/android/camera/PhotoUI.java b/src/com/android/camera/PhotoUI.java
+index 072294d..71cf266 100644
+--- a/src/com/android/camera/PhotoUI.java
++++ b/src/com/android/camera/PhotoUI.java
+@@ -376,8 +376,11 @@ public class PhotoUI implements PieListener,
+         } else {
+             float width = mMaxPreviewWidth, height = mMaxPreviewHeight;
+             if (width == 0 || height == 0) return;
+-            if (mScreenRatio == CameraUtil.RATIO_4_3) {
+-                if (height > width) {
++            // On a square screen a 4:3 picture has the width of the screen and just fits between
++            // the controls. One that is higher than wide takes the whole height, under them.
++            boolean upright = width == height && ratio < 1;
++            if (mScreenRatio == CameraUtil.RATIO_4_3 && !upright) {
++                if (height >= width) {
+                     height -= (mTopMargin + mBottomMargin);
+                 } else {
+                     width -= (mTopMargin + mBottomMargin);
+@@ -422,7 +425,7 @@ public class PhotoUI implements PieListener,
+                 lp = new FrameLayout.LayoutParams((int) scaledTextureWidth,
+                         (int) scaledTextureHeight, Gravity.CENTER);
+             }
+-            if(mScreenRatio == CameraUtil.RATIO_4_3) {
++            if(mScreenRatio == CameraUtil.RATIO_4_3 && !upright) {
+                 lp.gravity = Gravity.CENTER_HORIZONTAL | Gravity.TOP;
+                 lp.setMargins(0, mTopMargin, 0, mBottomMargin);
+             }
+diff --git a/src/com/android/camera/ui/CameraControls.java b/src/com/android/camera/ui/CameraControls.java
+index 26a4057..e5d22b8 100644
+--- a/src/com/android/camera/ui/CameraControls.java
++++ b/src/com/android/camera/ui/CameraControls.java
+@@ -985,7 +985,9 @@ public class CameraControls extends RotatableLayout {
+         } else {
+             int r = CameraUtil.determineRatio(ratio);
+             mPreviewRatio = r;
+-            if (mPreviewRatio == CameraUtil.RATIO_4_3 && mTopMargin != 0) {
++            // An upright picture on a square screen lies under the controls (PhotoUI).
++            boolean upright = ratio < 1 && getWidth() == getHeight();
++            if (mPreviewRatio == CameraUtil.RATIO_4_3 && mTopMargin != 0 && !upright) {
+                 mPaint.setColor(getResources().getColor(R.color.camera_control_bg_opaque));
+             } else {
+                 mPaint.setColor(getResources().getColor(R.color.camera_control_bg_transparent));
+-- 
+2.56.1
+

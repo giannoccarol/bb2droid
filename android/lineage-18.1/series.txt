@@ -69,3 +69,7 @@ required | frameworks/base | patch | (own) | frameworks_base-q20-lock-screen-clo
 # (its patch for the AOSP Camera2 app, in android/patches and not in this series), written for Snap's code. To undo:
 # git -C packages/apps/Snap reset --hard q20-base
 required | packages/apps/Snap | patch | (own) | packages_apps_Snap-q20-shutter-and-zoom-keys.patch | Snap: shutter and zoom keys for a keyboard and a trackpad
+
+# Camera app (Snap). The app took the square screen for a tall and for a wide one: a 4:3 preview was 540 pixels wide, a
+# 3:4 one was squashed. Now a 4:3 picture has the width of the screen, an upright one its height, and the menu names 3:4.
+required | packages/apps/Snap | patch | (own) | packages_apps_Snap-q20-square-screen.patch | Snap: square and upright pictures on a square screen
