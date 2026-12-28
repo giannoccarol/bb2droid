@@ -849,7 +849,7 @@ PRESENT_MODEM = ['q20_mdm_setup', 'q20_mdm_init', 'q20_mdm_open', 'q20_mdm_read'
                  'q20_mdm_reboot_event',
                  'q20_bd_early', 'q20_bd_prepare', 'q20_bd_attach', 'q20_bd_w', 'q20_bd_wr_ok', 'q20_bd_irq', 'q20_bd_xmit', 'q20_bd_ioctl', 'q20_bd_init',
                  'q20_bd_quiesce', 'q20_bd_proc_show', 'q20_bd_reboot_event', 'q20_bd_watch_fn', 'q20_bd_smp_fn', 'q20_bd_diag_fn',
-                 'q20_devmem_ok']
+                 'q20_devmem_ok', 'q20_ac_send', 'q20_a2_clocks_on', 'q20_a2_clocks_off', 'q20_a2_clocks_show']
 # Both Android configurations since fork patches 0211-0213 and 0216: what BB10 left running at the handoff is kept off Linux's memory.
 PRESENT_HANDOFF = ['q20_a2_init_early', 'q20_a2_from_cma', 'dma_contiguous_take_out', 'q20_gpu_quiet', 'q20_usb_quiet']
 # Both Android configurations since fork patch 0205 (patches 0156-0158, upstream's 0111-0113, CONFIG_Q20_CAMERA_CAPTURE): camera capture.
@@ -3540,6 +3540,13 @@ def check_standby(elf):
 # The device operations, the interrupt handlers, the proc files and the notifiers are called through pointers; made roots by name.
 MODEM_ROOTS = r'|q20_mdm_.*|q20_bd_.*|q20_devmem_ok'
 MODEM_IOMAP_OK = [
+    ('RPM', r'^q20_ac_send$', 'patch 0218, only from q20_a2_clocks_on/off (item 8h checks the callers): one request word, 25 (CXO, 0 or 1) or 30 (DFAB, '
+     '64000 kHz or the word found), REQ_SEL_0..2 (that resource\'s selector alone, 5 or 11), REQ_CTX_0 = 1 (active set); after the answer ACK_SEL_0..2 '
+     'and ACK_CTX_0 = 0 as rpm.c. Refused while ACK_CTX_0 is not 0. No answer in 500 ms, or one that is not this request\'s: no request of this '
+     'file until the next boot. Holds q20_rpm_mutex, as the two other senders do since this patch'),
+    ('APCS_GCC', r'^q20_ac_send$', 'patch 0218: 4 (bit 2, the RPM interrupt) to the APCS IPC register (+0x8) after the request, as q20_cam_rpm_send. '
+     'No other bit'),
+    ('RPM', r'^(q20_a2_clocks_on|q20_a2_clocks_show)$', 'patch 0218: request words 25 and 30 and status words 9 and 14, read only'),
     ('SHARED_RAM', r'^q20_bd_smem_text(\..*)?$', 'test (patch 0167), q20_modem=data or dataearly, read only: the SMEM table of contents '
                                                  'entries of items 421 (SSR reason), 6 (DIAG error message) and 408 (error crash log) and at '
                                                  'most 200 bytes of each item, without smem_get_entry() (no SFPB mutex), at late_initcall and '
@@ -3704,6 +3711,13 @@ def check_modem_calls(start, edges):
         'no /dev/mem in this kernel (CONFIG_DEVMEM is off: no mmap_mem, q20_devmem_ok has no caller)' if no_devmem else
         'q20_devmem_ok is called by %s (must be read_mem/write_mem through page_is_allowed and mmap_mem through range_is_allowed: '
         'with q20_modem= other than off, shared memory, the APCS IPC page and the A2 BAM are refused)' % (', '.join(dm) or 'nothing'))
+    if any(nm.startswith('q20_ac_send') for nm in start.values()):
+        s, on, off = callers_of('q20_ac_send'), callers_of('q20_a2_clocks_on'), callers_of('q20_a2_clocks_off')
+        row('OK' if s and set(s) <= {'q20_a2_clocks_on', 'q20_a2_clocks_off', 'q20_ac_back'} and on == ['q20_bd_attach']
+            and off and set(off) <= {'q20_bd_attach', 'q20_bd_diag_fn'} else 'FAIL', 'RPM requests for the clocks of the A2 (patch 0218)',
+            'q20_ac_send is called by %s; q20_a2_clocks_on by %s (must be q20_bd_attach alone, before its first read of the BAM), '
+            'q20_a2_clocks_off by %s (must be q20_bd_attach and q20_bd_diag_fn, after a stop)' % (
+                ', '.join(s) or 'nothing', ', '.join(on) or 'nothing', ', '.join(off) or 'nothing'))
     w = callers_of('q20_bd_w')
     row('OK' if not any(nm.startswith('q20_bd_') for nm in start.values()) or (w and all(c.startswith('q20_bd_') for c in w)) else 'FAIL',
         'A2 BAM writes', 'q20_bd_w (the only writer of the A2 BAM, registers of item 8h) is called by %s (must be board-q20-bamdmux.c '

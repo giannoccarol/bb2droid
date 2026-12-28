@@ -1,0 +1,670 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 19:33:00 +0100
+Subject: [PATCH] ARM: msm: Q20: the clocks of the modem's data block, the
+ phone at the head
+
+The A2 BAM, which carries the modem's packet data, does not answer while
+its clocks are off, and a processor that reads one of its registers then
+stands still until the watchdog resets the phone. With a computer on the
+USB cable BB10's USB driver keeps them on, so the takeover at the first
+"up" of rmnet0 worked with a cable only. BB10 asks the RPM for two clocks
+before each use, CXO and the daytona fabric at 64 MHz, and gives them back
+after two seconds without a packet; bam_dmux.c votes for the same two.
+
+board-q20-a2-clocks.c makes these two requests before the first read of
+the block, goes on only when the RPM acknowledged both and shows both as
+on, and puts the old values back when the path has stopped. The three
+files that send requests to the RPM now take turns (q20_rpm_mutex).
+
+q20_modem_allow=head lets the RIL send the message with which BB10 tells
+the modem that the phone is held at the head: 0x0010 of BlackBerry's
+service 0xE3, with the state 0 (free space) or 1 (head) and nothing else.
+---
+ arch/arm/mach-msm/Makefile               |   2 +-
+ arch/arm/mach-msm/board-q20-a2-clocks.c  | 222 +++++++++++++++++++++++
+ arch/arm/mach-msm/board-q20-bamdmux.c    |  27 ++-
+ arch/arm/mach-msm/board-q20-campower.c   |  22 ++-
+ arch/arm/mach-msm/board-q20-clkmeas.c    |  16 +-
+ arch/arm/mach-msm/board-q20-modem.c      |  39 +++-
+ arch/arm/mach-msm/board-q20.c            |   4 +
+ arch/arm/mach-msm/include/mach/q20_rpm.h |  29 +++
+ 8 files changed, 339 insertions(+), 22 deletions(-)
+ create mode 100644 arch/arm/mach-msm/board-q20-a2-clocks.c
+ create mode 100644 arch/arm/mach-msm/include/mach/q20_rpm.h
+
+diff --git a/arch/arm/mach-msm/Makefile b/arch/arm/mach-msm/Makefile
+index a72ec392..50dcade9 100644
+--- a/arch/arm/mach-msm/Makefile
++++ b/arch/arm/mach-msm/Makefile
+@@ -371,7 +371,7 @@ obj-$(CONFIG_Q20_CAMERA_CAPTURE) += board-q20-camera-capture.o
+ obj-$(CONFIG_Q20_CPUFREQ_MUX) += board-q20-cpufreq.o
+ obj-$(CONFIG_Q20_SCREENOFF) += board-q20-screenoff.o
+ obj-$(CONFIG_Q20_STANDBY) += board-q20-standby.o
+-obj-$(CONFIG_Q20_MODEM) += board-q20-modem.o board-q20-bamdmux.o
++obj-$(CONFIG_Q20_MODEM) += board-q20-modem.o board-q20-bamdmux.o board-q20-a2-clocks.o
+ 
+ CFLAGS_msm_vibrator.o += -Idrivers/staging/android
+ CFLAGS_board-9615.o += -Idrivers/usb/gadget
+diff --git a/arch/arm/mach-msm/board-q20-a2-clocks.c b/arch/arm/mach-msm/board-q20-a2-clocks.c
+new file mode 100644
+index 00000000..2c92baec
+--- /dev/null
++++ b/arch/arm/mach-msm/board-q20-a2-clocks.c
+@@ -0,0 +1,222 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): the two clocks the modem's packet data block
++ * (A2 BAM, 0x124C2000) needs before this processor may touch it, asked of
++ * the RPM (CONFIG_Q20_MODEM, q20_modem=data).
++ *
++ * A register of the A2 BAM does not answer while its clocks are off: the CPU
++ * that reads it stands still until the watchdog resets the phone.  The
++ * modem's SMSM word shows the A2 powered at all times and says nothing about
++ * them.  On 2026-12-25 the block answered with a computer on the USB cable
++ * and never without one, with the daytona fabric at 27 and at 64 MHz.
++ *
++ * What BB10 does: its driver (libsmd_bam) asks a helper in qcore
++ * (libnetmsm_pm) for a vote before it opens the BAM and after every idle
++ * time, waits for the answer, and only then touches the BAM.  The helper
++ * makes two requests, in this order: /xo/cxo on, /clk/bus/dfab 64000 kHz.
++ * Two seconds after the last packet the driver gives both back, without a
++ * change of the SMSM words, so at the handoff they are usually off.  With a
++ * computer on the cable BB10's USB driver keeps them on.  bam_dmux.c does
++ * the same in vote_dfab(): the "xo" and the bus clock, both.
++ *
++ * Here: the requests of msm_rpm_set_exclusive() of rpm.c, one resource each,
++ * polled, in BB10's order:
++ *
++ *   resource                         request id  selector  status word  value
++ *   MSM_RPM_8960_ID_CXO_CLK              25          5           9      1
++ *   MSM_RPM_8960_ID_DAYTONA_FABRIC_CLK   30         11          14      64000 kHz
++ *
++ * q20_a2_clocks_on() returns 0 only when the RPM acknowledged both with the
++ * values sent and its status page shows both on; the caller does not touch
++ * the BAM otherwise.  q20_a2_clocks_off() puts back the two words the
++ * request page had before, in the opposite order.  After a request without a
++ * clean answer nothing more is sent until the next boot.  Nothing else of
++ * the RPM is written: no voltage, no other clock, no sleep set.
++ */
++#define pr_fmt(fmt) "q20: a2: clocks: " fmt
++
++#include <linux/kernel.h>
++#include <linux/types.h>
++#include <linux/bitops.h>
++#include <linux/delay.h>
++#include <linux/errno.h>
++#include <linux/io.h>
++#include <linux/hrtimer.h>
++#include <linux/ktime.h>
++#include <linux/mutex.h>
++#include <linux/seq_file.h>
++#include <mach/msm_iomap.h>
++#include <mach/rpm-8960.h>
++#include <mach/q20_rpm.h>
++
++#define Q20_AC_ST(n)		(MSM_RPM_BASE + 4 * (n))		/* status page */
++#define Q20_AC_CTRL(n)		(MSM_RPM_BASE + 0x400 + 4 * (n))
++#define Q20_AC_REQ(id)		(MSM_RPM_BASE + 0x600 + 4 * (id))
++#define Q20_AC_ACK(id)		(MSM_RPM_BASE + 0xA00 + 4 * (id))
++#define Q20_AC_REQ_CTX_0	3
++#define Q20_AC_REQ_SEL_0	11
++#define Q20_AC_ACK_CTX_0	15
++#define Q20_AC_ACK_SEL_0	23
++#define Q20_AC_SEL_WORDS	3			/* SEL_LAST 84 */
++#define Q20_AC_CTX_SET_0	BIT(0)
++#define Q20_AC_REJECTED		BIT(31)
++#define Q20_AC_IPC		(MSM_APCS_GCC_BASE + 0x008)
++#define Q20_AC_IPC_VAL		4			/* bit 2: the RPM; the others are not */
++#define Q20_AC_WAIT_US		500000			/* for the answer */
++#define Q20_AC_SETTLE_MS	50			/* for the status word */
++
++static struct q20_ac_clk {
++	const char *name;
++	u8 id, sel, status;
++	u32 on;
++	u32 before;		/* the request word before ours */
++	bool ours;
++} q20_ac[] = {
++	{ "CXO", MSM_RPM_8960_ID_CXO_CLK, MSM_RPM_8960_SEL_CXO_CLK, MSM_RPM_8960_STATUS_ID_CXO_CLK, 1 },
++	{ "DFAB", MSM_RPM_8960_ID_DAYTONA_FABRIC_CLK, MSM_RPM_8960_SEL_DAYTONA_FABRIC_CLK,
++	  MSM_RPM_8960_STATUS_ID_DAYTONA_FABRIC_CLK, 64000 },
++};
++
++static DEFINE_MUTEX(q20_ac_lock);
++static bool q20_ac_dead;		/* a request got no clean answer */
++static bool q20_ac_held;
++static int q20_ac_rc;
++static unsigned long q20_ac_requests;
++
++/* One request for one entry of q20_ac[]; the only RPM write of this file. */
++static noinline int q20_ac_send(const struct q20_ac_clk *c, u32 v)
++{
++	u32 sel[Q20_AC_SEL_WORDS] = { 0 }, ack_ctx, ack;
++	ktime_t t0, end;
++	bool sel_ok = true;
++	int i;
++
++	if (c != &q20_ac[0] && c != &q20_ac[1])
++		return -EINVAL;
++	if (q20_ac_dead)
++		return -EIO;
++	if (__raw_readl(Q20_AC_ST(0)) != 3)
++		return -ENODEV;			/* not the RPM 3.x this was written for */
++	mutex_lock(&q20_rpm_mutex);
++	ack_ctx = __raw_readl(Q20_AC_CTRL(Q20_AC_ACK_CTX_0));
++	if (ack_ctx) {
++		mutex_unlock(&q20_rpm_mutex);
++		pr_err("%s %u not sent: an answer that is not ours is waiting (ACK_CTX_0 0x%08x)\n", c->name, v, ack_ctx);
++		return -EBUSY;
++	}
++	sel[c->sel / 32] = BIT(c->sel % 32);
++	q20_ac_requests++;
++	__raw_writel(v, Q20_AC_REQ(c->id));
++	for (i = 0; i < Q20_AC_SEL_WORDS; i++)
++		__raw_writel(sel[i], Q20_AC_CTRL(Q20_AC_REQ_SEL_0 + i));
++	__raw_writel(Q20_AC_CTX_SET_0, Q20_AC_CTRL(Q20_AC_REQ_CTX_0));
++	mb();
++	t0 = ktime_get();
++	__raw_writel(Q20_AC_IPC_VAL, Q20_AC_IPC);
++	mb();
++	end = ktime_add_us(t0, Q20_AC_WAIT_US);
++	for (;;) {
++		ack_ctx = __raw_readl(Q20_AC_CTRL(Q20_AC_ACK_CTX_0));
++		if (ack_ctx || ktime_to_ns(ktime_get()) > ktime_to_ns(end))
++			break;
++		usleep_range(50, 100);
++	}
++	for (i = 0; i < Q20_AC_SEL_WORDS; i++)
++		if (__raw_readl(Q20_AC_CTRL(Q20_AC_ACK_SEL_0 + i)) != sel[i])
++			sel_ok = false;
++	ack = __raw_readl(Q20_AC_ACK(c->id));
++	if (!ack_ctx || (ack_ctx & ~Q20_AC_REJECTED) != Q20_AC_CTX_SET_0 || !sel_ok) {
++		q20_ac_dead = true;		/* no answer, or not to this request: left where it is */
++		mutex_unlock(&q20_rpm_mutex);
++		pr_err("%s %u: %s (ACK_CTX_0 0x%08x); no request until the next boot\n", c->name, v,
++		       ack_ctx ? "an unexpected answer" : "no answer", ack_ctx);
++		return ack_ctx ? -EPROTO : -ETIMEDOUT;
++	}
++	for (i = 0; i < Q20_AC_SEL_WORDS; i++)
++		__raw_writel(0, Q20_AC_CTRL(Q20_AC_ACK_SEL_0 + i));
++	__raw_writel(0, Q20_AC_CTRL(Q20_AC_ACK_CTX_0));
++	mb();
++	mutex_unlock(&q20_rpm_mutex);
++	pr_info("%s %u: %s after %lld us, ack %u\n", c->name, v,
++		(ack_ctx & Q20_AC_REJECTED) ? "REJECTED" : "acknowledged",
++		(long long)ktime_to_us(ktime_sub(ktime_get(), t0)), ack);
++	return (ack_ctx & Q20_AC_REJECTED) ? -ENOSPC : ack == v ? 0 : -EBADMSG;
++}
++
++/* q20_ac_lock held: back to the words found, the fabric first. */
++static void q20_ac_back(void)
++{
++	int i;
++
++	for (i = ARRAY_SIZE(q20_ac) - 1; i >= 0; i--) {
++		if (!q20_ac[i].ours)
++			continue;
++		q20_ac[i].ours = false;
++		if (q20_ac_send(&q20_ac[i], q20_ac[i].before))
++			break;
++	}
++	q20_ac_held = false;
++}
++
++int q20_a2_clocks_on(void)
++{
++	int i, ms, rc = 0;
++	u32 st = 0;
++
++	mutex_lock(&q20_ac_lock);
++	if (q20_ac_held)
++		goto out;
++	pr_info("before: CXO request %u status %u, DFAB request %u status %u kHz\n",
++		__raw_readl(Q20_AC_REQ(q20_ac[0].id)), __raw_readl(Q20_AC_ST(q20_ac[0].status)),
++		__raw_readl(Q20_AC_REQ(q20_ac[1].id)), __raw_readl(Q20_AC_ST(q20_ac[1].status)));
++	for (i = 0; i < ARRAY_SIZE(q20_ac) && !rc; i++) {
++		struct q20_ac_clk *c = &q20_ac[i];
++
++		c->before = __raw_readl(Q20_AC_REQ(c->id));
++		rc = q20_ac_send(c, max(c->on, c->before));
++		if (rc)
++			break;
++		c->ours = true;
++		for (ms = 0; ms <= Q20_AC_SETTLE_MS; ms++) {
++			st = __raw_readl(Q20_AC_ST(c->status));
++			if (st >= c->on)
++				break;
++			msleep(1);
++		}
++		if (st < c->on) {
++			pr_err("%s: acknowledged, but its status word is %u\n", c->name, st);
++			rc = -EIO;
++		}
++	}
++	if (rc) {
++		q20_ac_back();
++		pr_err("not on (%d)\n", rc);
++	} else {
++		q20_ac_held = true;
++		udelay(200);
++		pr_info("on: CXO status %u, DFAB status %u kHz\n", __raw_readl(Q20_AC_ST(q20_ac[0].status)),
++			__raw_readl(Q20_AC_ST(q20_ac[1].status)));
++	}
++	q20_ac_rc = rc;
++out:
++	mutex_unlock(&q20_ac_lock);
++	return rc;
++}
++
++void q20_a2_clocks_off(void)
++{
++	mutex_lock(&q20_ac_lock);
++	if (q20_ac_held)
++		q20_ac_back();
++	mutex_unlock(&q20_ac_lock);
++}
++
++void q20_a2_clocks_show(struct seq_file *m)
++{
++	seq_printf(m, "a2 clocks: %s%s, last result %d, %lu request(s); CXO request %u status %u, DFAB request %u status %u kHz\n",
++		   q20_ac_held ? "held" : "not held", q20_ac_dead ? ", the RPM did not answer cleanly" : "",
++		   q20_ac_rc, q20_ac_requests,
++		   __raw_readl(Q20_AC_REQ(q20_ac[0].id)), __raw_readl(Q20_AC_ST(q20_ac[0].status)),
++		   __raw_readl(Q20_AC_REQ(q20_ac[1].id)), __raw_readl(Q20_AC_ST(q20_ac[1].status)));
++}
+diff --git a/arch/arm/mach-msm/board-q20-bamdmux.c b/arch/arm/mach-msm/board-q20-bamdmux.c
+index 357270c5..2f2307e3 100644
+--- a/arch/arm/mach-msm/board-q20-bamdmux.c
++++ b/arch/arm/mach-msm/board-q20-bamdmux.c
+@@ -23,7 +23,10 @@
+  * that succeeded.
+  * At the first "ip link set rmnet0 up" or rmnet1 (q20_modem=data; at
+  * arch_initcall with q20_modem=dataearly, so that the A2 stops writing into
+- * QNX's buffers sooner), after read-only checks
++ * QNX's buffers sooner), after the RPM has said that the block's two clocks
++ * are on (CXO and the daytona fabric at 64 MHz: board-q20-a2-clocks.c; without
++ * them no register of the BAM answers and the CPU stands still), after
++ * read-only checks
+  * (the modem's SMSM word has 0x2 and not 0x40 (reset), ours has 0x2, the
+  * BAM's REVISION is one BB10 accepts, BAM_EN set, at least 6 pipes, pipes 4
+  * and 5 set up as BB10 sets them up or already off) and after every buffer
+@@ -42,7 +45,9 @@
+  * not in q20_bd_wr_ok[] (pipes 4 and 5 and the EE 0 source mask; the global
+  * IRQ_CLR for error status).  The BAM is never reset as a whole, no other
+  * pipe is written, SMSM is only read, the modem's SMSM interrupt is not
+- * taken, nothing goes to the RPM.
++ * taken.  The two clocks are held for as long as the pipes are ours: the 1 s
++ * timer and the interrupt read the BAM at any time.  BB10 gives them back
++ * after 2 s without a packet and asks again before the next one.
+  *
+  * From then on downlink frames are read and dropped (counted) unless the
+  * interface of their channel is up in raw IP mode, so the A2 never stalls,
+@@ -138,6 +143,7 @@
+ #include <asm/div64.h>
+ #include <asm/mach-types.h>
+ #include <mach/msm_iomap.h>
++#include <mach/q20_rpm.h>
+ #include <mach/msm_smsm.h>
+ #include <mach/irqs.h>
+ #include <mach/q20_modem.h>
+@@ -407,6 +413,7 @@ static DECLARE_DELAYED_WORK(q20_bd_diag_work, q20_bd_diag_fn);
+ static void q20_bd_diag_fn(struct work_struct *w)
+ {
+ 	if (!q20_snap_done[Q20_SNAP_STOP]) {
++		q20_a2_clocks_off();	/* nothing reads the BAM after a stop */
+ 		q20_bd_ev_log();
+ 		q20_bd_snap(Q20_SNAP_STOP);
+ 		schedule_delayed_work(&q20_bd_diag_work, 2 * HZ - HZ / 10);
+@@ -923,6 +930,13 @@ static noinline int q20_bd_attach(void)
+ 		q20bd.why = "A2 not powered";
+ 		return -ENETDOWN;
+ 	}
++	/* No register of the BAM is read before this: without its clocks none answers, ever. */
++	rc = q20_a2_clocks_on();
++	if (rc) {
++		pr_err("the RPM did not switch on the clocks of the A2 (%d): BAM not touched\n", rc);
++		q20bd.why = "the clocks of the A2 are not on";
++		return rc;
++	}
+ 	q20bd.rev = q20_bd_r(BAM_REVISION);
+ 	q20bd.ctrl = q20_bd_r(BAM_CTRL);
+ 	q20bd.npipes = q20_bd_r(BAM_NUM_PIPES);
+@@ -947,6 +961,7 @@ static noinline int q20_bd_attach(void)
+ 	if (!q20_bd_rev_ok(q20bd.rev) || !(q20bd.ctrl & BAM_EN) || (q20bd.npipes & 0xff) < 6 ||
+ 	    !((q20bd.ctrl5 & 0x3A) == 0x2A || !(q20bd.ctrl5 & P_EN)) ||
+ 	    !((q20bd.ctrl4 & 0x3A) == 0x22 || !(q20bd.ctrl4 & P_EN))) {
++		q20_a2_clocks_off();
+ 		pr_err("the BAM or pipes 4/5 are not as BB10 sets them up: BAM not touched\n");
+ 		q20bd.why = "BAM not as BB10 leaves it";
+ 		return -ENODEV;
+@@ -954,6 +969,7 @@ static noinline int q20_bd_attach(void)
+ 	if ((q20bd.ctrl5 & P_EN) && q20bd.fifo5 != q20_a2_rsv.fifo) {
+ 		pr_err("pipe 5 has its FIFO at 0x%08x, the reservation at boot was for the one at 0x%08x: BAM not touched\n",
+ 		       q20bd.fifo5, q20_a2_rsv.fifo);
++		q20_a2_clocks_off();
+ 		q20bd.why = "the boot-time reservation was for another queue";
+ 		return -ENODEV;
+ 	}
+@@ -1235,8 +1251,8 @@ static int q20_bd_reboot_event(struct notifier_block *nb, unsigned long ev, void
+ 	unsigned long flags;
+ 
+ 	spin_lock_irqsave(&q20bd.lock, flags);
+-	if (q20bd.attached && q20bd.a2 && q20_bd_a2_ok())
+-		q20_bd_pipes_off();	/* no more DMA into memory the restart may use */
++	if (q20bd.attached && !q20bd.stopped && q20bd.a2 && q20_bd_a2_ok())
++		q20_bd_pipes_off();	/* (after a stop the clocks are off) no more DMA into memory the restart may use */
+ 	q20bd.stopped = true;
+ 	spin_unlock_irqrestore(&q20bd.lock, flags);
+ 	return NOTIFY_DONE;
+@@ -1300,6 +1316,9 @@ void q20_bd_proc_show(struct seq_file *m)
+ 		   q20bd.stopped ? "stopped" : q20bd.attached ? "attached" : "not attached",
+ 		   q20bd.why ? ": " : "", q20bd.why ? q20bd.why : "",
+ 		   q20_bd_sm(SMSM_APPS_STATE), q20_bd_sm(SMSM_MODEM_STATE));
++	spin_unlock_irqrestore(&q20bd.lock, flags);
++	q20_a2_clocks_show(m);
++	spin_lock_irqsave(&q20bd.lock, flags);
+ 	seq_printf(m, "a2 as found: REVISION 0x%08x CTRL 0x%08x pipes 0x%x; P_CTRL 4 0x%08x 5 0x%08x; FIFO 4 0x%08x/0x%x r%u w%u, 5 0x%08x/0x%x r%u w%u; mask 0x%08x\n",
+ 		   q20bd.rev, q20bd.ctrl, q20bd.npipes, q20bd.ctrl4, q20bd.ctrl5, q20bd.fifo4, q20bd.size4,
+ 		   q20bd.rd4 & 0xffff, q20bd.wr4 & 0xffff, q20bd.fifo5, q20bd.size5, q20bd.rd5 & 0xffff,
+diff --git a/arch/arm/mach-msm/board-q20-campower.c b/arch/arm/mach-msm/board-q20-campower.c
+index bf96002c..c1d7e887 100644
+--- a/arch/arm/mach-msm/board-q20-campower.c
++++ b/arch/arm/mach-msm/board-q20-campower.c
+@@ -172,6 +172,7 @@
+ #include <mach/msm_iomap.h>
+ #include <mach/clk-provider.h>
+ #include <mach/q20_rails.h>
++#include <mach/q20_rpm.h>
+ #include <mach/q20_campower.h>
+ 
+ #include "clock-local.h"
+@@ -859,6 +860,19 @@ static noinline int q20_cam_rpm_send(const struct q20_cam_rail *r, const char *n
+ 	return rc;
+ }
+ 
++/* The same with the message RAM kept from the other senders (mach/q20_rpm.h); the panic notifier cannot sleep. */
++static int q20_cam_rpm(const struct q20_cam_rail *r, const char *name, bool on, bool atomic)
++{
++	int rc;
++
++	if (!atomic)
++		mutex_lock(&q20_rpm_mutex);
++	rc = q20_cam_rpm_send(r, name, on, atomic);
++	if (!atomic)
++		mutex_unlock(&q20_rpm_mutex);
++	return rc;
++}
++
+ /* Waits until the rail's PMIC enable bit reads @on; the time in ms, or a negative error. */
+ static int q20_cam_pmic_wait(int rail, bool on, u8 *v)
+ {
+@@ -942,7 +956,7 @@ static int q20_cam_act(const struct q20_cam_step *s)
+ 		if (rail >= Q20_CAM_NRAILS)
+ 			return -EINVAL;
+ 		q20_cam_pw.rail_asked[rail] = true;
+-		rc = q20_cam_rpm_send(&q20_cam_rails[rail], q20_cam_rail_name[rail], true, false);
++		rc = q20_cam_rpm(&q20_cam_rails[rail], q20_cam_rail_name[rail], true, false);
+ 		if (rc == -EBUSY || rc == -EPERM || rc == -ENODEV || rc == -EIO || rc == -EINVAL)
+ 			q20_cam_pw.rail_asked[rail] = false;	/* nothing was sent */
+ 		if (rc)
+@@ -1020,7 +1034,7 @@ static int q20_cam_act(const struct q20_cam_step *s)
+ 			return -EINVAL;
+ 		if (!q20_cam_pw.rail_asked[rail])
+ 			break;
+-		rc = q20_cam_rpm_send(&q20_cam_rails[rail], q20_cam_rail_name[rail], false, false);
++		rc = q20_cam_rpm(&q20_cam_rails[rail], q20_cam_rail_name[rail], false, false);
+ 		if (rc && rc != -ENOSPC && rc != -EBADMSG) {
+ 			/* not sent, or no clean answer */
+ 			q20_cam_rail_left = true;
+@@ -1136,7 +1150,7 @@ static void q20_cam_port_restore(bool atomic)
+ 
+ 	if (!q20_cam_port_unhalted)
+ 		return;
+-	rc = q20_cam_rpm_send(&q20_cam_port_vfe, "VFE port", false, atomic);
++	rc = q20_cam_rpm(&q20_cam_port_vfe, "VFE port", false, atomic);
+ 	if (rc) {
+ 		q20_cam_rpm_dead = true;	/* no further RPM request after a bad answer */
+ 		q20_cam_note("VFE port NOT halted again (%d): status word 27 0x%08x; no RPM request until the next boot",
+@@ -1611,7 +1625,7 @@ int q20_cam_vfe_port_unhalt(char *why, size_t len)
+ 	} else {
+ 		q20_cam_note("VFE port halted (status word 27 0x%08x, request 88/89 as found 0x%08x 0x%08x): un-halt",
+ 			     st, __raw_readl(Q20_CAM_RPM_REQ(88)), __raw_readl(Q20_CAM_RPM_REQ(89)));
+-		rc = q20_cam_rpm_send(&q20_cam_port_vfe, "VFE port", true, false);
++		rc = q20_cam_rpm(&q20_cam_port_vfe, "VFE port", true, false);
+ 		st = __raw_readl(Q20_CAM_RPM(4 * Q20_CAM_RPM_ST_MM_HALT));
+ 		if (rc) {
+ 			q20_cam_rpm_dead = true;	/* no further RPM request after a bad answer */
+diff --git a/arch/arm/mach-msm/board-q20-clkmeas.c b/arch/arm/mach-msm/board-q20-clkmeas.c
+index 5ebf3dca..98ba6950 100644
+--- a/arch/arm/mach-msm/board-q20-clkmeas.c
++++ b/arch/arm/mach-msm/board-q20-clkmeas.c
+@@ -145,6 +145,7 @@
+ #include <asm/mach-types.h>
+ #include <mach/msm-krait-l2-accessors.h>
+ #include <mach/q20_rails.h>
++#include <mach/q20_rpm.h>
+ 
+ #define Q20_GCC_PHYS		0x00900000
+ #define Q20_GCC_SIZE		0x4000
+@@ -435,7 +436,9 @@ static int q20_rpm_take_stale_ack(void)
+ 		mutex_unlock(&q20clk.lock);
+ 		return -EIO;
+ 	}
++	mutex_lock(&q20_rpm_mutex);
+ 	q20_rpm_ack_clear();
++	mutex_unlock(&q20_rpm_mutex);
+ 	q20_rpm_log_ctrl("rpmack after");
+ 	mutex_unlock(&q20clk.lock);
+ 	return 0;
+@@ -470,16 +473,18 @@ static int q20_rpm_mmfab(u32 khz)
+ 		rc = -ENODEV;
+ 		goto out;
+ 	}
+-	if (rpm_r(RPM_CTRL, RPM_CTRL_ACK_CTX_0)) {
+-		pr_err("rpm: ACK_CTX_0 is not 0 before the request: nothing sent (echo rpmack takes the waiting answer)\n");
+-		rc = -EBUSY;
+-		goto out;
+-	}
+ 	st0 = rpm_r(0, RPM_STATUS_MM_FABRIC);
+ 	seq0 = rpm_r(0, RPM_STATUS_SEQUENCE);
+ 	q20_clk_measure_locked("mmfab");
+ 	hz0 = q20_clk_hz("mmfab");
+ 
++	mutex_lock(&q20_rpm_mutex);	/* the message RAM is ours until the answer is cleared */
++	if (rpm_r(RPM_CTRL, RPM_CTRL_ACK_CTX_0)) {
++		mutex_unlock(&q20_rpm_mutex);
++		pr_err("rpm: ACK_CTX_0 is not 0 before the request: nothing sent (echo rpmack takes the waiting answer)\n");
++		rc = -EBUSY;
++		goto out;
++	}
+ 	q20clk.rpm_requests++;
+ 	q20clk.rpm_last_khz = khz;
+ 	rpm_w(RPM_REQ, RPM_ID_MM_FABRIC_CLK, khz);
+@@ -524,6 +529,7 @@ static int q20_rpm_mmfab(u32 khz)
+ 		rc = -ENOSPC;
+ 
+ measure:
++	mutex_unlock(&q20_rpm_mutex);
+ 	msleep(20);
+ 	q20_clk_measure_locked("mmfab");
+ 	pr_info("rpm: mmfab request %u kHz: %s after %lld us (ACK_CTX_0 0x%08x ack value %u); status MM_FABRIC_CLK %u -> %u kHz, SEQUENCE 0x%x -> 0x%x, mmfab measured %u -> %u Hz%s\n",
+diff --git a/arch/arm/mach-msm/board-q20-modem.c b/arch/arm/mach-msm/board-q20-modem.c
+index 13c6fb58..18dd7451 100644
+--- a/arch/arm/mach-msm/board-q20-modem.c
++++ b/arch/arm/mach-msm/board-q20-modem.c
+@@ -108,6 +108,14 @@
+  * drops a non-persistent profile at its next start.  The modem's persistent profiles (the one
+  * of the internet APN) can never be named, so they are never changed.
+  *
++ * q20_modem_allow=head (alone or with the others, e.g. wms,voice,head) adds the one message with
++ * which BB10 tells the modem that the phone is held at the head, so that it picks the antenna
++ * tuner's settings for that: 0x0010 of BlackBerry's own service 0xE3, with exactly one TLV, 0x01, a
++ * state of 32 bits.  BB10's Head Detection Service (qct_rrm) sends 1 while the call's sound is in
++ * the earpiece and the proximity sensor is covered, and 0 otherwise; only these two pass.  Its other
++ * states (hearing aid 4 and 5, the Indian variant 6 and 7) are refused.  Nothing is stored: BB10
++ * sends the state again at each of its starts.
++ *
+  * With q20_modem= other than off, /dev/mem refuses shared memory, the APCS
+  * IPC page and the A2 BAM (q20_devmem_ok(), called by drivers/char/mem.c),
+  * so a /dev/mem tool and this driver never share a channel.
+@@ -188,6 +196,7 @@
+ #define Q20_QMI_NAS	0x03
+ #define Q20_QMI_WMS	0x05
+ #define Q20_QMI_VOICE	0x09
++#define Q20_QMI_RIM	0xE3		/* BlackBerry's own service in the modem (libqmi_rim_vs) */
+ #define Q20_QMI_UIM	0x0B
+ #define Q20_QMI_WDA	0x1A
+ 
+@@ -197,6 +206,7 @@
+ #define Q20_MDM_ALLOW_VOICE	(1 << 1)	/* q20_modem_allow=voice */
+ #define Q20_MDM_ALLOW_MODE	(1 << 2)	/* q20_modem_allow=mode */
+ #define Q20_MDM_ALLOW_IMS	(1 << 3)	/* q20_modem_allow=ims */
++#define Q20_MDM_ALLOW_HEAD	(1 << 4)	/* q20_modem_allow=head */
+ 
+ int q20_mdm_mode;		/* Q20_MDM_OFF, _CNTL, _DATA */
+ bool q20_mdm_early;		/* q20_modem=dataearly: the A2 BAM taken over at arch_initcall */
+@@ -219,7 +229,7 @@ static int __init q20_mdm_setup(char *p)
+ }
+ early_param("q20_modem", q20_mdm_setup);
+ 
+-/* q20_modem_allow=wms, voice, mode and ims, comma-separated, or off (default): see the top of this file. */
++/* q20_modem_allow=wms, voice, mode, ims and head, comma-separated, or off (default): see the top of this file. */
+ static int __init q20_mdm_allow_setup(char *p)
+ {
+ 	char *w;
+@@ -234,8 +244,10 @@ static int __init q20_mdm_allow_setup(char *p)
+ 			allow |= Q20_MDM_ALLOW_MODE;
+ 		else if (!strcmp(w, "ims"))
+ 			allow |= Q20_MDM_ALLOW_IMS;
++		else if (!strcmp(w, "head"))
++			allow |= Q20_MDM_ALLOW_HEAD;
+ 		else if (strcmp(w, "off")) {
+-			pr_warn("q20_modem_allow=%s ignored: wms, voice, mode and ims, comma-separated, or off\n", w);
++			pr_warn("q20_modem_allow=%s ignored: wms, voice, mode, ims and head, comma-separated, or off\n", w);
+ 			return 0;
+ 		}
+ 	}
+@@ -425,12 +437,15 @@ static const struct { u8 svc; u16 msg; } q20_mdm_allowed[] = {
+  *                                                            via PCO, 0x22 IM CN flag
+  *   WDS      0x0029   delete profile (q20_modem_allow=ims;   0x01 3GPP profile
+  *                     only a profile this file created)
++ *   RIM      0x0010   the phone is at the head, or not      0x01 state: 0 free space or 1 head
++ *                     (q20_modem_allow=head; value checked  only
++ *                     there too)
+  *
+- * CTL get client ID (0x22) then also accepts WMS or VOICE.  Not here: WMS reset, delivery setting (0x32),
++ * CTL get client ID (0x22) then also accepts WMS, VOICE or RIM (0xE3).  Not here: WMS reset, delivery setting (0x32),
+  * delete (0x24), modify tag, set memory status (0x3B), set primary client, set SMSC address (0x35:
+  * the SIM's or NV's SMSC is BB10's too), broadcast settings; VOICE
+- * manage calls, burst DTMF, supplementary services, USSD, settings.  Emergency numbers are refused by
+- * the RIL, not here.
++ * manage calls, burst DTMF, supplementary services, USSD, settings.  An emergency number is a
++ * number like the others here and in the RIL; the modem knows them.
+  */
+ static const struct {
+ 	u8 svc;
+@@ -456,6 +471,7 @@ static const struct {
+ 	{ Q20_QMI_WDS, 0x0027, Q20_MDM_ALLOW_IMS, "\x01\x8F", "\x01\x8F" },
+ 	{ Q20_QMI_WDS, 0x0028, Q20_MDM_ALLOW_IMS, "\x01\x11\x14\x1F\x22", "\x01" },
+ 	{ Q20_QMI_WDS, 0x0029, Q20_MDM_ALLOW_IMS, "\x01", "\x01" },
++	{ Q20_QMI_RIM, 0x0010, Q20_MDM_ALLOW_HEAD, "\x01", "\x01" },
+ };
+ 
+ static u16 q20_le16(const u8 *p)
+@@ -544,7 +560,7 @@ static bool q20_mdm_prof_unwait(struct q20_mdm_ch *ch, u8 cid, u16 txn)
+  *             authentication, user name or password)
+  *   WDS 0x21  0x01 packet data handle (no 0x10 autoconnect)
+  *   WDS 0x4D  0x01 IP family
+- * With q20_modem_allow=, CTL 0x22 also takes WMS or VOICE, and q20_mdm_allowed_opt[] adds its
++ * With q20_modem_allow=, CTL 0x22 also takes WMS, VOICE or RIM, and q20_mdm_allowed_opt[] adds its
+  * messages with their TLV rules.  With ims, WDS 0x27 must make a non-persistent 3GPP profile
+  * (and the file may own or wait for at most Q20_MDM_PROFS), and WDS 0x28 and 0x29 must name a
+  * 3GPP profile this file created (q20_mdm_rx_prof() records them from the answers).
+@@ -616,6 +632,12 @@ static noinline int q20_mdm_qmi_check(struct q20_mdm_ch *ch, const u8 *b, size_t
+ 		if (!v || l != 1 || v[0] > 0x01)
+ 			return -EPERM;
+ 	}
++	if (*svc == Q20_QMI_RIM) {
++		/* Free space (0) or at the head (1), 32 bits; the table above lets only 0x0010 come here. */
++		v = q20_mdm_tlv(b, hdr, n, 0x01, &l);
++		if (!v || l != 4 || v[0] > 0x01 || v[1] || v[2] || v[3])
++			return -EPERM;
++	}
+ 	if (*svc == Q20_QMI_UIM && *msg == 0x0034) {
+ 		/* The SIM application: type 0x00 (primary GSM/UMTS provisioning, the USIM) or 0x04
+ 		 * (non-provisioning on slot 1, named by its AID, e.g. the ISIM); AID length and AID of
+@@ -669,7 +691,8 @@ static noinline int q20_mdm_qmi_check(struct q20_mdm_ch *ch, const u8 *b, size_t
+ 		v = q20_mdm_tlv(b, hdr, n, 0x01, &l);
+ 		if (!v || l != 1 || !(memchr("\x01\x02\x03\x0b\x1a", v[0], 5) ||
+ 				      (v[0] == Q20_QMI_WMS && (q20_mdm_allow & Q20_MDM_ALLOW_WMS)) ||
+-				      (v[0] == Q20_QMI_VOICE && (q20_mdm_allow & Q20_MDM_ALLOW_VOICE))))
++				      (v[0] == Q20_QMI_VOICE && (q20_mdm_allow & Q20_MDM_ALLOW_VOICE)) ||
++				      (v[0] == Q20_QMI_RIM && (q20_mdm_allow & Q20_MDM_ALLOW_HEAD))))
+ 			return -EPERM;
+ 	}
+ 	spin_lock_irqsave(&ch->rx_lock, flags);
+@@ -1394,7 +1417,7 @@ static const char *q20_mdm_ss(u32 s)
+ 
+ static int q20_mdm_proc_show(struct seq_file *m, void *v)
+ {
+-	static const char *const q20_mdm_allow_words[] = { "wms", "voice", "mode", "ims" };	/* bit order */
++	static const char *const q20_mdm_allow_words[] = { "wms", "voice", "mode", "ims", "head" };	/* bit order */
+ 	int i, n;
+ 
+ 	seq_printf(m, "q20_modem=%s; interrupt %s, %lu taken; %s\n",
+diff --git a/arch/arm/mach-msm/board-q20.c b/arch/arm/mach-msm/board-q20.c
+index 46f815ac..070af578 100644
+--- a/arch/arm/mach-msm/board-q20.c
++++ b/arch/arm/mach-msm/board-q20.c
+@@ -72,10 +72,14 @@
+ #include <mach/q20_gpu.h>
+ #include <mach/q20_suspend.h>
+ #include <mach/q20_modem.h>
++#include <mach/q20_rpm.h>
+ #include <mach/q20_usb.h>
+ 
+ #include "timer.h"
+ 
++/* One request at a time in the RPM's message RAM (mach/q20_rpm.h). */
++DEFINE_MUTEX(q20_rpm_mutex);
++
+ /* AP watchdog (WDT0) registers, relative to MSM_TMR0_BASE (0x0208A000). */
+ #define Q20_WDT0_RST		0x38
+ #define Q20_WDT0_EN		0x40
+diff --git a/arch/arm/mach-msm/include/mach/q20_rpm.h b/arch/arm/mach-msm/include/mach/q20_rpm.h
+new file mode 100644
+index 00000000..8c82a650
+--- /dev/null
++++ b/arch/arm/mach-msm/include/mach/q20_rpm.h
+@@ -0,0 +1,29 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): the requests this kernel makes of the RPM.
++ *
++ * rpm.c is not initialised on this board; three files send single requests
++ * through the RPM's message RAM themselves, each for its own resources:
++ * board-q20-clkmeas.c (multimedia fabric), board-q20-campower.c (camera
++ * rails, a fabric port) and board-q20-a2-clocks.c (CXO and the daytona
++ * fabric).  The message RAM has one request and one answer at a time for
++ * this processor, so each of them holds this mutex from its check of
++ * ACK_CTX_0 until it has cleared the answer.  The camera's panic path, which
++ * cannot sleep, does not take it.
++ */
++#ifndef __ASM_ARCH_MSM_Q20_RPM_H
++#define __ASM_ARCH_MSM_Q20_RPM_H
++
++#include <linux/mutex.h>
++
++extern struct mutex q20_rpm_mutex;	/* board-q20.c */
++
++#ifdef CONFIG_Q20_MODEM
++struct seq_file;
++int q20_a2_clocks_on(void);		/* 0: both acknowledged and shown as on; process context */
++void q20_a2_clocks_off(void);		/* as they were before; process context */
++void q20_a2_clocks_show(struct seq_file *m);
++#endif
++
++#endif

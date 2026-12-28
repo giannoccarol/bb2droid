@@ -735,7 +735,20 @@ with the mode preference (GSM, UMTS and LTE bits only) and the change duration 0
 next power cycle) and nothing else, and DMS set operating mode to low power or online only. The
 modem keeps neither after its next start and writes neither to its settings; a permanent
 preference, band, roaming, network selection, offline, reset and shutdown stay refused.
-`/proc/q20_modem` prints the words in effect.
+`/proc/q20_modem` prints the words in effect. Patch 0218 adds the word `head`: message 0x0010 of
+BlackBerry's service 0xE3 with the state 0 or 1, with which the RIL tells the modem that the phone
+is held at the head ([docs/hardware/telephony.md](../../docs/hardware/telephony.md#the-phone-at-the-head)).
+
+**The clocks of the A2 (patch 0218).** The A2 BAM answers only while its clocks run, and a read of a
+stopped block hangs the phone. BB10's driver asks the RPM for two of them before it opens the BAM and
+after each idle time, waits for the answer, and gives them back 2 s after the last packet: CXO on, and
+the daytona fabric (DFAB) at 64 MHz. `bam_dmux.c` votes for the same two. With a computer on the cable
+BB10's USB driver keeps both on, which is why the takeover worked with a cable only.
+`board-q20-a2-clocks.c` makes the same two requests at the first `up`, before the first read of the
+block, and goes on only when the RPM acknowledged both and its status page shows both on; if not,
+`rmnet0` stays down and the block is not touched. They are held for as long as the data path is in use
+and put back to their old values when it has stopped. `/proc/q20_modem` has a line for them. The three
+files that send requests to the RPM take turns with a mutex.
 
 Patch 0175 adds `rmnet1` on DMUX channel 1, the data channel of `DATA6_CNTL` (`/dev/smdcntl1`):
 `msm_rmnet_bam.c` gives `rmnetN` DMUX channel N, and `smd_pkt.c` and `msm_rmnet.c` pair it with
@@ -1018,14 +1031,14 @@ the phone, a minute after the handoff, and BB10 starts again. Patch 0211 asked t
 modem's SMSM word showed the A2 powered, but that word shows it at all times. On 2026-12-25 the A2 answered with a computer
 on the cable and never without one: five starts of 0.3.9 and of its last candidate ended there, and so did BB10 itself when
 it read the same register, with the bus clock (DFAB) at 27 MHz and at 64 MHz. Every start tried before that release had the
-cable. Since 0216 the kernel knows the queue by its look: a page that begins with 128 descriptors, at least 32 of them used,
+cable. What was missing is a second clock, CXO (patch 0218, "Modem" above). Since 0216 the kernel knows the queue by its look: a page that begins with 128 descriptors, at least 32 of them used,
 each with a buffer at a multiple of 2 KiB and either posted by QNX (2048 bytes, no flag) or written back by the BAM (a flag
 and a length). In the breadcrumb page the stages 0x28, 0x29 and 0x30 are around the checks of `q20_map_io()`, and 0x32 comes
 after the search, so a boot that ends in one of them says in which.
 
 The first was in the test kernel alone, and only with `q20_modem=` other than `off` (patch 0163): with a SIM whose data
 connection was up when Android started, every release up to 0.3.8 could have memory overwritten without a word. Nobody has
-reported it; the phone of this fork has no SIM.
+reported it; the phone of this fork had no SIM until 2026-12-28.
 
 ### From one process to the next (both Android configurations, patches 0214 and 0215)
 
