@@ -284,12 +284,13 @@ these words ([devices/classic/boot/README.md](../../devices/classic/boot/README.
 Upstream's note for users (its `docs/install.md`): before starting Android, set the mobile network
 APN on BB10 to the carrier's LTE APN (Settings > Network Connections > Mobile Network > APN). The
 modem's LTE attach uses it; with an APN the network does not know, the network refuses LTE and the
-phone stays on 3G. No VoLTE, no airplane mode, and emergency calls have never been tried.
+phone stays on 3G. No VoLTE, and emergency calls have never been tried.
 
 The checklist above, against upstream's code as published: the RIL waits for `/dev/smdcntl0` in
 an inotify watch and keeps the radio unavailable without it (upstream's description; libril
-registers `IRadio/slot1` once `RIL_Init` returns); it refuses radio power off
-and setting the SMSC (upstream's also refuses emergency numbers, this fork's does not since 2026-12-28), never changes the network preference, and holds data calls by default
+registers `IRadio/slot1` once `RIL_Init` returns); it refuses
+setting the SMSC (upstream's also refuses emergency numbers and radio power off, this fork's does not
+since 2026-12-28), never changes the network preference, and holds data calls by default
 (`ril.prop` of upstream). Whether every persistent request of the list is answered without
 reaching the modem was not checked line by line here; the kernel's allow-list stays the second
 line. Not built for Android 11 yet.
@@ -453,6 +454,22 @@ phone that can call should not turn away the one call that matters. It has been 
 simulated modem only, never on a network, and never will be. The documentation has to keep saying
 plainly: **do not rely on this phone for emergency calls while Android runs.** Without a SIM, or
 with no network of the SIM's operator, nothing is known at all.
+
+### The radio on and off
+
+A modem that has just started reports the operating mode 5, "shutting down", and searches for no
+network until somebody sets a mode. BB10 sends 0 (online) to turn the radio on, from whichever
+mode, and 1 (low power) to turn it off (`modemctrl_SetRadioOn()` in `qct_rrm`, read on 2026-12-28).
+When Android takes over before BB10 has done that, the SIM is read and everything else looks
+right, but there is no network: seen on this fork's phone on 2026-12-28, in the start that follows
+an update.
+
+So the RIL sets the mode itself when Android asks for the radio (`radio_power()` in `q20-ril.c`,
+property `ro.vendor.q20.ril.power=on`), online or low power and nothing else. This is also what
+airplane mode does. The kernel lets the two values through with the word `mode` in
+`q20_modem_allow=` (upstream's patch, 0174 here); the modem keeps neither when it starts again.
+Android sends one "off" every time its telephony connects, before it has looked at anything; that
+one is not passed on, so a modem that BB10 left online keeps its network.
 
 ### The phone at the head
 
