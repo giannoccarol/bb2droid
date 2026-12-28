@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 19:03:16 +0100
+Subject: [PATCH] ARM: msm: Q20: the modem and the voice of calls in the
+ release kernel
+
+q20_android_defconfig gets CONFIG_Q20_MODEM (the QMUX control channels of
+the modem BB10 left running) and CONFIG_SND_SOC_VOICE (the voice of
+circuit-switched calls through the audio DSP), which only the test
+configuration had. smd_pkt.c and msm_rmnet.c go out, as there: they use the
+same device names and would load the modem when opened.
+
+Both stay closed without their boot words, q20_modem= and
+q20_audio_voice=on, so a kernel started without them does what it did.
+---
+ arch/arm/configs/q20_android_defconfig     | 4 ++++
+ arch/arm/mach-msm/Kconfig                  | 4 ++--
+ arch/arm/mach-msm/board-q20-audio.c        | 2 +-
+ arch/arm/mach-msm/board-q20-bamdmux.c      | 2 +-
+ arch/arm/mach-msm/board-q20-modem.c        | 2 +-
+ arch/arm/mach-msm/include/mach/q20_modem.h | 2 +-
+ 6 files changed, 10 insertions(+), 6 deletions(-)
+
+diff --git a/arch/arm/configs/q20_android_defconfig b/arch/arm/configs/q20_android_defconfig
+index 65eadfd0..c7c3b6e2 100644
+--- a/arch/arm/configs/q20_android_defconfig
++++ b/arch/arm/configs/q20_android_defconfig
+@@ -457,12 +457,16 @@ CONFIG_WCD9310_CODEC=y
+ CONFIG_Q20_AUDIO_PROBE=y
+ CONFIG_Q20_AUDIO_PLAY=y
+ CONFIG_SND_SOC_Q20_CLASSIC=y
++CONFIG_SND_SOC_VOICE=y
+ CONFIG_Q20_TORCH=y
+ CONFIG_Q20_CHARGE=y
+ CONFIG_Q20_CAMERA_POWER=y
+ CONFIG_Q20_CAMERA_CAPTURE=y
+ CONFIG_MEDIA_SUPPORT=y
+ CONFIG_VIDEO_DEV=y
++CONFIG_Q20_MODEM=y
++# CONFIG_MSM_SMD_PKT is not set
++# CONFIG_MSM_RMNET is not set
+ # CONFIG_RC_CORE is not set
+ CONFIG_MEDIA_TUNER_CUSTOMISE=y
+ # CONFIG_MEDIA_TUNER_SIMPLE is not set
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index 707a2934..bc6c5aee 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1811,7 +1811,7 @@ config Q20_STANDBY
+ 	  reboot.  /proc/q20_standby (root).  Off in q20_android_defconfig.
+ 
+ config Q20_MODEM
+-	bool "Q20: QMUX control channels and packet data of the modem BB10 left running (test aid)"
++	bool "Q20: QMUX control channels and packet data of the modem BB10 left running"
+ 	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on MACH_BB_CLASSIC && MSM_SMD && MSM_N_WAY_SMSM
+ 	depends on !MSM_SMD_PKT && !MSM_RMNET && !MSM_BAM_DMUX && !MSM_RMNET_BAM
+@@ -1834,7 +1834,7 @@ config Q20_MODEM
+ 	  rmnet1 on DMUX channels 0 and 1 (the data channels of DATA5_CNTL
+ 	  and DATA6_CNTL) with msm_rmnet_bam.c's ioctls (raw IP, QoS header).
+ 	  bam_dmux.c and msm_rmnet_bam.c are not built with this option.
+-	  Off in q20_android_defconfig.
++	  In both Android configurations; nothing happens without q20_modem=.
+ 
+ endif
+ 
+diff --git a/arch/arm/mach-msm/board-q20-audio.c b/arch/arm/mach-msm/board-q20-audio.c
+index 3a5aa535..9f49e557 100644
+--- a/arch/arm/mach-msm/board-q20-audio.c
++++ b/arch/arm/mach-msm/board-q20-audio.c
+@@ -411,7 +411,7 @@ early_param("q20_audio_amp", q20_au_amp_setup);
+  * through the DSP.  It acts only with q20_audio=play and the voice driver
+  * built (CONFIG_SND_SOC_VOICE): q20_au_voice_decide() then sets
+  * q20_audio_voice before the card's devices are registered.  A kernel
+- * without the voice driver (q20_android_defconfig) does not read the word.
++ * without the voice driver does not read the word.
+  */
+ static bool q20_au_voice_word;
+ bool q20_audio_voice;
+diff --git a/arch/arm/mach-msm/board-q20-bamdmux.c b/arch/arm/mach-msm/board-q20-bamdmux.c
+index 1e0f74ba..357270c5 100644
+--- a/arch/arm/mach-msm/board-q20-bamdmux.c
++++ b/arch/arm/mach-msm/board-q20-bamdmux.c
+@@ -3,7 +3,7 @@
+ /*
+  * BlackBerry Classic (Q20): the modem's packet data path, A2 BAM-DMUX, taken
+  * over as BB10 left it, and rmnet0 and rmnet1 on DMUX channels 0 and 1
+- * (CONFIG_Q20_MODEM, q20_modem=data, test configuration only).
++ * (CONFIG_Q20_MODEM, q20_modem=data, both Android configurations).
+  *
+  * BB10 runs the same protocol as Linux's bam_dmux.c
+  * on the same hardware: the A2 BAM at 0x124C2000, its pipe 4 (memory to the
+diff --git a/arch/arm/mach-msm/board-q20-modem.c b/arch/arm/mach-msm/board-q20-modem.c
+index 5716c872..13c6fb58 100644
+--- a/arch/arm/mach-msm/board-q20-modem.c
++++ b/arch/arm/mach-msm/board-q20-modem.c
+@@ -2,7 +2,7 @@
+ /* Copyright The bb2droid Authors */
+ /*
+  * BlackBerry Classic (Q20): the modem's QMUX control channels, adopted as
+- * BB10 left them (CONFIG_Q20_MODEM, test configuration only).
++ * BB10 left them (CONFIG_Q20_MODEM, both Android configurations).
+  *
+  * BB10 starts the modem and leaves it running through the handoff, with the
+  * ten QMUX control channels of its QMUX server (DATA5_CNTL-DATA9_CNTL,
+diff --git a/arch/arm/mach-msm/include/mach/q20_modem.h b/arch/arm/mach-msm/include/mach/q20_modem.h
+index 9c199d13..4fec8661 100644
+--- a/arch/arm/mach-msm/include/mach/q20_modem.h
++++ b/arch/arm/mach-msm/include/mach/q20_modem.h
+@@ -3,7 +3,7 @@
+ /*
+  * BlackBerry Classic (Q20): the modem's QMUX control channels and packet
+  * data path (board-q20-modem.c, board-q20-bamdmux.c, CONFIG_Q20_MODEM,
+- * test configuration only).
++ * both Android configurations).
+  *
+  * Without the option only q20_a2_init_early() is left of it: the buffers BB10
+  * posted for the modem are kept out of use in every kernel

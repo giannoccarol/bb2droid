@@ -337,13 +337,13 @@ TEST_AIDS = [
     ('Q20_SUSPEND_TEST', 'n', 'y', 'bounded test suspend (q20_suspend=test, board-q20-sleep-test.c): the CPU polls with interrupts off for at most '
                                    'a few minutes while the AP and PMIC watchdogs are petted from the loop; no sleep state of the SoC'),
     ('PM_DEBUG', 'n', 'y', '/sys/power/pm_test (a suspend that stops after the devices, platform, processors or core step) and pr_debug in kernel/power'),
-    ('SND_SOC_VOICE', 'n', 'y', 'q6voice.c and msm-pcm-voice.c, the CS voice of the modem through the audio DSP (patches 0169-0172, upstream '
-                                '0125-0128): nothing acts without q20_audio_voice=on; with it the APR transport lets the listed MVM, CVS and '
-                                'CVP commands through, q6voice.c refuses every AFE port but 0x4000 and 0x4001, and the card gets the '
-                                'CS-Voice front end. No VoIP, no calibration memory, nothing to the modem. Not run on this fork\'s phone'),
-    ('Q20_MODEM', 'n', 'y', 'the modem BB10 left running (q20_modem=, patches 0160-0168, 0173-0178, upstream 0116-0134): the QMUX control '
-                            'channels as /dev/smdcntl0-9 behind an allow-list of QMI messages, packet data over the A2 BAM-DMUX (rmnet0, '
-                            'rmnet1), SMS, calls and IMS messages only behind q20_modem_allow=. Not run on this fork\'s phone'),
+    ('SND_SOC_VOICE', 'y', 'y', 'q6voice.c and msm-pcm-voice.c, the CS voice of the modem through the audio DSP (patches 0169-0172, upstream '
+                                '0125-0128; in the release kernel since patch 0217): nothing acts without q20_audio_voice=on; with it the APR '
+                                'transport lets the listed MVM, CVS and CVP commands through, q6voice.c refuses every AFE port but 0x4000 and '
+                                '0x4001, and the card gets the CS-Voice front end. No VoIP, no calibration memory, nothing to the modem'),
+    ('Q20_MODEM', 'y', 'y', 'the modem BB10 left running (q20_modem=, patches 0160-0168, 0173-0178, upstream 0116-0134; in the release kernel '
+                            'since patch 0217): the QMUX control channels as /dev/smdcntl0-9 behind an allow-list of QMI messages, packet data '
+                            'over the A2 BAM-DMUX (rmnet0, rmnet1), SMS, calls and IMS messages only behind q20_modem_allow='),
     ('Q20_CAMERA_PROBE', 'n', 'y', 'read-only report of the camera and flash pins, clocks, RPM words and PMIC rails BB10 left '
                                    '(q20_camera=state, board-q20-camera.c); /proc/q20_camera'),
 
@@ -393,14 +393,8 @@ FORBIDDEN_SYM = [
                                  'when the chip id says patch level 5)'),
     (r'^(dsp_open|dsp_write|apr_smd_probe|apr_tal_notify)$',
      'dsp_debug.c (writes the DSP\'s NMI) or apr_tal.c (sets up smd.c channels, the modem\'s included)'),
+    (r'^(smd_pkt_(open|write|init)|rmnet_(init|open|xmit))$', 'smd_pkt.c or msm_rmnet.c: they load the modem when opened and use the names of board-q20-modem.c'),
 ]
-# Forbidden in the release configuration only: the test configuration has them (patches 0169-0172, q20_audio_voice=on).
-FORBIDDEN_SYM_RELEASE = [
-    (r'^(voc_start_voice_call|voice_apr_register|q20_voc_start_ok|q20_apr_voice_ops|q20_audio_voice)$',
-     'q6voice.c (voice through the audio DSP) or the voice gate of the APR transport'),
-]
-
-
 def main():
     args = sys.argv[1:]
     test = '--test' in args
@@ -456,7 +450,7 @@ def main():
     for name, note in FORBIDDEN_CFG:
         val = cfg.get('CONFIG_' + name, 'n')
         row(FORBID, 'OK' if val == 'n' else 'enabled', 'CONFIG_%s=%s' % (name, val), note)
-    for pat, note in FORBIDDEN_SYM + ([] if test else FORBIDDEN_SYM_RELEASE):
+    for pat, note in FORBIDDEN_SYM:
         found = sorted(s for s in syms if re.match(pat, s))
         row(FORBID, 'OK' if not found else 'present', note, 'no symbol' if not found else ', '.join(found[:6]))
     # CXO vote: msm_xo.c is built in because other drivers need it (MSM_XO=y), but USB must not call it.

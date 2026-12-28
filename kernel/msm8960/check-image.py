@@ -574,14 +574,10 @@ def check_config(cfg):
         extra.append(('SND_SOC_Q20_CLASSIC', 'y', 'patch 0075: the speaker card (MultiMedia1 -> SLIMBUS_0_RX -> tabla_rx1), every gain at its '
                                                   'lowest when the card completes, no voice; the speaker widgets switch the amplifier '
                                                   'while a stream runs (patch 0089)'))
-        # Patches 0169-0172 (upstream's 0125-0128): the CS voice of the modem through the DSP. Test configuration only.
-        if TEST:
-            extra.append(('SND_SOC_VOICE', 'y', 'test (patches 0169-0172): q6voice.c, msm-pcm-voice.c for the CS voice of the modem; nothing acts '
-                                                'without q20_audio_voice=on (the transport refuses MVM, CVS and CVP, the card has no '
-                                                'CS-Voice front end); with it only the listed commands (8i) and the AFE ports 0x4000/0x4001'))
-        else:
-            extra.append(('SND_SOC_VOICE', 'n', 'q6voice.c: voice through the DSP is a test aid of the test configuration '
-                                                '(q20_audio_voice=on); q20-voice-off.c answers msm-pcm-routing.c'))
+        # Patches 0169-0172 (upstream's 0125-0128): the CS voice of the modem through the DSP. In both since fork patch 0217.
+        extra.append(('SND_SOC_VOICE', 'y', 'patches 0169-0172, 0217: q6voice.c, msm-pcm-voice.c for the CS voice of the modem; nothing acts '
+                                            'without q20_audio_voice=on (the transport refuses MVM, CVS and CVP, the card has no '
+                                            'CS-Voice front end); with it only the listed commands (8i) and the AFE ports 0x4000/0x4001'))
         extra.append(('SND_SOC_MSM8960', 'n', "the Sony machine driver (PMIC GPIO amplifiers, MBHC, AUX PCM GPIOs) does not fit the Classic"))
         extra.append(('MSM_PIL_QDSP6V4', 'n', 'no DSP firmware is ever loaded: the DSP is the one BB10 loaded'))
         extra.append(('MSM_ADSPRPC', 'n', 'ADSP RPC (adsprpc.c): its initcall creates an ION client before the board has an ION device (kernel panic at boot, phone, first speaker test kernel)'))
@@ -651,16 +647,16 @@ def check_config(cfg):
                                                'kgsl_pwrctrl.c. Nothing happens until root writes it. Then gfx3d_clk goes to another row of q20_gpu_mhz= by '
                                                'programming the bank not in use and switching the glitch-free mux (set_rate_mnd_banked), under the gates of the boot: '
                                                'the VDD_DIG readings read again (no RPM request, no PMIC write) and PLL2 started as in patch 0189'))
-            extra.append(('Q20_MODEM', 'y', 'test (patches 0160-0161): board-q20-modem.c. Default q20_modem=off (nothing). cntl: /dev/smdcntl0-9 '
-                                            'adopt the ten QMUX control channels at their first open (SMEM fields of an open channel, our FIFO '
-                                            'half, APCS IPC bit 3), QMI allow-list (item 8g)'))
-            extra.append(('MSM_SMD_PKT', 'n', 'test (patch 0161): smd_pkt.c would load the modem through PIL when opened and uses the smdcntl names'))
-            extra.append(('MSM_RMNET', 'n', 'test (patch 0161): msm_rmnet.c would load the modem through PIL when opened'))
-            extra.append(('MSM_BAM_DMUX', 'n', 'test (patch 0162): bam_dmux.c would reset the whole A2 BAM; board-q20-bamdmux.c runs it as BB10 does'))
         else:
-            extra.append(('Q20_MODEM', 'n', 'the modem (patches 0160-0168, 0173-0178) belongs to the test configuration'))
             extra.append(('Q20_STANDBY', 'n', 'standby while blanked (patches 0154, 0159) belongs to the test configuration'))
             extra.append(('Q20_GPU_RATE', 'n', 'the GPU clock rate switch without a boot (patch 0190) belongs to the test configuration'))
+        # The modem (upstream's 0116-0124, 0129-0134), in both Android configurations since fork patch 0217.
+        extra.append(('Q20_MODEM', 'y', 'patches 0160-0161, 0217: board-q20-modem.c. Default q20_modem=off (nothing). cntl: /dev/smdcntl0-9 '
+                                        'adopt the ten QMUX control channels at their first open (SMEM fields of an open channel, our FIFO '
+                                        'half, APCS IPC bit 3), QMI allow-list (item 8g)'))
+        extra.append(('MSM_SMD_PKT', 'n', 'patch 0161: smd_pkt.c would load the modem through PIL when opened and uses the smdcntl names'))
+        extra.append(('MSM_RMNET', 'n', 'patch 0161: msm_rmnet.c would load the modem through PIL when opened'))
+        extra.append(('MSM_BAM_DMUX', 'n', 'patch 0162: bam_dmux.c would reset the whole A2 BAM; board-q20-bamdmux.c runs it as BB10 does'))
         if TEST:
             over['INITRAMFS_SOURCE'] = (('re', '^"%s"$' % re.escape(TEST_INITRAMFS)),
                                         'test initramfs (busybox + initramfs/test/init)')
@@ -846,7 +842,7 @@ PRESENT_CAMERA = ['q20_cam_setup', 'q20_cam_init', 'q20_cam_bus_up', 'q20_cam_pr
                   'q20_cam_up_rear', 'q20_cam_up_front', 'q20_cam_down_rear', 'q20_cam_down_front']
 # Test configuration only: the camera stack, the state check and the msm_camera core.
 ABSENT_NO_CAMSTACK = r'^(q20_camstack_.*|q20_camclk_.*|q20_camst_.*|msm_camera_.*|msm_sensor_.*|msm_cam_server_.*|ov8835_.*)$'
-# Test aid of the test configuration (patches 0160-0168, 0173-0178, upstream's 0116-0124, 0129-0134, CONFIG_Q20_MODEM):
+# Both Android configurations since fork patch 0217 (patches 0160-0168, 0173-0178, upstream's 0116-0124, 0129-0134, CONFIG_Q20_MODEM):
 # the QMUX control channels and the packet data path.
 PRESENT_MODEM = ['q20_mdm_setup', 'q20_mdm_init', 'q20_mdm_open', 'q20_mdm_read', 'q20_mdm_write', 'q20_mdm_poll', 'q20_mdm_irq',
                  'q20_mdm_kick', 'q20_mdm_fifo_put', 'q20_mdm_qmi_check', 'q20_mdm_allowed', 'q20_mdm_panic_event',
@@ -854,7 +850,6 @@ PRESENT_MODEM = ['q20_mdm_setup', 'q20_mdm_init', 'q20_mdm_open', 'q20_mdm_read'
                  'q20_bd_early', 'q20_bd_prepare', 'q20_bd_attach', 'q20_bd_w', 'q20_bd_wr_ok', 'q20_bd_irq', 'q20_bd_xmit', 'q20_bd_ioctl', 'q20_bd_init',
                  'q20_bd_quiesce', 'q20_bd_proc_show', 'q20_bd_reboot_event', 'q20_bd_watch_fn', 'q20_bd_smp_fn', 'q20_bd_diag_fn',
                  'q20_devmem_ok']
-ABSENT_NO_MODEM = r'^(q20_(mdm|bd)_.*|q20_devmem_ok)$'
 # Both Android configurations since fork patches 0211-0213 and 0216: what BB10 left running at the handoff is kept off Linux's memory.
 PRESENT_HANDOFF = ['q20_a2_init_early', 'q20_a2_from_cma', 'dma_contiguous_take_out', 'q20_gpu_quiet', 'q20_usb_quiet']
 # Both Android configurations since fork patch 0205 (patches 0156-0158, upstream's 0111-0113, CONFIG_Q20_CAMERA_CAPTURE): camera capture.
@@ -888,12 +883,11 @@ PRESENT_AUDIO_PROBE = ['q20_au_init', 'q20_au_setup', 'q20_au_slim_clk_enable', 
 PRESENT_AUDIO_PLAY = ['q20_apr_attach', 'q20_apr_kick', 'q20_apr_fifo_put', 'apr_tal_open', 'apr_tal_write', 'q20_snd_probe',
                       'q20_snd_gains_down', 'q20_au_osr_enable', 'q20_au_amp_drive', 'q20_au_amp_store', 'core_get_adsp_version',
                       'q20_asm_buf_get', 'q20_core_version_reply', 'q20_au_slim_write', 'q20_au_log_rx']
-# Test aid of the test configuration (patches 0169-0172, upstream's 0125-0128: CONFIG_SND_SOC_VOICE): the CS voice of the
+# Both Android configurations since fork patch 0217 (patches 0169-0172, upstream's 0125-0128: CONFIG_SND_SOC_VOICE): the CS voice of the
 # modem through the DSP, with q20_audio_voice=on only. q6voice.c with the Q20 port and call-type guard, the transport's list
 # of voice commands (item 8i).
 PRESENT_AUDIO_VOICE = ['voc_start_voice_call', 'q20_voc_start_ok', 'q20_apr_voice_ops', 'q20_audio_voice',
                        'q20_au_voice_setup']
-ABSENT_NO_VOICE = r'^(voice_apr_register|voc_start_voice_call|q20_voc_.*|q20_apr_voice_ops|q20_audio_voice|q20_au_voice_.*)$'
 # Never in either Android configuration: dsp_debug.c (writes the DSP's NMI), apr_tal.c (sets up smd.c channels),
 # the PIL loaders of the DSP and lpass-8960.c (restarts the SoC on a DSP fault).
 ABSENT_AUDIO_PLAY = ['dsp_open', 'dsp_write', 'apr_smd_probe', 'apr_tal_notify',
@@ -1223,6 +1217,10 @@ def check_vmlinux(elf, cfg):
         for nm in PRESENT_CAMERA + PRESENT_CAPTURE:
             row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else
                 'missing (CONFIG_Q20_CAMERA_POWER, CONFIG_Q20_CAMERA_CAPTURE, fork patch 0205)')
+        # The modem and the voice of calls (fork patch 0217), too
+        for nm in PRESENT_MODEM + PRESENT_AUDIO_VOICE:
+            row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else
+                'missing (CONFIG_Q20_MODEM, CONFIG_SND_SOC_VOICE, fork patch 0217)')
         for nm in PRESENT_HANDOFF:
             row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else 'missing (fork patches 0211-0213 and 0216)')
         if TEST:
@@ -1231,7 +1229,7 @@ def check_vmlinux(elf, cfg):
                 row('OK' if not found else 'FAIL', 'input event trace (/proc/q20_input_trace)',
                     'none' if not found else ', '.join(found) + ': built without the fragment hardened.config (check without --hardened)')
             for nm in ([] if HARDENED else PRESENT_TEST_AIDS) + PRESENT_TEST_SUSPEND + PRESENT_IDLE + PRESENT_POWER \
-                    + PRESENT_STANDBY + PRESENT_MODEM + PRESENT_AUDIO_VOICE + PRESENT_GPU_RATE:
+                    + PRESENT_STANDBY + PRESENT_GPU_RATE:
                 row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else 'missing (not the test configuration)')
         else:
             found = [nm for nm in PRESENT_TEST_AIDS if nm in names]
@@ -1246,14 +1244,8 @@ def check_vmlinux(elf, cfg):
             found = sorted(n for n in names if re.match(ABSENT_NO_CAMSTACK, n))
             row('OK' if not found else 'FAIL', 'camera stack, state check, msm_camera (patches 0097-0098, 0127-0139)',
                 'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
-            found = sorted(n for n in names if re.match(ABSENT_NO_MODEM, n))
-            row('OK' if not found else 'FAIL', 'modem (board-q20-modem.c, board-q20-bamdmux.c, patches 0160-0168, 0173-0178)',
-                'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
             found = sorted(n for n in names if re.match(ABSENT_NO_STANDBY, n))
             row('OK' if not found else 'FAIL', 'standby while blanked (board-q20-standby.c, patches 0154, 0159)',
-                'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
-            found = sorted(n for n in names if re.match(ABSENT_NO_VOICE, n))
-            row('OK' if not found else 'FAIL', 'CS voice through the DSP (q6voice.c, the voice gate of apr_tal_q20.c, patches 0169-0172)',
                 'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
             # the clock switch and the screen-off polls are in the release kernel since fork patch 0203
             for nm in PRESENT_POWER:
@@ -1702,8 +1694,8 @@ def check_callgraph(elf):
             row('OK' if not callers else 'FAIL', 'PMIC writes of the camera capture',
                 'none (power is board-q20-campower.c\'s q20_cam_hold)' if not callers else 'msm_ssbi_write is called by %s' % ', '.join(callers))
         check_standby_calls(start, edges)
-        check_modem_calls(start, edges)
     if ANDROID:
+        check_modem_calls(start, edges)
         check_handoff_calls(start, edges)
         check_power_calls(start, edges)
         check_rtc_calls(elf, start, edges)
@@ -3607,7 +3599,7 @@ MODEM_QMI_FORBIDDEN = [(0x02, m) for m in (0x27, 0x28, 0x29, 0x2A, 0x2E, 0x3A)] 
 
 
 def apply_modem_notes():
-    """Test profile: roots, reviewed calls and I/O map entries of board-q20-modem.c and board-q20-bamdmux.c."""
+    """Android profiles: roots, reviewed calls and I/O map entries of board-q20-modem.c and board-q20-bamdmux.c."""
     global CG_ROOTS_ANDROID
     assert CG_ROOTS_ANDROID.pattern.endswith(')$')
     CG_ROOTS_ANDROID = re.compile(CG_ROOTS_ANDROID.pattern[:-2] + MODEM_ROOTS + ')$')
@@ -3705,7 +3697,7 @@ def check_modem_calls(start, edges):
             elif t2 not in seen:
                 todo.append(t2)
     dm = callers_of('q20_devmem_ok')
-    no_devmem = HARDENED and not dm and 'mmap_mem' not in start.values()
+    no_devmem = (HARDENED or not TEST) and not dm and 'mmap_mem' not in start.values()
     row('OK' if not any(nm.startswith('q20_mdm_') for nm in start.values()) or no_devmem
         or (dm and set(dm) <= {'read_mem', 'write_mem', 'mmap_mem'} and 'mmap_mem' in dm) else 'FAIL',
         '/dev/mem keeps out of the modem (patch 0164)',
@@ -3722,10 +3714,10 @@ def check_modem_calls(start, edges):
 
 
 def check_modem(elf):
-    """Test profile, item 8g: the QMI requests q20_mdm_write lets through (q20_mdm_allowed in vmlinux)."""
+    """Android profiles, item 8g: the QMI requests q20_mdm_write lets through (q20_mdm_allowed in vmlinux)."""
     if 'q20_mdm_allowed' not in elf.by_name:
         return
-    section('8g. Modem: the QMI requests a client of /dev/smdcntlN may send (vmlinux, test profile)')
+    section('8g. Modem: the QMI requests a client of /dev/smdcntlN may send (vmlinux)')
     a, sz, _nm, _t = elf.by_name['q20_mdm_allowed'][0]
     sec = elf.section_of(a)
     got = None
@@ -3785,10 +3777,10 @@ VOICE_APR_FORBIDDEN = {0x000110FE, 0x000110F7, 0x0001123C, 0x0001123D, 0x0001102
 
 
 def check_voice(elf):
-    """Test profile, item 8i: the DSP voice commands apr_tal_q20.c lets through with q20_audio_voice=on (q20_apr_voice_ops)."""
+    """Android profiles, item 8i: the DSP voice commands apr_tal_q20.c lets through with q20_audio_voice=on (q20_apr_voice_ops)."""
     if 'q20_apr_voice_ops' not in elf.by_name:
         return
-    section('8i. Voice: the commands of a CS call the APR transport lets through to MVM, CVS and CVP (vmlinux, test profile)')
+    section('8i. Voice: the commands of a CS call the APR transport lets through to MVM, CVS and CVP (vmlinux)')
     a, sz, _nm, _t = elf.by_name['q20_apr_voice_ops'][0]
     sec = elf.section_of(a)
     got = None
@@ -4054,9 +4046,9 @@ def main():
         apply_torch_notes()
         apply_power_notes()
         apply_campower_notes()
+        apply_modem_notes()
     if TEST:
         apply_camstack_notes()
-        apply_modem_notes()
     arg = args[0] if args else ('q20_android_test_defconfig-hardened' if HARDENED else 'q20_android_test_defconfig' if TEST else
                                 'q20_android_defconfig' if ANDROID else 'q20_defconfig')
     if arg in ('-h', '--help'):
@@ -4089,11 +4081,11 @@ def main():
         check_camera(elf, img)
         check_capture(elf, img)
         check_cap_v4l2_name(elf)
-    if TEST:
-        check_standby(elf)
         check_modem(elf)
         check_modem_bam(elf)
         check_voice(elf)
+    if TEST:
+        check_standby(elf)
     po, _kend, bc = check_addresses(cfg, info, ma)
     check_ramtop(img, elf, cfg, ma)
     check_zimage(os.path.join(out, 'zImage'), info, cfg, elf, po, bc, ma)
