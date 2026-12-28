@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright The bb2droid Authors
+
+  BlackBerry Classic (Q20): values for every operator, read after the operator's own file (CarrierConfig,
+  DefaultCarrierConfigService). In a telephony image only (overlay-telephony/).
+-->
+<carrier_config_list>
+    <carrier_config>
+        <!-- The network's name (LTE, 3G, E) stays beside the signal bars, as in BB10, also over Wi-Fi and with
+             mobile data off. A call takes the phone from LTE to 3G or 2G and back: here one sees it. -->
+        <boolean name="always_show_data_rat_icon_bool" value="true" />
+    </carrier_config>
+</carrier_config_list>

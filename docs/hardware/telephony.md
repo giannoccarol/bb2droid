@@ -295,6 +295,22 @@ since 2026-12-28), never changes the network preference, and holds data calls by
 reaching the modem was not checked line by line here; the kernel's allow-list stays the second
 line. Not built for Android 11 yet.
 
+### A phone that is updated to a telephony image
+
+Seen on the test phone on 2026-12-28, which had been installed on 2026-12-08 without telephony and
+updated since: the SIM card worked and the operator's APN was missing, with "3G" as the preferred
+network. Android had taken both from the first image it ever ran and never looked again.
+
+- **APN list.** Android reads `apns-conf.xml` again when `ro.build.id` changes, and all builds of
+  LineageOS 18.1 have the same one. The patch for TelephonyProvider looks at the number of the build
+  too. APNs added by hand stay.
+- **Network mode.** The settings kept the framework's fallback (3G preferred). The patch for
+  `PhoneFactory` puts the build's default there once (LTE, 3G and 2G). The RIL does not pass this
+  setting on: the modem chooses among the three by itself, as BB10 left it, whatever the menu says.
+- **Symbol.** The status bar shows LTE, 3G or E all the time (`always_show_data_rat_icon_bool` in
+  `overlay-telephony/`), also without mobile data. A call moves the phone to 3G, since there is no
+  VoLTE; on the test phone it was back on LTE 12 seconds after the end.
+
 ### Tests with a SIM (T5, T7, T8)
 
 For when a SIM goes in. Each run starts on BB10 with part B of T1 (the SIM present and ready,

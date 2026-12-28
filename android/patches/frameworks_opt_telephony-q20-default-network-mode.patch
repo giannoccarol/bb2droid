@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 20:24:46 +0100
+Subject: [PATCH] PhoneFactory: take over the default network mode of a new
+ build
+
+The settings database gets its default network mode when it is created. An
+installation that began with a build without telephony has the framework's
+fallback there, WCDMA preferred, and every SIM card put in after the update
+to a build with telephony got it, whatever ro.telephony.default_network
+says.
+
+When the noted default is not the build's, it is replaced once, and the SIM
+cards that have the old default follow. Another mode was chosen by the user
+and stays, as does any mode chosen afterwards.
+---
+ .../internal/telephony/PhoneFactory.java      | 35 +++++++++++++++++++
+ 1 file changed, 35 insertions(+)
+
+diff --git a/src/java/com/android/internal/telephony/PhoneFactory.java b/src/java/com/android/internal/telephony/PhoneFactory.java
+index 12a37cd..6745f87 100644
+--- a/src/java/com/android/internal/telephony/PhoneFactory.java
++++ b/src/java/com/android/internal/telephony/PhoneFactory.java
+@@ -24,6 +24,7 @@ import static java.util.Arrays.copyOf;
+ import android.annotation.Nullable;
+ import android.compat.annotation.UnsupportedAppUsage;
+ import android.content.ComponentName;
++import android.content.ContentResolver;
+ import android.content.Context;
+ import android.content.SharedPreferences;
+ import android.content.pm.PackageManager;
+@@ -34,6 +35,7 @@ import android.preference.PreferenceManager;
+ import android.provider.Settings;
+ import android.provider.Settings.SettingNotFoundException;
+ import android.telephony.AnomalyReporter;
++import android.telephony.SubscriptionInfo;
+ import android.telephony.SubscriptionManager;
+ import android.telephony.TelephonyManager;
+ import android.util.LocalLog;
+@@ -56,6 +58,7 @@ import com.android.telephony.Rlog;
+ import java.io.FileDescriptor;
+ import java.io.PrintWriter;
+ import java.util.HashMap;
++import java.util.List;
+ import java.util.Map;
+ 
+ /**
+@@ -183,6 +186,7 @@ public class PhoneFactory {
+                 TelephonyComponentFactory.getInstance().inject(MultiSimSettingController.class.
+                         getName()).initMultiSimSettingController(context,
+                         SubscriptionController.getInstance());
++                updateDefaultNetworkMode(context);
+ 
+                 if (context.getPackageManager().hasSystemFeature(
+                         PackageManager.FEATURE_TELEPHONY_EUICC)) {
+@@ -401,6 +405,37 @@ public class PhoneFactory {
+         return SipPhoneFactory.makePhone(sipUri, sContext, sPhoneNotifier);
+     }
+ 
++    /**
++     * Takes over the default network mode of this build where the settings still hold another one.
++     *
++     * The settings database gets its default when it is created and keeps it over every update. An
++     * installation that began with a build without telephony has the framework's fallback there
++     * (WCDMA preferred), and so would every SIM card put in later. SIM cards that hold the old
++     * default follow; one with another mode was set by the user. Afterwards the noted default is
++     * the build's, so a mode chosen from then on is never touched.
++     */
++    private static void updateDefaultNetworkMode(Context context) {
++        final ContentResolver resolver = context.getContentResolver();
++        final String key = Settings.Global.PREFERRED_NETWORK_MODE;
++        final int noted = Settings.Global.getInt(resolver, key, -1 /* none, or one per slot */);
++        if (noted == -1 || noted == RILConstants.PREFERRED_NETWORK_MODE) return;
++
++        final List<SubscriptionInfo> cards = SubscriptionController.getInstance()
++                .getAllSubInfoList(context.getOpPackageName(), context.getAttributionTag());
++        if (cards != null) {
++            for (SubscriptionInfo card : cards) {
++                final String cardKey = key + card.getSubscriptionId();
++                if (Settings.Global.getInt(resolver, cardKey, -1) == noted) {
++                    Settings.Global.putInt(resolver, cardKey, RILConstants.PREFERRED_NETWORK_MODE);
++                }
++            }
++        }
++        // Last, so that an interrupted run is done again.
++        Settings.Global.putInt(resolver, key, RILConstants.PREFERRED_NETWORK_MODE);
++        Rlog.i(LOG_TAG, "Default network mode " + noted + " replaced by the build's, "
++                + RILConstants.PREFERRED_NETWORK_MODE);
++    }
++
+     /**
+      * Returns the preferred network type that should be set in the modem.
+      *

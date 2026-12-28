@@ -5182,6 +5182,34 @@ class FillRate11(unittest.TestCase):
             self.assertIn(name, names)
         self.assertEqual(len(names), len(set(names)))
 
+    def test_telephony_after_an_update(self):
+        """An installation that began without telephony gets the operators' APNs and the build's network mode."""
+        import xml.etree.ElementTree as ElementTree
+        with open(os.path.join(ANDROID, 'lineage-18.1', 'series.txt'), encoding='utf-8') as source:
+            series = dict((line[1], line[4]) for line in series_lines(source.read()) if 'elephony' in line[1])
+        self.assertEqual(sorted(series), ['frameworks/opt/telephony', 'packages/providers/TelephonyProvider'])
+        added = {}
+        for project, name in series.items():
+            with open(os.path.join(ANDROID, 'patches', name), encoding='utf-8') as source:
+                patch = source.read()
+            self.assertEqual(re.findall(r'^-(?!--)', patch, re.M), [], name)  # nothing of the project is taken away
+            added[project] = ' '.join(re.findall(r'^\+(?!\+\+)\s*(.*)', patch, re.M))
+        self.assertIn('newBuildId += "/" + SystemProperties.get("ro.build.version.incremental", "");',
+                      added['packages/providers/TelephonyProvider'])
+        mode = added['frameworks/opt/telephony']
+        # Once: only while the noted default is another one, and that is written last.
+        self.assertIn('if (noted == -1 || noted == RILConstants.PREFERRED_NETWORK_MODE) return;', mode)
+        self.assertIn('if (Settings.Global.getInt(resolver, cardKey, -1) == noted) {', mode)
+        self.assertLess(mode.index('putInt(resolver, cardKey,'), mode.index('putInt(resolver, key,'))
+        with open(os.path.join(DEVICE_11, 'device.mk'), encoding='utf-8') as source:
+            self.assertIn('ro.telephony.default_network=9 ', source.read())
+        values = ElementTree.parse(os.path.join(DEVICE_11, 'overlay-telephony', 'packages', 'apps', 'CarrierConfig', 'res',
+                                                'xml', 'vendor.xml')).getroot()
+        self.assertEqual((values.tag, [(entry.tag, entry.attrib) for entry in values]),
+                         ('carrier_config_list', [('carrier_config', {})]))  # no filter: every operator
+        self.assertEqual([(value.tag, value.get('name'), value.get('value')) for value in values[0]],
+                         [('boolean', 'always_show_data_rat_icon_bool', 'true')])
+
     def test_opaque_shade_patch(self):
         with open(os.path.join(ANDROID, 'lineage-18.1', 'series.txt'), encoding='utf-8') as source:
             series = [line.split('|') for line in source.read().split('\n') if line and not line.startswith('#')]

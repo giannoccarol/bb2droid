@@ -85,3 +85,11 @@ required | packages/apps/Snap | patch | (own) | packages_apps_Snap-q20-shutter-a
 # Camera app (Snap). The app took the square screen for a tall and for a wide one: a 4:3 preview was 540 pixels wide, a
 # 3:4 one was squashed. Now a 4:3 picture has the width of the screen, an upright one its height, and the menu names 3:4.
 required | packages/apps/Snap | patch | (own) | packages_apps_Snap-q20-square-screen.patch | Snap: square and upright pictures on a square screen
+
+# Telephony after an update. Both are for phones that began with an image without telephony and got one with it as an
+# update (every phone with a release up to 0.3.10): nothing of the operators' APN list had been read, and the network
+# mode was "3G preferred", the framework's fallback. Seen on a phone on 2026-12-28. On a fresh installation, or without
+# telephony in the image, they change nothing. To undo: git -C packages/providers/TelephonyProvider reset --hard
+# q20-base, and the same in frameworks/opt/telephony.
+required | packages/providers/TelephonyProvider | patch | (own) | packages_providers_TelephonyProvider-q20-apn-list-after-an-update.patch | TelephonyProvider: read the APN list again after every update
+required | frameworks/opt/telephony | patch | (own) | frameworks_opt_telephony-q20-default-network-mode.patch | PhoneFactory: take over the default network mode of a new build

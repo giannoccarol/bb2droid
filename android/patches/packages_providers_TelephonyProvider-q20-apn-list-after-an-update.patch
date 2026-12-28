@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 20:24:45 +0100
+Subject: [PATCH] TelephonyProvider: read the APN list again after every update
+
+The list of the image was compared with the one in the database only when
+ro.build.id had changed. All builds of a LineageOS branch have the same
+one, so a phone that began with a build without telephony never got the
+operators' APNs from a later one: with its SIM card in, the user had to
+type the APN.
+
+The build's number is now part of the comparison. The database is still
+written only if the list's checksum has changed, and APNs the user made
+stay.
+---
+ src/com/android/providers/telephony/TelephonyProvider.java | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/src/com/android/providers/telephony/TelephonyProvider.java b/src/com/android/providers/telephony/TelephonyProvider.java
+index 3cb4abe..5af07db 100644
+--- a/src/com/android/providers/telephony/TelephonyProvider.java
++++ b/src/com/android/providers/telephony/TelephonyProvider.java
+@@ -2675,6 +2675,9 @@ public class TelephonyProvider extends ContentProvider
+         boolean isNewBuild = false;
+         String newBuildId = SystemProperties.get("ro.build.id", null);
+         if (!TextUtils.isEmpty(newBuildId)) {
++            // Every build of this branch has the same ro.build.id, so an update that brings another
++            // APN list was never noticed. The list is read again only if its checksum has changed.
++            newBuildId += "/" + SystemProperties.get("ro.build.version.incremental", "");
+             // Check if build id has changed
+             SharedPreferences sp = getContext().getSharedPreferences(BUILD_ID_FILE,
+                     Context.MODE_PRIVATE);
