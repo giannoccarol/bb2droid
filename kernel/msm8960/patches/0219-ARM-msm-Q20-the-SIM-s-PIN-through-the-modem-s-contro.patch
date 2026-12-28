@@ -1,0 +1,183 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 20:02:00 +0100
+Subject: [PATCH] ARM: msm: Q20: the SIM's PIN through the modem's control
+ channel
+
+A SIM that asks for its PIN could be unlocked in BB10 only, before
+Android started. q20_modem_allow=pin lets the RIL send the four messages
+of the PIN: turn the lock on or off, verify, unblock with the PUK and
+change (UIM 0x0025 to 0x0028).
+
+Each needs exactly two TLVs, the SIM application (the primary one) and
+the PIN, with PIN1 or PIN2, PINs of 4 to 8 digits and a PUK of 8 that
+fill it. A code of another shape would use up one of the few tries the
+card gives, so it is refused before it reaches the modem. The codes are
+neither logged nor kept.
+---
+ arch/arm/mach-msm/board-q20-modem.c | 78 ++++++++++++++++++++++++++---
+ 1 file changed, 72 insertions(+), 6 deletions(-)
+
+diff --git a/arch/arm/mach-msm/board-q20-modem.c b/arch/arm/mach-msm/board-q20-modem.c
+index 18dd7451..8b47d310 100644
+--- a/arch/arm/mach-msm/board-q20-modem.c
++++ b/arch/arm/mach-msm/board-q20-modem.c
+@@ -91,7 +91,7 @@
+  * authentication data (0x02) with the 3G security context (0x03, USIM AKA) or the IMS AKA
+  * context (0x0B) and the challenge of TS 31.102 (RAND and AUTN, 16 bytes each, each after its
+  * length byte).  The card computes RES, CK and IK (or AUTS) from its own key; the answer goes
+- * back to the file that sent the request.  Nothing else of UIM: no PIN, no file write, no GBA,
++ * back to the file that sent the request.  The word opens nothing else of UIM: no file write, no GBA,
+  * MBMS or HTTP digest context, no GSM or CAVE algorithm run, no response by indication (0x10).
+  *
+  * The word ims also adds a non-persistent IMS profile, made the way stock BB10 makes one for its
+@@ -116,6 +116,14 @@
+  * states (hearing aid 4 and 5, the Indian variant 6 and 7) are refused.  Nothing is stored: BB10
+  * sends the state again at each of its starts.
+  *
++ * q20_modem_allow=pin (alone or with the others, e.g. wms,voice,pin) adds the four messages of the
++ * SIM's PIN: UIM set PIN protection (0x0025, the lock on or off), verify (0x0026), unblock (0x0027,
++ * with the PUK) and change (0x0028).  Each carries exactly two TLVs, both required: the SIM
++ * application (0x01: the primary GSM/UMTS one, no AID) and the PIN (0x02), in which the PIN is PIN1 or
++ * PIN2, every PIN has 4 to 8 digits, a PUK has 8, and the lengths fill the TLV.  A code of another
++ * shape would cost one of the few tries before the card locks itself, so it never leaves here.  The
++ * codes are not logged and not kept: a refusal logs the service, the message and the length only.
++ *
+  * With q20_modem= other than off, /dev/mem refuses shared memory, the APCS
+  * IPC page and the A2 BAM (q20_devmem_ok(), called by drivers/char/mem.c),
+  * so a /dev/mem tool and this driver never share a channel.
+@@ -207,6 +215,7 @@
+ #define Q20_MDM_ALLOW_MODE	(1 << 2)	/* q20_modem_allow=mode */
+ #define Q20_MDM_ALLOW_IMS	(1 << 3)	/* q20_modem_allow=ims */
+ #define Q20_MDM_ALLOW_HEAD	(1 << 4)	/* q20_modem_allow=head */
++#define Q20_MDM_ALLOW_PIN	(1 << 5)	/* q20_modem_allow=pin */
+ 
+ int q20_mdm_mode;		/* Q20_MDM_OFF, _CNTL, _DATA */
+ bool q20_mdm_early;		/* q20_modem=dataearly: the A2 BAM taken over at arch_initcall */
+@@ -229,7 +238,7 @@ static int __init q20_mdm_setup(char *p)
+ }
+ early_param("q20_modem", q20_mdm_setup);
+ 
+-/* q20_modem_allow=wms, voice, mode, ims and head, comma-separated, or off (default): see the top of this file. */
++/* q20_modem_allow=wms, voice, mode, ims, head and pin, comma-separated, or off (default): see the top of this file. */
+ static int __init q20_mdm_allow_setup(char *p)
+ {
+ 	char *w;
+@@ -246,8 +255,10 @@ static int __init q20_mdm_allow_setup(char *p)
+ 			allow |= Q20_MDM_ALLOW_IMS;
+ 		else if (!strcmp(w, "head"))
+ 			allow |= Q20_MDM_ALLOW_HEAD;
++		else if (!strcmp(w, "pin"))
++			allow |= Q20_MDM_ALLOW_PIN;
+ 		else if (strcmp(w, "off")) {
+-			pr_warn("q20_modem_allow=%s ignored: wms, voice, mode, ims and head, comma-separated, or off\n", w);
++			pr_warn("q20_modem_allow=%s ignored: wms, voice, mode, ims, head and pin, comma-separated, or off\n", w);
+ 			return 0;
+ 		}
+ 	}
+@@ -440,6 +451,10 @@ static const struct { u8 svc; u16 msg; } q20_mdm_allowed[] = {
+  *   RIM      0x0010   the phone is at the head, or not      0x01 state: 0 free space or 1 head
+  *                     (q20_modem_allow=head; value checked  only
+  *                     there too)
++ *   UIM      0x0025   set PIN protection, on or off         0x01 SIM application, 0x02 PIN (required;
++ *            0x0026   verify PIN                            q20_modem_allow=pin; values checked
++ *            0x0027   unblock PIN with the PUK              there too, q20_mdm_pin_ok())
++ *            0x0028   change PIN
+  *
+  * CTL get client ID (0x22) then also accepts WMS, VOICE or RIM (0xE3).  Not here: WMS reset, delivery setting (0x32),
+  * delete (0x24), modify tag, set memory status (0x3B), set primary client, set SMSC address (0x35:
+@@ -472,6 +487,10 @@ static const struct {
+ 	{ Q20_QMI_WDS, 0x0028, Q20_MDM_ALLOW_IMS, "\x01\x11\x14\x1F\x22", "\x01" },
+ 	{ Q20_QMI_WDS, 0x0029, Q20_MDM_ALLOW_IMS, "\x01", "\x01" },
+ 	{ Q20_QMI_RIM, 0x0010, Q20_MDM_ALLOW_HEAD, "\x01", "\x01" },
++	{ Q20_QMI_UIM, 0x0025, Q20_MDM_ALLOW_PIN, "\x01\x02", "\x01\x02" },
++	{ Q20_QMI_UIM, 0x0026, Q20_MDM_ALLOW_PIN, "\x01\x02", "\x01\x02" },
++	{ Q20_QMI_UIM, 0x0027, Q20_MDM_ALLOW_PIN, "\x01\x02", "\x01\x02" },
++	{ Q20_QMI_UIM, 0x0028, Q20_MDM_ALLOW_PIN, "\x01\x02", "\x01\x02" },
+ };
+ 
+ static u16 q20_le16(const u8 *p)
+@@ -517,6 +536,43 @@ static int q20_mdm_own_find(struct q20_mdm_ch *ch, u8 svc, u8 cid)
+ }
+ 
+ /* 3GPP profile indexes this file created through WDS create profile (rx_lock held). */
++/* One code at v[*at]: a length of min to 8 and that many ASCII digits, inside the TLV's l bytes. */
++static bool q20_mdm_code_ok(const u8 *v, u16 l, unsigned *at, unsigned min)
++{
++	unsigned i, n;
++
++	if (*at >= l)
++		return false;
++	n = v[(*at)++];
++	if (n < min || n > 8 || *at + n > l)
++		return false;
++	for (i = 0; i < n; i++)
++		if (v[*at + i] < '0' || v[*at + i] > '9')
++			return false;
++	*at += n;
++	return true;
++}
++
++/*
++ * The PIN TLV (0x02) of UIM set PIN protection, verify, unblock and change:
++ *   0x25  PIN id, 0 off or 1 on, PIN	0x26  PIN id, PIN
++ *   0x27  PIN id, PUK, new PIN		0x28  PIN id, old PIN, new PIN
++ */
++static bool q20_mdm_pin_ok(u16 msg, const u8 *v, u16 l)
++{
++	unsigned at = 1;
++
++	if (l < 2 || (v[0] != 1 && v[0] != 2))
++		return false;
++	if (msg == 0x0025 && v[at++] > 1)
++		return false;
++	if (!q20_mdm_code_ok(v, l, &at, msg == 0x0027 ? 8 : 4))
++		return false;
++	if ((msg == 0x0027 || msg == 0x0028) && !q20_mdm_code_ok(v, l, &at, 4))
++		return false;
++	return at == l;
++}
++
+ static int q20_mdm_prof_find(struct q20_mdm_ch *ch, u8 idx)
+ {
+ 	unsigned i;
+@@ -638,6 +694,15 @@ static noinline int q20_mdm_qmi_check(struct q20_mdm_ch *ch, const u8 *b, size_t
+ 		if (!v || l != 4 || v[0] > 0x01 || v[1] || v[2] || v[3])
+ 			return -EPERM;
+ 	}
++	if (*svc == Q20_QMI_UIM && *msg >= 0x0025 && *msg <= 0x0028) {
++		/* The SIM application: type 0x00 (primary GSM/UMTS provisioning), no AID; then the codes. */
++		v = q20_mdm_tlv(b, hdr, n, 0x01, &l);
++		if (!v || l != 2 || v[0] || v[1])
++			return -EPERM;
++		v = q20_mdm_tlv(b, hdr, n, 0x02, &l);
++		if (!v || !q20_mdm_pin_ok(*msg, v, l))
++			return -EPERM;
++	}
+ 	if (*svc == Q20_QMI_UIM && *msg == 0x0034) {
+ 		/* The SIM application: type 0x00 (primary GSM/UMTS provisioning, the USIM) or 0x04
+ 		 * (non-provisioning on slot 1, named by its AID, e.g. the ISIM); AID length and AID of
+@@ -1417,7 +1482,7 @@ static const char *q20_mdm_ss(u32 s)
+ 
+ static int q20_mdm_proc_show(struct seq_file *m, void *v)
+ {
+-	static const char *const q20_mdm_allow_words[] = { "wms", "voice", "mode", "ims", "head" };	/* bit order */
++	static const char *const q20_mdm_allow_words[] = { "wms", "voice", "mode", "ims", "head", "pin" };	/* bit order */
+ 	int i, n;
+ 
+ 	seq_printf(m, "q20_modem=%s; interrupt %s, %lu taken; %s\n",
+@@ -1578,11 +1643,12 @@ static int __init q20_mdm_init(void)
+ 	register_reboot_notifier(&q20_mdm_reboot_nb);
+ 	pr_info("%d of the %d QMUX control channels found; /dev/smdcntl0-9 adopt theirs at the first open (nothing written before)\n",
+ 		found, Q20_MDM_NCH);
+-	pr_info("SMS (WMS) %s, call control (VOICE) %s, mode preference until power cycle and low power/online (NAS, DMS) %s, SIM authentication and a non-persistent profile for IMS (UIM, WDS) %s (q20_modem_allow=)\n",
++	pr_info("SMS (WMS) %s, call control (VOICE) %s, mode preference until power cycle and low power/online (NAS, DMS) %s, SIM authentication and a non-persistent profile for IMS (UIM, WDS) %s, the SIM's PIN (UIM) %s (q20_modem_allow=)\n",
+ 		q20_mdm_allow & Q20_MDM_ALLOW_WMS ? "allowed" : "refused",
+ 		q20_mdm_allow & Q20_MDM_ALLOW_VOICE ? "allowed" : "refused",
+ 		q20_mdm_allow & Q20_MDM_ALLOW_MODE ? "allowed" : "refused",
+-		q20_mdm_allow & Q20_MDM_ALLOW_IMS ? "allowed" : "refused");
++		q20_mdm_allow & Q20_MDM_ALLOW_IMS ? "allowed" : "refused",
++		q20_mdm_allow & Q20_MDM_ALLOW_PIN ? "allowed" : "refused");
+ 	if (q20_mdm_mode == Q20_MDM_DATA)
+ 		q20_bd_init();
+ 	return 0;

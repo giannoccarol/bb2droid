@@ -738,6 +738,10 @@ preference, band, roaming, network selection, offline, reset and shutdown stay r
 `/proc/q20_modem` prints the words in effect. Patch 0218 adds the word `head`: message 0x0010 of
 BlackBerry's service 0xE3 with the state 0 or 1, with which the RIL tells the modem that the phone
 is held at the head ([docs/hardware/telephony.md](../../docs/hardware/telephony.md#the-phone-at-the-head)).
+Patch 0219 adds the word `pin`: the four UIM messages of the SIM's PIN (0x0025 lock on or off, 0x0026
+verify, 0x0027 unblock with the PUK, 0x0028 change), for the primary application only, with PINs of 4 to
+8 digits and a PUK of 8; a code of another shape is refused before the card can count it, and no code is
+logged ([docs/hardware/telephony.md](../../docs/hardware/telephony.md#the-sims-pin)).
 
 **The clocks of the A2 (patch 0218).** The A2 BAM answers only while its clocks run, and a read of a
 stopped block hangs the phone. BB10's driver asks the RPM for two of them before it opens the BAM and
