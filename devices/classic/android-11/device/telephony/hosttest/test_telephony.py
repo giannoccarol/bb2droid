@@ -75,7 +75,7 @@ class Switch(unittest.TestCase):
     def test_every_piece_behind_the_switch(self):
         words = ('telephony/', 'manifest_telephony.xml', 'libril-q20', 'android.hardware.telephony.gsm.xml',
                  'DISABLE_RILD_OEM_HOOK', 'ro.com.android.mobiledata', 'ro.com.android.dataroaming', 'Q20_RIL_DIR',
-                 'overlay-telephony-dev', 'ril-dev.prop', 'ro.telephony.', 'keyguard.no_require_sim')
+                 'overlay-telephony', 'ril.prop', 'ro.telephony.', 'keyguard.no_require_sim')
         counts = {}
         for name in ('device.mk', 'BoardConfig.mk'):
             found = under_switch(name, words)
@@ -90,8 +90,7 @@ class Switch(unittest.TestCase):
                       board)
         self.assertIn('ifeq ($(Q20_WITH_TELEPHONY),true)\nBOARD_VENDOR_SEPOLICY_DIRS += $(DEVICE_PATH)/telephony/sepolicy\n'
                       'TARGET_VENDOR_PROP += $(DEVICE_PATH)/telephony/telephony.prop\nDISABLE_RILD_OEM_HOOK := true\n'
-                      'ifeq ($(or $(BB2DROID_FLAVOUR),dev),dev)\nTARGET_VENDOR_PROP += $(DEVICE_PATH)/telephony/ril-dev.prop\n'
-                      'endif\nendif', board)
+                      'TARGET_VENDOR_PROP += $(DEVICE_PATH)/telephony/ril.prop\nendif', board)
 
     def test_the_build_stops_without_the_ril(self):
         device = text('device.mk')
@@ -128,19 +127,19 @@ class Switch(unittest.TestCase):
                                                    'ro.telephony.default_network=9', 'ro.telephony.call_ring.multiple=false',
                                                    'keyguard.no_require_sim=true'])
 
-    def test_voice_and_sms_dev_only(self):
+    def test_voice_and_sms_with_telephony_only(self):
         values = os.path.join('frameworks', 'base', 'core', 'res', 'res', 'values', 'config.xml')
         overlay = text('overlay', values)
         self.assertIn('<bool name="config_voice_capable">false</bool>', overlay)
         self.assertIn('<bool name="config_sms_capable">false</bool>', overlay)
-        dev = text('overlay-telephony-dev', values)
-        self.assertEqual(re.findall(r'<bool name="(config_\w+)">(\w+)</bool>', dev),
+        phone = text('overlay-telephony', values)
+        self.assertEqual(re.findall(r'<bool name="(config_\w+)">(\w+)</bool>', phone),
                          [('config_voice_capable', 'true'), ('config_sms_capable', 'true')])
-        # Put first, inside the switch and the dev flavour only.
-        self.assertIn('ifeq ($(BB2DROID_FLAVOUR),dev)\nDEVICE_PACKAGE_OVERLAYS := $(LOCAL_PATH)/overlay-telephony-dev '
-                      '$(DEVICE_PACKAGE_OVERLAYS)\nendif\nendif\n', text('device.mk'))
-        self.assertEqual(text('device.mk').count('overlay-telephony-dev $('), 1)
-        props = [line for line in text('telephony', 'ril-dev.prop').splitlines() if line and not line.startswith('#')]
+        # Put first, inside the switch.
+        self.assertIn('\nDEVICE_PACKAGE_OVERLAYS := $(LOCAL_PATH)/overlay-telephony $(DEVICE_PACKAGE_OVERLAYS)\nendif\n',
+                      text('device.mk'))
+        self.assertEqual(text('device.mk').count('overlay-telephony $('), 1)
+        props = [line for line in text('telephony', 'ril.prop').splitlines() if line and not line.startswith('#')]
         self.assertEqual(props, ['ro.vendor.q20.ril.sms=on', 'ro.vendor.q20.ril.voice=on'])
         for name in os.listdir(os.path.join(DEVICE, 'flavour')):
             self.assertNotIn('ro.vendor.q20.ril.', text('flavour', name))
@@ -152,7 +151,7 @@ class Switch(unittest.TestCase):
 
 
 class InitScript(unittest.TestCase):
-    def test_nodes_only_with_the_boot_word(self):
+    def test_nodes_for_the_radio_user(self):
         blocks, current = {}, None
         for line in text('telephony', 'init.q20.telephony.rc').splitlines():
             if not line.strip() or line.lstrip().startswith('#'):
@@ -163,11 +162,11 @@ class InitScript(unittest.TestCase):
                 blocks[current] = []
             else:
                 blocks[current].append(line.strip())
-        self.assertEqual(list(blocks), ['on post-fs && property:ro.boot.q20.modem=on'])
+        self.assertEqual(list(blocks), ['on post-fs'])
         want = []
         for node in NODES:
             want += ['chown radio radio %s' % node, 'chmod 0660 %s' % node]
-        self.assertEqual(blocks['on post-fs && property:ro.boot.q20.modem=on'], want)
+        self.assertEqual(blocks['on post-fs'], want)
 
 
 class Manifest(unittest.TestCase):

@@ -10,15 +10,15 @@
 # rild.legacy.rc of the rild module. rild runs as user radio.
 #
 # Kernel side (docs/hardware/telephony.md, step K1): the ten QMUX control channels BB10 left open, adopted as
-# /dev/smdcntl0 to /dev/smdcntl9 when the kernel command line switches the modem path on. A boot configuration that
-# does so also carries androidboot.q20.modem=on, and only then are the nodes given to the radio user below. Without
-# it the nodes, if the kernel made any, stay root only. The label (radio_device) comes from
-# telephony/sepolicy/file_contexts when ueventd creates the node.
+# /dev/smdcntl0 to /dev/smdcntl9 when the kernel command line switches the modem path on (q20_modem=). Without it
+# there are no such nodes (kernel patch 0217 took smd_pkt.c, which used the same names, out of the release kernel too)
+# and the lines below find nothing. The label (radio_device) comes from telephony/sepolicy/file_contexts when ueventd
+# creates the node.
 #
 # Mobile data: the kernel's rmnet0 (step K2). The RIL brings it up and hands it to the framework (setupDataCall);
 # nothing is needed here.
 
-on post-fs && property:ro.boot.q20.modem=on
+on post-fs
     chown radio radio /dev/smdcntl0
     chmod 0660 /dev/smdcntl0
     chown radio radio /dev/smdcntl1

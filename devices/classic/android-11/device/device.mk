@@ -479,10 +479,10 @@ endif
 # caf  : audio.primary.msm8960, the CAF HAL of hardware/qcom-caf/msm8960/audio (hal/ with the
 #        msm8960 platform), for the kernel's sound card q20-classic-snd. The speaker, the earpiece
 #        and the handset microphone, 48 kHz, fixed codec gains, no calibration library. Voice of
-#        circuit-switched calls only behind the voice gate: the dev flavour with telephony
-#        (Q20_WITH_TELEPHONY=true; upstream's gate is the dev flavour alone), which adds
-#        ro.vendor.q20.audio.voice=true (audio/voice.prop, BoardConfig.mk "Audio") and needs a
-#        test kernel booted with q20_audio_voice=on (kernel patches 0169-0172).
+#        circuit-switched calls only behind the voice gate (Q20_WITH_TELEPHONY=true; upstream's gate
+#        is the dev flavour), which adds ro.vendor.q20.audio.voice=true (audio/voice.prop,
+#        BoardConfig.mk "Audio") and needs a kernel started with q20_audio_voice=on (kernel
+#        patches 0169-0172, in both Android configurations since 0217).
 #        Files in audio/:
 #          mixer_paths.xml                      codec and DSP settings of the speaker, earpiece
 #                                               ("handset"), microphone and use-case paths
@@ -528,7 +528,7 @@ PRODUCT_PACKAGES += \
 # play to it. The condition is the one under which BoardConfig.mk ("Audio") adds audio/voice.prop
 # (ro.vendor.q20.audio.voice=true); keep the two the same (audio/hosttest checks it). Without the
 # gate the policy is the speaker and the built-in microphone only, as before voice existed.
-ifeq ($(Q20_WITH_TELEPHONY)-$(or $(BB2DROID_FLAVOUR),dev),true-dev)
+ifeq ($(Q20_WITH_TELEPHONY),true)
 Q20_AUDIO_POLICY := primary_audio_policy_configuration_voice.xml
 else
 Q20_AUDIO_POLICY := primary_audio_policy_configuration.xml
@@ -707,7 +707,7 @@ endif
 endif
 
 # ---------------------------------------------------------------------------
-# Dialer. The phone is Wi-Fi only for now: no telephony (no RIL, config_voice_capable=false).
+# Dialer, for an image without telephony (no RIL, config_voice_capable=false).
 # One app, the LineageOS Dialer, is added so that the default action of the call key, dial
 # (q20-keys.sh), has a screen to open. TeleService and Telecom are already in aosp_base. The product
 # as a whole is not switched to a telephony product (Q20_WITH_TELEPHONY=true, lineage_classic.mk).
@@ -721,31 +721,28 @@ endif
 endif
 
 # ---------------------------------------------------------------------------
-# Telephony: off (Q20_WITH_TELEPHONY in lineage_classic.mk, which then makes a telephony product
-# with the Dialer, TeleService and rild of telephony_vendor.mk). Upstream's QMI RIL, ported on
-# 2026-12-11 (steps T3 and T4 of docs/hardware/telephony.md); it ran on upstream's phone (data, SMS,
-# calls), not on this fork's. A build with it on needs the RIL module libril-q20 in Q20_RIL_DIR
-# (default ril/ next to this file) and stops without it: a module missing from PRODUCT_PACKAGES is
-# otherwise left out without a word (build/make/core/main.mk checks only with
-# PRODUCT_ENFORCE_PACKAGES_EXIST), and rild would then restart over and over on a failed dlopen.
+# Telephony: Q20_WITH_TELEPHONY, which makes a telephony product with the Dialer, TeleService and rild
+# of telephony_vendor.mk (lineage_classic.mk). On in the standard flavour (flavours.json), off by
+# default in dev. Upstream's QMI RIL (docs/hardware/telephony.md). A build with it on needs the RIL
+# module libril-q20 in Q20_RIL_DIR (default ril/ next to this file) and stops without it: a module
+# missing from PRODUCT_PACKAGES is otherwise left out without a word (build/make/core/main.mk checks
+# only with PRODUCT_ENFORCE_PACKAGES_EXIST), and rild would then restart over and over on a failed
+# dlopen.
 #   RIL       rild and libril of hardware/ril with the vendor library /vendor/lib/libril-q20.so
 #             (rild.libpath and rild.libargs in telephony/telephony.prop), ril/: upstream's
-#             libq20-ril under this fork's name. It needs a test kernel booted with q20_modem=data
-#             (and q20_modem_allow=wms,voice for SMS and calls); without /dev/smdcntl0 the radio
+#             libq20-ril under this fork's name. The kernel has to be started with q20_modem=cntl
+#             (calls, SMS) or data, and q20_modem_allow=wms,voice; without /dev/smdcntl0 the radio
 #             stays unavailable
-#   Access    telephony/init.q20.telephony.rc: the QMUX nodes /dev/smdcntl0-9 to the radio user,
-#             only when the command line has androidboot.q20.modem=on; telephony/sepolicy/
-#             (added by BoardConfig.mk)
+#   Access    telephony/init.q20.telephony.rc: the QMUX nodes /dev/smdcntl0-9, which exist only
+#             with q20_modem=, to the radio user; telephony/sepolicy/ (added by BoardConfig.mk)
 #   VINTF     manifest_telephony.xml (IRadio 1.1 slot1), added by BoardConfig.mk
 #   Feature   android.hardware.telephony.gsm.xml
 #   Defaults  mobile data and data roaming off after a fresh installation, LTE/GSM/WCDMA as the
 #             network preference the modem already has, one CALL_RING per incoming call, no
 #             lock-screen prompt without a SIM (system properties: vendor_init may not write
 #             default_prop; upstream's ril.prop)
-#   Dev       SMS and calls (as upstream): config_voice_capable and config_sms_capable true in
-#             overlay-telephony-dev/, put first below, and the RIL's subsets on in
-#             telephony/ril-dev.prop (BoardConfig.mk). The standard flavour has no telephony
-#             (flavours.json fixes Q20_WITH_TELEPHONY=false)
+#   SMS,      config_voice_capable and config_sms_capable true in overlay-telephony/, put first
+#   calls     below, and the RIL's subsets on in telephony/ril.prop (BoardConfig.mk)
 # ---------------------------------------------------------------------------
 ifeq ($(Q20_WITH_TELEPHONY),true)
 Q20_RIL_DIR ?= $(LOCAL_PATH)/ril
@@ -763,9 +760,7 @@ PRODUCT_SYSTEM_DEFAULT_PROPERTIES += \
     ro.telephony.default_network=9 \
     ro.telephony.call_ring.multiple=false \
     keyguard.no_require_sim=true
-ifeq ($(BB2DROID_FLAVOUR),dev)
-DEVICE_PACKAGE_OVERLAYS := $(LOCAL_PATH)/overlay-telephony-dev $(DEVICE_PACKAGE_OVERLAYS)
-endif
+DEVICE_PACKAGE_OVERLAYS := $(LOCAL_PATH)/overlay-telephony $(DEVICE_PACKAGE_OVERLAYS)
 endif
 
 # ---------------------------------------------------------------------------

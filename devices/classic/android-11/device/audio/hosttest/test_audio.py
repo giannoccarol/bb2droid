@@ -73,11 +73,12 @@ POLICY = os.path.join(AUDIO, 'primary_audio_policy_configuration.xml')
 VOICE_POLICY = os.path.join(AUDIO, 'primary_audio_policy_configuration_voice.xml')
 # The condition of the voice gate, the same in BoardConfig.mk (audio/voice.prop) and device.mk (the policy with the
 # earpiece).
-# Fork: the dev flavour with telephony (upstream's gate is the dev flavour alone).
-VOICE_GATE = 'ifeq ($(Q20_WITH_TELEPHONY)-$(or $(BB2DROID_FLAVOUR),dev),true-dev)'
+# Fork: telephony, in both flavours (upstream's gate is the dev flavour alone).
+VOICE_GATE = 'ifeq ($(Q20_WITH_TELEPHONY),true)'
 PATCH = 'hardware_qcom-caf_msm8960_audio-q20-voice-call-switch.patch'
 PROPERTY_PATCH = 'hardware_qcom-caf_msm8960_audio-q20-voice-call-property.patch'
 VOLUME_PATCH = 'hardware_qcom-caf_msm8960_audio-q20-voice-call-codec-volume.patch'
+MICROPHONE_PATCH = 'hardware_qcom-caf_msm8960_audio-q20-same-microphone-path.patch'
 VOICE_PROP = os.path.join(AUDIO, 'voice.prop')
 
 # The highest value a path may set; every other gain stays at its lowest. Microphone gains: decimator
@@ -798,7 +799,7 @@ class Build(unittest.TestCase):
     def test_patch_in_the_series(self):
         series = [line.split('|') for line in code_lines(text(ROOT, 'android', 'lineage-18.1', 'series.txt'))]
         entries = [[field.strip() for field in line] for line in series if line[1].strip() == 'hardware/qcom-caf/msm8960/audio']
-        self.assertEqual(len(entries), 3)
+        self.assertEqual(len(entries), 4)
         grade, _, action, _, name, subject = entries[0]
         self.assertEqual((grade, action, name), ('required', 'patch', PATCH))
         patch = text(ROOT, 'android', 'patches', PATCH)
@@ -834,6 +835,11 @@ class Build(unittest.TestCase):
         self.assertIn('+    q20_set_call_codec_gain(adev, 100 - volume);\n', patch)
         self.assertIn('+    if (adev->mode == AUDIO_MODE_IN_CALL)\n+        voice_set_volume(adev, adev->voice.volume);\n', patch)
         self.assertNotIn('Signed-off-by:', patch)
+        # The fork's own, last: a recording goes on when the speaker starts.
+        grade, _, action, _, name, subject = entries[3]
+        self.assertEqual((grade, action, name), ('required', 'patch', MICROPHONE_PATCH))
+        self.assertIn('Subject: [PATCH] %s\n' % subject,
+                      text(ROOT, 'android', 'patches', MICROPHONE_PATCH).split('\n\n', 1)[0].replace('\n ', ' ') + '\n')
 
 
 def main():

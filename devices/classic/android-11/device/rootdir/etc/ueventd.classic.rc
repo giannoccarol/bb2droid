@@ -77,8 +77,7 @@ firmware_directories /mnt/vendor/q20-firmware/
 /dev/video*               0660   system     camera
 
 # Modem and GPS: not supported yet. Kept closed. The QMUX nodes the RIL uses (/dev/smdcntl0-9) are opened to the
-# radio user by /vendor/etc/init/init.q20.telephony.rc, installed only with Q20_WITH_TELEPHONY=true, and only when the
-# command line has androidboot.q20.modem=on.
+# radio user by /vendor/etc/init/init.q20.telephony.rc, installed only with Q20_WITH_TELEPHONY=true.
 #/dev/smd*                0660   system     system
 #/dev/qmi*                0640   radio      radio
 #/dev/diag                0660   system     oem_2950

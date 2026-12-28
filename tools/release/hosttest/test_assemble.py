@@ -158,10 +158,11 @@ def kernel(folder, devmem=True, state=None, sha256=None, defconfig='q20_android_
         # the screen-off polls, the clock switch and BB10's clock (q20_screenoff=, q20_cpufreq=, q20_rtc=): both Android
         # configurations since kernel patches 0201 and 0203; the BAM path of q20_sd_dma=, q20_emmc_dma= and q20_wifi_dma=
         'CONFIG_Q20_CPUFREQ_MUX=y', 'CONFIG_Q20_SCREENOFF=y', 'CONFIG_Q20_RTC=y', 'CONFIG_MMC_MSM_SPS_SUPPORT=y',
-        # the other test aids that upstream's hardened.json switches on (q20_standby=, q20_modem=, q20_modem_allow=)
+        # the modem and the voice of calls (q20_modem=, q20_modem_allow=, q20_audio_voice=): both Android configurations since
+        # kernel patch 0217
+        'CONFIG_Q20_MODEM=y', 'CONFIG_SND_SOC_VOICE=y',
+        # the other test aid that upstream's hardened.json switches on (q20_standby=)
         'CONFIG_Q20_STANDBY=y' if devmem else '# CONFIG_Q20_STANDBY is not set',
-        'CONFIG_Q20_MODEM=y' if devmem else '# CONFIG_Q20_MODEM is not set',
-        'CONFIG_SND_SOC_VOICE=y' if devmem else '# CONFIG_SND_SOC_VOICE is not set',
         # the GPU microcode both Android configurations build in
         'CONFIG_EXTRA_FIRMWARE="%s"' % firmware, '']).encode())
     return folder
@@ -551,7 +552,8 @@ class Accepted(unittest.TestCase):
         self.assertEqual(status, 0, output)
         info = folder_bytes(out)['release-info.txt'].decode()
         self.assertIn('boot_config=default.json ', info)
-        for word in ('q20_wdt=takeover', 'q20_wdt_max=0', 'q20_tz=pet', 'q20_tft=pet', 'androidboot.q20.logkmsg=0'):
+        for word in ('q20_wdt=takeover', 'q20_wdt_max=0', 'q20_tz=pet', 'q20_tft=pet', 'q20_modem=cntl', 'q20_modem_allow=wms,voice',
+                     'q20_audio_voice=on'):
             self.assertIn(' %s ' % word, info.split('command_line=', 1)[1].split('\n', 1)[0] + ' ')
         status, output, out = run('standard', emmc=True, boot=os.path.join(boot, 'default.json'),
                                   emmc_boot=os.path.join(boot, 'default-emmc.json'))
@@ -947,7 +949,7 @@ class Refused(unittest.TestCase):
 
     def test_release_boot_configurations_ask_for_no_logcat_copy(self):
         """default.json and default-emmc.json: no word that the standard flavour refuses for what it writes to
-        the kernel log, and the logcat copy is named as off."""
+        the kernel log. The logcat copy is off without its word, which the command line has no room for."""
         rules = [re.compile(rule['pattern']) for rule in flavour.flavour(flavour.load(), 'standard')['forbidden_command_line']
                  if 'kernel log' in rule['why']]
         self.assertEqual(len(rules), 2)
@@ -955,8 +957,7 @@ class Refused(unittest.TestCase):
             with open(os.path.join(ROOT, 'devices', 'classic', 'boot', name), encoding='utf-8') as source:
                 words = json.load(source)['cmdline'].split()
             self.assertEqual([word for word in words if any(rule.fullmatch(word) for rule in rules)], [], name)
-            self.assertEqual([word for word in words if word.startswith('androidboot.q20.logkmsg=')],
-                             ['androidboot.q20.logkmsg=0'], name)
+            self.assertEqual([word for word in words if word.startswith('androidboot.q20.logkmsg=')], [], name)
 
     def test_standard_command_line_rules(self):
         for word, why in (('q20_touch=on,debug', 'touch and trackpad'),

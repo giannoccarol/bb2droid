@@ -183,7 +183,7 @@ class Definition(unittest.TestCase):
         self.assertEqual((standard['ramdisk'], standard['signing'], standard['build_record']), ('plain', 'own-keys', 'required'))
         self.assertTrue(standard['release_kernel'])
         self.assertEqual(standard['fixed_switches'], {'Q20_CAMERA_HAL': 'camera', 'Q20_FIRMWARE_IN_IMAGE': 'false',
-                                                      'Q20_GPU_DRIVER_IN_IMAGE': 'false', 'Q20_WITH_TELEPHONY': 'false'})
+                                                      'Q20_GPU_DRIVER_IN_IMAGE': 'false', 'Q20_WITH_TELEPHONY': 'true'})
         self.assertEqual((dev['ramdisk'], dev['signing']), ('debug', 'any'))
         # Item 11 of the minimum bar: the kernel pets the three watchdogs itself and for ever. q20_wdt_max=0 is
         # required, not forbidden: the word is a maximum uptime.
@@ -232,7 +232,7 @@ class Definition(unittest.TestCase):
     def test_switches(self):
         data = flavour.load()
         fixed = {'Q20_CAMERA_HAL': 'camera', 'Q20_FIRMWARE_IN_IMAGE': 'false', 'Q20_GPU_DRIVER_IN_IMAGE': 'false',
-                 'Q20_WITH_TELEPHONY': 'false'}
+                 'Q20_WITH_TELEPHONY': 'true'}
         self.assertEqual(flavour.switches(data, 'standard', {}), fixed)
         self.assertEqual(flavour.switches(data, 'standard', {'Q20_FIRMWARE_IN_IMAGE': 'false'}), fixed)
         with self.assertRaises(flavour.Refused):
@@ -247,9 +247,9 @@ class Definition(unittest.TestCase):
             with self.assertRaises(flavour.Refused, msg=hal):
                 flavour.switches(data, 'standard', {'Q20_CAMERA_HAL': hal})
         self.assertEqual(flavour.switches(data, 'dev', {'Q20_FIRMWARE_IN_IMAGE': 'true'}), {})
-        # Nor telephony (as upstream): the RIL needs the test kernel's QMUX devices, which the release kernel has not.
+        # Fork: a standard image has telephony (the release kernel has the QMUX devices since kernel patch 0217).
         with self.assertRaises(flavour.Refused):
-            flavour.switches(data, 'standard', {'Q20_WITH_TELEPHONY': 'true'})
+            flavour.switches(data, 'standard', {'Q20_WITH_TELEPHONY': 'false'})
         self.assertEqual(flavour.switches(data, 'dev', {'Q20_WITH_TELEPHONY': 'true'}), {})
         with self.assertRaises(flavour.Refused):
             flavour.switches(data, 'beta', {})
@@ -257,8 +257,8 @@ class Definition(unittest.TestCase):
     def test_command_line(self):
         status, output = run([FLAVOUR_PY, 'switches', 'standard'], {'Q20_FIRMWARE_IN_IMAGE': 'false'})
         self.assertEqual((status, output), (0, 'Q20_CAMERA_HAL=camera\nQ20_FIRMWARE_IN_IMAGE=false\n'
-                                               'Q20_GPU_DRIVER_IN_IMAGE=false\nQ20_WITH_TELEPHONY=false\n'))
-        status, output = run([FLAVOUR_PY, 'switches', 'standard'], {'Q20_WITH_TELEPHONY': 'true'})
+                                               'Q20_GPU_DRIVER_IN_IMAGE=false\nQ20_WITH_TELEPHONY=true\n'))
+        status, output = run([FLAVOUR_PY, 'switches', 'standard'], {'Q20_WITH_TELEPHONY': 'false'})
         self.assertEqual(status, 3, output)
         self.assertIn('Q20_WITH_TELEPHONY', output)
         status, output = run([FLAVOUR_PY, 'switches', 'standard'], {'Q20_FIRMWARE_IN_IMAGE': 'true'})
@@ -4550,11 +4550,11 @@ class DeviceTree(unittest.TestCase):
 
     def test_telephony_only_when_asked(self):
         # Upstream's 12L tree (this fork builds the Android 11 one, whose switch telephony/hosttest checks).
-        # Telephony (rild and the QMI RIL) is off unless the environment says Q20_WITH_TELEPHONY=true, and the
-        # standard flavour fixes it off: lineage_classic.mk, device.mk and BoardConfig.mk test the same switch,
+        # Telephony (rild and the QMI RIL) is off unless the environment says Q20_WITH_TELEPHONY=true, as this fork's
+        # standard flavour does: lineage_classic.mk, device.mk and BoardConfig.mk test the same switch,
         # and the RIL's files are reached only from inside those tests.
         data = flavour.load()
-        self.assertEqual(data['flavours']['standard']['fixed_switches']['Q20_WITH_TELEPHONY'], 'false')
+        self.assertEqual(data['flavours']['standard']['fixed_switches']['Q20_WITH_TELEPHONY'], 'true')
         self.assertNotIn('Q20_WITH_TELEPHONY', data['flavours']['dev']['fixed_switches'])
         product = self.text('lineage_classic.mk')
         self.assertIn('Q20_WITH_TELEPHONY ?= false\n', product)
@@ -4573,7 +4573,7 @@ class DeviceTree(unittest.TestCase):
 
     def test_ril_sms_and_calls_dev_only(self):
         # The RIL's SMS and call control switches, config_sms_capable=true and config_voice_capable=true reach the dev
-        # flavour only (and only with telephony, which the standard flavour fixes off); elsewhere all stay off.
+        # flavour only (and only with telephony) in upstream's tree, checked here; elsewhere all stay off.
         board = self.text('modem', 'ril', 'BoardConfigRil.mk')
         self.assertIn('ifeq ($(or $(BB2DROID_FLAVOUR),dev),dev)\nTARGET_VENDOR_PROP += $(DEVICE_PATH)/modem/ril/ril-dev.prop\n'
                       'endif\n', board)

@@ -309,12 +309,12 @@ USE_XML_AUDIO_POLICY_CONF := 1
 #   and at run time (...-voice-call-property.patch, upstream's) no voice call is started, the CSD
 #   client is not loaded and no voice mixer control is written unless ro.vendor.q20.audio.voice is
 #   true; ...-voice-call-codec-volume.patch (upstream's) gives the call volume to the codec's gain.
-#   Behind the voice gate (the dev flavour with Q20_WITH_TELEPHONY=true; upstream's gate is the dev
-#   flavour) audio/voice.prop sets the property and the switch is not set; every other build keeps
+#   Behind the voice gate (Q20_WITH_TELEPHONY=true; upstream's gate is the dev flavour)
+#   audio/voice.prop sets the property and the switch is not set; every other build keeps
 #   the switch, so its HAL is built without voice calls as before. device.mk ("Audio") installs the
 #   policy with the earpiece under the same condition; keep the two the same. Without the patches
 #   the switch and the property have no effect, so apply the series before a caf build.
-ifeq ($(Q20_WITH_TELEPHONY)-$(or $(BB2DROID_FLAVOUR),dev),true-dev)
+ifeq ($(Q20_WITH_TELEPHONY),true)
 TARGET_VENDOR_PROP += $(DEVICE_PATH)/audio/voice.prop
 else
 AUDIO_FEATURE_DISABLED_VOICE_CALL := true
@@ -371,20 +371,19 @@ TARGET_VENDOR_PROP += $(DEVICE_PATH)/bluetooth/bluetooth.prop
 endif
 
 # ---------------------------------------------------------------------------
-# Telephony (Q20_WITH_TELEPHONY, off; device.mk "Telephony" says what it needs)
+# Telephony (Q20_WITH_TELEPHONY; device.mk "Telephony" says what it needs)
 # ---------------------------------------------------------------------------
 # Added only with telephony (with it off the policy and properties of the build do not change):
 #   telephony/sepolicy/        the label of the QMUX nodes, the rild library property, vendor_init's chown
 #   telephony/telephony.prop   rild.libpath, ro.vendor.q20.telephony=1 (/vendor/build.prop)
+#   telephony/ril.prop         SMS and calls on in the RIL
 # DISABLE_RILD_OEM_HOOK builds libril without the IOemHook service (raw OEM requests to the RIL): it is not in
 # manifest_telephony.xml and nothing of the RIL's should be reachable that way.
 ifeq ($(Q20_WITH_TELEPHONY),true)
 BOARD_VENDOR_SEPOLICY_DIRS += $(DEVICE_PATH)/telephony/sepolicy
 TARGET_VENDOR_PROP += $(DEVICE_PATH)/telephony/telephony.prop
 DISABLE_RILD_OEM_HOOK := true
-ifeq ($(or $(BB2DROID_FLAVOUR),dev),dev)
-TARGET_VENDOR_PROP += $(DEVICE_PATH)/telephony/ril-dev.prop
-endif
+TARGET_VENDOR_PROP += $(DEVICE_PATH)/telephony/ril.prop
 endif
 
 # ---------------------------------------------------------------------------
