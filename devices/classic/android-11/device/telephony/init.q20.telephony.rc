@@ -15,8 +15,11 @@
 # and the lines below find nothing. The label (radio_device) comes from telephony/sepolicy/file_contexts when ueventd
 # creates the node.
 #
-# Mobile data: the kernel's rmnet0 (step K2). The RIL brings it up and hands it to the framework (setupDataCall);
-# nothing is needed here.
+# Mobile data: the kernel's rmnet0 (step K2). The RIL brings it up and hands it to the framework (setupDataCall). It
+# keeps a mark in /data/vendor/radio while it does so for the first time after a start (data_fuse() in q20-ril.c).
+
+on post-fs-data
+    mkdir /data/vendor/radio 0770 radio radio
 
 on post-fs
     chown radio radio /dev/smdcntl0

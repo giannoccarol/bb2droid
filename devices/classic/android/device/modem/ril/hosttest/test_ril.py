@@ -47,6 +47,7 @@ FULL_IPV4 = re.compile(r'\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b')
 # WMS delivery setting (0x32), delete, set memory status; VOICE manage calls, burst DTMF, any setting.
 WMS_MESSAGES = {(5, 0x01), (5, 0x20), (5, 0x22), (5, 0x34), (5, 0x37)}
 VOICE_MESSAGES = {(9, 0x03), (9, 0x20), (9, 0x21), (9, 0x22), (9, 0x29), (9, 0x2A), (9, 0x2F)}
+HEAD_MESSAGES = {(0xE3, 0x10)}      # patch 0218, q20_modem_allow=head
 # The TLVs each of them may carry, and the ones it must (the kernel checks the same).
 TLVS_ALLOWED = {(5, 0x01): {0x10}, (5, 0x20): {0x01}, (5, 0x22): {0x01, 0x10},
                 (5, 0x34): set(), (5, 0x37): {0x01, 0x11}, (9, 0x03): {0x13},
@@ -137,6 +138,7 @@ class TelephonyModem(fake_modem.DeviceModem):
         self.next_call = 1
         self.dtmf = []                   # (message, call ID, digit or None)
         self.asked = []                  # services of every CTL get client ID
+        self.head = []                   # states of every "phone at the head" message (service 0xE3)
 
     # --- requests ----------------------------------------------------------------------------
     def ctl(self, msg, body):
@@ -154,6 +156,13 @@ class TelephonyModem(fake_modem.DeviceModem):
             self.put(frame)
 
     def service(self, svc, msg, body=b''):
+        if svc == 0xE3:                  # BlackBerry's own service: one TLV, a state of 32 bits, 0 or 1 (patch 0218)
+            t = tlv_types(body)
+            if msg != 0x0010 or set(t) != {0x01} or t[0x01] not in (bytes(4), b'\x01\0\0\0'):
+                self.violations.append((svc, msg, sorted(t)))
+                return fake_modem.result_fail(0x0011)
+            self.head.append(t[0x01][0])
+            return fake_modem.result_ok()
         if svc not in (5, 9):
             return super().service(svc, msg, body)
         t = tlv_types(body)
@@ -279,12 +288,12 @@ class TelephonyModem(fake_modem.DeviceModem):
 class Driver:
     """The harness in interactive mode against a TelephonyModem: commands in, lines out as they come."""
 
-    def __init__(self, props, mode='normal', refuse_services=()):
+    def __init__(self, props, mode='normal', refuse_services=(), environ=None):
         self.dir = tempfile.mkdtemp(prefix='q20ril-', dir='/tmp')     # Unix socket paths must be short
         image = fake_modem.Image(os.path.join(self.dir, 'smem'), os.path.join(self.dir, 'ipc'))
         sock = os.path.join(self.dir, 'dev')
         self.modem = TelephonyModem(image, sock, mode=mode, refuse_services=refuse_services)
-        env = dict(os.environ, Q20_HARNESS_INTERACTIVE='1')
+        env = dict(os.environ, Q20_HARNESS_INTERACTIVE='1', **(environ or {}))
         path = os.path.join(self.dir, 'props')
         with open(path, 'w') as f:
             f.write(props)
@@ -373,14 +382,14 @@ class Driver:
 
 
 class RilTest(unittest.TestCase):
-    def run_harness(self, mode='normal', *args, qos=False, wait_ms=None, props=None, release=False):
+    def run_harness(self, mode='normal', *args, qos=False, wait_ms=None, props=None, release=False, environ=None):
         d = tempfile.mkdtemp(prefix='q20ril-', dir='/tmp')     # Unix socket paths must be short
         try:
             image = fake_modem.Image(os.path.join(d, 'smem'), os.path.join(d, 'ipc'))
             sock = os.path.join(d, 'dev')
             modem = fake_modem.DeviceModem(image, sock, mode=mode)
             modem.qos = qos
-            env = dict(os.environ)
+            env = dict(os.environ, **(environ or {}))
             if wait_ms:
                 env['Q20_HARNESS_WAIT_MS'] = str(wait_ms)
             if props is not None:
@@ -585,6 +594,38 @@ class RilTest(unittest.TestCase):
         self.assertNotIn('iface', log[:released])
         self.assertEqual(modem.held, set())
 
+    def test_data_fuse(self):
+        # A mark in a file from just before rmnet0 comes up until it is up. Two marks left by starts that ended in
+        # between keep data off without a word to WDS or rmnet0; another build, or a file that says nothing
+        # sensible, starts afresh; a start that brings the interface up removes the mark.
+        d = tempfile.mkdtemp(prefix='q20fuse-', dir='/tmp')
+        mark = os.path.join(d, 'q20-data-try')
+        up = 'status=0 retry=-1 cid=1 active=2 type=IP ifname=rmnet0'
+        props = 'ro.build.version.incremental=build2\n'
+        try:
+            for before, blown in ((None, False), ('1 build2', False), ('2 build2', True), ('2 build1', False),
+                                  ('rubbish', False), ('-5 build2', False)):
+                if before is not None:
+                    with open(mark, 'w') as f:
+                        f.write(before + '\n')
+                out, log, modem = self.run_harness('nocall', props=props, environ={'Q20_RIL_FUSE_DIR': d})
+                self.check_log_clean(log)
+                started = [m for s, _, m in modem.requests if s == 1].count(0x20)
+                if blown:
+                    self.assertIn('status=65535 retry=2147483647 cid=0 active=0', self.resp(out, 'setup_data_call'))
+                    self.assertEqual(started, 0)
+                    self.assertNotIn('iface', log)
+                    with open(mark) as f:
+                        self.assertEqual(f.read().strip(), before)
+                    os.unlink(mark)
+                else:
+                    self.assertIn(up, self.resp(out, 'setup_data_call'), before)
+                    self.assertGreater(started, 0)
+                    self.assertEqual(os.listdir(d), [], before)
+                    self.assertEqual('one more try' in log, before == '1 build2', log)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
     def test_client_missing(self):
         # The modem refuses one client: the others are given back and the device closed, then tried again
         # a while later (1 s in the host build); nothing is left allocated and the radio stays unavailable.
@@ -612,7 +653,7 @@ class RilTest(unittest.TestCase):
         self.assertIsNone(modem.error)
         self.assertEqual(modem.violations, [])
         sent = set((svc, msg) for svc, _, msg in modem.requests)
-        allowed = RIL_MESSAGES | WMS_MESSAGES | VOICE_MESSAGES
+        allowed = RIL_MESSAGES | WMS_MESSAGES | VOICE_MESSAGES | HEAD_MESSAGES
         self.assertLessEqual(sent, allowed, sorted(sent - allowed))
         self.assertEqual(modem.held, set())
         self.check_log_clean(log)
@@ -906,16 +947,16 @@ class RilTest(unittest.TestCase):
             self.assertEqual(sess.calls(), [])
             self.assertIn('cause=16 vendor=qmi end reason 240', sess.cmd('last_fail'))
             self.assertIn(' e=41 ', sess.cmd('hangup_foreground'))                         # INVALID_STATE: none
-            # An emergency number: refused here, nothing sent to the modem.
+            # An emergency number reaches the modem like any other (the simulated one, here and in every test).
             dials = [m for s, _, m in modem.requests if s == 9].count(0x20)
-            self.assertIn(' e=2 ', sess.cmd('dial 112'))
-            self.assertIn(' e=2 ', sess.cmd('dial 911'))
-            self.assertEqual([m for s, _, m in modem.requests if s == 9].count(0x20), dials)
-            self.assertIn('vendor=emergency number refused', sess.cmd('last_fail'))
+            self.assertIn(' e=0 ', sess.cmd('dial 112'))
+            self.assertIn(' e=0 ', sess.cmd('dial 911'))
+            self.assertEqual([m for s, _, m in modem.requests if s == 9].count(0x20), dials + 2)
             self.assertEqual(sess.seen(r'^UNSOL 1018 ', 0, 0), [])                         # no ring for MO calls
         finally:
             log = self.finish(sess)
-        self.assertEqual(log.count('an emergency number, refused'), 2, log)
+        self.assertEqual(log.count('an emergency number (3 digits)'), 2, log)
+        self.assertNotIn('112', log)
         self.assertNotIn(5, sess.modem.asked)
 
     def test_call_incoming(self):
@@ -961,6 +1002,52 @@ class RilTest(unittest.TestCase):
         ends = [m for s, _, m in sess.modem.requests if s == 9 and m == 0x21]
         self.assertEqual(len(ends), 2)
 
+    def test_head(self):
+        # The phone at the head: told only while there is a call, from the proximity sensor's own files.
+        d = tempfile.mkdtemp(prefix='q20input-', dir='/tmp')
+        def sensor(enable, near):
+            for name, value in (('enable', enable), ('raw', '700 650 %d' % near)):
+                with open(os.path.join(d, 'input7', name + '.new'), 'w') as f:
+                    f.write('%s\n' % value)
+                os.rename(os.path.join(d, 'input7', name + '.new'), os.path.join(d, 'input7', name))
+        for n, name in ((3, 'q20-light'), (7, 'q20-prox')):
+            os.mkdir(os.path.join(d, 'input%d' % n))
+            with open(os.path.join(d, 'input%d' % n, 'name'), 'w') as f:
+                f.write(name + '\n')
+        sensor(1, 1)                                                  # covered, but no call
+        sess = Driver(VOICE_ON, environ={'Q20_RIL_INPUT_DIR': d})
+        def told(states):
+            end = time.monotonic() + 5
+            while sess.modem.head != states and time.monotonic() < end:
+                time.sleep(0.02)
+            time.sleep(0.3)
+            self.assertEqual(sess.modem.head, states)
+        try:
+            told([0])                                                 # at the start: free
+            sensor(0, 1)
+            sess.cmd('dial 0123456789')
+            told([0])                                                 # a call, the sensor off (loudspeaker)
+            sensor(1, 0)
+            told([0])
+            sensor(1, 1)
+            told([0, 1])                                              # at the head
+            sensor(1, 0)
+            told([0, 1, 0])                                           # away from it
+            sensor(1, 1)
+            told([0, 1, 0, 1])
+            sess.cmd('hangup 1')
+            told([0, 1, 0, 1, 0])                                     # the call has ended, still covered
+        finally:
+            self.finish(sess)
+            shutil.rmtree(d, ignore_errors=True)
+        # A kernel without the word: the client is refused, calls work as before.
+        sess = Driver(VOICE_ON, refuse_services=(0xE3,))
+        try:
+            self.assertIn(' e=0 ', sess.cmd('dial 0123456789'))
+        finally:
+            self.finish(sess)
+        self.assertEqual(sess.modem.head, [])
+
     def test_kernel_allow_list(self):
         # Patch 0124 opens exactly the messages these tests let the library send, with the same TLV rules.
         # Fork: found by its name, which keeps upstream's subject (the fork's series numbers it 0168).
@@ -981,6 +1068,18 @@ class RilTest(unittest.TestCase):
             self.assertEqual(names[gate], key[0], key)
             self.assertEqual(tlvs, TLVS_ALLOWED[key], key)
             self.assertEqual(need, TLVS_REQUIRED.get(key, set()), key)
+
+    def test_kernel_head_message(self):
+        # Patch 0218 opens the one message of head_send(), with its one TLV, behind q20_modem_allow=head.
+        found = glob.glob(os.path.join(ROOT, 'kernel', 'msm8960', 'patches', '0218-*.patch'))
+        self.assertEqual(len(found), 1, found)
+        with open(found[0], encoding='utf-8') as f:
+            text = f.read()
+        self.assertEqual(re.findall(r'^\+\s*\{ (Q20_QMI_\w+), (0x[0-9A-Fa-f]{4}), (\w+), "(.*)", "(.*)" \},$', text, re.M),
+                         [('Q20_QMI_RIM', '0x0010', 'Q20_MDM_ALLOW_HEAD', '\\x01', '\\x01')])
+        self.assertRegex(text, r'(?m)^\+#define Q20_QMI_RIM\s+0xE3\b')
+        self.assertRegex(text, re.escape('if (!v || l != 4 || v[0] > 0x01 || v[1] || v[2] || v[3])'))
+
 
 def main():
     global WORK, HARNESS

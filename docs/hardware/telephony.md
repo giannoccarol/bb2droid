@@ -169,7 +169,7 @@ approval before it runs on the phone.
 | T5 | Data on the phone: signal bars, a data connection, ping, DNS, a web page; data off and on; across standby; 30 minutes; check C at the start and at the end | SIM with a data plan (traffic is charged), approval | yes: QMUX through the allow-list, the A2 BAM pipes and their power vote. No message that persists; RMTFS unanswered, as today | two or three phone runs |
 | T6 | K3 and R1: IPC router adoption and the RMTFS server in RAM, after T1's evidence | as T5 | yes: IPC router control messages and RMTFS answers; writes kept in RAM only; check C must stay `same` | two to four weeks |
 | T7 | SMS: receive first (someone sends one to the phone), then one sent to a number the owner of the SIM chooses; messages delivered to Android and never stored in the modem or on the SIM | as T5, a second phone, approval for each message sent | yes: WMS through the allow-list, with `q20_modem_allow=` naming SMS | one to two weeks after T5 |
-| T8 | Calls: voice signalling and call audio (upstream 0124 to 0128, and the earpiece path of #40); the SAR back-off driven from the proximity sensor before any call at the ear; one call to and one from a number the owner chooses | as T7, approval for each call | yes: VOICE through the allow-list, and the SAR state (not persistent) | weeks |
+| T8 | Calls: voice signalling and call audio (upstream 0124 to 0128, and the earpiece path of #40); the message for the phone at the head (below) before any call at the ear; one call to and one from a number the owner chooses | as T7, approval for each call | yes: VOICE through the allow-list, and the state of the antenna (not persistent) | weeks |
 | T9 | Release: telephony in the standard flavour only after T5 has been stable for days, T6 is in, and check C has stayed `same` | | | |
 
 GPS comes after T6, on the same IPC router link ([gps.md](gps.md)). Emergency calls stay out of
@@ -284,12 +284,12 @@ these words ([devices/classic/boot/README.md](../../devices/classic/boot/README.
 Upstream's note for users (its `docs/install.md`): before starting Android, set the mobile network
 APN on BB10 to the carrier's LTE APN (Settings > Network Connections > Mobile Network > APN). The
 modem's LTE attach uses it; with an APN the network does not know, the network refuses LTE and the
-phone stays on 3G. No VoLTE, no emergency calls, no airplane mode.
+phone stays on 3G. No VoLTE, no airplane mode, and emergency calls have never been tried.
 
 The checklist above, against upstream's code as published: the RIL waits for `/dev/smdcntl0` in
 an inotify watch and keeps the radio unavailable without it (upstream's description; libril
-registers `IRadio/slot1` once `RIL_Init` returns); it refuses radio power off, emergency numbers
-and setting the SMSC, never changes the network preference, and holds data calls by default
+registers `IRadio/slot1` once `RIL_Init` returns); it refuses radio power off
+and setting the SMSC (upstream's also refuses emergency numbers, this fork's does not since 2026-12-28), never changes the network preference, and holds data calls by default
 (`ril.prop` of upstream). Whether every persistent request of the list is answered without
 reaching the modem was not checked line by line here; the kernel's allow-list stays the second
 line. Not built for Android 11 yet.
@@ -308,7 +308,7 @@ holds state words and counts only.
 | T5 data | Dev image with telephony and the modem words; signal bars in the status bar; switch mobile data on (it is off after installation); `ping -c 20` to a fixed public address, a name lookup, one HTTPS page; one download of about 10 MB; data off, then on; screen off for 10 minutes, then the same ping; 30 minutes with data on | Bars shown; data connected and the mobile network validated; no ping lost; the page loads; after off and on the network comes back within a minute; after standby the ping works; check C `same` | The modem goes into reset (the kernel log of K2, or the radio unavailable); a message refused by the allow-list that data needs; check C `changed`. Data volume per run under about 50 MB, on the SIM's plan |
 | T7 SMS, receive | Someone sends one short message without personal content to the phone | It shows in the messaging app; nothing is stored in the modem or on the SIM (the RIL's route setting, checked in its code) | The message stays in the modem or on the SIM; check C `changed` |
 | T7 SMS, send | One message to a number the owner of the SIM chooses, with approval for that message | Delivered (the recipient confirms) | Any failure: report the RIL's error word only |
-| T8 calls | With the earpiece path of #40 and the SAR back-off driven from the proximity sensor: one call to and one from a number the owner chooses, with approval for each; audio both ways on the earpiece and on the speaker; the screen goes off at the ear; hang up from each side | Both calls connect, audio both ways, the screen and the SAR state follow the proximity sensor | No audio, a call that does not end, the SAR state not set. Never an emergency number |
+| T8 calls | With the earpiece path of #40 and the message for the phone at the head: one call to and one from a number the owner chooses, with approval for each; audio both ways on the earpiece and on the speaker; the screen goes off at the ear; hang up from each side | Both calls connect, audio both ways, the screen and the antenna state follow the proximity sensor | No audio, a call that does not end, the state not sent. Never an emergency number |
 
 ## The questions
 
@@ -385,9 +385,10 @@ reasoning; no measurement after the handoff yet).**
     0x0E). Nobody serves it after the handoff, so EFS changes are not written back: this is the
     wanted behaviour (no writes to calibration or EFS). How long the modem waits and whether it
     retries is not known (guess: it times out and keeps running).
-  - BB10 adjusts the modem's SAR back-off from the proximity sensor (upstream ce4a40c); nothing
-    does that after the handoff, so the modem keeps the last setting. This needs a decision
-    before anything transmits under Linux.
+  - BB10 tells the modem when the phone is held at the head; see
+    [The phone at the head](#the-phone-at-the-head). Until 2026-12-28 this page said that BB10
+    lowers the transmit power from the proximity sensor (upstream ce4a40c). On the Classic it does
+    not.
   - If QNX was stopped holding an SFPB hardware mutex, the modem stalls the next time it takes
     that lock; the probe reads and reports the owners (`--locks`).
   - If the modem crashes, nothing restarts it; it stays down until BB10 starts again, which
@@ -444,8 +445,41 @@ to be kept in RAM.
 HAL 1.4, `dial` before it); without a RIL there is none. Even with a RIL, an emergency call needs
 working call audio, and a modem in limited service (no SIM, or a foreign network) must be
 handled. None of that can be claimed before it is tested end to end, and an emergency number must
-not be dialled for testing. Until then the documentation has to keep saying plainly that Android
-on this phone cannot make emergency calls, and `config_voice_capable` stays false.
+not be dialled for testing.
+
+Since 2026-12-28 this fork's RIL dials an emergency number like any other number and leaves it to
+the modem to recognise it, as vietsman's fork does (commit 658dc84); before, it refused them. A
+phone that can call should not turn away the one call that matters. It has been tried with the
+simulated modem only, never on a network, and never will be. The documentation has to keep saying
+plainly: **do not rely on this phone for emergency calls while Android runs.** Without a SIM, or
+with no network of the SIM's operator, nothing is known at all.
+
+### The phone at the head
+
+Read in BB10's radio stack on 2026-12-28 (`qct_rrm` and its libraries, from a backup of the
+phone's own `radio0` and `os0`; nothing of them is in this repository).
+
+BB10's *Head Detection Service* watches the audio device and the proximity sensor and sends the
+modem one of a few antenna states. The message is 0x0010 of BlackBerry's own QMI service 0xE3,
+with one TLV (0x01) that holds the state in 32 bits:
+
+| Sound of the call | Sensor | State |
+|---|---|---|
+| earpiece | covered | 1 |
+| earpiece | free | 0 |
+| loudspeaker, headset, no call | any | 0 |
+
+Hearing-aid mode (4, 5) and phones sold for India (6, 7) have states of their own. What the modem
+does with a state is in its firmware and was not looked at. The service that BB10 calls SAR is
+another one: on the Classic it sends the states of a mobile hotspot, never one from the proximity
+sensor.
+
+Android does the same with the states 1 and 0. Android turns the proximity sensor on only while a
+call's sound is in the earpiece, so the RIL reads two files of the kernel's `q20-prox` twice a
+second during a call (is the sensor on, is it covered) and sends the state when it changes, and 0
+at its start and at the end of the call (`head_worker()` in `q20-ril.c`). The kernel lets this one
+message through with the states 0 and 1 only, and only with the word `head` in `q20_modem_allow=`
+(patch 0218). Hearing-aid mode and the hotspot states are not sent.
 
 ### 6. The shared modem link and GPS
 
@@ -473,8 +507,8 @@ risks of each part still holds.
 - **Calibration and EFS.** Some QMI messages persist settings, and an RMTFS server could write
   the modem's storage. Mitigation: per-message allow-list; never serve RMTFS writes; the eMMC
   write fence already refuses `cal_work0` and `radio0`.
-- **RF exposure.** The SAR back-off BB10 drives from the proximity sensor is not driven under
-  Linux.
+- **RF exposure.** BB10's message for the phone at the head is sent under Android too, see
+  [The phone at the head](#the-phone-at-the-head). Its messages for a mobile hotspot are not.
 - **Memory.** The A2 BAM may write into RAM that QNX used and Linux now owns (question 4).
 - **Emergency calls** cannot be relied on at any intermediate step.
 - **One phone, one SIM.** Everything beyond step T1 of the plan needs a SIM card in the test

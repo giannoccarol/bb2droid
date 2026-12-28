@@ -162,7 +162,8 @@ class InitScript(unittest.TestCase):
                 blocks[current] = []
             else:
                 blocks[current].append(line.strip())
-        self.assertEqual(list(blocks), ['on post-fs'])
+        self.assertEqual(sorted(blocks), ['on post-fs', 'on post-fs-data'])
+        self.assertEqual(blocks['on post-fs-data'], ['mkdir /data/vendor/radio 0770 radio radio'])
         want = []
         for node in NODES:
             want += ['chown radio radio %s' % node, 'chmod 0660 %s' % node]

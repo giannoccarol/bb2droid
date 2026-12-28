@@ -29,7 +29,13 @@
 //     REQUEST_NOT_SUPPORTED and asking for no WMS or VOICE client, unless ro.vendor.q20.ril.sms or
 //     ro.vendor.q20.ril.voice is "on"; the kernel refuses both services unless booted with
 //     q20_modem_allow=wms, voice or wms,voice. BB10's MT message settings (delivery, storage) are
-//     never changed and no message is deleted; emergency numbers are refused (see dial()).
+//     never changed and no message is deleted; emergency numbers are dialled (see dial()).
+//   - The phone at the head: while a call is there and Android has the proximity sensor on (it does so
+//     only while the sound is in the earpiece), the modem is told when the sensor is covered and when it
+//     is free again, as BB10's Head Detection Service does (0x0010 of BlackBerry's service 0xE3, state 1
+//     or 0), so that it picks the antenna's settings for that. With voice only, and only on a kernel
+//     booted with q20_modem_allow=head.
+//   - A data connection that takes the phone down is tried twice, not at every start (data_fuse()).
 //   - Its log never carries an identifier: no IMEI, IMSI, ICCID, phone number, SMSC, cell or area
 //     code, no address or part of one (IPv4 only as "set" and the prefix length), no SMS text or
 //     PDU, no number dialled or calling, no DTMF digit.
@@ -42,13 +48,16 @@
 
 #include "qmi.h"
 
+#include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
@@ -93,7 +102,7 @@ static int o_sms, o_voice;    // ro.vendor.q20.ril.sms, ro.vendor.q20.ril.voice 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static int g_ready;
 static int g_shutdown;        // RIL_REQUEST_SHUTDOWN received: nothing more is sent
-static int c_dms, c_nas, c_uim, c_wds, c_wda, c_wms, c_voice;
+static int c_dms, c_nas, c_uim, c_wds, c_wda, c_wms, c_voice, c_rim;
 
 struct net {
     int valid;
@@ -735,6 +744,75 @@ static void answer_held(RIL_Token t)
     fail_response(t, PDP_FAIL_SERVICE_OPTION_OUT_OF_ORDER, 60000);
 }
 
+// The data fuse. Bringing rmnet0 up for the first time makes the kernel take over the A2 BAM; if that
+// ever stops the phone, the watchdog restarts it a minute later, and telephony, which asks for a data
+// call by itself, would do it again at every start. So a mark is left in a file before the first "up" of
+// a start and removed once the interface is up: a mark that is still there counts a start that ended in
+// between. After FUSE_TRIES of them data stays off (a permanent failure towards telephony), until
+// another build runs (the mark names the build) or the file is deleted.
+#define FUSE_TRIES 2
+static int s_fuse_done;                // this start has brought the interface up
+
+static void fuse_path(char *out, size_t cap)
+{
+#ifdef Q20_RIL_HOST
+    const char *dir = getenv("Q20_RIL_FUSE_DIR");
+    snprintf(out, cap, "%s/q20-data-try", dir ? dir : "/nonexistent");
+#else
+    snprintf(out, cap, "/data/vendor/radio/q20-data-try");
+#endif
+}
+
+// -1: blown. 0: go ahead; with arm set the mark is now on the disk, or cannot be kept.
+static int data_fuse(int arm)
+{
+    char path[160], tmp[176], build[96], line[128], was[96] = "";
+    int count = 0, fd;
+    if (s_fuse_done)
+        return 0;
+    fuse_path(path, sizeof(path));
+    prop_get("ro.build.version.incremental", build, sizeof(build));
+    FILE *f = fopen(path, "re");
+    if (f) {
+        if (fscanf(f, "%d %95s", &count, was) != 2 || strcmp(was, build[0] ? build : "-") != 0 || count < 0)
+            count = 0;
+        fclose(f);
+    }
+    if (count >= FUSE_TRIES)
+        return -1;
+    if (!arm)
+        return 0;
+    snprintf(tmp, sizeof(tmp), "%s.new", path);
+    fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    int n = snprintf(line, sizeof(line), "%d %s\n", count + 1, build[0] ? build : "-");
+    int ok = fd >= 0 && write(fd, line, (size_t)n) == n && fsync(fd) == 0;
+    if (fd >= 0)
+        close(fd);
+    ok = ok && rename(tmp, path) == 0;
+    char *slash = strrchr(tmp, '/');
+    *slash = 0;
+    fd = open(tmp, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd >= 0) {
+        fsync(fd);
+        close(fd);
+    }
+    if (!ok)
+        QLOG("data: no mark kept before the first connection (errno %d)", errno);
+    if (count)
+        QLOG("data: %d earlier start(s) ended while the connection came up; one more try", count);
+    return 0;
+}
+
+static void data_fuse_ok(void)
+{
+    char path[160];
+    if (s_fuse_done)
+        return;
+    s_fuse_done = 1;
+    fuse_path(path, sizeof(path));
+    unlink(path);
+}
+
 static void stop_own_call(const struct call *c)
 {
     struct qmi_msg m;
@@ -778,6 +856,11 @@ static void setup_data_call_locked(char **args, size_t n, RIL_Token t)
         answer_held(t);
         return;
     }
+    if (data_fuse(0)) {
+        setup_failed(t, PDP_FAIL_ERROR_UNSPECIFIED, INT_MAX,
+                     "the last starts ended while the connection came up; off until another build");
+        return;
+    }
     // The link format first: if rmnet0 cannot carry the port's format, nothing is started.
     struct fmt f = data_format();
     if (o_llp == LLP_AUTO && f.known && f.llp != 2) {
@@ -817,7 +900,13 @@ static void setup_data_call_locked(char **args, size_t n, RIL_Token t)
         RIL_onRequestComplete(t, RIL_E_MODEM_ERR, NULL, 0);
         return;
     }
-    if (read_runtime(&c) || iface_setup(1, &c, &f)) {
+    int bad = read_runtime(&c);
+    if (!bad) {
+        data_fuse(1);
+        bad = iface_setup(1, &c, &f);
+        data_fuse_ok();                // the phone still runs: whatever failed, it was not that
+    }
+    if (bad) {
         stop_own_call(&c);
         iface_setup(0, &c, &f);
         setup_failed(t, PDP_FAIL_ERROR_UNSPECIFIED, 30000, "settings or interface failed");
@@ -1458,7 +1547,7 @@ struct qcall {
 
 static pthread_mutex_t s_voice_mu = PTHREAD_MUTEX_INITIALIZER;
 static int s_mute;
-static int s_last_end = -1;           // QMI end reason of the last call that ended; -1 none, -2 refused here
+static int s_last_end = -1;           // QMI end reason of the last call that ended; -1 none
 static int s_last_was_up;             // that call had reached conversation
 static uint8_t s_seen[MAX_CALLS][2];  // calls the indications have shown: ID, flags (1 rung, 2 reached conversation)
 static int s_nseen;
@@ -1563,6 +1652,8 @@ static void current_calls(RIL_Token t)
 }
 
 // The reader thread: an all call status indication for this client. It carries every call.
+static void head_calls(int n);
+
 static void voice_indication(const struct qmi_msg *m)
 {
     struct qcall q[MAX_CALLS];
@@ -1619,6 +1710,7 @@ static void voice_indication(const struct qmi_msg *m)
     }
     pthread_mutex_unlock(&s_voice_mu);
     QLOG("calls: %d (id:state %s)%s", n, states, ring ? ", incoming: ring" : "");
+    head_calls(n - ended);
     if (ended)
         QLOG("calls: %d ended, reason %d", ended, reason);
     RIL_onUnsolicitedResponse(RIL_UNSOL_RESPONSE_CALL_STATE_CHANGED, NULL, 0);
@@ -1626,9 +1718,126 @@ static void voice_indication(const struct qmi_msg *m)
         RIL_onUnsolicitedResponse(RIL_UNSOL_CALL_RING, NULL, 0);
 }
 
-// Emergency numbers: refused, nothing sent to the modem (the modem would place any of these as an
-// emergency call whatever the request says). Calling them from Android is a decision the maintainer
-// has not taken yet: until then Android's emergency dial fails here, with a log line. The common GSM ones and Korea's.
+// ---- the phone at the head -----------------------------------------------------------------
+//
+// BB10's Head Detection Service (qct_rrm) watches the audio device and the proximity sensor and sends
+// the modem one of its antenna states: 1 while the sound is in the earpiece and the sensor is covered, 0
+// otherwise (hearing aids and phones for India have states of their own, not used here). Android switches
+// the proximity sensor on for as long as a call's sound is in the earpiece and off otherwise, so "on and
+// covered" is the same condition. The kernel's q20-prox input device tells both in sysfs, readable by
+// everyone; nothing is switched on or off here. Looked at twice a second, and only while there is a call.
+static pthread_mutex_t s_head_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t s_head_cv;
+static int s_head_started, s_head_calls;
+
+#ifdef Q20_RIL_HOST
+#define HEAD_MS 50
+#else
+#define HEAD_MS 500
+#endif
+
+static int read_text(const char *dir, const char *name, char *out, size_t cap)
+{
+    char path[320];
+    snprintf(path, sizeof(path), "%s/%s", dir, name);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    ssize_t n = fd < 0 ? -1 : read(fd, out, cap - 1);
+    if (fd >= 0)
+        close(fd);
+    out[n > 0 ? n : 0] = 0;
+    return n > 0 ? 0 : -1;
+}
+
+// The sysfs folder of the input device "q20-prox".
+static int prox_dir(char *out, size_t cap)
+{
+    const char *base = "/sys/class/input";
+#ifdef Q20_RIL_HOST
+    if (getenv("Q20_RIL_INPUT_DIR"))
+        base = getenv("Q20_RIL_INPUT_DIR");
+#endif
+    DIR *d = opendir(base);
+    struct dirent *e;
+    int found = -1;
+    while (d && found && (e = readdir(d)) != NULL) {
+        char dir[288], name[64];
+        if (strncmp(e->d_name, "input", 5) != 0)
+            continue;
+        snprintf(dir, sizeof(dir), "%s/%s", base, e->d_name);
+        if (read_text(dir, "name", name, sizeof(name)) == 0 && strcmp(name, "q20-prox\n") == 0) {
+            snprintf(out, cap, "%s", dir);
+            found = 0;
+        }
+    }
+    if (d)
+        closedir(d);
+    return found;
+}
+
+// 1: the sensor is on and covered; 0: it is not (also when it cannot be read).
+static int at_head(const char *dir)
+{
+    char v[64];
+    int ps, less, near = 0;
+    if (read_text(dir, "enable", v, sizeof(v)) || atoi(v) != 1)
+        return 0;
+    return read_text(dir, "raw", v, sizeof(v)) == 0 && sscanf(v, "%d %d %d", &ps, &less, &near) == 3 && near == 1;
+}
+
+static int head_send(int state)
+{
+    uint8_t v[4] = { (uint8_t)state, 0, 0, 0 }, req[8];
+    size_t k = 0;
+    struct qmi_msg m;
+    int err = 0;
+    qmi_put_tlv(req, sizeof(req), &k, 0x01, v, 4);
+    return ask(QMI_SVC_RIM, (uint8_t)c_rim, 0x0010, req, k, &m, &err) || err ? -1 : 0;
+}
+
+static void *head_worker(void *arg)
+{
+    char dir[288];
+    int told = 0;
+    (void)arg;
+    if (prox_dir(dir, sizeof(dir))) {
+        QLOG("head: no proximity sensor; the modem is not told");
+        return NULL;
+    }
+    head_send(0);                      // as BB10 at its start: whatever an earlier run left
+    for (;;) {
+        pthread_mutex_lock(&s_head_mu);
+        while (!s_head_calls && !told)
+            pthread_cond_wait(&s_head_cv, &s_head_mu);
+        int calls = s_head_calls;
+        pthread_mutex_unlock(&s_head_mu);
+        int now = calls && at_head(dir);
+        if (now != told) {
+            if (head_send(now)) {
+                QLOG("head: the modem did not take state %d; not told again until the next start", now);
+                return NULL;
+            }
+            QLOG("head: %s", now ? "at the head" : "free");
+            told = now;
+        }
+        if (calls)
+            usleep(HEAD_MS * 1000);
+    }
+}
+
+// From the reader thread, at every call indication: how many calls there are (ended ones not counted).
+static void head_calls(int n)
+{
+    pthread_mutex_lock(&s_head_mu);
+    s_head_calls = n;
+    if (s_head_started)
+        pthread_cond_signal(&s_head_cv);
+    pthread_mutex_unlock(&s_head_mu);
+}
+
+// Emergency numbers: dialled like any other call. The modem decides from the number that the call is an
+// emergency call (the request carries only the number), so nothing special is sent; refusing them would
+// leave Android's emergency dial failing. The list only words the log line, without the number: the
+// common GSM ones and Korea's.
 static int emergency_number(const char *a)
 {
     static const char *const list[] = { "112", "911", "999", "000", "08", "110", "118", "119",
@@ -1651,16 +1860,8 @@ static void dial(const RIL_Dial *d, size_t len, RIL_Token t)
         RIL_onRequestComplete(t, RIL_E_INVALID_ARGUMENTS, NULL, 0);
         return;
     }
-    if (emergency_number(d->address)) {
-        QLOG("dial: an emergency number, refused: emergency calls from Android await the maintainer's decision; "
-             "nothing sent to the modem");
-        pthread_mutex_lock(&s_voice_mu);
-        s_last_end = -2;
-        s_last_was_up = 0;
-        pthread_mutex_unlock(&s_voice_mu);
-        RIL_onRequestComplete(t, RIL_E_GENERIC_FAILURE, NULL, 0);
-        return;
-    }
+    if (emergency_number(d->address))
+        QLOG("dial: an emergency number (%zu digits); the modem places it as an emergency call", n);
     qmi_put_tlv(req, sizeof(req), &k, 0x01, d->address, (uint16_t)n);
     if (d->clir == 1 || d->clir == 2) {                // RIL: 1 invocation, 2 suppression; QMI: 2, 1
         clir = d->clir == 1 ? 2 : 1;
@@ -1755,10 +1956,7 @@ static void last_call_fail_cause(RIL_Token t)
     // QMI end reasons 0x19 (released normally) and 0x1D (ended by the client) are normal; a call that
     // had reached conversation and ended otherwise too (the network's clearing cause is not mapped).
     r.cause_code = e == 0x19 || e == 0x1D || (e >= 0 && up) ? CALL_FAIL_NORMAL : CALL_FAIL_ERROR_UNSPECIFIED;
-    if (e == -2)
-        snprintf(vendor, sizeof(vendor), "emergency number refused");
-    else
-        snprintf(vendor, sizeof(vendor), "qmi end reason %d", e);
+    snprintf(vendor, sizeof(vendor), "qmi end reason %d", e);
     r.vendor_cause = vendor;
     RIL_onRequestComplete(t, RIL_E_SUCCESS, &r, sizeof(r));
 }
@@ -1950,8 +2148,8 @@ static void wait_for_device(const char *dev, int failure, int max_s)
 static void release_clients(void)
 {
     static const uint8_t svcs[] = { QMI_SVC_DMS, QMI_SVC_NAS, QMI_SVC_UIM, QMI_SVC_WDS,
-                                    QMI_SVC_WDA, QMI_SVC_WMS, QMI_SVC_VOICE };
-    int *ids[] = { &c_dms, &c_nas, &c_uim, &c_wds, &c_wda, &c_wms, &c_voice };
+                                    QMI_SVC_WDA, QMI_SVC_WMS, QMI_SVC_VOICE, QMI_SVC_RIM };
+    int *ids[] = { &c_dms, &c_nas, &c_uim, &c_wds, &c_wda, &c_wms, &c_voice, &c_rim };
     for (size_t i = 0; i < sizeof(svcs); i++) {
         if (*ids[i] > 0)
             qmi_release_client(svcs[i], (uint8_t)*ids[i]);
@@ -1991,6 +2189,8 @@ static int get_clients(void)
         // VOICE indication register, TLV 0x13 = 1: call events (all call status) to this client.
         if (c_voice > 0 && ask_byte(QMI_SVC_VOICE, c_voice, 0x0003, 0x13, 1))
             QLOG("calls: call indications not set up");
+        // BlackBerry's own service, for the phone at the head; optional (q20_modem_allow=head).
+        c_rim = qmi_get_client(QMI_SVC_RIM);
     }
     return c_dms > 0 && c_nas > 0 && c_uim > 0 && c_wds > 0 ? 0 : -1;
 }
@@ -2036,6 +2236,14 @@ static void *starter(void *arg)
         s_mt_started = 1;
         pthread_mutex_unlock(&s_mt_mu);
         pthread_create(&p, NULL, sms_worker, NULL);
+        pthread_detach(p);
+    }
+    if (o_voice && c_voice > 0 && c_rim > 0) {
+        pthread_cond_init(&s_head_cv, NULL);
+        pthread_mutex_lock(&s_head_mu);
+        s_head_started = 1;
+        pthread_mutex_unlock(&s_head_mu);
+        pthread_create(&p, NULL, head_worker, NULL);
         pthread_detach(p);
     }
     read_card(&g_card);

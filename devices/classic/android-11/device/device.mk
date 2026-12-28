@@ -731,7 +731,7 @@ endif
 #   RIL       rild and libril of hardware/ril with the vendor library /vendor/lib/libril-q20.so
 #             (rild.libpath and rild.libargs in telephony/telephony.prop), ril/: upstream's
 #             libq20-ril under this fork's name. The kernel has to be started with q20_modem=cntl
-#             (calls, SMS) or data, and q20_modem_allow=wms,voice; without /dev/smdcntl0 the radio
+#             (calls, SMS) or data, and q20_modem_allow=wms,voice,head; without /dev/smdcntl0 the radio
 #             stays unavailable
 #   Access    telephony/init.q20.telephony.rc: the QMUX nodes /dev/smdcntl0-9, which exist only
 #             with q20_modem=, to the radio user; telephony/sepolicy/ (added by BoardConfig.mk)

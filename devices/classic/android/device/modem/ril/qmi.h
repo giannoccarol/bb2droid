@@ -19,6 +19,7 @@
 #define QMI_SVC_VOICE 0x09
 #define QMI_SVC_UIM 0x0B
 #define QMI_SVC_WDA 0x1A
+#define QMI_SVC_RIM 0xE3    // BlackBerry's own service in the modem
 
 #define QMI_MAX_MSG 2048
 
