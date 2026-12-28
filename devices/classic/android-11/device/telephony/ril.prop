@@ -8,7 +8,7 @@
 # with config_sms_capable=true and config_voice_capable=true (overlay-telephony/). Context vendor_default_prop.
 ro.vendor.q20.ril.sms=on
 ro.vendor.q20.ril.voice=on
-# The radio on and off, airplane mode included: with q20_modem_allow=mode (kernel patch 0174). The modem starts with the
-# radio off, and when Android takes over before BB10 has turned it on, nobody else does. The preferred network type goes
-# to the modem with the same word, until its next start.
+# The radio on: with q20_modem_allow=mode (kernel patch 0174). The modem starts with the radio off, and when Android takes
+# over before BB10 has turned it on, nobody else does. Airplane mode ends mobile data and leaves the modem itself on. The
+# preferred network type goes to the modem with the same word, until its next start.
 ro.vendor.q20.ril.power=on

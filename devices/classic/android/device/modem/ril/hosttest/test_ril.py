@@ -1118,15 +1118,22 @@ class RilTest(unittest.TestCase):
             self.assertEqual((sess.modem.modes_set, self.state(sess)), ([0], 10))
             self.assertIn(' e=0 ', sess.cmd('power 1'))               # already on: nothing sent
             self.assertEqual(sess.modem.modes_set, [0])
-            self.assertIn(' e=0 ', sess.cmd('power 0'))               # airplane mode
-            self.assertEqual((sess.modem.modes_set, self.state(sess)), ([0, 1], 0))
+            start = sess.mark()
+            self.assertIn(' e=0 ', sess.cmd('power 0'))               # airplane mode: the modem is left on
+            sess.wait(r'^UNSOL 1000', start)
+            self.assertEqual((sess.modem.modes_set, self.state(sess)), ([0], 0))
+            start = sess.mark()
             self.assertIn(' e=0 ', sess.cmd('power 1'))
-            self.assertEqual((sess.modem.modes_set, self.state(sess)), ([0, 1, 0], 10))
+            sess.wait(r'^UNSOL 1000', start)
+            self.assertEqual((sess.modem.modes_set, self.state(sess)), ([0], 10))
             self.connect(sess)                                        # telephony starts again
             self.assertIn(' e=0 ', sess.cmd('power 0'))
-            self.assertEqual((sess.modem.modes_set, self.state(sess)), ([0, 1, 0], 10))
+            self.assertEqual((sess.modem.modes_set, self.state(sess)), ([0], 10))
             self.assertIn(' e=0 ', sess.cmd('power 0'))               # and this one is meant
-            self.assertEqual((sess.modem.modes_set, self.state(sess)), ([0, 1, 0, 1], 0))
+            self.assertEqual((sess.modem.modes_set, self.state(sess)), ([0], 0))
+            self.connect(sess)                                        # with airplane mode on: it stays off
+            self.assertIn(' e=0 ', sess.cmd('power 0'))
+            self.assertEqual(self.state(sess), 0)
         finally:
             self.finish(sess)
         # A modem BB10 left online: its network is kept over telephony's start.
@@ -1136,9 +1143,13 @@ class RilTest(unittest.TestCase):
             sess.cmd('power 0')
             sess.cmd('power 1')
             self.assertEqual((sess.modem.modes_set, self.state(sess)), ([], 10))
-            sess.modem.refuse_mode = True                             # a kernel without the word
-            self.assertIn(' e=54 ', sess.cmd('power 0'))
-            self.assertEqual(self.state(sess), 10)
+        finally:
+            self.finish(sess)
+        sess = Driver(power, opmode=5)                                # a kernel without the word
+        try:
+            sess.modem.refuse_mode = True
+            self.assertIn(' e=54 ', sess.cmd('power 1'))
+            self.assertEqual((sess.modem.modes_set, self.state(sess)), ([], 0))
         finally:
             self.finish(sess)
 
@@ -1220,6 +1231,37 @@ class RilTest(unittest.TestCase):
             log = self.finish(sess)
         for code in (pin, puk, new, '1111'):
             self.assertNotIn(code, log)
+
+    def test_sim_restart(self):
+        # A SIM that restarts on its own: the modem opens its lock again, and telephony asks for no PIN.
+        pin = '4071'
+        sess = Driver('ro.vendor.q20.ril.power=on\n', sim=(pin, '82640917'), opmode=5)
+        try:
+            sim = sess.modem.sim
+            def state():
+                return int(re.search(r'app0=type:2,state:(\d+)', sess.cmd('card')).group(1))
+            def logged(text):
+                end = time.monotonic() + 15
+                while not any(text in line for line in list(sess.log)):
+                    self.assertLess(time.monotonic(), end, text)
+                    time.sleep(0.1)
+            self.assertIn(' e=0 ', sess.cmd('pin ' + pin))
+            self.assertEqual(state(), 5)
+            self.assertIn(' e=0 ', sess.cmd('power 1'))
+            start, sent = sess.mark(), list(sim['sent'])
+            sim['slow'] = 8                                           # locked for eight readings, then open
+            sess.cmd('power 1')                                       # the poller looks now, not in 30 s
+            logged('restarted while in use; the modem has opened its lock again')
+            self.assertEqual((state(), sim['sent']), (5, sent))
+            self.assertFalse([x for x in sess.lines[start:] if x.startswith('UNSOL 1019')])
+            start = sess.mark()
+            sim['open'] = False                                       # this lock stays on
+            sess.cmd('power 1')
+            logged('restarted while in use; it stays locked')
+            sess.wait(r'^UNSOL 1019', start)
+            self.assertEqual((state(), sim['sent']), (2, sent))
+        finally:
+            self.finish(sess)
 
     def test_kernel_pin_messages(self):
         # Patch 0219 opens the four messages of pin_request(), each with its two TLVs, behind q20_modem_allow=pin.

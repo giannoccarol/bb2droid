@@ -17,16 +17,17 @@
 //     requests run one at a time. No profile is written; SET_INITIAL_ATTACH_APN and
 //     SET_DATA_PROFILE are answered with success and change nothing.
 //   - The radio's power (ro.vendor.q20.ril.power=on, kernel word mode in q20_modem_allow=): RADIO_POWER
-//     sets the modem's operating mode, online or low power (airplane mode), and nothing else; the modem
-//     keeps neither across its next start. It has to: the modem starts in "shutting down", with the
-//     radio off, and stays there when Android takes over before BB10 has turned the radio on.
+//     on sets the modem's operating mode to online, until its next start. It has to: the modem starts in
+//     "shutting down", with the radio off, and stays there when Android takes over before BB10 has turned
+//     the radio on. Off (airplane mode) ends the data call and is reported to telephony, but the modem
+//     itself is left on: see radio_power().
 //     Without the property the operating mode stays as BB10 left it (on is answered with success, off
 //     is refused with OPERATION_NOT_ALLOWED and the radio stays reported on).
 //   - The SIM's PIN (kernel word pin in q20_modem_allow=): unlock with the PIN or the PUK, change the
 //     PIN, turn the lock on or off (pin_request()). Only what the user typed in Android is sent, once; no
 //     code is logged, kept or tried again.
-//   - Otherwise the modem's state stays as BB10 left it: the network selection and the preferred
-//     network type are never changed, no file of the SIM is written.
+//   - Otherwise the modem's state stays as BB10 left it: the choice of the network is never changed,
+//     no file of the SIM is written.
 //   - QMI client IDs are given back when a start fails and on RIL_REQUEST_SHUTDOWN.
 //   - Data can be held (ro.vendor.q20.ril.data_default, vendor.q20.ril.data; see data_held()): then
 //     SETUP_DATA_CALL fails with a temporary cause and a 60 s retry, and nothing reaches the modem or
@@ -2049,12 +2050,16 @@ static int net_differs(const struct net *a, const struct net *b)
 // which is also what a modem that has just started reports until somebody sets a mode. BB10 sends 0 to
 // turn the radio on, from whichever mode, and 1 to turn it off (modemctrl_SetRadioOn() of its qct_rrm).
 // The kernel lets these two values through, with q20_modem_allow=mode.
+// Only 0 is sent here. On 2026-12-28 a modem that was sent 1 from Android accepted it, stayed online and
+// registered, and from then on refused every data call and left every later mode request without an
+// answer, until the phone was restarted. What BB10 does besides is not known yet.
 #define MODE_ONLINE 0
 #define MODE_LOW_POWER 1
 static pthread_mutex_t s_power_mu = PTHREAD_MUTEX_INITIALIZER;     // one change, or one look, at a time
 static pthread_cond_t s_poll_cv;       // with g_mu: wakes the poller
 static int s_opmode = -1;              // under g_mu: the mode as last read; -1 not known
 static int s_new_client = 1;           // under g_mu: telephony has connected and not asked for a power yet
+static int s_off;                      // under g_mu: telephony has turned the radio off (airplane mode)
 static pthread_mutex_t s_card_mu = PTHREAD_MUTEX_INITIALIZER;   // one reading of the card at a time; taken before g_mu
 static int s_fast_rounds;              // under g_mu: rounds of the poller that follow quickly
 
@@ -2072,14 +2077,17 @@ static int read_opmode(void)
     return v[0];
 }
 
-// Keeps what was read; 1 when the radio went from on to off or back.
-static int note_opmode(int mode)
+// Keeps the mode as read (-1: not read) and what telephony asked for (off; -1: nothing new); 1 when the
+// radio, as telephony sees it, went from on to off or back.
+static int note_radio(int mode, int off)
 {
     pthread_mutex_lock(&g_mu);
-    int was = s_opmode, off = was > 0;
+    int was = s_opmode, was_off = s_off || was > 0;
     if (mode >= 0)
         s_opmode = mode;
-    int changed = off != (s_opmode > 0);
+    if (off >= 0)
+        s_off = off;
+    int changed = was_off != (s_off || s_opmode > 0);
     mode = s_opmode;
     pthread_mutex_unlock(&g_mu);
     if (was != mode)
@@ -2107,22 +2115,22 @@ static void radio_power(int on, RIL_Token t)
         RIL_onRequestComplete(t, RIL_E_SUCCESS, NULL, 0);
         return;
     }
-    int want = on ? MODE_ONLINE : MODE_LOW_POWER, bad = 0, dropped = 0;
+    int bad = 0, dropped = 0;
     pthread_mutex_lock(&s_power_mu);
     int mode = read_opmode();
-    if (mode != want) {
-        if (!on) {
-            pthread_mutex_lock(&g_data_mu);
-            dropped = drop_call_locked();
-            pthread_mutex_unlock(&g_data_mu);
-        }
-        bad = ask_byte(QMI_SVC_DMS, c_dms, 0x002E, 0x01, (uint8_t)want);
-        for (int i = 0; !bad && i < 50 && (mode = read_opmode()) != want; i++)
+    if (!on) {
+        pthread_mutex_lock(&g_data_mu);
+        dropped = drop_call_locked();
+        pthread_mutex_unlock(&g_data_mu);
+        QLOG("radio power off: mobile data ended; the modem itself stays on");
+    } else if (mode != MODE_ONLINE) {
+        bad = ask_byte(QMI_SVC_DMS, c_dms, 0x002E, 0x01, MODE_ONLINE);
+        for (int i = 0; !bad && i < 50 && (mode = read_opmode()) != MODE_ONLINE; i++)
             usleep(100 * 1000);
-        QLOG("radio power %s: %s", on ? "on" : "off", bad ? "refused (kernel word mode in q20_modem_allow=?)" :
-             mode == want ? "done" : "accepted, but the mode has not changed after 5 s");
+        QLOG("radio power on: %s", bad ? "refused (kernel word mode in q20_modem_allow=?)" :
+             mode == MODE_ONLINE ? "done" : "accepted, but the mode has not changed after 5 s");
     }
-    int changed = note_opmode(mode);
+    int changed = note_radio(mode, !on);
     pthread_mutex_unlock(&s_power_mu);
     RIL_onRequestComplete(t, bad ? RIL_E_OPERATION_NOT_ALLOWED : RIL_E_SUCCESS, NULL, 0);
     if (dropped)
@@ -2308,6 +2316,29 @@ static void pin_request(uint16_t msg, int id, int on, const char *a, const char 
         card_after_pin(!rc && !err && id == 1 && (msg == PIN_VERIFY || msg == PIN_UNBLOCK));
 }
 
+// A SIM may be restarted while the phone runs, for one because its operator asks for it, and its lock is
+// on again then. The modem keeps the PIN it was given and opens the lock itself: about two seconds later
+// on 2026-12-28, when Android had already asked for the PIN a second time. So a lock that comes back on a
+// card that was ready is reported only when it is still there after six seconds. A card that was taken out
+// is reported at once, and so is the lock of the one that is put in.
+static void read_card_settled(struct card *c)
+{
+    pthread_mutex_lock(&g_mu);
+    const struct app *a = main_app(&g_card);
+    int ready = a && a->state == RIL_APPSTATE_READY, i = 0;
+    pthread_mutex_unlock(&g_mu);
+    for (;; i++) {
+        read_card(c);
+        a = main_app(c);
+        if (!ready || i >= 30 || !a || (a->state != RIL_APPSTATE_PIN && a->state != RIL_APPSTATE_DETECTED))
+            break;
+        usleep(200 * 1000);
+    }
+    if (i)
+        QLOG("sim: restarted while in use; %s", a && a->state == RIL_APPSTATE_READY ?
+             "the modem has opened its lock again" : "it stays locked");
+}
+
 static void *poller(void *arg)
 {
     (void)arg;
@@ -2321,7 +2352,7 @@ static void *poller(void *arg)
         if (stop)
             return NULL;
         if (o_power && pthread_mutex_trylock(&s_power_mu) == 0) {
-            int changed = note_opmode(read_opmode());
+            int changed = note_radio(read_opmode(), -1);
             pthread_mutex_unlock(&s_power_mu);
             if (changed)
                 RIL_onUnsolicitedResponse(RIL_UNSOL_RESPONSE_RADIO_STATE_CHANGED, NULL, 0);
@@ -2331,7 +2362,7 @@ static void *poller(void *arg)
         int net_changed, sig_changed, card_changed = 0, call_dropped = 0;
         if (look) {
             pthread_mutex_lock(&s_card_mu);        // never an older reading over the one after a PIN
-            read_card(&c);
+            read_card_settled(&c);
             pthread_mutex_lock(&g_mu);
             card_changed = memcmp(&c, &g_card, sizeof(c)) != 0;
             g_card = c;
@@ -2550,7 +2581,7 @@ static void *starter(void *arg)
         pthread_detach(p);
     }
     if (o_power)
-        note_opmode(read_opmode());
+        note_radio(read_opmode(), -1);
     read_card(&g_card);
     read_net(&g_net);
     read_sig(&g_sig);
@@ -2996,7 +3027,7 @@ static void on_request(int request, void *data, size_t datalen, RIL_Token t)
 static RIL_RadioState on_state_request(void)
 {
     pthread_mutex_lock(&g_mu);
-    int ready = g_ready, off = o_power && s_opmode > 0;
+    int ready = g_ready, off = o_power && (s_off || s_opmode > 0);
     pthread_mutex_unlock(&g_mu);
     return !ready ? RADIO_STATE_UNAVAILABLE : off ? RADIO_STATE_OFF : RADIO_STATE_ON;
 }
