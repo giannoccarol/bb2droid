@@ -16,10 +16,14 @@
 //     not set addresses on cellular links) and answers with the call's real IP family. Data
 //     requests run one at a time. No profile is written; SET_INITIAL_ATTACH_APN and
 //     SET_DATA_PROFILE are answered with success and change nothing.
-//   - The modem's state stays as BB10 left it: the operating mode is never set (RADIO_POWER on is
-//     answered with success, off is refused with OPERATION_NOT_ALLOWED and the radio stays
-//     reported on), the network selection and the preferred network type are never changed,
-//     nothing is written to the SIM.
+//   - The radio's power (ro.vendor.q20.ril.power=on, kernel word mode in q20_modem_allow=): RADIO_POWER
+//     sets the modem's operating mode, online or low power (airplane mode), and nothing else; the modem
+//     keeps neither across its next start. It has to: the modem starts in "shutting down", with the
+//     radio off, and stays there when Android takes over before BB10 has turned the radio on.
+//     Without the property the operating mode stays as BB10 left it (on is answered with success, off
+//     is refused with OPERATION_NOT_ALLOWED and the radio stays reported on).
+//   - Otherwise the modem's state stays as BB10 left it: the network selection and the preferred
+//     network type are never changed, nothing is written to the SIM.
 //   - QMI client IDs are given back when a start fails and on RIL_REQUEST_SHUTDOWN.
 //   - Data can be held (ro.vendor.q20.ril.data_default, vendor.q20.ril.data; see data_held()): then
 //     SETUP_DATA_CALL fails with a temporary cause and a 60 s retry, and nothing reaches the modem or
@@ -98,6 +102,7 @@ static const char *o_iface = "rmnet0";
 enum { LLP_AUTO, LLP_IP, LLP_KEEP };
 static int o_llp = LLP_AUTO;  // -l auto|ip|keep
 static int o_sms, o_voice;    // ro.vendor.q20.ril.sms, ro.vendor.q20.ril.voice = on (read at RIL_Init)
+static int o_power;           // ro.vendor.q20.ril.power = on: RADIO_POWER sets the modem's operating mode
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static int g_ready;
@@ -2021,6 +2026,96 @@ static int net_differs(const struct net *a, const struct net *b)
            a->mcc != b->mcc || a->mnc != b->mnc || strcmp(a->name, b->name) != 0;
 }
 
+// ---- the radio's power -------------------------------------------------------------------
+//
+// The modem's operating mode (DMS get, 0x002D; set, 0x002E): 0 online, 1 low power, 5 "shutting down",
+// which is also what a modem that has just started reports until somebody sets a mode. BB10 sends 0 to
+// turn the radio on, from whichever mode, and 1 to turn it off (modemctrl_SetRadioOn() of its qct_rrm).
+// The kernel lets these two values through, with q20_modem_allow=mode.
+#define MODE_ONLINE 0
+#define MODE_LOW_POWER 1
+static pthread_mutex_t s_power_mu = PTHREAD_MUTEX_INITIALIZER;     // one change, or one look, at a time
+static pthread_cond_t s_poll_cv;       // with g_mu: wakes the poller
+static int s_opmode = -1;              // under g_mu: the mode as last read; -1 not known
+static int s_new_client = 1;           // under g_mu: telephony has connected and not asked for a power yet
+static int s_fast_rounds;              // under g_mu: rounds of the poller that follow quickly
+
+static int ask_byte(uint8_t svc, int client, uint16_t msg, uint8_t type, uint8_t value);
+
+static int read_opmode(void)
+{
+    struct qmi_msg m;
+    int err = 0;
+    uint16_t l;
+    const uint8_t *v;
+    if (ask(QMI_SVC_DMS, (uint8_t)c_dms, 0x002D, NULL, 0, &m, &err) || err || !(v = qmi_tlv(&m, 0x01, &l)) || l < 1)
+        return -1;
+    return v[0];
+}
+
+// Keeps what was read; 1 when the radio went from on to off or back.
+static int note_opmode(int mode)
+{
+    pthread_mutex_lock(&g_mu);
+    int was = s_opmode, off = was > 0;
+    if (mode >= 0)
+        s_opmode = mode;
+    int changed = off != (s_opmode > 0);
+    mode = s_opmode;
+    pthread_mutex_unlock(&g_mu);
+    if (was != mode)
+        QLOG("radio: operating mode %d%s", mode, mode == MODE_ONLINE ? " (online)" : mode == MODE_LOW_POWER ?
+             " (low power)" : mode == 5 ? " (not turned on since the modem started)" : "");
+    return changed;
+}
+
+static void radio_power(int on, RIL_Token t)
+{
+    pthread_mutex_lock(&g_mu);
+    int first = s_new_client;
+    s_new_client = 0;
+    pthread_mutex_unlock(&g_mu);
+    if (!o_power) {
+        if (!on)
+            QLOG("radio power off refused: the modem's operating mode is not changed");
+        RIL_onRequestComplete(t, on ? RIL_E_SUCCESS : RIL_E_OPERATION_NOT_ALLOWED, NULL, 0);
+        return;
+    }
+    if (!on && first) {
+        // Telephony sends "off" each time it connects, before it knows anything, and then asks for
+        // what it wants. A modem BB10 left online keeps its network over that.
+        QLOG("radio power: the first off of a new connection is not passed on");
+        RIL_onRequestComplete(t, RIL_E_SUCCESS, NULL, 0);
+        return;
+    }
+    int want = on ? MODE_ONLINE : MODE_LOW_POWER, bad = 0, dropped = 0;
+    pthread_mutex_lock(&s_power_mu);
+    int mode = read_opmode();
+    if (mode != want) {
+        if (!on) {
+            pthread_mutex_lock(&g_data_mu);
+            dropped = drop_call_locked();
+            pthread_mutex_unlock(&g_data_mu);
+        }
+        bad = ask_byte(QMI_SVC_DMS, c_dms, 0x002E, 0x01, (uint8_t)want);
+        for (int i = 0; !bad && i < 50 && (mode = read_opmode()) != want; i++)
+            usleep(100 * 1000);
+        QLOG("radio power %s: %s", on ? "on" : "off", bad ? "refused (kernel word mode in q20_modem_allow=?)" :
+             mode == want ? "done" : "accepted, but the mode has not changed after 5 s");
+    }
+    int changed = note_opmode(mode);
+    pthread_mutex_unlock(&s_power_mu);
+    RIL_onRequestComplete(t, bad ? RIL_E_OPERATION_NOT_ALLOWED : RIL_E_SUCCESS, NULL, 0);
+    if (dropped)
+        reply_call_list(NULL, 1);
+    if (changed)
+        RIL_onUnsolicitedResponse(RIL_UNSOL_RESPONSE_RADIO_STATE_CHANGED, NULL, 0);
+    pthread_mutex_lock(&g_mu);
+    s_fast_rounds = 45;                // the network comes or goes in the next seconds: look every 2 s
+    pthread_cond_signal(&s_poll_cv);
+    pthread_mutex_unlock(&g_mu);
+}
+
 static void *poller(void *arg)
 {
     (void)arg;
@@ -2033,6 +2128,12 @@ static void *poller(void *arg)
         pthread_mutex_unlock(&g_mu);
         if (stop)
             return NULL;
+        if (o_power && pthread_mutex_trylock(&s_power_mu) == 0) {
+            int changed = note_opmode(read_opmode());
+            pthread_mutex_unlock(&s_power_mu);
+            if (changed)
+                RIL_onUnsolicitedResponse(RIL_UNSOL_RESPONSE_RADIO_STATE_CHANGED, NULL, 0);
+        }
         read_net(&n);
         read_sig(&s);
         if (round % 3 == 0)
@@ -2081,7 +2182,14 @@ static void *poller(void *arg)
             RIL_onUnsolicitedResponse(RIL_UNSOL_RESPONSE_RADIO_STATE_CHANGED, NULL, 0);
             return NULL;
         }
-        sleep(10);
+        struct timespec ts;
+        pthread_mutex_lock(&g_mu);
+        deadline_in(&ts, s_fast_rounds > 0 ? 2 : 10);
+        if (s_fast_rounds > 0)
+            s_fast_rounds = n.reg == 1 || n.reg == 5 ? 0 : s_fast_rounds - 1;
+        if (!g_shutdown)
+            pthread_cond_timedwait(&s_poll_cv, &g_mu, &ts);
+        pthread_mutex_unlock(&g_mu);
     }
 }
 
@@ -2246,6 +2354,8 @@ static void *starter(void *arg)
         pthread_create(&p, NULL, head_worker, NULL);
         pthread_detach(p);
     }
+    if (o_power)
+        note_opmode(read_opmode());
     read_card(&g_card);
     read_net(&g_net);
     read_sig(&g_sig);
@@ -2411,14 +2521,8 @@ static void on_request(int request, void *data, size_t datalen, RIL_Token t)
     }
     switch (request) {
     case RIL_REQUEST_RADIO_POWER: {
-        // The modem's operating mode stays as BB10 left it (no DMS set operating mode). Turning the
-        // radio on is what it already is; turning it off is refused, so telephony does not believe
-        // the radio is off: with airplane mode on, the cellular network stays shown. Airplane mode
-        // would need DMS set operating mode, which waits for the maintainer's decision.
         int on = datalen >= sizeof(int) && data && ((const int *)data)[0] != 0;
-        if (!on)
-            QLOG("radio power off refused: the modem's operating mode is not changed");
-        RIL_onRequestComplete(t, on ? RIL_E_SUCCESS : RIL_E_OPERATION_NOT_ALLOWED, NULL, 0);
+        radio_power(on, t);
         return;
     }
     // Answered without the modem.
@@ -2662,9 +2766,9 @@ static void on_request(int request, void *data, size_t datalen, RIL_Token t)
 static RIL_RadioState on_state_request(void)
 {
     pthread_mutex_lock(&g_mu);
-    int ready = g_ready;
+    int ready = g_ready, off = o_power && s_opmode > 0;
     pthread_mutex_unlock(&g_mu);
-    return ready ? RADIO_STATE_ON : RADIO_STATE_UNAVAILABLE;
+    return !ready ? RADIO_STATE_UNAVAILABLE : off ? RADIO_STATE_OFF : RADIO_STATE_ON;
 }
 
 static int on_supports(int request)
@@ -2678,8 +2782,12 @@ static void on_cancel(RIL_Token t)
     (void)t;
 }
 
+// libril asks for the version each time telephony connects, and at no other time.
 static const char *get_version(void)
 {
+    pthread_mutex_lock(&g_mu);
+    s_new_client = 1;
+    pthread_mutex_unlock(&g_mu);
     return "q20-ril 1 (QMI over /dev/smdcntl)";
 }
 
@@ -2703,7 +2811,10 @@ const RIL_RadioFunctions *RIL_Init(const struct RIL_Env *env, int argc, char **a
     }
     o_sms = prop_on("ro.vendor.q20.ril.sms");
     o_voice = prop_on("ro.vendor.q20.ril.voice");
-    QLOG("init: device %s, interface %s, sms %s, voice %s", o_dev, o_iface, o_sms ? "on" : "off", o_voice ? "on" : "off");
+    o_power = prop_on("ro.vendor.q20.ril.power");
+    cv_init_mono(&s_poll_cv);
+    QLOG("init: device %s, interface %s, sms %s, voice %s, power %s", o_dev, o_iface, o_sms ? "on" : "off",
+         o_voice ? "on" : "off", o_power ? "on" : "off");
     pthread_create(&p, NULL, starter, NULL);
     pthread_detach(p);
     return &s_functions;

@@ -41,7 +41,7 @@ and every other key of the file, is the same, so the hardware a `dev` image driv
 | `androidboot.q20.logkmsg=1` | removed | No copy of logcat lines in the kernel log and the RAM console. A boot that fails leaves the kernel's own lines only |
 | `ignore_loglevel` | removed | The kernel's console level decides which kernel messages reach the consoles, the RAM console among them: fewer lines for a failed boot |
 | `q20init.usb=off` | added | Read only by the `/init` built into a test-configuration kernel, which runs when no Android ramdisk came with the kernel or the ramdisk could not be unpacked: it then opens no shell on the USB port. A kernel built with `hardened.config` has no such `/init` and ignores the word; it stays for a test kernel built without the fragment |
-| `q20_modem_allow=wms,voice,head` | added | Text messages, calls and the message for the phone at the head reach the modem (`kernel/msm8960/README.md`). All files of this fork have it |
+| `q20_modem_allow=wms,voice,head,mode` | added | Text messages, calls, the message for the phone at the head and "radio on" or "off" reach the modem (`kernel/msm8960/README.md`). All files of this fork have it |
 | `q20_led=on` | added | The notification LED driver writes to the PMIC (`kernel/msm8960/README.md`, "Notification LED"). All four files have it |
 
 `q20_wdt_max=0` is unchanged: a hung Android whose kernel still runs is not reset, as with the

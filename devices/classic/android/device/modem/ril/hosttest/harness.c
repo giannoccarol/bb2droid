@@ -228,6 +228,13 @@ static void interactive(void)
             req("smsc", RIL_REQUEST_GET_SMSC_ADDRESS, NULL, 0);
         } else if (strcmp(cmd, "set_smsc") == 0) {
             req("set_smsc", RIL_REQUEST_SET_SMSC_ADDRESS, a, sizeof(char *));
+        } else if (strcmp(cmd, "power") == 0) {
+            int on = atoi(a);
+            req("power", RIL_REQUEST_RADIO_POWER, &on, sizeof(on));
+        } else if (strcmp(cmd, "connect") == 0) {
+            fn->getVersion();          // as libril at every connection of telephony
+        } else if (strcmp(cmd, "state") == 0) {
+            printf("STATE_NOW %d\n", fn->onStateRequest());
         } else if (strcmp(cmd, "end") == 0) {
             req("shutdown", RIL_REQUEST_SHUTDOWN, NULL, 0);
             break;

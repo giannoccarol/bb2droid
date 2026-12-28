@@ -140,7 +140,7 @@ class Switch(unittest.TestCase):
                       text('device.mk'))
         self.assertEqual(text('device.mk').count('overlay-telephony $('), 1)
         props = [line for line in text('telephony', 'ril.prop').splitlines() if line and not line.startswith('#')]
-        self.assertEqual(props, ['ro.vendor.q20.ril.sms=on', 'ro.vendor.q20.ril.voice=on'])
+        self.assertEqual(props, ['ro.vendor.q20.ril.sms=on', 'ro.vendor.q20.ril.voice=on', 'ro.vendor.q20.ril.power=on'])
         for name in os.listdir(os.path.join(DEVICE, 'flavour')):
             self.assertNotIn('ro.vendor.q20.ril.', text('flavour', name))
 

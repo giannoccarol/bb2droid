@@ -48,6 +48,7 @@ FULL_IPV4 = re.compile(r'\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b')
 WMS_MESSAGES = {(5, 0x01), (5, 0x20), (5, 0x22), (5, 0x34), (5, 0x37)}
 VOICE_MESSAGES = {(9, 0x03), (9, 0x20), (9, 0x21), (9, 0x22), (9, 0x29), (9, 0x2A), (9, 0x2F)}
 HEAD_MESSAGES = {(0xE3, 0x10)}      # patch 0218, q20_modem_allow=head
+POWER_MESSAGES = {(2, 0x2D), (2, 0x2E)}   # get and set operating mode; patch 0174, q20_modem_allow=mode
 # The TLVs each of them may carry, and the ones it must (the kernel checks the same).
 TLVS_ALLOWED = {(5, 0x01): {0x10}, (5, 0x20): {0x01}, (5, 0x22): {0x01, 0x10},
                 (5, 0x34): set(), (5, 0x37): {0x01, 0x11}, (9, 0x03): {0x13},
@@ -139,6 +140,7 @@ class TelephonyModem(fake_modem.DeviceModem):
         self.dtmf = []                   # (message, call ID, digit or None)
         self.asked = []                  # services of every CTL get client ID
         self.head = []                   # states of every "phone at the head" message (service 0xE3)
+        self.opmode, self.modes_set, self.refuse_mode = 0, [], False       # DMS operating mode
 
     # --- requests ----------------------------------------------------------------------------
     def ctl(self, msg, body):
@@ -162,6 +164,17 @@ class TelephonyModem(fake_modem.DeviceModem):
                 self.violations.append((svc, msg, sorted(t)))
                 return fake_modem.result_fail(0x0011)
             self.head.append(t[0x01][0])
+            return fake_modem.result_ok()
+        if (svc, msg) == (2, 0x2D):
+            return fake_modem.result_ok() + fake_modem.tlv(0x01, bytes([self.opmode]))
+        if (svc, msg) == (2, 0x2E):      # patch 0174: online or low power, one TLV, nothing else
+            t = tlv_types(body)
+            if set(t) != {0x01} or t[0x01] not in (b'\x00', b'\x01'):
+                self.violations.append((svc, msg, sorted(t)))
+            if self.refuse_mode:
+                return fake_modem.result_fail(0x003C)
+            self.modes_set.append(t[0x01][0])
+            self.opmode = t[0x01][0]
             return fake_modem.result_ok()
         if svc not in (5, 9):
             return super().service(svc, msg, body)
@@ -288,11 +301,12 @@ class TelephonyModem(fake_modem.DeviceModem):
 class Driver:
     """The harness in interactive mode against a TelephonyModem: commands in, lines out as they come."""
 
-    def __init__(self, props, mode='normal', refuse_services=(), environ=None):
+    def __init__(self, props, mode='normal', refuse_services=(), environ=None, opmode=0):
         self.dir = tempfile.mkdtemp(prefix='q20ril-', dir='/tmp')     # Unix socket paths must be short
         image = fake_modem.Image(os.path.join(self.dir, 'smem'), os.path.join(self.dir, 'ipc'))
         sock = os.path.join(self.dir, 'dev')
         self.modem = TelephonyModem(image, sock, mode=mode, refuse_services=refuse_services)
+        self.modem.opmode = opmode
         env = dict(os.environ, Q20_HARNESS_INTERACTIVE='1', **(environ or {}))
         path = os.path.join(self.dir, 'props')
         with open(path, 'w') as f:
@@ -653,7 +667,7 @@ class RilTest(unittest.TestCase):
         self.assertIsNone(modem.error)
         self.assertEqual(modem.violations, [])
         sent = set((svc, msg) for svc, _, msg in modem.requests)
-        allowed = RIL_MESSAGES | WMS_MESSAGES | VOICE_MESSAGES | HEAD_MESSAGES
+        allowed = RIL_MESSAGES | WMS_MESSAGES | VOICE_MESSAGES | HEAD_MESSAGES | POWER_MESSAGES
         self.assertLessEqual(sent, allowed, sorted(sent - allowed))
         self.assertEqual(modem.held, set())
         self.check_log_clean(log)
@@ -1001,6 +1015,57 @@ class RilTest(unittest.TestCase):
             self.finish(sess)
         ends = [m for s, _, m in sess.modem.requests if s == 9 and m == 0x21]
         self.assertEqual(len(ends), 2)
+
+    def state(self, sess):
+        start = sess.mark()
+        sess.p.stdin.write('state\n')
+        sess.p.stdin.flush()
+        return int(sess.wait(r'^STATE_NOW', start).split()[1])
+
+    def connect(self, sess):
+        start = sess.mark()
+        sess.p.stdin.write('connect\n')
+        sess.p.stdin.flush()
+        sess.wait(r'^DONE connect', start)
+
+    def test_power(self):
+        # RADIO_POWER with ro.vendor.q20.ril.power=on. OFF 0, UNAVAILABLE 1, ON 10 (RIL_RadioState).
+        power = 'ro.vendor.q20.ril.power=on\n'
+        # A modem nobody has turned on since it started (5): off, until telephony asks for on.
+        sess = Driver(power, opmode=5, environ={'Q20_HARNESS_WAIT_MS': '1500'})
+        try:
+            self.assertEqual(self.state(sess), 0)
+            self.assertIn(' e=0 ', sess.cmd('power 0'))               # telephony's first off: not passed on
+            self.assertEqual((sess.modem.modes_set, self.state(sess)), ([], 0))
+            start = sess.mark()
+            self.assertIn(' e=0 ', sess.cmd('power 1'))
+            sess.wait(r'^UNSOL 1000', start)                          # RADIO_STATE_CHANGED
+            self.assertEqual((sess.modem.modes_set, self.state(sess)), ([0], 10))
+            self.assertIn(' e=0 ', sess.cmd('power 1'))               # already on: nothing sent
+            self.assertEqual(sess.modem.modes_set, [0])
+            self.assertIn(' e=0 ', sess.cmd('power 0'))               # airplane mode
+            self.assertEqual((sess.modem.modes_set, self.state(sess)), ([0, 1], 0))
+            self.assertIn(' e=0 ', sess.cmd('power 1'))
+            self.assertEqual((sess.modem.modes_set, self.state(sess)), ([0, 1, 0], 10))
+            self.connect(sess)                                        # telephony starts again
+            self.assertIn(' e=0 ', sess.cmd('power 0'))
+            self.assertEqual((sess.modem.modes_set, self.state(sess)), ([0, 1, 0], 10))
+            self.assertIn(' e=0 ', sess.cmd('power 0'))               # and this one is meant
+            self.assertEqual((sess.modem.modes_set, self.state(sess)), ([0, 1, 0, 1], 0))
+        finally:
+            self.finish(sess)
+        # A modem BB10 left online: its network is kept over telephony's start.
+        sess = Driver(power)
+        try:
+            self.assertEqual(self.state(sess), 10)
+            sess.cmd('power 0')
+            sess.cmd('power 1')
+            self.assertEqual((sess.modem.modes_set, self.state(sess)), ([], 10))
+            sess.modem.refuse_mode = True                             # a kernel without the word
+            self.assertIn(' e=54 ', sess.cmd('power 0'))
+            self.assertEqual(self.state(sess), 10)
+        finally:
+            self.finish(sess)
 
     def test_head(self):
         # The phone at the head: told only while there is a call, from the proximity sensor's own files.
