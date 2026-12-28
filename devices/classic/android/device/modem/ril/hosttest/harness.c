@@ -236,6 +236,11 @@ static void interactive(void)
         } else if (strcmp(cmd, "power") == 0) {
             int on = atoi(a);
             req("power", RIL_REQUEST_RADIO_POWER, &on, sizeof(on));
+        } else if (strcmp(cmd, "net_type") == 0) {
+            int type = atoi(a);
+            req("net_type", RIL_REQUEST_SET_PREFERRED_NETWORK_TYPE, &type, sizeof(type));
+        } else if (strcmp(cmd, "get_net_type") == 0) {
+            req("get_net_type", RIL_REQUEST_GET_PREFERRED_NETWORK_TYPE, NULL, 0);
         } else if (strcmp(cmd, "pin") == 0 || strcmp(cmd, "pin2") == 0) {
             char *v[2] = { a, NULL };
             req(cmd, cmd[3] ? RIL_REQUEST_ENTER_SIM_PIN2 : RIL_REQUEST_ENTER_SIM_PIN, v, sizeof(v));

@@ -2059,6 +2059,7 @@ static pthread_mutex_t s_card_mu = PTHREAD_MUTEX_INITIALIZER;   // one reading o
 static int s_fast_rounds;              // under g_mu: rounds of the poller that follow quickly
 
 static int ask_byte(uint8_t svc, int client, uint16_t msg, uint8_t type, uint8_t value);
+static void reply_ints(RIL_Token t, int a, int b, int count);
 
 static int read_opmode(void)
 {
@@ -2132,6 +2133,87 @@ static void radio_power(int on, RIL_Token t)
     s_fast_rounds = 45;                // the network comes or goes in the next seconds: look every 2 s
     pthread_cond_signal(&s_poll_cv);
     pthread_mutex_unlock(&g_mu);
+}
+
+// ---- the preferred network type ------------------------------------------------------------
+//
+// NAS system selection preference (get, 0x0034; set, 0x0033): which technologies the modem may use, one
+// bit each. It is set until the modem's next start only, so BB10 finds its own choice again, and the kernel
+// lets nothing else through (q20_modem_allow=mode). Telephony sends its setting at every start. LTE alone is
+// refused: without VoLTE the phone could make no call then, not even an emergency call.
+enum { NET_GSM = 1 << 2, NET_UMTS = 1 << 3, NET_LTE = 1 << 4 };
+
+static int net_bits(int type)          // 0: not for this phone
+{
+    switch (type) {
+    case PREF_NET_TYPE_GSM_ONLY:
+        return NET_GSM;
+    case PREF_NET_TYPE_WCDMA:
+        return NET_UMTS;
+    case PREF_NET_TYPE_GSM_WCDMA:
+    case PREF_NET_TYPE_GSM_WCDMA_AUTO:
+        return NET_GSM | NET_UMTS;
+    case PREF_NET_TYPE_LTE_WCDMA:
+        return NET_UMTS | NET_LTE;
+    case PREF_NET_TYPE_LTE_GSM_WCDMA:
+    case PREF_NET_TYPE_LTE_CMDA_EVDO_GSM_WCDMA:
+        return NET_GSM | NET_UMTS | NET_LTE;
+    default:
+        return 0;
+    }
+}
+
+static int read_net_bits(void)         // -1: no answer
+{
+    struct qmi_msg m;
+    int err = 0;
+    uint16_t l;
+    const uint8_t *v;
+    if (ask(QMI_SVC_NAS, (uint8_t)c_nas, 0x0034, NULL, 0, &m, &err) || err || !(v = qmi_tlv(&m, 0x11, &l)) || l < 2)
+        return -1;
+    return v[0] | (v[1] << 8);
+}
+
+static void set_net_type(int type, RIL_Token t)
+{
+    int want = net_bits(type), have;
+    if (!want) {
+        QLOG("network type %d: refused, not for this phone", type);
+        RIL_onRequestComplete(t, RIL_E_MODE_NOT_SUPPORTED, NULL, 0);
+        return;
+    }
+    if ((have = read_net_bits()) == want) {
+        QLOG("network type %d: the modem has it already", type);
+        RIL_onRequestComplete(t, RIL_E_SUCCESS, NULL, 0);
+        return;
+    }
+    const uint8_t mode[2] = { (uint8_t)want, 0 }, until_restart = 0;
+    uint8_t req[16];
+    size_t n = 0;
+    struct qmi_msg m;
+    int err = 0;
+    qmi_put_tlv(req, sizeof(req), &n, 0x11, mode, sizeof(mode));
+    qmi_put_tlv(req, sizeof(req), &n, 0x17, &until_restart, 1);
+    int rc = ask(QMI_SVC_NAS, (uint8_t)c_nas, 0x0033, req, n, &m, &err);
+    QLOG("network type %d: technologies 0x%02x to 0x%02x, %s", type, have & 0xff, want, rc == -EPERM ?
+         "refused by the kernel (word mode in q20_modem_allow=?)" : rc ? "no answer" : err ? "refused by the modem" : "done");
+    RIL_onRequestComplete(t, rc == -EPERM ? RIL_E_REQUEST_NOT_SUPPORTED : rc ? RIL_E_MODEM_ERR : err ?
+                          RIL_E_GENERIC_FAILURE : RIL_E_SUCCESS, NULL, 0);
+    pthread_mutex_lock(&g_mu);
+    s_fast_rounds = 45;                // the phone may change its network now: look every 2 s
+    pthread_cond_signal(&s_poll_cv);
+    pthread_mutex_unlock(&g_mu);
+}
+
+static void get_net_type(RIL_Token t)
+{
+    static const int types[] = { PREF_NET_TYPE_LTE_GSM_WCDMA, PREF_NET_TYPE_GSM_WCDMA, PREF_NET_TYPE_LTE_WCDMA,
+                                 PREF_NET_TYPE_GSM_ONLY, PREF_NET_TYPE_WCDMA };
+    int bits = o_power ? read_net_bits() : -1, type = bits == NET_LTE ? PREF_NET_TYPE_LTE_ONLY : types[0];
+    for (size_t i = 0; bits >= 0 && i < sizeof(types) / sizeof(types[0]); i++)
+        if (net_bits(types[i]) == (bits & (NET_GSM | NET_UMTS | NET_LTE)))
+            type = types[i];
+    reply_ints(t, type, 0, 1);
 }
 
 // UIM messages of the PIN (kernel patch 0219, q20_modem_allow=pin), and the QMI errors they answer.
@@ -2647,7 +2729,6 @@ static void on_request(int request, void *data, size_t datalen, RIL_Token t)
     case RIL_REQUEST_ALLOW_DATA:
     case RIL_REQUEST_SET_LOCATION_UPDATES:
     case RIL_REQUEST_SET_UNSOL_CELL_INFO_LIST_RATE:
-    case RIL_REQUEST_SET_PREFERRED_NETWORK_TYPE: // the preference stays as BB10 left it
     case RIL_REQUEST_SET_SUPP_SVC_NOTIFICATION:
     // Android's own SMS storage, full or not: not passed on (WMS set memory status would set the SIM's
     // memory-exceeded flag, which BB10 reads). A message Android cannot take is refused as a temporary
@@ -2672,9 +2753,6 @@ static void on_request(int request, void *data, size_t datalen, RIL_Token t)
     }
     case RIL_REQUEST_QUERY_NETWORK_SELECTION_MODE:
         reply_ints(t, 0, 0, 1);              // automatic
-        return;
-    case RIL_REQUEST_GET_PREFERRED_NETWORK_TYPE:
-        reply_ints(t, PREF_NET_TYPE_LTE_GSM_WCDMA, 0, 1);
         return;
     case RIL_REQUEST_IMS_REGISTRATION_STATE:
         reply_ints(t, 0, RADIO_TECH_3GPP, 2);
@@ -2701,6 +2779,17 @@ static void on_request(int request, void *data, size_t datalen, RIL_Token t)
         return;
     }
     switch (request) {
+    case RIL_REQUEST_SET_PREFERRED_NETWORK_TYPE:
+        if (o_power && datalen >= sizeof(int) && data) {
+            set_net_type(((const int *)data)[0], t);
+            return;
+        }
+        QLOG("request %d: success, nothing changed", request);   // the preference stays as BB10 left it
+        RIL_onRequestComplete(t, RIL_E_SUCCESS, NULL, 0);
+        return;
+    case RIL_REQUEST_GET_PREFERRED_NETWORK_TYPE:
+        get_net_type(t);
+        return;
     case RIL_REQUEST_BASEBAND_VERSION: {
         char rev[128];
         dms_string(0x0023, 0x01, rev, sizeof(rev));

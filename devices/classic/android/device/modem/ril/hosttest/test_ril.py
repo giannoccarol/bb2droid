@@ -48,7 +48,8 @@ FULL_IPV4 = re.compile(r'\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b')
 WMS_MESSAGES = {(5, 0x01), (5, 0x20), (5, 0x22), (5, 0x34), (5, 0x37)}
 VOICE_MESSAGES = {(9, 0x03), (9, 0x20), (9, 0x21), (9, 0x22), (9, 0x29), (9, 0x2A), (9, 0x2F)}
 HEAD_MESSAGES = {(0xE3, 0x10)}      # patch 0218, q20_modem_allow=head
-POWER_MESSAGES = {(2, 0x2D), (2, 0x2E)}   # get and set operating mode; patch 0174, q20_modem_allow=mode
+# Get and set operating mode, get and set system selection preference; patch 0174, q20_modem_allow=mode
+POWER_MESSAGES = {(2, 0x2D), (2, 0x2E), (3, 0x34), (3, 0x33)}
 PIN_MESSAGES = {(11, 0x25), (11, 0x26), (11, 0x27), (11, 0x28)}   # patch 0219, q20_modem_allow=pin
 # The TLVs each of them may carry, and the ones it must (the kernel checks the same).
 TLVS_ALLOWED = {(5, 0x01): {0x10}, (5, 0x20): {0x01}, (5, 0x22): {0x01, 0x10},
@@ -142,6 +143,7 @@ class TelephonyModem(fake_modem.DeviceModem):
         self.asked = []                  # services of every CTL get client ID
         self.head = []                   # states of every "phone at the head" message (service 0xE3)
         self.opmode, self.modes_set, self.refuse_mode = 0, [], False       # DMS operating mode
+        self.techs, self.techs_set = 0x1C, []                              # NAS mode preference: GSM, UMTS, LTE
         self.sim = None                  # a SIM with a PIN: see lock_sim()
 
     def lock_sim(self, pin, puk):
@@ -234,6 +236,18 @@ class TelephonyModem(fake_modem.DeviceModem):
                 return fake_modem.result_fail(0x003C)
             self.modes_set.append(t[0x01][0])
             self.opmode = t[0x01][0]
+            return fake_modem.result_ok()
+        if (svc, msg) == (3, 0x34):
+            return fake_modem.result_ok() + fake_modem.tlv(0x11, struct.pack('<H', self.techs))
+        if (svc, msg) == (3, 0x33):      # patch 0174: these technologies, until the modem's next start, nothing else
+            t = tlv_types(body)
+            techs = struct.unpack('<H', t[0x11])[0] if set(t) == {0x11, 0x17} else 0
+            if not techs or techs & ~0x1C or t[0x17] != b'\x00':
+                self.violations.append((svc, msg, sorted(t)))
+            if self.refuse_mode:
+                return fake_modem.result_fail(0x003C)
+            self.techs_set.append(techs)
+            self.techs = techs
             return fake_modem.result_ok()
         if svc not in (5, 9):
             return super().service(svc, msg, body)
@@ -1125,6 +1139,33 @@ class RilTest(unittest.TestCase):
             sess.modem.refuse_mode = True                             # a kernel without the word
             self.assertIn(' e=54 ', sess.cmd('power 0'))
             self.assertEqual(self.state(sess), 10)
+        finally:
+            self.finish(sess)
+
+    def test_network_type(self):
+        # Telephony's numbers: 9 LTE/3G/2G, 0 3G preferred, 1 2G only, 2 3G only, 12 LTE/3G, 11 LTE only, 4 CDMA.
+        sess = Driver('ro.vendor.q20.ril.power=on\n')
+        try:
+            self.assertIn('int=9', sess.cmd('get_net_type'))
+            self.assertIn(' e=0 ', sess.cmd('net_type 9'))            # as the modem has it: nothing sent
+            self.assertEqual(sess.modem.techs_set, [])
+            for number, techs in ((0, 0x0C), (1, 0x04), (2, 0x08), (12, 0x18), (9, 0x1C)):
+                self.assertIn(' e=0 ', sess.cmd('net_type %d' % number))
+                self.assertEqual(sess.modem.techs, techs)
+                self.assertIn('int=%d' % number, sess.cmd('get_net_type'))
+            self.assertEqual(len(sess.modem.techs_set), 5)
+            for number in (11, 4, 5, 13, 99, -1):                     # no calls, or no such radio
+                self.assertNotIn(' e=0 ', sess.cmd('net_type %d' % number))
+            sess.modem.refuse_mode = True
+            self.assertNotIn(' e=0 ', sess.cmd('net_type 0'))
+            self.assertEqual((len(sess.modem.techs_set), sess.modem.techs), (5, 0x1C))
+        finally:
+            self.finish(sess)
+        sess = Driver('')                                             # without the property: as BB10 left it
+        try:
+            self.assertIn(' e=0 ', sess.cmd('net_type 1'))
+            self.assertIn('int=9', sess.cmd('get_net_type'))
+            self.assertEqual((sess.modem.techs_set, sess.modem.techs), ([], 0x1C))
         finally:
             self.finish(sess)
 

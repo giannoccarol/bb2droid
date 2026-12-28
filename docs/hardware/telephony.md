@@ -288,10 +288,9 @@ phone stays on 3G. No VoLTE, and emergency calls have never been tried.
 
 The checklist above, against upstream's code as published: the RIL waits for `/dev/smdcntl0` in
 an inotify watch and keeps the radio unavailable without it (upstream's description; libril
-registers `IRadio/slot1` once `RIL_Init` returns); it refuses
-setting the SMSC (upstream's also refuses emergency numbers and radio power off, this fork's does not
-since 2026-12-28), never changes the network preference, and holds data calls by default
-(`ril.prop` of upstream). Whether every persistent request of the list is answered without
+registers `IRadio/slot1` once `RIL_Init` returns); it refuses setting the SMSC and holds data calls
+by default (`ril.prop` of upstream). Upstream's also refuses emergency numbers and radio power off
+and leaves the network preference alone; this fork's lets all three through since 2026-12-28. Whether every persistent request of the list is answered without
 reaching the modem was not checked line by line here; the kernel's allow-list stays the second
 line. Not built for Android 11 yet.
 
@@ -305,8 +304,10 @@ network. Android had taken both from the first image it ever ran and never looke
   LineageOS 18.1 have the same one. The patch for TelephonyProvider looks at the number of the build
   too. APNs added by hand stay.
 - **Network mode.** The settings kept the framework's fallback (3G preferred). The patch for
-  `PhoneFactory` puts the build's default there once (LTE, 3G and 2G). The RIL does not pass this
-  setting on: the modem chooses among the three by itself, as BB10 left it, whatever the menu says.
+  `PhoneFactory` puts the build's default there once (LTE, 3G and 2G). The menu "Preferred network
+  type" now does what it says: the RIL sends the choice to the modem (NAS 0x0033, kernel word `mode`),
+  until the modem's next start only, so BB10 keeps its own. LTE alone is refused, because without
+  VoLTE the phone could make no call then.
 - **Symbol.** The status bar shows LTE, 3G or E all the time (`always_show_data_rat_icon_bool` in
   `overlay-telephony/`), also without mobile data. A call moves the phone to 3G, since there is no
   VoLTE; on the test phone it was back on LTE 12 seconds after the end.
