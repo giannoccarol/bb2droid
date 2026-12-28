@@ -5,6 +5,6 @@
 # (unset = off). The RIL's SMS and call control subsets: on. The kernel still refuses WMS and VOICE unless
 # booted with q20_modem_allow=wms,voice (patch 0124); without it the RIL logs that each client was refused
 # and answers their requests REQUEST_NOT_SUPPORTED. They go with config_sms_capable=true and
-# config_voice_capable=true (overlay-telephony-dev/, dev only). Emergency numbers stay refused by the RIL.
+# config_voice_capable=true (overlay-telephony-dev/, dev only). Emergency numbers go to the modem like any other.
 ro.vendor.q20.ril.sms=on
 ro.vendor.q20.ril.voice=on

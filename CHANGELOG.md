@@ -11,6 +11,49 @@ are in UTC.
 
 ## [Unreleased]
 
+## [0.3.11-testkeys] - 2026-12-28
+
+**The phone is a phone again: calls, SMS and mobile data under Android.** Put the SIM card in, and Android asks for its PIN,
+finds the operator's APN and shows LTE at the top. Do not rely on it for emergency calls: they have never been tried.
+
+### Added
+
+- Calls with their voice in the earpiece and the speaker, SMS, and the mobile network, in the images and the kernel of every
+  release from now on. The modem driver, the radio interface (RIL) and the voice of calls are upstream's work of 2026-12-11
+  (meowingwhitey); the fork brought them to Android 11 and to the release kernel (0217). A call goes over 3G or 2G, since there
+  is no VoLTE, and the phone returns to LTE after it.
+- Fork, kernel 0219 and RIL: Android asks for the SIM's PIN on its lock screen, takes the PUK, and changes the PIN or turns the
+  lock off in its settings. A wrong code is never sent twice and never written to a log.
+- Fork, RIL: Android turns the modem's radio on when BB10 had no time to, as in the start after an update.
+- Mobile data over LTE, with the operator's APN chosen by itself. Fork, kernel 0218: the clocks of the modem's data block are asked
+  for before its first use, because without a computer on the cable BB10 lets the block sleep.
+- Fork, kernel 0218 and RIL: during a call the modem hears that the phone is held at the head, with the message BB10 uses for it.
+- Fork, RIL: the preferred network type in Android's settings goes to the modem, until its next start; BB10 keeps its own.
+- Fork, RIL: emergency numbers are dialled like any other, after an idea in vietsman's fork (658dc84). Never tried on a network.
+
+### Changed
+
+- Mora 10 Launcher 0.7.19 (was 0.7.14).
+- The name of the network (LTE, 3G, E) is always in the status bar, also over Wi-Fi.
+
+### Fixed
+
+- Fork, TelephonyProvider and PhoneFactory: a phone that was installed with a release without telephony gets the operators' APNs
+  and "LTE preferred" with the update. Android looked for both only once, at the first installation.
+- Fork, RIL: a SIM that restarts by itself while the phone runs no longer makes Android ask for the PIN a second time. The modem
+  opens the lock again with the PIN it has.
+
+### Known problems
+
+- **Airplane mode does not switch the modem off.** It ends mobile data and Android shows no network, but the modem stays connected
+  to it. Where radios must be off, turn the phone off. A modem that is told to go off from Android accepts it, stays connected and
+  gives no more mobile data until the phone restarts, so it is not told.
+- No VoLTE. Where an operator has turned off 2G and 3G, the phone has data but cannot call.
+- Incoming calls, the speakerphone in a call and received SMS have not been tried on this fork's phone. Incoming calls and received
+  SMS worked on upstream's.
+- Without a SIM card the lock screen says "Invalid Card" where it should say that there is none.
+- This release has not been started without a computer on the USB cable, and mobile data has not been used without it.
+
 ## [0.3.10-testkeys] - 2026-12-25
 
 0.3.9 with one correction. **If 0.3.9 does not start on your phone and BB10 comes back, this is why.**

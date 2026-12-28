@@ -3,16 +3,13 @@
 
 # Calls, SMS and mobile data on the Classic: feasibility study
 
-State: **ported from upstream on 2026-12-11, not run on this fork's phone** (kernel patches
-0160-0178 in the test configuration, the RIL `libril-q20` behind `Q20_WITH_TELEPHONY`, see
-["Ported on 2026-12-11"](#ported-on-2026-12-11)); upstream issue
-[#42](https://github.com/meowingwhitey/bb2droid/issues/42) (modem: data, SMS, calls, GPS). Written
-2026-12-08 for Android 11 (LineageOS 18.1) on the Classic SQC100-1 with BB10 10.3.3.3216; the
-[plan](#plan-for-android-11-2026-12-11) and ["What is known"](#what-is-known-on-2026-12-11) were
-added on 2026-12-11. Nothing on this page has been run on this fork's phone. Every answer gives
-its evidence and a confidence; guesses are marked as guesses. The study below was written for a
-test phone without a SIM card; the fork's test phone is believed to have one since December 2026,
-which step T1 of the plan confirms from BB10's own status objects.
+State: **calls, SMS and the mobile network work on this fork's phone since 2026-12-28**; see
+["Results on the phone"](#results-on-the-phone-2026-12-28). The modem driver, the RIL and the voice of
+calls are upstream's, ported on 2026-12-11 ([issue #42](https://github.com/meowingwhitey/bb2droid/issues/42),
+["Ported on 2026-12-11"](#ported-on-2026-12-11)). The rest of this page is older: the study of 2026-12-08
+and the [plan](#plan-for-android-11-2026-12-11) of 2026-12-11, both written before anything had run here,
+for Android 11 (LineageOS 18.1) on the Classic SQC100-1 with BB10 10.3.3.3216. Their answers give the
+evidence and a confidence; guesses are marked as guesses.
 
 **Upstream is ahead.** Upstream reported on #42 (comments of 2026-12-09 and 2026-12-10, posted on
 [#40](https://github.com/meowingwhitey/bb2droid/issues/40) and #42) that on its phone, with a SIM,
@@ -23,6 +20,26 @@ control are written and off by default. Upstream published it on 2026-12-11 (com
 99bb252, 39ec40b: kernel patches 0116-0134, the RIL, call voice, an IMS probe), with data, SMS
 and calls run on its phone; this fork ported it the same day, as the
 [plan](#plan-for-android-11-2026-12-11) intended.
+
+## Results on the phone (2026-12-28)
+
+One phone (SQC100-1), one operator's SIM card with its PIN on, release kernel, `standard` flavour.
+
+| What | Result |
+|---|---|
+| SIM, registration | The card is ready after a start through BB10; registered on LTE, voice and data attached, -79 to -86 dBm |
+| Outgoing call | Connected, the other side heard well in the earpiece, ended cleanly. The phone went to 3G for it and was back on LTE 12 s after the end |
+| SMS sent | Accepted by the network |
+| PIN | Android asked for it on its lock screen, and the card opened with it. Fourteen seconds later the SIM restarted by itself and Android asked again, although the modem had opened the lock by then: [corrected](#the-sims-pin), and seen since with the simulated modem only |
+| Mobile data | Up about eight seconds after the PIN, over LTE, with the operator's APN that Android found by itself (IPv4); 5 of 5 pings in 44 to 89 ms, names resolved, the network validated by Android. With a computer on the cable |
+| Network type | After the update Android showed LTE in the status bar and had LTE as the preferred type |
+| SIM taken out while Android runs | Android noticed it and shows no SIM |
+| Started without a SIM card | The modem reports an error of the card instead of no card, so Android says "Invalid Card". Not corrected yet |
+| Airplane mode | [Does not work with this modem yet](#the-radio-on-and-off): it took a restart to have mobile data again. Since then it leaves the modem on |
+| Not tried | An incoming call, the speakerphone in a call, a received SMS, a start and mobile data without a computer on the cable (BB10 lets the modem's data block sleep then; the kernel first touches it when `rmnet0` comes up, after asking for its clocks, and `data_fuse()` stops after two starts that ended there), a second operator, roaming |
+
+**No network after an update.** The start that ends an update hands over to Android before BB10 has turned
+the radio on, and the modem then stays off. [The radio on and off](#the-radio-on-and-off) is the answer.
 
 ## In short
 
@@ -196,15 +213,14 @@ it is shared.
 - Upstream's answer: on 2026-12-11 the maintainer asked on
   [#42](https://github.com/meowingwhitey/bb2droid/issues/42) whether the modem patches and the RIL
   will be pushed. Until then nothing of theirs is rebuilt here.
-- A SIM: there is none for now (2026-12-11); the tests that need one are planned in ["Tests with a
+- A SIM: there was none on 2026-12-11; the tests that need one were planned in ["Tests with a
   SIM"](#tests-with-a-sim-t5-t7-t8). Whether its plan may be used for data, an SMS and a call is
   asked again when one goes in.
 - Approval for T2, and later for each of T5 to T8, before it runs.
 
 ### Without a SIM card
 
-The test phone has no SIM card for now (decided on 2026-12-11). What each early step still says
-without one:
+The test phone had no SIM card until 2026-12-28. What each early step still says without one:
 
 | Read | Meaningful without a SIM? |
 |---|---|
@@ -481,10 +497,23 @@ When Android takes over before BB10 has done that, the SIM is read and everythin
 right, but there is no network: seen on this fork's phone on 2026-12-28, in the start that follows
 an update.
 
-So the RIL sets the mode itself when Android asks for the radio (`radio_power()` in `q20-ril.c`,
-property `ro.vendor.q20.ril.power=on`), online or low power and nothing else. This is also what
-airplane mode does. The kernel lets the two values through with the word `mode` in
-`q20_modem_allow=` (upstream's patch, 0174 here); the modem keeps neither when it starts again.
+So the RIL sets the mode to online itself when Android asks for the radio (`radio_power()` in
+`q20-ril.c`, property `ro.vendor.q20.ril.power=on`). The kernel lets it through with the word `mode`
+in `q20_modem_allow=` (upstream's patch, 0174 here, which allows low power too); the modem does not
+keep it when it starts again.
+
+**Airplane mode leaves the modem on.** On 2026-12-28 the RIL sent low power when airplane mode was
+turned on, right after it had ended the data call. The modem answered with success and then stayed
+online, registered on LTE with the same signal. From then on it refused every data call (call end
+reason 3, no service), and "online", sent again from another client, got no answer in ten seconds.
+Nothing on Android's side brought it back; the phone had to restart. What BB10 does besides, or
+whether ending the data call just before is the trouble, is not known.
+So low power is not sent any more. Airplane mode ends the data call and tells telephony that the
+radio is off, and turning it off tells it that the radio is on, which sets mobile data up again.
+Meanwhile the modem stays connected to the network. On the phone Android went to "radio off" and back
+this way the same evening, without a SIM card in it; that mobile data comes back has run with the
+simulated modem only.
+
 Android sends one "off" every time its telephony connects, before it has looked at anything; that
 one is not passed on, so a modem that BB10 left online keeps its network.
 
@@ -509,6 +538,12 @@ A wrong PIN costs one of three tries, a wrong PUK one of ten, and the card count
 - No code goes to a log. The log has the kind of request, its result and the tries left.
 
 A PIN typed in BB10 before Android starts still counts: the SIM stays unlocked over the handoff.
+
+A SIM can restart while the phone runs, for one because its operator asks for it, and its lock is on
+again then. The modem keeps the PIN it was given and opens the lock itself, on 2026-12-28 about two
+seconds later. So the RIL reports a lock that comes back on a card that was ready only when it is
+still there after six seconds (`read_card_settled()`).
+
 Not offered: fixed dialling and call barring (`SET_FACILITY_LOCK` other than the SIM's lock).
 
 ### The phone at the head

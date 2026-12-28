@@ -21,10 +21,9 @@ rild.libargs=-d /dev/smdcntl0 -i rmnet0 -l auto
 # no mobile data until a root shell released it; with the default on, upstream's phone connected on LTE by itself on
 # 2026-12-19). With "hold" here SETUP_DATA_CALL answers a temporary failure (retry in 60 s) and the modem and rmnet0
 # are left alone. On the running phone: setprop vendor.q20.ril.data hold holds new requests, setprop
-# vendor.q20.ril.data on lets them go ahead again. Context vendor_default_prop. This fork's phone has no SIM: not run
-# here.
+# vendor.q20.ril.data on lets them go ahead again. Context vendor_default_prop.
 ro.vendor.q20.ril.data_default=on
 
-# This image has telephony. For the release assembly, as ro.vendor.q20.bluetooth=1 is for Bluetooth (not checked
-# there yet: telephony stays out of releases until step T9 of the plan). Context vendor_default_prop.
+# This image has telephony. For the release assembly, as ro.vendor.q20.bluetooth=1 is for Bluetooth. Context
+# vendor_default_prop.
 ro.vendor.q20.telephony=1

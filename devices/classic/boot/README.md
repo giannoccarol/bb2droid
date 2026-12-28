@@ -290,10 +290,11 @@ images carry it too since then (issue #63). `development-emmc.json` carries the 
 [`kernel/msm8960/README.md`](../../../kernel/msm8960/README.md),
 "Finding the audio codec", says what the kernel reads and writes.
 
-### Standby and modem (test kernel only, from upstream, not run on this fork's phone)
+### Standby and modem (from upstream)
 
-Neither file carries these words; `make-atags.py` refuses them for a kernel without the option. They
-need the test configuration (kernel patches 0154-0178, upstream's 0108-0134).
+`make-atags.py` refuses these words for a kernel without the option. The modem is in the release kernel since
+patch 0217, and the default files carry its words; standby needs the test configuration and has not run on this
+fork's phone (kernel patches 0154-0178, upstream's 0108-0134).
 
 | Switch | What it does |
 |---|---|
@@ -304,7 +305,7 @@ need the test configuration (kernel patches 0154-0178, upstream's 0108-0134).
 Upstream's `development.json` of 2026-12-11 carries, for its test kernel, `q20_audio_voice=on
 q20_idle=wfi q20_cam=v4l2,pll2 cma=64M q20_cpufreq=on q20_screenoff=on q20_standby=mmfab
 q20_modem=data` (no `q20_modem_allow=`). The fork's four files are written for the release kernel.
-They carry the words of this list that it reads (`q20_cam=v4l2,pll2 cma=64M`, and as far as the line has room
+They carry the words of this list that it reads (`q20_cam=v4l2,pll2 cma=64M`, the modem's, `q20_audio_voice=on`, and as far as the line has room
 `q20_idle=wfi`, `q20_screenoff=on` and `q20_cpufreq=idle`); the others stay out, and a boot bundle for the test kernel
 with them is made from a copy of `development.json` named in `BB2DROID_BUNDLE_CONFIG`.
 [`kernel/msm8960/README.md`](../../../kernel/msm8960/README.md) says what each part reads and writes.

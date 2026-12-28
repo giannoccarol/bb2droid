@@ -13,7 +13,7 @@
     <!-- Calls. The dev flavour switches the RIL's call control on (ril-dev.prop: ro.vendor.q20.ril.voice=on) and,
          with a kernel booted with q20_audio_voice=on, the audio HAL's voice path (audio/voice.prop). Without this
          value telephony registers no call-capable phone account: Telecom places no call through the SIM and
-         incoming calls get no in-call screen. Emergency numbers stay refused by the RIL. -->
+         incoming calls get no in-call screen. Emergency numbers go to the modem like any other. -->
     <bool name="config_voice_capable">true</bool>
 
     <!-- SMS. The dev flavour switches the RIL's SMS subset on (ril-dev.prop: ro.vendor.q20.ril.sms=on), and the two

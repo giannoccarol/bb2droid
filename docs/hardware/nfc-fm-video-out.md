@@ -123,7 +123,7 @@ Android (LineageOS 18.1 tree):
   the controller on what is already in it ("No patchfile specified or disabled").
 - **Secure element and SIM.** Enabling the SWP line or sending commands to a secure element is
   off limits. The reader/writer build and a configuration without execution environments keep
-  the stack away from both. The test phone has no SIM card.
+  the stack away from both. The test phone had no SIM card then.
 - **Supply.** Linux does not drive PMIC regulators (the PMIC core is kept off in the
   configurations). If BB10 switches LVS4 off while NFC is off in its settings, Linux cannot
   switch it on and NFC works only when BB10 had it on at the handoff. The BB10 check below
