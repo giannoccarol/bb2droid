@@ -22,8 +22,11 @@
 //     radio off, and stays there when Android takes over before BB10 has turned the radio on.
 //     Without the property the operating mode stays as BB10 left it (on is answered with success, off
 //     is refused with OPERATION_NOT_ALLOWED and the radio stays reported on).
+//   - The SIM's PIN (kernel word pin in q20_modem_allow=): unlock with the PIN or the PUK, change the
+//     PIN, turn the lock on or off (pin_request()). Only what the user typed in Android is sent, once; no
+//     code is logged, kept or tried again.
 //   - Otherwise the modem's state stays as BB10 left it: the network selection and the preferred
-//     network type are never changed, nothing is written to the SIM.
+//     network type are never changed, no file of the SIM is written.
 //   - QMI client IDs are given back when a start fails and on RIL_REQUEST_SHUTDOWN.
 //   - Data can be held (ro.vendor.q20.ril.data_default, vendor.q20.ril.data; see data_held()): then
 //     SETUP_DATA_CALL fails with a temporary cause and a 60 s retry, and nothing reaches the modem or
@@ -124,6 +127,7 @@ struct sig {
 
 struct app {
     int type, state, perso, pin1, pin2, univ;
+    int left[4];                   // tries left: PIN1, PUK1, PIN2, PUK2
     char aid[2 * 32 + 1];
 };
 
@@ -376,9 +380,22 @@ static void read_card(struct card *c)
         p->univ = q[0];
         p->pin1 = q[1] <= 5 ? q[1] : 0;
         p->pin2 = q[4] <= 5 ? q[4] : 0;
+        p->left[0] = q[2];
+        p->left[1] = q[3];
+        p->left[2] = q[5];
+        p->left[3] = q[6];
         i += 7 + aid_len + 7;
     }
     c->valid = 1;
+}
+
+// The application the lock belongs to: the first SIM or USIM, as in sim_status(). NULL without one.
+static const struct app *main_app(const struct card *c)
+{
+    for (int i = 0; c->valid && i < c->napps; i++)
+        if (c->apps[i].type == RIL_APPTYPE_USIM || c->apps[i].type == RIL_APPTYPE_SIM)
+            return &c->apps[i];
+    return NULL;
 }
 
 // The path of RIL_SIM_IO ("3F007FFF") as QMI wants it: 16-bit words, low byte first. The target:
@@ -2038,6 +2055,7 @@ static pthread_mutex_t s_power_mu = PTHREAD_MUTEX_INITIALIZER;     // one change
 static pthread_cond_t s_poll_cv;       // with g_mu: wakes the poller
 static int s_opmode = -1;              // under g_mu: the mode as last read; -1 not known
 static int s_new_client = 1;           // under g_mu: telephony has connected and not asked for a power yet
+static pthread_mutex_t s_card_mu = PTHREAD_MUTEX_INITIALIZER;   // one reading of the card at a time; taken before g_mu
 static int s_fast_rounds;              // under g_mu: rounds of the poller that follow quickly
 
 static int ask_byte(uint8_t svc, int client, uint16_t msg, uint8_t type, uint8_t value);
@@ -2116,6 +2134,98 @@ static void radio_power(int on, RIL_Token t)
     pthread_mutex_unlock(&g_mu);
 }
 
+// UIM messages of the PIN (kernel patch 0219, q20_modem_allow=pin), and the QMI errors they answer.
+enum { PIN_LOCK = 0x0025, PIN_VERIFY = 0x0026, PIN_UNBLOCK = 0x0027, PIN_CHANGE = 0x0028 };
+enum { QMI_ERR_INCORRECT_PIN = 12, QMI_ERR_NO_EFFECT = 26, QMI_ERR_PIN_BLOCKED = 35, QMI_ERR_PIN_PERM_BLOCKED = 36 };
+
+// A PIN has 4 to 8 digits, a PUK 8. Anything else is refused here: the card would count it as a try.
+static int code_ok(const char *s, size_t min)
+{
+    size_t n = s ? strlen(s) : 0;
+    return n >= min && n <= 8 && strspn(s, "0123456789") == n;
+}
+
+// Reads the card again after the user typed a code, and tells telephony when it changed. After a code
+// that was right (unlocking), the application takes a moment to become ready: at most 2 s here, and the
+// poller, which looks every 2 s for a while then, does the rest.
+static void card_after_pin(int unlocking)
+{
+    struct card c;
+    pthread_mutex_lock(&s_card_mu);
+    for (int i = 0;; i++) {
+        read_card(&c);
+        const struct app *a = main_app(&c);
+        if (!unlocking || i >= 10 || (a && a->state == RIL_APPSTATE_READY))
+            break;
+        usleep(200 * 1000);
+    }
+    pthread_mutex_lock(&g_mu);
+    int changed = c.valid && memcmp(&c, &g_card, sizeof(c)) != 0;
+    if (c.valid)
+        g_card = c;
+    s_fast_rounds = 45;
+    pthread_cond_signal(&s_poll_cv);
+    pthread_mutex_unlock(&g_mu);
+    pthread_mutex_unlock(&s_card_mu);
+    if (changed)
+        RIL_onUnsolicitedResponse(RIL_UNSOL_RESPONSE_SIM_STATUS_CHANGED, NULL, 0);
+}
+
+// id: 1 PIN1, 2 PIN2. a: the PIN (PIN_UNBLOCK: the PUK); b: the new PIN (PIN_UNBLOCK, PIN_CHANGE).
+// on: PIN_LOCK only. The answer to telephony carries the tries that are left, -1 when not known.
+static void pin_request(uint16_t msg, int id, int on, const char *a, const char *b, RIL_Token t)
+{
+    static const char *const names[] = { "lock", "verify", "unblock", "change" };
+    static const uint8_t primary[2] = { 0, 0 };        // the primary GSM/UMTS application, no AID
+    uint8_t v[32], req[48];
+    size_t k = 0, n = 0;
+    struct qmi_msg m;
+    int err = 0, two = msg == PIN_UNBLOCK || msg == PIN_CHANGE;
+    if (!code_ok(a, msg == PIN_UNBLOCK ? 8 : 4) || (two && !code_ok(b, 4))) {
+        QLOG("sim pin%d %s: not sent, a PIN has 4 to 8 digits and a PUK 8", id, names[msg - PIN_LOCK]);
+        RIL_onRequestComplete(t, RIL_E_INVALID_ARGUMENTS, NULL, 0);
+        return;
+    }
+    v[k++] = (uint8_t)id;
+    if (msg == PIN_LOCK)
+        v[k++] = on != 0;
+    v[k++] = (uint8_t)strlen(a);
+    memcpy(v + k, a, strlen(a));
+    k += strlen(a);
+    if (two) {
+        v[k++] = (uint8_t)strlen(b);
+        memcpy(v + k, b, strlen(b));
+        k += strlen(b);
+    }
+    qmi_put_tlv(req, sizeof(req), &n, 0x01, primary, sizeof(primary));
+    qmi_put_tlv(req, sizeof(req), &n, 0x02, v, (uint16_t)k);
+    int rc = ask(QMI_SVC_UIM, (uint8_t)c_uim, msg, req, n, &m, &err);
+    int left = -1, wrong = 0;
+    if (!rc) {
+        uint16_t l;
+        const uint8_t *p = qmi_tlv(&m, 0x10, &l);      // tries left: of the PIN, of the PUK
+        if (p && l >= 2)
+            left = p[msg == PIN_UNBLOCK];
+        wrong = err == QMI_ERR_INCORRECT_PIN || err == QMI_ERR_PIN_BLOCKED || err == QMI_ERR_PIN_PERM_BLOCKED;
+        if (err == QMI_ERR_NO_EFFECT && (msg == PIN_LOCK || msg == PIN_VERIFY))
+            err = 0;                                   // it is already so
+        if (left < 0 && err) {
+            struct card c;
+            read_card(&c);
+            const struct app *q = main_app(&c);
+            if (q)
+                left = q->left[(id - 1) * 2 + (msg == PIN_UNBLOCK)];
+        }
+    }
+    QLOG("sim pin%d %s: %s, tries left %d", id, names[msg - PIN_LOCK], rc == -EPERM ?
+         "refused by the kernel (word pin in q20_modem_allow=?)" : rc ? "no answer" : !err ? "done" : wrong ?
+         "wrong code" : "refused by the modem", left);
+    RIL_onRequestComplete(t, rc == -EPERM ? RIL_E_REQUEST_NOT_SUPPORTED : rc ? RIL_E_MODEM_ERR : !err ? RIL_E_SUCCESS :
+                          wrong ? RIL_E_PASSWORD_INCORRECT : RIL_E_GENERIC_FAILURE, &left, sizeof(left));
+    if (rc != -EPERM)
+        card_after_pin(!rc && !err && id == 1 && (msg == PIN_VERIFY || msg == PIN_UNBLOCK));
+}
+
 static void *poller(void *arg)
 {
     (void)arg;
@@ -2124,7 +2234,7 @@ static void *poller(void *arg)
         struct sig s;
         struct card c;
         pthread_mutex_lock(&g_mu);
-        int stop = g_shutdown;
+        int stop = g_shutdown, look = round % 3 == 0 || s_fast_rounds > 0;
         pthread_mutex_unlock(&g_mu);
         if (stop)
             return NULL;
@@ -2136,18 +2246,21 @@ static void *poller(void *arg)
         }
         read_net(&n);
         read_sig(&s);
-        if (round % 3 == 0)
-            read_card(&c);
         int net_changed, sig_changed, card_changed = 0, call_dropped = 0;
+        if (look) {
+            pthread_mutex_lock(&s_card_mu);        // never an older reading over the one after a PIN
+            read_card(&c);
+            pthread_mutex_lock(&g_mu);
+            card_changed = memcmp(&c, &g_card, sizeof(c)) != 0;
+            g_card = c;
+            pthread_mutex_unlock(&g_mu);
+            pthread_mutex_unlock(&s_card_mu);
+        }
         pthread_mutex_lock(&g_mu);
         net_changed = net_differs(&n, &g_net);
         sig_changed = memcmp(&s, &g_sig, sizeof(s)) != 0;
         g_net = n;
         g_sig = s;
-        if (round % 3 == 0) {
-            card_changed = memcmp(&c, &g_card, sizeof(c)) != 0;
-            g_card = c;
-        }
         int call_active = g_call.active;
         pthread_mutex_unlock(&g_mu);
         if (call_active) {
@@ -2637,15 +2750,43 @@ static void on_request(int request, void *data, size_t datalen, RIL_Token t)
         }
         sim_io((const RIL_SIM_IO_v6 *)data, t);
         return;
+    case RIL_REQUEST_ENTER_SIM_PIN:
+    case RIL_REQUEST_ENTER_SIM_PIN2:
+    case RIL_REQUEST_ENTER_SIM_PUK:
+    case RIL_REQUEST_ENTER_SIM_PUK2:
+    case RIL_REQUEST_CHANGE_SIM_PIN:
+    case RIL_REQUEST_CHANGE_SIM_PIN2: {
+        // Strings: PIN; or PUK and new PIN; or old and new PIN; then the AID (always the main application's).
+        char **a = (char **)data;
+        int verify = request == RIL_REQUEST_ENTER_SIM_PIN || request == RIL_REQUEST_ENTER_SIM_PIN2;
+        int unblock = request == RIL_REQUEST_ENTER_SIM_PUK || request == RIL_REQUEST_ENTER_SIM_PUK2;
+        int id = request == RIL_REQUEST_ENTER_SIM_PIN || request == RIL_REQUEST_ENTER_SIM_PUK ||
+                 request == RIL_REQUEST_CHANGE_SIM_PIN ? 1 : 2;
+        if (datalen < (verify ? 1 : 2) * sizeof(char *)) {
+            RIL_onRequestComplete(t, RIL_E_INVALID_ARGUMENTS, NULL, 0);
+            return;
+        }
+        pin_request(verify ? PIN_VERIFY : unblock ? PIN_UNBLOCK : PIN_CHANGE, id, 0, a[0], verify ? NULL : a[1], t);
+        return;
+    }
+    case RIL_REQUEST_SET_FACILITY_LOCK: {
+        // "SC" (SIM PIN) only: facility, "1" or "0", PIN. Fixed dialling and call barring are not offered.
+        char **a = (char **)data;
+        if (datalen < 3 * sizeof(char *) || !a[0] || strcmp(a[0], "SC") != 0 || !a[1]) {
+            RIL_onRequestComplete(t, RIL_E_REQUEST_NOT_SUPPORTED, NULL, 0);
+            return;
+        }
+        pin_request(PIN_LOCK, 1, a[1][0] == '1', a[2], NULL, t);
+        return;
+    }
     case RIL_REQUEST_QUERY_FACILITY_LOCK: {
         // "SC" (SIM PIN): enabled unless PIN1 is disabled; other facilities: not active.
         char **a = (char **)data;
         int on = 0;
         if (datalen >= sizeof(char *) && a[0] && strcmp(a[0], "SC") == 0) {
             pthread_mutex_lock(&g_mu);
-            for (int i = 0; i < g_card.napps; i++)
-                if (g_card.apps[i].type == RIL_APPTYPE_USIM || g_card.apps[i].type == RIL_APPTYPE_SIM)
-                    on = g_card.apps[i].pin1 != RIL_PINSTATE_DISABLED && g_card.apps[i].pin1 != RIL_PINSTATE_UNKNOWN;
+            const struct app *p = main_app(&g_card);
+            on = p && p->pin1 != RIL_PINSTATE_DISABLED && p->pin1 != RIL_PINSTATE_UNKNOWN;
             pthread_mutex_unlock(&g_mu);
         }
         reply_ints(t, on, 0, 1);

@@ -471,6 +471,29 @@ airplane mode does. The kernel lets the two values through with the word `mode` 
 Android sends one "off" every time its telephony connects, before it has looked at anything; that
 one is not passed on, so a modem that BB10 left online keeps its network.
 
+### The SIM's PIN
+
+A SIM with its lock on asks for the PIN after every start of the modem, so after every start of the
+phone. Until 2026-12-28 only BB10 could ask: Android had no way to send a PIN, and the RIL left a
+locked SIM locked.
+
+Android asks for it itself now, on its lock screen, as any Android phone does: `pin_request()` in
+`q20-ril.c` sends the PIN, the PUK with a new PIN, a change of the PIN, and the lock turned on or
+off (Settings > Security > SIM card lock), as UIM messages 0x0025 to 0x0028. Their fields were
+checked against the tables in BB10's own `libqmi_uim.so`. The kernel lets them through with the
+word `pin` in `q20_modem_allow=` (patch 0219).
+
+A wrong PIN costs one of three tries, a wrong PUK one of ten, and the card counts them itself. So:
+
+- Only what the user typed is sent, once. Nothing is sent again after an error or without an
+  answer, and the PIN is not kept for the next start.
+- A code of another shape (not 4 to 8 digits, a PUK not of 8) is refused by the RIL and again by
+  the kernel, before the card could count it.
+- No code goes to a log. The log has the kind of request, its result and the tries left.
+
+A PIN typed in BB10 before Android starts still counts: the SIM stays unlocked over the handoff.
+Not offered: fixed dialling and call barring (`SET_FACILITY_LOCK` other than the SIM's lock).
+
 ### The phone at the head
 
 Read in BB10's radio stack on 2026-12-28 (`qct_rrm` and its libraries, from a backup of the

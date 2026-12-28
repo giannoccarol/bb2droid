@@ -49,6 +49,7 @@ WMS_MESSAGES = {(5, 0x01), (5, 0x20), (5, 0x22), (5, 0x34), (5, 0x37)}
 VOICE_MESSAGES = {(9, 0x03), (9, 0x20), (9, 0x21), (9, 0x22), (9, 0x29), (9, 0x2A), (9, 0x2F)}
 HEAD_MESSAGES = {(0xE3, 0x10)}      # patch 0218, q20_modem_allow=head
 POWER_MESSAGES = {(2, 0x2D), (2, 0x2E)}   # get and set operating mode; patch 0174, q20_modem_allow=mode
+PIN_MESSAGES = {(11, 0x25), (11, 0x26), (11, 0x27), (11, 0x28)}   # patch 0219, q20_modem_allow=pin
 # The TLVs each of them may carry, and the ones it must (the kernel checks the same).
 TLVS_ALLOWED = {(5, 0x01): {0x10}, (5, 0x20): {0x01}, (5, 0x22): {0x01, 0x10},
                 (5, 0x34): set(), (5, 0x37): {0x01, 0x11}, (9, 0x03): {0x13},
@@ -141,6 +142,60 @@ class TelephonyModem(fake_modem.DeviceModem):
         self.asked = []                  # services of every CTL get client ID
         self.head = []                   # states of every "phone at the head" message (service 0xE3)
         self.opmode, self.modes_set, self.refuse_mode = 0, [], False       # DMS operating mode
+        self.sim = None                  # a SIM with a PIN: see lock_sim()
+
+    def lock_sim(self, pin, puk):
+        """A SIM as it is after a start: PIN1 asked for, 3 tries of the PIN and 10 of the PUK."""
+        self.sim = {'pin': pin, 'puk': puk, 'on': True, 'open': False, 'tries': 3, 'puk_tries': 10, 'slow': 0, 'sent': []}
+
+    def sim_card(self):
+        s = self.sim
+        if s['tries'] == 0:
+            state, pin1 = 3, 4                                        # PUK1 required, blocked
+        elif not s['on']:
+            state, pin1 = 7, 3
+        elif s['open'] and s['slow'] == 0:
+            state, pin1 = 7, 2
+        else:
+            s['slow'] = max(0, s['slow'] - 1) if s['open'] else 0     # right PIN, not ready yet
+            state, pin1 = 2, 1
+        app = bytes([2, state, 0, 0, 0, 0, 2]) + b'\xa0\x00' + bytes([0, pin1, s['tries'], s['puk_tries'], 1, 3, 10])
+        return (fake_modem.result_ok() +
+                fake_modem.tlv(0x10, struct.pack('<4H', 0, 0xFFFF, 0xFFFF, 0xFFFF) + bytes([1, 1, 0, 3, 10, 0, 1]) + app))
+
+    def sim_pin(self, msg, t):
+        """UIM set PIN protection, verify, unblock and change, with the kernel's checks (patch 0219)."""
+        s, v = self.sim, t.get(0x02, b'')
+        s['sent'].append(msg)
+        at, codes = 2 if msg == 0x25 else 1, []
+        while at < len(v):
+            codes.append(v[at + 1:at + 1 + v[at]].decode())
+            at += 1 + v[at]
+        if (set(t) != {0x01, 0x02} or t[0x01] != bytes(2) or at != len(v) or len(codes) != (2 if msg > 0x26 else 1) or
+                any(not re.fullmatch(r'\d{4,8}', c) for c in codes)):
+            self.violations.append((11, msg, sorted(t)))
+        left = lambda: fake_modem.tlv(0x10, bytes([s['tries'], s['puk_tries']]))  # noqa: E731
+        if v[0] != 1:
+            return fake_modem.result_fail(0x0011)
+        if msg == 0x27:
+            if codes[0] != s['puk']:
+                s['puk_tries'] -= 1
+                return fake_modem.result_fail(12) + left()
+            s.update(pin=codes[1], tries=3, puk_tries=10, open=True)
+            return fake_modem.result_ok() + left()
+        if s['tries'] == 0:
+            return fake_modem.result_fail(35) + left()
+        if msg == 0x25 and v[1] == s['on']:
+            return fake_modem.result_fail(26)
+        if codes[0] != s['pin']:
+            s['tries'] -= 1
+            return fake_modem.result_fail(12) + left()
+        s.update(tries=3, open=True)
+        if msg == 0x25:
+            s['on'] = bool(v[1])
+        if msg == 0x28:
+            s['pin'] = codes[1]
+        return fake_modem.result_ok() + left()
 
     # --- requests ----------------------------------------------------------------------------
     def ctl(self, msg, body):
@@ -158,6 +213,10 @@ class TelephonyModem(fake_modem.DeviceModem):
             self.put(frame)
 
     def service(self, svc, msg, body=b''):
+        if self.sim and (svc, msg) == (11, 0x2F):
+            return self.sim_card()
+        if self.sim and (svc, msg) in PIN_MESSAGES:
+            return self.sim_pin(msg, tlv_types(body))
         if svc == 0xE3:                  # BlackBerry's own service: one TLV, a state of 32 bits, 0 or 1 (patch 0218)
             t = tlv_types(body)
             if msg != 0x0010 or set(t) != {0x01} or t[0x01] not in (bytes(4), b'\x01\0\0\0'):
@@ -301,12 +360,14 @@ class TelephonyModem(fake_modem.DeviceModem):
 class Driver:
     """The harness in interactive mode against a TelephonyModem: commands in, lines out as they come."""
 
-    def __init__(self, props, mode='normal', refuse_services=(), environ=None, opmode=0):
+    def __init__(self, props, mode='normal', refuse_services=(), environ=None, opmode=0, sim=None):
         self.dir = tempfile.mkdtemp(prefix='q20ril-', dir='/tmp')     # Unix socket paths must be short
         image = fake_modem.Image(os.path.join(self.dir, 'smem'), os.path.join(self.dir, 'ipc'))
         sock = os.path.join(self.dir, 'dev')
         self.modem = TelephonyModem(image, sock, mode=mode, refuse_services=refuse_services)
         self.modem.opmode = opmode
+        if sim:
+            self.modem.lock_sim(*sim)
         env = dict(os.environ, Q20_HARNESS_INTERACTIVE='1', **(environ or {}))
         path = os.path.join(self.dir, 'props')
         with open(path, 'w') as f:
@@ -667,7 +728,7 @@ class RilTest(unittest.TestCase):
         self.assertIsNone(modem.error)
         self.assertEqual(modem.violations, [])
         sent = set((svc, msg) for svc, _, msg in modem.requests)
-        allowed = RIL_MESSAGES | WMS_MESSAGES | VOICE_MESSAGES | HEAD_MESSAGES | POWER_MESSAGES
+        allowed = RIL_MESSAGES | WMS_MESSAGES | VOICE_MESSAGES | HEAD_MESSAGES | POWER_MESSAGES | PIN_MESSAGES
         self.assertLessEqual(sent, allowed, sorted(sent - allowed))
         self.assertEqual(modem.held, set())
         self.check_log_clean(log)
@@ -1067,11 +1128,74 @@ class RilTest(unittest.TestCase):
         finally:
             self.finish(sess)
 
+    def test_sim_pin(self):
+        # The lock of the SIM, from telephony's side. RIL_AppState: PIN 2, PUK 3, READY 5.
+        def card(sess):
+            m = re.search(r'app0=type:2,state:(\d+),perso:\d+,pin1:(\d+)', sess.cmd('card'))
+            return int(m.group(1)), int(m.group(2))
+        pin, puk, new = '4071', '82640917', '59283'
+        sess = Driver('', sim=(pin, puk))
+        try:
+            sim = sess.modem.sim
+            self.assertEqual(card(sess), (2, 1))
+            self.assertIn(' int=1', sess.cmd('locked'))
+            for bad in ('407', '407a', '407140714'):                  # never sent: each would cost a try
+                self.assertIn(' e=44 ', sess.cmd('pin ' + bad))
+            self.assertIn(' e=44 ', sess.cmd('puk 8264091 ' + new))
+            self.assertEqual((sim['sent'], sim['tries']), ([], 3))
+            self.assertRegex(sess.cmd('pin 1111'), r' e=3 .*int=2')   # PASSWORD_INCORRECT, two tries left
+            self.assertEqual((sim['sent'], card(sess)), ([0x26], (2, 1)))
+            sim['slow'] = 3                                           # the card is ready a moment later
+            start = sess.mark()
+            self.assertRegex(sess.cmd('pin ' + pin), r' e=0 .*int=3')
+            sess.wait(r'^UNSOL 1019', start)                          # RESPONSE_SIM_STATUS_CHANGED
+            self.assertEqual((sim['sent'], card(sess)), ([0x26, 0x26], (5, 2)))
+            self.assertRegex(sess.cmd('change_pin 1111 ' + new), r' e=3 .*int=2')
+            self.assertRegex(sess.cmd('change_pin %s %s' % (pin, new)), r' e=0 .*int=3')
+            self.assertRegex(sess.cmd('lock 0 ' + pin), r' e=3 .*int=2')
+            self.assertIn(' e=0 ', sess.cmd('lock 0 ' + new))
+            self.assertIn(' int=0', sess.cmd('locked'))
+            self.assertEqual(card(sess), (5, 3))
+            self.assertIn(' e=0 ', sess.cmd('lock 0 ' + new))         # already off
+            self.assertIn(' e=0 ', sess.cmd('lock 1 ' + new))
+            self.assertIn(' int=1', sess.cmd('locked'))
+            self.assertIn(' e=2 ', sess.cmd('pin2 1111'))             # not this card's: GENERIC_FAILURE
+        finally:
+            log = self.finish(sess)
+        for code in (pin, puk, new, '1111', '407'):
+            self.assertNotIn(code, log)
+        # Three wrong PINs, then the PUK.
+        sess = Driver('', sim=(pin, puk))
+        try:
+            sim = sess.modem.sim
+            for left in (2, 1, 0):
+                self.assertRegex(sess.cmd('pin 1111'), r' e=3 .*int=%d' % left)
+            self.assertEqual(card(sess), (3, 4))
+            self.assertRegex(sess.cmd('pin ' + pin), r' e=3 .*int=0')
+            self.assertRegex(sess.cmd('puk 11111111 ' + new), r' e=3 .*int=9')
+            self.assertRegex(sess.cmd('puk %s %s' % (puk, new)), r' e=0 .*int=10')
+            self.assertEqual((card(sess), sim['pin']), ((5, 2), new))
+        finally:
+            log = self.finish(sess)
+        for code in (pin, puk, new, '1111'):
+            self.assertNotIn(code, log)
+
+    def test_kernel_pin_messages(self):
+        # Patch 0219 opens the four messages of pin_request(), each with its two TLVs, behind q20_modem_allow=pin.
+        found = glob.glob(os.path.join(ROOT, 'kernel', 'msm8960', 'patches', '0219-*.patch'))
+        self.assertEqual(len(found), 1, found)
+        with open(found[0], encoding='utf-8') as f:
+            text = f.read()
+        self.assertEqual(re.findall(r'^\+\s*\{ (Q20_QMI_\w+), (0x[0-9A-Fa-f]{4}), (\w+), "(.*)", "(.*)" \},$', text, re.M),
+                         [('Q20_QMI_UIM', '0x00%x' % m, 'Q20_MDM_ALLOW_PIN', '\\x01\\x02', '\\x01\\x02')
+                          for m in (0x25, 0x26, 0x27, 0x28)])
+
     def test_head(self):
         # The phone at the head: told only while there is a call, from the proximity sensor's own files.
         d = tempfile.mkdtemp(prefix='q20input-', dir='/tmp')
         def sensor(enable, near):
-            for name, value in (('enable', enable), ('raw', '700 650 %d' % near)):
+            # the reading first: "on" next to the old reading would be a moment that no phone has
+            for name, value in (('raw', '700 650 %d' % near), ('enable', enable)):
                 with open(os.path.join(d, 'input7', name + '.new'), 'w') as f:
                     f.write('%s\n' % value)
                 os.rename(os.path.join(d, 'input7', name + '.new'), os.path.join(d, 'input7', name))

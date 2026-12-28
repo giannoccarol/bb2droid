@@ -12,7 +12,8 @@
 // requests in turn): calls, dial <number> [clir], answer, hangup <id>, hangup_waiting,
 // hangup_foreground, last_fail, dtmf <c>, dtmf_start <c>, dtmf_stop, mute, set_mute <n>,
 // send_sms <smsc hex or -> <pdu hex>, send_sms_more <smsc or -> <pdu>, ack <1|0> [cause], smsc,
-// set_smsc <address>, end. Each command prints its RESP line, then "DONE <command>"; "end" shuts the
+// set_smsc <address>, power <0|1>, connect, state, card, pin <PIN>, pin2 <PIN2>, puk <PUK> <new PIN>,
+// change_pin <old> <new>, lock <0|1> <PIN>, locked, end. Each command prints its RESP line, then "DONE <command>"; "end" shuts the
 // library down and exits.
 //
 //   harness <socket> [extra RIL_Init arguments]
@@ -49,6 +50,10 @@ static void on_complete(RIL_Token t, RIL_Errno e, void *r, size_t len)
     if ((k->request == RIL_REQUEST_SEND_SMS || k->request == RIL_REQUEST_SEND_SMS_EXPECT_MORE) && r &&
         len == sizeof(RIL_SMS_Response))
         printf(" ref=%d code=%d", ((RIL_SMS_Response *)r)->messageRef, ((RIL_SMS_Response *)r)->errorCode);
+    // The tries left come with an error too (libril's responseInt() reads them whatever the error is).
+    if (r && len == sizeof(int) && (k->request == RIL_REQUEST_SET_FACILITY_LOCK ||
+                                    (k->request >= RIL_REQUEST_ENTER_SIM_PIN && k->request <= RIL_REQUEST_CHANGE_SIM_PIN2)))
+        printf(" int=%d", *(int *)r);
     if (e == RIL_E_SUCCESS && r) {
         switch (k->request) {
         case RIL_REQUEST_BASEBAND_VERSION:
@@ -231,6 +236,20 @@ static void interactive(void)
         } else if (strcmp(cmd, "power") == 0) {
             int on = atoi(a);
             req("power", RIL_REQUEST_RADIO_POWER, &on, sizeof(on));
+        } else if (strcmp(cmd, "pin") == 0 || strcmp(cmd, "pin2") == 0) {
+            char *v[2] = { a, NULL };
+            req(cmd, cmd[3] ? RIL_REQUEST_ENTER_SIM_PIN2 : RIL_REQUEST_ENTER_SIM_PIN, v, sizeof(v));
+        } else if (strcmp(cmd, "puk") == 0 || strcmp(cmd, "change_pin") == 0) {
+            char *v[3] = { a, b, NULL };
+            req(cmd, cmd[0] == 'p' ? RIL_REQUEST_ENTER_SIM_PUK : RIL_REQUEST_CHANGE_SIM_PIN, v, sizeof(v));
+        } else if (strcmp(cmd, "lock") == 0) {
+            char *v[5] = { (char *)"SC", a, b, (char *)"7", NULL };
+            req("lock", RIL_REQUEST_SET_FACILITY_LOCK, v, sizeof(v));
+        } else if (strcmp(cmd, "locked") == 0) {
+            char *v[4] = { (char *)"SC", (char *)"", (char *)"7", NULL };
+            req("locked", RIL_REQUEST_QUERY_FACILITY_LOCK, v, sizeof(v));
+        } else if (strcmp(cmd, "card") == 0) {
+            req("card", RIL_REQUEST_GET_SIM_STATUS, NULL, 0);
         } else if (strcmp(cmd, "connect") == 0) {
             fn->getVersion();          // as libril at every connection of telephony
         } else if (strcmp(cmd, "state") == 0) {
