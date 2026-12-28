@@ -504,7 +504,7 @@ class Accepted(unittest.TestCase):
         for word in ('ignore_loglevel', 'androidboot.selinux=permissive', 'androidboot.q20.logkmsg=1',
                      'androidboot.q20.usb=acm'):
             self.assertNotIn(word, words)
-        for word in ('q20_modem_allow=wms,voice,head,mode', 'q20init.usb=off', 'q20_led=on'):
+        for word in ('q20_modem_allow=wms,voice,head,mode,pin', 'q20init.usb=off', 'q20_led=on'):
             self.assertIn(word, words)
         # The same command line with the debug ramdisk of the flavour is still a release, and says what it is.
         status, output, out = run('dev', boot=hardened)
@@ -552,7 +552,7 @@ class Accepted(unittest.TestCase):
         self.assertEqual(status, 0, output)
         info = folder_bytes(out)['release-info.txt'].decode()
         self.assertIn('boot_config=default.json ', info)
-        for word in ('q20_wdt=takeover', 'q20_wdt_max=0', 'q20_tz=pet', 'q20_tft=pet', 'q20_modem=data', 'q20_modem_allow=wms,voice,head,mode',
+        for word in ('q20_wdt=takeover', 'q20_wdt_max=0', 'q20_tz=pet', 'q20_tft=pet', 'q20_modem=data', 'q20_modem_allow=wms,voice,head,mode,pin',
                      'q20_audio_voice=on'):
             self.assertIn(' %s ' % word, info.split('command_line=', 1)[1].split('\n', 1)[0] + ' ')
         status, output, out = run('standard', emmc=True, boot=os.path.join(boot, 'default.json'),
