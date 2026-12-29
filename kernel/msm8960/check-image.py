@@ -3518,9 +3518,11 @@ def check_standby_calls(start, edges):
         'q20_cr_command': r'^q20_sb_proc_write$', 'q20_cr_l2_set': r'^q20_cr_l2_mux$', 'q20_cr_vctl_set': r'^q20_cr_(vop_fn|volt)$',
         # patch 0223: full speed, once at boot or by hand
         'q20_cf_raise': r'^q20_cf_(init|proc_write)$', 'q20_cf_hfpll_set': r'^q20_cf_(raise|rate)$', 'q20_cr_raise': r'^q20_cf_(raise|rate)$',
-        # patches 0228-0229: any clock with its voltage, for the three speeds; the L2's by hand
+        # patches 0228-0229: any clock with its voltage, for the three speeds; the L2's once at the
+        # start and back for a restart; a key's way to full speed also for work on a charger
         'q20_cf_rate': r'^q20_cf_(go|reboot_event)$', 'q20_cf_go': r'^q20_cg_(to|write|init)$', 'q20_cr_lower': r'^q20_cf_rate$',
-        'q20_cr_l2_rate': r'^q20_cf_proc_write$', 'q20_cr_l2_hfpll_set': r'^q20_cr_l2_rate$', 'q20_cg_screen': r'^q20_cf_screen$',
+        'q20_cr_l2_rate': r'^q20_cf_(l2|reboot_event)$', 'q20_cf_l2': r'^(q20_cg_init|q20_cf_proc_write)$',
+        'q20_cf_key': r'^(q20_so_|q20_cg_off_fn$)', 'q20_batt_powered': r'^q20_cg_off_fn$', 'q20_cr_l2_hfpll_set': r'^q20_cr_l2_rate$', 'q20_cg_screen': r'^q20_cf_screen$',
     }
     bad = []
     for name, pat in sorted(hooks.items()):

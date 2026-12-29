@@ -1,28 +1,28 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
 Date: Tue, 29 Dec 2026 22:00:51 +0100
-Subject: [PATCH] ARM: msm: Q20: any clock of the cores from 756 to 1674 MHz
+Subject: [PATCH] ARM: msm: Q20: any clock of the cores from 756 to 1620 MHz
 
 q20_cf_go() brings both cores to a clock of acpuclock-8960.c at its voltage,
-or up to 1674 MHz, above that table but not above the 1250 mV it ends at.
+or up to 1620 MHz, above that table but not above the 1250 mV it ends at.
 "l2 <MHz>" in /proc/q20_cpufreq does the same for the L2, by hand, 1350 to
 1512 MHz.
 ---
- arch/arm/mach-msm/board-q20-cpufreq.c        | 146 ++++++++++++++++++-
- arch/arm/mach-msm/board-q20-cpurest.c        |  77 ++++++++++
- arch/arm/mach-msm/include/mach/q20_cpufreq.h |   8 +
+ arch/arm/mach-msm/board-q20-cpufreq.c        | 158 ++++++++++++++++++-
+ arch/arm/mach-msm/board-q20-cpurest.c        |  80 +++++++++-
+ arch/arm/mach-msm/include/mach/q20_cpufreq.h |   9 ++
  arch/arm/mach-msm/include/mach/q20_standby.h |   4 +
- 4 files changed, 228 insertions(+), 7 deletions(-)
+ 4 files changed, 242 insertions(+), 9 deletions(-)
 
 diff --git a/arch/arm/mach-msm/board-q20-cpufreq.c b/arch/arm/mach-msm/board-q20-cpufreq.c
-index c75d2199..e6b8a3c2 100644
+index c75d2199..d8cec90a 100644
 --- a/arch/arm/mach-msm/board-q20-cpufreq.c
 +++ b/arch/arm/mach-msm/board-q20-cpufreq.c
 @@ -136,6 +136,9 @@
  #define Q20_CF_HFPLL_L_MIN	0x10	/* 432 MHz, the lowest HFPLL row of acpuclock-8960.c */
  #define Q20_CF_HFPLL_L_MAX	0x38	/* 1512 MHz, the highest */
  #define Q20_CF_HFPLL_L_MHZ	27
-+#define Q20_CF_OC_L_MAX		0x3E	/* 1674 MHz, the highest of q20_cf_oc_vctl[] */
++#define Q20_CF_OC_L_MAX		0x3C	/* 1620 MHz, the highest of q20_cf_oc_vctl[] */
 +#define Q20_CF_OC_VCTL_MAX	0xAC	/* 1250 mV: 1512 MHz in the slowest PVS column */
 +#define Q20_CF_RATE_L_MIN	0x1C	/* 756 MHz, 975 mV in the fast column: the lowest above Q20_CF_VCTL_MIN */
  #define Q20_CF_L2_L_HIGH	0x2B	/* above nom_vdd_l_max, 42: the digital rail is at its highest level */
@@ -33,11 +33,11 @@ index c75d2199..e6b8a3c2 100644
  };
  
 +/*
-+ * Above the stock table, L 0x3a to 0x3e in steps of 2 (1566, 1620, 1674 MHz): 1200, 1225 and 1250 mV in the fast
-+ * column.  The first Classic computes right 25 mV lower, and 1728 MHz at 1250 mV; that is the margin for other chips and
-+ * for a warm phone.
++ * Above the stock table, L 0x3a and 0x3c (1566 and 1620 MHz): 1225 and 1250 mV in the fast column, the rows of
++ * showp1984's bricked kernel for the same chip; faux123's and imoseyon's have the same 1250 mV at 1620 MHz.  The first
++ * Classic computes right at 50 mV less, and at 1728 MHz with 1250 mV: that is the margin for other chips.
 + */
-+static const u8 q20_cf_oc_vctl[(Q20_CF_OC_L_MAX - Q20_CF_HFPLL_L_MAX) / 2] = { 0xa8, 0xaa, 0xac };
++static const u8 q20_cf_oc_vctl[(Q20_CF_OC_L_MAX - Q20_CF_HFPLL_L_MAX) / 2] = { 0xaa, 0xac };
 +
  /* The names of the primary mux values in /proc/q20_cpufreq: PLL8, HFPLL, HFPLL/2. */
  static const unsigned int q20_cf_name[3] = { 384, 1512, 756 };
@@ -51,7 +51,7 @@ index c75d2199..e6b8a3c2 100644
  		snprintf(q20_cf_why, sizeof(q20_cf_why),
  			 "cpu%d HFPLL MODE 0x%x L 0x%x, not running as BB10 left it (7, 0x%x)", cpu, mode, l,
  			 q20_cf_boot_l[cpu]);
-@@ -635,6 +645,109 @@ static noinline int q20_cf_raise(void)
+@@ -635,6 +645,120 @@ static noinline int q20_cf_raise(void)
  	return 0;
  }
  
@@ -60,12 +60,12 @@ index c75d2199..e6b8a3c2 100644
 +/* ======================================================================== */
 +
 +/*
-+ * Both cores at L @l, 0x1c (756 MHz) to 0x3e (1674 MHz), while they are on
++ * Both cores at L @l, 0x1c (756 MHz) to 0x3c (1620 MHz), while they are on
 + * their HFPLLs, for board-q20-cpugov.c.  Up to 1512 MHz the voltage is that of
 + * acpuclock-8960.c for the column this phone is in.  The table ends there, and
 + * 1250 mV is the most it gives a core (1512 MHz in the slowest column); this
 + * goes above the clock but not above that voltage.  The nominal column
-+ * therefore ends at 1566 MHz here and the slow one at 1512.  The order is that
++ * and the slow one therefore end at 1512 MHz here as well.  The order is that
 + * of q20_cf_raise(): up, the voltage goes first; down, last.
 + */
 +static int q20_cf_col = -1;		/* the PVS column, from what BB10 left */
@@ -145,7 +145,7 @@ index c75d2199..e6b8a3c2 100644
 +	return 0;
 +}
 +
-+/* For board-q20-cpugov.c: both cores at @mhz, 756 to 1674 in steps of 54. */
++/* For board-q20-cpugov.c: both cores at @mhz, 756 to 1620 in steps of 54. */
 +int q20_cf_go(unsigned int mhz)
 +{
 +	int rc;
@@ -158,10 +158,21 @@ index c75d2199..e6b8a3c2 100644
 +	return rc;
 +}
 +
++/* For board-q20-cpugov.c: the L2 at @mhz, 1350 to 1512 in steps of 54; board-q20-cpurest.c checks and does it. */
++int q20_cf_l2(unsigned int mhz)
++{
++	int rc;
++
++	mutex_lock(&q20_cf_lock);
++	rc = q20_cf_dead || q20_cf_down || q20_cf_back >= 0 ? -EAGAIN : q20_cr_l2_rate(mhz);
++	mutex_unlock(&q20_cf_lock);
++	return rc;
++}
++
  /* ======================================================================== */
  /* The screen                                                               */
  /* ======================================================================== */
-@@ -646,7 +759,7 @@ static noinline int q20_cf_raise(void)
+@@ -646,7 +770,7 @@ static noinline int q20_cf_raise(void)
   * refuses is logged by q20_cf_set() and leaves the clock as it is.  An echo
   * to /proc/q20_cpufreq while blanked holds until the screen comes on.
   */
@@ -170,7 +181,7 @@ index c75d2199..e6b8a3c2 100644
  
  /*
   * A key while the screen is off.  Android needs 0.2 to 0.3 s from the power
-@@ -745,6 +858,8 @@ void q20_cf_screen(bool blank)
+@@ -745,6 +869,8 @@ void q20_cf_screen(bool blank)
  {
  	if (!q20_cf_idle)
  		return;
@@ -179,7 +190,7 @@ index c75d2199..e6b8a3c2 100644
  	mutex_lock(&q20_cf_lock);
  	q20_cf_early = false;		/* what a key raised is the screen's from here on */
  	if (blank) {
-@@ -756,6 +871,13 @@ void q20_cf_screen(bool blank)
+@@ -756,6 +882,13 @@ void q20_cf_screen(bool blank)
  			q20_cf_back = -1;
  	}
  	mutex_unlock(&q20_cf_lock);
@@ -193,7 +204,7 @@ index c75d2199..e6b8a3c2 100644
  }
  
  #ifdef CONFIG_Q20_STANDBY
-@@ -769,11 +891,6 @@ void q20_cf_release(void)
+@@ -769,11 +902,6 @@ void q20_cf_release(void)
  {
  	mutex_unlock(&q20_cf_lock);
  }
@@ -205,7 +216,12 @@ index c75d2199..e6b8a3c2 100644
  #endif
  
  /* ======================================================================== */
-@@ -791,6 +908,11 @@ static int q20_cf_reboot_event(struct notifier_block *nb, unsigned long ev, void
+@@ -787,10 +915,16 @@ static int q20_cf_reboot_event(struct notifier_block *nb, unsigned long ev, void
+ 	mutex_lock(&q20_cf_lock);
+ 	/* a core whose voltage does not come back stays on PLL8 */
+ 	if (!q20_cr_wake() && !q20_cf_dead) {
++		q20_cr_l2_rate(0);
+ 		for_each_online_cpu(cpu)
  			if (cpu < Q20_CF_NCPU && q20_cf_core[cpu].pri >= 0 &&
  			    q20_cf_core[cpu].pri != Q20_CF_PRI_HFPLL)
  				q20_cf_switch_cpu(cpu, Q20_CF_PRI_HFPLL);
@@ -217,7 +233,7 @@ index c75d2199..e6b8a3c2 100644
  	}
  	q20_cf_down = true;
  	mutex_unlock(&q20_cf_lock);
-@@ -834,6 +956,7 @@ static int q20_cf_proc_show(struct seq_file *m, void *v)
+@@ -834,6 +968,7 @@ static int q20_cf_proc_show(struct seq_file *m, void *v)
  		   q20_cf_keys, q20_cf_keys_down);
  	seq_printf(m, "last refusal: %s\n", q20_cf_why);
  	seq_printf(m, "full speed at boot: %s\n", q20_cf_raised);
@@ -225,20 +241,27 @@ index c75d2199..e6b8a3c2 100644
  	for (cpu = 0; cpu < Q20_CF_NCPU; cpu++) {
  		u32 c = q20_cf_core[cpu].cpmr;
  		int pri = c & Q20_CF_PRI_MASK, sec = (c & Q20_CF_SEC_MASK) >> Q20_CF_SEC_SHIFT;
-@@ -906,6 +1029,12 @@ static ssize_t q20_cf_proc_write(struct file *file, const char __user *ubuf,
+@@ -860,7 +995,7 @@ static int q20_cf_proc_show(struct seq_file *m, void *v)
+ 			   q20_cf_core[cpu].to[Q20_CF_PRI_HFPLL], q20_cf_core[cpu].to[Q20_CF_PRI_HFPLL_DIV2],
+ 			   ms[Q20_CF_PRI_SEC], ms[Q20_CF_PRI_HFPLL], ms[Q20_CF_PRI_HFPLL_DIV2]);
+ 	}
+-	seq_printf(m, "l2: HFPLL MODE 0x%x L 0x%x (read only, never switched)\n",
++	seq_printf(m, "l2: HFPLL MODE 0x%x L 0x%x (board-q20-cpurest.c)\n",
+ 		   q20_cf_peek(Q20_CF_HFL2_MODE), q20_cf_peek(Q20_CF_HFL2_L) & 0x3ff);
+ 	seq_printf(m, "pll8: BB_PLL8_STATUS 0x%08x (running %d), apps vote %d\n",
+ 		   q20_cf_peek(Q20_CF_PLL8_STATUS),
+@@ -906,6 +1041,10 @@ static ssize_t q20_cf_proc_write(struct file *file, const char __user *ubuf,
  		mutex_unlock(&q20_cf_lock);
  		return rc ? rc : count;
  	}
 +	if (sscanf(buf, "l2 %u", &name) == 1) {
-+		mutex_lock(&q20_cf_lock);
-+		rc = q20_cf_dead || q20_cf_down || q20_cf_back >= 0 ? -EAGAIN : q20_cr_l2_rate(name);
-+		mutex_unlock(&q20_cf_lock);
++		rc = q20_cf_l2(name);
 +		return rc ? rc : count;
 +	}
  	if (kstrtouint(strim(buf), 10, &name))
  		return -EINVAL;
  	for (to = 0; to < 3; to++)
-@@ -950,6 +1079,9 @@ static int __init q20_cf_init(void)
+@@ -950,6 +1089,9 @@ static int __init q20_cf_init(void)
  			q20_cf_core[cpu].cpmr_boot, q20_cf_peek(q20_cf_aux[cpu]),
  			q20_cf_peek(q20_cf_hf_mode[cpu]), q20_cf_boot_l[cpu], q20_cf_boot_vctl[cpu]);
  	}
@@ -249,7 +272,7 @@ index c75d2199..e6b8a3c2 100644
  		mutex_lock(&q20_cf_lock);
  		q20_cf_raise();
 diff --git a/arch/arm/mach-msm/board-q20-cpurest.c b/arch/arm/mach-msm/board-q20-cpurest.c
-index eb856d71..d98383ad 100644
+index eb856d71..69f5c7a2 100644
 --- a/arch/arm/mach-msm/board-q20-cpurest.c
 +++ b/arch/arm/mach-msm/board-q20-cpurest.c
 @@ -109,6 +109,11 @@ static void __iomem * const q20_cr_saw_wr[Q20_CR_NCPU][2] __attribute__((section
@@ -264,7 +287,15 @@ index eb856d71..d98383ad 100644
  static struct q20_cr_part {
  	const char *name;
  	bool on, rested;
-@@ -192,6 +197,59 @@ static bool q20_cr_l2_check(void)
+@@ -124,6 +129,7 @@ static struct q20_cr_part {
+ 
+ static bool q20_cr_parked;		/* the cores are on PLL8 for the screen */
+ static u32 q20_cr_boot_l, q20_cr_boot_vctl[Q20_CR_NCPU];
++static u32 q20_cr_found_l;		/* the L2's L as BB10 left it */
+ static bool q20_cr_low[Q20_CR_NCPU];	/* this core's voltage was lowered here */
+ static char q20_cr_why[128] = "-";
+ 
+@@ -192,6 +198,59 @@ static bool q20_cr_l2_check(void)
  	return false;
  }
  
@@ -294,14 +325,14 @@ index eb856d71..d98383ad 100644
 +/*
 + * The L2 at @mhz, 1350 (the top of l2_freq_tbl) to 1512 in steps of 54, for board-q20-cpufreq.c, its lock held, the
 + * screen on.  The rails stay as they are: the table gives every row from 756 MHz the same 1.15 V, and flar2's
-+ * ElementalX kernels for this chip run 1458 and 1512 MHz at it.
++ * ElementalX kernels for this chip run 1458 and 1512 MHz at it.  0 is the clock BB10 left, for a restart.
 + */
 +int q20_cr_l2_rate(unsigned int mhz)
 +{
-+	u32 l = mhz / Q20_CR_L_MHZ;
++	u32 l = mhz ? mhz / Q20_CR_L_MHZ : q20_cr_found_l;
 +	int rc;
 +
-+	if (mhz % Q20_CR_L_MHZ || l < 0x32 || l > 0x38 || (l & 1))
++	if (mhz && (mhz % Q20_CR_L_MHZ || l < 0x32 || l > 0x38 || (l & 1)))
 +		return -ERANGE;
 +	if (q20_cr_boot_l < 0x2B || !q20_cr_l2_check())
 +		return -EPERM;		/* the digital rail is not at its highest level, or the L2 is at rest */
@@ -317,14 +348,14 @@ index eb856d71..d98383ad 100644
 +		q20_cr_boot_l = l;
 +	}
 +	rc = q20_cr_l2_mux(Q20_CR_PRI_HFPLL) ? : rc;
-+	pr_info("q20: standby: L2 %u MHz asked for: %d\n", mhz, rc);
++	pr_info("q20: standby: L2 at %u MHz: %d\n", l * Q20_CR_L_MHZ, rc);
 +	return rc;
 +}
 +
  /* ======================================================================== */
  /* The cores' voltage                                                       */
  /* ======================================================================== */
-@@ -325,6 +383,25 @@ int q20_cr_raise(int cpu, u32 level)
+@@ -325,6 +384,25 @@ int q20_cr_raise(int cpu, u32 level)
  	return rc;
  }
  
@@ -350,16 +381,26 @@ index eb856d71..d98383ad 100644
  /* ======================================================================== */
  /* The two parts.  board-q20-cpufreq.c's lock held.                         */
  /* ======================================================================== */
+@@ -517,7 +595,7 @@ void __init q20_cr_setup(unsigned int parts)
+ {
+ 	int i, cpu;
+ 
+-	q20_cr_boot_l = q20_cr_peek(Q20_CR_L2_L) & 0x3ff;
++	q20_cr_boot_l = q20_cr_found_l = q20_cr_peek(Q20_CR_L2_L) & 0x3ff;
+ 	for (cpu = 0; cpu < Q20_CR_NCPU; cpu++)
+ 		q20_cr_boot_vctl[cpu] = q20_cr_peek(Q20_CR_VCTL0 + cpu) & 0xff;
+ 	for (i = 0; i < Q20_SB_CPU_NPARTS; i++)
 diff --git a/arch/arm/mach-msm/include/mach/q20_cpufreq.h b/arch/arm/mach-msm/include/mach/q20_cpufreq.h
-index 9bf13ca6..69d3d50b 100644
+index 9bf13ca6..39bb1633 100644
 --- a/arch/arm/mach-msm/include/mach/q20_cpufreq.h
 +++ b/arch/arm/mach-msm/include/mach/q20_cpufreq.h
-@@ -15,9 +15,17 @@ void q20_cf_key(void);
+@@ -15,9 +15,18 @@ void q20_cf_key(void);
  void q20_cf_hold(void);
  void q20_cf_release(void);
  bool q20_cf_follows_screen(void);
 +int q20_cf_go(unsigned int mhz);
 +unsigned int q20_cf_most(void);
++int q20_cf_l2(unsigned int mhz);
  #else
  static inline void q20_cf_screen(bool blank) { }
  static inline void q20_cf_key(void) { }

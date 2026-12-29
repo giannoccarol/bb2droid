@@ -653,6 +653,51 @@ ones, when a core is not on its HFPLL, or when the L2's HFPLL is not above L 42:
 which this code cannot ask the RPM for, and an L2 at 1350 MHz has asked for it already. `q20_fast=off` leaves the cores alone,
 `echo fast > /proc/q20_cpufreq` does the same by hand, and the line `full speed at boot:` of that file says what was done, or why not.
 
+### Three speeds for the cores (both Android configurations; run on this fork's phone since @@DAY@@)
+
+`CONFIG_Q20_CPUGOV` (`arch/arm/mach-msm/board-q20-cpugov.c`, patches 0228 and 0229). Until 0.3.12 both cores ran at 1512 MHz and 1150 mV for
+as long as the screen was on. Now:
+
+| Speed | Clock and voltage | When |
+|---|---|---|
+| burst | 1620 MHz, 1250 mV | from a touch, a key or the trackpad until 1 s after the last one, and up to 5 s while the cores stay busy, as when an app starts. Not on a warm SoC (75 C) |
+| base | 1512 MHz, 1150 mV | otherwise |
+| ease | 1026 MHz, 1025 mV | nobody touches the phone and the busier core has been below 35 % for half a second. Back to base at 60 % |
+
+Work costs energy with the square of the voltage: about a fifth less at ease, 18 % more in a burst. **What it does to the battery has not been
+measured.** `q20_cpugov=off` leaves the cores at 1512 MHz, `q20_cpugov=<MHz>` sets the burst; `/proc/q20_cpugov` (root) shows the time at each
+speed and takes `auto`, `off`, `fixed <MHz>`, `burst <MHz>`, `ease <MHz>` and `burst_ms <ms>`.
+
+Up to 1512 MHz every voltage is the one of `acpuclock-8960.c` for the phone's PVS column. That table ends there. 1566 MHz at 1225 mV and 1620 MHz
+at 1250 mV are rows of kernels that people have used on phones with this chip for years: showp1984's
+[bricked](https://github.com/showp1984/bricked-ville-3.4) has both, faux123's [SGH-Krait](https://github.com/faux123/SGH-Krait) and imoseyon's
+[leanKernel](https://github.com/imoseyon/leanKernel-d2vzw) the same 1620 MHz at 1250 mV. 1250 mV is also the highest voltage of the stock table, for
+the slowest chips, and nothing goes above it here. So only a phone of the fast column gets a burst; the two others keep 1512 MHz and the ease. The
+first Classic (fast column) computed right on both cores for 18 s each at 1620 MHz with 1200 mV, 1674 with 1225 and 1728 with 1250, at 49 C at most.
+
+The L2 can run faster too: `q20_l2=1458` or `1512`, or `echo l2 1512 > /proc/q20_cpufreq` (1350 is stock), the way of flar2's
+[ElementalX](https://github.com/flar2/evita-ElementalX) kernels, at the voltage it has. It is not on: there is no margin to give it, and the
+start of six apps got 3 % shorter at 1512 MHz and no shorter at 1458.
+
+**On a charger with the screen off.** The cores rest at 384 MHz then, and Android's daily job that compiles installed apps from what it has seen of
+their use seldom got through. A core that has been busy for 5 s brings 1512 MHz back, the way a key does, for as long as the work, the charger and a
+cool SoC last. On battery nothing changes.
+
+### Cheaper page faults (both Android configurations, patches 0231 to 0233; run on this fork's phone since @@DAY@@)
+
+Starting an app takes some 31,000 page faults, and the kernel had a third of the cores' work in it. Three changes in the memory management:
+
+- **0231**: a page of a program took @@EXEC0@@ us to map and a page of data @@FILE0@@, because the whole instruction cache of both cores was emptied each time. On a Krait
+  (PIPT) once after a page was written is enough, which is what arm64 does; now it is @@EXEC1@@ us. The places that mark a page as clean without
+  having emptied that cache (DMA, `flush_dcache_page()`) follow.
+- **0232**: a read fault maps the pages around it that are in memory already, up to 64 KiB. This is Kirill A. Shutemov's `->map_pages()` and
+  `do_fault_around()` of Linux 3.15 ([8c6e50b0290c](https://github.com/torvalds/linux/commit/8c6e50b0290c4c708a3e6462729e1e9151a9a7df),
+  [f1820361f83d](https://github.com/torvalds/linux/commit/f1820361f83d556a7f0a9f629100f3825e594328)) brought to 3.4, for ext4.
+  `vm.fault_around_bytes` sets how much; 4096 turns it off.
+- **0233**: copying a page takes 1.8 us instead of 3.0, with memory asked for eight lines ahead instead of two.
+
+@@AB@@
+
 ### Slower polls while the screen is blanked (both Android configurations; run on this fork's phone on 2026-12-24)
 
 `CONFIG_Q20_SCREENOFF` (`arch/arm/mach-msm/board-q20-screenoff.c`, patch 0124) lengthens the

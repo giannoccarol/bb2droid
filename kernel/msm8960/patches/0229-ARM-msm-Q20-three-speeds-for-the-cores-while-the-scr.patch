@@ -4,16 +4,21 @@ Date: Tue, 29 Dec 2026 22:00:51 +0100
 Subject: [PATCH] ARM: msm: Q20: three speeds for the cores while the screen is
  on
 
-A burst above 1512 MHz for a touch or a key and what follows it, 1512 MHz as
+A burst of 1620 MHz for a touch or a key and what follows it, 1512 MHz as
 before, and 1026 MHz at 1025 mV while nobody touches the phone and the cores
-have little to do.
+have little to do.  q20_l2= sets the L2's clock as well; it is left alone by
+default.
+
+With the screen off the cores stay at 384 MHz on battery.  On a charger they
+get their speed back for work that lasts, such as Android compiling its apps.
 ---
  arch/arm/configs/q20_android_defconfig      |   1 +
  arch/arm/configs/q20_android_test_defconfig |   1 +
  arch/arm/mach-msm/Kconfig                   |  11 +
  arch/arm/mach-msm/Makefile                  |   1 +
- arch/arm/mach-msm/board-q20-cpugov.c        | 417 ++++++++++++++++++++
- 5 files changed, 431 insertions(+)
+ arch/arm/mach-msm/board-q20-batt.c          |  13 +
+ arch/arm/mach-msm/board-q20-cpugov.c        | 479 ++++++++++++++++++++
+ 6 files changed, 506 insertions(+)
  create mode 100644 arch/arm/mach-msm/board-q20-cpugov.c
 
 diff --git a/arch/arm/configs/q20_android_defconfig b/arch/arm/configs/q20_android_defconfig
@@ -74,12 +79,36 @@ index cb053caf..454b468b 100644
  obj-$(CONFIG_Q20_SCREENOFF) += board-q20-screenoff.o
  obj-$(CONFIG_Q20_STANDBY) += board-q20-standby.o board-q20-cpurest.o
  obj-$(CONFIG_Q20_MODEM) += board-q20-modem.o board-q20-bamdmux.o board-q20-a2-clocks.o
+diff --git a/arch/arm/mach-msm/board-q20-batt.c b/arch/arm/mach-msm/board-q20-batt.c
+index fe4c1f5f..00ee10e7 100644
+--- a/arch/arm/mach-msm/board-q20-batt.c
++++ b/arch/arm/mach-msm/board-q20-batt.c
+@@ -2059,6 +2059,19 @@ int q20_thermal_soc_level(void)
+ }
+ #endif
+ 
++#ifdef CONFIG_Q20_CPUGOV
++/* For board-q20-cpugov.c: a charger or a computer is on the cable, as of the last poll. */
++bool q20_batt_powered(void)
++{
++	bool on;
++
++	mutex_lock(&q20b_lock);
++	on = q20v.online;
++	mutex_unlock(&q20b_lock);
++	return on;
++}
++#endif
++
+ /* ======================================================================== */
+ /* The poll                                                                  */
+ /* ======================================================================== */
 diff --git a/arch/arm/mach-msm/board-q20-cpugov.c b/arch/arm/mach-msm/board-q20-cpugov.c
 new file mode 100644
-index 00000000..1c6c6c38
+index 00000000..ede4e2d5
 --- /dev/null
 +++ b/arch/arm/mach-msm/board-q20-cpugov.c
-@@ -0,0 +1,417 @@
+@@ -0,0 +1,479 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Copyright The bb2droid Authors */
 +/*
@@ -93,7 +122,7 @@ index 00000000..1c6c6c38
 + *
 + * Until now the cores ran at 1512 MHz and 1150 mV for as long as the screen
 + * was on.  Work costs energy with the square of the voltage: at 1026 MHz and
-+ * 1025 mV it costs a fifth less, at 1674 MHz and 1250 mV 18 % more.  So the
++ * 1025 mV it costs a fifth less, at 1620 MHz and 1250 mV 18 % more.  So the
 + * quiet minutes pay for the burst.
 + *
 + * Both cores change together, through q20_cf_go() of board-q20-cpufreq.c,
@@ -110,8 +139,18 @@ index 00000000..1c6c6c38
 + *   - a warm SoC (board-q20-batt.c, 75 C): no burst until it has been cool for
 + *     half a minute.
 + * The looks are an ordinary timer, 20 a second (10 at ease): a deferrable one
-+ * would wait for an idle core while the other one is busy.  With the screen
-+ * off board-q20-cpufreq.c has the cores at 384 MHz and nothing runs here.
++ * would wait for an idle core while the other one is busy.
++ *
++ * With the screen off board-q20-cpufreq.c has the cores at 384 MHz.  On a
++ * charger that is the time when Android compiles its apps from what it has
++ * seen of their use, and updates them; at a quarter of the speed it seldom
++ * gets through.  So there, and only there, a core that has been busy for
++ * Q20_CG_OFF_LOOKS seconds brings 1512 MHz back, the way a key does, for as
++ * long as the work goes on and the SoC is cool.
++ *
++ * q20_l2=1458 or 1512 puts the L2 there once at the start.  Not by default:
++ * it runs at the voltage it has, which leaves no margin, and starting apps
++ * gained 3 % at 1512 MHz and nothing at 1458.
 + *
 + * /proc/q20_cpugov (root): "auto", "off" (1512 MHz), "fixed <MHz>", "burst
 + * <MHz>", "ease <MHz>", "burst_ms <ms>"; reading shows the time at each speed.
@@ -142,14 +181,19 @@ index 00000000..1c6c6c38
 +#define Q20_CG_QUIET_MS	1000	/* no ease so soon after an event */
 +#define Q20_CG_HEAT_LOOKS 40	/* the SoC's heat every 2 s */
 +#define Q20_CG_COOL	15	/* so many cool looks in a row before the next burst */
++#define Q20_CG_OFF_LOAD	90	/* %, at 384 MHz with the screen off, on a charger */
++#define Q20_CG_OFF_STAY	40	/* %, at 1512 MHz then */
++#define Q20_CG_OFF_LOOKS 5	/* a second apart */
 +
 +extern int q20_thermal_soc_level(void);
++extern bool q20_batt_powered(void);
 +
 +enum { Q20_CG_EASE, Q20_CG_BASE, Q20_CG_BURST, Q20_CG_N };
 +static const char * const q20_cg_name[Q20_CG_N] = { "ease", "base", "burst" };
 +
-+static unsigned int q20_cg_mhz[Q20_CG_N] = { 1026, 1512, 1674 };
++static unsigned int q20_cg_mhz[Q20_CG_N] = { 1026, 1512, 1620 };
 +static unsigned int q20_cg_burst_ms = 1000;
++static unsigned int q20_cg_l2;
 +static bool q20_cg_auto = true;
 +
 +static DEFINE_MUTEX(q20_cg_lock);
@@ -168,6 +212,11 @@ index 00000000..1c6c6c38
 +static DECLARE_DELAYED_WORK(q20_cg_work, q20_cg_fn);
 +static void q20_cg_input_fn(struct work_struct *work);
 +static DECLARE_WORK(q20_cg_input_work, q20_cg_input_fn);
++static void q20_cg_off_fn(struct work_struct *work);
++static DECLARE_DEFERRED_WORK(q20_cg_off_work, q20_cg_off_fn);
++static bool q20_cg_off_up;
++static unsigned int q20_cg_off_busy;
++static unsigned long q20_cg_off_times, q20_cg_off_s;
 +static struct workqueue_struct *q20_cg_wq;
 +
 +static int __init q20_cg_setup(char *p)
@@ -183,6 +232,14 @@ index 00000000..1c6c6c38
 +	return 0;
 +}
 +early_param("q20_cpugov", q20_cg_setup);
++
++static int __init q20_cg_l2_setup(char *p)
++{
++	if (!p || kstrtouint(p, 10, &q20_cg_l2))	/* checked by q20_cr_l2_rate() */
++		pr_warn("q20: cpugov: q20_l2=%s ignored: MHz, or 0\n", p ? p : "");
++	return 0;
++}
++early_param("q20_l2", q20_cg_l2_setup);
 +
 +/* Lock held. */
 +static void q20_cg_account(void)
@@ -293,6 +350,26 @@ index 00000000..1c6c6c38
 +	mutex_unlock(&q20_cg_lock);
 +}
 +
++/* The screen is off: once a second, and a sleeping core is not woken for it. */
++static void q20_cg_off_fn(struct work_struct *work)
++{
++	mutex_lock(&q20_cg_lock);
++	if (q20_cg_auto && q20_cg_screen_off) {
++		if (q20_cg_look() < (q20_cg_off_up ? Q20_CG_OFF_STAY : Q20_CG_OFF_LOAD) || !q20_batt_powered() ||
++		    q20_thermal_soc_level()) {
++			q20_cg_off_busy = 0;
++			q20_cg_off_up = false;		/* q20_cf_key_down_fn() lowers them */
++		} else if (q20_cg_off_up || ++q20_cg_off_busy >= Q20_CG_OFF_LOOKS) {
++			q20_cg_off_times += !q20_cg_off_up;
++			q20_cg_off_s++;
++			q20_cg_off_up = true;
++			q20_cf_key();
++		}
++		queue_delayed_work(q20_cg_wq, &q20_cg_off_work, HZ);
++	}
++	mutex_unlock(&q20_cg_lock);
++}
++
 +/*
 + * board-q20-cpufreq.c, before it parks the cores for the screen and after they are back.  Before: 1512 MHz, so that the
 + * way back is a fast one.  After: a burst, somebody has just pressed a key.
@@ -305,6 +382,11 @@ index 00000000..1c6c6c38
 +			q20_cg_to(Q20_CG_BASE);
 +		q20_cg_account();
 +		q20_cg_screen_off = true;
++		q20_cg_off_up = false;
++		q20_cg_off_busy = 0;
++		q20_cg_look();
++		if (q20_cg_auto)
++			queue_delayed_work(q20_cg_wq, &q20_cg_off_work, HZ);
 +	} else if (!off && q20_cg_screen_off) {
 +		q20_cg_account();
 +		q20_cg_screen_off = false;
@@ -399,6 +481,7 @@ index 00000000..1c6c6c38
 +		seq_printf(m, "%s: %u MHz, %lld ms, %lu times\n", q20_cg_name[i], q20_cg_mhz[i], q20_cg_ms[i],
 +			   q20_cg_changes[i]);
 +	seq_printf(m, "burst_ms: %u\nrefused: %lu\n", q20_cg_burst_ms, q20_cg_refused);
++	seq_printf(m, "screen off, on a charger: %lu times at full speed for work, %lu s\n", q20_cg_off_times, q20_cg_off_s);
 +	mutex_unlock(&q20_cg_lock);
 +	return 0;
 +}
@@ -472,17 +555,22 @@ index 00000000..1c6c6c38
 +{
 +	int rc;
 +
-+	if (!machine_is_bb_classic() || !q20_cf_follows_screen())
++	if (!machine_is_bb_classic() || !q20_cf_follows_screen()) {
++		q20_cg_auto = false;	/* for q20_cg_screen(), which may still be called */
 +		return 0;
-+	/* a slower column ends below 1674 MHz: 1566 in the nominal one; the slow one has no burst */
++	}
++	/* only the fast column goes above 1512 MHz; in the others a burst is 1512 MHz without the ease */
 +	q20_cg_mhz[Q20_CG_BURST] = max(q20_cg_mhz[Q20_CG_BASE], min(q20_cg_mhz[Q20_CG_BURST], q20_cf_most()));
 +	if (q20_cf_go(q20_cg_mhz[Q20_CG_BASE])) {
 +		pr_warn("q20: cpugov: off, the cores do not take 1512 MHz\n");
++		q20_cg_auto = false;
 +		return 0;
 +	}
 +	q20_cg_wq = alloc_workqueue("q20_cpugov", WQ_HIGHPRI | WQ_UNBOUND, 1);
-+	if (!q20_cg_wq)
++	if (!q20_cg_wq) {
++		q20_cg_auto = false;
 +		return -ENOMEM;
++	}
 +	q20_cg_since = ktime_get();
 +	q20_cg_look();
 +	rc = input_register_handler(&q20_cg_handler);
@@ -492,8 +580,11 @@ index 00000000..1c6c6c38
 +		pr_err("q20: cpugov: no /proc/q20_cpugov\n");
 +	pr_info("q20: cpugov: %s: ease %u, base %u, burst %u MHz\n", q20_cg_auto ? "auto" : "off", q20_cg_mhz[0],
 +		q20_cg_mhz[1], q20_cg_mhz[2]);
-+	if (q20_cg_auto)
++	if (q20_cg_auto) {
++		if (q20_cg_l2 && q20_cf_l2(q20_cg_l2))
++			pr_warn("q20: cpugov: the L2 does not take %u MHz\n", q20_cg_l2);
 +		q20_cg_again();
++	}
 +	return 0;
 +}
 +late_initcall_sync(q20_cg_init);
