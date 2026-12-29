@@ -76,7 +76,7 @@ index cb053caf..454b468b 100644
  obj-$(CONFIG_Q20_MODEM) += board-q20-modem.o board-q20-bamdmux.o board-q20-a2-clocks.o
 diff --git a/arch/arm/mach-msm/board-q20-cpugov.c b/arch/arm/mach-msm/board-q20-cpugov.c
 new file mode 100644
-index 00000000..bffcea54
+index 00000000..1c6c6c38
 --- /dev/null
 +++ b/arch/arm/mach-msm/board-q20-cpugov.c
 @@ -0,0 +1,417 @@
@@ -93,7 +93,7 @@ index 00000000..bffcea54
 + *
 + * Until now the cores ran at 1512 MHz and 1150 mV for as long as the screen
 + * was on.  Work costs energy with the square of the voltage: at 1026 MHz and
-+ * 1025 mV it costs a fifth less, at 1674 MHz and 1225 mV 13 % more.  So the
++ * 1025 mV it costs a fifth less, at 1674 MHz and 1250 mV 18 % more.  So the
 + * quiet minutes pay for the burst.
 + *
 + * Both cores change together, through q20_cf_go() of board-q20-cpufreq.c,
@@ -474,7 +474,7 @@ index 00000000..bffcea54
 +
 +	if (!machine_is_bb_classic() || !q20_cf_follows_screen())
 +		return 0;
-+	/* a slower column ends below 1674 MHz: 1620 in the nominal one; the slow one has no burst */
++	/* a slower column ends below 1674 MHz: 1566 in the nominal one; the slow one has no burst */
 +	q20_cg_mhz[Q20_CG_BURST] = max(q20_cg_mhz[Q20_CG_BASE], min(q20_cg_mhz[Q20_CG_BURST], q20_cf_most()));
 +	if (q20_cf_go(q20_cg_mhz[Q20_CG_BASE])) {
 +		pr_warn("q20: cpugov: off, the cores do not take 1512 MHz\n");

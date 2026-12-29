@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 22:51:14 +0100
+Subject: [PATCH] ARM: empty a PIPT instruction cache once a page, not at every
+ mapping
+
+__sync_icache_dcache() emptied the whole instruction cache of all cores each
+time a page of a program was mapped, 2 us of the 5 us such a page fault takes
+on a Krait, and the cores then fetched their code again from the L2.  Lines of
+a PIPT cache belong to the page and not to an address, so once after the page
+was written is enough.
+
+PG_dcache_clean says so now, and the two places that set it without having
+emptied the instruction cache follow: the DMA code leaves it alone, and
+flush_dcache_page() empties it for every page.  Other instruction caches are
+treated as before.
+---
+ arch/arm/mm/dma-mapping.c |  5 ++++-
+ arch/arm/mm/flush.c       | 20 ++++++++++++++++----
+ 2 files changed, 20 insertions(+), 5 deletions(-)
+
+diff --git a/arch/arm/mm/dma-mapping.c b/arch/arm/mm/dma-mapping.c
+index 00ab9625..d1a87364 100644
+--- a/arch/arm/mm/dma-mapping.c
++++ b/arch/arm/mm/dma-mapping.c
+@@ -1033,8 +1033,11 @@ static void __dma_page_dev_to_cpu(struct page *page, unsigned long off,
+ 
+ 	/*
+ 	 * Mark the D-cache clean for this page to avoid extra flushing.
++	 * With a PIPT instruction cache the mark also says that nothing old of
++	 * the page is left in there (__sync_icache_dcache), which is not so.
+ 	 */
+-	if (dir != DMA_TO_DEVICE && off == 0 && size >= PAGE_SIZE)
++	if (dir != DMA_TO_DEVICE && off == 0 && size >= PAGE_SIZE &&
++	    !icache_is_pipt())
+ 		set_bit(PG_dcache_clean, &page->flags);
+ }
+ 
+diff --git a/arch/arm/mm/flush.c b/arch/arm/mm/flush.c
+index b0560438..75366f9e 100644
+--- a/arch/arm/mm/flush.c
++++ b/arch/arm/mm/flush.c
+@@ -247,11 +247,23 @@ void __sync_icache_dcache(pte_t pteval)
+ 	else
+ 		mapping = NULL;
+ 
+-	if (!test_and_set_bit(PG_dcache_clean, &page->flags))
++	/*
++	 * A PIPT instruction cache holds lines of the page itself, whatever
++	 * address and process they were fetched for.  So it has to be emptied
++	 * once for what is in the page now, not every time the page is mapped:
++	 * PG_dcache_clean goes with every write of the kernel into the page
++	 * (flush_dcache_page) and with a new use of it.
++	 */
++	if (!test_bit(PG_dcache_clean, &page->flags)) {
+ 		__flush_dcache_page(mapping, page);
+-
+-	if (pte_exec(pteval))
++		if (pte_exec(pteval) || icache_is_pipt())
++			__flush_icache_all();
++		/* only now, or another core maps the page while this one is at it */
++		smp_wmb();
++		set_bit(PG_dcache_clean, &page->flags);
++	} else if (pte_exec(pteval) && !icache_is_pipt()) {
+ 		__flush_icache_all();
++	}
+ }
+ #endif
+ 
+@@ -294,7 +306,7 @@ void flush_dcache_page(struct page *page)
+ 		__flush_dcache_page(mapping, page);
+ 		if (mapping && cache_is_vivt())
+ 			__flush_dcache_aliases(mapping, page);
+-		else if (mapping)
++		else if (mapping || icache_is_pipt())
+ 			__flush_icache_all();
+ 		set_bit(PG_dcache_clean, &page->flags);
+ 	}
