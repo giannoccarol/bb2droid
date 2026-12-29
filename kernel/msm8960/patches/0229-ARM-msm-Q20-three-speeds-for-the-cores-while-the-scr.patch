@@ -1,0 +1,499 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 22:00:51 +0100
+Subject: [PATCH] ARM: msm: Q20: three speeds for the cores while the screen is
+ on
+
+A burst above 1512 MHz for a touch or a key and what follows it, 1512 MHz as
+before, and 1026 MHz at 1025 mV while nobody touches the phone and the cores
+have little to do.
+---
+ arch/arm/configs/q20_android_defconfig      |   1 +
+ arch/arm/configs/q20_android_test_defconfig |   1 +
+ arch/arm/mach-msm/Kconfig                   |  11 +
+ arch/arm/mach-msm/Makefile                  |   1 +
+ arch/arm/mach-msm/board-q20-cpugov.c        | 417 ++++++++++++++++++++
+ 5 files changed, 431 insertions(+)
+ create mode 100644 arch/arm/mach-msm/board-q20-cpugov.c
+
+diff --git a/arch/arm/configs/q20_android_defconfig b/arch/arm/configs/q20_android_defconfig
+index c6aafe2b..188694df 100644
+--- a/arch/arm/configs/q20_android_defconfig
++++ b/arch/arm/configs/q20_android_defconfig
+@@ -450,6 +450,7 @@ CONFIG_SERIAL_MSM_HSL=y
+ CONFIG_RFKILL=y
+ CONFIG_Q20_BT=y
+ CONFIG_Q20_CPUFREQ_MUX=y
++CONFIG_Q20_CPUGOV=y
+ CONFIG_Q20_SCREENOFF=y
+ CONFIG_Q20_STANDBY=y
+ CONFIG_Q20_STANDBY_DEFAULT="panel,touch,l2,volt"
+diff --git a/arch/arm/configs/q20_android_test_defconfig b/arch/arm/configs/q20_android_test_defconfig
+index 7b9dc06c..4de55dfd 100644
+--- a/arch/arm/configs/q20_android_test_defconfig
++++ b/arch/arm/configs/q20_android_test_defconfig
+@@ -482,6 +482,7 @@ CONFIG_Q20_AUDIO_PLAY=y
+ CONFIG_Q20_CAMERA_PROBE=y
+ CONFIG_Q20_CAMERA_CAPTURE=y
+ CONFIG_Q20_CPUFREQ_MUX=y
++CONFIG_Q20_CPUGOV=y
+ CONFIG_Q20_SCREENOFF=y
+ CONFIG_Q20_CHARGE=y
+ CONFIG_Q20_STANDBY=y
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index b5d4231a..03a988c9 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1782,6 +1782,17 @@ config Q20_CPUFREQ_MUX
+ 	  q20_cpufreq=idle and q20_screenoff=on the cores also run at 384 MHz
+ 	  while the screen is off.  See arch/arm/mach-msm/board-q20-cpufreq.c.
+ 
++config Q20_CPUGOV
++	bool "Q20: three speeds for the cores while the screen is on"
++	depends on Q20_CPUFREQ_MUX && Q20_STANDBY && Q20_TORCH && NO_HZ
++	help
++	  Builds board-q20-cpugov.c: a burst above 1512 MHz for a touch or a
++	  key and what follows it, 1512 MHz as before, and less than that, at
++	  less voltage, while nobody touches the phone and the cores have
++	  little to do.  q20_cpugov=off on the command line leaves the cores at
++	  1512 MHz, a number is the MHz of the burst.  /proc/q20_cpugov (root)
++	  shows the time at each speed and changes them.
++
+ config Q20_SCREENOFF
+ 	bool "Q20: slower polls while the screen is blanked"
+ 	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+diff --git a/arch/arm/mach-msm/Makefile b/arch/arm/mach-msm/Makefile
+index cb053caf..454b468b 100644
+--- a/arch/arm/mach-msm/Makefile
++++ b/arch/arm/mach-msm/Makefile
+@@ -370,6 +370,7 @@ obj-$(CONFIG_Q20_CAMERA_POWER) += board-q20-campower.o
+ obj-$(CONFIG_Q20_CAMERA_STACK) += board-q20-camstack.o board-q20-camclk.o
+ obj-$(CONFIG_Q20_CAMERA_CAPTURE) += board-q20-camera-capture.o
+ obj-$(CONFIG_Q20_CPUFREQ_MUX) += board-q20-cpufreq.o
++obj-$(CONFIG_Q20_CPUGOV) += board-q20-cpugov.o
+ obj-$(CONFIG_Q20_SCREENOFF) += board-q20-screenoff.o
+ obj-$(CONFIG_Q20_STANDBY) += board-q20-standby.o board-q20-cpurest.o
+ obj-$(CONFIG_Q20_MODEM) += board-q20-modem.o board-q20-bamdmux.o board-q20-a2-clocks.o
+diff --git a/arch/arm/mach-msm/board-q20-cpugov.c b/arch/arm/mach-msm/board-q20-cpugov.c
+new file mode 100644
+index 00000000..bffcea54
+--- /dev/null
++++ b/arch/arm/mach-msm/board-q20-cpugov.c
+@@ -0,0 +1,417 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): three speeds for the cores while the screen is on
++ * (CONFIG_Q20_CPUGOV).
++ *
++ *   burst  above 1512 MHz, for a touch or a key and what follows it
++ *   base   1512 MHz, the top of the stock table
++ *   ease   below it, at less voltage, when nobody touches the phone and the
++ *          cores have little to do
++ *
++ * Until now the cores ran at 1512 MHz and 1150 mV for as long as the screen
++ * was on.  Work costs energy with the square of the voltage: at 1026 MHz and
++ * 1025 mV it costs a fifth less, at 1674 MHz and 1225 mV 13 % more.  So the
++ * quiet minutes pay for the burst.
++ *
++ * Both cores change together, through q20_cf_go() of board-q20-cpufreq.c,
++ * which knows the voltage of every clock and refuses what it has none for.
++ * A change parks a core at 384 MHz for about 0.1 ms.
++ *
++ * When:
++ *   - an input event (an input handler, like cpu-boost.c): burst at once;
++ *   - every Q20_CG_MS the busier core's load is looked at.  burst goes on for
++ *     burst_ms after the last event, and up to Q20_CG_LONG_MS while the load
++ *     stays high (an app that starts); then base;
++ *   - base goes to ease after Q20_CG_CALM looks below Q20_CG_LOW % without an
++ *     event for a second; ease goes back at the first look above Q20_CG_HIGH %;
++ *   - a warm SoC (board-q20-batt.c, 75 C): no burst until it has been cool for
++ *     half a minute.
++ * The looks are an ordinary timer, 20 a second (10 at ease): a deferrable one
++ * would wait for an idle core while the other one is busy.  With the screen
++ * off board-q20-cpufreq.c has the cores at 384 MHz and nothing runs here.
++ *
++ * /proc/q20_cpugov (root): "auto", "off" (1512 MHz), "fixed <MHz>", "burst
++ * <MHz>", "ease <MHz>", "burst_ms <ms>"; reading shows the time at each speed.
++ */
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/module.h>
++#include <linux/input.h>
++#include <linux/slab.h>
++#include <linux/tick.h>
++#include <linux/cpu.h>
++#include <linux/ktime.h>
++#include <linux/jiffies.h>
++#include <linux/workqueue.h>
++#include <linux/proc_fs.h>
++#include <linux/seq_file.h>
++#include <linux/uaccess.h>
++
++#include <asm/mach-types.h>
++#include <mach/q20_cpufreq.h>
++
++#define Q20_CG_MS	50	/* between two looks at the load */
++#define Q20_CG_LOW	35	/* %: below it for Q20_CG_CALM looks in a row: ease */
++#define Q20_CG_HIGH	60	/* %: ease ends */
++#define Q20_CG_WORK	70	/* %: a burst goes on without new events */
++#define Q20_CG_CALM	10
++#define Q20_CG_LONG_MS	5000
++#define Q20_CG_QUIET_MS	1000	/* no ease so soon after an event */
++#define Q20_CG_HEAT_LOOKS 40	/* the SoC's heat every 2 s */
++#define Q20_CG_COOL	15	/* so many cool looks in a row before the next burst */
++
++extern int q20_thermal_soc_level(void);
++
++enum { Q20_CG_EASE, Q20_CG_BASE, Q20_CG_BURST, Q20_CG_N };
++static const char * const q20_cg_name[Q20_CG_N] = { "ease", "base", "burst" };
++
++static unsigned int q20_cg_mhz[Q20_CG_N] = { 1026, 1512, 1674 };
++static unsigned int q20_cg_burst_ms = 1000;
++static bool q20_cg_auto = true;
++
++static DEFINE_MUTEX(q20_cg_lock);
++static int q20_cg_at = Q20_CG_BASE;
++static unsigned long q20_cg_touch;	/* jiffies of the last input event */
++static bool q20_cg_touched;
++static bool q20_cg_screen_off;
++static bool q20_cg_hot;
++static unsigned int q20_cg_calm, q20_cg_looks, q20_cg_cool, q20_cg_hots, q20_cg_load;
++static unsigned long q20_cg_changes[Q20_CG_N], q20_cg_refused;
++static s64 q20_cg_ms[Q20_CG_N];
++static ktime_t q20_cg_since;
++static u64 q20_cg_idle[2], q20_cg_wall[2];
++
++static void q20_cg_fn(struct work_struct *work);
++static DECLARE_DELAYED_WORK(q20_cg_work, q20_cg_fn);
++static void q20_cg_input_fn(struct work_struct *work);
++static DECLARE_WORK(q20_cg_input_work, q20_cg_input_fn);
++static struct workqueue_struct *q20_cg_wq;
++
++static int __init q20_cg_setup(char *p)
++{
++	unsigned int v;
++
++	if (p && !strcmp(p, "off"))
++		q20_cg_auto = false;
++	else if (p && !kstrtouint(p, 10, &v))
++		q20_cg_mhz[Q20_CG_BURST] = v;	/* checked by q20_cf_go() */
++	else if (!p || strcmp(p, "on"))
++		pr_warn("q20: cpugov: q20_cpugov=%s ignored: on, off or the MHz of a burst\n", p ? p : "");
++	return 0;
++}
++early_param("q20_cpugov", q20_cg_setup);
++
++/* Lock held. */
++static void q20_cg_account(void)
++{
++	ktime_t now = ktime_get();
++
++	if (!q20_cg_screen_off)
++		q20_cg_ms[q20_cg_at] += ktime_to_ms(ktime_sub(now, q20_cg_since));
++	q20_cg_since = now;
++}
++
++/* Lock held. */
++static void q20_cg_to(int to)
++{
++	int rc;
++
++	if (to == q20_cg_at)
++		return;
++	rc = q20_cf_go(q20_cg_mhz[to]);
++	if (rc) {
++		q20_cg_refused++;
++		return;
++	}
++	q20_cg_account();
++	q20_cg_at = to;
++	q20_cg_changes[to]++;
++	q20_cg_calm = 0;
++}
++
++/* The load of the busier core since the last look, in %. */
++static unsigned int q20_cg_look(void)
++{
++	unsigned int cpu, load, max = 0;
++	u64 idle, wall, di, dw;
++
++	for (cpu = 0; cpu < 2; cpu++) {
++		idle = get_cpu_idle_time_us(cpu, &wall);
++		if (idle == -1ULL)
++			return 100;	/* no NO_HZ accounting: never ease */
++		di = idle - q20_cg_idle[cpu];
++		dw = wall - q20_cg_wall[cpu];
++		q20_cg_idle[cpu] = idle;
++		q20_cg_wall[cpu] = wall;
++		if (!dw || di > dw)
++			continue;
++		load = div64_u64(100 * (dw - di), dw);
++		max = max(max, load);
++	}
++	return max;
++}
++
++static void q20_cg_heat(void)
++{
++	if (q20_cg_looks++ % Q20_CG_HEAT_LOOKS)
++		return;
++	if (q20_thermal_soc_level()) {		/* warm, or no reading */
++		q20_cg_cool = 0;
++		if (!q20_cg_hot)
++			q20_cg_hots++;
++		q20_cg_hot = true;
++	} else if (q20_cg_hot && ++q20_cg_cool >= Q20_CG_COOL) {
++		q20_cg_hot = false;
++	}
++}
++
++static void q20_cg_again(void)
++{
++	queue_delayed_work(q20_cg_wq, &q20_cg_work,
++			   msecs_to_jiffies(q20_cg_at == Q20_CG_EASE ? 2 * Q20_CG_MS : Q20_CG_MS));
++}
++
++static void q20_cg_fn(struct work_struct *work)
++{
++	unsigned int since, load;
++
++	mutex_lock(&q20_cg_lock);
++	if (!q20_cg_auto || q20_cg_screen_off) {
++		mutex_unlock(&q20_cg_lock);
++		return;
++	}
++	q20_cg_heat();
++	load = q20_cg_load = q20_cg_look();
++	since = q20_cg_touched ? jiffies_to_msecs(jiffies - ACCESS_ONCE(q20_cg_touch)) : UINT_MAX;
++	switch (q20_cg_at) {
++	case Q20_CG_BURST:
++		if (q20_cg_hot || (since > q20_cg_burst_ms && (load < Q20_CG_WORK || since > Q20_CG_LONG_MS)))
++			q20_cg_to(Q20_CG_BASE);
++		break;
++	case Q20_CG_BASE:
++		q20_cg_calm = load < Q20_CG_LOW && since > Q20_CG_QUIET_MS ? q20_cg_calm + 1 : 0;
++		if (q20_cg_calm >= Q20_CG_CALM)
++			q20_cg_to(Q20_CG_EASE);
++		break;
++	case Q20_CG_EASE:
++		if (load > Q20_CG_HIGH)
++			q20_cg_to(Q20_CG_BASE);
++		break;
++	}
++	q20_cg_again();
++	mutex_unlock(&q20_cg_lock);
++}
++
++static void q20_cg_input_fn(struct work_struct *work)
++{
++	mutex_lock(&q20_cg_lock);
++	if (q20_cg_auto && !q20_cg_screen_off)
++		q20_cg_to(q20_cg_hot ? Q20_CG_BASE : Q20_CG_BURST);
++	mutex_unlock(&q20_cg_lock);
++}
++
++/*
++ * board-q20-cpufreq.c, before it parks the cores for the screen and after they are back.  Before: 1512 MHz, so that the
++ * way back is a fast one.  After: a burst, somebody has just pressed a key.
++ */
++void q20_cg_screen(bool off)
++{
++	mutex_lock(&q20_cg_lock);
++	if (off && !q20_cg_screen_off) {
++		if (q20_cg_auto)
++			q20_cg_to(Q20_CG_BASE);
++		q20_cg_account();
++		q20_cg_screen_off = true;
++	} else if (!off && q20_cg_screen_off) {
++		q20_cg_account();
++		q20_cg_screen_off = false;
++		if (q20_cg_auto) {
++			q20_cg_look();
++			q20_cg_touch = jiffies;
++			q20_cg_touched = true;
++			if (!q20_cg_hot)
++				q20_cg_to(Q20_CG_BURST);
++			q20_cg_again();
++		}
++	}
++	mutex_unlock(&q20_cg_lock);
++}
++
++/* ======================================================================== */
++/* Input                                                                    */
++/* ======================================================================== */
++
++static void q20_cg_event(struct input_handle *handle, unsigned int type, unsigned int code, int value)
++{
++	if (type == EV_SYN || !ACCESS_ONCE(q20_cg_auto))
++		return;
++	q20_cg_touch = jiffies;
++	q20_cg_touched = true;
++	if (ACCESS_ONCE(q20_cg_at) != Q20_CG_BURST && !ACCESS_ONCE(q20_cg_hot) && !ACCESS_ONCE(q20_cg_screen_off))
++		queue_work(q20_cg_wq, &q20_cg_input_work);
++}
++
++static int q20_cg_connect(struct input_handler *handler, struct input_dev *dev, const struct input_device_id *id)
++{
++	struct input_handle *h = kzalloc(sizeof(*h), GFP_KERNEL);
++	int rc;
++
++	if (!h)
++		return -ENOMEM;
++	h->dev = dev;
++	h->handler = handler;
++	h->name = "q20_cpugov";
++	rc = input_register_handle(h);
++	if (!rc) {
++		rc = input_open_device(h);
++		if (rc)
++			input_unregister_handle(h);
++	}
++	if (rc)
++		kfree(h);
++	return rc;
++}
++
++static void q20_cg_disconnect(struct input_handle *h)
++{
++	input_close_device(h);
++	input_unregister_handle(h);
++	kfree(h);
++}
++
++/* The touchscreen, the keys and the trackpad; not the sensors, which report all the time. */
++static const struct input_device_id q20_cg_ids[] = {
++	{
++		.flags = INPUT_DEVICE_ID_MATCH_EVBIT | INPUT_DEVICE_ID_MATCH_ABSBIT,
++		.evbit = { BIT_MASK(EV_ABS) },
++		.absbit = { [BIT_WORD(ABS_MT_POSITION_X)] = BIT_MASK(ABS_MT_POSITION_X) },
++	},
++	{ .flags = INPUT_DEVICE_ID_MATCH_EVBIT, .evbit = { BIT_MASK(EV_KEY) } },
++	{ .flags = INPUT_DEVICE_ID_MATCH_EVBIT, .evbit = { BIT_MASK(EV_REL) } },
++	{ },
++};
++
++static struct input_handler q20_cg_handler = {
++	.event = q20_cg_event,
++	.connect = q20_cg_connect,
++	.disconnect = q20_cg_disconnect,
++	.name = "q20_cpugov",
++	.id_table = q20_cg_ids,
++};
++
++/* ======================================================================== */
++/* /proc/q20_cpugov                                                         */
++/* ======================================================================== */
++
++static int q20_cg_show(struct seq_file *m, void *v)
++{
++	int i;
++
++	mutex_lock(&q20_cg_lock);
++	q20_cg_account();
++	seq_printf(m, "mode: %s%s\n", q20_cg_auto ? "auto" : "by hand", q20_cg_screen_off ? ", the screen is off" : "");
++	seq_printf(m, "now: %s, load %u %%, warm %u times%s\n", q20_cg_name[q20_cg_at], q20_cg_load, q20_cg_hots,
++		   q20_cg_hot ? ", no burst now for that" : "");
++	for (i = 0; i < Q20_CG_N; i++)
++		seq_printf(m, "%s: %u MHz, %lld ms, %lu times\n", q20_cg_name[i], q20_cg_mhz[i], q20_cg_ms[i],
++			   q20_cg_changes[i]);
++	seq_printf(m, "burst_ms: %u\nrefused: %lu\n", q20_cg_burst_ms, q20_cg_refused);
++	mutex_unlock(&q20_cg_lock);
++	return 0;
++}
++
++static int q20_cg_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, q20_cg_show, NULL);
++}
++
++static ssize_t q20_cg_write(struct file *file, const char __user *ubuf, size_t count, loff_t *ppos)
++{
++	char buf[24], word[12];
++	size_t n = min(count, sizeof(buf) - 1);
++	unsigned int v = 0, old;
++	int i, got, rc = 0;
++
++	if (copy_from_user(buf, ubuf, n))
++		return -EFAULT;
++	buf[n] = 0;
++	got = sscanf(buf, "%11s %u", word, &v);
++	if (got < 1)
++		return -EINVAL;
++	mutex_lock(&q20_cg_lock);
++	if (!strcmp(word, "auto") && got == 1) {
++		if (!q20_cg_auto) {
++			rc = q20_cf_go(q20_cg_mhz[Q20_CG_BASE]);
++			if (!rc) {
++				q20_cg_at = Q20_CG_BASE;
++				q20_cg_auto = true;
++				q20_cg_look();
++				q20_cg_again();
++			}
++		}
++	} else if ((!strcmp(word, "off") && got == 1) || (!strcmp(word, "fixed") && got == 2)) {
++		rc = q20_cf_go(got == 1 ? q20_cg_mhz[Q20_CG_BASE] : v);
++		if (!rc) {
++			q20_cg_account();
++			q20_cg_at = Q20_CG_BASE;
++			q20_cg_auto = false;
++		}
++	} else if (!strcmp(word, "burst_ms") && got == 2 && v <= Q20_CG_LONG_MS) {
++		q20_cg_burst_ms = v;
++	} else {
++		rc = -EINVAL;
++		for (i = 0; i < Q20_CG_N; i += 2)	/* ease and burst; base stays */
++			if (!strcmp(word, q20_cg_name[i]) && got == 2) {
++				/* tried now, so that a clock without a voltage is refused here and not later */
++				old = q20_cg_mhz[q20_cg_at];
++				rc = q20_cf_go(v);
++				if (!rc) {
++					q20_cg_mhz[i] = v;
++					rc = q20_cf_go(q20_cg_at == i ? v : old);
++				}
++			}
++	}
++	mutex_unlock(&q20_cg_lock);
++	return rc ? rc : count;
++}
++
++static const struct file_operations q20_cg_fops = {
++	.owner = THIS_MODULE,
++	.open = q20_cg_open,
++	.read = seq_read,
++	.write = q20_cg_write,
++	.llseek = seq_lseek,
++	.release = single_release,
++};
++
++/* late_initcall_sync: after q20_cf_init() has both cores at 1512 MHz. */
++static int __init q20_cg_init(void)
++{
++	int rc;
++
++	if (!machine_is_bb_classic() || !q20_cf_follows_screen())
++		return 0;
++	/* a slower column ends below 1674 MHz: 1620 in the nominal one; the slow one has no burst */
++	q20_cg_mhz[Q20_CG_BURST] = max(q20_cg_mhz[Q20_CG_BASE], min(q20_cg_mhz[Q20_CG_BURST], q20_cf_most()));
++	if (q20_cf_go(q20_cg_mhz[Q20_CG_BASE])) {
++		pr_warn("q20: cpugov: off, the cores do not take 1512 MHz\n");
++		return 0;
++	}
++	q20_cg_wq = alloc_workqueue("q20_cpugov", WQ_HIGHPRI | WQ_UNBOUND, 1);
++	if (!q20_cg_wq)
++		return -ENOMEM;
++	q20_cg_since = ktime_get();
++	q20_cg_look();
++	rc = input_register_handler(&q20_cg_handler);
++	if (rc)
++		pr_warn("q20: cpugov: no input handler (%d), no burst\n", rc);
++	if (!proc_create("q20_cpugov", S_IRUSR | S_IWUSR, NULL, &q20_cg_fops))
++		pr_err("q20: cpugov: no /proc/q20_cpugov\n");
++	pr_info("q20: cpugov: %s: ease %u, base %u, burst %u MHz\n", q20_cg_auto ? "auto" : "off", q20_cg_mhz[0],
++		q20_cg_mhz[1], q20_cg_mhz[2]);
++	if (q20_cg_auto)
++		q20_cg_again();
++	return 0;
++}
++late_initcall_sync(q20_cg_init);

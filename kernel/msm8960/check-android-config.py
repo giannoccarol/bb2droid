@@ -372,6 +372,8 @@ TEST_AIDS = [
                                '0190-0191; in the release kernel since 0227, which lowers the clock with the screen): the bank of gfx3d_clk '
                                'not in use is programmed and the glitch-free mux switched, under kgsl\'s '
                                'device mutex, with the voltage and PLL2 gates of the boot'),
+    ('Q20_CPUGOV', 'y', 'y', 'three speeds for the cores while the screen is on (board-q20-cpugov.c, patch 0229): a burst above 1512 MHz for a touch, '
+                            '1026 MHz while the phone is not used; q20_cpugov=off keeps them at 1512 MHz'),
     ('Q20_NFC', 'y', 'y', 'the NFC controller at 0x76 on GSBI8 (board-q20-nfc.c, patch 0224): /dev/bcm2079x-i2c, off until it is opened and switched on'),
     ('Q20_NFC_DEFAULT_ON', 'y', 'y', 'without a q20_nfc= word (patch 0226): the command line of the internal storage has no room for one'),
     ('BCM2079X', 'y', 'y', 'selected by Q20_NFC: the base tree\'s driver'),

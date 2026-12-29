@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 22:14:08 +0100
+Subject: [PATCH] NFC: bcm2079x: write again when the controller is asleep
+
+The controller does not answer to its address while it sleeps, and the HAL
+writes as soon as it has pulled the wake line. The command was lost then,
+"failed to write -107", and two seconds later Android's NFC service gave up
+and was started again. Write again, up to 30 times a millisecond apart.
+---
+ drivers/nfc/bcm2079x-i2c.c | 21 +++++++++++++++++++--
+ 1 file changed, 19 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/nfc/bcm2079x-i2c.c b/drivers/nfc/bcm2079x-i2c.c
+index 2059e4a9..922d28d1 100644
+--- a/drivers/nfc/bcm2079x-i2c.c
++++ b/drivers/nfc/bcm2079x-i2c.c
+@@ -49,6 +49,8 @@
+ #define PACKET_TYPE_HCIEV	(4)
+ #define MAX_PACKET_SIZE		(PACKET_HEADER_SIZE_NCI + 255)
+ 
++#define WAKE_TRIES		30	/* a millisecond apart */
++
+ struct bcm2079x_dev {
+ 	wait_queue_head_t read_wq;
+ 	struct mutex read_mutex;
+@@ -60,6 +62,7 @@ struct bcm2079x_dev {
+ 	bool irq_enabled;
+ 	spinlock_t irq_enabled_lock;
+ 	unsigned int count_irq;
++	int most_tries;
+ };
+ 
+ static void bcm2079x_init_stat(struct bcm2079x_dev *bcm2079x_dev)
+@@ -242,7 +245,7 @@ static ssize_t bcm2079x_dev_write(struct file *filp, const char __user *buf,
+ {
+ 	struct bcm2079x_dev *bcm2079x_dev = filp->private_data;
+ 	char tmp[MAX_BUFFER_SIZE];
+-	int ret;
++	int ret, tries;
+ 
+ 	if (count > MAX_BUFFER_SIZE) {
+ 		dev_err(&bcm2079x_dev->client->dev, "out of memory\n");
+@@ -258,7 +261,21 @@ static ssize_t bcm2079x_dev_write(struct file *filp, const char __user *buf,
+ 	mutex_lock(&bcm2079x_dev->read_mutex);
+ 	/* Write data */
+ 
+-	ret = i2c_master_send(bcm2079x_dev->client, tmp, count);
++	/*
++	 * A controller that sleeps does not answer to its address.  The HAL
++	 * pulls the wake line and writes at once; it is awake some ms later.
++	 */
++	for (tries = 0; ; tries++) {
++		ret = i2c_master_send(bcm2079x_dev->client, tmp, count);
++		if (ret != -ENOTCONN || tries == WAKE_TRIES)
++			break;
++		usleep_range(1000, 1500);
++	}
++	if (ret > 0 && tries > bcm2079x_dev->most_tries) {
++		bcm2079x_dev->most_tries = tries;
++		dev_info(&bcm2079x_dev->client->dev,
++			 "asleep: answered at try %d\n", tries + 1);
++	}
+ 	if (ret != count) {
+ 		dev_err(&bcm2079x_dev->client->dev,
+ 			"failed to write %d\n", ret);

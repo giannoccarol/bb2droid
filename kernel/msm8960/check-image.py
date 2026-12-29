@@ -874,7 +874,8 @@ ABSENT_NO_POWER = r'^(q20_cf_.*|q20_so_.*)$'
 PRESENT_STANDBY = ['q20_sb_screen', 'q20_sb_work_fn', 'q20_sb_setup', 'q20_sb_init', 'q20_fb_sb_panel', 'q20_clk_sb_mmfab',
                    'q20_clk_sb_mmfab_last', 'q20_sb_gpu_prepare', 'q20_sb_gpu_unprepare', 'q20_sb_rest_work_fn', 'q20_so_active',
                    'q20_sb_camera', 'q20_touch_sb', 'q20_cr_setup', 'q20_cr_rest', 'q20_cr_wake', 'q20_cr_peek', 'q20_cr_l2_set',
-                   'q20_cr_vctl_set', 'q20_cr_regs', 'q20_cr_saw_wr']
+                   'q20_cr_vctl_set', 'q20_cr_regs', 'q20_cr_saw_wr', 'q20_cr_hf_wr', 'q20_cr_l2_rate', 'q20_cr_lower', 'q20_cf_rate',
+                   'q20_cf_go', 'q20_cg_init', 'q20_cg_fn', 'q20_cg_screen']
 # Both Android configurations since fork patch 0151 (patches 0144-0146, CONFIG_Q20_CHARGE): the charge supervisor.
 # q20_charge_fast_poll is called by the screen-off code alone, which stays a test aid; the function itself is in both.
 PRESENT_CHARGE = ['q20_charge_step', 'q20_charge_check', 'q20_charge_fast_poll', 'q20k_wr', 'q20k_start', 'q20k_stop', 'q20k_set_ibat',
@@ -3384,7 +3385,7 @@ def check_camera(elf, img):
 
 # Patches 0123-0125 (both Android profiles since fork patch 0203): board-q20-cpufreq.c and board-q20-screenoff.c. The proc files, the IPI function, the reboot notifier
 # and the hooks (called from the drivers' work functions) are made roots by name.
-POWER_ROOTS = r'|q20_cf_.*|q20_so_.*|q20_rtc_.*|q20_cr_.*'
+POWER_ROOTS = r'|q20_cf_.*|q20_cg_.*|q20_so_.*|q20_rtc_.*|q20_cr_.*'
 # Stock callers of set_l2_indirect_reg that may be in the image: name -> what it writes.
 _ACPU_WHY = ('acpuclock-krait.c, reached only from acpuclk_krait_init() in the probe of acpuclk-8960, whose device '
              'msm8960_device_acpuclk the Q20 board never registers (item 8d checks it is referenced from nowhere)')
@@ -3407,6 +3408,8 @@ CR_REGS = [(0xFA006028, 'AUX_CLK_SEL of the L2 0x02011028'), (0xFA016400, 'HFPLL
            (0xFA008014, 'SAW2 cpu0 VCTL'), (0xFA009014, 'SAW2 cpu1 VCTL'), (0xFA008010, 'SAW2 cpu0 STS1'), (0xFA009010, 'SAW2 cpu1 STS1'),
            (0xFA008018, 'SAW2 cpu0 AVS_CTL'), (0xFA009018, 'SAW2 cpu1 AVS_CTL'), (0xFA008020, 'SAW2 cpu0 SPM_CTL'),
            (0xFA009020, 'SAW2 cpu1 SPM_CTL')]
+# Patch 0228: the L2's HFPLL, written by q20_cr_l2_hfpll_set() alone, for "l2 <MHz>" of /proc/q20_cpufreq.
+CR_HF_WR = [(0xFA016400, 'HFPLL L2 MODE 0x00903400'), (0xFA016408, 'HFPLL L2 L 0x00903408')]
 CR_SAW_WR = [(0xFA008030, 'SAW2 cpu0 RST 0x02089030'), (0xFA008014, 'SAW2 cpu0 VCTL 0x02089014'),
              (0xFA009030, 'SAW2 cpu1 RST 0x02099030'), (0xFA009014, 'SAW2 cpu1 VCTL 0x02099014')]
 # The hooks of mach/q20_screenoff.h and the driver functions that must call them.
@@ -3514,7 +3517,10 @@ def check_standby_calls(start, edges):
         'q20_cr_wake': r'^q20_cf_(set|screen|key_fn|reboot_event)$',
         'q20_cr_command': r'^q20_sb_proc_write$', 'q20_cr_l2_set': r'^q20_cr_l2_mux$', 'q20_cr_vctl_set': r'^q20_cr_(vop_fn|volt)$',
         # patch 0223: full speed, once at boot or by hand
-        'q20_cf_raise': r'^q20_cf_(init|proc_write)$', 'q20_cf_hfpll_set': r'^q20_cf_raise$', 'q20_cr_raise': r'^q20_cf_raise$',
+        'q20_cf_raise': r'^q20_cf_(init|proc_write)$', 'q20_cf_hfpll_set': r'^q20_cf_(raise|rate)$', 'q20_cr_raise': r'^q20_cf_(raise|rate)$',
+        # patches 0228-0229: any clock with its voltage, for the three speeds; the L2's by hand
+        'q20_cf_rate': r'^q20_cf_(go|reboot_event)$', 'q20_cf_go': r'^q20_cg_(to|write|init)$', 'q20_cr_lower': r'^q20_cf_rate$',
+        'q20_cr_l2_rate': r'^q20_cf_proc_write$', 'q20_cr_l2_hfpll_set': r'^q20_cr_l2_rate$', 'q20_cg_screen': r'^q20_cf_screen$',
     }
     bad = []
     for name, pat in sorted(hooks.items()):
@@ -3530,7 +3536,7 @@ def check_standby_calls(start, edges):
         'q20_sb_screen by the screen-off state change, q20_sb_camera by the capture driver (patch 0159), q20_sb_gpu_prepare/unprepare '
         'through the GPU core clock ops only, the panel, fabric and touch parts by board-q20-standby.c alone; q20_cr_rest and q20_cr_wake '
         '(patch 0220) by the clock switch alone, q20_cr_l2_set by q20_cr_l2_mux, q20_cr_vctl_set by q20_cr_volt and its IPI; the HFPLL '
-        'writes and q20_cr_raise (patch 0223) by q20_cf_raise alone, at boot and by /proc' if not bad
+        'writes and q20_cr_raise (patch 0223) by q20_cf_raise, at boot and by /proc, and q20_cf_rate (0228), for board-q20-cpugov.c' if not bad
         else 'unexpected: ' + '; '.join(bad))
     r = callers_of('q20_rpm_mmfab')
     row('OK' if r and all(c in ('q20_clk_init', 'q20_clk_write', 'q20_clk_proc_write', 'q20_clk_sb_mmfab') or c.startswith('q20_clk_') for c in r)
@@ -3961,6 +3967,7 @@ def check_power(elf, img):
     # patch 0223: board-q20-cpufreq.c writes the cores' HFPLLs through q20_cf_hfpll_set alone
     for name, reviewed, user, what in (('q20_cr_regs', CR_REGS, 'q20_cr_peek', 'the registers board-q20-cpurest.c reads'),
                                        ('q20_cr_saw_wr', CR_SAW_WR, 'q20_cr_vctl_set', 'the registers board-q20-cpurest.c writes'),
+                                       ('q20_cr_hf_wr', CR_HF_WR, 'q20_cr_l2_hfpll_set', 'the registers of the L2\'s HFPLL it writes'),
                                        ('q20_cf_hf_wr', CF_HF_WR, 'q20_cf_hfpll_set', 'the registers board-q20-cpufreq.c writes')):
         got, want = table(name, '<I'), [v for v, _n in reviewed]
         row('OK' if got == want else 'FAIL', '%s (%s)' % (name, what),
@@ -4023,7 +4030,7 @@ def check_power(elf, img):
                 continue
             for loc in locs:
                 nm = elf.symbol_at(loc)[2]
-                if re.match(r'^(q20_cf_|q20_so_|q20_cr_)', nm) and nm not in ('q20_cf_regs', 'q20_cf_hf_wr', 'q20_cr_regs', 'q20_cr_saw_wr'):
+                if re.match(r'^(q20_cf_|q20_cg_|q20_so_|q20_cr_)', nm) and nm not in ('q20_cf_regs', 'q20_cf_hf_wr', 'q20_cr_regs', 'q20_cr_saw_wr', 'q20_cr_hf_wr'):
                     held.setdefault(nm, set()).add(v)
     row('OK' if not held else 'FAIL', 'static I/O addresses in board-q20-cpufreq.c, -screenoff.c and -cpurest.c',
         'none held by a function (they go through q20_cf_regs, q20_cf_hf_wr, q20_cr_regs and q20_cr_saw_wr; the screen-off file touches no hardware)' if not held
