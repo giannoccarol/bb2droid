@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 22:09:24 +0100
+Subject: [PATCH] Snap: take a picture with a phone that lies flat
+
+A phone on a table has no orientation, and before the first one the app
+keeps -1. On a screen that is not higher than wide it adds 90 to that, asks
+the camera for a rotation of 89 or 271 degrees and is closed for it, as soon
+as the shutter is pressed.
+
+Take the picture upright then, as on other screens.
+
+Change-Id: I3f6d0f8f5b0f9a6a4c8c31d2f0b7f5d9e1a2c4b6
+---
+ src/com/android/camera/PhotoModule.java | 4 +++-
+ src/com/android/camera/VideoModule.java | 4 +++-
+ 2 files changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/src/com/android/camera/PhotoModule.java b/src/com/android/camera/PhotoModule.java
+index 3261b15..0322246 100755
+--- a/src/com/android/camera/PhotoModule.java
++++ b/src/com/android/camera/PhotoModule.java
+@@ -1789,7 +1789,9 @@ public class PhotoModule
+         }
+ 
+         // Set rotation and gps data.
+-        int orientation = (mOrientation + mOrientationOffset) % 360;
++        // Nothing known yet, as with a phone that lies flat: upright.
++        int orientation = mOrientation == OrientationEventListener.ORIENTATION_UNKNOWN ? 0 :
++                (mOrientation + mOrientationOffset) % 360;
+         mJpegRotation = CameraUtil.getJpegRotation(mCameraId, orientation);
+         String pictureFormat = mParameters.get(KEY_PICTURE_FORMAT);
+         Location loc = getLocationAccordPictureFormat(pictureFormat);
+diff --git a/src/com/android/camera/VideoModule.java b/src/com/android/camera/VideoModule.java
+index 91c6aec..233bd15 100755
+--- a/src/com/android/camera/VideoModule.java
++++ b/src/com/android/camera/VideoModule.java
+@@ -683,7 +683,9 @@ public class VideoModule implements CameraModule,
+             }
+ 
+             // Set rotation and gps data.
+-            int orientation = (mOrientation + mOrientationOffset) % 360;
++            // Nothing known yet, as with a phone that lies flat: upright.
++            int orientation = mOrientation == OrientationEventListener.ORIENTATION_UNKNOWN ? 0 :
++                    (mOrientation + mOrientationOffset) % 360;
+             int rotation = CameraUtil.getJpegRotation(mCameraId, orientation);
+             mParameters.setRotation(rotation);
+             Location loc = mLocationManager.getCurrentLocation();
+-- 
+2.98.0
+

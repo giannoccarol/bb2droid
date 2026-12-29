@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 22:09:47 +0100
+Subject: [PATCH] SystemUI: no palette is no reason to stop
+
+Palette hands over null when the picture was recycled before its colours
+could be read. That happens to the wallpaper shortly after the phone has
+started, and the whole system interface was closed and started again for the
+colour of the lock screen's visualizer.
+
+Change-Id: I6b1c9e4d2a7f3085b4e6d1c8f9a02b7735ce41d8
+---
+ .../src/com/android/systemui/statusbar/VisualizerView.java    | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/VisualizerView.java b/packages/SystemUI/src/com/android/systemui/statusbar/VisualizerView.java
+index 3d9c0ec5..f31f963a 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/VisualizerView.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/VisualizerView.java
+@@ -238,6 +238,10 @@ public class VisualizerView extends View
+     public void onGenerated(Palette palette) {
+         int color = Color.TRANSPARENT;
+ 
++        if (palette == null) {
++            // the picture was gone before its colours were read; the next one brings its own
++            return;
++        }
+         color = palette.getVibrantColor(color);
+         if (color == Color.TRANSPARENT) {
+             color = palette.getLightVibrantColor(color);
+-- 
+2.98.0
+

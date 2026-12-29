@@ -29,6 +29,8 @@ are in UTC.
 ### Fixed
 
 - Without a SIM card Android says "No SIM card" instead of "Invalid Card".
+- Camera: with the phone lying flat on a table since the app was opened, the shutter closed the app, with both cameras. It takes the picture now.
+- Android's own interface could close and start again some seconds after the start of the phone, for the colours of the lock screen.
 
 ## [0.3.12-testkeys] - 2026-12-29
 
