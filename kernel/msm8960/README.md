@@ -598,7 +598,9 @@ it slows a fast drag was not measured.
 `CONFIG_Q20_CPUFREQ_MUX` (`arch/arm/mach-msm/board-q20-cpufreq.c`, patches 0123, 0202, 0204) moves both cores
 between the clock BB10 left (each core's HFPLL) and PLL8 (384 MHz), or HFPLL/2, with each core's clock multiplexer
 alone. No cpufreq driver is registered. BB10 changes its clocks with the load, so the clock it leaves differs from one
-handoff to the next: 1512 MHz at 1150 mV was measured first, 1242 MHz at 1100 mV on 2026-12-24.
+handoff to the next: 1512 MHz at 1150 mV was measured first, 1242 MHz at 1100 mV on 2026-12-24, 594 MHz and 384 MHz (the
+HFPLLs off, so that no switch is possible) on 2026-12-29. Since then the loader hands over at full speed
+([bb10/loader](../../bb10/loader/README.md)).
 
 | `q20_cpufreq=` | What happens |
 |---|---|

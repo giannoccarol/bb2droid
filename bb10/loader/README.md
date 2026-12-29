@@ -35,6 +35,11 @@ QNX.
      reading commands and page tables in memory that is the new kernel's by then. One clock register is
      read, nothing is written, and the line `LOADER handoff gpu:` says what was seen. The kernel lets
      a GPU that comes over running all the same finish (kernel patch 0212);
+   - as its last step keeps both cores busy until BB10 has them at full speed, at most 0.7 s, then goes on in any case (fork).
+     BB10 sets their speed by the load, the steps before the jump mostly wait, and Android keeps the speed it is given until
+     the next start: on 2026-12-29 two starts got 594 and 384 MHz instead of 1512, and the second took over 8 minutes to
+     show the lock screen. The registers of the cores' PLLs are read, nothing is written. A rehearsal says in the line
+     `LOADER handoff cores:` what it saw; after a real start `/proc/q20_cpufreq` and the kernel's log have the speed;
    - pets the AP watchdog once, masks interrupts, sends CPU1 to the park stub in the park page
      (MMU and data cache off; the parked core stays there until the kernel writes an entry address
      into the stub's release word), and on CPU0 switches the table, turns the data cache and the

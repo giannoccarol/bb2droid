@@ -315,6 +315,18 @@ j 'handoff gpu: clock register 0x80ff08a5, running in ([0-9]+) of \1 looks, wait
 j 'handoff gpu: the clock register cannot be mapped, going on without a look$' - BB2DROID_FAKE_GPU=nomap -- $O
 t 0 HANDOFF-DRY-OK 'handoff gpu: .* it has stopped$' - -- --dry $O
 t 0 HANDOFF-CHECK-OK - 'handoff gpu:' BB2DROID_FAKE_GPU=always -- --check $O
+# the speed of the cores at the jump: read only, bounded, never a reason to stay in BB10
+S='at first cpu0 PLL mode=0 L=0x16, cpu1 mode=0 L=0x2e'
+F='at the end cpu0 mode=7 L=0x38, cpu1 mode=7 L=0x38'
+t 0 HANDOFF-DRY-OK "handoff cores: at first cpu0 PLL mode=7 L=0x38, cpu1 mode=7 L=0x38; $F; [0-9]+ looks in (19|[2-9][0-9]) ms: full speed\$" - -- --dry $O
+t 0 HANDOFF-DRY-OK "handoff cores: $S; $F; [0-9]+ looks in (3[0-9]{2}|4[0-9]{2}) ms: full speed\$" - BB2DROID_FAKE_CORES=350 -- --dry $O
+t 0 HANDOFF-DRY-OK "handoff cores: $S; at the end cpu0 mode=0 L=0x16, .* in (699|7[0-9]{2}) ms: NOT at full speed, going on\$" - BB2DROID_FAKE_CORES=never -- --dry $O
+t 0 HANDOFF-DRY-OK 'handoff cores: .*at the end cpu0 mode=7 L=0x38, cpu1 mode=0 L=0x2e; .* ms: NOT at full speed' - BB2DROID_FAKE_CORES=one -- --dry $O
+t 0 HANDOFF-DRY-OK 'handoff cores: .*; 1000000 looks in 0 ms: NOT at full speed' - BB2DROID_FAKE_CORES=never BB2DROID_FAKE_TIMER=dead -- --dry $O
+t 0 HANDOFF-DRY-OK 'handoff cores: their PLLs cannot be mapped, going on without a look$' 'full speed' BB2DROID_FAKE_CORES=nomap -- --dry $O
+j 'SHIM JUMP pc=0x90909000 cpu=0 ' 'BACK handoff|handoff cores' BB2DROID_FAKE_CORES=never -- $O
+j 'SHIM JUMP pc=0x90909000 cpu=0 ' 'BACK handoff|handoff cores' BB2DROID_FAKE_CORES=200 -- $O
+t 0 HANDOFF-CHECK-OK - 'handoff cores' BB2DROID_FAKE_CORES=never -- --check $O
 # refusals: nothing masked, nothing written to the word page or the watchdog
 W='SHIM EXIT word page w0=0x57443242 w1=0x11110000 w80=0x51320080 loader: kpss \+0x38=0$'
 R=BB2DROID_FAKE_PMEM_REPORT=1

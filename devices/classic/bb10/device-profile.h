@@ -31,6 +31,17 @@
 #define DEV_GPU_CLOCK_REG 0x04000080u
 #define DEV_GPU_CLOCK_ON 0x00000001u
 
+/* The clocks of the two cores: the page with their PLLs (HFPLL), the offsets of MODE and L of each, MODE while the PLL runs,
+ * and L at the highest speed (56 * 27 MHz = 1512 MHz). Only read: the loader waits with the jump until BB10 has both cores
+ * there. A profile without DEV_CORE_PLL_PAGE does not wait. */
+#define DEV_CORE_PLL_PAGE 0x00903000u
+#define DEV_CORE0_PLL_MODE 0x200u
+#define DEV_CORE0_PLL_L 0x208u
+#define DEV_CORE1_PLL_MODE 0x300u
+#define DEV_CORE1_PLL_L 0x308u
+#define DEV_CORE_PLL_RUNS 7u
+#define DEV_CORE_PLL_L_MAX 0x38u
+
 /* The preserved-memory region the stock startup reserves, and the tail of it that the stock
  * software leaves unused (where the trace object and the park page are reserved). */
 #define DEV_PMEM_BASE 0xBF1F7000u

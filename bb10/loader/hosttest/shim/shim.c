@@ -72,6 +72,8 @@
  *   BB2DROID_FAKE_RWFAIL=park   only the writable mapping of the park page fails
  *   BB2DROID_FAKE_GPU           handoff: the GPU's clock runs for so many ms after the loader looks for the first
  *                          time, "always", or "nomap" (the register cannot be mapped). Default: stopped
+ *   BB2DROID_FAKE_CORES         handoff: BB10 has the cores at full speed only so many ms after the loader's first look at
+ *                          their PLLs, "never", "one" (never CPU1), or "nomap". Default: at full speed
  * `handoff` without --dry does not return on the device. Here the model of the section prints
  * "SHIM JUMP ..." lines (what the trampoline would have jumped to and in which state), writes
  * the payload's first stage word and leaves with _exit(0).
@@ -299,6 +301,21 @@ static void gpu_tick(void)
     mmcc_page[0x80 / 4] = on ? 0x80ff08a5u : 0x80ff08a0u;
 }
 
+/* The PLLs of the cores. Slow is what a start on 2026-12-29 had: both off, L 0x16 and 0x2e. */
+static uint32_t hfpll_page[PAGE / 4] __attribute__((aligned(PAGE)));
+static uint64_t hfpll_since;
+static void hfpll_tick(void)
+{
+    const char *mode = fake("BB2DROID_FAKE_CORES");
+    int never = mode && strcmp(mode, "never") == 0, one = mode && strcmp(mode, "one") == 0;
+    int slow = never || (mode && !one && now_ns() - hfpll_since < strtoull(mode, NULL, 10) * 1000000ull);
+
+    hfpll_page[0x200 / 4] = slow ? 0 : 7;
+    hfpll_page[0x208 / 4] = slow ? 0x16 : 0x38;
+    hfpll_page[0x300 / 4] = slow || one ? 0 : 7;
+    hfpll_page[0x308 / 4] = slow || one ? 0x2e : 0x38;
+}
+
 /* BB2DROID_FAKE_CLOCK=stuck: the system clock does not move (a broken time base).
  * BB2DROID_FAKE_MONO_BASE=<ns>: the clock reads <ns> when the process starts (so that a state file with
  * a fixed timer_expiry_clock_ns can be tested). BB2DROID_FAKE_MONO_LATE=<s>: from the second read of
@@ -339,6 +356,7 @@ uint32_t shim_timer_reg(uint32_t offset)
     uint64_t ns = dead ? 0 : now_ns(), dgt, gpt = ns * 32768ull / 1000000000ull;
     uint32_t dgt_period = mode && strcmp(mode, "short") == 0 ? 4u : DGT_PERIOD;
 
+    hfpll_tick();
     dgt = ns / 4000ull * 27ull + ns % 4000ull * 27ull / 4000ull; /* 6.75 MHz without overflow */
     if (mode && strcmp(mode, "fast") == 0)
         dgt *= 2;
@@ -628,6 +646,11 @@ void *shim_mmap64(void *address, size_t length, int prot, int flags, int fd, off
         mmcc_since = now_ns();
         gpu_tick();
         return mmcc_page;
+    }
+    if (pa == 0x00903000u && length <= PAGE && !fake_is("BB2DROID_FAKE_CORES", "nomap")) {
+        hfpll_since = now_ns();
+        hfpll_tick();
+        return hfpll_page;
     }
     if (pa == TMR_PA && length <= PAGE)
         return timer_page;

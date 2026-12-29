@@ -126,6 +126,7 @@ static struct crit_args g_args __attribute__((aligned(256)));
 static struct crit_args g_cal __attribute__((aligned(256)));
 static struct tio_map g_timer_map;
 static uint32_t g_timer_va, g_timer_hz;
+static uint32_t g_timer_count;         /* its count register: offset in the timer block */
 static uint32_t g_timer_period;        /* ticks per wrap of a clear-on-match timer, 0 = free-running */
 static const char *g_timer_name = "none";
 static uint32_t g_ipms;                /* wait-loop iterations per millisecond */
@@ -696,6 +697,7 @@ static int timer_pick(void)
         chosen = &gpt;
     if (chosen) {
         g_timer_va = (uint32_t)(uintptr_t)(g_timer_map.p + chosen->count);
+        g_timer_count = chosen->count;
         g_timer_hz = chosen->hz;
         g_timer_period = chosen->period;
         g_timer_name = chosen->name;
@@ -2207,6 +2209,107 @@ static void gpu_quiet(void)
 #endif
 }
 
+/* ---- the cores before the jump --------------------------------------------------------------
+ * BB10 sets the speed of the cores by their load, and Android keeps the one they have at the jump: its kernel moves a core
+ * from its PLL to a slower clock and back, but never sets the PLL (kernel patches 0102, 0104). The steps before the jump
+ * mostly wait, for the GPU and for the log on the eMMC, and BB10 slows down meanwhile: two starts on 2026-12-29 got 594 and
+ * 384 MHz instead of 1512. So the last thing before the section is work. CPU1 spins in T1's wait for GO, CPU0 spins here,
+ * until both PLLs have been at the highest speed for CORES_HOLD_MS (BB10 raised the cores in about 150 ms, handoff.log of
+ * 2026-12-25). After CORES_WAIT_MS it goes on in any case: a slow start is better than none. Registers are read, nothing is
+ * written, and there is no system call in cores_fast(). */
+#define CORES_HOLD_MS 20u
+#define CORES_WAIT_MS 700u               /* well within T1_GO_MS */
+#define CORES_LOOKS 8000000u             /* when the timer stands still ... */
+#define CORES_LOOKS_NO_TIMER 1000000u    /* ... and when there is none */
+
+struct cores {
+    uint32_t mode0, l0, mode1, l1;
+};
+static struct tio_map g_cores_map;
+static struct cores g_cores_first, g_cores_last;
+static uint32_t g_cores_looks, g_cores_ticks;
+static int g_cores_mapped, g_cores_fast;
+
+#ifdef DEV_CORE_PLL_PAGE
+static uint32_t core_reg(uint32_t offset)
+{
+    return *(const volatile uint32_t *)(const volatile void *)(g_cores_map.p + offset);
+}
+
+static int cores_look(struct cores *c)
+{
+    c->mode0 = core_reg(DEV_CORE0_PLL_MODE);
+    c->l0 = core_reg(DEV_CORE0_PLL_L);
+    c->mode1 = core_reg(DEV_CORE1_PLL_MODE);
+    c->l1 = core_reg(DEV_CORE1_PLL_L);
+    return (c->mode0 & DEV_CORE_PLL_RUNS) == DEV_CORE_PLL_RUNS && (c->mode1 & DEV_CORE_PLL_RUNS) == DEV_CORE_PLL_RUNS &&
+           c->l0 >= DEV_CORE_PLL_L_MAX && c->l1 >= DEV_CORE_PLL_L_MAX;
+}
+#endif
+
+/* Maps the page and looks once, with the fault guard: later there is no way to report anything. */
+static void cores_map(void)
+{
+#ifdef DEV_CORE_PLL_PAGE
+    if (tio_map_ro(DEV_CORE_PLL_PAGE, TIO_PAGE, &g_cores_map) != 0) {
+        out("LOADER handoff cores: their PLLs cannot be mapped, going on without a look\n");
+        return;
+    }
+    if (TIO_GUARD()) {
+        (void)cores_look(&g_cores_first);
+        g_cores_mapped = 1;
+        TIO_UNGUARD();
+    } else {
+        out("LOADER handoff cores PLL read");
+        tio_report_fault();
+    }
+#endif
+}
+
+static void cores_fast(void)
+{
+#ifdef DEV_CORE_PLL_PAGE
+    struct tacc t = { .period = g_timer_period };
+    uint64_t fast_since = 0;
+    uint32_t most = g_timer_va ? CORES_LOOKS : CORES_LOOKS_NO_TIMER;
+    uint32_t hold = g_timer_hz / 1000u * CORES_HOLD_MS, wait = g_timer_hz / 1000u * CORES_WAIT_MS;
+    int was = 0;
+
+    if (!g_cores_mapped)
+        return;
+    if (g_timer_va)
+        t.prev = timer_reg(g_timer_count);
+    for (g_cores_looks = 0; g_cores_looks < most && !g_cores_fast; g_cores_looks++) {
+        int fast = cores_look(&g_cores_last);
+
+        if (g_cores_looks == 0)
+            g_cores_first = g_cores_last;
+        if (g_timer_va)
+            tacc_step(&t, timer_reg(g_timer_count));
+        if (fast && !was)
+            fast_since = t.ticks;
+        was = fast;
+        g_cores_fast = fast && (!g_timer_va || t.ticks - fast_since >= hold);
+        if (g_timer_va && t.ticks >= wait)
+            break;
+    }
+    g_cores_ticks = clamp32(t.ticks);
+#endif
+}
+
+/* After a rehearsal or a run that backed out. A real run cannot say it: the kernel's log has the speed it got. */
+static void cores_report(void)
+{
+    if (g_cores_mapped)
+        out("LOADER handoff cores: at first cpu0 PLL mode=%lu L=0x%lx, cpu1 mode=%lu L=0x%lx; at the end cpu0 mode=%lu L=0x%lx, "
+            "cpu1 mode=%lu L=0x%lx; %lu looks in %lu ms: %s\n",
+            (unsigned long)g_cores_first.mode0, (unsigned long)g_cores_first.l0, (unsigned long)g_cores_first.mode1,
+            (unsigned long)g_cores_first.l1, (unsigned long)g_cores_last.mode0, (unsigned long)g_cores_last.l0,
+            (unsigned long)g_cores_last.mode1, (unsigned long)g_cores_last.l1, (unsigned long)g_cores_looks,
+            (unsigned long)(ticks_us(g_cores_ticks) / 1000u),
+            g_cores_fast ? "full speed" : "NOT at full speed, going on");
+}
+
 /* The ring is an auxiliary channel the payload appends to: its magic must be there now. */
 static int ring_check(uint32_t ring_pa, uint32_t want)
 {
@@ -3081,6 +3184,7 @@ static int cmd_handoff(const char *path, uint32_t pmem_base, uint32_t park_base,
     a->park_iters = cap_for(PARK_MS);
     a->back_iters = cap_for(BACK_MS);
     gpu_quiet(); /* before T1 starts: its wait for GO is bounded */
+    cores_map();
     g_t1_fn = crit_handoff_t1_real;
     if ((rc = t1_start()) != 0)
         return tio_end(rc, rc == 3 ? "CPU1-UNAVAILABLE" : "PREPARE-FAILED");
@@ -3187,6 +3291,7 @@ static int cmd_handoff(const char *path, uint32_t pmem_base, uint32_t park_base,
     }
 
     /* 8. No system call from here to the end of the masked section. */
+    cores_fast(); /* after the last write to the log, which leaves CPU0 idle, and before the table is copied */
     bad_words = tbl_settle(full, t.proc, t.kern, tramp_pa, section, TBL_SETTLE_TRIES, &tries, &place, diffs,
                             TBL_DIFF_MAX, &listed);
     if (place == TBL_PLACE_CONFLICT || bad_words != 0) {
@@ -3198,6 +3303,7 @@ static int cmd_handoff(const char *path, uint32_t pmem_base, uint32_t park_base,
             zb_wipe(park);
         out("LOADER handoff the tables changed during the copy (%lu words, %lu tries): not entering\n",
             (unsigned long)bad_words, (unsigned long)tries);
+        cores_report();
         if (place != TBL_PLACE_CONFLICT)
             table_diffs("handoff", "copy right before the section", diffs, listed);
         return tio_end(3, "REFUSED-TABLE-UNSTABLE");
@@ -3224,6 +3330,7 @@ static int cmd_handoff(const char *path, uint32_t pmem_base, uint32_t park_base,
     out("LOADER BACK handoff %s rc=%d(%s) (table copy right before the section: tries=%lu)\n",
         rehearse ? "rehearsal" : "REAL RUN: it backed out before the point of no return", rc, rc_name(rc),
         (unsigned long)tries);
+    cores_report();
     if (listed != 0)
         table_diffs("handoff", "a copy right before the section that failed before one matched", diffs, listed);
     if (t0_sched.set_error == 0)

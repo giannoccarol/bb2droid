@@ -19,6 +19,12 @@ are in UTC.
   sleep and lower the L2's clock and the cores' voltage. Not run on a phone yet, so what it saves is not known.
 - `tools/perf`: the `standby` measurement compares each of these parts with the phone as it is, on battery and in one start.
 
+### Fixed
+
+- Android could start slow and stay slow until the next start: BB10 lowers the cores' speed when it has little to do, and Android kept
+  what it was given, 594 or 384 MHz instead of 1512 in two starts on 2026-12-29. The loader now has BB10 bring both cores to full speed
+  right before it hands over.
+
 ### Changed
 
 - Mora 10 Launcher 0.8.0 instead of 0.7.19: a lighter Hub, the icon of a single app, an accent colour of your own.
