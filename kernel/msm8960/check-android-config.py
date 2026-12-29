@@ -368,9 +368,14 @@ TEST_AIDS = [
                               'held, touch controller asleep, L2 at 384 MHz and cores at 950 mV; each part switchable'),
     ('Q20_STANDBY_DEFAULT', '"panel,touch,l2,volt"', '"off"', 'what rests without a q20_standby= word (fork patch 0222); the test kernel '
                               'has each part switched on by hand'),
-    ('Q20_GPU_RATE', 'n', 'y', 'the GPU clock rate switch without a boot ("echo rate <MHz> > /proc/q20_gpu", board-q20-gpu.c, patches '
-                               '0190-0191): the bank of gfx3d_clk not in use is programmed and the glitch-free mux switched, under kgsl\'s '
-                               'device mutex, with the voltage and PLL2 gates of the boot. Not run on a phone yet'),
+    ('Q20_GPU_RATE', 'y', 'y', 'the GPU clock rate switch while it runs ("echo rate <MHz> > /proc/q20_gpu", board-q20-gpu.c, patches '
+                               '0190-0191; in the release kernel since 0227, which lowers the clock with the screen): the bank of gfx3d_clk '
+                               'not in use is programmed and the glitch-free mux switched, under kgsl\'s '
+                               'device mutex, with the voltage and PLL2 gates of the boot'),
+    ('Q20_NFC', 'y', 'y', 'the NFC controller at 0x76 on GSBI8 (board-q20-nfc.c, patch 0224): /dev/bcm2079x-i2c, off until it is opened and switched on'),
+    ('Q20_NFC_DEFAULT_ON', 'y', 'y', 'without a q20_nfc= word (patch 0226): the command line of the internal storage has no room for one'),
+    ('BCM2079X', 'y', 'y', 'selected by Q20_NFC: the base tree\'s driver'),
+    ('NFC', 'n', 'n', 'the Linux NFC subsystem (sockets, netlink): Android\'s stack does not use it'),
     ('BCMDHD_FW_PATH', '"/mnt/vendor/q20-firmware/bcmdhd_sta.bin"', '"/vendor/etc/wifi/bcmdhd_sta.bin"',
      'default Wi-Fi firmware path, the same as WIFI_DRIVER_FW_PATH_STA in the device tree: the tmpfs that '
      '"q20-boot.sh firmware-import" fills with the checked files from the card. The test configuration keeps the '

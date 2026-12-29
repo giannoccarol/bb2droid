@@ -1,0 +1,314 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 20:37:20 +0100
+Subject: [PATCH] ARM: msm: Q20: the GPU at 128 MHz while the screen is off
+
+The GPU's core clock is never gated on this board, so whatever rate the
+boot chose runs day and night. The rate switch of patches 0190 and 0191
+now follows the screen: 128 MHz from PLL8 when the backlight goes off,
+the boot's rate when it comes on or when a key says that it will. A PLL2
+that was started for the GPU stops meanwhile, unless a camera stream is
+on it, and is started again with the checks of the boot. If the rate is
+refused then, the GPU takes 192 MHz from PLL8.
+
+CONFIG_Q20_GPU_RATE is therefore no test aid any more and is on in
+q20_android_defconfig. board_q20_gpu.blank_mhz=0 leaves the rate alone.
+---
+ arch/arm/configs/q20_android_defconfig   |   1 +
+ arch/arm/mach-msm/Kconfig                |  13 +--
+ arch/arm/mach-msm/board-q20-cpufreq.c    |   3 +
+ arch/arm/mach-msm/board-q20-gpu.c        | 104 ++++++++++++++++++++---
+ arch/arm/mach-msm/board-q20-screenoff.c  |   5 +-
+ arch/arm/mach-msm/include/mach/q20_gpu.h |  15 +++-
+ 6 files changed, 121 insertions(+), 20 deletions(-)
+
+diff --git a/arch/arm/configs/q20_android_defconfig b/arch/arm/configs/q20_android_defconfig
+index b413ab98..c6aafe2b 100644
+--- a/arch/arm/configs/q20_android_defconfig
++++ b/arch/arm/configs/q20_android_defconfig
+@@ -426,6 +426,7 @@ CONFIG_Q20_INPUT=y
+ # CONFIG_Q20_FORCE_UP is not set
+ CONFIG_Q20_SMP=y
+ CONFIG_Q20_GPU=y
++CONFIG_Q20_GPU_RATE=y
+ CONFIG_MSM_KGSL=y
+ # CONFIG_MSM_KGSL_2D is not set
+ CONFIG_EXTRA_FIRMWARE="a225_pm4.fw a225_pfp.fw"
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index bef22125..b5d4231a 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1368,7 +1368,7 @@ config Q20_GPU
+ 	  Hidden while the q20_defconfig initramfs is built in, like Q20_USB.
+ 
+ config Q20_GPU_RATE
+-	bool "Q20: change the GPU's core clock rate without a boot (test aid)"
++	bool "Q20: change the GPU's core clock rate while it runs"
+ 	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on Q20_GPU && MSM_KGSL
+ 	help
+@@ -1379,11 +1379,12 @@ config Q20_GPU_RATE
+ 	  set_rate_mnd_banked() of clock-local.c does, under kgsl's device
+ 	  mutex.  The gates are those of the boot: the VDD_DIG readings for
+ 	  the row (read again; nothing is asked of the RPM or written to the
+-	  PMIC) and PLL2 for a PLL2 row (started on the first need, never
+-	  stopped).  /proc/q20_gpu gains the lines "switch:", "bank0:",
+-	  "bank1:" and "bus:".  Without this option the rate is the one the
+-	  boot chose.
+-	  See arch/arm/mach-msm/board-q20-gpu.c.  Off in q20_android_defconfig.
++	  PMIC) and PLL2 for a PLL2 row.  With q20_screenoff=on the clock
++	  goes to 128 MHz while the screen is off, and PLL2 stops
++	  (board_q20_gpu.blank_mhz=).  /proc/q20_gpu gains the lines
++	  "switch:", "bank0:", "bank1:", "bus:" and "screen off:".  Without
++	  this option the rate is the one the boot chose, all the time.
++	  See arch/arm/mach-msm/board-q20-gpu.c.
+ 
+ config Q20_CLK_MEASURE
+ 	bool "Q20: measure clocks with the SoC's frequency counter"
+diff --git a/arch/arm/mach-msm/board-q20-cpufreq.c b/arch/arm/mach-msm/board-q20-cpufreq.c
+index 46c99c1f..c75d2199 100644
+--- a/arch/arm/mach-msm/board-q20-cpufreq.c
++++ b/arch/arm/mach-msm/board-q20-cpufreq.c
+@@ -116,6 +116,7 @@
+ 
+ #include <asm/mach-types.h>
+ #include <mach/q20_cpufreq.h>
++#include <mach/q20_gpu.h>
+ #include <mach/q20_standby.h>
+ #include <mach/msm_iomap.h>
+ #include <mach/msm-krait-l2-accessors.h>
+@@ -705,6 +706,7 @@ static void q20_cf_key_fn(struct work_struct *work)
+ 			q20_cf_back = -1;
+ 			q20_cf_early = true;
+ 			q20_cf_keys++;
++			q20_gpu_screen(false);
+ 		}
+ 	}
+ 	if (q20_cf_early)
+@@ -724,6 +726,7 @@ static void q20_cf_key_down_fn(struct work_struct *work)
+ 		} else {
+ 			q20_cf_early = false;
+ 			q20_cf_keys_down++;
++			q20_gpu_screen(true);
+ 			q20_cf_lower();
+ 		}
+ 	}
+diff --git a/arch/arm/mach-msm/board-q20-gpu.c b/arch/arm/mach-msm/board-q20-gpu.c
+index a25bd89f..60487b1a 100644
+--- a/arch/arm/mach-msm/board-q20-gpu.c
++++ b/arch/arm/mach-msm/board-q20-gpu.c
+@@ -148,8 +148,8 @@
+  *   reset, 10 us, bypass off, 60 us, the lock bit of STATUS held for 50 us
+  *   within 5 ms, output on, the lock bit once more.  This is the start
+  *   board-q20-camera-capture.c has used on the phone since patch 0122.  It
+- *   then stays on until the phone restarts: the GPU's clock is never gated
+- *   (below), so its source may not stop.  When PLL2 is in use by someone
++ *   then stays on as long as the GPU runs from it: the GPU's clock is never
++ *   gated (below), so its source may not stop.  When PLL2 is in use by someone
+  *   else, has other values or does not lock, MODE is put back as found and
+  *   the rate is 192 MHz from PLL8 (whose voltage was shown), with a line in
+  *   the log.  The camera's pll2 clock plan is the other user: it asks
+@@ -158,20 +158,30 @@
+  *   the camera started itself, this file does not start it.
+  *
+  *   Idle.  The core clock runs at the chosen rate whenever the phone is on,
+- *   also while kgsl naps or sleeps and while the screen is blanked (see
+- *   "clocks" above), and with a PLL2 rate PLL2 runs too.  A higher rate
+- *   therefore costs power all the time, not only while drawing.
++ *   also while kgsl naps or sleeps (see "clocks" above), and with a PLL2 rate
++ *   PLL2 runs too.  A higher rate therefore costs power all the time, not
++ *   only while drawing.  With CONFIG_Q20_GPU_RATE that ends with the screen:
+  *
+- * Rate switch without a boot (CONFIG_Q20_GPU_RATE, a test aid; without it
+- * the rate is the boot's):
++ * Screen off (CONFIG_Q20_GPU_RATE, q20_screenoff=on):
++ *
++ *   board-q20-screenoff.c tells of the backlight.  When it goes off the core
++ *   clock goes to blank_mhz (128, PLL8) by the switch below, and PLL2, if
++ *   this file started it and no camera stream is on it, is stopped in
++ *   sr_pll_clk_disable()'s way (MODE b3:0 clear, as it was found).  When it
++ *   comes on, or a key says that it will (board-q20-cpufreq.c), PLL2 is
++ *   started as at boot and the rate goes back; if that is refused, to 192
++ *   MHz.  board_q20_gpu.blank_mhz=0 leaves the rate alone.
++ *
++ * Rate switch without a boot (CONFIG_Q20_GPU_RATE; without it the rate is
++ * the boot's):
+  *
+  *   echo rate <MHz> > /proc/q20_gpu     a row of the table above
+  *
+  *   The gates are the boot's, looked at again at every switch: the VDD_DIG
+  *   readings for the row's voltage (the RPM words and, with
+  *   q20_rail_pmic=on, the PMIC register are read again; nothing is asked
+- *   for), PLL2 for a PLL2 row (started as above on the first need, never
+- *   stopped), PLL8 voted and active for a PLL8 row.  The source of the bank
++ *   for), PLL2 for a PLL2 row (started as above on the first need, stopped
++ *   only with the screen), PLL8 voted and active for a PLL8 row.  The source of the bank
+  *   in use has to run as well: the glitch-free mux needs both.  A switch is
+  *   refused (-EBUSY) while a step chain or another switch runs, and when the
+  *   core step has not brought the clock up.
+@@ -430,7 +440,7 @@ static char q20_gpu_refusal[320];			/* state 2: why */
+  */
+ static DEFINE_SPINLOCK(q20_gpu_pll2_lock);
+ static bool q20_gpu_pll2_starting;	/* the core step is in q20_gpu_pll2_start() */
+-static bool q20_gpu_pll2_kept;		/* started here; never stopped */
++static bool q20_gpu_pll2_kept;		/* started here, and running */
+ static int q20_gpu_pll2_cam;		/* camera streams on the pll2 plan */
+ static char q20_gpu_pll2_why[200] = "not asked for";
+ 
+@@ -2048,7 +2058,7 @@ static int q20_gpu_step_register(void)
+ }
+ #endif
+ 
+-/* ---- rate switch without a boot (test aid) ----------------------------------- */
++/* ---- rate switch without a boot ---------------------------------------------- */
+ 
+ #ifdef CONFIG_Q20_GPU_RATE
+ #define Q20_RPM_ST_MM_FABRIC	13	/* MSM_RPM_8960_STATUS_ID_MM_FABRIC_CLK, kHz */
+@@ -2337,6 +2347,75 @@ log:
+ 	return rc;
+ }
+ 
++/*
++ * PLL2 off again, once the GPU runs from PLL8: MODE as it was found.  Not
++ * while a camera stream is on it.  The camera code is held off meanwhile
++ * (q20_gpu_pll2_starting), as during the start.
++ */
++static void q20_gpu_pll2_stop(void)
++{
++	unsigned long flags;
++	bool go;
++
++	spin_lock_irqsave(&q20_gpu_pll2_lock, flags);
++	go = q20_gpu_pll2_kept && !q20_gpu_pll2_cam && q20_gpu_src != MM_SRC_PLL2;
++	if (go) {
++		q20_gpu_pll2_kept = false;
++		q20_gpu_pll2_starting = true;
++	}
++	spin_unlock_irqrestore(&q20_gpu_pll2_lock, flags);
++	if (!go)
++		return;
++	mm_w_raw(mm_r(MM_PLL1_MODE) & ~0xFu, MM_PLL1_MODE);
++	snprintf(q20_gpu_pll2_why, sizeof(q20_gpu_pll2_why), "stopped with the screen (MODE 0x%x)",
++		 mm_r(MM_PLL1_MODE));
++	spin_lock_irqsave(&q20_gpu_pll2_lock, flags);
++	q20_gpu_pll2_starting = false;
++	spin_unlock_irqrestore(&q20_gpu_pll2_lock, flags);
++}
++
++/* ---- screen off -------------------------------------------------------------- */
++
++static unsigned int q20_gpu_blank_mhz = 128;
++module_param_named(blank_mhz, q20_gpu_blank_mhz, uint, 0644);
++MODULE_PARM_DESC(blank_mhz, "core clock while the screen is off, a row of q20_gpu_mhz=; 0: not changed");
++
++static bool q20_gpu_blank;		/* what board-q20-screenoff.c said last */
++static unsigned int q20_gpu_back_mhz;	/* the rate to go back to; 0: not lowered */
++static unsigned int q20_gpu_blanks, q20_gpu_unblanks, q20_gpu_unblank_failed;
++
++/* From one work item, which never runs twice at a time. */
++static void q20_gpu_screen_fn(struct work_struct *work)
++{
++	unsigned int mhz = q20_gpu_hz / 1000000, low = q20_gpu_blank_mhz;
++
++	if (!q20gpu.core_ready)
++		return;
++	if (ACCESS_ONCE(q20_gpu_blank)) {
++		if (low && mhz > low && !q20_gpu_rate_switch(low)) {
++			q20_gpu_back_mhz = mhz;
++			q20_gpu_blanks++;
++			q20_gpu_pll2_stop();
++		}
++	} else if (q20_gpu_back_mhz) {
++		mhz = q20_gpu_back_mhz;
++		q20_gpu_back_mhz = 0;
++		q20_gpu_unblanks++;
++		if (q20_gpu_rate_switch(mhz)) {
++			q20_gpu_unblank_failed++;
++			if (mhz > 192)
++				q20_gpu_rate_switch(192);
++		}
++	}
++}
++static DECLARE_WORK(q20_gpu_screen_work, q20_gpu_screen_fn);
++
++void q20_gpu_screen(bool blank)
++{
++	q20_gpu_blank = blank;
++	queue_work(system_nrt_wq, &q20_gpu_screen_work);
++}
++
+ /* The fabric clock the stock bus table asks for at @hz (devices-8960.c), kHz. */
+ static u32 q20_gpu_stock_bus_khz(unsigned long hz)
+ {
+@@ -2507,6 +2586,9 @@ static int q20_gpu_proc_show(struct seq_file *m, void *v)
+ 		   q20_gpu_pll2_cam);
+ #ifdef CONFIG_Q20_GPU_RATE
+ 	q20_gpu_rate_show(m);
++	seq_printf(m, "screen off: %u MHz (blank_mhz)%s; lowered %u times, back %u times, %u of them refused\n",
++		   q20_gpu_blank_mhz, q20_gpu_back_mhz ? ", now" : "", q20_gpu_blanks, q20_gpu_unblanks,
++		   q20_gpu_unblank_failed);
+ #endif
+ 	seq_printf(m, "state: %s, last step %s rc %d, aborts %d\n",
+ 		   q->running ? "running" : "idle",
+diff --git a/arch/arm/mach-msm/board-q20-screenoff.c b/arch/arm/mach-msm/board-q20-screenoff.c
+index d3bfdf95..d07b86b9 100644
+--- a/arch/arm/mach-msm/board-q20-screenoff.c
++++ b/arch/arm/mach-msm/board-q20-screenoff.c
+@@ -90,6 +90,7 @@
+ 
+ #include <asm/mach-types.h>
+ #include <mach/q20_cpufreq.h>
++#include <mach/q20_gpu.h>
+ #include <mach/q20_screenoff.h>
+ #include <mach/q20_charge.h>
+ #include <mach/q20_standby.h>
+@@ -245,8 +246,10 @@ static void q20_so_set(bool blank, const char *by)
+ 		pr_info("q20: screenoff: %s (%s): polls %s\n", blank ? "blanked" : "unblanked", by,
+ 			blank ? "slower (see /proc/q20_screenoff)" : "back to normal");
+ 	/* the clock first: what wakes with the screen then runs at full speed */
+-	if (changed)
++	if (changed) {
+ 		q20_cf_screen(blank);
++		q20_gpu_screen(blank);
++	}
+ #ifdef CONFIG_Q20_STANDBY
+ 	if (changed)
+ 		q20_sb_screen(blank);
+diff --git a/arch/arm/mach-msm/include/mach/q20_gpu.h b/arch/arm/mach-msm/include/mach/q20_gpu.h
+index 698c9d7c..962da3c9 100644
+--- a/arch/arm/mach-msm/include/mach/q20_gpu.h
++++ b/arch/arm/mach-msm/include/mach/q20_gpu.h
+@@ -44,7 +44,7 @@ int q20_fb_scanout_chunk(int i, unsigned long *phys, unsigned long *size);
+ /*
+  * PLL2 (MM_PLL1, 800 MHz) has no vote register and two users on this board:
+  * the GPU's core clock with q20_gpu_mhz=200 and above (board-q20-gpu.c
+- * starts it once and never stops it) and the camera's pll2 clock plan
++ * starts it and stops it only while the screen is off) and the camera's pll2 clock plan
+  * (board-q20-camera-capture.c starts it for a stream and stops it after).
+  * The camera code calls this before it looks at PLL2 and after it is done
+  * with it:
+@@ -52,7 +52,7 @@ int q20_fb_scanout_chunk(int i, unsigned long *phys, unsigned long *size);
+  *                               do not start it and do not stop it.
+  *                               0: the GPU code does not use PLL2, and will
+  *                               not start it before the matching (false).
+- *                               -EBUSY: the GPU code is starting it at this
++ *                               -EBUSY: the GPU code starts or stops it at this
+  *                               moment; nothing was counted, no (false).
+  *   q20_gpu_pll2_camera(false)  the camera is done with PLL2.
+  * Any context.
+@@ -75,4 +75,15 @@ static inline int q20_gpu_pll2_camera(bool begin) { return 0; }
+  */
+ int kgsl_q20_core_rate(int (*change)(void *arg), void *arg, unsigned long hz);
+ 
++/*
++ * The screen went off (@blank) or is on, or about to be: the core clock goes
++ * to board_q20_gpu.blank_mhz and back.  Any context; the switch itself runs
++ * in a work item.
++ */
++#ifdef CONFIG_Q20_GPU_RATE
++void q20_gpu_screen(bool blank);
++#else
++static inline void q20_gpu_screen(bool blank) { }
++#endif
++
+ #endif

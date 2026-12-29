@@ -651,13 +651,13 @@ def check_config(cfg):
                                           'L2 on PLL8) and volt (SAW2 VCTL 950 mV) with the cores at 384 MHz, board-q20-cpurest.c (items 7, 8d)'))
         extra.append(('Q20_STANDBY_DEFAULT', ('re', '^"off"$' if TEST else '^"panel,touch,l2,volt"$'),
                       'patch 0222: what rests without a q20_standby= word'))
-        if TEST:
-            extra.append(('Q20_GPU_RATE', 'y', 'test (patches 0190-0191): "echo rate <MHz> > /proc/q20_gpu" in board-q20-gpu.c and kgsl_q20_core_rate in '
-                                               'kgsl_pwrctrl.c. Nothing happens until root writes it. Then gfx3d_clk goes to another row of q20_gpu_mhz= by '
-                                               'programming the bank not in use and switching the glitch-free mux (set_rate_mnd_banked), under the gates of the boot: '
-                                               'the VDD_DIG readings read again (no RPM request, no PMIC write) and PLL2 started as in patch 0189'))
-        else:
-            extra.append(('Q20_GPU_RATE', 'n', 'the GPU clock rate switch without a boot (patch 0190) belongs to the test configuration'))
+        # The GPU clock while it runs (patches 0190-0191) is in the release kernel since fork patch 0227.
+        extra.append(('Q20_GPU_RATE', 'y', 'patches 0190-0191, 0227: "echo rate <MHz> > /proc/q20_gpu" and the screen going off and on, in board-q20-gpu.c, '
+                                           'and kgsl_q20_core_rate in kgsl_pwrctrl.c. gfx3d_clk goes to another row of q20_gpu_mhz= by '
+                                           'programming the bank not in use and switching the glitch-free mux (set_rate_mnd_banked), under the gates of the boot: '
+                                           'the VDD_DIG readings read again (no RPM request, no PMIC write) and PLL2 started as in patch 0189, stopped with the screen'))
+        extra.append(('Q20_NFC', 'y', 'patches 0224, 0226: board-q20-nfc.c gives the controller at 0x76 on GSBI8 to bcm2079x-i2c. TLMM 72 and 68, its own '
+                                      'pins, go low at probe (controller off) and follow two ioctls. No PMIC, no RPM, no firmware'))
         # The modem (upstream's 0116-0124, 0129-0134), in both Android configurations since fork patch 0217.
         extra.append(('Q20_MODEM', 'y', 'patches 0160-0161, 0217: board-q20-modem.c. Default q20_modem=off (nothing). cntl: /dev/smdcntl0-9 '
                                         'adopt the ten QMUX control channels at their first open (SMEM fields of an open channel, our FIFO '
@@ -879,11 +879,11 @@ PRESENT_STANDBY = ['q20_sb_screen', 'q20_sb_work_fn', 'q20_sb_setup', 'q20_sb_in
 # q20_charge_fast_poll is called by the screen-off code alone, which stays a test aid; the function itself is in both.
 PRESENT_CHARGE = ['q20_charge_step', 'q20_charge_check', 'q20_charge_fast_poll', 'q20k_wr', 'q20k_start', 'q20k_stop', 'q20k_set_ibat',
                   'q20k_setup']
-# Test aid of the test configuration (patches 0190-0191, CONFIG_Q20_GPU_RATE): the GPU clock rate switch without a boot.
+# Both Android configurations since fork patch 0227 (patches 0190-0191, CONFIG_Q20_GPU_RATE): the GPU clock rate switch while it runs.
 PRESENT_GPU_RATE = ['q20_gpu_rate_switch', 'q20_gpu_rate_flip', 'q20_gpu_rpm_peek', 'q20_gpu_clk_core_enable_locked',
-                    'kgsl_q20_core_rate']
-ABSENT_NO_GPU_RATE = r'^(q20_gpu_rate_(switch|flip|show)|q20_gpu_rpm_peek|q20_gpu_vdd_now|q20_gpu_clk_core_enable_locked|q20_gpu_sw|' \
-                     r'q20_gpu_cc_lock|kgsl_q20_core_rate)(\.(constprop|part|isra)\.\d+)*$'
+                    'kgsl_q20_core_rate', 'q20_gpu_screen', 'q20_gpu_screen_fn']
+# Both Android configurations since fork patch 0226 (patch 0224, CONFIG_Q20_NFC): the NFC controller on the torch's bus.
+PRESENT_NFC = ['q20_nfc_init', 'q20_nfc_setup', 'bcm2079x_probe', 'bcm2079x_dev_unlocked_ioctl']
 # Both Android configurations since fork patch 0148 (patches 0065-0067: CONFIG_Q20_AUDIO_PROBE): the codec probe over SLIMbus.
 PRESENT_AUDIO_PROBE = ['q20_au_init', 'q20_au_setup', 'q20_au_slim_clk_enable', 'q20_au_pm_write', 'msm_slim_probe',
                        'wcd9xxx_slim_probe']
@@ -1240,7 +1240,7 @@ def check_vmlinux(elf, cfg):
                 row('OK' if not found else 'FAIL', 'input event trace (/proc/q20_input_trace)',
                     'none' if not found else ', '.join(found) + ': built without the fragment hardened.config (check without --hardened)')
             for nm in ([] if HARDENED else PRESENT_TEST_AIDS) + PRESENT_TEST_SUSPEND + PRESENT_IDLE + PRESENT_POWER \
-                    + PRESENT_GPU_RATE:
+                    + PRESENT_GPU_RATE + PRESENT_NFC:
                 row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else 'missing (not the test configuration)')
         else:
             found = [nm for nm in PRESENT_TEST_AIDS if nm in names]
@@ -1259,9 +1259,8 @@ def check_vmlinux(elf, cfg):
             for nm in PRESENT_POWER:
                 row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else
                     'missing (CONFIG_Q20_CPUFREQ_MUX, CONFIG_Q20_SCREENOFF, fork patch 0203)')
-            found = sorted(n for n in names if re.match(ABSENT_NO_GPU_RATE, n))
-            row('OK' if not found else 'FAIL', 'GPU clock rate switch without a boot (patches 0190-0191)',
-                'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
+            for nm in PRESENT_GPU_RATE + PRESENT_NFC:
+                row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else 'missing (CONFIG_Q20_GPU_RATE, CONFIG_Q20_NFC, fork patches 0226, 0227)')
     else:
         found = [nm for nm in ABSENT_MINIMAL + ABSENT_NO_DRIVERS if nm in names]
         row('OK' if not found else 'FAIL', 'board-q20-usb.c, board-q20-awake.c',
@@ -2743,11 +2742,11 @@ DRIVER_CALL_OK = {
                                                'The PLL2 rates of patch 0189 pass the same gate, 320 and 400 MHz with 1.15 V in place of 1.05 V; a rate that fails it is refused and the highest '
                                                'lower rate whose voltage is shown runs. No rate makes it send a request or write a regulator. '
                                                'By default (no q20_gpu_mhz, or 128) nothing is mapped'),
-    ('__arm_ioremap', 'q20_gpu_rpm_peek'): ('test (patch 0190, CONFIG_Q20_GPU_RATE): maps one RPM page, 0x00108000, reads four words and unmaps at once: the status, '
+    ('__arm_ioremap', 'q20_gpu_rpm_peek'): ('(patch 0190, CONFIG_Q20_GPU_RATE): maps one RPM page, 0x00108000, reads four words and unmaps at once: the status, '
                                             'request and ACK words of PM8921 S3 (0x0010808C, 0x001087E4, 0x00108BE4: what q20_gpu_rate_decide reads at boot) and the '
                                             'status word of the multimedia fabric clock (0x00108034, kHz). No write, no RPM request. Called when root writes '
                                             '"rate <MHz>" to /proc/q20_gpu for a row that needs a voltage, and when /proc/q20_gpu is read (its "bus:" line)'),
-    ('__arm_ioremap', 'q20_gpu_vdd_now'): ('test (patch 0190, CONFIG_Q20_GPU_RATE): the PMIC half of q20_gpu_rate_decide again, for a rate switch without a boot: '
+    ('__arm_ioremap', 'q20_gpu_vdd_now'): ('(patch 0190, CONFIG_Q20_GPU_RATE): the PMIC half of q20_gpu_rate_decide again, for a rate switch without a boot: '
                                            'only with q20_rail_pmic=on, after the seven PM8922 registers were read over SSBI (no write, no bank select), maps one page of '
                                            'SAW2 0x02089000, reads VCTL alone and unmaps at once. The readings gate the switch as they gate the boot: a row whose '
                                            'voltage is not shown is refused and nothing is written'),
@@ -3510,7 +3509,9 @@ def check_standby_calls(start, edges):
         'q20_sb_screen': r'^q20_(so|sb)_', 'q20_fb_sb_panel': r'^q20_sb_', 'q20_clk_sb_mmfab': r'^q20_sb_',
         'q20_clk_sb_mmfab_last': r'^q20_sb_', 'q20_sb_camera': r'^q20_cap_',
         # patch 0220: the touch controller's sleep by the standby work; the L2 and the voltage by the clock switch alone
-        'q20_touch_sb': r'^q20_sb_', 'q20_cr_rest': r'^q20_cf_screen$', 'q20_cr_wake': r'^q20_cf_(set|screen|reboot_event)$',
+        'q20_touch_sb': r'^q20_sb_', 'q20_cr_rest': r'^q20_cf_(screen|lower)$',
+        # q20_cf_key_fn: full speed at the power key, before the backlight (patch 0225)
+        'q20_cr_wake': r'^q20_cf_(set|screen|key_fn|reboot_event)$',
         'q20_cr_command': r'^q20_sb_proc_write$', 'q20_cr_l2_set': r'^q20_cr_l2_mux$', 'q20_cr_vctl_set': r'^q20_cr_(vop_fn|volt)$',
         # patch 0223: full speed, once at boot or by hand
         'q20_cf_raise': r'^q20_cf_(init|proc_write)$', 'q20_cf_hfpll_set': r'^q20_cf_raise$', 'q20_cr_raise': r'^q20_cf_raise$',
