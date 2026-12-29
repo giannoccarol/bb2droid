@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 15:22:58 +0100
+Subject: [PATCH] ARM: msm: Q20: standby: the touch controller really rests
+
+On the phone the touch part switched itself off at the first blank: the
+Configured bit of F01 control 0 is written as 1 and reads as 0, and the
+check of what was read back took that for a failure. NoSleep, which BB10
+leaves set on this chip, overrides the sleep mode, so the chip would have
+gone on scanning anyway.
+
+NoSleep is cleared for the rest and comes back with the byte the chip had
+before, and the check leaves out Configured. When the byte read back
+differs, the log says both.
+---
+ arch/arm/mach-msm/board-q20-input.c | 26 ++++++++++++++++++++------
+ 1 file changed, 20 insertions(+), 6 deletions(-)
+
+diff --git a/arch/arm/mach-msm/board-q20-input.c b/arch/arm/mach-msm/board-q20-input.c
+index eea517dc..c607444e 100644
+--- a/arch/arm/mach-msm/board-q20-input.c
++++ b/arch/arm/mach-msm/board-q20-input.c
+@@ -2754,11 +2754,17 @@ static void __init q20_touch_init(void)
+  * q20_standby=...,touch (board-q20-standby.c): the controller's own sleep
+  * mode while the screen is blanked.  F01 control 0, the register written at
+  * start: bits 1:0 = 1 is RMI4's sensor sleep (no scan, no report; registers
+- * and settings kept), 0 the normal mode.  q20_touch_f01_ctrl holds the mode
+- * wanted now, so that a chip that resets itself while asleep is put back to
+- * sleep by q20_touch_f01_event().  Contacts still down are ended first:
+- * nobody reports their end once the chip sleeps.
++ * and settings kept), 0 the normal mode.  Bit 2, NoSleep, is set on this
++ * chip as BB10 leaves it and overrides them: off for the rest, back after
++ * it.  Bit 7, Configured, is written as 1 and reads as 0 (seen on the phone
++ * on 2026-12-29), so it is left out when the register is read back.
++ * q20_touch_f01_ctrl holds the mode wanted now, so that a chip that resets
++ * itself while asleep is put back to sleep by q20_touch_f01_event().
++ * Contacts still down are ended first: nobody reports their end once the
++ * chip sleeps.
+  */
++static u8 q20_touch_f01_awake;		/* the control byte before the rest; 0: not at rest */
++
+ int q20_touch_sb(bool rest)
+ {
+ 	u8 want, got = 0;
+@@ -2767,14 +2773,22 @@ int q20_touch_sb(bool rest)
+ 	if (!q20_touch_input || q20_touch_dead || !q20_touch_f01_ctrl)
+ 		return -ENODEV;
+ 	mutex_lock(&q20_touch_lock);
+-	want = (q20_touch_f01_ctrl & ~3) | (rest ? 1 : 0);
++	if (rest && !q20_touch_f01_awake)
++		q20_touch_f01_awake = q20_touch_f01_ctrl;
++	want = q20_touch_f01_awake ? q20_touch_f01_awake : q20_touch_f01_ctrl;
++	if (rest)
++		want = (want & ~7) | 1;
+ 	rc = q20_rmi_write(q20_touch_f01.ctrl, want);
+ 	if (!rc)
+ 		rc = q20_rmi_read(q20_touch_f01.ctrl, &got, 1);
+-	if (!rc && got != want)
++	if (!rc && ((got ^ want) & ~BIT(7))) {
++		pr_warn("q20: touch: F01 control 0x%02x written, 0x%02x read back\n", want, got);
+ 		rc = -EIO;
++	}
+ 	if (!rc || !rest)
+ 		q20_touch_f01_ctrl = want;
++	if (!rc && !rest)
++		q20_touch_f01_awake = 0;
+ 	if (!rc && rest) {
+ 		for (i = 0; i < q20_touch_fingers; i++)
+ 			q20_touch_report(i, false, 0, 0, 0, 0);
