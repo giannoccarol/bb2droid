@@ -19,6 +19,7 @@ are in UTC.
 
 ### Changed
 
+- Mora 10 Launcher 0.8.0 instead of 0.7.19: a lighter Hub, the icon of a single app, an accent colour of your own.
 - Fork, kernel 0220: the multimedia fabric part of `q20_standby=` says when the RPM acknowledges a request and leaves the clock where it was
   (first seen by lvdanseni).
 
