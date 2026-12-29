@@ -49,9 +49,13 @@ PRODUCT_ALWAYS_PREOPT_EXTRACTED_APK := true
 # lists SystemUI and Trebuchet (vendor/lineage/config); this adds the home, Mora 10 Launcher, and the
 # apps a user touches most with the providers behind them: Settings and its search, the input
 # method, the file picker, the installer dialogs, contacts and their provider, clock, calculator,
-# the browser and the WebView, the LineageOS settings, the Bluetooth app. Telephony apps are left as
-# they are. Price: more space in the system image (the 0.2.2 image had 211 MiB free) and a longer
-# build. The list is upstream's of its 12L tree (2ea6d6b), with Mora 10 Launcher added.
+# the browser and the WebView, the LineageOS settings, the Bluetooth app. The list is upstream's of its
+# 12L tree (2ea6d6b), with Mora 10 Launcher added; the second group is ours, since 0.3.13: the phone,
+# text messages, music, camera, gallery, calendar and store apps, and the services behind them that are
+# always there or start with every app that needs them. Measured on the phone with Eleven, 1512 MHz:
+# from nothing to its first picture in 1.02 s instead of 1.43, and a quarter less work for the cores in
+# its first five seconds. Price: more space in the system image (the 0.3.12 image had 110 MiB free) and
+# a longer build.
 PRODUCT_DEXPREOPT_SPEED_APPS += \
     SystemUI \
     Mora10Launcher \
@@ -68,6 +72,20 @@ PRODUCT_DEXPREOPT_SPEED_APPS += \
     Q20WebView \
     LineageParts \
     Bluetooth
+PRODUCT_DEXPREOPT_SPEED_APPS += \
+    Dialer \
+    messaging \
+    Eleven \
+    Snap \
+    Gallery2 \
+    Etar \
+    AuroraStore \
+    TeleService \
+    TelephonyProvider \
+    CalendarProvider \
+    DownloadProvider \
+    NetworkStack \
+    NfcNci
 PRODUCT_MINIMIZE_JAVA_DEBUG_INFO := true
 PRODUCT_ART_TARGET_INCLUDE_DEBUG_BUILD := false
 
