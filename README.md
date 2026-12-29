@@ -97,9 +97,9 @@ Read [Risks](#risks) first. Step 1 wipes the phone.
    take the zip and its `.sha256` file, check it and unpack it:
 
    ```sh
-   sha256sum -c bb2droid-classic-0.3.12-testkeys-standard-test-keys.zip.sha256
-   unzip bb2droid-classic-0.3.12-testkeys-standard-test-keys.zip
-   cd bb2droid-0.3.12-testkeys-standard-test-keys
+   sha256sum -c bb2droid-classic-0.3.13-testkeys-standard-test-keys.zip.sha256
+   unzip bb2droid-classic-0.3.13-testkeys-standard-test-keys.zip
+   cd bb2droid-0.3.13-testkeys-standard-test-keys
    ```
 4. **Look at the phone, then install.** Keep the phone connected, unlocked and with its screen on:
    BB10 installs the Boot Chooser app last, and installs no app while it is locked.
@@ -346,7 +346,7 @@ Read this before you do anything to a phone.
   charging unattended while it runs Android.
 - **Security is weak, on both sides.** A phone rooted with AutoRoot lets any BB10 app become
   root, and it stays that way. The Android image is a `userdebug` build, SELinux is permissive,
-  and user data is not encrypted. `dev` images are signed with the public AOSP test keys, and so are the releases so far, `0.1.0-testkeys`, `0.2.0-testkeys`, `0.2.1-testkeys`, `0.2.2-testkeys`, `0.3.0-testkeys`, `0.3.1-testkeys`, `0.3.2-testkeys`, `0.3.3-testkeys`, `0.3.4-testkeys`, `0.3.5-testkeys`, `0.3.6-testkeys`, `0.3.7-testkeys`, `0.3.8-testkeys`, `0.3.9-testkeys`, `0.3.10-testkeys`, `0.3.11-testkeys` and `0.3.12-testkeys`: anyone can sign an app or an update that it takes as its own. The
+  and user data is not encrypted. `dev` images are signed with the public AOSP test keys, and so are the releases so far, `0.1.0-testkeys`, `0.2.0-testkeys`, `0.2.1-testkeys`, `0.2.2-testkeys`, `0.3.0-testkeys`, `0.3.1-testkeys`, `0.3.2-testkeys`, `0.3.3-testkeys`, `0.3.4-testkeys`, `0.3.5-testkeys`, `0.3.6-testkeys`, `0.3.7-testkeys`, `0.3.8-testkeys`, `0.3.9-testkeys`, `0.3.10-testkeys`, `0.3.11-testkeys`, `0.3.12-testkeys` and `0.3.13-testkeys`: anyone can sign an app or an update that it takes as its own. The
   development boot configuration opens a root shell on the USB port without authentication. See
   [docs/security.md](docs/security.md).
 - **Not reversible by this project:** rooting. Returning to an unrooted phone means reflashing
@@ -371,9 +371,13 @@ Read this before you do anything to a phone.
 
 ## Project state
 
-Latest release: `0.3.12-testkeys` (2026-12-29), the `standard` flavour for the internal storage, signed with the public
+Latest release: `0.3.13-testkeys` (2026-12-30), the `standard` flavour for the internal storage, signed with the public
 AOSP test keys, as one zip with the installer inside ([releases](https://github.com/giannoccarol/bb2droid/releases)).
-Android runs at full speed whatever BB10 leaves, more of the phone rests while the screen is off, System update says when there is a new
+Apps start sooner, the processor has three speeds instead of one, the GPU runs at 320 MHz, and a fault of the kernel that could stop Android for two
+minutes is corrected. NFC and USB tethering are new. Its last candidate ran on one phone on 2026-12-30, installed from Android with the user data kept, always with
+a cable in; the release has the same images and the same kernel and was not installed itself. Not tried: a start without the cable, and what it does to the
+battery ([CHANGELOG.md](CHANGELOG.md)).
+`0.3.12-testkeys` (2026-12-29): Android runs at full speed whatever BB10 leaves, more of the phone rests while the screen is off, System update says when there is a new
 release, and Mora 10 Launcher is 0.8.0. Three candidates and then the release itself ran on one phone on 2026-12-29, the release installed from
 Android over the last candidate with the user data kept; what the rests save is not measured ([CHANGELOG.md](CHANGELOG.md)).
 `0.3.11-testkeys` (2026-12-28) brought calls, SMS and mobile data ([docs/hardware/telephony.md](docs/hardware/telephony.md)) and Mora 10 Launcher 0.7.19.

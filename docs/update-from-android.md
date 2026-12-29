@@ -182,7 +182,7 @@ and nothing has been changed.
 
 Tried on one Classic (SQC100-1) on 2026-12-24, with candidates of 0.3.7 made for it and with 0.3.7, and in the night
 after with a candidate of 0.3.8, on 2026-12-25 with candidates of 0.3.9, with 0.3.9 and with 0.3.10, on 2026-12-28 with 0.3.11 and its
-candidates, and on 2026-12-29 with candidates of 0.3.12. BB10 has a password and
+candidates, and on 2026-12-29 and 30 with candidates of 0.3.12 and 0.3.13. BB10 has a password and
 `locked_ok=1`. Up to 0.3.9 the phone lay on a desk with a USB cable, and nobody unlocked it. The times count from the restart
 request to Android on USB.
 
@@ -208,6 +208,7 @@ request to Android on USB.
 | 0.3.11 itself, over its second candidate, which has the same kernel | prepared in 1 min 40 s; 9 min 30 s in all |
 | The last candidate of 0.3.12 over an earlier one, copied over Wi-Fi, with a new kernel | prepared in 7 min 38 s with the screen off, at 384 MHz. The phone was back on the network 59 min after the restart request; it was in BB10 until 3 min before that, and nobody saw what it did. BB10 waits up to 15 min for its password, seen again the same evening in a normal start |
 | 0.3.12 itself, over its last candidate, which has the same images, with a USB cable | prepared in 10 min 20 s, of which 4 min 38 s the copy; 9 min 47 s in all |
+| The last candidate of 0.3.13 over the one before it, with a new kernel, with a USB cable | prepared in 1 min 45 s, of which 44 s the copy; 9 min 31 s in all |
 
 After each of them up to 0.3.9 (nothing was compared after the later ones), the user's files had the same SHA-256 and the same apps were
 installed (LineageOS' own updater went with the first one: 0.3.7 leaves it out).

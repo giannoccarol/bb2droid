@@ -11,6 +11,8 @@ are in UTC.
 
 ## [Unreleased]
 
+## [0.3.13-testkeys] - 2026-12-30
+
 ### Added
 
 - NFC: Android switches the controller on and looks for tags. The controller's driver is on in the release kernel (0224, 0226, 0230), with
@@ -1197,7 +1199,8 @@ included. It ran on one phone ([README.md](README.md), Status).
   configuration fragment recorded a wrong tree state.
 - `bb10/loader/make-boot-bundle.sh` printed the command line cut short.
 
-[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.3.12-testkeys...main
+[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.3.13-testkeys...main
+[0.3.13-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.13-testkeys
 [0.3.12-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.12-testkeys
 [0.3.11-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.11-testkeys
 [0.3.10-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.10-testkeys
