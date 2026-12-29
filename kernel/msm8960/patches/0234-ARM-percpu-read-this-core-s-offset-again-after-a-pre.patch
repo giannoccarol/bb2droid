@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 23:58:53 +0100
+Subject: [PATCH] ARM: percpu: read this core's offset again after a preemption
+
+Linux 3.10's 509eb76ebf97.  gcc takes the read of TPIDRPRW out of a loop: a
+"memory" clobber on an asm that is not volatile does not hold it back.  In
+kmem_cache_free(), kmem_cache_alloc(), kfree() and kmalloc() the loop then
+compares the slab of the core the task came from with that of the core it is
+on.  They never match, and a task that was moved between the two reads stays
+in the kernel at 100 % until it is moved again.
+
+On the Q20 Android's animation thread stood there for two minutes, until the
+watchdog restarted system_server.  A test with five busy threads on the two
+cores gets there every few seconds.
+---
+ arch/arm/include/asm/percpu.h | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm/include/asm/percpu.h b/arch/arm/include/asm/percpu.h
+index 968c0a14..209e6504 100644
+--- a/arch/arm/include/asm/percpu.h
++++ b/arch/arm/include/asm/percpu.h
+@@ -30,8 +30,15 @@ static inline void set_my_cpu_offset(unsigned long off)
+ static inline unsigned long __my_cpu_offset(void)
+ {
+ 	unsigned long off;
+-	/* Read TPIDRPRW */
+-	asm("mrc p15, 0, %0, c13, c0, 4" : "=r" (off) : : "memory");
++	register unsigned long *sp asm ("sp");
++
++	/*
++	 * Read TPIDRPRW.
++	 * We want to allow caching the value, so avoid using volatile and
++	 * instead use a fake stack read to hazard against barrier().
++	 */
++	asm("mrc p15, 0, %0, c13, c0, 4" : "=r" (off) : "Q" (*sp));
++
+ 	return off;
+ }
+ #define __my_cpu_offset __my_cpu_offset()
