@@ -231,7 +231,7 @@ lowers it was open: on lvdanseni's phone the RPM acknowledged 0 kHz and the cloc
 | `l2` | four rests and wakes, no failure, the longest wake 30 us |
 | `volt` | 1150 mV (VCTL 0xa4) to 950 mV (0x94) and back, no failure, the longest wake 1.3 ms |
 | `panel` | four rests and wakes, no failure, the picture came back clean. The wake takes 67 to 75 ms |
-| `touch` | failed with -5 and switched itself off, two mistakes in 0220: BB10 leaves the controller's NoSleep bit on, which overrides the sleep mode, and the Configured bit reads back as 0. Corrected in 0221; by hand over I2C the controller took the new value. The corrected part has not run yet |
+| `touch` | failed with -5 and switched itself off, two mistakes in 0220: BB10 leaves the controller's NoSleep bit on, which overrides the sleep mode, and the Configured bit reads back as 0. Corrected in 0221; by hand over I2C the controller took the new value. With 0221 in the release kernel the touch screen answered after every wake the same day; its counters were not read |
 | `mmfab` | the same as on lvdanseni's phone: 0 kHz acknowledged, 222 MHz kept. A wake of the GPU then cost 88 ms |
 
 Since patch 0222 the release kernel has the first four on by default. `mmfab` is left out, it saves nothing and costs time.

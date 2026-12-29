@@ -11,6 +11,11 @@ are in UTC.
 
 ## [Unreleased]
 
+## [0.3.12-testkeys] - 2026-12-29
+
+**Android runs at full speed whatever BB10 leaves, more of the phone rests while the screen is off, and System update says when there is a
+new release.** What the rests save on battery has not been measured yet.
+
 ### Added
 
 - System update looks for a newer release once a day and says so in one silent notification for each. It downloads nothing by itself, and
@@ -1160,7 +1165,9 @@ included. It ran on one phone ([README.md](README.md), Status).
   configuration fragment recorded a wrong tree state.
 - `bb10/loader/make-boot-bundle.sh` printed the command line cut short.
 
-[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.3.10-testkeys...main
+[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.3.12-testkeys...main
+[0.3.12-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.12-testkeys
+[0.3.11-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.11-testkeys
 [0.3.10-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.10-testkeys
 [0.3.9-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.9-testkeys
 [0.3.8-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.8-testkeys

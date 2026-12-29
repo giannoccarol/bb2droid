@@ -630,7 +630,7 @@ cores 85 % of that time at 384 MHz. From the power key to the backlight it takes
 270 ms when the cores are put back on their HFPLLs before the key: Android gets the screen ready at 384 MHz, because the
 clock comes back only with the backlight. What it saves was not measured.
 
-**Full speed at boot (patch 0223, not run on a phone yet).** A core that BB10 left slower than 1512 MHz is brought there once, in the
+**Full speed at boot (patch 0223; the last candidate of 0.3.12 started with it on 2026-12-29, what its log said was not read).** A core that BB10 left slower than 1512 MHz is brought there once, in the
 order of `acpuclock-krait.c`: the voltage up and settled (SAW2, through `board-q20-cpurest.c`), the core on PLL8, its HFPLL off, the new
 L, the HFPLL on again (10 and 60 us apart), the core back on it. The voltage is that of `acpuclock-8960.c` for the phone's PVS column, and the
 column is the one that has the clock and the voltage BB10 left together: 594 MHz at 900 mV, 1026 at 1025, 1242 at 1100 and 1512 at 1150 mV,
