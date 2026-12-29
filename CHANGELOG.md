@@ -13,7 +13,7 @@ are in UTC.
 
 ### Added
 
-- NFC: Android reads and writes tags. The controller's driver is on in the release kernel (0224, 0226), with Broadcom's HAL and Android's
+- NFC: Android switches the controller on and looks for tags; reading one has not been tried yet. The controller's driver is on in the release kernel (0224, 0226), with Broadcom's HAL and Android's
   own NFC app. No payments and no transit cards: the phone does not act as a card.
 - USB tethering: a computer goes on the internet through the phone and its cable. The switch in Android's settings did nothing before.
 - System update says, before the restart, that BB10 has to be unlocked with its password when BB10 has one.

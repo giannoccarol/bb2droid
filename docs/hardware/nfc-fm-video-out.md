@@ -31,7 +31,8 @@ radio stays a study. Against the rest of the roadmap, see [Order and dependencie
 ### NFC on the phone (2026-12-29)
 
 Option 1 below is what 0.3.13 has: the kernel's `bcm2079x-i2c` client on GSBI8 (patches 0224 and 0226, `q20_nfc=off` leaves it out),
-Broadcom's HAL behind `android.hardware.nfc@1.0-service`, and Android's NFC app. It reads and writes tags. It does not act as a card.
+Broadcom's HAL behind `android.hardware.nfc@1.0-service`, and Android's NFC app. It is set up to read and write tags,
+which has not been tried with a tag yet. It does not act as a card.
 
 - BB10 hands the controller over switched on and asleep: GPIO 72 and 68 high, and no answer at 0x76. With 68 low, or after 72 low
   and high again, it answers. After power-on it needs between 5 and 200 ms before the first command.
