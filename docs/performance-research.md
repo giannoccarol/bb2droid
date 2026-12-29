@@ -372,7 +372,7 @@ commits; HTC `system_prop.mk` at `8cf25d26`; jf `system_prop.mk` at `c602f8ff`.
 
 ### 7.2 Judgement for the Q20
 
-1. **Clock and bus** (ranked #6): our GPU runs at 192 MHz (stock 400) behind a 76.8 MHz fabric. Frame time is bound by
+1. **Clock and bus** (ranked #6): our GPU ran at 192 MHz until 0.3.12, 320 since (stock 400) behind a 76.8 MHz fabric. Frame time is bound by
    these. The board code already has the pieces (`q20_mmfab` up to 177780 kHz, a VDD_DIG check in 0049). Step the
    fabric first (`tools/perf ui` reads `flip_hist`), then a PLL2 rate.
 2. **`sys.use_fifo_ui=1`** (ranked #2): verified on flo for Android 11 and 12. On two cores where background work has

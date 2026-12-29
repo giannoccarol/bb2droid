@@ -75,13 +75,13 @@ rules are awake is chosen by `sys.usb.configfs` (an int property the framework n
 |---|---|---|
 | 0 | AOSP `init.usb.rc` | Normal Android USB: AOSP's rules (none, adb, accessory, audio_source) and the device's (mtp, mtp,adb, ptp, ptp,adb, midi, midi,adb). `standard` images always; `dev` images without `androidboot.q20.usb` |
 | 2 | `androidboot.q20.usb=acm`, `dev` only | One ACM serial port with a root shell, nothing else (unchanged) |
-| 3 | `androidboot.q20.usb=acm-first`, `dev` only | The ACM serial port with the root shell as the first function, then what the USB settings choose: acm,mtp / acm,mtp,adb / acm,ptp / acm,ptp,adb / acm,midi / acm,midi,adb / acm,adb. `none` only stops adbd |
+| 3 | `androidboot.q20.usb=acm-first`, `dev` only | The ACM serial port with the root shell as the first function, then what the USB settings choose: acm,mtp / acm,mtp,adb / acm,ptp / acm,ptp,adb / acm,rndis / acm,rndis,adb / acm,midi / acm,midi,adb / acm,adb. `none` only stops adbd |
 
 ### USB identity
 
 | Mode | VID:PID | Device class | Why |
 |---|---|---|---|
-| 0 | `18D1`: `4EE1` mtp, `4EE2` mtp,adb, `4EE5` ptp, `4EE6` ptp,adb, `4EE7` adb (AOSP), `4EE8` midi, `4EE9` midi,adb | 0/0/0 | Google's shared IDs, as on flo. adb is interface 1 in `mtp,adb`, the layout Windows drivers for these IDs expect |
+| 0 | `18D1`: `4EE1` mtp, `4EE2` mtp,adb, `4EE3` rndis, `4EE4` rndis,adb, `4EE5` ptp, `4EE6` ptp,adb, `4EE7` adb (AOSP), `4EE8` midi, `4EE9` midi,adb | 0/0/0 | Google's shared IDs, as on flo. adb is interface 1 in `mtp,adb`, the layout Windows drivers for these IDs expect |
 | 2 | `0525:A4A7` | 2/0/0 | The ID of the Linux serial gadget in CDC ACM mode; known to work on the phone |
 | 3 | `1D6B:0104` for every composition | `EF/02/01` | The Linux Foundation's "Multifunction Composite Gadget" ID. One ID for all compositions keeps the Windows COM number; the interface association class lets Windows bind its own CDC ACM driver to the ACM pair |
 
@@ -153,9 +153,19 @@ port has another name (`tools/serial` expects `cu.usbmodemQ20TEST1`).
 - **SELinux is permissive** on every boot so far. Under an enforcing policy, the vendor init's
   `setprop sys.usb.ffs.aio_compat` (`ffs_prop`) and of the `adb.nonblocking_ffs` properties would need
   a check; the AOSP policy already labels `/dev/mtp_usb`, FunctionFS and `/sys/class/android_usb`.
-- **Not done:** USB tethering (`rndis`; the USB settings may offer it and then time out), accessory
-  mode in mode 3, USB host. USB host needs the OTG 5 V supply (the switch on GPIO 98 that patch 0009
+- **Not done:** accessory mode in mode 3, USB host. USB host needs the OTG 5 V supply (the switch on GPIO 98 that patch 0009
   leaves alone) and ID detection through the PMIC, which BB10 owns; not trivial, so out of scope.
+
+## Seen on this fork's phone (2026-12-29)
+
+Release kernel and `standard` images of 0.3.13 candidates, mode 0, a Linux computer:
+
+- **Files (MTP).** `mtp,adb` came up as `18D1:4EE2`. A file of 20 MB went into Download at 5.6 MB/s, came back at 25.5 MB/s with
+  the same SHA-256 and was deleted again. Twice adb was gone for some seconds after a program on the computer had opened the MTP
+  interface and reset the port; it came back by itself.
+- **Internet (USB tethering).** The `rndis` rules are new in 0.3.13; before them the switch in Android's settings did nothing. Android
+  tethers `usb0` with Wi-Fi as the source, the computer (`18D1:4EE4`, `rndis_host`) got an address, and through the phone it
+  downloaded at 36 Mbit/s and uploaded at 33. Mobile data as the source was not tried: there was no SIM card in the phone.
 
 ## What this branch implemented
 

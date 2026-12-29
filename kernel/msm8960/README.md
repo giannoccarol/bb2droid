@@ -391,6 +391,14 @@ power collapse modes are marked unsupported in the sleep-mode table at every boo
 GPIO (default 104) every 20 ms for 10 s. While WFI is on, each other CPU gets an IPI every 10 s; a
 CPU that misses a round is logged and WFI goes off again.
 
+### NFC controller (both Android configurations; run on this fork's phone on 2026-12-29)
+
+`CONFIG_Q20_NFC` (`arch/arm/mach-msm/board-q20-nfc.c`, patches 0224 and 0226) registers the controller, a Broadcom BCM20795 at 0x76 on
+GSBI8, as a client of the base tree's `drivers/nfc/bcm2079x-i2c.c` with its interrupt (TLMM 106), its power enable (72) and its wake line
+(68). `/dev/bcm2079x-i2c` passes the packets of Android's HAL. At probe the controller is switched off, and it stays off until Android switches NFC on.
+No PMIC register is written. `q20_nfc=off` leaves it as BB10 left it. What it answers and what Android needs:
+[docs/hardware/nfc-fm-video-out.md](../../docs/hardware/nfc-fm-video-out.md#nfc-on-the-phone-2026-12-29).
+
 ### Torch through the MAX77387 (test configuration)
 
 The Classic's flash and torch LED driver is a Maxim MAX77387 at 0x4A on the I2C bus of GSBI8,
@@ -630,6 +638,12 @@ cores 85 % of that time at 384 MHz. From the power key to the backlight it takes
 270 ms when the cores are put back on their HFPLLs before the key: Android gets the screen ready at 384 MHz, because the
 clock comes back only with the backlight. What it saves was not measured.
 
+**Full speed from the key (patch 0225; on this fork's phone since 2026-12-29).** The keypad's poll sees the power key, and every other key,
+up to 40 ms after it is pressed. It now asks for the voltage and the clocks at once and tells the GPU, so Android gets the screen ready at full
+speed. From the key to the backlight: 210, 240, 350, 330 and 290 ms with it and 610, 710, 830, 720 and 570 ms without, taken in turns in one
+start. When no screen follows within 2.5 s the cores go back to 384 MHz and 950 mV. `/proc/q20_cpufreq` counts both (`keys while off:`), and
+`echo key > /proc/q20_screenoff` does the same as a key.
+
 **Full speed at boot (patch 0223; on 2026-12-29 it took both cores from 1242 to 1512 MHz in 2 ms, at 0.76 s after the kernel's start).** A core that BB10 left slower than 1512 MHz is brought there once, in the
 order of `acpuclock-krait.c`: the voltage up and settled (SAW2, through `board-q20-cpurest.c`), the core on PLL8, its HFPLL off, the new
 L, the HFPLL on again (10 and 60 us apart), the core back on it. The voltage is that of `acpuclock-8960.c` for the phone's PVS column, and the
@@ -833,7 +847,7 @@ The measurement writes only the debug multiplexer and counter registers (CLK_TES
 RINGOSC_NS, RINGOSC_TCXO_CTL, GCC_APCS_CLK_DIAG), each saved first and put back; no PLL, mux,
 SAW2, PMIC or RPM write.
 
-### GPU core clock (`q20_gpu_mhz=`; the PLL2 rates not run on a phone yet)
+### GPU core clock (`q20_gpu_mhz=`; every rate run on this fork's phone on 2026-12-29)
 
 The GPU's core clock has one fixed rate while the phone is on; kgsl has no power levels to move
 between. `board-q20-gpu.c` (both Android configurations) takes it from the command line:
@@ -865,15 +879,36 @@ higher rates; that would take a request to the RPM for S3, which this series doe
 a PLL2 rate the core step of the bring-up starts it once, writing its MODE register alone in the
 order the vendor code uses (out of reset, bypass off, wait for the lock, output on), and only
 when it is found off with those settings. This is the start the camera code has used on a phone.
-It then stays on: the GPU's clock is never gated. If PLL2 is in use, has other settings or does
-not lock, its MODE goes back as found and the GPU runs at 192 MHz from PLL8. The camera's `pll2`
+It then stays on while the screen is: the GPU's clock is never gated. BB10 leaves it running when
+its own GPU was at work at the handoff (once in two starts on 2026-12-29). Locked and with those
+settings it is then used as it is and never stopped (patch 0227); before, every PLL2 rate was
+refused in such a start. If it has other settings or does not lock, its MODE goes back as found
+and the GPU runs at 192 MHz from PLL8. The camera's `pll2`
 clock plan (test configuration) is the other user of PLL2: it uses a PLL2 the GPU code keeps
 running as it is, and neither starts nor stops it.
 
-**Power and heat.** The clock runs at the chosen rate also while the GPU has nothing to draw and
-while the screen is blanked, and PLL2 with it, so a higher rate costs power all the time. Nothing
-gates the clock: an earlier attempt to stop it while blanked hung the GPU (see "Standby while
-blanked"). `q20_thermal=on` restarts the phone on over-temperature as before.
+**Power and heat.** The clock runs at the chosen rate also while the GPU has nothing to draw, so a
+higher rate costs power as long as the screen is on; how much was not measured. Nothing gates the
+clock: an earlier attempt to stop it while blanked hung the GPU (see "Standby while blanked").
+Since patch 0227 it goes down to 128 MHz from PLL8 when the screen goes off (`board_q20_gpu.blank_mhz`,
+0 leaves it alone), PLL2 stops if this kernel started it and no camera uses it, and the boot's rate
+comes back with the screen or with a key.
+
+**What it brings, on this fork's phone on 2026-12-29.** One textured 720x720 quad and a clear, thousands of
+times (`q20-gltest -b`), the SoC's hottest sensor before and after 17 to 19 s of it:
+
+| MHz | ms a frame | °C |
+|---|---|---|
+| 192 | 2.88 | 40 to 42, 41 to 43 |
+| 266 | 2.29 | 40 to 43 |
+| 320 | 2.00 | 40 to 44 |
+| 400 | 1.72 | 41 to 45 |
+
+In the launcher the GPU's time for a frame went from 8 to 5 ms (median, 192 and 320 MHz), and the late frames
+from 6 to 4 %; the notification shade was as late as before at every rate, because there the CPU is what is
+slow. The order of the runs changes the launcher's figures more than the rate does: the first run after a start was
+three quarters late at 192 MHz. No rate was refused and no GPU fault was logged. 320 is the default because 400 adds
+little to it in Android's own screens and runs all the time the screen is on. `q20_thermal=on` restarts the phone on over-temperature as before.
 
 `/proc/q20_gpu` (root) shows the outcome, and the `gfx3d` line of `/proc/q20_clk` measures the
 clock:
@@ -887,10 +922,10 @@ drawing errors, a GPU that stops (`kgsl` lines in the log) and the temperature; 
 hangs restarts into BB10 through its watchdogs, and the boot bundle with the earlier value starts
 Android again.
 
-### GPU clock rate without a boot (test configuration, not run on a phone yet)
+### GPU clock rate without a boot (both Android configurations; run on this fork's phone on 2026-12-29)
 
-`CONFIG_Q20_GPU_RATE` (patches 0190-0191; a test aid, absent from the release configuration,
-where the rate stays the boot's) lets root try the rows of the table above in one boot:
+`CONFIG_Q20_GPU_RATE` (patches 0190-0191; in the release configuration since 0227, which uses it
+when the screen goes off) lets root try the rows of the table above in one boot:
 
     echo rate 266 > /proc/q20_gpu
 
@@ -924,7 +959,7 @@ never gates this clock on this board: the clock's operations have no `disable`.
 is not running would hang it: both sources are checked before and the halt bit after. A rate
 above what the core voltage carries gives drawing errors or a GPU that stops; the gate reads the
 rail again but nothing raises it. A PLL2 that does not lock at its first start leaves the rate as
-it was. Heat rises with the rate. None of this has run on a phone.
+it was. Heat rises with the rate. None of this was seen in the 40 or so changes on 2026-12-29.
 
 `/proc/q20_gpu` gains:
 

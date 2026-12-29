@@ -8,7 +8,8 @@ Roadmap item 11 of [FORK.md](../../FORK.md). No upstream issue covers any of the
 and "video out" on 2026-12-08; the only hit, [#43](https://github.com/meowingwhitey/bb2droid/issues/43),
 says that the camera's torch shares the NFC controller's I2C bus).
 
-**Nothing on this page has been tried on a phone.** It is a study: what the hardware is, what
+**NFC is written since 0.3.13** and starts on this fork's phone: see [NFC on the phone](#nfc-on-the-phone-2026-12-29). The
+rest of this page has not been tried on a phone and is a study: what the hardware is, what
 the kernel and the LineageOS 18.1 trees already have, what each feature would take, and the
 read-only checks that can settle the open points now. Confidence is stated for every claim;
 "guess" means a guess.
@@ -27,18 +28,32 @@ radio stays a study. Against the rest of the roadmap, see [Order and dependencie
 
 ## NFC
 
+### NFC on the phone (2026-12-29)
+
+Option 1 below is what 0.3.13 has: the kernel's `bcm2079x-i2c` client on GSBI8 (patches 0224 and 0226, `q20_nfc=off` leaves it out),
+Broadcom's HAL behind `android.hardware.nfc@1.0-service`, and Android's NFC app. It reads and writes tags. It does not act as a card.
+
+- BB10 hands the controller over switched on and asleep: GPIO 72 and 68 high, and no answer at 0x76. With 68 low, or after 72 low
+  and high again, it answers. After power-on it needs between 5 and 200 ms before the first command.
+- `libnfc-nci.conf` must name the node twice. Without `POWER_CONTROL_DRIVER` Broadcom's HAL never switches the controller on, and the
+  only sign is `failed to write -107` in the kernel's log.
+- AOSP's `android.hardware.nfc@1.0-impl` asks for a module called `nfc_nci` and refuses Broadcom's, which calls itself
+  `nfc_nci.bcm2079x`. LineageOS has `android.hardware.nfc@1.0-impl-bcm` for it.
+- No firmware is loaded: the controller reports a patch in its own memory, BB10's, and the HAL leaves it.
+- Android switched it off and on again, and looks for tags while the screen is on and unlocked.
+
 ### The hardware
 
 | Fact | Value | Source | Confidence |
 |---|---|---|---|
 | Bus | I2C on GSBI8, SoC GPIO 36 (SDA) and 37 (SCL), function 1 | `devices/classic/hardware/gsbi.csv`, BB10's bus `i2c8` | verified (BB10 opens the bus; GSBI number = bus number is inferred, [hardware-inventory.md](../research/hardware-inventory.md)) |
-| Address | 0x76 (7-bit) | BB10's board info table for this board ([hardware-inventory.md](../research/hardware-inventory.md)) | verified (declared); not seen answering |
+| Address | 0x76 (7-bit) | BB10's board info table for this board ([hardware-inventory.md](../research/hardware-inventory.md)) | verified: it answers there (2026-12-29) |
 | Interrupt | SoC GPIO 106 (`NFC_INT`) | BB10's GPIO table and its NFC driver `nfca3_nfa.so` | verified |
 | Power enable or reset | SoC GPIO 72 (`NFC_RST`, board revision 5 and later) | same | verified pin; that it is the controller's power enable (`REG_PU` on Broadcom parts) is inferred |
 | Wake | SoC GPIO 68 (`NFC_WAKE_N`, active low) | same | verified |
-| Supply | PM8921 LVS4 | upstream's `devices/classic/hardware/i2c-devices.csv` | not checked |
+| Supply | PM8921 LVS4 | upstream's `devices/classic/hardware/i2c-devices.csv` | on at every handoff seen |
 | Bus neighbour | camera torch, Maxim MAX77387 at 0x4A | issue #43 | verified by its reporter |
-| Part | Broadcom BCM2079x family; upstream's table says BCM20795 | see below | inferred |
+| Part | Broadcom BCM20795, revision A1 | it says so: `20795A1`, firmware of 13 December 2013 | verified (2026-12-29) |
 
 Why Broadcom: 0x76 is the address Broadcom NCI controllers usually answer at; the pin is
 called `NFC_WAKE`, the Broadcom name for the host-to-controller wake line; and BB10's NFC

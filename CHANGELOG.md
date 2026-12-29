@@ -11,6 +11,25 @@ are in UTC.
 
 ## [Unreleased]
 
+### Added
+
+- NFC: Android reads and writes tags. The controller's driver is on in the release kernel (0224, 0226), with Broadcom's HAL and Android's
+  own NFC app. No payments and no transit cards: the phone does not act as a card.
+- USB tethering: a computer goes on the internet through the phone and its cable. The switch in Android's settings did nothing before.
+- System update says, before the restart, that BB10 has to be unlocked with its password when BB10 has one.
+
+### Changed
+
+- The screen comes on sooner: the power key brings the cores to full speed at once instead of when the light comes on (kernel 0225). From
+  the key to the light 0.28 s instead of 0.69 s, the average of five tries each.
+- The GPU runs at 320 MHz instead of 192, and at 128 while the screen is off (kernel 0227). What is all drawing takes 30 % less time. Most of
+  Android's own screens wait for the CPU, and there the difference is small: late frames in the launcher went from 6 to 4 %, and the notification
+  shade is as before.
+
+### Fixed
+
+- Without a SIM card Android says "No SIM card" instead of "Invalid Card".
+
 ## [0.3.12-testkeys] - 2026-12-29
 
 **Android runs at full speed whatever BB10 leaves, more of the phone rests while the screen is off, and System update says when there is a

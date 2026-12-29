@@ -34,7 +34,7 @@ One phone (SQC100-1), one operator's SIM card with its PIN on, release kernel, `
 | Mobile data | Up about eight seconds after the PIN, over LTE, with the operator's APN that Android found by itself (IPv4); 5 of 5 pings in 44 to 89 ms, names resolved, the network validated by Android. With a computer on the cable |
 | Network type | After the update Android showed LTE in the status bar and had LTE as the preferred type |
 | SIM taken out while Android runs | Android noticed it and shows no SIM |
-| Started without a SIM card | The modem reports an error of the card instead of no card, so Android says "Invalid Card". Not corrected yet |
+| Started without a SIM card | The modem reports an error of the card (error 3, no application) instead of no card, and Android said "Invalid Card". Since 0.3.13 the RIL reports an empty slot, and Android says "No SIM card" (seen on the phone on 2026-12-29) |
 | Airplane mode | [Does not work with this modem yet](#the-radio-on-and-off): it took a restart to have mobile data again. Since then it leaves the modem on |
 | Not tried | An incoming call, the speakerphone in a call, a received SMS, a start and mobile data without a computer on the cable (BB10 lets the modem's data block sleep then; the kernel first touches it when `rmnet0` comes up, after asking for its clocks, and `data_fuse()` stops after two starts that ended there), a second operator, roaming |
 
