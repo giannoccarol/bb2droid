@@ -9,7 +9,12 @@ now follows the screen: 128 MHz from PLL8 when the backlight goes off,
 the boot's rate when it comes on or when a key says that it will. A PLL2
 that was started for the GPU stops meanwhile, unless a camera stream is
 on it, and is started again with the checks of the boot. If the rate is
-refused then, the GPU takes 192 MHz from PLL8.
+refused then, the GPU takes 192 MHz from PLL8 and asks again the next
+time the screen comes on.
+
+When BB10's own GPU was at work at the handoff, PLL2 is found running,
+and every rate from it was refused. Locked and with BB10's values it is
+now used as it is, and never stopped.
 
 CONFIG_Q20_GPU_RATE is therefore no test aid any more and is on in
 q20_android_defconfig. board_q20_gpu.blank_mhz=0 leaves the rate alone.
@@ -17,10 +22,10 @@ q20_android_defconfig. board_q20_gpu.blank_mhz=0 leaves the rate alone.
  arch/arm/configs/q20_android_defconfig   |   1 +
  arch/arm/mach-msm/Kconfig                |  13 +--
  arch/arm/mach-msm/board-q20-cpufreq.c    |   3 +
- arch/arm/mach-msm/board-q20-gpu.c        | 104 ++++++++++++++++++++---
+ arch/arm/mach-msm/board-q20-gpu.c        | 123 ++++++++++++++++++++---
  arch/arm/mach-msm/board-q20-screenoff.c  |   5 +-
- arch/arm/mach-msm/include/mach/q20_gpu.h |  15 +++-
- 6 files changed, 121 insertions(+), 20 deletions(-)
+ arch/arm/mach-msm/include/mach/q20_gpu.h |  15 ++-
+ 6 files changed, 139 insertions(+), 21 deletions(-)
 
 diff --git a/arch/arm/configs/q20_android_defconfig b/arch/arm/configs/q20_android_defconfig
 index b413ab98..c6aafe2b 100644
@@ -94,12 +99,18 @@ index 46c99c1f..c75d2199 100644
  		}
  	}
 diff --git a/arch/arm/mach-msm/board-q20-gpu.c b/arch/arm/mach-msm/board-q20-gpu.c
-index a25bd89f..60487b1a 100644
+index a25bd89f..d6186e98 100644
 --- a/arch/arm/mach-msm/board-q20-gpu.c
 +++ b/arch/arm/mach-msm/board-q20-gpu.c
-@@ -148,8 +148,8 @@
+@@ -146,10 +146,13 @@
+  *   and N: only MODE is written, in the order of sr_pll_clk_enable()
+  *   (clock-pll.c; what msm8960_clock_pre_init() gives this PLL): out of
   *   reset, 10 us, bypass off, 60 us, the lock bit of STATUS held for 50 us
-  *   within 5 ms, output on, the lock bit once more.  This is the start
+- *   within 5 ms, output on, the lock bit once more.  This is the start
++ *   within 5 ms, output on, the lock bit once more.  BB10 leaves it running
++ *   when its own GPU was at work at the handoff: locked and with BB10's L, M
++ *   and N it is then used as it is, nothing is written to it and it is never
++ *   stopped (the camera code does the same).  The start is the one
   *   board-q20-camera-capture.c has used on the phone since patch 0122.  It
 - *   then stays on until the phone restarts: the GPU's clock is never gated
 - *   (below), so its source may not stop.  When PLL2 is in use by someone
@@ -108,7 +119,7 @@ index a25bd89f..60487b1a 100644
   *   else, has other values or does not lock, MODE is put back as found and
   *   the rate is 192 MHz from PLL8 (whose voltage was shown), with a line in
   *   the log.  The camera's pll2 clock plan is the other user: it asks
-@@ -158,20 +158,30 @@
+@@ -158,20 +161,30 @@
   *   the camera started itself, this file does not start it.
   *
   *   Idle.  The core clock runs at the chosen rate whenever the phone is on,
@@ -146,16 +157,33 @@ index a25bd89f..60487b1a 100644
   *   in use has to run as well: the glitch-free mux needs both.  A switch is
   *   refused (-EBUSY) while a step chain or another switch runs, and when the
   *   core step has not brought the clock up.
-@@ -430,7 +440,7 @@ static char q20_gpu_refusal[320];			/* state 2: why */
+@@ -430,7 +443,8 @@ static char q20_gpu_refusal[320];			/* state 2: why */
   */
  static DEFINE_SPINLOCK(q20_gpu_pll2_lock);
  static bool q20_gpu_pll2_starting;	/* the core step is in q20_gpu_pll2_start() */
 -static bool q20_gpu_pll2_kept;		/* started here; never stopped */
-+static bool q20_gpu_pll2_kept;		/* started here, and running */
++static bool q20_gpu_pll2_kept;		/* the GPU may run from it: started here, or found running */
++static bool q20_gpu_pll2_found;		/* BB10 left it running: never stopped */
  static int q20_gpu_pll2_cam;		/* camera streams on the pll2 plan */
  static char q20_gpu_pll2_why[200] = "not asked for";
  
-@@ -2048,7 +2058,7 @@ static int q20_gpu_step_register(void)
+@@ -1210,6 +1224,15 @@ static noinline int q20_gpu_pll2_start(void)
+ 	m = mm_r(MM_PLL1_M);
+ 	n = mm_r(MM_PLL1_N);
+ 	cfg = mm_r(MM_PLL1_CONFIG);
++	if ((mode & 0xF) == 7 && q20_gpu_pll2_runs() && l == PLL2_L_BB10 &&
++	    m == PLL2_M_BB10 && n == PLL2_N_BB10) {
++		/* BB10's own GPU was at work at the handoff and ran from it */
++		q20_gpu_pll2_found = true;
++		snprintf(q20_gpu_pll2_why, sizeof(q20_gpu_pll2_why),
++			 "found running (L %u M %u N %u CONFIG 0x%x): used as it is, not stopped",
++			 l, m, n, cfg);
++		goto out;
++	}
+ 	if (mode & 0xF) {
+ 		snprintf(q20_gpu_pll2_why, sizeof(q20_gpu_pll2_why),
+ 			 "found in use, not started here (MODE 0x%x)", mode);
+@@ -2048,7 +2071,7 @@ static int q20_gpu_step_register(void)
  }
  #endif
  
@@ -164,7 +192,7 @@ index a25bd89f..60487b1a 100644
  
  #ifdef CONFIG_Q20_GPU_RATE
  #define Q20_RPM_ST_MM_FABRIC	13	/* MSM_RPM_8960_STATUS_ID_MM_FABRIC_CLK, kHz */
-@@ -2337,6 +2347,75 @@ log:
+@@ -2337,6 +2360,79 @@ log:
  	return rc;
  }
  
@@ -179,7 +207,8 @@ index a25bd89f..60487b1a 100644
 +	bool go;
 +
 +	spin_lock_irqsave(&q20_gpu_pll2_lock, flags);
-+	go = q20_gpu_pll2_kept && !q20_gpu_pll2_cam && q20_gpu_src != MM_SRC_PLL2;
++	go = q20_gpu_pll2_kept && !q20_gpu_pll2_found && !q20_gpu_pll2_cam &&
++	     q20_gpu_src != MM_SRC_PLL2;
 +	if (go) {
 +		q20_gpu_pll2_kept = false;
 +		q20_gpu_pll2_starting = true;
@@ -202,7 +231,9 @@ index a25bd89f..60487b1a 100644
 +MODULE_PARM_DESC(blank_mhz, "core clock while the screen is off, a row of q20_gpu_mhz=; 0: not changed");
 +
 +static bool q20_gpu_blank;		/* what board-q20-screenoff.c said last */
-+static unsigned int q20_gpu_back_mhz;	/* the rate to go back to; 0: not lowered */
++static bool q20_gpu_low;		/* lowered for the screen */
++static bool q20_gpu_fell;		/* the rate was refused, 192 MHz instead: asked for again the next time */
++static unsigned int q20_gpu_back_mhz;	/* the rate for the screen */
 +static unsigned int q20_gpu_blanks, q20_gpu_unblanks, q20_gpu_unblank_failed;
 +
 +/* From one work item, which never runs twice at a time. */
@@ -214,18 +245,19 @@ index a25bd89f..60487b1a 100644
 +		return;
 +	if (ACCESS_ONCE(q20_gpu_blank)) {
 +		if (low && mhz > low && !q20_gpu_rate_switch(low)) {
-+			q20_gpu_back_mhz = mhz;
++			if (!q20_gpu_fell || mhz != 192)
++				q20_gpu_back_mhz = mhz;
++			q20_gpu_low = true;
 +			q20_gpu_blanks++;
 +			q20_gpu_pll2_stop();
 +		}
-+	} else if (q20_gpu_back_mhz) {
-+		mhz = q20_gpu_back_mhz;
-+		q20_gpu_back_mhz = 0;
++	} else if (q20_gpu_low) {
++		q20_gpu_low = false;
 +		q20_gpu_unblanks++;
-+		if (q20_gpu_rate_switch(mhz)) {
++		q20_gpu_fell = q20_gpu_rate_switch(q20_gpu_back_mhz) != 0;
++		if (q20_gpu_fell) {
 +			q20_gpu_unblank_failed++;
-+			if (mhz > 192)
-+				q20_gpu_rate_switch(192);
++			q20_gpu_rate_switch(192);
 +		}
 +	}
 +}
@@ -240,12 +272,12 @@ index a25bd89f..60487b1a 100644
  /* The fabric clock the stock bus table asks for at @hz (devices-8960.c), kHz. */
  static u32 q20_gpu_stock_bus_khz(unsigned long hz)
  {
-@@ -2507,6 +2586,9 @@ static int q20_gpu_proc_show(struct seq_file *m, void *v)
+@@ -2507,6 +2603,9 @@ static int q20_gpu_proc_show(struct seq_file *m, void *v)
  		   q20_gpu_pll2_cam);
  #ifdef CONFIG_Q20_GPU_RATE
  	q20_gpu_rate_show(m);
 +	seq_printf(m, "screen off: %u MHz (blank_mhz)%s; lowered %u times, back %u times, %u of them refused\n",
-+		   q20_gpu_blank_mhz, q20_gpu_back_mhz ? ", now" : "", q20_gpu_blanks, q20_gpu_unblanks,
++		   q20_gpu_blank_mhz, q20_gpu_low ? ", now" : "", q20_gpu_blanks, q20_gpu_unblanks,
 +		   q20_gpu_unblank_failed);
  #endif
  	seq_printf(m, "state: %s, last step %s rc %d, aborts %d\n",
