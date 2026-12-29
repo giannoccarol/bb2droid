@@ -146,7 +146,8 @@ Test profile (--android --test, default target q20_android_test_defconfig)
     screen): item 7 checks that the clock switch alone calls it and that q20_cr_l2_set is its only L2 indirect write, item
     8d compares the registers it reads and the four SAW2 registers it writes (RST and VCTL of each core, q20_cr_vctl_set
     alone) with the reviewed tables; and the touch controller's sleep, called by board-q20-standby.c alone.
-    q20_android_defconfig must not have it
+    Since fork patch 0222 q20_android_defconfig has it too, on by default (CONFIG_Q20_STANDBY_DEFAULT), and the release
+    profile applies the same checks
   - CONFIG_Q20_MODEM=y (patches 0160-0161, upstream's 0116-0117, board-q20-modem.c): its q20_mdm_ functions are roots; item 8
     reviews its one I/O write (bit 3 of the APCS IPC register, q20_mdm_kick alone); item 7 checks that memcpy_toio is called by
     q20_mdm_fifo_put alone, that q20_mdm_write checks every message with q20_mdm_qmi_check and that nothing of it
@@ -641,19 +642,20 @@ def check_config(cfg):
         extra.append(('Q20_CHARGE', 'y', 'patches 0144, 0146: the end of board-q20-batt.c. Default q20_charge=off. on (with '
                                          'q20_batt=on,rt,adc, q20_chg=leave): starts and stops a charge as BB10 does over its 6-53 C rows, '
                                          'PMIC 0x205 IBAT_MAX 425/1075 mA, 0x213 0x34/0x37 and 0x216 bit 7 only, off until reboot on any error (item 7)'))
-        # Patches 0154, 0155, 0159 (upstream's 0108, 0109, 0115): standby while blanked; patches 0160-0168, 0173-0178
-        # (upstream's 0116-0124, 0129-0134): the modem. Test configuration only.
+        # Patches 0154, 0155, 0159 (upstream's 0108, 0109, 0115): standby while blanked. In both Android configurations since
+        # fork patch 0222: on by default in the release, off in the test configuration, where each part is measured by hand.
+        extra.append(('Q20_STANDBY', 'y', 'patches 0154, 0159: board-q20-standby.c and the ends of board-q20-display.c, -clkmeas.c. '
+                                          'on: panel Display Off (28h/29h), MM fabric request 0 while the GPU '
+                                          'sleeps and no camera is held, while blanked (items 7, 8e). Patches 0220, 0221: touch (RMI4 sensor sleep), l2 (the '
+                                          'L2 on PLL8) and volt (SAW2 VCTL 950 mV) with the cores at 384 MHz, board-q20-cpurest.c (items 7, 8d)'))
+        extra.append(('Q20_STANDBY_DEFAULT', '"off"' if TEST else '"panel,touch,l2,volt"',
+                      'patch 0222: what rests without a q20_standby= word'))
         if TEST:
-            extra.append(('Q20_STANDBY', 'y', 'test (patches 0154, 0159): board-q20-standby.c and the ends of board-q20-display.c, -clkmeas.c. '
-                                              'Default q20_standby=off. on: panel Display Off (28h/29h), MM fabric request 0 while the GPU '
-                                              'sleeps and no camera is held, while blanked (items 7, 8e). Patch 0220: touch (RMI4 sensor sleep), l2 (the '
-                                              'L2 on PLL8) and volt (SAW2 VCTL 950 mV) with the cores at 384 MHz, board-q20-cpurest.c (items 7, 8d)'))
             extra.append(('Q20_GPU_RATE', 'y', 'test (patches 0190-0191): "echo rate <MHz> > /proc/q20_gpu" in board-q20-gpu.c and kgsl_q20_core_rate in '
                                                'kgsl_pwrctrl.c. Nothing happens until root writes it. Then gfx3d_clk goes to another row of q20_gpu_mhz= by '
                                                'programming the bank not in use and switching the glitch-free mux (set_rate_mnd_banked), under the gates of the boot: '
                                                'the VDD_DIG readings read again (no RPM request, no PMIC write) and PLL2 started as in patch 0189'))
         else:
-            extra.append(('Q20_STANDBY', 'n', 'standby while blanked (patches 0154, 0159) belongs to the test configuration'))
             extra.append(('Q20_GPU_RATE', 'n', 'the GPU clock rate switch without a boot (patch 0190) belongs to the test configuration'))
         # The modem (upstream's 0116-0124, 0129-0134), in both Android configurations since fork patch 0217.
         extra.append(('Q20_MODEM', 'y', 'patches 0160-0161, 0217: board-q20-modem.c. Default q20_modem=off (nothing). cntl: /dev/smdcntl0-9 '
@@ -866,13 +868,12 @@ PRESENT_POWER = ['q20_cf_setup', 'q20_cf_init', 'q20_cf_peek', 'q20_cf_cpmr_get'
                  'q20_cf_cpmr', 'q20_so_setup', 'q20_so_init', 'q20_so_ms', 'q20_so_s', 'q20_so_matrix', 'q20_so_sides', 'q20_so_rotate',
                  'q20_so_fb_frame', 'q20_so_key', 'q20_so_screen', 'q20_so_polls']
 ABSENT_NO_POWER = r'^(q20_cf_.*|q20_so_.*)$'
-# Test aid of the test configuration (patches 0154, 0155, 0159, upstream's 0108, 0109, 0115, CONFIG_Q20_STANDBY): standby
-# while blanked. Upstream's list of these patches also holds the charge supervisor, which this fork has in both configurations.
+# Both Android configurations since fork patch 0222 (patches 0154, 0155, 0159, upstream's 0108, 0109, 0115, CONFIG_Q20_STANDBY):
+# standby while blanked. Upstream's list of these patches also holds the charge supervisor, which this fork has in both configurations.
 PRESENT_STANDBY = ['q20_sb_screen', 'q20_sb_work_fn', 'q20_sb_setup', 'q20_sb_init', 'q20_fb_sb_panel', 'q20_clk_sb_mmfab',
                    'q20_clk_sb_mmfab_last', 'q20_sb_gpu_prepare', 'q20_sb_gpu_unprepare', 'q20_sb_rest_work_fn', 'q20_so_active',
                    'q20_sb_camera', 'q20_touch_sb', 'q20_cr_setup', 'q20_cr_rest', 'q20_cr_wake', 'q20_cr_peek', 'q20_cr_l2_set',
                    'q20_cr_vctl_set', 'q20_cr_regs', 'q20_cr_saw_wr']
-ABSENT_NO_STANDBY = r'^(q20_sb_.*|q20_fb_sb_.*|q20_clk_sb_.*|q20_gpu_sb_.*|q20_touch_sb|q20_cr_.*|q20_cf_(hold|release|follows_screen))$'
 # Both Android configurations since fork patch 0151 (patches 0144-0146, CONFIG_Q20_CHARGE): the charge supervisor.
 # q20_charge_fast_poll is called by the screen-off code alone, which stays a test aid; the function itself is in both.
 PRESENT_CHARGE = ['q20_charge_step', 'q20_charge_check', 'q20_charge_fast_poll', 'q20k_wr', 'q20k_start', 'q20k_stop', 'q20k_set_ibat',
@@ -1227,6 +1228,9 @@ def check_vmlinux(elf, cfg):
         for nm in PRESENT_MODEM + PRESENT_AUDIO_VOICE:
             row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else
                 'missing (CONFIG_Q20_MODEM, CONFIG_SND_SOC_VOICE, fork patch 0217)')
+        # Standby while blanked (fork patch 0222), too
+        for nm in PRESENT_STANDBY:
+            row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else 'missing (CONFIG_Q20_STANDBY, fork patch 0222)')
         for nm in PRESENT_HANDOFF:
             row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else 'missing (fork patches 0211-0213 and 0216)')
         if TEST:
@@ -1235,7 +1239,7 @@ def check_vmlinux(elf, cfg):
                 row('OK' if not found else 'FAIL', 'input event trace (/proc/q20_input_trace)',
                     'none' if not found else ', '.join(found) + ': built without the fragment hardened.config (check without --hardened)')
             for nm in ([] if HARDENED else PRESENT_TEST_AIDS) + PRESENT_TEST_SUSPEND + PRESENT_IDLE + PRESENT_POWER \
-                    + PRESENT_STANDBY + PRESENT_GPU_RATE:
+                    + PRESENT_GPU_RATE:
                 row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else 'missing (not the test configuration)')
         else:
             found = [nm for nm in PRESENT_TEST_AIDS if nm in names]
@@ -1249,9 +1253,6 @@ def check_vmlinux(elf, cfg):
                 row('OK' if nm in names else 'FAIL', nm, 'present' if nm in names else 'missing (CONFIG_Q20_IDLE, fork patch 0131)')
             found = sorted(n for n in names if re.match(ABSENT_NO_CAMSTACK, n))
             row('OK' if not found else 'FAIL', 'camera stack, state check, msm_camera (patches 0097-0098, 0127-0139)',
-                'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
-            found = sorted(n for n in names if re.match(ABSENT_NO_STANDBY, n))
-            row('OK' if not found else 'FAIL', 'standby while blanked (board-q20-standby.c, patches 0154, 0159)',
                 'none' if not found else ', '.join(found[:6]) + ': a test aid of the test configuration is present (check with --android --test)')
             # the clock switch and the screen-off polls are in the release kernel since fork patch 0203
             for nm in PRESENT_POWER:
@@ -1699,8 +1700,8 @@ def check_callgraph(elf):
             callers = sorted(start[f] for f, ts in edges.items() if any(x in ts for x in w) and start[f].startswith('q20_cap_'))
             row('OK' if not callers else 'FAIL', 'PMIC writes of the camera capture',
                 'none (power is board-q20-campower.c\'s q20_cam_hold)' if not callers else 'msm_ssbi_write is called by %s' % ', '.join(callers))
-        check_standby_calls(start, edges)
     if ANDROID:
+        check_standby_calls(start, edges)
         check_modem_calls(start, edges)
         check_handoff_calls(start, edges)
         check_power_calls(start, edges)
@@ -3397,7 +3398,7 @@ CF_REGS = [(0xFA00B014, 'ACC0 AUX_CLK_SEL 0x02088014'), (0xFA00C014, 'ACC1 AUX_C
            (0xFA008014, 'SAW2 cpu0 VCTL 0x02089014'), (0xFA009014, 'SAW2 cpu1 VCTL 0x02099014'),
            (0xFA013158, 'BB_PLL8_STATUS 0x00903158'), (0xFA0134C0, 'BB_PLL_ENA_SC0 0x009034C0')]
 CF_CPMR = [0x4501, 0x5501]
-# Patch 0220, test profile: board-q20-cpurest.c, what it reads (q20_cr_regs) and the SAW2 registers it writes (q20_cr_saw_wr).
+# Patch 0220, both Android profiles since patch 0222: board-q20-cpurest.c, what it reads (q20_cr_regs) and the SAW2 registers it writes (q20_cr_saw_wr).
 CR_REGS = [(0xFA006028, 'AUX_CLK_SEL of the L2 0x02011028'), (0xFA016400, 'HFPLL L2 MODE 0x00903400'),
            (0xFA016408, 'HFPLL L2 L 0x00903408'), (0xFA013158, 'BB_PLL8_STATUS 0x00903158'),
            (0xFA008014, 'SAW2 cpu0 VCTL'), (0xFA009014, 'SAW2 cpu1 VCTL'), (0xFA008010, 'SAW2 cpu0 STS1'), (0xFA009010, 'SAW2 cpu1 STS1'),
@@ -3491,7 +3492,7 @@ def check_cap_v4l2_name(elf):
 
 
 def check_standby_calls(start, edges):
-    """Test profile, item 7 part (patches 0154, 0159; upstream's check_night4_calls without the charge supervisor, which
+    """Both Android profiles since fork patch 0222, item 7 part (patches 0154, 0159; upstream's check_night4_calls without the charge supervisor, which
     check_charge_calls covers in both profiles here): who calls the standby parts and the hooks."""
     if not any(nm.startswith('q20_sb_') for nm in start.values()):
         return
@@ -3530,10 +3531,10 @@ def check_standby_calls(start, edges):
 
 
 def check_standby(elf):
-    """Test profile, item 8e: the core clock's clk_ops of board-q20-gpu.c carry the standby prepare and unprepare (the
+    """Both Android profiles since fork patch 0222, item 8e: the core clock's clk_ops of board-q20-gpu.c carry the standby prepare and unprepare (the
     multimedia fabric rests only while kgsl has the GPU asleep), and the GFX3D branch gating of upstream's first patch 0108 is
     gone (upstream's phone hung the GPU with it and with the fabric rested under a running GPU)."""
-    section('8e. Standby: the GPU core clock ops (vmlinux, test profile)')
+    section('8e. Standby: the GPU core clock ops (vmlinux)')
     gone = [n for n in ('q20_gpu_sb_core_disable', 'q20_gpu_sb_gate') if n in elf.by_name]
     row('OK' if not gone else 'FAIL', 'GFX3D branch gating (first q20_standby gpu part)',
         'absent: kgsl\'s clk_disable leaves the branch as it is' if not gone else 'present: ' + ', '.join(gone))
@@ -3849,10 +3850,10 @@ def check_power_calls(start, edges):
     w = callers_of('set_l2_indirect_reg')
     board = [c for c in w if c.startswith('q20_')]
     other = [c for c in w if not c.startswith('q20_') and c not in L2_WRITERS_OK]
-    want = ['q20_cf_cpmr_set', 'q20_cr_l2_set'] if TEST else ['q20_cf_cpmr_set']
+    want = ['q20_cf_cpmr_set', 'q20_cr_l2_set']
     row('OK' if board == want and not other else 'FAIL', 'L2 indirect writes (set_l2_indirect_reg)',
-        'board: %s (must be %s: a core\'s L2CPMR, table of item 8d%s); stock: %s%s'
-        % (', '.join(board) or 'nothing', ' and '.join(want), '; the L2\'s, patch 0220' if TEST else '', ', '.join('%s (%s)' % (c, L2_WRITERS_OK[c]) for c in w if c in L2_WRITERS_OK) or 'none',
+        'board: %s (must be %s: a core\'s L2CPMR, table of item 8d; the L2\'s, patch 0220); stock: %s%s'
+        % (', '.join(board) or 'nothing', ' and '.join(want), ', '.join('%s (%s)' % (c, L2_WRITERS_OK[c]) for c in w if c in L2_WRITERS_OK) or 'none',
            ('; NOT REVIEWED: ' + ', '.join(other)) if other else ''))
     bad = []
     for name in SO_FORBIDDEN_CALLS:
@@ -3948,20 +3949,19 @@ def check_power(elf, img):
         off = a - sec['addr'] + sec['off']
         return [struct.unpack_from(fmt, elf.data, off + i)[0] for i in range(0, sz, n)]
 
-    if TEST:
-        # patch 0220: board-q20-cpurest.c reads through q20_cr_peek alone and writes a SAW2 through q20_cr_vctl_set alone
-        for name, reviewed, user, what in (('q20_cr_regs', CR_REGS, 'q20_cr_peek', 'reads'),
-                                           ('q20_cr_saw_wr', CR_SAW_WR, 'q20_cr_vctl_set', 'writes')):
-            got, want = table(name, '<I'), [v for v, _n in reviewed]
-            row('OK' if got == want else 'FAIL', '%s (the registers board-q20-cpurest.c %s)' % (name, what),
-                ', '.join(n for _v, n in reviewed) if got == want
-                else 'not found' if got is None else '%s, reviewed %s' % (['0x%08x' % x for x in got], ['0x%08x' % x for x in want]))
-            who = set()
-            if name in elf.by_name:
-                a, sz, _nm, _t = elf.by_name[name][0]
-                who = {elf.symbol_at(loc)[2] for loc, _kind, _v in img.refs_to_range(a, a + sz)} - SKIP_SYMBOLS
-            row('OK' if who == {user} else 'FAIL', 'users of %s (own section)' % name,
-                '%s (must be %s alone)' % (', '.join(sorted(who)) or 'none', user))
+    # patch 0220: board-q20-cpurest.c reads through q20_cr_peek alone and writes a SAW2 through q20_cr_vctl_set alone
+    for name, reviewed, user, what in (('q20_cr_regs', CR_REGS, 'q20_cr_peek', 'reads'),
+                                       ('q20_cr_saw_wr', CR_SAW_WR, 'q20_cr_vctl_set', 'writes')):
+        got, want = table(name, '<I'), [v for v, _n in reviewed]
+        row('OK' if got == want else 'FAIL', '%s (the registers board-q20-cpurest.c %s)' % (name, what),
+            ', '.join(n for _v, n in reviewed) if got == want
+            else 'not found' if got is None else '%s, reviewed %s' % (['0x%08x' % x for x in got], ['0x%08x' % x for x in want]))
+        who = set()
+        if name in elf.by_name:
+            a, sz, _nm, _t = elf.by_name[name][0]
+            who = {elf.symbol_at(loc)[2] for loc, _kind, _v in img.refs_to_range(a, a + sz)} - SKIP_SYMBOLS
+        row('OK' if who == {user} else 'FAIL', 'users of %s (own section)' % name,
+            '%s (must be %s alone)' % (', '.join(sorted(who)) or 'none', user))
     cpmr = table('q20_cf_cpmr', '<I')
     row('OK' if cpmr == CF_CPMR else 'FAIL', 'q20_cf_cpmr (the L2 indirect registers it writes)',
         'L2CPMR of core 0 (0x4501) and core 1 (0x5501); never the L2\'s 0x0500' if cpmr == CF_CPMR
@@ -4131,7 +4131,6 @@ def main():
         check_modem(elf)
         check_modem_bam(elf)
         check_voice(elf)
-    if TEST:
         check_standby(elf)
     po, _kend, bc = check_addresses(cfg, info, ma)
     check_ramtop(img, elf, cfg, ma)

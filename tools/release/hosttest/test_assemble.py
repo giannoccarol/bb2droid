@@ -161,8 +161,8 @@ def kernel(folder, devmem=True, state=None, sha256=None, defconfig='q20_android_
         # the modem and the voice of calls (q20_modem=, q20_modem_allow=, q20_audio_voice=): both Android configurations since
         # kernel patch 0217
         'CONFIG_Q20_MODEM=y', 'CONFIG_SND_SOC_VOICE=y',
-        # the other test aid that upstream's hardened.json switches on (q20_standby=)
-        'CONFIG_Q20_STANDBY=y' if devmem else '# CONFIG_Q20_STANDBY is not set',
+        # the parts that rest while the screen is off (q20_standby=): both Android configurations since kernel patch 0222
+        'CONFIG_Q20_STANDBY=y',
         # the GPU microcode both Android configurations build in
         'CONFIG_EXTRA_FIRMWARE="%s"' % firmware, '']).encode())
     return folder

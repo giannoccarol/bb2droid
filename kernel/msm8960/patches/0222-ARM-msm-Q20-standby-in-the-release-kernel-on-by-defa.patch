@@ -1,0 +1,146 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 15:25:03 +0100
+Subject: [PATCH] ARM: msm: Q20: standby in the release kernel, on by default
+
+CONFIG_Q20_STANDBY_DEFAULT says which parts rest while the screen is off
+when the command line has no q20_standby= word: the command line of the
+internal storage has no room left for one. q20_android_defconfig builds
+standby in and has panel, touch, l2 and volt on. mmfab is left out: on
+the phone the RPM acknowledges 0 kHz and keeps the fabric at 222 MHz, and
+the way back took 88 ms at a wake of the GPU.
+
+The test configuration stays at off, where each part is switched on by
+hand to be measured. q20_standby=off switches everything off in both.
+---
+ arch/arm/configs/q20_android_defconfig |  2 ++
+ arch/arm/mach-msm/Kconfig              | 15 +++++++++++---
+ arch/arm/mach-msm/board-q20-standby.c  | 28 +++++++++++++++++---------
+ 3 files changed, 33 insertions(+), 12 deletions(-)
+
+diff --git a/arch/arm/configs/q20_android_defconfig b/arch/arm/configs/q20_android_defconfig
+index c7c3b6e2..e4c820ec 100644
+--- a/arch/arm/configs/q20_android_defconfig
++++ b/arch/arm/configs/q20_android_defconfig
+@@ -450,6 +450,8 @@ CONFIG_RFKILL=y
+ CONFIG_Q20_BT=y
+ CONFIG_Q20_CPUFREQ_MUX=y
+ CONFIG_Q20_SCREENOFF=y
++CONFIG_Q20_STANDBY=y
++CONFIG_Q20_STANDBY_DEFAULT="panel,touch,l2,volt"
+ CONFIG_Q20_IDLE=y
+ CONFIG_SLIMBUS=y
+ CONFIG_SLIMBUS_MSM_CTRL=y
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index d943968c..2a640415 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1797,7 +1797,7 @@ config Q20_CHARGE
+ 	  q20_defconfig initramfs is built in, like Q20_USB.
+ 
+ config Q20_STANDBY
+-	bool "Q20: panel, multimedia fabric, touch controller, L2 clock and core voltage at rest while blanked (test aid)"
++	bool "Q20: panel, multimedia fabric, touch controller, L2 clock and core voltage at rest while blanked"
+ 	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on MACH_BB_CLASSIC && Q20_SCREENOFF && Q20_FB && Q20_CLK_MEASURE
+ 	depends on Q20_CPUFREQ_MUX && Q20_INPUT
+@@ -1812,8 +1812,17 @@ config Q20_STANDBY
+ 	  unblank), the touch controller in its sensor sleep and, with
+ 	  q20_cpufreq=idle and the cores at 384 MHz, the L2 at 384 MHz and
+ 	  the cores at 950 mV.  A part that fails is undone and switched off
+-	  until reboot.  /proc/q20_standby (root).  Off in
+-	  q20_android_defconfig.
++	  until reboot.  /proc/q20_standby (root).
++
++config Q20_STANDBY_DEFAULT
++	string "Q20: parts at rest while blanked without q20_standby="
++	depends on Q20_STANDBY
++	default "off"
++	help
++	  What q20_standby= takes: off, on, or any of panel, mmfab, touch,
++	  l2, volt, comma separated.  q20_android_defconfig has all but
++	  mmfab: the RPM acknowledges 0 kHz and leaves the fabric at
++	  222 MHz.  q20_standby=off on the command line switches it off.
+ 
+ config Q20_MODEM
+ 	bool "Q20: QMUX control channels and packet data of the modem BB10 left running"
+diff --git a/arch/arm/mach-msm/board-q20-standby.c b/arch/arm/mach-msm/board-q20-standby.c
+index ab8e197a..e699de67 100644
+--- a/arch/arm/mach-msm/board-q20-standby.c
++++ b/arch/arm/mach-msm/board-q20-standby.c
+@@ -7,10 +7,12 @@
+  * to rest while the backlight is at 0 and wakes it when it comes back.  Each
+  * part has its own switch:
+  *
+- *   q20_standby=off              (default) nothing
++ *   q20_standby=off              nothing
+  *   q20_standby=on               all of them
+  *   q20_standby=panel,mmfab,touch,l2,volt   any of them, comma separated
+  *
++ * Without the word CONFIG_Q20_STANDBY_DEFAULT decides, in the same words.
++ *
+  *   panel  Display Off (28h) on a blank; Display On (29h) and one frame on an
+  *          unblank, through the display's own DSI command path
+  *          (board-q20-display.c).  No Sleep In/Out: with 10h on the blank
+@@ -99,16 +101,15 @@ static const char *const q20_sb_names[Q20_SB_NWORDS] = {
+ 	[Q20_SB_NPARTS + Q20_SB_CPU_VOLT] = "volt",
+ };
+ 
+-static unsigned int q20_sb_want_parts;	/* bits of q20_sb_names, from the command line */
++static unsigned int q20_sb_want_parts;	/* bits of q20_sb_names */
++static bool q20_sb_asked;		/* the command line has a word that was understood */
+ 
+-static int __init q20_sb_setup(char *p)
++static int __init q20_sb_parse(const char *p)
+ {
+ 	char buf[48], *s, *w;
+ 	unsigned int parts = 0;
+ 	int i;
+ 
+-	if (!p)
+-		goto bad;
+ 	if (!strcmp(p, "off")) {
+ 		q20_sb_want_parts = 0;
+ 		return 0;
+@@ -124,13 +125,19 @@ static int __init q20_sb_setup(char *p)
+ 			if (!strcmp(w, q20_sb_names[i]))
+ 				break;
+ 		if (i == Q20_SB_NWORDS)
+-			goto bad;
++			return -EINVAL;
+ 		parts |= 1u << i;
+ 	}
+ 	q20_sb_want_parts = parts;
+ 	return 0;
+-bad:
+-	pr_warn("q20: standby: q20_standby=%s ignored: off, on, or any of panel,mmfab,touch,l2,volt\n", p ? p : "");
++}
++
++static int __init q20_sb_setup(char *p)
++{
++	if (p && !q20_sb_parse(p))
++		q20_sb_asked = true;
++	else
++		pr_warn("q20: standby: q20_standby=%s ignored: off, on, or any of panel,mmfab,touch,l2,volt\n", p ? p : "");
+ 	return 0;
+ }
+ early_param("q20_standby", q20_sb_setup);
+@@ -529,6 +536,8 @@ static int __init q20_sb_init(void)
+ 
+ 	if (!machine_is_bb_classic())
+ 		return 0;
++	if (!q20_sb_asked && q20_sb_parse(CONFIG_Q20_STANDBY_DEFAULT))
++		pr_err("q20: standby: CONFIG_Q20_STANDBY_DEFAULT=%s not understood\n", CONFIG_Q20_STANDBY_DEFAULT);
+ 	if (!q20_sb_want_parts) {
+ 		pr_info("q20: standby: off (q20_standby=on or any of panel,mmfab,touch,l2,volt: rest while blanked)\n");
+ 		return 0;
+@@ -553,7 +562,8 @@ static int __init q20_sb_init(void)
+ 	}
+ 	if (!proc_create("q20_standby", S_IRUSR | S_IWUSR, NULL, &q20_sb_proc_fops))
+ 		pr_err("q20: standby: no /proc/q20_standby\n");
+-	pr_info("q20: standby: on while blanked: panel %s, mmfab %s, touch %s\n",
++	pr_info("q20: standby: on while blanked (%s): panel %s, mmfab %s, touch %s\n",
++		q20_sb_asked ? "command line" : "the kernel's default",
+ 		q20_sb[Q20_SB_PANEL].on ? "display off (28h / 29h and a frame)" : "off",
+ 		q20_sb[Q20_SB_MMFAB].on ? "0 kHz while the GPU sleeps and no camera is held" :
+ 		q20_sb[Q20_SB_MMFAB].why_off ? q20_sb[Q20_SB_MMFAB].why_off : "off",

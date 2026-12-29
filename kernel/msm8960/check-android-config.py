@@ -363,9 +363,11 @@ TEST_AIDS = [
                                      'ISPIF and the VFE; sensor writes only from BB10\'s tables and runtime ranges; /proc/q20_cam_cap grabs single '
                                      'frames. Power through the hold of board-q20-campower.c. Not run on this fork\'s phone'),
     ('MEDIA_SUPPORT', 'y', 'y', 'the V4L2 core and videobuf2, for the camera capture nodes (test kernel: the camera stack too)'),
-    ('Q20_STANDBY', 'n', 'y', 'standby while blanked (q20_standby=, board-q20-standby.c, patches 0154, 0155, 0159, upstream 0108, 0109, 0115; fork patch 0220): '
-                              'panel Display Off, MM fabric request 0 while the GPU sleeps and no camera is held; each part switchable. '
-                              'Not run on this fork\'s phone'),
+    ('Q20_STANDBY', 'y', 'y', 'standby while blanked (q20_standby=, board-q20-standby.c, patches 0154, 0155, 0159, upstream 0108, 0109, 0115; fork patches '
+                              '0220-0222; in the release kernel since 0222): panel Display Off, MM fabric request 0 while the GPU sleeps and no camera is '
+                              'held, touch controller asleep, L2 at 384 MHz and cores at 950 mV; each part switchable'),
+    ('Q20_STANDBY_DEFAULT', '"panel,touch,l2,volt"', '"off"', 'what rests without a q20_standby= word (fork patch 0222); the test kernel '
+                              'has each part switched on by hand'),
     ('Q20_GPU_RATE', 'n', 'y', 'the GPU clock rate switch without a boot ("echo rate <MHz> > /proc/q20_gpu", board-q20-gpu.c, patches '
                                '0190-0191): the bank of gfx3d_clk not in use is programmed and the glitch-free mux switched, under kgsl\'s '
                                'device mutex, with the voltage and PLL2 gates of the boot. Not run on a phone yet'),
