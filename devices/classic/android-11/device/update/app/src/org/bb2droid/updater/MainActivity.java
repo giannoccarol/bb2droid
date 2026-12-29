@@ -20,6 +20,7 @@ import android.text.format.Formatter;
 import android.view.View;
 import android.widget.Button;
 import android.widget.ProgressBar;
+import android.widget.Switch;
 import android.widget.TextView;
 
 import java.io.IOException;
@@ -50,6 +51,7 @@ public class MainActivity extends Activity {
     private ProgressBar mBar;
     private Button mFirst;
     private Button mSecond;
+    private Switch mTell;
     /** A request to q20-update that the user waits for. */
     private boolean mBusy;
     private int mProblem;
@@ -65,13 +67,33 @@ public class MainActivity extends Activity {
         mBar = findViewById(R.id.bar);
         mFirst = findViewById(R.id.first);
         mSecond = findViewById(R.id.second);
+        mTell = findViewById(R.id.tell);
+        mTell.setChecked(LookJob.on(this));
+        mTell.setOnCheckedChangeListener((view, on) -> LookJob.set(this, on));
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         getSystemService(NotificationManager.class).cancelAll();
+        if (waiting()) {
+            look();
+        }
         mTick.run();
+    }
+
+    /**
+     * Was the user told of a release that is still to be had? Then it is looked for right away, so that the notification
+     * leads to it. Not when there is something to say about that very release, or while another one is under way.
+     */
+    private boolean waiting() {
+        String told = LookJob.told(this);
+        if (!Root.able() || mBusy || UpdateService.doing != 0 || UpdateService.found != null
+                || !Version.older(Root.release(), told)) {
+            return false;
+        }
+        Root.Status s = Root.status();
+        return !s.to.equals(told) && !s.is("working") && !s.is("ready") && !s.is("asked") && !s.is("installed");
     }
 
     @Override
@@ -86,6 +108,7 @@ public class MainActivity extends Activity {
         String release = Root.release();
         set(mInstalled, release.isEmpty() ? getString(R.string.installed_unknown) : getString(R.string.installed, release));
         set(mNotes, UpdateService.doing == 0 && UpdateService.found != null ? UpdateService.found.notes : "");
+        mTell.setVisibility(Root.able() ? View.VISIBLE : View.GONE);
         if (!Root.able()) {
             screen(getString(R.string.unable), NO_BAR, 0, null, 0, null);
             return;

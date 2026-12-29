@@ -18,6 +18,12 @@ Settings, System, Advanced, **System update** (also an app in the launcher). The
    shows how far it is, and starts Android again;
 4. says afterwards what became of it.
 
+Once a day the app also looks by itself, and a notification without a sound says when there is a newer release: one for each
+release, and a tap on it opens the app with that release. Nothing is downloaded before you ask for it. Such a look is one
+request to GitHub, about 42 KB (measured on 2026-12-29), not while roaming and not with a low battery; without an answer it
+is tried again after an hour, then after longer. The switch at the bottom of the app turns it off, and then the app connects
+only when you press a button, or open it while a release you were told of is not installed yet.
+
 <p align="center">
   <img src="images/system-update/comparing.png" width="240" alt="System update: comparing the release with the running system, 35 %">
   <img src="images/system-update/ready.png" width="240" alt="System update: the release is ready, with the buttons Discard and Restart and install">

@@ -18,6 +18,11 @@
     <string name="older">The file is bb2droid %1$s, older than the installed %2$s. What the newer one saved may not work with it.</string>
     <string name="go_on">Go on</string>
 
+    <!-- once a day -->
+    <string name="tell">Look once a day and tell me about a new release</string>
+    <string name="releases">New releases</string>
+    <string name="new_note">bb2droid %1$s is available</string>
+
     <!-- at work -->
     <string name="starting">One moment\u2026</string>
     <string name="looking">Looking for a newer release\u2026</string>

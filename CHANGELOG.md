@@ -13,6 +13,8 @@ are in UTC.
 
 ### Added
 
+- System update looks for a newer release once a day and says so in one silent notification for each. It downloads nothing by itself, and
+  a switch in the app turns it off.
 - Fork, kernel 0220, test configuration only and off by default: with the screen off, `q20_standby=` can also put the touch controller to
   sleep and lower the L2's clock and the cores' voltage. Not run on a phone yet, so what it saves is not known.
 - `tools/perf`: the `standby` measurement compares each of these parts with the phone as it is, on battery and in one start.

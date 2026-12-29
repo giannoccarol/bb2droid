@@ -38,7 +38,13 @@ docs/images/quick-settings/light-editor.png no-header 1
 docs/images/quick-settings/light-open.png no-header 1
 docs/images/system-update/comparing.png no-header 1
 docs/images/system-update/done.png no-header 1
+docs/images/system-update/icon.png no-header 1
+docs/images/system-update/icon-notification.png no-header 1
 docs/images/system-update/ready.png no-header 1
+devices/classic/android-11/device/update/app/res/drawable-xhdpi/ic_note.png no-header 1
+devices/classic/android-11/device/update/app/res/drawable-xxhdpi/ic_note.png no-header 1
+devices/classic/android-11/device/update/app/res/mipmap-xhdpi/ic_launcher_foreground.png no-header 1
+devices/classic/android-11/device/update/app/res/mipmap-xxhdpi/ic_launcher_foreground.png no-header 1
 # Patch files carry the licence of the project they change.
 kernel/msm8960/patches/*.patch no-header 1
 android/patches/*.patch no-header 1

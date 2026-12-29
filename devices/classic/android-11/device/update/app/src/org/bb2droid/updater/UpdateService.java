@@ -167,6 +167,9 @@ public class UpdateService extends Service {
                 Release release = Release.newest(Root.flavour(), Root.testKeys(this));
                 found = release != null && Version.older(Root.release(), release.name) ? release : null;
                 newest = found == null;
+                if (found != null) {
+                    LookJob.tell(this, found.name);     // no notification for what is on the screen
+                }
                 return;
             case DOWNLOAD:
                 download(found);

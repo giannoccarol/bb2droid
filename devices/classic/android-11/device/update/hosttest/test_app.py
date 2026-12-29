@@ -55,12 +55,16 @@ class Module(unittest.TestCase):
         self.assertEqual(sorted(element.get(NS + 'name') for element in manifest.iter('uses-permission')),
                          ['android.permission.' + name for name in (
                              'ACCESS_NETWORK_STATE', 'ACCESS_WIFI_STATE', 'FOREGROUND_SERVICE', 'INTERNET', 'REBOOT',
-                             'WAKE_LOCK')])
+                             'RECEIVE_BOOT_COMPLETED', 'WAKE_LOCK')])
         application = manifest.find('application')
         self.assertEqual(application.get(NS + 'allowBackup'), 'false')
         # other apps can open the screen, which does nothing by itself, and nothing else
         self.assertEqual([(child.tag, child.get(NS + 'name'), child.get(NS + 'exported')) for child in application],
-                         [('activity', '.MainActivity', 'true'), ('service', '.UpdateService', 'false')])
+                         [('activity', '.MainActivity', 'true'), ('service', '.UpdateService', 'false'),
+                          ('service', '.LookJob', 'false'), ('receiver', '.LookJob$Boot', 'false')])
+        # the job scheduler takes only a service with this permission
+        self.assertEqual([child.get(NS + 'permission') for child in application],
+                         [None, None, 'android.permission.BIND_JOB_SERVICE', None])
         filters = [(sorted(e.get(NS + 'name') for e in one.iter('action')), sorted(e.get(NS + 'name') for e in one.iter('category')))
                    for one in application.find('activity').iter('intent-filter')]
         self.assertEqual(filters, [(['android.settings.SYSTEM_UPDATE_SETTINGS'], ['android.intent.category.DEFAULT']),
@@ -99,7 +103,8 @@ class Texts(unittest.TestCase):
                 self.assertNotRegex(one[name], r"(?<!\\)'", name)
                 self.assertNotRegex(re.sub(r'%\d\$[sd]', '', one[name]), r'%(?! )(?!$)(?!\.)', name)
         used = set(re.findall(r'(?<!android\.)\bR\.string\.(\w+)', ''.join(code(name) for name in JAVA)))
-        used |= set(re.findall(r'@string/(\w+)', text(UPDATE, 'app', 'AndroidManifest.xml')))
+        for path in (('AndroidManifest.xml',), ('res', 'layout', 'main.xml')):
+            used |= set(re.findall(r'@string/(\w+)', text(UPDATE, 'app', *path)))
         self.assertEqual(sorted(used), sorted(english))
 
 
@@ -152,6 +157,30 @@ class Together(unittest.TestCase):
         self.assertEqual(sorted(re.findall(r'setRequestProperty\(("[^"]*", [^;]*)\);', everything)),
                          ['"Accept", "application/vnd.github+json"', '"Range", "bytes=" + done + "-"',
                           '"User-Agent", "bb2droid-updater"'])
+
+
+class OnceADay(unittest.TestCase):
+    """LookJob: how often it connects, and what it does when it finds something."""
+
+    def test_what_it_asks_of_the_scheduler(self):
+        job = code('LookJob')
+        self.assertIn('DAY = 24 * HOUR;', job)
+        for call in ('.setPeriodic(DAY)', '.setPersisted(true)', '.setRequiresBatteryNotLow(true)',
+                     '.setRequiredNetworkType(JobInfo.NETWORK_TYPE_NOT_ROAMING)'):
+            self.assertIn(call, job)
+        # turned off means no job, and a job that is there is not planned anew at every start
+        self.assertRegex(job, r'if \(!on\(context\)\) \{\s*jobs\.cancel\(JOB\);\s*\} else if \(jobs\.getPendingJob\(JOB\) == null\)')
+
+    def test_it_only_tells(self):
+        job, service = code('LookJob'), code('UpdateService')
+        for word in ('Root.ask', 'UpdateService', 'reboot', 'Root.PACKAGE'):
+            self.assertNotIn(word, job)
+        # its notification does not take the place of the other one's, and makes no sound
+        self.assertNotEqual(*(re.search(r'\bNOTE = (\d+);', one).group(1) for one in (job, service)))
+        self.assertNotEqual(*(constant(one, 'CHANNEL') for one in (job, service)))
+        self.assertIn('NotificationManager.IMPORTANCE_LOW', job)
+        # one for each release: what the activity has shown counts as told
+        self.assertIn('LookJob.tell(this, found.name);', service)
 
 
 class Names(unittest.TestCase):

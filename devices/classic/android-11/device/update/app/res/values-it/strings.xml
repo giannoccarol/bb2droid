@@ -17,6 +17,10 @@
     <string name="older">Il file è bb2droid %1$s, più vecchia della %2$s installata. I dati salvati dalla più recente potrebbero non andare d\'accordo.</string>
     <string name="go_on">Continua</string>
 
+    <string name="tell">Cerca una volta al giorno e avvisami se c\'è una versione nuova</string>
+    <string name="releases">Versioni nuove</string>
+    <string name="new_note">È disponibile bb2droid %1$s</string>
+
     <string name="starting">Un momento\u2026</string>
     <string name="looking">Cerco una versione più recente\u2026</string>
     <string name="downloading">Scarico bb2droid %1$s</string>

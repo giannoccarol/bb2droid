@@ -537,8 +537,10 @@ kernel.
 - The app `Q20Updater` (`devices/classic/android-11/device/update/app`) is signed with the platform key and runs as the
   **system user**, for two things: a folder that no other app can write to (`/data/q20-update/app`, 0700 system), and the
   restart. It has one exported activity, which ignores what the intent carries. It opens connections to GitHub
-  only (`api.github.com` for the list of this repository's releases, and the address of the zip that list gives), when the user
-  taps "Check for updates" or "Download". Nothing about the phone or its user is sent.
+  only (`api.github.com` for the list of this repository's releases, and the address of the zip that list gives): when the user
+  taps "Check for updates" or "Download", when the app is opened while a release it told of is not installed, and once a day by
+  itself (`LookJob`, the list only) unless the switch in the app is off. Nothing about the phone or its user is sent, but GitHub
+  sees the address the phone connects from, as with every connection.
 - Setting `sys.q20.update` starts `/vendor/bin/q20-update` as **root in the domain `su`**. An ordinary app cannot set it
   (since 0.3.9; before, any app could, see [SELinux](#selinux)), and without a request file in the system user's folder the
   program ends. Whoever is the system user can leave a request, and a package that nobody checked is then installed. Its input is the
