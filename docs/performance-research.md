@@ -41,6 +41,12 @@ that has nothing to act on yet. Facts from our tree:
 | `init.classic.rc` lines 623-624 write `/dev/cpuctl/background/cpu.shares 52` and `/dev/cpuctl/dex2oat/cpu.shares 52` after boot | [Q20] `devices/classic/android-11/device/rootdir/etc/init.classic.rc` | Those groups are created by the **Android 12** `init.rc` ([V] `android-12.1.0_r27 rootdir/init.rc` lines 152-158). Android 11 `init.rc` creates no `/dev/cpuctl` sub-groups and its task profiles never use the `cpu` controller for these ([V] `android-11.0.0_r48`). So on the fork these two writes most likely fail and do nothing [I: check with `ls /dev/cpuctl` on the phone] |
 | lmkd runs in in-kernel mode | [V] AOSP `android-11.0.0_r48 system/memory/lmkd/lmkd.cpp` lines 3055-3056: `use_inkernel_interface = has_inkernel_module` (minfree writable) | Same as the 12L comment in our `vendor.prop`: the `ro.lmk.*` tunables have no effect. Only the framework's minfree and adj values reach the kernel LMK |
 
+**Since 0.3.13 two of these facts are out of date** (2026-12-29): the cores have three speeds with their voltages (kernel 0228 and 0229, a small
+governor of its own and no cpufreq driver), and the GPU runs at 320 MHz (kernel 0227). The measurements of that day are in
+[kernel/msm8960/README.md](../kernel/msm8960/README.md). In short: while an app starts the cores are 89 % busy and nothing waits for the storage, so
+the processor is the limit. A third of its work was in the kernel, most of that page faults, and an app that has not been compiled takes up to
+twice the work of one that has.
+
 What follows from this: on the Q20 today the levers are I/O (PIO to DMA), the GPU clock and fabric, WFI, and the
 priority of the UI over background work. The classic governor and hotplug tuning becomes relevant only once a
 cpufreq driver exists.

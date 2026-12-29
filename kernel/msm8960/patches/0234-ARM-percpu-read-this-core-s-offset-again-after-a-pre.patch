@@ -11,8 +11,7 @@ on.  They never match, and a task that was moved between the two reads stays
 in the kernel at 100 % until it is moved again.
 
 On the Q20 Android's animation thread stood there for two minutes, until the
-watchdog restarted system_server.  A test with five busy threads on the two
-cores gets there every few seconds.
+watchdog restarted system_server.
 ---
  arch/arm/include/asm/percpu.h | 11 +++++++++--
  1 file changed, 9 insertions(+), 2 deletions(-)

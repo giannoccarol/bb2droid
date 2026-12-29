@@ -13,13 +13,21 @@ are in UTC.
 
 ### Added
 
-- NFC: Android switches the controller on and looks for tags; reading one has not been tried yet. The controller's driver is on in the release kernel (0224, 0226), with Broadcom's HAL and Android's
-  own NFC app. No payments and no transit cards: the phone does not act as a card.
+- NFC: Android switches the controller on and looks for tags. The controller's driver is on in the release kernel (0224, 0226, 0230), with
+  Broadcom's HAL and Android's own NFC app. No payments and no transit cards: the phone does not act as a card.
 - USB tethering: a computer goes on the internet through the phone and its cable. The switch in Android's settings did nothing before.
 - System update says, before the restart, that BB10 has to be unlocked with its password when BB10 has one.
 
 ### Changed
 
+- Apps start sooner and with less work for the processor. Dialer, messages, music, camera, gallery, calendar and Aurora Store are now compiled in the
+  image, like the settings and the launcher before; they were left to the interpreter. The music app starts in 1.0 s instead of 1.4.
+- Apps you install get the same sooner: Android compiles them from what it has seen of their use, on the charger with the screen off, and now starts
+  after 10 minutes instead of 31, at full speed instead of a quarter of it. The first time after every update of Android as well. On the
+  phone Aurora Store then started in 1.9 s instead of 2.7 with half the work, and Reddit in 2.9 to 4.3 s instead of 5.0 to 7.8.
+- Three speeds for the processor instead of one while the screen is on: 1620 MHz for a moment after a touch or a key, 1512 MHz, and 1026 MHz at a lower
+  voltage when there is little to do (kernel 0228, 0229; `q20_cpugov=off` for the old way). What it does to the battery has not been measured.
+- Page faults, of which every start of an app takes some 36,000, cost less: a page of a program 1.1 us instead of 4.9 (kernel 0231 to 0233).
 - The screen comes on sooner: the power key brings the cores to full speed at once instead of when the light comes on (kernel 0225). From
   the key to the light 0.28 s instead of 0.69 s, the average of five tries each.
 - The GPU runs at 320 MHz instead of 192, and at 128 while the screen is off (kernel 0227). What is all drawing takes 30 % less time. Most of
@@ -28,6 +36,9 @@ are in UTC.
 
 ### Fixed
 
+- Android could stand still for up to two minutes and then restart its central part: a thread that was moved to the other core at the wrong moment
+  stayed in the kernel's memory allocator for ever. All earlier releases have this fault, which Linux corrected in 2013 (kernel 0234).
+- NFC: the controller slept after a pause and the first command was lost, after which Android's NFC service closed and started again.
 - Without a SIM card Android says "No SIM card" instead of "Invalid Card".
 - Camera: with the phone lying flat on a table since the app was opened, the shutter closed the app, with both cameras. It takes the picture now.
 - Android's own interface could close and start again some seconds after the start of the phone, for the colours of the lock screen.

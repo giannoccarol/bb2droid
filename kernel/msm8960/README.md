@@ -396,7 +396,9 @@ CPU that misses a round is logged and WFI goes off again.
 `CONFIG_Q20_NFC` (`arch/arm/mach-msm/board-q20-nfc.c`, patches 0224 and 0226) registers the controller, a Broadcom BCM20795 at 0x76 on
 GSBI8, as a client of the base tree's `drivers/nfc/bcm2079x-i2c.c` with its interrupt (TLMM 106), its power enable (72) and its wake line
 (68). `/dev/bcm2079x-i2c` passes the packets of Android's HAL. At probe the controller is switched off, and it stays off until Android switches NFC on.
-No PMIC register is written. `q20_nfc=off` leaves it as BB10 left it. What it answers and what Android needs:
+No PMIC register is written. `q20_nfc=off` leaves it as BB10 left it. After a pause the controller sleeps and does not answer the first
+write; the driver of the base tree gave up then, a command was lost, and Android's NFC service restarted. Since patch 0230 it writes again, up to 30
+times about 1 ms apart (`dmesg`: `asleep: answered at try N`). What it answers and what Android needs:
 [docs/hardware/nfc-fm-video-out.md](../../docs/hardware/nfc-fm-video-out.md#nfc-on-the-phone-2026-12-29).
 
 ### Torch through the MAX77387 (test configuration)
@@ -653,7 +655,7 @@ ones, when a core is not on its HFPLL, or when the L2's HFPLL is not above L 42:
 which this code cannot ask the RPM for, and an L2 at 1350 MHz has asked for it already. `q20_fast=off` leaves the cores alone,
 `echo fast > /proc/q20_cpufreq` does the same by hand, and the line `full speed at boot:` of that file says what was done, or why not.
 
-### Three speeds for the cores (both Android configurations; run on this fork's phone since @@DAY@@)
+### Three speeds for the cores (both Android configurations; run on this fork's phone since 2026-12-29)
 
 `CONFIG_Q20_CPUGOV` (`arch/arm/mach-msm/board-q20-cpugov.c`, patches 0228 and 0229). Until 0.3.12 both cores ran at 1512 MHz and 1150 mV for
 as long as the screen was on. Now:
@@ -683,20 +685,53 @@ start of six apps got 3 % shorter at 1512 MHz and no shorter at 1458.
 their use seldom got through. A core that has been busy for 5 s brings 1512 MHz back, the way a key does, for as long as the work, the charger and a
 cool SoC last. On battery nothing changes.
 
-### Cheaper page faults (both Android configurations, patches 0231 to 0233; run on this fork's phone since @@DAY@@)
+### Cheaper page faults (both Android configurations, patches 0231 to 0233; run on this fork's phone since 2026-12-29)
 
-Starting an app takes some 31,000 page faults, and the kernel had a third of the cores' work in it. Three changes in the memory management:
+Starting an app takes some 36,000 page faults, and the kernel had a third of the cores' work in it. Three changes in the memory management, with
+the cost of one page on the phone at 1512 MHz (`pf`, a test program that maps and touches pages one after the other):
 
-- **0231**: a page of a program took @@EXEC0@@ us to map and a page of data @@FILE0@@, because the whole instruction cache of both cores was emptied each time. On a Krait
-  (PIPT) once after a page was written is enough, which is what arm64 does; now it is @@EXEC1@@ us. The places that mark a page as clean without
-  having emptied that cache (DMA, `flush_dcache_page()`) follow.
+| | until 0.3.12 | 0231 and 0233 | and 0232 |
+|---|---|---|---|
+| a page of a program (`libart.so`) | 4.93 us | 3.05 us | 1.09 us |
+| a page of a file, for reading | 2.85 to 3.07 us | 3.0 us | 1.05 us |
+| a new page of memory | 5.0 to 7.3 us | 4.5 us | 4.5 us |
+| a page copied after a `fork()` | 10.3 to 12.2 us | 9.6 us | 9.7 us |
+
+- **0231**: the whole instruction cache of both cores was emptied each time a page of a program was mapped. On a Krait (PIPT) once after the page
+  was written is enough, which is what arm64 does. The places that mark a page as clean without having emptied that cache (DMA,
+  `flush_dcache_page()`) follow; without that the change would be wrong.
 - **0232**: a read fault maps the pages around it that are in memory already, up to 64 KiB. This is Kirill A. Shutemov's `->map_pages()` and
   `do_fault_around()` of Linux 3.15 ([8c6e50b0290c](https://github.com/torvalds/linux/commit/8c6e50b0290c4c708a3e6462729e1e9151a9a7df),
   [f1820361f83d](https://github.com/torvalds/linux/commit/f1820361f83d556a7f0a9f629100f3825e594328)) brought to 3.4, for ext4.
   `vm.fault_around_bytes` sets how much; 4096 turns it off.
 - **0233**: copying a page takes 1.8 us instead of 3.0, with memory asked for eight lines ahead instead of two.
 
-@@AB@@
+What it does to the start of an app: six apps started from cold, three rounds of each setting in turns, on 2026-12-30 (sum of the six, mean).
+
+| | Time | Work of both cores | Page faults |
+|---|---|---|---|
+| 0231 and 0233; 0232 and the three speeds off | 6.10 s | 19.3 s | 221,000 |
+| and 0232 | 6.01 s | 18.5 s | 134,000 |
+| and the three speeds (as released) | 5.89 s | 18.0 s | 132,000 |
+
+Against the kernel of before, measured the evening before with the same apps, all of it together was about 7 % less time. That is modest: an app that is compiled gains
+far more ([docs/performance-research.md](../../docs/performance-research.md)).
+
+### A task stuck in `kmalloc()` after a move to the other core (both Android configurations, patch 0234; run on this fork's phone since 2026-12-30)
+
+On 2026-12-29 Android stood still in a trial until its watchdog restarted `system_server` two minutes later. The stacks of both cores in the log
+showed the animation thread at 100 % in `kmem_cache_free()`, under `epoll_ctl()`, with three others waiting for it.
+
+SLUB takes and frees small objects without a lock: it reads which slab this core works on, and starts again when the task was moved to the other
+core in between. "This core" comes from the register TPIDRPRW, and gcc moved the read of it out of the loop. A task moved at the wrong moment then
+compared the slab of its old core with that of its new one, for ever, or until it happened to be moved again. Linux 3.10 corrected
+`__my_cpu_offset()` in 2013 (Will Deacon, [509eb76ebf97](https://github.com/torvalds/linux/commit/509eb76ebf9771abc9fe51859382df2571f11447), which
+describes this very livelock). The base tree has the function from a newer Linux, but not the correction. The kernel of 0.3.12 has the same machine
+code in `kmem_cache_free()`, so earlier releases could stop like this as well.
+
+On the phone with 0234 a test that takes and frees 67 million small objects in two minutes, while other threads push it from core to core, never had a
+thread without progress for more than 10 ms. The same test was not run on the old kernel: that this was the cause is read from the stacks and from the
+machine code, not from a comparison.
 
 ### Slower polls while the screen is blanked (both Android configurations; run on this fork's phone on 2026-12-24)
 
