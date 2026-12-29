@@ -67,4 +67,13 @@
     <!-- Notification access from the first boot for the Hub of Mora 10 Launcher, the default home (apps.mk). -->
     <string name="config_defaultListenerAccessPackages" translatable="false">io.github.giannoccarol.mora10</string>
 
+    <!-- Idle, for jobs that wait for it, is 10 minutes after the screen went off instead of 31. The one that matters
+         is Android's daily job that compiles installed apps from what it has seen of their use, on a charger only.
+         Until it has run, a new app is left to the interpreter, and so is every installed app after an update of
+         Android. On the phone, 1512 MHz, before and after: Aurora Store starts in 1.87 s instead of 2.67 with half
+         the work for the cores, Reddit in 2.9 to 4.3 s instead of 5.0 to 7.8 with two thirds of it. The kernel lets
+         the cores run at full speed for this job although the screen is off (CONFIG_Q20_CPUGOV). -->
+    <integer name="config_jobSchedulerInactivityIdleThreshold">600000</integer>
+    <integer name="config_jobSchedulerIdleWindowSlop">60000</integer>
+
 </resources>
