@@ -27,12 +27,13 @@ mkdir -p "$work"
 # The options of q20_android_defconfig that the boot configurations ask for (the Classic's drivers).
 release_options="Q20_USB Q20_STAY_AWAKE Q20_TFT_WDT Q20_WIFI Q20_TZ_WDT Q20_SD Q20_FB Q20_INPUT Q20_SMP Q20_GPU Q20_LED
 MSM_KGSL KGSL_PER_PROCESS_PAGE_TABLE Q20_CLK_MEASURE Q20_USB_WATCH Q20_BATT Q20_VIB Q20_SENSORS Q20_BT Q20_IDLE
-Q20_AUDIO_PROBE Q20_AUDIO_PLAY Q20_TORCH Q20_CHARGE Q20_SCREENOFF Q20_CPUFREQ_MUX Q20_RTC Q20_CAMERA_POWER Q20_CAMERA_CAPTURE"
+Q20_AUDIO_PROBE Q20_AUDIO_PLAY Q20_TORCH Q20_CHARGE Q20_SCREENOFF Q20_CPUFREQ_MUX Q20_RTC Q20_CAMERA_POWER Q20_CAMERA_CAPTURE
+Q20_MODEM SND_SOC_VOICE"
 # q20_android_test_defconfig: the release options and the test aids that the words of development.json switch on
 # (androidboot.q20.usb=acm needs none), and the options a q20_cam=stack or q20_standby= word would need.
 # It builds in the test initramfs. Sound, the torch and the charge supervisor are in the release options since
 # kernel patches 0148, 0150 and 0151; the real-time clock, the CPU clock switch, the slower polls and the cameras
-# since 0201, 0203 and 0205.
+# since 0201, 0203 and 0205; the modem and the voice driver since the telephony of 0.3.11.
 test_options="$release_options Q20_CAMERA_STACK Q20_STANDBY"
 test_initramfs=/src/q20-initramfs-test/initramfs.list
 # What q20_android_defconfig had before it got the drivers: the watchdogs, USB and Wi-Fi only.
