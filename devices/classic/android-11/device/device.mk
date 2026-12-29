@@ -293,8 +293,8 @@ PRODUCT_COPY_FILES += \
 # Add these only once the hardware works (declared early, apps try to use a feature that is absent):
 #   android.hardware.wifi.direct.xml
 #   android.hardware.usb.host.xml                                       (after OTG is confirmed)
-#   android.hardware.location.gps.xml, camera.*, nfc.* (not supported yet); android.hardware.telephony.gsm.xml
-#   comes with Q20_WITH_TELEPHONY ("Telephony" below)
+#   android.hardware.location.gps.xml, camera.* (not supported yet); android.hardware.telephony.gsm.xml
+#   comes with Q20_WITH_TELEPHONY ("Telephony" below), android.hardware.nfc.xml with Q20_WITH_NFC ("NFC" below)
 
 # ---------------------------------------------------------------------------
 # Graphics
@@ -855,6 +855,30 @@ PRODUCT_COPY_FILES += \
     frameworks/native/data/etc/android.hardware.sensor.light.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.sensor.light.xml \
     frameworks/native/data/etc/android.hardware.sensor.proximity.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.sensor.proximity.xml
 DEVICE_PACKAGE_OVERLAYS := $(LOCAL_PATH)/overlay-sensors $(DEVICE_PACKAGE_OVERLAYS)
+endif
+
+# ---------------------------------------------------------------------------
+# NFC
+# ---------------------------------------------------------------------------
+# The Broadcom BCM20795 on GSBI8 (kernel patch 0224, /dev/bcm2079x-i2c): AOSP's NfcNci and libnfc-nci, the
+#   HAL AOSP keeps for this family (hardware/broadcom/nfc) behind android.hardware.nfc@1.0-service, and
+#   nfc/libnfc-nci.conf, which says what it may do: read and write tags. No firmware goes into the
+#   controller. Only android.hardware.nfc is declared, not hce, hcef, uicc or ese: the phone does not
+#   act as a card. A kernel without the node leaves the service waiting and NFC off.
+#   BoardConfig.mk adds manifest_nfc.xml and nfc/nfc.prop under the same switch; the node's
+#   permissions are in rootdir/etc/ueventd.classic.rc.
+Q20_WITH_NFC ?= true
+ifeq ($(Q20_WITH_NFC),true)
+PRODUCT_PACKAGES += \
+    NfcNci \
+    Tag \
+    com.android.nfc_extras \
+    android.hardware.nfc@1.0-impl \
+    android.hardware.nfc@1.0-service \
+    nfc_nci.bcm2079x.default
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/nfc/libnfc-nci.conf:$(TARGET_COPY_OUT_VENDOR)/etc/libnfc-nci.conf \
+    frameworks/native/data/etc/android.hardware.nfc.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.nfc.xml
 endif
 
 # Thermal HAL: android.hardware.thermal@2.0-service.classic (thermal/), our own HIDL 2.0 service on

@@ -36,3 +36,6 @@
 #   Audio /dev/snd/…, /dev/msm_acdb                          → audio_device
 #   Graphics blobs (/vendor/lib/egl/…)                       → same_process_hal_file
 #   Sensors /data/vendor/sensors(/.*)?                       → q20_sensors_data_file (magnetometer calibration; see the note in file.te)
+
+# NFC (Q20_WITH_NFC): the controller's node, with the label the platform's hal_nfc and nfc already use for /dev/pn544.
+/dev/bcm2079x-i2c         u:object_r:nfc_device:s0

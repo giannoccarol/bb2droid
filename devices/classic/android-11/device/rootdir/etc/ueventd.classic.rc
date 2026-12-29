@@ -64,6 +64,9 @@ firmware_directories /mnt/vendor/q20-firmware/
 # /vendor/etc/init/init.q20.bluetooth.rc, which is installed only with Q20_WITH_BLUETOOTH=true (this
 # file cannot be split by a build switch).
 
+# NFC
+/dev/bcm2079x-i2c         0660   nfc        nfc
+
 # Clock
 /dev/alarm                0664   system     radio
 
