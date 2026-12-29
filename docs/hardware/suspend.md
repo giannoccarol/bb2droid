@@ -212,7 +212,7 @@ can be had is to put the parts that are still running at rest one by one.
 
 ### What still runs, read in the logs of this fork's phone and in the stock kernel
 
-| Part | With the screen off, release kernel | What the stock kernel wants | Part of `q20_standby=` |
+| Part | With the screen off, up to 0.3.11 | What the stock kernel wants | Part of `q20_standby=` |
 |---|---|---|---|
 | Cores | 384 MHz (`q20_cpufreq=idle`), WFI, 100 to 170 wake-ups per second each | the same, and power collapse | release |
 | L2 cache | HFPLL, up to 1350 MHz | PLL8, 384 MHz, whenever both cores are at 384 MHz | `l2` |
@@ -222,7 +222,19 @@ can be had is to put the parts that are still running at rest one by one.
 | Panel | on, showing black | Display Off, Sleep In | `panel` |
 
 `q20_mmfab=76800`, which the GPU needs, is itself what raises the fabric in the starts where BB10 left no request (6 of 13). Whether 0 kHz
-lowers it is open: on lvdanseni's phone the RPM acknowledged 0 kHz and the clock stayed at 222 MHz.
+lowers it was open: on lvdanseni's phone the RPM acknowledged 0 kHz and the clock stayed at 222 MHz.
+
+### Tried on this fork's phone, 2026-12-29, one part at a time with the cable in
+
+| Part | Result |
+|---|---|
+| `l2` | four rests and wakes, no failure, the longest wake 30 us |
+| `volt` | 1150 mV (VCTL 0xa4) to 950 mV (0x94) and back, no failure, the longest wake 1.3 ms |
+| `panel` | four rests and wakes, no failure, the picture came back clean. The wake takes 67 to 75 ms |
+| `touch` | failed with -5 and switched itself off, two mistakes in 0220: BB10 leaves the controller's NoSleep bit on, which overrides the sleep mode, and the Configured bit reads back as 0. Corrected in 0221; by hand over I2C the controller took the new value. The corrected part has not run yet |
+| `mmfab` | the same as on lvdanseni's phone: 0 kHz acknowledged, 222 MHz kept. A wake of the GPU then cost 88 ms |
+
+Since patch 0222 the release kernel has the first four on by default. `mmfab` is left out, it saves nothing and costs time.
 
 None of the savings is known. No figure should be written here or in a release note before the measurement below.
 
@@ -241,7 +253,7 @@ battery between 40 and 90 %. `mmfab` alone because it has run on upstream's phon
    `tools/perf/run.sh standby standby PERF_SB_MODE=collect`. `standby.<part>_saves_ma` compares each part with the base phases on both
    sides of it, and `standby.<part>_bases_apart_ma` says how far those two are from each other: a saving smaller than that is not one.
 
-A part that saves and has caused no trouble in a day of use goes to the release configuration with a patch of its own.
+A part that turns out to save nothing, or that causes trouble in daily use, comes out of `CONFIG_Q20_STANDBY_DEFAULT` again.
 
 ### After that
 

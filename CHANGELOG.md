@@ -15,21 +15,21 @@ are in UTC.
 
 - System update looks for a newer release once a day and says so in one silent notification for each. It downloads nothing by itself, and
   a switch in the app turns it off.
-- Fork, kernel 0220, test configuration only and off by default: with the screen off, `q20_standby=` can also put the touch controller to
-  sleep and lower the L2's clock and the cores' voltage. Not run on a phone yet, so what it saves is not known.
+- Fork, kernel 0220 to 0222: with the screen off, the panel, the touch controller, the L2's clock and the cores' voltage rest. On by
+  default, `q20_standby=off` turns it off. What it saves has not been measured yet.
 - `tools/perf`: the `standby` measurement compares each of these parts with the phone as it is, on battery and in one start.
 
 ### Fixed
 
 - Android could start slow and stay slow until the next start: BB10 lowers the cores' speed when it has little to do, and Android kept
-  what it was given, 594 or 384 MHz instead of 1512 in two starts on 2026-12-29. The loader now has BB10 bring both cores to full speed
-  right before it hands over.
+  what it was given, 594 or 384 MHz instead of 1512 in two starts on 2026-12-29. The loader now waits for BB10 to bring both cores to
+  full speed before it hands over, and what is still missing the kernel does itself (0223): a start on battery had come up at 1026 MHz.
 
 ### Changed
 
 - Mora 10 Launcher 0.8.0 instead of 0.7.19: a lighter Hub, the icon of a single app, an accent colour of your own.
 - Fork, kernel 0220: the multimedia fabric part of `q20_standby=` says when the RPM acknowledges a request and leaves the clock where it was
-  (first seen by lvdanseni).
+  (first seen by lvdanseni). It does so on this fork's phone too, so this part stays off.
 
 ## [0.3.11-testkeys] - 2026-12-28
 
