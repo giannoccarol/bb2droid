@@ -648,7 +648,7 @@ def check_config(cfg):
                                           'on: panel Display Off (28h/29h), MM fabric request 0 while the GPU '
                                           'sleeps and no camera is held, while blanked (items 7, 8e). Patches 0220, 0221: touch (RMI4 sensor sleep), l2 (the '
                                           'L2 on PLL8) and volt (SAW2 VCTL 950 mV) with the cores at 384 MHz, board-q20-cpurest.c (items 7, 8d)'))
-        extra.append(('Q20_STANDBY_DEFAULT', '"off"' if TEST else '"panel,touch,l2,volt"',
+        extra.append(('Q20_STANDBY_DEFAULT', ('re', '^"off"$' if TEST else '^"panel,touch,l2,volt"$'),
                       'patch 0222: what rests without a q20_standby= word'))
         if TEST:
             extra.append(('Q20_GPU_RATE', 'y', 'test (patches 0190-0191): "echo rate <MHz> > /proc/q20_gpu" in board-q20-gpu.c and kgsl_q20_core_rate in '
