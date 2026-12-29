@@ -861,11 +861,12 @@ endif
 # NFC
 # ---------------------------------------------------------------------------
 # The Broadcom BCM20795 on GSBI8 (kernel patch 0224, /dev/bcm2079x-i2c): AOSP's NfcNci and libnfc-nci, the
-#   HAL AOSP keeps for this family (hardware/broadcom/nfc) behind android.hardware.nfc@1.0-service, and
+#   HAL AOSP keeps for this family (hardware/broadcom/nfc) behind android.hardware.nfc@1.0-service with
+#   LineageOS's impl-bcm (AOSP's own impl asks for "nfc_nci" and refuses a module of another name), and
 #   nfc/libnfc-nci.conf, which says what it may do: read and write tags. No firmware goes into the
 #   controller. Only android.hardware.nfc is declared, not hce, hcef, uicc or ese: the phone does not
 #   act as a card. A kernel without the node leaves the service waiting and NFC off.
-#   BoardConfig.mk adds manifest_nfc.xml and nfc/nfc.prop under the same switch; the node's
+#   BoardConfig.mk adds manifest_nfc.xml under the same switch; the node's
 #   permissions are in rootdir/etc/ueventd.classic.rc.
 Q20_WITH_NFC ?= true
 ifeq ($(Q20_WITH_NFC),true)
@@ -873,7 +874,7 @@ PRODUCT_PACKAGES += \
     NfcNci \
     Tag \
     com.android.nfc_extras \
-    android.hardware.nfc@1.0-impl \
+    android.hardware.nfc@1.0-impl-bcm \
     android.hardware.nfc@1.0-service \
     nfc_nci.bcm2079x.default
 PRODUCT_COPY_FILES += \

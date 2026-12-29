@@ -4768,17 +4768,20 @@ class DeviceTree(unittest.TestCase):
         device = text('device.mk')
         start = device.index('ifeq ($(Q20_WITH_NFC),true)')
         block = device[start:device.index('\nendif', start)]
-        for package in ('NfcNci', 'Tag', 'android.hardware.nfc@1.0-impl', 'android.hardware.nfc@1.0-service',
+        # Not AOSP's own impl: it asks for the module "nfc_nci" and refuses Broadcom's, which calls itself
+        # "nfc_nci.bcm2079x" (seen on the phone).
+        for package in ('NfcNci', 'Tag', 'android.hardware.nfc@1.0-impl-bcm', 'android.hardware.nfc@1.0-service',
                         'nfc_nci.bcm2079x.default'):
             self.assertRegex(block, r'(?m)^ +%s(?: \\)?$' % re.escape(package))
         # It reads tags. It does not act as a card, so no feature says that it does.
         self.assertEqual(re.findall(r'(android\.hardware\.nfc[\w.]*)\.xml:', device), ['android.hardware.nfc'])
-        board = text('BoardConfig.mk')
-        for part in ('manifest_nfc.xml', 'nfc/nfc.prop'):
-            self.assertIn('$(DEVICE_PATH)/' + part, board)
+        self.assertNotRegex(block, r'(?m)^ +android\.hardware\.nfc@1\.0-impl(?: |$)')
+        self.assertIn('$(DEVICE_PATH)/manifest_nfc.xml', text('BoardConfig.mk'))
         settings = dict(line.split('=', 1) for line in text('nfc', 'libnfc-nci.conf').split('\n')
                         if line and not line.startswith('#'))
         node = settings['TRANSPORT_DRIVER'].strip('"')
+        # Without the second one the HAL never switches the controller on (seen on the phone).
+        self.assertEqual(settings['POWER_CONTROL_DRIVER'].strip('"'), node)
         self.assertRegex(text('rootdir', 'etc', 'ueventd.classic.rc'), r'(?m)^%s +0660 +nfc +nfc$' % re.escape(node))
         self.assertRegex(text('sepolicy', 'vendor', 'file_contexts'), r'(?m)^%s +u:object_r:nfc_device:s0$' % re.escape(node))
         # No firmware goes into a controller BB10 uses as well, and Android looks for no secure element.

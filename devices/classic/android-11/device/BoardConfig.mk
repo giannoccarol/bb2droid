@@ -205,11 +205,10 @@ ifeq ($(Q20_WITH_SENSORS),true)
 DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/manifest_sensors.xml
 TARGET_VENDOR_PROP += $(DEVICE_PATH)/sensors.prop
 endif
-# So is NFC (same default as device.mk): the HIDL 1.0 INfc/default fragment and ro.hardware.nfc_nci.
+# So is NFC (same default as device.mk): the HIDL 1.0 INfc/default fragment.
 Q20_WITH_NFC ?= true
 ifeq ($(Q20_WITH_NFC),true)
 DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/manifest_nfc.xml
-TARGET_VENDOR_PROP += $(DEVICE_PATH)/nfc/nfc.prop
 endif
 # Telephony is off (the same default as lineage_classic.mk); see "Telephony" below.
 Q20_WITH_TELEPHONY ?= false

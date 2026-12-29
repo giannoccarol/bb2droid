@@ -1,9 +1,0 @@
-# SPDX-License-Identifier: Apache-2.0
-# Copyright The bb2droid Authors
-#
-# BlackBerry Classic (Q20): NFC. With Q20_WITH_NFC=true, BoardConfig.mk adds this file to TARGET_VENDOR_PROP
-# (→ /vendor/build.prop), for the reason given in sensors.prop.
-#
-# android.hardware.nfc@1.0-impl opens the module "nfc_nci"; the Broadcom one is installed as
-# /vendor/lib/hw/nfc_nci.bcm2079x.default.so.
-ro.hardware.nfc_nci=bcm2079x.default
