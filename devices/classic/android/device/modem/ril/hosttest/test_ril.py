@@ -145,6 +145,7 @@ class TelephonyModem(fake_modem.DeviceModem):
         self.opmode, self.modes_set, self.refuse_mode = 0, [], False       # DMS operating mode
         self.techs, self.techs_set = 0x1C, []                              # NAS mode preference: GSM, UMTS, LTE
         self.sim = None                  # a SIM with a PIN: see lock_sim()
+        self.slot = None                 # the error of an empty or failing slot, instead of a SIM
 
     def lock_sim(self, pin, puk):
         """A SIM as it is after a start: PIN1 asked for, 3 tries of the PIN and 10 of the PUK."""
@@ -215,6 +216,9 @@ class TelephonyModem(fake_modem.DeviceModem):
             self.put(frame)
 
     def service(self, svc, msg, body=b''):
+        if self.slot is not None and (svc, msg) == (11, 0x2F):
+            # one card, no application: state error, the PIN of the card not known, and the error of the slot
+            return fake_modem.result_ok() + fake_modem.tlv(0x10, b'\xff\xff' * 4 + bytes([1, 2, 0, 0, 0, self.slot, 0]))
         if self.sim and (svc, msg) == (11, 0x2F):
             return self.sim_card()
         if self.sim and (svc, msg) in PIN_MESSAGES:
@@ -374,12 +378,13 @@ class TelephonyModem(fake_modem.DeviceModem):
 class Driver:
     """The harness in interactive mode against a TelephonyModem: commands in, lines out as they come."""
 
-    def __init__(self, props, mode='normal', refuse_services=(), environ=None, opmode=0, sim=None):
+    def __init__(self, props, mode='normal', refuse_services=(), environ=None, opmode=0, sim=None, slot=None):
         self.dir = tempfile.mkdtemp(prefix='q20ril-', dir='/tmp')     # Unix socket paths must be short
         image = fake_modem.Image(os.path.join(self.dir, 'smem'), os.path.join(self.dir, 'ipc'))
         sock = os.path.join(self.dir, 'dev')
         self.modem = TelephonyModem(image, sock, mode=mode, refuse_services=refuse_services)
         self.modem.opmode = opmode
+        self.modem.slot = slot
         if sim:
             self.modem.lock_sim(*sim)
         env = dict(os.environ, Q20_HARNESS_INTERACTIVE='1', **(environ or {}))
@@ -1231,6 +1236,16 @@ class RilTest(unittest.TestCase):
             log = self.finish(sess)
         for code in (pin, puk, new, '1111'):
             self.assertNotIn(code, log)
+
+    def test_no_sim(self):
+        # An empty slot: the modem says "error, no answer to reset", which Android would show as an invalid card.
+        # RIL_CardState: absent 0, error 2. A card that is there and fails for another reason stays an error.
+        for code, state in ((3, 0), (6, 0), (2, 2), (4, 2)):
+            sess = Driver('', slot=code)
+            try:
+                self.assertRegex(sess.cmd('card'), r' card=%d .*apps=0' % state, code)
+            finally:
+                self.finish(sess)
 
     def test_sim_restart(self):
         # A SIM that restarts on its own: the modem opens its lock again, and telephony asks for no PIN.

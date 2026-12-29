@@ -363,6 +363,13 @@ static void read_card(struct card *c)
     if (i + 6 > l)
         return;
     c->state = v[i] <= 2 ? v[i] : RIL_CARDSTATE_ERROR;
+    // An empty slot: started without a card, the modem reports not "absent" but an error, "no answer to reset" (3), and
+    // Android would say "Invalid Card". A card taken out meanwhile may read "possibly removed" (6).
+    if (c->state == RIL_CARDSTATE_ERROR && v[i + 5] == 0 && (v[i + 4] == 3 || v[i + 4] == 6)) {
+        c->state = RIL_CARDSTATE_ABSENT;
+        c->valid = 1;
+        return;
+    }
     c->upin = v[i + 1] <= 5 ? v[i + 1] : 0;
     int napps = v[i + 5];
     i += 6;
