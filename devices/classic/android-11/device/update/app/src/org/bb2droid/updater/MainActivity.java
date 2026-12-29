@@ -70,6 +70,7 @@ public class MainActivity extends Activity {
         mTell = findViewById(R.id.tell);
         mTell.setChecked(LookJob.on(this));
         mTell.setOnCheckedChangeListener((view, on) -> LookJob.set(this, on));
+        LookJob.plan(this);     // after a start of Android it is planned already; what the switch shows has to be true
     }
 
     @Override
