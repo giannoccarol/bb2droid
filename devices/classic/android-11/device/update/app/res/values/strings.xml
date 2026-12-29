@@ -38,7 +38,9 @@
     <string name="refused">BB10 did not put it in place at the last restart. Android is as it was.</string>
     <string name="install">Restart and install</string>
     <string name="discard">Discard</string>
-    <string name="asked">bb2droid %1$s is put in place at the next restart.</string>
+    <string name="unlock_title">Unlock BB10 after the restart</string>
+    <string name="unlock">BB10 comes up first. If it shows its lock screen, enter its password there: the update waits for that and doesn\'t go on by itself.\n\nAfter that leave the phone alone. Android is back in about ten minutes.</string>
+    <string name="asked">bb2droid %1$s is put in place at the next restart. If BB10 shows its lock screen, enter its password there: the update waits for that.</string>
     <string name="restart">Restart</string>
     <string name="battery">The battery is below 30 %. Connect the charger first.</string>
 

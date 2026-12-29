@@ -306,7 +306,13 @@ public class MainActivity extends Activity {
             show();
             return;
         }
-        ask("install", this::restart);
+        // BB10 comes up first, and behind its lock screen the update waits for somebody who does not know that
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.unlock_title)
+                .setMessage(R.string.unlock)
+                .setPositiveButton(R.string.restart, (dialog, which) -> ask("install", this::restart))
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
     }
 
     private void discard() {

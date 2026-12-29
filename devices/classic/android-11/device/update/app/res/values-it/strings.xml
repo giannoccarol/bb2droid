@@ -34,7 +34,9 @@
     <string name="refused">All\'ultimo riavvio BB10 non l\'ha installata. Android è rimasto com\'era.</string>
     <string name="install">Riavvia e installa</string>
     <string name="discard">Elimina</string>
-    <string name="asked">bb2droid %1$s viene installata al prossimo riavvio.</string>
+    <string name="unlock_title">Sblocca BB10 dopo il riavvio</string>
+    <string name="unlock">Prima si accende BB10. Se mostra la schermata di blocco, inserisci lì la sua password: l\'aggiornamento aspetta quella e da solo non va avanti.\n\nPoi lascia stare il telefono. Android torna in circa dieci minuti.</string>
+    <string name="asked">bb2droid %1$s viene installata al prossimo riavvio. Se BB10 mostra la schermata di blocco, inserisci lì la sua password: l\'aggiornamento aspetta quella.</string>
     <string name="restart">Riavvia</string>
     <string name="battery">La batteria è sotto il 30 %. Collega prima il caricatore.</string>
 
