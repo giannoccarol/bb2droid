@@ -1,0 +1,228 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 20:32:01 +0100
+Subject: [PATCH] ARM: msm: Q20: full speed at the power key, not at the
+ backlight
+
+With q20_cpufreq=idle the cores run at 384 MHz while the screen is off
+and go back when the backlight is set. All of Android's work between the
+power key and the backlight therefore ran at the low clock.
+
+The keypad poll already tells board-q20-screenoff.c of every key event
+while blanked. It now passes it on to board-q20-cpufreq.c, which brings
+the voltage and the clock back from a work item. When the screen has not
+come on 2.5 s after the last key (a volume key, a key in a pocket) they
+go down again.
+
+"echo key" to /proc/q20_screenoff does what a key event does, for a power
+key injected with sendevent, which does not pass through the keypad poll.
+/proc/q20_cpufreq counts the keys.
+---
+ arch/arm/mach-msm/board-q20-cpufreq.c        | 95 +++++++++++++++++---
+ arch/arm/mach-msm/board-q20-screenoff.c      |  9 +-
+ arch/arm/mach-msm/include/mach/q20_cpufreq.h |  3 +
+ 3 files changed, 94 insertions(+), 13 deletions(-)
+
+diff --git a/arch/arm/mach-msm/board-q20-cpufreq.c b/arch/arm/mach-msm/board-q20-cpufreq.c
+index d8a37733..46c99c1f 100644
+--- a/arch/arm/mach-msm/board-q20-cpufreq.c
++++ b/arch/arm/mach-msm/board-q20-cpufreq.c
+@@ -8,7 +8,8 @@
+  *   q20_cpufreq=off   (default) nothing is read or written
+  *   q20_cpufreq=on    /proc/q20_cpufreq (root); the cores stay as BB10 left them
+  *   q20_cpufreq=idle  the same, and 384 MHz while the screen is off (needs
+- *                     q20_screenoff=on, whose blank signal it follows)
++ *                     q20_screenoff=on, whose blank signal it follows); a
++ *                     key brings the clock back before the screen is on
+  *
+  *   echo 384  > /proc/q20_cpufreq     both online cores to PLL8
+  *   echo 756  > /proc/q20_cpufreq     both to HFPLL/2
+@@ -102,6 +103,8 @@
+ #include <linux/delay.h>
+ #include <linux/io.h>
+ #include <linux/mutex.h>
++#include <linux/workqueue.h>
++#include <linux/jiffies.h>
+ #include <linux/ktime.h>
+ #include <linux/hrtimer.h>
+ #include <linux/string.h>
+@@ -644,6 +647,23 @@ static noinline int q20_cf_raise(void)
+  */
+ static int q20_cf_back = -1;	/* the primary mux value to go back to; -1: not lowered by the screen */
+ 
++/*
++ * A key while the screen is off.  Android needs 0.2 to 0.3 s from the power
++ * key to the backlight, all of it at 384 MHz when the clock waits for the
++ * backlight.  board-q20-screenoff.c tells of every key event while blanked:
++ * the cores go back to their clock at once, and down again when the screen
++ * has not come on Q20_CF_KEY_MS after the last key (a volume key, say).
++ */
++#define Q20_CF_KEY_MS	2500
++
++static bool q20_cf_early;		/* at full speed for a key, the screen still off */
++static unsigned long q20_cf_key_until;	/* jiffies */
++static unsigned int q20_cf_keys, q20_cf_keys_down;	/* raised for a key; and down again, no screen */
++static void q20_cf_key_fn(struct work_struct *work);
++static void q20_cf_key_down_fn(struct work_struct *work);
++static DECLARE_WORK(q20_cf_key_work, q20_cf_key_fn);
++static DECLARE_DELAYED_WORK(q20_cf_key_down_work, q20_cf_key_down_fn);
++
+ /* Every online core on PLL8, read now: only then may its voltage be lowered (board-q20-cpurest.c).  Lock held. */
+ static bool q20_cf_on_pll8(void)
+ {
+@@ -658,23 +678,74 @@ static bool q20_cf_on_pll8(void)
+ 	return true;
+ }
+ 
+-void q20_cf_screen(bool blank)
++/* The clock and the voltage down.  Lock held. */
++static void q20_cf_lower(void)
+ {
+ 	u32 cpmr = 0;
+ 	int pri;
+ 
++	/* read, not remembered: before the first switch nobody has recorded where the cores are */
++	if (q20_cf_back < 0 && !q20_cf_run(0, false, -1, &cpmr)) {
++		pri = cpmr & Q20_CF_PRI_MASK;
++		if ((pri == Q20_CF_PRI_HFPLL || pri == Q20_CF_PRI_HFPLL_DIV2) && !q20_cf_set(Q20_CF_PRI_SEC))
++			q20_cf_back = pri;
++	}
++	if (IS_ENABLED(CONFIG_Q20_STANDBY) && !q20_cf_dead && q20_cf_on_pll8())
++		q20_cr_rest();
++}
++
++/* A key was seen while the screen is off. */
++static void q20_cf_key_fn(struct work_struct *work)
++{
++	mutex_lock(&q20_cf_lock);
++	/* q20_cf_back < 0: the screen is on again, or the clock was not lowered */
++	if (q20_cf_back >= 0 && !q20_cf_down) {
++		q20_cr_wake();
++		if (!q20_cf_set(q20_cf_back)) {
++			q20_cf_back = -1;
++			q20_cf_early = true;
++			q20_cf_keys++;
++		}
++	}
++	if (q20_cf_early)
++		schedule_delayed_work(&q20_cf_key_down_work, msecs_to_jiffies(Q20_CF_KEY_MS));
++	mutex_unlock(&q20_cf_lock);
++}
++
++/* No screen after a key: down again, Q20_CF_KEY_MS after the last one. */
++static void q20_cf_key_down_fn(struct work_struct *work)
++{
++	unsigned long until = ACCESS_ONCE(q20_cf_key_until);
++
++	mutex_lock(&q20_cf_lock);
++	if (q20_cf_early && !q20_cf_down) {
++		if (time_before(jiffies, until)) {
++			schedule_delayed_work(&q20_cf_key_down_work, until - jiffies);
++		} else {
++			q20_cf_early = false;
++			q20_cf_keys_down++;
++			q20_cf_lower();
++		}
++	}
++	mutex_unlock(&q20_cf_lock);
++}
++
++void q20_cf_key(void)
++{
++	if (!q20_cf_idle)
++		return;
++	q20_cf_key_until = jiffies + msecs_to_jiffies(Q20_CF_KEY_MS);
++	queue_work(system_nrt_wq, &q20_cf_key_work);
++}
++
++void q20_cf_screen(bool blank)
++{
+ 	if (!q20_cf_idle)
+ 		return;
+ 	mutex_lock(&q20_cf_lock);
++	q20_cf_early = false;		/* what a key raised is the screen's from here on */
+ 	if (blank) {
+-		/* read, not remembered: before the first switch nobody has recorded where the cores are */
+-		if (q20_cf_back < 0 && !q20_cf_run(0, false, -1, &cpmr)) {
+-			pri = cpmr & Q20_CF_PRI_MASK;
+-			if ((pri == Q20_CF_PRI_HFPLL || pri == Q20_CF_PRI_HFPLL_DIV2) && !q20_cf_set(Q20_CF_PRI_SEC))
+-				q20_cf_back = pri;
+-		}
+-		if (IS_ENABLED(CONFIG_Q20_STANDBY) && !q20_cf_dead && q20_cf_on_pll8())
+-			q20_cr_rest();
++		q20_cf_lower();
+ 	} else {
+ 		q20_cr_wake();		/* also when an echo has changed the clock since */
+ 		/* a voltage that is not back yet: the next unblank tries again */
+@@ -755,7 +826,9 @@ static int q20_cf_proc_show(struct seq_file *m, void *v)
+ 	seq_printf(m, "state: %s\n", q20_cf_dead ? "NO SWITCH until the next boot (a read-back differed)" :
+ 		   q20_cf_down ? "reboot or power off under way" : "switches allowed (echo 384|756|1512)");
+ 	seq_printf(m, "screen off: %s\n", !q20_cf_idle ? "clock not changed (q20_cpufreq=idle for 384 MHz)" :
+-		   q20_cf_back >= 0 ? "384 MHz, now" : "384 MHz");
++		   q20_cf_back >= 0 ? "384 MHz, now" : q20_cf_early ? "384 MHz, full speed now for a key" : "384 MHz");
++	seq_printf(m, "keys while off: raised the clock %u times, %u of them without a screen after it\n",
++		   q20_cf_keys, q20_cf_keys_down);
+ 	seq_printf(m, "last refusal: %s\n", q20_cf_why);
+ 	seq_printf(m, "full speed at boot: %s\n", q20_cf_raised);
+ 	for (cpu = 0; cpu < Q20_CF_NCPU; cpu++) {
+diff --git a/arch/arm/mach-msm/board-q20-screenoff.c b/arch/arm/mach-msm/board-q20-screenoff.c
+index 83793f27..d3bfdf95 100644
+--- a/arch/arm/mach-msm/board-q20-screenoff.c
++++ b/arch/arm/mach-msm/board-q20-screenoff.c
+@@ -61,7 +61,7 @@
+  * every change of the blank state is passed on to board-q20-standby.c, which
+  * puts the panel (Display Off) and the multimedia fabric request to
+  * rest; with q20_cpufreq=idle also to board-q20-cpufreq.c, which lowers the
+- * CPU clock.  Those files do their own hardware writes, this one still does
++ * CPU clock, and which a key event while blanked tells to raise it.  Those files do their own hardware writes, this one still does
+  * none.
+  *
+  * Back to normal at once when the backlight leaves 0, with echo unblank, and
+@@ -73,7 +73,8 @@
+  * Nothing here reads or writes hardware: no register, PMIC, regulator, RPM
+  * or clock.  /proc/q20_screenoff (root): state, intervals, blank/unblank
+  * cycles and times, the polls counted per hook on and off, and
+- * echo blank|unblank to test without Android.
++ * echo blank|unblank to test without Android.  echo key does what a key
++ * event does here, for a key that sendevent injects behind the keypad's back.
+  */
+ #include <linux/kernel.h>
+ #include <linux/init.h>
+@@ -214,6 +215,8 @@ void q20_so_key(void)
+ 	q20_so_hold_until = jiffies + msecs_to_jiffies(Q20_SO_KEY_HOLD_MS);
+ 	q20_so_held = true;
+ 	spin_unlock_irqrestore(&q20_so_lock, flags);
++	/* the clock now, not with the backlight: Android turns the screen on 0.2 to 0.3 s faster */
++	q20_cf_key();
+ }
+ 
+ static void q20_so_set(bool blank, const char *by)
+@@ -310,6 +313,8 @@ static ssize_t q20_so_proc_write(struct file *file, const char __user *ubuf,
+ 		q20_so_set(true, "echo blank");
+ 	else if (!strcmp(s, "unblank"))
+ 		q20_so_set(false, "echo unblank");
++	else if (!strcmp(s, "key"))
++		q20_so_key();		/* what a real key does, for one injected with sendevent */
+ 	else
+ 		return -EINVAL;
+ 	return count;
+diff --git a/arch/arm/mach-msm/include/mach/q20_cpufreq.h b/arch/arm/mach-msm/include/mach/q20_cpufreq.h
+index bb0e4200..9bf13ca6 100644
+--- a/arch/arm/mach-msm/include/mach/q20_cpufreq.h
++++ b/arch/arm/mach-msm/include/mach/q20_cpufreq.h
+@@ -9,12 +9,15 @@
+ #ifdef CONFIG_Q20_CPUFREQ_MUX
+ /* q20_cpufreq=idle: 384 MHz while the screen is off.  board-q20-screenoff.c calls it; may sleep. */
+ void q20_cf_screen(bool blank);
++/* A key while the screen is off: full speed before the screen comes on.  Any context. */
++void q20_cf_key(void);
+ /* board-q20-cpurest.c: the lock of the clock switch, and whether q20_cpufreq=idle was given. */
+ void q20_cf_hold(void);
+ void q20_cf_release(void);
+ bool q20_cf_follows_screen(void);
+ #else
+ static inline void q20_cf_screen(bool blank) { }
++static inline void q20_cf_key(void) { }
+ #endif
+ 
+ #endif

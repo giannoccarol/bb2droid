@@ -1,0 +1,277 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 20:31:34 +0100
+Subject: [PATCH] ARM: msm: Q20: the NFC controller on GSBI8
+
+BB10 leaves a Broadcom BCM2079x at 0x76 on the torch's I2C bus switched
+on and asleep. Asked from user space over /dev/i2c-8 it answers NCI
+CORE_RESET and CORE_INIT as soon as its wake line is low or its power
+enable has gone low and high.
+
+board-q20-nfc.c gives it to the base tree's bcm2079x-i2c driver, which
+passes NCI packets through /dev/bcm2079x-i2c and keeps the controller off
+until user space switches it on. The bus code answers a second caller
+with the adapter of the first. The Linux NFC subsystem stays out: the
+driver's folder is now built for CONFIG_BCM2079X alone too.
+
+q20_nfc=on|off on the command line, CONFIG_Q20_NFC_DEFAULT_ON without it.
+---
+ arch/arm/mach-msm/Kconfig           | 35 ++++++++---
+ arch/arm/mach-msm/Makefile          |  1 +
+ arch/arm/mach-msm/board-q20-gsbi8.c | 19 +++---
+ arch/arm/mach-msm/board-q20-gsbi8.h |  4 +-
+ arch/arm/mach-msm/board-q20-nfc.c   | 96 +++++++++++++++++++++++++++++
+ drivers/Makefile                    |  1 +
+ 6 files changed, 138 insertions(+), 18 deletions(-)
+ create mode 100644 arch/arm/mach-msm/board-q20-nfc.c
+
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index d9a565ec..bef22125 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1639,13 +1639,34 @@ config Q20_GSBI8_I2C
+ 	help
+ 	  Builds board-q20-gsbi8.c: the I2C bus of GSBI8 (QUP 0x1A080000,
+ 	  IRQ SPI 161, TLMM 36/37 on function 1) as BB10 left it, as
+-	  adapter 8 at 400 kHz.  It is registered only when the torch
+-	  driver asks for it, and only after the pins, the QUP clock (BB10's
+-	  24 MHz, PLL8 running; no vote is written) and GSBI8_CTRL (I2C, or
+-	  I2C and UART) were found as expected.  i2c-qup runs in GSBI
+-	  shared mode, so GSBI8_CTRL is never written; the pins are never
+-	  driven.  The NFC controller on the same bus gets no driver.
+-	  Selected by Q20_TORCH.
++	  adapter 8 at 400 kHz.  It is registered only when the torch or
++	  the NFC driver asks for it, and only after the pins, the QUP
++	  clock (BB10's 24 MHz, PLL8 running; no vote is written) and
++	  GSBI8_CTRL (I2C, or I2C and UART) were found as expected.
++	  i2c-qup runs in GSBI shared mode, so GSBI8_CTRL is never written;
++	  the pins are never driven.  Selected by Q20_TORCH and Q20_NFC.
++
++config Q20_NFC
++	bool "Q20: NFC controller (BCM2079x) on GSBI8"
++	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
++	depends on MACH_BB_CLASSIC && ARCH_MSM8960 && I2C_QUP
++	select Q20_GSBI8_I2C
++	select BCM2079X
++	help
++	  Builds board-q20-nfc.c and the base tree's bcm2079x-i2c driver:
++	  /dev/bcm2079x-i2c passes NCI packets to the Broadcom controller
++	  at 0x76 and switches its power enable (TLMM 72) and wake line
++	  (TLMM 68).  The controller, which BB10 leaves on, is off until
++	  user space switches it on.  No regulator, no PMIC register and
++	  no firmware: the controller runs what it has.  The Linux NFC
++	  subsystem (CONFIG_NFC) is not needed.
++
++config Q20_NFC_DEFAULT_ON
++	bool "Q20: NFC controller without q20_nfc=on"
++	depends on Q20_NFC
++	help
++	  The controller's driver is there without a word on the command
++	  line; q20_nfc=off leaves it out.
+ 
+ config Q20_TORCH
+ 	bool "Q20: torch through the MAX77387 on GSBI8"
+diff --git a/arch/arm/mach-msm/Makefile b/arch/arm/mach-msm/Makefile
+index 3268fc34..cb053caf 100644
+--- a/arch/arm/mach-msm/Makefile
++++ b/arch/arm/mach-msm/Makefile
+@@ -365,6 +365,7 @@ obj-$(CONFIG_Q20_CAMERA_PROBE) += board-q20-camera.o
+ obj-$(CONFIG_Q20_IDLE) += board-q20-idle.o
+ obj-$(CONFIG_Q20_GSBI8_I2C) += board-q20-gsbi8.o
+ obj-$(CONFIG_Q20_TORCH) += board-q20-torch.o
++obj-$(CONFIG_Q20_NFC) += board-q20-nfc.o
+ obj-$(CONFIG_Q20_CAMERA_POWER) += board-q20-campower.o
+ obj-$(CONFIG_Q20_CAMERA_STACK) += board-q20-camstack.o board-q20-camclk.o
+ obj-$(CONFIG_Q20_CAMERA_CAPTURE) += board-q20-camera-capture.o
+diff --git a/arch/arm/mach-msm/board-q20-gsbi8.c b/arch/arm/mach-msm/board-q20-gsbi8.c
+index 0565614e..1b540802 100644
+--- a/arch/arm/mach-msm/board-q20-gsbi8.c
++++ b/arch/arm/mach-msm/board-q20-gsbi8.c
+@@ -2,12 +2,12 @@
+ /* Copyright The bb2droid Authors */
+ /*
+  * BlackBerry Classic (Q20): the I2C bus of GSBI8 as BB10 left it
+- * (CONFIG_Q20_GSBI8_I2C, selected by CONFIG_Q20_TORCH).
++ * (CONFIG_Q20_GSBI8_I2C, selected by CONFIG_Q20_TORCH and CONFIG_Q20_NFC).
+  *
+  * GSBI8 carries the MAX77387 flash and torch LED driver (7-bit 0x4A, BB10's
+- * /dev/i2c8 at 400 kHz) and the NFC controller.  Linux has no NFC driver and
+- * this file adds none: the adapter is registered only for the torch, and
+- * only when board-q20-torch.c asks for it (q20_torch=on on the command line).
++ * /dev/i2c8 at 400 kHz) and the NFC controller (0x76).  The adapter is
++ * registered only when board-q20-torch.c (q20_torch=on on the command line)
++ * or board-q20-nfc.c asks for it.
+  *
+  * GSBI 0x1A000000, QUP 0x1A080000 (MSM_GSBI8_PHYS + 0x80000), QUP IRQ SPI
+  * 161 (GSBI8_QUP_IRQ), TLMM 36 SDA / 37 SCL on function 1 (the BB10 camera
+@@ -17,8 +17,8 @@
+  * 0x2FD0.
+  *
+  * The bus is registered only when all of these hold (checked once, at the
+- * first request; otherwise nothing is written and the reason is logged and
+- * kept for /proc/q20_torch):
++ * first request, and the second gets the same answer; otherwise nothing is
++ * written and the reason is logged and kept for /proc/q20_torch):
+  *   - TLMM 36 and 37 are on function 1 (nothing here reconfigures a pin);
+  *   - the QUP MD/NS registers hold the 24 MHz BB10 programs for its other
+  *     buses (MD 0x000100fb, NS rate fields 0x00fc005b = F_GSBI_QUP(24000000,
+@@ -231,7 +231,8 @@ const char *q20_gsbi8_found(void)
+ 
+ /*
+  * Log what BB10 left of GSBI8, check that it can be used as it is and
+- * register its QUP with i2c-qup as adapter 8.  Once per boot.
++ * register its QUP with i2c-qup as adapter 8.  Once per boot: a second caller
++ * gets what the first one got.
+  */
+ struct i2c_adapter * __init q20_gsbi8_i2c_up(void)
+ {
+@@ -246,12 +247,12 @@ struct i2c_adapter * __init q20_gsbi8_i2c_up(void)
+ 	int l_sda = __raw_readl(Q20_GSBI8_GPIO_IO(Q20_GSBI8_SDA)) & 1;
+ 	int pll8 = !!(readl_relaxed(Q20_GSBI8_PLL8_STATUS) & Q20_GSBI8_PLL8_ACTIVE);
+ 	void __iomem *gsbi;
+-	struct i2c_adapter *adap;
++	static struct i2c_adapter *adap;
+ 	u32 ctrl, prot;
+ 	int n, rc;
+ 
+ 	if (done)
+-		return NULL;
++		return adap;
+ 	done = true;
+ 	snprintf(q20_gsbi8_as_found, sizeof(q20_gsbi8_as_found),
+ 		 "HCLK_CTL 0x%x QUP MD 0x%08x NS 0x%08x RESET 0x%x halt 0x%08x PLL8 vote %d active %d SDA TLMM %d cfg 0x%x level %d SCL TLMM %d cfg 0x%x level %d",
+diff --git a/arch/arm/mach-msm/board-q20-gsbi8.h b/arch/arm/mach-msm/board-q20-gsbi8.h
+index f552c053..93e1ed15 100644
+--- a/arch/arm/mach-msm/board-q20-gsbi8.h
++++ b/arch/arm/mach-msm/board-q20-gsbi8.h
+@@ -2,14 +2,14 @@
+ /* Copyright The bb2droid Authors */
+ /*
+  * BlackBerry Classic (Q20): the GSBI8 I2C bus (board-q20-gsbi8.c), for the
+- * torch driver (board-q20-torch.c) only.
++ * torch (board-q20-torch.c) and the NFC controller (board-q20-nfc.c).
+  */
+ #ifndef __ARCH_ARM_MACH_MSM_BOARD_Q20_GSBI8_H
+ #define __ARCH_ARM_MACH_MSM_BOARD_Q20_GSBI8_H
+ 
+ struct i2c_adapter;
+ 
+-/* Check GSBI8 as BB10 left it and register adapter 8; NULL when refused.  Once per boot. */
++/* Check GSBI8 as BB10 left it and register adapter 8, at the first call; NULL when refused. */
+ struct i2c_adapter *q20_gsbi8_i2c_up(void);
+ /* What happened ("not asked for", "refused: ...", "i2c-8 on GSBI8 ..."). */
+ const char *q20_gsbi8_state(void);
+diff --git a/arch/arm/mach-msm/board-q20-nfc.c b/arch/arm/mach-msm/board-q20-nfc.c
+new file mode 100644
+index 00000000..e13e5be8
+--- /dev/null
++++ b/arch/arm/mach-msm/board-q20-nfc.c
+@@ -0,0 +1,96 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): the NFC controller (CONFIG_Q20_NFC).
++ *
++ * A Broadcom of the BCM2079x family at 7-bit 0x76 on GSBI8, the bus of the
++ * torch driver (board-q20-gsbi8.c).  Its pins are its own (BB10's GPIO table
++ * and its driver nfca3_nfa.so):
++ *   - TLMM 106 NFC_INT, high while the controller has something to say;
++ *   - TLMM 72 NFC_RST, the controller's power enable: high is on;
++ *   - TLMM 68 NFC_WAKE_N, low keeps it awake.
++ * Its supply is the PMIC's LVS4, on at the handoff and shared with the torch
++ * driver; nothing here touches the PMIC.
++ *
++ * Read on a phone (2026-12-29) from user space over /dev/i2c-8: BB10 leaves
++ * the controller on and asleep (72 and 68 high), and there it does not answer
++ * at 0x76.  With 68 low, or after 72 low and high again, it answers NCI
++ * CORE_RESET and CORE_INIT (NCI 1.0, manufacturer 0x2e, Broadcom) within
++ * 2 ms, with the interrupt high until the answer is read.
++ *
++ * The driver is the base tree's drivers/nfc/bcm2079x-i2c.c: /dev/bcm2079x-i2c
++ * passes NCI packets and two ioctls set TLMM 72 and 68.  At probe it drives
++ * both low, so the controller, which BB10 leaves on, is off until somebody
++ * switches NFC on.  Its address change (BCMNFC_CHANGE_ADDR) is never used:
++ * 0x76 is what BB10 uses.  A reset of the phone gives the pins back.
++ *
++ * q20_nfc=on or off on the command line; without it CONFIG_Q20_NFC_DEFAULT_ON.
++ */
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/i2c.h>
++#include <linux/gpio.h>
++#include <linux/string.h>
++#include <linux/nfc/bcm2079x.h>
++
++#include <asm/mach-types.h>
++
++#include "board-q20-gsbi8.h"
++
++#define Q20_NFC_ADDR	0x76
++#define Q20_NFC_INT	106
++#define Q20_NFC_RST	72
++#define Q20_NFC_WAKE_N	68
++
++static bool q20_nfc_enabled __initdata = IS_ENABLED(CONFIG_Q20_NFC_DEFAULT_ON);
++
++static int __init q20_nfc_setup(char *p)
++{
++	if (p && !strcmp(p, "on"))
++		q20_nfc_enabled = true;
++	else if (p && !strcmp(p, "off"))
++		q20_nfc_enabled = false;
++	else
++		pr_warn("q20: nfc: q20_nfc=%s ignored: off or on\n", p ? p : "");
++	return 0;
++}
++early_param("q20_nfc", q20_nfc_setup);
++
++static struct bcm2079x_platform_data q20_nfc_pdata = {
++	.irq_gpio = Q20_NFC_INT,
++	.en_gpio = Q20_NFC_RST,
++	.wake_gpio = Q20_NFC_WAKE_N,
++};
++
++/* late_initcall: after i2c-qup; board-q20-torch.c asks for the same bus. */
++static int __init q20_nfc_init(void)
++{
++	struct i2c_board_info info = {
++		I2C_BOARD_INFO("bcm2079x-i2c", Q20_NFC_ADDR),
++		.platform_data = &q20_nfc_pdata,
++	};
++	struct i2c_adapter *adap;
++	struct i2c_client *client;
++
++	if (!machine_is_bb_classic())
++		return 0;
++	if (!q20_nfc_enabled) {
++		pr_info("q20: nfc: off (q20_nfc=on for the controller on GSBI8)\n");
++		return 0;
++	}
++	adap = q20_gsbi8_i2c_up();
++	if (!adap) {
++		pr_err("q20: nfc: no GSBI8 bus (%s)\n", q20_gsbi8_state());
++		return 0;
++	}
++	info.irq = gpio_to_irq(Q20_NFC_INT);
++	client = i2c_new_device(adap, &info);
++	if (!client || !client->driver)
++		pr_err("q20: nfc: %s\n", client ? "the driver refused the controller's pins or interrupt" :
++		       "0x76 busy on i2c-8");
++	else
++		pr_info("q20: nfc: controller at 0x%02x on i2c-8, off until /dev/bcm2079x-i2c switches it on\n",
++			Q20_NFC_ADDR);
++	return 0;
++}
++late_initcall(q20_nfc_init);
+diff --git a/drivers/Makefile b/drivers/Makefile
+index abecba85..fe6b923b 100644
+--- a/drivers/Makefile
++++ b/drivers/Makefile
+@@ -128,6 +128,7 @@ obj-y				+= clk/
+ 
+ obj-$(CONFIG_HWSPINLOCK)	+= hwspinlock/
+ obj-$(CONFIG_NFC)		+= nfc/
++obj-$(CONFIG_BCM2079X)		+= nfc/
+ obj-$(CONFIG_IOMMU_SUPPORT)	+= iommu/
+ obj-$(CONFIG_REMOTEPROC)	+= remoteproc/
+ obj-$(CONFIG_RPMSG)		+= rpmsg/

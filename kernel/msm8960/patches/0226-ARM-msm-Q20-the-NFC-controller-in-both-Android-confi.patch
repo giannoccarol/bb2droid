@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 20:32:09 +0100
+Subject: [PATCH] ARM: msm: Q20: the NFC controller in both Android
+ configurations
+
+On without a word on the command line, which has no room left for one on
+the internal storage. The controller stays off until Android's NFC is
+switched on.
+---
+ arch/arm/configs/q20_android_defconfig      | 2 ++
+ arch/arm/configs/q20_android_test_defconfig | 2 ++
+ 2 files changed, 4 insertions(+)
+
+diff --git a/arch/arm/configs/q20_android_defconfig b/arch/arm/configs/q20_android_defconfig
+index e4c820ec..b413ab98 100644
+--- a/arch/arm/configs/q20_android_defconfig
++++ b/arch/arm/configs/q20_android_defconfig
+@@ -461,6 +461,8 @@ CONFIG_Q20_AUDIO_PLAY=y
+ CONFIG_SND_SOC_Q20_CLASSIC=y
+ CONFIG_SND_SOC_VOICE=y
+ CONFIG_Q20_TORCH=y
++CONFIG_Q20_NFC=y
++CONFIG_Q20_NFC_DEFAULT_ON=y
+ CONFIG_Q20_CHARGE=y
+ CONFIG_Q20_CAMERA_POWER=y
+ CONFIG_Q20_CAMERA_CAPTURE=y
+diff --git a/arch/arm/configs/q20_android_test_defconfig b/arch/arm/configs/q20_android_test_defconfig
+index 6def933d..7b9dc06c 100644
+--- a/arch/arm/configs/q20_android_test_defconfig
++++ b/arch/arm/configs/q20_android_test_defconfig
+@@ -490,6 +490,8 @@ CONFIG_SND_SOC_VOICE=y
+ CONFIG_Q20_CHG_SIM=y
+ CONFIG_Q20_IDLE=y
+ CONFIG_Q20_TORCH=y
++CONFIG_Q20_NFC=y
++CONFIG_Q20_NFC_DEFAULT_ON=y
+ CONFIG_Q20_CAMERA_POWER=y
+ CONFIG_Q20_CAMERA_STACK=y
+ CONFIG_MEDIA_SUPPORT=y
