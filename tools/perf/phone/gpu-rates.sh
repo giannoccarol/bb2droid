@@ -6,7 +6,8 @@
 # (the test kernel's CONFIG_Q20_GPU_RATE, kernel patches 0146 and 0147), the file is read back, and
 # two gestures are drawn and timed with gfxinfo:
 #   shade   the notification shade pulled down and pushed up (com.android.systemui)
-#   drawer  the launcher's app list opened by a swipe and closed with HOME (com.android.launcher3)
+#   drawer  the launcher's app list opened by a swipe and closed with HOME; with Mora 10, whose apps lie on
+#           pages, one page to the side and back (PERF_GPU_LAUNCHER)
 # At each rate: kgsl's busy time during the gestures, the SoC temperatures of /proc/q20_batt, and the number of
 # kernel log lines that speak of a kgsl fault. The sweep stops at the first rate the kernel
 # refuses, the first such log line, or a temperature at or above the limit; the clock then goes
@@ -23,6 +24,7 @@
 #                    kernel does)
 #   PERF_GPU_SHADE   shade pulls per rate (default 8)
 #   PERF_GPU_DRAWER  app list openings per rate (default 6)
+#   PERF_GPU_LAUNCHER  package of the launcher (default com.android.launcher3)
 #   PERF_GPU_PAUSE   seconds after each swipe (default 1)
 #   PERF_GPU_SETTLE  seconds after a rate change before drawing (default 2)
 #   PERF_GPU_KEEP    a rate to keep across boots (default none). When the sweep drew at that rate
@@ -37,6 +39,7 @@ PERF_GPU_BASE=${PERF_GPU_BASE:-192}
 PERF_GPU_TEMP_C=${PERF_GPU_TEMP_C:-75}
 PERF_GPU_SHADE=${PERF_GPU_SHADE:-8}
 PERF_GPU_DRAWER=${PERF_GPU_DRAWER:-6}
+PERF_GPU_LAUNCHER=${PERF_GPU_LAUNCHER:-com.android.launcher3}
 PERF_GPU_PAUSE=${PERF_GPU_PAUSE:-1}
 PERF_GPU_SETTLE=${PERF_GPU_SETTLE:-2}
 PERF_GPU_KEEP=${PERF_GPU_KEEP:-}
@@ -176,17 +179,27 @@ gr_shade() {
 gr_drawer() {
 	home
 	nap "$PERF_GPU_PAUSE"
-	dumpsys gfxinfo com.android.launcher3 reset </dev/null > /dev/null 2>&1
+	dumpsys gfxinfo "$PERF_GPU_LAUNCHER" reset </dev/null > /dev/null 2>&1
 	gd_i=1
 	while [ "$gd_i" -le "$PERF_GPU_DRAWER" ]; do
-		input swipe 360 600 360 150 200 </dev/null 2>/dev/null
-		gr_busy "$1" drawer
-		nap "$PERF_GPU_PAUSE"
-		home
+		case $PERF_GPU_LAUNCHER in
+		*.mora10*)
+			input swipe 620 360 100 360 200 </dev/null 2>/dev/null
+			gr_busy "$1" drawer
+			nap "$PERF_GPU_PAUSE"
+			input swipe 100 360 620 360 200 </dev/null 2>/dev/null
+			;;
+		*)
+			input swipe 360 600 360 150 200 </dev/null 2>/dev/null
+			gr_busy "$1" drawer
+			nap "$PERF_GPU_PAUSE"
+			home
+			;;
+		esac
 		nap "$PERF_GPU_PAUSE"
 		gd_i=$((gd_i + 1))
 	done
-	gr_gfx "$1" drawer com.android.launcher3
+	gr_gfx "$1" drawer "$PERF_GPU_LAUNCHER"
 }
 
 GR_BACK=0

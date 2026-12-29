@@ -161,7 +161,7 @@ start)
 		emit sb_run state=already_running
 		exit 0
 	fi
-	rm -f "$SF"
+	rm -f "$SP" "$SF"
 	# serial-cmd.sh deletes the script it ran as soon as it returns, so the measurement gets a copy.
 	cp "$0" "$PERF_DIR/standby-run.sh" || { emit note text=copy_failed; exit 1; }
 	if command -v setsid > /dev/null 2>&1; then
@@ -169,7 +169,9 @@ start)
 	else
 		PERF_SB_MODE=run nohup sh "$PERF_DIR/standby-run.sh" > /dev/null 2>&1 < /dev/null &
 	fi
-	echo $! > "$SP"
+	# the copy writes its own number: setsid may fork, and $! is then a process that has ended
+	k=0
+	while [ ! -s "$SP" ] && [ "$k" -lt 5 ]; do nap 1; k=$((k + 1)); done
 	k=0
 	for p in $PERF_SB_PARTS; do k=$((k + 1)); done
 	emit sb_run state=started minutes="$(((2 * k + 1) * (PERF_SB_SECONDS + PERF_SB_SETTLE) / 60))" \
@@ -177,6 +179,7 @@ start)
 	;;
 run)
 	trap '' HUP
+	echo $$ > "$SP"
 	sb_run >> "$SF" 2>/dev/null
 	rm -f "$SP" "$PERF_DIR/standby-run.sh"
 	;;

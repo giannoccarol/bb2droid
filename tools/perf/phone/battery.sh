@@ -89,7 +89,7 @@ start)
 		emit batt_state state=already_running
 		exit 0
 	fi
-	rm -f "$BF"
+	rm -f "$BP" "$BF"
 	# serial-cmd.sh deletes the script it ran as soon as it returns, so the sampler gets a copy.
 	cp "$0" "$PERF_DIR/battery-run.sh" || { emit note text=copy_failed; exit 1; }
 	if command -v setsid > /dev/null 2>&1; then
@@ -97,12 +97,15 @@ start)
 	else
 		PERF_BATT_MODE=sample nohup sh "$PERF_DIR/battery-run.sh" > /dev/null 2>&1 < /dev/null &
 	fi
-	echo $! > "$BP"
+	# the copy writes its own number: setsid may fork, and $! is then a process that has ended
+	k=0
+	while [ ! -s "$BP" ] && [ "$k" -lt 5 ]; do nap 1; k=$((k + 1)); done
 	emit batt_state state=started seconds="$PERF_BATT_SECONDS" interval="$PERF_BATT_INTERVAL" \
 		wait_unplug="$PERF_BATT_WAIT" screen="$(sp "$PERF_BATT_SCREEN")"
 	;;
 sample)
 	trap '' HUP
+	echo $$ > "$BP"
 	batt_sampler >> "$BF" 2>/dev/null
 	rm -f "$BP" "$PERF_DIR/battery-run.sh"
 	;;
