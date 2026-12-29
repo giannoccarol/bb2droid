@@ -29,7 +29,7 @@
 #      acm,ptp / ...).
 #
 # USB identity (docs/hardware/usb.md, "USB identity"):
-#   mode 0  18D1 (Google's shared IDs, as [flo]): 4EE1 mtp, 4EE2 mtp,adb, 4EE5 ptp, 4EE6 ptp,adb,
+#   mode 0  18D1 (Google's shared IDs, as [flo]): 4EE1 mtp, 4EE2 mtp,adb, 4EE3 rndis, 4EE4 rndis,adb, 4EE5 ptp, 4EE6 ptp,adb,
 #           4EE7 adb (AOSP rule), 4EE8 midi, 4EE9 midi,adb; device class 0 (per interface)
 #   mode 2  0525:A4A7 (the ID of the Linux serial gadget in CDC ACM mode), device class 2
 #   mode 3  1D6B:0104 (the Linux Foundation's "Multifunction Composite Gadget") for every
@@ -44,7 +44,6 @@
 # ncm. mass_storage and cdrom would hand a block device to the computer; the others are Qualcomm
 # functions that reach the modem over SMD (diag gives a computer the modem's diagnostic port, through
 # which its calibration items can be written). android/hosttest checks that they stay out.
-# rndis (USB tethering) is out of scope for now; when needed, take it from the same file of flo.
 #
 # When adbd starts: its service definition is updatable, so it starts only after
 # perform_apex_config in post-fs-data (/system/bin/adbd is not in the image; the override
@@ -129,6 +128,34 @@ on property:sys.usb.config=ptp,adb && property:sys.usb.configfs=0
     write /sys/class/android_usb/android0/bDeviceSubClass 0
     write /sys/class/android_usb/android0/bDeviceProtocol 0
     write /sys/class/android_usb/android0/functions ptp,adb
+    write /sys/class/android_usb/android0/enable 1
+    start adbd
+    setprop sys.usb.state ${sys.usb.config}
+
+# USB tethering: the computer goes on the internet through the phone (Settings, Hotspot & tethering).
+# UsbDeviceManager sets "rndis" or "rndis,adb"; the network interface on the phone is rndis0, which the
+# tethering service looks for by that name. The class of the interface association comes from
+# f_rndis/wceis (above), so that Windows takes its own RNDIS driver [flo].
+on property:sys.usb.config=rndis && property:sys.usb.configfs=0
+    stop adbd
+    write /sys/class/android_usb/android0/enable 0
+    write /sys/class/android_usb/android0/idVendor 18D1
+    write /sys/class/android_usb/android0/idProduct 4EE3
+    write /sys/class/android_usb/android0/bDeviceClass 0
+    write /sys/class/android_usb/android0/bDeviceSubClass 0
+    write /sys/class/android_usb/android0/bDeviceProtocol 0
+    write /sys/class/android_usb/android0/functions rndis
+    write /sys/class/android_usb/android0/enable 1
+    setprop sys.usb.state ${sys.usb.config}
+
+on property:sys.usb.config=rndis,adb && property:sys.usb.configfs=0
+    write /sys/class/android_usb/android0/enable 0
+    write /sys/class/android_usb/android0/idVendor 18D1
+    write /sys/class/android_usb/android0/idProduct 4EE4
+    write /sys/class/android_usb/android0/bDeviceClass 0
+    write /sys/class/android_usb/android0/bDeviceSubClass 0
+    write /sys/class/android_usb/android0/bDeviceProtocol 0
+    write /sys/class/android_usb/android0/functions rndis,adb
     write /sys/class/android_usb/android0/enable 1
     start adbd
     setprop sys.usb.state ${sys.usb.config}

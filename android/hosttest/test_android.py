@@ -763,7 +763,7 @@ class Implementation(unittest.TestCase):
             # fork: mode 3 (acm-first), its rules keyed on sys.usb.configfs=3, which only its own action sets
             'on init && property:ro.boot.q20.usb=acm-first' + dev]
             + ['on property:sys.usb.config=%s && property:sys.usb.configfs=3' % config
-               for config in ('none', 'adb', 'mtp', 'mtp,adb', 'ptp', 'ptp,adb', 'midi', 'midi,adb')]
+               for config in ('none', 'adb', 'mtp', 'mtp,adb', 'ptp', 'ptp,adb', 'rndis', 'rndis,adb', 'midi', 'midi,adb')]
             + ['on property:init.svc.vendor.q20-acm-shell=stopped && property:ro.boot.q20.usb=acm-first' + dev,
             'on post-fs && property:ro.boot.q20.usb=acm && property:vendor.q20.acmguard=1' + dev,
             'on post-fs && property:ro.boot.q20.logkmsg=1' + dev,
@@ -1326,7 +1326,8 @@ class Usb(unittest.TestCase):
     # sys.usb.config -> (idProduct, function list) of the normal mode (sys.usb.configfs=0, vendor 18D1).
     # none, adb, accessory and audio_source are AOSP's own rules (init.usb.rc).
     normal = {'mtp': ('4EE1', 'mtp'), 'mtp,adb': ('4EE2', 'mtp,adb'), 'ptp': ('4EE5', 'ptp'),
-              'ptp,adb': ('4EE6', 'ptp,adb'), 'midi': ('4EE8', 'midi'), 'midi,adb': ('4EE9', 'midi,adb')}
+              'ptp,adb': ('4EE6', 'ptp,adb'), 'rndis': ('4EE3', 'rndis'),
+              'rndis,adb': ('4EE4', 'rndis,adb'), 'midi': ('4EE8', 'midi'), 'midi,adb': ('4EE9', 'midi,adb')}
     # Functions that hand a block device to the computer or reach the modem over SMD.
     forbidden = re.compile(r'(^|,)(mass_storage|cdrom|diag|diag_mdm|serial|rmnet\w*|mbim|qdss|ccid|rndis_qc|'
                            r'ecm_qc|ncm|uasp|dtf)(,|$)')
