@@ -971,6 +971,7 @@ def get(p): return open(p).read()
 def put(p, text): open(p, 'w').write(text)
 saves = %r
 on = dict.fromkeys(saves, 'off')
+on.update(dict.fromkeys(get(os.path.join(state, 'on')).split(), 'on'))
 log = os.path.join(state, 'standby.log')
 if os.path.exists(log): on.update(line.split('=') for line in get(log).split())
 seconds = float(sys.argv[1])
@@ -987,14 +988,17 @@ put(os.path.join(battery, 'charge_counter'), '%%d\n' %% (left // 500 * 500))
 put(os.path.join(battery, 'current_avg'), '%%d\n' %% -ua)
 rested = lambda k: on[k] == 'on' and k != 'volt'
 put(path('proc', 'q20_standby'), 'state: rested (asked blank); requests 1, applied 1\n' + ''.join(
-    '%%-6s on, %%s; blanks 1, unblanks 1\n' %% (k, 'rested' if rested(k) else 'awake') for k in saves)
+    '%%-6s %%s, %%s; blanks 1, unblanks 1\n' %% (k, 'on' if on[k] == 'on' else 'not asked for', 'rested' if rested(k) else 'awake')
+    for k in saves)
     + 'mmfab: 76800 kHz asked for again on the next unblank; the RPM said 222000 kHz after the last request; 0 kHz\n'
     + 'l2: L2CPMR 0x00000002\n')
 '''
 
 
-def fake_standby(root, state, usb=False):
-    write(os.path.join(root, 'proc', 'q20_standby'), 'state: awake\n')
+def fake_standby(root, state, usb=False, on=''):
+    write(os.path.join(root, 'proc', 'q20_standby'), 'state: awake\n' + ''.join(
+        '%-6s %s, awake; blanks 0, unblanks 0\n' % (k, 'on' if k in on.split() else 'not asked for') for k in STANDBY_SAVES))
+    write(os.path.join(state, 'on'), on)
     write(os.path.join(root, 'proc', 'q20_screenoff'), 'state: blanked, polls slower, set by backlight 5 ms ago\n')
     write(os.path.join(root, 'proc', 'q20_clk'), 'mmfab vote 76800 kHz\n\nl2 1350 MHz\n')
     write(os.path.join(state, 'wifi'), '1\n')
@@ -1284,6 +1288,20 @@ class PhoneScriptTest(unittest.TestCase):
                 last = dict(line.split('=') for line in read(os.path.join(self.root, 'state', 'standby.log')).split())
                 self.assertEqual(set(last.values()), {'off'})
                 self.assertIn('KEYCODE_WAKEUP', read(os.path.join(self.root, 'state', 'input.log')))
+
+    def test_standby_of_a_kernel_with_parts_on(self):
+        """The release kernel: 'all' is what it rests by itself, and that is on again at the end."""
+        settings = ['PERF_SB_MODE=start', 'PERF_SB_INTERVAL=100', 'PERF_SB_PARTS=all l2']
+        for shell in shells():
+            with self.subTest(shell=shell):
+                out, m = self.run_measurement(shell, 'standby', settings, wait_for='state=done', fake={'on': 'panel l2'},
+                                              tag='-on')
+                self.assertAlmostEqual(m['standby.all_saves_by_average_ma'], 60, delta=0.2)
+                self.assertNotIn('standby.all_parts_not_resting', m)
+                log = read(os.path.join(self.root, 'state', 'standby.log')).split()
+                last = dict(line.split('=') for line in log)
+                self.assertEqual({k for k, v in last.items() if v == 'on'}, {'panel', 'l2'})
+                self.assertNotIn('mmfab=on', log)
 
     def test_standby_with_the_cable_in(self):
         out, m = self.run_measurement(shells()[0], 'standby', ['PERF_SB_MODE=start'], wait_for='usb_still_online',

@@ -2,10 +2,10 @@
 # Copyright The bb2droid Authors
 # shellcheck shell=sh
 #
-# What each part of q20_standby= saves with the screen off. For a kernel with CONFIG_Q20_STANDBY
-# (q20_android_test_defconfig) started with q20_screenoff=on, q20_cpufreq=idle and any q20_standby=
+# What each part of q20_standby= saves with the screen off. For a kernel with CONFIG_Q20_STANDBY (the
+# release kernel since 0.3.12) started with q20_screenoff=on, q20_cpufreq=idle and any q20_standby=
 # but off (or there is no /proc/q20_standby); the parts are then switched off and on by hand there,
-# so one start of the phone is enough.
+# so one start of the phone is enough. At the end the parts that were on are on again.
 #
 # The current drawn drifts with what Android does, so the phases alternate: base, a part, base, the
 # next part, ..., base. A part is compared with the bases on both sides of it (perf.py). The gauge
@@ -16,8 +16,8 @@
 #                           not, turns the screen off, runs the phases and puts everything back.
 #   PERF_SB_MODE=collect    print what it recorded (and whether it is still running)
 #   PERF_SB_MODE=now        the state of the parts and of the clocks now
-# PERF_SB_PARTS (default "panel mmfab touch l2 volt all wifi"): the phases, in order. all: every part of
-# the kernel together; wifi: Wi-Fi switched off, no part of the kernel. PERF_SB_SECONDS (300): one phase;
+# PERF_SB_PARTS (default "panel mmfab touch l2 volt all wifi"): the phases, in order. all: the parts that
+# were on before the measurement together (none was: every part of the kernel); wifi: Wi-Fi switched off, no part of the kernel. PERF_SB_SECONDS (300): one phase;
 # PERF_SB_SETTLE (20): the wait after each change, not counted.
 # Its files are in /data/local/tmp/bb2droid-perf; "battery PERF_BATT_MODE=clean" removes them.
 
@@ -36,6 +36,17 @@ sb_running() { [ -r "$SP" ] && kill -0 "$(cat "$SP")" 2>/dev/null; }
 
 # One part of the kernel on or off; a refused command is recorded, the phase then shows it as awake.
 sb_set() { echo "$1=$2" 2>/dev/null > "$SN" || emit sb_refused part="$1" to="$2"; }
+
+# The parts that are on now, as the kernel lists them ("panel  on, awake; ...").
+sb_are_on() {
+	so_l=
+	while IFS= read -r so_line; do
+		for so_p in $SB_KERNEL; do
+			case $so_line in "$so_p "*" on, "*) so_l="$so_l $so_p" ;; esac
+		done
+	done < "$SN"
+	echo "${so_l# }"
+}
 
 sb_all_off() { for so_p in $SB_KERNEL; do sb_set "$so_p" off; done; }
 
@@ -101,6 +112,9 @@ sb_run() {
 	emit env key=standby.seconds value="$(sp "$PERF_SB_SECONDS")"
 	wifi=$(cmd settings get global wifi_on 2>/dev/null </dev/null)
 	emit env key=standby.wifi value="$(sp "${wifi:-unknown}")"
+	sb_was=$(sb_are_on)
+	sb_all=${sb_was:-$SB_KERNEL}
+	for p in $sb_all; do emit sb_all part="$p"; done
 	sb_all_off
 	sb_dump
 	emit sb_run state=running t="$(up)"
@@ -109,7 +123,7 @@ sb_run() {
 	for part in $PERF_SB_PARTS; do
 		n=$((n + 1))
 		case $part in
-		all) for p in $SB_KERNEL; do sb_set "$p" on; done ;;
+		all) for p in $sb_all; do sb_set "$p" on; done ;;
 		wifi)
 			case $wifi in 0 | null | "") emit note text=wifi_was_off_phase_skipped; n=$((n - 1)); continue ;; esac
 			svc wifi disable </dev/null > /dev/null 2>&1 ;;
@@ -120,6 +134,7 @@ sb_run() {
 		n=$((n + 1))
 		sb_phase base "$n"
 	done
+	for p in $sb_was; do sb_set "$p" on; done
 	input keyevent KEYCODE_WAKEUP </dev/null 2>/dev/null
 	emit sb_run state=done t="$(up)"
 }

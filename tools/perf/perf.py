@@ -468,9 +468,11 @@ def standby_file(records):
     """phone/standby.sh -> (rows, metrics). Every part is compared with the mean of the base phases
     right before and after it; how far those two are from each other says how much of a saving is
     only drift. A phase with the cable in, or with the screen on, gives no figure."""
-    phases, state, m = {}, {}, {}
+    phases, state, m, together = {}, {}, {}, []
     for kind, f in records:
-        if kind == 'sb':
+        if kind == 'sb_all':
+            together.append(f['part'])
+        elif kind == 'sb':
             phases.setdefault((int(f['n']), f['phase']), []).append(f)
         elif kind == 'sb_part':
             state.setdefault(int(f['n']), {})[f['part']] = f['state']
@@ -488,7 +490,7 @@ def standby_file(records):
         info = state.get(n, {})
         bad = 'usb' if any(s.get('usb') != '0' for s in samples) else \
               'screen_on' if info.get('sb_screen') == 'on' else ''
-        wanted = STANDBY_PARTS if name == 'all' else (name,) if name in STANDBY_PARTS else ()
+        wanted = (together or STANDBY_PARTS) if name == 'all' else (name,) if name in STANDBY_PARTS else ()
         awake = [p for p in wanted if info.get(p) != 'rested']
         if not bad and used is not None:
             drain[n] = (name, used, statistics.mean(avg) if avg else None, awake)
