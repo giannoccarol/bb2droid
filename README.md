@@ -371,8 +371,8 @@ Read this before you do anything to a phone.
 Latest release: `0.3.12-testkeys` (2026-12-29), the `standard` flavour for the internal storage, signed with the public
 AOSP test keys, as one zip with the installer inside ([releases](https://github.com/giannoccarol/bb2droid/releases)).
 Android runs at full speed whatever BB10 leaves, more of the phone rests while the screen is off, System update says when there is a new
-release, and Mora 10 Launcher is 0.8.0. Three candidates ran on one phone on 2026-12-29, the last one with the same kernel and the same
-images; what the last one's kernel did with the speed was not read there, and what the rests save is not measured ([CHANGELOG.md](CHANGELOG.md)).
+release, and Mora 10 Launcher is 0.8.0. Three candidates and then the release itself ran on one phone on 2026-12-29, the release installed from
+Android over the last candidate with the user data kept; what the rests save is not measured ([CHANGELOG.md](CHANGELOG.md)).
 `0.3.11-testkeys` (2026-12-28) brought calls, SMS and mobile data ([docs/hardware/telephony.md](docs/hardware/telephony.md)) and Mora 10 Launcher 0.7.19.
 Its two candidates ran on one phone on 2026-12-28 with a SIM card in it: a call, an SMS, mobile data and the PIN. The release
 itself was installed there the same evening, from Android over the second candidate, without the SIM card and with a computer on

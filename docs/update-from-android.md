@@ -206,7 +206,8 @@ request to Android on USB.
 | 0.3.10 itself, in the app, over the last candidate of 0.3.9: the first one without a cable, which was in only for the first 23 seconds of the restart | Android was back within 11 minutes |
 | The second candidate of 0.3.11 over the first, with a new kernel | 9 min 25 s in all |
 | 0.3.11 itself, over its second candidate, which has the same kernel | prepared in 1 min 40 s; 9 min 30 s in all |
-| The last candidate of 0.3.12 over an earlier one, copied over Wi-Fi, with a new kernel | prepared in 7 min 38 s with the screen off, at 384 MHz. The phone was back on the network 59 min after the restart request; nobody saw what it did in between, and it runs the candidate |
+| The last candidate of 0.3.12 over an earlier one, copied over Wi-Fi, with a new kernel | prepared in 7 min 38 s with the screen off, at 384 MHz. The phone was back on the network 59 min after the restart request; it was in BB10 until 3 min before that, and nobody saw what it did. BB10 waits up to 15 min for its password, seen again the same evening in a normal start |
+| 0.3.12 itself, over its last candidate, which has the same images, with a USB cable | prepared in 10 min 20 s, of which 4 min 38 s the copy; 9 min 47 s in all |
 
 After each of them up to 0.3.9 (nothing was compared after the later ones), the user's files had the same SHA-256 and the same apps were
 installed (LineageOS' own updater went with the first one: 0.3.7 leaves it out).

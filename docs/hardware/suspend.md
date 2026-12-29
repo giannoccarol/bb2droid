@@ -231,7 +231,7 @@ lowers it was open: on lvdanseni's phone the RPM acknowledged 0 kHz and the cloc
 | `l2` | four rests and wakes, no failure, the longest wake 30 us |
 | `volt` | 1150 mV (VCTL 0xa4) to 950 mV (0x94) and back, no failure, the longest wake 1.3 ms |
 | `panel` | four rests and wakes, no failure, the picture came back clean. The wake takes 67 to 75 ms |
-| `touch` | failed with -5 and switched itself off, two mistakes in 0220: BB10 leaves the controller's NoSleep bit on, which overrides the sleep mode, and the Configured bit reads back as 0. Corrected in 0221; by hand over I2C the controller took the new value. With 0221 in the release kernel the touch screen answered after every wake the same day; its counters were not read |
+| `touch` | failed with -5 and switched itself off, two mistakes in 0220: BB10 leaves the controller's NoSleep bit on, which overrides the sleep mode, and the Configured bit reads back as 0. Corrected in 0221; by hand over I2C the controller took the new value. With 0221 in the release kernel it rested and woke in five screen-offs the same day, together with the three above, without a failure; the longest wake 14 ms |
 | `mmfab` | the same as on lvdanseni's phone: 0 kHz acknowledged, 222 MHz kept. A wake of the GPU then cost 88 ms |
 
 Since patch 0222 the release kernel has the first four on by default. `mmfab` is left out, it saves nothing and costs time.
@@ -240,15 +240,16 @@ None of the savings is known. No figure should be written here or in a release n
 
 ### Measuring it
 
-One start of the phone, about 80 minutes on battery. It needs the test kernel (`q20_android_test_defconfig`), a boot bundle made
-from a copy of `devices/classic/boot/development.json` with `q20_standby=mmfab` added (named in `BB2DROID_BUNDLE_CONFIG`), and the
-battery between 40 and 90 %. `mmfab` alone because it has run on upstream's phone: a start does not depend on the new parts.
+One start of the phone, about 80 minutes on battery, with the battery between 40 and 90 %. The release kernel has what it needs since
+0.3.12: `all` is then what that kernel rests by itself, and it is on again at the end. `PERF_SB_PARTS="all panel touch l2 volt all"` takes
+69 minutes and leaves out `mmfab`. A part that is not on by default is tried with the test kernel (`q20_android_test_defconfig`) and a boot bundle made
+from a copy of `devices/classic/boot/development.json` with `q20_standby=mmfab` added (named in `BB2DROID_BUNDLE_CONFIG`).
 
 1. First with the cable in, one part at a time: `echo touch=on > /proc/q20_standby`, then turn the screen off and on ten times.
    The picture must come back clean, the touch screen must answer at once, and the file must show no failure. Then `touch=off` and the
    same with `panel`, `l2` and `volt`. A part that fails is left out of the next step (`PERF_SB_PARTS`).
 2. `tools/perf/run.sh standby standby PERF_SB_MODE=start`, then unplug the cable within three minutes. The phone turns its screen off
-   and measures: base, one part, base, the next part and so on, then all of them together and Wi-Fi off. Leave it alone; a phase with the screen on is not counted.
+   and measures: base, one part, base, the next part and so on, then those that were on before together and Wi-Fi off. Leave it alone; a phase with the screen on is not counted.
 3. When the screen comes back on by itself, plug the cable in and run
    `tools/perf/run.sh standby standby PERF_SB_MODE=collect`. `standby.<part>_saves_ma` compares each part with the base phases on both
    sides of it, and `standby.<part>_bases_apart_ma` says how far those two are from each other: a saving smaller than that is not one.
