@@ -725,23 +725,27 @@ def check(blob, opt):
     if [w for w in words if w.startswith('q20_cpufreq=')][-1:] == ['q20_cpufreq=idle'] and \
             [w for w in words if w.startswith('q20_screenoff=')][-1:] != ['q20_screenoff=on']:
         errs.append('q20_cpufreq=idle needs q20_screenoff=on (the blank signal)')
-    # q20_standby= (fork patches 0154, 0159, upstream's 0108, 0115): its parts, and the blank signal of q20_screenoff=on.
+    # q20_standby= (fork patches 0154, 0159, upstream's 0108, 0115, and 0220): its parts, and the blank signal of q20_screenoff=on.
     # Upstream's first patch 0108 had a third part, gpu (the GFX3D branch off while kgsl idles); it is gone, and the kernel
     # ignores a value that names it.
     _sb = [w.split('=', 1)[1] for w in words if w.startswith('q20_standby=')]
     if _sb and _sb[-1] != 'off':
-        _parts = ['panel', 'mmfab'] if _sb[-1] == 'on' else _sb[-1].split(',')
+        _known = ('panel', 'mmfab', 'touch', 'l2', 'volt')
+        _parts = list(_known) if _sb[-1] == 'on' else _sb[-1].split(',')
         if 'gpu' in _parts:
             errs.append('q20_standby=%s: the gpu part is gone (the phone hung the GPU with it); the kernel would ignore the whole '
-                        'value. Use panel, mmfab or both' % _sb[-1])
-        elif not _parts or any(x not in ('panel', 'mmfab') for x in _parts):
-            errs.append('q20_standby must be off, on, or a list of panel,mmfab: q20_standby=%s' % _sb[-1])
+                        'value. Use any of %s' % (_sb[-1], ', '.join(_known)))
+        elif not _parts or any(x not in _known for x in _parts):
+            errs.append('q20_standby must be off, on, or a list of %s: q20_standby=%s' % (','.join(_known), _sb[-1]))
         else:
             _so = [w.split('=', 1)[1] for w in words if w.startswith('q20_screenoff=')]
             if not _so or _so[-1] != 'on':
                 errs.append('q20_standby=%s needs q20_screenoff=on (the blank signal)' % _sb[-1])
             if 'mmfab' in _parts and not any(w.startswith('q20_mmfab=') for w in words):
                 warns.append('q20_standby with mmfab: without q20_mmfab= there is no fabric request to release; that part switches itself off')
+            if ('l2' in _parts or 'volt' in _parts) and \
+                    [w for w in words if w.startswith('q20_cpufreq=')][-1:] != ['q20_cpufreq=idle']:
+                warns.append('q20_standby with l2 or volt: they rest only while q20_cpufreq=idle has the cores at 384 MHz; without it they do nothing')
     # q20_modem= (fork patches 0160, 0162, upstream's 0116, 0118): off, cntl (the QMUX control channels as /dev/smdcntl0-9), data (and the packet data path,
     # the A2 BAM taken over at the first "up" of rmnet0) or dataearly (taken over at arch_initcall).
     _md = [w.split('=', 1)[1] for w in words if w.startswith('q20_modem=')]
@@ -1523,6 +1527,10 @@ def cmd_selftest(_args):
     ok(any('gpu part is gone' in x for x in errs_of(b, 'q20_screenoff=on q20_standby=mmfab,gpu'))
        and errs_of(b, 'q20_screenoff=on q20_standby=gpu'), 'q20_standby naming the removed gpu part')
     ok(any('mmfab' in w for w in check(encode(b, 'q20_screenoff=on q20_standby=mmfab'), base)[1]), 'q20_standby=mmfab without q20_mmfab= warns')
+    ok(errs_of(b, 'q20_screenoff=on q20_standby=touch,l2,volt') == [] and
+       any('384 MHz' in w for w in check(encode(b, 'q20_screenoff=on q20_standby=l2'), base)[1]) and
+       not any('384 MHz' in w for w in check(encode(b, 'q20_screenoff=on q20_cpufreq=idle q20_standby=l2,volt'), base)[1]),
+       'q20_standby=touch,l2,volt; l2 and volt without q20_cpufreq=idle warn')
     ok(errs_of(b, 'board_q20_display.flip=4', kernel_cfg=kc()) and errs_of(b, 'kgsl.mmutype=gpummu', kernel_cfg=kc()),
        'module parameters without their driver')
     ok(errs_of(b, 'androidboot.q20.data=ram', kernel_cfg=kc()) and errs_of(b, 'androidboot.q20.data=sd', kernel_cfg=kc()) == [],

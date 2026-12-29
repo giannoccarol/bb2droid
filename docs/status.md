@@ -143,7 +143,7 @@ seen with one card of one operator.
 | Low-voltage and over-temperature shutdown | untested | not verified | Implemented in the battery and thermal board code; never triggered |
 | Thermal sensors | partly | device | Values are read; the calibration offsets are guesses |
 | CPU frequency scaling | not working | device | Both cores stay at the clock BB10 left, measured at about 1.5 GHz; on 2026-12-24 one handoff left them at 1242 MHz. No governor. Since 2026-12-23 `q20_cpufreq=idle` takes them to 384 MHz while the screen is off (kernel 0202, 0204), run on this fork's phone on 2026-12-24 |
-| Suspend | not working | | The kernel holds a wakelock and refuses suspend. The power key turns the screen off and locks. Upstream's standby while blanked (test kernel 0154, 0159, `q20_standby=`) came in on 2026-12-11, not run on this fork's phone |
+| Suspend | not working | | The kernel holds a wakelock and refuses suspend. The power key turns the screen off and locks. Upstream's standby while blanked (test kernel 0154, 0159, `q20_standby=`) came in on 2026-12-11; kernel 0220 added the touch controller, the L2's clock and the cores' voltage on 2026-12-29. None of it has run on this fork's phone yet ([how to measure it](hardware/suspend.md#screen-off-on-battery)) |
 
 ## Storage
 

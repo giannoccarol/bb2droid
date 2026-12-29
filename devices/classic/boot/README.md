@@ -294,11 +294,11 @@ images carry it too since then (issue #63). `development-emmc.json` carries the 
 
 `make-atags.py` refuses these words for a kernel without the option. The modem is in the release kernel since
 patch 0217, and the default files carry its words; standby needs the test configuration and has not run on this
-fork's phone (kernel patches 0154-0178, upstream's 0108-0134).
+fork's phone (kernel patches 0154-0178, upstream's 0108-0134, and the fork's 0220).
 
 | Switch | What it does |
 |---|---|
-| `q20_standby=mmfab` (or `off`, `panel`, `on`) | While the backlight is at 0: `mmfab` rests the multimedia fabric request of `q20_mmfab=` while the GPU sleeps and no camera is held, `panel` sends the panel Display Off. Needs `q20_screenoff=on` and `CONFIG_Q20_STANDBY` |
+| `q20_standby=mmfab` (or `off`, `on`, or any of `panel,mmfab,touch,l2,volt`) | While the backlight is at 0: `mmfab` rests the multimedia fabric request of `q20_mmfab=` while the GPU sleeps and no camera is held, `panel` sends the panel Display Off, `touch` puts the touch controller to sleep, `l2` and `volt` lower the L2's clock and the cores' voltage (only with `q20_cpufreq=idle`). Needs `q20_screenoff=on` and `CONFIG_Q20_STANDBY` |
 | `q20_modem=data` (or `off`, `cntl`, `dataearly`) | Needs `CONFIG_Q20_MODEM`. `cntl`: `/dev/smdcntl0-9`, the QMUX control channels BB10 left open, adopted at their first open; only QMI requests of the kernel's allow-list pass (no voice, SMS, operating mode, SIM PIN or profile writes, except what `q20_modem_allow=` adds). `data`: and `rmnet0` (and `rmnet1`) on the A2 BAM-DMUX channels BB10's packet data call uses, taken over at the first `up`; `dataearly` takes them over during boot. `cat /proc/q20_modem` shows the channels, the A2 state and counters. With any value but `off`, `/dev/mem` refuses the modem's shared memory, its interrupt register page and the A2 BAM |
 | `q20_modem_allow=wms,voice,head,mode,pin` (or `off`, the default; words `wms`, `voice`, `mode`, `ims`, `head`, `pin`, comma-separated) | Needs a `q20_modem=` other than `off`. Adds messages to the kernel's QMI allow-list: `wms` the RIL's SMS messages, `voice` its call control, `mode` the mode preference until the modem's next power cycle and the low power or online operating mode (airplane mode and the radio on), `ims` SIM authentication and a non-persistent IMS profile for `tools/ims-probe`, `head` the state "at the head" or "free" of the antenna, `pin` unlocking the SIM with its PIN or PUK, changing the PIN and turning the lock on or off |
 

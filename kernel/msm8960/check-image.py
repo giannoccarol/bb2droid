@@ -142,6 +142,10 @@ Test profile (--android --test, default target q20_android_test_defconfig)
   - CONFIG_Q20_STANDBY=y (patches 0154, 0155 and 0159, upstream's 0108, 0109 and 0115, board-q20-standby.c): the standby
     parts are called by board-q20-standby.c alone, the GPU core clock's clk_ops carry q20_sb_gpu_prepare and
     q20_sb_gpu_unprepare (the fabric rests only while the GPU sleeps), and the GFX3D branch gating is absent (items 7, 8e).
+    Patch 0220 adds board-q20-cpurest.c (the L2's clock and the cores' voltage while the cores are at 384 MHz for the
+    screen): item 7 checks that the clock switch alone calls it and that q20_cr_l2_set is its only L2 indirect write, item
+    8d compares the registers it reads and the four SAW2 registers it writes (RST and VCTL of each core, q20_cr_vctl_set
+    alone) with the reviewed tables; and the touch controller's sleep, called by board-q20-standby.c alone.
     q20_android_defconfig must not have it
   - CONFIG_Q20_MODEM=y (patches 0160-0161, upstream's 0116-0117, board-q20-modem.c): its q20_mdm_ functions are roots; item 8
     reviews its one I/O write (bit 3 of the APCS IPC register, q20_mdm_kick alone); item 7 checks that memcpy_toio is called by
@@ -642,7 +646,8 @@ def check_config(cfg):
         if TEST:
             extra.append(('Q20_STANDBY', 'y', 'test (patches 0154, 0159): board-q20-standby.c and the ends of board-q20-display.c, -clkmeas.c. '
                                               'Default q20_standby=off. on: panel Display Off (28h/29h), MM fabric request 0 while the GPU '
-                                              'sleeps and no camera is held, while blanked (items 7, 8e)'))
+                                              'sleeps and no camera is held, while blanked (items 7, 8e). Patch 0220: touch (RMI4 sensor sleep), l2 (the '
+                                              'L2 on PLL8) and volt (SAW2 VCTL 950 mV) with the cores at 384 MHz, board-q20-cpurest.c (items 7, 8d)'))
             extra.append(('Q20_GPU_RATE', 'y', 'test (patches 0190-0191): "echo rate <MHz> > /proc/q20_gpu" in board-q20-gpu.c and kgsl_q20_core_rate in '
                                                'kgsl_pwrctrl.c. Nothing happens until root writes it. Then gfx3d_clk goes to another row of q20_gpu_mhz= by '
                                                'programming the bank not in use and switching the glitch-free mux (set_rate_mnd_banked), under the gates of the boot: '
@@ -865,8 +870,9 @@ ABSENT_NO_POWER = r'^(q20_cf_.*|q20_so_.*)$'
 # while blanked. Upstream's list of these patches also holds the charge supervisor, which this fork has in both configurations.
 PRESENT_STANDBY = ['q20_sb_screen', 'q20_sb_work_fn', 'q20_sb_setup', 'q20_sb_init', 'q20_fb_sb_panel', 'q20_clk_sb_mmfab',
                    'q20_clk_sb_mmfab_last', 'q20_sb_gpu_prepare', 'q20_sb_gpu_unprepare', 'q20_sb_rest_work_fn', 'q20_so_active',
-                   'q20_sb_camera']
-ABSENT_NO_STANDBY = r'^(q20_sb_.*|q20_fb_sb_.*|q20_clk_sb_.*|q20_gpu_sb_.*)$'
+                   'q20_sb_camera', 'q20_touch_sb', 'q20_cr_setup', 'q20_cr_rest', 'q20_cr_wake', 'q20_cr_peek', 'q20_cr_l2_set',
+                   'q20_cr_vctl_set', 'q20_cr_regs', 'q20_cr_saw_wr']
+ABSENT_NO_STANDBY = r'^(q20_sb_.*|q20_fb_sb_.*|q20_clk_sb_.*|q20_gpu_sb_.*|q20_touch_sb|q20_cr_.*|q20_cf_(hold|release|follows_screen))$'
 # Both Android configurations since fork patch 0151 (patches 0144-0146, CONFIG_Q20_CHARGE): the charge supervisor.
 # q20_charge_fast_poll is called by the screen-off code alone, which stays a test aid; the function itself is in both.
 PRESENT_CHARGE = ['q20_charge_step', 'q20_charge_check', 'q20_charge_fast_poll', 'q20k_wr', 'q20k_start', 'q20k_stop', 'q20k_set_ibat',
@@ -3377,7 +3383,7 @@ def check_camera(elf, img):
 
 # Patches 0123-0125 (both Android profiles since fork patch 0203): board-q20-cpufreq.c and board-q20-screenoff.c. The proc files, the IPI function, the reboot notifier
 # and the hooks (called from the drivers' work functions) are made roots by name.
-POWER_ROOTS = r'|q20_cf_.*|q20_so_.*|q20_rtc_.*'
+POWER_ROOTS = r'|q20_cf_.*|q20_so_.*|q20_rtc_.*|q20_cr_.*'
 # Stock callers of set_l2_indirect_reg that may be in the image: name -> what it writes.
 _ACPU_WHY = ('acpuclock-krait.c, reached only from acpuclk_krait_init() in the probe of acpuclk-8960, whose device '
              'msm8960_device_acpuclk the Q20 board never registers (item 8d checks it is referenced from nowhere)')
@@ -3391,6 +3397,14 @@ CF_REGS = [(0xFA00B014, 'ACC0 AUX_CLK_SEL 0x02088014'), (0xFA00C014, 'ACC1 AUX_C
            (0xFA008014, 'SAW2 cpu0 VCTL 0x02089014'), (0xFA009014, 'SAW2 cpu1 VCTL 0x02099014'),
            (0xFA013158, 'BB_PLL8_STATUS 0x00903158'), (0xFA0134C0, 'BB_PLL_ENA_SC0 0x009034C0')]
 CF_CPMR = [0x4501, 0x5501]
+# Patch 0220, test profile: board-q20-cpurest.c, what it reads (q20_cr_regs) and the SAW2 registers it writes (q20_cr_saw_wr).
+CR_REGS = [(0xFA006028, 'AUX_CLK_SEL of the L2 0x02011028'), (0xFA016400, 'HFPLL L2 MODE 0x00903400'),
+           (0xFA016408, 'HFPLL L2 L 0x00903408'), (0xFA013158, 'BB_PLL8_STATUS 0x00903158'),
+           (0xFA008014, 'SAW2 cpu0 VCTL'), (0xFA009014, 'SAW2 cpu1 VCTL'), (0xFA008010, 'SAW2 cpu0 STS1'), (0xFA009010, 'SAW2 cpu1 STS1'),
+           (0xFA008018, 'SAW2 cpu0 AVS_CTL'), (0xFA009018, 'SAW2 cpu1 AVS_CTL'), (0xFA008020, 'SAW2 cpu0 SPM_CTL'),
+           (0xFA009020, 'SAW2 cpu1 SPM_CTL')]
+CR_SAW_WR = [(0xFA008030, 'SAW2 cpu0 RST 0x02089030'), (0xFA008014, 'SAW2 cpu0 VCTL 0x02089014'),
+             (0xFA009030, 'SAW2 cpu1 RST 0x02099030'), (0xFA009014, 'SAW2 cpu1 VCTL 0x02099014')]
 # The hooks of mach/q20_screenoff.h and the driver functions that must call them.
 SO_HOOK_CALLERS = {
     'q20_so_ms': ['q20_kbd_work_fn', 'q20_fb_refresh_fn', 'q20s_hall_fn', 'q20_uw_work_fn', 'q20t_work_fn'],
@@ -3490,6 +3504,9 @@ def check_standby_calls(start, edges):
     hooks = {
         'q20_sb_screen': r'^q20_(so|sb)_', 'q20_fb_sb_panel': r'^q20_sb_', 'q20_clk_sb_mmfab': r'^q20_sb_',
         'q20_clk_sb_mmfab_last': r'^q20_sb_', 'q20_sb_camera': r'^q20_cap_',
+        # patch 0220: the touch controller's sleep by the standby work; the L2 and the voltage by the clock switch alone
+        'q20_touch_sb': r'^q20_sb_', 'q20_cr_rest': r'^q20_cf_screen$', 'q20_cr_wake': r'^q20_cf_(set|screen|reboot_event)$',
+        'q20_cr_command': r'^q20_sb_proc_write$', 'q20_cr_l2_set': r'^q20_cr_l2_mux$', 'q20_cr_vctl_set': r'^q20_cr_(vop_fn|volt)$',
     }
     bad = []
     for name, pat in sorted(hooks.items()):
@@ -3503,7 +3520,8 @@ def check_standby_calls(start, edges):
             bad.append('%s <- %s (only through the clock ops)' % (name, ', '.join(got)))
     row('OK' if not bad else 'FAIL', 'callers of the standby hooks',
         'q20_sb_screen by the screen-off state change, q20_sb_camera by the capture driver (patch 0159), q20_sb_gpu_prepare/unprepare '
-        'through the GPU core clock ops only, the panel and fabric parts by board-q20-standby.c alone' if not bad
+        'through the GPU core clock ops only, the panel, fabric and touch parts by board-q20-standby.c alone; q20_cr_rest and q20_cr_wake '
+        '(patch 0220) by the clock switch alone, q20_cr_l2_set by q20_cr_l2_mux, q20_cr_vctl_set by q20_cr_volt and its IPI' if not bad
         else 'unexpected: ' + '; '.join(bad))
     r = callers_of('q20_rpm_mmfab')
     row('OK' if r and all(c in ('q20_clk_init', 'q20_clk_write', 'q20_clk_proc_write', 'q20_clk_sb_mmfab') or c.startswith('q20_clk_') for c in r)
@@ -3831,9 +3849,10 @@ def check_power_calls(start, edges):
     w = callers_of('set_l2_indirect_reg')
     board = [c for c in w if c.startswith('q20_')]
     other = [c for c in w if not c.startswith('q20_') and c not in L2_WRITERS_OK]
-    row('OK' if board == ['q20_cf_cpmr_set'] and not other else 'FAIL', 'L2 indirect writes (set_l2_indirect_reg)',
-        'board: %s (must be q20_cf_cpmr_set alone: a core\'s L2CPMR, table of item 8d); stock: %s%s'
-        % (', '.join(board) or 'nothing', ', '.join('%s (%s)' % (c, L2_WRITERS_OK[c]) for c in w if c in L2_WRITERS_OK) or 'none',
+    want = ['q20_cf_cpmr_set', 'q20_cr_l2_set'] if TEST else ['q20_cf_cpmr_set']
+    row('OK' if board == want and not other else 'FAIL', 'L2 indirect writes (set_l2_indirect_reg)',
+        'board: %s (must be %s: a core\'s L2CPMR, table of item 8d%s); stock: %s%s'
+        % (', '.join(board) or 'nothing', ' and '.join(want), '; the L2\'s, patch 0220' if TEST else '', ', '.join('%s (%s)' % (c, L2_WRITERS_OK[c]) for c in w if c in L2_WRITERS_OK) or 'none',
            ('; NOT REVIEWED: ' + ', '.join(other)) if other else ''))
     bad = []
     for name in SO_FORBIDDEN_CALLS:
@@ -3929,6 +3948,20 @@ def check_power(elf, img):
         off = a - sec['addr'] + sec['off']
         return [struct.unpack_from(fmt, elf.data, off + i)[0] for i in range(0, sz, n)]
 
+    if TEST:
+        # patch 0220: board-q20-cpurest.c reads through q20_cr_peek alone and writes a SAW2 through q20_cr_vctl_set alone
+        for name, reviewed, user, what in (('q20_cr_regs', CR_REGS, 'q20_cr_peek', 'reads'),
+                                           ('q20_cr_saw_wr', CR_SAW_WR, 'q20_cr_vctl_set', 'writes')):
+            got, want = table(name, '<I'), [v for v, _n in reviewed]
+            row('OK' if got == want else 'FAIL', '%s (the registers board-q20-cpurest.c %s)' % (name, what),
+                ', '.join(n for _v, n in reviewed) if got == want
+                else 'not found' if got is None else '%s, reviewed %s' % (['0x%08x' % x for x in got], ['0x%08x' % x for x in want]))
+            who = set()
+            if name in elf.by_name:
+                a, sz, _nm, _t = elf.by_name[name][0]
+                who = {elf.symbol_at(loc)[2] for loc, _kind, _v in img.refs_to_range(a, a + sz)} - SKIP_SYMBOLS
+            row('OK' if who == {user} else 'FAIL', 'users of %s (own section)' % name,
+                '%s (must be %s alone)' % (', '.join(sorted(who)) or 'none', user))
     cpmr = table('q20_cf_cpmr', '<I')
     row('OK' if cpmr == CF_CPMR else 'FAIL', 'q20_cf_cpmr (the L2 indirect registers it writes)',
         'L2CPMR of core 0 (0x4501) and core 1 (0x5501); never the L2\'s 0x0500' if cpmr == CF_CPMR
@@ -3980,10 +4013,10 @@ def check_power(elf, img):
                 continue
             for loc in locs:
                 nm = elf.symbol_at(loc)[2]
-                if re.match(r'^(q20_cf_|q20_so_)', nm) and nm != 'q20_cf_regs':
+                if re.match(r'^(q20_cf_|q20_so_|q20_cr_)', nm) and nm not in ('q20_cf_regs', 'q20_cr_regs', 'q20_cr_saw_wr'):
                     held.setdefault(nm, set()).add(v)
-    row('OK' if not held else 'FAIL', 'static I/O addresses in board-q20-cpufreq.c and board-q20-screenoff.c',
-        'none held by a function (the cpufreq file reads through q20_cf_regs; the screen-off file touches no hardware)' if not held
+    row('OK' if not held else 'FAIL', 'static I/O addresses in board-q20-cpufreq.c, -screenoff.c and -cpurest.c',
+        'none held by a function (they read through q20_cf_regs and q20_cr_regs; the screen-off file touches no hardware)' if not held
         else ', '.join('%s [%s]' % (k, ', '.join('0x%08x' % x for x in sorted(v))) for k, v in sorted(held.items())))
 
 

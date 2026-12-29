@@ -480,8 +480,9 @@ bb2droid stands on the work of many others. Thank you to:
   6ab714f), `emmc-map` in the development install (8fa0549) and a false alarm of the kernel image check (16e5269).
 - **lvdanseni** ([lvdanseni/bb2droid](https://github.com/lvdanseni/bb2droid)) – the cause of the black videos and the first fix with its host test
   (2776997, e93bb2e), the PM8922 clock driver this fork's read-only one follows (8092f3b), the processor at 384 MHz
-  while the screen is off (9446144, 29a1923, d255ecb), the North American Wi-Fi calibration file (5594d35), and the
-  ssh and curl options that older computers know (9bf34fe).
+  while the screen is off (9446144, 29a1923, d255ecb), the North American Wi-Fi calibration file (5594d35), the
+  ssh and curl options that older computers know (9bf34fe), and the [standby ledger](https://github.com/lvdanseni/bb2droid/blob/e703c54/docs/standby.md)
+  that kernel 0220 and its measurement start from (598bfc2).
 - **goker1911** – the first report of this fork on another model, an SQC100-4.
 
 **Foundations**

@@ -363,7 +363,7 @@ TEST_AIDS = [
                                      'ISPIF and the VFE; sensor writes only from BB10\'s tables and runtime ranges; /proc/q20_cam_cap grabs single '
                                      'frames. Power through the hold of board-q20-campower.c. Not run on this fork\'s phone'),
     ('MEDIA_SUPPORT', 'y', 'y', 'the V4L2 core and videobuf2, for the camera capture nodes (test kernel: the camera stack too)'),
-    ('Q20_STANDBY', 'n', 'y', 'standby while blanked (q20_standby=, board-q20-standby.c, patches 0154, 0155, 0159, upstream 0108, 0109, 0115): '
+    ('Q20_STANDBY', 'n', 'y', 'standby while blanked (q20_standby=, board-q20-standby.c, patches 0154, 0155, 0159, upstream 0108, 0109, 0115; fork patch 0220): '
                               'panel Display Off, MM fabric request 0 while the GPU sleeps and no camera is held; each part switchable. '
                               'Not run on this fork\'s phone'),
     ('Q20_GPU_RATE', 'n', 'y', 'the GPU clock rate switch without a boot ("echo rate <MHz> > /proc/q20_gpu", board-q20-gpu.c, patches '

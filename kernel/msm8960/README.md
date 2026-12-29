@@ -44,7 +44,7 @@ configuration adds what helps bring hardware up and must not be in a kernel for 
 | `CONFIG_Q20_GPU_RATE` | off | `echo rate <MHz> > /proc/q20_gpu`: the GPU's clock rate changed without a boot, see "GPU clock rate without a boot" |
 | `CONFIG_Q20_IDLE` | off | WFI in the idle loop after a check of the SPMs (`q20_idle=`), see below. Upstream's phone has booted with `q20_idle=wfi` (`hardened.json`, 2026-12-18); what it changes was not measured |
 | `CONFIG_Q20_CAMERA_STACK` (with `CONFIG_MSM_CAMERA`, `CONFIG_OV8835`, `CONFIG_MSM_CAMERA_PHYS_ADDR`, `CONFIG_MSM_MULTIMEDIA_USE_ION`) | off | the rear camera's kernel stack (`q20_cam=stack`, `docs/hardware/camera.md` section 7b): the camera server and the OV8835 registered at boot, powered through the probe's tables (patches 0127-0130, run on a phone: the sensor registers); CSI PHY 0, CSID 0, ISPIF and VFE with clocks at the LOW corner and the VFE power domain of `board-q20-camclk.c`, a 64 MiB carve-out ION heap with id 25, the DRV201 lens, Motorola's daemon commands, the sensor clock at 24 MHz and `/proc/q20_camstack` (patches 0132-0139, not run on a phone yet) |
-| `CONFIG_Q20_STANDBY` | off | panel Display Off and multimedia fabric at rest while blanked (`q20_standby=`), see below. From upstream; not run on this fork's phone |
+| `CONFIG_Q20_STANDBY` | off | panel, multimedia fabric, touch controller, L2 clock and core voltage at rest while blanked (`q20_standby=`), see below. The first two from upstream; none has run on this fork's phone |
 | `CONFIG_Q20_MODEM` | off | the modem's QMUX control channels as `/dev/smdcntl0-9` and packet data over the A2 BAM-DMUX as `rmnet0` and `rmnet1` (`q20_modem=`), see below; `MSM_SMD_PKT` and `MSM_RMNET` off. From upstream, where it ran on a phone with the RIL (SIM, registration, mobile data, SMS and calls); on this fork's phone since 2026-12-28 |
 | `CONFIG_SND_SOC_VOICE` | off | the voice of circuit-switched calls through the audio DSP (`q20_audio_voice=on`), see "Speaker playback" below. From upstream, where a call had audio, as on this fork's phone since 2026-12-28 |
 | `CONFIG_BCMDHD_FW_PATH`, `CONFIG_BCMDHD_NVRAM_PATH` | `/mnt/vendor/q20-firmware/…`: the tmpfs Android fills at boot with the checked Wi-Fi files from the card's firmware area | `/vendor/etc/wifi/…`, where the Wi-Fi diagnostics ramdisk (`tools/wifi-diagnostics`) puts them |
@@ -646,18 +646,21 @@ nothing, so those drivers compile to the same code. `cat /proc/q20_screenoff` sh
 polls counted per hook with the screen on and blanked; `echo blank` and `echo unblank` test it
 without Android.
 
-### Standby while blanked (test configuration, from upstream, not run on this fork's phone)
+### Standby while blanked (test configuration, not run on this fork's phone)
 
-`CONFIG_Q20_STANDBY` (patch 0154: `board-q20-standby.c`, and parts at the ends of
-`board-q20-display.c` and `board-q20-clkmeas.c`; patch 0159: the camera) acts on the blank signal
-of `q20_screenoff=on`, one switch per part:
+`CONFIG_Q20_STANDBY` (from upstream, patch 0154: `board-q20-standby.c`, and parts at the ends of
+`board-q20-display.c` and `board-q20-clkmeas.c`; patch 0159: the camera; the fork's patch 0220: `touch`, `l2` and
+`volt`, in `board-q20-input.c` and `board-q20-cpurest.c`) acts on the blank signal of `q20_screenoff=on`, one switch per part:
 
 | `q20_standby=` | What happens while the backlight is at 0 |
 |---|---|
 | `off` (default) | nothing |
 | `panel` | Display Off (28h); back with one frame and Display On (29h), the reinit chain's order, through the display's DSI command path under its lock. No Sleep In or Out, no LM3585, rail, DSI PLL or lane change |
 | `mmfab` | the multimedia fabric request of `q20_mmfab=` (patch 0041) to 0 kHz while the GPU sleeps and no camera is held; back to the last value before the GPU wakes, before a camera powers up, and on the unblank |
-| `on` | both; `panel,mmfab` works too |
+| `touch` | the touch controller in its own sensor sleep (RMI4 F01 control, sleep mode 1); normal mode again before anything else on the unblank |
+| `l2` | with the cores at 384 MHz (`q20_cpufreq=idle`): the L2's clock multiplexer from its HFPLL (up to 1350 MHz, as BB10 left it) to PLL8, 384 MHz |
+| `volt` | the same moment: both cores from the voltage BB10 left (1100 or 1150 mV on our phone) to 950 mV, through each core's SAW2 |
+| `on` | all five; any of them comma-separated, `panel,mmfab` |
 
 The first phone test of upstream's patch 0108 had Sleep In/Out in the panel part, a third part `gpu` (the
 GFX3D core clock branch off while kgsl had the clock disabled) and a fabric that rested whatever the
@@ -675,11 +678,23 @@ The work runs on its own high-priority workqueue, the last request wins, and eve
 `q20: standby: awake in N us` gives the unblank's cost before the first picture. A part that fails
 is undone where it can be and switched off until reboot. `/proc/q20_standby` (root only): state,
 times, counters, the GPU and camera state; `echo blank|unblank` acts like the screen-off signal,
-`echo panel=off` (or `mmfab=off`) wakes that part and switches it off, `echo panel=on` (or
-`mmfab=on`) switches it on without another boot. In the files the release builds, the parts sit
-inside `#ifdef CONFIG_Q20_STANDBY` at the end; `board-q20-gpu.c` has an include in place of a blank
-line and an empty macro on its `.get_rate` line, so the release kernel stays byte for byte the same.
+`echo panel=off` (the same for the other four) wakes that part and switches it off, `echo panel=on`
+switches it on without another boot. In the files the release builds, the parts sit
+inside `#ifdef CONFIG_Q20_STANDBY`; `board-q20-gpu.c` has an include in place of a blank
+line and an empty macro on its `.get_rate` line, and what `board-q20-cpufreq.c` calls is empty there, so the release
+kernel does the same as without them.
 
+`l2` and `volt` belong to the clock switch and run under its lock. They go down only after every online core has been read back
+on PLL8 at 384 MHz, and come back before a core leaves it: first the voltage, read back from the SAW2 and given
+300 us to settle, then the clocks. If a voltage does not come back, the cores stay at 384 MHz and the next unblank tries again.
+950 mV is what the stock table (`acpuclock-8960.c`) asks for at 384 MHz in the slowest of the three speed bins,
+so the bin of the phone does not matter; no other level but the one found at boot is ever written. `volt` refuses to start
+when the SAW2's own voltage control (AVS) or its sleep program (SPM) is on.
+
+`mmfab` looks at what the RPM did: it acknowledges 0 kHz and may leave the fabric where it is. The part then says so in the log
+and in `/proc/q20_standby`, and does not ask again before the screen has been on.
+
+[docs/hardware/suspend.md](../../docs/hardware/suspend.md#screen-off-on-battery) says why these parts were chosen and how to measure them.
 
 ### Modem control channels and packet data (from upstream)
 

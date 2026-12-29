@@ -196,6 +196,61 @@ Back to BB10 at any time: `reboot` in the shell (a watchdog bite), or hold the p
 
 Report back: the `last` line, the wakeup set, the TrustZone stats, and where a failing run stopped.
 
+## Screen off on battery
+
+State of 2026-12-29. A tester's Classic with the fork's Android 11 lasts about 12 hours with the screen off, a third to a half of
+what BB10 gives. The phone does not sleep: the kernel stays awake on purpose (above), and what BB10 switched off at every
+screen-off stays as it was. Real sleep is the way to BB10's figures (about 7 mA from its rated standby); until then, what
+can be had is to put the parts that are still running at rest one by one.
+
+### Measured so far, not on this fork's phone
+
+- Upstream, 2026-12-09: about 255 mA with the screen off and no cable, before the clock switch.
+- lvdanseni's fork, night of 2026-12-28 ([their standby ledger](https://github.com/lvdanseni/bb2droid/blob/e703c54/docs/standby.md)): 189 mA on average with LTE and Wi-Fi on, with a
+  floor of 160 to 180 mA and jumps to 200 to 360 mA every 5 to 10 minutes. The same page has the rule that matters
+  for every measurement: with a cable in, the gauge reads the charger, not the phone.
+
+### What still runs, read in the logs of this fork's phone and in the stock kernel
+
+| Part | With the screen off, release kernel | What the stock kernel wants | Part of `q20_standby=` |
+|---|---|---|---|
+| Cores | 384 MHz (`q20_cpufreq=idle`), WFI, 100 to 170 wake-ups per second each | the same, and power collapse | release |
+| L2 cache | HFPLL, up to 1350 MHz | PLL8, 384 MHz, whenever both cores are at 384 MHz | `l2` |
+| Voltage of the cores | 1100 or 1150 mV, for the full clock | 850 to 950 mV at 384 MHz | `volt` |
+| Multimedia fabric | 222 MHz. The RPM of this firmware has two states, 3.375 and 222 MHz: any request but 0 gives 222 | 0 kHz when nobody needs it | `mmfab` |
+| Touch controller | scans for a finger | sensor sleep | `touch` |
+| Panel | on, showing black | Display Off, Sleep In | `panel` |
+
+`q20_mmfab=76800`, which the GPU needs, is itself what raises the fabric in the starts where BB10 left no request (6 of 13). Whether 0 kHz
+lowers it is open: on lvdanseni's phone the RPM acknowledged 0 kHz and the clock stayed at 222 MHz.
+
+None of the savings is known. No figure should be written here or in a release note before the measurement below.
+
+### Measuring it
+
+One start of the phone, about 80 minutes on battery. It needs the test kernel (`q20_android_test_defconfig`), a boot bundle made
+from a copy of `devices/classic/boot/development.json` with `q20_standby=mmfab` added (named in `BB2DROID_BUNDLE_CONFIG`), and the
+battery between 40 and 90 %. `mmfab` alone because it has run on upstream's phone: a start does not depend on the new parts.
+
+1. First with the cable in, one part at a time: `echo touch=on > /proc/q20_standby`, then turn the screen off and on ten times.
+   The picture must come back clean, the touch screen must answer at once, and the file must show no failure. Then `touch=off` and the
+   same with `panel`, `l2` and `volt`. A part that fails is left out of the next step (`PERF_SB_PARTS`).
+2. `tools/perf/run.sh standby standby PERF_SB_MODE=start`, then unplug the cable within three minutes. The phone turns its screen off
+   and measures: base, one part, base, the next part and so on, then all of them together and Wi-Fi off. Leave it alone; a phase with the screen on is not counted.
+3. When the screen comes back on by itself, plug the cable in and run
+   `tools/perf/run.sh standby standby PERF_SB_MODE=collect`. `standby.<part>_saves_ma` compares each part with the base phases on both
+   sides of it, and `standby.<part>_bases_apart_ma` says how far those two are from each other: a saving smaller than that is not one.
+
+A part that saves and has caused no trouble in a day of use goes to the release configuration with a patch of its own.
+
+### After that
+
+- The votes for the other buses (EBI1, system and applications fabric), from `/proc/q20_clk`, which the measurement records.
+- Wi-Fi: power save and the packet filter while the screen is off (lvdanseni's bcmdhd patches are a starting point).
+- Panel Sleep In: upstream saw noise on the whole panel at every wake; lvdanseni's fork uses it.
+- Real sleep. Alex Nguyen (vietsman) is porting BB10's own power manager (branch `suspend` of their fork, 2026-12-18), so far
+  tested on a computer only. lvdanseni's first real suspend ended in a crash of the RPM.
+
 ## Next steps
 
 1. Merge upstream's idle, clock and screen-off patches and measure level A.
@@ -215,4 +270,7 @@ The analysis reads the base kernel tree (`LineageOS/android_kernel_sony_msm8x60`
 patch series and documentation by meowingwhitey and the bb2droid authors, upstream's idle survey
 results (commit `ee04551`), and the research notes of
 [giannoccarol/blackberry-classic-android](https://github.com/giannoccarol/blackberry-classic-android)
-(`docs/research/own-loader-attempt.md`: BB10 rests core 1 through its SPM; 288 GIC interrupts).
+(`docs/research/own-loader-attempt.md`: BB10 rests core 1 through its SPM; 288 GIC interrupts). "Screen off on battery" also
+rests on the standby work of [lvdanseni/bb2droid](https://github.com/lvdanseni/bb2droid) ([standby ledger](https://github.com/lvdanseni/bb2droid/blob/e703c54/docs/standby.md) and kernel patches of 2026-12-29: the night's
+measurement, the rule about the cable, the fabric request that is acknowledged without effect) and of
+[vietsman/bb2droid](https://github.com/vietsman/bb2droid) ([the port of the power manager](https://github.com/vietsman/bb2droid/blob/suspend/docs/powermgr-port.md)).

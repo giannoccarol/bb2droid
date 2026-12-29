@@ -1,0 +1,1151 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 13:54:34 +0100
+Subject: [PATCH] ARM: msm: Q20: standby: L2 clock, core voltage and touch at
+ rest
+
+With the screen off q20_cpufreq=idle puts both cores on PLL8 at 384 MHz
+and leaves the rest as it was: the L2 on its HFPLL at up to 1350 MHz and
+the cores at the 1100 or 1150 mV of their full clock. The stock tables
+want PLL8 for the L2 and 950 mV at most in every 384 MHz row, whatever
+the PVS bin. Three new words of q20_standby=, off by default and in the
+test configuration only:
+
+  l2     the L2's clock multiplexer to PLL8 and back, as patch 0123 does
+         it for a core
+  volt   SAW2 VCTL of each core to 950 mV and back to the value found at
+         boot, as spm-v2.c does it; no other level is ever written
+  touch  the touch controller in its own sensor sleep
+
+l2 and volt follow the clock switch under its lock: down once every core
+has been read back on PLL8, up before a core leaves it. A voltage that
+does not come back keeps the cores at 384 MHz. /proc/q20_standby shows
+the parts and switches each by hand, for a measurement in one boot.
+
+The multimedia fabric part now looks at what the RPM did. The RPM
+acknowledges 0 kHz and may leave the fabric at 222 MHz; the part took the
+answer for success and asked again after every GPU wake. It now says so
+and does not ask again before the screen has been on. The logs of 13
+starts also show that 76800 kHz, like any request but 0, gives 222 MHz.
+
+That the acknowledge says nothing about the clock was found by lvdanseni
+on the phone of their fork (github.com/lvdanseni/bb2droid, commit
+598bfc2).
+---
+ arch/arm/mach-msm/Kconfig                    |  19 +-
+ arch/arm/mach-msm/Makefile                   |   2 +-
+ arch/arm/mach-msm/board-q20-clkmeas.c        |  17 +-
+ arch/arm/mach-msm/board-q20-cpufreq.c        |  59 ++-
+ arch/arm/mach-msm/board-q20-cpurest.c        | 493 +++++++++++++++++++
+ arch/arm/mach-msm/board-q20-input.c          |  38 ++
+ arch/arm/mach-msm/board-q20-standby.c        | 113 +++--
+ arch/arm/mach-msm/include/mach/q20_cpufreq.h |   4 +
+ arch/arm/mach-msm/include/mach/q20_standby.h |  33 +-
+ 9 files changed, 726 insertions(+), 52 deletions(-)
+ create mode 100644 arch/arm/mach-msm/board-q20-cpurest.c
+
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index bc6c5aee..d943968c 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1797,18 +1797,23 @@ config Q20_CHARGE
+ 	  q20_defconfig initramfs is built in, like Q20_USB.
+ 
+ config Q20_STANDBY
+-	bool "Q20: panel display off and multimedia fabric at rest while blanked (test aid)"
++	bool "Q20: panel, multimedia fabric, touch controller, L2 clock and core voltage at rest while blanked (test aid)"
+ 	depends on INITRAMFS_SOURCE="" || INITRAMFS_SOURCE="/src/q20-initramfs-test/initramfs.list"
+ 	depends on MACH_BB_CLASSIC && Q20_SCREENOFF && Q20_FB && Q20_CLK_MEASURE
++	depends on Q20_CPUFREQ_MUX && Q20_INPUT
+ 	help
+-	  Builds board-q20-standby.c and the parts of it at the end of
+-	  board-q20-display.c and board-q20-clkmeas.c.  With q20_standby=on
+-	  (or panel or mmfab) and q20_screenoff=on, while the backlight is at
+-	  0: the panel's Display Off (28h; back with a frame and 29h) and the
++	  Builds board-q20-standby.c, board-q20-cpurest.c and the parts of
++	  them in board-q20-display.c, board-q20-clkmeas.c and
++	  board-q20-input.c.  With q20_standby=on (or any of panel, mmfab,
++	  touch, l2, volt) and q20_screenoff=on, while the backlight is at
++	  0: the panel's Display Off (28h; back with a frame and 29h), the
+ 	  multimedia fabric request of q20_mmfab= at 0 kHz while the GPU
+ 	  sleeps (back to its value before the GPU wakes, and on the
+-	  unblank).  A part that fails is undone and switched off until
+-	  reboot.  /proc/q20_standby (root).  Off in q20_android_defconfig.
++	  unblank), the touch controller in its sensor sleep and, with
++	  q20_cpufreq=idle and the cores at 384 MHz, the L2 at 384 MHz and
++	  the cores at 950 mV.  A part that fails is undone and switched off
++	  until reboot.  /proc/q20_standby (root).  Off in
++	  q20_android_defconfig.
+ 
+ config Q20_MODEM
+ 	bool "Q20: QMUX control channels and packet data of the modem BB10 left running"
+diff --git a/arch/arm/mach-msm/Makefile b/arch/arm/mach-msm/Makefile
+index 50dcade9..3268fc34 100644
+--- a/arch/arm/mach-msm/Makefile
++++ b/arch/arm/mach-msm/Makefile
+@@ -370,7 +370,7 @@ obj-$(CONFIG_Q20_CAMERA_STACK) += board-q20-camstack.o board-q20-camclk.o
+ obj-$(CONFIG_Q20_CAMERA_CAPTURE) += board-q20-camera-capture.o
+ obj-$(CONFIG_Q20_CPUFREQ_MUX) += board-q20-cpufreq.o
+ obj-$(CONFIG_Q20_SCREENOFF) += board-q20-screenoff.o
+-obj-$(CONFIG_Q20_STANDBY) += board-q20-standby.o
++obj-$(CONFIG_Q20_STANDBY) += board-q20-standby.o board-q20-cpurest.o
+ obj-$(CONFIG_Q20_MODEM) += board-q20-modem.o board-q20-bamdmux.o board-q20-a2-clocks.o
+ 
+ CFLAGS_msm_vibrator.o += -Idrivers/staging/android
+diff --git a/arch/arm/mach-msm/board-q20-clkmeas.c b/arch/arm/mach-msm/board-q20-clkmeas.c
+index 98ba6950..20a2bce8 100644
+--- a/arch/arm/mach-msm/board-q20-clkmeas.c
++++ b/arch/arm/mach-msm/board-q20-clkmeas.c
+@@ -57,6 +57,10 @@
+  *
+  * Command line: q20_mmfab=manual allows "echo mmfab <kHz> > /proc/q20_clk";
+  * q20_mmfab=<kHz> also makes that request once when this file initialises.
++ * Seen since, in 13 starts of one phone: the RPM of this firmware has two
++ * states for this fabric, rest (3.375 MHz) and 222 MHz.  It gave 222 MHz for
++ * BB10's requests of 12431 and 145536 kHz and gives it for the 76800 kHz asked
++ * here; only 0 lets the fabric rest.
+  * Without q20_mmfab= the RPM's request and control pages and the IPC
+  * register are not mapped and the command answers -EPERM.
+  *
+@@ -1122,10 +1126,19 @@ late_initcall(q20_clk_init);
+  * 0 kHz while the screen is blanked, the value asked for before on the
+  * unblank.  After a request that went wrong no further one is made
+  * (rpm_dead), as before.
++ *
++ * The answer repeats the value asked for even when the clock stays where it
++ * is (first seen on lvdanseni's phone: 0 kHz acknowledged, 222 MHz before and
++ * after), so the caller gets what the RPM's status says as well.
+  */
+-int q20_clk_sb_mmfab(u32 khz)
++int q20_clk_sb_mmfab(u32 khz, u32 *now)
+ {
+-	return q20_rpm_mmfab(khz);
++	int rc = q20_rpm_mmfab(khz);
++
++	mutex_lock(&q20clk.lock);
++	*now = q20clk.rpm_rw ? rpm_r(0, RPM_STATUS_MM_FABRIC) : 0;
++	mutex_unlock(&q20clk.lock);
++	return rc;
+ }
+ 
+ /* The last value asked for (0: none yet); -EPERM without q20_mmfab=, -EIO after a failure. */
+diff --git a/arch/arm/mach-msm/board-q20-cpufreq.c b/arch/arm/mach-msm/board-q20-cpufreq.c
+index 2496dc2d..851f5712 100644
+--- a/arch/arm/mach-msm/board-q20-cpufreq.c
++++ b/arch/arm/mach-msm/board-q20-cpufreq.c
+@@ -62,7 +62,10 @@
+  * (logged).  The HFPLL of the L2 is read for /proc only.
+  *
+  * Never written: AUX_CLK_SEL, an HFPLL, the L2's L2CPMR (0x0500), SAW2 (no
+- * voltage), the RPM, a PLL vote, the SPM.
++ * voltage), the RPM, a PLL vote, the SPM.  In the test configuration
++ * q20_standby=l2,volt lowers the L2's clock and the cores' voltage while the
++ * screen keeps the cores at 384 MHz: board-q20-cpurest.c, which this file
++ * calls after the move to PLL8 and before any move away from it.
+  *
+  * /proc/q20_cpufreq shows each core's mux state and clock, the checks, a
+  * switch count and the time at each clock per core, and the last switches
+@@ -89,6 +92,7 @@
+ 
+ #include <asm/mach-types.h>
+ #include <mach/q20_cpufreq.h>
++#include <mach/q20_standby.h>
+ #include <mach/msm_iomap.h>
+ #include <mach/msm-krait-l2-accessors.h>
+ 
+@@ -433,6 +437,14 @@ static int q20_cf_set(int to)
+ 		q20_cf_st.refused++;
+ 		return -EIO;
+ 	}
++	/* the cores' voltage may be lowered while the screen keeps them on PLL8 (board-q20-cpurest.c) */
++	if (to == Q20_CF_PRI_SEC && q20_cr_volt_low())
++		return 0;
++	if (to != Q20_CF_PRI_SEC && q20_cr_wake()) {
++		q20_cf_st.refused++;
++		snprintf(q20_cf_why, sizeof(q20_cf_why), "the cores' voltage is not back (q20_standby=volt)");
++		return -EIO;
++	}
+ 	/* every check of every core first; nothing is written when one fails */
+ 	for_each_online_cpu(cpu) {
+ 		if (cpu >= Q20_CF_NCPU || !q20_cf_check(cpu, to)) {
+@@ -473,6 +485,20 @@ static int q20_cf_set(int to)
+  */
+ static int q20_cf_back = -1;	/* the primary mux value to go back to; -1: not lowered by the screen */
+ 
++/* Every online core on PLL8, read now: only then may its voltage be lowered (board-q20-cpurest.c).  Lock held. */
++static bool q20_cf_on_pll8(void)
++{
++	u32 cpmr = 0;
++	int cpu;
++
++	for_each_online_cpu(cpu)
++		if (cpu >= Q20_CF_NCPU || q20_cf_run(cpu, false, -1, &cpmr) ||
++		    (cpmr & Q20_CF_PRI_MASK) != Q20_CF_PRI_SEC ||
++		    ((cpmr & Q20_CF_SEC_MASK) >> Q20_CF_SEC_SHIFT) != Q20_CF_SEC_AUX)
++			return false;
++	return true;
++}
++
+ void q20_cf_screen(bool blank)
+ {
+ 	u32 cpmr = 0;
+@@ -488,13 +514,35 @@ void q20_cf_screen(bool blank)
+ 			if ((pri == Q20_CF_PRI_HFPLL || pri == Q20_CF_PRI_HFPLL_DIV2) && !q20_cf_set(Q20_CF_PRI_SEC))
+ 				q20_cf_back = pri;
+ 		}
+-	} else if (q20_cf_back >= 0) {
+-		q20_cf_set(q20_cf_back);
+-		q20_cf_back = -1;
++		if (IS_ENABLED(CONFIG_Q20_STANDBY) && !q20_cf_dead && q20_cf_on_pll8())
++			q20_cr_rest();
++	} else {
++		q20_cr_wake();		/* also when an echo has changed the clock since */
++		/* a voltage that is not back yet: the next unblank tries again */
++		if (q20_cf_back >= 0 && (!q20_cf_set(q20_cf_back) || !q20_cr_volt_low()))
++			q20_cf_back = -1;
+ 	}
+ 	mutex_unlock(&q20_cf_lock);
+ }
+ 
++#ifdef CONFIG_Q20_STANDBY
++/* board-q20-cpurest.c switches its parts by hand under this file's lock. */
++void q20_cf_hold(void)
++{
++	mutex_lock(&q20_cf_lock);
++}
++
++void q20_cf_release(void)
++{
++	mutex_unlock(&q20_cf_lock);
++}
++
++bool q20_cf_follows_screen(void)
++{
++	return q20_cf_idle;
++}
++#endif
++
+ /* ======================================================================== */
+ /* Reboot                                                                   */
+ /* ======================================================================== */
+@@ -504,7 +552,8 @@ static int q20_cf_reboot_event(struct notifier_block *nb, unsigned long ev, void
+ 	int cpu;
+ 
+ 	mutex_lock(&q20_cf_lock);
+-	if (!q20_cf_dead) {
++	/* a core whose voltage does not come back stays on PLL8 */
++	if (!q20_cr_wake() && !q20_cf_dead) {
+ 		for_each_online_cpu(cpu)
+ 			if (cpu < Q20_CF_NCPU && q20_cf_core[cpu].pri >= 0 &&
+ 			    q20_cf_core[cpu].pri != Q20_CF_PRI_HFPLL)
+diff --git a/arch/arm/mach-msm/board-q20-cpurest.c b/arch/arm/mach-msm/board-q20-cpurest.c
+new file mode 100644
+index 00000000..e56f0f0f
+--- /dev/null
++++ b/arch/arm/mach-msm/board-q20-cpurest.c
+@@ -0,0 +1,493 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): the L2 cache's clock and the cores' voltage at
++ * rest while the screen is blanked (CONFIG_Q20_STANDBY, test configuration
++ * only; the words l2 and volt of q20_standby=).
++ *
++ * q20_cpufreq=idle puts both cores on PLL8 (384 MHz) with the screen off and
++ * changes nothing else, so the L2 stays on its HFPLL (up to 1350 MHz) and
++ * the cores stay at the voltage BB10 left (1100 or 1150 mV on our phone).  At 384 MHz the
++ * stock tables of acpuclock-8960.c want neither: every 384 MHz row has L2(0),
++ * PLL8 at 384 MHz, and 950 mV in the slowest of the three PVS columns (900
++ * and 850 mV in the others).
++ *
++ *   l2    the L2's primary mux to its secondary source, PLL8, and back to
++ *         the HFPLL.  The L2CPMR of the L2 (L2 indirect register 0x0500) is
++ *         written as board-q20-cpufreq.c writes a core's, after
++ *         set_sec_clk_src() and set_pri_clk_src() of acpuclock-krait.c.
++ *         Its HFPLL keeps running.
++ *   volt  SAW2 VCTL of each core to 0x94, 950 mV, whatever the PVS bin, and
++ *         back to the value found at boot: RST, VCTL, then STS1 until it
++ *         shows the level sent, as msm_spm_drv_set_vdd() of spm-v2.c.  Each
++ *         core writes its own SAW2.  No other level is ever written.
++ *
++ * When: board-q20-cpufreq.c calls q20_cr_rest() once every online core has
++ * been read back on PLL8 for the screen, and q20_cr_wake() before any core
++ * leaves PLL8 (screen on, echo to /proc/q20_cpufreq, reboot), both under its
++ * lock.  A voltage that does not come back keeps the cores on PLL8: that
++ * file's own check wants VCTL as at boot before a move to the HFPLL.  The
++ * other way round is not needed: a core may run at 1512 MHz with the L2 at
++ * 384, acpuclk_krait_set_rate() goes through that on every step up.
++ *
++ * Checked before a write: the L2's AUX_CLK_SEL (0x02011028) is 3 (PLL8), its
++ * HFPLL runs with the L found at boot, PLL8 runs; the SPM of a core is off
++ * and so is its AVS, else something other than this file moves the voltage.
++ * A read-back that differs puts the part back and switches it off until the
++ * next boot.
++ *
++ * Never written: AUX_CLK_SEL, an HFPLL, a core's L2CPMR, the SPM's control or
++ * sequences, the PMIC over SSBI, the RPM (VDD_DIG and VDD_MEM stay as they
++ * are, above what the L2 needs at 384 MHz).
++ *
++ * /proc/q20_standby shows both parts and takes l2=on|off and volt=on|off.
++ */
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/module.h>
++#include <linux/smp.h>
++#include <linux/cpu.h>
++#include <linux/cpumask.h>
++#include <linux/delay.h>
++#include <linux/io.h>
++#include <linux/ktime.h>
++#include <linux/hrtimer.h>
++#include <linux/irqflags.h>
++#include <linux/seq_file.h>
++
++#include <asm/mach-types.h>
++#include <mach/msm_iomap.h>
++#include <mach/msm-krait-l2-accessors.h>
++#include <mach/q20_cpufreq.h>
++#include <mach/q20_standby.h>
++
++#define Q20_CR_NCPU		2
++#define Q20_CR_L2CPMR		0x0500	/* the L2's own, the only one written here */
++#define Q20_CR_PRI_MASK		0x3
++#define Q20_CR_PRI_SEC		0
++#define Q20_CR_PRI_HFPLL	1
++#define Q20_CR_SEC_MASK		(0x3 << 2)
++#define Q20_CR_SEC_AUX		(0x2 << 2)
++#define Q20_CR_SECCLKAGD	BIT(4)
++#define Q20_CR_AUX_PLL8		3
++#define Q20_CR_HFPLL_ON		7
++#define Q20_CR_PLL8_ACTIVE	BIT(16)
++#define Q20_CR_L_MHZ		27
++
++#define Q20_CR_VCTL_REST	0x94	/* 950 mV: 384 MHz in the slowest PVS column */
++#define Q20_CR_VCTL_MAX		0xAC	/* 1250 mV: 1512 MHz in the slowest PVS column */
++#define Q20_CR_AVS_EN		BIT(27)	/* SAW2 version 1, spm-v2.c */
++#define Q20_CR_SPM_EN		BIT(0)
++#define Q20_CR_STS_US		50	/* vctl_timeout_us of board-8960.c */
++
++/* The registers this file reads, by index, through q20_cr_peek() alone. */
++enum {
++	Q20_CR_L2_AUX, Q20_CR_L2_MODE, Q20_CR_L2_L, Q20_CR_PLL8,
++	Q20_CR_VCTL0, Q20_CR_VCTL1, Q20_CR_STS0, Q20_CR_STS1,
++	Q20_CR_AVS0, Q20_CR_AVS1, Q20_CR_SPM0, Q20_CR_SPM1,
++	Q20_CR_NREGS
++};
++static void __iomem * const q20_cr_regs[Q20_CR_NREGS] __attribute__((section(".rodata.q20_cr_regs"))) = {
++	[Q20_CR_L2_AUX]		= MSM_APCS_GCC_BASE + 0x28,	/* 0x02011028 AUX_CLK_SEL of the L2 */
++	[Q20_CR_L2_MODE]	= MSM_HFPLL_BASE + 0x400,	/* 0x00903400 */
++	[Q20_CR_L2_L]		= MSM_HFPLL_BASE + 0x408,
++	[Q20_CR_PLL8]		= MSM_CLK_CTL_BASE + 0x3158,	/* BB_PLL8_STATUS */
++	[Q20_CR_VCTL0]		= MSM_SAW0_BASE + 0x14,		/* 0x02089014 */
++	[Q20_CR_VCTL1]		= MSM_SAW1_BASE + 0x14,		/* 0x02099014 */
++	[Q20_CR_STS0]		= MSM_SAW0_BASE + 0x10,		/* STS1 of core 0 */
++	[Q20_CR_STS1]		= MSM_SAW1_BASE + 0x10,		/* STS1 of core 1 */
++	[Q20_CR_AVS0]		= MSM_SAW0_BASE + 0x18,
++	[Q20_CR_AVS1]		= MSM_SAW1_BASE + 0x18,
++	[Q20_CR_SPM0]		= MSM_SAW0_BASE + 0x20,
++	[Q20_CR_SPM1]		= MSM_SAW1_BASE + 0x20,
++};
++
++/* What it writes in a SAW2: RST and VCTL of each core, by q20_cr_vctl_set() alone. */
++static void __iomem * const q20_cr_saw_wr[Q20_CR_NCPU][2] __attribute__((section(".rodata.q20_cr_saw_wr"))) = {
++	{ MSM_SAW0_BASE + 0x30, MSM_SAW0_BASE + 0x14 },
++	{ MSM_SAW1_BASE + 0x30, MSM_SAW1_BASE + 0x14 },
++};
++
++static struct q20_cr_part {
++	const char *name;
++	bool on, rested;
++	const char *why_off;
++	unsigned long rests, wakes, failures;
++	unsigned int max_us_wake;
++	ktime_t since;
++	s64 ms;
++} q20_cr[Q20_SB_CPU_NPARTS] = {
++	[Q20_SB_CPU_L2]   = { .name = "l2" },
++	[Q20_SB_CPU_VOLT] = { .name = "volt" },
++};
++
++static bool q20_cr_parked;		/* the cores are on PLL8 for the screen */
++static u32 q20_cr_boot_l, q20_cr_boot_vctl[Q20_CR_NCPU];
++static bool q20_cr_low[Q20_CR_NCPU];	/* this core's voltage was lowered here */
++static char q20_cr_why[128] = "-";
++
++static noinline __noclone u32 q20_cr_peek(int i)
++{
++	if (i < 0 || i >= Q20_CR_NREGS)
++		return 0;
++	return readl_relaxed(q20_cr_regs[i]);
++}
++
++/* ======================================================================== */
++/* The L2's clock                                                           */
++/* ======================================================================== */
++
++/* The only L2 indirect write of this file: the L2's L2CPMR. */
++static noinline __noclone void q20_cr_l2_set(u32 v)
++{
++	set_l2_indirect_reg(Q20_CR_L2CPMR, v);
++}
++
++static int q20_cr_l2_mux(int pri)
++{
++	unsigned long flags;
++	u32 v, after;
++	int rc = 0;
++
++	local_irq_save(flags);
++	v = get_l2_indirect_reg(Q20_CR_L2CPMR);
++	if (pri == Q20_CR_PRI_SEC && (v & Q20_CR_SEC_MASK) != Q20_CR_SEC_AUX) {
++		if ((v & Q20_CR_PRI_MASK) == Q20_CR_PRI_SEC) {
++			local_irq_restore(flags);
++			return -EBUSY;	/* the secondary path is in use: never changed under load */
++		}
++		v |= Q20_CR_SECCLKAGD;
++		q20_cr_l2_set(v);
++		v = (v & ~Q20_CR_SEC_MASK) | Q20_CR_SEC_AUX;
++		q20_cr_l2_set(v);
++		v &= ~Q20_CR_SECCLKAGD;
++		q20_cr_l2_set(v);
++		mb();
++		udelay(1);
++	}
++	v = (v & ~Q20_CR_PRI_MASK) | pri;
++	q20_cr_l2_set(v);
++	mb();
++	udelay(1);
++	after = get_l2_indirect_reg(Q20_CR_L2CPMR);
++	if ((after & 0xff) != (v & 0xff))
++		rc = -EIO;
++	local_irq_restore(flags);
++	return rc;
++}
++
++static bool q20_cr_l2_check(void)
++{
++	u32 aux = q20_cr_peek(Q20_CR_L2_AUX), mode = q20_cr_peek(Q20_CR_L2_MODE);
++	u32 l = q20_cr_peek(Q20_CR_L2_L) & 0x3ff, pll8 = q20_cr_peek(Q20_CR_PLL8);
++	u32 pri = get_l2_indirect_reg(Q20_CR_L2CPMR) & Q20_CR_PRI_MASK;
++
++	if ((aux & 0x3) == Q20_CR_AUX_PLL8 && (mode & 0x7) == Q20_CR_HFPLL_ON && l == q20_cr_boot_l &&
++	    (pll8 & Q20_CR_PLL8_ACTIVE) && pri == Q20_CR_PRI_HFPLL)
++		return true;
++	snprintf(q20_cr_why, sizeof(q20_cr_why),
++		 "l2: AUX_CLK_SEL 0x%x (3), HFPLL MODE 0x%x (7) L 0x%x (0x%x), PLL8 0x%x, primary mux %u (1)",
++		 aux, mode, l, q20_cr_boot_l, pll8, pri);
++	return false;
++}
++
++/* ======================================================================== */
++/* The cores' voltage                                                       */
++/* ======================================================================== */
++
++/* The only SAW2 writes of this file.  Any level but the two reviewed ones is refused. */
++static noinline __noclone int q20_cr_vctl_set(int cpu, u32 level)
++{
++	u32 vctl = q20_cr_peek(Q20_CR_VCTL0 + cpu);
++	int us;
++
++	if (level != Q20_CR_VCTL_REST && level != q20_cr_boot_vctl[cpu])
++		return -ERANGE;
++	writel_relaxed(1, q20_cr_saw_wr[cpu][0]);
++	mb();
++	writel_relaxed((vctl & ~0xff) | level, q20_cr_saw_wr[cpu][1]);
++	mb();
++	for (us = 0; us < Q20_CR_STS_US; us++) {
++		if ((q20_cr_peek(Q20_CR_STS0 + cpu) & 0xff) == level)
++			return 0;
++		udelay(1);
++	}
++	return -EIO;
++}
++
++struct q20_cr_vop {
++	int cpu;
++	u32 level;
++	int rc;
++};
++
++static void q20_cr_vop_fn(void *arg)
++{
++	struct q20_cr_vop *op = arg;
++
++	op->rc = q20_cr_vctl_set(op->cpu, op->level);
++}
++
++/* On its own core; a core that is offline cannot race its SPM (spm_devices.c). */
++static int q20_cr_volt(int cpu, u32 level)
++{
++	struct q20_cr_vop op = { .cpu = cpu, .level = level, .rc = -ENODEV };
++	int rc;
++
++	if (cpu_online(cpu)) {
++		rc = smp_call_function_single(cpu, q20_cr_vop_fn, &op, 1);
++		return rc ? rc : op.rc;
++	}
++	return q20_cr_vctl_set(cpu, level);
++}
++
++static bool q20_cr_volt_check(int cpu)
++{
++	u32 vctl = q20_cr_peek(Q20_CR_VCTL0 + cpu) & 0xff;
++	u32 avs = q20_cr_peek(Q20_CR_AVS0 + cpu), spm = q20_cr_peek(Q20_CR_SPM0 + cpu);
++	u32 cpmr = get_l2_indirect_reg(cpu ? 0x5501 : 0x4501);	/* the core's L2CPMR, read only */
++
++	if ((cpmr & Q20_CR_PRI_MASK) != Q20_CR_PRI_SEC || (cpmr & Q20_CR_SEC_MASK) != Q20_CR_SEC_AUX) {
++		snprintf(q20_cr_why, sizeof(q20_cr_why), "volt: cpu%d is not on PLL8 (L2CPMR 0x%08x)", cpu, cpmr);
++		return false;
++	}
++	if (vctl == q20_cr_boot_vctl[cpu] && vctl > Q20_CR_VCTL_REST && vctl <= Q20_CR_VCTL_MAX &&
++	    !(avs & Q20_CR_AVS_EN) && !(spm & Q20_CR_SPM_EN))
++		return true;
++	snprintf(q20_cr_why, sizeof(q20_cr_why),
++		 "volt: cpu%d VCTL 0x%02x (0x%02x, above 0x%02x, 0x%02x at most), AVS_CTL 0x%08x (bit 27 off), SPM_CTL 0x%x (off)",
++		 cpu, vctl, q20_cr_boot_vctl[cpu], Q20_CR_VCTL_REST, Q20_CR_VCTL_MAX, avs, spm);
++	return false;
++}
++
++/* Every core lowered here back to its voltage; the cores must stay on PLL8 when this fails. */
++static int q20_cr_volt_back(void)
++{
++	int cpu, i, rc = 0;
++
++	for (cpu = 0; cpu < Q20_CR_NCPU; cpu++) {
++		int rc1 = 0;
++
++		if (!q20_cr_low[cpu])
++			continue;
++		for (i = 0; i < 3; i++) {
++			rc1 = q20_cr_volt(cpu, q20_cr_boot_vctl[cpu]);
++			if (!rc1)
++				break;
++		}
++		if (rc1) {
++			pr_err("q20: standby: volt: cpu%d not back at VCTL 0x%02x (%d): the cores stay at 384 MHz\n",
++			       cpu, q20_cr_boot_vctl[cpu], rc1);
++			rc = rc1;
++			continue;
++		}
++		q20_cr_low[cpu] = false;
++	}
++	/* 300 mV, the most there is, at the 1250 uV/us of saw-regulator.c is 240 us */
++	usleep_range(300, 600);
++	return rc;
++}
++
++/* ======================================================================== */
++/* The two parts.  board-q20-cpufreq.c's lock held.                         */
++/* ======================================================================== */
++
++static void q20_cr_off(int i, const char *why, int rc)
++{
++	q20_cr[i].on = false;
++	q20_cr[i].why_off = why;
++	q20_cr[i].failures++;
++	pr_err("q20: standby: %s: %s (%d; %s): switched off until reboot\n", q20_cr[i].name, why, rc, q20_cr_why);
++}
++
++static void q20_cr_part_rest(int i)
++{
++	struct q20_cr_part *s = &q20_cr[i];
++	int cpu, rc = 0;
++
++	if (!s->on || s->rested)
++		return;
++	if (i == Q20_SB_CPU_L2) {
++		if (!q20_cr_l2_check()) {
++			q20_cr_off(i, "not as expected, nothing written", -EPERM);
++			return;
++		}
++		rc = q20_cr_l2_mux(Q20_CR_PRI_SEC);
++		if (rc) {
++			int rc2 = q20_cr_l2_mux(Q20_CR_PRI_HFPLL);
++
++			snprintf(q20_cr_why, sizeof(q20_cr_why), "l2: L2CPMR read back differs, HFPLL again: %d", rc2);
++			q20_cr_off(i, "rest failed", rc);
++			return;
++		}
++	} else {
++		for_each_online_cpu(cpu) {
++			if (cpu >= Q20_CR_NCPU || !q20_cr_volt_check(cpu)) {
++				q20_cr_off(i, "not as expected, nothing written", -EPERM);
++				return;
++			}
++		}
++		for_each_online_cpu(cpu) {
++			q20_cr_low[cpu] = true;		/* before the write: a failed one is put back too */
++			rc = q20_cr_volt(cpu, Q20_CR_VCTL_REST);
++			if (rc)
++				break;
++		}
++		if (rc) {
++			int rc2 = q20_cr_volt_back();
++
++			snprintf(q20_cr_why, sizeof(q20_cr_why), "volt: STS1 does not show 0x%02x, back again: %d",
++				 Q20_CR_VCTL_REST, rc2);
++			q20_cr_off(i, "rest failed", rc);
++			return;
++		}
++	}
++	s->rested = true;
++	s->rests++;
++	s->since = ktime_get();
++}
++
++static int q20_cr_part_wake(int i)
++{
++	struct q20_cr_part *s = &q20_cr[i];
++	ktime_t t0 = ktime_get();
++	unsigned int us;
++	int rc;
++
++	if (i == Q20_SB_CPU_VOLT && (q20_cr_low[0] || q20_cr_low[1]))
++		rc = q20_cr_volt_back();	/* also when an earlier try failed */
++	else if (!s->rested)
++		return 0;
++	else
++		rc = q20_cr_l2_mux(Q20_CR_PRI_HFPLL);
++	if (rc) {
++		if (s->on)
++			q20_cr_off(i, "wake failed", rc);
++		if (i == Q20_SB_CPU_VOLT)
++			return rc;
++	}
++	if (s->rested) {
++		us = (unsigned int)ktime_us_delta(ktime_get(), t0);
++		if (us > s->max_us_wake)
++			s->max_us_wake = us;
++		s->ms += ktime_to_ms(ktime_sub(ktime_get(), s->since));
++		s->wakes++;
++		s->rested = false;
++	}
++	return 0;
++}
++
++/* Every online core has just been read back on PLL8 for the screen. */
++void q20_cr_rest(void)
++{
++	int i;
++
++	q20_cr_parked = true;
++	for (i = 0; i < Q20_SB_CPU_NPARTS; i++)
++		q20_cr_part_rest(i);
++	if (q20_cr[Q20_SB_CPU_L2].rested || q20_cr[Q20_SB_CPU_VOLT].rested)
++		pr_info("q20: standby: with the cores at 384 MHz: l2 %s, voltage %s\n",
++			q20_cr[Q20_SB_CPU_L2].rested ? "384 MHz" : "as it was",
++			q20_cr[Q20_SB_CPU_VOLT].rested ? "950 mV" : "as it was");
++}
++
++/*
++ * Before a core leaves PLL8, or when the screen comes on.  Not 0: the cores'
++ * voltage is not back and they have to stay on PLL8.
++ */
++int q20_cr_wake(void)
++{
++	int rc = q20_cr_part_wake(Q20_SB_CPU_VOLT);
++
++	if (rc)
++		return rc;
++	q20_cr_part_wake(Q20_SB_CPU_L2);
++	q20_cr_parked = false;
++	return 0;
++}
++
++bool q20_cr_volt_low(void)
++{
++	return q20_cr_low[0] || q20_cr_low[1];
++}
++
++/* ======================================================================== */
++/* /proc/q20_standby, from board-q20-standby.c without its lock             */
++/* ======================================================================== */
++
++/* "l2=on", "volt=off", ...; -ENOENT: not one of these. */
++int q20_cr_command(const char *s)
++{
++	int i, rc = 0;
++
++	for (i = 0; i < Q20_SB_CPU_NPARTS; i++) {
++		size_t l = strlen(q20_cr[i].name);
++		bool on;
++
++		if (strncmp(s, q20_cr[i].name, l) || s[l] != '=')
++			continue;
++		on = !strcmp(s + l, "=on");
++		if (!on && strcmp(s + l, "=off"))
++			return -EINVAL;
++		q20_cf_hold();
++		if (on && !q20_cr[i].on) {
++			q20_cr[i].on = true;
++			q20_cr[i].why_off = NULL;
++			if (q20_cr_parked)
++				q20_cr_part_rest(i);
++			rc = q20_cr[i].on ? 0 : -EIO;
++		} else if (!on && q20_cr[i].on) {
++			rc = q20_cr_part_wake(i);
++			q20_cr[i].on = false;
++			q20_cr[i].why_off = "switched off by hand";
++		}
++		q20_cf_release();
++		pr_info("q20: standby: %s: %s by hand%s (%d)\n", q20_cr[i].name, on ? "on" : "off",
++			q20_cr_parked ? ", cores parked now" : "", rc);
++		return rc;
++	}
++	return -ENOENT;
++}
++
++void q20_cr_show(struct seq_file *m)
++{
++	int i, cpu;
++
++	q20_cf_hold();
++	for (i = 0; i < Q20_SB_CPU_NPARTS; i++) {
++		struct q20_cr_part *s = &q20_cr[i];
++		s64 ms = s->ms;
++
++		if (s->rested)
++			ms += ktime_to_ms(ktime_sub(ktime_get(), s->since));
++		seq_printf(m, "%-6s %s, %s; rests %lu, wakes %lu, failures %lu; rested %lld ms; longest wake %u us\n",
++			   s->name, s->on ? "on" : s->why_off ? s->why_off : "not asked for",
++			   s->rested ? "rested" : "awake", s->rests, s->wakes, s->failures, ms, s->max_us_wake);
++	}
++	seq_printf(m, "l2: L2CPMR 0x%08x, AUX_CLK_SEL 0x%x, HFPLL MODE 0x%x L 0x%x (%u MHz)\n",
++		   get_l2_indirect_reg(Q20_CR_L2CPMR), q20_cr_peek(Q20_CR_L2_AUX), q20_cr_peek(Q20_CR_L2_MODE),
++		   q20_cr_peek(Q20_CR_L2_L) & 0x3ff, (q20_cr_peek(Q20_CR_L2_L) & 0x3ff) * Q20_CR_L_MHZ);
++	for (cpu = 0; cpu < Q20_CR_NCPU; cpu++)
++		seq_printf(m, "volt: cpu%d VCTL 0x%02x, STS1 0x%02x, boot 0x%02x\n", cpu,
++			   q20_cr_peek(Q20_CR_VCTL0 + cpu) & 0xff, q20_cr_peek(Q20_CR_STS0 + cpu) & 0xff,
++			   q20_cr_boot_vctl[cpu]);
++	seq_printf(m, "cores parked for the screen: %s; last refusal: %s\n", q20_cr_parked ? "yes" : "no", q20_cr_why);
++	q20_cf_release();
++}
++
++/* From board-q20-standby.c's init with the parts asked for on the command line.  Reads only. */
++void __init q20_cr_setup(unsigned int parts)
++{
++	int i, cpu;
++
++	q20_cr_boot_l = q20_cr_peek(Q20_CR_L2_L) & 0x3ff;
++	for (cpu = 0; cpu < Q20_CR_NCPU; cpu++)
++		q20_cr_boot_vctl[cpu] = q20_cr_peek(Q20_CR_VCTL0 + cpu) & 0xff;
++	for (i = 0; i < Q20_SB_CPU_NPARTS; i++)
++		q20_cr[i].on = !!(parts & (1u << i));
++	pr_info("q20: standby: with the cores at 384 MHz: l2 %s (now %u MHz, L2CPMR 0x%08x, AUX_CLK_SEL 0x%x), volt %s (now VCTL 0x%02x 0x%02x)%s\n",
++		q20_cr[Q20_SB_CPU_L2].on ? "384 MHz" : "off", q20_cr_boot_l * Q20_CR_L_MHZ,
++		get_l2_indirect_reg(Q20_CR_L2CPMR), q20_cr_peek(Q20_CR_L2_AUX),
++		q20_cr[Q20_SB_CPU_VOLT].on ? "950 mV" : "off", q20_cr_boot_vctl[0], q20_cr_boot_vctl[1],
++		q20_cf_follows_screen() ? "" : "; needs q20_cpufreq=idle: nothing will be done");
++}
+diff --git a/arch/arm/mach-msm/board-q20-input.c b/arch/arm/mach-msm/board-q20-input.c
+index 5daf6161..eea517dc 100644
+--- a/arch/arm/mach-msm/board-q20-input.c
++++ b/arch/arm/mach-msm/board-q20-input.c
+@@ -2747,6 +2747,44 @@ static void __init q20_touch_init(void)
+ 		"attention pin polled every 10 ms");
+ }
+ 
++#ifdef CONFIG_Q20_STANDBY
++#include <mach/q20_standby.h>
++
++/*
++ * q20_standby=...,touch (board-q20-standby.c): the controller's own sleep
++ * mode while the screen is blanked.  F01 control 0, the register written at
++ * start: bits 1:0 = 1 is RMI4's sensor sleep (no scan, no report; registers
++ * and settings kept), 0 the normal mode.  q20_touch_f01_ctrl holds the mode
++ * wanted now, so that a chip that resets itself while asleep is put back to
++ * sleep by q20_touch_f01_event().  Contacts still down are ended first:
++ * nobody reports their end once the chip sleeps.
++ */
++int q20_touch_sb(bool rest)
++{
++	u8 want, got = 0;
++	int i, rc;
++
++	if (!q20_touch_input || q20_touch_dead || !q20_touch_f01_ctrl)
++		return -ENODEV;
++	mutex_lock(&q20_touch_lock);
++	want = (q20_touch_f01_ctrl & ~3) | (rest ? 1 : 0);
++	rc = q20_rmi_write(q20_touch_f01.ctrl, want);
++	if (!rc)
++		rc = q20_rmi_read(q20_touch_f01.ctrl, &got, 1);
++	if (!rc && got != want)
++		rc = -EIO;
++	if (!rc || !rest)
++		q20_touch_f01_ctrl = want;
++	if (!rc && rest) {
++		for (i = 0; i < q20_touch_fingers; i++)
++			q20_touch_report(i, false, 0, 0, 0, 0);
++		input_sync(q20_touch_input);
++	}
++	mutex_unlock(&q20_touch_lock);
++	return rc;
++}
++#endif
++
+ /* ======================================================================== */
+ /* 3. Trackpad: CrucialTec optical joystick                                  */
+ /* ======================================================================== */
+diff --git a/arch/arm/mach-msm/board-q20-standby.c b/arch/arm/mach-msm/board-q20-standby.c
+index cc91b42f..ab8e197a 100644
+--- a/arch/arm/mach-msm/board-q20-standby.c
++++ b/arch/arm/mach-msm/board-q20-standby.c
+@@ -3,13 +3,13 @@
+ /*
+  * BlackBerry Classic (Q20): standby while the screen is blanked
+  * (CONFIG_Q20_STANDBY, test configuration only).  Stage (a) of the
+- * screen-off work slowed the polls (board-q20-screenoff.c); this puts two
+- * things to rest while the backlight is at 0 and wakes them when it comes
+- * back.  Each has its own switch:
++ * screen-off work slowed the polls (board-q20-screenoff.c); this puts more
++ * to rest while the backlight is at 0 and wakes it when it comes back.  Each
++ * part has its own switch:
+  *
+  *   q20_standby=off              (default) nothing
+- *   q20_standby=on               both
+- *   q20_standby=panel,mmfab      either of them, comma separated
++ *   q20_standby=on               all of them
++ *   q20_standby=panel,mmfab,touch,l2,volt   any of them, comma separated
+  *
+  *   panel  Display Off (28h) on a blank; Display On (29h) and one frame on an
+  *          unblank, through the display's own DSI command path
+@@ -38,6 +38,16 @@
+  *          phone test the fabric also rested under a running GPU, and the GPU
+  *          hung (below).
+  *
++ *          The RPM acknowledges 0 kHz and may still leave the clock where it
++ *          is (seen on lvdanseni's phone).  Then the part says so, makes no
++ *          further request until the screen has been on, and the value asked
++ *          for before comes back with the next GPU wake as always.
++ *   touch  the touch controller in its sensor sleep (board-q20-input.c); the
++ *          first part to wake.
++ *   l2, volt  the L2's clock at 384 MHz and the cores at 950 mV while
++ *          q20_cpufreq=idle keeps the cores at 384 MHz.  They follow the
++ *          clock switch, not this file's work: board-q20-cpurest.c.
++ *
+  * A GPU part, the GFX3D core clock branch off while kgsl had the clock
+  * disabled, was tried in that test and left out: after about eight quick
+  * blank/unblank cycles the GPU hung (kgsl fault tolerance, then "Device
+@@ -48,9 +58,9 @@
+  * away from 0, or echo blank|unblank > /proc/q20_screenoff), so q20_screenoff=on
+  * is needed.  The work runs on its own high-priority workqueue, in process
+  * context; a blank and an unblank that come quickly one after the other end
+- * in the state asked for last.  Order: on a blank the panel, then the
+- * fabric; on an unblank the fabric first (the frame needs the bus), then
+- * the panel.  The time each part takes is logged, so the unblank's cost on
++ * in the state asked for last.  Order: on a blank the panel, the fabric,
++ * the touch controller; on an unblank the touch controller, the fabric (the
++ * frame needs the bus), then the panel.  The time each part takes is logged, so the unblank's cost on
+  * the way to the first picture is measured on the phone.
+  *
+  * A part that fails is undone at once where it can be (a failed sleep is
+@@ -58,7 +68,8 @@
+  * /proc/q20_standby (root): the parts, their state, times and counters;
+  * "blank" and "unblank" act like the screen-off signal, "panel=off" and
+  * "mmfab=off" undo and switch off one part, "panel=on" and "mmfab=on" switch
+- * one on (for a test without another boot; rested at once while blanked).
++ * one on (for a test without another boot; rested at once while blanked);
++ * the same for touch, l2 and volt.
+  * Hidden unless the test initramfs is built in.
+  */
+ #include <linux/kernel.h>
+@@ -78,15 +89,21 @@
+ #include <mach/q20_screenoff.h>
+ #include <mach/q20_standby.h>
+ 
+-enum { Q20_SB_PANEL, Q20_SB_MMFAB, Q20_SB_NPARTS };
++enum { Q20_SB_PANEL, Q20_SB_MMFAB, Q20_SB_TOUCH, Q20_SB_NPARTS };
+ 
+-static const char *const q20_sb_names[Q20_SB_NPARTS] = { "panel", "mmfab" };
++/* The parts of this file, then those of board-q20-cpurest.c (Q20_SB_CPU_*). */
++#define Q20_SB_NWORDS	(Q20_SB_NPARTS + Q20_SB_CPU_NPARTS)
++static const char *const q20_sb_names[Q20_SB_NWORDS] = {
++	"panel", "mmfab", "touch",
++	[Q20_SB_NPARTS + Q20_SB_CPU_L2] = "l2",
++	[Q20_SB_NPARTS + Q20_SB_CPU_VOLT] = "volt",
++};
+ 
+ static unsigned int q20_sb_want_parts;	/* bits of q20_sb_names, from the command line */
+ 
+ static int __init q20_sb_setup(char *p)
+ {
+-	char buf[32], *s, *w;
++	char buf[48], *s, *w;
+ 	unsigned int parts = 0;
+ 	int i;
+ 
+@@ -97,23 +114,23 @@ static int __init q20_sb_setup(char *p)
+ 		return 0;
+ 	}
+ 	if (!strcmp(p, "on")) {
+-		q20_sb_want_parts = (1u << Q20_SB_NPARTS) - 1;
++		q20_sb_want_parts = (1u << Q20_SB_NWORDS) - 1;
+ 		return 0;
+ 	}
+ 	strlcpy(buf, p, sizeof(buf));
+ 	s = buf;
+ 	while ((w = strsep(&s, ",")) != NULL) {
+-		for (i = 0; i < Q20_SB_NPARTS; i++)
++		for (i = 0; i < Q20_SB_NWORDS; i++)
+ 			if (!strcmp(w, q20_sb_names[i]))
+ 				break;
+-		if (i == Q20_SB_NPARTS)
++		if (i == Q20_SB_NWORDS)
+ 			goto bad;
+ 		parts |= 1u << i;
+ 	}
+ 	q20_sb_want_parts = parts;
+ 	return 0;
+ bad:
+-	pr_warn("q20: standby: q20_standby=%s ignored: off, on, or panel,mmfab\n", p ? p : "");
++	pr_warn("q20: standby: q20_standby=%s ignored: off, on, or any of panel,mmfab,touch,l2,volt\n", p ? p : "");
+ 	return 0;
+ }
+ early_param("q20_standby", q20_sb_setup);
+@@ -136,6 +153,9 @@ static unsigned int q20_sb_last_us_unblank, q20_sb_max_us_unblank;
+ static unsigned long q20_sb_requests, q20_sb_applied;
+ static bool q20_sb_cam_busy;		/* a camera held for capture */
+ static unsigned long q20_sb_cam_events, q20_sb_mmfab_skips;
++static bool q20_sb_mmfab_kept;		/* 0 kHz did not lower the clock: not asked again until the unblank */
++static unsigned long q20_sb_mmfab_keeps;
++static u32 q20_sb_mmfab_now;		/* what the RPM's status said after the last request */
+ static bool q20_sb_gpu_awake;		/* kgsl has the GPU core clock prepared */
+ static unsigned long q20_sb_gpu_events, q20_sb_gpu_wakes;
+ static struct workqueue_struct *q20_sb_wq;
+@@ -181,6 +201,8 @@ static void q20_sb_part(int part, bool blank)
+ 
+ 	if (!s->on || s->rested == blank)
+ 		return;
++	if (part == Q20_SB_MMFAB && blank && q20_sb_mmfab_kept)
++		return;
+ 	if (part == Q20_SB_MMFAB && blank && (user = q20_sb_fabric_user()) != NULL) {
+ 		q20_sb_mmfab_skips++;
+ 		pr_info("q20: standby: mmfab: %s: the fabric stays up for now\n", user);
+@@ -203,10 +225,26 @@ static void q20_sb_part(int part, bool blank)
+ 				rc = -ENODATA;	/* q20_mmfab= made no request yet: nothing to release */
+ 			if (!rc) {
+ 				q20_sb_mmfab_khz = khz;
+-				rc = q20_clk_sb_mmfab(0);
++				rc = q20_clk_sb_mmfab(0, &q20_sb_mmfab_now);
++			}
++			if (!rc && q20_sb_mmfab_now) {
++				q20_sb_mmfab_kept = true;
++				q20_sb_mmfab_keeps++;
++				pr_info("q20: standby: mmfab: 0 kHz acknowledged, but the RPM keeps the fabric at %u kHz: not asked again before the screen is on\n",
++					q20_sb_mmfab_now);
+ 			}
+ 		} else {
+-			rc = q20_clk_sb_mmfab(q20_sb_mmfab_khz);
++			rc = q20_clk_sb_mmfab(q20_sb_mmfab_khz, &q20_sb_mmfab_now);
++		}
++		break;
++	case Q20_SB_TOUCH:
++		rc = q20_touch_sb(blank);
++		if (rc && blank) {
++			int rc2 = q20_touch_sb(false);
++
++			pr_err("q20: standby: touch: sleep failed (%d), normal mode again (%d)\n", rc, rc2);
++		} else if (rc) {
++			rc = q20_touch_sb(false);	/* once more: without it there is no touch screen */
+ 		}
+ 		break;
+ 	}
+@@ -230,28 +268,32 @@ static void q20_sb_part(int part, bool blank)
+ 
+ static void q20_sb_apply(bool blank)
+ {
+-	static const int order_blank[] = { Q20_SB_PANEL, Q20_SB_MMFAB };
+-	static const int order_unblank[] = { Q20_SB_MMFAB, Q20_SB_PANEL };
++	static const int order_blank[] = { Q20_SB_PANEL, Q20_SB_MMFAB, Q20_SB_TOUCH };
++	static const int order_unblank[] = { Q20_SB_TOUCH, Q20_SB_MMFAB, Q20_SB_PANEL };
+ 	const int *order = blank ? order_blank : order_unblank;
+ 	ktime_t t0 = ktime_get();
+ 	int i;
+ 
++	if (!blank)
++		q20_sb_mmfab_kept = false;
+ 	for (i = 0; i < Q20_SB_NPARTS; i++)
+ 		q20_sb_part(order[i], blank);
+ 	q20_sb_blanked = blank;
+ 	q20_sb_applied++;
+ 	if (blank) {
+-		pr_info("q20: standby: rested in %u us: panel %s, mmfab %s (%u kHz to come back)\n",
++		pr_info("q20: standby: rested in %u us: panel %s, mmfab %s (%u kHz to come back), touch %s\n",
+ 			q20_sb_us(t0),
+ 			q20_sb[Q20_SB_PANEL].rested ? "display off" : "as it was",
+-			q20_sb[Q20_SB_MMFAB].rested ? "0 kHz" : "as it was", q20_sb_mmfab_khz);
++			q20_sb_mmfab_kept ? "kept by the RPM" :
++			q20_sb[Q20_SB_MMFAB].rested ? "0 kHz" : "as it was", q20_sb_mmfab_khz,
++			q20_sb[Q20_SB_TOUCH].rested ? "asleep" : "as it was");
+ 	} else {
+ 		q20_sb_last_us_unblank = q20_sb_us(t0);
+ 		if (q20_sb_last_us_unblank > q20_sb_max_us_unblank)
+ 			q20_sb_max_us_unblank = q20_sb_last_us_unblank;
+-		pr_info("q20: standby: awake in %u us (mmfab %u us, panel %u us)\n",
+-			q20_sb_last_us_unblank, q20_sb[Q20_SB_MMFAB].last_us_unblank,
+-			q20_sb[Q20_SB_PANEL].last_us_unblank);
++		pr_info("q20: standby: awake in %u us (touch %u us, mmfab %u us, panel %u us)\n",
++			q20_sb_last_us_unblank, q20_sb[Q20_SB_TOUCH].last_us_unblank,
++			q20_sb[Q20_SB_MMFAB].last_us_unblank, q20_sb[Q20_SB_PANEL].last_us_unblank);
+ 	}
+ }
+ 
+@@ -285,7 +327,7 @@ static void q20_sb_rest_work_fn(struct work_struct *work)
+ 	mutex_lock(&q20_sb_lock);
+ 	if (want && q20_sb_blanked && s->on && !s->rested && !q20_sb_fabric_user()) {
+ 		q20_sb_part(Q20_SB_MMFAB, true);
+-		if (s->rested)
++		if (s->rested && !q20_sb_mmfab_kept)
+ 			pr_info("q20: standby: mmfab: nothing uses the fabric while blanked: at rest\n");
+ 	}
+ 	mutex_unlock(&q20_sb_lock);
+@@ -400,13 +442,15 @@ static int q20_sb_proc_show(struct seq_file *m, void *v)
+ 			   s->failures, s->last_rc, s->last_us_blank, s->last_us_unblank,
+ 			   s->max_us_unblank);
+ 	}
+-	seq_printf(m, "mmfab: %u kHz asked for again on the next unblank\n", q20_sb_mmfab_khz);
++	seq_printf(m, "mmfab: %u kHz asked for again on the next unblank; the RPM said %u kHz after the last request; 0 kHz without effect: %lu times\n",
++		   q20_sb_mmfab_khz, q20_sb_mmfab_now, q20_sb_mmfab_keeps);
+ 	seq_printf(m, "gpu: %s (prepared or unprepared %lu times); wakes that brought the fabric back: %lu\n",
+ 		   q20_sb_gpu_awake ? "awake" : "asleep", q20_sb_gpu_events, q20_sb_gpu_wakes);
+ 	seq_printf(m, "camera: %s (taken or released %lu times)\n",
+ 		   q20_sb_cam_busy ? "held for capture" : "not held", q20_sb_cam_events);
+ 	seq_printf(m, "rests that left the fabric up for the GPU or a camera: %lu\n", q20_sb_mmfab_skips);
+ 	mutex_unlock(&q20_sb_lock);
++	q20_cr_show(m);
+ 	return 0;
+ }
+ 
+@@ -422,7 +466,7 @@ static ssize_t q20_sb_proc_write(struct file *file, const char __user *ubuf,
+ 	size_t n = min(count, sizeof(buf) - 1);
+ 	bool on = false;
+ 	u32 khz;
+-	int i;
++	int i, rc;
+ 
+ 	if (copy_from_user(buf, ubuf, n))
+ 		return -EFAULT;
+@@ -433,6 +477,9 @@ static ssize_t q20_sb_proc_write(struct file *file, const char __user *ubuf,
+ 		flush_workqueue(q20_sb_wq);
+ 		return count;
+ 	}
++	rc = q20_cr_command(s);
++	if (rc != -ENOENT)
++		return rc ? rc : count;
+ 	for (i = 0; i < Q20_SB_NPARTS; i++) {
+ 		size_t l = strlen(q20_sb_names[i]);
+ 
+@@ -449,6 +496,8 @@ static ssize_t q20_sb_proc_write(struct file *file, const char __user *ubuf,
+ 	if (on && !q20_sb[i].on) {
+ 		q20_sb[i].on = true;
+ 		q20_sb[i].why_off = NULL;
++		if (i == Q20_SB_MMFAB)
++			q20_sb_mmfab_kept = false;	/* asked again now */
+ 		pr_info("q20: standby: %s: switched on by hand%s\n", q20_sb_names[i],
+ 			q20_sb_blanked ? " (blanked now: rested at once)" : "");
+ 		if (q20_sb_blanked)
+@@ -481,7 +530,7 @@ static int __init q20_sb_init(void)
+ 	if (!machine_is_bb_classic())
+ 		return 0;
+ 	if (!q20_sb_want_parts) {
+-		pr_info("q20: standby: off (q20_standby=on or panel,mmfab: rest while blanked)\n");
++		pr_info("q20: standby: off (q20_standby=on or any of panel,mmfab,touch,l2,volt: rest while blanked)\n");
+ 		return 0;
+ 	}
+ 	if (!q20_so_active()) {
+@@ -504,10 +553,12 @@ static int __init q20_sb_init(void)
+ 	}
+ 	if (!proc_create("q20_standby", S_IRUSR | S_IWUSR, NULL, &q20_sb_proc_fops))
+ 		pr_err("q20: standby: no /proc/q20_standby\n");
+-	pr_info("q20: standby: on while blanked: panel %s, mmfab %s\n",
++	pr_info("q20: standby: on while blanked: panel %s, mmfab %s, touch %s\n",
+ 		q20_sb[Q20_SB_PANEL].on ? "display off (28h / 29h and a frame)" : "off",
+ 		q20_sb[Q20_SB_MMFAB].on ? "0 kHz while the GPU sleeps and no camera is held" :
+-		q20_sb[Q20_SB_MMFAB].why_off ? q20_sb[Q20_SB_MMFAB].why_off : "off");
++		q20_sb[Q20_SB_MMFAB].why_off ? q20_sb[Q20_SB_MMFAB].why_off : "off",
++		q20_sb[Q20_SB_TOUCH].on ? "asleep" : "off");
++	q20_cr_setup(q20_sb_want_parts >> Q20_SB_NPARTS);
+ 	return 0;
+ }
+ /* after the display and clkmeas (late_initcall): their parts are ready at the first blank */
+diff --git a/arch/arm/mach-msm/include/mach/q20_cpufreq.h b/arch/arm/mach-msm/include/mach/q20_cpufreq.h
+index ecb35d70..bb0e4200 100644
+--- a/arch/arm/mach-msm/include/mach/q20_cpufreq.h
++++ b/arch/arm/mach-msm/include/mach/q20_cpufreq.h
+@@ -9,6 +9,10 @@
+ #ifdef CONFIG_Q20_CPUFREQ_MUX
+ /* q20_cpufreq=idle: 384 MHz while the screen is off.  board-q20-screenoff.c calls it; may sleep. */
+ void q20_cf_screen(bool blank);
++/* board-q20-cpurest.c: the lock of the clock switch, and whether q20_cpufreq=idle was given. */
++void q20_cf_hold(void);
++void q20_cf_release(void);
++bool q20_cf_follows_screen(void);
+ #else
+ static inline void q20_cf_screen(bool blank) { }
+ #endif
+diff --git a/arch/arm/mach-msm/include/mach/q20_standby.h b/arch/arm/mach-msm/include/mach/q20_standby.h
+index 9d092c62..bc9b9b02 100644
+--- a/arch/arm/mach-msm/include/mach/q20_standby.h
++++ b/arch/arm/mach-msm/include/mach/q20_standby.h
+@@ -7,16 +7,17 @@
+  * touch.  Those parts sit at the end of their files, inside
+  * #ifdef CONFIG_Q20_STANDBY.
+  *
+- * Without the option this header holds two empty macros and declares
+- * nothing, so board-q20-gpu.c, which the release kernel builds, stays byte
+- * for byte the same there.
++ * Without the option this header holds empty macros and functions only, so
++ * board-q20-gpu.c and board-q20-cpufreq.c, which the release kernel builds,
++ * do the same there as before.
+  */
+ #ifndef __ARCH_ARM_MACH_MSM_Q20_STANDBY_H
+ #define __ARCH_ARM_MACH_MSM_Q20_STANDBY_H
+ 
+-#ifdef CONFIG_Q20_STANDBY
+ #include <linux/types.h>
+ 
++#ifdef CONFIG_Q20_STANDBY
++
+ /* board-q20-screenoff.c calls this when the blank state changes. */
+ void q20_sb_screen(bool blank);
+ /* board-q20-camera-capture.c: a camera held for capture (busy) or released.  May sleep. */
+@@ -25,10 +26,27 @@ void q20_sb_camera(bool busy);
+ /* board-q20-display.c: the panel's Display Off (28h) or Display On (29h and a frame). */
+ int q20_fb_sb_panel(bool off);
+ 
+-/* board-q20-clkmeas.c: the multimedia fabric request of q20_mmfab= (patch 0041). */
+-int q20_clk_sb_mmfab(u32 khz);
++/* board-q20-input.c: the touch controller's sensor sleep (rest) or its normal mode. */
++int q20_touch_sb(bool rest);
++
++/*
++ * board-q20-clkmeas.c: the multimedia fabric request of q20_mmfab= (patch
++ * 0041).  @now: what the RPM's status says the fabric runs at afterwards.
++ */
++int q20_clk_sb_mmfab(u32 khz, u32 *now);
+ int q20_clk_sb_mmfab_last(u32 *khz);
+ 
++/* board-q20-cpurest.c: the parts that rest with the cores at 384 MHz. */
++enum { Q20_SB_CPU_L2, Q20_SB_CPU_VOLT, Q20_SB_CPU_NPARTS };
++struct seq_file;
++void q20_cr_setup(unsigned int parts);		/* bits 1 << Q20_SB_CPU_* */
++int q20_cr_command(const char *s);		/* "l2=off", ...; -ENOENT: not one of these */
++void q20_cr_show(struct seq_file *m);
++/* From board-q20-cpufreq.c, its lock held: every core is on PLL8; a core is about to leave it. */
++void q20_cr_rest(void);
++int q20_cr_wake(void);
++bool q20_cr_volt_low(void);
++
+ struct clk;
+ /* board-q20-gpu.c's core clock (kgsl's core_clk) prepared (GPU awake) and unprepared. */
+ int q20_sb_gpu_prepare(struct clk *c);
+@@ -38,6 +56,9 @@ void q20_sb_gpu_unprepare(struct clk *c);
+ #else
+ #define Q20_SB_GPU_CORE_OPS
+ #define q20_sb_camera(busy)	((void)0)
++static inline void q20_cr_rest(void) { }
++static inline int q20_cr_wake(void) { return 0; }
++static inline bool q20_cr_volt_low(void) { return false; }
+ #endif
+ 
+ #endif
