@@ -584,7 +584,7 @@ case "$1 $2" in
 	   *) echo 'No activity found' ;;
 	   esac ;;
 	esac ;;
-"settings get") echo 0 ;;
+"settings get") if [ "${4:-}" = wifi_on ] && [ -e "$FAKE_STATE/wifi" ]; then cat "$FAKE_STATE/wifi"; else echo 0; fi ;;
 esac
 ''',
     'dumpsys': r'''
@@ -599,9 +599,10 @@ esac
     'input': 'echo "$*" >> "$FAKE_STATE/input.log"\n',
     'setprop': 'echo "$1=$2" >> "$FAKE_STATE/setprop.log"\n',
     'wm': ':\n',
+    'svc': '[ "$1" = wifi ] && { [ "$2" = enable ] && echo 1 || echo 0; } > "$FAKE_STATE/wifi"\n',
     # Sleeps take no time; a measurement may leave a hook that changes the fake phone instead. The
-    # hook learns the measurement's shell from SLEEP_CALLER.
-    'sleep': 'SLEEP_CALLER=$PPID\nexport SLEEP_CALLER\n[ -x "$FAKE_STATE/on_sleep" ] && "$FAKE_STATE/on_sleep"\n'
+    # hook learns the measurement's shell from SLEEP_CALLER and the length from its argument.
+    'sleep': 'SLEEP_CALLER=$PPID\nexport SLEEP_CALLER\n[ -x "$FAKE_STATE/on_sleep" ] && "$FAKE_STATE/on_sleep" "$1"\n'
              'exit 0\n',
     'pidof': 'echo 321\n',
 }
@@ -958,6 +959,50 @@ def fake_gpu(root, state, top=228, temp=52):
     return subprocess.Popen([sys.executable, '-I', server, path, str(top)])
 
 
+# The phone behind the standby measurement: every sleep moves the clock on and takes charge out of
+# the battery, less for every part switched on (the commands in standby.log) and without Wi-Fi. The RPM
+# of this phone leaves the fabric at 222 MHz, and the voltage part refuses to rest.
+STANDBY_SAVES = {'panel': 24000, 'mmfab': 0, 'touch': 12000, 'l2': 36000, 'volt': 0}
+STANDBY_HOOK = r'''#!%s -IS
+import os, sys
+root, state = os.environ['PERF_ROOT'], os.environ['FAKE_STATE']
+def path(*p): return os.path.join(root, *p)
+def get(p): return open(p).read()
+def put(p, text): open(p, 'w').write(text)
+saves = %r
+on = dict.fromkeys(saves, 'off')
+log = os.path.join(state, 'standby.log')
+if os.path.exists(log): on.update(line.split('=') for line in get(log).split())
+seconds = float(sys.argv[1])
+clock = float(get(path('proc', 'uptime')).split()[0]) + seconds
+put(path('proc', 'uptime'), '%%.2f 1.00\n' %% clock)
+# drifts by 1 mA in 100 s
+ua = 190000 + clock * 10 - sum(v for k, v in saves.items() if on[k] == 'on')
+if get(os.path.join(state, 'wifi')).strip() == '0': ua -= 48000
+battery = path('sys', 'class', 'power_supply', 'battery')
+exact = os.path.join(state, 'uah')
+left = (float(get(exact)) if os.path.exists(exact) else 2000000.0) - ua * seconds / 3600
+put(exact, repr(left))
+put(os.path.join(battery, 'charge_counter'), '%%d\n' %% (left // 500 * 500))
+put(os.path.join(battery, 'current_avg'), '%%d\n' %% -ua)
+rested = lambda k: on[k] == 'on' and k != 'volt'
+put(path('proc', 'q20_standby'), 'state: rested (asked blank); requests 1, applied 1\n' + ''.join(
+    '%%-6s on, %%s; blanks 1, unblanks 1\n' %% (k, 'rested' if rested(k) else 'awake') for k in saves)
+    + 'mmfab: 76800 kHz asked for again on the next unblank; the RPM said 222000 kHz after the last request; 0 kHz\n'
+    + 'l2: L2CPMR 0x00000002\n')
+'''
+
+
+def fake_standby(root, state, usb=False):
+    write(os.path.join(root, 'proc', 'q20_standby'), 'state: awake\n')
+    write(os.path.join(root, 'proc', 'q20_screenoff'), 'state: blanked, polls slower, set by backlight 5 ms ago\n')
+    write(os.path.join(root, 'proc', 'q20_clk'), 'mmfab vote 76800 kHz\n\nl2 1350 MHz\n')
+    write(os.path.join(state, 'wifi'), '1\n')
+    write(os.path.join(state, 'on_sleep'), STANDBY_HOOK % (sys.executable, STANDBY_SAVES), 0o755)
+    if usb:
+        write(os.path.join(root, 'sys', 'class', 'power_supply', 'usb', 'online'), '1\n')
+
+
 def shells():
     wanted = os.environ.get('PERF_TEST_SHELLS', 'sh ksh dash mksh').split()
     return [s for s in wanted if shutil.which(s)]
@@ -982,6 +1027,8 @@ class PhoneScriptTest(unittest.TestCase):
         os.makedirs(state, exist_ok=True)
         if measurement == 'wakeups':
             fake_wakeups(root, state, **(fake or {}))
+        if measurement == 'standby':
+            fake_standby(root, state, **(fake or {}))
         server = None
         if measurement == 'gpu-rates' and fake is not None:
             server = fake_gpu(root, state, **fake)
@@ -1009,6 +1056,11 @@ class PhoneScriptTest(unittest.TestCase):
         script = os.path.join(root, 'composed.sh')
         composed = subprocess.run(['sh', os.path.join(PERF, 'run.sh'), '--print', measurement] + list(settings),
                                   capture_output=True, text=True, check=True).stdout
+        if measurement == 'standby':
+            # an ordinary file keeps the last command alone; the driver acts on each
+            command = 'echo "$1=$2" 2>/dev/null > "$SN"'
+            self.assertIn(command, composed)
+            composed = composed.replace(command, 'echo "$1=$2" >> "$FAKE_STATE/standby.log"')
         with open(script, 'w') as handle:
             handle.write(composed)
         env = dict(os.environ, PERF_ROOT=root, FAKE_STATE=state, PERF_SLEEP=os.path.join(self.bin, 'sleep'),
@@ -1022,14 +1074,14 @@ class PhoneScriptTest(unittest.TestCase):
         self.assertEqual(done.returncode, rc, done.stderr)
         output = done.stdout
         if wait_for:
-            # the battery sampler runs detached; then collect what it wrote
+            # the battery sampler and the standby phases run detached; then collect what they wrote
             deadline = time.time() + 60
-            path = os.path.join(root, 'data', 'local', 'tmp', 'bb2droid-perf', 'battery.txt')
+            path = os.path.join(root, 'data', 'local', 'tmp', 'bb2droid-perf', measurement + '.txt')
             while time.time() < deadline:
                 if os.path.exists(path) and wait_for in open(path).read():
                     break
                 time.sleep(0.2)
-            collect = composed.replace(': "${PERF_BATT_MODE:=start}"', ': "${PERF_BATT_MODE:=collect}"')
+            collect = composed.replace('_MODE:=start}"', '_MODE:=collect}"')
             with open(script, 'w') as handle:
                 handle.write(collect)
             output += subprocess.run([shell, script], capture_output=True, text=True, env=env, timeout=60).stdout
@@ -1209,6 +1261,37 @@ class PhoneScriptTest(unittest.TestCase):
         for name in ('wakeups-irq.csv', 'wakeups-cpu.csv', 'wakeups-hrtimer.csv', 'wakeups-threads.csv',
                      'wakeups-trace.csv'):
             self.assertTrue(os.path.exists(os.path.join(self.root, 'result', name)), name)
+
+    def test_standby(self):
+        """The savings built into the fake phone come back, although its current drifts."""
+        settings = ['PERF_SB_MODE=start', 'PERF_SB_INTERVAL=100']
+        for shell in shells():
+            with self.subTest(shell=shell):
+                out, m = self.run_measurement(shell, 'standby', settings, wait_for='state=done')
+                self.assertIn('state=started minutes=80', out)
+                self.assertIn('PERF sb_text file=q20_clk line=mmfab_vote_76800_kHz', out)
+                for part, saves in (('panel', 24), ('mmfab', 0), ('touch', 12), ('l2', 36), ('volt', 0), ('all', 72),
+                                    ('wifi', 48)):
+                    # the counter's steps of 0.5 mAh are 6 mA in 300 s, so up to 6 on the difference of two phases
+                    self.assertAlmostEqual(m['standby.%s_saves_ma' % part], saves, delta=6.5, msg=part)
+                    self.assertAlmostEqual(m['standby.%s_saves_by_average_ma' % part], saves, delta=0.2, msg=part)
+                self.assertEqual(m['standby.volt_parts_not_resting'], 1)
+                self.assertEqual(m['standby.all_parts_not_resting'], 1)
+                self.assertNotIn('standby.l2_parts_not_resting', m)
+                self.assertEqual(m['standby.mmfab_fabric_still_khz'], 222000)
+                # put back as it was
+                self.assertEqual(read(os.path.join(self.root, 'state', 'wifi')).strip(), '1')
+                last = dict(line.split('=') for line in read(os.path.join(self.root, 'state', 'standby.log')).split())
+                self.assertEqual(set(last.values()), {'off'})
+                self.assertIn('KEYCODE_WAKEUP', read(os.path.join(self.root, 'state', 'input.log')))
+
+    def test_standby_with_the_cable_in(self):
+        out, m = self.run_measurement(shells()[0], 'standby', ['PERF_SB_MODE=start'], wait_for='usb_still_online',
+                                      fake={'usb': True}, tag='-usb')
+        self.assertNotIn('PERF sb ', out)
+        self.assertNotIn('standby.base_ma', m)
+        out, _ = self.run_measurement(shells()[0], 'standby', ['PERF_SB_PARTS=panel gpu'], rc=1, tag='-unknown')
+        self.assertIn('unknown_part_gpu', out)
 
     def test_wakeups_trace_cases(self):
         """The trace stopped by a signal, a tracing folder in use, none, and the trace off."""

@@ -11,6 +11,17 @@ are in UTC.
 
 ## [Unreleased]
 
+### Added
+
+- Fork, kernel 0220, test configuration only and off by default: with the screen off, `q20_standby=` can also put the touch controller to
+  sleep and lower the L2's clock and the cores' voltage. Not run on a phone yet, so what it saves is not known.
+- `tools/perf`: the `standby` measurement compares each of these parts with the phone as it is, on battery and in one start.
+
+### Changed
+
+- Fork, kernel 0220: the multimedia fabric part of `q20_standby=` says when the RPM acknowledges a request and leaves the clock where it was
+  (first seen by lvdanseni).
+
 ## [0.3.11-testkeys] - 2026-12-28
 
 **The phone is a phone again: calls, SMS and mobile data under Android.** Put the SIM card in, and Android asks for its PIN,

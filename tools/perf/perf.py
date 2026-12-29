@@ -461,9 +461,66 @@ def battery_file(records):
 
 
 # ------------------------------------------------------------------------------------------------
+# Standby parts, screen off
+
+
+def standby_file(records):
+    """phone/standby.sh -> (rows, metrics). Every part is compared with the mean of the base phases
+    right before and after it; how far those two are from each other says how much of a saving is
+    only drift. A phase with the cable in, or with the screen on, gives no figure."""
+    phases, state, m = {}, {}, {}
+    for kind, f in records:
+        if kind == 'sb':
+            phases.setdefault((int(f['n']), f['phase']), []).append(f)
+        elif kind == 'sb_part':
+            state.setdefault(int(f['n']), {})[f['part']] = f['state']
+        elif kind in ('sb_fabric', 'sb_screen'):
+            state.setdefault(int(f['n']), {})[kind] = f.get('khz') or f.get('screen')
+    drain, rows = {}, []
+    for (n, name), samples in sorted(phases.items()):
+        t = [num(s.get('t')) for s in samples]
+        uah = [num(s.get('uah')) for s in samples]
+        # the averaged current still remembers the phase before in the first sample
+        avg = [-v / 1000 for v in (num(s.get('ua_avg')) for s in samples[1:]) if v is not None]
+        used = None
+        if len(samples) > 1 and None not in (t[0], t[-1], uah[0], uah[-1]) and t[-1] > t[0]:
+            used = (uah[0] - uah[-1]) / 1000 / ((t[-1] - t[0]) / 3600)
+        info = state.get(n, {})
+        bad = 'usb' if any(s.get('usb') != '0' for s in samples) else \
+              'screen_on' if info.get('sb_screen') == 'on' else ''
+        wanted = STANDBY_PARTS if name == 'all' else (name,) if name in STANDBY_PARTS else ()
+        awake = [p for p in wanted if info.get(p) != 'rested']
+        if not bad and used is not None:
+            drain[n] = (name, used, statistics.mean(avg) if avg else None, awake)
+        rows.append((n, name, round(t[-1] - t[0]) if None not in (t[0], t[-1]) else '',
+                     round(used, 1) if used is not None else '', round(statistics.mean(avg), 1) if avg else '',
+                     bad, ' '.join(awake), info.get('sb_fabric', '')))
+    bases = [d[1] for d in drain.values() if d[0] == 'base']
+    if bases:
+        m['standby.base_ma'] = round(statistics.mean(bases), 1)
+        m['standby.base_min_ma'], m['standby.base_max_ma'] = round(min(bases), 1), round(max(bases), 1)
+    for n, (name, used, avg, awake) in sorted(drain.items()):
+        around = [drain.get(n - 1), drain.get(n + 1)]
+        if name == 'base' or any(a is None or a[0] != 'base' for a in around):
+            continue
+        key = 'standby.' + name
+        m[key + '_ma'] = round(used, 1)
+        m[key + '_saves_ma'] = round(statistics.mean(a[1] for a in around) - used, 1)
+        if avg is not None and None not in (around[0][2], around[1][2]):
+            m[key + '_saves_by_average_ma'] = round(statistics.mean(a[2] for a in around) - avg, 1)
+        m[key + '_bases_apart_ma'] = round(abs(around[0][1] - around[1][1]), 1)
+        if awake:
+            m[key + '_parts_not_resting'] = len(awake)
+        if name in ('mmfab', 'all') and num(state.get(n, {}).get('sb_fabric')):
+            m[key + '_fabric_still_khz'] = num(state[n]['sb_fabric'])
+    return rows, m
+
+
+# ------------------------------------------------------------------------------------------------
 # Screen response
 
 
+STANDBY_PARTS = ('panel', 'mmfab', 'touch', 'l2', 'volt')
 FLIP_BUCKETS = ('<13', '13-15.5', '15.5-18', '18-21', '21-29', '29-37', '37-54', '54-104', '>=104')
 
 
@@ -1018,7 +1075,7 @@ def summarize(folder, quiet=False):
 
     boot_rows, launch_all, mem_rows, kill_rows = [], [], [], []
     cpu_rows, freq_rows, idle_rows, proc_rows, batt_rows, ui_rows = [], [], [], [], [], []
-    gpu_rows = []
+    gpu_rows, sb_rows = [], []
     wake_tables = {'irq': [], 'cpu': [], 'hrtimer': [], 'threads': [], 'trace': []}
     for kind, items in sorted(per_kind.items()):
         for name, records in items:
@@ -1050,6 +1107,10 @@ def summarize(folder, quiet=False):
                     c, fr, idl, pr, cvalues = cpu_file(records, 'battery_cpu')
                     proc_rows += [(name,) + r for r in pr]
                     values.update(cvalues)
+                add(values)
+            elif kind == 'standby':
+                rows, values = standby_file(records)
+                sb_rows += [(name,) + r for r in rows]
                 add(values)
             elif kind == 'ui':
                 rows, values = ui_file(records)
@@ -1088,6 +1149,8 @@ def summarize(folder, quiet=False):
         ('processes.csv', ('file', 'name', 'ticks', 'pct'), proc_rows),
         ('battery.csv', ('file', 't_s', 'capacity_pct', 'voltage_mv', 'current_ma', 'current_avg_ma',
                          'charge_mah', 'status', 'usb_online', 'temp_c'), batt_rows),
+        ('standby.csv', ('file', 'n', 'phase', 's', 'drain_ma', 'average_ma', 'not_counted', 'parts_not_resting',
+                         'fabric_khz'), sb_rows),
         ('ui.csv', ('file', 'table', 'key', 'value'), ui_rows),
         ('gpu-rates.csv', ('file', 'mhz', 'table', 'key', 'value'), gpu_rows),
         ('wakeups-irq.csv', ('file', 'source', 'irq', 'chip', 'name', 'cpu', 'count', 'per_s'), wake_tables['irq']),

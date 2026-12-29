@@ -7,8 +7,8 @@
 #   tools/perf/run.sh <label> <measurement> [PERF_<NAME>=<value> ...]
 #   tools/perf/run.sh --print <measurement> [PERF_<NAME>=<value> ...]
 #
-# measurement: boot | launch | memory | cpu | ui | gpu-rates | battery | wakeups (see phone/<measurement>.sh for
-# its settings). The settings, phone/lib.sh and phone/<measurement>.sh go to the phone as one script
+# measurement: boot | launch | memory | cpu | ui | gpu-rates | battery | standby | wakeups (see
+# phone/<measurement>.sh for its settings). The settings, phone/lib.sh and phone/<measurement>.sh go to the phone as one script
 # through tools/host-run/serial-cmd.sh, which needs the serial watcher (tools/host-run/watch.sh)
 # running and the USB root shell of the development boot configuration.
 # Only the "PERF ..." lines of the output are kept, in tools/perf/out/<label>/<measurement>-<n>.txt
@@ -36,7 +36,7 @@ fi
 [ $# -ge 1 ] || usage
 m=$1
 shift
-case $m in boot | launch | memory | cpu | ui | gpu-rates | battery | wakeups) ;; *) echo "run.sh: unknown measurement '$m'" >&2; usage ;; esac
+case $m in boot | launch | memory | cpu | ui | gpu-rates | battery | standby | wakeups) ;; *) echo "run.sh: unknown measurement '$m'" >&2; usage ;; esac
 
 timeout=
 settings=
@@ -55,7 +55,7 @@ for a in "$@"; do
 	case $v in *[!A-Za-z0-9\ ._,:/+-]*) echo "run.sh: '$k' has characters that are not allowed" >&2; exit 2 ;; esac
 	settings="$settings: \"\${$k:=$v}\"
 "
-	[ "$k" = PERF_BATT_MODE ] && mode=$v
+	case $m:$k in battery:PERF_BATT_MODE | standby:PERF_SB_MODE) mode=$v ;; esac
 done
 
 compose() {
@@ -71,7 +71,7 @@ fi
 
 if [ -z "$timeout" ]; then
 	case $m in
-	boot | battery) timeout=180 ;;
+	boot | battery | standby) timeout=180 ;;
 	ui | wakeups) timeout=300 ;;
 	cpu) timeout=600 ;;
 	gpu-rates) timeout=900 ;;
@@ -83,7 +83,7 @@ case $timeout in "" | *[!0-9]*) echo "run.sh: PERF_TIMEOUT is a number of second
 out=${BB2DROID_PERF_OUT:-$HERE/out}/$label
 mkdir -p "$out" "$HERE/out/work"
 name=$m
-[ "$m" = battery ] && name=battery-${mode:-now}
+case $m in battery | standby) name=$m-${mode:-now} ;; esac
 n=1
 while [ -e "$out/$name-$n.txt" ]; do n=$((n + 1)); done
 script=$HERE/out/work/$name.sh
