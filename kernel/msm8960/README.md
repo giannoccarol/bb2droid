@@ -754,18 +754,21 @@ On the phone the cable came in 362 s after the start. 10 s later the limits were
 0x18), and 20 s after that the charge began in the 18-42 °C row: 4329 mV, 287 mA, 27.2 °C at the end of the seven minutes it was watched,
 no error, no failed write. A charge from a low battery, or to its end, has not been seen after such a start.
 
-### USB after a start without a cable (both Android configurations, patch 0237; not yet tried on a phone)
+### USB after a start without a cable (both Android configurations, patch 0237; run on this fork's phone on 2026-12-30)
 
 BB10 puts the USB PHY to sleep when the cable goes out. Since the boot chooser asks BB10 to switch the port on again before the hand-over,
 the kernel finds its clocks running and the controller stopped, and takes that as a start without a cable. Two things are then different:
 
 - the resets `msm_otg` makes of the controller and of the PHY are real (`0x00902910` and `0x00902E20`, bit 0, as in `clock-8960.c`). On this
-  board they were dummies, and the PHY of such a start answered no ULPI access;
+  board they were dummies, and after such a start the PHY, which answers at the hand-over, answered none of the driver's ULPI accesses;
 - VBUS is what the charger's USB input says, at each poll of `q20_batt=on` (10 s, 60 s with the screen off), and not a constant "there".
   The port sleeps until the first cable, and looks at every cable anew.
 
 The kernel log has one line with what it found: `q20: usb: started without a cable: …`. A start with a cable is as before, down to the
 register writes.
+
+On the phone a computer that was plugged in 11 minutes after such a start had it as a high-speed device, with adb
+([docs/hardware/usb.md](../../docs/hardware/usb.md)).
 
 ### The vibrator below 2.5 V (both Android configurations, patch 0236; run on this fork's phone on 2026-12-30)
 

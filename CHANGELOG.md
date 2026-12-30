@@ -11,6 +11,11 @@ are in UTC.
 
 ## [Unreleased]
 
+## [0.3.14] - 2026-12-30
+
+**A phone that was started without a cable charges and is seen by a computer when one comes in later.** Touches can be felt, and the
+version is a plain number.
+
 ### Added
 
 - Fork, Android 11: a vibrator service of the fork's own (`devices/classic/android-11/device/vibrator`), after that of the Lumia 950 and
@@ -30,7 +35,7 @@ are in UTC.
 - A phone started without a cable did not charge from one plugged in later, until the next start with a cable. The kernel now waits for a
   source and then sets the charger up as BB10 does (kernel 0235).
 - After such a start a computer never saw the phone either. BB10 keeps the USB controller off without a cable; the boot chooser now has
-  BB10 switch it on before the switch to Android.
+  BB10 switch it on before the switch to Android, and the kernel resets it properly and wakes the port when a cable comes in (kernel 0237).
 
 ## [0.3.13-testkeys] - 2026-12-30
 
@@ -1220,7 +1225,8 @@ included. It ran on one phone ([README.md](README.md), Status).
   configuration fragment recorded a wrong tree state.
 - `bb10/loader/make-boot-bundle.sh` printed the command line cut short.
 
-[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.3.13-testkeys...main
+[Unreleased]: https://github.com/giannoccarol/bb2droid/compare/v0.3.14...main
+[0.3.14]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.14
 [0.3.13-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.13-testkeys
 [0.3.12-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.12-testkeys
 [0.3.11-testkeys]: https://github.com/giannoccarol/bb2droid/releases/tag/v0.3.11-testkeys

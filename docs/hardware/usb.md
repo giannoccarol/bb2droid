@@ -12,7 +12,7 @@ shell). Nothing on this page has run on a phone unless it says so.
 
 | Piece | Where | State |
 |---|---|---|
-| HS-USB device controller on what BB10 left running: `msm_otg`, the ChipIdea controller (`msm_hsusb`) and the Android gadget, with dummy clocks, rails that program nothing, VBUS reported by the board file, `q20_usb=off` to register nothing | patch 0009 (`board-q20-usb.c`, `mach/q20_usb_shim.h`), patch 0004 (`msm_otg` without MHL) | used on every boot so far |
+| HS-USB device controller on what BB10 left running: `msm_otg`, the ChipIdea controller (`msm_hsusb`) and the Android gadget, with dummy clocks, rails that program nothing, VBUS reported by the board file (after a start without a cable real resets and the charger's word for VBUS, patch 0237, [below](#started-without-a-cable-2026-12-30)), `q20_usb=off` to register nothing | patch 0009 (`board-q20-usb.c`, `mach/q20_usb_shim.h`), patch 0004 (`msm_otg` without MHL) | used on every boot so far |
 | Bus-suspend watch: re-plugs the device after `q20_usb_replug` seconds of suspend | patch 0043 (`board-q20-usbwatch.c`, `CONFIG_Q20_USB_WATCH`) | in both Android configurations |
 | Gadget options (`USB_GADGET`, `USB_CI13XXX_MSM`, `USB_G_ANDROID`, `Q20_USB`) | `q20_android_defconfig`, `q20_android_test_defconfig` (the same options in both; `q20_defconfig` has no USB) | |
 | Serial shell of the test kernel's built-in `/init` (`q20init.usb=acm`, serial string `Q20TEST`) when no Android ramdisk is given | `kernel/msm8960/initramfs/test/init` | seen on a phone |
@@ -137,7 +137,8 @@ port has another name (`tools/serial` expects `cu.usbmodemQ20TEST1`).
   clocks, PHY rails and CXO vote stay as BB10 left them, and the PHY tuning is BB10's. No charger
   register is written; the input current limit stays BB10's whatever the USB mode, and charger
   detection results end in the stubs of a kernel without `PM8921_CHARGER`. VBUS is reported present
-  from boot (patch 0009), so the gadget pulls up even on a wall charger, as before.
+  from boot (patch 0009), so the gadget pulls up even on a wall charger, as before. A start without a cable is the exception
+  (patch 0237, [below](#started-without-a-cable-2026-12-30)).
 - **More enumerations in mode 3.** Every change in the USB settings is an unplug and plug for the
   computer and hangs up the shell (init starts it again within 5 s).
 - **adbd holds the gadget.** While adb is in the function list the kernel keeps the whole gadget
@@ -176,17 +177,29 @@ cable worked at once.
 BB10's USB driver asks BB10's power manager for the controller when a cable comes in and gives it back when the cable goes:
 `usb:persistent /devcfg/usb/1 5 45` and `usb:persistent /devcfg/usb/1 4 0`, written to `/dev/npa`. The first switches on the clocks
 (AHB and transceiver, with votes for CXO and the fabrics) and the PHY's supplies, then resets and sets up the controller; the second takes
-it all back. The kernel relies on what BB10 left (patch 0009), so without a cable it finds a controller without clocks and leaves it alone.
+it all back. The kernel relies on what BB10 left (patch 0009), so without a cable it found a controller without clocks and left it alone.
 
-The boot chooser therefore writes the first request itself, after it has paused BB10's watchdog and before the hand-over
-([bb10/boot-chooser/README.md](../../bb10/boot-chooser/README.md)). Nothing in the kernel changes: it finds the controller as after a start
-with a cable, and the bus-suspend watch above plugs the device in again every 20 s to 320 s, so that a later cable is noticed. The price is
-the same as after every start with a cable: the PHY stays supplied while no cable is in. What that costs has not been measured.
+Two changes were needed. The boot chooser writes the first request itself, after it has paused BB10's watchdog and before the hand-over
+([bb10/boot-chooser/README.md](../../bb10/boot-chooser/README.md)). With only that, the port was still dead: the PHY answered none of
+`msm_otg`'s ULPI accesses, the charger detection took that for a wall charger, and the port went to sleep for good. The driver resets the
+controller and the PHY before it uses them, and on this board both resets were dummies. So since patch 0237 the kernel, when it finds the
+clocks running and the controller stopped, makes real resets, and takes VBUS from the charger's USB input instead of calling it present
+from the start ([kernel/msm8960/README.md](../../kernel/msm8960/README.md)). The input is polled, every 10 s and once a minute with the
+screen off, so a computer sees the phone that much later than after a start with a cable.
+
+The clocks and supplies BB10 switched on stay on while no cable is in, as after a start with a cable. What that costs has not been measured.
 
 On this fork's phone on 2026-12-30, in BB10's root shell and with the cable in: "off" stopped the transceiver's clock and both clock
 enables (`0x00902FC8` bit 0, `0x00902900` bit 4, `0x0090290C` bits 8, 9 and 11), "on" had them running again by the first read after it,
 and the computer found the phone again within seconds. A request for a node that does not exist is refused, so the answer in the log means
-something. *The same from the chooser, with the cable really out, has not been tried yet.*
+something. With the cable out, BB10 had the clocks and the PHY's 3.3 V supply (L3) off; the request switched them on, and the PHY answered.
+
+The whole way on the same day, with the kernel of 0.3.14 and the images of its first candidate: the cable was pulled in BB10, Android
+started without it, and 11 minutes later a Linux computer was plugged in. The kernel had found L3 on and a PHY that answers
+(`q20: usb: started without a cable: L3 0xdf L4 0xc6 …`), its reset went through, and the port slept until the cable came. Then the
+computer had the phone as `18D1:4EE7` at high speed, `adb` worked, and the battery charged. VBUS switched off and on by hand
+(`/sys/module/board_q20_usb/parameters/vbus`) took the phone off the bus and brought it back. Not tried: a wall charger as the first
+source, and MTP and tethering after such a start.
 
 ## What this branch implemented
 

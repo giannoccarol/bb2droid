@@ -66,13 +66,14 @@ and BB10 stays on.
    with the boot bundle. The bundle and `handoff-loader` are compared against their sha256 again before the check, the dry run
    and the launch (with `storage=emmc` also `emmc-map` and the installed map, and the map is made and compared again). Just before the launch the autostart hook's start count is deleted: BB10 got as far as a deliberate
    handover, so its start was a healthy one; whether Android then comes up is what the failure count is for.
-   Without a cable BB10 keeps the USB controller off (clocks and supplies), and the kernel takes it over as it finds it, so Android
-   started that way never noticed a cable plugged in later: no computer, and no charge. So after `watchdog -d 4` the chooser asks BB10's
+   Without a cable BB10 keeps the USB controller off (clocks and supplies), and the kernel takes it over as it finds it, so a computer
+   never saw an Android that was started that way. So after `watchdog -d 4` the chooser asks BB10's
    power manager for the controller, with the request BB10's own USB driver writes when a cable comes in (`/dev/npa`,
    `usb:persistent /devcfg/usb/1 5 45`). With a cable in it is on already and the request changes nothing. The log has the answer
    (`USB: asked for ...`). A request that fails or does not come back within 3 s does not stop the launch. When the launch does not
-   happen after all, the controller goes off again (`... 1 4 0`), unless a cable came in meanwhile. The two requests ran on a phone from a root
-   shell on 2026-12-30 ([docs/hardware/usb.md](../../docs/hardware/usb.md)); *the chooser has not made them there yet.*
+   happen after all, the controller goes off again (`... 1 4 0`), unless a cable came in meanwhile. The kernel needs its patch 0237 as well.
+   On a phone on 2026-12-30, with the cable out, the chooser's request left the port on for the kernel, and a computer that was plugged in
+   later saw the phone ([docs/hardware/usb.md](../../docs/hardware/usb.md)); the request that switches it off again ran only from a root shell.
 5. Any failure or cancellation undoes the watchdog and state changes and leaves BB10 running. With `boot_dialog=1`,
    after repeated attempts without a success marker, automatic start stops and the chooser only asks.
 6. A launch that comes back with `HANDOFF-ABORTED-CPU1-NOT-PARKED` is repeated, up to `launch_retries` times (default 2,

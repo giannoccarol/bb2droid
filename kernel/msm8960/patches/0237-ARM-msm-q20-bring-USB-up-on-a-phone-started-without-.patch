@@ -6,10 +6,11 @@ Subject: [PATCH] ARM: msm: q20: bring USB up on a phone started without a
 
 BB10 puts the PHY to sleep when the cable goes out.  The boot chooser now
 has it switch the port's clocks and supplies on again before the handoff,
-and yet no ULPI access was answered in Linux: msm_otg resets the controller
-and the PHY before it uses them, and on this board both resets were dummies.
-The charger detection read noise, called it a wall charger and put the port
-into low power mode, so a computer never saw a cable that came later.
+where the PHY answers, and yet none of msm_otg's ULPI accesses did: the
+driver resets the controller and the PHY before it uses them, and on this
+board both resets were dummies.  The charger detection then read noise,
+took it for a wall charger and put the port into low power mode, so a
+computer never saw a cable that came later.
 
 When the controller is found with its clocks on and its run bit off, which
 is a start without a cable, the two resets are now the real ones, those of
@@ -48,7 +49,7 @@ index e6a09a8f..e3e2f56d 100644
  		return;
  	q20b_last_reported_cap = q20v.capacity;
 diff --git a/arch/arm/mach-msm/board-q20-usb.c b/arch/arm/mach-msm/board-q20-usb.c
-index 27085b7c..39100ed8 100644
+index 27085b7c..3362c52a 100644
 --- a/arch/arm/mach-msm/board-q20-usb.c
 +++ b/arch/arm/mach-msm/board-q20-usb.c
 @@ -8,10 +8,10 @@
@@ -81,9 +82,9 @@ index 27085b7c..39100ed8 100644
 + * Started without a cable (q20_usb_cold: the clocks run, the controller does
 + * not) two things differ, as msm_otg does them on every MSM8960 phone:
 + *   - its resets of the controller and of the PHY are real (GCC 0x2910 and
-+ *     0x2E20 bit 0).  Without them the PHY answers no ULPI access: every one
-+ *     timed out, and a computer never saw the phone (2026-12-30).  With a
-+ *     cable they are left out, as before;
++ *     0x2E20 bit 0).  The PHY answers at the handoff, but without them it
++ *     answered none of msm_otg's ULPI accesses (2026-12-30).  With a cable
++ *     they are left out, as before;
 + *   - VBUS is what the charger's USBIN_VALID says (q20_usb_cable(), called
 + *     by board-q20-batt.c at its polls), not a constant 1.  With 1 the
 + *     charger detection runs once, at the start, on lines nobody drives, and
