@@ -14,11 +14,14 @@ are in UTC.
 ### Added
 
 - Fork, Android 11: a vibrator service of the fork's own (`devices/classic/android-11/device/vibrator`), after that of the Lumia 950 and
-  950 XL. Taps, ticks and long presses are pulses of different length and strength instead of the same 20 ms for everything, and the
-  vibration strengths in the settings make a difference.
+  950 XL. A row of a list, a key and a long press are short touches of different strength, measured on this motor
+  ([docs/hardware/vibration.md](docs/hardware/vibration.md)). Before it was the same 20 ms for everything, which could hardly be felt.
 
 ### Changed
 
+- The version is a plain number from here on, 0.3.14 instead of 0.3.14-testkeys. The keys are the same public AOSP test keys
+  ([docs/security.md](docs/security.md)), and the zip keeps `test-keys` in its name, because the phones out there look for it.
+- A notification without a vibration of its own gives two short beats instead of two of 350 ms.
 - Mora 10 Launcher 0.8.4 instead of 0.8.0: four new widgets, menus that follow the finger, two whole rows of Active Frames on the Classic's square
   screen, and a swipe to the side no longer pulls the notifications down.
 

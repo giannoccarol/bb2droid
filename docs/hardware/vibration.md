@@ -53,7 +53,8 @@ its strength; the table above is in `Motor.h`, the strengths are in `Vibrator.cp
 | Heavy click (a long press) | 35, 43, 50 ms |
 | Thud | 43, 50, 55 ms |
 
-Medium is Android's default; the setting for the touch vibration picks one of the three. What an app asks for by time is played as such a push
+Medium is Android's default; the setting for the touch vibration picks one of the three. Of 26, 35, 43 and 50 ms, felt
+in the hand one after the other, the owner chose 35 ms for a key (2026-12-30). What an app asks for by time is played as such a push
 when it is shorter than 90 ms, with 20 ms added, the time in which nothing is felt. Longer vibrations get the voltage for their
 strength. A notification without a vibration of its own gives two short beats instead of Android's two of 350 ms (`config.xml` in `overlay`).
 
