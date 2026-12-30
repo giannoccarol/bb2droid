@@ -734,7 +734,7 @@ thread without progress for more than 10 ms. The same test was not run on the ol
 machine code, not from a comparison.
 
 
-### Charging after a start without a cable (both Android configurations, patch 0235; not yet tried on a phone)
+### Charging after a start without a cable (both Android configurations, patch 0235; run on this fork's phone on 2026-12-30)
 
 `q20_charge=on` starts a charge only from the state BB10 leaves with a cable in. Without one BB10 leaves the charger's limits at their
 rest values and the USB input suspended (PMIC 0x216 bit 2), so the supervisor found the wrong state, stayed off until the reboot, and the
@@ -750,6 +750,10 @@ The input stays at 500 mA until the next start, because Linux does not tell a wa
 raises the limit. A wall charger therefore charges slowly after such a start. `/proc/q20_charge` says "waiting for a source, started
 without one".
 
+On the phone the cable came in 362 s after the start. 10 s later the limits were written and read back (0x005 0x1e to 0x06, 0x216 0x1c to
+0x18), and 20 s after that the charge began in the 18-42 °C row: 4329 mV, 287 mA, 27.2 °C at the end of the seven minutes it was watched,
+no error, no failed write. A charge from a low battery, or to its end, has not been seen after such a start.
+
 ### USB after a start without a cable (both Android configurations, patch 0237; not yet tried on a phone)
 
 BB10 puts the USB PHY to sleep when the cable goes out. Since the boot chooser asks BB10 to switch the port on again before the hand-over,
@@ -763,7 +767,7 @@ the kernel finds its clocks running and the controller stopped, and takes that a
 The kernel log has one line with what it found: `q20: usb: started without a cable: …`. A start with a cable is as before, down to the
 register writes.
 
-### The vibrator below 2.5 V (both Android configurations, patch 0236; not yet tried on a phone)
+### The vibrator below 2.5 V (both Android configurations, patch 0236; run on this fork's phone on 2026-12-30)
 
 BB10 drives the motor with 2.5 to 3.0 V. `vtg_level` now goes from 12 to 30 (1.2 to 3.0 V) instead of from 25: the lowest voltage the
 PM8922's output has, and BB10's highest. Without a write to `vtg_level` the motor still gets 3.0 V.
