@@ -750,6 +750,19 @@ The input stays at 500 mA until the next start, because Linux does not tell a wa
 raises the limit. A wall charger therefore charges slowly after such a start. `/proc/q20_charge` says "waiting for a source, started
 without one".
 
+### USB after a start without a cable (both Android configurations, patch 0237; not yet tried on a phone)
+
+BB10 puts the USB PHY to sleep when the cable goes out. Since the boot chooser asks BB10 to switch the port on again before the hand-over,
+the kernel finds its clocks running and the controller stopped, and takes that as a start without a cable. Two things are then different:
+
+- the resets `msm_otg` makes of the controller and of the PHY are real (`0x00902910` and `0x00902E20`, bit 0, as in `clock-8960.c`). On this
+  board they were dummies, and the PHY of such a start answered no ULPI access;
+- VBUS is what the charger's USB input says, at each poll of `q20_batt=on` (10 s, 60 s with the screen off), and not a constant "there".
+  The port sleeps until the first cable, and looks at every cable anew.
+
+The kernel log has one line with what it found: `q20: usb: started without a cable: …`. A start with a cable is as before, down to the
+register writes.
+
 ### The vibrator below 2.5 V (both Android configurations, patch 0236; not yet tried on a phone)
 
 BB10 drives the motor with 2.5 to 3.0 V. `vtg_level` now goes from 12 to 30 (1.2 to 3.0 V) instead of from 25: the lowest voltage the

@@ -1,0 +1,324 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 12:15:20 +0100
+Subject: [PATCH] ARM: msm: q20: bring USB up on a phone started without a
+ cable
+
+BB10 puts the PHY to sleep when the cable goes out.  The boot chooser now
+has it switch the port's clocks and supplies on again before the handoff,
+and yet no ULPI access was answered in Linux: msm_otg resets the controller
+and the PHY before it uses them, and on this board both resets were dummies.
+The charger detection read noise, called it a wall charger and put the port
+into low power mode, so a computer never saw a cable that came later.
+
+When the controller is found with its clocks on and its run bit off, which
+is a start without a cable, the two resets are now the real ones, those of
+clock-8960.c.  And VBUS is no longer said to be there from the start: the
+charger's side reports when a source comes and goes.  The port sleeps until
+the first cable and looks at it then, whether that is a computer or a wall
+charger; the next one is looked at anew.  The charger is polled, every ten
+seconds or once a minute with the screen off, so it takes that long.
+
+Nothing changes for a start with a cable.
+---
+ arch/arm/mach-msm/board-q20-batt.c       |   3 +
+ arch/arm/mach-msm/board-q20-usb.c        | 162 +++++++++++++++++++++--
+ arch/arm/mach-msm/include/mach/q20_usb.h |   7 +-
+ 3 files changed, 158 insertions(+), 14 deletions(-)
+
+diff --git a/arch/arm/mach-msm/board-q20-batt.c b/arch/arm/mach-msm/board-q20-batt.c
+index e6a09a8f..e3e2f56d 100644
+--- a/arch/arm/mach-msm/board-q20-batt.c
++++ b/arch/arm/mach-msm/board-q20-batt.c
+@@ -213,6 +213,7 @@
+ #include <mach/clk-provider.h>
+ #include <mach/q20_chg_policy.h>
+ #include <mach/q20_screenoff.h>
++#include <mach/q20_usb.h>
+ 
+ #include "clock-local.h"
+ #include <mach/q20_charge.h>
+@@ -2302,6 +2303,8 @@ static void q20b_report(void)
+ 			q20v.online, q20v.status, q20v.capacity,
+ 			q20v.cap_src ? q20v.cap_src : "-", q20g_mv(q20g.r.vcell),
+ 			q20g_ua(q20g.r.avgcur) / 1000);
++	if (q20v.online != q20b_last_reported_online)
++		q20_usb_cable(q20v.online);
+ 	if (!changed && time_before(jiffies, q20b_last_changed + 60 * HZ))
+ 		return;
+ 	q20b_last_reported_cap = q20v.capacity;
+diff --git a/arch/arm/mach-msm/board-q20-usb.c b/arch/arm/mach-msm/board-q20-usb.c
+index 27085b7c..39100ed8 100644
+--- a/arch/arm/mach-msm/board-q20-usb.c
++++ b/arch/arm/mach-msm/board-q20-usb.c
+@@ -8,10 +8,10 @@
+  * device controller (msm_hsusb, ci13xxx_msm) and the Android gadget on top
+  * of what BB10 left running:
+  *
+- *   clocks	usb_hs1_xcvr_clk, usb_hs1_p_clk, the DFAB vote and the PHY
+- *		reset are dummy clocks.  Nothing is switched on, off, reset or
+- *		re-rated; the USB clocks keep running as BB10 programmed them
+- *		(60 MHz transceiver clock).
++ *   clocks	usb_hs1_xcvr_clk, usb_hs1_p_clk and the DFAB vote are dummy
++ *		clocks.  Nothing is switched on, off or re-rated; the USB
++ *		clocks keep running as BB10 programmed them (60 MHz
++ *		transceiver clock).
+  *   rails	HSUSB_3p3 (PM8921 L3, 3.075 V), HSUSB_1p8 (L4) and HSUSB_VDDCX
+  *		(S3) are regulators that only remember what they were asked
+  *		for.  No RPM request is sent, so BB10's votes stay as they are.
+@@ -22,10 +22,22 @@
+  *		msm_otg that VBUS is present (see "vbus" below).
+  *
+  * So the only hardware this touches is the HS-USB core at 0x12500000 and,
+- * through its ULPI viewport, the integrated PHY.  It works only if BB10 had
+- * USB up (cable in, device enumerated) at the moment of the handoff;
+- * otherwise the interface clock may be gated and the first register access
+- * faults.  It does not, and cannot, change any charger setting: the PM8921
++ * through its ULPI viewport, the integrated PHY.  It needs the clocks and
++ * supplies on at the handoff.  With a computer on the cable BB10 has them on;
++ * without one the boot chooser asks BB10 for them before it starts Linux.
++ *
++ * Started without a cable (q20_usb_cold: the clocks run, the controller does
++ * not) two things differ, as msm_otg does them on every MSM8960 phone:
++ *   - its resets of the controller and of the PHY are real (GCC 0x2910 and
++ *     0x2E20 bit 0).  Without them the PHY answers no ULPI access: every one
++ *     timed out, and a computer never saw the phone (2026-12-30).  With a
++ *     cable they are left out, as before;
++ *   - VBUS is what the charger's USBIN_VALID says (q20_usb_cable(), called
++ *     by board-q20-batt.c at its polls), not a constant 1.  With 1 the
++ *     charger detection runs once, at the start, on lines nobody drives, and
++ *     a "wall charger" found there sends the port to sleep for good.
++ *
++ * It does not, and cannot, change any charger setting: the PM8921
+  * charger keeps whatever input current limit BB10 programmed, and the
+  * charger notifications msm_otg sends after charger detection end in the
+  * !CONFIG_PM8921_CHARGER stubs.
+@@ -35,7 +47,8 @@
+  * Kernel command line:
+  *   q20_usb=off		register nothing (a controller BB10 left running is
+  *				stopped all the same, see q20_usb_quiet())
+- *   board_q20_usb.vbus=0	start with "no VBUS"; later
++ *   board_q20_usb.vbus=0	start with "no VBUS" (what a start without a
++ *				cable does by itself); later
+  *				/sys/module/board_q20_usb/parameters/vbus
+  *				(0 or 1) plays cable out / cable in
+  */
+@@ -53,6 +66,9 @@
+ #include <linux/regulator/machine.h>
+ #include <linux/usb/msm_hsusb.h>
+ #include <linux/usb/android.h>
++#include <linux/delay.h>
++#include <linux/device.h>
++#include <linux/msm_ssbi.h>
+ 
+ #include <asm/mach-types.h>
+ #include <asm/mach/map.h>
+@@ -60,11 +76,14 @@
+ #include <mach/clk-provider.h>
+ #include <mach/irqs.h>
+ #include <mach/msm_iomap.h>
++#include <mach/q20_rails.h>
+ #include <mach/q20_usb.h>
+ 
+ #define Q20_USB_SHIM_DECLARE_ONLY
+ #include <mach/q20_usb_shim.h>
+ 
++#include "clock-local.h"
++
+ /* HS-USB core 1 (ChipIdea), same block as MSM8960_HSUSB_PHYS in devices-8960.c */
+ #define Q20_HSUSB_PHYS		0x12500000
+ #define Q20_HSUSB_SIZE		SZ_4K
+@@ -90,9 +109,20 @@ early_param("q20_usb", q20_usb_setup);
+ /* ------------------------------------------------------------------ */
+ #define Q20_HSUSB_VIRT		0xFA88A000	/* static mapping, for map_io */
+ #define Q20_GCC_HALT_DFAB	0x2FC8		/* CLK_HALT_DFAB_STATE: b0 usb_hs1_xcvr_clk, b1 usb_hs1_p_clk */
++#define Q20_GCC_USB_HS1_RESET	0x2910		/* b0: the controller held in reset */
++#define Q20_GCC_USB_PHY0_RESET	0x2E20		/* b0: the PHY held in reset */
+ #define Q20_HSUSB_USBCMD	0x140		/* b0: run */
+ #define Q20_HSUSB_ENDPTSTAT	0x1B8		/* armed endpoints: b0-15 OUT, b16-31 IN */
+ 
++#define Q20_HSUSB_ULPI		0x170		/* viewport: b30 busy, b29 write, b23:16 register, b15:8 read */
++#define Q20_HSUSB_PORTSC	0x184
++#define Q20_PM_L3		0x0B2		/* PMIC control bytes of the PHY's supplies, read only */
++#define Q20_PM_L4		0x0B4
++
++/* The clocks ran at the handoff and the controller did not: a start without a cable */
++static bool q20_usb_cold;
++static int q20_usb_vbus = 1;
++
+ /*
+  * With a cable to a computer BB10's receive buffers stay armed in the
+  * controller, and a computer sends by itself (its network stack talks to
+@@ -127,6 +157,10 @@ void __init q20_usb_quiet(void)
+ 	}
+ 	iotable_init(&regs, 1);
+ 	cmd = readl_relaxed(usb + Q20_HSUSB_USBCMD);
++	if (!(cmd & BIT(0))) {
++		q20_usb_cold = true;
++		q20_usb_vbus = 0;	/* until q20_usb_cable() says otherwise */
++	}
+ 	armed = readl_relaxed(usb + Q20_HSUSB_ENDPTSTAT);
+ 	if (cmd & BIT(0)) {
+ 		writel_relaxed(cmd & ~BIT(0), usb + Q20_HSUSB_USBCMD);
+@@ -162,7 +196,6 @@ int q20_usb_xo_mode_vote(struct msm_xo_voter *xo_voter,
+ /* ------------------------------------------------------------------ */
+ static DEFINE_MUTEX(q20_usb_vbus_lock);
+ static void (*q20_usb_vbus_notify)(int online);
+-static int q20_usb_vbus = 1;
+ 
+ /*
+  * msm_otg calls this from its probe.  Its first notification only records
+@@ -185,6 +218,25 @@ void q20_usb_unregister_vbus_sn(void (*callback)(int))
+ 	mutex_unlock(&q20_usb_vbus_lock);
+ }
+ 
++/*
++ * The charger's side saw a source come or go.  After a start with a cable
++ * nothing is passed on: VBUS stays 1, and a computer finds the pull-up on at
++ * once whenever the cable comes back.
++ */
++void q20_usb_cable(bool in)
++{
++	if (!q20_usb_cold)
++		return;
++	mutex_lock(&q20_usb_vbus_lock);
++	if (q20_usb_vbus != in) {
++		q20_usb_vbus = in;
++		pr_info("q20: usb: started without a cable: a source %s\n", in ? "is there now" : "is gone");
++		if (q20_usb_vbus_notify)
++			q20_usb_vbus_notify(in);
++	}
++	mutex_unlock(&q20_usb_vbus_lock);
++}
++
+ static int q20_usb_vbus_set(const char *val, const struct kernel_param *kp)
+ {
+ 	int v, ret;
+@@ -303,13 +355,97 @@ static struct platform_device q20_usb_rails_device = {
+ };
+ 
+ /* ------------------------------------------------------------------ */
+-/* Clocks: all dummies                                                 */
++/* Clocks: none is switched; two resets after a start without a cable  */
+ /* ------------------------------------------------------------------ */
++/*
++ * msm_otg_phy_reset() resets the controller through alt_core_clk and the PHY
++ * through phy_clk, as clock-8960.c has them (usb_hs1_xcvr_clk, usb_phy0_clk).
++ * After a start with a cable both are left out, as they always were here: the
++ * PHY runs as BB10 set it up.
++ */
++static int q20_usb_block_reset(unsigned int reg, enum clk_reset_action action)
++{
++	void __iomem *r = MSM_CLK_CTL_BASE + reg;
++	unsigned long flags;
++	u32 v;
++
++	if (!q20_usb_cold)
++		return 0;
++	spin_lock_irqsave(&local_clock_reg_lock, flags);
++	v = readl_relaxed(r) & ~BIT(0);
++	if (action == CLK_RESET_ASSERT)
++		v |= BIT(0);
++	writel_relaxed(v, r);
++	spin_unlock_irqrestore(&local_clock_reg_lock, flags);
++	mb();
++	return 0;
++}
++
++/* Once, before the first reset: what BB10 left, for the log.  Supplies: bit 7 is on. */
++static void q20_usb_as_found(void)
++{
++	static bool said;
++	void __iomem *usb = (void __iomem *)Q20_HSUSB_VIRT;
++	struct device *d;
++	u8 l3 = 0, l4 = 0;
++	u32 portsc, view = 0;
++	int us, rc = -ENODEV;
++
++	if (said || !q20_usb_cold)
++		return;
++	said = true;
++	d = q20_rails_ssbi_get();
++	if (d) {
++		rc = msm_ssbi_read(d, Q20_PM_L3, &l3, 1);
++		if (!rc)
++			rc = msm_ssbi_read(d, Q20_PM_L4, &l4, 1);
++		put_device(d);
++	}
++	portsc = readl_relaxed(usb + Q20_HSUSB_PORTSC);
++	writel_relaxed(BIT(30), usb + Q20_HSUSB_ULPI);	/* read register 0, the vendor ID */
++	mb();
++	for (us = 0; us < 1000; us += 10) {
++		view = readl_relaxed(usb + Q20_HSUSB_ULPI);
++		if (!(view & BIT(30)))
++			break;
++		udelay(10);
++	}
++	pr_info("q20: usb: started without a cable: L3 0x%02x L4 0x%02x (%d), PORTSC 0x%08x, the PHY %s before its reset (viewport 0x%08x)\n",
++		l3, l4, rc, portsc, (view & BIT(30)) ? "does not answer" : "answers", view);
++}
++
++static int q20_usb_link_reset(struct clk *clk, enum clk_reset_action action)
++{
++	if (action == CLK_RESET_ASSERT)
++		q20_usb_as_found();
++	return q20_usb_block_reset(Q20_GCC_USB_HS1_RESET, action);
++}
++
++static int q20_usb_phy_reset(struct clk *clk, enum clk_reset_action action)
++{
++	return q20_usb_block_reset(Q20_GCC_USB_PHY0_RESET, action);
++}
++
++static struct clk_ops q20_usb_link_ops = { .reset = q20_usb_link_reset };
++static struct clk_ops q20_usb_phy_ops = { .reset = q20_usb_phy_reset };
++
++static struct clk q20_usb_link_clk = {
++	.dbg_name = "q20_usb_link",
++	.ops = &q20_usb_link_ops,
++	CLK_INIT(q20_usb_link_clk),
++};
++
++static struct clk q20_usb_phy_clk = {
++	.dbg_name = "q20_usb_phy",
++	.ops = &q20_usb_phy_ops,
++	CLK_INIT(q20_usb_phy_clk),
++};
++
+ static struct clk_lookup q20_usb_clocks[] = {
+ 	CLK_DUMMY("core_clk", NULL, "msm_otg", 0),
+ 	CLK_DUMMY("iface_clk", NULL, "msm_otg", 0),
+-	CLK_DUMMY("alt_core_clk", NULL, "msm_otg", 0),
+-	CLK_DUMMY("phy_clk", NULL, "msm_otg", 0),
++	CLK_LOOKUP("alt_core_clk", q20_usb_link_clk, "msm_otg"),
++	CLK_LOOKUP("phy_clk", q20_usb_phy_clk, "msm_otg"),
+ };
+ 
+ /* ------------------------------------------------------------------ */
+diff --git a/arch/arm/mach-msm/include/mach/q20_usb.h b/arch/arm/mach-msm/include/mach/q20_usb.h
+index e3552367..d3aed3b2 100644
+--- a/arch/arm/mach-msm/include/mach/q20_usb.h
++++ b/arch/arm/mach-msm/include/mach/q20_usb.h
+@@ -1,16 +1,21 @@
+ /* SPDX-License-Identifier: GPL-2.0-only */
+ /* Copyright The bb2droid Authors */
+ /*
+- * BlackBerry Classic (Q20): what board-q20-usb.c shares with board-q20.c.
++ * BlackBerry Classic (Q20): what board-q20-usb.c shares with board-q20.c and
++ * board-q20-batt.c.
+  */
+ #ifndef __MACH_Q20_USB_H
+ #define __MACH_Q20_USB_H
+ 
++#include <linux/types.h>
++
+ /* q20_map_io(): the USB controller BB10 left running is stopped. */
+ #ifdef CONFIG_Q20_USB
+ void q20_usb_quiet(void);
++void q20_usb_cable(bool in);	/* a source on USB came or went; process context */
+ #else
+ static inline void q20_usb_quiet(void) { }
++static inline void q20_usb_cable(bool in) { }
+ #endif
+ 
+ #endif
