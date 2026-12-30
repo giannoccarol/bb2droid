@@ -907,8 +907,7 @@ on boot
     chown system system /sys/class/leds/red/device/blink
 
     # --- Vibrator (PM8922, timed_output; kernel q20_vib=on, board-q20-vib.c) ----------------------
-    # The rc of vibrator@1.0-service.lineage also chowns the strength node (vtg_level, 25–30 =
-    # 2.5–3.0 V) at early-boot.
+    # For vibrator/, which runs as system: the time and the voltage (vtg_level, tenths of a volt).
     chown system system /sys/class/timed_output/vibrator/enable
     chown system system /sys/class/timed_output/vibrator/vtg_level
 

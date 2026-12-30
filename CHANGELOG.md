@@ -11,6 +11,24 @@ are in UTC.
 
 ## [Unreleased]
 
+### Added
+
+- Fork, Android 11: a vibrator service of the fork's own (`devices/classic/android-11/device/vibrator`), after that of the Lumia 950 and
+  950 XL. Taps, ticks and long presses are pulses of different length and strength instead of the same 20 ms for everything, and the
+  vibration strengths in the settings make a difference.
+
+### Changed
+
+- Mora 10 Launcher 0.8.4 instead of 0.8.0: four new widgets, menus that follow the finger, two whole rows of Active Frames on the Classic's square
+  screen, and a swipe to the side no longer pulls the notifications down.
+
+### Fixed
+
+- A phone started without a cable did not charge from one plugged in later, until the next start with a cable. The kernel now waits for a
+  source and then sets the charger up as BB10 does (kernel 0235).
+- After such a start a computer never saw the phone either. BB10 keeps the USB controller off without a cable; the boot chooser now has
+  BB10 switch it on before the switch to Android.
+
 ## [0.3.13-testkeys] - 2026-12-30
 
 ### Added

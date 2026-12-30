@@ -807,33 +807,25 @@ PRODUCT_PACKAGES += \
 endif
 
 # Vibrator (PM8922 VIB_DRV; timed_output "vibrator" from the kernel's board-q20-vib.c).
-#   The node exists only with q20_vib=on on the kernel command line. Without it the HAL service
-#   starts but on() fails (no vibration, nothing else).
-#   Q20_VIBRATOR_HAL := lineage (default) hardware/lineage/interfaces/vibrator/1.0-lineage:
-#       /sys/devices/virtual/timed_output/vibrator/{enable,vtg_level,vtg_min,vtg_max}. Has strength
-#       control (setAmplitude) and the CLICK effect. The kernel reports vtg_min 25 and vtg_max 30
-#       (units of 100 mV: 2.5–3.0 V). The executable label (hal_vibrator_default_exec) and the
-#       sysfs label (sysfs_vibrator) are in device/lineage/sepolicy/common.
-#   Q20_VIBRATOR_HAL := aosp  [htc]: android.hardware.vibrator@1.0-impl + -service +
-#       vibrator.default (libhardware): uses only /sys/class/timed_output/vibrator/enable (or
-#       /sys/class/leds/vibrator when that is missing). No strength control. Without the node the
-#       HAL cannot open and the service is not registered (Android sees no vibrator).
-#   The AIDL default implementation of 12L AOSP (android.hardware.vibrator-service.example) is an
-#   example that drives no hardware, so it is not used.
+#   The node exists only with q20_vib=on on the kernel command line. Without it the service starts
+#   but on() fails (no vibration, nothing else).
+#   Q20_VIBRATOR_HAL := q20 (default) vibrator/: the Lumia 950's service (msft/cityman_mainline) on
+#       this node: every effect and primitive of Android 11, a short pulse made stronger by its
+#       length, the motor's measured numbers in Motor.h. AIDL, with its own VINTF fragment.
+#   Q20_VIBRATOR_HAL := lineage  hardware/lineage/interfaces/vibrator/1.0-lineage, the default up to
+#       0.3.13: HIDL 1.0, amplitude as the voltage alone and the one effect CLICK (20 ms). Its
+#       VINTF fragment is manifest_vibrator.xml (BoardConfig.mk).
+#   The labels are in sepolicy/vendor/file_contexts and device/lineage/sepolicy/common.
 Q20_WITH_VIBRATOR ?= true
-Q20_VIBRATOR_HAL ?= lineage
+Q20_VIBRATOR_HAL ?= q20
 ifeq ($(Q20_WITH_VIBRATOR),true)
-ifeq ($(Q20_VIBRATOR_HAL),aosp)
-PRODUCT_PACKAGES += \
-    android.hardware.vibrator@1.0-impl \
-    android.hardware.vibrator@1.0-service \
-    vibrator.default
-else
+ifeq ($(Q20_VIBRATOR_HAL),lineage)
 PRODUCT_PACKAGES += \
     android.hardware.vibrator@1.0-service.lineage
+else
+PRODUCT_PACKAGES += \
+    android.hardware.vibrator-service.q20
 endif
-# BoardConfig.mk adds the VINTF fragment manifest_vibrator.xml (HIDL 1.0 IVibrator/default, the
-# same for both implementations) under the same switch.
 endif
 
 # Sensors (GSBI12 I2C: LIS3DSH accelerometer, MPU-3050 gyroscope, AMI306 magnetometer, RPR-0400

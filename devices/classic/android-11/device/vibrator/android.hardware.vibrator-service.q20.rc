@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The bb2droid Authors
+service vendor.vibrator-q20 /vendor/bin/hw/android.hardware.vibrator-service.q20
+    class hal
+    user system
+    group system
+    priority -8

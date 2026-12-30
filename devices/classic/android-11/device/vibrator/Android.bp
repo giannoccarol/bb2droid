@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright The bb2droid Authors
+
+cc_binary {
+    name: "android.hardware.vibrator-service.q20",
+    relative_install_path: "hw",
+    init_rc: ["android.hardware.vibrator-service.q20.rc"],
+    vintf_fragments: ["android.hardware.vibrator-service.q20.xml"],
+    srcs: [
+        "Vibrator.cpp",
+        "service.cpp",
+    ],
+    shared_libs: [
+        "libbase",
+        "libbinder_ndk",
+        "android.hardware.vibrator-ndk_platform",
+    ],
+    vendor: true,
+}

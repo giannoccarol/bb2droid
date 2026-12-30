@@ -192,9 +192,11 @@ Q20_WITH_LIGHTS ?= true
 ifeq ($(Q20_WITH_LIGHTS),true)
 DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/manifest_lights.xml
 endif
-# The vibrator is shipped by default too (same default as device.mk).
+# The vibrator is shipped by default too (same defaults as device.mk). vibrator/ brings its own VINTF
+# fragment; manifest_vibrator.xml is the one of LineageOS's HIDL service.
 Q20_WITH_VIBRATOR ?= true
-ifeq ($(Q20_WITH_VIBRATOR),true)
+Q20_VIBRATOR_HAL ?= q20
+ifeq ($(Q20_WITH_VIBRATOR)-$(Q20_VIBRATOR_HAL),true-lineage)
 DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/manifest_vibrator.xml
 endif
 # So are the sensors (same default as device.mk): the HIDL 1.0 ISensors/default fragment, and

@@ -23,6 +23,7 @@
 # reads the thermal zones (sysfs_thermal, readable by every domain in device/qcom/sepolicy-legacy common/domain.te) and
 # the kernel's tsens_calibration (labelled sysfs_thermal in genfs_contexts).
 /(vendor|system/vendor)/bin/hw/android\.hardware\.thermal@2\.0-service\.classic  u:object_r:hal_thermal_default_exec:s0
+/(vendor|system/vendor)/bin/hw/android\.hardware\.vibrator-service\.q20          u:object_r:hal_vibrator_default_exec:s0
 
 # Notification LED: labelled in genfs_contexts (upstream's way, 69d1467).
 
