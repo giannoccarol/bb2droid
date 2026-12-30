@@ -181,8 +181,12 @@ it all back. The kernel relies on what BB10 left (patch 0009), so without a cabl
 The boot chooser therefore writes the first request itself, after it has paused BB10's watchdog and before the hand-over
 ([bb10/boot-chooser/README.md](../../bb10/boot-chooser/README.md)). Nothing in the kernel changes: it finds the controller as after a start
 with a cable, and the bus-suspend watch above plugs the device in again every 20 s to 320 s, so that a later cable is noticed. The price is
-the same as after every start with a cable: the PHY stays supplied while no cable is in. What that costs has not been measured. *The request
-from the chooser has not run on a phone yet.*
+the same as after every start with a cable: the PHY stays supplied while no cable is in. What that costs has not been measured.
+
+On this fork's phone on 2026-12-30, in BB10's root shell and with the cable in: "off" stopped the transceiver's clock and both clock
+enables (`0x00902FC8` bit 0, `0x00902900` bit 4, `0x0090290C` bits 8, 9 and 11), "on" had them running again by the first read after it,
+and the computer found the phone again within seconds. A request for a node that does not exist is refused, so the answer in the log means
+something. *The same from the chooser, with the cable really out, has not been tried yet.*
 
 ## What this branch implemented
 

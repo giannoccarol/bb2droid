@@ -71,7 +71,8 @@ and BB10 stays on.
    power manager for the controller, with the request BB10's own USB driver writes when a cable comes in (`/dev/npa`,
    `usb:persistent /devcfg/usb/1 5 45`). With a cable in it is on already and the request changes nothing. The log has the answer
    (`USB: asked for ...`). A request that fails or does not come back within 3 s does not stop the launch. When the launch does not
-   happen after all, the controller goes off again (`... 1 4 0`), unless a cable came in meanwhile. *Not yet tried on a phone.*
+   happen after all, the controller goes off again (`... 1 4 0`), unless a cable came in meanwhile. The two requests ran on a phone from a root
+   shell on 2026-12-30 ([docs/hardware/usb.md](../../docs/hardware/usb.md)); *the chooser has not made them there yet.*
 5. Any failure or cancellation undoes the watchdog and state changes and leaves BB10 running. With `boot_dialog=1`,
    after repeated attempts without a success marker, automatic start stops and the chooser only asks.
 6. A launch that comes back with `HANDOFF-ABORTED-CPU1-NOT-PARKED` is repeated, up to `launch_retries` times (default 2,
