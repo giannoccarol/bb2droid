@@ -58,8 +58,8 @@ flavour and the release kernel is read from the source and checked by host tests
   without private release keys, as the maintainer's other ROMs are. It
   takes two explicit requests, and without both the refusals above stay: the build with
   `BB2DROID_TEST_KEYS=1` and no key folder, and `assemble.py --test-keys`. The images then report
-  `ro.build.tags=test-keys`, `release-info.txt` says `signing=aosp-test-keys`, the release id
-  ends in `-testkeys` and the folder's name contains `test-keys`. Everything else of `standard`
+  `ro.build.tags=test-keys`, `release-info.txt` says `signing=aosp-test-keys` and the names
+  of the folder and of the zip contain `test-keys`. Up to 0.3.13 the version ended in `-testkeys` as well. Everything else of `standard`
   is unchanged: no USB root shell, the plain ramdisk, the release kernel, the forbidden files.
   **What such a release is worth:** exactly what the second item of this list says of the test
   keys. Anyone can sign an app that the system takes as its own (shared system user id,

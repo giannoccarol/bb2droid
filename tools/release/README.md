@@ -77,14 +77,15 @@ they hold the hardware test app (every image of either flavour should; a release
 project's public releases, and what such a signature is worth). Without the flag those keys stay refused. With it
 the release must be what it says: the platform certificate is the AOSP test one, the images say
 `ro.build.tags=test-keys`, the build record says they were signed with the build's default keys (built with
-`BB2DROID_TEST_KEYS=1`, [`android/README.md`](../../android/README.md)), the version ends in `-testkeys` (letters or
-digits may follow, e.g. `0.1.0-testkeys2`) and the name of the output folder contains `test-keys`.
+`BB2DROID_TEST_KEYS=1`, [`android/README.md`](../../android/README.md)), and the
+name of the output folder contains `test-keys`: the zip gets its name from it, and System update on the phone looks for that word. The version
+itself no longer has it (up to 0.3.13 it had to end in `-testkeys`).
 `release-info.txt` says `signing=aosp-test-keys` (`signing=own-keys` for every other `standard` release) and the
 run prints a NOTE. Every other check of `standard` stays; the flag is refused for `dev`.
 
 ```sh
-python3 tools/release/assemble.py --flavour standard --test-keys --version 0.1.0-testkeys \
-    --out <folder>/bb2droid-classic-0.1.0-testkeys-standard-test-keys ...
+python3 tools/release/assemble.py --flavour standard --test-keys --version 0.3.14 \
+    --out <folder>/bb2droid-classic-0.3.14-standard-test-keys ...
 ```
 
 A release made with `development.json`, with a debug ramdisk, with images that hold BlackBerry firmware, the GPU

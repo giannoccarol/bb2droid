@@ -578,9 +578,11 @@ class Accepted(unittest.TestCase):
             self.assertIn(line + '\n', info)
         self.assertIn('NOTE: a standard release signed with the public AOSP test keys (--test-keys)', output)
         self.assertNotIn('open to anyone with a USB cable', output)
-        # A later suffix is taken too; a release with own keys says so as well.
-        status, output, out = run_with_test_keys('accepted-2', version='0.1.0-testkeys2')
-        self.assertEqual(status, 0, output)
+        # The version itself does not have to say it (since 0.3.14); a release with own keys says so as well.
+        for count, version in enumerate(('0.3.14', '0.3.14-rc1', '0.1.0-testkeys2'), 2):
+            status, output, out = run_with_test_keys('accepted-%d' % count, version=version)
+            self.assertEqual(status, 0, output)
+            self.assertIn('signing=aosp-test-keys\n', folder_bytes(out)['release-info.txt'].decode())
         status, output, out = run('standard')
         self.assertEqual(status, 0, output)
         self.assertIn('signing=own-keys\n', folder_bytes(out)['release-info.txt'].decode())
@@ -1199,9 +1201,6 @@ class Refused(unittest.TestCase):
         self.refused('--test-keys is for a flavour signed with own keys', 'dev', more=['--test-keys'])
 
     def test_test_keys_release_says_so_in_its_names(self):
-        for version in ('0.1.0', '0.1.0-rc1', '0.1.0-testkey'):
-            self.refused_with_test_keys('the version must end in a -testkeys suffix', 'version', version=version,
-                                   folder='bb2droid-test-keys')
         for folder in ('bb2droid-classic-0.1.0-standard', 'testkeys', 'release'):
             self.refused_with_test_keys('the name of the folder must contain test-keys', 'folder', folder=folder)
 

@@ -76,9 +76,9 @@ Inputs
   --test-keys        standard only: this release is signed with the public AOSP test keys, and
                      says so. Without it a standard release with those keys is refused (the
                      default). With it the images must be signed with them (built with
-                     BB2DROID_TEST_KEYS=1, android/README.md), the version must end in a
-                     -testkeys suffix and the folder's name must contain test-keys, and
-                     release-info.txt says signing=aosp-test-keys. Every other rule of the
+                     BB2DROID_TEST_KEYS=1, android/README.md), the folder's name must
+                     contain test-keys, and release-info.txt says
+                     signing=aosp-test-keys. Every other rule of the
                      flavour stays. docs/security.md, item 1 of the minimum bar, says what such a
                      release is worth.
   --xz               store system.img, vendor.img and vendor-emmc.img xz-compressed (slow; for
@@ -160,8 +160,7 @@ What is checked. Any failure refuses the whole release (exit status 3) and leave
     - with --test-keys, the other way round, so that the release is what its name says: the
       platform certificate is the public AOSP test one; ro.build.tags is test-keys; the build
       record says the images were signed with the build's default keys, the AOSP test folder;
-      the version ends in -testkeys (letters or digits may follow) and the name of the folder
-      contains test-keys
+      the name of the folder contains test-keys
     - no file of the Adreno user-space driver in the vendor images: the build record says
       Q20_GPU_DRIVER_IN_IMAGE=false (a fixed switch), it has the SHA-256 of every file of vendor.img,
       and none of them is a value of the device tree's gpu-driver/q20-gpu-driver.txt (a tree with
@@ -276,8 +275,7 @@ SHA256 = re.compile(r'[0-9a-f]{64}\Z')
 # Fork: the line of a kernel patch that sets the size of the write fence's allow table (the internal storage).
 FENCE_DEFINE = re.compile(r'\+#define[ \t]+Q20_EMMC_MAX_EXTENTS[ \t]+([0-9]{1,5})[ \t]*\Z')
 VERSION = re.compile(r'[0-9]{1,4}(\.[0-9]{1,4}){1,2}(-[a-z][a-z0-9]{0,11})?\Z')
-# A release signed with the public AOSP test keys (--test-keys) says so in its version and in its folder's name.
-TEST_KEYS_VERSION = re.compile(r'-testkeys[a-z0-9]*\Z')
+# A release signed with the public AOSP test keys (--test-keys) says so in its folder's name.
 TEST_KEYS_NAME = 'test-keys'
 PACKAGE_ID = re.compile(r'testDev_[A-Za-z0-9_]{1,40}\Z')
 KERNEL_AT, ATAGS_AT = 0x92000000, 0x90000100
@@ -1021,11 +1019,9 @@ def assemble(options, root=ROOT):
         if not own_keys:
             raise Refused('--test-keys is for a flavour signed with own keys (standard); %s takes any keys as it is'
                           % flavour)
-        # The release says what it is signed with wherever it is named: in release.json, which travels with
-        # the files, and in the name of the folder, from which the package gets its name.
-        if not TEST_KEYS_VERSION.search(version):
-            raise Refused('--test-keys: the version must end in a -testkeys suffix (e.g. 0.1.0-testkeys or '
-                          '0.1.0-testkeys2), got %s' % version)
+        # The release says what it is signed with in release-info.txt, which travels with the files, and in the
+        # name of the folder, from which the package gets its name: Android's System update looks for the word there.
+        # Up to 0.3.13 the version had it as well (0.3.13-testkeys).
         if TEST_KEYS_NAME not in os.path.basename(out):
             raise Refused('--test-keys: the name of the folder must contain %s (e.g. bb2droid-classic-%s-%s-%s), got %s'
                           % (TEST_KEYS_NAME, version, flavour, TEST_KEYS_NAME, os.path.basename(out)))

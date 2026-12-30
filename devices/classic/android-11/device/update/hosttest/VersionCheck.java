@@ -19,7 +19,8 @@ final class VersionCheck {
     public static void main(String[] args) {
         // in the order they came out
         String[] releases = {"0.1.0-testkeys", "0.2.2-testkeysrc1", "0.2.2-testkeysrc2", "0.2.2-testkeys", "0.3.0-testkeys",
-                "0.3.6-testkeys", "0.3.7-testkeysrc2", "0.3.7-testkeysrc10", "0.3.7-testkeys", "0.10.0-testkeys", "1.0.0-rc1", "1.0.0"};
+                "0.3.6-testkeys", "0.3.7-testkeysrc2", "0.3.7-testkeysrc10", "0.3.7-testkeys", "0.3.13-testkeys", "0.3.14-rc1", "0.3.14-rc2",
+                "0.3.14", "0.10.0-testkeys", "1.0.0-rc1", "1.0.0"};
         for (int i = 0; i < releases.length; i++) {
             for (int k = 0; k < releases.length; k++) {
                 older(releases[i], releases[k], i < k);
