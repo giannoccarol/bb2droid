@@ -39,12 +39,12 @@ constexpr char kLevel[] = "/sys/devices/virtual/timed_output/vibrator/vtg_level"
  */
 
 /* The least that can be felt */
-constexpr float kMinStrength = 0.06f;
+constexpr float kMinStrength = 0.07f;
 /* Weaker than this is silence */
 constexpr float kNoStrength = 0.02f;
 /* An amplitude that comes within this time from on() is that of the whole vibration */
 constexpr int32_t kFirstAmplitudeMs = 5;
-/* One vibration lasts at most 15 s, like in the stock kernel */
+/* One vibration lasts at most 15 s, the most the kernel takes */
 constexpr int32_t kMaxMs = 15000;
 /* How often a strength that changes is brought up to date */
 constexpr int32_t kRampStepMs = 12;
@@ -106,15 +106,19 @@ struct Primitive {
     int32_t rampMs;
 };
 
+/*
+ * Weaker than on the Lumias: this motor has no brake, so what is stronger is longer, and
+ * from some 60 ms on it is felt as a buzz and no longer as a click.
+ */
 constexpr Primitive kPrimitives[] = {
         {CompositePrimitive::NOOP, 0.0f, 0},
-        {CompositePrimitive::CLICK, 0.80f, 0},
-        {CompositePrimitive::THUD, 1.00f, 0},
+        {CompositePrimitive::CLICK, 0.32f, 0},
+        {CompositePrimitive::THUD, 0.54f, 0},
         {CompositePrimitive::SPIN, 0.80f, 150},
         {CompositePrimitive::QUICK_RISE, 1.00f, 150},
         {CompositePrimitive::SLOW_RISE, 1.00f, 500},
         {CompositePrimitive::QUICK_FALL, 1.00f, 100},
-        {CompositePrimitive::LIGHT_TICK, 0.35f, 0},
+        {CompositePrimitive::LIGHT_TICK, 0.10f, 0},
 };
 
 const Primitive* findPrimitive(CompositePrimitive id) {
@@ -162,13 +166,13 @@ struct Predefined {
 };
 
 constexpr Predefined kEffects[] = {
-        {Effect::CLICK, 0.28f, 0.45f, 0.75f, 0},
-        {Effect::DOUBLE_CLICK, 0.28f, 0.45f, 0.75f, 110},
-        {Effect::TICK, 0.14f, 0.21f, 0.35f, 0},
-        {Effect::THUD, 0.55f, 0.80f, 1.00f, 0},
-        {Effect::POP, 0.14f, 0.21f, 0.35f, 0},
-        {Effect::HEAVY_CLICK, 0.40f, 0.65f, 0.95f, 0},
-        {Effect::TEXTURE_TICK, 0.09f, 0.12f, 0.20f, 0},
+        {Effect::CLICK, 0.12f, 0.20f, 0.32f, 0},
+        {Effect::DOUBLE_CLICK, 0.12f, 0.20f, 0.32f, 130},
+        {Effect::TICK, 0.08f, 0.12f, 0.20f, 0},
+        {Effect::THUD, 0.32f, 0.45f, 0.54f, 0},
+        {Effect::POP, 0.08f, 0.12f, 0.20f, 0},
+        {Effect::HEAVY_CLICK, 0.20f, 0.32f, 0.45f, 0},
+        {Effect::TEXTURE_TICK, 0.07f, 0.08f, 0.12f, 0},
 };
 
 ndk::ScopedAStatus unsupported() {

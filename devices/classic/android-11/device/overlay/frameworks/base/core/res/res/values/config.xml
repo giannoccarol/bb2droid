@@ -27,6 +27,21 @@
          (API 19 and later) always show ⋮ whatever this value is. -->
     <integer name="config_overrideHasPermanentMenuKey">2</integer>
 
+    <!-- What a notification does that brings no vibration of its own: two short beats. Android's are two of 350 ms,
+         which this motor turns into a buzz. vibrator/ drives a beat of 50 ms for 70, what it takes to be felt. -->
+    <integer-array name="config_defaultNotificationVibePattern">
+        <item>0</item>
+        <item>50</item>
+        <item>110</item>
+        <item>50</item>
+    </integer-array>
+    <integer-array name="config_notificationFallbackVibePattern">
+        <item>0</item>
+        <item>50</item>
+        <item>110</item>
+        <item>50</item>
+    </integer-array>
+
     <!-- Value for a build without sensors (Q20_WITH_SENSORS=false). In a build with sensors, overlay-sensors/ overrides it with true ("Sensors" in device.mk). -->
     <bool name="config_supportAutoRotation">false</bool>
 
