@@ -167,6 +167,23 @@ Release kernel and `standard` images of 0.3.13 candidates, mode 0, a Linux compu
   tethers `usb0` with Wi-Fi as the source, the computer (`18D1:4EE4`, `rndis_host`) got an address, and through the phone it
   downloaded at 36 Mbit/s and uploaded at 33. Mobile data as the source was not tried: there was no SIM card in the phone.
 
+## Started without a cable (2026-12-30)
+
+On this fork's phone Android was started without a cable and a computer plugged in hours later never saw it: no `adb`, no MTP, not even a
+device on the bus. Seen with 0.3.13 and its candidate, on the internal storage; with the cable back in BB10 the same computer, port and
+cable worked at once.
+
+BB10's USB driver asks BB10's power manager for the controller when a cable comes in and gives it back when the cable goes:
+`usb:persistent /devcfg/usb/1 5 45` and `usb:persistent /devcfg/usb/1 4 0`, written to `/dev/npa`. The first switches on the clocks
+(AHB and transceiver, with votes for CXO and the fabrics) and the PHY's supplies, then resets and sets up the controller; the second takes
+it all back. The kernel relies on what BB10 left (patch 0009), so without a cable it finds a controller without clocks and leaves it alone.
+
+The boot chooser therefore writes the first request itself, after it has paused BB10's watchdog and before the hand-over
+([bb10/boot-chooser/README.md](../../bb10/boot-chooser/README.md)). Nothing in the kernel changes: it finds the controller as after a start
+with a cable, and the bus-suspend watch above plugs the device in again every 20 s to 320 s, so that a later cable is noticed. The price is
+the same as after every start with a cable: the PHY stays supplied while no cable is in. What that costs has not been measured. *The request
+from the chooser has not run on a phone yet.*
+
 ## What this branch implemented
 
 - Kernel patch 0092: the FunctionFS callbacks of the android gadget without a device (item 4).

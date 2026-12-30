@@ -214,6 +214,8 @@ EOF
 	: > "$T/pps/navc"
 	# Development Mode off, as after every BB10 restart; the control object receives commands
 	devmode_obj false; : > "$T/pps/devc"
+	# BB10's power manager, which takes one request a write
+	: > "$T/npa"
 	# coreServices2's shutdown service (restart)
 	: > "$T/pps/shutc"
 	# app channel: request is a FIFO (blocking read), status is a file
@@ -541,7 +543,7 @@ run_boot() { # shell -> $T/out
 	export BB2DROID_CHOOSER_TEST=1 BB2DROID_CHOOSER_PATH="$T/bin:/usr/bin:/bin" BB2DROID_CHOOSER_A="$T/addon" BB2DROID_CHOOSER_S="$R" BB2DROID_CHOOSER_RUNDIR="$T/rundir"
 	export BB2DROID_CHOOSER_DLGMOCK="$T/mock" BB2DROID_CHOOSER_NAVC="$T/pps/navc" BB2DROID_CHOOSER_NAVST="$T/pps/navst" BB2DROID_CHOOSER_BTN="$T/pps/buttons" BB2DROID_CHOOSER_BATT="$T/pps/battery"
 	export BB2DROID_CHOOSER_DISP="$T/pps/display" BB2DROID_CHOOSER_SDDEV="$T/sd0" BB2DROID_CHOOSER_SDMNT="$T/sdmnt" BB2DROID_CHOOSER_PT="$T/bin/pathtrust"
-	export BB2DROID_CHOOSER_WDOG="$T/bin/watchdog" BB2DROID_CHOOSER_SLEEP="$T/bin/fsleep" BB2DROID_CHOOSER_RESETINFO="$T/reset_info"
+	export BB2DROID_CHOOSER_NPA="$T/npa" BB2DROID_CHOOSER_WDOG="$T/bin/watchdog" BB2DROID_CHOOSER_SLEEP="$T/bin/fsleep" BB2DROID_CHOOSER_RESETINFO="$T/reset_info"
 	export BB2DROID_CHOOSER_AUTOC="$T/pps/autoc" BB2DROID_CHOOSER_AUTOO="$T/pps/autoo" BB2DROID_CHOOSER_CH="$T/ch" BB2DROID_CHOOSER_APPS="$T/apps" BB2DROID_CHOOSER_APPOWNER=0
 	export BB2DROID_CHOOSER_HOOKC="$HC" BB2DROID_CHOOSER_EMMC="$T/emmc" BB2DROID_CHOOSER_DEVMODE="$T/pps/devmode" BB2DROID_CHOOSER_DEVC="$T/pps/devc" BB2DROID_CHOOSER_SHUTC="$T/pps/shutc"
 	export RESP_CHOICE RESP_CHK RESP_WAIT
@@ -674,6 +676,51 @@ for SH in $SHELLS; do
 	eqv "fails=0" 0 "$(val "$R/fails")"
 	[ ! -f "$T/sdmnt/B2DOK.TXT" ] && ok "marker deleted" || bad "marker left"
 	check_not "automatic start not stopped" "$T/mock/req" "won't start on its own"
+	teardown
+
+	fi
+	if want S95; then
+	echo "== $SH S95: no cable -> BB10 is asked to switch the USB controller on before the launch, in its driver's own words"
+	setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	echo "armed=1" >> "$R/settings"; charger NONE
+	run_boot $SH
+	check "launch" "$S/calls" "LAUNCHED"
+	printf 'usb:persistent /devcfg/usb/1 5 45\0' > "$T/npa.want"
+	cmp -s "$T/npa" "$T/npa.want" && ok "the request, with its NUL and nothing else" || bad "request: $(tr '\0' '@' < "$T/npa")"
+	check "logged" "$T/out" "USB: asked for 'usb:persistent /devcfg/usb/1 5 45' (ChargerInfo=NONE) rc=0"
+	order_out() { a=$(grep -n -- "$1" "$T/out" | head -1 | cut -d: -f1); b=$(grep -n -- "$2" "$T/out" | head -1 | cut -d: -f1); [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]; }
+	order_out "watchdog -d 4 rc" "USB: asked" && order_out "USB: asked" "recheck OK(launch)" && ok "after the watchdog, before the recheck" || bad "order of the USB request"
+	[ ! -e "$R/.usbrc" ] && [ ! -e "$R/.usbpid" ] && ok "no leftovers" || bad "leftovers of the USB request"
+	teardown
+	echo "== $SH S95b: no cable, a rehearsal -> switched on, and off again because the switch does not happen"
+	setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none; charger NONE
+	mv "$T/npa" "$T/npa.file"; mkfifo "$T/npa"; ( while :; do cat "$T/npa" >> "$T/npa.all"; done ) & NPAC=$!
+	run_boot $SH
+	kill $NPAC 2> /dev/null; wait $NPAC 2> /dev/null
+	check_not "no launch" "$S/calls" "LAUNCHED"
+	printf 'usb:persistent /devcfg/usb/1 5 45\0usb:persistent /devcfg/usb/1 4 0\0' > "$T/npa.want"
+	cmp -s "$T/npa.all" "$T/npa.want" && ok "on, then off" || bad "requests: $(tr '\0' '@' < "$T/npa.all")"
+	teardown
+	echo "== $SH S95c: with a cable, a rehearsal -> the request changes nothing, and nothing is switched off afterwards"
+	setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none; charger PLUGGED
+	run_boot $SH
+	check_not "no launch" "$S/calls" "LAUNCHED"
+	check "asked with the cable in as well" "$T/out" "USB: asked for 'usb:persistent /devcfg/usb/1 5 45' (ChargerInfo=PLUGGED) rc=0"
+	check_not "not switched off" "$T/out" "/devcfg/usb/1 4 0"
+	teardown
+	echo "== $SH S95d: the power manager does not answer (nobody reads) or is missing -> the launch goes on"
+	setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	echo "armed=1" >> "$R/settings"; charger NONE; rm -f "$T/npa"; mkfifo "$T/npa"
+	run_boot $SH
+	check "launch without an answer" "$S/calls" "LAUNCHED"
+	check "said" "$T/out" "rc=timeout"
+	teardown
+	setup; RESP_CHOICE=android RESP_CHK=false RESP_WAIT=none
+	echo "armed=1" >> "$R/settings"; charger NONE; rm -f "$T/npa"
+	run_boot $SH
+	check "launch without the device" "$S/calls" "LAUNCHED"
+	check "said" "$T/out" "npa is missing"
+	[ ! -e "$T/npa" ] && ok "not created" || bad "npa created"
 	teardown
 
 	fi

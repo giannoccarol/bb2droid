@@ -112,6 +112,11 @@ EMMC_DIR=/var/bb2droid/emmc
 EMMC_OFFSET=2883584
 PT=/proc/boot/pathtrust
 WDOG=/proc/boot/watchdog
+# BB10's power manager and the two requests its own USB driver writes there (libpower-qpmic.so.1, QpmicUsbVoteForClocks):
+# the phone's USB controller with its clocks and supplies on, and off
+NPA=/dev/npa
+USB_ON='usb:persistent /devcfg/usb/1 5 45'
+USB_OFF='usb:persistent /devcfg/usb/1 4 0'
 SLEEP=/usr/bin/sleep
 RESETINFO=/tmp/reset_info.txt
 URND=/dev/urandom
@@ -132,7 +137,7 @@ case $0 in
 		DLG=${BB2DROID_CHOOSER_DLG:-$DLG}; NAVC=${BB2DROID_CHOOSER_NAVC:-$NAVC}; NAVST=${BB2DROID_CHOOSER_NAVST:-$NAVST}; BTN=${BB2DROID_CHOOSER_BTN:-$BTN}
 		BATT=${BB2DROID_CHOOSER_BATT:-$BATT}; DISP=${BB2DROID_CHOOSER_DISP:-$DISP}
 		AUTOC=${BB2DROID_CHOOSER_AUTOC:-$AUTOC}; AUTOO=${BB2DROID_CHOOSER_AUTOO:-$AUTOO}
-		DEVMODE=${BB2DROID_CHOOSER_DEVMODE:-$DEVMODE}; DEVC=${BB2DROID_CHOOSER_DEVC:-$DEVC}; SHUTC=${BB2DROID_CHOOSER_SHUTC:-$SHUTC}
+		DEVMODE=${BB2DROID_CHOOSER_DEVMODE:-$DEVMODE}; DEVC=${BB2DROID_CHOOSER_DEVC:-$DEVC}; NPA=${BB2DROID_CHOOSER_NPA:-$NPA}; SHUTC=${BB2DROID_CHOOSER_SHUTC:-$SHUTC}
 		CH=${BB2DROID_CHOOSER_CH:-$CH}; PPSW=; PPSNP=; APPS=${BB2DROID_CHOOSER_APPS:-$APPS}; APPOWNER=${BB2DROID_CHOOSER_APPOWNER:-$APPOWNER}
 		SDDEV=${BB2DROID_CHOOSER_SDDEV:-$SDDEV}; SDMNT=${BB2DROID_CHOOSER_SDMNT:-$SDMNT}; EMMC_DIR=${BB2DROID_CHOOSER_EMMC:-$EMMC_DIR}
 		PT=${BB2DROID_CHOOSER_PT:-$PT}; WDOG=${BB2DROID_CHOOSER_WDOG:-$WDOG}; SLEEP=${BB2DROID_CHOOSER_SLEEP:-$SLEEP}
@@ -713,8 +718,35 @@ wd_off() {
 	say "watchdog -d 4 rc=$wd_rc, SSBI 0x2b1=$SV (expected 0x46)"
 	[ "$SV" = 0x46 ]
 }
+# Without a cable BB10 keeps the USB controller switched off, and the kernel takes it over as it is: Android would then
+# never notice a cable plugged in later. So BB10 is asked to switch it on before the switch, in its own words; with a
+# cable in it is on already and the request changes nothing. A request that fails or hangs does not stop the switch.
+USB_ASKED=0
+usb_ask() {
+	ua_i=0
+	rm -f "$S/.usbrc" "$S/.usbpid"
+	# one write with the NUL at the end, as BB10's driver does it
+	( { print -n "$1\\0" > "$NPA"; print -r - $? > "$S/.usbrc"; } 2> /dev/null < /dev/null & print -r - $! > "$S/.usbpid" ) 5<&- 6<&-
+	while [ ! -s "$S/.usbrc" ] && [ $ua_i -lt 3 ]; do $SLEEP 1; ua_i=$((ua_i + 1)); done
+	ua_rc=$(cat "$S/.usbrc" 2> /dev/null)
+	[ -n "$ua_rc" ] || { ua_rc=timeout; [ -s "$S/.usbpid" ] && kill "$(cat "$S/.usbpid")" 2> /dev/null; }
+	rm -f "$S/.usbrc" "$S/.usbpid"
+	say "USB: asked for '$1' (ChargerInfo=${CHG:-unreadable}) rc=$ua_rc"
+}
+usb_on() {
+	[ -e "$NPA" ] || { say "USB: $NPA is missing, the controller stays as it is"; return 0; }
+	charger_on || USB_ASKED=1
+	usb_ask "$USB_ON"
+}
+# undo, for a switch that does not happen: only what BB10 did not ask for itself
+usb_undo() {
+	[ "$USB_ASKED" = 1 ] || return 0
+	USB_ASKED=0
+	charger_on || usb_ask "$USB_OFF"
+}
 # undo: -e never returns, so it is started detached and the leftover process is killed after 3 s
 wd_on() {
+	usb_undo
 	[ "$WD_OFF" = 1 ] || return 0
 	rm -f "$S/.wdpid"
 	( "$WDOG" -e 4 > /dev/null 2>&1 < /dev/null & print -r - $! > "$S/.wdpid" ) 5<&- 6<&-
@@ -1709,7 +1741,7 @@ dry_run() {
 	done
 }
 
-# just before the launch: wake the screen -> panel 0x3 -> watchdog -d 4 -> 0x46 -> start reading the card (storage=sd only; with
+# just before the launch: wake the screen -> panel 0x3 -> watchdog -d 4 -> 0x46 -> USB controller on -> start reading the card (storage=sd only; with
 # storage=emmc the recheck right before the launch makes and compares the map instead). 0 ready, 1 stopped, 2 deferred (next pet)
 prelaunch() {
 	PRE_WHY=
@@ -1728,6 +1760,7 @@ prelaunch() {
 	if key_down || [ -f "$S/cancel" ]; then rm -f "$S/cancel"; PRE_WHY="cancelled (just before the switch)"; return 1; fi
 	att_stage risk:watchdog-off
 	wd_off || { PRE_WHY="watchdog did not pause (SSBI 0x2b1=$SV, expected 0x46)"; return 1; }
+	usb_on
 	if [ "$STORAGE" = sd ]; then
 		card_ok || { PRE_WHY="$CARD_WHY"; return 1; }
 		sd_start

@@ -62,10 +62,16 @@ and BB10 stays on.
    the wait for the TrustZone watchdog pet, `tzwdt-state export` (at the pet itself and again
    right after a failed try, six tries in all: the token check needs the buffer that TrustZone commands share before the next
    TrustZone command reuses it; a cancel is taken between tries; [docs/boot-time.md](../../docs/boot-time.md)),
-   `handoff-loader --dry handoff`, waking the screen, `watchdog -d 4`, reading the card, and (only when `armed=1`) `handoff-loader handoff`
+   `handoff-loader --dry handoff`, waking the screen, `watchdog -d 4`, the USB request below, reading the card, and (only when `armed=1`) `handoff-loader handoff`
    with the boot bundle. The bundle and `handoff-loader` are compared against their sha256 again before the check, the dry run
    and the launch (with `storage=emmc` also `emmc-map` and the installed map, and the map is made and compared again). Just before the launch the autostart hook's start count is deleted: BB10 got as far as a deliberate
    handover, so its start was a healthy one; whether Android then comes up is what the failure count is for.
+   Without a cable BB10 keeps the USB controller off (clocks and supplies), and the kernel takes it over as it finds it, so Android
+   started that way never noticed a cable plugged in later: no computer, and no charge. So after `watchdog -d 4` the chooser asks BB10's
+   power manager for the controller, with the request BB10's own USB driver writes when a cable comes in (`/dev/npa`,
+   `usb:persistent /devcfg/usb/1 5 45`). With a cable in it is on already and the request changes nothing. The log has the answer
+   (`USB: asked for ...`). A request that fails or does not come back within 3 s does not stop the launch. When the launch does not
+   happen after all, the controller goes off again (`... 1 4 0`), unless a cable came in meanwhile. *Not yet tried on a phone.*
 5. Any failure or cancellation undoes the watchdog and state changes and leaves BB10 running. With `boot_dialog=1`,
    after repeated attempts without a success marker, automatic start stops and the chooser only asks.
 6. A launch that comes back with `HANDOFF-ABORTED-CPU1-NOT-PARKED` is repeated, up to `launch_retries` times (default 2,
@@ -512,7 +518,8 @@ No phone is involved. It needs a C compiler, Docker and network access (the `alp
   the next-boot marker, a missing `marker.img`, `status` and the app's info line), S85 to S85f the power-off request (turned off,
   kept on, requests that do not count), S86 to S87d the same with a cable plugged in and with a dialog that goes away.
   S88 to S94 cover an update left by Android, with a stand-in for the worker: put in place and confirmed, never started fine,
-  cut short, failed before and after something was changed, not taken, the lock screen, the dialog's buttons, a low battery. The success marker of scenario S52 is written by
+  cut short, failed before and after something was changed, not taken, the lock screen, the dialog's buttons, a low battery.
+  S95 to S95d cover the USB request before the launch: without a cable, taken back after a rehearsal, with a cable, no answer, no device. The success marker of scenario S52 is written by
   Android's own helper of the 12L tree (`q20-boot.sh boot-ok`, run under `mksh` on the fake card).
 
 Success is `FAIL=0` on every summary line and exit code 0. `SHELLS=ksh ONLY="S40 S42" SHOW=1` narrows the run and
