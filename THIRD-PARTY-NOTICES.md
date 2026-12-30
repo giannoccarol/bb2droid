@@ -49,7 +49,7 @@ The fork's Android 11 image (LineageOS 18.1) adds two apps that are not part of 
 
 - **Mora 10 Launcher**, Apache-2.0, built from source:
   <https://github.com/giannoccarol/mora-10-launcher>, commit
-  `ee9947cf81978ef4f9cd62fc388c60743c042c54` (pinned in `android/lineage-18.1/q20-apps.xml`).
+  `0f896334e918a262ea66fa1bf92700c06c3cfeb3` (pinned in `android/lineage-18.1/q20-apps.xml`).
 - **Aurora Store** 4.8.5 by AuroraOSS, GPL-3.0: the official release APK, unmodified, fetched at
   build time by `android/lineage-18.1/fetch-apps.sh` and never stored in this repository. Its
   complete corresponding source is the upstream tag `4.8.5` of

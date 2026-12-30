@@ -15,5 +15,5 @@
   <project path="packages/apps/Mora10Launcher"
            name="giannoccarol/mora-10-launcher"
            remote="github"
-           revision="ee9947cf81978ef4f9cd62fc388c60743c042c54" />
+           revision="0f896334e918a262ea66fa1bf92700c06c3cfeb3" />
 </manifest>
