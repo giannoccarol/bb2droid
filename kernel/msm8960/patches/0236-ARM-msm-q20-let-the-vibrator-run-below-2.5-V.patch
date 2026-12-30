@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 11:11:20 +0100
+Subject: [PATCH] ARM: msm: q20: let the vibrator run below 2.5 V
+
+BB10 drives the motor with 2.5 to 3.0 V and nothing below, so a weak
+vibration and a strong one feel nearly the same. The output itself goes
+down to 1.2 V (VIB_MIN_LEVEL_mV of pm8xxx-vibrator.c). Take that as the
+lowest level; the highest stays 3.0 V, as in BB10.
+
+vtg_min reads 12 now instead of 25. The level the motor starts with is
+still 3.0 V, so whoever never writes vtg_level sees no difference.
+---
+ arch/arm/mach-msm/Kconfig         |  2 +-
+ arch/arm/mach-msm/board-q20-vib.c | 16 +++++++++-------
+ 2 files changed, 10 insertions(+), 8 deletions(-)
+
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index 152604fd..2b4ea69a 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1448,7 +1448,7 @@ config Q20_VIB
+ 	help
+ 	  Builds board-q20-vib.c: timed_output "vibrator" on PM8922
+ 	  register 0x04A (VIB_DRV), the only PMIC register it writes, and
+-	  only 0x00 or 2.5-3.0 V in manual mode (0xC8-0xF0), at most 15 s
++	  only 0x00 or 1.2-3.0 V in manual mode (0x60-0xF0), at most 15 s
+ 	  a request.  Off unless the command line says q20_vib=on.
+ 
+ 	  Stops on its timer, a second look a second later, reboot,
+diff --git a/arch/arm/mach-msm/board-q20-vib.c b/arch/arm/mach-msm/board-q20-vib.c
+index 7a38db04..0edd9f78 100644
+--- a/arch/arm/mach-msm/board-q20-vib.c
++++ b/arch/arm/mach-msm/board-q20-vib.c
+@@ -11,16 +11,18 @@
+  * the voltage: 2500-3000 mV on this
+  * board (2500-2700 mV only on the RIOB/RIOG board types), mV = 2500 + 5 x
+  * strength rounded to 100 mV, 0 to stop.  BB10 leaves 0x00 at rest (read on
+- * the device).
++ * the device).  That is too narrow to tell a weak vibration from a strong
++ * one, so the voltage may go down to 1200 mV here, the lowest the output
++ * has (pm8xxx-vibrator.c VIB_MIN_LEVEL_mV); up it stops where BB10 stops.
+  *
+  * This file writes that one register and nothing else of the PMIC, and only
+  * these values (anything else is refused before it reaches the bus):
+  *   0x00                         stop
+- *   level << 3, level 25..30     run at 2.5-3.0 V (0xC8-0xF0)
++ *   level << 3, level 12..30     run at 1.2-3.0 V (0x60-0xF0)
+  *
+  *   q20_vib=off            (default) nothing is read or written
+  *   q20_vib=on[,mv=<mV>]   timed_output device "vibrator"; mv is the level
+- *                          the motor starts with, 2500-3000 (default 3000,
++ *                          the motor starts with, 1200-3000 (default 3000,
+  *                          BB10's strength 100)
+  *
+  * It refuses to start (and writes nothing) when the PMIC is not a PM8922
+@@ -30,8 +32,8 @@
+  * /sys/class/timed_output/vibrator/ (= /sys/devices/virtual/timed_output/
+  * vibrator/, the paths android.hardware.vibrator@1.0-service.lineage uses):
+  *   enable     write N: run N ms (at most 15000; 0 stops), read: ms left
+- *   vtg_level  25..30 (100 mV); taken at once while the motor runs
+- *   vtg_min    25, vtg_max 30
++ *   vtg_level  12..30 (100 mV); taken at once while the motor runs
++ *   vtg_min    12, vtg_max 30
+  *   stats      counters and the last value written (no bus access)
+  *   reg        (root) 0x04A read from the PMIC now
+  *
+@@ -87,7 +89,7 @@
+ #define Q20V_PM_MODEL		0x0E8
+ #define Q20V_PM_MODEL_PM8922	0x0A
+ #define Q20V_REG		0x04A		/* VIB_DRV */
+-#define Q20V_LVL_MIN		25		/* 2.5 V, 100 mV units */
++#define Q20V_LVL_MIN		12		/* 1.2 V, 100 mV units: the output's lowest */
+ #define Q20V_LVL_MAX		30		/* 3.0 V: BB10's maximum */
+ #define Q20V_VAL(lvl)		((u8)((lvl) << 3))	/* bit 2 = 0, manual mode */
+ #define Q20V_MAX_MS		15000
+@@ -122,7 +124,7 @@ static int __init q20v_setup(char *p)
+ 		return 0;
+ 	}
+ 	if (strcmp(w, "on")) {
+-		pr_warn("q20: vib: q20_vib=%s ignored: off or on[,mv=2500..3000]\n", p);
++		pr_warn("q20: vib: q20_vib=%s ignored: off or on[,mv=1200..3000]\n", p);
+ 		return 0;
+ 	}
+ 	q20v_on = true;

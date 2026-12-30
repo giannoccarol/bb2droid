@@ -1,0 +1,398 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Giannoccaro <93546162+giannoccarol@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 11:02:38 +0100
+Subject: [PATCH] ARM: msm: q20: charge a phone that was started without a
+ cable
+
+BB10 sets the charger's voltage limits when it sees a source, and only then.
+Started without one it hands over VDD_MAX and VDD_SAFE at 3600 mV, the
+chip's own values, with the USB input closed.  The charge supervisor wants
+BB10's limits and stayed off until the next start: with a cable put in later
+the phone said "connected" and its battery went on emptying.
+
+The supervisor now recognizes those registers and waits.  When a source has
+been there on two polls in a row, and the battery's temperature, identity
+and gauge are read and in order, it writes once what BB10 writes at that
+moment: VDD_SAFE 4360 mV, VBATDET 4280 mV, VDD_MAX 4350 mV, the input
+current 500 mA, USB_SUSPEND off.  It reads them back, checks them like the
+limits of any other start and goes on as usual.  If one does not hold, the
+input is closed again and charging stays off until reboot, as before.
+Registers that are neither BB10's nor the chip's own are left alone.
+
+500 mA is BB10's value for a computer and for a source it does not know, so
+a wall charger charges slowly after such a start.
+---
+ arch/arm/mach-msm/Kconfig                     |   4 +-
+ arch/arm/mach-msm/board-q20-batt.c            | 127 +++++++++++++++-
+ .../mach-msm/include/mach/q20_charge_source.h | 142 ++++++++++++++++++
+ 3 files changed, 266 insertions(+), 7 deletions(-)
+ create mode 100644 arch/arm/mach-msm/include/mach/q20_charge_source.h
+
+diff --git a/arch/arm/mach-msm/Kconfig b/arch/arm/mach-msm/Kconfig
+index 03a988c9..152604fd 100644
+--- a/arch/arm/mach-msm/Kconfig
++++ b/arch/arm/mach-msm/Kconfig
+@@ -1824,7 +1824,9 @@ config Q20_CHARGE
+ 	  error (then until reboot), with BB10's values only: PMIC 0x205
+ 	  IBAT_MAX 425/1075 mA (back to the handoff value at every stop),
+ 	  0x213 VBATDET 4340/4280 mV and 0x216 bit 7 (CHG_EN).  The other
+-	  limits BB10 left are never written.
++	  limits BB10 left are not written, except once on a phone started
++	  without a cable: BB10 sets them when it sees a source, so this
++	  does the same when one appears (mach/q20_charge_source.h).
+ 	  After a charge has ended by itself the next one starts only on
+ 	  VBATDET_LOW 30 minutes later or with the cell below 4220 mV, until
+ 	  USB is removed (mach/q20_charge_rest.h).
+diff --git a/arch/arm/mach-msm/board-q20-batt.c b/arch/arm/mach-msm/board-q20-batt.c
+index 00ee10e7..e6a09a8f 100644
+--- a/arch/arm/mach-msm/board-q20-batt.c
++++ b/arch/arm/mach-msm/board-q20-batt.c
+@@ -3053,11 +3053,20 @@ late_initcall(q20b_init);
+  * correction BB10 applies; the q20c_bands table).  q20k_wr() refuses every
+  * other register, mask or value.  Nothing else is written: not VDD_MAX, the
+  * SAFE limits, the input current, the timers, CHARGE_DIS (0x204 bit 1) or a
+- * test register.  The other limits stay as BB10 left them and must read
++ * test register, with one exception (below).  The other limits stay as BB10
++ * left them and must read
+  * the same at every poll (VDD_MAX 4350 mV, VDD_SAFE <= 4360 mV, IBAT_SAFE
+  * <= 1250 mA, CHARGE_DIS 0, USB_SUSPEND 0); IBAT_MAX must read what this
+  * file last wrote.
+  *
++ * The exception (mach/q20_charge_source.h): a BB10 that had no cable never
++ * set those limits and hands over a charger at its reset values with the USB
++ * input closed.  The supervisor then waits for a source, and when one has
++ * been there on two polls in a row, with the battery's temperature, identity
++ * and gauge read and in order, it writes once what BB10 writes at that
++ * moment: VDD_SAFE 4360 mV, VBATDET 4280 mV, VDD_MAX 4350 mV, the input
++ * current 500 mA, USB_SUSPEND off.  From then on they are the limits above.
++ *
+  * BB10's rows (q20c_bands, with its hysteresis): below 6 C none; 6-18 C
+  * 425 mA / 4350 mV; 18-42 C 1075 mA / 4350 mV; 42-53 C 425 mA / 4000 mV;
+  * from 53 C none.  VDD_MAX is not written, so in the 42-53 C row the
+@@ -3115,6 +3124,7 @@ late_initcall(q20b_init);
+ #define Q20K_LOG_S		60
+ 
+ #include <mach/q20_charge_rest.h>
++#include <mach/q20_charge_source.h>
+ 
+ static bool q20k_on;
+ 
+@@ -3132,6 +3142,10 @@ early_param("q20_charge", q20k_setup);
+ 
+ static struct {
+ 	bool active;		/* accepted at boot */
++	bool waiting;		/* started without a source: BB10's limits are not set yet */
++	bool sourced;		/* this file set them (mach/q20_charge_source.h) */
++	int src_count;
++	const char *src_why;	/* what holds the source's writes off */
+ 	bool charging;		/* CHG_EN set (or taken over) by this file */
+ 	bool failed;		/* until reboot */
+ 	bool manual;		/* echo stop: until reboot */
+@@ -3144,7 +3158,7 @@ static struct {
+ 	u8 ibat_found;		/* IBAT_MAX code at the handoff (17 = 1075 mA) */
+ 	u8 ibat;		/* IBAT_MAX code as last written (or found) */
+ 	unsigned long started, last_log, stopped_at;
+-	u8 lim[6];		/* 0x204 0x205 0x210 0x216 0x220 0x221 at boot */
++	u8 lim[6];		/* 0x204 0x205 0x210 0x216 0x220 0x221 at boot, or once set for the source */
+ 	char why[112];		/* last start or stop */
+ 	char fail_why[112];
+ 	unsigned long polls, starts, stops, eocs, writes, write_errors, refused, fails, timeouts;
+@@ -3163,7 +3177,8 @@ static noinline int q20k_wr(u16 reg, u8 mask, u8 val)
+ 	      (reg == Q20K_VBATDET && mask == Q20K_VBATDET_MASK &&
+ 	       (val == Q20K_VBATDET_4280 || val == Q20K_VBATDET_4340)) ||
+ 	      (reg == Q20K_IBAT_MAX && mask == Q20K_IBAT_MASK &&
+-	       (val == Q20C_IBAT_425 || val == Q20C_IBAT_1075)))) {
++	       (val == Q20C_IBAT_425 || val == Q20C_IBAT_1075)) ||
++	      (q20k.waiting && q20k_src_write_ok(reg, mask, val)))) {
+ 		q20k.refused++;
+ 		q20b_pm_refused++;
+ 		pr_err("q20: charge: write 0x%03x mask 0x%02x value 0x%02x refused\n", reg, mask, val);
+@@ -3314,6 +3329,88 @@ static const char *q20k_limits_bad(bool boot)
+ 	return NULL;
+ }
+ 
++static void q20k_src_read(struct q20k_src_regs *s)
++{
++	s->cntrl = Q20P_R(0x204);
++	s->ibat_max = Q20P_R(0x205);
++	s->ibat_safe = Q20P_R(0x210);
++	s->cntrl3 = Q20P_R(0x216);
++	s->vdd_max = Q20P_R(0x220);
++	s->vdd_safe = Q20P_R(0x221);
++}
++
++/* What else must hold before the limits are raised; the same readings a charge needs. */
++static const char *q20k_src_held_off(void)
++{
++	if (!q20p.rt_ok)
++		return "charger status bits not read";
++	if (!q20g.ok)
++		return "gauge not answering";
++	if (!q20a_temp_known())
++		return "battery temperature unknown";
++	if (!q20a_id_classic())
++		return "battery ID outside 127.5-172.5 kOhm";
++	if (!Q20P_BATT_INSERTED(&q20p))
++		return "no battery (BATT_INSERTED)";
++	if (Q20P_CHGFAIL(&q20p))
++		return "CHGFAIL set";
++	if (q20g_mv(q20g.r.vcell) > 4350)
++		return "cell above 4350 mV";
++	if (!q20c_bands[q20c_band_for(q20a.acc_dc, q20k.band)].ibat)
++		return "battery outside BB10's 6-53 C rows";
++	if (Q20P_BATTTEMP_HOT(&q20p) || Q20P_BATTTEMP_COLD(&q20p))
++		return "the charger's battery temperature comparator";
++	if (q20t_level >= Q20T_LVL_HOT)
++		return "SoC hot";
++	return NULL;
++}
++
++/*
++ * Started without a source: wait for one, then set the limits BB10 sets at
++ * that moment.  The charge itself starts at a later poll, by the rules of
++ * every other charge.
++ */
++static void q20k_wait_step(void)
++{
++	struct q20k_src_regs s;
++	const char *bad;
++	u8 regs[sizeof(q20p.reg)];
++	int i, rc = 0;
++
++	q20k_src_read(&s);
++	bad = q20k_src_not_waiting(&s);
++	if (bad) {
++		q20k_fail("while waiting for a source: %s", bad);
++		return;
++	}
++	q20k.src_why = q20k_src_held_off();
++	if (!q20k_src_poll(&q20k.src_count, q20p.rt_ok && Q20P_USBIN_VALID(&q20p),
++			   Q20P_R(0x004), q20k.src_why != NULL))
++		return;
++	for (i = 0; i < Q20K_SRC_NWRITES && !rc; i++)
++		rc = q20k_wr(q20k_src_writes[i].reg, q20k_src_writes[i].mask, q20k_src_writes[i].val);
++	if (!rc)
++		rc = q20p_read_regs(regs);
++	if (!rc) {
++		memcpy(q20p.reg, regs, sizeof(regs));
++		for (i = 0; i < ARRAY_SIZE(q20k_lim_regs); i++)
++			q20k.lim[i] = Q20P_R(q20k_lim_regs[i]);
++		bad = q20k_limits_bad(true);
++	}
++	if (rc || bad) {
++		q20k_wr(q20k_src_undo.reg, q20k_src_undo.mask, q20k_src_undo.val);
++		q20k.waiting = false;
++		if (rc)
++			q20k_fail("the limits for the source were not taken (%d)", rc);
++		else
++			q20k_fail("the limits for the source: %s", bad);
++		return;
++	}
++	q20k.waiting = false;
++	q20k.sourced = true;
++	pr_info("q20: charge: a source on a phone started without one: VDD_SAFE 4360 mV, VDD_MAX 4350 mV, input 500 mA, USB_SUSPEND off, as BB10 sets them\n");
++}
++
+ /* A charge ended by itself: rest until VBATDET_LOW or until USB is removed. */
+ static void q20k_ended(void)
+ {
+@@ -3344,6 +3441,10 @@ void q20_charge_step(void)
+ 			q20k_stop(q20k.failed ? q20k.fail_why : "stopped by hand");
+ 		goto out;
+ 	}
++	if (q20k.waiting) {
++		q20k_wait_step();
++		goto out;
++	}
+ 	if (en && !q20k.charging) {
+ 		q20k_fail("CHG_EN set, not by this file");
+ 		goto out;
+@@ -3544,6 +3645,7 @@ static int q20k_proc_show(struct seq_file *m, void *v)
+ 	seq_printf(m, "q20_charge: %s%s\n",
+ 		   !q20k.active ? "inactive" : q20k.failed ? "FAILED (off until reboot)" :
+ 		   q20k.manual ? "stopped by hand (off until reboot)" :
++		   q20k.waiting ? "waiting for a source, started without one" :
+ 		   q20k.charging ? "charging" : "not charging",
+ 		   q20k.timeout ? ", safety timeout until USB is removed" : "");
+ 	if (q20k.charging)
+@@ -3558,7 +3660,10 @@ static int q20k_proc_show(struct seq_file *m, void *v)
+ 	q20k_status(st, sizeof(st));
+ 	seq_printf(m, "now: %s; row %d; chg_en %d vbatdet %d mV\n", st, q20k.band,
+ 		   !!(Q20P_R(Q20K_CNTRL3) & Q20K_CHG_EN), q20p_v7_mv(Q20P_R(Q20K_VBATDET)));
+-	seq_puts(m, "limits at boot (never written here):");
++	if (q20k.waiting)
++		seq_printf(m, "a source is held off by: %s\n", q20k.src_why ? q20k.src_why : "-");
++	seq_puts(m, q20k.sourced ? "limits set here when the source appeared, as BB10 sets them:" :
++		 "limits at boot (never written here):");
+ 	for (i = 0; i < ARRAY_SIZE(q20k_lim_regs); i++)
+ 		seq_printf(m, " %03x=%02x", q20k_lim_regs[i], q20k.lim[i]);
+ 	seq_puts(m, "\n");
+@@ -3639,8 +3744,18 @@ void __init q20_charge_check(void)
+ 		q20p_v7_mv(Q20P_R(0x221)), q20p_iusb(Q20P_R(0x005)), q20p_tchg_min(Q20P_R(0x21B)));
+ 	bad = q20k_limits_bad(true);
+ 	if (bad) {
+-		pr_err("q20: charge: %s (not the limits BB10 hands over): stays off\n", bad);
+-		return;
++		struct q20k_src_regs s;
++		const char *not;
++
++		q20k_src_read(&s);
++		not = q20k_src_not_waiting(&s);
++		if (not) {
++			pr_err("q20: charge: %s (not the limits BB10 hands over; not those of a start without a cable either: %s): stays off\n",
++			       bad, not);
++			return;
++		}
++		q20k.waiting = true;
++		pr_info("q20: charge: %s: BB10 had no cable; waiting for a source\n", bad);
+ 	}
+ 	q20k.active = true;
+ 	if (Q20P_R(Q20K_CNTRL3) & Q20K_CHG_EN) {
+diff --git a/arch/arm/mach-msm/include/mach/q20_charge_source.h b/arch/arm/mach-msm/include/mach/q20_charge_source.h
+new file mode 100644
+index 00000000..f9186b9d
+--- /dev/null
++++ b/arch/arm/mach-msm/include/mach/q20_charge_source.h
+@@ -0,0 +1,142 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright The bb2droid Authors */
++/*
++ * BlackBerry Classic (Q20): what the charge supervisor (q20_charge=on, the
++ * end of board-q20-batt.c) does with a phone that was started without a
++ * cable, when a source appears later.
++ *
++ * There is no kernel interface in here, so that the same text is compiled
++ * into board-q20-batt.c and into the host test (kernel/msm8960/
++ * charge-source-test.py of the repository).  The includer provides bool, u8
++ * and u16.
++ *
++ * BB10 raises the PM8922 charger's voltage limits once in its life, in
++ * QpmicSetVddVchgSafe() of libpower-qpmic.so.1, and not before PBL_ACCESS1
++ * (0x004) bit 7 says that the battery is above the weak threshold.  That bit
++ * reads 0 without a source.  So a BB10 that never saw a cable hands over
++ * what the chip starts with (a phone, 2026-12-30):
++ *
++ *            without a cable       with one (17 starts)
++ *   0x221    0x12, 3600 mV         0x38, 4360 mV      VDD_SAFE
++ *   0x220    0x12, 3600 mV         0xB7, 4350 mV      VDD_MAX
++ *   0x216    bit 2 set             bit 2 clear        USB_SUSPEND
++ *   0x005    700 mA                500 or 1500 mA     the input current
++ *
++ * and the supervisor, which wants BB10's limits, stayed off until the next
++ * start: the phone said "connected" and went on emptying its battery.
++ *
++ * When the source appears BB10 writes, in this order: VDD_SAFE = 4350 + 10
++ * mV, VBATDET = 4350 - 60 mV (the register holds 4280), VDD_MAX = 4350 mV,
++ * the input current of the source it detected, USB_SUSPEND off.  The table
++ * below is that, with the input current before the input is opened, and
++ * always 500 mA: BB10's value for a computer and for a source it does not
++ * know (1500 mA is for a wall charger it recognized over the USB lines).
++ *
++ * A BB10 that saw a cable and lost it again before the handoff leaves its
++ * own limits and USB_SUSPEND set; that is the same case with less to write.
++ * Any other value is not BB10's and is left alone, as before.
++ */
++#ifndef __ARCH_ARM_MACH_MSM_Q20_CHARGE_SOURCE_H
++#define __ARCH_ARM_MACH_MSM_Q20_CHARGE_SOURCE_H
++
++#define Q20K_SRC_VDD_RESET	0x12	/* 3600 mV, VDD_MAX and VDD_SAFE as the chip starts */
++#define Q20K_SRC_VDD_SAFE	0x38	/* (4360 - 3240) / 20 */
++#define Q20K_SRC_VDD_MAX	0xB7	/* (4340 - 3240) / 20, and bit 7: 10 mV more */
++#define Q20K_SRC_VBATDET	0x34	/* (4280 - 3240) / 20 */
++#define Q20K_SRC_IUSB_MASK	0x1C
++#define Q20K_SRC_IUSB_500	0x04	/* index 1 of the input current table */
++#define Q20K_SRC_SUSPEND	0x04	/* 0x216 bit 2 */
++#define Q20K_SRC_CHG_EN		0x80	/* 0x216 bit 7 */
++#define Q20K_SRC_CHARGE_DIS	0x02	/* 0x204 bit 1 */
++#define Q20K_SRC_ABOVE_WEAK	0x80	/* 0x004 bit 7 */
++#define Q20K_SRC_IBAT_MASK	0x3F
++#define Q20K_SRC_IBAT_1075	17	/* (1075 - 225) / 50 */
++#define Q20K_SRC_IBAT_SAFE_MAX	20	/* (1250 - 225) / 50, rounded down */
++#define Q20K_SRC_POLLS		2	/* polls in a row with a source and nothing against it */
++
++struct q20k_src_regs {
++	u8 cntrl;		/* 0x204 */
++	u8 ibat_max;		/* 0x205 */
++	u8 ibat_safe;		/* 0x210 */
++	u8 cntrl3;		/* 0x216 */
++	u8 vdd_max;		/* 0x220 */
++	u8 vdd_safe;		/* 0x221 */
++};
++
++struct q20k_src_write {
++	u16 reg;
++	u8 mask;
++	u8 val;
++};
++
++static const struct q20k_src_write q20k_src_writes[] = {
++	{ 0x221, 0xFF, Q20K_SRC_VDD_SAFE },
++	{ 0x213, 0x7F, Q20K_SRC_VBATDET },
++	{ 0x220, 0xFF, Q20K_SRC_VDD_MAX },
++	{ 0x005, Q20K_SRC_IUSB_MASK, Q20K_SRC_IUSB_500 },
++	{ 0x216, Q20K_SRC_SUSPEND, 0 },
++};
++#define Q20K_SRC_NWRITES	((int)(sizeof(q20k_src_writes) / sizeof(q20k_src_writes[0])))
++
++/* A write of the table did not hold: the input is closed again, as it was found. */
++static const struct q20k_src_write q20k_src_undo = { 0x216, Q20K_SRC_SUSPEND, Q20K_SRC_SUSPEND };
++
++/* May this file write that?  Only the table and its undo. */
++static inline bool q20k_src_write_ok(u16 reg, u8 mask, u8 val)
++{
++	int i;
++
++	for (i = 0; i < Q20K_SRC_NWRITES; i++)
++		if (q20k_src_writes[i].reg == reg && q20k_src_writes[i].mask == mask &&
++		    q20k_src_writes[i].val == val)
++			return true;
++	return reg == q20k_src_undo.reg && mask == q20k_src_undo.mask && val == q20k_src_undo.val;
++}
++
++/*
++ * Are these the registers of a BB10 without a source?  NULL if so, or what
++ * is in the way.  Registers that are BB10's already with the input open are
++ * not this case: the supervisor takes them as they are.
++ */
++static inline const char *q20k_src_not_waiting(const struct q20k_src_regs *r)
++{
++	bool safe_reset = r->vdd_safe == Q20K_SRC_VDD_RESET, max_reset = r->vdd_max == Q20K_SRC_VDD_RESET;
++
++	if (!safe_reset && r->vdd_safe != Q20K_SRC_VDD_SAFE)
++		return "VDD_SAFE is neither 3600 nor 4360 mV";
++	if (!max_reset && r->vdd_max != Q20K_SRC_VDD_MAX)
++		return "VDD_MAX is neither 3600 nor 4350 mV";
++	if (safe_reset && !max_reset)
++		return "VDD_MAX above VDD_SAFE";
++	if ((r->ibat_max & Q20K_SRC_IBAT_MASK) != Q20K_SRC_IBAT_1075)
++		return "IBAT_MAX is not 1075 mA";
++	if ((r->ibat_safe & Q20K_SRC_IBAT_MASK) > Q20K_SRC_IBAT_SAFE_MAX)
++		return "IBAT_SAFE above 1250 mA";
++	if (r->cntrl & Q20K_SRC_CHARGE_DIS)
++		return "CHARGE_DIS set";
++	if (r->cntrl3 & Q20K_SRC_CHG_EN)
++		return "CHG_EN set";
++	if (!(r->cntrl3 & Q20K_SRC_SUSPEND))
++		return "the USB input is open";
++	return NULL;
++}
++
++/*
++ * One poll while waiting.  source: USBIN_VALID.  pbl1: 0x004.  held_off:
++ * something else speaks against it (a reading missing, the temperature, the
++ * battery's identity, a hot chip).  True once a source has been there on
++ * Q20K_SRC_POLLS polls in a row; the caller writes the table then.
++ */
++static inline bool q20k_src_poll(int *count, bool source, u8 pbl1, bool held_off)
++{
++	if (!source || !(pbl1 & Q20K_SRC_ABOVE_WEAK) || held_off) {
++		*count = 0;
++		return false;
++	}
++	if (++*count < Q20K_SRC_POLLS)
++		return false;
++	*count = 0;
++	return true;
++}
++
++#endif

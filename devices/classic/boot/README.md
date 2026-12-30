@@ -351,6 +351,9 @@ both Android configurations have since kernel patch 0151 (2026-12-10).
 | `q20_charge=off` | The default: the charger stays as BB10 left it, which after a replug means no charging |
 | `q20_charge=on` | Starts and stops a charge the way BB10 does, with BB10's register values only (PMIC 0x205 IBAT_MAX 425 or 1075 mA by temperature, 0x213 VBATDET 4340/4280 mV, 0x216 bit 7). End of charge in software, 480 minutes at most, off until reboot on any surprise. Needs `q20_batt=on,rt,adc` and `q20_chg=leave` (the default); `make-atags.py` refuses it otherwise and warns to watch the first charge |
 
+A phone started without a cable waits for one: the supervisor then writes BB10's limits for a new source first (kernel patch 0235, not yet
+tried on a phone), with the USB input at 500 mA until the next start.
+
 `/proc/q20_charge` (root) shows the state, the reasons and the counters; `echo stop` ends charging
 until the reboot. Run on a phone with the test kernel on 2026-12-10: no failure, but on a full
 battery it starts a charge again about every 40 s (a fix is to follow).
@@ -362,7 +365,7 @@ says what the kernel reads and writes.
 | Switch | What it does |
 |---|---|
 | `q20_kbl=auto` | Keyboard backlight: on with a key press, a touch on the screen or screen-on, off a few seconds later. Accepted: `off`, `auto`, `hal`. `q20_kbl_touch=off` leaves the touches out |
-| `q20_vib=on` | Vibrator |
+| `q20_vib=on` | Vibrator. `on,mv=<1200..3000>` sets the voltage it starts with (default 3000, BB10's highest; below 2500 since kernel patch 0236) |
 | `q20_led=on` | Notification LED, driven by Android's lights HAL (`lights.msm8960`) for notifications (fork: in these files since 0.3.1, run on the phone on 2026-12-18; upstream's are without it). `probe` logs the PM8922's LED registers and writes nothing; `on` drives the LED through LPG banks 5, 4 and 3 and the gates in PMIC 0x12D (upstream's driver, patch 0186). Accepted: `off`, `probe`, `on`. See [docs/hardware/notification-led.md](../../../docs/hardware/notification-led.md) |
 | `q20_rtc=on` | Android's clock at boot from BB10's real-time clock, read only (kernel patch 0201). Accepted: `off`, `on` |
 | `q20_screenoff=on` | While the screen is off (backlight at 0) the keyboard, display, holster, USB, temperature and battery polls run less often; the power key is still read every 40 ms. Nothing in hardware changes. In all files but `development-emmc.json`, which has no room under the 1024 bytes of the command line |

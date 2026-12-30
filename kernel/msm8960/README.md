@@ -733,6 +733,28 @@ On the phone with 0234 a test that takes and frees 67 million small objects in t
 thread without progress for more than 10 ms. The same test was not run on the old kernel: that this was the cause is read from the stacks and from the
 machine code, not from a comparison.
 
+
+### Charging after a start without a cable (both Android configurations, patch 0235; not yet tried on a phone)
+
+`q20_charge=on` starts a charge only from the state BB10 leaves with a cable in. Without one BB10 leaves the charger's limits at their
+rest values and the USB input suspended (PMIC 0x216 bit 2), so the supervisor found the wrong state, stayed off until the reboot, and the
+phone did not charge from any cable plugged in later.
+
+With 0235 that state is a third answer beside "ready" and "wrong": waiting for a source. Two polls in a row with a source on the USB input
+(0x004 bit 7) make it write what BB10 writes when a cable comes in, in this order: 0x221 VDD_SAFE 4360 mV, 0x213 VBATDET 4280 mV, 0x220
+VDD_MAX 4350 mV, 0x005 the USB input at 500 mA, 0x216 bit 2 off. From there on everything is as after a start with a cable: the
+temperature bands, the end of charge, the 480 minutes. Any register that does not read back as written puts the input to rest again and
+ends charging until the reboot. The table and the decisions are in `mach/q20_charge_source.h` (`charge-source-test.py`).
+
+The input stays at 500 mA until the next start, because Linux does not tell a wall charger from a computer: BB10 does that before it
+raises the limit. A wall charger therefore charges slowly after such a start. `/proc/q20_charge` says "waiting for a source, started
+without one".
+
+### The vibrator below 2.5 V (both Android configurations, patch 0236; not yet tried on a phone)
+
+BB10 drives the motor with 2.5 to 3.0 V. `vtg_level` now goes from 12 to 30 (1.2 to 3.0 V) instead of from 25: the lowest voltage the
+PM8922's output has, and BB10's highest. Without a write to `vtg_level` the motor still gets 3.0 V.
+
 ### Slower polls while the screen is blanked (both Android configurations; run on this fork's phone on 2026-12-24)
 
 `CONFIG_Q20_SCREENOFF` (`arch/arm/mach-msm/board-q20-screenoff.c`, patch 0124) lengthens the
@@ -1455,6 +1477,7 @@ None of these needs the phone.
 | `python3 tz-proto-test.py` | the data formats of the TrustZone watchdog pet driver agree with the payload and the loader (`bb10/payload`, `bb10/loader`); needs a host C compiler |
 | `python3 chg-policy-test.py` | the decisions of `q20_chg=limit` (`mach/q20_chg_policy.h`, taken from the series): its limits against `devices/classic/hardware/charge-limits.tsv`, the register encodings, the write gate, the bands with their hysteresis, the stops on failed reads, and 300000 made-up polls in which charging is never allowed above what BB10 left or outside 6-53 C; also that `board-q20-batt.c` routes the writes through the gate. Needs a host C compiler |
 | `python3 charge-rest-test.py` | when the charge supervisor of `q20_charge=on` may start a charge while none runs (`mach/q20_charge_rest.h`, taken from the series): the thresholds of a new source and of the rest after an end of charge, a full battery that relaxes as the phone's did (10 starts in 40 polls without the rest, one with it), made-up polls, and that `board-q20-batt.c` takes every start from it; needs a host C compiler |
+| `python3 charge-source-test.py` | what the charge supervisor does after a start without a cable (`mach/q20_charge_source.h`, taken from the series): only the five registers with BB10's own values and in their order, two polls in a row with a source before the first write, nothing written while the state is not the one BB10 leaves, and that `board-q20-batt.c` goes through it; needs a host C compiler |
 | `python3 handoff-quiet-test.py` | what `q20_gpu_quiet()` and `q20_usb_quiet()` (patches 0212 and 0213, compiled with the host's cc) read and write, against a model of the registers: a stopped GPU, an idle one, one that finishes, one that has to be halted and one that never ends, a USB controller without its clocks, and that no reset and no clock register is written. And `board-q20-a2-reserve.c` (0216) against made-up memory: the queue read on a phone, queues stopped at other places, pages that only look like one, whose the pages are, and that no register is read; needs a host C compiler |
 | `python3 smp-entry-test.py [out dir]` | the second core's entry code of a built Android-configuration kernel (default `out/q20_android_defconfig`), run under the Unicorn emulator (needs the `unicorn` Python package) |
 | `python3 asid-switch-test.py [-v] [out dir]` | the switch from one process to the next in a built kernel (default `out/q20_android_defconfig`), run under the Unicorn emulator beside a model of the TLB and the branch predictor, in which the processor looks up every page it may after each register write: no process finds a page of another one, or one that is gone, also after its number has been used again. A kernel without patches 0214 and 0215 fails it. Ten scenarios side by side, half a minute (needs the `unicorn` Python package) |
@@ -1466,7 +1489,7 @@ None of these needs the phone.
 the series changes, refresh it in the same commit:
 `tools/ci/kernel-series.sh --print > kernel/msm8960/series.tree`.
 
-`tz-proto-test.py`, `chg-policy-test.py`, `charge-rest-test.py`, `tsens-cal-test.py`, `handoff-quiet-test.py` and
+`tz-proto-test.py`, `chg-policy-test.py`, `charge-rest-test.py`, `charge-source-test.py`, `tsens-cal-test.py`, `handoff-quiet-test.py` and
 `smp-entry-test.py` read kernel files that exist only in the series; `series_files.py` rebuilds them from `patches/` into
 `out/work/`.
 
@@ -1483,4 +1506,4 @@ the series changes, refresh it in the same commit:
 | `make-atags.py`, `patch-crumb-addr.py` | boot parameter list; breadcrumb address in a built image |
 | `no-gpu-firmware.config` | configuration fragment for a build check without the GPU microcode |
 | `hardened.config` | configuration fragment that closes the debugging doors of `q20_android_test_defconfig` ("The hardened fragment") |
-| `check-*.py`, `*-test.py`, `tz-proto-test.c`, `chg-policy-test.c`, `charge-rest-test.c`, `series_files.py` | the checks above |
+| `check-*.py`, `*-test.py`, `tz-proto-test.c`, `chg-policy-test.c`, `charge-rest-test.c`, `charge-source-test.c`, `series_files.py` | the checks above |
